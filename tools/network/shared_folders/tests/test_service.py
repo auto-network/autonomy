@@ -749,3 +749,18 @@ def test_applied_goes_only_to_the_machines_it_was_pulled_from(world):
     assert net.reports[-1] == ("C", ("A", "B"))
     assert all("D" not in (machines or ()) for _, machines in net.reports)
     assert _elsewhere(a) is True
+
+
+def test_a_head_arrival_for_a_folder_the_service_does_not_know_yet_syncs_it(world):
+    """P0 run 12: five readers held no state for the folder (its definition
+    row never woke their service), so the head row's arrival was ignored and
+    the folder waited for the 600 s sweep. A head arrival naming an unknown
+    folder refreshes the kept set, so the same pass syncs it."""
+    net, head, a, b, _ = world
+    a.commit(1, _gen1)
+    run(a.sync())
+    b.service._folders.clear()           # never registered on B
+    b.service._kept_dirty = False        # and no definition-row arrival
+    run(b.sync())                        # only the head row arrives
+    assert b.dir.read_state() is not None and b.dir.read_state().generation == 1
+    assert b.files() == a.files()

@@ -260,6 +260,12 @@ class FolderService:
                     getattr(arrival, "gap", None), getattr(arrival, "kept_changed", None))
         if arrival.kept_changed or arrival.gap:
             self._kept_dirty = True
+        elif arrival.folder_ids - {fid for _org, fid in self._folders}:
+            # A head (or folder) row for a folder this service does not know
+            # yet: its definition row reached the store without waking us
+            # (e.g. applied by the serving connector). Refresh the kept set
+            # now rather than at the next sweep (P0 run 12: ~3 min).
+            self._kept_dirty = True
         for address, folder in self._folders.items():
             if arrival.gap or address[1] in arrival.folder_ids:
                 self._queue.add(address)
