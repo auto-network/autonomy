@@ -156,8 +156,10 @@ def forget(conn: Optional[sqlite3.Connection] = None) -> None:
     """Drop the cached fold for *conn*'s store (all stores when None)."""
     if conn is None:
         _FOLD_CACHE.clear()
+        _FOLD_AT_CACHE.clear()
     else:
         _FOLD_CACHE.pop(_store_path(conn), None)
+        _FOLD_AT_CACHE.pop(_store_path(conn), None)
 
 
 def judge_row(fold, row, *, key_strategy: Optional[str] = None) -> SignerVerdict:
@@ -279,8 +281,40 @@ def store_fold_at(conn: sqlite3.Connection):
     from tools.network.ledger.settings_bridge import read_event_wires
     from tools.network.ledger.store import ledger_from_wires
 
-    ledger = ledger_from_wires(read_event_wires(conn), where=_store_path(conn))
-    return lambda heads: fold(ledger, heads=list(heads))
+    # Cached by ledger depth, like store_fold: the ledger is loaded (every
+    # event re-verified) once per ledger change, not once per row checked.
+    # A fold at explicit heads carries no `now`, so it is cached per heads.
+    path = _store_path(conn)
+    depth = ledger_depth(conn)
+    with _FOLD_AT_LOCK:
+        cached = _FOLD_AT_CACHE.get(path)
+    if cached is None or cached[0] != depth:
+        ledger = ledger_from_wires(read_event_wires(conn), where=path)
+        cached = (depth, ledger, {})
+        with _FOLD_AT_LOCK:
+            if len(_FOLD_AT_CACHE) > 64:
+                _FOLD_AT_CACHE.clear()
+            _FOLD_AT_CACHE[path] = cached
+    _depth, ledger, folds = cached
+
+    def fold_at(heads):
+        key = tuple(sorted(heads))
+        with _FOLD_AT_LOCK:
+            state = folds.get(key)
+        if state is None:
+            state = fold(ledger, heads=list(key))
+            with _FOLD_AT_LOCK:
+                folds[key] = state
+        return state
+
+    return fold_at
+
+
+import threading as _threading
+
+#: path -> (ledger depth, Ledger, {sorted heads: FoldState}); see store_fold_at.
+_FOLD_AT_CACHE: dict = {}
+_FOLD_AT_LOCK = _threading.Lock()
 
 
 def _audience_keys(fold, locator):

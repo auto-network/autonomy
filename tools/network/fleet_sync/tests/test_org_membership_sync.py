@@ -304,3 +304,36 @@ def test_t5_an_admitted_connection_does_no_ledger_work_after_the_hello(tmp_path,
 
     asyncio.run(run())
     assert (counts.opens, counts.verifies) == (0, 0)
+
+
+def test_store_fold_at_loads_the_ledger_once_per_ledger_change(tmp_path, monkeypatch):
+    """The organization-secret check's fold_at is cached by ledger depth: N
+    checks against an unchanged ledger verify each ledger event once, not N
+    times (P0 run 9: store_fold_at was ~70% of a node's verifications)."""
+    from tools.network.settingskit import authority
+
+    org = _org()
+    events = list(org.sim.ledger.events())
+    node = LedgerNode(tmp_path, "a", org.founder, events, _record(org))
+    authority.forget()
+    heads = list(org.sim.ledger.heads())
+    counts = _Counts(monkeypatch, {e.sig for e in events})
+
+    counts.counting = True
+    conn = sqlite3.connect(node.alpha)
+    try:
+        for _ in range(50):
+            assert authority.store_fold_at(conn)(heads) is not None
+    finally:
+        conn.close()
+    first = counts.verifies
+    assert 0 < first <= 2 * len(events) + 8      # one load and one fold, not fifty
+
+    counts.verifies = 0
+    conn = sqlite3.connect(node.alpha)
+    try:
+        authority.store_fold_at(conn)(heads)
+    finally:
+        conn.close()
+    counts.counting = False
+    assert counts.verifies == 0  # unchanged ledger: served from the cache
