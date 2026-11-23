@@ -290,3 +290,15 @@ class TestStoreLimits:
             FountainStore(stripe=8, n_stripes=8)
         with pytest.raises(FountainError):
             FountainStore(stripe=-1, n_stripes=8)
+
+
+def test_a_requester_cycling_stripe_counts_cannot_grow_the_pool_table():
+    from tools.network.swarmkit import fountain
+
+    store = fountain.FountainStore()
+    artifact = store.add_object(bytes(range(256)) * 64)
+    for n in range(1, 4 * fountain.MAX_STRIPE_POOLS):
+        assert store.serve(artifact, 1, [], stripe=(0, n))
+    assert len(store._pools) <= fountain.MAX_STRIPE_POOLS
+    # The stripe a puller is on right now is the last one dropped.
+    assert next(reversed(store._pools)) == (artifact, 0, 4 * fountain.MAX_STRIPE_POOLS - 1)

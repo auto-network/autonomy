@@ -404,6 +404,9 @@ class FolderService:
         if head is None:
             folder.head_generation = None
             return self._set(folder, "current")
+        from tools.network import folderkit
+        if not folderkit.is_sha(head.get("manifest_sha256")):
+            return self._fail(folder, "head_unreadable", "the head row names no manifest hash")
         folder.head_generation = int(head["generation"])
         if local is not None and local.manifest_sha256 == head["manifest_sha256"]:
             if local.generation != folder.head_generation:
@@ -446,7 +449,8 @@ class FolderService:
             work = staging / "apply"
             work.mkdir()
             await asyncio.to_thread(
-                folderkit.apply, obj, current, from_sha, folder.dir.indexes(), work_dir=work)
+                folderkit.apply, obj, current, from_sha, folder.dir.indexes(), work_dir=work,
+                expect_head=to_sha)
             if join:
                 await asyncio.to_thread(st.remove_unindexed, folder.dir, to_sha)
         except folderkit.LocalDamage as exc:
@@ -625,6 +629,10 @@ class FolderService:
         self._drop(path)
 
     async def _import_offered(self, fdir: st.FolderDir, request: DeltaRequest) -> bool:
+        from tools.network import folderkit
+
+        if not folderkit.is_sha(request.from_manifest):
+            return False
         bundle = fdir.root / "incoming" / f"{request.from_manifest}.bundle"
         bundle.parent.mkdir(parents=True, exist_ok=True)
         try:

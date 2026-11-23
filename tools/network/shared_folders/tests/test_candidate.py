@@ -3,6 +3,8 @@ component 3): the session builds a candidate against the placed base; the
 host refuses or rebuilds the new version from it and chops its own delta."""
 from __future__ import annotations
 
+import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -184,3 +186,66 @@ def test_the_first_commit_has_no_base(tmp_path):
     result = cand.process(taken, staging, current=None, indexes=indexes,
                           out=tmp_path / "host.delta", expect=cand.inspect(taken, indexes))
     assert result.changed == ["a.txt"]
+
+
+# ── the commit directory is the session's (review of 418597963, blockers
+#    4 and 5) ─────────────────────────────────────────────────────────────
+
+
+def test_placing_the_base_does_not_write_through_a_link_the_session_left(machine, tmp_path, monkeypatch):
+    """The session plants links where the host is about to write. Whatever
+    name the host uses, the file it points at is not written."""
+    m = machine
+    victim = tmp_path / "live-code.py"
+    victim.write_text("print('live')\n")
+    monkeypatch.setattr(cand.secrets, "token_hex", lambda n=8: "0" * 16)
+    real_clear = cand.clear
+
+    def clear_then_plant(commit_dir):
+        real_clear(commit_dir)                      # the race: after the clear
+        for name in (cand.BASE_NAME, f".{cand.BASE_NAME}.tmp",
+                     cand.BUNDLE_NAME, f".{cand.BUNDLE_NAME}.tmp",
+                     f".{cand.BUNDLE_NAME}.tmp.partial"):
+            os.symlink(victim, Path(commit_dir) / name)
+
+    monkeypatch.setattr(cand, "clear", clear_then_plant)
+    cand.place_base(m["commit_dir"], m["indexes"], m["base"], 2)
+    assert victim.read_text() == "print('live')\n"
+    for name in (cand.BASE_NAME, cand.BUNDLE_NAME):
+        placed = m["commit_dir"] / name
+        assert placed.is_file() and not placed.is_symlink()
+    assert json.loads((m["commit_dir"] / cand.BASE_NAME).read_text()) == {
+        "manifest": m["base"], "generation": 2}
+
+
+def test_a_link_at_the_hosts_own_temporary_name_fails_the_write(machine, tmp_path, monkeypatch):
+    m = machine
+    victim = tmp_path / "live-code.py"
+    victim.write_text("print('live')\n")
+    monkeypatch.setattr(cand.secrets, "token_hex", lambda n=8: "0" * 16)
+    os.symlink(victim, m["commit_dir"] / f".{cand.BASE_NAME}.{'0' * 16}.tmp")
+    import io
+    with pytest.raises(OSError):
+        cand._place(m["commit_dir"], cand.BASE_NAME, io.BytesIO(b"{}"))
+    assert victim.read_text() == "print('live')\n"
+
+
+def test_a_candidate_whose_manifest_is_malformed_is_refused_not_a_crash(machine, tmp_path):
+    from tools.network.folderkit import pack
+    from tools.network.folderkit.folder import sha256_bytes
+    from tools.network.idkit import canonical_json
+
+    for entries in ([{"type": "file"}],
+                    [{"path": "a", "type": "symlink", "target": "/"},
+                     {"path": "a/x", "type": "file", "exec": False, "size": 1,
+                      "sha256": "a" * 64, "index": "b" * 64}]):
+        manifest = canonical_json({"format": "autonomy.folder.index/1", "digest": "sha256",
+                                   "chunk_kib": [4, 16, 64], "entries": entries})
+        obj = tmp_path / "candidate.delta"
+        pack.pack({"delta.json": canonical_json({"format": "autonomy.folder.delta/1",
+                                                 "base": machine["base"],
+                                                 "head": sha256_bytes(manifest)}),
+                   "manifest.json": manifest}, obj)
+        with pytest.raises(cand.CandidateRefused) as refused:
+            cand.inspect(obj, machine["indexes"])
+        assert refused.value.code == "bad_candidate"

@@ -57,7 +57,11 @@ class FolderDir:
         return IndexStore(self.index_root)
 
     def delta(self, from_sha: str | None, to_sha: str) -> Path:
-        return self.deltas / f"{from_sha or 'none'}-{to_sha}"
+        # Both names can come from another machine's request: only a
+        # sha256 may become part of a file name.
+        from tools.network.folderkit import require_sha
+        base = "none" if from_sha is None else require_sha(from_sha)
+        return self.deltas / f"{base}-{require_sha(to_sha)}"
 
     def read_state(self) -> LocalState | None:
         try:

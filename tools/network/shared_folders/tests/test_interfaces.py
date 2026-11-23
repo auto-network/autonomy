@@ -128,38 +128,40 @@ def test_answers_map_genesis_to_the_org_and_seed_catch_ups_for_cleanup(tmp_path)
     ft = FakeFT()
     seen = []
     commit, catch_up = tmp_path / "commit", tmp_path / "catchup"
+    # Requests name versions by sha256; these stand for five of them.
+    COMMIT, CATCH_UP, LACKS_BASE, OTHER, X = ("c0" * 32, "ca" * 32, "1b" * 32, "07" * 32, "0f" * 32)
 
     async def answer(request, asker):
         seen.append((request, asker))
-        if request.to_manifest == "commit":
+        if request.to_manifest == COMMIT:
             return HolderAnswer("object", commit)
-        if request.to_manifest == "catch-up":
+        if request.to_manifest == CATCH_UP:
             return HolderAnswer("object", catch_up, catch_up=True, on_idle=print)
-        if request.to_manifest == "lacks-base":
+        if request.to_manifest == LACKS_BASE:
             return HolderAnswer("need_manifest")
         if request.applied:
             return HolderAnswer("ack")
         return HolderAnswer("not_holder")
 
     FleetTransferAdapter(ft).install(answer)
-    assert run(ft.answer(GENESIS, {"folder": "lib", "head": "commit", "base": None}, "peer")) \
+    assert run(ft.answer(GENESIS, {"folder": "lib", "head": COMMIT, "base": None}, "peer")) \
         == str(commit)
     assert ft.seeded == []                      # the transfer layer seeds a returned path
-    assert seen[0] == (DeltaRequest("autonomy", "lib", "commit", None, None), "peer")
-    assert run(ft.answer(GENESIS, {"folder": "lib", "head": "catch-up"}, "peer")) == str(catch_up)
+    assert seen[0] == (DeltaRequest("autonomy", "lib", COMMIT, None, None), "peer")
+    assert run(ft.answer(GENESIS, {"folder": "lib", "head": CATCH_UP}, "peer")) == str(catch_up)
     # Deleted 60 s after the last request (operator decision, design note v9).
     assert ft.seeded == [(str(catch_up), GENESIS, print, 60.0)]
     with pytest.raises(FakeFT.Unavailable, match="no-base"):
-        run(ft.answer(GENESIS, {"folder": "lib", "head": "lacks-base"}, "peer"))
+        run(ft.answer(GENESIS, {"folder": "lib", "head": LACKS_BASE}, "peer"))
     with pytest.raises(FakeFT.Unavailable, match="not-holder"):
-        run(ft.answer(GENESIS, {"folder": "lib", "head": "other"}, "peer"))
+        run(ft.answer(GENESIS, {"folder": "lib", "head": OTHER}, "peer"))
     with pytest.raises(FakeFT.Unavailable, match="not-holder"):
-        run(ft.answer("x" * 64, {"folder": "lib", "head": "commit"}, "peer"))   # an org not synced here
+        run(ft.answer("x" * 64, {"folder": "lib", "head": COMMIT}, "peer"))   # an org not synced here
     with pytest.raises(FakeFT.Unavailable, match="ack"):
-        run(ft.answer(GENESIS, {"folder": "lib", "head": "x", "applied": True}, "peer"))
+        run(ft.answer(GENESIS, {"folder": "lib", "head": X, "applied": True}, "peer"))
     assert seen[-1][0].applied is True
     with pytest.raises(FakeFT.Unavailable, match="bad-query"):
-        run(ft.answer(GENESIS, {"head": "commit"}, "peer"))
+        run(ft.answer(GENESIS, {"head": COMMIT}, "peer"))
 
 
 def test_fetch_progress_carries_the_transfer_layers_numbers():
@@ -187,3 +189,60 @@ def test_the_adapter_matches_the_real_module():
     assert {"progress", "machines"} <= set(inspect.signature(real.ask_holders).parameters)
     from tools.network.swarmkit.fountain_file import FileReport
     assert isinstance(FileReport.pulled_from, property)
+
+
+# ── names in another machine's request reach file paths (review of
+#    418597963, blocker 3) ───────────────────────────────────────────────
+
+HEAD, BASE = "a1" * 32, "b2" * 32
+
+
+@pytest.mark.parametrize("query", [
+    {"folder": "lib", "head": HEAD, "base": "../../../../etc/cron.d/x"},
+    {"folder": "lib", "head": HEAD, "base": BASE.upper()},
+    {"folder": "lib", "head": "../" + HEAD[3:]},
+    {"folder": "lib", "head": HEAD[:-1]},
+    {"folder": "../lib", "head": HEAD},
+    {"folder": "lib", "head": HEAD, "base": BASE, "base_bundle": "../x"},
+    {"folder": "lib", "head": 7},
+    {"head": HEAD},
+])
+def test_a_request_whose_names_are_not_what_they_claim_never_reaches_the_service(query):
+    ft = FakeFT()
+    asked = []
+
+    async def answer(request, peer):
+        asked.append(request)
+        return HolderAnswer("not_holder")
+
+    FleetTransferAdapter(ft).install(answer)
+    with pytest.raises(FakeFT.Unavailable, match="bad-query"):
+        run(ft.answer(GENESIS, query, "peer-machine"))
+    assert asked == []
+
+
+def test_a_well_formed_request_reaches_the_service():
+    ft = FakeFT()
+    asked = []
+
+    async def answer(request, peer):
+        asked.append(request)
+        return HolderAnswer("not_holder")
+
+    FleetTransferAdapter(ft).install(answer)
+    with pytest.raises(FakeFT.Unavailable):
+        run(ft.answer(GENESIS, {"folder": "lib", "head": HEAD, "base": BASE,
+                                "base_bundle": BASE}, "peer-machine"))
+    assert asked == [DeltaRequest("autonomy", "lib", HEAD, BASE, BASE)]
+
+
+def test_a_delta_file_name_is_built_only_from_sha256_names(tmp_path):
+    from tools.network.folderkit import FolderError
+    from tools.network.shared_folders.state import FolderDir
+
+    fdir = FolderDir(tmp_path / "lib")
+    assert fdir.delta(None, HEAD).name == f"none-{HEAD}"
+    assert fdir.delta(BASE, HEAD).name == f"{BASE}-{HEAD}"
+    for base, head in (("../../x", HEAD), (BASE, "../x"), ("none", HEAD), (BASE, "")):
+        with pytest.raises(FolderError):
+            fdir.delta(base, head)

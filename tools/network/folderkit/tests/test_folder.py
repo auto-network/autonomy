@@ -363,3 +363,125 @@ def test_machine_on_a_lost_commit_catches_up_to_the_winner(world):
     apply(d.object.path, lagger, loser.index, lidx)
     assert verify(lagger, winner.index, lidx) == []
     assert not (lagger / "notes" / "only-on-b.md").exists()
+
+
+# ── what a peer or a session can put in a manifest or a delta (review of
+#    418597963, blockers 1 and 2) ────────────────────────────────────────
+
+
+def _manifest(entries):
+    return {"format": "autonomy.folder.index/1", "digest": "sha256",
+            "chunk_kib": [4, 16, 64], "entries": entries}
+
+
+def _file(path):
+    return {"path": path, "type": "file", "exec": False, "size": 1,
+            "sha256": "a" * 64, "index": "b" * 64}
+
+
+def test_a_manifest_with_a_path_below_a_symlink_is_refused():
+    with pytest.raises(FolderError, match="not inside a directory"):
+        folderkit.check_manifest(_manifest([
+            {"path": "a", "type": "symlink", "target": "../../../.."},
+            _file("a/x"),
+        ]))
+
+
+def test_a_manifest_with_a_path_whose_directory_it_does_not_list_is_refused():
+    # The directory could be a symlink left by an older generation.
+    with pytest.raises(FolderError, match="not inside a directory"):
+        folderkit.check_manifest(_manifest([_file("a/x")]))
+    with pytest.raises(FolderError, match="not inside a directory"):
+        folderkit.check_manifest(_manifest([_file("a"), _file("a/x")]))
+    folderkit.check_manifest(_manifest([{"path": "a", "type": "dir"}, _file("a/x")]))
+
+
+def test_a_malformed_manifest_entry_is_refused_not_a_crash():
+    for entries in ([{"type": "file"}], ["x"], None,
+                    [{"path": "s", "type": "symlink"}],
+                    [{"path": "f", "type": "file", "sha256": "a" * 64, "index": "b" * 64}]):
+        with pytest.raises(FolderError):
+            folderkit.check_manifest(_manifest(entries))
+
+
+def test_a_delta_carrying_such_a_manifest_changes_nothing(tmp_path):
+    """The path a peer's catch-up delta or a session's candidate takes."""
+    from tools.network.folderkit import pack
+    from tools.network.idkit import canonical_json
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    manifest = canonical_json(_manifest([
+        {"path": "a", "type": "symlink", "target": str(outside)},
+        _file("a/x"),
+    ]))
+    head = folderkit.folder.sha256_bytes(manifest)
+    obj = tmp_path / "evil.delta"
+    pack.pack({"delta.json": canonical_json({"format": "autonomy.folder.delta/1",
+                                             "base": None, "head": head}),
+               "manifest.json": manifest}, obj)
+    folder = tmp_path / "folder"
+    indexes = IndexStore(tmp_path / "index")
+    with pytest.raises((FolderError, folderkit.PackError)):
+        apply(obj, folder, None, indexes)
+    assert list(outside.iterdir()) == [] and not (folder / "a").exists()
+    assert not indexes.has_manifest(head)
+
+
+def test_a_directory_replaced_by_a_symlink_does_not_delete_through_it(tmp_path):
+    """Generation 1 has d/x; generation 2 makes d a symlink to a directory
+    outside that also holds an x. Removing the old d/x must not follow it."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x").write_text("not this folder's file\n")
+    indexes = IndexStore(tmp_path / "index")
+
+    writer = tmp_path / "writer"
+    (writer / "d").mkdir(parents=True)
+    (writer / "d" / "x").write_text("generation 1\n")
+    g1 = snapshot(writer, None, indexes, tmp_path / "g1.delta")
+    reader = tmp_path / "reader"
+    apply(g1.delta.object.path, reader, None, indexes)
+
+    shutil.rmtree(writer / "d")
+    os.symlink(str(outside), writer / "d")
+    g2 = snapshot(writer, g1.index, indexes, tmp_path / "g2.delta")
+    apply(g2.delta.object.path, reader, g1.index, indexes, expect_head=g2.index)
+
+    assert (reader / "d").is_symlink()
+    assert (outside / "x").read_text() == "not this folder's file\n"
+    assert verify(reader, g2.index, indexes) == []
+
+
+def test_a_delta_that_leads_to_another_head_than_expected_is_refused(tmp_path):
+    """A holder answers the head's name with a delta to some other content:
+    the folder and the index store are left as they were."""
+    indexes = IndexStore(tmp_path / "index")
+    writer = tmp_path / "writer"
+    writer.mkdir()
+    (writer / "a.txt").write_text("generation 1\n")
+    g1 = snapshot(writer, None, indexes, tmp_path / "g1.delta")
+    reader, reader_indexes = tmp_path / "reader", IndexStore(tmp_path / "reader-index")
+    apply(g1.delta.object.path, reader, None, reader_indexes, expect_head=g1.index)
+
+    (writer / "a.txt").write_text("what the head row names\n")
+    real = snapshot(writer, g1.index, indexes, tmp_path / "real.delta")
+    (writer / "a.txt").write_text("what a bad holder sends\n")
+    other = snapshot(writer, g1.index, indexes, tmp_path / "other.delta")
+    assert other.index != real.index
+
+    with pytest.raises(FolderError, match="not to the expected"):
+        apply(other.delta.object.path, reader, g1.index, reader_indexes, expect_head=real.index)
+    assert (reader / "a.txt").read_text() == "generation 1\n"
+    assert not reader_indexes.has_manifest(other.index)
+    apply(real.delta.object.path, reader, g1.index, reader_indexes, expect_head=real.index)
+    assert (reader / "a.txt").read_text() == "what the head row names\n"
+
+
+def test_only_a_sha256_names_an_index_file(tmp_path):
+    indexes = IndexStore(tmp_path / "index")
+    for name in ("../../etc/passwd", "A" * 64, "a" * 63, "", None):
+        with pytest.raises(FolderError):
+            indexes.manifest_path(name)
+        with pytest.raises(FolderError):
+            indexes.file_index_path(name)

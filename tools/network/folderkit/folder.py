@@ -71,6 +71,18 @@ class LocalDamage(FolderError):
     """This machine's files no longer match its index; join with nothing."""
 
 
+def is_sha(value) -> bool:
+    """A sha256 in lowercase hex: the only form a manifest, blob index or
+    delta is ever named by, and the only form that may reach a file path."""
+    return isinstance(value, str) and _SHA.match(value) is not None
+
+
+def require_sha(value) -> str:
+    if not is_sha(value):
+        raise FolderError(f"not a sha256: {value!r}")
+    return value
+
+
 def sha256_bytes(data: bytes) -> str:
     import hashlib
 
@@ -95,10 +107,10 @@ class IndexStore:
         self._parsed: Dict[str, caibx.BlobIndex] = {}
 
     def file_index_path(self, sha: str) -> Path:
-        return self.root / "files" / f"{sha}.caibx"
+        return self.root / "files" / f"{require_sha(sha)}.caibx"
 
     def manifest_path(self, sha: str) -> Path:
-        return self.root / "manifests" / f"{sha}.json"
+        return self.root / "manifests" / f"{require_sha(sha)}.json"
 
     def _put(self, target: Path, data: bytes) -> None:
         if target.exists():
@@ -216,27 +228,76 @@ def _files(manifest: dict) -> List[dict]:
     return [e for e in manifest["entries"] if e["type"] == "file"]
 
 
-def _check_manifest(manifest: dict) -> None:
-    if manifest.get("format") != MANIFEST_FORMAT or manifest.get("digest") != "sha256":
+def check_manifest(manifest) -> None:
+    """Refuse a manifest this machine must not apply.
+
+    Beyond format: every entry's parent directories are themselves ``dir``
+    entries of the manifest. Entries are sorted, so a parent precedes its
+    contents, and swap_in makes each ``dir`` entry a real directory before
+    anything is written below it. No file is therefore ever written or
+    removed THROUGH a symlink the manifest (or an older generation) put in
+    the folder; a symlink's target is stored, never followed.
+    """
+    if not isinstance(manifest, dict) or manifest.get("format") != MANIFEST_FORMAT \
+            or manifest.get("digest") != "sha256":
         raise FolderError("unsupported index format")
-    paths = [e["path"] for e in manifest["entries"]]
+    entries = manifest.get("entries")
+    if not isinstance(entries, list) or not all(
+            isinstance(e, dict) and isinstance(e.get("path"), str) for e in entries):
+        raise FolderError("index entries are malformed")
+    paths = [e["path"] for e in entries]
     if paths != sorted(paths) or len(set(paths)) != len(paths):
         raise FolderError("index entries are not sorted and unique")
-    for entry in manifest["entries"]:
-        _check_relpath(entry["path"])
-        if entry["type"] == "file":
-            if not (_SHA.match(entry["index"]) and _SHA.match(entry["sha256"])):
-                raise FolderError(f"bad hashes for {entry['path']!r}")
-        elif entry["type"] not in ("dir", "symlink"):
-            raise FolderError(f"unknown entry type for {entry['path']!r}")
+    dirs: Set[str] = set()
+    for entry in entries:
+        path = entry["path"]
+        _check_relpath(path)
+        parent = path.rpartition("/")[0]
+        if parent and parent not in dirs:
+            raise FolderError(f"{path!r} is not inside a directory of the index")
+        kind = entry.get("type")
+        if kind == "dir":
+            dirs.add(path)
+        elif kind == "file":
+            if not (is_sha(entry.get("index")) and is_sha(entry.get("sha256"))):
+                raise FolderError(f"bad hashes for {path!r}")
+            size = entry.get("size")
+            if not isinstance(size, int) or isinstance(size, bool) or size < 0 \
+                    or not isinstance(entry.get("exec"), bool):
+                raise FolderError(f"bad size or exec bit for {path!r}")
+        elif kind == "symlink":
+            target = entry.get("target")
+            if not isinstance(target, str) or not target or "\x00" in target:
+                raise FolderError(f"bad symlink target for {path!r}")
+        else:
+            raise FolderError(f"unknown entry type for {path!r}")
+
+
+_check_manifest = check_manifest
 
 
 def _check_relpath(path: str) -> None:
     parts = path.split("/")
-    if not path or path.startswith("/") or any(p in ("", ".", "..") for p in parts):
+    if not path or path.startswith("/") or "\x00" in path \
+            or any(p in ("", ".", "..") for p in parts):
         raise FolderError(f"unsafe path in index: {path!r}")
     if parts[-1].startswith(_TMP_PREFIX):
         raise FolderError(f"reserved name in index: {path!r}")
+
+
+def _real_parent(folder: Path, rel: str) -> bool:
+    """True when every directory between *folder* and *rel* is a real
+    directory on disk (none is a symlink, none is missing)."""
+    path = folder
+    for part in rel.split("/")[:-1]:
+        path = path / part
+        try:
+            mode = path.lstat().st_mode
+        except OSError:
+            return False
+        if not stat.S_ISDIR(mode):
+            return False
+    return True
 
 
 def _chunk_arg(chunk_kib: Sequence[int]) -> str:
@@ -455,12 +516,16 @@ class UnpackedDelta:
     store: Path  # a desync store directory holding only the delta's chunks
 
 
-def unpack_delta(obj_path: Path, store_dir: Path, indexes: IndexStore) -> UnpackedDelta:
+def unpack_delta(obj_path: Path, store_dir: Path, indexes: IndexStore,
+                 *, expect_head: Optional[str] = None) -> UnpackedDelta:
     """Unpack a delta object; its chunks go to *store_dir*/store.
 
     The head manifest and the blob indexes it carries are verified
     against their hashes and stored in *indexes*. *store_dir* must not
-    exist yet.
+    exist yet. *expect_head* is the manifest hash the caller was told to
+    reach (the head row's): an object whose manifest is any other is
+    refused before anything of it is stored, so one holder cannot hand
+    over a different folder under the head's name.
     """
     store_dir = Path(store_dir)
     store, unpacked = pack.unpack_store(obj_path, store_dir, accept=_OBJECT_NAME.match)
@@ -470,10 +535,17 @@ def unpack_delta(obj_path: Path, store_dir: Path, indexes: IndexStore) -> Unpack
         meta = json.loads(unpacked["delta.json"].read_bytes())
         if meta.get("format") != DELTA_FORMAT:
             raise FolderError("unsupported delta format")
-        indexes._import_file_indexes(unpacked)
-        head = indexes.put_manifest_bytes(unpacked["manifest.json"].read_bytes())
-        if head != meta["head"]:
+        if not isinstance(meta, dict) or not is_sha(meta.get("head")) or not (
+                meta.get("base") is None or is_sha(meta.get("base"))):
+            raise FolderError("delta names no valid base and head")
+        manifest_bytes = unpacked["manifest.json"].read_bytes()
+        if sha256_bytes(manifest_bytes) != meta["head"]:
             raise FolderError("delta manifest does not match its head hash")
+        if expect_head is not None and meta["head"] != expect_head:
+            raise FolderError(
+                f"delta leads to {meta['head']}, not to the expected {expect_head}")
+        indexes._import_file_indexes(unpacked)
+        head = indexes.put_manifest_bytes(manifest_bytes)
         if not indexes.has_index(head):
             raise FolderError("delta lacks blob indexes this machine does not have")
     except Exception:
@@ -600,14 +672,19 @@ def swap_in(staged: Staged, folder: Path, indexes: IndexStore) -> ApplyResult:
     for entry in head_manifest["entries"]:
         rel = entry["path"]
         path = folder / rel
+        # check_manifest made every parent a ``dir`` entry, already turned
+        # into a real directory above; this is the same rule read off the
+        # disk, so nothing is created or renamed through a link whatever
+        # the folder held before.
+        if not _real_parent(folder, rel):
+            raise FolderError(f"{rel!r}: a directory above it is not a real directory")
         if entry["type"] == "dir":
             if path.is_symlink() or (path.exists() and not path.is_dir()):
                 path.unlink()
-            path.mkdir(parents=True, exist_ok=True)
+            path.mkdir(exist_ok=True)
         elif rel in staged.files:
             if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path)
-            path.parent.mkdir(parents=True, exist_ok=True)
             os.replace(staged.files[rel], path)
             result.rebuilt.append(rel)
 
@@ -615,6 +692,12 @@ def swap_in(staged: Staged, folder: Path, indexes: IndexStore) -> ApplyResult:
     gone = sorted((p for p in old_entries if p not in head_paths), key=lambda p: (-p.count("/"), p))
     for rel in gone:
         path = folder / rel
+        if not _real_parent(folder, rel):
+            # Its directory was replaced (by a file or a symlink of the new
+            # head) and went with it: nothing of this folder is left there,
+            # and the path now leads somewhere else.
+            result.removed.append(rel)
+            continue
         if old_entries[rel]["type"] == "dir":
             try:
                 path.rmdir()
@@ -634,8 +717,10 @@ def apply(
     indexes: IndexStore,
     *,
     work_dir: Optional[Path] = None,
+    expect_head: Optional[str] = None,
 ) -> ApplyResult:
-    """Bring *folder* from generation *current* to the object's head.
+    """Bring *folder* from generation *current* to the object's head, which
+    must be *expect_head* when given (see :func:`unpack_delta`).
 
     unpack_delta, extract and swap_in in one call. Temporary files go to
     a staging directory in *work_dir*, by default beside the folder (in
@@ -648,7 +733,7 @@ def apply(
     scratch = work / f"{_TMP_PREFIX}{folder.name}-{secrets.token_hex(6)}"
     scratch.mkdir(parents=True)
     try:
-        delta = unpack_delta(obj_path, scratch / "object", indexes)
+        delta = unpack_delta(obj_path, scratch / "object", indexes, expect_head=expect_head)
         if delta.base is not None and delta.base != current:
             raise FolderError(f"delta is from {delta.base}, this machine is at {current}")
         staged = extract(delta.head, current, folder, delta.store, scratch / "files", indexes)

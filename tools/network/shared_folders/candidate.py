@@ -52,16 +52,54 @@ class CandidateRefused(Exception):
 
 def place_base(commit_dir: Path, indexes, base: str | None, generation: int) -> None:
     """Write the base version's bundle and its description into the commit
-    directory. A folder with no generation yet has no bundle."""
+    directory. A folder with no generation yet has no bundle.
+
+    The commit directory is writable by the session, so the host builds
+    nothing in it: the bundle is built in the host's own index directory,
+    and each file is then put in place by :func:`_place`, which never
+    follows a link the session left there."""
+    import tempfile
+
     commit_dir = Path(commit_dir)
     clear(commit_dir)
     if base is not None:
-        tmp = commit_dir / f".{BUNDLE_NAME}.tmp"
-        indexes.bundle(base, tmp)
-        os.replace(tmp, commit_dir / BUNDLE_NAME)
-    (commit_dir / f".{BASE_NAME}.tmp").write_text(
-        json.dumps({"manifest": base, "generation": generation}))
-    os.replace(commit_dir / f".{BASE_NAME}.tmp", commit_dir / BASE_NAME)
+        with tempfile.TemporaryDirectory(dir=indexes.root) as scratch:
+            built = Path(scratch) / BUNDLE_NAME
+            indexes.bundle(base, built)
+            with open(built, "rb") as source:
+                _place(commit_dir, BUNDLE_NAME, source)
+    import io
+    _place(commit_dir, BASE_NAME, io.BytesIO(
+        json.dumps({"manifest": base, "generation": generation}).encode()))
+
+
+def _place(commit_dir: Path, name: str, source) -> None:
+    """Create *name* in the session-writable *commit_dir* from *source*.
+
+    Written to a new file under a random name, opened so that an existing
+    name or a link is an error and nothing is followed, then renamed onto
+    *name* (a rename replaces a link, it does not follow one). The session
+    can at worst make this fail or spoil its own copy."""
+    directory = os.open(commit_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    tmp = f".{name}.{secrets.token_hex(8)}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o644, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb", closefd=False) as out:
+                shutil.copyfileobj(source, out, 1 << 20)
+        finally:
+            os.close(fd)
+        try:
+            os.rename(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+        except OSError:
+            try:
+                os.unlink(tmp, dir_fd=directory)
+            except OSError:
+                pass
+            raise
+    finally:
+        os.close(directory)
 
 
 def clear(commit_dir: Path) -> None:
@@ -157,18 +195,28 @@ def inspect(candidate: Path, indexes) -> CandidateInfo:
                 found[info.name] = source.read(16 << 20) if source else b""
     except Exception as exc:
         raise CandidateRefused("bad_candidate", f"the candidate is not a delta: {exc}") from None
+    from tools.network import folderkit
+
     try:
         meta = json.loads(found["delta.json"])
         manifest_bytes = found["manifest.json"]
         manifest = json.loads(manifest_bytes)
-        head = str(meta["head"])
+        head = meta["head"]
         base = meta.get("base")
-    except (KeyError, ValueError, TypeError):
-        raise CandidateRefused("bad_candidate", "the candidate has no readable description") from None
+        if not folderkit.is_sha(head) or not (base is None or folderkit.is_sha(base)):
+            raise ValueError("base and head are not sha256 names")
+        folderkit.check_manifest(manifest)
+    except (KeyError, ValueError, TypeError, AttributeError, folderkit.FolderError) as exc:
+        raise CandidateRefused(
+            "bad_candidate", f"the candidate has no readable description: {exc}") from None
     if sha256_bytes(manifest_bytes) != head:
         raise CandidateRefused("bad_candidate", "the candidate's manifest does not match its name")
-    old = {e["path"]: e for e in indexes.manifest(base)["entries"]} if base else {}
-    new = {e["path"]: e for e in manifest.get("entries", [])}
+    try:
+        old = {e["path"]: e for e in indexes.manifest(base)["entries"]} if base else {}
+    except folderkit.FolderError:
+        raise CandidateRefused("not_on_current_version",
+                               "the candidate was not built on the current version") from None
+    new = {e["path"]: e for e in manifest["entries"]}
     digest = hashlib.sha256()
     with open(candidate, "rb") as fh:
         for block in iter(lambda: fh.read(1 << 20), b""):

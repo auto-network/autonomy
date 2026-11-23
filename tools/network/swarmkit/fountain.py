@@ -71,6 +71,8 @@ except ImportError as exc:  # pragma: no cover
 FOUNTAIN_VERSION = 1
 DEFAULT_SYMBOL_SIZE = 8192          # fits the E2E channel; ~420 MB/s codec at 50 MB
 DEFAULT_N_STRIPES = 8
+#: Stripe pools kept per complete artifact (see FountainStore.serve).
+MAX_STRIPE_POOLS = 64
 PACKET_HEADER = 4                   # RFC 6330 payload id: SBN u8 ‖ ESI u24 (BE)
 MAX_SYMBOL_SIZE = 65535             # the codec's MTU is a u16
 MAX_STREAM = 1 << 22                # pool positions a seeder will ever generate
@@ -474,12 +476,21 @@ class FountainStore:
         with self._serve_lock:
             if artifact_id in self._objects:
                 key = (artifact_id, index, n)
-                pool = self._pools.get(key)
+                pool = self._pools.pop(key, None)
                 if pool is None:
-                    pool = self._pools[key] = _StripePool(
+                    pool = _StripePool(
                         self._objects[artifact_id], manifest["symbol_size"],
                         index, n,
                     )
+                    # A requester chooses (index, n): without a bound, one
+                    # cycling n grows this table for as long as it asks.
+                    # The least recently used pool of this artifact goes; a
+                    # puller still on it restarts that stripe and skips what
+                    # it holds through *exclude*.
+                    mine = [k for k in self._pools if k[0] == artifact_id]
+                    for stale in mine[:max(0, len(mine) - MAX_STRIPE_POOLS + 1)]:
+                        del self._pools[stale]
+                self._pools[key] = pool          # most recently used last
                 return pool.take(count, exclude)
 
             order = self._order.get(artifact_id, ())

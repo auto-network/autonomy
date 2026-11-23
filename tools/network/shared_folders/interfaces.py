@@ -118,6 +118,22 @@ NOT_HOLDER = "not-holder"
 ACK = "ack"
 
 
+def parse_query(slug: str, query: dict) -> DeltaRequest | None:
+    """Another machine's request, or None when it is not one. Every name in
+    it becomes part of a file path on this machine, so each must be exactly
+    what it claims: a folder id, and sha256 names in lowercase hex."""
+    from tools.graph.schemas.shared_folder import valid_folder_id
+    from tools.network.folderkit import is_sha
+
+    folder, head = query.get("folder"), query.get("head")
+    base, bundle = query.get("base") or None, query.get("base_bundle") or None
+    if not (isinstance(folder, str) and valid_folder_id(folder) and is_sha(head)):
+        return None
+    if not (base is None or is_sha(base)) or not (bundle is None or is_sha(bundle)):
+        return None
+    return DeltaRequest(slug, folder, head, base, bundle, query.get("applied") is True)
+
+
 class FleetTransferAdapter:
     """:class:`Transfer` over ``tools.network.fleet_transfer``."""
 
@@ -138,13 +154,9 @@ class FleetTransferAdapter:
             slug = self._slug(genesis)
             if slug is None or not isinstance(query, dict):
                 raise ft.Unavailable(NOT_HOLDER)
-            try:
-                request = DeltaRequest(
-                    slug, str(query["folder"]), str(query["head"]),
-                    query.get("base") or None, query.get("base_bundle") or None,
-                    query.get("applied") is True)
-            except (KeyError, TypeError):
-                raise ft.Unavailable("bad-query") from None
+            request = parse_query(slug, query)
+            if request is None:
+                raise ft.Unavailable("bad-query")
             result = await answer(request, peer_machine_pub)
             if result.kind == "ack":
                 raise ft.Unavailable(ACK)
