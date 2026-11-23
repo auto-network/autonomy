@@ -3440,6 +3440,44 @@ def _envelope_columns(
     return (signed_at, context.key.public_hex, signature, witness_json, verdict.persona)
 
 
+def _resigned_columns(db, org, row, *, state: str, deprecated: bool,
+                      successor_id: "str | None") -> tuple:
+    """The envelope columns for *row* after an in-place change of its signed
+    columns (``publication_state``, ``deprecated``, ``successor_id``).
+
+    The signature covers those columns, so an edit that keeps the old
+    signature leaves a row this machine still serves but no other machine
+    verifies: sync apply refuses it, and the row's old address is gone on
+    every replica (a promoted capability contract reached no peer this way).
+    Signed again here, over the stored payload, exactly as a write signs.
+
+    A row another signer signed is that signer's statement and is never
+    re-signed in place (:func:`upsert_by_key`'s rule); the change is
+    refused rather than forged. Unsigned destinations (personal, machine,
+    unfounded, no signer held) get five Nones, as every write does.
+    """
+    prepared = prepare_signer(db, org)
+    held = row["signing_key"]
+    ours = prepared.context.key.public_hex if prepared.context is not None else None
+    if held is not None and ours is not None and held != ours:
+        raise SettingsSignerRefused(
+            org or "personal", row["set_id"], row["key"], "signed_by_another_signer",
+        )
+    payload = row["payload"]
+    stored_payload = json.loads(payload) if isinstance(payload, str) else payload
+    return _envelope_columns(
+        db, org, row["set_id"], int(row["schema_revision"]), row["key"], state,
+        stored_payload, deprecated=deprecated, successor_id=successor_id,
+        prepared=prepared,
+    )
+
+
+_SIGNED_ROW_COLUMNS = (
+    "id, set_id, schema_revision, key, payload, publication_state, "
+    "deprecated, successor_id, signing_key"
+)
+
+
 def _refuse_organization_write(db, org, set_id: str, schema_revision: int, key: str, persona,
                                stored_payload, frontier) -> None:
     """The organization-secret write rule (auto-r2lpw.11,
@@ -4779,7 +4817,7 @@ def promote_setting(
         # from updated_at, so any UPDATE that bumps updated_at must
         # restamp expires_at (HTTP-cache max-age semantics).
         pre = db.conn.execute(
-            "SELECT set_id, schema_revision FROM settings WHERE id = ?",
+            f"SELECT {_SIGNED_ROW_COLUMNS} FROM settings WHERE id = ?",
             (setting_id,),
         ).fetchone()
         if pre is None:
@@ -4788,10 +4826,15 @@ def promote_setting(
         expires_at = schemas.cache_expires_at(
             pre["set_id"], int(pre["schema_revision"]), now,
         )
+        envelope = _resigned_columns(
+            db, org, pre, state=to_state, deprecated=bool(pre["deprecated"]),
+            successor_id=pre["successor_id"],
+        )
         db.conn.execute(
             "UPDATE settings SET publication_state = ?, updated_at = ?, "
-            "expires_at = ? WHERE id = ?",
-            (to_state, now, expires_at, setting_id),
+            "expires_at = ?, signed_at = ?, signing_key = ?, signature = ?, "
+            "witness = ?, terminal_persona = ? WHERE id = ?",
+            (to_state, now, expires_at, *envelope, setting_id),
         )
         post = db.conn.execute(
             "SELECT set_id, schema_revision, key, publication_state, "
@@ -4829,7 +4872,7 @@ def deprecate_setting(
     snapshot = None
     try:
         pre = db.conn.execute(
-            "SELECT set_id, schema_revision FROM settings WHERE id = ?",
+            f"SELECT {_SIGNED_ROW_COLUMNS} FROM settings WHERE id = ?",
             (setting_id,),
         ).fetchone()
         if pre is None:
@@ -4839,10 +4882,15 @@ def deprecate_setting(
         expires_at = schemas.cache_expires_at(
             pre["set_id"], int(pre["schema_revision"]), now,
         )
+        envelope = _resigned_columns(
+            db, org, pre, state=pre["publication_state"], deprecated=True,
+            successor_id=successor_id,
+        )
         db.conn.execute(
             "UPDATE settings SET deprecated = 1, successor_id = ?, "
-            "updated_at = ?, expires_at = ? WHERE id = ?",
-            (successor_id, now, expires_at, setting_id),
+            "updated_at = ?, expires_at = ?, signed_at = ?, signing_key = ?, "
+            "signature = ?, witness = ?, terminal_persona = ? WHERE id = ?",
+            (successor_id, now, expires_at, *envelope, setting_id),
         )
         post = db.conn.execute(
             "SELECT set_id, schema_revision, key, publication_state, "
@@ -5016,7 +5064,7 @@ def undeprecate_setting(
     snapshot = None
     try:
         pre = db.conn.execute(
-            "SELECT set_id, schema_revision FROM settings WHERE id = ?",
+            f"SELECT {_SIGNED_ROW_COLUMNS} FROM settings WHERE id = ?",
             (setting_id,),
         ).fetchone()
         if pre is None:
@@ -5025,10 +5073,15 @@ def undeprecate_setting(
         expires_at = schemas.cache_expires_at(
             pre["set_id"], int(pre["schema_revision"]), now,
         )
+        envelope = _resigned_columns(
+            db, org, pre, state=pre["publication_state"], deprecated=False,
+            successor_id=None,
+        )
         db.conn.execute(
             "UPDATE settings SET deprecated = 0, successor_id = NULL, "
-            "updated_at = ?, expires_at = ? WHERE id = ?",
-            (now, expires_at, setting_id),
+            "updated_at = ?, expires_at = ?, signed_at = ?, signing_key = ?, "
+            "signature = ?, witness = ?, terminal_persona = ? WHERE id = ?",
+            (now, expires_at, *envelope, setting_id),
         )
         post = db.conn.execute(
             "SELECT set_id, schema_revision, key, publication_state, "
