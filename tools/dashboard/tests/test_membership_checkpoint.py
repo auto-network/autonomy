@@ -1028,3 +1028,34 @@ def test_the_sign_on_decision_skips_an_inert_head_that_sorts_first(monkeypatch):
     assert d.action == "assemble" and d.sign_with == cp.SIGN_WITH_PERSONA
     assert d.record["ledger_head"] == claim_id and _reproducible(sim, d.record)
     assert member.public_hex in mc.member_pubs(_fold_at_head(sim, claim_id))
+
+
+def test_a_publisher_that_loses_the_race_to_the_same_state_posts_no_duplicate(monkeypatch):
+    """P0 runs 11 and 12: two concurrent publishes of one node built the same
+    record; the loser, refused on the chain, adopted the winner's record and
+    posted the same lists again under the next seq. After adopting a record
+    that already states its lists, the loser posts nothing."""
+    sim, founder, child, grant = _org_with_delegate()
+    org_uuid = _binding_row(monkeypatch)
+    seed = _seed_for(sim, org_uuid)
+    registry = _Registry(sim.root.public_hex, now=TS)
+    registry.records.append(seed)
+    _install_org(sim)
+    cp.record_adopted(ORG, seed)
+    registry.serve(monkeypatch)
+    add_member(sim)
+    _install_org(sim)
+    raced = []
+
+    def racing_post(binding, record):
+        # The other publisher's identical publish lands first.
+        if not raced:
+            raced.append(True)
+            winner = cp.publish_after_membership_change(
+                ORG, signer=(child, grant), post=registry.post, now=TS)
+            assert winner["action"] == "published" and winner["seq"] == 1
+        return registry.post(binding, record)
+
+    loser = cp.publish_after_membership_change(ORG, signer=(child, grant), post=racing_post, now=TS)
+    assert loser["action"] == "up-to-date"
+    assert [r["seq"] for r in registry.records] == [0, 1]

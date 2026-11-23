@@ -566,6 +566,13 @@ def _publish_after_membership_change(
             head, at, why = covering_head(store, cached.get("ledger_head"), state=state)
             if head is None:
                 return {"action": "skipped", "reason": why}
+            if (cached.get("members_root"), cached.get("checkpointers_root")) == (
+                    mc.members_root(at), mc.checkpointers_root(at)):
+                # The record we chain from already states these lists: a
+                # concurrent publisher won with the same state. Publishing
+                # again would post a duplicate state under the next seq
+                # (P0 runs 11 and 12: one head under seq N and N+1).
+                return {"action": "up-to-date", "seq": cached.get("seq")}
             prev_checkpointers = mc.checkpointer_pubs(store.fold(heads=[cached["ledger_head"]]))
             if persona not in prev_checkpointers:
                 return {"action": "skipped", "reason": (
