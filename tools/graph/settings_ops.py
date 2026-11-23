@@ -4069,6 +4069,25 @@ def upsert_by_key(
                 current is not None and current[0] is not None
                 and envelope[1] is not None and current[0] != envelope[1]
             )
+            own_slot = None
+            if other_signer and envelope[4] is not None:
+                # The newest row is another signer's, but this signer may
+                # already hold its own slot for the key (one slot per
+                # terminal persona, idx_settings_one_slot). Rewrite that slot
+                # rather than inserting a second one, which the index refuses
+                # (P0 run 10: 17 sign-ins failed recording the adopted
+                # checkpoint while another member's replicated row was newest).
+                own_slot = db.conn.execute(
+                    "SELECT id FROM settings "
+                    "WHERE set_id = ? AND schema_revision = ? AND key = ? "
+                    "  AND publication_state = ? AND terminal_persona = ? "
+                    "  AND supersedes IS NULL AND excludes IS NULL AND deprecated = 0 "
+                    "ORDER BY created_at DESC, id DESC LIMIT 1",
+                    (set_id, int(schema_revision), key, state, envelope[4]),
+                ).fetchone()
+                if own_slot is not None:
+                    sid = own_slot["id"]
+                    other_signer = False
             if other_signer:
                 # A signed row is another signer's statement: never rewritten.
                 # This signer's statement is its own slot (one slot per signer).
