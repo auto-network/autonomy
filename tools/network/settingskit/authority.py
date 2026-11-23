@@ -110,15 +110,19 @@ def store_fold(conn: sqlite3.Connection):
     For an organization store, the fold of its ledger, None when it holds
     none (unfounded, or the machine store). Rebuilt only when
     :func:`ledger_depth` changes; otherwise the cached state is returned
-    untouched. A ledger that cannot be ingested (a malformed or orphaned
-    event row) folds as None, so every signed row is parked rather than
+    untouched. An event row whose parent is not held yet is set aside and
+    the complete part of the ledger is folded (``ledger_from_wires``), so an
+    orphan never parks every signed row. A ledger that cannot be loaded at
+    all (a row that fails its content address, does not parse, or fails its
+    signature) folds as None, so every signed row is parked rather than
     judged against a partial authority.
 
     For the personal store, which has no ledger, the synthesized one-member
     view of :func:`personal_store_view`, read afresh on every call: it is
     one owned read, and a re-armed identity takes effect at once."""
-    from tools.network.ledger import Event, Ledger, fold
+    from tools.network.ledger import fold
     from tools.network.ledger.settings_bridge import read_event_wires
+    from tools.network.ledger.store import ledger_from_wires
 
     from tools.network.clock import SETTINGS_AUTHORITY_FOLD_WINDOW_MS, now_ms
 
@@ -137,9 +141,7 @@ def store_fold(conn: sqlite3.Connection):
     state = None
     if depth[0]:
         try:
-            wires = read_event_wires(conn)
-            ledger = Ledger()
-            ledger.ingest([Event.from_json(wire.encode("utf-8")) for wire in wires.values()])
+            ledger = ledger_from_wires(read_event_wires(conn), where=path)
             if ledger.genesis_id is not None:
                 state = fold(ledger, now=now)
         except Exception:
@@ -273,11 +275,11 @@ def held_payload(conn: sqlite3.Connection, *, set_id: str, key: str,
 def store_fold_at(conn: sqlite3.Connection):
     """``fold_at(heads)`` over *conn*'s store ledger, for a check at the
     frontier a row cites."""
-    from tools.network.ledger import Event, Ledger, fold
+    from tools.network.ledger import fold
     from tools.network.ledger.settings_bridge import read_event_wires
+    from tools.network.ledger.store import ledger_from_wires
 
-    ledger = Ledger()
-    ledger.ingest([Event.from_json(w.encode("utf-8")) for w in read_event_wires(conn).values()])
+    ledger = ledger_from_wires(read_event_wires(conn), where=_store_path(conn))
     return lambda heads: fold(ledger, heads=list(heads))
 
 

@@ -15,7 +15,8 @@ from __future__ import annotations
 
 from tools.network.dag_tag import AUTHORITY, tag_dag
 
-from typing import Dict, Iterable, List, Optional, Set
+from types import MappingProxyType
+from typing import Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from .errors import CausalityError, GenesisError, LedgerError, UnknownParentError
 from .events import Event
@@ -26,6 +27,9 @@ class Ledger:
         self._events: Dict[str, Event] = {}
         self._children: Dict[str, Set[str]] = {}
         self._genesis_id: Optional[str] = None
+        #: event id -> parent ids not held, for events a load set aside
+        #: (:meth:`ingest` with ``set_aside_orphans``).
+        self._orphans: Dict[str, Tuple[str, ...]] = {}
 
     # -- read side -------------------------------------------------------------
 
@@ -50,6 +54,14 @@ class Ledger:
         if self._genesis_id is None:
             raise GenesisError("ledger has no genesis event")
         return self._events[self._genesis_id]
+
+    @property
+    def orphans(self) -> Mapping[str, Tuple[str, ...]]:
+        """Events the last load set aside because a parent is not held:
+        event id -> the parent ids it is missing. Read-only; such an event
+        is not in the ledger and is included by the first load that holds
+        its parents."""
+        return MappingProxyType(self._orphans)
 
     def all_ids(self) -> frozenset:
         return frozenset(self._events)
@@ -114,6 +126,7 @@ class Ledger:
                     )
 
         self._events[event.event_id] = event
+        self._orphans.pop(event.event_id, None)
         self._children.setdefault(event.event_id, set())
         for parent_id in event.parents:
             self._children.setdefault(parent_id, set()).add(event.event_id)
@@ -132,13 +145,19 @@ class Ledger:
         """
         return self.add(event)
 
-    def ingest(self, events: Iterable[Event]) -> List[str]:
+    def ingest(self, events: Iterable[Event], *, set_aside_orphans: bool = False) -> List[str]:
         """Admit a batch in ANY order (sync bundles arrive unordered).
 
         Buffers events whose parents have not arrived yet and retries until
-        a fixpoint. Raises :class:`LedgerError` if events remain unresolvable
-        (missing parents outside the batch) or any event fails structural
-        verification.
+        a fixpoint. Raises :class:`LedgerError` if any event fails
+        structural verification, and, unless *set_aside_orphans*, if events
+        remain unresolvable (missing parents outside the batch).
+
+        With *set_aside_orphans* (the load path: a stored event whose parent
+        is not held yet), those remaining events are set aside instead and
+        recorded in :attr:`orphans`, each with the parent ids it is missing.
+        A set-aside event's signature is still verified, so a forged event
+        refuses the load exactly as before.
         """
         pending = list(events)
         added: List[str] = []
@@ -156,6 +175,12 @@ class Ledger:
                 else:
                     deferred.append(event)
             if not progressed:
+                if set_aside_orphans:
+                    for event in deferred:
+                        event.verify_sig()
+                        self._orphans[event.event_id] = tuple(sorted(
+                            p for p in event.parents if p not in self._events))
+                    return added
                 missing = sorted(
                     {p for e in deferred for p in e.parents if p not in self._events}
                 )

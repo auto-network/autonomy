@@ -201,6 +201,40 @@ CREATE TABLE IF NOT EXISTS ledger_pending_claims (
 """
 
 
+logger = logging.getLogger(__name__)
+
+
+def ledger_from_wires(wires: Dict[str, str], *, where: str = "") -> Ledger:
+    """The ledger of stored event rows (``{event_id: wire}``): the load path
+    every reader of a store's events shares.
+
+    Each row must match its content address (:class:`TamperError`) and parse
+    (anti-malleable); every event is structurally verified. An event whose
+    parent is not held yet is set aside rather than refusing the load
+    (:attr:`Ledger.orphans`), and one line is logged naming them; the first
+    load that holds its parents includes it.
+    """
+    events = []
+    for event_id, wire in wires.items():
+        raw = wire.encode("utf-8")
+        if hashlib.sha256(raw).hexdigest() != event_id:
+            raise TamperError(
+                f"stored event {event_id[:12]} does not match its content address"
+            )
+        events.append(Event.from_json(raw))  # anti-malleable parse
+    ledger = Ledger()
+    if events:
+        ledger.ingest(events, set_aside_orphans=True)
+    if ledger.orphans:
+        missing = sorted({p for ps in ledger.orphans.values() for p in ps})
+        logger.warning(
+            "ledger %s: %d event(s) set aside until their parents arrive: %s; missing parents: %s",
+            where or "(memory)", len(ledger.orphans),
+            [e[:12] for e in sorted(ledger.orphans)[:8]], [m[:12] for m in missing[:8]],
+        )
+    return ledger
+
+
 class LedgerStore:
     """A durable, self-verifying replica. Not thread-safe (one writer)."""
 
@@ -290,17 +324,7 @@ class LedgerStore:
         from .settings_bridge import ensure_settings_table, read_event_wires
 
         ensure_settings_table(self.db)
-        wires = read_event_wires(self.db)
-        events = []
-        for event_id, wire in wires.items():
-            raw = wire.encode("utf-8")
-            if hashlib.sha256(raw).hexdigest() != event_id:
-                raise TamperError(
-                    f"stored event {event_id[:12]} does not match its content address"
-                )
-            events.append(Event.from_json(raw))  # anti-malleable parse
-        if events:
-            self.ledger.ingest(events)
+        self.ledger = ledger_from_wires(read_event_wires(self.db), where=self.path)
 
     # -- write side ----------------------------------------------------------------
 
