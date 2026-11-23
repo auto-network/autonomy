@@ -255,6 +255,9 @@ class FolderService:
         loop.call_soon_threadsafe(self._enqueue, arrival)
 
     def _enqueue(self, arrival) -> None:
+        logger.info("shared folder arrival: folders=%s gap=%s kept_changed=%s",
+                    sorted(getattr(arrival, "folder_ids", ()) or ()),
+                    getattr(arrival, "gap", None), getattr(arrival, "kept_changed", None))
         if arrival.kept_changed or arrival.gap:
             self._kept_dirty = True
         for address, folder in self._folders.items():
