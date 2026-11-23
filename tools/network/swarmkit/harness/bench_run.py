@@ -11,7 +11,7 @@ A scenario file is JSON::
 ``host`` names an entry of ``--hosts`` (a JSON map ``name -> command
 prefix``); ``"local"`` runs here. The prefix is prepended to the bench
 command, e.g. an ``ssh ... docker run ...`` that ends where a
-``python3 -m tools.network.swarmkit.bench`` argv can follow. Holders
+``python3 -m tools.network.swarmkit.harness.bench`` argv can follow. Holders
 start first (their ready lines carry node key and artifact id), then
 every puller fetches concurrently; one JSON result line per scenario.
 """
@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 
-BENCH = ["python3", "-m", "tools.network.swarmkit.bench"]
+BENCH = ["python3", "-m", "tools.network.swarmkit.harness.bench"]
 
 
 def _cmd(prefix: str, argv: list) -> list:

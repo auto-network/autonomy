@@ -137,8 +137,8 @@ of session auto-1105-142824.
 
 ## Bench
 
-    python3 -m tools.network.swarmkit.bench serve|fetch|relay|control ...
-    python3 -m tools.network.swarmkit.bench_run scenarios.json --hosts '{...}'
+    python3 -m tools.network.swarmkit.harness.bench serve|fetch|relay|control ...
+    python3 -m tools.network.swarmkit.harness.bench_run scenarios.json --hosts '{...}'
 
 Two processes per transfer over real relaykit channels (direct or a
 bench peer relay), reporting time, wire bytes each way and peak RSS per

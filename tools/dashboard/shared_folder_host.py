@@ -53,7 +53,7 @@ from tools.network.shared_folders import candidate as candidate_mod
 from tools.network.shared_folders import paths as folder_paths
 from tools.network.shared_folders import state as folder_state
 from tools.network.shared_folders.lease import (
-    CLAIM_SETTLE_S,
+    CLAIM_WAIT_S,
     RENEW_INTERVAL_S,
     Lease,
     LeaseHeld,
@@ -255,7 +255,7 @@ class LeaseHost:
                  publish: Callable[[str, dict], object] | None = None,
                  root: Path | None = None,
                  clock: Callable[[], float] = time.time,
-                 settle_s: float = CLAIM_SETTLE_S,
+                 settle_s: float = CLAIM_WAIT_S,
                  sync_wait_s: float = SYNC_WAIT_S):
         self.copies = copies or WriterCopies(root=root)
         self.folder_service = folder_service

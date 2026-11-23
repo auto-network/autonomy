@@ -71,6 +71,8 @@ is the machine-readable copy the property test enforces):
 - ``relaykit/fleet_stream_wire.FLEET_STREAM_*WINDOW_*`` — fleet-directed-
   stream credit windows, measured in BYTES and frame SLOTS; flow control,
   not time, the same vocabulary as ``attachment_download.WINDOW``.
+- ``swarmkit/fountain_file.DEFAULT_WINDOW`` — how many SEGMENTS one fetch
+  keeps in flight; a count, flow control, not time.
 
 Units
 -----
@@ -240,6 +242,14 @@ PASSKEY_GATE_CHALLENGE_TTL_S = 600
 #: fix belongs to that bead.
 TURN_ISSUANCE_WINDOW_SECONDS = 60
 
+#: A shared folder's writer lease: its ``expires`` is this long after the
+#: holder's host last renewed it, seconds (operator decision, design
+#: graph://0fba493b-78d v7; renewed every 60 s). A validity interval read by
+#: every machine of the organization against its own clock: a machine whose
+#: clock runs slow keeps treating an expired lease as held, and refuses a new
+#: writer for that much longer.
+SHARED_FOLDER_LEASE_TTL_S = 300
+
 # -- Expiry sweeps ------------------------------------------------------------
 
 #: How long a staged member claim stays finalizable, measured from staging,
@@ -282,6 +292,7 @@ DOMAIN_OWNED_EXCLUSIONS = (
     ("tools/network/relaykit/fleet_stream_wire.py", "FLEET_STREAM_MAX_WINDOW_SLOTS"),
     ("tools/network/relaykit/fleet_stream_wire.py", "FLEET_STREAM_MIN_WINDOW_BYTES"),
     ("tools/network/relaykit/fleet_stream_wire.py", "FLEET_STREAM_MIN_WINDOW_SLOTS"),
+    ("tools/network/swarmkit/fountain_file.py", "DEFAULT_WINDOW"),
 )
 
 # -- Deliberate delays --------------------------------------------------------

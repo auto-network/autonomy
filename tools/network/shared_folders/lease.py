@@ -14,7 +14,7 @@ on release. A session that dies is simply not renewed, and the value
 expires.
 
 A claim is not final until it has survived one sync round: the host reads
-the value back after :data:`CLAIM_SETTLE_S`, and if another machine's
+the value back after :data:`CLAIM_WAIT_S`, and if another machine's
 claim won (newest write wins in the sync loop), it backs off. A host that
 later finds the value no longer naming its holder discards the holder's
 uncommitted changes (the caller does that; this module only answers).
@@ -30,14 +30,14 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from tools.graph.schemas.shared_folder_lease import LEASE_REVISION, LEASE_SET_ID
-
 #: ``expires`` is this long after the last renewal (operator decision, v7).
-LEASE_TTL_S = 300
+#: The value lives with the system's other time gates.
+from tools.network.clock import SHARED_FOLDER_LEASE_TTL_S as LEASE_TTL_S
 #: The host renews its live holders' leases this often (operator decision, v7).
 RENEW_INTERVAL_S = 60
 #: One sync round (fleet sync polls every 10 s) plus margin: how long a
 #: claim must stand before the host treats it as won.
-CLAIM_SETTLE_S = 12
+CLAIM_WAIT_S = 12
 
 
 @dataclass(frozen=True)

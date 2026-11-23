@@ -13,9 +13,9 @@ Bench identities only: every process derives the same throwaway org
 root from ``--secret`` and mints its own ``tunnel:serve`` cert. Nothing
 here touches a real organization's keys.
 
-    python3 -m tools.network.swarmkit.bench serve --size 50M --seed a \\
+    python3 -m tools.network.swarmkit.harness.bench serve --size 50M --seed a \\
         --secret s --stripe 0 --bind 0.0.0.0 --port 9701
-    python3 -m tools.network.swarmkit.bench fetch --secret s \\
+    python3 -m tools.network.swarmkit.harness.bench fetch --secret s \\
         --artifact <id> --peer ws://host:9701 [--peer ...]
 
 Wire bytes are application-level message bytes in each direction
