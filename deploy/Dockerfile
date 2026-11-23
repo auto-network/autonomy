@@ -190,10 +190,17 @@ WORKDIR /app
 
 # Python deps first — cache layer survives source edits.
 COPY deploy/requirements.txt deploy/requirements.webrtc.txt /app/deploy/
-RUN pip install --no-cache-dir -r /app/deploy/requirements.txt \
+# A C toolchain only for this step, so pip can build raptorq from source on
+# a free-threaded base (raptorq ships abi3 wheels only, which a free-threaded
+# interpreter cannot use); removed again in the same layer. On a GIL base the
+# wheel is used and the toolchain is idle.
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
+    && pip install --no-cache-dir -r /app/deploy/requirements.txt \
     && if python3 -c "import sys; sys.exit(0 if getattr(sys, '_is_gil_enabled', lambda: True)() else 1)"; then \
         pip install --no-cache-dir -r /app/deploy/requirements.webrtc.txt; \
-    fi
+    fi \
+    && apt-get purge -y --auto-remove build-essential \
+    && rm -rf /var/lib/apt/lists/*
 
 # The tailwind binary the entrypoint's --watch needs at runtime; reuse the one
 # the builder already fetched instead of downloading it again.
