@@ -63,6 +63,11 @@ class VaultReleaseRefused(PermissionError):
             outcome, f"the vault release was not approved (outcome: {outcome or 'not reported'})"))
 
 
+#: Marks an error body the dashboard's router produced rather than a handler
+#: (the reply was not JSON): the path names no route on that dashboard.
+UNROUTED = "_unrouted"
+
+
 class NotFoundError(LookupError):
     """404 from the dashboard graph API, carrying the response body.
 
@@ -254,7 +259,9 @@ class HttpClient:
             try:
                 err_body = _json.loads(e.read())
             except (_json.JSONDecodeError, Exception):
-                err_body = {"error": str(e)}
+                # Every dashboard handler answers in JSON; a body that is not
+                # JSON came from the router itself (no route matched).
+                err_body = {"error": str(e), UNROUTED: True}
             raise _translate_http_error(e.code, err_body) from None
         except urllib.error.URLError as e:
             raise GraphHttpError(
@@ -840,15 +847,37 @@ class HttpClient:
         metadata only, so a caller that needs a vault value names its key."""
         org = _resolve_client_org_arg(org)
         try:
-            result = self._request(
-                "GET",
-                f"/api/graph/settings/{urllib.parse.quote(set_id, safe='')}/"
-                f"{urllib.parse.quote(key, safe='')}",
-                headers=_settings_headers(org),
-            )
+            result = self._get_settings_member(set_id, key, "", org=org)
         except LookupError:
             return None
         return _dict_to_resolved_setting(result)
+
+    def _get_settings_member(self, set_id, key, action, *, org):
+        """GET one member of *set_id* by *key*, or its ``chain``/``check``.
+
+        The key goes as the ``key`` query parameter, so it may hold any
+        character: a ``/`` in a path segment is decoded before routing and
+        splits the key (``autonomy/browser`` matched no route). A dashboard
+        older than the ``settings-key`` routes has no such path; its router
+        answers a non-JSON 404, and only then is the key-in-path form used.
+        ``org`` is already resolved.
+        """
+        quoted_set = urllib.parse.quote(set_id, safe='')
+        tail = f"/{action}" if action else ""
+        try:
+            return self._request(
+                "GET", f"/api/graph/settings-key/{quoted_set}{tail}",
+                params={"key": key}, headers=_settings_headers(org),
+            )
+        except NotFoundError as exc:
+            if not exc.body.get(UNROUTED):
+                raise
+        return self._request(
+            "GET",
+            f"/api/graph/settings/{quoted_set}/"
+            f"{urllib.parse.quote(key, safe='')}{tail}",
+            headers=_settings_headers(org),
+        )
 
     #: How long to wait for the OPERATOR to approve, independent of the
     #: credential's ramfs lifetime. Approval is a human tapping a phone; it
@@ -1305,12 +1334,7 @@ class HttpClient:
         """
         org = _resolve_client_org_arg(org)
         try:
-            return self._request(
-                "GET",
-                f"/api/graph/settings/{urllib.parse.quote(set_id, safe='')}/"
-                f"{urllib.parse.quote(key, safe='')}/chain",
-                headers=_settings_headers(org),
-            )
+            return self._get_settings_member(set_id, key, "chain", org=org)
         except LookupError:
             return None
 
@@ -1325,12 +1349,7 @@ class HttpClient:
         from .settings_ops import CheckPassed
 
         org = _resolve_client_org_arg(org)
-        result = self._request(
-            "GET",
-            f"/api/graph/settings/{urllib.parse.quote(set_id, safe='')}/"
-            f"{urllib.parse.quote(key, safe='')}/check",
-            headers=_settings_headers(org),
-        )
+        result = self._get_settings_member(set_id, key, "check", org=org)
         return (
             [CheckFinding(**item) for item in result.get("findings", [])],
             [CheckPassed(**item) for item in result.get("satisfied", [])],

@@ -129,7 +129,7 @@ afterEach(() => {
 describe('append_only_log → proxy.append', () => {
   it('attaches .append on schemas with access_pattern=append_only_log', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(appendOnlyPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -142,7 +142,7 @@ describe('append_only_log → proxy.append', () => {
   it('routes through proxy.write with a generated UUID key', async () => {
     let captured = null;
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(appendOnlyPayload()),
       '/api/graph/setting': (path, opts) => {
         captured = JSON.parse(opts.body);
@@ -168,7 +168,7 @@ describe('append_only_log → proxy.append', () => {
   it('generates distinct keys across calls', async () => {
     const keys = [];
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(appendOnlyPayload()),
       '/api/graph/setting': (path, opts) => {
         keys.push(JSON.parse(opts.body).key);
@@ -192,7 +192,7 @@ describe('append_only_log → proxy.append', () => {
 describe('singleton → proxy.set', () => {
   it('attaches .set on schemas with access_pattern=singleton', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.operator-message-to-coordinator%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.operator-message-to-coordinator%231':
         metaResponse(singletonPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -205,7 +205,7 @@ describe('singleton → proxy.set', () => {
   it('uses the fixed key from key_strategy "fixed:default"', async () => {
     let captured = null;
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.operator-message-to-coordinator%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.operator-message-to-coordinator%231':
         metaResponse(singletonPayload('fixed:default')),
       '/api/graph/setting': (path, opts) => {
         captured = JSON.parse(opts.body);
@@ -223,7 +223,7 @@ describe('singleton → proxy.set', () => {
   it('uses the fixed key from key_strategy "fixed:canonical"', async () => {
     let captured = null;
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.operator-message-to-coordinator%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.operator-message-to-coordinator%231':
         metaResponse(singletonPayload('fixed:canonical')),
       '/api/graph/setting': (path, opts) => {
         captured = JSON.parse(opts.body);
@@ -243,7 +243,7 @@ describe('singleton → proxy.set', () => {
     console.warn = (...args) => warnings.push(args.join(' '));
     try {
       const stub = makeFetchStub({
-        '/api/graph/settings/autonomy.schema/dashboard.operator-message-to-coordinator%231':
+        '/api/graph/settings-key/autonomy.schema?key=dashboard.operator-message-to-coordinator%231':
           metaResponse(singletonPayload('not-prefixed')),
         '/api/graph/setting': okResponse({ ok: true }),
       });
@@ -264,7 +264,7 @@ describe('singleton → proxy.set', () => {
 describe('keyed_per_entity → proxy.upsert', () => {
   it('attaches .upsert on schemas with access_pattern=keyed_per_entity', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-tile%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-tile%231':
         metaResponse(keyedPerEntityPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -277,7 +277,7 @@ describe('keyed_per_entity → proxy.upsert', () => {
   it('routes (key, payload) through proxy.write', async () => {
     let captured = null;
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-tile%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-tile%231':
         metaResponse(keyedPerEntityPayload()),
       '/api/graph/setting': (path, opts) => {
         captured = JSON.parse(opts.body);
@@ -295,7 +295,7 @@ describe('keyed_per_entity → proxy.upsert', () => {
 
   it('rejects when key is missing or non-string', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-tile%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-tile%231':
         metaResponse(keyedPerEntityPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -311,7 +311,7 @@ describe('keyed_per_entity → proxy.upsert', () => {
 describe('undecorated schema', () => {
   it('does not gain pattern-aware methods', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/plain.example%231':
+      '/api/graph/settings-key/autonomy.schema?key=plain.example%231':
         metaResponse(undecoratedPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -337,7 +337,7 @@ describe('unknown access_pattern', () => {
     console.warn = (...args) => warnings.push(args.join(' '));
     try {
       const stub = makeFetchStub({
-        '/api/graph/settings/autonomy.schema/future.pattern%231':
+        '/api/graph/settings-key/autonomy.schema?key=future.pattern%231':
           metaResponse(unknownPatternPayload()),
       });
       Schema._setFetchOverride(stub);
@@ -371,7 +371,7 @@ describe('variant-bearing schema with access_pattern=append_only_log', () => {
       },
     };
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(variant),
     });
     Schema._setFetchOverride(stub);
@@ -394,7 +394,7 @@ describe('default registration', () => {
   it('after _clearExtensions, schemas gain no pattern methods', async () => {
     Schema._clearExtensions();  // intentional: drop the auto-registered extension
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(appendOnlyPayload()),
     });
     Schema._setFetchOverride(stub);

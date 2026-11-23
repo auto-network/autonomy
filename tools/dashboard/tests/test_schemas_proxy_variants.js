@@ -187,7 +187,7 @@ afterEach(() => {
 describe('variant methods on append_only_log schema', () => {
   it('attaches each variant slug as a method on the proxy', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(appendOnlyVariantPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -203,7 +203,7 @@ describe('variant methods on append_only_log schema', () => {
   it('routes through .append (UUID key) and auto-injects kind', async () => {
     let captured = null;
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(appendOnlyVariantPayload()),
       '/api/graph/setting': (path, opts) => {
         captured = JSON.parse(opts.body);
@@ -227,7 +227,7 @@ describe('variant methods on append_only_log schema', () => {
   it('user-supplied kind is overridden by variant slug', async () => {
     let captured = null;
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(appendOnlyVariantPayload()),
       '/api/graph/setting': (path, opts) => {
         captured = JSON.parse(opts.body);
@@ -250,7 +250,7 @@ describe('variant methods on singleton schema', () => {
   it('attaches variant methods that route through .set with the fixed key', async () => {
     let captured = null;
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/x.singleton-with-variants%231':
+      '/api/graph/settings-key/autonomy.schema?key=x.singleton-with-variants%231':
         metaResponse(singletonVariantPayload()),
       '/api/graph/setting': (path, opts) => {
         captured = JSON.parse(opts.body);
@@ -277,7 +277,7 @@ describe('variant methods on keyed_per_entity schema', () => {
   it('takes (key, payload), auto-injects kind, routes through .upsert', async () => {
     let captured = null;
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/x.keyed-with-variants%231':
+      '/api/graph/settings-key/autonomy.schema?key=x.keyed-with-variants%231':
         metaResponse(keyedVariantPayload()),
       '/api/graph/setting': (path, opts) => {
         captured = JSON.parse(opts.body);
@@ -303,7 +303,7 @@ describe('variant methods on keyed_per_entity schema', () => {
 describe('nested namespaces (capability_contract pattern)', () => {
   it('intermediate variants become sub-objects (not callable)', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/autonomy.capability-contract%231':
+      '/api/graph/settings-key/autonomy.schema?key=autonomy.capability-contract%231':
         metaResponse(nestedNamespacePayload()),
     });
     Schema._setFetchOverride(stub);
@@ -322,7 +322,7 @@ describe('nested namespaces (capability_contract pattern)', () => {
 
   it('exposes leaf variants as methods on the sub-namespace', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/autonomy.capability-contract%231':
+      '/api/graph/settings-key/autonomy.schema?key=autonomy.capability-contract%231':
         metaResponse(nestedNamespacePayload()),
     });
     Schema._setFetchOverride(stub);
@@ -337,7 +337,7 @@ describe('nested namespaces (capability_contract pattern)', () => {
   it('leaf method stamps kind = leaf slug (not the full path)', async () => {
     let captured = null;
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/autonomy.capability-contract%231':
+      '/api/graph/settings-key/autonomy.schema?key=autonomy.capability-contract%231':
         metaResponse(nestedNamespacePayload()),
       '/api/graph/setting': (path, opts) => {
         captured = JSON.parse(opts.body);
@@ -362,7 +362,7 @@ describe('nested namespaces (capability_contract pattern)', () => {
 describe('non-variant schema', () => {
   it('gains no per-variant methods', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/plain.example%231':
+      '/api/graph/settings-key/autonomy.schema?key=plain.example%231':
         metaResponse(nonVariantPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -387,7 +387,7 @@ describe('non-variant schema', () => {
 describe('2B and 2C compose cleanly', () => {
   it('proxy retains pattern methods alongside variant methods', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(appendOnlyVariantPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -403,7 +403,7 @@ describe('2B and 2C compose cleanly', () => {
   it('after _clearExtensions, neither layer attaches', async () => {
     Schema._clearExtensions();  // intentional: no patterns, no variants
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(appendOnlyVariantPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -419,7 +419,7 @@ describe('2B and 2C compose cleanly', () => {
     Schema._registerExtension(Schema._variantExtension);
     let captured = null;
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(appendOnlyVariantPayload()),
       '/api/graph/setting': (path, opts) => {
         captured = JSON.parse(opts.body);

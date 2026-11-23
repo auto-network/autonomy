@@ -130,9 +130,9 @@ describe('Schema.alpine — wrapper shape', () => {
 describe('Schema.alpine — init() composition', () => {
   it('attaches each named schema as a proxy on the state', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/x.foo%231':
+      '/api/graph/settings-key/autonomy.schema?key=x.foo%231':
         metaResponse(nonVariantPayload('x.foo')),
-      '/api/graph/settings/autonomy.schema/x.bar%231':
+      '/api/graph/settings-key/autonomy.schema?key=x.bar%231':
         metaResponse(nonVariantPayload('x.bar')),
     });
     Schema._setFetchOverride(stub);
@@ -151,7 +151,7 @@ describe('Schema.alpine — init() composition', () => {
   it('calls the original init() AFTER schema attachment', async () => {
     const events = [];
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/x.foo%231':
+      '/api/graph/settings-key/autonomy.schema?key=x.foo%231':
         metaResponse(appendOnlyPayload('x.foo')),
     });
     Schema._setFetchOverride(stub);
@@ -169,7 +169,7 @@ describe('Schema.alpine — init() composition', () => {
 
   it('works when no original init() is provided', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/x.foo%231':
+      '/api/graph/settings-key/autonomy.schema?key=x.foo%231':
         metaResponse(nonVariantPayload('x.foo')),
     });
     Schema._setFetchOverride(stub);
@@ -200,9 +200,9 @@ describe('Schema.alpine — init() composition', () => {
       return metaResponse(nonVariantPayload(path.split('/').pop().replace('%231', '')));
     }
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/x.a%231': delayedRoute,
-      '/api/graph/settings/autonomy.schema/x.b%231': delayedRoute,
-      '/api/graph/settings/autonomy.schema/x.c%231': delayedRoute,
+      '/api/graph/settings-key/autonomy.schema?key=x.a%231': delayedRoute,
+      '/api/graph/settings-key/autonomy.schema?key=x.b%231': delayedRoute,
+      '/api/graph/settings-key/autonomy.schema?key=x.c%231': delayedRoute,
     });
     Schema._setFetchOverride(stub);
 
@@ -229,8 +229,8 @@ describe('Schema.alpine — explicit revision per entry', () => {
       };
     }
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/multi.rev%231': metaResponse(payloadV(1)),
-      '/api/graph/settings/autonomy.schema/multi.rev%232': metaResponse(payloadV(2)),
+      '/api/graph/settings-key/autonomy.schema?key=multi.rev%231': metaResponse(payloadV(1)),
+      '/api/graph/settings-key/autonomy.schema?key=multi.rev%232': metaResponse(payloadV(2)),
     });
     Schema._setFetchOverride(stub);
 
@@ -317,7 +317,7 @@ describe('Schema.alpine — onChange auto-dispose', () => {
 
   it('disposes registered onChange listeners on destroy', async () => {
     const fooFetch = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/x.foo%231': metaResponse(nonVariantPayload('x.foo')),
+      '/api/graph/settings-key/autonomy.schema?key=x.foo%231': metaResponse(nonVariantPayload('x.foo')),
     });
     Schema._setFetchOverride(fooFetch);
 
@@ -348,7 +348,7 @@ describe('Schema.alpine — onChange auto-dispose', () => {
 
   it('does not affect onChange listeners of other components sharing the same cached proxy', async () => {
     const fooFetch = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/x.foo%231': metaResponse(nonVariantPayload('x.foo')),
+      '/api/graph/settings-key/autonomy.schema?key=x.foo%231': metaResponse(nonVariantPayload('x.foo')),
     });
     Schema._setFetchOverride(fooFetch);
 
@@ -375,7 +375,7 @@ describe('Schema.alpine — onChange auto-dispose', () => {
 
   it('runs auto-dispose before the consumer destroy() so handlers stop firing during teardown', async () => {
     const fooFetch = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/x.foo%231': metaResponse(nonVariantPayload('x.foo')),
+      '/api/graph/settings-key/autonomy.schema?key=x.foo%231': metaResponse(nonVariantPayload('x.foo')),
     });
     Schema._setFetchOverride(fooFetch);
 
@@ -402,7 +402,7 @@ describe('Schema.alpine — onChange auto-dispose', () => {
 
   it('continues releasing remaining listeners if one unsub throws', async () => {
     const fooFetch = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/x.foo%231': metaResponse(nonVariantPayload('x.foo')),
+      '/api/graph/settings-key/autonomy.schema?key=x.foo%231': metaResponse(nonVariantPayload('x.foo')),
     });
     Schema._setFetchOverride(fooFetch);
 
@@ -471,7 +471,7 @@ describe('Schema.alpine — typed methods on attached proxies', () => {
       },
     };
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/x.decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=x.decision%231':
         metaResponse(variantPayload),
     });
     Schema._setFetchOverride(stub);

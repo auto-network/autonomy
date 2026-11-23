@@ -21130,13 +21130,31 @@ async def api_graph_settings_list(request):
     return JSONResponse(out)
 
 
+def _settings_member_key(request) -> str | None:
+    """The member key a single-key settings read names.
+
+    ``settings-key`` routes carry it as the ``key`` query parameter (any
+    character, decoded once); the older key-in-path routes as a path
+    parameter. None when neither is present or the key is empty.
+    """
+    key = request.path_params.get("key")
+    if key is None:
+        key = request.query_params.get("key")
+    return key or None
+
+
 async def api_graph_settings_get_by_key(request):
-    """GET /api/graph/settings/<set_id>/<key> — single resolved member by key."""
+    """GET /api/graph/settings-key/<set_id>?key=<key> — single resolved member.
+
+    Also served at the legacy ``/api/graph/settings/<set_id>/<key>``.
+    """
     auth_error = api_auth.require_authenticated_api_caller(request)
     if auth_error is not None:
         return auth_error
     set_id = request.path_params["set_id"]
-    key = request.path_params["key"]
+    key = _settings_member_key(request)
+    if key is None:
+        return JSONResponse({"error": "missing key"}, status_code=400)
     target, minrev, stored, err = _parse_settings_read_params(request.query_params)
     if err:
         return JSONResponse({"error": err}, status_code=400)
@@ -21896,7 +21914,7 @@ async def api_graph_setting_resolve(request):
 
 
 async def api_graph_settings_chain(request):
-    """GET /api/graph/settings/<set_id>/<key>/chain?org=<slug>.
+    """GET /api/graph/settings-key/<set_id>/chain?key=<key> (legacy: <set_id>/<key>/chain).
 
     Return the supersedes chain for ``(set_id, key)`` as ordered layer
     contributions (base → override-1 → override-2 → ...). 404 when no
@@ -21906,7 +21924,9 @@ async def api_graph_settings_chain(request):
     if auth_error is not None:
         return auth_error
     set_id = request.path_params["set_id"]
-    key = request.path_params["key"]
+    key = _settings_member_key(request)
+    if key is None:
+        return JSONResponse({"error": "missing key"}, status_code=400)
     org = api_auth.organization_scope_from_request(request)
     chain = graph_ops.chain_setting(set_id, key, org=org or graph_ops.CALLER_ORG)
     if chain is None:
@@ -21923,7 +21943,9 @@ async def api_graph_settings_check(request):
     from tools.graph import settings_ops as _settings_ops
 
     set_id = request.path_params["set_id"]
-    key = request.path_params["key"]
+    key = _settings_member_key(request)
+    if key is None:
+        return JSONResponse({"error": "missing key"}, status_code=400)
     org = api_auth.settings_scope_from_request(request)
     try:
         findings, satisfied = _settings_ops.inspect_setting(
@@ -24757,11 +24779,22 @@ routes = [
     # Settings primitive (graph://0d3f750f-f9c). Routes ordered specific → generic.
     Route("/api/graph/sets", api_graph_set_ids, methods=["GET"]),
     Route("/api/graph/setting-resolve/{value}", vaulted_reads.guard_read(api_graph_setting_resolve), methods=["GET"]),
-    Route("/api/graph/settings/{set_id}/{key}/chain", vaulted_reads.guard_read(api_graph_settings_chain), methods=["GET"]),
-    Route("/api/graph/settings/{set_id}/{key}/check", vaulted_reads.guard_read(api_graph_settings_check), methods=["GET"]),
+    # One member by key. The key travels as the ``key`` query parameter, never
+    # as a path segment: a key may hold any character, and ``/`` in a path
+    # segment cannot survive decoding (uvicorn and the session relay both hand
+    # the router a percent-decoded path, so ``autonomy%2Fbrowser`` arrives as
+    # two segments). A query value is decoded once and is never routed.
+    Route("/api/graph/settings-key/{set_id}/chain", vaulted_reads.guard_read(api_graph_settings_chain), methods=["GET"]),
+    Route("/api/graph/settings-key/{set_id}/check", vaulted_reads.guard_read(api_graph_settings_check), methods=["GET"]),
+    Route("/api/graph/settings-key/{set_id}", vaulted_reads.guard_read(api_graph_settings_get_by_key), methods=["GET"]),
+    # Key-in-path forms, kept for clients that predate settings-key. ``:path``
+    # lets such a key hold ``/``; a key ending in /chain or /check is still
+    # ambiguous here, which is why current clients use settings-key.
+    Route("/api/graph/settings/{set_id}/{key:path}/chain", vaulted_reads.guard_read(api_graph_settings_chain), methods=["GET"]),
+    Route("/api/graph/settings/{set_id}/{key:path}/check", vaulted_reads.guard_read(api_graph_settings_check), methods=["GET"]),
     # Before {set_id}/{key}, or "contested" would be captured as a key.
     Route("/api/graph/settings/{set_id}/contested", vaulted_reads.guard_read(api_graph_settings_contested), methods=["GET"]),
-    Route("/api/graph/settings/{set_id}/{key}", vaulted_reads.guard_read(api_graph_settings_get_by_key), methods=["GET"]),
+    Route("/api/graph/settings/{set_id}/{key:path}", vaulted_reads.guard_read(api_graph_settings_get_by_key), methods=["GET"]),
     Route("/api/graph/settings/{set_id}/migrate", api_graph_settings_migrate, methods=["POST"]),
     Route("/api/graph/settings/{set_id}", vaulted_reads.guard_read(api_graph_settings_list), methods=["GET"]),
     Route("/api/graph/setting", api_graph_setting_create, methods=["POST"]),

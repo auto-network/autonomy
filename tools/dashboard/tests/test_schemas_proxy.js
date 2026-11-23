@@ -123,7 +123,7 @@ afterEach(() => {
 describe('Schema.of — non-variant payload', () => {
   it('exposes set_id, revision, fields, required, access_pattern, key_strategy', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -146,7 +146,7 @@ describe('Schema.of — non-variant payload', () => {
 describe('Schema.of — variant-bearing payload', () => {
   it('exposes the variants tree as data', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(variantPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -164,7 +164,7 @@ describe('Schema.of — variant-bearing payload', () => {
   it('does not yet attach per-variant convenience methods', async () => {
     // 2C attaches Decision.thumb_yes / Decision.choice etc. — 2A is generic only.
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(variantPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -177,7 +177,7 @@ describe('Schema.of — variant-bearing payload', () => {
 describe('Schema.of — undecorated schema', () => {
   it('emits null access_pattern and null key_strategy', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/plain.example%231':
+      '/api/graph/settings-key/autonomy.schema?key=plain.example%231':
         metaResponse(undecoratedPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -189,7 +189,7 @@ describe('Schema.of — undecorated schema', () => {
   it('does not attach pattern-aware convenience methods', async () => {
     // 2B attaches .append / .set / .upsert based on access_pattern — 2A generic only.
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/plain.example%231':
+      '/api/graph/settings-key/autonomy.schema?key=plain.example%231':
         metaResponse(undecoratedPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -206,7 +206,7 @@ describe('Schema.of — undecorated schema', () => {
 describe('Schema.of — caching', () => {
   it('returns the same instance on repeated calls', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -221,7 +221,7 @@ describe('Schema.of — caching', () => {
 
   it('refetches when force=true', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -250,8 +250,8 @@ describe('Schema.of — caching', () => {
       };
     }
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/multi.rev%231': metaResponse(payloadV(1)),
-      '/api/graph/settings/autonomy.schema/multi.rev%232': metaResponse(payloadV(2)),
+      '/api/graph/settings-key/autonomy.schema?key=multi.rev%231': metaResponse(payloadV(1)),
+      '/api/graph/settings-key/autonomy.schema?key=multi.rev%232': metaResponse(payloadV(2)),
     });
     Schema._setFetchOverride(stub);
 
@@ -279,11 +279,11 @@ describe('Schema.of — caching', () => {
 // ── Generic read paths ───────────────────────────────────────
 
 describe('Schema.read', () => {
-  it('issues GET against /api/graph/settings/<set_id>/<key>', async () => {
+  it('issues GET against /api/graph/settings-key/<set_id>?key=<key>', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
-      '/api/graph/settings/dashboard.coordinator-canvas/default': {
+      '/api/graph/settings-key/dashboard.coordinator-canvas?key=default': {
         ok: true,
         status: 200,
         json: async () => ({ payload: { question: 'q' }, key: 'default' }),
@@ -300,9 +300,9 @@ describe('Schema.read', () => {
 
   it('returns null on non-OK response', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/plain.example%231':
+      '/api/graph/settings-key/autonomy.schema?key=plain.example%231':
         metaResponse(undecoratedPayload()),
-      // Missing handler for /api/graph/settings/plain.example/<key> — 404 default.
+      // Missing handler for /api/graph/settings-key/plain.example?key=<key> — 404 default.
     });
     Schema._setFetchOverride(stub);
 
@@ -313,9 +313,9 @@ describe('Schema.read', () => {
 
   it('forwards target_revision in the query string', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
-      '/api/graph/settings/dashboard.coordinator-canvas/default?target_revision=2': {
+      '/api/graph/settings-key/dashboard.coordinator-canvas?key=default&target_revision=2': {
         ok: true,
         status: 200,
         json: async () => ({ payload: { question: 'q' } }),
@@ -330,9 +330,9 @@ describe('Schema.read', () => {
 
   it('forwards opts.headers to the underlying fetch', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
-      '/api/graph/settings/dashboard.coordinator-canvas/default': {
+      '/api/graph/settings-key/dashboard.coordinator-canvas?key=default': {
         ok: true,
         status: 200,
         json: async () => ({ payload: { question: 'q' } }),
@@ -344,7 +344,7 @@ describe('Schema.read', () => {
     await proxy.read('default', { headers: { 'X-Graph-Org': 'anchore' } });
 
     const readCall = stub.calls.find(c =>
-      c.path === '/api/graph/settings/dashboard.coordinator-canvas/default'
+      c.path === '/api/graph/settings-key/dashboard.coordinator-canvas?key=default'
     );
     assert.ok(readCall, 'read fetch should have been called');
     assert.deepEqual(readCall.opts.headers, { 'X-Graph-Org': 'anchore' });
@@ -352,9 +352,9 @@ describe('Schema.read', () => {
 
   it('omits the headers key from fetch opts when opts.headers is absent', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
-      '/api/graph/settings/dashboard.coordinator-canvas/default': {
+      '/api/graph/settings-key/dashboard.coordinator-canvas?key=default': {
         ok: true,
         status: 200,
         json: async () => ({ payload: { question: 'q' } }),
@@ -366,7 +366,7 @@ describe('Schema.read', () => {
     await proxy.read('default');
 
     const readCall = stub.calls.find(c =>
-      c.path === '/api/graph/settings/dashboard.coordinator-canvas/default'
+      c.path === '/api/graph/settings-key/dashboard.coordinator-canvas?key=default'
     );
     assert.ok(readCall, 'read fetch should have been called');
     assert.equal(Object.prototype.hasOwnProperty.call(readCall.opts, 'headers'), false);
@@ -376,7 +376,7 @@ describe('Schema.read', () => {
 describe('Schema.all', () => {
   it('issues GET against /api/graph/settings/<set_id> and unwraps members', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
       '/api/graph/settings/dashboard.coordinator-canvas': {
         ok: true,
@@ -393,7 +393,7 @@ describe('Schema.all', () => {
 
   it('returns empty array when members are missing or response not OK', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/plain.example%231':
+      '/api/graph/settings-key/autonomy.schema?key=plain.example%231':
         metaResponse(undecoratedPayload()),
       '/api/graph/settings/plain.example': {
         ok: true,
@@ -410,7 +410,7 @@ describe('Schema.all', () => {
 
   it('forwards opts.headers to the underlying fetch (cross-org passthrough)', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
       '/api/graph/settings/dashboard.coordinator-canvas': {
         ok: true,
@@ -433,7 +433,7 @@ describe('Schema.all', () => {
 
   it('omits the headers key from fetch opts when opts.headers is absent', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
       '/api/graph/settings/dashboard.coordinator-canvas': {
         ok: true,
@@ -461,7 +461,7 @@ describe('Schema.write', () => {
   it('POSTs to /api/graph/setting with set_id, schema_revision, key, payload', async () => {
     let captured = null;
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
       '/api/graph/setting': (path, opts) => {
         captured = { path: path, opts: opts };
@@ -487,7 +487,7 @@ describe('Schema.write', () => {
 
   it('rejects on missing key', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -501,7 +501,7 @@ describe('Schema.write', () => {
 
   it('throws when the server rejects the write', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
       '/api/graph/setting': {
         ok: false, status: 400,
@@ -524,7 +524,7 @@ describe('Schema.write', () => {
 describe('Schema.onChange', () => {
   it('returns a no-op unsubscriber when window.dashboardEvents is missing', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/plain.example%231':
+      '/api/graph/settings-key/autonomy.schema?key=plain.example%231':
         metaResponse(undecoratedPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -537,7 +537,7 @@ describe('Schema.onChange', () => {
 
   it('returns a no-op unsubscriber when callback is not a function', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/plain.example%231':
+      '/api/graph/settings-key/autonomy.schema?key=plain.example%231':
         metaResponse(undecoratedPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -553,7 +553,7 @@ describe('Schema.onChange', () => {
 describe('Schema._registerExtension', () => {
   it('invokes registered extensions with (proxy, payload) at construction', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-canvas%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-canvas%231':
         metaResponse(nonVariantPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -573,7 +573,7 @@ describe('Schema._registerExtension', () => {
 
   it('multiple extensions stack in registration order', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/plain.example%231':
+      '/api/graph/settings-key/autonomy.schema?key=plain.example%231':
         metaResponse(undecoratedPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -590,7 +590,7 @@ describe('Schema._registerExtension', () => {
 
   it('does not break the proxy when an extension throws', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/plain.example%231':
+      '/api/graph/settings-key/autonomy.schema?key=plain.example%231':
         metaResponse(undecoratedPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -611,9 +611,9 @@ describe('Schema._registerExtension', () => {
 
   it('extensions read the variants tree to know whether the schema has variants', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/dashboard.coordinator-decision%231':
+      '/api/graph/settings-key/autonomy.schema?key=dashboard.coordinator-decision%231':
         metaResponse(variantPayload()),
-      '/api/graph/settings/autonomy.schema/plain.example%231':
+      '/api/graph/settings-key/autonomy.schema?key=plain.example%231':
         metaResponse(undecoratedPayload()),
     });
     Schema._setFetchOverride(stub);
@@ -646,7 +646,7 @@ describe('Schema.of — error handling', () => {
 
   it('throws when the response is empty or malformed', async () => {
     const stub = makeFetchStub({
-      '/api/graph/settings/autonomy.schema/empty%231': {
+      '/api/graph/settings-key/autonomy.schema?key=empty%231': {
         ok: true, status: 200, json: async () => ({}),
       },
     });

@@ -32,8 +32,10 @@ OTHER = {"id": "r3", "set_id": "autonomy.workspace", "key": "dev", "payload": {"
 def _settings_routes():
     from tools.dashboard import server
 
-    wanted = ("/api/graph/settings/{set_id}", "/api/graph/settings/{set_id}/{key}",
-              "/api/graph/settings/{set_id}/{key}/chain", "/api/graph/setting",
+    wanted = ("/api/graph/settings/{set_id}", "/api/graph/settings/{set_id}/{key:path}",
+              "/api/graph/settings/{set_id}/{key:path}/chain",
+              "/api/graph/settings-key/{set_id}", "/api/graph/settings-key/{set_id}/chain",
+              "/api/graph/setting",
               "/api/graph/setting/{id}", "/api/graph/setting/{id}/override")
     return [r for r in server.routes if getattr(r, "path", None) in wanted]
 
@@ -83,6 +85,8 @@ def test_no_caller_reads_a_vaulted_payload_on_any_settings_route(client, princip
         client.get(f"/api/graph/settings/{SET}/claude:O1"),
         client.get(f"/api/graph/settings/{SET}/claude:O1/chain"),
         client.get("/api/graph/setting/r1"),
+        client.get(f"/api/graph/settings-key/{SET}", params={"key": "claude:O1"}),
+        client.get(f"/api/graph/settings-key/{SET}/chain", params={"key": "claude:O1"}),
     ]
     for reply in replies:
         assert reply.status_code == 200, reply.text
@@ -90,6 +94,7 @@ def test_no_caller_reads_a_vaulted_payload_on_any_settings_route(client, princip
     [row] = replies[0].json()["members"]
     assert row["payload"] is None and row["key"] == "claude:O1"     # metadata stays
     assert replies[1].json()["payload"] is None
+    assert replies[4].json()["payload"] is None
     [public] = client.get(f"/api/graph/settings/{PUBLIC}").json()["members"]
     assert public["payload"]["alias"] == "team"     # naming parts are public
     # Other sets are untouched.

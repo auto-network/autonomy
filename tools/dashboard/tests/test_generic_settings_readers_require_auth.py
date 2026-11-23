@@ -34,6 +34,8 @@ GENERIC_READERS = [
     ("list", "/api/graph/settings/autonomy.commit.signing-key"),
     ("get_by_key", "/api/graph/settings/autonomy.commit.signing-key/default"),
     ("chain", "/api/graph/settings/autonomy.commit.signing-key/default/chain"),
+    ("get_by_key_query", "/api/graph/settings-key/autonomy.commit.signing-key?key=default"),
+    ("chain_query", "/api/graph/settings-key/autonomy.commit.signing-key/chain?key=default"),
     ("diag_stats", "/api/diag/settings"),
     ("diag_sets", "/api/diag/settings/sets"),
     ("diag_set_detail", "/api/diag/settings/sets/autonomy.commit.signing-key"),

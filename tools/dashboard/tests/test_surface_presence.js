@@ -20,8 +20,8 @@ const { OperatorActivity } = Presence;
 
 // ── Test fixtures ──────────────────────────────────────────────
 
-const SURFACE_PRESENCE_KEY = 'autonomy.schema/dashboard.surface.presence%231';
-const SURFACE_PING_KEY = 'autonomy.schema/dashboard.surface.ping%231';
+const SURFACE_PRESENCE_KEY = 'autonomy.schema?key=dashboard.surface.presence%231';
+const SURFACE_PING_KEY = 'autonomy.schema?key=dashboard.surface.ping%231';
 
 function presenceMetaPayload() {
   return {
@@ -95,8 +95,8 @@ function makeFetchStub(routes) {
 
 function defaultSchemaRoutes(extras) {
   const routes = {
-    ['/api/graph/settings/' + SURFACE_PRESENCE_KEY]: metaResponse(presenceMetaPayload()),
-    ['/api/graph/settings/' + SURFACE_PING_KEY]: metaResponse(pingMetaPayload()),
+    ['/api/graph/settings-key/' + SURFACE_PRESENCE_KEY]: metaResponse(presenceMetaPayload()),
+    ['/api/graph/settings-key/' + SURFACE_PING_KEY]: metaResponse(pingMetaPayload()),
   };
   if (extras) Object.assign(routes, extras);
   return routes;

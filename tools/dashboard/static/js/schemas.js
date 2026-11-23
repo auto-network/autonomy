@@ -60,10 +60,12 @@
       throw new TypeError('Schema.read requires a string key');
     }
     opts = opts || {};
-    var url = '/api/graph/settings/' + encodeURIComponent(this.set_id)
-            + '/' + encodeURIComponent(key);
+    // The key is a query parameter, never a path segment: a key may hold
+    // any character, and a decoded '/' in the path would split it.
+    var url = '/api/graph/settings-key/' + encodeURIComponent(this.set_id)
+            + '?key=' + encodeURIComponent(key);
     if (opts.target_revision) {
-      url += '?target_revision=' + encodeURIComponent(opts.target_revision);
+      url += '&target_revision=' + encodeURIComponent(opts.target_revision);
     }
     var fetchOpts = { credentials: 'same-origin' };
     if (opts.headers) fetchOpts.headers = opts.headers;
@@ -175,9 +177,9 @@
 
   async function _fetchSchemaPayload(setId, revision) {
     var key = setId + '#' + revision;
-    var url = '/api/graph/settings/'
+    var url = '/api/graph/settings-key/'
             + encodeURIComponent('autonomy.schema')
-            + '/'
+            + '?key='
             + encodeURIComponent(key);
     var res = await _fetch(url, { credentials: 'same-origin' });
     if (!res.ok) {
