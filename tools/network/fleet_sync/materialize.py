@@ -923,7 +923,11 @@ def _organization_write_verdict(conn: sqlite3.Connection, row: dict[str, object]
     reason = organization_write_refused(
         fold, set_id=str(row["set_id"]), schema_revision=int(row["schema_revision"]),
         key=str(row["key"]), signer_persona=str(row.get("terminal_persona") or ""),
-        incoming=_stored_payload(row), held=held, fold_at=store_fold_at(conn),
+        incoming=_stored_payload(row), held=held,
+        # Built only when the rule needs a fold at a cited frontier (a
+        # secured-layer generation). Built eagerly, it re-read and re-verified
+        # the whole ledger for every signed row applied (P0 run 5).
+        fold_at=lambda heads: store_fold_at(conn)(heads),
     )
     return None if reason is None else SIGNER_PENDING_PREFIX + reason.removeprefix("signer_")
 
