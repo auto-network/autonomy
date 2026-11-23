@@ -22,6 +22,16 @@ import { sendOp } from '../lib/relaykit-core.js';
 import { makeChannelTransport } from './channel-transport.js';
 import { submitClaim, getClaimStatus } from '../ceremony/claim.js';
 
+const STALE_HEADS_ATTEMPTS = 3;
+
+// A claim refused because the node's heads moved between the context read and
+// the submit; whatever shape the reply takes, the reason names it.
+export function isStaleHeads(reply) {
+  if (!reply) return false;
+  return reply.reason === 'stale-heads'
+    || (reply.status === 'rejected' && String(reply.reason || '').includes('stale-heads'));
+}
+
 const DEFAULT_POLL_MS = 2000;
 // The ledger closures a returning member may continue past: the invitation
 // is used up, which is exactly what their own admitted claim did to it.
@@ -226,24 +236,48 @@ export class JoinSession {
     // stages it and an approver admits it with an admission event carrying
     // the signed claim unchanged; the server refuses to replace a staged row
     // that already holds approvals, so a repeat accept cannot erase them.
-    const minted = await this.runCeremony({
-      context: this.context,
-      inputs: this.inputs,
-      profile: claimProfile(this.joiningProfile),
-      passphrase,
-    });
-    this.claimKey = minted.claimKey;
-    this.personaPub = minted.personaPub;
-    this.bootstrapProof = minted.bootstrapProof || null;
-    this.kemPrivateKey = minted.kemPrivateKey || null;
-    this.kemCredential = minted.kemCredential || null;
+    // The claim names the organization node's heads as its parents, and the
+    // node refuses it ("stale-heads") if any ledger event lands between the
+    // context read and the submit -- sync applies co-members' events at any
+    // moment (P0 run 14). A refused claim is not staged, so re-read the
+    // context and mint again over the fresh heads (3 attempts).
     let reply;
-    try {
-      reply = await submitClaim({ context: this.context, event: minted.event });
-    } catch (_) {
-      return { state: 'link-lost', reason: 'submit-failed' };
+    for (let attempt = 1; attempt <= STALE_HEADS_ATTEMPTS; attempt += 1) {
+      const minted = await this.runCeremony({
+        context: this.context,
+        inputs: this.inputs,
+        profile: claimProfile(this.joiningProfile),
+        passphrase,
+      });
+      this.claimKey = minted.claimKey;
+      this.personaPub = minted.personaPub;
+      this.bootstrapProof = minted.bootstrapProof || null;
+      this.kemPrivateKey = minted.kemPrivateKey || null;
+      this.kemCredential = minted.kemCredential || null;
+      try {
+        reply = await submitClaim({ context: this.context, event: minted.event });
+      } catch (_) {
+        return { state: 'link-lost', reason: 'submit-failed' };
+      }
+      if (!isStaleHeads(reply) || attempt === STALE_HEADS_ATTEMPTS) break;
+      const fresh = await this._refreshHeads();
+      if (!fresh) break;
     }
     return this._fromLedger(reply);
+  }
+
+  // Re-read the join context's heads over the same channel (after a
+  // stale-heads refusal). Returns false when the read fails.
+  async _refreshHeads() {
+    let reply;
+    try {
+      reply = await sendOp(this.channel, { v: 1, op: 'context' });
+    } catch (_) {
+      return false;
+    }
+    if (!reply || reply.status !== 'ok') return false;
+    this.context = { ...this.context, heads: reply.heads, maxHlc: reply.max_hlc };
+    return true;
   }
 
   // Rung 2', for a member whose claim already went in: re-derive the persona

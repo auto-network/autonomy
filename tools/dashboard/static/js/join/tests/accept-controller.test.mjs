@@ -449,3 +449,42 @@ for (const reason of ['invite-expired', 'invite-not-found']) {
   s.transport = {};
   await assert.rejects(() => s.resume(), /identity ceremony is not enabled/);
 }
+
+// A stale-heads refusal of the claim is retried: the context is re-read over
+// the same channel and the claim minted again over the fresh heads (P0 run 14:
+// a co-member's events landed between the context read and the submit).
+{
+  const FRESH = ['3'.repeat(64)];
+  const ch = new ScriptedChannel((req, n) => {
+    if (req.op === 'context') return okContext(n === 1 ? {} : { heads: FRESH });
+    if (req.op === 'submit') {
+      return n === 1 ? { v: 1, status: 'rejected', reason: 'stale-heads' } : { v: 1, status: 'admitted' };
+    }
+    return {};
+  });
+  const mintedOver = [];
+  const ceremony = async ({ context, inputs }) => {
+    mintedOver.push(context.heads);
+    return { event: { parents: context.heads, kind: 'member.claim', payload: { invite_ref: inputs.inviteRef } },
+             personaPub: PERSONA, claimKey: CLAIMKEY };
+  };
+  const s = new JoinSession({ inputs: INPUTS, openChannel: async () => ch, runCeremony: ceremony });
+  assert.equal((await s.connect()).state, 'org');
+  const r = await s.accept('pw');
+  assert.equal(r.state, 'admitted');
+  assert.deepEqual(mintedOver, [HEADS, FRESH]);
+  assert.equal(ch.calls.submit, 2);
+  assert.equal(ch.calls.context, 2);
+}
+
+// Any other refusal is returned as it is, with no second claim.
+{
+  const ch = new ScriptedChannel((req) => (req.op === 'context' ? okContext()
+    : req.op === 'submit' ? { v: 1, status: 'rejected', reason: 'invite-exhausted' } : {}));
+  const s = new JoinSession({ inputs: INPUTS, openChannel: async () => ch,
+    runCeremony: async ({ context }) => ({ event: { parents: context.heads }, personaPub: PERSONA, claimKey: CLAIMKEY }) });
+  await s.connect();
+  const r = await s.accept('pw');
+  assert.notEqual(r.state, 'admitted');
+  assert.equal(ch.calls.submit, 1);
+}
