@@ -2,8 +2,10 @@
 machine by persona certificate, and decides membership from THIS node's own
 fold of its organization ledger (``ledger_members``): no membership
 checkpoint or proof rider is involved. Admission is mutual; every refusal is
-typed; a removal folded into the ledger refuses the removed member's next
-message (close 4417); a node holding no ledger refuses everyone.
+typed. Membership is checked once per connection, at the hello: a removal
+folded into the ledger refuses the removed member's next hello, and an open
+connection is not checked again (operator decision 2, 2026-11-23). A node
+holding no ledger refuses everyone at the hello.
 """
 
 from __future__ import annotations
@@ -123,10 +125,10 @@ def test_a_persona_not_in_the_ledger_is_refused_at_the_hello(org):
     assert alice.auth.admitted(bob.machine.public_hex) is None
 
 
-def test_removing_a_persona_from_the_ledger_refuses_its_next_message(org):
-    """Removal folded into the ledger refuses the removed member's next
-    authorize with MembershipStaleError (4417) and its next hello alike;
-    every other admitted peer is unaffected."""
+def test_removing_a_persona_from_the_ledger_refuses_its_next_hello_not_its_open_connection(org):
+    """A removal folded into the ledger refuses the removed member's next
+    hello with MembershipStaleError; on a connection admitted before the
+    removal, authorize still passes (membership is the hello's)."""
     members = list(org.member_pubs())
     carol = KeyPair.generate()
     members.append(carol.public_hex)
@@ -138,35 +140,47 @@ def test_removing_a_persona_from_the_ledger_refuses_its_next_message(org):
     bob.auth.authorize(alice.machine.public_hex)
 
     bob.ledger.discard(org.founder.public_hex)
-    with pytest.raises(MembershipStaleError, match="not a member") as caught:
-        bob.auth.authorize(alice.machine.public_hex)
-    assert caught.value.close_code == CLOSE_MEMBERSHIP_STALE == 4417
+    bob.auth.authorize(alice.machine.public_hex)
     bob.auth.authorize(carol_node.machine.public_hex)
     fresh_alice = Node(org.founder, members)
-    with pytest.raises(MembershipStaleError):
+    with pytest.raises(MembershipStaleError, match="not a member"):
         _handshake(fresh_alice, bob)
+    assert bob.auth.admitted(fresh_alice.machine.public_hex) is None
 
 
-def test_a_node_with_no_ledger_refuses_with_a_handshake_error(org):
-    """Nothing to decide membership from: a typed HandshakeError that is not
-    the membership-stale close, at the hello and at authorize."""
+def test_a_node_with_no_ledger_refuses_at_the_hello_with_a_handshake_error(org):
+    """Nothing to decide membership from: a typed HandshakeError naming "no
+    ledger", not the not-a-member refusal; a member list that cannot be
+    read at all is refused the same way and nothing else is raised."""
     members = list(org.member_pubs())
     alice = Node(org.founder, members)
     bob = Node(org.personas["bob"], None)
-    with pytest.raises(HandshakeError, match="holds no ledger") as caught:
+    with pytest.raises(HandshakeError, match="no ledger") as caught:
         _handshake(alice, bob)
     assert not isinstance(caught.value, MembershipStaleError)
     assert bob.auth.admitted(alice.machine.public_hex) is None
     assert bob.auth.is_member(org.founder.public_hex) is None
     assert bob.auth.hello_state()["ledger_members"] is None
 
-    # Admitted while it held a ledger, then the ledger is gone.
+    def unreadable():
+        raise RuntimeError("the ledger cannot be loaded")
+
+    bob.auth._ledger_members = unreadable
+    with pytest.raises(HandshakeError, match="no ledger") as caught:
+        _handshake(alice, bob)
+    assert not isinstance(caught.value, MembershipStaleError)
+    assert bob.auth.is_member(org.founder.public_hex) is None
+    assert bob.auth.admitted_addresses() == {}
+
+    # Admitted while it held a ledger; the ledger going away does not touch
+    # the open connection, only the next hello.
+    bob.auth._ledger_members = lambda: bob.ledger
     bob.ledger = set(members)
     _handshake(alice, bob)
     bob.ledger = None
-    with pytest.raises(HandshakeError, match="holds no ledger") as caught:
-        bob.auth.authorize(alice.machine.public_hex)
-    assert not isinstance(caught.value, MembershipStaleError)
+    bob.auth.authorize(alice.machine.public_hex)
+    with pytest.raises(HandshakeError, match="no ledger"):
+        _handshake(Node(org.founder, members), bob)
 
 
 def test_refusals_are_typed_and_name_the_check(org):
@@ -218,7 +232,7 @@ def test_refusals_are_typed_and_name_the_check(org):
     assert bob.auth.admitted(alice.machine.public_hex) is None
 
 
-def test_a_replayed_client_hello_is_refused_and_removal_is_typed() -> None:
+def test_a_replayed_client_hello_is_refused_and_removal_is_typed_at_the_hello() -> None:
     pa, pb = KeyPair.generate(), KeyPair.generate()
     members = [pa.public_hex, pb.public_hex]
     a, b = Node(pa, members), Node(pb, members)
@@ -235,12 +249,10 @@ def test_a_replayed_client_hello_is_refused_and_removal_is_typed() -> None:
     # A member joining A's ledger changes nothing for b.
     a.ledger.add(KeyPair.generate().public_hex)
     a.auth.authorize(b.machine.public_hex)
-    # b removed from A's ledger: the typed close, code 4417, on the next
-    # message and on a new hello alike.
+    # b removed from A's ledger: its open admission stands; a new hello is
+    # refused, typed.
     a.ledger.discard(pb.public_hex)
-    with pytest.raises(MembershipStaleError) as caught:
-        a.auth.authorize(b.machine.public_hex)
-    assert caught.value.close_code == CLOSE_MEMBERSHIP_STALE == 4417
+    a.auth.authorize(b.machine.public_hex)
     with pytest.raises(MembershipStaleError):
         _priv, gone = b.auth.build_client_hello("s4")
         a.auth.accept_client(gone, session="s4")

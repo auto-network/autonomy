@@ -164,6 +164,36 @@ class TestAuthorize:
         finally:
             store.close()
 
+    def test_an_unchanged_ledger_is_answered_without_opening_the_store(self, monkeypatch):
+        """The current fold is keyed by the ledger depth: repeated calls on
+        an unchanged ledger open no LedgerStore; a ledger write (by any
+        connection) is seen at the next call."""
+        from tools.network.ledger import store as store_mod
+
+        store, root, result = _found("acme")
+        try:
+            founder = result.founder_persona_pub
+            assert authorize("acme", founder, "link:publish") is True
+            opens = []
+            real_init = store_mod.LedgerStore.__init__
+
+            def counting(self_, *args, **kwargs):
+                opens.append(1)
+                return real_init(self_, *args, **kwargs)
+
+            monkeypatch.setattr(store_mod.LedgerStore, "__init__", counting)
+            for _ in range(50):
+                assert authorize("acme", founder, "link:publish") is True
+                assert org_authority.is_host("acme", founder) is False
+            assert opens == []
+            store.append(make_event(
+                root, {"type": "role.revoke", "persona": founder, "role": "owner"},
+                list(store.heads()), HLC(T0 + 1_000)))
+            assert authorize("acme", founder, "link:publish") is False
+            assert len(opens) == 1
+        finally:
+            store.close()
+
 
 def _role(store, root, name, scope_set, persona, at):
     define_id = store.append(make_event(

@@ -18,16 +18,20 @@ admitted by the ORG HELLO defined here instead:
 - ``sig`` is the machine key's signature over the domain-separated payload.
 
 Membership is decided from THIS node's own organization ledger: the peer's
-persona must be in the member list of this node's fold of its whole ledger.
-A dashboard holds the ledger and the fold that decides membership; no
-membership checkpoint is consulted here. Checkpoints exist for the
-registry, which holds no ledger (operator, 2026-11-23: "the dashboard
-should be using the ledger to verify membership").
+persona must be in the member list of this node's fold of its complete
+ledger (``org_member_channel.member_list``). No membership checkpoint is
+consulted here; checkpoints exist for the registry, which holds no ledger
+(operator, 2026-11-23: "the dashboard should be using the ledger to verify
+membership").
 
-- Admission (each hello) and authorization (each served message) ask the
-  same question of the same fold, so a removal folded into this node's
-  ledger refuses that member's next message, and a member this node's
-  ledger does not yet show is refused until the event arrives by sync.
+- Membership is checked once per connection, at the hello (operator
+  decision 2, 2026-11-23). After the hello, ``authorize`` checks only that
+  the machine was admitted: a member removed while connected keeps that
+  connection until it closes and is refused at its next hello. Nothing
+  after the hello reads the ledger.
+- A hello is refused "not a member" when the peer's persona is not in the
+  list, and "no ledger" when this node holds none for the organization.
+  Nothing raises out of the hello other than a typed HandshakeError.
 - Admission is mutual: the server answers with the same fields for its own
   persona plus ``client_machine_pub``. Every check fails with a typed
   HandshakeError naming the check.
@@ -179,8 +183,9 @@ REFUSAL_UNEXPECTED_MACHINE = "peer-server-unexpected-machine"
 
 class MembershipStaleError(HandshakeError):
     """The peer's persona is not a member in this node's own fold of its
-    ledger: the connection closes with CLOSE_MEMBERSHIP_STALE. This is how
-    a removal, once folded here, takes effect."""
+    ledger: the hello is refused (close code CLOSE_MEMBERSHIP_STALE where a
+    transport closes on it). This is how a removal, once folded here, takes
+    effect: at the removed member's next hello."""
 
     close_code = CLOSE_MEMBERSHIP_STALE
 
@@ -203,9 +208,10 @@ class OrgFleetAuthenticator:
     ledger.
 
     ``ledger_members()`` returns the member persona keys of this node's
-    fold of its whole organization ledger, or None when this node holds no
-    ledger for the organization (then every peer is refused: there is
-    nothing to decide membership from).
+    fold of its complete organization ledger, or None when this node holds
+    no ledger for the organization (then every peer is refused at the
+    hello: there is nothing to decide membership from). It is consulted at
+    the hello and in discovery only, never per served message.
     """
 
     def __init__(
@@ -269,10 +275,12 @@ class OrgFleetAuthenticator:
         return persona_pub
 
     def _require_current_member(self, persona_pub: str, what: str) -> None:
+        """The hello's membership check (never called after the hello)."""
         member = self.is_member(persona_pub)
         if member is None:
             raise HandshakeError(
-                f"{what}: this node holds no ledger for the organization to decide membership from")
+                f"{what}: no ledger: this node holds no ledger for the organization "
+                "to decide membership from")
         if member is False:
             raise MembershipStaleError(
                 f"{what} persona is not a member in this node's ledger")
@@ -332,10 +340,7 @@ class OrgFleetAuthenticator:
                     completed is None or refused["at"] >= completed["at"]
                 ),
             }
-        try:
-            members = self._ledger_members()
-        except Exception:
-            members = None
+        members = self.members()
         return {
             "ledger_members": None if members is None else len(set(members)),
             "peers": peers,
@@ -444,39 +449,62 @@ class OrgFleetAuthenticator:
             server_eph=data["eph_pub"],
         )
 
-    # -- per-message authorization and membership -------------------------
+    # -- membership (the hello and discovery) and per-message authorization --
+
+    def members(self) -> frozenset[str] | None:
+        """This node's member list for the organization, or None when it
+        holds no ledger, or the ledger cannot be read (logged). Never
+        raises: a hello or a discovery round treats None as "cannot tell"."""
+        import logging
+
+        try:
+            members = self._ledger_members()
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "org %s: member list unavailable: %s: %s",
+                self.org[:12], type(exc).__name__, exc)
+            return None
+        return None if members is None else frozenset(members)
+
+    async def refresh_members(self) -> None:
+        """Bring the member list up to date on a worker thread, so the hello
+        that follows on the event loop finds it current (a rebuild after a
+        ledger write never runs on the loop). Never raises."""
+        import asyncio
+
+        await asyncio.to_thread(self.members)
 
     def is_member(self, persona_pub: str) -> bool | None:
         """Whether *persona_pub* is a member in this node's own fold of its
-        organization ledger; None when this node holds no ledger for it."""
-        members = self._ledger_members()
+        organization ledger; None when this node holds no (readable) ledger
+        for it. Never raises."""
+        members = self.members()
         if members is None:
             return None
-        return persona_pub in set(members)
+        return persona_pub in members
 
     def admitted(self, machine_pub: str) -> AdmittedPeer | None:
         return self._admitted.get(machine_pub)
 
     def authorize(self, machine_pub: str) -> None:
-        """Called per served message: the peer must be admitted and its
-        persona must still be a member in this node's own ledger fold. A
-        removal folded into this node's ledger refuses that member's next
-        message (MembershipStaleError, close 4417)."""
-        peer = self._admitted.get(machine_pub)
-        if peer is None:
+        """Called per served message and per received frame (the same call
+        sites dispatch to the personal fleet's roster check): the peer must
+        have been admitted by a hello on this endpoint. Membership was
+        decided at that hello; nothing here reads the ledger (operator
+        decision 2, 2026-11-23)."""
+        if machine_pub not in self._admitted:
             raise HandshakeError("machine is not admitted to this organization's scope")
-        self._require_current_member(peer.persona_pub, "admitted peer's")
 
     def admitted_addresses(self) -> dict[str, tuple[str, ...]]:
         """machine_pub -> addresses for every admitted peer that introduced
-        any and is still a member in this node's own ledger fold."""
+        any and whose persona is in this node's member list (every such
+        peer while the list cannot be read: the next hello decides)."""
+        members = self.members()
         out: dict[str, tuple[str, ...]] = {}
         for peer in self._admitted.copy().values():
             if not peer.addresses:
                 continue
-            try:
-                self.authorize(peer.machine_pub)
-            except HandshakeError:
+            if members is not None and peer.persona_pub not in members:
                 continue
             out[peer.machine_pub] = peer.addresses
         return out

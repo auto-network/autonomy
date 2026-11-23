@@ -11,13 +11,16 @@ Settings checkpoint cache and the organization's LedgerStore by slug,
 and checkpoint records its join left on its disk). It imports nothing of the
 dashboard or the graph, so a host service can load it.
 
-The organization hello decides membership from the node's own ledger
-fold (:func:`ledger_members`); the checkpoint helpers here remain for the
-registry-facing proof riders and host-side readers.
+The organization hello and discovery decide membership from the node's
+own ledger (:func:`member_list`); the checkpoint helpers here remain for
+the registry-facing proof riders and host-side readers.
 """
 
 from __future__ import annotations
 
+import os
+import sqlite3
+import threading
 from typing import Any, Callable, Protocol
 
 from tools.network.ledger import membership_commitment as mc
@@ -29,6 +32,8 @@ class MembershipSource(Protocol):
 
     #: Distinguishes sources in the memo of own-fold candidates.
     key: str
+    #: The database file holding the organization's ledger event rows.
+    ledger_path: str
 
     def history(self) -> dict[int, dict]:
         """Every retained adopted checkpoint record, by seq."""
@@ -142,48 +147,84 @@ def claim_id_at(source: MembershipSource, record: dict | None, persona_pub: str)
     return None
 
 
-def ledger_members(source: MembershipSource,
-                   version: Callable[[], Any] | None = None) -> Callable[[], tuple[str, ...] | None]:
-    """The member persona keys of this node's fold of its WHOLE organization
-    ledger, as OrgFleetAuthenticator's ``ledger_members`` callable: what the
-    organization hello decides membership from (operator, 2026-11-23: the
-    dashboard uses the ledger to verify membership).
+#: database path -> (ledger depth read before the events, member list).
+#: One entry per organization database in this process; never holds an
+#: empty "no ledger" answer.
+_member_lists: dict[str, tuple[tuple, frozenset]] = {}
+_member_lists_lock = threading.Lock()
 
-    *version*, when given, returns a value that changes whenever the
-    ledger's store changes; the fold is then recomputed only on a change,
-    so the per-message check does not reload the ledger. Without it every
-    call folds afresh. None when this node holds no ledger for the
-    organization."""
-    cache: dict[str, Any] = {}
 
-    def members() -> tuple[str, ...] | None:
-        stamp = version() if version is not None else None
-        if stamp is not None and cache.get("stamp") == stamp:
-            return cache["members"]
-        try:
-            state = _fold_current(source)
-        except FileNotFoundError:
+def member_list(path) -> frozenset | None:
+    """The member list of the organization database at *path*: the current
+    persona keys of the members in this node's fold of its complete ledger
+    (orphaned events set aside, ``ledger.store.ledger_from_wires``). What the
+    organization hello and discovery decide membership from (operator,
+    2026-11-23).
+
+    Cached per process under the path together with the ledger depth
+    (``settingskit.authority.ledger_depth``: event-row count and newest
+    rowid), read BEFORE the events: each call reads the depth (one query)
+    and returns the cached list when it is unchanged, else rebuilds. A
+    write that lands during a rebuild changes the depth, so the next call
+    rebuilds again. Callers on an event loop call it through
+    :func:`member_list_async` so a rebuild runs on a worker thread.
+
+    None when this node holds no ledger there (no file, no event rows, or
+    no genesis); that answer is never cached. A ledger that cannot be
+    loaded (a row failing its content address or signature) raises."""
+    from urllib.parse import quote
+
+    from tools.network.ledger import fold
+    from tools.network.ledger.settings_bridge import read_event_wires
+    from tools.network.ledger.store import ledger_from_wires
+    from tools.network.settingskit.authority import ledger_depth
+
+    path = str(path)
+    if not os.path.exists(path):
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{quote(path, safe='/')}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        depth = ledger_depth(conn)
+        if not depth[0]:
             return None
-        result = tuple(mc.member_pubs(state))
-        if stamp is not None:
-            cache["stamp"], cache["members"] = stamp, result
-        return result
-
+        with _member_lists_lock:
+            cached = _member_lists.get(path)
+        if cached is not None and cached[0] == depth:
+            return cached[1]
+        ledger = ledger_from_wires(read_event_wires(conn), where=path)
+    finally:
+        conn.close()
+    if ledger.genesis_id is None:
+        return None
+    members = frozenset(mc.member_pubs(fold(ledger)))
+    with _member_lists_lock:
+        _member_lists[path] = (depth, members)
     return members
 
 
+async def member_list_async(path) -> frozenset | None:
+    """:func:`member_list` on a worker thread, for a caller on an event loop."""
+    import asyncio
+
+    return await asyncio.to_thread(member_list, path)
+
+
 def authenticator(machine_key, persona_cert, source: MembershipSource, *,
-                  advertised_addresses: Callable[[], Any] | None = None,
-                  version: Callable[[], Any] | None = None):
+                  advertised_addresses: Callable[[], Any] | None = None):
     """The organization hello's authenticator for a member holding
     *machine_key* (its serving key) and *persona_cert* (its fleet:sync
-    certificate over that key), deciding membership from *source*'s ledger."""
+    certificate over that key), deciding membership from the member list of
+    *source*'s ledger database (:func:`member_list`)."""
     from tools.network.fleet_org_channel import OrgFleetAuthenticator
 
+    path = str(source.ledger_path)
     return OrgFleetAuthenticator(
         machine_key, org=str(persona_cert.org), persona_cert=persona_cert,
         advertised_addresses=advertised_addresses,
-        ledger_members=ledger_members(source, version))
+        ledger_members=lambda: member_list(path))
 
 
 # -- a process that serves organization members only ---------------------------

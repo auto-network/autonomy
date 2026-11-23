@@ -15,7 +15,9 @@ must surface ``GenesisError`` as "ledger not founded", never as a
 permission denial. Folds carry no ``now``, so authority is a pure function of
 the head set and the head-keyed cache stays sound: a head advance
 changes the key and recomputes; pinning ``at_head`` reproduces a past
-decision exactly.
+decision exactly. The current fold is cached under the ledger depth, read
+before the store is opened, so an unchanged ledger is answered from memory
+with no store open.
 """
 
 from __future__ import annotations
@@ -24,28 +26,70 @@ from typing import Dict, Optional, Tuple
 
 from tools.network.ledger import LedgerStore, org_ledger_db_path, set_covers
 
-#: (org, head_key) -> FoldState. One entry per org — the most recent
-#: head wins; a miss evicts the org's older entries.
+#: (org, key) -> FoldState. One entry per org -- the most recent wins; a
+#: miss evicts the org's older entries. The key of the current fold is the
+#: ledger depth (settingskit.authority.ledger_depth, read before the store
+#: is opened), so a hit opens no LedgerStore; a pinned head set is keyed by
+#: the heads themselves.
 _fold_cache: Dict[Tuple[str, tuple], object] = {}
 
 
-def _fold_at(org: str, at_head) -> object:
-    store = LedgerStore(org_ledger_db_path(org))
+def _depth(path) -> Optional[tuple]:
+    """The ledger depth of the database at *path*, or None when it cannot
+    be read (no file): the caller then opens the store, which fails closed
+    exactly as before."""
+    import sqlite3
+    from pathlib import Path
+    from urllib.parse import quote
+
+    from tools.network.settingskit.authority import ledger_depth
+
+    if not Path(path).exists():
+        return None
     try:
-        if at_head is not None:
-            head_key = tuple(sorted(set(at_head)))
-        else:
-            head_key = tuple(store.heads())
-        cached = _fold_cache.get((org, head_key))
+        conn = sqlite3.connect(f"file:{quote(str(path), safe='/')}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        return ledger_depth(conn)
+    finally:
+        conn.close()
+
+
+def _remember(org: str, key: tuple, state) -> None:
+    for old in [k for k in _fold_cache if k[0] == org]:
+        del _fold_cache[old]
+    _fold_cache[(org, key)] = state
+
+
+def _fold_at(org: str, at_head) -> object:
+    path = org_ledger_db_path(org)
+    if at_head is not None:
+        key = ("heads",) + tuple(sorted(set(at_head)))
+        cached = _fold_cache.get((org, key))
         if cached is not None:
             return cached
-        state = store.fold(heads=list(head_key))
-        for key in [k for k in _fold_cache if k[0] == org]:
-            del _fold_cache[key]
-        _fold_cache[(org, head_key)] = state
+        store = LedgerStore(path)
+        try:
+            state = store.fold(heads=list(key[1:]))
+        finally:
+            store.close()
+        _remember(org, key, state)
         return state
+    depth = _depth(path)
+    key = ("depth", str(path), depth)
+    if depth is not None:
+        cached = _fold_cache.get((org, key))
+        if cached is not None:
+            return cached
+    store = LedgerStore(path)
+    try:
+        state = store.fold()
     finally:
         store.close()
+    if depth is not None and depth[0]:
+        _remember(org, key, state)
+    return state
 
 
 def authorize(org: str, persona_pub: str, required_scope: str, at_head=None) -> bool:

@@ -127,8 +127,9 @@ class OrgScope(Scope):
             raise MemberMessageError(UNARMED, "this process is not armed")
         channel = scheduler._org_channel_for_genesis(admitted_org)
         peer = channel.admitted(client_pub) if channel is not None else None
-        # Membership must be CONFIRMED: is_member answers None when this
-        # node cannot tell (no member list adopted yet), and "cannot tell"
+        # Membership must be CONFIRMED against this node's member list
+        # (org_member_channel.member_list, cached by ledger depth): is_member
+        # answers None when this node holds no ledger, and "cannot tell"
         # never admits a request as a member's (review of 02ed8f96).
         if peer is None or channel.is_member(peer.persona_pub) is not True:
             raise MemberMessageError(NOT_A_MEMBER, "the peer is not a confirmed current member")

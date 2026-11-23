@@ -156,20 +156,19 @@ async def _scenario(root, port, relay_broker):
             machine=node_b.machine.public_hex)
         assert (reply["refusal"], reply["at"]) == (member_message.NO_ORG_CHANNEL, "local")
 
-        # Alice's removal folds into Bob's node's ledger. On the open
-        # connection her next request is refused THERE by the per-message
-        # membership check, and Bob's side closes the connection (4417); a
-        # new connection's org hello is refused by it in place of Bob's hello.
+        # Alice's removal folds into Bob's node's ledger. The connection is
+        # not checked again after its hello (operator decision 2,
+        # 2026-11-23) and stays open; the member-message admission reads
+        # Bob's member list and refuses her request as not a member, and the
+        # broker receives nothing. A new connection's org hello is refused.
         node_b.ledger.discard(alice.public_hex)
         reply = await _request(
             a, runtime_a, op="send", body={}, timeout=5, **to_b)
         assert (reply["ok"], reply["refusal"], reply["at"]) == (
-            False, relay_connector.REFUSAL_PEER_NOT_ADMITTED, "peer"), reply
-        for _ in range(100):
-            if relay_broker.snapshot()["pairs"] == 0:
-                break
-            await asyncio.sleep(0.02)
-        assert relay_broker.snapshot()["pairs"] == 0
+            False, member_message.NOT_A_MEMBER, "peer"), reply
+        assert await broker_b.next(0.1) is None
+        assert relay_broker.snapshot()["pairs"] == 1
+        await _fresh_connections()
         reply = await _request(
             a, runtime_a, op="send", body={}, timeout=5, **to_b)
         assert (reply["ok"], reply["refusal"], reply["at"]) == (

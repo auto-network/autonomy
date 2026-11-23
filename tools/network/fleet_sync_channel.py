@@ -786,6 +786,24 @@ async def wait_bounded_on_wake(awaitable, bound_s: float):
                 await task
 
 
+async def _refresh_org_members(raw, org_channel_for) -> None:
+    """Before an org hello is accepted on the event loop, bring the
+    admitting channel's member list current on a worker thread
+    (OrgFleetAuthenticator.refresh_members). A personal hello, a malformed
+    one, or an organization with no channel here: nothing to do; the hello
+    itself refuses what it must."""
+    if org_channel_for is None:
+        return
+    try:
+        org = hello_org(raw)
+        channel = org_channel_for(org) if org is not None else None
+    except Exception:
+        return
+    refresh = getattr(channel, "refresh_members", None)
+    if refresh is not None:
+        await refresh()
+
+
 async def serve_fleet_transport(
     *, token: str, recv, send, handler, close=None,
     authenticator: FleetAuthenticator,
@@ -796,9 +814,8 @@ async def serve_fleet_transport(
 
     The adapter owns connection lifetime, including failure/cancellation
     cleanup, just as DirectChannelServer does. ``close(code=, reason=)``
-    is the transport's close, used to end an org-admitted connection whose
-    persona left the newest adopted member set with CLOSE_MEMBERSHIP_STALE
-    (4417), the code the registry uses for the same condition.
+    is the transport's close, used to end a connection whose per-message
+    check raised a HandshakeError carrying a close code.
 
     ``ping`` is the transport's ping when the carrier has one (the direct
     listener): every wait for the peer's next request runs under
@@ -807,6 +824,7 @@ async def serve_fleet_transport(
     raw = await wait_alive(recv(), ping=ping)
     if raw is None:
         return
+    await _refresh_org_members(raw, org_channel_for)
     admission = accept_client_hello(
         raw, session=token, authenticator=authenticator,
         org_channel_for=org_channel_for,
@@ -901,6 +919,11 @@ async def authenticate_fleet_transport(
     closes the supplied transport before propagating.
     """
     try:
+        refresh = getattr(authenticator, "refresh_members", None)
+        if refresh is not None:
+            # The org hello's member list, brought current off the event
+            # loop before verify_server consults it on the loop.
+            await refresh()
         private_key, hello = authenticator.build_client_hello(session, peer=expected_machine_pub)
         client_eph = json.loads(hello)["eph_pub"]
         await transport.send(hello)

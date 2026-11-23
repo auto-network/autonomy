@@ -301,7 +301,10 @@ def test_scope_epochs_are_the_org_epoch_only_with_an_org_channel(tmp_path: Path)
     assert org_state_key(ORG) != org_epoch(ORG)
 
 
-def test_a_removal_in_the_ledger_closes_the_removed_member_with_4417(tmp_path: Path) -> None:
+def test_a_removal_in_the_ledger_refuses_the_removed_member_at_its_next_hello(tmp_path: Path) -> None:
+    """Membership is checked once per connection, at the hello (operator
+    decision 2, 2026-11-23): a member removed while connected keeps that
+    connection until it closes, and is refused at its next hello."""
     pa, pb = KeyPair.generate(), KeyPair.generate()
     members = [pa.public_hex, pb.public_hex]
     a = Member(tmp_path, "a", pa, members)
@@ -322,8 +325,8 @@ def test_a_removal_in_the_ledger_closes_the_removed_member_with_4417(tmp_path: P
                 addr, authenticator=b.channel,
                 expected_machine_pub=a.machine.public_hex, session=new_session_id(),
             )
-            # B's removal folds into A's ledger: the next message on the
-            # held connection closes it with 4417.
+            # B's removal folds into A's ledger: the held connection is
+            # still served (it is not checked again after its hello).
             a.remove(pb.public_hex)
             async with held:
                 epoch = org_epoch(ORG)
@@ -332,11 +335,9 @@ def test_a_removal_in_the_ledger_closes_the_removed_member_with_4417(tmp_path: P
                     epoch, compat=store.compatibility_digest(), scope="alpha",
                     watermarks={},
                 ))
-                try:
-                    await asyncio.wait_for(held.recv_message(), timeout=5.0)
-                except Exception:
-                    pass
-                assert held._ws.close_code == 4417, held._ws.close_code
+                first = await asyncio.wait_for(held.recv_message(), timeout=5.0)
+                assert first is not None
+                assert held._ws.close_code is None
             # A fresh hello from B: B is not a member in A's ledger,
             # refused at the hello.
             with pytest.raises(Exception):
@@ -453,3 +454,22 @@ def test_a_peer_that_keeps_failing_goes_to_the_back_of_the_line(tmp_path: Path) 
     assert set(healthy) <= set(pulled), sorted(set(healthy) - set(pulled))
     # A failing peer is tried, but no longer on most rounds.
     assert sum(p in failing for p in pulled) < rounds // 2, pulled
+
+
+def test_a_discovery_round_with_no_member_list_continues(tmp_path: Path) -> None:
+    """Discovery reads the member list; when there is none (no ledger) or it
+    cannot be read, the round neither raises nor drops the hook's peers: the
+    org hello decides on connect."""
+    pa, pb = KeyPair.generate(), KeyPair.generate()
+    a = Member(tmp_path, "a", pa, [pa.public_hex, pb.public_hex])
+    peer = KeyPair.generate().public_hex
+    scheduler = a.scheduler(org_peers=lambda: {"alpha": {peer: ["ws://127.0.0.1:1"]}})
+
+    def unreadable():
+        raise RuntimeError("the ledger cannot be loaded")
+
+    for members in (lambda: None, unreadable):
+        a.channel._ledger_members = members
+        assert a.channel.is_member(pb.public_hex) is None
+        found = scheduler._org_peer_candidates({"alpha": a.channel})
+        assert found == {"alpha": {peer: ("ws://127.0.0.1:1",)}}

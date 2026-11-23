@@ -2,14 +2,13 @@
 comment 30969266-a55): what this machine hands ``OrgFleetAuthenticator``
 for every organization it is a member of, plus first contact.
 
-Per organization, admission on the org hello needs three local facts and
+Per organization, admission on the org hello needs two local facts and
 one credential:
 
 * the persona this node holds in the org (``autonomy.network.persona``);
-* the newest membership checkpoint this node has ADOPTED
-  (``membership_checkpoint._cached_adopted``: seq, members_root,
-  ledger_head), and the member set behind it (a re-fold at that head);
-* this persona's inclusion proof under that checkpoint;
+* the member list of this node's own ledger
+  (``org_member_channel.member_list``), from which the hello decides
+  whether a peer's persona is a member;
 * a persona certificate over this machine's per-organization SERVING
   machine key (auto-e2ufw: derived from the root, the genesis and the
   machine id, unlinkable across organizations, the relay's name for the
@@ -18,8 +17,8 @@ one credential:
   runtime credential as ``org_sync_certs`` {slug: cert}. The personal
   fleet's process key is never used on the org path.
 
-Everything here reads fresh from the stores each time it is asked, so a
-checkpoint adopted after activation is honoured on the next hello. The
+The member list is re-read whenever the ledger's depth changes, so an
+admission written by any process is honoured at the next hello. The
 authenticators themselves are cached per process because they hold admitted
 peers and replay state.
 
@@ -197,7 +196,13 @@ def is_host(genesis: str, persona_pub: str) -> bool:
     raises, and that peer's sync fails."""
     from tools.dashboard import member_message_client, org_authority
 
-    slug = member_message_client.slug_of(genesis)
+    # The armed channels name their genesis: found there, the slug costs no
+    # store open (this runs per served request, _host_admission).
+    with _lock:
+        slug = next((s for s, ch in _channels.items()
+                     if getattr(ch, "org", None) == genesis), None)
+    if slug is None:
+        slug = member_message_client.slug_of(genesis)
     if slug is None:
         raise LookupError(f"no local store for the organization {genesis[:12]}")
     return org_authority.is_host(slug, persona_pub)
@@ -211,6 +216,12 @@ class _SlugSource:
     def __init__(self, slug: str):
         self.slug = slug
         self.key = slug
+
+    @property
+    def ledger_path(self) -> str:
+        from tools.network.ledger.store import org_ledger_db_path
+
+        return str(org_ledger_db_path(self.slug))
 
     def history(self) -> dict[int, dict]:
         return _history(self.slug)
@@ -245,50 +256,14 @@ def _claim_id_at(slug: str, record: dict | None, persona_pub: str) -> str | None
     return org_member_channel.claim_id_at(_SlugSource(slug), record, persona_pub)
 
 
-#: One long-lived read-only connection per org database, used only for
-#: PRAGMA data_version: SQLite changes that number on every commit by ANY
-#: other connection or process (fleet sync's appliers, the serving
-#: connector), so the ledger fold behind membership is recomputed exactly
-#: when the store changed.
-_version_conns: dict[str, tuple] = {}
-_version_lock = threading.Lock()
-
-
-def _ledger_version(slug: str):
-    import os
-    import sqlite3
-
-    from tools.network.ledger.store import org_ledger_db_path
-
-    path = str(org_ledger_db_path(slug))
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    ident = (path, st.st_dev, st.st_ino)
-    with _version_lock:
-        held = _version_conns.get(path)
-        try:
-            if held is None or held[0] != ident:
-                if held is not None:
-                    held[1].close()
-                held = (ident, sqlite3.connect(f"file:{path}?mode=ro", uri=True,
-                                               check_same_thread=False))
-                _version_conns[path] = held
-            return (ident, held[1].execute("PRAGMA data_version").fetchone()[0])
-        except sqlite3.Error:
-            _version_conns.pop(path, None)
-            return None
-
-
 def _callables(slug: str) -> dict[str, Callable]:
     """The organization hello's membership callable for this dashboard's
-    *slug*: the member list of its own fold of the slug's ledger, refolded
-    only when the store changes."""
+    *slug*: the member list of its own ledger
+    (org_member_channel.member_list, cached by ledger depth)."""
     from tools.network import org_member_channel
+    from tools.network.ledger.store import org_ledger_db_path
 
-    return {"ledger_members": org_member_channel.ledger_members(
-        _SlugSource(slug), version=lambda: _ledger_version(slug))}
+    return {"ledger_members": lambda: org_member_channel.member_list(org_ledger_db_path(slug))}
 
 
 def _build(slug: str, cert_dict: dict, machine_key, advertised) -> Any | None:
