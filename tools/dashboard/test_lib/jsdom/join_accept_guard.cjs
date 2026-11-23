@@ -20,7 +20,7 @@ function loadController({ status, submitted }) {
   const calls = { submits: [], mints: [] };
   const shim = src
     .replace(/^import[^;]+;$/gm, '')
-    .replace(/^export class/m, 'class')
+    .replace(/^export (class|function) /gm, '$1 ')
     + '\nreturn { JoinSession, calls };';
   const factory = new Function(
     'sendOp', 'makeChannelTransport', 'submitClaim', 'getClaimStatus', 'calls',
