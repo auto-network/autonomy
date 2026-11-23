@@ -245,13 +245,50 @@ def _claim_id_at(slug: str, record: dict | None, persona_pub: str) -> str | None
     return org_member_channel.claim_id_at(_SlugSource(slug), record, persona_pub)
 
 
-def _callables(slug: str, persona_pub: str) -> dict[str, Callable]:
-    """The organization hello's membership callables for this dashboard's
-    *slug*: the shared logic (org_member_channel.callables) over its
-    Settings checkpoint history and LedgerStore."""
+#: One long-lived read-only connection per org database, used only for
+#: PRAGMA data_version: SQLite changes that number on every commit by ANY
+#: other connection or process (fleet sync's appliers, the serving
+#: connector), so the ledger fold behind membership is recomputed exactly
+#: when the store changed.
+_version_conns: dict[str, tuple] = {}
+_version_lock = threading.Lock()
+
+
+def _ledger_version(slug: str):
+    import os
+    import sqlite3
+
+    from tools.network.ledger.store import org_ledger_db_path
+
+    path = str(org_ledger_db_path(slug))
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    ident = (path, st.st_dev, st.st_ino)
+    with _version_lock:
+        held = _version_conns.get(path)
+        try:
+            if held is None or held[0] != ident:
+                if held is not None:
+                    held[1].close()
+                held = (ident, sqlite3.connect(f"file:{path}?mode=ro", uri=True,
+                                               check_same_thread=False))
+                _version_conns[path] = held
+            return (ident, held[1].execute("PRAGMA data_version").fetchone()[0])
+        except sqlite3.Error:
+            _version_conns.pop(path, None)
+            return None
+
+
+def _callables(slug: str) -> dict[str, Callable]:
+    """The organization hello's membership callable for this dashboard's
+    *slug*: the member list of its own fold of the slug's ledger, refolded
+    only when the store changes."""
     from tools.network import org_member_channel
 
-    return org_member_channel.callables(_SlugSource(slug), persona_pub)
+    return {"ledger_members": org_member_channel.ledger_members(
+        _SlugSource(slug), version=lambda: _ledger_version(slug))}
 
 
 def _build(slug: str, cert_dict: dict, machine_key, advertised) -> Any | None:
@@ -268,7 +305,7 @@ def _build(slug: str, cert_dict: dict, machine_key, advertised) -> Any | None:
         return None
     if cert.subject.kind != "persona":
         return None
-    callables = _callables(slug, str(cert.subject.id))
+    callables = _callables(slug)
     try:
         return OrgFleetAuthenticator(
             machine_key, org=str(cert.org), persona_cert=cert,

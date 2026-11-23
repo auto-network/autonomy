@@ -11,8 +11,9 @@ Settings checkpoint cache and the organization's LedgerStore by slug,
 and checkpoint records its join left on its disk). It imports nothing of the
 dashboard or the graph, so a host service can load it.
 
-Nothing here is new behaviour: :func:`callables` is the dashboard's
-membership callables as they were in ``org_sync_channels``, moved.
+The organization hello decides membership from the node's own ledger
+fold (:func:`ledger_members`); the checkpoint helpers here remain for the
+registry-facing proof riders and host-side readers.
 """
 
 from __future__ import annotations
@@ -141,120 +142,48 @@ def claim_id_at(source: MembershipSource, record: dict | None, persona_pub: str)
     return None
 
 
-def callables(source: MembershipSource, persona_pub: str) -> dict[str, Callable]:
-    """The membership callables OrgFleetAuthenticator takes, for the member
-    *persona_pub*, over *source*."""
+def ledger_members(source: MembershipSource,
+                   version: Callable[[], Any] | None = None) -> Callable[[], tuple[str, ...] | None]:
+    """The member persona keys of this node's fold of its WHOLE organization
+    ledger, as OrgFleetAuthenticator's ``ledger_members`` callable: what the
+    organization hello decides membership from (operator, 2026-11-23: the
+    dashboard uses the ledger to verify membership).
 
-    def history():
-        return {seq: rec for seq, rec in source.history().items() if "seq" in rec}
+    *version*, when given, returns a value that changes whenever the
+    ledger's store changes; the fold is then recomputed only on a change,
+    so the per-message check does not reload the ledger. Without it every
+    call folds afresh. None when this node holds no ledger for the
+    organization."""
+    cache: dict[str, Any] = {}
 
-    def newest_adopted_seq():
-        held = history()
-        return max(held) if held else None
-
-    def adopted_checkpoint_for(seq):
-        return history().get(int(seq))
-
-    def adopted_members_for(seq):
-        record = adopted_checkpoint_for(seq)
-        return members_at(source, record) if record is not None else None
-
-    def retained_checkpoints():
-        return list(history().values())
-
-    member_sets: dict[tuple[int, str], tuple[str, ...]] = {}
-
-    def members_for(record):
-        key = (int(record["seq"]), str(record.get("ledger_head")))
-        if key not in member_sets:
-            member_sets[key] = members_at(source, record)
-        return member_sets[key]
-
-    def rider_under(label, members):
-        index, path = mc.inclusion_proof(members, persona_pub)
-        return {"v": 1, "checkpoint_seq": int(label), "index": index, "path": path}
-
-    def membership_proof_for(under=None, root=None, attempt=0):
-        """This machine's rider.
-
-        *root* given (the server proving back at a client's level): under the
-        retained record whose root that is, labelled *under*.
-
-        Else the *attempt*-th candidate root, recomputed per call and
-        rotated modulo the list (OrgAdmissionBundleBound.tla Rotate, master
-        ac114f59): retained records whose head is held and whose set
-        includes this persona, newest first; then this node's own fold at
-        heads it holds, newest first, back to its admission claim. The
-        label of an own-fold candidate is the newest retained seq, or 0; the
-        verifier matches by root and reads the label as a hint only.
-        Never raises: with nothing to prove under, the rider is empty and
-        the peer refuses it."""
-        held = history()
-        if root is not None:
-            for record in held.values():
-                if record.get("members_root") != root:
-                    continue
-                try:
-                    return rider_under(under if under is not None else record["seq"], members_for(record))
-                except Exception:
-                    break
-        candidates: list[tuple[int, tuple[str, ...]]] = []
-        for record in (held[k] for k in sorted(held, reverse=True)):
-            try:
-                members = members_for(record)
-            except Exception:
-                continue  # head not held yet
-            if persona_pub in members:
-                candidates.append((int(record["seq"]), members))
-        newest_label = max(held) if held else 0
-        retained_roots = {mc.compute_root(m) for _s, m in candidates}
+    def members() -> tuple[str, ...] | None:
+        stamp = version() if version is not None else None
+        if stamp is not None and cache.get("stamp") == stamp:
+            return cache["members"]
         try:
-            own = own_fold_roots(source, persona_pub)
-        except Exception:
-            own = []
-        candidates += [(newest_label, m) for r, m in own if r not in retained_roots]
-        if not candidates:
-            return {"v": 1, "checkpoint_seq": int(newest_label), "index": 0, "path": []}
-        label, members = candidates[int(attempt) % len(candidates)]
-        return rider_under(label, members)
-
-    def admission_ok_for(seq, peer_persona):
-        """E-any-adm's floor: the record *seq* is at or after *peer_persona*'s
-        current admission, i.e. the persona's claim in the fold at that
-        record's head is the same claim that admits it in the newest fold.
-        None when this node cannot tell (head not held, no record)."""
-        record = history().get(int(seq))
-        if record is None:
+            state = _fold_current(source)
+        except FileNotFoundError:
             return None
-        at_record = claim_id_at(source, record, peer_persona)
-        if at_record is None:
-            return False
-        current = claim_id_at(source, None, peer_persona)
-        if current is None:
-            return False
-        return at_record == current
+        result = tuple(mc.member_pubs(state))
+        if stamp is not None:
+            cache["stamp"], cache["members"] = stamp, result
+        return result
 
-    return {
-        "newest_adopted_seq": newest_adopted_seq,
-        "adopted_checkpoint_for": adopted_checkpoint_for,
-        "adopted_members_for": adopted_members_for,
-        "retained_checkpoints": retained_checkpoints,
-        "membership_proof_for": membership_proof_for,
-        "admission_ok_for": admission_ok_for,
-    }
+    return members
 
 
 def authenticator(machine_key, persona_cert, source: MembershipSource, *,
-                  advertised_addresses: Callable[[], Any] | None = None):
+                  advertised_addresses: Callable[[], Any] | None = None,
+                  version: Callable[[], Any] | None = None):
     """The organization hello's authenticator for a member holding
     *machine_key* (its serving key) and *persona_cert* (its fleet:sync
-    certificate over that key), over *source*."""
+    certificate over that key), deciding membership from *source*'s ledger."""
     from tools.network.fleet_org_channel import OrgFleetAuthenticator
 
     return OrgFleetAuthenticator(
         machine_key, org=str(persona_cert.org), persona_cert=persona_cert,
         advertised_addresses=advertised_addresses,
-        **callables(source, str(persona_cert.subject.id)))
+        ledger_members=ledger_members(source, version))
 
 
 # -- a process that serves organization members only ---------------------------

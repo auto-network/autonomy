@@ -22,7 +22,6 @@ from tools.network.fleet_org_channel import (
 from tools.network.fleet_roster import enroll
 from tools.network.fleet_sync_channel import FleetAuthenticator, fleet_direct_connect
 from tools.network.idkit import KeyPair, Subject, issue_cert
-from tools.network.ledger import membership_commitment as mc
 from tools.network.relaykit.direct import new_session_id
 
 ORG = "genesis-" + "ab" * 28
@@ -96,9 +95,10 @@ class Member:
         # path (sweep bootstrap has its own harness coverage).
         _insert(self.alpha, f"{name}-seed", "delta path")
         _delete(self.alpha, f"{name}-seed")
-        self.seq = 0
-        self.adopted = {0: {"seq": 0, "members_root": mc.compute_root(self.members)}}
-        self.members_at = {0: list(self.members)}
+        #: This machine's fold of the organization ledger: the member
+        #: personas its org hello decides membership from. Mutable: a test
+        #: removes a persona here to model a removal folded into the ledger.
+        self.ledger: set[str] = set(self.members)
         self.persona_cert = _cert(persona, self.machine, org)
         #: Addresses this machine introduces in its org hello and publishes
         #: to the reachability set (filled by scheduler(advertised=...)).
@@ -108,39 +108,18 @@ class Member:
     def _channel(self) -> OrgFleetAuthenticator:
         return OrgFleetAuthenticator(
             self.machine, org=self.org, persona_cert=self.persona_cert,
-            membership_proof_for=self._rider,
-            adopted_checkpoint_for=lambda s: self.adopted.get(int(s)),
-            newest_adopted_seq=lambda: max(self.adopted),
-            retained_checkpoints=lambda: list(self.adopted.values()),
-            adopted_members_for=lambda s: self.members_at.get(int(s)),
+            ledger_members=lambda: self.ledger,
             advertised_addresses=lambda: list(self.advertised),
         )
 
-    def _rider(self, under=None, root=None, attempt=0) -> dict:
-        seq, label = self.seq, self.seq
-        if root is not None:
-            for k, record in self.adopted.items():
-                if record["members_root"] == root:
-                    seq, label = k, (int(under) if under is not None else k)
-        members = self.members_at[seq]
-        try:
-            index, path = mc.inclusion_proof(members, self.persona.public_hex)
-        except mc.MembershipCommitmentError:
-            index, path = 0, []
-        return {"v": 1, "checkpoint_seq": label, "index": index, "path": path}
-
-    def adopt(self, seq: int, members: list[str]) -> None:
-        """This machine adopts and retains membership checkpoint *seq*; its
-        own hello proves under it from now on, and *members* is the newest
-        set removal is judged against."""
-        self.members = list(members)
-        self.adopted[seq] = {"seq": seq, "members_root": mc.compute_root(members)}
-        self.members_at[seq] = list(members)
-        self.seq = seq
+    def remove(self, persona_pub: str) -> None:
+        """A removal of *persona_pub* is folded into this machine's ledger."""
+        self.ledger.discard(persona_pub)
+        self.members = sorted(self.ledger)
 
     def rekey(self, persona: KeyPair) -> None:
         """The member's persona is rekeyed: this machine gets a certificate
-        from the new persona and proves under the new leaf from now on."""
+        from the new persona from now on."""
         self.persona = persona
         self.persona_cert = _cert(persona, self.machine, self.org)
         self.channel = self._channel()
@@ -310,19 +289,19 @@ def test_scope_epochs_are_the_org_epoch_only_with_an_org_channel(tmp_path: Path)
     with_channel._roster_snapshot = a.entries
     personal = fss.roster_epoch(a.entries, a.root.public_hex)
     assert with_channel._scope_epochs("personal") == (personal, personal)
-    assert with_channel._scope_epochs("alpha") == (org_epoch(ORG, 0), org_state_key(ORG))
+    assert with_channel._scope_epochs("alpha") == (org_epoch(ORG), org_state_key(ORG))
     without = a.scheduler(with_channel=False)
     without._roster_snapshot = a.entries
     assert without._scope_epochs("alpha") == (personal, personal)
     # Shape: every roster_epoch field and validator accepts 64 lowercase hex.
-    for value in (org_epoch(ORG, 0), org_epoch(ORG, None), org_state_key(ORG)):
+    for value in (org_epoch(ORG), org_state_key(ORG)):
         assert len(value) == 64 and all(ch in "0123456789abcdef" for ch in value)
-    assert org_epoch(ORG, 0) != org_epoch(ORG, 1) != org_epoch(OTHER_ORG, 1)
+    assert org_epoch(ORG) != org_epoch(OTHER_ORG)
     assert org_state_key(ORG) != org_state_key(OTHER_ORG)
-    assert org_state_key(ORG) != org_epoch(ORG, 0)
+    assert org_state_key(ORG) != org_epoch(ORG)
 
 
-def test_a_removing_checkpoint_closes_the_removed_member_with_4417(tmp_path: Path) -> None:
+def test_a_removal_in_the_ledger_closes_the_removed_member_with_4417(tmp_path: Path) -> None:
     pa, pb = KeyPair.generate(), KeyPair.generate()
     members = [pa.public_hex, pb.public_hex]
     a = Member(tmp_path, "a", pa, members)
@@ -338,16 +317,16 @@ def test_a_removing_checkpoint_closes_the_removed_member_with_4417(tmp_path: Pat
             _insert(a.alpha, "row-1", "before removal")
             await puller.start()
             await _wait(lambda: _has(b.alpha, "row-1"), timeout=30.0, label="row before removal")
-            # A connection B holds open, admitted under seq 0.
+            # A connection B holds open, admitted while a member.
             held = await fleet_direct_connect(
                 addr, authenticator=b.channel,
                 expected_machine_pub=a.machine.public_hex, session=new_session_id(),
             )
-            # A adopts a checkpoint that removes B's persona: the next
-            # message on the held connection closes it with 4417.
-            a.adopt(1, [pa.public_hex])
+            # B's removal folds into A's ledger: the next message on the
+            # held connection closes it with 4417.
+            a.remove(pb.public_hex)
             async with held:
-                epoch = org_epoch(ORG, 0)
+                epoch = org_epoch(ORG)
                 store = server._store_for("alpha")
                 await held.send_message(fss.encode_pull_request(
                     epoch, compat=store.compatibility_digest(), scope="alpha",
@@ -358,16 +337,16 @@ def test_a_removing_checkpoint_closes_the_removed_member_with_4417(tmp_path: Pat
                 except Exception:
                     pass
                 assert held._ws.close_code == 4417, held._ws.close_code
-            # A fresh hello from B proves under seq 0, still retained by A,
-            # but B is not in A's newest member set: refused at the hello.
+            # A fresh hello from B: B is not a member in A's ledger,
+            # refused at the hello.
             with pytest.raises(Exception):
                 await fleet_direct_connect(
                     addr, authenticator=b.channel,
                     expected_machine_pub=a.machine.public_hex, session=new_session_id(),
                 )
-            # And even if B adopts seq 1 itself, its persona is not in that
-            # member set: nothing written on A after the removal reaches B.
-            b.adopt(1, [pa.public_hex])
+            # And once B's own ledger folds the removal too, nothing
+            # written on A after the removal reaches B.
+            b.remove(pb.public_hex)
             _insert(a.alpha, "row-2", "after removal")
             await asyncio.sleep(2.0)
             assert not _has(b.alpha, "row-2")
@@ -424,9 +403,9 @@ def test_org_prune_holders_follow_the_membership_ruling(tmp_path: Path) -> None:
         )
     holders = scheduler._org_ack_holders(store, a.channel, a.alpha, key, now_ns=now_ns)
     assert holders == sorted([b.machine.public_hex, c.machine.public_hex, fresh_unknown])
-    # C's persona is removed at the next adopted checkpoint: C stops
-    # holding at once, and its row is still there.
-    a.adopt(1, [pa.public_hex, pb.public_hex])
+    # C's removal folds into A's ledger: C stops holding at once, and its
+    # row is still there.
+    a.remove(pc.public_hex)
     holders = scheduler._org_ack_holders(store, a.channel, a.alpha, key, now_ns=now_ns)
     assert holders == sorted([b.machine.public_hex, fresh_unknown])
     assert c.machine.public_hex in store.peer_machines(key)

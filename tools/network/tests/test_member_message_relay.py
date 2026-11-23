@@ -156,11 +156,11 @@ async def _scenario(root, port, relay_broker):
             machine=node_b.machine.public_hex)
         assert (reply["refusal"], reply["at"]) == (member_message.NO_ORG_CHANNEL, "local")
 
-        # Bob's node adopts a checkpoint that removes Alice. On the open
+        # Alice's removal folds into Bob's node's ledger. On the open
         # connection her next request is refused THERE by the per-message
         # membership check, and Bob's side closes the connection (4417); a
         # new connection's org hello is refused by it in place of Bob's hello.
-        node_b.adopt(1, [bob.public_hex])
+        node_b.ledger.discard(alice.public_hex)
         reply = await _request(
             a, runtime_a, op="send", body={}, timeout=5, **to_b)
         assert (reply["ok"], reply["refusal"], reply["at"]) == (
@@ -174,19 +174,19 @@ async def _scenario(root, port, relay_broker):
             a, runtime_a, op="send", body={}, timeout=5, **to_b)
         assert (reply["ok"], reply["refusal"], reply["at"]) == (
             False, member_message.ORG_HELLO_REFUSED, "peer"), reply
-        node_b.adopt(2, members)
+        node_b.ledger = set(members)
 
-        # The hello admits Alice, but Bob's node cannot CONFIRM her membership
-        # afterwards (is_member None: no member list behind the newest
-        # adoption). Cannot-tell is refused as not-a-member; the broker
-        # receives nothing.
-        node_b.auth.is_member = lambda persona: None
+        # Bob's node holds no ledger for the organization: it cannot tell
+        # whether Alice is a member, and cannot-tell never admits her. The
+        # org hello is refused, naming why; the broker receives nothing.
+        node_b.ledger = None
         reply = await _request(
             a, runtime_a, op="send", body={}, timeout=5, **to_b)
         assert (reply["ok"], reply["refusal"], reply["at"]) == (
-            False, member_message.NOT_A_MEMBER, "peer"), reply
+            False, member_message.ORG_HELLO_REFUSED, "peer"), reply
+        assert "holds no ledger" in reply["detail"], reply
         assert await broker_b.next(0.1) is None
-        del node_b.auth.is_member
+        node_b.ledger = set(members)
 
         # The requester states, not implies, that it reached the member it
         # addressed: Bob's machine proving Bob's persona under Carol's name

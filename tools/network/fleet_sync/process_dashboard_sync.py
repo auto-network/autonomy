@@ -87,40 +87,14 @@ class _OrgChannels:
     def _build(self, scope: str, spec: dict, machine_key):
         from tools.network.fleet_org_channel import OrgFleetAuthenticator
         from tools.network.idkit import DelegationCert
-        from tools.network.ledger import membership_commitment as mc
-
         state = {"seq": int(spec["seq"]), "adopted": {
             int(k): list(v) for k, v in spec["adopted"].items()
         }}
         cert = DelegationCert.from_dict(spec["persona_cert"])
-        persona = str(cert.subject.id)
-
-        def rider(under=None, root=None, attempt=0):
-            seq = state["seq"]
-            if root is not None:
-                for k, members in state["adopted"].items():
-                    if mc.compute_root(members) == root:
-                        seq = int(k)
-            members = state["adopted"][seq]
-            label = int(under) if under is not None and root is not None else seq
-            try:
-                index, path = mc.inclusion_proof(members, persona)
-            except mc.MembershipCommitmentError:
-                index, path = 0, []
-            return {"v": 1, "checkpoint_seq": label, "index": index, "path": path}
-
-        def adopted_for(seq):
-            members = state["adopted"].get(int(seq))
-            if members is None:
-                return None
-            return {"seq": int(seq), "members_root": mc.compute_root(members)}
 
         channel = OrgFleetAuthenticator(
             machine_key, org=str(spec["org"]), persona_cert=cert,
-            membership_proof_for=rider, adopted_checkpoint_for=adopted_for,
-            newest_adopted_seq=lambda: max(state["adopted"]),
-            retained_checkpoints=lambda: [adopted_for(k) for k in state["adopted"]],
-            adopted_members_for=lambda seq: state["adopted"].get(int(seq)),
+            ledger_members=lambda: state["adopted"].get(max(state["adopted"])),
             advertised_addresses=self._addresses,
         )
         return channel, state

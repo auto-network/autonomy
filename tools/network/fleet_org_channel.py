@@ -1,53 +1,36 @@
 """Member-gated admission for an organization's sync scope (auto-coea3).
 
-Design of record: graph://c2baad48-0a3. The personal fleet handshake
-(fleet_sync_channel) is signed over one operator's personal root and
-authorizes a machine against that operator's roster; two members of one
-organization share neither, so an org scope is admitted by the ORG HELLO
-defined here instead:
+The personal fleet handshake (fleet_sync_channel) is signed over one
+operator's personal root and authorizes a machine against that operator's
+roster; two members of one organization share neither, so an org scope is
+admitted by the ORG HELLO defined here instead:
 
-    {v, org, machine_pub, eph_pub, persona_cert, membership_proof, ts, sig}
+    {v, org, machine_pub, eph_pub, persona_cert, ts, sig}
 
 - ``org`` is the organization's genesis id; the signed payload and the
   transcript are bound to it and to the per-connection session.
 - ``persona_cert`` is an idkit certificate issued by the member persona to
   the machine key: scope ``fleet:sync``, subject ``("persona", persona)``,
-  org = genesis. The chain anchors at the persona the cert names, exactly
-  as the registry's v3 tunnel hello does.
-- ``membership_proof`` is the registry hello v3 rider byte-for-byte
-  ({v, checkpoint_seq, index, path}), verified with
-  membership_commitment.verify_inclusion against the members_root of the
-  checkpoint this node has ADOPTED under that seq -- never against the raw
-  ledger fold, which advances the moment a claim folds while a checkpoint
-  is adopted only when published or verified (OrgAdmission.tla).
+  org = genesis. Its chain proves which persona the dialling machine speaks
+  for.
 - ``ts`` gives ±clock.MAX_CLOCK_SKEW freshness (the registry's rule); the
   ephemeral key binds the channel to the party that produced the hello.
 - ``sig`` is the machine key's signature over the domain-separated payload.
 
-Admission is mutual: the server answers with the same fields for its own
-persona plus ``client_machine_pub``. Every check fails with a typed
-HandshakeError naming the check.
+Membership is decided from THIS node's own organization ledger: the peer's
+persona must be in the member list of this node's fold of its whole ledger.
+A dashboard holds the ledger and the fold that decides membership; no
+membership checkpoint is consulted here. Checkpoints exist for the
+registry, which holds no ledger (operator, 2026-11-23: "the dashboard
+should be using the ledger to verify membership").
 
-Which checkpoint a peer may prove under (OrgAdmission.tla, auto-qrmlg.11,
-rules E-any-adm and prover-downgrade; proven live and safe there):
-
-- A proof is accepted under ANY checkpoint this node has adopted and
-  retained, provided that checkpoint is at or after the peer's CURRENT
-  admission: the peer's claim in the fold at that checkpoint's head is the
-  claim that admits it in this node's newest fold. Two members that adopted
-  different checkpoints therefore still sync, and a member that adopted a
-  newer checkpoint before pulling the events behind it is not shut out.
-  The match is by the ROOT the proof recomputes, against every retained
-  record; the rider's ``checkpoint_seq`` is the peer's own label for that
-  record, tried first and trusted for nothing (a sponsor that bundled a
-  genuine root under the wrong seq cannot lock its joiner out).
-- Removal is judged against the NEWEST adopted member set, per served
-  message (``authorize``, as the personal path does): a removed member's
-  old proof stops working the moment this node adopts the checkpoint that
-  drops it, with no grace window and nothing to re-prove.
-- The server proves back under the root the client proved under, labelled
-  with the client's seq (prover-downgrade), so the older side of a pair
-  never has to hold the newer side's checkpoint to be admitted by it.
+- Admission (each hello) and authorization (each served message) ask the
+  same question of the same fold, so a removal folded into this node's
+  ledger refuses that member's next message, and a member this node's
+  ledger does not yet show is refused until the event arrives by sync.
+- Admission is mutual: the server answers with the same fields for its own
+  persona plus ``client_machine_pub``. Every check fails with a typed
+  HandshakeError naming the check.
 """
 
 from __future__ import annotations
@@ -64,17 +47,15 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from tools.network.idkit import DelegationCert, IdkitError, KeyPair, canonical_json
 from tools.network.idkit.keys import verify_signature
 from tools.network.idkit.verify import verify_chain
-from tools.network.ledger import membership_commitment as mc
 from tools.network.relaykit.channel import HandshakeError
-from tools.network.relaykit.hello import HelloError, validate_membership_proof
 
 from tools.network import clock
 
-ORG_HANDSHAKE_VERSION = 1
-ORG_HANDSHAKE_DOMAIN = b"autonomy.network.fleet-org-channel.handshake.v1\n"
+ORG_HANDSHAKE_VERSION = 2
+ORG_HANDSHAKE_DOMAIN = b"autonomy.network.fleet-org-channel.handshake.v2\n"
 ORG_SYNC_SCOPE = "fleet:sync"
-#: Close code for a peer whose persona is not in the newest adopted member
-#: set (the registry's CLOSE_MEMBERSHIP_STALE, tools/network/registry/relay.py).
+#: Close code for a peer whose persona is not a member in this node's own
+#: ledger (the registry's CLOSE_MEMBERSHIP_STALE, tools/network/registry/relay.py).
 CLOSE_MEMBERSHIP_STALE = 4417
 #: A client hello's ephemeral key is remembered this long: a captured hello
 #: replayed inside the ts freshness window is refused by it, and one that
@@ -84,16 +65,15 @@ ORG_EPOCH_DOMAIN = b"autonomy.network.fleet-sync.org-epoch.v1\n"
 ORG_PEER_STATE_DOMAIN = b"autonomy.network.fleet-sync.org-peer-state.v1\n"
 
 
-def org_epoch(org: str, seq: int | None) -> str:
-    """The org scope's wire epoch (design §2): the membership checkpoint
-    seq this node's own proof is verified under, bound to the org, in the
-    64-hex shape every roster_epoch field and validator already accepts.
-    It rides the org scope's pull request, done frame and checkpoint
-    manifest in place of the personal roster hash, which two members of one
-    organization compute differently by construction. Observable state,
-    never authority: admission is the hello's."""
+def org_epoch(org: str) -> str:
+    """The org scope's wire epoch: the organization, in the 64-hex shape
+    every roster_epoch field and validator already accepts. It rides the org
+    scope's pull request, done frame and checkpoint manifest in place of the
+    personal roster hash, which two members of one organization compute
+    differently by construction. The same on every member's machine, so it
+    never differs between two members; admission is the hello's."""
     return hashlib.sha256(
-        ORG_EPOCH_DOMAIN + canonical_json({"org": org, "seq": seq})
+        ORG_EPOCH_DOMAIN + canonical_json({"org": org})
     ).hexdigest()
 
 
@@ -107,13 +87,13 @@ def org_state_key(org: str) -> str:
     ).hexdigest()
 
 ORG_CLIENT_FIELDS = frozenset({
-    "v", "org", "machine_pub", "eph_pub", "persona_cert", "membership_proof",
+    "v", "org", "machine_pub", "eph_pub", "persona_cert",
     "ts", "addresses", "sig",
 })
 #: Bound on the addresses a client hello may introduce (fleet_direct_config
 #: MAX_ADVERTISE_ADDRS).
 MAX_HELLO_ADDRESSES = 8
-#: The server answers with its own persona and proof; it introduces no
+#: The server answers with its own persona; it introduces no
 #: addresses (the client dialled it) and names the client machine instead.
 ORG_SERVER_FIELDS = (ORG_CLIENT_FIELDS - {"addresses"}) | {"client_machine_pub"}
 
@@ -147,8 +127,6 @@ def _parse(raw: object, fields: frozenset[str], what: str) -> dict[str, Any]:
     _hex64(data["eph_pub"], f"{what} eph_pub")
     if not isinstance(data["persona_cert"], dict):
         raise HandshakeError(f"{what} persona_cert must be an object")
-    if not isinstance(data["membership_proof"], dict):
-        raise HandshakeError(f"{what} membership_proof must be an object")
     if type(data["ts"]) is not int:
         raise HandshakeError(f"{what} ts must be an integer")
     if "addresses" in fields:
@@ -200,10 +178,9 @@ REFUSAL_UNEXPECTED_MACHINE = "peer-server-unexpected-machine"
 
 
 class MembershipStaleError(HandshakeError):
-    """The peer's persona is not in the newest member set this node has
-    adopted: the connection closes with CLOSE_MEMBERSHIP_STALE. Its proof
-    may verify under an older retained checkpoint; removal is judged against
-    the newest set, so this is how removal takes effect."""
+    """The peer's persona is not a member in this node's own fold of its
+    ledger: the connection closes with CLOSE_MEMBERSHIP_STALE. This is how
+    a removal, once folded here, takes effect."""
 
     close_code = CLOSE_MEMBERSHIP_STALE
 
@@ -212,11 +189,6 @@ class MembershipStaleError(HandshakeError):
 class AdmittedPeer:
     machine_pub: str
     persona_pub: str
-    #: The seq the peer labelled its proof with (its own record's label).
-    checkpoint_seq: int
-    #: The seq of the retained record the proof verified under here; the
-    #: admission floor is re-checked on it per served message.
-    matched_seq: int = -1
     #: Addresses the peer introduced itself at in its client hello (signed
     #: by its machine key), or () for a server-side peer. Sync is pull-only,
     #: so this is how the machine that is dialled first learns where to
@@ -227,27 +199,13 @@ class AdmittedPeer:
 
 class OrgFleetAuthenticator:
     """Org-scope admission for one endpoint: this machine's own persona
-    certificate and proof, and verification of a peer's against the
-    checkpoints this node has adopted.
+    certificate, and verification of a peer's against this node's own
+    ledger.
 
-    ``adopted_checkpoint_for(seq)`` returns the adopted checkpoint record
-    for *seq* (a mapping with ``seq`` and ``members_root``) or None when this
-    node has not retained that seq; ``retained_checkpoints()`` returns every
-    retained record; ``newest_adopted_seq()`` returns the newest seq adopted
-    (None before the seed). ``membership_proof_for(under=, root=, attempt=)``
-    returns this machine's own rider for its persona: under the retained
-    record whose members_root is *root*, labelled *under* (the server proving
-    back at the client's level), else the prover's *attempt*-th candidate
-    root (OrgAdmissionBundleBound.tla ProveOwnFold: retained records first,
-    then this node's own fold at heads it holds, newest first). *attempt*
-    counts refusals since the last completed hello, so a peer that retains
-    any candidate root is reached within as many hellos as there are
-    candidates, whichever side dials.
-    ``adopted_members_for(seq)`` gives the persona set behind a retained
-    checkpoint; the newest set is what removal is judged against.
-    ``admission_ok_for(seq, persona)`` says whether retained checkpoint
-    *seq* is at or after *persona*'s current admission (None: cannot tell,
-    accepted; the test harnesses model no admissions).
+    ``ledger_members()`` returns the member persona keys of this node's
+    fold of its whole organization ledger, or None when this node holds no
+    ledger for the organization (then every peer is refused: there is
+    nothing to decide membership from).
     """
 
     def __init__(
@@ -256,13 +214,8 @@ class OrgFleetAuthenticator:
         *,
         org: str,
         persona_cert: DelegationCert,
-        membership_proof_for: Callable[..., dict],
-        adopted_checkpoint_for: Callable[[int], dict | None],
-        newest_adopted_seq: Callable[[], int | None],
-        retained_checkpoints: Callable[[], Iterable[dict]] | None = None,
+        ledger_members: Callable[[], Iterable[str] | None],
         now: Callable[[], float] = time.time,
-        adopted_members_for: Callable[[int], Iterable[str] | None] | None = None,
-        admission_ok_for: Callable[[int, str], bool | None] | None = None,
         advertised_addresses: Callable[[], Sequence[str]] | None = None,
     ) -> None:
         if not isinstance(org, str) or not org:
@@ -272,36 +225,19 @@ class OrgFleetAuthenticator:
         self.org = org
         self.persona_cert = persona_cert
         self.persona_pub = str(persona_cert.subject.id)
-        self._proof_for = membership_proof_for
-        self._adopted_for = adopted_checkpoint_for
-        self._newest_seq = newest_adopted_seq
-        self._retained = retained_checkpoints
-        #: Optional: the persona set of an adopted checkpoint (the members
-        #: behind its members_root), for readers that filter hints such as
-        #: reachability rows by membership. None: unknown to this node.
-        self._members_for = adopted_members_for
-        #: Optional: whether a retained checkpoint is at or after a persona's
-        #: current admission (OrgAdmission.tla E-any-adm's floor).
-        self._admission_ok = admission_ok_for
+        self._ledger_members = ledger_members
         #: This machine's dialable addresses, introduced in its client hello.
         self._advertised = advertised_addresses
         self._now = now
         #: machine_pub -> AdmittedPeer for peers this endpoint admitted.
         self._admitted: dict[str, AdmittedPeer] = {}
-        #: Per peer machine: refusals of this machine's own hello to that
-        #: peer since the last one that completed with it. Selects the
-        #: prover's candidate root for that peer (Rotate is per prover-verifier
-        #: pair: completing hellos with other peers must not reset it).
-        self._attempts: dict[str, int] = {}
         #: Observability (auto-qrmlg.2): per peer, the last completed hello
         #: and the last refusal; plus the last failed dial (not a refusal).
         self._last_completed: dict[str, dict[str, Any]] = {}
         self._last_refused: dict[str, dict[str, Any]] = {}
         self._last_dial_error: dict[str, Any] | None = None
-        #: client eph_pub -> wall-clock expiry, for replay refusal.
+        #: Client hello ephemeral keys seen recently (replay refusal).
         self._seen_client_eph: dict[str, float] = {}
-
-    # -- verification ---------------------------------------------------
 
     def _verify_peer(self, data: dict[str, Any], what: str) -> str:
         """Every admission check, in order; returns the peer's persona."""
@@ -329,66 +265,17 @@ class OrgFleetAuthenticator:
             raise HandshakeError(
                 f"{what} ts outside ±{clock.MAX_CLOCK_SKEW}s freshness window"
             )
-        try:
-            rider = validate_membership_proof(data["membership_proof"])
-        except HelloError as exc:
-            raise HandshakeError(f"{what} membership_proof is malformed: {exc}") from exc
-        seq = int(rider["checkpoint_seq"])
-        matched = self._match_retained(seq, persona_pub, rider["index"], rider["path"], what)
-        # E-any-adm: any retained checkpoint admits, at or after the peer's
-        # current admission; removal is judged against the newest set.
         self._require_current_member(persona_pub, what)
-        matched_seq = int(matched["seq"])
-        if self._admission_ok is not None and self._admission_ok(matched_seq, persona_pub) is False:
-            raise HandshakeError(
-                f"{what} membership_proof is under checkpoint {matched_seq}, which "
-                "predates this persona's current admission"
-            )
-        return persona_pub, str(matched["members_root"]), matched_seq
-
-    def _candidates(self, seq: int) -> list[dict]:
-        """Retained records to try a proof against: the one the peer named
-        first, then every other, newest first."""
-        named = self._adopted_for(seq)
-        out: list[dict] = [named] if named is not None else []
-        if self._retained is not None:
-            others = [r for r in self._retained() if isinstance(r, dict) and "members_root" in r]
-            others.sort(key=lambda r: int(r.get("seq", -1)), reverse=True)
-            for record in others:
-                if named is None or record.get("members_root") != named.get("members_root"):
-                    out.append(record)
-        return out
-
-    def _match_retained(
-        self, seq: int, persona_pub: str, index: object, path: object, what: str,
-    ) -> dict:
-        """The retained record the proof verifies under: the root a proof
-        recomputes is what is checked, so a record the peer labelled with a
-        seq this node keeps under another seq still admits it."""
-        candidates = self._candidates(seq)
-        if not candidates:
-            raise HandshakeError(
-                f"{what} membership_proof names checkpoint {seq}, which this "
-                "node has not adopted"
-            )
-        last = "no retained checkpoint"
-        for record in candidates:
-            try:
-                mc.verify_inclusion(str(record["members_root"]), persona_pub, index, path)
-                return record
-            except (mc.MembershipCommitmentError, KeyError, TypeError) as exc:
-                last = str(exc)
-        raise HandshakeError(
-            f"{what} persona is not in the adopted member set at checkpoint "
-            f"{seq}, nor in any other retained one: {last}"
-        )
+        return persona_pub
 
     def _require_current_member(self, persona_pub: str, what: str) -> None:
-        if self.is_member(persona_pub) is False:
+        member = self.is_member(persona_pub)
+        if member is None:
+            raise HandshakeError(
+                f"{what}: this node holds no ledger for the organization to decide membership from")
+        if member is False:
             raise MembershipStaleError(
-                f"{what} persona is not in the newest adopted member set "
-                f"(checkpoint {self._newest_seq()}): removed"
-            )
+                f"{what} persona is not a member in this node's ledger")
 
     def _refuse_replay(self, client_eph: str) -> None:
         """A client hello carries a fresh ephemeral key by construction; one
@@ -403,47 +290,26 @@ class OrgFleetAuthenticator:
             raise HandshakeError("ORG_CLIENT_HELLO is a replayed capture (eph_pub seen before)")
         self._seen_client_eph[client_eph] = now + HELLO_REPLAY_MEMORY_S
 
-    def _own_fields(
-        self, *, under: int | None = None, root: str | None = None, peer: str | None = None,
-    ) -> dict[str, Any]:
-        """This machine's hello fields. *under*/*root* are the seq the peer
-        labelled its proof with and the root that proof verified under: the
-        server proves back under that root with that label (prover-downgrade),
-        so the peer can verify the reply against its own record. A client
-        hello (no root) proves under this node's attempt-th candidate for
-        *peer*."""
-        attempt = self._attempts.get(peer, 0) if peer is not None else 0
-        rider = self._proof_for(under=under, root=root, attempt=attempt)
+    def _own_fields(self) -> dict[str, Any]:
+        """This machine's hello fields."""
         return {
             "persona_cert": self.persona_cert.to_dict(),
-            "membership_proof": dict(rider),
             "ts": int(self._now()),
         }
 
-    def _completed(self, peer_machine: str, seq: int, root: str) -> None:
-        self._attempts.pop(peer_machine, None)
+    def _completed(self, peer_machine: str) -> None:
         self._last_completed[peer_machine] = {
-            "peer": peer_machine, "checkpoint_seq": int(seq), "members_root": root,
-            "at": int(self._now()),
+            "peer": peer_machine, "at": int(self._now()),
         }
 
     def note_refusal(self, peer_machine: str, error: object) -> None:
-        """This machine's own hello to *peer_machine* did not complete. A
-        typed refusal (HandshakeError: the peer answered and refused) rotates
-        the candidate root for that peer and is reported; a failed dial
-        tested nothing, so it is reported without advancing the rotation. An
-        answer from another machine (refusal code
-        REFUSAL_UNEXPECTED_MACHINE) is reported as a refusal at the current
-        attempt, without advancing it. A completed hello with
-        that peer resets it."""
+        """This machine's own hello to *peer_machine* did not complete: a
+        typed refusal (HandshakeError: the peer answered and refused) is
+        reported as a refusal; a failed dial tested nothing and is reported
+        as a dial error."""
         if isinstance(error, HandshakeError):
-            attempt = self._attempts.get(peer_machine, 0)
-            if getattr(error, "refusal", None) != REFUSAL_UNEXPECTED_MACHINE:
-                attempt += 1
-                self._attempts[peer_machine] = attempt
             self._last_refused[peer_machine] = {
                 "peer": peer_machine, "error": str(error)[:200], "at": int(self._now()),
-                "attempt": attempt,
             }
         else:
             self._last_dial_error = {
@@ -452,26 +318,26 @@ class OrgFleetAuthenticator:
             }
 
     def hello_state(self) -> dict[str, Any]:
-        """For the org sync report: what this node proves under, per peer
-        the last hello that completed and the last refusal with the attempt
-        count, and whether any peer is refusing this node's hellos after the
-        last completion with it (OrgAdmissionBundleBound.tla ~HelloOK: the
-        newest candidate cannot complete a hello there)."""
+        """For the org sync report: per peer the last hello that completed
+        and the last refusal, and whether any peer has refused this node's
+        hello since the last completion with it."""
         peers: dict[str, dict[str, Any]] = {}
         for machine in set(self._last_completed) | set(self._last_refused):
             completed = self._last_completed.get(machine)
             refused = self._last_refused.get(machine)
-            attempts = self._attempts.get(machine, 0)
             peers[machine] = {
                 "last_completed": dict(completed) if completed else None,
                 "last_refused": dict(refused) if refused else None,
-                "attempts_since_completed": attempts,
-                "stuck": refused is not None and attempts > 0 and (
+                "stuck": refused is not None and (
                     completed is None or refused["at"] >= completed["at"]
                 ),
             }
+        try:
+            members = self._ledger_members()
+        except Exception:
+            members = None
         return {
-            "newest_adopted_seq": self._newest_seq(),
+            "ledger_members": None if members is None else len(set(members)),
             "peers": peers,
             "stuck": any(entry["stuck"] for entry in peers.values()),
             "last_dial_error": dict(self._last_dial_error) if self._last_dial_error else None,
@@ -482,11 +348,11 @@ class OrgFleetAuthenticator:
     def build_client_hello(
         self, session: str, *, peer: str | None = None,
     ) -> tuple[X25519PrivateKey, bytes]:
-        """*peer* is the machine being dialled: its own rotation counter
-        picks which candidate root this hello proves under."""
+        """*peer* is the machine being dialled (kept for callers; the hello
+        is the same for every peer)."""
         private_key = X25519PrivateKey.generate()
         eph_pub = _eph_pub(private_key)
-        own = self._own_fields(peer=peer)
+        own = self._own_fields()
         addresses: list[str] = []
         if self._advertised is not None:
             try:
@@ -510,25 +376,22 @@ class OrgFleetAuthenticator:
         data = _parse(raw, ORG_CLIENT_FIELDS, "ORG_CLIENT_HELLO")
         client_pub = data["machine_pub"]
         self._refuse_replay(data["eph_pub"])
-        persona_pub, matched_root, matched_seq = self._verify_peer(data, "ORG_CLIENT_HELLO")
+        persona_pub = self._verify_peer(data, "ORG_CLIENT_HELLO")
         try:
             verify_signature(client_pub, data["sig"], _payload(
                 "client", org=self.org, session=session, machine_pub=client_pub,
                 eph_pub=data["eph_pub"], persona_cert=data["persona_cert"],
-                membership_proof=data["membership_proof"], ts=data["ts"],
-                addresses=data["addresses"],
+                ts=data["ts"], addresses=data["addresses"],
             ))
         except IdkitError as exc:
             raise HandshakeError(f"client machine proof failed: {exc}") from exc
         self._admitted[client_pub] = AdmittedPeer(
-            client_pub, persona_pub, int(data["membership_proof"]["checkpoint_seq"]),
-            matched_seq, tuple(data["addresses"]),
+            client_pub, persona_pub, tuple(data["addresses"]),
         )
-        self._completed(client_pub, int(data["membership_proof"]["checkpoint_seq"]), matched_root)
+        self._completed(client_pub)
         private_key = X25519PrivateKey.generate()
         server_eph = _eph_pub(private_key)
-        own = self._own_fields(
-            under=int(data["membership_proof"]["checkpoint_seq"]), root=matched_root)
+        own = self._own_fields()
         body = {
             "v": ORG_HANDSHAKE_VERSION, "org": self.org,
             "machine_pub": self.machine_pub, "eph_pub": server_eph,
@@ -557,14 +420,13 @@ class OrgFleetAuthenticator:
 
             raise FleetHandshakeRefused(
                 REFUSAL_UNEXPECTED_MACHINE, "server hello is from an unexpected machine")
-        persona_pub, server_root, server_matched_seq = self._verify_peer(data, "ORG_SERVER_HELLO")
+        persona_pub = self._verify_peer(data, "ORG_SERVER_HELLO")
         try:
             verify_signature(data["machine_pub"], data["sig"], _payload(
                 "server", org=self.org, session=session,
                 client_machine_pub=self.machine_pub, client_eph=client_eph,
                 machine_pub=data["machine_pub"], eph_pub=data["eph_pub"],
-                persona_cert=data["persona_cert"],
-                membership_proof=data["membership_proof"], ts=data["ts"],
+                persona_cert=data["persona_cert"], ts=data["ts"],
             ))
         except IdkitError as exc:
             raise HandshakeError(f"server machine proof failed: {exc}") from exc
@@ -573,32 +435,21 @@ class OrgFleetAuthenticator:
         known = self._admitted.get(data["machine_pub"])
         self._admitted[data["machine_pub"]] = AdmittedPeer(
             data["machine_pub"], persona_pub,
-            int(data["membership_proof"]["checkpoint_seq"]), server_matched_seq,
             known.addresses if known is not None else (),
         )
-        self._completed(data["machine_pub"], int(data["membership_proof"]["checkpoint_seq"]), server_root)
+        self._completed(data["machine_pub"])
         return data["eph_pub"], _transcript(
             org=self.org, session=session, client_machine_pub=self.machine_pub,
             client_eph=client_eph, server_machine_pub=data["machine_pub"],
             server_eph=data["eph_pub"],
         )
 
-    # -- per-message authorization and membership change -----------------
-
-    def newest_adopted_seq(self) -> int | None:
-        """The newest membership checkpoint seq this node has adopted (what
-        its own hello proves under); None before the seed."""
-        return self._newest_seq()
+    # -- per-message authorization and membership -------------------------
 
     def is_member(self, persona_pub: str) -> bool | None:
-        """Whether *persona_pub* is in the newest adopted member set; None
-        when this node cannot tell (no member list, no adoption yet)."""
-        if self._members_for is None:
-            return None
-        newest = self._newest_seq()
-        if newest is None:
-            return None
-        members = self._members_for(int(newest))
+        """Whether *persona_pub* is a member in this node's own fold of its
+        organization ledger; None when this node holds no ledger for it."""
+        members = self._ledger_members()
         if members is None:
             return None
         return persona_pub in set(members)
@@ -607,38 +458,18 @@ class OrgFleetAuthenticator:
         return self._admitted.get(machine_pub)
 
     def authorize(self, machine_pub: str) -> None:
-        """Called per served message: the peer must be admitted, its persona
-        must still be in the newest adopted member set, and the record its
-        proof verified under must still be at or after its current admission
-        (a removal and a re-admission adopted while the connection was idle
-        leave the old proof before the new claim: refused, it must hello
-        again; OrgAdmissionLeaves.tla ReAdmitAfterRemoval). Adopting a
-        checkpoint that removes a member refuses that member's next message
-        (MembershipStaleError, close 4417) with no grace and nothing to
-        re-prove; every other admitted peer is unaffected."""
+        """Called per served message: the peer must be admitted and its
+        persona must still be a member in this node's own ledger fold. A
+        removal folded into this node's ledger refuses that member's next
+        message (MembershipStaleError, close 4417)."""
         peer = self._admitted.get(machine_pub)
         if peer is None:
             raise HandshakeError("machine is not admitted to this organization's scope")
         self._require_current_member(peer.persona_pub, "admitted peer's")
-        if peer.matched_seq >= 0:
-            # The record the proof verified under must still be retained (an
-            # evicted record can no longer be placed against the persona's
-            # current admission) and still at or after that admission.
-            if self._adopted_for(peer.matched_seq) is None:
-                raise MembershipStaleError(
-                    f"admitted peer's proof is under checkpoint {peer.matched_seq}, "
-                    "which this node no longer retains: it must hello again"
-                )
-            if self._admission_ok is not None \
-                    and self._admission_ok(peer.matched_seq, peer.persona_pub) is False:
-                raise MembershipStaleError(
-                    f"admitted peer's proof is under checkpoint {peer.matched_seq}, which "
-                    "predates its current admission: it must hello again"
-                )
 
     def admitted_addresses(self) -> dict[str, tuple[str, ...]]:
         """machine_pub -> addresses for every admitted peer that introduced
-        any and is still a member of the newest adopted set."""
+        any and is still a member in this node's own ledger fold."""
         out: dict[str, tuple[str, ...]] = {}
         for peer in self._admitted.copy().values():
             if not peer.addresses:

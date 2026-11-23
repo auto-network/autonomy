@@ -38,7 +38,7 @@ def test_row_roundtrip_and_every_refusal(tmp_path: Path) -> None:
     assert reach.verify_row("00" * 32, row, org=ORG, now=now) is None
     # A row for another organization presented in this one.
     assert reach.verify_row(key, row, org=OTHER_ORG, now=now) is None
-    # Persona outside the adopted member set.
+    # Persona not a member.
     assert reach.verify_row(key, row, org=ORG, now=now, is_member=lambda p: False) is None
     # A certificate from a persona that is not the row's persona.
     forged = copy.deepcopy(row)
@@ -167,9 +167,9 @@ def test_co_member_learns_addresses_from_the_replicated_rows(tmp_path: Path, mon
         # Exactly one row was written per distinct address set: two sets.
         rows = reach.read_rows(a.alpha)
         assert list(rows) == [a.machine.public_hex]
-        # Membership filter: B adopts a checkpoint without A's persona and
-        # A's row drops out of B's peer list without any row changing.
-        b.adopt(1, [pb.public_hex])
+        # Membership filter: A's removal folds into B's ledger and A's row
+        # drops out of B's peer list without any row changing.
+        b.remove(pa.public_hex)
         assert reach.co_member_addresses(
             b.alpha, org=ORG, own_machine_pub=b.machine.public_hex,
             is_member=b.channel.is_member,

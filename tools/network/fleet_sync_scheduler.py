@@ -2782,7 +2782,7 @@ class FleetSyncScheduler:
                 from tools.network.fleet_org_channel import org_epoch, org_state_key
 
                 return (
-                    org_epoch(channel.org, channel.newest_adopted_seq()),
+                    org_epoch(channel.org),
                     org_state_key(channel.org),
                 )
         epoch = self._current_epoch()

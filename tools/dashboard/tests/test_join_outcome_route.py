@@ -190,12 +190,11 @@ def test_install_without_the_registry_adopts_nothing_and_says_why(monkeypatch):
     assert out["checkpoint"]["ok"] is False and "cannot bound" in out["checkpoint"]["error"]
 
 
-def test_an_unusable_bundle_record_and_an_advanced_registry_still_leave_a_provable_joiner(monkeypatch):
-    """OrgAdmissionBundleBound.tla BundleRootNoOwnFold, closed by
-    ProveOwnFold: the sponsor's record is refused by the bound, the
-    registry's head is not held, nothing is retained, and the joiner's first
-    hello still proves under its own fold's root, which an honest peer that
-    checkpointed the joiner's admission retains."""
+def test_an_unusable_bundle_record_and_an_advanced_registry_still_leave_an_admissible_joiner(monkeypatch):
+    """The sponsor's record is refused by the bound and the registry's head
+    is not held, so nothing is adopted; the joiner's org hello still decides
+    membership from the ledger it installed, which lists the joiner and its
+    sponsor: no checkpoint is needed to sync."""
     sim, founder, persona, invite_id = _joined_org()
     registry = dict(_state_of(sim, 3), ledger_head="e" * 64)  # advanced past this snapshot
     _registry_says(monkeypatch, registry)
@@ -205,9 +204,9 @@ def test_an_unusable_bundle_record_and_an_advanced_registry_still_leave_a_provab
     from tools.dashboard import membership_checkpoint as cp
     from tools.dashboard import org_sync_channels as osc
     assert cp._cached_adopted(out["org"]) is None
-    rider = osc._callables(out["org"], persona.public_hex)["membership_proof_for"]()
-    assert rider["path"], "the joiner proves under its own fold, not an empty rider"
-    mc.verify_inclusion(mc.members_root(sim.fold()), persona.public_hex, rider["index"], rider["path"])
+    members = set(osc._callables(out["org"])["ledger_members"]())
+    assert {persona.public_hex, founder.public_hex} <= members
+    assert members == set(mc.member_pubs(sim.fold()))
 
 
 def test_the_installed_org_is_planned_by_the_sign_on_phases_at_once(monkeypatch):
