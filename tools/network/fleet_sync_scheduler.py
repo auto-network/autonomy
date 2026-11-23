@@ -3048,10 +3048,10 @@ class FleetSyncScheduler:
         return not self._is_host(channel.org, persona)
 
     def _is_host(self, genesis: str, persona: str) -> bool:
-        """config.is_host, with a check that cannot answer (no ledger, an
-        empty or tampered one) treated as "not a host": discovery still dials
-        the organization's co-members and a served peer gets the non-host
-        projection. Logged once per organization each time the check starts
+        """config.is_host for discovery, with a check that cannot answer (no
+        ledger, an empty or tampered one) treated as "not a host", so
+        discovery still dials the organization's co-members. Serving does not
+        use this (:meth:`_host_admission` fails closed). Logged once per organization each time the check starts
         failing, or fails differently."""
         check = self.config.is_host
         if check is None:
@@ -3212,14 +3212,17 @@ class FleetSyncScheduler:
     def _host_admission(self, genesis: str, peer_pub: str) -> bool:
         """Whether the org peer *peer_pub* (its serving key) was admitted as
         a host: its proved persona holds the host role in the fold now. A
-        check that cannot answer is "not a host" (:meth:`_is_host`)."""
-        if self.config.is_host is None:
+        check that cannot answer raises, and that request fails: serving must
+        never fall back to the full surface (unlike discovery's
+        :meth:`_is_host`, where "not a host" only decides whom to dial)."""
+        check = self.config.is_host
+        if check is None:
             return False
         channel = self._org_channel_for_genesis(genesis)
         admitted = channel.admitted(peer_pub) if channel is not None else None
         if admitted is None:
             return False
-        return self._is_host(genesis, admitted.persona_pub)
+        return bool(check(genesis, admitted.persona_pub))
 
     async def _handle(
         self,

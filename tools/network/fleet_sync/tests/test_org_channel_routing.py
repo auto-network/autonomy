@@ -525,7 +525,7 @@ def test_discovery_with_a_failing_host_check_still_dials_the_co_members(tmp_path
         assert found.get("alpha") == {b.machine.public_hex: ("ws://10.0.0.9:1",)}, name
 
 
-def test_a_served_request_with_a_failing_host_check_gets_the_non_host_projection(tmp_path: Path, monkeypatch) -> None:
+def test_a_served_request_with_a_failing_host_check_is_refused_not_served_the_full_surface(tmp_path: Path, monkeypatch) -> None:
     import dataclasses
 
     pa, pb = KeyPair.generate(), KeyPair.generate()
@@ -535,17 +535,33 @@ def test_a_served_request_with_a_failing_host_check_gets_the_non_host_projection
     checks = _failing_host_checks(tmp_path, monkeypatch)
 
     async def run() -> None:
+        # Control: the same pull under a check that answers "not a host" is
+        # served the full surface, so the absence below is the refusal.
+        server = fss.FleetSyncScheduler(
+            dataclasses.replace(a.scheduler().config, is_host=lambda g, persona: False))
+        await server.start()
+        try:
+            _insert(a.alpha, "row-ok", "ok")
+            await b.scheduler()._pull_scope(
+                a.machine.public_hex, [f"ws://127.0.0.1:{server.port}"], "alpha",
+                org_channel=b.channel)
+            assert _has(b.alpha, "row-ok")
+        finally:
+            await server.stop()
         for n, (name, check) in enumerate(checks.items()):
             server = fss.FleetSyncScheduler(dataclasses.replace(a.scheduler().config, is_host=check))
             await server.start()
             addr = f"ws://127.0.0.1:{server.port}"
             try:
                 _insert(a.alpha, f"row-{n}", name)
-                await b.scheduler()._pull_scope(
-                    a.machine.public_hex, [addr], "alpha", org_channel=b.channel)
-                # The full surface was served: a graph row, which the host
-                # projection (the ledger only) would never carry.
-                assert _has(b.alpha, f"row-{n}"), name
+                try:
+                    await b.scheduler()._pull_scope(
+                        a.machine.public_hex, [addr], "alpha", org_channel=b.channel)
+                except Exception:
+                    pass                          # the refusal may surface as a failed pull
+                # Fails closed: no graph row was served, though the full
+                # surface would carry one.
+                assert not _has(b.alpha, f"row-{n}"), name
             finally:
                 await server.stop()
 
