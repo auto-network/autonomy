@@ -1711,7 +1711,8 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
     # their old lock is valid from any source.
     _rewrite_private_groups(requested_org)
     from tools.dashboard import membership_checkpoint as cp
-    checkpoint = await asyncio.to_thread(cp.publish_after_membership_change, requested_org)
+    checkpoint = await asyncio.to_thread(
+        cp.publish_after_membership_change, requested_org, prefer=revoke_id)
     return JSONResponse({"ok": True, "revoke_id": revoke_id, "checkpoint": checkpoint})
 
 
@@ -1901,7 +1902,8 @@ async def _append_role_event(request: Request, kind: str) -> JSONResponse:
     # A role change can change the checkpointer set (P2 triggers on either
     # root differing from the newest retained record).
     from tools.dashboard import membership_checkpoint as cp
-    checkpoint = await asyncio.to_thread(cp.publish_after_membership_change, requested_org)
+    checkpoint = await asyncio.to_thread(
+        cp.publish_after_membership_change, requested_org, prefer=event_id)
     return JSONResponse({"ok": True, "event_id": event_id, "checkpoint": checkpoint})
 
 

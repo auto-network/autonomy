@@ -801,7 +801,7 @@ def test_a_change_made_where_the_vault_is_cold_is_published_by_the_workers_tick(
     def no_fold(*_a, **_k):
         raise AssertionError("steady state folded")
 
-    monkeypatch.setattr(cp, "_fold_state", no_fold)
+    monkeypatch.setattr(cp, "_open_ledger", no_fold)
     supervisor.catch_up_checkpoints()
     assert registry.current()["seq"] == 1
 
@@ -861,3 +861,136 @@ def test_a_catch_up_failure_reaches_the_watchdogs_report(monkeypatch, caplog, tm
         monkeypatch.setattr(cp, "catch_up", lambda org: None)
         supervisor.catch_up_checkpoints()
     assert "nowhere membership checkpoint reconciles again" in caplog.text
+
+
+# ── The record names a head whose own fold gives its roots (PROPOSAL-v2 §5.4 A1) ──
+def _published_org(monkeypatch, branch=None):
+    """A founded org with a checkpoint-scoped delegate and the plain 'member'
+    role, its seed adopted here and at a registry that adopts by the real
+    rule; every record the publish path POSTs is captured. *branch(sim,
+    founder)* adds events after the seed and before the ledger is installed;
+    returning None asks for a fresh org (the org DB takes one genesis)."""
+    for _ in range(64):
+        sim, founder, child, grant = _org_with_delegate()
+        sim.role_define(sim.root, "member", ["link:publish"], requires="self")
+        org_uuid = _binding_row(monkeypatch)
+        seed = _seed_for(sim, org_uuid)
+        extra = branch(sim, founder) if branch is not None else ()
+        if extra is not None:
+            break
+    else:  # pragma: no cover — 2**-64
+        raise AssertionError("branch never took")
+    registry = _Registry(sim.root.public_hex, now=TS)
+    registry.records.append(seed)
+    _install_org(sim)
+    cp.record_adopted(ORG, seed)
+    posts: list[dict] = []
+
+    def post(binding, record):
+        posts.append(record)
+        return registry.post(binding, record)
+
+    def publish():
+        return cp.publish_after_membership_change(ORG, signer=(child, grant), post=post, now=TS)
+
+    return sim, founder, publish, posts, extra
+
+
+def _admit_on(sim, parents):
+    """One admission (invite + claim) on the branch from *parents*; returns
+    (persona, claim event id)."""
+    persona = KeyPair.generate()
+    invite = sim.invite(sim.root, "member", invite_key=persona, parents=list(parents))
+    return persona, sim.claim(invite, persona, persona, parents=[invite])
+
+
+def _fold_at_head(sim, head):
+    from tools.network.ledger.fold import fold
+    return fold(sim.ledger, heads=[head])
+
+
+def _reproducible(sim, record) -> bool:
+    """A node holding the same events, folding at the record's ledger_head,
+    gets both its roots."""
+    if record["ledger_head"] not in sim.ledger:
+        return False
+    at = _fold_at_head(sim, record["ledger_head"])
+    return (mc.members_root(at), mc.checkpointers_root(at)) == (
+        record["members_root"], record["checkpointers_root"])
+
+
+def test_two_concurrent_admissions_on_two_branches_post_no_unreproducible_record(monkeypatch):
+    sim, _founder, publish, posts, _ = _published_org(monkeypatch)
+    base = sim.ledger.heads()
+    _admit_on(sim, base)
+    _admit_on(sim, base)
+    assert len(sim.ledger.heads()) == 2
+    _install_org(sim)
+    out = publish()
+    assert all(_reproducible(sim, r) for r in posts), [r["ledger_head"][:12] for r in posts]
+    # No held head carries both admissions: nothing is posted, the reason named.
+    assert posts == [] and out == {"action": "skipped", "reason": cp.NO_COVERING_HEAD}
+    # Nothing publishable is not "needed": the catch-up tick does not loop.
+    assert cp.checkpoint_status(ORG)["needed"] is False
+    assert cp.catch_up(ORG, publish=lambda org: publish())["action"] == "skipped"
+    assert cp.catch_up(ORG, publish=lambda org: publish()) is None
+    assert posts == []
+
+
+def test_an_inert_concurrent_head_that_sorts_first_is_not_named(monkeypatch):
+    from tools.network.storagekit.delegate import storage_delegate_scopes
+
+    def branch(sim, founder):
+        base = sim.ledger.heads()
+        member, claim_id = _admit_on(sim, base)
+        # A member's own delegate grant to a fresh key: changes neither root.
+        inert = sim.delegate(founder, KeyPair.generate(), storage_delegate_scopes("ee" * 32),
+                             ttl=90 * 86_400_000, parents=list(base))
+        return (member, claim_id, inert) if inert < claim_id else None
+
+    sim, _founder, publish, posts, (member, claim_id, inert) = _published_org(monkeypatch, branch)
+    assert sim.ledger.heads() == (inert, claim_id)
+    out = publish()
+    assert out["action"] == "published" and len(posts) == 1
+    record = posts[0]
+    assert _reproducible(sim, record)
+    assert record["ledger_head"] == claim_id
+    at = _fold_at_head(sim, record["ledger_head"])
+    assert member.public_hex in mc.member_pubs(at)
+
+
+def test_nothing_is_posted_when_the_previous_records_head_is_not_held(monkeypatch):
+    from tools.network.ledger.store import LedgerStore, org_ledger_db_path
+    sim, founder, child, grant = _org_with_delegate()
+    sim.role_define(sim.root, "member", ["link:publish"], requires="self")
+    org_uuid = _binding_row(monkeypatch)
+    _install_org(sim)
+    # The adopted record names an admission this node does not hold.
+    _member, unheld = _admit_on(sim, sim.ledger.heads())
+    seed = _seed_for(sim, org_uuid)
+    assert seed["ledger_head"] == unheld
+    registry = _Registry(sim.root.public_hex, now=TS)
+    registry.records.append(seed)
+    cp.record_adopted(ORG, seed)
+    with LedgerStore(org_ledger_db_path(ORG)) as store:
+        for event in sorted(sim.ledger.events(), key=lambda e: (e.type != "genesis", e.hlc.ts, e.hlc.count)):
+            if event.event_id != unheld:
+                store.append(event)
+        assert unheld not in store
+    posts = []
+    out = cp.publish_after_membership_change(
+        ORG, signer=(child, grant), post=lambda b, r: posts.append(r) or registry.post(b, r), now=TS)
+    assert posts == []
+    assert out == {"action": "skipped", "reason": cp.PREVIOUS_HEAD_NOT_HELD}
+
+
+def test_sequential_admissions_each_name_the_appended_event(monkeypatch):
+    """The demo shape: one admitting node, each appended event the single head."""
+    sim, _founder, publish, posts, _ = _published_org(monkeypatch)
+    for seq in (1, 2, 3):
+        member, claim_id = _admit_on(sim, sim.ledger.heads())
+        assert sim.ledger.heads() == (claim_id,)
+        _install_org(sim)
+        assert publish() == {"action": "published", "seq": seq, "sign_with": "delegate"}
+        assert posts[-1]["ledger_head"] == claim_id and _reproducible(sim, posts[-1])
+    assert len(posts) == 3

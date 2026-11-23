@@ -165,7 +165,7 @@ def submit(org: str, event_wire) -> dict:
             return {
                 "status": "admitted",
                 "kem_credential": event.payload.get("kem_credential"),
-                "checkpoint": cp.publish_after_membership_change(org),
+                "checkpoint": cp.publish_after_membership_change(org, prefer=event.event_id),
             }
         if reason == R_APPROVAL_MISSING:
             store.stage_pending_claim(event)
@@ -243,7 +243,7 @@ def admit(org: str, event_wire) -> dict:
     from tools.dashboard.unlock_routes import provision_organization_members
     provision_organization_members(org)
     from tools.dashboard import membership_checkpoint as cp
-    checkpoint = cp.publish_after_membership_change(org)
+    checkpoint = cp.publish_after_membership_change(org, prefer=event.event_id)
     out = {
         "status": "admitted",
         "persona_pub": claim.payload["persona_pub"],
