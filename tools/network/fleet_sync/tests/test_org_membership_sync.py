@@ -270,6 +270,9 @@ class _Counts:
 @pytest.mark.parametrize("n", [1, 1000])
 def test_t5_an_admitted_connection_does_no_ledger_work_after_the_hello(tmp_path, monkeypatch, n):
     from tools.dashboard import org_authority
+    from tools.network import fleet_transfer
+    from tools.network.fleet_sync_channel import fleet_direct_connect
+    from tools.network.relaykit.direct import new_session_id
 
     org = _org()
     events = list(org.sim.ledger.events())
@@ -280,6 +283,11 @@ def test_t5_an_admitted_connection_does_no_ledger_work_after_the_hello(tmp_path,
     # A's host check is the dashboard's (org_authority, over A's database).
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(a.orgs_dir))
     org_authority._fold_cache.clear()
+
+    async def fountain_reply(message, *, peer_pub, admitted_org):
+        return b'{"v":1,"ok":true}'
+
+    monkeypatch.setattr(fleet_transfer, "serve", fountain_reply)
 
     async def run() -> None:
         server = a.scheduler(is_host=lambda genesis, persona: org_authority.is_host("alpha", persona))
@@ -298,6 +306,18 @@ def test_t5_an_admitted_connection_does_no_ledger_work_after_the_hello(tmp_path,
             _insert(a.alpha, ids)
             await puller._pull_scope(a.machine.public_hex, [addr], "alpha", org_channel=b.channel)
             assert _has(b.alpha, ids[0]) and _has(b.alpha, ids[-1])
+
+            # n fountain requests on one admitted connection: the hello
+            # checks membership once, and no request after it reads the ledger.
+            channel = await fleet_direct_connect(
+                addr, authenticator=b.channel,
+                expected_machine_pub=a.machine.public_hex, session=new_session_id())
+            async with channel:
+                for i in range(n):
+                    await channel.send_message(
+                        b'{"op":"fountain.ask","v":1,"query":{"n":%d}}' % i)
+                    reply = await asyncio.wait_for(channel.recv_message(), timeout=10.0)
+                    assert reply == b'{"v":1,"ok":true}'
             counts.counting = False
         finally:
             await server.stop()
