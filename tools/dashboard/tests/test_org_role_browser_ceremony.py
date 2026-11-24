@@ -158,7 +158,15 @@ def test_browser_role_module_defines_grants_and_revokes_on_a_live_ledger(
         state = store.fold(now=int(time.time() * 1000))
         member = state.role_defs["member"]
         assert member.version == 2
-        assert member.scope_set == ("invite:member",)
+        # The browser ceremony adds what every member needs to write
+        # organization data (auto-te5go): exactly the storage delegate's two
+        # scopes, as the Python side derives them for this genesis.
+        from tools.network.ledger.projections import organization_content_domain_id
+        from tools.network.storagekit.delegate import storage_delegate_scopes
+        baseline = storage_delegate_scopes(organization_content_domain_id(founded.genesis_id))
+        assert set(member.scope_set) == {"invite:member", *baseline}
+        from tools.network.ledger.scopes import self_delegable_exact
+        assert self_delegable_exact(baseline)
         assert member.claim_requires == "admin-ack"
         assert state.roles(target) == ()          # granted, then revoked
         assert store.get(defined["eventId"]).author_key == root.public_hex

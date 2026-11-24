@@ -88,13 +88,11 @@
     return cat ? cat.describeScope(scope) : { scope: scope, label: scope, unknown: true };
   }
   function scopeLabel(scope) { var d = describeScope(scope); return d.unknown ? scope : d.label; }
-  // The starter set is exactly what the operator has ruled (2026-09-06:
-  // "Yes, of course you can add a plain member role"). Admin and the other
-  // R-S1 roles join this list as each is ruled; window.AutonomyStarterRoles
-  // overrides it for a Setting-driven set later.
-  var STARTER_ROLES = window.AutonomyStarterRoles || [
-    { name: 'member', scopeSet: [], claimRequires: 'admin-ack', approverThreshold: 1 },
-  ];
+  // A scope the role ceremony adds to every role that grants organization
+  // content (org-role.js withMemberBaseline): shown, never a checkbox, and
+  // never counted as removed by a new version.
+  function isBaseline(scope) { return describeScope(scope).baseline === true; }
+  function chosenScopes(scopes) { return (scopes || []).filter(function (s) { return !isBaseline(s); }); }
   // jsdom seam: tests replace the ceremonies (which need a real root and
   // real modules) without touching the rendering they assert on.
   function hooks() { return window.AutonomyMembershipTestHooks || {}; }
@@ -426,10 +424,14 @@
   function authoritySentence(role, soleRole) {
     var name = roleWord([role.name]);
     var caps = role.scope_set || [];
+    // Every role that grants organization content can write organization
+    // data (the role ceremony adds it); said once, then what was chosen.
+    var can = (role.content_granting === false ? [] : ['write organization data'])
+      .concat(chosenScopes(caps).map(function (scope) { return scopeLabel(scope).toLowerCase(); }));
     var what = caps.indexOf('*') !== -1
       ? name + ': full authority' + (soleRole ? ' — the only role this organization defines today' : '') + '.'
-      : caps.length
-        ? name + ': ' + caps.map(scopeLabel).join(', ').toLowerCase() + '.'
+      : can.length
+        ? name + ': ' + can.join(', ') + '.'
         : name + ': no organization authority.';
     return 'This invitation grants ' + what + ' ' + joinSentence(role);
   }
@@ -559,7 +561,7 @@
       name: d.name || 'New role', scope_set: d.scopes, claim_requires: d.requires,
       approver_threshold: Number(d.threshold) || 1,
     };
-    var lost = isVersion ? lostScopes(d.baseScopes, d.scopes) : [];
+    var lost = isVersion ? lostScopes(chosenScopes(d.baseScopes), chosenScopes(d.scopes)) : [];
     var html = '<div class="mem-section"><div class="mem-panel mem-form" data-testid="role-editor">'
       + '<h3>' + (isVersion ? 'New version of ' + esc(roleWord([d.name])) : 'Define a role') + '</h3>'
       + '<p>' + (isVersion
@@ -582,6 +584,7 @@
       });
       html += '</div>';
     });
+    html += '<p class="mem-hint" data-testid="role-baseline">Every role can write organization data from its holders\u2019 own machines. That is part of being a member and is not a choice here.</p>';
     html += '<label for="mem-role-requires">Joining</label>'
       + '<select id="mem-role-requires" data-role-requires>'
       + [['admin-ack', 'After approval'], ['sponsor', 'When the inviter approves'], ['self', 'Immediately, on a direct invitation']].map(function (pair) {
@@ -590,7 +593,7 @@
       + '</select>';
     if (d.requires === 'admin-ack') {
       html += '<label for="mem-role-threshold">Approvals needed</label>'
-        + '<input id="mem-role-threshold" type="number" min="1" max="32" data-role-threshold value="' + esc(d.threshold) + '">';
+        + '<input id="mem-role-threshold" type="number" min="1" max="16" data-role-threshold value="' + esc(d.threshold) + '">';
     }
     html += '<p class="mem-hint" data-testid="role-preview">' + esc(authoritySentence(preview, false).replace('This invitation grants ', '')) + '</p>';
     if (lost.length) {
@@ -610,12 +613,7 @@
     var defs = this.view.role_defs || [];
     var html = '';
     if (this.roleStep) html += this.roleFormHtml();
-    var onlyOwner = defs.length === 1 && defs[0].name === 'owner';
     html += '<div class="mem-section"><div class="mem-heading"><h2>Roles</h2><span class="mem-actions-row">'
-      + (onlyOwner && !this.roleStep
-        ? '<button type="button" class="mem-secondary" data-action="starter-roles"' + (this.busy === 'starter' ? ' disabled' : '') + '>'
-          + (this.busy === 'starter' ? 'Adding' : (STARTER_ROLES.length === 1 ? 'Add the ' + roleWord([STARTER_ROLES[0].name]) + ' role' : 'Add starter roles')) + '</button>'
-        : '')
       + (!this.roleStep ? '<button type="button" class="mem-secondary" data-action="open-define">Define role</button>' : '')
       + '</span></div>';
     html += '<div class="mem-table" data-testid="membership-roles">';
@@ -748,9 +746,6 @@
     });
     this.root.querySelectorAll('[data-action="role-submit"]').forEach(function (button) {
       button.onclick = function () { self.submitRole(); };
-    });
-    this.root.querySelectorAll('[data-action="starter-roles"]').forEach(function (button) {
-      button.onclick = function () { self.addStarterRoles(); };
     });
     var nameInput = this.root.querySelector('[data-role-name-input]');
     if (nameInput) nameInput.oninput = function () {
@@ -1074,44 +1069,6 @@
       self.error = (error && error.reason)
         ? 'The organization refused this definition: ' + error.reason + '.'
         : ((error && error.message) || String(error));
-      self.render();
-    }).finally(function () { zero(opened); });
-  };
-
-  Controller.prototype.addStarterRoles = function () {
-    var self = this;
-    if (this.busy) return;
-    var existing = (this.view.role_defs || []).map(function (r) { return r.name; });
-    var missing = STARTER_ROLES.filter(function (r) { return existing.indexOf(r.name) === -1; });
-    if (!missing.length) return;
-    this.busy = 'starter';
-    this.error = '';
-    this.render();
-    var opened = null;
-    Promise.all([
-      this.openRoot('Add the starter roles', 'Unlock your personal root to open the organization root and sign '
-        + missing.map(function (r) { return roleWord([r.name]); }).join(' and ') + '.'),
-      this.loadRoleCeremony(),
-    ]).then(function (loaded) {
-      opened = loaded[0];
-      if (!opened) return null;
-      var ceremony = loaded[1];
-      return missing.reduce(function (chain, role) {
-        return chain.then(function () {
-          return ceremony.defineRole({
-            fetchImpl: window.fetch.bind(window), org: self.slug, personalRootSeed: opened.seed,
-            name: role.name, scopeSet: role.scopeSet.slice(), claimRequires: role.claimRequires,
-            version: null, approverThreshold: role.approverThreshold,
-          });
-        });
-      }, Promise.resolve()).then(function () { return true; });
-    }).then(function (done) {
-      self.busy = null;
-      if (!done) return self.render();
-      return self.refresh();
-    }).catch(function (error) {
-      self.busy = null;
-      self.error = (error && error.message) || String(error);
       self.render();
     }).finally(function () { zero(opened); });
   };

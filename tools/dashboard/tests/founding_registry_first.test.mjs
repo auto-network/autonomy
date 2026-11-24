@@ -64,6 +64,7 @@ async function dashboard(overrides = {}, armorOptions = {}) {
     audited.publicKeyHex, 'autonomy/identity/sign-in-preparation/v1');
   const calls = [];
   const attempts = {};
+  const ledger = { sealed: null, ids: [], roles: [] };
   const fetch = async (url, options = {}) => {
     const method = options.method || 'GET';
     const route = `${method} ${String(url).split('?')[0]}`;
@@ -91,7 +92,23 @@ async function dashboard(overrides = {}, armorOptions = {}) {
       return reply(201, { org: { id: body.org_id, slug: body.slug }, founded: false,
         storage_delegate_policy: { ttl_ms: 3_600_000, remint_below_ms: 0 } });
     }
-    if (route === 'POST /api/network/org-key/sealed') return reply(200, { ok: true });
+    if (route === 'POST /api/network/org-key/sealed') {
+      ledger.sealed = JSON.parse(options.body);
+      return reply(200, { ok: true });
+    }
+    // What the member-role step's defineRole reads and posts (auto-te5go).
+    if (route === 'GET /api/network/org-key') return reply(200, ledger.sealed);
+    if (route === 'GET /api/network/ledger/heads') {
+      return reply(200, { genesis_id: ledger.ids[0], heads: [ledger.ids[ledger.ids.length - 1]] });
+    }
+    if (route === 'POST /api/network/ledger/role-define') {
+      const event = JSON.parse(JSON.parse(options.body).event);
+      if (ledger.roles.includes(event.payload.name)) {
+        return reply(409, { ok: false, error: 'version', expected_version: 2 });
+      }
+      ledger.roles.push(event.payload.name);
+      return reply(200, { ok: true, event_id: await eventId(event) });
+    }
     if (route === 'POST /api/identity/vault-anchors') {
       return reply(201, { anchor: JSON.parse(options.body).anchor });
     }
@@ -99,6 +116,7 @@ async function dashboard(overrides = {}, armorOptions = {}) {
       const events = JSON.parse(options.body).events.map((wire) => JSON.parse(wire));
       const ids = [];
       for (const event of events) ids.push(await eventId(event));
+      ledger.ids = ids;
       return reply(200, { ok: true, genesis_id: ids[0], event_ids: ids,
         persona_recorded: true, roster_recorded: true });
     }
@@ -130,7 +148,7 @@ function create(d, extra = {}) {
 const LOCAL = ['POST /api/orgs', 'POST /api/network/org-key/sealed', 'POST /api/identity/vault-anchors',
   'POST /api/network/ledger/found', 'POST /api/identity/vault-anchors', 'POST /api/identity/unlock/vault-keys',
   'POST /api/network/register', 'POST /api/network/org-recovery-key',
-  'POST /api/network/membership-checkpoint/adopt'];
+  'POST /api/network/membership-checkpoint/adopt', 'POST /api/network/ledger/role-define'];
 
 function sequence(calls) {
   const wanted = new Set(['GET /api/orgs', 'POST /api/network/founding/seed-record',
@@ -217,7 +235,7 @@ test('the persona record failing is a named step, and the retry resumes there', 
   assert.deepEqual(resumed, ['POST /api/network/ledger/found', 'POST /api/identity/vault-anchors',
     'POST /api/identity/unlock/vault-keys',
     'POST /api/network/register', 'POST /api/network/org-recovery-key',
-    'POST /api/network/membership-checkpoint/adopt']);
+    'POST /api/network/membership-checkpoint/adopt', 'POST /api/network/ledger/role-define']);
 });
 
 test('a discarded founding is not resumed', async () => {
@@ -272,4 +290,35 @@ test('an armor that is not the unlocked identity cannot choose where the recover
   const d = await dashboard({}, { seedHex: '22'.repeat(32) });
   await assert.rejects(create(d), /does not belong to the identity just unlocked/);
   assert.ok(!d.calls.some((c) => c.route.includes('/founding/') || LOCAL.includes(c.route)));
+});
+
+
+test('founding defines the member role, with what a member needs to write organization data', async () => {
+  const { memberBaselineScopes } = await import('../static/js/ceremony/org-role.js');
+  const d = await dashboard();
+  await create(d);
+  const defines = d.calls.filter((c) => c.route === 'POST /api/network/ledger/role-define');
+  assert.equal(defines.length, 1);
+  const event = JSON.parse(defines[0].body.event);
+  const founded = d.calls.find((c) => c.route === 'POST /api/network/ledger/found').body.events
+    .map((wire) => JSON.parse(wire));
+  const genesisId = await eventId(founded[0]);
+  assert.equal(founded.length, 4, 'the founding batch itself stays four events');
+  assert.equal(event.author_key, founded[0].payload.root_pub, 'signed by the organization root');
+  assert.deepEqual(event.payload, { type: 'role.define', name: 'member',
+    scope_set: (await memberBaselineScopes(genesisId)).sort(), claim_requires: 'admin-ack', version: 1,
+    approver_threshold: { kind: 'static', count: 1 } });
+  // It comes last, after the organization is whole.
+  assert.equal(sequence(d.calls).at(-1), 'POST /api/network/ledger/role-define');
+});
+
+test('a resumed founding that already defined the member role does not fail on it', async () => {
+  const d = await dashboard();
+  await create(d);
+  // The step run again is answered "already defined, the next version is 2",
+  // which the step reads as done.
+  const { defineRole } = await import('../static/js/ceremony/org-role.js');
+  await assert.rejects(defineRole({ fetchImpl: d.transport.fetch, org: 'acme',
+    personalRootSeed: (await d.openRoot()).seed, name: 'member', version: 1 }),
+    (error) => error.expectedVersion === 2);
 });

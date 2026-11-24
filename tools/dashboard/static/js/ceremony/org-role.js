@@ -39,6 +39,39 @@ const ROUTES = {
 
 const CLAIM_REQUIRES = ['self', 'sponsor', 'admin-ack'];
 
+/* What every member needs to function (auto-te5go; operator 2026-11-24: "we
+ * should not be allowing the user to create roles that are definitionally
+ * nonfunctional"). A member's machine signs the rows it writes with a storage
+ * delegate the member issues to itself, and the ledger admits that delegate
+ * only when the member's role holds exactly these two scopes over the
+ * organization's content domain (fold.py _h_delegate, scopes.py
+ * self_delegable_exact; storagekit/acceptance.py: "held by every domain
+ * member"). Without them the member's rows are written unsigned and every
+ * other machine refuses them. Byte-identical to
+ * ledger/projections.organization_content_domain_id and
+ * storagekit/delegate.storage_delegate_scopes. */
+export async function memberBaselineScopes(genesisId) {
+  requireKeyHex(genesisId, 'genesisId');
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(
+    'autonomy/storage-domain/v1' + genesisId + 'organization-content',
+  ));
+  const domain = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  return ['storage:capability:grant:' + domain, 'storage:state:advance:' + domain];
+}
+
+/** `scopeSet` with the member baseline added: every role that grants
+ * organization content carries it. A role holding `*` already covers it, and
+ * a role that grants no content (the Host role) is not a member of the
+ * content domain and does not get it. */
+export async function withMemberBaseline(scopeSet, genesisId, contentGranting = true) {
+  const scopes = Array.from(scopeSet || []);
+  if (contentGranting === false || scopes.includes('*')) return scopes;
+  for (const scope of await memberBaselineScopes(genesisId)) {
+    if (!scopes.includes(scope)) scopes.push(scope);
+  }
+  return scopes;
+}
+
 async function readJson(response) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok || body.ok === false) {
@@ -215,9 +248,16 @@ export async function defineRole({
     }
     const pinned = version != null;
     let attemptVersion = pinned ? version : 1;
+    // Every caller defines roles through here (the role editor, Central's
+    // approvals, founding), so this is the one place the baseline is added.
+    const ledger = await readJson(await fetchImpl(
+      serverUrl + '/api/network/ledger/heads?org=' + encodeURIComponent(org),
+      { headers: { Accept: 'application/json' } },
+    ));
+    const scopes = await withMemberBaseline(scopeSet, ledger.genesis_id, contentGranting);
     for (let round = 0; round < attempts; round += 1) {
       const payload = buildRoleDefinition({
-        name, scopeSet, claimRequires, version: attemptVersion, approverThreshold,
+        name, scopeSet: scopes, claimRequires, version: attemptVersion, approverThreshold,
         contentGranting,
       });
       try {

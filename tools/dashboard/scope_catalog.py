@@ -98,6 +98,20 @@ CATALOG: list[dict] = [
         "enforced_by": "membership_commitment (CHECKPOINT_SCOPE)",
     },
     {
+        "pattern": "storage:state:advance:{domain}",
+        "family": "membership",
+        "label": "Write organization data",
+        "sentence": "Sign the rows this member's machines write, so other members' machines accept them. Every role that grants organization content holds this.",
+        "enforced_by": "ledger fold _h_delegate (scopes.self_delegable_exact); settingskit.boundary",
+    },
+    {
+        "pattern": "storage:capability:grant:{domain}",
+        "family": "membership",
+        "label": "Issue its machines' signing key",
+        "sentence": "Issue the storage delegate this member's machines sign with. Every role that grants organization content holds this.",
+        "enforced_by": "ledger fold _h_delegate (scopes.self_delegable_exact)",
+    },
+    {
         "pattern": "settings:sign:*",
         "family": "settings",
         "label": "Write organization settings",
@@ -107,6 +121,10 @@ CATALOG: list[dict] = [
 ]
 
 _ROLE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+#: ``{domain}`` in a pattern stands for a storage domain id. Such an entry is
+#: described, never offered as a choice: the role ceremony adds these scopes
+#: to every role that grants organization content (auto-te5go).
+_DOMAIN_ID = re.compile(r"^[0-9a-f]{64}$")
 
 
 def catalog() -> list[dict]:
@@ -141,7 +159,15 @@ def describe_scope(scope: str) -> dict:
     if not isinstance(scope, str) or not scope:
         return {"unknown": True, "scope": scope}
     for entry in CATALOG:
-        if "{role}" not in entry["pattern"] and entry["pattern"] == scope:
+        pattern = entry["pattern"]
+        if "{domain}" in pattern:
+            prefix = pattern.split("{domain}", 1)[0]
+            if scope.startswith(prefix) and _DOMAIN_ID.match(scope[len(prefix):]):
+                out = _fill(entry, None)
+                out["scope"] = scope
+                out["baseline"] = True
+                return out
+        elif "{role}" not in pattern and pattern == scope:
             return _fill(entry, None)
     for entry in CATALOG:
         pattern = entry["pattern"]

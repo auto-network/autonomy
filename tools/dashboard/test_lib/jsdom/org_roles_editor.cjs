@@ -96,7 +96,7 @@ async function main() {
   assert.match(pane().querySelector('[data-role="member"]').textContent, /v2/);
   assert.match(pane().querySelector('[data-role="admin"]').textContent, /Approvers short/);
   assert.ok(pane().querySelector('[data-action="open-define"]'));
-  assert.ok(!pane().querySelector('[data-action="starter-roles"]'), 'starter roles only when Owner is alone');
+  assert.ok(!pane().querySelector('[data-action="starter-roles"]'), 'no button creates a predefined role');
 
   pane().querySelector('[data-role="member"]').click();
   await settle();
@@ -118,7 +118,7 @@ async function main() {
   box.checked = true;
   box.dispatchEvent(new w.Event('change', { bubbles: true }));
   await settle();
-  assert.match(pane().querySelector('[data-testid="role-preview"]').textContent, /Reviewer: invite people as member\. Joins after 1 approval\./);
+  assert.match(pane().querySelector('[data-testid="role-preview"]').textContent, /Reviewer: write organization data, invite people as member\. Joins after 1 approval\./);
   pane().querySelector('[data-action="role-submit"]').click();
   await settle(); await settle(); await settle();
   assert.equal(ceremony.defines.length, 1);
@@ -180,13 +180,14 @@ async function main() {
   const options = Array.from(select.options).map((o) => o.value);
   assert.deepEqual(options, ['admin', 'member'], 'owner is not inviteable by this viewer');
   assert.equal(select.value, 'member', 'defaults to the least-privileged role');
-  assert.match(text(), /This invitation grants Member: invite people as member\. Joins after 1 approval\./);
+  assert.match(text(), /This invitation grants Member: write organization data, invite people as member\. Joins after 1 approval\./);
   select.value = 'admin';
   select.dispatchEvent(new w.Event('change', { bubbles: true }));
   await settle();
-  assert.match(text(), /This invitation grants Admin: invite people as member, approve and grant member\. Joins after 2 approvals\./);
+  assert.match(text(), /This invitation grants Admin: write organization data, invite people as member, approve and grant member\. Joins after 2 approvals\./);
 
-  // ── Starter roles appear only when Owner is alone ──
+  // ── With Owner alone there is still no button that creates a predefined
+  //    role (auto-te5go): the member role is created with the organization. ──
   {
     const lone = view();
     lone.role_defs = [Object.assign({}, lone.role_defs[2], { minter_may_invite: true })];
@@ -195,14 +196,18 @@ async function main() {
     m.w.document.querySelector('[data-tab="roles"]').click();
     await settle();
     const p = m.w.document.querySelector('.org-membership');
-    assert.match(p.querySelector('[data-action="starter-roles"]').textContent, /Add the Member role/);
-    p.querySelector('[data-action="starter-roles"]').click();
-    await settle(); await settle(); await settle(); await settle();
-    // The starter action signs exactly the ruled set: Member alone today.
-    assert.deepEqual(m.ceremony.defines.map((d) => d.name), ['member']);
-    assert.deepEqual(arr(m.ceremony.defines[0].scopeSet), []);
-    assert.equal(m.ceremony.defines[0].claimRequires, 'admin-ack');
-    assert.equal(m.ceremony.defines[0].approverThreshold, 1);
+    assert.ok(!p.querySelector('[data-action="starter-roles"]'));
+    assert.ok(!/Add the Member role/i.test(p.textContent));
+    assert.ok(p.querySelector('[data-action="open-define"]'), 'defining a role stays');
+    // The editor says what every role can do, and it is not a checkbox.
+    p.querySelector('[data-action="open-define"]').click();
+    await settle();
+    assert.match(p.querySelector('[data-testid="role-baseline"]').textContent, /Every role can write organization data/);
+    assert.ok(!p.querySelector('[data-role-scope^="storage:"]'));
+    assert.match(p.querySelector('[data-testid="role-preview"]').textContent, /New role: write organization data\./);
+    assert.equal(p.querySelector('[data-role-threshold]').getAttribute('max'), '16');
+    p.querySelector('[data-action="role-cancel"]').click();
+    await settle();
     // With one inviteable role the picker hides but the sentence is composed.
     m.w.document.querySelector('[data-tab="invites"]').click();
     await settle();

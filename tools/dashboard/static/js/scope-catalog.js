@@ -83,6 +83,20 @@ const CATALOG = [
     "enforced_by": "membership_commitment (CHECKPOINT_SCOPE)"
   },
   {
+    "pattern": "storage:state:advance:{domain}",
+    "family": "membership",
+    "label": "Write organization data",
+    "sentence": "Sign the rows this member's machines write, so other members' machines accept them. Every role that grants organization content holds this.",
+    "enforced_by": "ledger fold _h_delegate (scopes.self_delegable_exact); settingskit.boundary"
+  },
+  {
+    "pattern": "storage:capability:grant:{domain}",
+    "family": "membership",
+    "label": "Issue its machines' signing key",
+    "sentence": "Issue the storage delegate this member's machines sign with. Every role that grants organization content holds this.",
+    "enforced_by": "ledger fold _h_delegate (scopes.self_delegable_exact)"
+  },
+  {
     "pattern": "settings:sign:*",
     "family": "settings",
     "label": "Write organization settings",
@@ -93,6 +107,7 @@ const CATALOG = [
 /* CATALOG-END */
 
 const ROLE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const DOMAIN_ID = /^[0-9a-f]{64}$/;
 
 function fill(entry, role) {
   const out = {
@@ -117,7 +132,14 @@ function fill(entry, role) {
 export function describeScope(scope) {
   if (typeof scope !== 'string' || !scope) return { unknown: true, scope: scope };
   for (const entry of CATALOG) {
-    if (!entry.pattern.includes('{role}') && entry.pattern === scope) return fill(entry, null);
+    if (entry.pattern.includes('{domain}')) {
+      // A storage-domain scope: described, never offered as a choice (the
+      // role ceremony adds it to every role that grants content).
+      const prefix = entry.pattern.split('{domain}')[0];
+      if (scope.startsWith(prefix) && DOMAIN_ID.test(scope.slice(prefix.length))) {
+        return { ...fill(entry, null), scope: scope, baseline: true };
+      }
+    } else if (!entry.pattern.includes('{role}') && entry.pattern === scope) return fill(entry, null);
   }
   for (const entry of CATALOG) {
     if (!entry.pattern.includes('{role}')) continue;
@@ -139,6 +161,7 @@ export function families() {
   const order = [];
   const byFamily = new Map();
   for (const entry of CATALOG) {
+    if (entry.pattern.includes('{domain}')) continue;   // not a choice
     if (!byFamily.has(entry.family)) { byFamily.set(entry.family, []); order.push(entry.family); }
     byFamily.get(entry.family).push(entry);
   }

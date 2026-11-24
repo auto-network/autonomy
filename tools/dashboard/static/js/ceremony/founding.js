@@ -878,6 +878,24 @@ const LOCAL_STEPS = [
     await postJson(transport, '/api/network/membership-checkpoint/adopt', { org: state.slug },
       { 'X-Graph-Org': state.slug });
   }],
+  // The member role is created with the organization (auto-te5go; operator
+  // 2026-11-24: "that role should just be created"), so the first invitation
+  // already defaults to it instead of to owner. It is an ordinary role
+  // definition signed by the organization root after the founding batch,
+  // which stays the four events the registry and the ledger route check.
+  // defineRole gives it what every member needs to write organization data.
+  ['member-role', async (state, transport) => {
+    const { defineRole } = await import('./org-role.js');
+    try {
+      await defineRole({ fetchImpl: transport.fetch.bind(transport), org: state.slug,
+        personalRootSeed: state.opened.seed, name: 'member', scopeSet: [],
+        claimRequires: 'admin-ack', approverThreshold: 1, version: 1 });
+    } catch (error) {
+      // A resumed founding whose first try already defined it.
+      if (error.expectedVersion != null && error.expectedVersion > 1) return;
+      throw error;
+    }
+  }],
 ];
 
 /**
