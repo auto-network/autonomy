@@ -1518,6 +1518,7 @@ class WorktreeMonitor:
         mode: str,
         *,
         duration_seconds: float | None = None,
+        reset_fired: bool = True,
     ) -> str:
         """Persist a nag mode for a row with a hard time limit.
 
@@ -1532,6 +1533,12 @@ class WorktreeMonitor:
         Updates the cached source_control snapshot in place when
         present so the next ``GET /api/worktrees`` reflects the new
         mode + remaining duration without waiting on the 30s loop.
+
+        ``reset_fired=False`` re-arms ``nag_done`` without forgetting which
+        head commits already reported: the automatic re-arm on push uses it,
+        so a PR document GitHub has not yet moved to the pushed commit cannot
+        re-report the previous commit's result. An explicit arm (the
+        ``nag_when_terminal`` refresh) keeps the default and re-notifies.
         """
         if mode not in NAG_MODES:
             raise ValueError(
@@ -1575,8 +1582,9 @@ class WorktreeMonitor:
             # fired-state so a re-arm re-notifies when checks
             # terminalize again at the current head_sha.
             self._armed_at[key] = now
-            self._terminal_fired[key] = {}
-            self._clear_persisted_terminal_fires(key)
+            if reset_fired:
+                self._terminal_fired[key] = {}
+                self._clear_persisted_terminal_fires(key)
             payload["armed_at"] = now_wall
         else:
             # Other modes (currently nag_all) don't use the smart-cadence
@@ -1598,6 +1606,62 @@ class WorktreeMonitor:
                 "expires_in_seconds": int(duration_seconds),
             }
         return mode
+
+    async def track_review(
+        self, session_name: str, repo_name: str, *, reason: str,
+    ) -> bool:
+        """Start CI tracking for a row whose pull request was just created or
+        pushed: arm ``nag_done`` for its 2-hour window and refresh the row's
+        PR state now, so the Worktrees card shows the PR at once and the
+        session receives one CrossTalk per PR as its checks finish.
+
+        Only rows with a review binding are tracked — an unbound row's
+        background polling would fall back to branch scanning, the
+        rate-limited path bindings replaced. Returns whether tracking
+        started. The prior fired ledger is kept, so a re-arm after a push
+        reports the new head commit only.
+        """
+        row = next(
+            (
+                r for r in self._cache
+                if r.session_name == session_name and r.repo_name == repo_name
+            ),
+            None,
+        )
+        if row is None:
+            rows = await self.refresh_one(session_name, repo_name)
+            row = next(
+                (
+                    r for r in rows
+                    if r.session_name == session_name and r.repo_name == repo_name
+                ),
+                None,
+            )
+            if row is None:
+                logger.info(
+                    "worktree_monitor: no tracking for %s/%s (%s): no worktree row",
+                    session_name, repo_name, reason,
+                )
+                return False
+        if not await asyncio.to_thread(_read_bindings, row):
+            logger.info(
+                "worktree_monitor: no tracking for %s/%s (%s): branch %r has no "
+                "review binding",
+                session_name, repo_name, reason, row.branch,
+            )
+            return False
+        self.set_nag_mode(
+            session_name, repo_name, NAG_WHEN_DONE,
+            duration_seconds=NAG_DONE_TIMEOUT_SECONDS,
+            reset_fired=False,
+        )
+        await self.refresh_one(session_name, repo_name)
+        logger.info(
+            "worktree_monitor: tracking CI for %s/%s branch %r (%s) for %ds",
+            session_name, repo_name, row.branch, reason,
+            int(NAG_DONE_TIMEOUT_SECONDS),
+        )
+        return True
 
     def set_terminal_notifier(
         self,

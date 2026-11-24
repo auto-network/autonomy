@@ -16599,6 +16599,9 @@ async def _vm_worktree_refresh(request, host: str) -> JSONResponse:
     so its row is read again through its host (microvm_worktrees, E2.3)."""
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
+    if _other_sessions_request(request, session_name):
+        return JSONResponse({"error": "a session may refresh only its own worktrees"},
+                            status_code=403)
     row = _find_worktree_row(await worktree_monitor.refresh_one(session_name, repo_name),
                              session_name, repo_name)
     if row is None:
@@ -16724,6 +16727,9 @@ async def api_worktree_refresh(request):
     """
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
+    if _other_sessions_request(request, session_name):
+        return JSONResponse({"error": "a session may refresh only its own worktrees"},
+                            status_code=403)
 
     if os.environ.get("DASHBOARD_MOCK"):
         rows = dao_sessions.get_worktrees()
@@ -17196,6 +17202,26 @@ async def api_worktree_merge(request):
     })
 
 
+#: Background CI-tracking starts, held so the event loop keeps them alive.
+_review_tracking_tasks: set[asyncio.Task] = set()
+
+
+def _start_review_tracking(session_name: str, repo_name: str, *, reason: str) -> None:
+    """Start CI tracking for a row after a PR was created or pushed through the
+    dashboard (WorktreeMonitor.track_review), without holding up the reply to
+    the session: the row refresh reads GitHub and the CI sources."""
+    async def run() -> None:
+        try:
+            await worktree_monitor.track_review(session_name, repo_name, reason=reason)
+        except Exception:
+            logger.warning("worktree: CI tracking for %s/%s (%s) failed to start",
+                           session_name, repo_name, reason, exc_info=True)
+
+    task = asyncio.get_running_loop().create_task(run())
+    _review_tracking_tasks.add(task)
+    task.add_done_callback(_review_tracking_tasks.discard)
+
+
 def _other_sessions_request(request, session_name: str) -> bool:
     """A session's own bearer naming a session other than itself."""
     principal = api_auth.principal_from_request(request)
@@ -17247,6 +17273,8 @@ async def _vm_push_signed(request, host: str) -> JSONResponse:
                             status_code=409)
     except push_signed.PushError as exc:
         return JSONResponse({"pushed": False, "branch": branch, "error": str(exc)}, status_code=502)
+    if result.get("pushed"):
+        _start_review_tracking(session_name, repo_name, reason="push")
     return JSONResponse(result)
 
 
@@ -17277,6 +17305,10 @@ async def api_worktree_push_signed(request):
                             status_code=409)
     except push_signed.PushError as exc:
         return JSONResponse({"pushed": False, "branch": branch, "error": str(exc)}, status_code=502)
+    if result.get("pushed"):
+        # A push to a branch with a linked PR restarts CI tracking for the new
+        # head commit; a branch without one is left alone.
+        _start_review_tracking(session_name, request.path_params["repo"], reason="push")
     return JSONResponse(result)
 
 
@@ -17534,6 +17566,8 @@ async def _worktree_gh(request, host: str | None = None):
     result = await asyncio.to_thread(gh_broker.run, session_name, request.path_params["repo"],
                                      argv, files=files, cwd=cwd, toplevel=toplevel,
                                      open_gated=open_gated, repos=repos)
+    if result.review_bound:
+        _start_review_tracking(session_name, request.path_params["repo"], reason="pr create")
     return JSONResponse(result.to_json())
 
 

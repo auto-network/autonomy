@@ -5120,6 +5120,186 @@ class TestArmingNagWhenDone:
 
 
 @pytest.mark.usefixtures("isolated_settings_db")
+@pytest.mark.usefixtures("isolated_settings_db")
+class TestAutomaticReviewTracking:
+    """A PR created or pushed through the dashboard starts CI tracking by
+    itself: ``track_review`` arms ``nag_done`` and refreshes the row now, so
+    the Worktrees card shows the PR and the session gets a CrossTalk when its
+    checks finish -- no helper the session has to remember."""
+
+    def _monitor(self, monkeypatch, row):
+        from tools.dashboard import worktree_monitor as wm
+
+        monkeypatch.setattr(wm, "_store_org", lambda session: "autonomy")
+        monitor = wm.WorktreeMonitor()
+        monitor._cache = [row]
+        refreshed = []
+
+        async def fake_refresh_one(session, repo):
+            refreshed.append((session, repo))
+            return list(monitor._cache)
+
+        monitor.refresh_one = fake_refresh_one
+        return monitor, refreshed
+
+    def _bind(self, key="auto-x:autonomy:session/auto-x:42"):
+        from tools.graph import settings_ops
+
+        settings_ops.add_setting(
+            "autonomy.worktree.review_binding", 1, key,
+            {"base_sha": "fa12cd34"}, org="autonomy",
+        )
+
+    def test_a_bound_row_is_armed_and_refreshed_now(self, monkeypatch):
+        monitor, refreshed = self._monitor(monkeypatch, _row(session="auto-x", live=True))
+        self._bind()
+
+        started = asyncio.run(monitor.track_review("auto-x", "autonomy", reason="pr create"))
+
+        assert started is True
+        assert monitor.get_nag_mode("auto-x", "autonomy") == "nag_done"
+        assert ("auto-x", "autonomy") in monitor._armed_at
+        assert refreshed == [("auto-x", "autonomy")]
+
+    def test_an_unbound_row_is_left_silent(self, monkeypatch):
+        """Unbound polling would fall back to branch scanning -- the
+        rate-limited path bindings replaced -- so a push without a PR arms
+        nothing."""
+        monitor, refreshed = self._monitor(monkeypatch, _row(session="auto-x", live=True))
+
+        started = asyncio.run(monitor.track_review("auto-x", "autonomy", reason="push"))
+
+        assert started is False
+        assert monitor.get_nag_mode("auto-x", "autonomy") == "silent"
+        assert refreshed == []
+
+    def test_a_re_arm_after_a_push_keeps_the_reported_head(self, monkeypatch):
+        """GitHub may still show the previous head right after a push; the
+        commit that already reported must not report again."""
+        monitor, _ = self._monitor(monkeypatch, _row(session="auto-x", live=True))
+        self._bind()
+        monitor._terminal_fired[("auto-x", "autonomy")] = {"42": "old-sha"}
+
+        asyncio.run(monitor.track_review("auto-x", "autonomy", reason="push"))
+
+        assert monitor._terminal_fired[("auto-x", "autonomy")] == {"42": "old-sha"}
+
+    def test_a_stale_empty_snapshot_is_replaced_by_the_bound_pr(self, monkeypatch):
+        """The #957 case: an earlier Refresh cached "no PRs"; the binding
+        written at create time must reach the card without another click."""
+        from tools.dashboard import worktree_monitor as wm
+
+        monkeypatch.setattr(wm, "_store_org", lambda session: "autonomy")
+        monkeypatch.setattr(wm, "derive_repo_slug", lambda clone: "owner/repo")
+        monitor = wm.WorktreeMonitor()
+        row = _row(session="auto-x", live=True)
+        monitor._cache = [row]
+        monitor._source_control_cache[("auto-x", "autonomy")] = wm._ready_snapshot(
+            [], watch_mode="silent",
+        )
+        self._bind()
+
+        async def fake_rest(row, all_rows, bindings, *, watch_mode):
+            return wm._ready_snapshot([{"review_id": "42", "number": 42}],
+                                      watch_mode=watch_mode), False
+
+        monkeypatch.setattr(wm, "_refresh_bindings_via_rest", fake_rest)
+        monkeypatch.setattr(
+            wm, "scan_all_worktrees", lambda session_filter=None: [row],
+        )
+        monkeypatch.setattr(wm.WorktreeMonitor, "refresh_rendered_cache",
+                            lambda self: asyncio.sleep(0))
+
+        assert asyncio.run(monitor.track_review("auto-x", "autonomy", reason="pr create"))
+
+        snapshot = monitor.get_source_control("auto-x", "autonomy")
+        assert [r["number"] for r in snapshot["reviews"]] == [42]
+        assert snapshot["watch"]["mode"] == "nag_done"
+
+
+class TestAutomaticReviewTrackingRoutes:
+    """The dashboard routes a PR's creation and pushes pass through start
+    tracking; a session may refresh (and arm) only its own rows."""
+
+    def test_a_bound_pr_create_starts_tracking(self, test_client, monkeypatch):
+        from tools.dashboard import attention_routes, gh_broker, server
+
+        started = []
+        monkeypatch.setattr(server, "_start_review_tracking",
+                            lambda s, r, *, reason: started.append((s, r, reason)))
+        monkeypatch.setattr(gh_broker, "run",
+                            lambda *a, **k: gh_broker.Result(0, review_bound=True))
+        monkeypatch.setattr(attention_routes, "approval_runtime",
+                            lambda: type("R", (), {"github_write_desk": None})())
+
+        resp = test_client.post("/api/worktrees/auto-x/app/gh",
+                                json={"argv": ["pr", "create", "--title", "t"]})
+
+        assert resp.status_code == 200
+        assert started == [("auto-x", "app", "pr create")]
+
+    def test_other_gh_commands_start_nothing(self, test_client, monkeypatch):
+        from tools.dashboard import attention_routes, gh_broker, server
+
+        started = []
+        monkeypatch.setattr(server, "_start_review_tracking",
+                            lambda s, r, *, reason: started.append((s, r, reason)))
+        monkeypatch.setattr(gh_broker, "run", lambda *a, **k: gh_broker.Result(0))
+        monkeypatch.setattr(attention_routes, "approval_runtime",
+                            lambda: type("R", (), {"github_write_desk": None})())
+
+        resp = test_client.post("/api/worktrees/auto-x/app/gh",
+                                json={"argv": ["pr", "view"]})
+
+        assert resp.status_code == 200 and started == []
+
+    def test_a_push_starts_tracking(self, test_client, monkeypatch):
+        from tools.dashboard import push_signed, server
+
+        started = []
+        monkeypatch.setattr(server, "_start_review_tracking",
+                            lambda s, r, *, reason: started.append((s, r, reason)))
+        monkeypatch.setattr(push_signed, "push_signed",
+                            lambda s, r, b: {"pushed": True, "branch": b})
+
+        resp = test_client.post("/api/worktrees/auto-x/app/push-signed",
+                                json={"branch": "feature"})
+
+        assert resp.status_code == 200
+        assert started == [("auto-x", "app", "push")]
+
+    def test_a_refused_push_starts_nothing(self, test_client, monkeypatch):
+        from tools.dashboard import push_signed, server
+
+        started = []
+        monkeypatch.setattr(server, "_start_review_tracking",
+                            lambda s, r, *, reason: started.append((s, r, reason)))
+
+        def refuse(s, r, b):
+            raise push_signed.Refused("unsigned")
+
+        monkeypatch.setattr(push_signed, "push_signed", refuse)
+
+        resp = test_client.post("/api/worktrees/auto-x/app/push-signed",
+                                json={"branch": "feature"})
+
+        assert resp.status_code == 409 and started == []
+
+    def test_a_session_cannot_refresh_another_sessions_row(self, test_client, monkeypatch):
+        from tools.dashboard import server
+
+        monkeypatch.setattr(server, "_other_sessions_request", lambda request, s: True)
+
+        async def never(*_):
+            raise AssertionError("another session's row must not be refreshed")
+
+        monkeypatch.setattr(server.worktree_monitor, "refresh_one", never)
+
+        resp = test_client.post("/api/worktrees/auto-x/autonomy/refresh?nag_when_terminal=1")
+
+        assert resp.status_code == 403
+
+
 class TestSmartCadenceShouldPoll:
     """``_should_poll_in_background`` for nag_done rows respects the
     smart-cadence schedule keyed off ``armed_at``."""
@@ -5866,6 +6046,8 @@ class TestDeclareReviewBindingHelper:
         os.chmod(fake_bin / "jq", 0o755)
 
         env = os.environ.copy()
+        for name in ("AUTONOMY_DASHBOARD", "GRAPH_API", "DASHBOARD_URL"):
+            env.pop(name, None)  # no dashboard: the binding alone, no tracking call
         env.update({
             "SESSION_NAME": "auto-test",
             "REPO_NAME": "autonomy",
@@ -5898,6 +6080,95 @@ class TestDeclareReviewBindingHelper:
         assert json.loads(graph_args[inline_index]) == {"base_sha": base_sha}
         # The session's own org, from its bearer -- never a hard-coded one (auto-l3j2q).
         assert "--org" not in graph_args
+
+    @staticmethod
+    def _fake_curl(tmp_path):
+        import os
+
+        fake_bin = tmp_path / "curlbin"
+        fake_bin.mkdir()
+        (fake_bin / "curl").write_text(
+            "#!/usr/bin/env bash\n"
+            "printf '%s\\n' \"$@\" > \"$FAKE_CURL_LOG\"\n"
+        )
+        os.chmod(fake_bin / "curl", 0o755)
+        return fake_bin
+
+    def test_amended_helper_reaches_the_dashboard_as_the_session(self, tmp_path):
+        """Container sessions reach the dashboard at $GRAPH_API with their own
+        bearer; localhost and an unauthenticated call fail there. A resumed
+        session has only AUTONOMY_SESSION, and the repo comes from origin."""
+        import os
+        import subprocess
+
+        helper = (
+            Path(__file__).resolve().parents[3]
+            / "agents" / "capabilities" / "github" / "bin" / "declare-pr-amended.sh"
+        )
+        repo = tmp_path / "widgets-ng"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                        "autonomy-dashboard::git@github.com:acme/widgets-ng.git"], check=True)
+        fake_bin = self._fake_curl(tmp_path)
+        curl_log = tmp_path / "curl.log"
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("SESSION_NAME", "REPO_NAME", "AUTONOMY_DASHBOARD", "DASHBOARD_URL")}
+        env.update({
+            "PATH": f"{fake_bin}:{env['PATH']}",
+            "AUTONOMY_SESSION": "auto-0903-135224",
+            "GRAPH_API": "https://dashboard:8080",
+            "CROSSTALK_TOKEN": "tok-123",
+            "FAKE_CURL_LOG": str(curl_log),
+        })
+
+        subprocess.run([str(helper)], cwd=repo, env=env, check=True)
+
+        args = curl_log.read_text().splitlines()
+        assert "Authorization: Bearer tok-123" in args
+        assert args[-1] == ("https://dashboard:8080/api/worktrees/auto-0903-135224/"
+                            "widgets-ng/refresh?nag_when_terminal=1")
+
+    def test_binding_helper_starts_ci_tracking(self, tmp_path):
+        import os
+        import subprocess
+
+        bin_dir = (
+            Path(__file__).resolve().parents[3]
+            / "agents" / "capabilities" / "github" / "bin"
+        )
+        repo = tmp_path / "app"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "feature"], cwd=repo, check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
+                        "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty",
+                        "-m", "base"], check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                        "git@github.com:acme/app.git"], check=True)
+        fake_bin = self._fake_curl(tmp_path)
+        (fake_bin / "graph").write_text("#!/usr/bin/env bash\nexit 0\n")
+        os.chmod(fake_bin / "graph", 0o755)
+        curl_log = tmp_path / "curl.log"
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("SESSION_NAME", "REPO_NAME", "BRANCH", "AUTONOMY_DASHBOARD",
+                            "DASHBOARD_URL")}
+        env.update({
+            "PATH": f"{fake_bin}:{env['PATH']}",
+            "AUTONOMY_SESSION": "auto-x",
+            "GRAPH_API": "https://dashboard:8080",
+            "CROSSTALK_TOKEN": "tok",
+            "FAKE_CURL_LOG": str(curl_log),
+        })
+
+        result = subprocess.run(
+            [str(bin_dir / "declare-review-binding.sh"), "--base-sha", "a" * 40, "7"],
+            cwd=repo, env=env, capture_output=True, text=True, check=True,
+        )
+
+        assert "declared binding: auto-x:app:feature:7" in result.stdout
+        assert "tracking CI" in result.stdout
+        assert curl_log.read_text().splitlines()[-1] == (
+            "https://dashboard:8080/api/worktrees/auto-x/app/refresh?nag_when_terminal=1")
 
     def test_skill_md_documents_zero_arg_binding_helper(self):
         skill = (

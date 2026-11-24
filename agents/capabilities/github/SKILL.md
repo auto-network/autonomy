@@ -69,10 +69,12 @@ range, and it fetches state by id instead.
 
 `gh` in agent containers is a shim
 (`agents/capabilities/github/bin/gh`); after a successful `gh pr create`
-the binding is declared automatically. Watch its trailing output —
-`✓ review binding declared` means you're done; `⚠ PR created but NOT
-linked` means you must run the helper yourself (typically the stacked
-case):
+the binding is declared automatically **and CI tracking starts**: the
+dashboard refreshes the PR on the Worktrees page and sends this session
+one CrossTalk per PR when its checks finish (see "CI tracking" below).
+Watch its trailing output — `✓ review binding declared` means you're
+done; `⚠ PR created but NOT linked` means you must run the helper
+yourself (typically the stacked case); it starts tracking too:
 
 ```bash
 declare-review-binding.sh          # on PATH in agent containers
@@ -106,19 +108,23 @@ keyed ``<SESSION>:<REPO>:<BRANCH>:<PR>``. The dashboard reads the
 binding, fetches PR state by id over REST, and stops scanning the
 branch — no more rate-limit risk.
 
-## After amending and pushing — declare the amend
+## CI tracking — automatic on create and push
 
-Once the binding is in place, the canonical "I just amended a commit"
-workflow is one call: refresh the dashboard's review snapshot **and**
-arm a 2-hour terminal nag. Run after ``git push`` / ``git push
---force-with-lease``:
+Once a PR is bound, the dashboard tracks its CI with no step from you:
+
+* `gh pr create` (through the shim) binds the PR and starts tracking;
+* every `push-signed` of a branch with a bound PR restarts tracking for
+  the new head commit — amend, push, and the result comes back to you.
+
+To start tracking by hand — after a push the dashboard did not make, or
+when a 2-hour window has elapsed — run:
 
 ```bash
-agents/capabilities/github/bin/declare-pr-amended.sh
+declare-pr-amended.sh               # on PATH; session, repo and token from the session
 ```
 
-This hits ``POST /api/worktrees/<SESSION>/<REPO>/refresh?nag_when_terminal=1``,
-which:
+Either way the dashboard (``POST /api/worktrees/<SESSION>/<REPO>/refresh?nag_when_terminal=1``
+for the helper):
 
 * re-fetches PR + check-runs state and writes the cache (same as a
   manual Refresh click);

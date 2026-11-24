@@ -432,3 +432,33 @@ async def test_a_vm_sessions_invalidate_hook_is_handled_here_not_forwarded(vm, t
     assert status == 202, out[:300]
     assert vm.calls == []
     assert queued == [(VM, "autonomy", "post_commit")]
+
+
+@sync
+async def test_a_vm_push_starts_ci_tracking_and_a_refused_one_does_not(vm_push, test_app, monkeypatch):
+    """The same as a container session's push (api_worktree_push_signed)."""
+    from tools.dashboard import server
+
+    tracked = []
+    monkeypatch.setattr(server, "_start_review_tracking",
+                        lambda session, repo, *, reason: tracked.append((session, repo, reason)))
+    vm_push.app.append(test_app)
+    status, _body = await vm_push.push()          # nothing ahead in the guest
+    assert status == 409 and tracked == []
+    vm_push.commit("first")
+    status, _body = await vm_push.push()
+    assert status == 200 and tracked == [(VM, "autonomy", "push")]
+
+
+@sync
+async def test_a_session_cannot_refresh_another_sessions_vm_row(monkeypatch):
+    from types import SimpleNamespace
+
+    from tools.dashboard import api_auth, server
+
+    refreshed = _monitor(monkeypatch, ff=True)
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda _request: api_auth.ApiPrincipal(
+        api_auth.ApiPrincipalKind.ORG_SESSION, subject="auto-other", org="autonomy"))
+    response = await server._vm_worktree_refresh(
+        SimpleNamespace(path_params={"session": VM, "repo": "autonomy"}), HOST_PUB)
+    assert response.status_code == 403 and refreshed == []

@@ -160,8 +160,10 @@ def capability_package_sources(capabilities) -> tuple[str, ...]:
 GITHUB_SESSION_TOOLS = ("push-signed", "fetch-origin", "git-remote-autonomy-dashboard",
                         "git-read-config", "worktree_repo.py")
 #: Added when the session's gh goes through the dashboard's broker (auto-l3j2q):
-#: the gh shim, its forwarder, and the binding helper the shim names.
-GITHUB_BROKER_TOOLS = ("gh", "gh-broker", "declare-review-binding.sh")
+#: the gh shim, its forwarder, the binding helper the shim names, and the
+#: CI-tracking helper the binding helper runs beside itself.
+GITHUB_BROKER_TOOLS = ("gh", "gh-broker", "declare-review-binding.sh",
+                       "declare-pr-amended.sh")
 def fetch_origin_repos(repos, org: str | None) -> tuple[str, ...]:
     """The workspace's GitHub repositories (``RepoMount``) that fetch-origin can
     serve: those whose owner has an ``autonomy.github.credential`` row in

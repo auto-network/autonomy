@@ -444,6 +444,23 @@ def test_pr_create_names_the_worktrees_branch_and_binds_the_pull_request(w):
     assert bound == [(SESSION, "app", "feature", r.stdout, TOKEN)] and "✓ bound" in r.stderr
 
 
+def test_a_bound_pr_create_asks_the_route_to_track_its_ci(w):
+    r = w.run("pr", "create", "--title", "t", "--body", "b",
+              bind=lambda *a: gb.BOUND + " (k -> base_sha=x): tracked")
+    assert r.exit_code == 0 and r.review_bound is True
+    assert "review_bound" not in r.to_json()  # the route's signal, not the session's
+
+
+def test_an_unbound_pr_create_tracks_nothing(w):
+    r = w.run("pr", "create", "--title", "t", "--body", "b",
+              bind=lambda *a: "⚠ PR created but NOT linked to the dashboard")
+    assert r.exit_code == 0 and r.review_bound is False
+
+
+def test_other_writes_track_nothing(w):
+    assert w.run("pr", "edit", "--title", "New title").review_bound is False
+
+
 def test_a_failed_pr_create_binds_nothing(w):
     Path(f"{w.log}.rc").write_text("1")
     bound = []

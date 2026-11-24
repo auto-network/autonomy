@@ -20,11 +20,15 @@ from the CI sources the organization configured for the repository
 (`autonomy.github.ci-source`: commit statuses, GitHub Actions, CircleCI with
 the organization's `circleci.token` vault entry).
 
-**PR linking is automatic:** `gh pr create` auto-declares the dashboard
-review binding for your worktree (a shim runs the helper after create).
-If it prints "⚠ PR created but NOT linked", run
+**PR linking and CI tracking are automatic:** `gh pr create` declares the
+dashboard review binding for your worktree, and from then on the dashboard
+watches the PR's CI — after the create and after every `push-signed` — and
+sends this session one CrossTalk per PR when its checks finish (GREEN, or
+RED naming the failed checks). You do not need to poll `gh pr checks`.
+If create prints "⚠ PR created but NOT linked", run
 `declare-review-binding.sh` before continuing — the dashboard can't
-track your PR until the binding exists.
+track your PR until the binding exists. After a push the dashboard did not
+make, run `declare-pr-amended.sh` to start tracking.
 
 The Dashboard composes typed `source_control@1` operations
 (`review.read`, `review.refresh`, `gates.watch_set`) from

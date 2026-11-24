@@ -17,14 +17,16 @@
 # HEAD``. ``--previous-review-id`` still chains the binding off the
 # previous PR's head_sha (read from the cache via ``graph set get``).
 #
-# Required env (set automatically by the dispatcher in agent containers):
-#   SESSION_NAME — e.g. ``auto-x``
-#   REPO_NAME    — e.g. ``autonomy``
-#   BRANCH       — e.g. ``session/auto-x`` (defaults to current branch)
+# Session and repo default to the session's environment (AUTONOMY_SESSION)
+# and the worktree's origin, as the gh shim reads them; SESSION_NAME,
+# REPO_NAME and BRANCH (default: current branch) override them.
+#
+# After writing the binding it asks the dashboard to track the PR's CI
+# (declare-pr-amended.sh): the session gets a CrossTalk when checks finish.
 set -euo pipefail
 
 usage() {
-  sed -n '2,18p' "$0" >&2
+  sed -n '2,22p' "$0" >&2
   exit 64
 }
 
@@ -56,8 +58,12 @@ done
 
 REVIEW_ID="${1:-}"
 
-: "${SESSION_NAME:?SESSION_NAME must be set (dispatcher injects it; export manually for local runs)}"
-: "${REPO_NAME:?REPO_NAME must be set}"
+origin_repo="$(git config --get remote.origin.url 2>/dev/null || true)"
+origin_repo="${origin_repo%/}"; origin_repo="${origin_repo##*/}"; origin_repo="${origin_repo##*:}"
+SESSION_NAME="${SESSION_NAME:-${AUTONOMY_SESSION:-}}"
+REPO_NAME="${REPO_NAME:-${origin_repo%.git}}"
+: "${SESSION_NAME:?AUTONOMY_SESSION (or SESSION_NAME) must be set}"
+: "${REPO_NAME:?REPO_NAME must be set (no origin to read it from)}"
 BRANCH="${BRANCH:-$(git rev-parse --abbrev-ref HEAD)}"
 
 GH_PR_JSON=""
@@ -115,3 +121,13 @@ graph set add 'autonomy.worktree.review_binding#1' \
   --inline "$PAYLOAD"
 
 echo "declared binding: ${KEY} -> base_sha=${BASE_SHA}"
+
+# Start CI tracking now. Best-effort: the binding is what matters, and a
+# dashboard that cannot be reached here still reads it on the next Refresh.
+if [ -n "${AUTONOMY_DASHBOARD:-${GRAPH_API:-${DASHBOARD_URL:-}}}" ]; then
+  if "$(dirname "$0")/declare-pr-amended.sh" "$SESSION_NAME" "$REPO_NAME" >/dev/null; then
+    echo "tracking CI: the dashboard sends this session a CrossTalk when checks finish"
+  else
+    echo "binding declared, but CI tracking did not start: run declare-pr-amended.sh" >&2
+  fi
+fi

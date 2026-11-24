@@ -615,6 +615,9 @@ class Result:
     refused: bool = False
     #: A gated write's Central approval: {"id", "expires_in_s", "command", "repository"}.
     approval: dict | None = None
+    #: A ``gh pr create`` whose pull request was bound to the session's worktree
+    #: row: the route starts CI tracking for that row (not sent to the session).
+    review_bound: bool = False
 
     def to_json(self) -> dict:
         out = {"exit_code": self.exit_code, "stdout_b64": base64.b64encode(self.stdout).decode(),
@@ -767,6 +770,9 @@ def _auth_status(slugs: list[str], org: str, token_for) -> Result:
     return Result(rc, stdout=("\n".join(lines) + "\n").encode(), tier="read")
 
 
+#: The line bind_created_pr opens with when the binding was written.
+BOUND = "✓ review binding declared"
+
 _PR_URL = re.compile(r"https://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)")
 
 
@@ -802,7 +808,8 @@ def bind_created_pr(pp: Prepared, stdout: bytes, token: str) -> str:
         logger.warning("gh broker: binding %s not written", key, exc_info=True)
         return (f"⚠ PR created but NOT linked to the dashboard ({type(exc).__name__}). "
                 f"Run: declare-review-binding.sh")
-    return f"✓ review binding declared ({key} -> base_sha={base}): the dashboard now tracks this PR."
+    return (f"{BOUND} ({key} -> base_sha={base}): the dashboard now tracks this PR and "
+            f"sends this session a CrossTalk when its checks finish.")
 
 
 def run(session: str, repo: str, argv: list[str], *, files: dict[str, bytes] | None = None,
@@ -888,7 +895,9 @@ def run(session: str, repo: str, argv: list[str], *, files: dict[str, bytes] | N
         logger.info("gh broker: WRITE %s ran gh %s on %s (org %s, %s's token) -> rc=%s",
                     session, pp.shown, pp.slug, pp.org, pp.owner, code)
         if pp.parsed.command == "pr create" and code == 0 and bind is not None:
-            err += bind(pp, out_b, token) + "\n"
+            line = bind(pp, out_b, token)
+            err += line + "\n"
+            return Result(code, out_b, err, tier=pp.tier, review_bound=line.startswith(BOUND))
     else:
         logger.info("gh broker: %s %s/%s %s -> rc=%s (org %s)", session, repo, pp.slug,
                     pp.shown, code, pp.org)

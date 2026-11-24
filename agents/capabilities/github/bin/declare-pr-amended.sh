@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Declare that this worktree's PR was amended/pushed and arm the
-# Worktrees dashboard's smart-cadence terminal nag.
+# Track this worktree's PR CI now: refresh the Worktrees dashboard's PR
+# snapshot and arm its smart-cadence terminal nag.
+#
+# PRs created with ``gh pr create`` and pushed with ``push-signed`` are
+# tracked automatically; run this after a push the dashboard did not
+# make, or to re-arm a watch whose 2-hour window has elapsed.
 #
 # Behaviour:
 #   1. Force-refreshes the dashboard's source_control snapshot for the
@@ -10,18 +14,17 @@
 #      CrossTalk per PR when its checks transition to terminal — GREEN
 #      with the count of passing checks, or RED with the failing names.
 #
-# Usage (after ``git push`` / ``git push --force-with-lease``):
+# Usage:
 #   declare-pr-amended.sh
 #   declare-pr-amended.sh <SESSION> <REPO>
 #
-# Required env (set automatically by the dispatcher in agent containers):
-#   SESSION_NAME — e.g. ``auto-x``
-#   REPO_NAME    — e.g. ``autonomy``
-#   DASHBOARD_URL — defaults to ``https://localhost:8080``
+# Session, dashboard and token come from the session's environment
+# (AUTONOMY_SESSION, GRAPH_API, CROSSTALK_TOKEN); the repo is the
+# worktree's, from origin's URL as the gh shim reads it.
 set -euo pipefail
 
 usage() {
-  sed -n '2,18p' "$0" >&2
+  sed -n '2,22p' "$0" >&2
   exit 64
 }
 
@@ -31,16 +34,22 @@ if [ $# -ge 1 ]; then
   esac
 fi
 
-SESSION="${1:-${SESSION_NAME:-}}"
-REPO="${2:-${REPO_NAME:-}}"
-: "${SESSION:?SESSION_NAME (or first arg) is required}"
-: "${REPO:?REPO_NAME (or second arg) is required}"
+repo_from_origin() {
+  local url name
+  url="$(git config --get remote.origin.url 2>/dev/null || true)"
+  url="${url%/}"
+  name="${url##*/}"
+  name="${name##*:}"
+  printf '%s' "${name%.git}"
+}
 
-DASHBOARD_URL="${DASHBOARD_URL:-https://localhost:8080}"
+SESSION="${1:-${AUTONOMY_SESSION:-${SESSION_NAME:-}}}"
+REPO="${2:-${REPO_NAME:-$(repo_from_origin)}}"
+DASHBOARD="${AUTONOMY_DASHBOARD:-${GRAPH_API:-${DASHBOARD_URL:-}}}"
+: "${SESSION:?AUTONOMY_SESSION (or first arg) is required}"
+: "${REPO:?not in a git repository with an origin; pass <SESSION> <REPO>}"
+: "${DASHBOARD:?GRAPH_API must be set (run it in a session)}"
 
-# ``-sk`` because the dashboard runs HTTPS with a self-signed cert
-# (graph://d970d946-f95). ``--fail-with-body`` makes a 4xx/5xx response
-# both exit non-zero AND print the body to stderr so the agent sees
-# "worktree not found" instead of a silent success.
 exec curl -sk --fail-with-body -X POST \
-  "${DASHBOARD_URL}/api/worktrees/${SESSION}/${REPO}/refresh?nag_when_terminal=1"
+  -H "Authorization: Bearer ${CROSSTALK_TOKEN:-}" \
+  "${DASHBOARD%/}/api/worktrees/${SESSION}/${REPO}/refresh?nag_when_terminal=1"
