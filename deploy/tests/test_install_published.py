@@ -237,6 +237,16 @@ def test_a_first_install_writes_its_settings_into_the_seeded_code_volume(tmp_pat
     assert outside == []
 
 
+def test_a_founding_role_in_the_environment_reaches_the_first_start(tmp_path):
+    """INSTALL.md Path B: AUTONOMY_FIRST_ORG=myorg install-published.sh ...
+    founds the organization; Compose runs in a one-shot container, so the
+    variable is passed into it."""
+    result, calls = _run(tmp_path, _lock(tmp_path), env_extra={"AUTONOMY_FIRST_ORG": "myorg"})
+    assert result.returncode == 5, result.stderr
+    start = next(line for line in calls.splitlines() if _starts_the_node(line))
+    assert "-e AUTONOMY_FIRST_ORG " in start and "-e AUTONOMY_FLEET_INVITE " in start
+
+
 def test_host_home_defaults_to_the_invoking_user(tmp_path):
     result, _ = _run(tmp_path, _lock(tmp_path))
     assert result.returncode == 5, result.stderr

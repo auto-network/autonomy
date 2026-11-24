@@ -30,6 +30,10 @@
 #   --allow-downgrade    move the code volume to the release commit even when its
 #                        HEAD is not an ancestor of it (a downgrade, local commits)
 #
+# AUTONOMY_FIRST_ORG=<org> or AUTONOMY_FLEET_INVITE=<invitation> in the
+# environment reaches the node's first start (founds an organization, or joins
+# the operator's fleet); unset, the node starts with no role.
+#
 # AUTONOMY_COSIGN_BIN=/path/to/cosign uses an existing cosign instead of the
 # pinned download (air-gapped hosts, tests); the embedded key is used either way.
 #
@@ -431,7 +435,9 @@ node_compose() {  # node_compose <docker compose args> ; Compose in the code vol
         -w /app --entrypoint docker "${IMG[AUTONOMY_NODE_IMAGE]}" compose "$@"
 }
 step "starting the node (deploy/recreate.sh in the $CODE_VOLUME volume)"
-docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$CODE_VOLUME:/app" \
+# A bare -e passes a variable only when it is set here.
+docker run --rm -e AUTONOMY_FIRST_ORG -e AUTONOMY_FLEET_INVITE \
+    -v /var/run/docker.sock:/var/run/docker.sock -v "$CODE_VOLUME:/app" \
     --entrypoint sh "${IMG[AUTONOMY_NODE_IMAGE]}" /app/deploy/recreate.sh --quiet-pull
 for _ in $(seq 1 "${AUTONOMY_READY_TIMEOUT:-180}"); do
     code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "https://localhost:${PORT}/api/ping" || true)"

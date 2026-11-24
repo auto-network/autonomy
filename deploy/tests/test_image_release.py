@@ -308,7 +308,10 @@ def test_compose_keeps_sovereign_source_build_and_digest_override():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert "dockerfile: deploy/Dockerfile" in compose
     assert "${AUTONOMY_IMAGE:-autonomy-node:local}" in compose
-    assert "docker compose up -d --no-build" in compose
+    # The published path goes through the installer, which composes in the
+    # code volume (auto-87pkr), never from a checkout.
+    assert "deploy/install-published.sh" in compose
+    assert "deploy/recreate.sh" in compose
 
 
 @pytest.mark.skipif(shutil.which("cosign") is None, reason="cosign unavailable")

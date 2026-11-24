@@ -1,12 +1,15 @@
 # Optional override: point Autonomy's persistent volumes at real directories
 # on the HOST filesystem, instead of Docker's own internal volume storage
-# (/var/lib/docker/volumes/...). Compose layers this on top of the base file:
+# (/var/lib/docker/volumes/...). Compose layers this on top of the base file
+# when the code volume's .env names it:
 #
-#   AUTONOMY_HOST_DATA_ROOT=/opt/autonomy docker compose \
-#     -f docker-compose.yml -f deploy/docker-compose.host-data.yml up -d
+#   AUTONOMY_HOST_DATA_ROOT=/opt/autonomy
+#   COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.host-data.yml
+#
+# which `deploy/quickstart.sh --data-root /opt/autonomy` writes.
 #
 # AUTONOMY_HOST_DATA_ROOT/{code,data,orgs,dolt} must exist and be owned by
-# the user running `docker compose`. A root-owned parent like /opt needs a
+# the user running the installer. A root-owned parent like /opt needs a
 # one-time:
 #   sudo mkdir -p "$AUTONOMY_HOST_DATA_ROOT" && sudo chown "$USER:$USER" "$AUTONOMY_HOST_DATA_ROOT"
 #   mkdir -p "$AUTONOMY_HOST_DATA_ROOT"/{code,data,orgs,dolt}

@@ -72,10 +72,14 @@ read-only (`chmod -R a-w`).
 The card holds one heavy job at a time. `whisper` keeps about 5 GB resident,
 so stop it first and start it again when done.
 
+Compose runs in the node's code volume, from inside the dashboard container
+(DEPLOY.md, "Recreating the node's containers"):
+
 ```sh
-docker compose stop whisper
-docker compose --profile comfyui up -d --build comfyui
-docker compose ps comfyui          # wait for (healthy)
+node_compose() { docker exec -u autonomy -w /app autonomy-dashboard-1 docker compose "$@"; }
+node_compose stop whisper
+node_compose --profile comfyui up -d --build comfyui
+node_compose ps comfyui          # wait for (healthy)
 ```
 
 Submit work from inside the Compose network (the dashboard container, or a
@@ -88,8 +92,8 @@ Free the card and stop:
 ```sh
 # from inside the network: unload models and free memory
 #   POST http://comfyui:8188/free  {"unload_models": true, "free_memory": true}
-docker compose stop comfyui
-docker compose start whisper
+node_compose stop comfyui
+node_compose start whisper
 ```
 
 Then confirm dictation transcribes again.
@@ -102,7 +106,7 @@ the process keeps running. Compose does not restart an unhealthy container;
 recreate it:
 
 ```sh
-docker compose --profile comfyui up -d --force-recreate comfyui
+node_compose --profile comfyui up -d --force-recreate comfyui
 ```
 
 If that fails too, the host needs `wsl --shutdown` from Windows.

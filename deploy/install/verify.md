@@ -25,7 +25,7 @@ vendor directory is the receipts in bytes.
 
 ```bash
 grep -n "AUTONOMY_BASE_IMAGE\|AUTONOMY_TAILWIND_URL" docker-compose.yml
-docker compose config | grep -iE "image:|environment:" -A8
+docker exec -u autonomy -w /app autonomy-dashboard-1 docker compose config | grep -iE "image:|environment:" -A8
 ```
 
 The only external fetches are anonymous and build-time (base image, PyPI,
@@ -67,7 +67,7 @@ subnet overlaps nothing the host routes — the daemon did not silently allocate
 a block on top of the operator's home network.
 
 ```bash
-# After `docker compose up`, re-read live state and compare the CREATED network
+# After the install, re-read live state and compare the CREATED network
 # against the host routes. Read-only; creates nothing.
 python3 -m tools.network.network_preflight
 docker network inspect "$(docker network ls --format '{{.Name}}' | grep _default | head -1)" \

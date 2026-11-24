@@ -158,9 +158,13 @@ def test_acceptance_override_is_the_only_host_port_publication():
 
 
 def test_install_prebuilds_the_profile_image_without_starting_the_gateway():
+    """Path A's installer builds the gateway image with the node's; a build
+    starts no container (auto-87pkr moved the command out of INSTALL.md)."""
     install = INSTALL.read_text()
+    quickstart = (REPO_ROOT / "deploy" / "quickstart.sh").read_text()
 
-    assert "docker compose --profile service-gateway build service-gateway" in install
+    assert "--profile service-gateway build dashboard service-gateway" in quickstart
+    assert "built (Path A) during installation" in " ".join(install.split())
 
 
 def test_certbot_job_is_digest_pinned_ephemeral_and_receives_only_acme_ramfs():

@@ -196,22 +196,25 @@ keypair. Re-running is safe; initialization is idempotent.
 
 ```bash
 # From the checkout: verify the immutable reference against the project key,
-# then run exactly what was verified.
+# then install exactly what the release's lock names.
 ./deploy/verify-image.sh "$AUTONOMY_IMAGE"     # image@sha256:... only
-AUTONOMY_IMAGE=<repo/image@sha256:...> docker compose pull
-docker compose --profile service-gateway build service-gateway
-AUTONOMY_IMAGE=<repo/image@sha256:...> AUTONOMY_FIRST_ORG=myorg \
-  docker compose up -d --no-build
+AUTONOMY_FIRST_ORG=myorg bash deploy/install-published.sh --lock <image-lock.env>
+# → https://localhost:8080  (self-signed cert; accept once)
 ```
 
 `verify-image.sh` refuses mutable tags outright and verifies the cosign
 signature against the project public key in the checkout — the registry
 that hosts the image is a delivery channel, never an authority.
+`install-published.sh` verifies every digest in the lock again with the same
+key before pulling, then makes the `autonomy-code` volume the node's Compose
+project directory exactly as Path A does (DEPLOY.md, "One Compose project
+directory: the code volume"). `AUTONOMY_FIRST_ORG` (or
+`AUTONOMY_FLEET_INVITE`) in its environment reaches the first start.
 
-The Service gateway build is a small derivative of a digest-pinned official
-Caddy image. Building it during installation does not start its profile or
-consume runtime resources. The Dashboard starts that container only while a
-ready published Service exists.
+The Service gateway image is a small derivative of a digest-pinned official
+Caddy image, pulled (Path B) or built (Path A) during installation. That does
+not start its profile or consume runtime resources. The Dashboard starts that
+container only while a ready published Service exists.
 
 **Joining an existing organization instead** (the user has an invitation
 code): don't found — join. The invitation rides install arguments, exactly
@@ -349,13 +352,15 @@ the floor; charm is optional.
 - **To reset and start fresh** (abandon this install's identity/org and
   re-run first-boot, e.g. to switch from `AUTONOMY_FIRST_ORG` to
   `AUTONOMY_INVITE`/`AUTONOMY_FLEET_INVITE` or vice versa): first-run
-  initialization is idempotent, so re-running `docker compose up` against
+  initialization is idempotent, so re-running the installer against
   an already-bootstrapped volume is a no-op for the founding mode — it sees
   the work as already done and won't switch paths. A real reset needs the
   volumes gone, not just emptied:
   ```bash
-  docker compose down
-  docker volume rm autonomy-code autonomy-data autonomy-orgs   # + dolt-data if using --profile beads
+  # Compose in the code volume itself (no checkout involved), then the volumes:
+  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v autonomy-code:/app -w /app \
+    --entrypoint docker "$(docker inspect -f '{{.Config.Image}}' autonomy-dashboard-1)" compose down
+  docker volume rm autonomy-code autonomy-data autonomy-orgs   # + dolt-data if using the beads profile
   ```
   If using `deploy/docker-compose.host-data.yml` (data on a host directory),
   removing the named volumes does **not** delete that directory's contents —
@@ -373,8 +378,9 @@ the floor; charm is optional.
 - TLS is self-signed by default; `DASHBOARD_TLS=off` behind your own
   proxy. Port: `DASHBOARD_PORT` (default 8080).
 - The optional beads issue-tracker backend is a separate compose profile
-  (`docker compose --profile beads up -d`); without it the dashboard runs
-  fine with empty beads surfaces.
+  (`COMPOSE_PROFILES=beads` in the code volume's `.env`, then the volume's
+  `deploy/recreate.sh`); without it the dashboard runs fine with empty beads
+  surfaces.
 - Deep reference: `DEPLOY.md` in the checkout — this document's facts are
   drift-tested against it, and where they could ever disagree, DEPLOY.md
   and the checkout win.

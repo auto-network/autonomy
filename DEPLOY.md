@@ -121,12 +121,9 @@ privileged-port file capability because this gateway listens only on
 unprivileged 9443; the binary and modules remain the official distribution. It
 joins only the Compose default network and publishes no host port in the
 production file. The profile is deliberately inactive until the dashboard's
-gateway supervisor needs it. Prepare its image during installation without
-starting a container:
-
-```bash
-docker compose --profile service-gateway build service-gateway
-```
+gateway supervisor needs it. Its image is prepared during installation
+without starting a container: `deploy/quickstart.sh` builds it from the
+source, and `install-published.sh` pulls the release's verified digest.
 
 After that, publication state owns the container. The Dashboard starts the
 exact `autonomy` Compose service, atomically loads the complete desired config,
@@ -162,12 +159,14 @@ own internal volume storage (`/var/lib/docker/volumes/...`) — the operator
 never sees a path. To put them on a specific host directory instead — a
 separate disk, a location you back up directly, `/opt/autonomy` — layer
 `deploy/docker-compose.host-data.yml` on top of the base file and point
-`AUTONOMY_HOST_DATA_ROOT` at the parent directory:
+`AUTONOMY_HOST_DATA_ROOT` at the parent directory. `deploy/quickstart.sh
+--data-root` does both: it records `AUTONOMY_HOST_DATA_ROOT` and
+`COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.host-data.yml` in the
+volume's `.env`, and creates `autonomy-code` on `<root>/code`:
 
 ```bash
 mkdir -p /opt/autonomy/{code,data,orgs,dolt}   # root-owned parent (e.g. /opt) needs a one-time sudo mkdir+chown first
-AUTONOMY_HOST_DATA_ROOT=/opt/autonomy AUTONOMY_FIRST_ORG=myorg docker compose \
-  -f docker-compose.yml -f deploy/docker-compose.host-data.yml up -d
+deploy/quickstart.sh --data-root /opt/autonomy --first-org myorg
 ```
 
 This still creates real, named Docker volumes (`docker volume inspect
@@ -358,6 +357,23 @@ is always present. Extra arguments go to `docker compose up`. To edit a
 setting, change it in the volume (`docker exec -u autonomy
 autonomy-dashboard-1 vi /app/.env`, or from the host terminal) and recreate.
 
+Every other Compose command runs against the volume too, never from a
+directory on the host. One that leaves the dashboard running runs inside it:
+
+```bash
+docker exec -u autonomy -w /app autonomy-dashboard-1 docker compose ps
+```
+
+One that stops or recreates the dashboard runs in the one-shot container,
+with `docker` as its entrypoint:
+
+```bash
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v autonomy-code:/app -w /app \
+  --entrypoint docker "$(docker inspect -f '{{.Config.Image}}' autonomy-dashboard-1)" compose down
+```
+
+From the host terminal both are `docker compose <command>` in `/workspace/repo`.
+
 The signed digest is also what the product workflow simulation builds from;
 see `deploy/harness/README.md`.
 
@@ -478,10 +494,7 @@ as public-CA endorsements. The operator records the live run separately—the
 command never manufactures a screen-capture artifact.
 
 ```bash
-AUTONOMY_IMAGE='registry.example/autonomy/autonomy-node@sha256:<digest>' \
-  docker compose pull dashboard
-AUTONOMY_IMAGE='registry.example/autonomy/autonomy-node@sha256:<digest>' \
-  docker compose up -d --no-build dashboard
+bash install-published.sh --lock <image-lock.env naming autonomy-node@sha256:<digest>>
 ```
 
 This is an additional verified-published path. It does not replace the
@@ -696,8 +709,12 @@ With the dashboard stopped, run the tool in a one-shot container that mounts
 the same volume:
 
 ```bash
-docker compose stop dashboard
-docker compose run --rm --no-deps --entrypoint python3 \
+node_compose() {  # Compose in the code volume (see "Recreating the node's containers")
+  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v autonomy-code:/app -w /app \
+    --entrypoint docker "$(docker inspect -f '{{.Config.Image}}' autonomy-dashboard-1)" compose "$@"
+}
+node_compose stop dashboard
+node_compose run --rm --no-deps --entrypoint python3 \
   -v "$PWD:/backup" dashboard \
   -m tools.portability snapshot /app/data /backup/node-snapshot.tar.gz \
   --quiesced
@@ -742,7 +759,8 @@ portability; use the quiesced artifact above for a node move.
 
 ### Optional beads (issue tracker) backend
 
-`docker compose --profile beads up -d` adds a `dolt` SQL-server service
+The `beads` Compose profile (`COMPOSE_PROFILES=beads` in the volume's `.env`,
+then `deploy/recreate.sh`) adds a `dolt` SQL-server service
 (image operator-chosen via `DOLT_IMAGE`). Without it — the default — the
 dashboard runs fine: beads surfaces degrade to empty with a single logged
 warning. The beads DAO honors `DOLT_SQL_HOST` / `DOLT_SQL_PORT` /

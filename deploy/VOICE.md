@@ -8,7 +8,8 @@ dashboard worker leaves both processes alone.
 ## Enable
 
 Set `VOICE_SIDECAR_ENABLED=true` and add `voice` to `COMPOSE_PROFILES` in the
-deployment environment, preserving existing profiles, then run `docker compose up -d`.
+code volume's `.env`, preserving existing profiles, then run the volume's
+`deploy/recreate.sh` (DEPLOY.md, "Recreating the node's containers").
 Both `voice-gateway` and `whisper`
 must be present. With voice disabled, set `VOICE_SIDECAR_ENABLED=false` and omit
 the voice profile; the dashboard keeps its legacy voice endpoint.
