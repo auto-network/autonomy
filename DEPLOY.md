@@ -297,22 +297,72 @@ digest validation.”
 To start a node from a signed release without a checkout or any build, use
 `deploy/install-published.sh`. It is a single self-contained file that embeds
 the project public key. It verifies every digest in the lock before pulling
-anything, takes the Compose file out of the verified node image, tags the
-session images under the names the launcher uses, and waits for `/api/ping`:
+anything, tags the session images under the names the launcher uses, starts
+the node from its code volume (below) and waits for `/api/ping`:
 
 ```bash
 bash install-published.sh --lock <image-lock.env URL or path> --install-docker --yes
 ```
+
+#### One Compose project directory: the code volume
+
+An installed node has exactly one Compose project directory, the
+`autonomy-code` volume, whatever installed it. Both installers
+(`install-published.sh` and `deploy/quickstart.sh`) work the same way:
+
+1. A first install creates the volume and seeds it from the node image, so
+   it holds the code and the `docker-compose.yml` that code ships with.
+2. The node's own settings are written into the volume as uid 1000, the
+   volume's owner: `.env` (ports, subnet, operator home, image references)
+   and, when the node has one, `docker-compose.override.yml`. Both are
+   gitignored, so updates to the code never touch them.
+3. The node is started with the volume's `deploy/recreate.sh`, run in a
+   one-shot container of the node image with the volume at `/app`. The
+   dashboard's `com.docker.compose.project.working_dir` label is therefore
+   the volume (`/app`).
+
+Nothing is left on the host: no checkout and no compose file. Software
+updates, `deploy/update-node.sh`, peer updates and coordinator deploys all
+write to the volume, so the compose file Compose reads is always the one
+for the code the node runs. The dashboard's own Compose runs (the Service
+gateway, the certbot job) read the same directory.
+
+#### Recreating the node's containers
+
+An update that changes `deploy/` (the entrypoint, the compose file, a
+Dockerfile) is fully applied only when the containers are recreated; the
+dashboard's software update names this command when that happens. From the
+host:
+
+```bash
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v autonomy-code:/app \
+  --entrypoint sh "$(docker inspect -f '{{.Config.Image}}' autonomy-dashboard-1)" \
+  /app/deploy/recreate.sh
+```
+
+From the host terminal, where the volume is `/workspace/repo`:
+
+```bash
+sh /workspace/repo/deploy/recreate.sh
+```
+
+It runs `docker compose up -d --no-build` in the volume, so Compose loads the
+volume's `docker-compose.yml`, `docker-compose.override.yml` and `.env`
+(`COMPOSE_FILE` in `.env`, when set, lists the files instead). Any image
+carrying the Docker CLI works for the one-shot container; the dashboard's own
+is always present. Extra arguments go to `docker compose up`. To edit a
+setting, change it in the volume (`docker exec -u autonomy
+autonomy-dashboard-1 vi /app/.env`, or from the host terminal) and recreate.
 
 The signed digest is also what the product workflow simulation builds from;
 see `deploy/harness/README.md`.
 
 #### Upgrading a node to a new release
 
-Rerun the installer with the newer release's lock and the same `--dir`:
+Rerun the installer with the newer release's lock:
 
 ```bash
-bash install-published.sh --lock <newer image-lock.env> --dir ~/autonomy --yes
+bash install-published.sh --lock <newer image-lock.env> --yes
 ```
 
 The node keeps its data, identity and settings. What the rerun does:
@@ -325,21 +375,24 @@ The node keeps its data, identity and settings. What the rerun does:
    the volume's owner) fetches the commit named in the image's `/app/VERSION`
    into the volume's repository and moves it there with `git reset --keep`.
    The installer checks first, and refuses with one line, changing nothing
-   (not the containers, not the session image tags, not `--dir`), when the
+   (not the containers, not the session image tags, not the settings), when the
    volume has uncommitted changes, or when its HEAD is not an ancestor of the
    release commit: a downgrade, or local commits a developer node carries.
    `--allow-downgrade` overrides the ancestry check only; uncommitted changes
    are always refused. Only then does it stop every container of the Compose
    project `autonomy` and move the volume, because the dashboard hot-reloads
    from it and would otherwise run the new code on the old image.
-3. Replaces `docker-compose.yml` with the one in the new node image and
-   leaves `docker-compose.override.yml` alone.
-4. Merges `.env`: `AUTONOMY_IMAGE` and `AUTONOMY_SERVICE_GATEWAY_IMAGE` are
-   set from the lock; every other value is kept. `DASHBOARD_PORT` and
-   `AUTONOMY_HOST_HOME` change only when `--port` or `--host-home` is passed
-   again, `DASHBOARD_HTTP_PORT` only with `--http-port`, and `AUTONOMY_SUBNET`
-   is chosen only when the key is missing.
-5. Runs `docker compose up -d --no-build` and waits for `/api/ping`.
+3. Leaves `docker-compose.override.yml` alone. The volume's
+   `docker-compose.yml` is now the one the release commit ships; no compose
+   file is copied anywhere.
+4. Merges the volume's `.env`: `AUTONOMY_IMAGE` and
+   `AUTONOMY_SERVICE_GATEWAY_IMAGE` are set from the lock; every other value
+   is kept. `DASHBOARD_PORT` and `AUTONOMY_HOST_HOME` change only when
+   `--port` or `--host-home` is passed again, `DASHBOARD_HTTP_PORT` only with
+   `--http-port`, and `AUTONOMY_SUBNET` is chosen only when the key is
+   missing.
+5. Starts the node with the volume's `deploy/recreate.sh` and waits for
+   `/api/ping`.
 6. Records the release in the data volume once the dashboard answers:
    `release/installed.env` is the installed lock plus `AUTONOMY_INSTALLED_AT`,
    and the record it replaces moves to `release/history/`. A first install
@@ -349,8 +402,8 @@ Afterwards the code volume's HEAD is the commit in the release image:
 
 ```bash
 docker run --rm --entrypoint cat <node image@sha256:...> /app/VERSION
-docker compose exec -u autonomy dashboard git -C /app rev-parse HEAD
-docker compose exec -u autonomy dashboard cat /app/data/release/installed.env
+docker exec -u autonomy autonomy-dashboard-1 git -C /app rev-parse HEAD
+docker exec -u autonomy autonomy-dashboard-1 cat /app/data/release/installed.env
 ```
 
 A node that follows `origin/master` through the dashboard's software update
@@ -358,50 +411,59 @@ will usually be ahead of the newest release, so the ancestry check refuses it
 as a downgrade. Stay on the update channel the node already uses, or pass
 `--allow-downgrade` once on purpose.
 
-##### Converting a node built from a checkout
+##### Moving an existing node's settings into the code volume
 
-A node started with `docker compose up` from a checkout (SJC-2's
-`~/autonomy-shipped`, for example) has its Compose project directory in that
-checkout. Its containers and volumes still belong to the Compose project
-`autonomy` (`name: autonomy` in `docker-compose.yml`) and its volumes have
-pinned names (`autonomy-code`, `autonomy-data`, ...), so an installer
-directory takes over the same containers and volumes. The data is not copied
-and nothing is rebuilt.
+A node installed before the code volume became its project directory has its
+`.env` and `docker-compose.override.yml` in a host directory: the checkout it
+was built from (SJC-2's `~/autonomy-shipped`, for example), or the
+installer's `~/autonomy`. That directory's `docker-compose.yml` goes stale at
+the first software update, and recreating from it brings back the old compose
+file: on 2026-11-24 SJC-2's dashboard was recreated from a copy without the
+`autonomy-tmux` mount, and every session-addressed call failed for 38
+minutes. The containers and volumes belong to the Compose project `autonomy`
+(`name: autonomy`) and the volumes have pinned names, so moving the settings
+changes no container, volume or data.
 
-1. Create the new directory and carry over the node's own values from the old
-   `.env`. Copy at least `DASHBOARD_PORT`, `DASHBOARD_HTTP_PORT`,
-   `AUTONOMY_SUBNET` and `AUTONOMY_HOST_HOME` (otherwise the installer chooses
-   new ones: a new subnet recreates the project network), plus anything else
-   the node sets: `TZ`, data-root and bind-path settings, credentials. Do not
-   carry `AUTONOMY_IMAGE`; the installer sets it.
+1. Commit or discard any uncommitted change in the code volume
+   (`docker exec -u autonomy autonomy-dashboard-1 git -C /app status`).
+2. Merge the host `.env` into the volume's `.env`. Where both set a key, the
+   host value is the one the running containers were created with; keep it.
+   `AUTONOMY_SUBNET` especially must not change (a new subnet recreates the
+   project network).
 
    ```bash
-   mkdir -p ~/autonomy
-   grep -v '^AUTONOMY_IMAGE=' ~/autonomy-shipped/.env >~/autonomy/.env
+   OLD=~/autonomy-shipped   # the node's old project directory
+   docker exec -u autonomy autonomy-dashboard-1 cat /app/.env >/tmp/volume.env 2>/dev/null || :
+   { cat "$OLD/.env"; grep -v -f <(sed -n 's/^\([A-Za-z_0-9]*\)=.*/^\1=/p' "$OLD/.env") /tmp/volume.env; } \
+     | docker exec -i -u autonomy autonomy-dashboard-1 sh -c 'cat >/app/.env'
    ```
 
-2. Copy `docker-compose.override.yml` if the checkout has one. The installer
-   runs a plain `docker compose up`, so a node started with extra `-f` files,
-   such as `deploy/docker-compose.host-data.yml` for host-directory volumes,
-   needs those files copied into the new directory and named in `.env`, for
-   example `COMPOSE_FILE=docker-compose.yml:docker-compose.host-data.yml`
-   (with `COMPOSE_FILE` set, Compose no longer loads
-   `docker-compose.override.yml` by itself: list it there too), together
-   with the variables they read, such as `AUTONOMY_HOST_DATA_ROOT`.
-   Check the result with `docker compose config` in the new directory
-   before running the installer.
-3. Commit or discard any uncommitted change in the code volume
-   (`docker compose exec -u autonomy dashboard git -C /app status`). A node
-   whose code predates the 2026-10-01 history rewrite
-   (`deploy/PUBLIC-REPO-CLEANSE.md`) has a HEAD from the old history, which
-   is never an ancestor of a release commit: reset it to the rewritten
-   history first, as that runbook says, or pass `--allow-downgrade` for this
-   one run after checking that the volume holds nothing you need.
-4. Run the installer with `--dir ~/autonomy`. From then on, upgrade from that
-   directory only. Running `docker compose` from the old checkout would
-   recreate the same containers from its own compose file and image
-   reference; retire it (rename the directory, or delete it once the new
-   one has run).
+3. Copy `docker-compose.override.yml` into the volume if the old directory
+   has one:
+
+   ```bash
+   docker exec -i -u autonomy autonomy-dashboard-1 sh -c 'cat >/app/docker-compose.override.yml' \
+     <"$OLD/docker-compose.override.yml"
+   ```
+
+   A node started with extra `-f` files, such as
+   `deploy/docker-compose.host-data.yml`, names them in the volume's `.env`
+   instead, with paths relative to the volume:
+   `COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.host-data.yml:docker-compose.override.yml`
+   (with `COMPOSE_FILE` set Compose no longer loads the override by itself,
+   so list it), together with the variables they read, such as
+   `AUTONOMY_HOST_DATA_ROOT`. Check the result before recreating:
+   `docker exec -u autonomy -w /app autonomy-dashboard-1 docker compose config --quiet`.
+4. Recreate once with the command in "Recreating the node's containers".
+   Confirm the dashboard's project directory is the volume:
+   `docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' autonomy-dashboard-1`
+   prints `/app` (or `/workspace/repo` when recreated from the host
+   terminal).
+5. Retire the old directory, and any other install or build copy that holds
+   a `docker-compose.yml`, so nothing can recreate the node from it again.
+   Deleting a directory can delete data the operator still wants: ask the
+   operator before removing one. A published node's later upgrades are the
+   same `install-published.sh` command, which needs no directory.
 
 This presentation path refuses source builds and verifies the exact digest
 before starting any container. It opens the HTTPS dashboards, real relay note,

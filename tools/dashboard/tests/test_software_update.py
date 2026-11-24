@@ -74,6 +74,26 @@ def test_follower_fast_forwards(fleet):
     assert su.update_status(fetch=False)["behind"] == 0
 
 
+def test_an_update_that_changes_deploy_names_the_recreate_command(fleet):
+    """auto-87pkr: a deploy/ change is applied only by a recreate, and the one
+    that uses the compose file the code ships with is the volume's own."""
+    seed = fleet["tmp"] / "seed"
+    (seed / "deploy").mkdir()
+    _commit(seed, "deploy/recreate.sh", "docker compose up -d --no-build\n")
+    _git(seed, "push", "-q", str(fleet["origin"]), "master")
+
+    result = su.perform_update()
+    assert result["deploy_changed"] is True
+    assert "/app/deploy/recreate.sh" in result["recreate_command"]
+    assert "-v autonomy-code:/app" in result["recreate_command"]
+
+    _commit(seed, "f9.txt", "9")
+    _git(seed, "push", "-q", str(fleet["origin"]), "master")
+    result = su.perform_update()
+    assert result["deploy_changed"] is False
+    assert result["recreate_command"] is None
+
+
 def test_author_is_refused(fleet):
     checkout = fleet["checkout"]
     _commit(checkout, "local.txt", "unshipped")          # 1 ahead, clean

@@ -34,6 +34,17 @@ logger = logging.getLogger(__name__)
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
+#: The command that recreates the node's containers from the code volume, its
+#: only Compose project directory (deploy/recreate.sh, auto-87pkr). An update
+#: that touches deploy/ (entrypoint, compose file, Dockerfile) is fully applied
+#: only once it has run; the result names it so nobody recreates from a stale
+#: compose file somewhere else on the host.
+RECREATE_COMMAND = (
+    "docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v autonomy-code:/app "
+    "--entrypoint sh \"$(docker inspect -f '{{.Config.Image}}' autonomy-dashboard-1)\" "
+    "/app/deploy/recreate.sh"
+)
+
 # The remote we follow, and the branch on it. A follower tracks the branch the
 # author PUSHES (origin/master) regardless of what it named its own local
 # checkout — a node may check its release branch out as "shipped", and deriving
@@ -231,7 +242,8 @@ def perform_update(*, automatic: bool = False) -> dict[str, Any]:
 
     Returns the applied range for the UI. The dashboard hot-reloads the new
     code on its own; ``deploy_changed`` tells the caller a container recreate is
-    still needed for entrypoint/compose changes.
+    still needed for entrypoint/compose changes, and ``recreate_command`` is the
+    command that does it.
     """
     status = update_status(fetch=True)
     if status.get("error") and not status.get("fetched"):
@@ -273,6 +285,7 @@ def perform_update(*, automatic: bool = False) -> dict[str, Any]:
         "count": status.get("behind", 0),
         "commits": incoming,
         "deploy_changed": deploy_changed,
+        "recreate_command": RECREATE_COMMAND if deploy_changed else None,
     }
 
 

@@ -3,6 +3,12 @@
 #
 #   curl -fsSLO <this file>; bash install-published.sh --lock <image-lock.env URL or path>
 #
+# The node has one Compose project directory: the autonomy-code volume. Its own
+# settings, .env and docker-compose.override.yml, are written there (as uid
+# 1000, gitignored) and the node is started with the volume's
+# deploy/recreate.sh, the same command that recreates it later. Nothing is left
+# on the host: no checkout, no compose file.
+#
 # Rerun with a newer release's lock to upgrade the node in place: data,
 # identity, docker-compose.override.yml and every .env value except the image
 # references are kept, and the autonomy-code volume moves to the commit in the
@@ -11,7 +17,6 @@
 #
 # Options:
 #   --lock URL|PATH      the release's image lock (required): image@sha256 digests
-#   --dir PATH           working directory for compose files and .env (default ~/autonomy)
 #   --port N             dashboard port (default: the .env value, else 8080)
 #   --host-home PATH     the operator's home, where existing Claude/Codex/Grok
 #                        sign-ins are found (default: the .env value, else the
@@ -31,8 +36,9 @@
 # Trust: every image digest in the lock is verified with cosign against the
 # project public key embedded below (a copy of deploy/cosign.pub) BEFORE it is
 # pulled into use. The lock itself needs no trust: it only names digests, and
-# an unsigned digest is refused. The compose file comes out of the verified
-# node image, so this script is the only file fetched outside the registry.
+# an unsigned digest is refused. The compose file is the one in the verified
+# node image's code, so this script is the only file fetched outside the
+# registry.
 set -euo pipefail
 
 PROJECT_PUBLIC_KEY='-----BEGIN PUBLIC KEY-----
@@ -43,30 +49,21 @@ COSIGN_VERSION=v3.1.3
 COSIGN_SHA256_AMD64=4629c757b7618056f8ddd7e2625ae9fdd94c0372a65049520bc7d9df9efc7f71
 COSIGN_SHA256_ARM64=c5d324e091826b0d7a78eb16fef316450b4eb9aaec045611c08ba06f5e73220a
 
-LOCK="" DIR="$HOME/autonomy" PORT="" HTTP_PORT="" INSTALL_DOCKER=0 YES=0 HOST_HOME="" ALLOW_DOWNGRADE=0
+LOCK="" PORT="" HTTP_PORT="" INSTALL_DOCKER=0 YES=0 HOST_HOME="" ALLOW_DOWNGRADE=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --lock) LOCK="$2"; shift 2 ;;
-        --dir) DIR="$2"; shift 2 ;;
         --port) PORT="$2"; shift 2 ;;
         --http-port) HTTP_PORT="$2"; shift 2 ;;
         --install-docker) INSTALL_DOCKER=1; shift ;;
         --yes) YES=1; shift ;;
         --host-home) HOST_HOME="$2"; shift 2 ;;
         --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;
-        -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
 [[ -n "$LOCK" ]] || { echo "--lock is required" >&2; exit 2; }
-
-# An existing .env is a node being upgraded: a value it already holds is kept
-# unless its flag is passed again, so an upgrade never moves the dashboard
-# back to 8080 or points it at another home.
-env_value() { [[ -f "$DIR/.env" ]] && sed -n "s/^$1=//p" "$DIR/.env" | tail -1; }
-[[ -n "$PORT" ]] || PORT="$(env_value DASHBOARD_PORT || true)"
-PORT="${PORT:-8080}"
-[[ -n "$HOST_HOME" ]] || HOST_HOME="$(env_value AUTONOMY_HOST_HOME || true)"
 
 # The operator's home is where the Welcome page's sign-in scan looks for an
 # existing Claude, Codex or Grok sign-in. Under sudo, $HOME is root's home,
@@ -79,15 +76,20 @@ operator_home() {
     fi
     printf '%s\n' "$HOME"
 }
-HOST_HOME="$(operator_home)"
-[[ -d "$HOST_HOME" ]] || { echo "operator home $HOST_HOME does not exist (use --host-home)" >&2; exit 2; }
-# The dashboard reads the home as uid 1000. Say so now when it cannot, instead
-# of the Welcome page later reporting that no sign-in exists.
-home_uid="$(stat -c %u "$HOST_HOME")"; home_mode="$(stat -c %a "$HOST_HOME")"
-if [[ "$home_uid" != 1000 && $(( 8#$home_mode & 5 )) -ne 5 ]]; then
-    echo "warning: the dashboard runs as uid 1000 and cannot read $HOST_HOME (owner uid $home_uid, mode $home_mode);" >&2
-    echo "         sign-ins there will not be found. Use --host-home with your own home." >&2
-fi
+check_host_home() {
+    [[ -d "$HOST_HOME" ]] || { echo "operator home $HOST_HOME does not exist (use --host-home)" >&2; exit 2; }
+    # The dashboard reads the home as uid 1000. Say so now when it cannot, instead
+    # of the Welcome page later reporting that no sign-in exists.
+    local home_uid home_mode
+    home_uid="$(stat -c %u "$HOST_HOME")"; home_mode="$(stat -c %a "$HOST_HOME")"
+    if [[ "$home_uid" != 1000 && $(( 8#$home_mode & 5 )) -ne 5 ]]; then
+        echo "warning: the dashboard runs as uid 1000 and cannot read $HOST_HOME (owner uid $home_uid, mode $home_mode);" >&2
+        echo "         sign-ins there will not be found. Use --host-home with your own home." >&2
+    fi
+}
+# A home named on the command line is checked before anything is fetched; one
+# kept from an existing node's .env is checked once that .env is read.
+[[ -z "$HOST_HOME" ]] || check_host_home
 
 T0=$(date +%s)
 step() { printf '==> [%4ss] %s\n' "$(( $(date +%s) - T0 ))" "$*"; }
@@ -211,13 +213,42 @@ for name in "${!IMG[@]}"; do
     }
     step "signature verified: $ref"
 done
-confirm "Pull the verified images and start Autonomy in $DIR?" || exit 1
+confirm "Pull the verified images and start Autonomy?" || exit 1
 for name in "${!IMG[@]}"; do
     step "pulling ${IMG[$name]}"
     docker pull -q "${IMG[$name]}" >/dev/null
 done
 
-# ── 5. Code volume to the release commit (an existing node only) ─────────────
+# ── 5. The node's settings, read from the code volume ────────────────────────
+# The code volume is the node's Compose project directory: its .env and
+# docker-compose.override.yml sit beside the code it runs. They are edited
+# here, in a scratch copy, and written back once the code step has passed.
+CODE_VOLUME=autonomy-code
+in_volume() {  # in_volume <sh script> ; runs it in the code volume (/app), as its owner
+    docker run --rm -i --user 1000:1000 --network none -v "$CODE_VOLUME:/app" \
+        --entrypoint sh "${IMG[AUTONOMY_NODE_IMAGE]}" -c "$1"
+}
+cd "$TOOLS"
+NODE_EXISTS=0
+if docker volume inspect "$CODE_VOLUME" >/dev/null 2>&1; then
+    NODE_EXISTS=1
+    in_volume 'cat /app/.env 2>/dev/null || true' >.env
+else
+    : >.env
+fi
+# An existing .env is a node being upgraded: a value it already holds is kept
+# unless its flag is passed again, so an upgrade never moves the dashboard
+# back to 8080 or points it at another home.
+env_value() { sed -n "s/^$1=//p" .env | tail -1; }
+[[ -n "$PORT" ]] || PORT="$(env_value DASHBOARD_PORT)"
+PORT="${PORT:-8080}"
+if [[ -z "$HOST_HOME" ]]; then
+    HOST_HOME="$(env_value AUTONOMY_HOST_HOME)"
+    HOST_HOME="$(operator_home)"
+    check_host_home
+fi
+
+# ── 6. Code volume to the release commit (an existing node only) ─────────────
 # The image's ENTRYPOINT and CMD run from the autonomy-code volume, which Docker
 # seeds from the image only while it is empty: a new image over an existing
 # volume runs the old code. So the volume is moved to the commit the release's
@@ -226,11 +257,11 @@ done
 # behind), with the volume at a second path: fetch the image's /app commit
 # into the volume's repository, then `git reset --keep`, which never discards
 # a change. It runs twice: first only the checks, so a refusal comes before
-# anything the node uses has changed (its code, its session image tags, $DIR);
+# anything the node uses has changed (its code, its session image tags, its
+# settings);
 # then, with the node's containers stopped, the move, because the dashboard
 # hot-reloads from the volume and would otherwise run the new code on the old
 # image until `compose up` recreates it.
-CODE_VOLUME=autonomy-code
 code_step() {  # code_step check|move ; prints "<old HEAD> <release commit>"
     docker run --rm -i --user 1000:1000 --network none -e HOME=/tmp \
         -e AUTONOMY_CODE_STEP="$1" -e AUTONOMY_ALLOW_DOWNGRADE="$ALLOW_DOWNGRADE" \
@@ -258,12 +289,11 @@ fi
 echo "$have $want"
 CODE
 }
-if docker volume inspect "$CODE_VOLUME" >/dev/null 2>&1; then
+if [[ $NODE_EXISTS -eq 1 ]]; then
     step "checking the $CODE_VOLUME volume against the release commit"
     code_step check >/dev/null || exit 10
     # Every container of the node's Compose project (name: autonomy in
-    # docker-compose.yml), found by label so a node whose project directory
-    # is elsewhere (built from a checkout) is stopped too.
+    # docker-compose.yml), found by label.
     running="$(docker ps -q --filter label=com.docker.compose.project=autonomy)"
     if [[ -n "$running" ]]; then
         step "stopping the node's containers"
@@ -272,7 +302,7 @@ if docker volume inspect "$CODE_VOLUME" >/dev/null 2>&1; then
     fi
     step "moving the $CODE_VOLUME volume to the release commit"
     moved="$(code_step move)" || {
-        echo "the node is stopped and its code volume was not moved; nothing else changed: 'docker compose up -d' in the node's Compose project directory restarts the previous release" >&2
+        echo "the node is stopped and its code volume was not moved; nothing else changed: the volume's deploy/recreate.sh restarts the previous release (DEPLOY.md, Recreating the node's containers)" >&2
         exit 10
     }
     step "code volume: ${moved% *} -> ${moved#* }"
@@ -294,13 +324,17 @@ if [[ -n "${IMG[AUTONOMY_HOST_TERMINAL_IMAGE]:-}" ]]; then
     docker tag "${IMG[AUTONOMY_HOST_TERMINAL_IMAGE]}" autonomy-host-terminal
 fi
 
-# ── 6. Compose file from the verified node image ─────────────────────────────
-mkdir -p "$DIR"
-cid="$(docker create "${IMG[AUTONOMY_NODE_IMAGE]}")"
-docker cp "$cid:/app/docker-compose.yml" "$DIR/docker-compose.yml"
-docker rm "$cid" >/dev/null
-cd "$DIR"
-touch .env
+# ── 7. Settings into the code volume ─────────────────────────────────────────
+# A first install creates the volume and seeds it from the verified node image
+# (Docker copies the image's /app into an empty volume when it is first
+# mounted), so the .env written next sits beside that image's code and compose
+# file. The labels are the ones Compose puts on a volume it creates itself.
+if [[ $NODE_EXISTS -eq 0 ]]; then
+    step "seeding the $CODE_VOLUME volume from the node image"
+    docker volume create --label com.docker.compose.project=autonomy \
+        --label com.docker.compose.volume="$CODE_VOLUME" "$CODE_VOLUME" >/dev/null
+    docker run --rm --network none -v "$CODE_VOLUME:/app" --entrypoint sh "${IMG[AUTONOMY_NODE_IMAGE]}" -c :
+fi
 set_env() { grep -q "^$1=" .env && sed -i "s|^$1=.*|$1=$2|" .env || echo "$1=$2" >>.env; }
 # The plain-HTTP first-screen port: the first free of the candidates, chosen once
 # and recorded in .env (docker-compose.yml publishes it on 127.0.0.1). A connect
@@ -382,31 +416,39 @@ if ! grep -q '^AUTONOMY_SUBNET=' .env; then
         -v /var/run/docker.sock:/var/run/docker.sock \
         --entrypoint python3 "${IMG[AUTONOMY_NODE_IMAGE]}" \
         -m tools.network.network_preflight --env)" || {
-        echo "network preflight could not choose a safe subnet; set AUTONOMY_SUBNET in $DIR/.env" >&2
+        echo "network preflight could not choose a safe subnet; pass AUTONOMY_SUBNET=<cidr> in the environment" >&2
         exit 6
     }
     echo "$subnet_line" >>.env
 fi
+in_volume 'cat >/app/.env.new && mv /app/.env.new /app/.env' <.env
 
-# ── 7. Start and wait for a real answer ──────────────────────────────────────
-step "starting the node"
-docker compose up -d --no-build --quiet-pull
+# ── 8. Start, from the volume, and wait for a real answer ────────────────────
+# The volume's own recreate command, in a one-shot container of the node image
+# with the volume at /app: the Compose project directory is the volume.
+node_compose() {  # node_compose <docker compose args> ; Compose in the code volume
+    docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$CODE_VOLUME:/app" \
+        -w /app --entrypoint docker "${IMG[AUTONOMY_NODE_IMAGE]}" compose "$@"
+}
+step "starting the node (deploy/recreate.sh in the $CODE_VOLUME volume)"
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$CODE_VOLUME:/app" \
+    --entrypoint sh "${IMG[AUTONOMY_NODE_IMAGE]}" /app/deploy/recreate.sh --quiet-pull
 for _ in $(seq 1 "${AUTONOMY_READY_TIMEOUT:-180}"); do
     code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "https://localhost:${PORT}/api/ping" || true)"
     [[ "$code" == 200 ]] && break
     sleep 1
 done
-[[ "${code:-}" == 200 ]] || { echo "the dashboard did not answer /api/ping with 200 (last: $code)" >&2; docker compose ps >&2; exit 5; }
+[[ "${code:-}" == 200 ]] || { echo "the dashboard did not answer /api/ping with 200 (last: $code)" >&2; node_compose ps >&2; exit 5; }
 for _ in $(seq 1 30); do
     plain="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://localhost:${HTTP_PORT}/api/ping" || true)"
     [[ "$plain" == 200 ]] && break
     sleep 1
 done
-[[ "${plain:-}" == 200 ]] || { echo "the plain-HTTP listener did not answer http://localhost:${HTTP_PORT}/api/ping with 200 (last: $plain)" >&2; docker compose ps >&2; exit 5; }
+[[ "${plain:-}" == 200 ]] || { echo "the plain-HTTP listener did not answer http://localhost:${HTTP_PORT}/api/ping with 200 (last: $plain)" >&2; node_compose ps >&2; exit 5; }
 windows_first_screen_check "$HTTP_PORT" "$PORT"
 step "dashboard is up"
 
-# ── 8. Record the installed release in the data volume ───────────────────────
+# ── 9. Record the installed release in the data volume ───────────────────────
 # release/installed.env is the lock this node now runs plus when it was
 # installed; the one it replaces moves to release/history/. Written only once
 # the dashboard answers, so it never names a release that did not start.

@@ -58,22 +58,26 @@ def _run(tmp_path: Path, lock: Path, *extra: str,
     )
     env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}", T_LOG=str(log),
                AUTONOMY_COSIGN_BIN=str(fake / "cosign"), HOME=str(tmp_path),
-               AUTONOMY_READY_TIMEOUT="1")
+               AUTONOMY_READY_TIMEOUT="1", T_CODE_VOLUME=str(_code_volume(tmp_path)))
     env.update(env_extra or {})
     result = subprocess.run(
-        ["bash", str(INSTALL), "--lock", str(lock), "--dir", str(tmp_path / "node"), "--yes",
-         *extra],
+        ["bash", str(INSTALL), "--lock", str(lock), "--yes", *extra],
         capture_output=True, text=True, env=env, timeout=60,
     )
     return result, log.read_text(encoding="utf-8") if log.exists() else ""
 
 
+def _code_volume(tmp_path: Path) -> Path:
+    return tmp_path / "code-volume"
+
+
 # The volumes of the stand-in daemon are directories named by the environment:
-# T_CODE_VOLUME is the autonomy-code volume (absent: it does not exist yet, a
-# first install), T_RELEASE the node image's /app, T_DATA_VOLUME autonomy-data.
-# A one-shot `docker run` against a volume runs the installer's own shell
-# script with those directories in place of the container paths, so the git
-# rules are exercised on real repositories.
+# T_CODE_VOLUME is the autonomy-code volume (a missing directory: it does not
+# exist yet, a first install; `docker volume create` makes it), T_RELEASE the
+# node image's /app, T_DATA_VOLUME autonomy-data. A one-shot `docker run`
+# against a volume runs the installer's own shell script with those
+# directories in place of the container paths, so the git rules and the
+# settings files are exercised on real directories.
 _FAKE_DOCKER = r"""#!PYTHON
 import os, subprocess, sys
 args = sys.argv[1:]
@@ -81,9 +85,12 @@ with open(os.environ["T_LOG"], "a") as log:
     log.write("docker " + " ".join(args).replace("\n", " ") + "\n")
 if args[:1] == ["version"]:
     print("1.47")
+code = os.environ["T_CODE_VOLUME"]
 if args[:2] == ["volume", "inspect"]:
-    sys.exit(0 if os.environ.get("T_CODE_VOLUME") else 1)
-if args[:1] == ["ps"] and os.environ.get("T_CODE_VOLUME"):
+    sys.exit(0 if os.path.isdir(code) else 1)
+if args[:2] == ["volume", "create"]:
+    os.makedirs(code)
+if args[:1] == ["ps"] and os.path.isdir(code):
     print("c0ffee")  # the running node's container
 if args[:1] == ["run"] and "--entrypoint" in args and "sh" in args:
     env = dict(os.environ)
@@ -96,6 +103,9 @@ if args[:1] == ["run"] and "--entrypoint" in args and "sh" in args:
             "release=/app code=/volume",
             f"release={env['T_RELEASE']} code={env['T_CODE_VOLUME']}")
         sys.exit(subprocess.run(["sh", "-s"], input=script, text=True, env=env).returncode)
+    if "autonomy-code:/app" in args and "-c" in args:
+        script = args[args.index("-c") + 1].replace("/app/", code + "/")
+        sys.exit(subprocess.run(["sh", "-c", script], env=env).returncode)
     if "autonomy-data:/data" in args:
         script = args[args.index("-c") + 1].replace("/data/", env["T_DATA_VOLUME"] + "/")
         sys.exit(subprocess.run(["sh", "-c", script], env=env).returncode)
@@ -145,7 +155,7 @@ def test_every_image_is_verified_with_the_embedded_key(tmp_path):
     last_verify = max(i for i, line in enumerate(lines) if line.startswith("cosign verify"))
     first_pull = min(i for i, line in enumerate(lines) if line.startswith("docker pull"))
     assert last_verify < first_pull
-    assert any(line.startswith("docker compose up -d --no-build") for line in lines)
+    assert any(_starts_the_node(line) for line in lines)
     # The launcher starts the host terminal from this local name.
     assert any(line.startswith("docker tag ") and line.endswith(" autonomy-host-terminal")
                for line in lines)
@@ -190,9 +200,41 @@ def test_the_service_gateway_image_is_verified_pulled_and_recorded_for_the_dashb
     assert _env_file(tmp_path)["AUTONOMY_SERVICE_GATEWAY_IMAGE"] == ref
 
 
+def _starts_the_node(line: str) -> bool:
+    """The node is started by the code volume's own recreate command."""
+    return (line.startswith("docker run ") and "-v autonomy-code:/app" in line
+            and line.endswith("/app/deploy/recreate.sh --quiet-pull"))
+
+
 def _env_file(tmp_path: Path) -> dict[str, str]:
-    lines = (tmp_path / "node" / ".env").read_text(encoding="utf-8").splitlines()
+    lines = (_code_volume(tmp_path) / ".env").read_text(encoding="utf-8").splitlines()
     return dict(line.split("=", 1) for line in lines if "=" in line)
+
+
+def test_a_first_install_writes_its_settings_into_the_seeded_code_volume(tmp_path):
+    """auto-87pkr: the code volume is the node's only Compose project
+    directory. A first install creates it with Compose's labels, seeds it from
+    the node image, writes .env into it, and starts the node from it; nothing
+    is written on the host."""
+    lock = _lock(tmp_path)
+    before = {p for p in tmp_path.rglob("*")}
+    result, calls = _run(tmp_path, lock)
+    assert result.returncode == 5, result.stderr
+    lines = calls.splitlines()
+    create = next(i for i, line in enumerate(lines) if line.startswith("docker volume create"))
+    assert "--label com.docker.compose.project=autonomy" in lines[create]
+    seed = next(i for i, line in enumerate(lines) if "-v autonomy-code:/app" in line)
+    write = next(i for i, line in enumerate(lines) if "cat >/app/.env.new" in line)
+    start = next(i for i, line in enumerate(lines) if _starts_the_node(line))
+    assert create < seed < write < start
+    assert "--user 1000:1000" in lines[write]
+    assert _env_file(tmp_path)["DASHBOARD_PORT"] == "8080"
+    assert "docker cp" not in calls
+    written = {p for p in tmp_path.rglob("*")} - before
+    outside = [p for p in written
+               if _code_volume(tmp_path) not in (p, *p.parents)
+               and tmp_path / "bin" not in (p, p.parent) and p.name != "calls.log"]
+    assert outside == []
 
 
 def test_host_home_defaults_to_the_invoking_user(tmp_path):
@@ -264,8 +306,7 @@ def _node(tmp_path: Path) -> dict:
     (code / "VERSION").write_text(f"commit={old}\n", encoding="utf-8")  # untracked, as seeded
     data = tmp_path / "data-volume"
     data.mkdir()
-    node = tmp_path / "node"
-    node.mkdir()
+    node = code  # the node's settings live in its code volume, gitignored
     (node / ".env").write_text(
         "AUTONOMY_IMAGE=ghcr.io/example/autonomy-node@sha256:" + "c" * 64 + "\n"
         f"AUTONOMY_HOST_HOME={tmp_path}\n"
@@ -327,7 +368,7 @@ def test_an_upgrade_moves_the_code_volume_to_the_release_commit_before_compose_u
     stop = at(lambda line: line == "docker stop c0ffee")
     move = at(lambda line: "AUTONOMY_CODE_STEP=move" in line)
     tag = at(lambda line: line.startswith("docker tag "))
-    compose_up = at(lambda line: line.startswith("docker compose up"))
+    compose_up = at(_starts_the_node)
     # Checked before anything the node uses changes; moved only once the node
     # is stopped, so its code never changes under a running container.
     assert check < stop < move < tag < compose_up
@@ -347,8 +388,8 @@ def _refused(tmp_path: Path, n: dict, result, calls: str) -> None:
     # session image tags it launches from, not $DIR.
     assert "docker stop" not in calls
     assert "docker tag" not in calls
-    assert "compose up" not in calls
-    assert "docker cp" not in calls
+    assert "recreate.sh" not in calls
+    assert "cat >/app/.env.new" not in calls
     assert _env_file(tmp_path)["AUTONOMY_IMAGE"].endswith("c" * 64)  # .env untouched
     assert _git(n["code"], "rev-parse", "HEAD") != n["new"]
 

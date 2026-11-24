@@ -8,8 +8,8 @@
 #                                                              # invitation later in the browser
 #
 # Options:
-#   --source URL|PATH        git source to clone (default: the checkout this script is in)
-#   --dir PATH               checkout/working directory (default: ~/autonomy, or this checkout)
+#   --source URL|PATH        git source to build from, cloned to a temporary directory that is
+#                            removed afterwards (default: the checkout this script is in)
 #   --data-root PATH         keep data at a host path (deploy/docker-compose.host-data.yml)
 #   --port N                 dashboard port (default 8080)
 #   --http-port N            plain-HTTP first-screen port on localhost (default: the first
@@ -21,13 +21,15 @@
 #   --install-docker         install Docker Engine + Compose from docker.com (apt; needs sudo)
 #   --yes                    do not pause for confirmation before the mutating steps
 #
-# Everything this does is what deploy/install/INSTALL.md Path A does by hand: preflight,
-# pin a free subnet in .env, build the service gateway, compose up, wait for health.
-# Identity ceremonies stay in the operator's browser; this script never handles a
-# passphrase, recovery code, or root key.
+# It builds the node and service-gateway images from the source, seeds the autonomy-code
+# volume from the node image, writes the node's settings (.env, and with --direct-advertise
+# docker-compose.override.yml) into that volume, and starts the node with the volume's
+# deploy/recreate.sh: the volume is the node's only Compose project directory, and no
+# checkout or compose file is left behind as one. Identity ceremonies stay in the
+# operator's browser; this script never handles a passphrase, recovery code, or root key.
 set -euo pipefail
 
-ROLE_KIND="" ROLE_VALUE="" SOURCE="" DIR="" DATA_ROOT="" PORT=8080 HTTP_PORT="" DIRECT="" TOKEN_FILE=""
+ROLE_KIND="" ROLE_VALUE="" SOURCE="" DATA_ROOT="" PORT=8080 HTTP_PORT="" DIRECT="" TOKEN_FILE=""
 INSTALL_DOCKER=0 YES=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -36,7 +38,6 @@ while [[ $# -gt 0 ]]; do
         --org-invite) ROLE_KIND=org; ROLE_VALUE="$2"; shift 2 ;;
         --bare) ROLE_KIND=bare; ROLE_VALUE=""; shift ;;
         --source) SOURCE="$2"; shift 2 ;;
-        --dir) DIR="$2"; shift 2 ;;
         --data-root) DATA_ROOT="$2"; shift 2 ;;
         --port) PORT="$2"; shift 2 ;;
         --http-port) HTTP_PORT="$2"; shift 2 ;;
@@ -44,7 +45,7 @@ while [[ $# -gt 0 ]]; do
         --claude-token-file) TOKEN_FILE="$2"; shift 2 ;;
         --install-docker) INSTALL_DOCKER=1; shift ;;
         --yes) YES=1; shift ;;
-        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -97,18 +98,18 @@ require_docker_api() {  # require_docker_api <min-api> ; e.g. 1.45
 }
 require_docker_api "$DOCKER_API_FLOOR" || exit 1
 
-# ── 1. Checkout ──────────────────────────────────────────────────────────────
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [[ -z "$DIR" ]]; then
-    if [[ -f "$HERE/docker-compose.yml" && -z "$SOURCE" ]]; then DIR="$HERE"; else DIR="$HOME/autonomy"; fi
+# ── 1. Source (for the build only) ───────────────────────────────────────────
+# WORK holds the scratch copy of the node's settings and, with --source, the
+# clone; both are removed when this script exits.
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -n "$SOURCE" ]]; then
+    echo "==> cloning $SOURCE for the build"
+    git clone -q "$SOURCE" "$WORK/src"
+    SRC="$WORK/src"
 fi
-if [[ ! -f "$DIR/docker-compose.yml" ]]; then
-    [[ -n "$SOURCE" ]] || SOURCE="$HERE"
-    echo "==> cloning $SOURCE -> $DIR"
-    git clone "$SOURCE" "$DIR"
-fi
-cd "$DIR"
-echo "==> checkout: $DIR @ $(git rev-parse --short HEAD 2>/dev/null || echo '?')"
+echo "==> source: $SRC @ $(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo '?')"
 
 # The plain-HTTP first-screen port: the first free of the candidates, chosen once
 # and recorded in .env (docker-compose.yml publishes it on 127.0.0.1). A connect
@@ -175,54 +176,101 @@ choose_http_port() {  # choose_http_port <requested-or-empty> <candidate>... ; e
     return 1
 }
 
-# ── 2. Preflight + .env ──────────────────────────────────────────────────────
-touch .env
+# ── 2. Build ─────────────────────────────────────────────────────────────────
+confirm "Build the node and start it as role '$ROLE_KIND'?" || exit 1
+# The build reads no setting; the two values Compose requires to load the file
+# are given here only so it loads.
+AUTONOMY_HOST_HOME="$HOME" AUTONOMY_SUBNET=172.31.255.0/24 \
+    docker compose --project-directory "$SRC" -f "$SRC/docker-compose.yml" --env-file /dev/null \
+    --profile service-gateway build dashboard service-gateway
+NODE_IMAGE=autonomy-node:local
+
+# ── 3. The code volume: seeded from the node image ───────────────────────────
+# The volume is the node's Compose project directory. A first run creates it
+# (on --data-root's directory when given, as deploy/docker-compose.host-data.yml
+# declares it) and Docker seeds it from the image's /app the first time it is
+# mounted. The labels are the ones Compose puts on a volume it creates itself.
+CODE_VOLUME=autonomy-code
+in_volume() {  # in_volume <sh script> ; runs it in the code volume (/app), as its owner
+    docker run --rm -i --user 1000:1000 --network none -v "$CODE_VOLUME:/app" \
+        --entrypoint sh "$NODE_IMAGE" -c "$1"
+}
+if ! docker volume inspect "$CODE_VOLUME" >/dev/null 2>&1; then
+    echo "==> seeding the $CODE_VOLUME volume from $NODE_IMAGE"
+    BACKING=()
+    if [[ -n "$DATA_ROOT" ]]; then
+        mkdir -p "$DATA_ROOT/code"
+        BACKING=(--driver local --opt type=none --opt o=bind --opt "device=$DATA_ROOT/code")
+    fi
+    docker volume create "${BACKING[@]}" --label com.docker.compose.project=autonomy \
+        --label com.docker.compose.volume="$CODE_VOLUME" "$CODE_VOLUME" >/dev/null
+    docker run --rm --network none -v "$CODE_VOLUME:/app" --entrypoint sh "$NODE_IMAGE" -c :
+fi
+
+# ── 4. Preflight + .env, written into the volume ─────────────────────────────
+cd "$WORK"
+in_volume 'cat /app/.env 2>/dev/null || true' >.env
 grep -q '^AUTONOMY_SUBNET=' .env || {
     echo "==> network preflight (chooses a free subnet)"
-    python3 -m tools.network.network_preflight || true
-    python3 -m tools.network.network_preflight --env >> .env
+    (cd "$SRC" && python3 -m tools.network.network_preflight) || true
+    (cd "$SRC" && python3 -m tools.network.network_preflight --env) >> .env
 }
 grep -q '^AUTONOMY_HOST_HOME=' .env || echo "AUTONOMY_HOST_HOME=$HOME" >> .env
 grep -q '^DASHBOARD_PORT=' .env || echo "DASHBOARD_PORT=$PORT" >> .env
 HTTP_PORT="$(choose_http_port "$HTTP_PORT" 80 8088 8089)" || {
     echo "ports 80, 8088 and 8089 are all in use on localhost; pass --http-port N" >&2; exit 1; }
 [[ -z "$DATA_ROOT" ]] || { grep -q '^AUTONOMY_HOST_DATA_ROOT=' .env || echo "AUTONOMY_HOST_DATA_ROOT=$DATA_ROOT" >> .env; }
-echo "==> .env:"; sed 's/^/    /' .env
 
-# ── 3. Inference token (new identities only) ─────────────────────────────────
-if [[ -n "$TOKEN_FILE" ]]; then
-    install -d -m 0700 "$HOME/.claude"
-    install -m 0600 "$TOKEN_FILE" "$HOME/.claude/.setup-token"
-    echo "==> Claude setup token installed at ~/.claude/.setup-token"
-fi
-
-# ── 4. Direct fleet listener (compose port mapping; the row is written after boot) ──
-COMPOSE=(docker compose -f docker-compose.yml)
-[[ -z "$DATA_ROOT" ]] || COMPOSE+=(-f deploy/docker-compose.host-data.yml)
+# ── 5. Direct fleet listener (compose port mapping; the row is written after boot) ──
 if [[ -n "$DIRECT" ]]; then
     DIRECT_HOST="${DIRECT#*://}"; DIRECT_HOST="${DIRECT_HOST%%:*}"
     DIRECT_PORT="${DIRECT##*:}"
-    cat > docker-compose.direct.yml <<YML
+    cat > docker-compose.override.yml <<YML
 # Fleet direct tier: expose the connector-hosted listener on the reachable address.
 services:
   dashboard:
     ports:
       - "${DIRECT_HOST}:${DIRECT_PORT}:${DIRECT_PORT}"
 YML
-    COMPOSE+=(-f docker-compose.direct.yml)
+    in_volume 'if [ -f /app/docker-compose.override.yml ]; then cat /app/docker-compose.override.yml; fi' >override.existing
+    if [[ -s override.existing ]] && ! cmp -s override.existing docker-compose.override.yml; then
+        echo "the $CODE_VOLUME volume already has a docker-compose.override.yml; add the direct listener's port to it by hand:" >&2
+        sed 's/^/    /' docker-compose.override.yml >&2
+        exit 1
+    fi
+    in_volume 'cat >/app/docker-compose.override.yml' <docker-compose.override.yml
+fi
+# Compose loads docker-compose.override.yml by itself only while COMPOSE_FILE
+# is unset; the host-data volumes need the list, so it names the override too.
+if [[ -n "$DATA_ROOT" ]] && ! grep -q '^COMPOSE_FILE=' .env; then
+    files=docker-compose.yml:deploy/docker-compose.host-data.yml
+    in_volume 'test -f /app/docker-compose.override.yml' && files+=:docker-compose.override.yml
+    echo "COMPOSE_FILE=$files" >> .env
+fi
+in_volume 'cat >/app/.env.new && mv /app/.env.new /app/.env' <.env
+echo "==> .env (in the $CODE_VOLUME volume):"; sed 's/^/    /' .env
+
+# ── 6. Inference token (new identities only) ─────────────────────────────────
+if [[ -n "$TOKEN_FILE" ]]; then
+    install -d -m 0700 "$HOME/.claude"
+    install -m 0600 "$TOKEN_FILE" "$HOME/.claude/.setup-token"
+    echo "==> Claude setup token installed at ~/.claude/.setup-token"
 fi
 
-# ── 5. Build + up ────────────────────────────────────────────────────────────
-confirm "Build the service gateway and start the node in $DIR as role '$ROLE_KIND'?" || exit 1
-"${COMPOSE[@]}" --profile service-gateway build service-gateway
+# ── 7. Up, from the volume ───────────────────────────────────────────────────
+# The volume's own recreate command, in a one-shot container of the node image
+# with the volume at /app: the Compose project directory is the volume.
+ROLE_ENV=()
 case "$ROLE_KIND" in
-    first-org) AUTONOMY_FIRST_ORG="$ROLE_VALUE" "${COMPOSE[@]}" up -d ;;
-    fleet)     AUTONOMY_FLEET_INVITE="$ROLE_VALUE" "${COMPOSE[@]}" up -d ;;
-    org)       AUTONOMY_INVITE="$ROLE_VALUE" "${COMPOSE[@]}" up -d ;;
-    bare)      "${COMPOSE[@]}" up -d ;;
+    first-org) ROLE_ENV=(-e "AUTONOMY_FIRST_ORG=$ROLE_VALUE") ;;
+    fleet)     ROLE_ENV=(-e "AUTONOMY_FLEET_INVITE=$ROLE_VALUE") ;;
+    org)       ROLE_ENV=(-e "AUTONOMY_INVITE=$ROLE_VALUE") ;;
 esac
+echo "==> starting the node (deploy/recreate.sh in the $CODE_VOLUME volume)"
+docker run --rm "${ROLE_ENV[@]}" -v /var/run/docker.sock:/var/run/docker.sock -v "$CODE_VOLUME:/app" \
+    --entrypoint sh "$NODE_IMAGE" /app/deploy/recreate.sh
 
-# ── 6. Health ────────────────────────────────────────────────────────────────
+# ── 8. Health ────────────────────────────────────────────────────────────────
 echo -n "==> waiting for https://localhost:${PORT}/healthz "
 for _ in $(seq 1 90); do
     if curl -sk --max-time 3 "https://localhost:${PORT}/healthz" >/dev/null 2>&1; then echo "up"; break; fi
@@ -235,9 +283,10 @@ for _ in $(seq 1 30); do
 done
 windows_first_screen_check "$HTTP_PORT" "$PORT"
 
-# ── 7. Direct listener row (machine-local; the connector binds within 15 s of arming) ──
+# ── 9. Direct listener row (machine-local; the connector binds within 15 s of arming) ──
 if [[ -n "$DIRECT" ]]; then
-    CONTAINER="$("${COMPOSE[@]}" ps -q dashboard)"
+    CONTAINER="$(docker ps -q --filter label=com.docker.compose.project=autonomy \
+        --filter label=com.docker.compose.service=dashboard)"
     docker exec -u autonomy "$CONTAINER" python3 -c "
 from tools.network import fleet_direct_config as f
 f.store(f.FleetDirectConfig('0.0.0.0', ${DIRECT_PORT}, ('${DIRECT}',)))

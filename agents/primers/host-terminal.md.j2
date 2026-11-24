@@ -80,18 +80,16 @@ docker exec -u autonomy autonomy-dashboard-1 <cmd>   # run inside the dashboard 
 docker exec -u autonomy autonomy-dolt-1 <cmd>
 ```
 
-Compose from the checkout. The daemon resolves bind sources on the HOST, so
-export the host path of the code volume first:
+The node's only Compose project directory is the code volume,
+`/workspace/repo`. Its own settings sit there beside the compose file,
+gitignored: `.env` (`AUTONOMY_SUBNET`, `AUTONOMY_HOST_HOME`, ports, image
+references) and `docker-compose.override.yml`. Compose from there, never from
+a directory under `/host-home`, whose compose file is a stale copy:
 
 ```bash
-cd /workspace/repo
-export AUTONOMY_HOST_ROOT="$(docker volume inspect autonomy-code --format '{% raw %}{{.Mountpoint}}{% endraw %}')"
-docker compose ps
+cd /workspace/repo && docker compose ps
+sh /workspace/repo/deploy/recreate.sh   # recreate the node's containers (after a deploy/ change)
 ```
-
-Compose also needs the operator's `.env` (`AUTONOMY_SUBNET`,
-`AUTONOMY_HOST_HOME`). It lives in the checkout the operator installed from,
-usually under `/host-home`; pass it with `--env-file`.
 
 For a host file outside the operator's home, mount it through a throwaway
 container: `docker run --rm -v /:/host:ro alpine cat /host/etc/os-release`.

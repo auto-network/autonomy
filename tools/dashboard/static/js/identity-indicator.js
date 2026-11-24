@@ -515,7 +515,8 @@
         updateResult = 'Updated ' + body.count + ' commit' + (body.count === 1 ? '' : 's')
           + ' (' + String(body.from).slice(0, 7) + '→' + String(body.to).slice(0, 7) + '). '
           + (body.deploy_changed
-              ? 'Deploy files changed — a container recreate is needed to fully apply.'
+              ? 'Deploy files changed — recreate the containers from the host to fully apply: '
+                + body.recreate_command
               : 'Reloading…');
       } else {
         updateResult = body.reason || 'Already up to date.';

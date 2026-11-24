@@ -167,7 +167,11 @@ behavior, different storage backing.
 or `--org-invite "$INVITATION"`; add `--data-root PATH` for host-path data,
 `--direct-advertise ws://<reachable-ip>:9410` on a fleet machine, and
 `--claude-token-file FILE` for a new identity's inference token. It pauses
-for consent before the mutating steps unless `--yes` is given.
+for consent before the mutating steps unless `--yes` is given. Unlike the
+paths below it leaves no checkout as the node's project directory: the
+`autonomy-code` volume holds the node's `.env` and override, and the volume's
+`deploy/recreate.sh` recreates the containers (DEPLOY.md, "One Compose
+project directory: the code volume").
 
 
 **Path A — build from source you chose (the default sovereign path):**
