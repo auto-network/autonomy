@@ -15505,14 +15505,14 @@ CENTRAL_ATTENTION_DESKTOP_CHECKS = r"""(async () => {
         // bounded, for the click's outcome to render: the tile's text, or
         // (the defect) the sheet.
         const fleetTile = desktop.querySelector('[data-testid="central-attention-desktop-item-fleet-request"]');
-        const clickSettled = () => (fleetTile?.textContent || '').includes("This approval can't be shown here") ||
+        const clickSettled = () => (fleetTile?.textContent || '').includes("Restart required: updated UI pending") ||
             !!document.querySelector('[data-testid="attention-item-sheet"]');
         for (let n = 0; n < 60 && !clickSettled(); n++) await sleep(25);
         await tick();
         result.unregistered_opens_nothing = !document.querySelector('[data-testid="attention-item-sheet"]') &&
             !document.querySelector('[data-testid="central-attention-grant"]') &&
             !calls.some(call => call.kind === 'detail' || call.kind === 'decision');
-        result.unregistered_tile_says_so = (fleetTile?.textContent || '').includes("This approval can't be shown here");
+        result.unregistered_tile_says_so = (fleetTile?.textContent || '').includes("Restart required: updated UI pending");
 
         const dashboardRow = item(
             'dashboard-request', 'sessions', 'Sessions', 'approvals', 'recipient',

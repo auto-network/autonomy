@@ -98,7 +98,9 @@
       summary: source.summary || '',
       statusLabel: source.category === 'comms' ?
         (application.label || meta.label) :
-        (source.review_unavailable ? CANNOT_SHOW : statusLabel(source)),
+        (source.review_unavailable ? CANNOT_SHOW :
+          (source.category === 'approvals' && !showable(source.open && source.open.renderer_id)
+            ? RESTART_REQUIRED : statusLabel(source))),
       reviewUnavailable: !!source.review_unavailable,
       actionLabel: source.category === 'approvals' ? 'Review approval' :
         ('Open ' + (application.label || meta.label)),
@@ -132,11 +134,16 @@
     'approval.serve_publish.review', 'approval.github_write.review', 'approval.org_create.review',
     'approval.org_invite.review', 'approval.org_role_define.review', 'approval.passkey_gate_enrollment.review', 'approval.shared_folder_commit.review']);
   const COMMIT_SIGN_REVIEW = 'approval.commit_sign.review';
-  // An approval whose review is not registered here (SHARED_REVIEWS; the
-  // kind-catalog test keeps that from happening) or whose result the server
-  // could not read (review_unavailable): its tile says so, and nothing else
-  // opens -- never a half screen with Grant (auto-jhf3a).
+  // An approval whose result the server could not read (review_unavailable),
+  // or whose review failed to open: its tile says so, and nothing else opens
+  // -- never a half screen with Grant (auto-jhf3a).
   const CANNOT_SHOW = "This approval can't be shown here";
+  // An approval whose review this page does not have. Every kind the server
+  // lists has a review on master (the kind-catalog test), so the page is
+  // older than the server: it was loaded before that review landed, and
+  // restarting the app loads it (operator, 2026-11-24, after an installed
+  // app showed the old label for a kind that had landed a minute earlier).
+  const RESTART_REQUIRED = 'Restart required: updated UI pending';
   function showable(rendererId) {
     return SHARED_REVIEWS.has(rendererId) || rendererId === COMMIT_SIGN_REVIEW;
   }
@@ -420,7 +427,7 @@
         if (!item) return;
         if (this._sharedApprovalItem && this._sharedApprovalItem.id === item.id) return true;
         if (item.type === 'approval' && (item.reviewUnavailable || !showable(item.rendererId))) {
-          item.statusLabel = CANNOT_SHOW;
+          item.statusLabel = item.reviewUnavailable ? CANNOT_SHOW : RESTART_REQUIRED;
           return false;
         }
         // A commit signature is reviewed in the commit review layer that is

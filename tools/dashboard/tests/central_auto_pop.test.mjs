@@ -89,6 +89,7 @@ test('an org_invite approval opens in its shared review, as org_create does', as
 // (review_unavailable) -- opens nothing, fetches nothing, and its tile says so
 // in the same words for both.
 const CANNOT_SHOW = "This approval can't be shown here";
+const RESTART_REQUIRED = 'Restart required: updated UI pending';
 // A bounded wait on observable state: up to 250 turns of the event loop.
 async function until(fn, what) {
   for (let n = 0; n < 250 && !fn(); n++) await new Promise(r => setImmediate(r));
@@ -116,12 +117,22 @@ const row = (id, rendererId, extra = {}) => ({
   title: 'Approval requested', summary: '', counterparty_ref: null, occurred_at: 100,
   open: {mode: 'registered_renderer', renderer_id: rendererId}, ...extra});
 
-test('an approval whose review is not registered opens nothing and its tile says so', async () => {
+test('an approval whose review this page does not have opens nothing and says to restart', async () => {
   const {ui, fetched} = liveSurface({});
   const item = approval('unregistered', 'needs_attention', 'approval.not_migrated.review');
   assert.equal(await ui.openItem(item), false);
-  assert.equal(item.statusLabel, CANNOT_SHOW);
+  assert.equal(item.statusLabel, RESTART_REQUIRED);
   assert.deepEqual(fetched, []);
+});
+
+test('the list already says to restart for a kind this page does not have, before any tap', async () => {
+  const feed = {items: [row('newer', 'approval.landed_after_this_page_loaded.review'),
+    row('known', 'approval.org_invite.review')], counts: {total_needs_attention: 2}};
+  const {ui} = liveSurface(feed);
+  ui.openItem = async item => { ui._sharedApprovalItem = item; return true; };
+  await ui.refresh();
+  assert.equal(ui.items.find(item => item.id === 'newer').statusLabel, RESTART_REQUIRED);
+  assert.notEqual(ui.items.find(item => item.id === 'known').statusLabel, RESTART_REQUIRED);
 });
 
 test('an item the feed could not read is labelled the same, never pops, and the next one does', async () => {
