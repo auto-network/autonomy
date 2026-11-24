@@ -6,7 +6,7 @@
 #   AUTONOMY_HOST_DATA_ROOT=/opt/autonomy
 #   COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.host-data.yml
 #
-# which `deploy/quickstart.sh --data-root /opt/autonomy` writes.
+# which `quickstart.sh --source <source> --data-root /opt/autonomy` writes.
 #
 # AUTONOMY_HOST_DATA_ROOT/{code,data,orgs,dolt} must exist and be owned by
 # the user running the installer. A root-owned parent like /opt needs a

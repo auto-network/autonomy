@@ -34,7 +34,8 @@ not an invitation: `invitation_from_join_url` refuses it.
 The join mechanisms (`AUTONOMY_INVITE`, the loopback join API) accept a
 **v2 invitation code**, not the URL. Do not paste the URL where a code is
 expected. From an invite link `https://<host>/l/<TOKEN>#k=<KEY>&t=<BEARER>`,
-run (from the cloned checkout):
+run (from a temporary clone of the source, removed afterwards, as in
+INSTALL.md §2):
 
 ```bash
 curl -s https://<host>/v1/links/<TOKEN>/envelope

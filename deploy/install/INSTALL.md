@@ -110,20 +110,22 @@ so this step is mandatory. Run the read-only preflight; it reads the host's
 routes and Docker's networks (mutating nothing) and prints a subnet that
 overlaps nothing currently routed. §4's installer records it in the node's `.env`.
 
-The preflight ships in the checkout, so obtain the source first (a `git clone`
+The preflight ships with the source, so run it from a temporary clone and
+remove the clone afterwards: no checkout is kept on the host (a `git clone`
 writes files into a new directory but starts nothing and touches no network —
 the system-changing install in §4 stays gated behind §3 consent):
 
 ```bash
-git clone <source you chose> autonomy && cd autonomy
-python3 -m tools.network.network_preflight            # read-only report
+src="$(mktemp -d)" && git clone -q <source you chose> "$src"
+(cd "$src" && python3 -m tools.network.network_preflight)   # read-only report
+rm -rf "$src"
 ```
 
 Do not judge the subnet yourself — run the command and read the value it
 prints. If the report shows a pool overlapping a host network, or an existing
-network colliding with the LAN, include that in your §3 briefing. §4 runs
-`deploy/quickstart.sh` from this checkout; it runs the same preflight and
-records `AUTONOMY_SUBNET` in the node's `.env`, in the `autonomy-code` volume.
+network colliding with the LAN, include that in your §3 briefing. §4's
+`quickstart.sh` runs the same preflight and records `AUTONOMY_SUBNET` in the
+node's `.env`, in the `autonomy-code` volume.
 
 **Raise the inotify ceiling.** It is per-UID and shared by the node and all
 session containers; at the stock 128 the node silently stops tailing every
@@ -164,26 +166,27 @@ the host") — same first-run behavior, different storage backing.
 **Path A — build from source you chose (the default sovereign path):**
 
 ```bash
-# You cloned in §2 to run the preflight; reuse that checkout. (git clone
-# <source you chose> autonomy && cd autonomy — if you have not yet.)
+# One file from the source you chose (deploy/quickstart.sh); it clones the
+# source itself, into a temporary directory it removes when it exits.
 # The installer records the operator's home: it is mounted read-only at
 # /host-home so the node can import existing Claude/Codex sign-ins and
 # transcripts; nothing is written. The first host terminal opened while the
 # node holds no Claude account imports those sign-ins into the personal
 # store without a prompt (DEPLOY.md, "First host terminal imports your
 # existing sign-in") — tell the user this in the consent briefing.
-deploy/quickstart.sh --first-org myorg
+curl -fsSLO <URL of deploy/quickstart.sh in the source you chose>
+bash quickstart.sh --source <source you chose> --first-org myorg
 # → https://localhost:8080  (self-signed cert; accept once)
 ```
 
-`deploy/quickstart.sh` takes `--first-org myorg`, `--fleet-invite
+`quickstart.sh` takes `--first-org myorg`, `--fleet-invite
 "$FLEET_INVITATION"`, or `--org-invite "$INVITATION"`; add `--data-root PATH`
 for host-path data, `--direct-advertise ws://<reachable-ip>:9410` on a fleet
 machine, and `--claude-token-file FILE` for a new identity's inference token.
 It pauses for consent before the mutating steps unless `--yes` is given. It
-builds the images from this checkout, which then stays only the source tree:
-the node's Compose project directory is the `autonomy-code` volume, which
-holds the node's `.env` and override, and the volume's `deploy/recreate.sh`
+builds the images from the temporary clone and leaves no checkout behind: the
+node's Compose project directory is the `autonomy-code` volume, which holds
+the node's `.env` and override, and the volume's `deploy/recreate.sh`
 recreates the containers (DEPLOY.md, "One Compose project directory: the code
 volume").
 
@@ -195,18 +198,18 @@ keypair. Re-running is safe; initialization is idempotent.
 **Path B — published image, cryptographically verified:**
 
 ```bash
-# From the checkout: verify the immutable reference against the project key,
-# then install exactly what the release's lock names.
-./deploy/verify-image.sh "$AUTONOMY_IMAGE"     # image@sha256:... only
-AUTONOMY_FIRST_ORG=myorg bash deploy/install-published.sh --lock <image-lock.env>
+# One self-contained file from the source you chose; it embeds the project key.
+curl -fsSLO <URL of deploy/install-published.sh in the source you chose>
+AUTONOMY_FIRST_ORG=myorg bash install-published.sh --lock <image-lock.env>
 # → https://localhost:8080  (self-signed cert; accept once)
 ```
 
-`verify-image.sh` refuses mutable tags outright and verifies the cosign
-signature against the project public key in the checkout — the registry
-that hosts the image is a delivery channel, never an authority.
-`install-published.sh` verifies every digest in the lock again with the same
-key before pulling, then makes the `autonomy-code` volume the node's Compose
+`install-published.sh` refuses mutable tags outright and verifies every digest
+in the lock with cosign against the embedded project public key before pulling
+anything — the same check as `./deploy/verify-image.sh` in the source; the
+registry that hosts the image is a delivery channel, never an authority. It
+records the verified node reference as `AUTONOMY_IMAGE` in the node's `.env`,
+then makes the `autonomy-code` volume the node's Compose
 project directory exactly as Path A does (DEPLOY.md, "One Compose project
 directory: the code volume"). `AUTONOMY_FIRST_ORG` (or
 `AUTONOMY_FLEET_INVITE`) in its environment reaches the first start.
@@ -241,7 +244,7 @@ invitation from their Dashboard): start the fresh node with that value. The
 same Docker volume survives the asynchronous approval and completion:
 
 ```bash
-deploy/quickstart.sh --fleet-invite "$FLEET_INVITATION"
+bash quickstart.sh --source <source you chose> --fleet-invite "$FLEET_INVITATION"
 # → first render shows the machine comparison code and “Waiting for approval”
 ```
 
@@ -381,6 +384,6 @@ the floor; charm is optional.
   (`COMPOSE_PROFILES=beads` in the code volume's `.env`, then the volume's
   `deploy/recreate.sh`); without it the dashboard runs fine with empty beads
   surfaces.
-- Deep reference: `DEPLOY.md` in the checkout — this document's facts are
+- Deep reference: `DEPLOY.md` in the source — this document's facts are
   drift-tested against it, and where they could ever disagree, DEPLOY.md
-  and the checkout win.
+  and the source win.

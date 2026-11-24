@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# One command from a bare box to a running Autonomy node.
+# One command from a bare box to a running Autonomy node, built from source.
 #
-#   deploy/quickstart.sh --first-org myorg                     # found a new identity's org
-#   deploy/quickstart.sh --fleet-invite "$FLEET_INVITATION"    # join the operator's personal fleet
-#   deploy/quickstart.sh --org-invite "$INVITATION"            # join an existing organization
-#   deploy/quickstart.sh --bare                                # boot with no role; claim an
-#                                                              # invitation later in the browser
+#   bash quickstart.sh --source <git URL> --first-org myorg                  # found a new identity's org
+#   bash quickstart.sh --source <git URL> --fleet-invite "$FLEET_INVITATION" # join the operator's personal fleet
+#   bash quickstart.sh --source <git URL> --org-invite "$INVITATION"         # join an existing organization
+#   bash quickstart.sh --source <git URL> --bare                             # boot with no role; claim an
+#                                                                            # invitation later in the browser
 #
 # Options:
-#   --source URL|PATH        git source to build from, cloned to a temporary directory that is
-#                            removed afterwards (default: the checkout this script is in)
+#   --source URL|PATH        git source to build from (required). It is cloned to a temporary
+#                            directory, which is removed when this script exits.
 #   --data-root PATH         keep data at a host path (deploy/docker-compose.host-data.yml)
 #   --port N                 dashboard port (default 8080)
 #   --http-port N            plain-HTTP first-screen port on localhost (default: the first
@@ -50,6 +50,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ -n "$ROLE_KIND" ]] || { echo "one of --first-org / --fleet-invite / --org-invite / --bare is required" >&2; exit 2; }
+[[ -n "$SOURCE" ]] || { echo "--source <git URL or path> is required: the source to build from" >&2; exit 2; }
 
 confirm() {
     [[ $YES -eq 1 ]] && return 0
@@ -99,17 +100,14 @@ require_docker_api() {  # require_docker_api <min-api> ; e.g. 1.45
 require_docker_api "$DOCKER_API_FLOOR" || exit 1
 
 # ── 1. Source (for the build only) ───────────────────────────────────────────
-# WORK holds the scratch copy of the node's settings and, with --source, the
-# clone; both are removed when this script exits.
+# WORK holds the clone and the scratch copy of the node's settings; both are
+# removed when this script exits, so no checkout is left behind.
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [[ -n "$SOURCE" ]]; then
-    echo "==> cloning $SOURCE for the build"
-    git clone -q "$SOURCE" "$WORK/src"
-    SRC="$WORK/src"
-fi
-echo "==> source: $SRC @ $(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo '?')"
+echo "==> cloning $SOURCE for the build"
+git clone -q "$SOURCE" "$WORK/src"
+SRC="$WORK/src"
+echo "==> source: $SOURCE @ $(git -C "$SRC" rev-parse --short HEAD)"
 
 # The plain-HTTP first-screen port: the first free of the candidates, chosen once
 # and recorded in .env (docker-compose.yml publishes it on 127.0.0.1). A connect
@@ -192,7 +190,7 @@ NODE_IMAGE=autonomy-node:local
 # mounted. The labels are the ones Compose puts on a volume it creates itself.
 CODE_VOLUME=autonomy-code
 in_volume() {  # in_volume <sh script> ; runs it in the code volume (/app), as its owner
-    docker run --rm -i --user 1000:1000 --network none -v "$CODE_VOLUME:/app" \
+    docker run --rm -i --user 1000:1000 -v "$CODE_VOLUME:/app" \
         --entrypoint sh "$NODE_IMAGE" -c "$1"
 }
 if ! docker volume inspect "$CODE_VOLUME" >/dev/null 2>&1; then
@@ -204,7 +202,7 @@ if ! docker volume inspect "$CODE_VOLUME" >/dev/null 2>&1; then
     fi
     docker volume create "${BACKING[@]}" --label com.docker.compose.project=autonomy \
         --label com.docker.compose.volume="$CODE_VOLUME" "$CODE_VOLUME" >/dev/null
-    docker run --rm --network none -v "$CODE_VOLUME:/app" --entrypoint sh "$NODE_IMAGE" -c :
+    docker run --rm -v "$CODE_VOLUME:/app" --entrypoint sh "$NODE_IMAGE" -c :
 fi
 
 # ── 4. Preflight + .env, written into the volume ─────────────────────────────

@@ -16,7 +16,6 @@ ACCEPTANCE_OVERRIDE = (
 )
 BOOTSTRAP = REPO_ROOT / "deploy/service-gateway/bootstrap.json"
 GATEWAY_DOCKERFILE = REPO_ROOT / "deploy/Dockerfile.service-gateway"
-INSTALL = REPO_ROOT / "deploy/install/INSTALL.md"
 
 
 def test_node_image_bakes_the_compose_plugin_used_by_gateway_supervision():
@@ -157,14 +156,72 @@ def test_acceptance_override_is_the_only_host_port_publication():
     assert gateway["ports"] == ["127.0.0.1:${SERVICE_GATEWAY_TEST_PORT:-8443}:9443"]
 
 
-def test_install_prebuilds_the_profile_image_without_starting_the_gateway():
-    """Path A's installer builds the gateway image with the node's; a build
-    starts no container (auto-87pkr moved the command out of INSTALL.md)."""
-    install = INSTALL.read_text()
-    quickstart = (REPO_ROOT / "deploy" / "quickstart.sh").read_text()
+_FAKE_DOCKER = r"""#!PYTHON
+import os, subprocess, sys
+args = sys.argv[1:]
+with open(os.environ["T_LOG"], "a") as log:
+    log.write("docker " + " ".join(args).replace("\n", " ") + "\n")
+code = os.environ["T_CODE_VOLUME"]
+if args[:1] == ["version"]:
+    print("1.47")
+if args[:2] == ["volume", "inspect"]:
+    sys.exit(0 if os.path.isdir(code) else 1)
+if args[:2] == ["volume", "create"]:
+    os.makedirs(code)
+if args[:1] == ["run"] and "-v" in args and "autonomy-code:/app" in args and "-c" in args:
+    script = args[args.index("-c") + 1].replace("/app/", code + "/")
+    sys.exit(subprocess.run(["sh", "-c", script]).returncode)
+"""
 
-    assert "--profile service-gateway build dashboard service-gateway" in quickstart
-    assert "built (Path A) during installation" in " ".join(install.split())
+
+def test_install_prebuilds_the_profile_image_without_starting_the_gateway(tmp_path):
+    """Path A's installer (deploy/quickstart.sh) builds the gateway image with
+    the node's, and nothing it runs creates or starts the gateway: the profile
+    stays inactive until the dashboard's supervisor needs it. Observed in the
+    installer's Docker call stream against a stand-in daemon."""
+    import os
+    import subprocess
+    import sys
+
+    source = tmp_path / "source"
+    (source / "tools" / "network").mkdir(parents=True)
+    (source / "tools" / "network" / "network_preflight.py").write_text(
+        "import sys\nprint('AUTONOMY_SUBNET=10.9.0.0/24' if '--env' in sys.argv else 'clear')\n")
+    subprocess.run(["git", "init", "-q", str(source)], check=True)
+    subprocess.run(["git", "-C", str(source), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(source), "-c", "user.name=t", "-c", "user.email=t@t",
+                    "commit", "-qm", "source"], check=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(_FAKE_DOCKER.replace("PYTHON", sys.executable))
+    (bin_dir / "curl").write_text("#!/bin/sh\nexit 0\n")
+    for tool in ("docker", "curl"):
+        (bin_dir / tool).chmod(0o755)
+    log = tmp_path / "calls.log"
+    code = tmp_path / "code-volume"
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", HOME=str(tmp_path),
+               T_LOG=str(log), T_CODE_VOLUME=str(code))
+    env.pop("WSL_DISTRO_NAME", None)
+
+    result = subprocess.run(
+        ["bash", str(REPO_ROOT / "deploy" / "quickstart.sh"), "--bare", "--yes",
+         "--source", str(source), "--http-port", "18080"],
+        capture_output=True, text=True, env=env, timeout=60)
+    assert result.returncode == 0, result.stderr
+
+    calls = log.read_text().splitlines()
+    builds = [c for c in calls if " build " in f" {c} "]
+    assert len(builds) == 1 and builds[0].endswith(
+        "--profile service-gateway build dashboard service-gateway"), builds
+    for call in calls:
+        if call in builds:
+            continue
+        assert "service-gateway" not in call, call
+    # The node starts from the volume's recreate command with no profile, and
+    # the .env it reads activates none.
+    start = [c for c in calls if c.endswith("/app/deploy/recreate.sh")]
+    assert len(start) == 1 and "--profile" not in start[0]
+    assert "COMPOSE_PROFILES" not in (code / ".env").read_text()
 
 
 def test_certbot_job_is_digest_pinned_ephemeral_and_receives_only_acme_ramfs():

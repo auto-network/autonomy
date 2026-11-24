@@ -229,7 +229,7 @@ done
 # here, in a scratch copy, and written back once the code step has passed.
 CODE_VOLUME=autonomy-code
 in_volume() {  # in_volume <sh script> ; runs it in the code volume (/app), as its owner
-    docker run --rm -i --user 1000:1000 --network none -v "$CODE_VOLUME:/app" \
+    docker run --rm -i --user 1000:1000 -v "$CODE_VOLUME:/app" \
         --entrypoint sh "${IMG[AUTONOMY_NODE_IMAGE]}" -c "$1"
 }
 cd "$TOOLS"
@@ -337,7 +337,7 @@ if [[ $NODE_EXISTS -eq 0 ]]; then
     step "seeding the $CODE_VOLUME volume from the node image"
     docker volume create --label com.docker.compose.project=autonomy \
         --label com.docker.compose.volume="$CODE_VOLUME" "$CODE_VOLUME" >/dev/null
-    docker run --rm --network none -v "$CODE_VOLUME:/app" --entrypoint sh "${IMG[AUTONOMY_NODE_IMAGE]}" -c :
+    docker run --rm -v "$CODE_VOLUME:/app" --entrypoint sh "${IMG[AUTONOMY_NODE_IMAGE]}" -c :
 fi
 set_env() { grep -q "^$1=" .env && sed -i "s|^$1=.*|$1=$2|" .env || echo "$1=$2" >>.env; }
 # The plain-HTTP first-screen port: the first free of the candidates, chosen once

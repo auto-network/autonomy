@@ -1,8 +1,11 @@
 # Claims and receipts
 
-Every claim, one runnable receipt. Run these from the cloned checkout on
-the user's machine; show the output, not this file. If a receipt fails,
-that's a finding — report it instead of the claim.
+Every claim, one runnable receipt. Run these on the user's machine from a
+temporary clone of the source the node was built from, and remove it when
+done, so no checkout is left behind (`src="$(mktemp -d)" && git clone -q
+<source you chose> "$src" && cd "$src"`, then `cd && rm -rf "$src"`); show
+the output, not this file. If a receipt fails, that's a finding — report it
+instead of the claim.
 
 ## No CDN at runtime; works offline
 
@@ -89,7 +92,7 @@ anyone — including its authors.
 grep -c "phone\|telemetry\|license" deploy/entrypoint.sh; cat deploy/entrypoint.sh
 ```
 
-The receipt is the shape of the whole install you just did: a git clone
-from a source the user chose and a local build. The served copy of this
-very document is convenience, and you can diff it against
-`deploy/install/verify.md` in the checkout.
+The receipt is the shape of the whole install you just did: a source the
+user chose and a local build. The served copy of this very document is
+convenience, and you can diff it against `deploy/install/verify.md` in the
+source.

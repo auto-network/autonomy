@@ -1,11 +1,11 @@
 # Autonomy home base — sovereign Compose distribution (H5, DEPLOY.md).
 #
-#   git clone <source you chose> autonomy && cd autonomy
-#   deploy/quickstart.sh --first-org myorg
+#   curl -fsSLO <URL of deploy/quickstart.sh in the source you chose>
+#   bash quickstart.sh --source <source you chose> --first-org myorg
 #   → https://localhost:8080  (self-signed cert; accept once)
 #
-# The images build from this checkout, which stays only the source tree:
-# the node's Compose project directory is the autonomy-code volume, which
+# The images build from a temporary clone the installer removes: the node's
+# Compose project directory is the autonomy-code volume, which
 # holds this file, the node's .env and its docker-compose.override.yml, and
 # deploy/recreate.sh recreates the containers from there (DEPLOY.md, "One
 # Compose project directory: the code volume"). No registry login, no
@@ -159,9 +159,8 @@ services:
       # uvicorn --reload). Keeps a working local repo, remote removed: the node
       # never phones home, but the launcher can clone /workspace/repo from it. Code
       # updates are a deliberate operator action into this volume, on the
-      # operator's schedule — not an image rebuild and not an origin pull. (An
-      # operator who prefers to edit a host checkout directly can bind-mount it
-      # here instead: `- /path/to/checkout:/app`.)
+      # operator's schedule — not an image rebuild and not an origin pull. It
+      # is also the node's only Compose project directory (deploy/recreate.sh).
       - autonomy-code:/app
       # THE persistent state: per-org DBs (identity + credential Settings
       # — the secret store), graph.db, auth.db, TLS keypair, traces.

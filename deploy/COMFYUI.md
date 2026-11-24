@@ -61,7 +61,8 @@ cp "$NAS/Comfy-Org/MOSS-Image/$MOSS_REV/diffusion_models/"* "$DATA/models/comfyu
 cp "$NAS/Comfy-Org/MOSS-Image/$MOSS_REV/text_encoders/"*    "$DATA/models/comfyui/text_encoders/"
 cp "$NAS/Comfy-Org/MOSS-Image/$MOSS_REV/vae/"*              "$DATA/models/comfyui/vae/"
 cp "$NAS/example-org/style-lora/$LORA_REV/"*.safetensors "$DATA/models/comfyui/loras/"
-(cd "$DATA/models/comfyui" && sha256sum -c /path/to/checkout/deploy/comfyui/SHA256SUMS)
+docker exec autonomy-dashboard-1 cat /app/deploy/comfyui/SHA256SUMS >/tmp/comfyui.SHA256SUMS
+(cd "$DATA/models/comfyui" && sha256sum -c /tmp/comfyui.SHA256SUMS)
 ```
 
 Once verified, write the same hashes beside the NAS copy and make it

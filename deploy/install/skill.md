@@ -35,11 +35,12 @@ propose, let them approve there.
 - **Sharing:** content leaves the node only as share links the user mints;
   suggest publishing, never publish silently.
 - **Backup:** the whole deployment is the `autonomy-data` volume;
-  `python3 -m tools.portability snapshot` from the checkout is the
-  supported path. Suggest it before risky operations.
+  `python3 -m tools.portability snapshot` in the node (DEPLOY.md,
+  "Portable snapshot and restore") is the supported path. Suggest it before risky operations.
 
 ## When something surprises you
 
-The node's own checkout is the reference: `DEPLOY.md` for the environment
+The node's own code is the reference (the `autonomy-code` volume, `/app` in
+the dashboard container): `DEPLOY.md` for the environment
 surface, `deploy/install/INSTALL.md` (this skill's parent) for the full
 onboarding flow, `deploy/install/verify.md` to re-verify any claim.

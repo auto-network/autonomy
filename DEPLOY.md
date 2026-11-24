@@ -45,12 +45,13 @@ simulation generates set it to `/app/data`.
 The container path packages the first-run story above into one command:
 
 ```bash
-git clone <source you chose> autonomy && cd autonomy
-deploy/quickstart.sh --first-org myorg
+curl -fsSLO <URL of deploy/quickstart.sh in the source you chose>
+bash quickstart.sh --source <source you chose> --first-org myorg
 # → https://localhost:8080  (self-signed cert; accept once)
 ```
 
-The clone is only the source tree the images build from. The node's Compose
+`quickstart.sh` builds the images from a temporary clone of `--source` and
+removes it when it exits; no checkout is left on the host. The node's Compose
 project directory is the `autonomy-code` volume (see "One Compose project
 directory: the code volume" below).
 
@@ -74,7 +75,7 @@ To keep your home's sign-ins out of the node, leave `AUTONOMY_HOST_HOME`
 pointing at a directory without them and install accounts from the
 dashboard instead.
 
-**Sovereign means:** the image builds from this checkout
+**Sovereign means:** the image builds from the source you chose
 (`deploy/Dockerfile`); no account, token, or login to any registry is
 required; there is no license check and no phone-home. The only external
 fetches are anonymous and happen at **build time** — the base image
@@ -87,7 +88,8 @@ dashboard serves is vendored in the image
 no third-party origin, and browsers never contact a CDN — a fresh
 install works offline. Pinned by
 `tools/dashboard/tests/test_no_cdn_dependencies.py`. Distribution is a
-`git clone` you build from, or an image you push to a registry *you* choose —
+git source you build from (`quickstart.sh` clones it temporarily), or an image
+you push to a registry *you* choose —
 never a mandated one. (Building from source is always from a git clone: the
 image stamps `/app/VERSION` by reading the commit from `.git` at build, so a
 detached source tarball with no `.git` is not a build input — clone instead.)
@@ -166,7 +168,7 @@ volume's `.env`, and creates `autonomy-code` on `<root>/code`:
 
 ```bash
 mkdir -p /opt/autonomy/{code,data,orgs,dolt}   # root-owned parent (e.g. /opt) needs a one-time sudo mkdir+chown first
-deploy/quickstart.sh --data-root /opt/autonomy --first-org myorg
+bash quickstart.sh --source <source you chose> --data-root /opt/autonomy --first-org myorg
 ```
 
 This still creates real, named Docker volumes (`docker volume inspect
@@ -215,7 +217,7 @@ interactive acceptance remains a browser-local identity ceremony.
 
 ### Verified published images
 
-Building from your checkout remains the default Compose path above. A release
+Building from source (`quickstart.sh`) remains the default path above. A release
 operator may additionally publish the node and session image family to any
 OCI registry they choose. The registry is distribution only: trust comes from
 the project-controlled cosign key and the immutable digest.
@@ -498,7 +500,7 @@ bash install-published.sh --lock <image-lock.env naming autonomy-node@sha256:<di
 ```
 
 This is an additional verified-published path. It does not replace the
-no-login checkout build and does not add a runtime CDN or phone-home.
+no-login source build and does not add a runtime CDN or phone-home.
 
 #### A free-threaded (Python 3.14t) release
 
