@@ -46,9 +46,13 @@ The container path packages the first-run story above into one command:
 
 ```bash
 git clone <source you chose> autonomy && cd autonomy
-AUTONOMY_FIRST_ORG=myorg docker compose up -d
+deploy/quickstart.sh --first-org myorg
 # → https://localhost:8080  (self-signed cert; accept once)
 ```
+
+The clone is only the source tree the images build from. The node's Compose
+project directory is the `autonomy-code` volume (see "One Compose project
+directory: the code volume" below).
 
 **Host prerequisites:** Docker with Compose, nothing else. The node runs its
 own tmux server (the `tmux` service owns every session pane, so sessions

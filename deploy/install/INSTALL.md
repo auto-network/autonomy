@@ -108,23 +108,22 @@ the operator's own network until a host route is added by hand. The stack now
 **refuses to start** without a pinned `AUTONOMY_SUBNET` (there is no default),
 so this step is mandatory. Run the read-only preflight; it reads the host's
 routes and Docker's networks (mutating nothing) and prints a subnet that
-overlaps nothing currently routed. Record it in the project `.env`.
+overlaps nothing currently routed. §4's installer records it in the node's `.env`.
 
 The preflight ships in the checkout, so obtain the source first (a `git clone`
 writes files into a new directory but starts nothing and touches no network —
-the system-changing `docker compose up` in §4 stays gated behind §3 consent):
+the system-changing install in §4 stays gated behind §3 consent):
 
 ```bash
 git clone <source you chose> autonomy && cd autonomy
 python3 -m tools.network.network_preflight            # read-only report
-python3 -m tools.network.network_preflight --env >> .env   # record AUTONOMY_SUBNET
 ```
 
-Do not judge the subnet yourself — run the command and record the value it
+Do not judge the subnet yourself — run the command and read the value it
 prints. If the report shows a pool overlapping a host network, or an existing
-network colliding with the LAN, include that in your §3 briefing. §4 then runs
-`docker compose up` from this same directory, where the `.env` you just wrote
-supplies `AUTONOMY_SUBNET`.
+network colliding with the LAN, include that in your §3 briefing. §4 runs
+`deploy/quickstart.sh` from this checkout; it runs the same preflight and
+records `AUTONOMY_SUBNET` in the node's `.env`, in the `autonomy-code` volume.
 
 **Raise the inotify ceiling.** It is per-UID and shared by the node and all
 session containers; at the stock 128 the node silently stops tailing every
@@ -155,44 +154,40 @@ Template:
 > so now and I'll use that instead. Shall I proceed?
 
 Nothing that mutates the system runs before an explicit yes. If they want a
-specific host directory for the data, use `deploy/docker-compose.host-data.yml`
-with `AUTONOMY_HOST_DATA_ROOT` (see DEPLOY.md, "Choosing where the data lives
-on the host") instead of the plain `docker compose up -d` in §4 — same first-run
-behavior, different storage backing.
+specific host directory for the data, add `--data-root PATH` to the §4
+command (it layers `deploy/docker-compose.host-data.yml` with
+`AUTONOMY_HOST_DATA_ROOT`; see DEPLOY.md, "Choosing where the data lives on
+the host") — same first-run behavior, different storage backing.
 
 ## 4. Install and start the node
-
-**One command (wraps everything in this section, same behavior):**
-`deploy/quickstart.sh --first-org myorg`, `--fleet-invite "$FLEET_INVITATION"`,
-or `--org-invite "$INVITATION"`; add `--data-root PATH` for host-path data,
-`--direct-advertise ws://<reachable-ip>:9410` on a fleet machine, and
-`--claude-token-file FILE` for a new identity's inference token. It pauses
-for consent before the mutating steps unless `--yes` is given. Unlike the
-paths below it leaves no checkout as the node's project directory: the
-`autonomy-code` volume holds the node's `.env` and override, and the volume's
-`deploy/recreate.sh` recreates the containers (DEPLOY.md, "One Compose
-project directory: the code volume").
-
 
 **Path A — build from source you chose (the default sovereign path):**
 
 ```bash
 # You cloned in §2 to run the preflight; reuse that checkout. (git clone
 # <source you chose> autonomy && cd autonomy — if you have not yet.)
-# .env already carries the AUTONOMY_SUBNET the preflight chose. Record the
-# operator's home: it is mounted read-only at /host-home so the node can
-# import existing Claude/Codex sign-ins and transcripts; nothing is written.
-# The first host terminal opened while the node holds no Claude account
-# imports those sign-ins into the personal store without a prompt
-# (DEPLOY.md, "First host terminal imports your existing sign-in") — tell
-# the user this in the consent briefing.
-grep -q '^AUTONOMY_HOST_HOME=' .env || echo "AUTONOMY_HOST_HOME=$HOME" >> .env
-docker compose --profile service-gateway build service-gateway
-AUTONOMY_FIRST_ORG=myorg docker compose up -d
+# The installer records the operator's home: it is mounted read-only at
+# /host-home so the node can import existing Claude/Codex sign-ins and
+# transcripts; nothing is written. The first host terminal opened while the
+# node holds no Claude account imports those sign-ins into the personal
+# store without a prompt (DEPLOY.md, "First host terminal imports your
+# existing sign-in") — tell the user this in the consent briefing.
+deploy/quickstart.sh --first-org myorg
 # → https://localhost:8080  (self-signed cert; accept once)
 ```
 
-`AUTONOMY_FIRST_ORG` founds a new organization (pick the user's name for
+`deploy/quickstart.sh` takes `--first-org myorg`, `--fleet-invite
+"$FLEET_INVITATION"`, or `--org-invite "$INVITATION"`; add `--data-root PATH`
+for host-path data, `--direct-advertise ws://<reachable-ip>:9410` on a fleet
+machine, and `--claude-token-file FILE` for a new identity's inference token.
+It pauses for consent before the mutating steps unless `--yes` is given. It
+builds the images from this checkout, which then stays only the source tree:
+the node's Compose project directory is the `autonomy-code` volume, which
+holds the node's `.env` and override, and the volume's `deploy/recreate.sh`
+recreates the containers (DEPLOY.md, "One Compose project directory: the code
+volume").
+
+`--first-org` (`AUTONOMY_FIRST_ORG`) founds a new organization (pick the user's name for
 it; it can stay a personal space). First run initializes everything into
 one named Docker volume — data dirs, per-org databases, a self-signed TLS
 keypair. Re-running is safe; initialization is idempotent.
@@ -243,9 +238,7 @@ invitation from their Dashboard): start the fresh node with that value. The
 same Docker volume survives the asynchronous approval and completion:
 
 ```bash
-# Same pinned-subnet requirement as Path A: run the §2 preflight and record
-# AUTONOMY_SUBNET in .env first, or this compose up refuses to start.
-AUTONOMY_FLEET_INVITE="$FLEET_INVITATION" docker compose up -d
+deploy/quickstart.sh --fleet-invite "$FLEET_INVITATION"
 # → first render shows the machine comparison code and “Waiting for approval”
 ```
 

@@ -1,16 +1,20 @@
 # Autonomy home base — sovereign Compose distribution (H5, DEPLOY.md).
 #
 #   git clone <source you chose> autonomy && cd autonomy
-#   AUTONOMY_FIRST_ORG=myorg docker compose up -d
+#   deploy/quickstart.sh --first-org myorg
 #   → https://localhost:8080  (self-signed cert; accept once)
 #
-# Everything builds from this checkout. No registry login, no license
-# check, no phone-home. The only external fetches are anonymous
+# The images build from this checkout, which stays only the source tree:
+# the node's Compose project directory is the autonomy-code volume, which
+# holds this file, the node's .env and its docker-compose.override.yml, and
+# deploy/recreate.sh recreates the containers from there (DEPLOY.md, "One
+# Compose project directory: the code volume"). No registry login, no
+# license check, no phone-home. The only external fetches are anonymous
 # (base image, PyPI, tailwind binary) and each is overridable via build
 # args to point at mirrors you control.
 #
-# Optional beads issue-tracker backend (dolt SQL server):
-#   docker compose --profile beads up -d
+# Optional beads issue-tracker backend (dolt SQL server): set
+# COMPOSE_PROFILES=beads in the volume's .env and run deploy/recreate.sh.
 # Without it the dashboard runs fine — beads surfaces are simply empty.
 
 # Pin the project name so it never derives from the checkout directory's

@@ -22,14 +22,16 @@ DEPLOY_MD = (REPO / "DEPLOY.md").read_text(encoding="utf-8")
 
 def test_compose_one_liner_matches_the_compose_header():
     """The primer's Path A is verbatim the sovereign one-liner the compose
-    file itself documents."""
+    file itself documents and DEPLOY.md repeats: clone, then the installer,
+    which makes the code volume the node's Compose project (auto-87pkr)."""
     for line in (
         "git clone <source you chose> autonomy && cd autonomy",
-        "AUTONOMY_FIRST_ORG=myorg docker compose up -d",
+        "deploy/quickstart.sh --first-org myorg",
         "https://localhost:8080",
     ):
         assert line in PRIMER
         assert line in COMPOSE
+        assert line in DEPLOY_MD
 
 
 def test_env_names_exist_where_the_primer_says_they_do():
