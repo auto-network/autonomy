@@ -362,6 +362,97 @@ def cmd_org_retire(args) -> None:
 # ── argparse setup ──────────────────────────────────────────
 
 
+def _wait_for_approval(approval_id: str, what: str) -> dict:
+    """Hold the approval's GET until it has a result; Ctrl-C withdraws it."""
+    import time
+    import urllib.error
+
+    from .link_cmd import _api_request
+
+    try:
+        while True:
+            try:
+                state = _api_request(
+                    "GET", f"/api/approvals/{approval_id}?wait={_WAIT_SECONDS}")
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500:
+                    print(f"Error: the dashboard refused the wait: {_refusal(exc)}",
+                          file=sys.stderr)
+                    sys.exit(2)
+                time.sleep(2)  # a dashboard reloading answers 5xx for a moment
+                continue
+            except (urllib.error.URLError, OSError):
+                time.sleep(2)
+                continue
+            if state.get("result") is not None:
+                return state["result"]
+    except KeyboardInterrupt:
+        try:
+            _api_request("POST", f"/api/approvals/{approval_id}/cancel", body={})
+            how = "the request was withdrawn"
+        except urllib.error.HTTPError as exc:
+            how = (f"it was already approved; {what}" if exc.code == 409
+                   else "the request could not be withdrawn")
+        except Exception:
+            how = "the request could not be withdrawn"
+        print(f"  interrupted; {how}", file=sys.stderr)
+        sys.exit(130)
+
+
+def cmd_org_role_define(args) -> None:
+    """Queue an ``org_role_define`` Central approval and wait for the role.
+
+    A role, or a new version of one, is signed only by the organization
+    root, in the operator's browser: the operator approves this request in
+    Central and their dashboard runs the role ceremony the Members screen's
+    role editor runs (ceremony/org-role.js ``defineRole``). No password
+    reaches this command. The dashboard refuses, with its reason, a request
+    the role editor would not accept, before it reaches Central.
+    """
+    import urllib.error
+
+    from .link_cmd import _api_request, _dash_base
+
+    request: dict = {"org_slug": args.org, "name": args.name,
+                     "scope_set": list(args.scope or []), "new_version": bool(args.new_version)}
+    if args.claim_requires is not None:
+        request["claim_requires"] = args.claim_requires
+    if args.threshold is not None:
+        request["approver_threshold"] = args.threshold
+    try:
+        created = _api_request("POST", "/api/approvals",
+                               body={"kind": "org_role_define", "request": request})
+    except urllib.error.HTTPError as exc:
+        print(f"Error: the dashboard refused the request: {_refusal(exc)}",
+              file=sys.stderr)
+        sys.exit(2)
+    except urllib.error.URLError as exc:
+        print(f"Error: cannot reach the dashboard at {_dash_base()}: {exc.reason}",
+              file=sys.stderr)
+        sys.exit(2)
+    approval_id = created.get("id")
+    if not approval_id:
+        print("Error: the dashboard returned no approval id", file=sys.stderr)
+        sys.exit(2)
+    what = "a new version of" if args.new_version else "defining"
+    print(f"  approval {approval_id} queued — waiting for the operator to approve "
+          f"{what} {args.name!r} in {args.org!r} in Central (Ctrl-C withdraws it)",
+          file=sys.stderr)
+
+    result = _wait_for_approval(approval_id, "the role is being signed")
+    if not result.get("approved"):
+        print(f"Error: the request was {result.get('outcome') or 'declined'}; "
+              "no role was defined", file=sys.stderr)
+        sys.exit(1)
+    execution = result.get("execution") or {}
+    if not execution.get("ok"):
+        print(f"Error: {execution.get('error') or 'the role was not defined'}", file=sys.stderr)
+        sys.exit(2)
+    print(json.dumps(execution, indent=2))
+    print(f"  ✓ Role {execution['name']} v{execution['version']} defined in {execution['org']}  "
+          f"event={str(execution.get('event_id') or '')[:12]}")
+
+
 def attach_org_subparser(sub) -> None:
     """Wire up ``graph org ...`` subcommands."""
     p_org = sub.add_parser(
@@ -397,6 +488,40 @@ def attach_org_subparser(sub) -> None:
         help="Optional path to a JSON/YAML autonomy.org#1 payload (name, color, ...)",
     )
     p_create.set_defaults(func=cmd_org_create)
+
+    # role
+    p_role = org_sub.add_parser(
+        "role", help="Organization roles: queue a Central approval, signed in the operator's browser",
+    )
+    role_sub = p_role.add_subparsers(dest="org_role_subcmd", required=True)
+    p_role_define = role_sub.add_parser(
+        "define",
+        help="Define a role, or a new version of one (--new-version): queues a Central "
+             "approval; the operator's approval signs it with the organization root, "
+             "no password here",
+    )
+    p_role_define.add_argument("--org", required=True, help="Organization slug")
+    p_role_define.add_argument("--name", required=True,
+                               help="Role name: lowercase letters, digits, '.', '_', '-'")
+    p_role_define.add_argument(
+        "--scope", action="append", default=[],
+        help="A scope the role carries, from the scope catalog (repeatable; "
+             "tools/dashboard/scope_catalog.py). The member baseline is added for you.",
+    )
+    p_role_define.add_argument(
+        "--claim-requires", choices=["admin-ack", "sponsor", "self"], default=None,
+        help="How people join it: admin-ack (after approval, the default), "
+             "sponsor (the inviter approves), self (immediately, on a direct invitation)",
+    )
+    p_role_define.add_argument(
+        "--threshold", type=int, default=None,
+        help="Approvals needed to admit a joiner (admin-ack only; 1-16, default 1)",
+    )
+    p_role_define.add_argument(
+        "--new-version", action="store_true",
+        help="Replace the current version of an existing role for everyone who holds it",
+    )
+    p_role_define.set_defaults(func=cmd_org_role_define)
 
     # retrofit-ledgers
     p_retrofit = org_sub.add_parser(

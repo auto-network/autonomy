@@ -289,6 +289,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
     from tools.dashboard import serve_publish_central as serve_publish
     from tools.dashboard import org_create_central as org_create
     from tools.dashboard import org_invite_central as org_invite
+    from tools.dashboard import org_role_define_central as org_role_define
     from tools.dashboard import passkey_gate_central as passkey_gate
     from tools.dashboard import shared_folder_commit_central as shared_folder_commit
     dashboard_approval_runtime = dashboard_access_central.build_approval_runtime()
@@ -307,6 +308,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         serve_publish.KIND: serve_publish.build_approval_runtime(),
         org_create.KIND: org_create.build_approval_runtime(),
         org_invite.KIND: org_invite.build_approval_runtime(),
+        org_role_define.KIND: org_role_define.build_approval_runtime(),
         passkey_gate.KIND: passkey_gate.build_approval_runtime(),
         shared_folder_commit.KIND: shared_folder_commit.build_approval_runtime(),
         **{kind: link_approval_central.build_approval_runtime(kind) for kind in link_approval_central.KINDS},
@@ -360,6 +362,9 @@ def build_production_runtime() -> AttentionRouteRuntime:
     # Nothing to perform: the operator's dialog mints the invitation and
     # publishes its link; the result is read back here.
     org_invite_desk = org_invite.OrgInviteDesk(approvals=approvals)
+    # Nothing to perform: the operator's dialog signs the role definition;
+    # the result is read back from the ledger here.
+    org_role_define_desk = org_role_define.OrgRoleDefineDesk(approvals=approvals)
     passkey_gate_desk = passkey_gate.PasskeyGateDesk(approvals=approvals)
     passkey_gate_coordinator = passkey_gate.PasskeyGateCoordinator(
         desk=passkey_gate_desk, approvals=approvals)
@@ -394,6 +399,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
                 ),
                 org_create.KIND: org_create.build_http_adapter(org_create_desk),
                 org_invite.KIND: org_invite.build_http_adapter(org_invite_desk),
+                org_role_define.KIND: org_role_define.build_http_adapter(org_role_define_desk),
                 vault_open_central.KIND: vault_open_central.build_http_adapter(
                     vault_delivery, reconcile=vault_coordinator.reconcile_exact,
                 ),
@@ -421,6 +427,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
             serve_publish.KIND: serve_publish.inbox_text,
             org_create.KIND: org_create.inbox_text,
             org_invite.KIND: org_invite.inbox_text,
+            org_role_define.KIND: org_role_define.inbox_text,
             passkey_gate.KIND: passkey_gate.inbox_text,
             shared_folder_commit.KIND: shared_folder_commit.inbox_text,
             **{kind: link_approval_central.inbox_text for kind in link_approval_central.KINDS},
@@ -441,6 +448,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
                                     serve_publish.KIND: serve_publish_desk.operator_result,
                                     org_create.KIND: org_create_desk.operator_result,
                                     org_invite.KIND: org_invite_desk.operator_result,
+                                    org_role_define.KIND: org_role_define_desk.operator_result,
                                     passkey_gate.KIND: passkey_gate_desk.operator_result,
                                     **{kind: link_desk.operator_result
                                        for kind in link_approval_central.KINDS}},
@@ -686,11 +694,12 @@ def _exact_item(approval_id: str) -> InboxItem | None:
 
 #: Kinds whose Grant can be recorded before their work is done on this
 #: machine (org_create: the store founds only for a granted approval;
-#: org_invite: an approval granted before 2026-11-20's reorder). The
+#: org_invite: an approval granted before 2026-11-20's reorder;
+#: org_role_define: a Grant whose definition is not on this ledger yet). The
 #: operator's rule: until the work completes, such an approval is not shown
 #: as resolved. Their operator result reports {"state": "awaiting"} while
 #: the Grant stands and the work is not done here.
-_AWAITING_UNTIL_DONE = frozenset({"org_create", "org_invite"})
+_AWAITING_UNTIL_DONE = frozenset({"org_create", "org_invite", "org_role_define"})
 
 
 def _needs_attention(item: InboxItem) -> bool:

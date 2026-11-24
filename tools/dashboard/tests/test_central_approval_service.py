@@ -62,6 +62,7 @@ EXPECTED_KINDS = {
     "github_write",
     "org_create",
     "org_invite",
+    "org_role_define",
     "passkey_gate_enrollment",
     "shared_folder_commit",
 }
@@ -105,6 +106,7 @@ def test_production_catalog_field_map_is_exact():
         "github_write": ("github", "session_principal", "operator_session", "never"),
         "org_create": ("organizations", "session_principal", "personal_root", "never"),
         "org_invite": ("organizations", "session_principal", "personal_root", "never"),
+        "org_role_define": ("organizations", "session_principal", "personal_root", "never"),
         "passkey_gate_enrollment": ("remote_access", "internal_producer", "operator_session", "fixed"),
         "shared_folder_commit": ("shared_folders", "session_principal", "operator_session", "never"),
     }

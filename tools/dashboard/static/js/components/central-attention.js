@@ -130,7 +130,7 @@
     'approval.external_service_access.review', 'approval.mcp_crosstalk.review',
     'approval.visitor_token.review', 'approval.jira_write.review', 'approval.vault_seal.review',
     'approval.serve_publish.review', 'approval.github_write.review', 'approval.org_create.review',
-    'approval.org_invite.review', 'approval.passkey_gate_enrollment.review', 'approval.shared_folder_commit.review']);
+    'approval.org_invite.review', 'approval.org_role_define.review', 'approval.passkey_gate_enrollment.review', 'approval.shared_folder_commit.review']);
   const COMMIT_SIGN_REVIEW = 'approval.commit_sign.review';
   // An approval whose review is not registered here (SHARED_REVIEWS; the
   // kind-catalog test keeps that from happening) or whose result the server
@@ -513,6 +513,13 @@
               const { openOrgInviteCentralApproval } = await import('./org-invite-central-approval.js');
               this._sharedApprovalItem = item;
               this._sharedApprovalDialog = await openOrgInviteCentralApproval(item, {
+                onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
+                onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
+              });
+            } else if (item.rendererId === 'approval.org_role_define.review') {
+              const { openOrgRoleDefineCentralApproval } = await import('./org-role-define-central-approval.js');
+              this._sharedApprovalItem = item;
+              this._sharedApprovalDialog = await openOrgRoleDefineCentralApproval(item, {
                 onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
                 onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
               });

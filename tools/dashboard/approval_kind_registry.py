@@ -399,6 +399,12 @@ _PRODUCTION_ROWS = (
     # (tools/dashboard/org_invite_central.py). NEVER expires, as org_create.
     ("org_invite", "organizations", RequesterPolicy.SESSION_PRINCIPAL,
      AuthorityRequirement.PERSONAL_ROOT, ApprovalExpiryPolicy(ExpiryMode.NEVER)),
+    # A session asks to define a role in an organization, or a new version
+    # of one (`graph org role define`); the operator's approval runs the one
+    # role ceremony, signed with the organization root
+    # (tools/dashboard/org_role_define_central.py). NEVER expires, as org_invite.
+    ("org_role_define", "organizations", RequesterPolicy.SESSION_PRINCIPAL,
+     AuthorityRequirement.PERSONAL_ROOT, ApprovalExpiryPolicy(ExpiryMode.NEVER)),
     # A device registered a first-use passkey at a Personal service's sign-in
     # page; the operator trusts it or not (tools/dashboard/passkey_gate_central.py).
     # FIXED one hour: the pending passkey is forgotten after that anyway.
