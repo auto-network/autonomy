@@ -221,13 +221,26 @@
       return (member.roles || []).includes(name);
     }).length;
   };
+  // One entry per distinct label, what every member can do first: the two
+  // storage scopes read as one ability, "Write organization data".
+  function listedScopes(scopes) {
+    var seen = {};
+    return (scopes || []).slice().sort(function (a, b) {
+      return (isBaseline(b) ? 1 : 0) - (isBaseline(a) ? 1 : 0);
+    }).filter(function (scope) {
+      var label = scopeLabel(scope);
+      if (seen[label]) return false;
+      seen[label] = true;
+      return true;
+    });
+  }
   function scopeSummary(role) {
     if (!(role.scope_set || []).length) return 'No organization authority';
-    return (role.scope_set || []).map(scopeLabel).join(', ');
+    return listedScopes(role.scope_set).map(scopeLabel).join(', ');
   }
   function scopeChipsHtml(scopes) {
     if (!(scopes || []).length) return '<span class="mem-cap mem-cap-none">No organization authority</span>';
-    return scopes.map(function (scope) {
+    return listedScopes(scopes).map(function (scope) {
       var d = describeScope(scope);
       return d.unknown
         ? '<span class="mem-cap mono" title="Not in the catalog">' + esc(scope) + '</span>'

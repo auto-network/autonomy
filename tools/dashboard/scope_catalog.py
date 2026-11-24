@@ -107,8 +107,10 @@ CATALOG: list[dict] = [
     {
         "pattern": "storage:capability:grant:{domain}",
         "family": "membership",
-        "label": "Issue its machines' signing key",
-        "sentence": "Issue the storage delegate this member's machines sign with. Every role that grants organization content holds this.",
+        # The same label as its pair on purpose: the two scopes are one
+        # ability to a reader, and a screen lists a label once.
+        "label": "Write organization data",
+        "sentence": "Issue the key this member's machines sign those rows with. Every role that grants organization content holds this.",
         "enforced_by": "ledger fold _h_delegate (scopes.self_delegable_exact)",
     },
     {
