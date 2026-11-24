@@ -22,21 +22,29 @@ operations (force push, dropping databases, removing volumes, killing sessions).
   Land it by rebasing onto master in the worktree, then
   `git -C /workspace/repo merge --ff-only <session>/<topic>`, which is
   refused if the live checkout is dirty.
-- Run tests in a throwaway container that mounts only your worktree, never in
-  this terminal. Here `/workspace/repo/data` is the live data volume and
-  `AUTONOMY_DATA_ROOT` points at it, so a test that falls through to the data
-  root writes to production. In the container only the worktree is mounted,
-  so the default data root is the worktree's own `data/`; do not override
+- Run tests in a throwaway container that mounts only your worktree and the
+  repository's `.git` (read-only), never in this terminal. Here
+  `/workspace/repo/data` is the live data volume and `AUTONOMY_DATA_ROOT`
+  points at it, so a test that falls through to the data root writes to
+  production. In the container the rest of the data volume is absent, so the
+  default data root is the worktree's own `data/`; do not override
   `AUTONOMY_DATA_ROOT` (tests that derive paths from the repository root fail
-  when it points elsewhere). The developer image has pytest and the
-  dashboard's dependencies; `--network none` keeps the run away from the
-  node's services. Delete the worktree's `data/agent-runs` afterwards if a
+  when it points elsewhere). The worktree's `.git` is a pointer to
+  `/workspace/repo/.git/worktrees/<session>`, so both are mounted at the paths
+  they have here: without the repository's `.git`, every git command in the
+  worktree fails ("not a git repository") and so do the tests that use git
+  (`deploy/tests/test_image_release.py`,
+  `test_dockerignore_keeps_tracked_files.py`). The developer image has pytest
+  and the dashboard's dependencies; `--network none` keeps the run away from
+  the node's services. Delete the worktree's `data/agent-runs` afterwards if a
   test left one:
 
   ```bash
+  W=/workspace/repo/data/worktrees/<session>
   docker run --rm --network none \
-    --mount type=volume,src=autonomy-data,dst=/w,volume-subpath=worktrees/<session> \
-    -w /w --entrypoint python3 \
+    --mount type=volume,src=autonomy-code,dst=/workspace/repo/.git,volume-subpath=.git,readonly \
+    --mount type=volume,src=autonomy-data,dst=$W,volume-subpath=worktrees/<session> \
+    -w $W --entrypoint python3 \
     autonomy/autonomy-developer -m pytest -q -p no:cacheprovider <test paths> \
     2>&1 | tee /tmp/test-results.txt
   ```
