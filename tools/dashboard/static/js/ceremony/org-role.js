@@ -173,6 +173,7 @@ async function postSignedRoleEvent({
   signingKey,
   payload,
   attempts,
+  hlcFloor = 0,
 }) {
   const route = ROUTES[kind];
   if (!route) throw new Error('unknown role event kind: ' + kind);
@@ -184,7 +185,9 @@ async function postSignedRoleEvent({
     const event = await signEvent(buildEvent({
       authorKey: authorKey,
       parents: heads.heads,
-      hlc: [Date.now(), 0],
+      // An event's time must exceed its parents'. A caller that just wrote
+      // the parents itself (founding) passes the time to stay above.
+      hlc: [Math.max(Date.now(), hlcFloor), 0],
       payload: payload,
     }), signingKey);
     const response = await fetchImpl(serverUrl + route, {
@@ -228,6 +231,7 @@ export async function defineRole({
   approverThreshold = null,
   contentGranting = true,
   attempts = 3,
+  hlcFloor = 0,
 }) {
   requireFetch(fetchImpl);
   requireSlug(org);
@@ -263,7 +267,7 @@ export async function defineRole({
       try {
         const posted = await postSignedRoleEvent({
           fetchImpl, serverUrl, org, kind: 'role.define',
-          authorKey: root.publicHex, signingKey: root.signingKey, payload, attempts,
+          authorKey: root.publicHex, signingKey: root.signingKey, payload, attempts, hlcFloor,
         });
         return { eventId: posted.event_id, version: attemptVersion, rootPub: root.publicHex };
       } catch (error) {

@@ -308,6 +308,10 @@ test('founding defines the member role, with what a member needs to write organi
   assert.deepEqual(event.payload, { type: 'role.define', name: 'member',
     scope_set: (await memberBaselineScopes(genesisId)).sort(), claim_requires: 'admin-ack', version: 1,
     approver_threshold: { kind: 'static', count: 1 } });
+  // Later than the founding batch and the founder's delegate even though
+  // this founding's clock (now) is ahead of the machine's: the ledger
+  // refuses an event that is not later than its parents.
+  assert.ok(event.hlc[0] >= founded[3].hlc[0] + 2, 'the role event is stamped above the batch');
   // It comes last, after the organization is whole.
   assert.equal(sequence(d.calls).at(-1), 'POST /api/network/ledger/role-define');
 });

@@ -70,6 +70,7 @@ if (input.action === 'found') {
     rootSeed: hexToBytes(input.root_seed_hex),
     recoveryRecipientPub: await recoveryRecipientPublicKey(new Uint8Array(code)),
     recoveryPub: (await deriveRecoveryFactors(new Uint8Array(code))).recoveryPub });
+  const founded = { sealed: null, ids: [] };
   const transport = {
     async fetch(url, options = {}) {
       record(url, options);
@@ -99,7 +100,19 @@ if (input.action === 'found') {
       if (method === 'POST' && url === '/api/network/membership-checkpoint/adopt') {
         return reply(200, { ok: true });
       }
-      if (method === 'POST' && url === '/api/network/org-key/sealed') return reply(200, { ok: true });
+      if (method === 'POST' && url === '/api/network/org-key/sealed') {
+        founded.sealed = JSON.parse(options.body);
+        return reply(200, { ok: true });
+      }
+      // The founding's last step defines the member role (auto-te5go): the
+      // role ceremony reads the sealed key and the heads, then posts.
+      if (method === 'GET' && url.startsWith('/api/network/org-key?')) return reply(200, founded.sealed);
+      if (method === 'GET' && url.startsWith('/api/network/ledger/heads?')) {
+        return reply(200, { genesis_id: founded.ids[0], heads: [founded.ids.at(-1)] });
+      }
+      if (method === 'POST' && url === '/api/network/ledger/role-define') {
+        return reply(200, { ok: true, event_id: await eventId(JSON.parse(JSON.parse(options.body).event)) });
+      }
       if (method === 'POST' && url === '/api/identity/vault-anchors') {
         return reply(201, { anchor: JSON.parse(options.body).anchor });
       }
@@ -107,6 +120,7 @@ if (input.action === 'found') {
         const events = JSON.parse(options.body).events.map((wire) => JSON.parse(wire));
         const ids = [];
         for (const event of events) ids.push(await eventId(event));
+        founded.ids = ids;
         return reply(200, { ok: true, genesis_id: ids[0], event_ids: ids });
       }
       if (method === 'POST' && url.endsWith('/classes')) return reply(201, { policy_class: {} });

@@ -889,7 +889,10 @@ const LOCAL_STEPS = [
     try {
       await defineRole({ fetchImpl: transport.fetch.bind(transport), org: state.slug,
         personalRootSeed: state.opened.seed, name: 'member', scopeSet: [],
-        claimRequires: 'admin-ack', approverThreshold: 1, version: 1 });
+        claimRequires: 'admin-ack', approverThreshold: 1, version: 1,
+        // Above the founding batch and the founder's storage delegate (which
+        // is minted one past the batch), whatever this machine's clock says.
+        hlcFloor: state.batch.events.at(-1).hlc[0] + 2 });
     } catch (error) {
       // A resumed founding whose first try already defined it.
       if (error.expectedVersion != null && error.expectedVersion > 1) return;

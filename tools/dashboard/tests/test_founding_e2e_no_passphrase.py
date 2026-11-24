@@ -238,6 +238,13 @@ def live(tmp_path, monkeypatch):
         ),
         Route("/api/identity/unlock/vault-keys",
               unlock_routes.post_unlock_vault_keys, methods=["POST"]),
+        # The founding's last step defines the member role through the one
+        # role ceremony (auto-te5go), which reads the sealed organization
+        # key and the ledger's heads and posts a role.define.
+        Route("/api/network/org-key", network_routes.get_org_key, methods=["GET"]),
+        Route("/api/network/ledger/heads", network_routes.get_ledger_heads, methods=["GET"]),
+        Route("/api/network/ledger/role-define",
+              network_routes.post_ledger_role_define, methods=["POST"]),
     ])
     with _live_server(app, _free_port()) as url:
         yield url
@@ -297,16 +304,29 @@ def test_a_browser_founds_an_organization_without_ever_sending_a_passphrase(
     assert KeyPair.from_private_hex(opened.hex()).public_hex == declared["recovery_pub"]
 
     # ── The ledger really is founded, with the client's own events ────────
-    # The four founding events, then the one event the vault handoff appends:
-    # the founder delegating storage to this node (vault-bearing founding,
-    # auto-2vseu). Nothing else may be written.
+    # The four founding events, then exactly two more: the event the vault
+    # handoff appends (the founder delegating storage to this node,
+    # vault-bearing founding, auto-2vseu) and the member role the founding
+    # defines last (auto-te5go). Nothing else may be written.
     with LedgerStore(org_ledger_db_path(ORG)) as store:
         events = store.events()
+        state = store.fold(now=NOW + 60_000)
     ids = [event.event_id for event in events]
-    assert len(ids) == 5, [event.payload.get("type") for event in events]
+    assert len(ids) == 6, [event.payload.get("type") for event in events]
     assert set(result["event_ids"]) <= set(ids)
     extra = [event for event in events if event.event_id not in result["event_ids"]]
-    assert len(extra) == 1 and "delegat" in json.dumps(extra[0].payload), extra[0].payload
+    defined = [event for event in extra if event.payload.get("type") == "role.define"]
+    delegated = [event for event in extra if event not in defined]
+    assert len(delegated) == 1 and "delegat" in json.dumps(delegated[0].payload), delegated
+    # The member role exists from the start, signed by the organization root,
+    # with exactly what a member needs to write organization data.
+    from tools.network.ledger.projections import organization_content_domain_id
+    from tools.network.storagekit.delegate import storage_delegate_scopes
+    assert len(defined) == 1 and defined[0].payload["name"] == "member"
+    member = state.role_defs["member"]
+    assert set(member.scope_set) == set(
+        storage_delegate_scopes(organization_content_domain_id(result["genesis_id"])))
+    assert (member.claim_requires, member.approver_threshold, member.version) == ("admin-ack", 1, 1)
 
     # ── No unsigned directory row ─────────────────────────────────────────
     # Founding writes none: the founder's own row is written at the vault

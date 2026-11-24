@@ -131,9 +131,14 @@ def test_a_second_persona_joins_as_member_and_holds_no_governance(tmp_path, monk
     with LedgerStore(org_ledger_db_path(slug)) as store:
         state = store.fold(now=int(time.time() * 1000))
 
-        # The lesser role exists and ends at its ruled empty definition.
+        # The lesser role exists and ends with nothing beyond what every
+        # member needs to write organization data (auto-te5go): the storage
+        # delegate's two scopes for this organization's content domain.
+        from tools.network.ledger.projections import organization_content_domain_id
+        from tools.network.storagekit.delegate import storage_delegate_scopes
         member = state.role_defs["member"]
-        assert member.scope_set == ()
+        assert set(member.scope_set) == set(
+            storage_delegate_scopes(organization_content_domain_id(founded.genesis_id)))
         assert member.claim_requires == "admin-ack"
         assert member.approver_threshold == 1
 
