@@ -205,6 +205,26 @@ def test_a_request_the_role_editor_would_not_accept_never_reaches_central(env, c
     assert len(env.approvals.list_statuses()) == before + 1
 
 
+def test_storage_scopes_are_never_the_requesters_to_name(env):
+    """Merge review of e506dbd3e: the catalog describes every
+    storage:state:advance:<domain> / storage:capability:grant:<domain> as
+    known, so a request could carry another domain's storage scopes and the
+    card would show them as organization writes. A request naming a foreign
+    domain's storage scope is refused, and so is one naming the
+    organization's own baseline: defineRole adds that itself."""
+    from tools.network.storagekit.delegate import storage_delegate_scopes
+
+    before = len(env.approvals.list_statuses())
+    for scopes in (storage_delegate_scopes("f" * 64)[:1],
+                   storage_delegate_scopes("f" * 64)[1:],
+                   central.member_baseline(env.genesis_id),
+                   ["link:read", central.member_baseline(env.genesis_id)[0]]):
+        refused = _queue(env, scope_set=scopes)
+        assert refused.status_code != 200 and "does not name storage scopes" in refused.text, (
+            scopes, refused.text)
+    assert len(env.approvals.list_statuses()) == before
+
+
 def test_an_organization_session_defines_only_in_its_own_organization(env):
     env.principal.value = ORG_SESSION
     refused = _queue(env, org_slug=OTHER)

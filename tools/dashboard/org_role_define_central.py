@@ -132,6 +132,20 @@ def _scope_words(scope: str) -> dict:
     return {"scope": scope, "label": found["label"], "sentence": found["sentence"]}
 
 
+def _storage_prefixes() -> tuple[str, ...]:
+    """The two storage-domain scope families, as storagekit builds them."""
+    from tools.network.storagekit.acceptance import scope_storage_advance, scope_storage_grant
+
+    probe = "0" * 64
+    return tuple(build(probe)[:-len(probe)] for build in (scope_storage_advance, scope_storage_grant))
+
+
+def _is_baseline_scope(scope: str, described: Mapping[str, Any]) -> bool:
+    """A member-baseline scope of ANY domain: the catalog says so
+    (``baseline``), or it is one of the two storage-domain families."""
+    return bool(described.get("baseline")) or scope.startswith(_storage_prefixes())
+
+
 def _scopes(value: Any) -> list[str]:
     from tools.dashboard.scope_catalog import describe_scope
     from tools.network.ledger.errors import SchemaError
@@ -145,6 +159,14 @@ def _scopes(value: Any) -> list[str]:
         validate_scope_list(value, "scope_set", allow_empty=True)
     except SchemaError as exc:
         raise ApprovalRequestRefused(str(exc)) from None
+    # The member baseline (any domain's storage scopes) is never the
+    # requester's to name: defineRole adds the organization's own, and a
+    # foreign domain's would grant writes the role cannot be meant to hold.
+    baseline = sorted({s for s in value if _is_baseline_scope(s, describe_scope(s))})
+    if baseline:
+        raise ApprovalRequestRefused(
+            "a role request does not name storage scopes (" + ", ".join(baseline)
+            + "): the member baseline is added by the role ceremony itself")
     unknown = sorted({s for s in value if describe_scope(s).get("unknown")})
     if unknown:
         raise ApprovalRequestRefused(
