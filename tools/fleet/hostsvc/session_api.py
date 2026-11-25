@@ -274,10 +274,7 @@ class SessionService:
             if not vm.get("running"):
                 continue
             name = vm["session"]
-            try:
-                record = self.session(name) or {}
-            except RecordUnreadable:
-                record = {}
+            record = self.session(name) or {}
             if (record.get("grant") or {}).get("org") != org:
                 continue
             usec = cgroup_sample.read_stat_field(
