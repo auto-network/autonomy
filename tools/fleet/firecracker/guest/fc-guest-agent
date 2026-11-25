@@ -6,7 +6,9 @@ all reached over the VM's vsock (the host end is <jail>/v.sock):
 
   5000  control: one long-lived connection per host service. Framed records
         both ways: requests from the host, replies and events from the guest.
-        The first record from the guest is ``hello``; ``heartbeat`` every 5 s.
+        The first record from the guest is ``hello``; ``heartbeat`` every 5 s,
+        ``{boot_id, mem_used_bytes}``: the guest's memory in use, MemTotal -
+        MemAvailable from /proc/meminfo (graph://34c55915-196 §5, §7).
   5001  one connection per stream: term.attach, transcript.follow, files.get,
         files.put. The same framing; the host sends one request record, the
         guest answers {ok:true, end:false, result} to start the stream (or a
@@ -60,6 +62,7 @@ AGENT_VERSION = "2"
 MAX_RECORD = 256 * 1024
 CHUNK = 48 * 1024            # raw bytes per data_b64 record (64 KiB encoded)
 HEARTBEAT_S = float(os.environ.get("FC_HEARTBEAT_S", "5"))
+MEMINFO = os.environ.get("FC_MEMINFO", "/proc/meminfo")
 SEND_ID_TTL_S = 600.0        # term.send_text deduplication window
 SEAL_PURPOSE = "autonomy.session-vm.secret.v1"
 #: The events a later control connection of the same boot replays (§10.3).
@@ -117,6 +120,17 @@ BUNDLE_ROOT = ENV.get("FC_BUNDLE_ROOT", "/")
 #: fc-golden-session from the image's config (docker export drops them).
 SESSION_USER_FILE = ENV.get("FC_SESSION_USER_FILE", "/etc/autonomy-fc/session-user.json")
 
+
+
+def mem_used_bytes():
+    """The guest's memory in use: MemTotal - MemAvailable, in bytes."""
+    kib = {}
+    with open(MEMINFO) as f:
+        for line in f:
+            key, _, rest = line.partition(":")
+            if key in ("MemTotal", "MemAvailable"):
+                kib[key] = int(rest.split()[0])
+    return (kib["MemTotal"] - kib["MemAvailable"]) * 1024
 
 class Refusal(Exception):
     def __init__(self, code, detail=""):
@@ -405,7 +419,7 @@ class Agent:
     def heartbeat_loop(self):
         while True:
             time.sleep(HEARTBEAT_S)
-            self.emit("heartbeat", {"boot_id": self.boot_id})
+            self.emit("heartbeat", {"boot_id": self.boot_id, "mem_used_bytes": mem_used_bytes()})
 
     # control connection (5000) -------------------------------------------
 

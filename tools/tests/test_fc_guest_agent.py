@@ -42,6 +42,16 @@ pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux
 
 # ── client side of the framing ──────────────────────────────────────────────
 
+#: A guest's /proc/meminfo, as the kernel writes it (MemFree differs from
+#: MemAvailable, so a wrong field shows).
+MEMINFO = """MemTotal:       16384000 kB
+MemFree:         9000000 kB
+MemAvailable:   12288000 kB
+Buffers:          100000 kB
+Cached:          3000000 kB
+"""
+
+
 def send(sock, rec):
     body = canonical.canonical_json(rec)
     sock.sendall(struct.pack(">I", len(body)) + body)
@@ -106,8 +116,10 @@ class Guest:
             "FC_IDKIT_DIR": str(REPO / "tools/network/idkit"),
             "FC_RELAY_PORT": str(self.relay_port),
             "FC_HEARTBEAT_S": "0.3",
+            "FC_MEMINFO": str(tmp / "meminfo"),
             "FC_BUNDLE_ROOT": str(tmp / "root"),
         }
+        (tmp / "meminfo").write_text(MEMINFO)
         if session_user is not None:
             (tmp / "session-user.json").write_text(json.dumps(session_user))
         env["FC_SESSION_USER_FILE"] = str(tmp / "session-user.json")   # absent: the agent's own user
@@ -215,6 +227,12 @@ def test_hello_is_first_and_heartbeats_follow(guest):
     assert len(h["body"]["guest_pub"]) == 64
     hb = guest.wait_event("heartbeat", timeout=3)
     assert hb["seq"] >= 1 and hb["body"]["boot_id"] == h["body"]["boot_id"]
+
+
+def test_the_heartbeat_carries_memtotal_minus_memavailable(guest):
+    hb = guest.wait_event("heartbeat", timeout=3)
+    assert hb["body"] == {"boot_id": guest.hello["body"]["boot_id"],
+                          "mem_used_bytes": (16384000 - 12288000) * 1024}
 
 
 @pytest.mark.parametrize("bad", [
