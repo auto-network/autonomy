@@ -13,6 +13,7 @@ import socket
 import sqlite3
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -473,3 +474,94 @@ def test_the_host_refuses_an_org_sync_pull_and_answers_a_fountain_ask(host, orga
 
     reply = asyncio.run(scenario())
     assert reply["ok"] is True and reply["object"]
+
+
+# ---- folder volumes wiring (auto-2uklq, graph://e76eed17-f80 §8.1.3-§8.1.4) --
+
+
+class _RecordingVolumes:
+    def __init__(self, fail=()):
+        self.calls, self.fail = [], set(fail)
+
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            self.calls.append((name, args))
+            if args[:2] in self.fail:
+                raise RuntimeError("no volume")
+            return f"image-of-{args[2][:4]}" if name == "current_image" and args[2] else None
+        return call
+
+
+def test_each_kept_folder_is_on_its_volume_before_the_service_writes_there(host, monkeypatch):
+    """A folder's volume is made at its first arrival (the kept refresh),
+    sized from the head row's folder_bytes; a folder whose volume cannot be
+    made is not kept."""
+    fleet, _serving, genesis = host
+    fleet.volumes = _RecordingVolumes(fail={(genesis, "f2")})
+    monkeypatch.setattr(fleet_runtime, "_org_folders",
+                        lambda orgs: {(genesis, "f1"), (genesis, "f2")})
+    monkeypatch.setattr(fleet, "_head", lambda g, f: {"folder_bytes": 7} if f == "f1" else None)
+    assert fleet.kept() == {(genesis, "f1")}
+    assert sorted(fleet.volumes.calls) == [("ensure", (genesis, "f1", 7)),
+                                           ("ensure", (genesis, "f2", 0))]
+
+
+def test_syncing_grows_the_volume_and_current_snapshots_under_the_lock_then_images(host):
+    import contextlib
+
+    fleet, _serving, genesis = host
+    log = []
+
+    class Volumes(_RecordingVolumes):
+        def snapshot(self, g, f, m):
+            log.append(("snapshot", m, folders.locked))
+
+        def build_image(self, g, f, m):
+            log.append(("image", m, folders.locked))
+
+        def collect(self, g, f, current, attached):
+            log.append(("collect", current, attached))
+
+    class Folders:
+        locked = False
+
+        @contextlib.asynccontextmanager
+        async def at_head(self, g, f, *, timeout):
+            Folders.locked = True
+            try:
+                yield SimpleNamespace(manifest_sha256="ab" * 32), {}
+            finally:
+                Folders.locked = False
+
+    folders = Folders()
+    fleet.volumes, fleet.folders = Volumes(), folders
+    fleet.life = SimpleNamespace(records=lambda: [
+        {"folders": [{"dataset": "img-in-vm", "image": True}, {"dataset": "ph", "image": False}]}])
+    fleet._head = lambda g, f: {"folder_bytes": 5}
+
+    def status(state):
+        return {"org": genesis, "folder": {"id": "f1", "local": {"state": state}}}
+
+    async def scenario():
+        fleet.published("shared-folder", status("syncing"))
+        fleet.published("shared-folder", status("current"))
+        fleet.published("shared-folder", status("current"))    # one pass per folder at a time
+        while fleet._versions:
+            await asyncio.sleep(0.01)
+
+    asyncio.run(scenario())
+    assert fleet.volumes.calls == [("grow_if_needed", (genesis, "f1", 5))]
+    assert log == [("snapshot", "ab" * 32, True), ("image", "ab" * 32, False),
+                   ("collect", "ab" * 32, {"img-in-vm"})]
+
+
+def test_a_vms_folder_drive_is_the_folders_current_image(host):
+    from tools.network.shared_folders import state as st
+    from tools.network.shared_folders.paths import folder_root
+
+    fleet, _serving, genesis = host
+    fleet.volumes = _RecordingVolumes()
+    assert fleet.folder_image(genesis, "f" + "0" * 15) is None       # no copy yet
+    folder = st.FolderDir(folder_root(genesis, "f" + "0" * 15, root=fleet.folders_root))
+    folder.write_state(st.LocalState(3, "cd" * 32, 0.0, False))
+    assert fleet.folder_image(genesis, "f" + "0" * 15) == "image-of-cdcd"

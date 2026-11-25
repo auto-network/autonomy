@@ -9,7 +9,7 @@ FROM ubuntu:22.04
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 python3-pip zfsutils-linux iproute2 \
-        iptables util-linux procps curl ca-certificates \
+        iptables util-linux procps curl ca-certificates squashfs-tools \
  && rm -rf /var/lib/apt/lists/*
 # desync (org-shared folders): the host verifies and applies each commit's
 # candidate and builds the deltas other machines apply (graph://e76eed17-f80
@@ -25,6 +25,8 @@ RUN curl -fsSL -o /tmp/desync.tgz \
     && tar xzf /tmp/desync.tgz -C /tmp desync \
     && install -m 0755 /tmp/desync /usr/local/bin/desync \
     && rm -f /tmp/desync.tgz /tmp/desync
+# squashfs-tools: each shared-folder version's read-only image (mksquashfs,
+# zstd; folder_volumes.py, graph://e76eed17-f80 §8.1.4).
 # The Python the host service imports (starlette for the routes, cryptography
 # for idkit's grant and sealing, h11 for the session relay, websockets for the
 # relay connections: the join channel's viewer and each organization's

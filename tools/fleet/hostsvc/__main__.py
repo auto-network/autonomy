@@ -95,7 +95,8 @@ async def serve_organizations(life: Lifecycle, host, *, orgs_dir=None, connector
     serving = org_serving.HostOrgServing(app, host, orgs_dir=orgs_dir,
                                          connector_factory=connector_factory)
     # The organizations' fleet sync and shared-folder copies (auto-grlu2).
-    serving.fleet = fleet = fleet_runtime.HostFleetRuntime(serving, host, **(fleet_dirs or {}))
+    serving.fleet = fleet = fleet_runtime.HostFleetRuntime(serving, host, life=life,
+                                                           **(fleet_dirs or {}))
     if stop is None:
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
