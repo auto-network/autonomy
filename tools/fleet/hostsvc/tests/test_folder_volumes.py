@@ -1,11 +1,14 @@
 """What the folder volumes decide (auto-2uklq; graph://e76eed17-f80 §8.1.3,
-§8.1.4): a new volume's size, when and how far a volume grows, and what the
-lifetime pass destroys and in which order. The zfs, ext4 and squashfs steps
-themselves are exercised on a real pool by the SJC-3 check."""
+§8.1.4): a new volume's size, when and how far a volume grows, what the
+lifetime pass destroys and in which order, and the order an image is built
+in. The zfs, ext4 and squashfs steps themselves are exercised on a real pool
+by the SJC-3 check."""
 
 from __future__ import annotations
 
-from tools.fleet.hostsvc.folder_volumes import GIB, collect_plan, grown_volsize, volume_size
+from tools.fleet.hostsvc.folder_volumes import (
+    GIB, collect_plan, grown_volsize, image_build_plan, volume_size,
+)
 
 
 def test_a_new_volume_is_max_one_gib_two_folder_sizes_in_whole_gib():
@@ -39,3 +42,15 @@ def test_a_snapshot_goes_only_after_its_image_and_never_while_an_image_remains()
                         cloned=set()) == [("snapshot", "m1")]           # never imaged
     assert collect_plan(["m1", "m2"], current="m2", images={"m1"}, attached={"m1"},
                         cloned=set()) == []
+
+
+def test_an_image_is_written_under_a_temporary_name_and_renamed_only_once_finished():
+    """§8.1.4: a VM gets an image of the folder's version, so the image's
+    name never names a partial one: mksquashfs writes the temporary, the
+    rename comes after it, and an interrupted build's temporary is destroyed
+    before the next build of that version."""
+    assert image_build_plan(built=False, building=False) == ["create-building", "squash", "rename"]
+    assert image_build_plan(built=False, building=True) == [
+        "destroy-building", "create-building", "squash", "rename"]
+    assert image_build_plan(built=True, building=False) == []
+    assert image_build_plan(built=True, building=True) == []

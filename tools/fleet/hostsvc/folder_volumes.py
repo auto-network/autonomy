@@ -14,7 +14,9 @@ operator 2026-11-25: "One storage volume for folder sounds right to me.").
   at the head (fleet_runtime: ``FolderService.at_head``).
 * **Image.** The zvol has ``snapdev=visible``; the host mounts its own
   snapshot ``ro,noload`` and runs ``mksquashfs current/`` (zstd, 16 threads)
-  onto the zvol ``data/fc/folders-img/<genesis12>/<folder_id>/m<manifest16>``.
+  onto the zvol ``data/fc/folders-img/<genesis12>/<folder_id>/m<manifest16>``,
+  written as ``…/m<manifest16>.building`` and renamed once finished
+  (:func:`image_build_plan`), so a VM is only ever given a finished image.
 * **Lifetime** (:func:`collect_plan`): a version that is not current has its
   image destroyed when no VM has it attached, then its snapshot when no image
   and no writer's clone of it remains.
@@ -51,6 +53,18 @@ def grown_volsize(volsize: int, free: int, folder_bytes: int) -> int | None:
     folder_bytes) is free, in whole GiB; None when that much is free already."""
     need = max(GIB, int(folder_bytes))
     return None if free >= need else _round_up(volsize + need - free)
+
+
+def image_build_plan(built: bool, building: bool) -> list[str]:
+    """The steps that give a version its image. The image is written under a
+    temporary name and renamed to its own only once mksquashfs succeeded
+    (write-then-rename, as the folder service writes a version), so the
+    image's name only ever names a finished image: none when *built*;
+    otherwise an orphaned temporary from an interrupted build (*building*) is
+    destroyed first."""
+    if built:
+        return []
+    return (["destroy-building"] if building else []) + ["create-building", "squash", "rename"]
 
 
 def collect_plan(snapshots: list[str], current: str, images: set, attached: set,
@@ -153,24 +167,33 @@ class FolderVolumes:
     def build_image(self, genesis: str, folder_id: str, manifest: str) -> str:
         """The version's squashfs image of current/, from the host's own
         snapshot mounted ro,noload, onto a sparse zvol the size of the
-        folder's volume (the image is never larger than the files it holds)."""
+        folder's volume, written under a temporary name and renamed to the
+        image's own once finished (:func:`image_build_plan`)."""
         image = self.image(genesis, folder_id, manifest)
-        if self._exists(image):
-            return image
+        building = f"{image}.building"
         ds = self.dataset(genesis, folder_id)
-        self._parents(image)
-        self.run(["zfs", "create", "-s", "-o", f"volblocksize={VOLBLOCKSIZE_ARG}",
-                  "-V", self._zget("volsize", ds), image])
-        source = tempfile.mkdtemp(prefix="folder-snap-")
-        self.run(["mount", "-o", "ro,noload", self._device(f"{ds}@m{manifest[:16]}"), source])
-        self.run(["mksquashfs", os.path.join(source, "current"), self._device(image),
-                  "-noappend", "-quiet", "-comp", "zstd", "-processors", "16"])
-        self.run(["umount", source])
-        os.rmdir(source)
+        for step in image_build_plan(self._exists(image), self._exists(building)):
+            if step == "destroy-building":
+                self.run(["zfs", "destroy", building])
+            elif step == "create-building":
+                self._parents(image)
+                self.run(["zfs", "create", "-s", "-o", f"volblocksize={VOLBLOCKSIZE_ARG}",
+                          "-V", self._zget("volsize", ds), building])
+            elif step == "squash":
+                source = tempfile.mkdtemp(prefix="folder-snap-")
+                self.run(["mount", "-o", "ro,noload", self._device(f"{ds}@m{manifest[:16]}"),
+                          source])
+                self.run(["mksquashfs", os.path.join(source, "current"), self._device(building),
+                          "-noappend", "-quiet", "-comp", "zstd", "-processors", "16"])
+                self.run(["umount", source])
+                os.rmdir(source)
+            elif step == "rename":
+                self.run(["zfs", "rename", building, image])
         return image
 
     def current_image(self, genesis: str, folder_id: str, manifest: str | None) -> str | None:
-        """The image of *manifest* when the host holds it, else None."""
+        """The image of *manifest* when the host holds it, else None. The name
+        only exists once the image is finished (build_image)."""
         image = self.image(genesis, folder_id, manifest) if manifest else None
         return image if image and self._exists(image) else None
 
