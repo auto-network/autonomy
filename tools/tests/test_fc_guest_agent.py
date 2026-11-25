@@ -1223,11 +1223,23 @@ def test_slot_mount_takes_the_device_the_host_names(slot):
     slot.clone()
     _, r = _mount_slot(slot, device="/dev/vdd")
     assert r["ok"] and r["result"]["device"] == "/dev/vdd"
-    _, r = _mount_slot(slot, device="/dev/sda")
-    assert r["ok"]            # already mounted: the same answer, device ignored
-    slot.call("slot.unmount")
+    _, r = _mount_slot(slot, device="/dev/vdd")
+    assert r["ok"] and r["result"]["mounted"] is False
+
+
+def test_a_repeated_grant_validates_its_device_too(slot):
+    """Review of 082efb6f: the device is checked on every call, also when
+    the slot is already mounted, and a repeat naming another drive is not
+    answered as if it were the mount there is."""
+    slot.clone()
+    _, r = _mount_slot(slot, device="/dev/vdd")
+    assert r["ok"], r
     _, r = _mount_slot(slot, device="/dev/sda")
     assert r["refusal"] == "bad-request"
+    _, r = _mount_slot(slot, device="/dev/vde")
+    assert r["refusal"] == "slot-in-use"
+    _, r = _mount_slot(slot)                       # naming none: the mount there is
+    assert r["ok"] and r["result"]["device"] == "/dev/vdd"
 
 
 def test_slot_mount_survives_an_agent_restart(slot):
@@ -1442,7 +1454,11 @@ def test_the_default_slot_device_pattern_admits_only_vm_drives(monkeypatch):
     for bad in ("/dev/sda", "/dev/vd", "/dev/vdd1", "/dev/../dev/vdd", "vdd", None):
         with pytest.raises(agent.Refusal):
             agent._device(bad)
-    assert "/run/folder-w/commit" in agent._put_roots()
+    # Review of 082efb6f: the slot record is root's alone, never in the
+    # directory harness.start gives the session user.
+    tmux_dir = os.path.dirname(agent.TMUX_SOCKET)
+    assert not agent._under(agent.STATE_DIR, tmux_dir)
+    assert not agent._under(tmux_dir, agent.STATE_DIR)
 
 
 @pytest.mark.skipif(os.geteuid() != 0 or shutil.which("mkfs.ext4") is None
@@ -1498,3 +1514,129 @@ def test_real_mounts_on_loop_devices(tmp_path):
         for t in (f"{work}-commit", work, tmp_path / "folder-w", ro):
             subprocess.run(["umount", str(t)], capture_output=True)
         subprocess.run(["losetup", "-d", slot_dev, ro_dev], capture_output=True)
+
+
+# ── review of 082efb6f (Codex validator) ────────────────────────────────────
+
+def _load_agent(monkeypatch, **env):
+    import importlib.machinery
+    import importlib.util
+    monkeypatch.setenv("FC_IDKIT_DIR", str(REPO / "tools/network/idkit"))
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    loader = importlib.machinery.SourceFileLoader(f"fc_guest_agent_{uuid.uuid4().hex}", str(AGENT))
+    agent = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(agent)
+    return agent
+
+
+def test_a_commit_root_that_is_itself_a_symlink_is_refused(guest, tmp_path):
+    """1: the old check resolved the commit root and compared against the
+    resolved root, so a commit/ replaced by a symlink passed."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "candidate.delta").write_bytes(b"not the slot")
+    fw = guest.tmp / "folder-w"
+    fw.mkdir()
+    (fw / "commit").symlink_to(elsewhere)
+    start, _ = _get_all(guest, fw / "commit" / "candidate.delta")
+    assert start["refusal"] == "path-refused", start
+    r = _put(guest, fw / "commit" / "base.json", [b"{}"])
+    assert r["refusal"] == "path-refused", r
+    assert not (elsewhere / "base.json").exists()
+
+
+def test_a_slot_mount_point_that_is_a_symlink_is_refused(guest, tmp_path):
+    real = tmp_path / "real-slot"
+    (real / "commit").mkdir(parents=True)
+    (real / "commit" / "candidate.delta").write_bytes(b"x")
+    (guest.tmp / "folder-w").symlink_to(real)
+    start, _ = _get_all(guest, guest.tmp / "folder-w" / "commit" / "candidate.delta")
+    assert start["refusal"] == "path-refused", start
+    assert _put(guest, guest.tmp / "folder-w" / "commit" / "b", [b"x"])["refusal"] == "path-refused"
+
+
+def test_files_put_refuses_a_symlinked_directory_inside_the_commit_root(guest, tmp_path):
+    commit = guest.tmp / "folder-w" / "commit"
+    commit.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (commit / "sub").symlink_to(outside)
+    r = _put(guest, commit / "sub" / "base.json", [b"{}"])
+    assert r["refusal"] == "path-refused", r
+    assert not list(outside.iterdir())
+    assert _put(guest, commit / "deep" / "er" / "base.json", [b"{}"])["ok"]   # made below the root
+    assert (commit / "deep" / "er" / "base.json").read_bytes() == b"{}"
+
+
+def test_the_commit_directory_is_pinned_by_its_fd_across_a_swap(monkeypatch, tmp_path):
+    """1: what is opened is what was walked. The commit root is opened, then
+    swapped for a symlink to another directory: the open through the fd
+    still reaches the original directory, and a fresh walk is refused."""
+    fw = tmp_path / "folder-w"
+    (fw / "commit").mkdir(parents=True)
+    (fw / "commit" / "candidate.delta").write_bytes(b"the candidate")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "candidate.delta").write_bytes(b"swapped in")
+    agent = _load_agent(monkeypatch, FC_FOLDER_W=str(fw))
+    dfd = agent._commit_dir_fd([])
+    try:
+        os.rename(fw / "commit", fw / "commit.old")
+        (fw / "commit").symlink_to(outside)
+        fd = agent._open_at("candidate.delta", os.O_RDONLY | os.O_NOFOLLOW, dfd, "x")
+        with os.fdopen(fd, "rb") as f:
+            assert f.read() == b"the candidate"
+    finally:
+        os.close(dfd)
+    with pytest.raises(agent.Refusal) as refused:
+        agent._commit_dir_fd([])
+    assert refused.value.code == "path-refused"
+
+
+def test_folders_mount_refuses_a_target_through_a_symlink(slot, tmp_path):
+    """2: mount follows a symlinked target component; the check was lexical."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (slot.tmp / "ro").mkdir()
+    (slot.tmp / "ro" / "link").symlink_to(elsewhere)
+    for target in (slot.tmp / "ro" / "link", slot.tmp / "ro" / "link" / "a"):
+        r = slot.call("folders.mount", {"folders": [{"device": "/dev/vdd", "path": str(target)}]})
+        assert r["refusal"] == "path-refused", (target, r)
+    assert not [line for line in slot.log() if line.startswith("mount ")]
+    assert not list(elsewhere.iterdir())
+
+
+def test_slot_mount_refuses_a_working_path_through_a_symlink(slot, tmp_path):
+    slot.clone()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (slot.tmp / "work").symlink_to(elsewhere)
+    _, r = _mount_slot(slot)
+    assert r["refusal"] == "path-refused", r
+    assert slot.mounted() == []
+
+
+def test_the_slot_record_is_kept_only_in_a_private_directory(monkeypatch, tmp_path):
+    """3: a state directory others can write, or a symlink, is refused."""
+    state = tmp_path / "state"
+    agent = _load_agent(monkeypatch, FC_AGENT_STATE_DIR=str(state))
+    agent._write_slot_state({"path": "/w"})
+    assert stat.S_IMODE(state.stat().st_mode) == 0o700
+    assert agent._slot_state() == {"path": "/w"}
+    state.chmod(0o770)
+    with pytest.raises(agent.Refusal) as refused:
+        agent._slot_state()
+    assert refused.value.code == "state-unsafe"
+    state.chmod(0o700)
+    link = tmp_path / "link"
+    link.symlink_to(state)
+    agent2 = _load_agent(monkeypatch, FC_AGENT_STATE_DIR=str(link))
+    with pytest.raises(agent2.Refusal):
+        agent2._slot_state()
+    # A slot.json replaced by a symlink is not followed.
+    (state / "slot.json").unlink()
+    (tmp_path / "forged.json").write_text('{"path": "/forged"}')
+    (state / "slot.json").symlink_to(tmp_path / "forged.json")
+    with pytest.raises(OSError):
+        agent._slot_state()
