@@ -289,8 +289,14 @@ watermarks, completed pulls, and applied-transaction counts in local peer
 state. The resume position is content-addressed, never a served row number:
 the puller presents its per-origin watermark map — for every origin it has
 learned, the newest transaction timestamp it holds — and the server serves,
-per origin, every transaction above that mark, rebuilding frames from its
-rows. (A request without a map is served from the newest timestamp per origin
+per origin, every transaction above that mark that it has rows of for this
+reader, rebuilding frames from its rows. A transaction with nothing to send
+(every row overwritten later, or hidden from this reader's projection) is
+not walked and not named: the reader's position passes it when it adopts the
+origin's write floor, which ends the reply. The last group sent of a
+transaction always carries `last=true`; a transaction a reader holds in part
+from an earlier pull, at or below an adopted floor and not reopened by the
+reply that carried the floor, is complete. (A request without a map is served from the newest timestamp per origin
 named in its breadcrumb trail.) A serving database restored from a backup
 therefore re-serves exactly what the puller's map says it lacks (deterministic
 merge makes any overlap inert), and a restored PULLER recovers its own lost
