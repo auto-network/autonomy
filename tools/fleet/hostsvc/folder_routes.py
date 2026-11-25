@@ -1,0 +1,367 @@
+"""The host's shared-folder routes for its microVM sessions (bead auto-z766l;
+design graph://e76eed17-f80 §8.3, §8.4 C1-C8, §8.5; graph://f7dc2e42-622 §B,
+§C).
+
+For a container session one process, the dashboard's lease host
+(tools/dashboard/shared_folder_host.py), runs every step of a lease and a
+commit. For a VM session the folder's copy and the commit pipeline are on the
+session's host, and the authority (the lease row, the approval, the head row)
+is on the session's dashboard (§B). These routes are the host's steps, called
+by the session's dashboard over the existing ``api`` op, on
+``/api/session/{session}/folder/{genesis}/{folder_id}/{verb}`` (the contract
+agreed with the dashboard half, auto-kp5u3). They carry names, hashes and
+sizes only: the candidate moves guest -> host over vsock, deltas by the
+existing transfer.
+
+* ``GET copy`` -> ``{has_copy, manifest}``.
+* ``POST grant {head}`` -> ``{base, working_path}``: refused
+  ``not_at_manifest`` unless this host's copy is at *head* (the dashboard
+  retries); the writer's copy is cloned from that version's snapshot (a
+  folder with no version: its empty volume's, :data:`folder_writer.NO_VERSION`)
+  and the base placed. Idempotent: an existing writer's copy is answered with
+  the base it was made from (restart recovery is dashboard-driven, §8.5).
+* ``POST begin {}`` -> ``{commit_dir}``: the base checked against the head
+  row, the copy frozen; this host thaws it after ``FREEZE_S``.
+* ``POST prepare {release}`` -> ``{commit_id, base, manifest,
+  candidate_sha256, candidate_bytes, folder_bytes, changed, deleted}`` or
+  ``{no_changes: true}``: thawed, the candidate taken (``files.get``, no cap)
+  and inspected; nothing applied.
+* ``POST process {commit_id}`` -> ``{manifest_sha256, delta_sha256,
+  delta_bytes, folder_bytes}``: staged, applied, verified, re-chopped and
+  compared; on a match the delta is adopted (the folder service serves it)
+  and the writer's base moves to the new manifest.
+* ``POST published {commit_id, generation, release}`` -> ``{}``: the head row
+  is written; the copy released, or the new base placed.
+* ``POST abandon {commit_id}`` -> ``{}``: the candidate and the delta,
+  adopted or not, are deleted. Idempotent. No timer deletes an adopted delta
+  (T8): only this, or the folder service's ``_retain`` at a different head.
+* ``POST release {discard_uncommitted}`` -> ``{}``: refused
+  ``uncommitted_changes`` when the copy is dirty and the discard is not
+  asked; the writer's copy destroyed (a guest that does not unmount keeps it
+  attached until its VM stops, T3).
+
+A refusal is a non-200 ``{"error": <code>, "detail": <text>}``. State here
+is per process: a holding is found again by its clone at the next grant; a
+prepared commit is not, and is prepared again (T7).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import secrets
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from tools.dashboard import remote_api
+from tools.dashboard.shared_folder_host import FREEZE_S, Prepared, _has_copy
+from tools.fleet.hostsvc.folder_writer import NO_VERSION, FirecrackerWriterCopies, commit_path
+from tools.network.shared_folders import candidate as candidate_mod
+from tools.network.shared_folders import paths as folder_paths
+from tools.network.shared_folders import state as folder_state
+from tools.network.shared_folders.writer import WriterCopyError
+
+logger = logging.getLogger(__name__)
+
+#: How long process waits for this host's copy to be at the head (the
+#: container's _rebuild timeout).
+REBUILD_HEAD_WAIT_S = 60
+
+
+class FolderRefused(Exception):
+    def __init__(self, code: str, detail: str, status: int = 409):
+        super().__init__(f"{code}: {detail}")
+        self.code, self.detail, self.status = code, detail, status
+
+
+@dataclass
+class Holding:
+    base: str | None
+    frozen: bool = False
+    thaw_task: asyncio.Task | None = None
+    commit: Prepared | None = None
+
+
+class HostFolders:
+    """The host's half of each lease and commit of its VM sessions. Bound to
+    the host's fleet runtime (its folder service, volumes and folders root)
+    once that runs (:meth:`bind`)."""
+
+    def __init__(self, life=None, guests=None, *, writers=None, folder_service=None,
+                 volumes=None, root: Path | None = None, clock=time.time):
+        self.life, self.guests = life, guests
+        self.writers = writers
+        self.folder_service = folder_service or (lambda: None)
+        self.volumes = volumes
+        self.root = root
+        self.clock = clock
+        self._holdings: dict[tuple[str, str, str], Holding] = {}
+
+    def bind(self, runtime) -> None:
+        """The host's fleet runtime (fleet_runtime.HostFleetRuntime)."""
+        self.folder_service = lambda: runtime.folders
+        self.volumes = runtime.volumes
+        self.root = runtime.folders_root
+        if self.writers is None:
+            self.writers = FirecrackerWriterCopies(self.life, self.guests, runtime.volumes)
+
+    # ---- helpers ---------------------------------------------------------------
+    def _fdir(self, org: str, folder_id: str) -> folder_state.FolderDir:
+        return folder_state.FolderDir(folder_paths.folder_root(org, folder_id, root=self.root))
+
+    def _service(self):
+        service = self.folder_service()
+        if service is None:
+            raise FolderRefused("folder_service_unavailable", "the folder service is not running", 503)
+        return service
+
+    def _held(self, session: str, org: str, folder_id: str) -> Holding:
+        holding = self._holdings.get((session, org, folder_id))
+        if holding is None:
+            raise FolderRefused("not_holder", "this session holds no writer's copy of the folder here")
+        return holding
+
+    def _check_base(self, holding: Holding, org: str, folder_id: str) -> None:
+        head = self._service().read_head(org, folder_id)
+        if (head["manifest_sha256"] if head else None) != holding.base:
+            raise FolderRefused("head_changed", "the folder's head is not this copy's base")
+
+    def _commit(self, holding: Holding, commit_id) -> Prepared:
+        commit = holding.commit
+        if commit is None or commit.commit_id != commit_id or commit.state == "dropped":
+            raise FolderRefused("unknown_commit", "no such prepared commit; prepare again", 404)
+        return commit
+
+    # ---- the verbs ---------------------------------------------------------------
+    def copy(self, session: str, org: str, folder_id: str, body: dict) -> dict:
+        local = self._fdir(org, folder_id).read_state()
+        return {"has_copy": _has_copy(org, folder_id, root=self.root),
+                "manifest": local.manifest_sha256 if local else None}
+
+    async def grant(self, session: str, org: str, folder_id: str, body: dict) -> dict:
+        head = body.get("head")
+        service = self._service()
+        exists, base = await asyncio.to_thread(self.writers.base, org, folder_id, session)
+        if exists:
+            working = await asyncio.to_thread(self.writers.create, org, folder_id, session,
+                                              None, base, 0)
+        else:
+            try:
+                async with service.at_head(org, folder_id, timeout=0) as (local, head_row):
+                    base = local.manifest_sha256 if local else None
+                    if base != head:
+                        raise TimeoutError
+                    snapshot = await asyncio.to_thread(self.volumes.snapshot, org, folder_id,
+                                                       base or NO_VERSION)
+                    generation = int(head_row["generation"]) if head_row else 0
+                    folder_bytes = int(head_row.get("folder_bytes", 0)) if head_row else 0
+            except TimeoutError:
+                raise FolderRefused("not_at_manifest", f"this host's copy is not at {head}") from None
+            working = await asyncio.to_thread(self.writers.create, org, folder_id, session,
+                                              snapshot, base, folder_bytes)
+            await asyncio.to_thread(self.writers.place_base, org, folder_id, session,
+                                    self._fdir(org, folder_id).indexes(), base, generation)
+            self._holdings[(session, org, folder_id)] = Holding(base)
+        holding = self._holdings.setdefault((session, org, folder_id), Holding(base))
+        return {"base": holding.base, "working_path": working}
+
+    async def begin(self, session: str, org: str, folder_id: str, body: dict) -> dict:
+        holding = self._held(session, org, folder_id)
+        self._check_base(holding, org, folder_id)
+        self._drop(holding, org, folder_id)
+        if not holding.frozen:
+            await asyncio.to_thread(self.writers.freeze, org, folder_id, session)
+            holding.frozen = True
+            holding.thaw_task = asyncio.create_task(self._thaw_later(holding, session, org, folder_id))
+        working = await asyncio.to_thread(self.writers.working_path, org, folder_id, session)
+        return {"commit_dir": commit_path(working)}
+
+    async def _thaw_later(self, holding: Holding, session: str, org: str, folder_id: str) -> None:
+        await asyncio.sleep(FREEZE_S)
+        holding.thaw_task = None
+        await self._thaw(holding, session, org, folder_id)
+
+    async def _thaw(self, holding: Holding, session: str, org: str, folder_id: str) -> None:
+        if not holding.frozen:
+            return
+        holding.frozen = False
+        if holding.thaw_task is not None and holding.thaw_task is not asyncio.current_task():
+            holding.thaw_task.cancel()
+        holding.thaw_task = None
+        await asyncio.to_thread(self.writers.thaw, org, folder_id, session)
+
+    async def prepare(self, session: str, org: str, folder_id: str, body: dict) -> dict:
+        holding = self._held(session, org, folder_id)
+        if not holding.frozen:
+            raise FolderRefused("not_begun", "begin the commit first")
+        await self._thaw(holding, session, org, folder_id)
+        self._check_base(holding, org, folder_id)
+        fdir = self._fdir(org, folder_id)
+        commit_id = "c-" + secrets.token_hex(8)
+        taken = fdir.root / "commits" / f"{commit_id}.candidate"
+        try:
+            await asyncio.to_thread(self.writers.take, org, folder_id, session, taken)
+            info = await asyncio.to_thread(candidate_mod.inspect, taken, fdir.indexes())
+            if info.base != holding.base:
+                raise candidate_mod.CandidateRefused(
+                    "not_on_current_version", "the candidate was not built on the current version")
+        except candidate_mod.CandidateRefused as exc:
+            taken.unlink(missing_ok=True)
+            raise FolderRefused(exc.code, str(exc), 422) from None
+        if not info.changed and not info.deleted:
+            taken.unlink(missing_ok=True)
+            return {"no_changes": True}
+        holding.commit = Prepared(
+            commit_id, holding.base, info.head, fdir.root / "commits" / f"{commit_id}.delta",
+            info.sha256, info.size, info.folder_bytes, list(info.changed), list(info.deleted),
+            bool(body.get("release")), self.clock(), candidate=taken, info=info)
+        return {"commit_id": commit_id, "base": holding.base, "manifest": info.head,
+                "candidate_sha256": info.sha256, "candidate_bytes": info.size,
+                "folder_bytes": info.folder_bytes, "changed": list(info.changed),
+                "deleted": list(info.deleted)}
+
+    async def process(self, session: str, org: str, folder_id: str, body: dict) -> dict:
+        holding = self._held(session, org, folder_id)
+        commit = self._commit(holding, body.get("commit_id"))
+        if commit.state != "prepared":
+            raise FolderRefused("commit_in_progress", f"the commit is {commit.state}")
+        service = self._service()
+        fdir = self._fdir(org, folder_id)
+        try:
+            async with service.at_head(org, folder_id, timeout=REBUILD_HEAD_WAIT_S) as (_l, _h):
+                self._check_base(holding, org, folder_id)
+                staging = await asyncio.to_thread(candidate_mod.stage, fdir.current,
+                                                  fdir.root / "commit-staging")
+            result = await asyncio.to_thread(
+                candidate_mod.process, commit.candidate, staging, current=commit.base,
+                indexes=fdir.indexes(), out=commit.delta_path, expect=commit.info)
+        except candidate_mod.CandidateRefused as exc:
+            self._drop(holding, org, folder_id)
+            raise FolderRefused(exc.code, str(exc), 422) from None
+        except TimeoutError:
+            raise FolderRefused("head_not_reached", "this host is not at the head") from None
+        finally:
+            commit.candidate.unlink(missing_ok=True)
+        await asyncio.to_thread(service.adopt_commit_delta, org, folder_id, commit.base,
+                                commit.manifest, commit.delta_path)
+        commit.delta_path.unlink(missing_ok=True)
+        commit.state, commit.folder_bytes = "processed", result.folder_bytes
+        # The writer's base moves before the head row is written (C7), so
+        # this host's own head arrival is not taken for another commit.
+        holding.base = commit.manifest
+        await asyncio.to_thread(self.writers.set_base, org, folder_id, session, commit.manifest)
+        return {"manifest_sha256": result.manifest_sha256, "delta_sha256": result.delta_sha256,
+                "delta_bytes": result.delta_bytes, "folder_bytes": result.folder_bytes}
+
+    async def published(self, session: str, org: str, folder_id: str, body: dict) -> dict:
+        holding = self._held(session, org, folder_id)
+        commit = self._commit(holding, body.get("commit_id"))
+        if commit.state not in ("processed", "committed"):
+            raise FolderRefused("not_processed", f"the commit is {commit.state}")
+        commit.state, commit.generation = "committed", int(body["generation"])
+        if body.get("release"):
+            await self._release(holding, session, org, folder_id)
+        else:
+            await asyncio.to_thread(self.writers.place_base, org, folder_id, session,
+                                    self._fdir(org, folder_id).indexes(), holding.base,
+                                    commit.generation)
+        return {}
+
+    async def abandon(self, session: str, org: str, folder_id: str, body: dict) -> dict:
+        holding = self._holdings.get((session, org, folder_id))
+        commit = holding.commit if holding is not None else None
+        if commit is not None and commit.commit_id == body.get("commit_id"):
+            self._drop(holding, org, folder_id)
+        return {}
+
+    async def release(self, session: str, org: str, folder_id: str, body: dict) -> dict:
+        holding = self._holdings.get((session, org, folder_id))
+        exists, _base = await asyncio.to_thread(self.writers.base, org, folder_id, session)
+        if exists and not body.get("discard_uncommitted") \
+                and await asyncio.to_thread(self.writers.dirty, org, folder_id, session):
+            raise FolderRefused("uncommitted_changes",
+                                "the working copy has uncommitted changes; commit, or release "
+                                "with discard_uncommitted to throw them away")
+        await self._release(holding, session, org, folder_id)
+        return {}
+
+    async def _release(self, holding: Holding | None, session: str, org: str, folder_id: str) -> None:
+        if holding is not None:
+            self._drop(holding, org, folder_id)
+            if holding.thaw_task is not None:
+                holding.thaw_task.cancel()
+        self._holdings.pop((session, org, folder_id), None)
+        if not await asyncio.to_thread(self.writers.destroy, org, folder_id, session):
+            logger.warning("hostsvc: %s's writer's copy of %s/%s stays attached until its VM "
+                           "stops: the guest did not unmount it (T3)", session, org, folder_id)
+
+    def _drop(self, holding: Holding, org: str, folder_id: str) -> None:
+        """The commit's candidate and delta go; an adopted delta whose head
+        row was never written too (C7). A committed one stays: it is the
+        head's."""
+        commit = holding.commit
+        if commit is None or commit.state in ("committed", "dropped"):
+            return
+        if commit.state == "processed":
+            self._fdir(org, folder_id).delta(commit.base, commit.manifest).unlink(missing_ok=True)
+        commit.state = "dropped"
+        commit.delta_path.unlink(missing_ok=True)
+        if commit.candidate is not None:
+            commit.candidate.unlink(missing_ok=True)
+
+
+VERBS = {"copy": "GET", "grant": "POST", "begin": "POST", "prepare": "POST", "process": "POST",
+         "published": "POST", "abandon": "POST", "release": "POST"}
+
+
+def routes(service, folders: HostFolders, callers: tuple, wrong_org: str) -> list:
+    """The eight routes, ``@remote(*callers)`` and authorized as the other
+    session routes are (``service.authorize``: the caller is the dashboard
+    the session's grant names), for a folder of the session's organization."""
+
+    @remote_api.remote(*callers, self_authorizing=True, session_field="session")
+    async def handle(request: Request):
+        name, org = request.path_params["session"], request.path_params["genesis"]
+        folder_id, verb = request.path_params["folder_id"], request.path_params["verb"]
+        if VERBS.get(verb) != request.method:
+            return JSONResponse({"error": "no_such_verb", "detail": f"{request.method} {verb}"},
+                                status_code=404)
+        record, refused = await asyncio.to_thread(service.authorize, name,
+                                                  request.scope.get(remote_api.SCOPE_KEY))
+        if refused is not None:
+            return refused
+        if record["grant"].get("org") != org:
+            return JSONResponse({"error": wrong_org,
+                                 "detail": "the folder is not of the session's organization"},
+                                status_code=403)
+        body = {}
+        if request.method == "POST":
+            try:
+                body = json.loads(await request.body() or b"{}")
+            except ValueError:
+                body = None
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "bad_request", "detail": "the body is a JSON object"},
+                                    status_code=400)
+        try:
+            folder_paths.folder_root(org, folder_id, root=Path("/"))   # names checked
+            op = getattr(folders, verb)
+            result = op(name, org, folder_id, body)
+            if asyncio.iscoroutine(result):
+                result = await result
+            return JSONResponse(result)
+        except FolderRefused as exc:
+            return JSONResponse({"error": exc.code, "detail": exc.detail}, status_code=exc.status)
+        except WriterCopyError as exc:
+            return JSONResponse({"error": "working_copy_failed", "detail": str(exc)}, status_code=500)
+        except ValueError as exc:
+            return JSONResponse({"error": "bad_request", "detail": str(exc)}, status_code=400)
+
+    return [Route("/api/session/{session}/folder/{genesis}/{folder_id}/{verb}", handle,
+                  methods=["GET", "POST"])]

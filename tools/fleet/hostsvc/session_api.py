@@ -30,6 +30,8 @@ This module is the route layer only: VM start and stop are the skeleton's
   stopped record does not hold the name against a new grant.
 * ``GET /api/session/{s}/vm``: ``{vm_state, reason, boot_id, guest_pub,
   setup}``.
+* ``/api/session/{s}/folder/{genesis}/{folder_id}/{verb}``: the host's
+  shared-folder steps for its VM sessions (folder_routes, auto-z766l).
 * ``GET /api/machine/resources``: ``{sampled_at, vms: {<session>: {vmid,
   cpu_ns, mem_bytes, disk: {components: {run_dir, nested_docker,
   container_fs}, total}, disk_sampled_at}}}`` for the running VMs of the
@@ -812,8 +814,14 @@ def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
     handlers += [start_sequence.StartSequence(
         service, guests, hub, **({"guest_bundle": guest_bundle} if guest_bundle else {})),
         supervisor]
-    app = make_app(service, guests, hub, relay, supervisor, flow, guest_output=guest_output)
+    from tools.fleet.hostsvc import folder_routes
+
+    # Bound to the fleet runtime once it runs (serve_organizations).
+    folders = folder_routes.HostFolders(life, guests)
+    app = make_app(service, guests, hub, relay, supervisor, flow, guest_output=guest_output,
+                   folders=folders)
     app.state.service, app.state.guests, app.state.hub = service, guests, hub
+    app.state.folders = folders
     app.state.relay, app.state.supervisor = relay, supervisor
     return app
 
@@ -872,7 +880,8 @@ async def reopen_sessions(app) -> list[str]:
 
 
 def make_app(service: SessionService, guests=None, hub=None, relay=None,
-             supervisor=None, flow=None, guest_output: str | None = None) -> Starlette:
+             supervisor=None, flow=None, guest_output: str | None = None,
+             folders=None) -> Starlette:
     """The host service's session app: create, kill and vm (C1); with
     *guests* (``guest_link.GuestLinks``), the runtime routes that call the
     guest agent (C2, C3: ``runtime_api``); with *hub* (``events.EventHub``,
@@ -996,6 +1005,10 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
                                      **({"guest_output": guest_output} if guest_output else {})))
     if hub is not None:
         runtime += host_events.routes(hub)
+    if folders is not None:
+        from tools.fleet.hostsvc import folder_routes
+
+        runtime += folder_routes.routes(service, folders, HOST_CALLERS, WRONG_ORG)
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
