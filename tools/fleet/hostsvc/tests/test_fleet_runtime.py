@@ -308,3 +308,57 @@ def test_each_organizations_store_has_its_own_writer_identity_across_restarts(tm
     assert host_id.machine_key().public_hex not in writers.values()
     started(identity.ensure(str(tmp_path / "identity")))   # the restart: no IntegrityError
     assert {g: writer(g) for g in orgs} == writers
+
+
+def test_folder_transfer_finds_the_relay_member_on_the_loop_without_blocking(
+        host, organization, monkeypatch):  # noqa: F811
+    """SJC-3: fleet_transfer._machines runs on the event loop (the folder
+    service's ask), and the host's relay_slots waited there for a read the
+    blocked loop could never run: 30 s per call, then no slots, so every pull
+    ended "no_holders 0 machine(s) answered". On the loop, relay_slots answers
+    from the read the scheduler's discovery last made (the dashboard
+    provider's cache), and never blocks."""
+    import time
+
+    from tools.network import fleet_relay_carrier
+    from tools.network.fleet_sync_scheduler import FleetSyncScheduler
+
+    fleet, serving, genesis = host
+    _registry, _genesis, home_id, _host_id, _tmp = organization
+    member = home_id.persona(genesis).public_hex
+    slot = {"persona_pub": member, "machine": "ab" * 32, "caps": []}
+    org = serving.served[genesis]
+    serving.arm(org)
+    fleet.ensure_store(genesis)
+
+    class Connector:
+        connected = asyncio.Event()
+
+    Connector.connected.set()
+    org.connector = Connector()
+    reads = []
+
+    async def list_slots(connector, timeout=10.0):
+        reads.append(connector)
+        return [slot]
+
+    monkeypatch.setattr(fleet_relay_carrier, "list_org_slots", list_slots)
+
+    async def scenario():
+        fleet._loop = asyncio.get_running_loop()
+        scheduler = FleetSyncScheduler(fleet.config())
+        # Cold cache, on the loop: answered at once with nothing, no deadlock.
+        started = time.monotonic()
+        assert fleet_transfer._machines(genesis, scheduler) == []
+        assert time.monotonic() - started < 1.0 and reads == []
+        # The scheduler's discovery reads from its worker thread...
+        await asyncio.to_thread(fleet.relay_slots)
+        assert len(reads) == 1
+        # ...and the folder service's ask, on the loop, finds that member.
+        started = time.monotonic()
+        machines = fleet_transfer._machines(genesis, scheduler)
+        assert time.monotonic() - started < 1.0
+        assert [m for m, _auth, addresses, channel in machines] == ["ab" * 32]
+        assert len(reads) == 1                       # answered from the cache
+
+    asyncio.run(scenario())

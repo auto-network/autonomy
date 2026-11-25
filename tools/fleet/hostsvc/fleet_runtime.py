@@ -48,6 +48,9 @@ FOLDERS_ROOT = "/var/lib/autonomy-hostsvc/folders"
 #: How long a control call from the scheduler's worker thread waits for the
 #: connector op it runs on the event loop (the dashboard's control default).
 CONTROL_TIMEOUT_S = 30.0
+#: How long a read of an organization's relay slots is reused: the dashboard
+#: provider's cache (org_sync_channels._SLOTS_TTL_S).
+SLOTS_TTL_S = 15.0
 
 
 class HostFleetRuntime:
@@ -65,6 +68,8 @@ class HostFleetRuntime:
         self.scheduler = None
         self.folders = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        #: genesis -> (monotonic time read, slots): relay_slots' cache.
+        self._slots: dict[str, tuple[float, list]] = {}
 
     # ---- the runtime config's providers --------------------------------------
     def store_path(self, genesis: str) -> Path:
@@ -123,23 +128,41 @@ class HostFleetRuntime:
 
     def relay_slots(self) -> dict[str, list]:
         """scope -> the organization's live serving slots at its relay, read
-        through this host's connector for it. Called from the scheduler's
-        worker thread; a connector that is not up yields no slots."""
+        through this host's connector for it and reused for SLOTS_TTL_S, as
+        the dashboard's provider does. A connector that is not up yields no
+        slots. It never blocks the event loop: the read runs ON the loop, so
+        a caller on the loop's own thread (fleet_transfer's _machines, from
+        the folder service) is answered from the last read; the scheduler's
+        discovery, from its worker thread, reads through."""
+        import time
+
         from tools.network.fleet_relay_carrier import list_org_slots
 
+        on_loop = self._on_loop_thread()
+        now = time.monotonic()
         out: dict[str, list] = {}
         for genesis in list(self.serving.served):
-            connector = self._connector(genesis)
-            if connector is None or not connector.connected.is_set():
-                out[genesis] = []
+            cached = self._slots.get(genesis)
+            if on_loop or (cached is not None and now - cached[0] < SLOTS_TTL_S):
+                out[genesis] = list(cached[1]) if cached is not None else []
                 continue
-            try:
-                out[genesis] = self._on_loop(list_org_slots(connector))
-            except Exception:
-                logger.warning("hostsvc: relay slots of %s… unreadable", genesis[:12],
-                               exc_info=True)
-                out[genesis] = []
+            connector = self._connector(genesis)
+            slots: list = []
+            if connector is not None and connector.connected.is_set():
+                try:
+                    slots = list(self._on_loop(list_org_slots(connector)))
+                except Exception:
+                    logger.warning("hostsvc: relay slots of %s… unreadable", genesis[:12],
+                                   exc_info=True)
+            self._slots[genesis] = (now, slots)
+            out[genesis] = list(slots)
         return out
+
+    def _on_loop_thread(self) -> bool:
+        try:
+            return asyncio.get_running_loop() is self._loop
+        except RuntimeError:
+            return False
 
     def _on_loop(self, coro):
         return asyncio.run_coroutine_threadsafe(coro, self._loop).result(CONTROL_TIMEOUT_S)
