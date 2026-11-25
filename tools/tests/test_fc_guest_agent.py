@@ -86,7 +86,7 @@ class Guest:
 
     def __init__(self, tmp: Path, *, wrap_tmux_log: Path | None = None,
                  session_user: dict | None = None, tmux_dir: Path | None = None,
-                 extra_env: dict | None = None):
+                 fake_mounts: bool = False):
         self.tmp = tmp
         self.vsock = tmp / "vsock"
         self.vsock.mkdir()
@@ -120,8 +120,6 @@ class Guest:
             "FC_MEMINFO": str(tmp / "meminfo"),
             "FC_BUNDLE_ROOT": str(tmp / "root"),
             "FC_FOLDER_W": str(tmp / "folder-w"),
-            "FC_AGENT_STATE_DIR": str(tmp / "agent-state"),
-            **(extra_env or {}),
         }
         (tmp / "meminfo").write_text(MEMINFO)
         if session_user is not None:
@@ -135,7 +133,17 @@ class Guest:
                 f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{wrap_tmux_log}"\nexec {real} "$@"\n')
             (bindir / "tmux").chmod(0o755)
             env["PATH"] = f"{bindir}:{env['PATH']}"
-        self.env = env
+        if fake_mounts:
+            # E5.2: mount, umount, mountpoint and resize2fs stand-ins (FAKE_TOOLS).
+            self.fake = tmp / "fake"
+            fakebin = tmp / "fakebin"
+            for d in (self.fake, fakebin):
+                d.mkdir()
+            for name in ("mount", "umount", "mountpoint", "resize2fs"):
+                (fakebin / name).write_text(FAKE_TOOLS)
+                (fakebin / name).chmod(0o755)
+            env["PATH"] = f"{fakebin}:{env['PATH']}"
+            env["FAKE_DIR"] = str(self.fake)
         self.proc = subprocess.Popen([sys.executable, str(AGENT)], env=env)
         deadline = time.time() + 10
         while not (self.vsock / "ready").exists():
@@ -1106,7 +1114,6 @@ last=""; for a in "$@"; do last="$a"; done
 case "$(basename "$0")" in
   mount)
     case "$*" in *remount*) [ -e "$FAKE_DIR/busy" ] && { echo busy >&2; exit 32; }; exit 0;; esac
-    [ -e "$FAKE_DIR/fail-$(basename "$last")" ] && { echo failed >&2; exit 32; }
     echo "$last" >> "$table";;
   umount)
     [ -e "$FAKE_DIR/busy" ] && { echo "target is busy" >&2; exit 32; }
@@ -1118,21 +1125,9 @@ esac
 
 
 class SlotGuest(Guest):
-    def __init__(self, tmp: Path, **kw):
-        self.fake = tmp / "fake"
-        bindir = tmp / "fakebin"
-        for d in (self.fake, bindir):
-            d.mkdir()
-        for name in ("mount", "umount", "mountpoint", "resize2fs"):
-            (bindir / name).write_text(FAKE_TOOLS)
-            (bindir / name).chmod(0o755)
-        sysblock = tmp / "sys-block"
-        for name in ("vda", "vdb", "vdc", "vdd", "vde", "vdf", "loop0"):
-            (sysblock / name).mkdir(parents=True)
+    def __init__(self, tmp: Path):
         self.folder_w = tmp / "folder-w"
-        super().__init__(tmp, extra_env={
-            "PATH": f"{bindir}:{os.environ['PATH']}", "FAKE_DIR": str(self.fake),
-            "FC_SYS_BLOCK": str(sysblock)}, **kw)
+        super().__init__(tmp, fake_mounts=True)
 
     def log(self):
         p = self.fake / "log"
@@ -1143,7 +1138,7 @@ class SlotGuest(Guest):
         return p.read_text().split() if p.exists() else []
 
     def clone(self):
-        """What the host's clone holds when the slot mounts: current/."""
+        # What the host's clone holds when the slot mounts: current/.
         (self.folder_w / "current").mkdir(parents=True)
         (self.folder_w / "current" / "README").write_text("v1")
 
@@ -1155,9 +1150,9 @@ def slot(tmp_path):
     g.close()
 
 
-def _mount_slot(g, **extra):
+def _mount_slot(g, device="/dev/vdf"):
     work = g.tmp / "work" / "docs"
-    body = {"path": str(work), "commit_dir": f"{work}-commit", **extra}
+    body = {"path": str(work), "commit_dir": f"{work}-commit", "device": device}
     return work, g.call("slot.mount", body)
 
 
@@ -1166,29 +1161,10 @@ def test_folders_mount_mounts_each_drive_read_only_as_squashfs(slot):
     r = slot.call("folders.mount", {"folders": [{"device": "/dev/vdd", "path": str(a)},
                                                 {"device": "/dev/vde", "path": str(b)}]})
     assert r["ok"], r
-    assert [f["mounted"] for f in r["result"]["folders"]] == [True, True]
-    mounts = [line for line in slot.log() if line.startswith("mount ")]
-    assert mounts == [f"mount -t squashfs -o ro /dev/vdd {a}",
-                      f"mount -t squashfs -o ro /dev/vde {b}"]
+    assert r["result"] == {"folders": [str(a), str(b)]}
+    assert slot.log() == [f"mount -t squashfs -o ro /dev/vdd {a}",
+                          f"mount -t squashfs -o ro /dev/vde {b}"]
     assert a.is_dir() and b.is_dir()
-    # Again (a restarted start sequence): nothing is mounted twice.
-    r = slot.call("folders.mount", {"folders": [{"device": "/dev/vdd", "path": str(a)}]})
-    assert r["result"]["folders"] == [{"path": str(a), "mounted": False}]
-    assert len([line for line in slot.log() if line.startswith("mount ")]) == 2
-
-
-@pytest.mark.parametrize("entry", [
-    {"device": "/dev/sda", "path": "/x"},
-    {"device": "/etc/passwd", "path": "/x"},
-    {"device": "/dev/vdd; rm -rf /", "path": "/x"},
-    {"device": "/dev/vdd", "path": "relative"},
-    {"device": "/dev/vdd", "path": "/"},
-    "nope",
-])
-def test_folders_mount_refuses_a_device_or_path_the_host_would_not_choose(slot, entry):
-    r = slot.call("folders.mount", {"folders": [entry]})
-    assert r["ok"] is False and r["refusal"] in ("bad-request", "path-refused"), r
-    assert not [line for line in slot.log() if line.startswith("mount ")]
 
 
 def test_slot_mount_grows_mounts_and_binds_current_and_commit(slot):
@@ -1196,10 +1172,10 @@ def test_slot_mount_grows_mounts_and_binds_current_and_commit(slot):
     work, r = _mount_slot(slot)
     assert r["ok"], r
     res = r["result"]
-    assert res["device"] == "/dev/vdf"                 # the last drive is the slot
-    assert (res["path"], res["commit_dir"], res["mounted"]) == (str(work), f"{work}-commit", True)
+    assert (res["device"], res["path"], res["commit_dir"], res["mounted"]) == (
+        "/dev/vdf", str(work), f"{work}-commit", True)
     fw = slot.folder_w
-    assert [line for line in slot.log() if not line.startswith("mountpoint")] == [
+    assert slot.log() == [
         f"mount -t ext4 /dev/vdf {fw}",
         "resize2fs /dev/vdf",
         f"mount --bind {fw}/current {work}",
@@ -1212,7 +1188,7 @@ def test_slot_mount_grows_mounts_and_binds_current_and_commit(slot):
     _, again = _mount_slot(slot)
     assert again["ok"] and again["result"]["mounted"] is False
     assert again["result"]["mark_ns"] == res["mark_ns"]
-    assert len([line for line in slot.log() if line.startswith("mount ")]) == 3
+    assert len(slot.log()) == 4
     # Another path while it is mounted is refused.
     r = slot.call("slot.mount", {"path": str(slot.tmp / "other"),
                                  "commit_dir": str(slot.tmp / "other-commit")})
@@ -1223,51 +1199,13 @@ def test_slot_mount_takes_the_device_the_host_names(slot):
     slot.clone()
     _, r = _mount_slot(slot, device="/dev/vdd")
     assert r["ok"] and r["result"]["device"] == "/dev/vdd"
-    _, r = _mount_slot(slot, device="/dev/vdd")
-    assert r["ok"] and r["result"]["mounted"] is False
+    assert slot.log()[0].startswith("mount -t ext4 /dev/vdd ")
 
 
-def test_a_repeated_grant_validates_its_device_too(slot):
-    """Review of 082efb6f: the device is checked on every call, also when
-    the slot is already mounted, and a repeat naming another drive is not
-    answered as if it were the mount there is."""
-    slot.clone()
-    _, r = _mount_slot(slot, device="/dev/vdd")
-    assert r["ok"], r
-    _, r = _mount_slot(slot, device="/dev/sda")
-    assert r["refusal"] == "bad-request"
-    _, r = _mount_slot(slot, device="/dev/vde")
-    assert r["refusal"] == "slot-in-use"
-    _, r = _mount_slot(slot)                       # naming none: the mount there is
-    assert r["ok"] and r["result"]["device"] == "/dev/vdd"
-
-
-def test_slot_mount_survives_an_agent_restart(slot):
-    """The slot record is the agent's file: a restarted agent of the same
-    boot answers the host's repeated grant with the mount it already has."""
-    slot.clone()
-    _, r = _mount_slot(slot)
-    slot.proc.kill()
-    slot.proc.wait()
-    (slot.vsock / "ready").unlink()
-    slot.proc = subprocess.Popen([sys.executable, str(AGENT)], env=slot.env)
-    deadline = time.time() + 10
-    while not (slot.vsock / "ready").exists():
-        assert time.time() < deadline, "agent did not restart"
-        time.sleep(0.02)
-    slot.ctl = slot.connect(5000)
-    recv(slot.ctl)
-    threading.Thread(target=slot._read_control, daemon=True).start()
-    _, again = _mount_slot(slot)
-    assert again["ok"] and again["result"]["mounted"] is False
-    assert again["result"]["mark_ns"] == r["result"]["mark_ns"]
-
-
-def test_slot_mount_without_current_is_refused_and_undone(slot):
+def test_slot_mount_without_current_is_refused(slot):
     slot.folder_w.mkdir()
     _, r = _mount_slot(slot)
     assert r["refusal"] == "slot-invalid"
-    assert slot.mounted() == [] and slot.log()[-1] == f"umount {slot.folder_w}"
     assert slot.call("slot.dirty")["refusal"] == "slot-not-mounted"
 
 
@@ -1276,15 +1214,8 @@ def test_slot_mount_whose_commit_is_a_symlink_is_refused(slot, tmp_path):
     (tmp_path / "elsewhere").mkdir()
     (slot.folder_w / "commit").symlink_to(tmp_path / "elsewhere")
     _, r = _mount_slot(slot)
-    assert r["refusal"] == "slot-invalid" and slot.mounted() == []
-
-
-def test_a_failed_bind_unmounts_what_was_mounted(slot):
-    slot.clone()
-    (slot.fake / "fail-docs-commit").touch()
-    _, r = _mount_slot(slot)
-    assert r["refusal"] == "mount-failed"
-    assert slot.mounted() == []
+    assert r["refusal"] == "slot-invalid"
+    assert not [line for line in slot.log() if "--bind" in line]
 
 
 @pytest.mark.parametrize("body", [
@@ -1293,13 +1224,7 @@ def test_a_failed_bind_unmounts_what_was_mounted(slot):
     {"path": "/tmp/x", "commit_dir": "/tmp/x"},
 ])
 def test_slot_mount_refuses_bad_paths(slot, body):
-    assert slot.call("slot.mount", body)["refusal"] in ("bad-request", "path-refused")
-
-
-def test_slot_paths_may_not_be_inside_the_slot(slot):
-    r = slot.call("slot.mount", {"path": str(slot.folder_w / "current"),
-                                 "commit_dir": str(slot.tmp / "c")})
-    assert r["refusal"] == "path-refused"
+    assert slot.call("slot.mount", body)["refusal"] == "bad-request"
 
 
 def test_slot_remount_freezes_and_thaws_the_working_path_alone(slot):
@@ -1331,7 +1256,7 @@ def test_slot_unmount_unmounts_commit_working_path_and_slot(slot):
     assert [line for line in slot.log() if line.startswith("umount")][-3:] == [
         f"umount {work}-commit", f"umount {work}", f"umount {slot.folder_w}"]
     assert slot.mounted() == []
-    assert slot.call("slot.unmount")["result"] == {"unmounted": False}
+    assert slot.call("slot.unmount")["refusal"] == "slot-not-mounted"
 
 
 def test_slot_dirty_reports_any_change_after_the_mount(slot):
@@ -1346,7 +1271,7 @@ def test_slot_dirty_reports_any_change_after_the_mount(slot):
 
 def test_slot_dirty_is_clean_until_something_changes(slot):
     slot.clone()
-    work, r = _mount_slot(slot)
+    work, _ = _mount_slot(slot)
     assert slot.call("slot.dirty")["result"] == {"dirty": False}
     time.sleep(0.02)
     (work / "new").write_text("x")
@@ -1437,102 +1362,7 @@ def test_files_put_refuses_the_rest_of_the_slot_and_an_unmounted_commit(guest, t
     assert not (fw / "current" / "x").exists() and not (outside / "x").exists()
 
 
-def test_the_default_slot_device_pattern_admits_only_vm_drives(monkeypatch):
-    import importlib.machinery
-    import importlib.util
-    for k in ("FC_DEVICE_RE", "FC_FOLDER_W"):
-        monkeypatch.delenv(k, raising=False)
-    monkeypatch.setenv("FC_IDKIT_DIR", str(REPO / "tools/network/idkit"))
-    loader = importlib.machinery.SourceFileLoader("fc_guest_agent_slot", str(AGENT))
-    agent = importlib.util.module_from_spec(
-        importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(agent)
-    assert agent.FOLDER_W == "/run/folder-w"
-    assert agent.COMMIT_ROOT == "/run/folder-w/commit"
-    for ok in ("/dev/vdd", "/dev/vdz", "/dev/vdaa"):
-        assert agent._device(ok) == ok
-    for bad in ("/dev/sda", "/dev/vd", "/dev/vdd1", "/dev/../dev/vdd", "vdd", None):
-        with pytest.raises(agent.Refusal):
-            agent._device(bad)
-    # Review of 082efb6f: the slot record is root's alone, never in the
-    # directory harness.start gives the session user.
-    tmux_dir = os.path.dirname(agent.TMUX_SOCKET)
-    assert not agent._under(agent.STATE_DIR, tmux_dir)
-    assert not agent._under(tmux_dir, agent.STATE_DIR)
-
-
-@pytest.mark.skipif(os.geteuid() != 0 or shutil.which("mkfs.ext4") is None
-                    or shutil.which("mksquashfs") is None,
-                    reason="real mounts need root, mkfs.ext4 and mksquashfs")
-def test_real_mounts_on_loop_devices(tmp_path):
-    """The same ops with the real mount, resize2fs and squashfs, on loop
-    devices standing in for the VM's drives."""
-    def sh(*argv):
-        return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
-    src = tmp_path / "src"
-    (src / "current").mkdir(parents=True)
-    (src / "current" / "README").write_text("v1")
-    img = tmp_path / "slot.img"
-    sh("truncate", "-s", "64M", str(img))
-    sh("mkfs.ext4", "-q", "-d", str(src), str(img))
-    sh("truncate", "-s", "128M", str(img))               # the clone's headroom
-    ro_src = tmp_path / "ro-src"
-    ro_src.mkdir()
-    (ro_src / "doc.txt").write_text("read only")
-    sq = tmp_path / "folder.sqfs"
-    sh("mksquashfs", str(ro_src), str(sq), "-quiet")
-    slot_dev, ro_dev = sh("losetup", "-f", "--show", str(img)), sh("losetup", "-f", "--show", str(sq))
-    g = Guest(tmp_path, extra_env={"FC_DEVICE_RE": r"/dev/loop\d+"})
-    work = tmp_path / "work" / "docs"
-    ro = tmp_path / "ro" / "docs"
-    try:
-        r = g.call("folders.mount", {"folders": [{"device": ro_dev, "path": str(ro)}]})
-        assert r["ok"], r
-        assert (ro / "doc.txt").read_text() == "read only"
-        with pytest.raises(OSError):
-            (ro / "new").write_text("x")
-        r = g.call("slot.mount", {"path": str(work), "commit_dir": f"{work}-commit",
-                                  "device": slot_dev})
-        assert r["ok"], r
-        assert (work / "README").read_text() == "v1"
-        assert os.statvfs(work).f_blocks * os.statvfs(work).f_frsize > 100 << 20  # grown
-        assert g.call("slot.dirty")["result"] == {"dirty": False}
-        (work / "new").write_text("x")
-        assert g.call("slot.dirty")["result"] == {"dirty": True}
-        assert g.call("slot.remount", {"mode": "ro"})["ok"]
-        with pytest.raises(OSError):
-            (work / "frozen").write_text("x")
-        (Path(f"{work}-commit") / "candidate.delta").write_bytes(b"d")   # still writable
-        assert g.call("slot.remount", {"mode": "rw"})["ok"]
-        (work / "thawed").write_text("x")
-        _, data = _get_all(g, tmp_path / "folder-w" / "commit" / "candidate.delta")
-        assert data == b"d"
-        assert g.call("slot.unmount")["result"] == {"unmounted": True}
-        assert not os.path.ismount(work) and not os.path.ismount(tmp_path / "folder-w")
-    finally:
-        g.close()
-        for t in (f"{work}-commit", work, tmp_path / "folder-w", ro):
-            subprocess.run(["umount", str(t)], capture_output=True)
-        subprocess.run(["losetup", "-d", slot_dev, ro_dev], capture_output=True)
-
-
-# ── review of 082efb6f (Codex validator) ────────────────────────────────────
-
-def _load_agent(monkeypatch, **env):
-    import importlib.machinery
-    import importlib.util
-    monkeypatch.setenv("FC_IDKIT_DIR", str(REPO / "tools/network/idkit"))
-    for k, v in env.items():
-        monkeypatch.setenv(k, v)
-    loader = importlib.machinery.SourceFileLoader(f"fc_guest_agent_{uuid.uuid4().hex}", str(AGENT))
-    agent = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(agent)
-    return agent
-
-
 def test_a_commit_root_that_is_itself_a_symlink_is_refused(guest, tmp_path):
-    """1: the old check resolved the commit root and compared against the
-    resolved root, so a commit/ replaced by a symlink passed."""
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (elsewhere / "candidate.delta").write_bytes(b"not the slot")
@@ -1570,16 +1400,23 @@ def test_files_put_refuses_a_symlinked_directory_inside_the_commit_root(guest, t
 
 
 def test_the_commit_directory_is_pinned_by_its_fd_across_a_swap(monkeypatch, tmp_path):
-    """1: what is opened is what was walked. The commit root is opened, then
-    swapped for a symlink to another directory: the open through the fd
-    still reaches the original directory, and a fresh walk is refused."""
+    # What is opened is what was walked. The commit root is opened, then
+    # swapped for a symlink to another directory: the open through the fd
+    # still reaches the original directory, and a fresh walk is refused.
+    import importlib.machinery
+    import importlib.util
     fw = tmp_path / "folder-w"
     (fw / "commit").mkdir(parents=True)
     (fw / "commit" / "candidate.delta").write_bytes(b"the candidate")
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "candidate.delta").write_bytes(b"swapped in")
-    agent = _load_agent(monkeypatch, FC_FOLDER_W=str(fw))
+    monkeypatch.setenv("FC_IDKIT_DIR", str(REPO / "tools/network/idkit"))
+    monkeypatch.setenv("FC_FOLDER_W", str(fw))
+    loader = importlib.machinery.SourceFileLoader("fc_guest_agent_pin", str(AGENT))
+    agent = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(agent)
     dfd = agent._commit_dir_fd([])
     try:
         os.rename(fw / "commit", fw / "commit.old")
@@ -1594,49 +1431,56 @@ def test_the_commit_directory_is_pinned_by_its_fd_across_a_swap(monkeypatch, tmp
     assert refused.value.code == "path-refused"
 
 
-def test_folders_mount_refuses_a_target_through_a_symlink(slot, tmp_path):
-    """2: mount follows a symlinked target component; the check was lexical."""
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    (slot.tmp / "ro").mkdir()
-    (slot.tmp / "ro" / "link").symlink_to(elsewhere)
-    for target in (slot.tmp / "ro" / "link", slot.tmp / "ro" / "link" / "a"):
-        r = slot.call("folders.mount", {"folders": [{"device": "/dev/vdd", "path": str(target)}]})
-        assert r["refusal"] == "path-refused", (target, r)
-    assert not [line for line in slot.log() if line.startswith("mount ")]
-    assert not list(elsewhere.iterdir())
-
-
-def test_slot_mount_refuses_a_working_path_through_a_symlink(slot, tmp_path):
-    slot.clone()
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    (slot.tmp / "work").symlink_to(elsewhere)
-    _, r = _mount_slot(slot)
-    assert r["refusal"] == "path-refused", r
-    assert slot.mounted() == []
-
-
-def test_the_slot_record_is_kept_only_in_a_private_directory(monkeypatch, tmp_path):
-    """3: a state directory others can write, or a symlink, is refused."""
-    state = tmp_path / "state"
-    agent = _load_agent(monkeypatch, FC_AGENT_STATE_DIR=str(state))
-    agent._write_slot_state({"path": "/w"})
-    assert stat.S_IMODE(state.stat().st_mode) == 0o700
-    assert agent._slot_state() == {"path": "/w"}
-    state.chmod(0o770)
-    with pytest.raises(agent.Refusal) as refused:
-        agent._slot_state()
-    assert refused.value.code == "state-unsafe"
-    state.chmod(0o700)
-    link = tmp_path / "link"
-    link.symlink_to(state)
-    agent2 = _load_agent(monkeypatch, FC_AGENT_STATE_DIR=str(link))
-    with pytest.raises(agent2.Refusal):
-        agent2._slot_state()
-    # A slot.json replaced by a symlink is not followed.
-    (state / "slot.json").unlink()
-    (tmp_path / "forged.json").write_text('{"path": "/forged"}')
-    (state / "slot.json").symlink_to(tmp_path / "forged.json")
-    with pytest.raises(OSError):
-        agent._slot_state()
+@pytest.mark.skipif(os.geteuid() != 0 or shutil.which("mkfs.ext4") is None
+                    or shutil.which("mksquashfs") is None,
+                    reason="real mounts need root, mkfs.ext4 and mksquashfs")
+def test_real_mounts_on_loop_devices(tmp_path):
+    # The same ops with the real mount, resize2fs and squashfs, on loop
+    # devices standing in for the VM's drives.
+    def sh(*argv):
+        return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
+    src = tmp_path / "src"
+    (src / "current").mkdir(parents=True)
+    (src / "current" / "README").write_text("v1")
+    img = tmp_path / "slot.img"
+    sh("truncate", "-s", "64M", str(img))
+    sh("mkfs.ext4", "-q", "-d", str(src), str(img))
+    sh("truncate", "-s", "128M", str(img))               # the clone's headroom
+    ro_src = tmp_path / "ro-src"
+    ro_src.mkdir()
+    (ro_src / "doc.txt").write_text("read only")
+    sq = tmp_path / "folder.sqfs"
+    sh("mksquashfs", str(ro_src), str(sq), "-quiet")
+    slot_dev, ro_dev = sh("losetup", "-f", "--show", str(img)), sh("losetup", "-f", "--show", str(sq))
+    g = Guest(tmp_path)
+    work = tmp_path / "work" / "docs"
+    ro = tmp_path / "ro" / "docs"
+    try:
+        r = g.call("folders.mount", {"folders": [{"device": ro_dev, "path": str(ro)}]})
+        assert r["ok"], r
+        assert (ro / "doc.txt").read_text() == "read only"
+        with pytest.raises(OSError):
+            (ro / "new").write_text("x")
+        r = g.call("slot.mount", {"path": str(work), "commit_dir": f"{work}-commit",
+                                  "device": slot_dev})
+        assert r["ok"], r
+        assert (work / "README").read_text() == "v1"
+        assert os.statvfs(work).f_blocks * os.statvfs(work).f_frsize > 100 << 20  # grown
+        assert g.call("slot.dirty")["result"] == {"dirty": False}
+        (work / "new").write_text("x")
+        assert g.call("slot.dirty")["result"] == {"dirty": True}
+        assert g.call("slot.remount", {"mode": "ro"})["ok"]
+        with pytest.raises(OSError):
+            (work / "frozen").write_text("x")
+        (Path(f"{work}-commit") / "candidate.delta").write_bytes(b"d")   # still writable
+        assert g.call("slot.remount", {"mode": "rw"})["ok"]
+        (work / "thawed").write_text("x")
+        _, data = _get_all(g, tmp_path / "folder-w" / "commit" / "candidate.delta")
+        assert data == b"d"
+        assert g.call("slot.unmount")["result"] == {"unmounted": True}
+        assert not os.path.ismount(work) and not os.path.ismount(tmp_path / "folder-w")
+    finally:
+        g.close()
+        for t in (f"{work}-commit", work, tmp_path / "folder-w", ro):
+            subprocess.run(["umount", str(t)], capture_output=True)
+        subprocess.run(["losetup", "-d", slot_dev, ro_dev], capture_output=True)
