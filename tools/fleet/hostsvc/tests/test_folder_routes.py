@@ -476,11 +476,25 @@ class ZfsHost:
 
 
 class Jail:
+    """microvm.Host as the writer's copy uses it: Firecracker's slot backing
+    moves only on a PATCH that succeeds."""
+
     def __init__(self, log):
         self.log = log
+        self.backing = ("/slot", "data/fc/session/run/fcs-4/slot")
+        self.patch_failures = 0
+        self.asked: list = []
 
     def patch_drive(self, jail_id, drive_id, path_on_host, *, dataset, uid):
         self.log.append(("patch", jail_id, drive_id, path_on_host, dataset, uid))
+        if self.patch_failures:
+            self.patch_failures -= 1
+            raise vmlife.HostError("patch-drive-failed", "PATCH /drives/slot -> 400")
+        self.backing = (path_on_host, dataset)
+
+    def drive_backed_by(self, jail_id, drive_id, path_on_host, dataset):
+        self.asked.append((path_on_host, dataset))
+        return self.backing == (path_on_host, dataset)
 
 
 class Life:
@@ -581,6 +595,23 @@ def test_create_of_an_existing_copy_only_mounts_it_again(fc):
     w.create(ORG, FID, SESSION, None, "b" * 64, 0)
     assert [e[0] for e in log] == ["slot.mount"]
     assert len([c for c in life.run.calls if c[:2] == ["zfs", "clone"]]) == 1
+
+
+def test_a_create_whose_patch_failed_is_patched_when_retried_and_never_again(fc):
+    w, life, _g, log = fc
+    clone = "data/fc/session/run/fcs-4/w-docs"
+    life.fc.patch_failures = 1
+    with pytest.raises(WriterCopyError):
+        w.create(ORG, FID, SESSION, "s@m1", "b" * 64, 0)
+    assert clone in life.run.datasets and life.fc.backing[0] == "/slot"
+    assert [e[0] for e in log] == ["patch"]                    # no slot.mount on the empty slot
+    log.clear()
+    w.create(ORG, FID, SESSION, None, "b" * 64, 0)            # the retry
+    assert life.fc.asked == [("/w-docs", clone)]
+    assert [e[0] for e in log] == ["patch", "slot.mount"] and life.fc.backing == ("/w-docs", clone)
+    log.clear()
+    w.create(ORG, FID, SESSION, None, "b" * 64, 0)            # backed already: mount only
+    assert [e[0] for e in log] == ["slot.mount"]
 
 
 def test_destroy_unmounts_then_swaps_back_then_destroys(fc):

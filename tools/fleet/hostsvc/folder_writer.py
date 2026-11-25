@@ -9,7 +9,9 @@ clone of the folder version's snapshot behind the VM's writable slot drive:
   folder_bytes)>`` (sparse) of the version's snapshot, named
   ``data/fc/session/run/<vm>/w-<folder_id>``, with the version's manifest as
   the clone's ``autonomy:base`` property; its device node in the jail and
-  ``PATCH /drives/slot`` (microvm.Host.patch_drive); then the guest agent's
+  ``PATCH /drives/slot`` (microvm.Host.patch_drive), again for an existing
+  clone only when Firecracker does not report the slot backed by it
+  (microvm.Host.drive_backed_by); then the guest agent's
   ``slot.mount``: the guest grows the ext4, binds ``current/`` at the working
   path and the clone's ``commit/`` at ``<working path>-commit``. The base
   version's ``base.bundle`` and ``base.json`` are placed there with
@@ -119,18 +121,35 @@ class FirecrackerWriterCopies:
         rec = self._vm(session)
         f = self._folder(rec, org, folder_id)
         clone = self.clone_name(rec["vmid"], folder_id)
+        node = f"/w-{folder_id}"
         if not self._exists(clone):
             origin = self.volumes.dataset(org, folder_id)
             volsize = int(self.life.run(["zfs", "get", "-H", "-p", "-o", "value", "volsize",
                                          origin]).stdout.strip()) + headroom(folder_bytes)
             self.life.run(["zfs", "clone", "-o", f"volsize={volsize}",
                            "-o", f"{BASE_PROPERTY}={base or '-'}", snapshot, clone])
-            self.life.fc.patch_drive(rec["vmid"], "slot", f"/w-{folder_id}", dataset=clone,
-                                     uid=rec["uid"])
+            self._patch(rec, node, clone)
+        elif not self._backed(rec, node, clone):
+            # An earlier create made the clone and its PATCH failed: the slot
+            # is still the empty zvol. A slot already backed by the clone
+            # (which the guest may have mounted) is never PATCHed again.
+            self._patch(rec, node, clone)
         self._request(session, "slot.mount", {
             "device": vmlife.guest_device(3 + len(rec.get("folders", []))),
             "path": f["working_path"], "commit_dir": commit_path(f["working_path"])})
         return f["working_path"]
+
+    def _patch(self, rec: dict, node: str, dataset: str) -> None:
+        try:
+            self.life.fc.patch_drive(rec["vmid"], "slot", node, dataset=dataset, uid=rec["uid"])
+        except vmlife.HostError as exc:
+            raise WriterCopyError(f"slot: {exc}") from None
+
+    def _backed(self, rec: dict, node: str, dataset: str) -> bool:
+        try:
+            return self.life.fc.drive_backed_by(rec["vmid"], "slot", node, dataset)
+        except vmlife.HostError as exc:
+            raise WriterCopyError(f"slot: {exc}") from None
 
     def freeze(self, org: str, folder_id: str, session: str) -> None:
         self._request(session, "slot.remount", {"mode": "ro"})
@@ -156,8 +175,7 @@ class FirecrackerWriterCopies:
         except GuestRefused as exc:
             if exc.code != "slot-not-mounted":
                 return False
-        self.life.fc.patch_drive(rec["vmid"], "slot", "/slot", dataset=rec["disks"]["slot"],
-                                 uid=rec["uid"])
+        self._patch(rec, "/slot", rec["disks"]["slot"])
         self.life.run(vmlife.HOST + ["udevadm", "settle"])
         self.life.run(["zfs", "destroy", clone])
         return True
