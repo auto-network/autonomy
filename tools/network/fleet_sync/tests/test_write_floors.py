@@ -262,6 +262,62 @@ def test_a_write_floor_sealed_on_a_reaches_c_through_b_without_a_serving_c(tmp_p
     asyncio.run(run())
 
 
+def test_a_puller_passes_a_transaction_it_is_sent_nothing_of_by_the_write_floor(tmp_path: Path) -> None:
+    """A's first write is overwritten by its second, so nothing of the first
+    survives. B is sent the second and not a word about the first (no
+    transaction.empty: SJC-3 received 107,094 of them for 15 rows on
+    2026-11-25). B's position for A still passes both: A's write floor ends
+    the reply, once."""
+    async def run() -> None:
+        root = KeyPair.generate()
+        keys = [KeyPair.generate() for _ in range(2)]
+        paths = [tmp_path / f"m{i}.db" for i in range(2)]
+        for key, path in zip(keys, paths):
+            _prepare(path, key)
+        entries = [enroll(root, machine_pub=k.public_hex, seq=i) for i, k in enumerate(keys)]
+        _insert(paths[0], "row", "first")
+        db = GraphDB(paths[0])
+        try:
+            db.conn.execute("UPDATE sources SET title='second' WHERE id='row'")
+            db.conn.commit()
+        finally:
+            db.close()
+        a_pub = keys[0].public_hex
+        conn = sqlite3.connect(paths[0])
+        try:
+            on_a = conn.execute(
+                "SELECT t.id, t.timestamp_ns, EXISTS(SELECT 1 FROM fleet_sync_catalog c "
+                "WHERE c.transaction_ref=t.id) FROM fleet_sync_transactions t "
+                "JOIN fleet_sync_origins o ON o.id=t.origin_id WHERE o.incarnation=? "
+                "ORDER BY t.timestamp_ns", (a_pub,)).fetchall()
+        finally:
+            conn.close()
+        assert [bool(cited) for _id, _ts, cited in on_a] == [False, True], on_a
+        newest = on_a[-1][1]
+        a = _scheduler(keys[0], root, entries, paths[0])
+        await a.start()
+        b = _scheduler(keys[1], root, entries, paths[1],
+                       peers={a_pub: [f"ws://127.0.0.1:{a.port}"]})
+        await b.start()
+        try:
+            await _eventually(lambda: _title(paths[1], "row") == "second", timeout=10)
+            def b_passed_everything_a_wrote() -> bool:
+                return SQLiteFleetSyncStore(paths[1]).origin_watermarks().get(a_pub, 0) >= newest
+            await _eventually(b_passed_everything_a_wrote, timeout=10)
+            conn = sqlite3.connect(paths[1])
+            try:
+                held = conn.execute(
+                    "SELECT COUNT(*) FROM fleet_sync_transactions t JOIN fleet_sync_origins o "
+                    "ON o.id=t.origin_id WHERE o.incarnation=?", (a_pub,)).fetchone()[0]
+            finally:
+                conn.close()
+            assert held == 1, "B records the transaction it was sent rows of, and no other"
+        finally:
+            await b.stop(); await a.stop()
+
+    asyncio.run(run())
+
+
 def test_write_floor_frames_follow_every_transaction_in_a_served_stream(tmp_path: Path) -> None:
     """The adoption invariant on the wire: no machine.write_floor frame precedes any
     transaction header in one pull reply."""

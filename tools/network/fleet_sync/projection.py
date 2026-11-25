@@ -149,6 +149,34 @@ def host_address_admitted(table: str, address: tuple) -> bool:
     return table == "settings" and bool(address) and address[0] in host_set_ids()
 
 
+def host_address_ranges() -> tuple[tuple[bytes, bytes], ...]:
+    """Half-open ``[low, high)`` byte ranges of the catalog's address key
+    that together hold exactly the HOST surface: for each host-readable set,
+    the settings addresses that lead with its ``set_id``. An address is
+    ``encode_value(["settings", [set_id, revision, key, publication, role]])``
+    with a sixth item (the signer) on a signed row, and that encoding is
+    frozen, so a set's addresses share one prefix per item count."""
+    from tools.network.fleet_sync.codec import encode_value
+    ranges = []
+    for set_id in sorted(host_set_ids()):
+        lead = len(encode_value(set_id))
+        for items in (5, 6):
+            body = [set_id] + [""] * (items - 1)
+            whole = encode_value(["settings", body])
+            inner = encode_value(body)
+            # outer list header + table string, then the inner list header
+            # (tag + count) and the set_id string.
+            low = whole[: len(whole) - len(inner) + 1 + 4 + lead]
+            ranges.append((low, _prefix_end(low)))
+    return tuple(ranges)
+
+
+def _prefix_end(prefix: bytes) -> bytes:
+    """The smallest byte string greater than every string with *prefix*."""
+    trimmed = prefix.rstrip(b"\xff")
+    return trimmed[:-1] + bytes([trimmed[-1] + 1])
+
+
 def predicate_sql(projection: "Projection", table: str) -> str | None:
     """The admittance expression for *table* under a filtering projection
     (PUBLIC or HOST), or None when the table is excluded."""

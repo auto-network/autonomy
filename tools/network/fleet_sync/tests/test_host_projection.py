@@ -124,3 +124,72 @@ def test_the_server_chooses_host_from_the_fold_never_from_the_request():
     assert s._projection_for(True, "G", "host-machine") is Projection.PUBLIC   # a follow
     hosts.clear()                                     # the role revoked at the head
     assert s._projection_for(False, "G", "host-machine") is Projection.FULL
+
+
+def test_a_host_pull_walks_only_the_transactions_it_is_sent_rows_of(tmp_path: Path):
+    """SJC-3, 2026-11-25: a host's pull of an organization store was sent
+    107,094 notices of transactions it had no right to read, for 15 rows.
+    The serve's pager now lists, for a host, only transactions a winner in a
+    host-readable set still cites: the hidden ones are not walked, built or
+    named. (The host's position passes them by the write floor that ends
+    the reply.)"""
+    from tools.network.fleet_sync.projection import host_address_ranges
+    from tools.network.fleet_sync.codec import encode_value
+
+    db = GraphDB(tmp_path / "org.db")
+    try:
+        catalog = _catalog(db)
+        _seed(catalog)
+        for i in range(300):                     # what a host never sees
+            with catalog.transaction(5_000 + i, f"hidden-{i:04d}"):
+                _insert_setting(catalog.conn, identity=f"lease-{i}", set_id=LEASE_SET,
+                                key=f"k{i}", state="raw")
+        with catalog.transaction(9_000, "head-2"):
+            db.conn.execute("UPDATE settings SET payload='{\"g\":2}' WHERE id='set_head'")
+        full = catalog.next_transaction_heads_for_origin(ORIGIN, 0, None, limit=5_000)
+        host = catalog.next_transaction_heads_for_origin(
+            ORIGIN, 0, None, limit=5_000, projection=Projection.HOST)
+        assert len(full) >= 300
+        sent = []
+        for ref, _ts, txid in full:
+            items, _more = catalog.transaction_group(
+                ref, ORIGIN, txid, offset=0, limit=10_000, projection=Projection.HOST)
+            if items:
+                sent.append(txid)
+        assert [txid for _ref, _ts, txid in host] == sent
+        assert "head-2" in sent and not any(t.startswith("hidden-") for t in sent)
+        assert len(sent) < 10
+        # The ranges are the admission rule, on the bytes: signed (six-item)
+        # and unsigned addresses of each host-readable set, nothing else.
+        ranges = host_address_ranges()
+
+        def in_ranges(address):
+            blob = encode_value(["settings", list(address)])
+            return any(low <= blob < high for low, high in ranges)
+
+        for set_id in HOST_SETS:
+            assert in_ranges((set_id, 1, "k", "raw", "base"))
+            assert in_ranges((set_id, 1, "k", "raw", "base", "ab" * 32))
+            assert not in_ranges((set_id + "x", 1, "k", "raw", "base"))
+            assert not in_ranges((set_id[:-1], 1, "k", "raw", "base"))
+        assert not in_ranges((LEASE_SET, 1, "k", "raw", "base"))
+    finally:
+        db.close()
+
+
+def test_a_transaction_nothing_survives_of_is_not_walked(tmp_path: Path):
+    """Every row of ``first`` is overwritten by ``second``: no reader, member
+    or follower, is served ``first`` or told of it."""
+    db = GraphDB(tmp_path / "org.db")
+    try:
+        catalog = _catalog(db)
+        with catalog.transaction(1_000, "first"):
+            _insert_setting(catalog.conn, identity="row", set_id=LEASE_SET, key="k", state="raw")
+        with catalog.transaction(2_000, "second"):
+            db.conn.execute("UPDATE settings SET payload='{\"g\":2}' WHERE id='row'")
+        heads = catalog.next_transaction_heads_for_origin(ORIGIN, 0, None, limit=10)
+        assert [txid for _ref, _ts, txid in heads] == ["second"]
+        follow = catalog.next_follow_transaction_heads(0, None, through_ns=5_000, limit=10)
+        assert [txid for _ref, _ts, txid, _origin in follow] == ["second"]
+    finally:
+        db.close()

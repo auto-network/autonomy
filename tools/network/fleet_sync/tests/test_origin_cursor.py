@@ -54,6 +54,15 @@ def _served(server: MutationCatalog, origin: str = ORIGIN_A) -> list:
             position = (timestamp, transaction_id)
 
 
+def _record(catalog: MutationCatalog, origin: str, txid: str, stamp: int) -> None:
+    """A resolved transaction of *origin* on this store with no row applied
+    (every row of it lost to a newer winner), and the cursor walk after it."""
+    catalog.conn.execute("BEGIN IMMEDIATE")
+    catalog._ensure_transaction(origin, txid, stamp, complete=True)
+    catalog._advance_cursor(catalog._origin_id(origin))
+    catalog.conn.execute("COMMIT")
+
+
 def _write(server, conn, stamp: int, txid: str, key: str) -> None:
     with server.transaction(stamp, txid):
         _insert_source(conn, key, f"title-{key}")
@@ -146,7 +155,7 @@ def test_a_holding_quarantine_row_pins_the_cursor_until_drained(tmp_path: Path) 
         # walks the cursor to the end.
         target.conn.execute("DELETE FROM fleet_sync_quarantine")
         target.conn.commit()
-        client.record_transactions([(ORIGIN_A, "t3", 1_003)])
+        _record(client, ORIGIN_A, "t3", 1_003)
         assert client.origin_watermarks()[ORIGIN_A] == 1_003
         # An attachment deferral is the steady state and never holds.
         target.conn.execute(
@@ -156,7 +165,7 @@ def test_a_holding_quarantine_row_pins_the_cursor_until_drained(tmp_path: Path) 
              "attachment_bytes_unavailable", 1_004, 1, ORIGIN_A, "t4"),
         )
         target.conn.commit()
-        client.record_transactions([(ORIGIN_A, "t4", 1_004)])
+        _record(client, ORIGIN_A, "t4", 1_004)
         assert client.origin_watermarks()[ORIGIN_A] == 1_004
     finally:
         source.close(); target.close()

@@ -214,6 +214,13 @@ def test_follow_heads_interleave_origins_in_timestamp_order(tmp_path):
             "INSERT INTO fleet_sync_transactions(origin_id,transaction_id,timestamp_ns) VALUES(?,?,?)",
             (other, tid, ts),
         )
+    # Each with a winner that cites it: a transaction nothing survives of
+    # is not listed.
+    db.conn.execute(
+        "INSERT INTO fleet_sync_catalog(address,timestamp_ns,tombstone,transaction_ref,operation_index) "
+        "SELECT CAST('row:' || id AS BLOB), timestamp_ns, 0, id, 0 FROM fleet_sync_transactions WHERE origin_id=?",
+        (other,),
+    )
     db.conn.commit()
     heads = catalog.next_follow_transaction_heads(100, None, through_ns=300, limit=10)
     assert [(h[1], h[2], h[3][:2]) for h in heads] == [

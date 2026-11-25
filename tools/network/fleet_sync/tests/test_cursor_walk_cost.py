@@ -38,6 +38,13 @@ def _store_with_origin(tmp_path, rows: int):
         "INSERT INTO fleet_sync_transactions(origin_id,transaction_id,timestamp_ns,complete) VALUES(?,?,?,1)",
         ((origin_id, f"local:{i:032x}", BASE + i * 1000) for i in range(rows)),
     )
+    # One winner per transaction, as a store that applied them holds: the
+    # serve's pager lists only transactions a winner still cites.
+    conn.execute(
+        "INSERT INTO fleet_sync_catalog(address,timestamp_ns,tombstone,transaction_ref,operation_index) "
+        "SELECT CAST('walk:' || id AS BLOB), timestamp_ns, 0, id, 0 FROM fleet_sync_transactions WHERE origin_id=?",
+        (origin_id,),
+    )
     conn.commit()
     return db, catalog, origin_id
 

@@ -360,6 +360,7 @@ async def test_server_rebuilds_retired_frames_from_its_rows(
         lambda: {"personal": personal, "alpha": alpha},
     )
     server_pub = fleet.server_machine.public_hex
+    frames_of_last_pull: list = []
 
     async def pull(watermarks):
         request = encode_pull_request(
@@ -368,22 +369,22 @@ async def test_server_rebuilds_retired_frames_from_its_rows(
         )
         stream = await server.scheduler._handle("tok", request, fleet.client_machine.public_hex)
         frames = [f async for f in stream]
+        frames_of_last_pull[:] = frames
         controls = [json.loads(f) for f in frames if f[:1] in ("{", b"{")]
         served = [decode_transaction_header(f) for f in frames if f.startswith(_TRANSACTION_MAGIC)]
         ops = [decode_operation_frame(f)[1] for f in frames if f.startswith(_OPERATION_MAGIC)]
         return controls, served, ops
 
     # Puller knows nothing of this origin: served everything, in order.
-    # tx-a0 survives nowhere (overwritten by tx-a3) and is named as empty
-    # with its timestamp so the puller's watermark still passes it;
-    # tx-a1's frame is rebuilt from the catalog row and the live row.
+    # tx-a0 survives nowhere (overwritten by tx-a3): nothing is sent about
+    # it, not even its name. tx-a1's frame is rebuilt from the catalog row
+    # and the live row.
     controls, served, ops = await pull({"ee" * 32: 5})
     assert [h[1] for h in served] == ["tx-a1", "tx-a2", "tx-a3"]
     assert [h[2] for h in served] == [1, 1, 1]
-    empties = [c for c in controls if c.get("kind") == "transaction.empty"]
-    assert [(c["origin"], c["transaction_id"], c["timestamp_ns"]) for c in empties] == [
-        (server_pub, "tx-a0", 1_000)
-    ]
+    assert not any(c.get("kind") == "transaction.empty" for c in controls)
+    assert b"tx-a0" not in b"".join(
+        f if isinstance(f, bytes) else f.encode() for f in frames_of_last_pull)
     assert not any(c.get("kind") == "retired" for c in controls)
     rebuilt = ops[0]
     assert rebuilt.table == "sources" and rebuilt.timestamp_ns == 2_000

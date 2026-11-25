@@ -39,6 +39,7 @@ from .projection import (
     Projection,
     SATELLITE_TABLES,
     host_address_admitted,
+    host_address_ranges,
     settings_row_is_public,
     source_row_is_public,
 )
@@ -2119,7 +2120,7 @@ class MutationCatalog:
     def origin_watermarks(self) -> dict[str, int]:
         """``{origin incarnation: cursor timestamp_ns}``: for every origin
         with a cursor, the position through which every recorded transaction
-        of that origin is RESOLVED (applied in full, or recorded empty, with no
+        of that origin is RESOLVED (applied in full, with no
         undrained quarantine row holding it). W[origin] as a contiguous
         prefix, never a MAX (graph://d9153c5a-76e O-G).
 
@@ -2439,11 +2440,19 @@ class MutationCatalog:
         *,
         limit: int = 200,
         through_ns: int | None = None,
+        projection: Projection = Projection.FULL,
     ) -> list[tuple[int, int, str]]:
         """Up to *limit* ``(ref, timestamp_ns, transaction_id)`` of
         *incarnation* after the position and, when *through_ns* is given,
         at or below it, in (timestamp_ns, transaction_id) order, without
-        building any items."""
+        building any items.
+
+        Only transactions with something to send under *projection*
+        (_sendable_sql): one whose every row was overwritten later, or whose
+        rows the projection hides, is never walked, built or named to the
+        reader. The reader's position passes it by the write floor that ends
+        the reply (write_floors.py), once, not once per transaction."""
+        sendable, sendable_params = self._sendable_sql(projection)
         if after_transaction_id is None:
             where = "t.timestamp_ns>?"
             params: tuple = (incarnation, int(after_timestamp_ns))
@@ -2458,18 +2467,48 @@ class MutationCatalog:
             # so a puller's cursor never crosses a gap it cannot see.
             where += " AND t.timestamp_ns<=?"
             params = (*params, int(through_ns))
-        params = (*params, int(limit))
+        params = (*params, *sendable_params, int(limit))
         return [
             (int(r[0]), int(r[1]), str(r[2]))
             for r in self.conn.execute(
                 "SELECT t.id,t.timestamp_ns,t.transaction_id "
                 "FROM fleet_sync_transactions t "
                 "JOIN fleet_sync_origins o ON o.id=t.origin_id "
-                f"WHERE o.incarnation=? AND {where} "
+                f"WHERE o.incarnation=? AND {where} AND {sendable} "
                 "ORDER BY t.timestamp_ns, t.transaction_id LIMIT ?",
                 params,
             ).fetchall()
         ]
+
+    def _sendable_sql(self, projection: Projection) -> tuple[str, tuple]:
+        """A predicate over ``fleet_sync_transactions t`` joined to its origin
+        ``o``, and its parameters:
+        whether transaction_group can build anything for the transaction
+        under *projection*. A winner still cites it (for a host, a winner in
+        a host-readable set: an index range per set over the catalog's
+        address key, never a row read), or a row of it is parked with its
+        frame. Under PUBLIC it is the FULL rule: which rows are public is a
+        property of the live rows, decided when the group is built."""
+        cited = "c.transaction_ref=t.id"
+        params: tuple = ()
+        if projection is Projection.HOST:
+            ranges = host_address_ranges()
+            if ranges:
+                cited += " AND (" + " OR ".join(
+                    "(c.address>=? AND c.address<?)" for _ in ranges
+                ) + ")"
+                params = tuple(bound for pair in ranges for bound in pair)
+            else:
+                cited += " AND 0"
+        sql = f"(EXISTS(SELECT 1 FROM fleet_sync_catalog c WHERE {cited})"
+        if self._table_exists(self.conn, "fleet_sync_quarantine"):
+            ensure_quarantine_table(self.conn)   # older tables lack the frame columns
+            sql += (
+                " OR (o.incarnation, t.transaction_id) IN (SELECT q.origin, "
+                "q.transaction_id FROM fleet_sync_quarantine q "
+                "WHERE q.frame IS NOT NULL AND q.operation_index IS NOT NULL)"
+            )
+        return sql + ")", params
 
     def next_transaction_after_ref(
         self, after_transaction_ref: int = 0,
@@ -2657,35 +2696,6 @@ class MutationCatalog:
             )
         }
 
-    def record_transactions(
-        self, entries: Sequence[tuple[str, str, int]]
-    ) -> int:
-        """Record transactions served with no surviving rows, so this
-        machine's watermark for their origin advances past them. One
-        commit; a transaction already known is left alone."""
-        if not entries:
-            return 0
-        if self._context is not None or self.conn.in_transaction:
-            raise WatermarkError("cannot record transactions inside another transaction")
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
-            ensure_origin_cursor_schema(self.conn)
-            touched: set[int] = set()
-            for origin, transaction_id, timestamp_ns in entries:
-                self._ensure_transaction(
-                    str(origin), str(transaction_id), int(timestamp_ns), complete=True,
-                )
-                origin_id = self._origin_id(str(origin))
-                if origin_id is not None:
-                    touched.add(origin_id)
-            for origin_id in touched:
-                self._advance_cursor(origin_id)
-            self.conn.execute("COMMIT")
-        except BaseException:
-            self.conn.execute("ROLLBACK")
-            raise
-        return len(entries)
-
     def implied_ack_ref(self, watermarks: dict[str, int]) -> int:
         """The journal position a per-origin watermark map proves consumed:
         the largest local transaction id such that every transaction at or
@@ -2752,14 +2762,15 @@ class MutationCatalog:
         else:
             where = "(t.timestamp_ns, t.transaction_id) > (?, ?)"
             params = (int(after_timestamp_ns), after_transaction_id)
-        params = (*params, int(through_ns), int(limit))
+        sendable, sendable_params = self._sendable_sql(Projection.PUBLIC)
+        params = (*params, int(through_ns), *sendable_params, int(limit))
         return [
             (int(r[0]), int(r[1]), str(r[2]), str(r[3]))
             for r in self.conn.execute(
                 "SELECT t.id,t.timestamp_ns,t.transaction_id,o.incarnation "
                 "FROM fleet_sync_transactions t "
                 "JOIN fleet_sync_origins o ON o.id=t.origin_id "
-                f"WHERE {where} AND t.timestamp_ns<=? "
+                f"WHERE {where} AND t.timestamp_ns<=? AND {sendable} "
                 "ORDER BY t.timestamp_ns, t.transaction_id LIMIT ?",
                 params,
             ).fetchall()

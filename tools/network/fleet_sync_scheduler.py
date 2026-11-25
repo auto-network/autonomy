@@ -1549,11 +1549,11 @@ class _ServeSession:
 
     def next_transaction_heads_for_origin(self, incarnation, after_timestamp_ns,
                                           after_transaction_id=None, *, limit=200,
-                                          through_ns=None):
+                                          through_ns=None, projection=Projection.FULL):
         _conn, catalog = self._bound()
         return catalog.next_transaction_heads_for_origin(
             incarnation, after_timestamp_ns, after_transaction_id, limit=limit,
-            through_ns=through_ns,
+            through_ns=through_ns, projection=projection,
         )
 
     def next_follow_transaction_heads(self, after_timestamp_ns, after_transaction_id,
@@ -1988,12 +1988,12 @@ class SQLiteFleetSyncStore:
 
     def next_transaction_heads_for_origin(self, incarnation, after_timestamp_ns,
                                           after_transaction_id=None, *, limit=200,
-                                          through_ns=None):
+                                          through_ns=None, projection=Projection.FULL):
         conn, catalog = self._open()
         try:
             return catalog.next_transaction_heads_for_origin(
                 incarnation, after_timestamp_ns, after_transaction_id, limit=limit,
-                through_ns=through_ns,
+                through_ns=through_ns, projection=projection,
             )
         finally:
             conn.close()
@@ -2113,15 +2113,6 @@ class SQLiteFleetSyncStore:
             with contextlib.suppress(Exception):
                 conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
             return results
-        finally:
-            conn.close()
-
-    def record_transactions(self, entries) -> int:
-        """Record transactions the server reported empty (nothing of them
-        survives there), so our watermark for their origin moves past."""
-        conn, catalog = self._open()
-        try:
-            return catalog.record_transactions(list(entries))
         finally:
             conn.close()
 
@@ -2638,8 +2629,12 @@ class _OriginPager:
     short-lived store connection, as the legacy pager does."""
 
     def __init__(self, store, watermarks, exclude_origin: str | None,
-                 skip_origins: Sequence[str] = (), bounds: Mapping[str, int] | None = None):
+                 skip_origins: Sequence[str] = (), bounds: Mapping[str, int] | None = None,
+                 projection: "Projection" = None):
         self.store = store
+        # Only transactions with something to send under the reader's
+        # projection are walked (catalog._sendable_sql).
+        self.projection = Projection.FULL if projection is None else projection
         self.watermarks = dict(watermarks)
         # The server's own cursor per origin, read once before the first
         # page: nothing about an origin is served past it (auto-mmwgu,
@@ -2678,7 +2673,7 @@ class _OriginPager:
             through_ns = None if self.bounds is None else int(self.bounds.get(origin, -1))
             self._buffer = self.store.next_transaction_heads_for_origin(
                 origin, timestamp, transaction_id, limit=SERVE_PAGE_TRANSACTIONS,
-                through_ns=through_ns,
+                through_ns=through_ns, projection=self.projection,
             )
             if not self._buffer:
                 self._index += 1
@@ -3718,7 +3713,8 @@ class FleetSyncScheduler:
                         _FollowPager(session, follow_cursor, follow_frontier, bounds=serve_snapshot[0])
                     )
                 else:
-                    pager = _OriginPager(session, origin_watermarks, None, bounds=serve_snapshot[0])
+                    pager = _OriginPager(session, origin_watermarks, None,
+                                         bounds=serve_snapshot[0], projection=projection)
                 slowest_phase = ("", 0.0, "")
                 while True:
                     authorize(peer_pub)
@@ -3739,7 +3735,6 @@ class FleetSyncScheduler:
                     cursor = max(cursor, ref)
                     stats["transactions"] += 1
                     origin_key, transaction_id, timestamp_ns = header
-                    served_any = False
                     offset = 0
                     more = True
                     group_index = 0
@@ -3771,7 +3766,6 @@ class FleetSyncScheduler:
                             offset += group_limit
                             if not items:
                                 continue
-                            served_any = True
                             operation_count = len(items)
                             # Origin, transaction id and the group's
                             # operation count travel once in a header frame.
@@ -3795,21 +3789,11 @@ class FleetSyncScheduler:
                                 stats["mutation_frames"] += 1
                                 stats["bytes_sent"] += len(encoded)
                                 yield encoded
-                    if not served_any:
-                        # Nothing of this transaction survives here (every
-                        # row it wrote was overwritten later). The puller
-                        # still needs to advance its watermark past it, so
-                        # it is named with its timestamp. Outside the
-                        # digest and count, like the other control frames.
-                        empty = canonical_json({
-                            "v": protocol_version,
-                            "kind": "transaction.empty",
-                            "origin": origin_key,
-                            "transaction_id": transaction_id,
-                            "timestamp_ns": int(timestamp_ns),
-                        })
-                        stats["bytes_sent"] += len(empty)
-                        yield empty
+                    # A transaction that yields nothing (the rare cited row
+                    # this store cannot resolve) is not named to the reader:
+                    # a reader is sent rows, and the position this reply
+                    # reached travels once, in the write floors and the
+                    # summary that end it.
                 authorize(peer_pub)
                 if served_bootstrap:
                     newest = await asyncio.to_thread(
@@ -5267,7 +5251,6 @@ class FleetSyncScheduler:
         # handler itself crashed, masking the real error (SJC-2, 2026-09-07).
         batch: list[list[AuthoredMutation]] = []
         batch_bytes = 0
-        empty_transactions: list[tuple[str, str, int]] = []
         flush_batch = None
         #: The candidate that actually connected -- the tier-used readout.
         connected_address: str | None = None
@@ -5499,25 +5482,10 @@ class FleetSyncScheduler:
             # on one connection (auto-t43kz); see SQLiteFleetSyncStore.apply_many.
             async def flush_batch() -> None:
                 nonlocal peer_watermark, transactions, batch, batch_bytes
-                nonlocal empty_transactions
-                # Row groups FIRST, then the empties that follow them in
-                # origin order. The old order committed the empties first,
-                # so a crash between the two commits left the watermark past
-                # rows never applied (graph://54f996b5-b57 section 2). With
-                # the cursor the order no longer decides correctness -- an
-                # empty cannot pass an unresolved row group -- but it keeps
-                # the common path from ever holding a cursor on an empty.
                 groups, batch, batch_bytes = batch, [], 0
                 results = (
                     await asyncio.to_thread(store.apply_many, groups) if groups else []
                 )
-                if empty_transactions:
-                    empties, empty_transactions = empty_transactions, []
-                    await asyncio.to_thread(store.record_transactions, empties)
-                    transactions += len(empties)
-                    peer_watermark = max(
-                        peer_watermark or 0, max(ts for _o, _t, ts in empties)
-                    )
                 if not groups:
                     return
                 applied = 0
@@ -5709,26 +5677,16 @@ class FleetSyncScheduler:
                         # They are outside the summary digest and count.
                         continue
                     if kind == "transaction.empty":
-                        # A transaction of which nothing survives on the
-                        # server; recorded so our watermark for its origin
-                        # advances past it. Outside the digest.
+                        # Sent by a server older than 2026-11-25, once per
+                        # transaction it had nothing to send for. Nothing is
+                        # recorded: this side's position for an origin moves
+                        # by the rows it applies and the write floor that
+                        # ends the reply. Remove once no such server remains.
                         if pending:
                             validate_pending()
                             await apply_pending(pending, complete=pending_complete)
                             pending = []
                         transaction_group = None
-                        try:
-                            empty_transactions.append((
-                                str(control["origin"]),
-                                str(control["transaction_id"]),
-                                int(control["timestamp_ns"]),
-                            ))
-                        except (KeyError, TypeError, ValueError) as exc:
-                            raise FleetSyncProtocolError(
-                                "malformed empty-transaction frame"
-                            ) from exc
-                        if len(empty_transactions) >= APPLY_BATCH_TRANSACTIONS:
-                            await flush_batch()
                         continue
                     if kind == SWEEP_END_KIND:
                         # The live keyspace is exhausted. NOT bootstrap
