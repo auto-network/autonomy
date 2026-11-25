@@ -352,9 +352,12 @@ def _machines(org: str, scheduler=None) -> List[Tuple[str, Any, Tuple[str, ...],
     me = scheduler.authenticator.machine_pub
     out: Dict[str, Tuple[str, Any, Tuple[str, ...], Any]] = {}
     try:
-        active = resolve(scheduler._roster_snapshot,
-                         anchor_root_pub=scheduler.config.personal_root_pub)
-        addresses = scheduler.config.peer_addresses()
+        if scheduler.config.personal_root_pub is None:
+            active, addresses = {}, {}      # an org-only scheduler: no personal fleet
+        else:
+            active = resolve(scheduler._roster_snapshot,
+                             anchor_root_pub=scheduler.config.personal_root_pub)
+            addresses = scheduler.config.peer_addresses()
     except Exception:
         logger.warning("fleet transfer: personal peers unreadable", exc_info=True)
         active, addresses = {}, {}

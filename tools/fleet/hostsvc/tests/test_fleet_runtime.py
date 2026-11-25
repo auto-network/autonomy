@@ -87,7 +87,9 @@ def test_the_runtime_config_has_no_personal_scope_and_no_listener(host):
     fleet.ensure_store(genesis)
     serving.arm(serving.served[genesis])
     config = fleet.config()
-    assert config.personal_db_path is None and config.direct_listener is False
+    assert (config.personal_root_pub, config.machine_key, config.roster_entries,
+            config.peer_addresses, config.personal_db_path) == (None,) * 5
+    assert config.direct_listener is False and config.serves_org_pulls is False
     assert set(config.org_channels()) == {genesis}
     assert config.org_channels()[genesis].org == genesis
     from tools.network.fleet_sync_scheduler import FleetSyncScheduler
@@ -246,26 +248,6 @@ def test_another_host_is_never_an_org_sync_peer(two_hosts, tmp_path, monkeypatch
     assert set(scheduler._org_host_locators[genesis]) == {"bb" * 32}
 
 
-def test_a_restarted_host_still_writes_to_the_stores_it_activated(host, tmp_path):
-    """SJC-3, second run: a store is activated under the writer identity of
-    the process that first synced it (fleet_sync_state.origin_incarnation),
-    and a restarted service with a new key was refused on every pull
-    ('fleet-sync writer identity does not match activated catalog'). The sync
-    key comes from the host's persistent identity, so it is the same after a
-    restart."""
-    from tools.fleet.hostsvc import identity
-    from tools.network.fleet_sync_scheduler import FleetSyncScheduler
-
-    fleet, serving, genesis = host
-    fleet.ensure_store(genesis)
-    serving.arm(serving.served[genesis])
-    FleetSyncScheduler(fleet.config())._store_for(genesis)       # activates
-    reloaded = identity.ensure(str(tmp_path / "host" / "identity"))  # the restart
-    again = fleet_runtime.HostFleetRuntime(serving, reloaded, orgs_dir=str(fleet.orgs_dir))
-    assert again.config().machine_key.public_hex == fleet.config().machine_key.public_hex
-    FleetSyncScheduler(again.config())._store_for(genesis)       # no IntegrityError
-
-
 def test_each_organizations_store_has_its_own_writer_identity_across_restarts(tmp_path,
                                                                               monkeypatch):
     """graph://d8214670-eb6 T2, R-UNLINK (Q4: 0 keys shared): a host's
@@ -305,9 +287,21 @@ def test_each_organizations_store_has_its_own_writer_identity_across_restarts(tm
     writers = {g: writer(g) for g in orgs}
     assert writers == {g: host_id.serving(g).public_hex for g in orgs}
     assert len(set(writers.values())) == 2
-    assert host_id.machine_key().public_hex not in writers.values()
-    started(identity.ensure(str(tmp_path / "identity")))   # the restart: no IntegrityError
+    restarted = started(identity.ensure(str(tmp_path / "identity")))   # no IntegrityError
     assert {g: writer(g) for g in orgs} == writers
+    # ...and the restarted scheduler writes: each store's machine write floor
+    # is signed by that organization's serving key.
+    from tools.network.fleet_sync.write_floors import machine_write_floor_records
+
+    FleetSyncScheduler(restarted.config())._seal_write_floors(set())
+    for genesis in orgs:
+        db = sqlite3.connect(fleet.store_path(genesis))
+        try:
+            floors = machine_write_floor_records(db)
+        finally:
+            db.close()
+        assert set(floors) == {writers[genesis]}
+        assert floors[writers[genesis]]["signer"] == host_id.serving(genesis).public_hex
 
 
 def test_folder_transfer_finds_the_relay_member_on_the_loop_without_blocking(
@@ -362,3 +356,114 @@ def test_folder_transfer_finds_the_relay_member_on_the_loop_without_blocking(
         assert len(reads) == 1                       # answered from the cache
 
     asyncio.run(scenario())
+
+
+# ---- the org-only scheduler (graph://d8214670-eb6 Q3) ----------------------
+
+
+def test_an_org_only_config_names_no_personal_identity():
+    """personal_root_pub None is org-only, and then the rest of the personal
+    identity must be absent, each org scope needs its writer key, and there is
+    no listener."""
+    from tools.network.fleet_sync_scheduler import FleetSyncRuntimeConfig, FleetSyncScheduler
+    from tools.network.idkit import KeyPair
+
+    writer = lambda scope: KeyPair.generate()  # noqa: E731
+    FleetSyncScheduler(FleetSyncRuntimeConfig(scope_writer_key=writer, direct_listener=False))
+    for bad in ({"machine_key": KeyPair.generate()}, {"roster_entries": lambda: ()},
+                {"peer_addresses": lambda: {}}, {"personal_db_path": Path("/x.db")},
+                {"scope_writer_key": None}, {"direct_listener": True}):
+        kwargs = {"scope_writer_key": writer, "direct_listener": False, **bad}
+        with pytest.raises(ValueError):
+            FleetSyncScheduler(FleetSyncRuntimeConfig(**kwargs))
+
+
+def test_an_org_only_scheduler_refuses_every_personal_hello(host):
+    from tools.network.fleet_sync_channel import FleetHandshakeRefused
+    from tools.network.fleet_sync_scheduler import FleetSyncScheduler
+
+    fleet, _serving, _genesis = host
+    scheduler = FleetSyncScheduler(fleet.config())
+    assert scheduler.authenticator.machine_pub is None
+    with pytest.raises(FleetHandshakeRefused):
+        scheduler.authenticator.accept_client(b"{}", session="s")
+    with pytest.raises(FleetHandshakeRefused):
+        scheduler.authenticator.authorize("ab" * 32)
+
+
+def test_an_org_only_scheduler_starts_and_pulls_its_org_scope(host, organization, monkeypatch):  # noqa: F811
+    """It starts with no roster (no roster task), and its round pulls the
+    organization scope from the member the relay lists, through the relay
+    delegate, under that organization's channel."""
+    import dataclasses
+
+    from tools.network.fleet_sync_scheduler import FleetSyncScheduler
+
+    fleet, serving, genesis = host
+    _registry, _g, home_id, _host_id, _tmp = organization
+    serving.arm(serving.served[genesis])
+    fleet.ensure_store(genesis)
+    member = home_id.persona(genesis).public_hex
+    pulled = asyncio.Event()
+    calls = []
+
+    async def relay_pull(**kwargs):
+        calls.append(kwargs)
+        pulled.set()
+        raise RuntimeError("stop here: the pull was attempted")
+
+    config = dataclasses.replace(
+        fleet.config(), relay_pull=relay_pull, poll_interval=0.1,
+        org_relay_slots=lambda: {genesis: [{"persona_pub": member, "machine": "ab" * 32}]})
+
+    async def scenario():
+        scheduler = FleetSyncScheduler(config)
+        await scheduler.start()
+        try:
+            assert scheduler.running and scheduler._roster_task is None
+            await asyncio.wait_for(pulled.wait(), 10)
+        finally:
+            await scheduler.stop()
+
+    asyncio.run(scenario())
+    assert calls[0]["peer_machine_pub"] == "ab" * 32
+    assert calls[0]["scope"] == genesis and calls[0]["org"] == genesis
+    assert calls[0]["slot"] == (member, "ab" * 32)
+
+
+def test_the_host_refuses_an_org_sync_pull_and_answers_a_fountain_ask(host, organization,
+                                                                       tmp_path):  # noqa: F811
+    """auto-80b38: a member that pulled a host's store adopted the positions of
+    rows the host may not hold and never received them. The host refuses every
+    sync pull (auto-xaegu, graph://d8214670-eb6 Q7) and still answers
+    fountain.* as a holder."""
+    from tools.network.fleet_sync_scheduler import (
+        FleetSyncProtocolError, FleetSyncScheduler, canonical_json, encode_pull_request,
+    )
+
+    fleet, serving, genesis = host
+    _registry, _g, home_id, _host_id, _tmp = organization
+    serving.arm(serving.served[genesis])
+    fleet.ensure_store(genesis)
+    member = home_id.serving(genesis).public_hex
+    scheduler = FleetSyncScheduler(fleet.config())
+    held = tmp_path / "held.bin"
+    held.write_bytes(b"x" * 1024)
+    fleet_transfer.transfer = fleet_transfer.FleetTransfer(root=str(tmp_path / "objects"))
+
+    async def answer(org, query, peer):
+        return str(held)
+
+    fleet_transfer.transfer.set_answer(answer)
+
+    async def scenario():
+        pull = encode_pull_request("00" * 32, compat="11" * 32, scope=genesis, bootstrap=True)
+        with pytest.raises(FleetSyncProtocolError, match="serves no sync pulls"):
+            await scheduler._handle("t", pull, member, admitted_org=genesis,
+                                    authorize=lambda pub: None)
+        ask = canonical_json({"v": 1, "op": "fountain.ask", "query": {"folder": "f"}})
+        return json.loads(await scheduler._handle("t", ask, member, admitted_org=genesis,
+                                                  authorize=lambda pub: None))
+
+    reply = asyncio.run(scenario())
+    assert reply["ok"] is True and reply["object"]

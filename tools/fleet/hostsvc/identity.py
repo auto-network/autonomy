@@ -14,11 +14,6 @@ derives, by the standard derivations every member's keys use:
 * its serving key, ``derive_serving_machine_key(seed, G, machine_id)``: the
   key it presents to the relay when it serves that organization.
 
-And, for no organization, its fleet-sync machine key
-``derive_machine_key(seed, machine_id)``: the writer identity its fleet
-stores are activated under (fleet_runtime), which must be the same at every
-start.
-
 Both carry G, so two organizations, or the relay, cannot link one host's keys
 (T2, R-UNLINK). Nothing derived is stored: it is derived again when needed.
 An existing seed is never replaced: a new seed would be a different host.
@@ -35,8 +30,7 @@ from dataclasses import dataclass
 
 from tools.network.idkit.keys import KeyPair
 from tools.network.idkit.persona import (
-    PERSONA_SEED_LEN, derive_machine_key, derive_persona, derive_serving_machine_key,
-    mint_machine_id,
+    PERSONA_SEED_LEN, derive_persona, derive_serving_machine_key, mint_machine_id,
 )
 
 #: Inside the host service's state directory, which run-container mounts
@@ -118,12 +112,6 @@ class HostIdentity:
     def serving(self, genesis_id: str) -> KeyPair:
         """The host's serving key in organization *genesis_id*."""
         return derive_serving_machine_key(self._seed, _genesis(genesis_id), self.machine_id)
-
-    def machine_key(self) -> KeyPair:
-        """The host's fleet-sync machine key, the standard per-machine
-        derivation from its seed and machine id: the same at every start, so
-        a fleet store activated under it stays writable after a restart."""
-        return derive_machine_key(self._seed, self.machine_id)
 
     def for_org(self, genesis_id: str) -> OrgIdentity:
         return OrgIdentity(org=_genesis(genesis_id),

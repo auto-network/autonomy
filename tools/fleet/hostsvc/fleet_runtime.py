@@ -10,8 +10,10 @@ runtime instead of a personal one:
   folder service makes (``read_set``, ``keep.org_folders``) resolve to these
   files unchanged. The scope is named by the organization's genesis id
   (auto-j1n2k: a member serves a pull named by the admitted organization's
-  genesis id). No personal database, root or roster: the scheduler's
-  ``personal_db_path`` is None;
+  genesis id). The scheduler is org-only (``personal_root_pub`` None): no
+  personal root, roster, machine key or database (graph://d8214670-eb6 Q3),
+  every personal hello refused, each organization's store written under its
+  serving key (``scope_writer_key``);
 * **authenticator**: each organization's hello is the Host-role persona's,
   armed by org_serving (``runtime.channels``, from the host's own ledger);
 * **scheduler holder**: this object (``.scheduler``), which
@@ -199,28 +201,21 @@ class HostFleetRuntime:
 
     def config(self):
         from tools.network.fleet_relay_carrier import relay_pull_delegate
-        from tools.network.fleet_roster import enroll
         from tools.network.fleet_sync_scheduler import FleetSyncRuntimeConfig
 
-        # The scheduler's own key, from the host's persistent identity. It
-        # writes no organization store (each is written under that
-        # organization's serving key: writer_key) and every pull is
-        # authenticated by the organization's hello, so it crosses to no
-        # organization.
-        key = self.identity.machine_key()
-        # No personal root or fleet: the personal roster is this key alone,
-        # enrolled under itself, so the personal authenticator admits no other
-        # machine and every personal hello from a peer is refused.
-        own = enroll(key, machine_pub=key.public_hex)
         return FleetSyncRuntimeConfig(
-            machine_key=key,
-            personal_root_pub=key.public_hex,
-            roster_entries=lambda: (own,),
-            peer_addresses=lambda: {},
-            personal_db_path=None,
+            # Org-only: no personal root, no member credential, no roster
+            # entry (graph://d8214670-eb6 Q3), so no machine key, root, roster,
+            # peers or personal database. Each organization scope is written
+            # under its own serving key (scope_writer_key) and pulled through
+            # its org channel.
             # No listener or port (auto-yhsbs.3): members reach the host only
             # through its connectors' fleet-directed-stream/1 offers.
             direct_listener=False,
+            # Members never pull from a host: it refuses every sync pull and
+            # answers fountain.* as a holder (auto-80b38, auto-xaegu,
+            # graph://d8214670-eb6 Q7).
+            serves_org_pulls=False,
             relay_pull=relay_pull_delegate(self.control),
             sync_scopes=self.sync_scopes,
             org_channels=self.org_channels,
@@ -280,20 +275,17 @@ def _org_folders(orgs: list[str]) -> set[tuple[str, str]]:
 
 
 class _Suspensions:
-    """§8.1.2: suspensions start empty. A host has no machine Settings store,
-    so a suspension the folder service records lasts until restart."""
+    """§8.1.2: suspensions empty. A host keeps every folder and has no
+    machine Settings store: none is read, and none is recorded."""
 
-    def __init__(self):
-        self._memory: dict[tuple[str, str], dict] = {}
-
-    def read(self, org: str, folder_id: str) -> dict | None:
-        return self._memory.get((org, folder_id))
+    def read(self, org: str, folder_id: str) -> None:
+        return None
 
     def write(self, org: str, folder_id: str, payload: dict) -> None:
-        self._memory[(org, folder_id)] = payload
+        pass
 
     def clear(self, org: str, folder_id: str) -> None:
-        self._memory.pop((org, folder_id), None)
+        pass
 
 
 class _Disabled:

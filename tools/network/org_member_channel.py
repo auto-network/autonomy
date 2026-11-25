@@ -249,7 +249,10 @@ class _NoPersonalHello:
     """The personal-roster authenticator of a process that holds no
     personal fleet runtime: every personal hello is refused. The
     organization hello goes to the org channel (serve_fleet_transport routes
-    by the hello's ``org``), never here."""
+    by the hello's ``org``), never here. It has no machine key of its own
+    (an org-only fleet sync scheduler: no personal root)."""
+
+    machine_pub = None
 
     def accept_client(self, raw, *, session):
         from tools.network.fleet_sync_channel import FleetHandshakeRefused

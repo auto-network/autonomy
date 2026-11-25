@@ -357,14 +357,19 @@ class FleetSyncRuntimeConfig:
     WebSocket candidates. The peer never supplies a local database path.
     """
 
-    machine_key: KeyPair
-    personal_root_pub: str
-    roster_entries: Callable[[], Iterable[RosterEntry]]
-    peer_addresses: Callable[[], Mapping[str, Sequence[str]]]
-    #: None: this machine has no personal database and so no personal scope
-    #: (a host service: it syncs only its organizations' scopes, through
-    #: their org channels; graph://e76eed17-f80 §8.1.1).
-    personal_db_path: Path | None
+    #: The personal identity: machine key, root, roster, peers and database.
+    #: A dashboard always has one. With personal_root_pub None the scheduler
+    #: is ORG-ONLY (a host service: "no personal root, no member credential,
+    #: no roster entry", graph://d8214670-eb6 Q3): no personal scope, every
+    #: personal hello refused, each organization scope written under its own
+    #: scope_writer_key and pulled through its org channel. An org-only
+    #: config names none of the other four and sets scope_writer_key and
+    #: direct_listener=False.
+    machine_key: KeyPair | None = None
+    personal_root_pub: str | None = None
+    roster_entries: Callable[[], Iterable[RosterEntry]] | None = None
+    peer_addresses: Callable[[], Mapping[str, Sequence[str]]] | None = None
+    personal_db_path: Path | None = None
     roster_machine_pub: str | None = None
     delegation_cert: DelegationCert | None = None
     require_delegation: bool = False
@@ -377,6 +382,12 @@ class FleetSyncRuntimeConfig:
     #: gives each organization its own serving key, so no key is shared
     #: between its organizations (graph://d8214670-eb6 T2, R-UNLINK).
     scope_writer_key: "Callable[[str], KeyPair | None] | None" = None
+    #: False: this machine refuses every sync pull (sweep and delta) and still
+    #: answers fountain.* asks as a holder. The host service sets it: a member
+    #: that pulls a host's store adopts the positions of rows the host may
+    #: not hold and then never receives them (auto-80b38; auto-xaegu:
+    #: organization sync never pulls from a host; graph://d8214670-eb6 Q7).
+    serves_org_pulls: bool = True
     #: False: no direct listener is started; peers reach this machine only
     #: through its connectors' fleet-directed-stream/1 offers. The host
     #: service sets it: it binds no listener or port (auto-yhsbs.3).
@@ -2746,14 +2757,29 @@ class FleetSyncScheduler:
     def __init__(self, config: FleetSyncRuntimeConfig):
         self.config = config
         self._roster_snapshot: tuple[RosterEntry, ...] = ()
-        self.authenticator = FleetAuthenticator(
-            config.machine_key,
-            root_pub=config.personal_root_pub,
-            roster_entries=lambda: self._roster_snapshot,
-            roster_machine_pub=config.roster_machine_pub,
-            delegation_cert=config.delegation_cert,
-            require_delegation=config.require_delegation,
-        )
+        #: No personal root: org scopes only (FleetSyncRuntimeConfig).
+        self._org_only = config.personal_root_pub is None
+        if self._org_only:
+            if (config.machine_key is not None or config.roster_entries is not None
+                    or config.peer_addresses is not None
+                    or config.personal_db_path is not None):
+                raise ValueError("an org-only fleet sync config names no personal identity")
+            if config.scope_writer_key is None or config.direct_listener:
+                raise ValueError("an org-only fleet sync config sets scope_writer_key "
+                                 "and direct_listener=False")
+            from tools.network.org_member_channel import _NoPersonalHello
+
+            # Refuses every personal hello; org hellos go to the org channels.
+            self.authenticator = _NoPersonalHello()
+        else:
+            self.authenticator = FleetAuthenticator(
+                config.machine_key,
+                root_pub=config.personal_root_pub,
+                roster_entries=lambda: self._roster_snapshot,
+                roster_machine_pub=config.roster_machine_pub,
+                delegation_cert=config.delegation_cert,
+                require_delegation=config.require_delegation,
+            )
         self.store = (SQLiteFleetSyncStore(config.personal_db_path)
                       if config.personal_db_path is not None else None)
         #: (scope, source) -> monotonic time before which a source that
@@ -2837,16 +2863,18 @@ class FleetSyncScheduler:
     async def start(self) -> None:
         if self.running:
             return
-        self._roster_snapshot = await asyncio.to_thread(
-            lambda: tuple(self.config.roster_entries())
-        )
-        self.authenticator.authorize(self.authenticator.machine_pub)
+        if not self._org_only:
+            self._roster_snapshot = await asyncio.to_thread(
+                lambda: tuple(self.config.roster_entries())
+            )
+            self.authenticator.authorize(self.authenticator.machine_pub)
         if self.config.direct_listener:
             await self.server.start()
         self._stopping.clear()
-        self._roster_task = asyncio.create_task(
-            self._refresh_roster(), name="fleet-sync-roster"
-        )
+        if not self._org_only:
+            self._roster_task = asyncio.create_task(
+                self._refresh_roster(), name="fleet-sync-roster"
+            )
         self._task = asyncio.create_task(self._run(), name="fleet-sync-scheduler")
 
     async def stop(self) -> None:
@@ -2903,12 +2931,16 @@ class FleetSyncScheduler:
                     scopes[str(slug)] = Path(path)
         return scopes
 
-    def _writer_key(self, scope: str) -> KeyPair:
-        """The key this machine writes into *scope*'s store under
-        (config.scope_writer_key; machine_key when it names none)."""
-        provider = self.config.scope_writer_key
-        key = provider(scope) if provider is not None and scope != "personal" else None
-        return key if key is not None else self.config.machine_key
+    def _scope_writer_key(self, scope: str) -> "KeyPair | None":
+        """The key config.scope_writer_key names for *scope*, or None. With
+        None every use is exactly as before the hook: the store is activated
+        under the roster machine key (authenticator.machine_pub) and its
+        machine write floor is signed by config.machine_key with its
+        delegation certificate."""
+        provider = getattr(self.config, "scope_writer_key", None)
+        if provider is None or scope == "personal":
+            return None
+        return provider(scope)
 
     def _store_for(self, scope: str) -> SQLiteFleetSyncStore:
         """The scope's store, with its fleet writers activated once.
@@ -2945,8 +2977,10 @@ class FleetSyncScheduler:
 
             graph = GraphDB(path)
             try:
+                writer = self._scope_writer_key(scope)
                 graph.activate_fleet_sync_writers(
-                    self._writer_key(scope).public_hex
+                    writer.public_hex if writer is not None
+                    else self.authenticator.machine_pub
                 )
             finally:
                 graph.close()
@@ -3415,6 +3449,11 @@ class FleetSyncScheduler:
             return self._blob_response(
                 message, peer_pub, telemetry_channel,
                 authorize=authorize, admitted_org=admitted_org,
+            )
+        if not getattr(self.config, "serves_org_pulls", True):
+            raise FleetSyncProtocolError(
+                "this machine serves no sync pulls (a host service: organization "
+                "sync never pulls from a host)"
             )
         (
             _requested_epoch, resume_trail, peer_digest, scope, bootstrap,
@@ -4043,7 +4082,7 @@ class FleetSyncScheduler:
             if loop_now - last < PRUNE_MIN_INTERVAL_S:
                 return
             self._last_prune_at[scope] = loop_now
-            active = resolve(
+            active = {} if self._org_only else resolve(
                 self._roster_snapshot,
                 anchor_root_pub=self.config.personal_root_pub,
             )
@@ -4509,9 +4548,12 @@ class FleetSyncScheduler:
 
     async def _run(self) -> None:
         while not self._stopping.is_set():
-            entries = self._roster_snapshot
-            active = resolve(entries, anchor_root_pub=self.config.personal_root_pub)
-            addresses = self.config.peer_addresses()
+            if self._org_only:
+                active, addresses = {}, {}
+            else:
+                active = resolve(self._roster_snapshot,
+                                 anchor_root_pub=self.config.personal_root_pub)
+                addresses = self.config.peer_addresses()
             now = asyncio.get_running_loop().time()
             eligible = self._resolve_peers(
                 active, addresses, now, self._peer_relay_locators(),
@@ -4605,14 +4647,18 @@ class FleetSyncScheduler:
             except Exception:
                 logger.warning("fleet sync: no store for scope %r at write floor time", scope, exc_info=True)
                 continue
-            signer = self._writer_key(scope)
-            # This machine is known in this scope's store by its writer key.
+            writer = self._scope_writer_key(scope)
+            signer = writer if writer is not None else self.config.machine_key
+            # With a scope writer key, this machine is known in this scope's
+            # store by that key.
             scope_roster = roster_machines
-            if signer is not self.config.machine_key:
+            if writer is not None:
                 scope_roster = ({m for m in roster_machines if m != self.authenticator.machine_pub}
-                                | {signer.public_hex})
+                                | {writer.public_hex})
             floor = store.seal_machine_write_floor(
-                signer, time.time_ns(), cert=self.config.delegation_cert,
+                signer, time.time_ns(),
+                # The delegation certificate is machine_key's, never a scope key's.
+                cert=self.config.delegation_cert if writer is None else None,
             )
             if floor is None:
                 logger.warning(
