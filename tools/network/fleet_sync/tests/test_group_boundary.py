@@ -213,7 +213,6 @@ def test_a_transaction_already_held_incomplete_flips_complete_when_reserved(tmp_
     transaction must flip to complete so the cursor can pass it (SJC-2's
     local:7bc8d6be…, 2,000 rows on both sides, complete=1 on Home and 0 on
     SJC-2 after the fixed serve, 2026-09-29 17:43Z)."""
-    from tools.network.fleet_sync import catalog as catalog_mod
 
     monkeypatch.setattr(scheduler_mod, "SERVE_GROUP_OPERATIONS", 50)
     root, server_key, puller_key = KeyPair.generate(), KeyPair.generate(), KeyPair.generate()
@@ -222,14 +221,15 @@ def test_a_transaction_already_held_incomplete_flips_complete_when_reserved(tmp_
     _prepare(puller_db, puller_key)
     _write_one_transaction(server_db, 1, "seed")
     entries = [enroll(root, machine_pub=server_key.public_hex), enroll(root, machine_pub=puller_key.public_hex)]
-    fixed = catalog_mod.MutationCatalog.transaction_group
+    fixed = scheduler_mod.encode_transaction_header
 
-    def old_rule(self, transaction_ref, incarnation, transaction_id, *, offset, limit, projection=catalog_mod.Projection.FULL):
-        items, _more = fixed(self, transaction_ref, incarnation, transaction_id, offset=offset, limit=limit, projection=projection)
-        n = self.conn.execute(
-            "SELECT COUNT(*) FROM (SELECT 1 FROM fleet_sync_catalog WHERE transaction_ref=? ORDER BY operation_index LIMIT ? OFFSET ?)",
-            (int(transaction_ref), int(limit), int(offset))).fetchone()[0]
-        return items, n == int(limit)
+    def old_rule(origin, transaction_id, operation_count, *, group, last):
+        # What a server before the fix put on the wire for a transaction of
+        # exactly one group: last=false, and nothing after it. (Today's serve
+        # decides `last` when it knows no further group has rows, so the old
+        # wire is reproduced at the header, not at the slice.)
+        return fixed(origin, transaction_id, operation_count, group=group,
+                     last=last and operation_count != 50)
 
     def _row(path, prefix):
         return [(c, n) for t, c, n in _transactions(path) if t.startswith("local:") and n == 50]
@@ -250,14 +250,14 @@ def test_a_transaction_already_held_incomplete_flips_complete_when_reserved(tmp_
             while time.monotonic() < deadline and not any(c for _t, c, _n in _transactions(puller_db)):
                 await asyncio.sleep(0.2)
             # Phase 1: the old rule serves a transaction of exactly one group.
-            monkeypatch.setattr(catalog_mod.MutationCatalog, "transaction_group", old_rule)
+            monkeypatch.setattr(scheduler_mod, "encode_transaction_header", old_rule)
             _write_one_transaction(server_db, 50, "exact")
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline and _row(puller_db, "exact") != [(0, 50)]:
                 await asyncio.sleep(0.2)
             assert _row(puller_db, "exact") == [(0, 50)], "the old rule should leave it held incomplete"
             # Phase 2: the fixed server re-serves it from the puller's cursor.
-            monkeypatch.setattr(catalog_mod.MutationCatalog, "transaction_group", fixed)
+            monkeypatch.setattr(scheduler_mod, "encode_transaction_header", fixed)
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline and _row(puller_db, "exact") != [(1, 50)]:
                 await asyncio.sleep(0.2)

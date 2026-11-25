@@ -3741,6 +3741,7 @@ class FleetSyncScheduler:
                     offset = 0
                     more = True
                     group_index = 0
+                    held: list | None = None
                     if True:
                         while more:
                             authorize(peer_pub)
@@ -3767,31 +3768,45 @@ class FleetSyncScheduler:
                                     offset, ",".join(tables), phase_s, waited_s, ran_s,
                                 )
                             offset += group_limit
-                            if not items:
-                                continue
-                            operation_count = len(items)
-                            # Origin, transaction id and the group's
-                            # operation count travel once in a header frame.
-                            # A large transaction arrives as several groups
-                            # under one transaction id; the header's `last`
-                            # tells the receiver when it is whole.
-                            opening = encode_transaction_header(
-                                admitted_org if follow_admission else origin_key,
-                                transaction_id, operation_count,
-                                group=group_index, last=not more,
-                            )
-                            group_index += 1
-                            _digest_add(digest, opening)
-                            stats["bytes_sent"] += len(opening)
-                            yield opening
-                            for item in items:
-                                authorize(peer_pub)
-                                encoded = encode_operation_frame(item)
-                                _digest_add(digest, encoded)
-                                count += 1
-                                stats["mutation_frames"] += 1
-                                stats["bytes_sent"] += len(encoded)
-                                yield encoded
+                            # One group is held back until the next one with
+                            # rows is known, or the transaction ends: the
+                            # header's `last` must be true on the final group
+                            # SENT. A later slice can yield nothing (for a
+                            # host, the rows of other sets), and a reply that
+                            # ended on last=false left the reader holding the
+                            # transaction open for good.
+                            ready: list[tuple[list, bool]] = []
+                            if items:
+                                if held is not None:
+                                    ready.append((held, False))
+                                held = items
+                            if not more and held is not None:
+                                ready.append((held, True))
+                                held = None
+                            for group_items, is_last in ready:
+                                # Origin, transaction id and the group's
+                                # operation count travel once in a header
+                                # frame. A large transaction arrives as
+                                # several groups under one transaction id;
+                                # the header's `last` tells the receiver when
+                                # it is whole.
+                                opening = encode_transaction_header(
+                                    admitted_org if follow_admission else origin_key,
+                                    transaction_id, len(group_items),
+                                    group=group_index, last=is_last,
+                                )
+                                group_index += 1
+                                _digest_add(digest, opening)
+                                stats["bytes_sent"] += len(opening)
+                                yield opening
+                                for item in group_items:
+                                    authorize(peer_pub)
+                                    encoded = encode_operation_frame(item)
+                                    _digest_add(digest, encoded)
+                                    count += 1
+                                    stats["mutation_frames"] += 1
+                                    stats["bytes_sent"] += len(encoded)
+                                    yield encoded
                     # A transaction that yields nothing (the rare cited row
                     # this store cannot resolve) is not named to the reader:
                     # a reader is sent rows, and the position this reply

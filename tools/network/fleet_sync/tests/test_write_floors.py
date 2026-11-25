@@ -396,6 +396,58 @@ def test_a_transaction_held_in_part_whose_rest_was_overwritten_is_whole_at_the_f
     assert client.origin_watermarks()[origin] == int(floors[0]["write_floor_ns"])
 
 
+def test_a_host_is_told_a_large_transaction_is_whole_when_its_later_rows_are_hidden(tmp_path: Path, monkeypatch) -> None:
+    """A transaction of more rows than one group, of which a host may read
+    only the first: the later slices yield nothing for it. The one group it
+    is sent says last=true, so the host does not hold the transaction open
+    (review of 6862e5cc7)."""
+    import json as _json
+    import uuid as _uuid
+    from tools.network import fleet_sync_scheduler as scheduler_mod
+    from tools.network.fleet_sync.projection import Projection
+    from tools.network.fleet_sync_scheduler import decode_transaction_header
+
+    monkeypatch.setattr(scheduler_mod, "SERVE_GROUP_OPERATIONS", 5)
+    root, machine, peer = KeyPair.generate(), KeyPair.generate(), KeyPair.generate()
+    path = tmp_path / "server.db"
+    _prepare(path, machine)
+    db = GraphDB(path)
+    try:
+        catalog = db.conn._fleet_sync_functions_owner
+        with catalog.transaction(time.time_ns(), "local:large"):
+            for i, set_id in enumerate(["autonomy.org.shared-folder-head"]
+                                       + ["autonomy.org.shared-folder-lease"] * 12):
+                db.conn.execute(
+                    "INSERT INTO settings (id,set_id,schema_revision,key,payload,publication_state)"
+                    " VALUES (?,?,1,?,?,'raw')",
+                    (str(_uuid.uuid4()), set_id, f"k{i}", _json.dumps({"v": i})),
+                )
+        db.conn.commit()
+    finally:
+        db.close()
+    store = SQLiteFleetSyncStore(path)
+    assert store.seal_machine_write_floor(machine, time.time_ns()) is not None
+    entries = [enroll(root, machine_pub=machine.public_hex),
+               enroll(root, machine_pub=peer.public_hex, seq=1)]
+    server = _scheduler(machine, root, entries, path)
+    server._roster_snapshot = tuple(entries)
+    server._projection_for = lambda *_a, **_k: Projection.HOST
+    request = encode_pull_request(
+        roster_epoch(server._roster_snapshot, root.public_hex),
+        compat=store.compatibility_digest(), watermarks={},
+    )
+
+    async def frames() -> list[bytes]:
+        stream = await server._handle("t" * 32, request, peer.public_hex)
+        return [f async for f in stream]
+
+    out = asyncio.run(frames())
+    headers = [decode_transaction_header(f) for f in out if f.startswith(_TRANSACTION_MAGIC)]
+    large = [h for h in headers if h[1] == "local:large"]
+    assert len(large) == 1, headers
+    assert large[0][2] == 1 and large[0][-1] is True, large    # one row, and it is the last group
+
+
 def test_write_floor_frames_follow_every_transaction_in_a_served_stream(tmp_path: Path) -> None:
     """The adoption invariant on the wire: no machine.write_floor frame precedes any
     transaction header in one pull reply."""
