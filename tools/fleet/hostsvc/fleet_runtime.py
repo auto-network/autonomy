@@ -169,13 +169,13 @@ class HostFleetRuntime:
         from tools.network.fleet_relay_carrier import relay_pull_delegate
         from tools.network.fleet_roster import enroll
         from tools.network.fleet_sync_scheduler import FleetSyncRuntimeConfig
-        from tools.network.idkit import KeyPair
 
-        # This process's sync key. It signs only what stays on this host (its
-        # write floors, its journal origin): the organization's members never
-        # pull from a host, and every pull this host makes is authenticated by
-        # the organization's hello (its serving key).
-        key = KeyPair.generate()
+        # The host's sync key: the writer identity its fleet stores are
+        # activated under (fleet_sync_state.origin_incarnation), so it must be
+        # the same at every start (HostIdentity.machine_key, from the persistent
+        # seed and machine id). Every pull this host makes is authenticated by
+        # the organization's hello (its serving key), not by this key.
+        key = self.identity.machine_key()
         # No personal root or fleet: the personal roster is this key alone,
         # enrolled under itself, so the personal authenticator admits no other
         # machine and every personal hello from a peer is refused.

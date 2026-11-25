@@ -244,3 +244,23 @@ def test_another_host_is_never_an_org_sync_peer(two_hosts, tmp_path, monkeypatch
     scheduler._org_peer_candidates(config.org_channels())
     assert set(scheduler._org_relay_locators[genesis]) == {"aa" * 32}
     assert set(scheduler._org_host_locators[genesis]) == {"bb" * 32}
+
+
+def test_a_restarted_host_still_writes_to_the_stores_it_activated(host, tmp_path):
+    """SJC-3, second run: a store is activated under the writer identity of
+    the process that first synced it (fleet_sync_state.origin_incarnation),
+    and a restarted service with a new key was refused on every pull
+    ('fleet-sync writer identity does not match activated catalog'). The sync
+    key comes from the host's persistent identity, so it is the same after a
+    restart."""
+    from tools.fleet.hostsvc import identity
+    from tools.network.fleet_sync_scheduler import FleetSyncScheduler
+
+    fleet, serving, genesis = host
+    fleet.ensure_store(genesis)
+    serving.arm(serving.served[genesis])
+    FleetSyncScheduler(fleet.config())._store_for(genesis)       # activates
+    reloaded = identity.ensure(str(tmp_path / "host" / "identity"))  # the restart
+    again = fleet_runtime.HostFleetRuntime(serving, reloaded, orgs_dir=str(fleet.orgs_dir))
+    assert again.config().machine_key.public_hex == fleet.config().machine_key.public_hex
+    FleetSyncScheduler(again.config())._store_for(genesis)       # no IntegrityError
