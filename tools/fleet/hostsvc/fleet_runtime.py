@@ -92,6 +92,22 @@ class HostFleetRuntime:
         return {genesis: channels[genesis] for genesis in self.serving.served
                 if genesis in channels}
 
+    def is_host(self, genesis: str, persona_pub: str) -> bool:
+        """The scheduler's host check (FleetSyncRuntimeConfig.is_host):
+        whether *persona_pub* is a host in this host's own fold of the
+        organization's ledger (org_authority.hosts_of, as pull_ledger
+        reads it). With it, discovery's _co_member excludes Host-role
+        machines: organization sync never pulls from a host (auto-xaegu).
+        An organization this host has not joined raises."""
+        from tools.dashboard import org_authority
+
+        store = self.serving.served[genesis].source.open_ledger()
+        try:
+            state = store.fold()
+        finally:
+            store.close()
+        return persona_pub in {view.current_key for view in org_authority.hosts_of(state)}
+
     def _connector(self, genesis: str):
         org = self.serving.served.get(genesis)
         return getattr(org, "connector", None)
@@ -176,6 +192,9 @@ class HostFleetRuntime:
             relay_pull=relay_pull_delegate(self.control),
             sync_scopes=self.sync_scopes,
             org_channels=self.org_channels,
+            # Hosts are never pulled from, and one connecting here is served
+            # Projection.HOST, as on every dashboard.
+            is_host=self.is_host,
             org_relay_slots=self.relay_slots,
         )
 

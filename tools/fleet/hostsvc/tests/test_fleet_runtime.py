@@ -17,9 +17,10 @@ from pathlib import Path
 import pytest
 
 from tools.fleet.hostsvc import fleet_runtime, org_serving
-from tools.fleet.hostsvc.tests.test_org_serving import (  # noqa: F401 (fixture)
+from tools.fleet.hostsvc.tests.test_org_serving import (  # noqa: F401 (fixtures)
     _host_app,
     organization,
+    two_hosts,
 )
 from tools.network import fleet_transfer
 from tools.network.relaykit.fleet_stream_wire import CAP_FLEET_DIRECTED_STREAM
@@ -209,3 +210,37 @@ def test_the_image_roots_the_graph_orgs_dir_at_the_fleet_store():
     dockerfile = (ROOT / "tools/fleet/hostsvc/Dockerfile").read_text()
     assert re.search(rf"^ENV AUTONOMY_ORGS_DIR={re.escape(fleet_runtime.FLEET_ORGS_DIR)}$",
                      dockerfile, re.M)
+
+
+def test_another_host_is_never_an_org_sync_peer(two_hosts, tmp_path, monkeypatch):  # noqa: F811
+    """SJC-3 picked SJC-4's host as a sync peer (destination-capability-not-
+    negotiated). Organization sync never pulls from a host (auto-xaegu): the
+    host's runtime gives the scheduler its host check, so discovery's
+    _co_member excludes Host-role machines exactly as on a dashboard, while
+    folder transfer still records them as holders (_org_host_locators)."""
+    import dataclasses
+
+    from tools.network.fleet_sync_scheduler import FleetSyncScheduler
+
+    _registry, genesis, home_id, host_id, _tmp, _org, host2_id = two_hosts
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "fleet" / "orgs"))
+    serving = org_serving.HostOrgServing(_host_app(host_id, genesis, tmp_path), host_id,
+                                         orgs_dir=str(tmp_path / "host" / "orgs"))
+    serving.load()
+    serving.arm(serving.served[genesis])
+    fleet = fleet_runtime.HostFleetRuntime(serving, host_id,
+                                           orgs_dir=str(tmp_path / "fleet" / "orgs"))
+    fleet.ensure_store(genesis)
+    home, host2 = home_id.persona(genesis).public_hex, host2_id.persona(genesis).public_hex
+    assert fleet.is_host(genesis, host2) and fleet.is_host(genesis, host_id.persona(genesis).public_hex)
+    assert not fleet.is_host(genesis, home)
+
+    slots = {genesis: [{"persona_pub": home, "machine": "aa" * 32},
+                       {"persona_pub": host2, "machine": "bb" * 32}]}
+    config = dataclasses.replace(fleet.config(), org_relay_slots=lambda: slots)
+    scheduler = FleetSyncScheduler(config)
+    channel = config.org_channels()[genesis]
+    assert scheduler._co_member(channel, home) and not scheduler._co_member(channel, host2)
+    scheduler._org_peer_candidates(config.org_channels())
+    assert set(scheduler._org_relay_locators[genesis]) == {"aa" * 32}
+    assert set(scheduler._org_host_locators[genesis]) == {"bb" * 32}
