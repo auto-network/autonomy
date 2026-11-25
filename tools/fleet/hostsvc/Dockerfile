@@ -63,5 +63,10 @@ RUN python3 -m tools.fleet.hostsvc.smoke
 # folderkit's VERSION.
 RUN python3 -c "import importlib.metadata as m, raptorq; print('raptorq', m.version('raptorq'))" \
  && python3 -c "from tools.network.folderkit.desync import desync_path, VERSION; print('desync', VERSION, desync_path())"
+# Where fleet sync keeps each organization's graph database (<genesis>.db),
+# so the folder service's Settings reads resolve there: fleet_runtime.py
+# FLEET_ORGS_DIR. Everything else the host service stores is opened by
+# explicit path. Set after the build checks, which run as before.
+ENV AUTONOMY_ORGS_DIR=/var/lib/autonomy-hostsvc/fleet/orgs
 ENTRYPOINT ["python3", "-m", "tools.fleet.hostsvc"]
 CMD ["serve"]

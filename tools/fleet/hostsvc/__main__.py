@@ -67,11 +67,11 @@ def serve(life: Lifecycle) -> int:
 
 async def serve_organizations(life: Lifecycle, host, *, orgs_dir=None, connector_factory=None,
                               stop: "asyncio.Event | None" = None, measures=None,
-                              state_dir: str | None = None) -> int:
+                              state_dir: str | None = None, fleet_dirs: dict | None = None) -> int:
     """The session app (session_api.build), its lifespan run here, answering
     each organization the host joined over that organization's member channel
     (org_serving): no listener and no port (auto-yhsbs.3)."""
-    from tools.fleet.hostsvc import guest_link, org_serving, session_api
+    from tools.fleet.hostsvc import fleet_runtime, guest_link, org_serving, session_api
 
     serving = None
 
@@ -94,12 +94,15 @@ async def serve_organizations(life: Lifecycle, host, *, orgs_dir=None, connector
                             **({"state_dir": state_dir} if state_dir else {}))
     serving = org_serving.HostOrgServing(app, host, orgs_dir=orgs_dir,
                                          connector_factory=connector_factory)
+    # The organizations' fleet sync and shared-folder copies (auto-grlu2).
+    serving.fleet = fleet = fleet_runtime.HostFleetRuntime(serving, host, **(fleet_dirs or {}))
     if stop is None:
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, stop.set)
     async with app.router.lifespan_context(app):
+        await fleet.start()
         task = asyncio.get_running_loop().create_task(serving.run_forever())
         await asyncio.sleep(0)
         print(f"hostsvc: ready; organizations: {', '.join(serving.load()) or 'none joined'}",
@@ -108,6 +111,7 @@ async def serve_organizations(life: Lifecycle, host, *, orgs_dir=None, connector
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await serving.stop()
+        await fleet.stop()
     # VMs are deliberately left running: they are not ours to stop on an update.
     print("hostsvc: exiting; VMs keep running", flush=True)
     return 0

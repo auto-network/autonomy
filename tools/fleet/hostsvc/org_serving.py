@@ -13,7 +13,8 @@ For each organization ``join.joined()`` lists, the host:
   (``tools/network/org_member_channel``: the membership logic every
   dashboard uses, over :class:`LedgerSource`), with no personal-fleet runtime;
 * runs a relay connector on the organization's registry relay offering
-  ``member-message/1`` only, and answers each request's ``api`` op by
+  ``member-message/1`` and ``fleet-directed-stream/1`` (the host's fleet sync,
+  fleet_runtime), and answers each request's ``api`` op by
   dispatching it into the host's own session app in-process
   (:class:`AppLink`): no listener, port or relay capability is added;
 * keeps its copy of the organization's ledger current (auto-jydk0): when the
@@ -269,6 +270,10 @@ class HostOrgServing:
         self.link = AppLink(app, lambda: set(self.served))
         self._connector_factory = connector_factory
         self._registry_state_for = registry_state_for
+        #: The host's fleet sync holder (fleet_runtime.HostFleetRuntime), set by
+        #: the serve loop: each connector's fleet-directed-stream/1 offers are
+        #: served by its scheduler. None refuses every offer.
+        self.fleet = None
 
     # ---- calls out, and membership (auto-yhsbs.5, .6) ----------------------
     async def request(self, genesis_id: str, *, machine_pub: str, persona_pub: str, op: str,
@@ -541,16 +546,21 @@ class HostOrgServing:
         async def rider_for_seq(_seq):
             return await rider(hello=False)
 
+        from tools.network.fleet_relay_carrier import fleet_stream_offer_handler
         from tools.network.relaykit.fleet_stream_wire import (
-            CAP_MEMBER_MESSAGE, CAP_SERVES_NO_LINKS)
+            CAP_FLEET_DIRECTED_STREAM, CAP_MEMBER_MESSAGE, CAP_SERVES_NO_LINKS)
 
         factory = self._connector_factory or TunnelConnector
         return factory(
             registry_to_relay_ws(org.record["registry_url"]), org.record["org"], delegate,
             tunnel_cert, handler=_no_viewers, machine_key=self.identity.serving(org.genesis_id),
             # A host serves no links: the marker keeps the relay from offering
-            # it a link's viewers (auto-nskts).
-            caps=(CAP_MEMBER_MESSAGE, CAP_SERVES_NO_LINKS), membership_proof_for=rider,
+            # it a link's viewers (auto-nskts). fleet-directed-stream/1 is the
+            # capability organization sync rides through the relay
+            # (graph://e76eed17-f80 §2, §8.1.1).
+            caps=(CAP_MEMBER_MESSAGE, CAP_SERVES_NO_LINKS, CAP_FLEET_DIRECTED_STREAM),
+            fleet_stream_offer=fleet_stream_offer_handler(self.fleet),
+            membership_proof_for=rider,
             on_reprove=rider_for_seq,
             channel_authorization_for=_serves_no_links,
             member_message_offer=session_control.session_control_offer_handler(

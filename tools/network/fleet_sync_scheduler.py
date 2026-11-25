@@ -361,12 +361,19 @@ class FleetSyncRuntimeConfig:
     personal_root_pub: str
     roster_entries: Callable[[], Iterable[RosterEntry]]
     peer_addresses: Callable[[], Mapping[str, Sequence[str]]]
-    personal_db_path: Path
+    #: None: this machine has no personal database and so no personal scope
+    #: (a host service: it syncs only its organizations' scopes, through
+    #: their org channels; graph://e76eed17-f80 §8.1.1).
+    personal_db_path: Path | None
     roster_machine_pub: str | None = None
     delegation_cert: DelegationCert | None = None
     require_delegation: bool = False
     listen_host: str = "127.0.0.1"
     listen_port: int = 0
+    #: False: no direct listener is started; peers reach this machine only
+    #: through its connectors' fleet-directed-stream/1 offers. The host
+    #: service sets it: it binds no listener or port (auto-yhsbs.3).
+    direct_listener: bool = True
     poll_interval: float = 10.0
     connect_timeout: float = 3.0
     #: async (peer_machine_pub, scope, operation_id) -> outcome mapping, or
@@ -2740,7 +2747,8 @@ class FleetSyncScheduler:
             delegation_cert=config.delegation_cert,
             require_delegation=config.require_delegation,
         )
-        self.store = SQLiteFleetSyncStore(config.personal_db_path)
+        self.store = (SQLiteFleetSyncStore(config.personal_db_path)
+                      if config.personal_db_path is not None else None)
         #: (scope, source) -> monotonic time before which a source that
         #: cannot cover this store's pinned bootstrap is not pulled again,
         #: and those already said once (auto-hv2u5).
@@ -2812,8 +2820,8 @@ class FleetSyncScheduler:
         self.stream_observer = None
 
     @property
-    def port(self) -> int:
-        return self.server.port
+    def port(self) -> int | None:
+        return self.server.port if self.config.direct_listener else None
 
     @property
     def running(self) -> bool:
@@ -2826,7 +2834,8 @@ class FleetSyncScheduler:
             lambda: tuple(self.config.roster_entries())
         )
         self.authenticator.authorize(self.authenticator.machine_pub)
-        await self.server.start()
+        if self.config.direct_listener:
+            await self.server.start()
         self._stopping.clear()
         self._roster_task = asyncio.create_task(
             self._refresh_roster(), name="fleet-sync-roster"
@@ -2844,7 +2853,8 @@ class FleetSyncScheduler:
             candidate.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        await self.server.stop()
+        if self.config.direct_listener:
+            await self.server.stop()
 
     def _current_epoch(self) -> str:
         return roster_epoch(
@@ -2875,10 +2885,11 @@ class FleetSyncScheduler:
         return epoch, epoch
 
     def _scope_paths(self) -> dict[str, Path]:
-        """Synchronized databases by scope slug, personal always first."""
-        scopes: dict[str, Path] = {
-            "personal": Path(self.config.personal_db_path)
-        }
+        """Synchronized databases by scope slug, personal always first
+        (when this machine has one)."""
+        scopes: dict[str, Path] = {}
+        if self.config.personal_db_path is not None:
+            scopes["personal"] = Path(self.config.personal_db_path)
         if self.config.sync_scopes is not None:
             for slug, path in self.config.sync_scopes().items():
                 if slug != "personal":

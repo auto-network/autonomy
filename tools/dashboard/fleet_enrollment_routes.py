@@ -382,118 +382,23 @@ def _reachability_peer_addresses(credential, root_pub, *, pull_direct=True):
 
 
 def _relay_pull_delegate(poll_interval: float = 2.0, deadline: float = 900.0):
-    """The dashboard's half of the relay fallback (auto-ew9wf).
-
-    Returns an async callable the scheduler invokes when every direct address
-    for a peer has failed. It does not dial: `fleet_relay_connect` needs the
-    adapter in the CONNECTOR process, so this sends the personal connector an
-    operation and polls for its outcome.
-
-    The controller stays here. This side decided the peer and minted the
-    operation id; the connector is told, never choosing — so there is still
-    exactly one opener per peer on this machine.
-
-    A failure is RAISED with the carrier's own fields attached rather than
-    returned flat, because the caller maps reason/pair_id/code onto three
-    different decisions. Flattening would turn losing a race into a retry.
-    """
+    """The dashboard's half of the relay fallback (auto-ew9wf):
+    ``fleet_relay_carrier.relay_pull_delegate`` over this dashboard's
+    connector control socket, with peers' verified relay locators from the
+    reachability cache (auto-e38g4)."""
     from tools.dashboard import link_serving_supervisor
+    from tools.network.fleet_relay_carrier import relay_pull_delegate
 
-    class RelayPullFailed(Exception):
-        def __init__(self, message, *, reason=None, pair_id=None, code=None):
-            super().__init__(message)
-            self.reason = reason
-            self.pair_id = pair_id
-            self.code = code
+    def control(org, op, args, timeout=30.0):
+        return link_serving_supervisor.control(org, op, args, timeout=timeout)
 
-    async def delegate(*, peer_machine_pub: str, scope: str,
-                       operation_id: str, org: str = "personal",
-                       slot: "tuple[str, str] | None" = None,
-                       job: "dict | None" = None, on_progress=None):
-        # *job*: a shared-folder object body for the same operation
-        # (fleet_transfer: ask a holder and/or fetch the object) instead of
-        # a scope pull. Same job table, same status poll; its progress goes
-        # to *on_progress*, and while bytes keep arriving the deadline is a
-        # silence bound rather than a total (a large object over one relay
-        # channel takes longer than any scope pull).
-        # A personal peer is reached through the personal connector; an org
-        # co-member through THAT org's connector, whose tunnel is on the
-        # org's relay. Same op, same job, same engine on the far side.
-        def _control(op, args, timeout=30.0):
-            return link_serving_supervisor.control(
-                org, op, args, timeout=timeout,
-            )
+    def locator_for(peer_machine_pub):
+        if _reachability_cache is None:
+            return None
+        return _reachability_cache.relay_locators().get(peer_machine_pub)
 
-        args = {"peer_machine_pub": peer_machine_pub, "scope": scope,
-                "operation_id": operation_id}
-        if org is not None:
-            args["org_scope"] = org
-            if slot is not None:
-                args["persona_pub"], args["machine"] = slot[0], slot[1]
-        # The peer's verified relay locator, when this machine has one
-        # (auto-e38g4). Absent, the connector resolves the slot from the
-        # relay's live list exactly as before.
-        if _reachability_cache is not None:
-            with contextlib.suppress(Exception):
-                locator = _reachability_cache.relay_locators().get(peer_machine_pub)
-                if locator:
-                    args["locator"] = locator
-        if job is not None:
-            args["job"] = job
-        started = await asyncio.to_thread(
-            _control, "fleet-relay-fetch" if job is not None else "fleet-relay-pull",
-            args,
-        )
-        if not (isinstance(started, dict) and started.get("ok") is True):
-            detail = (started or {}).get("error") if isinstance(started, dict) else started
-            raise RelayPullFailed(f"relay pull refused: {detail!r}")
-
-        loop = asyncio.get_running_loop()
-        stop_at = loop.time() + deadline
-        seen_done = None
-        while True:
-            await asyncio.sleep(poll_interval if job is None
-                                else min(poll_interval, 0.5))
-            status = await asyncio.to_thread(
-                _control, "fleet-relay-pull-status",
-                {"operation_id": operation_id},
-            )
-            if not isinstance(status, dict):
-                raise RelayPullFailed(f"relay pull status unreadable: {status!r}")
-            progress = status.get("progress")
-            if job is not None and isinstance(progress, dict):
-                if progress.get("done") != seen_done:
-                    seen_done = progress.get("done")
-                    stop_at = loop.time() + deadline
-                if on_progress is not None:
-                    with contextlib.suppress(Exception):
-                        on_progress(progress)
-            state = status.get("state")
-            if state == "done":
-                done = {"outcome": "ok", "channel": "relay",
-                        "slot_source": status.get("slot_source")}
-                if job is not None:
-                    done["result"] = status.get("result")
-                return done
-            if state == "failed":
-                raise RelayPullFailed(
-                    status.get("error") or "relay pull failed",
-                    reason=status.get("reason"),
-                    pair_id=status.get("pair_id"),
-                    code=status.get("code"),
-                )
-            if status.get("ok") is False:
-                # Unknown operation: the connector restarted mid-pull, or
-                # retention expired. Distinct from failure and not retried
-                # under the same id — the controller mints a fresh one.
-                raise RelayPullFailed(
-                    f"relay pull is not known to the connector: "
-                    f"{status.get('error_kind')}")
-            if loop.time() >= stop_at:
-                raise RelayPullFailed(
-                    f"relay pull did not finish within {deadline:.0f}s")
-
-    return delegate
+    return relay_pull_delegate(control, locator_for=locator_for,
+                               poll_interval=poll_interval, deadline=deadline)
 
 
 def _store_runtime_credential(complete: dict) -> None:

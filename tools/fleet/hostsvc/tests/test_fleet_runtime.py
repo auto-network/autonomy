@@ -1,0 +1,211 @@
+"""The host service's fleet sync and folder service (auto-grlu2; design
+graph://e76eed17-f80 §8.1.1, §8.1.2): the dashboard's scheduler, transfer and
+folder service with a host runtime -- organization stores named by genesis
+id, no personal scope, no listener, the host's own scheduler holder, and
+fleet-directed-stream/1 on its connectors."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import socket
+import sqlite3
+import uuid
+from pathlib import Path
+
+import pytest
+
+from tools.fleet.hostsvc import fleet_runtime, org_serving
+from tools.fleet.hostsvc.tests.test_org_serving import (  # noqa: F401 (fixture)
+    _host_app,
+    organization,
+)
+from tools.network import fleet_transfer
+from tools.network.relaykit.fleet_stream_wire import CAP_FLEET_DIRECTED_STREAM
+
+ROOT = Path(__file__).resolve().parents[4]
+
+
+@pytest.fixture
+def host(organization, tmp_path, monkeypatch):  # noqa: F811
+    """A joined host's serving and fleet runtime, with the host's directories
+    under tmp_path and AUTONOMY_ORGS_DIR set as the image sets it."""
+    _registry, genesis, _home_id, host_id, _tmp = organization
+    orgs_dir = tmp_path / "fleet" / "orgs"
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs_dir))
+    serving = org_serving.HostOrgServing(_host_app(host_id, genesis, tmp_path), host_id,
+                                         orgs_dir=str(tmp_path / "host" / "orgs"))
+    serving.load()
+    fleet = fleet_runtime.HostFleetRuntime(
+        serving, host_id, orgs_dir=str(orgs_dir),
+        transfer_root=str(tmp_path / "transfer" / "objects"),
+        folders_root=str(tmp_path / "folders"))
+    serving.fleet = fleet
+    yield fleet, serving, genesis
+    fleet_transfer.install_holder(None)
+
+
+def _insert(path: Path, set_id: str, key: str, payload: dict) -> None:
+    db = sqlite3.connect(path)
+    db.execute("INSERT INTO settings (id, set_id, schema_revision, key, payload, created_at, "
+               "updated_at) VALUES (?, ?, 1, ?, ?, '2026-11-25', '2026-11-25')",
+               (str(uuid.uuid4()), set_id, key, json.dumps(payload)))
+    db.commit()
+    db.close()
+
+
+def test_the_store_is_the_organizations_graph_database_named_by_its_genesis(host):
+    fleet, serving, genesis = host
+    path = fleet.ensure_store(genesis)
+    assert path == fleet.orgs_dir / f"{genesis}.db"
+    db = sqlite3.connect(path)
+    (org_id,) = db.execute("SELECT id FROM orgs").fetchone()
+    assert org_id == serving.served[genesis].record["stable_id"]
+    assert fleet.sync_scopes() == {genesis: path}
+
+
+def test_the_folder_service_reads_heads_and_folders_from_that_store(host):
+    """read_set and keep.org_folders, unchanged, resolve the genesis-named
+    store through AUTONOMY_ORGS_DIR (§8.1.2: read_head from the org
+    database; kept = every folder of every served organization)."""
+    from tools.graph.schemas.shared_folder import SHARED_FOLDER_HEAD_SET_ID, SHARED_FOLDER_SET_ID
+    from tools.network.shared_folders import service
+
+    fleet, _serving, genesis = host
+    path = fleet.ensure_store(genesis)
+    folder = "f" + "0" * 15
+    _insert(path, SHARED_FOLDER_SET_ID, folder, {"name": "repo"})
+    _insert(path, SHARED_FOLDER_HEAD_SET_ID, folder, {"generation": 3})
+    assert service._read_head_row(genesis, folder) == {"generation": 3}
+    assert fleet_runtime._org_folders([genesis]) == {(genesis, folder)}
+
+
+def test_the_runtime_config_has_no_personal_scope_and_no_listener(host):
+    fleet, serving, genesis = host
+    fleet.ensure_store(genesis)
+    serving.arm(serving.served[genesis])
+    config = fleet.config()
+    assert config.personal_db_path is None and config.direct_listener is False
+    assert set(config.org_channels()) == {genesis}
+    assert config.org_channels()[genesis].org == genesis
+    from tools.network.fleet_sync_scheduler import FleetSyncScheduler
+
+    scheduler = FleetSyncScheduler(config)
+    assert scheduler.store is None
+    assert scheduler._scope_paths() == {genesis: fleet.store_path(genesis)}
+    assert scheduler.port is None
+
+
+def test_the_scheduler_starts_and_stops_without_binding_a_port(host, monkeypatch):
+    """auto-yhsbs.3: the host service binds no listener."""
+    fleet, serving, genesis = host
+    listened = []
+    real_listen = socket.socket.listen
+    monkeypatch.setattr(socket.socket, "listen",
+                        lambda self, *a: (listened.append(self.family), real_listen(self, *a))[1])
+
+    async def scenario():
+        await fleet.start()
+        assert fleet.scheduler.running
+        assert fleet_transfer._scheduler() is fleet.scheduler
+        await fleet.stop()
+
+    asyncio.run(scenario())
+    assert [f for f in listened if f in (socket.AF_INET, socket.AF_INET6)] == []
+
+
+def test_fleet_transfer_reads_the_installed_holder_and_falls_back_to_the_dashboard():
+    from tools.network.fleet_sync_scheduler import dashboard_fleet_sync_service
+
+    class Holder:
+        scheduler = object()
+
+    fleet_transfer.install_holder(Holder())
+    try:
+        assert fleet_transfer._scheduler() is Holder.scheduler
+    finally:
+        fleet_transfer.install_holder(None)
+    assert dashboard_fleet_sync_service.scheduler is None
+    with pytest.raises(fleet_transfer.TransferUnavailable):
+        fleet_transfer._scheduler()
+
+
+def test_the_folder_service_is_the_hosts(host):
+    fleet, _serving, _genesis = host
+
+    async def scenario():
+        await fleet.start()
+        try:
+            service = fleet.folders
+            assert service.machine == fleet.identity.machine_id
+            assert service.root == fleet.folders_root
+            assert service.suspensions.read("o", "f") is None
+            assert service.disabled.is_disabled("o", "f") is False
+            assert isinstance(fleet_transfer.transfer, fleet_transfer.FleetTransfer)
+            assert fleet_transfer.transfer.registry.root == fleet.transfer_root
+        finally:
+            await fleet.stop()
+
+    asyncio.run(scenario())
+
+
+def test_connectors_offer_fleet_directed_streams_served_by_the_hosts_scheduler(host):
+    fleet, serving, genesis = host
+    made = []
+
+    class Connector:
+        def __init__(self, *args, **kwargs):
+            self.kwargs = kwargs
+            made.append(self)
+
+    serving._connector_factory = Connector
+    org = serving.served[genesis]
+    serving.arm(org)
+    serving.connector_for(org)
+    (connector,) = made
+    assert CAP_FLEET_DIRECTED_STREAM in connector.kwargs["caps"]
+
+    class Endpoint:
+        ready = asyncio.Event()
+        closed = asyncio.Event()
+
+    # No scheduler yet: the offer is refused, as an unarmed dashboard refuses.
+    assert asyncio.run(connector.kwargs["fleet_stream_offer"](Endpoint())) is False
+
+
+def test_relay_pull_control_runs_on_the_organizations_connector(host, monkeypatch):
+    """The dashboard's relay pull delegate, given the host's control, starts
+    the pull on that organization's connector in this process and polls it."""
+    from tools.network import fleet_relay_carrier
+
+    fleet, serving, genesis = host
+    org = serving.served[genesis]
+    org.connector = object()
+    calls = []
+
+    async def start(connector, runtime, **kwargs):
+        calls.append((connector, runtime, kwargs))
+        return {"ok": True, "operation_id": kwargs["operation_id"], "state": "running"}
+
+    monkeypatch.setattr(fleet_relay_carrier, "start_relay_pull", start)
+    monkeypatch.setattr(fleet_relay_carrier, "relay_pull_status",
+                        lambda op: {"ok": True, "state": "done", "scope": genesis,
+                                    "slot_source": "caller"})
+    async def scenario():
+        fleet._loop = asyncio.get_running_loop()
+        delegate = fleet_relay_carrier.relay_pull_delegate(fleet.control, poll_interval=0.01)
+        return await delegate(peer_machine_pub="ab" * 32, scope=genesis,
+                              operation_id="op-1", org=genesis, slot=("cd" * 32, "ef" * 32))
+
+    out = asyncio.run(scenario())
+    assert out == {"outcome": "ok", "channel": "relay", "slot_source": "caller"}
+    ((connector, runtime, kwargs),) = calls
+    assert connector is org.connector and runtime is fleet
+    assert kwargs["org_scope"] == genesis and kwargs["persona_pub"] == "cd" * 32
+
+
+def test_the_image_roots_the_graph_orgs_dir_at_the_fleet_store():
+    dockerfile = (ROOT / "tools/fleet/hostsvc/Dockerfile").read_text()
+    assert re.search(rf"^ENV AUTONOMY_ORGS_DIR={re.escape(fleet_runtime.FLEET_ORGS_DIR)}$",
+                     dockerfile, re.M)

@@ -299,12 +299,28 @@ def path_kind(address: str) -> str:
     return "lan" if path_class(address) in ("private", "loopback") else "direct"
 
 
+#: What :func:`_scheduler` reads when no scheduler is passed: an object
+#: whose ``scheduler`` attribute is this process's fleet-sync scheduler.
+#: None means the dashboard's service; the host service installs its own
+#: (tools/fleet/hostsvc/fleet_runtime.py, graph://e76eed17-f80 §8.1.1).
+_holder = None
+
+
+def install_holder(holder) -> None:
+    """Read this process's scheduler from *holder* (None: the dashboard's)."""
+    global _holder
+    _holder = holder
+
+
 def _scheduler(scheduler=None):
     if scheduler is not None:
         return scheduler
-    from tools.network.fleet_sync_scheduler import dashboard_fleet_sync_service
+    holder = _holder
+    if holder is None:
+        from tools.network.fleet_sync_scheduler import dashboard_fleet_sync_service
 
-    current = dashboard_fleet_sync_service.scheduler
+        holder = dashboard_fleet_sync_service
+    current = holder.scheduler
     if current is None:
         raise TransferUnavailable("fleet sync is not armed in this process")
     return current

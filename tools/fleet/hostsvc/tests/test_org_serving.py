@@ -37,6 +37,10 @@ def _harness():
     return h
 
 
+#: The organization id the join record carries (join.record: verified.stable_id).
+STABLE_ID = "5ab1e1d0-0000-4000-8000-000000000001"
+
+
 def _install(orgs_dir, sim, record: dict) -> None:
     """What a join leaves on the host's disk (join.record): the verified
     ledger in a LedgerStore and the organization's record."""
@@ -81,6 +85,8 @@ def _organization(tmp_path, *, admitted_after_checkpoint=False, second_host=Fals
             _install(tmp_path / name / "orgs", org.sim, {
                 "org": registry.org, "genesis_id": genesis, "registry_url": registry.http,
                 "root_pub": org.sim.root.public_hex,
+                # The genesis's organization id, as verify_bootstrap reports it.
+                "stable_id": STABLE_ID,
                 "persona_pub": mine.persona_pub, "serving_pub": mine.serving_pub,
                 "machine_id": mine.machine_id, "checkpoint": checkpoint})
         if second_host:
@@ -209,6 +215,12 @@ def test_the_hosts_certificates_verify_and_are_renewed_before_they_lapse(organiz
     asyncio.run(scenario())
 
 
+def _fleet_dirs(tmp_path):
+    return {"orgs_dir": str(tmp_path / "fleet" / "orgs"),
+            "transfer_root": str(tmp_path / "transfer" / "objects"),
+            "folders_root": str(tmp_path / "folders")}
+
+
 def test_serve_binds_no_listener(organization, monkeypatch):
     """hostsvc serve adds no listener or port: it serves over the relay."""
     from tools.fleet.hostsvc import __main__ as hostsvc_main
@@ -234,7 +246,8 @@ def test_serve_binds_no_listener(organization, monkeypatch):
         return await hostsvc_main.serve_organizations(
             FakeLife(), host_id, orgs_dir=str(tmp_path / "host" / "orgs"),
             connector_factory=Connector, stop=stop, measures=FakeMeasures(),
-            state_dir=str(tmp_path / "serve-state"))
+            state_dir=str(tmp_path / "serve-state"),
+            fleet_dirs=_fleet_dirs(tmp_path))
 
     assert asyncio.run(scenario()) == 0
     assert [f for f in listened if f in (socket.AF_INET, socket.AF_INET6)] == []
