@@ -3005,18 +3005,28 @@ class FleetSyncScheduler:
 
     def _confine_scope(
         self, scope: str, admitted_org: str | None, *, follow: bool = False
-    ) -> None:
+    ) -> str:
         """A connection admitted by an org hello may request only that
         organization's scope: never the personal scope, never another
         organization's. A personal-admitted connection is unrestricted.
+        Returns this machine's own scope to serve.
+
+        A scope slug is a machine-local name: two members can hold one
+        organization under different slugs, and a host holds no slug at all
+        (auto-j1n2k). So the organization may also be named by its identity:
+        a request whose scope is the admitted organization's genesis id is
+        served this machine's scope for that organization.
 
         A ``follow`` admission (org:follow link, design of record
         graph://5f2f5a49-00d §10.3) is confined the same way to the scope
         ``_org_scopes_for`` maps its organization to; the check names itself so
         a refused personal or cross-org follow is unambiguous in the log."""
         if admitted_org is None:
-            return
-        if scope not in self._org_scopes_for(admitted_org):
+            return scope
+        mine = self._org_scopes_for(admitted_org)
+        if scope == admitted_org and len(mine) == 1:
+            return mine[0]
+        if scope not in mine:
             if follow:
                 raise FleetSyncProtocolError(
                     f"follow scope confinement: scope {scope!r} is not the "
@@ -3026,6 +3036,7 @@ class FleetSyncScheduler:
                 f"scope {scope!r} is not the organization this connection "
                 "was admitted to"
             )
+        return scope
 
     def follow_frontier(self, org: str) -> int | None:
         """The organization's frontier F this member can serve a follower up
@@ -3398,7 +3409,11 @@ class FleetSyncScheduler:
             peer_pub[:12], scope, admitted_org, bootstrap, protocol_version,
             len(watermarks or ()), sorted(self._scope_paths()),
         )
-        self._confine_scope(scope, admitted_org, follow=follow_admission)
+        # The name the peer used goes back on the wire (it checks the
+        # sweep's scope against what it asked for); everything on this side
+        # uses this machine's own scope.
+        wire_scope = scope
+        scope = self._confine_scope(scope, admitted_org, follow=follow_admission)
         store = await asyncio.to_thread(self._store_for, scope)
         # The peer's frontier arrives here on every pull because the server
         # cannot page a delta without it. Keeping it is what lets the Fleet
@@ -3554,7 +3569,7 @@ class FleetSyncScheduler:
                     begin_body = {
                         "v": protocol_version,
                         "kind": SWEEP_BEGIN_KIND,
-                        "scope": scope,
+                        "scope": wire_scope,
                         "source_machine_pub": self.authenticator.machine_pub,
                         "frontier": sweep_frontier,
                     }

@@ -7,6 +7,7 @@ round the machine's own fleet is pulled before co-members."""
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import time
 from pathlib import Path
@@ -566,3 +567,55 @@ def test_a_served_request_with_a_failing_host_check_is_refused_not_served_the_fu
                 await server.stop()
 
     asyncio.run(run())
+
+
+def test_an_org_admitted_pull_may_name_the_organization_by_its_identity(tmp_path: Path) -> None:
+    """A scope slug is a machine-local name: two members can hold one
+    organization under different slugs and a host holds none (auto-j1n2k).
+    An org-admitted connection that names the admitted organization's genesis
+    id is served this machine's scope for it, and the reply carries the name
+    the peer used."""
+    from tools.network.fleet_sync.sweep_receive import SWEEP_BEGIN_KIND
+
+    pa, pb = KeyPair.generate(), KeyPair.generate()
+    members = [pa.public_hex, pb.public_hex]
+    a = Member(tmp_path, "a", pa, members)
+    b = Member(tmp_path, "b", pb, members)
+
+    server = a.scheduler()
+    # The unit of the rule: identity resolves to the local scope; the local
+    # slug still works; anything else is still refused.
+    assert server._confine_scope(ORG, ORG) == "alpha"
+    assert server._confine_scope("alpha", ORG) == "alpha"
+    assert server._confine_scope("personal", None) == "personal"
+    for wrong in ("personal", OTHER_ORG, "beta"):
+        with pytest.raises(fss.FleetSyncProtocolError):
+            server._confine_scope(wrong, ORG)
+    with pytest.raises(fss.FleetSyncProtocolError):
+        server._confine_scope(OTHER_ORG, OTHER_ORG)      # no channel for that organization
+
+    async def run() -> dict:
+        await server.start()
+        addr = f"ws://127.0.0.1:{server.port}"
+        try:
+            channel = await fleet_direct_connect(
+                addr, authenticator=b.channel,
+                expected_machine_pub=a.machine.public_hex, session=new_session_id(),
+            )
+            async with channel:
+                epoch, _state = server._scope_epochs("alpha")
+                store = server._store_for("alpha")
+                # A bootstrap pull, so the reply opens with the sweep's
+                # begin record, which names the scope.
+                await channel.send_message(fss.encode_pull_request(
+                    epoch, compat=store.compatibility_digest(), scope=ORG,
+                    bootstrap=True, watermarks={},
+                ))
+                first = await asyncio.wait_for(channel.recv_message(), timeout=5.0)
+                return json.loads(first)
+        finally:
+            await server.stop()
+
+    begin = asyncio.run(run())
+    assert begin["kind"] == SWEEP_BEGIN_KIND
+    assert begin["scope"] == ORG, "the reply names the scope as the peer asked for it"
