@@ -25828,9 +25828,11 @@ async def _on_startup():
         # container sessions.
         try:
             from tools.graph.cross_org import list_org_slugs as _list_org_slugs
-            _adopted = await asyncio.to_thread(
-                _lease.adopt_remote, sorted(set(await asyncio.to_thread(_list_org_slugs))))
-            for _vm_host in sorted({h.host for h in _adopted}):
+            # The reads run in a thread; the holdings are taken up here, on
+            # the loop that owns them.
+            _found = await asyncio.to_thread(
+                _lease.remote_leases, sorted(set(await asyncio.to_thread(_list_org_slugs))))
+            for _vm_host in sorted({h.host for h in _lease.adopt(_found)}):
                 _lease.on_host_connected(_vm_host)
         except Exception:
             logger.exception("shared-folder leases of microVM sessions were not adopted")

@@ -367,12 +367,11 @@ class LeaseHost:
                     else:
                         self._destroy_quietly(org, folder_id, session)
 
-    def adopt_remote(self, orgs: list[str]) -> list[Holding]:
-        """At start: every lease row that names this machine and a session
-        running in a microVM on a host is a holding again. The host holds
-        the writer's copy; :meth:`on_host_connected` has it granted again
-        (the host answers idempotently) once its connection is up."""
-        machine, adopted = self.machine(), []
+    def remote_leases(self, orgs: list[str]) -> list[Holding]:
+        """Every lease row that names this machine and a session running in
+        a microVM on a host, as a holding to :meth:`adopt`. Reads only, and
+        touches no state of this host: safe to run in a worker thread."""
+        machine, found = self.machine(), []
         for org in orgs:
             try:
                 rows = self.lease_rows(org)
@@ -381,7 +380,7 @@ class LeaseHost:
                 continue
             for folder_id, payload in rows:
                 # One row that cannot be read is skipped and named: this runs
-                # at start, and must never keep the lease host from starting.
+                # at start, and must never keep the lease host from serving.
                 try:
                     holding = self._adopt_remote_row(org, folder_id, payload, machine)
                 except Exception:
@@ -389,15 +388,30 @@ class LeaseHost:
                                    exc_info=True)
                     continue
                 if holding is not None:
-                    self._holdings[holding.address] = holding
-                    adopted.append(holding)
+                    found.append(holding)
+        return found
+
+    def adopt(self, found: list[Holding]) -> list[Holding]:
+        """On this host's loop: take up each of *found* that this host does
+        not already hold (an acquire that arrived meanwhile keeps its own
+        holding and grant). The host holds the writer's copy;
+        :meth:`on_host_connected` has it granted again."""
+        adopted = []
+        for holding in found:
+            if holding.address not in self._holdings:
+                self._holdings[holding.address] = holding
+                adopted.append(holding)
         return adopted
+
+    def adopt_remote(self, orgs: list[str]) -> list[Holding]:
+        """:meth:`remote_leases` then :meth:`adopt`, for a caller already on
+        this host's loop (or before it starts)."""
+        return self.adopt(self.remote_leases(orgs))
 
     def _adopt_remote_row(self, org: str, folder_id: str, payload: dict,
                           machine: str) -> Holding | None:
         session = str(payload.get("session") or "")
-        if payload.get("machine") != machine or not session \
-                or (org, folder_id, session) in self._holdings:
+        if payload.get("machine") != machine or not session:
             return None
         host = self.runtime_host(session)
         if host is None:
@@ -600,7 +614,7 @@ class LeaseHost:
     def _other_lease(self, org: str, folder_id: str, session: str) -> Holding | None:
         """An active holding of *session* on any other folder. Only this
         host writes its sessions' leases, so its holdings are all of them."""
-        for holding in self._holdings.values():
+        for holding in list(self._holdings.values()):
             if holding.session == session and (holding.org, holding.folder_id) != (org, folder_id) \
                     and holding.state in ("claiming", "syncing", "held"):
                 return holding

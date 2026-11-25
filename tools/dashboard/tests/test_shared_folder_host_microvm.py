@@ -421,3 +421,16 @@ async def test_a_repeated_grant_whose_copy_is_on_another_base_ends_the_holding(e
     await asyncio.sleep(0.05)
     holding = restarted.holding(ORG, FID, VM)
     assert (holding.state, holding.reason) == ("lost", "head_changed")
+
+
+@pytest.mark.asyncio
+async def test_adoption_never_replaces_a_holding_an_acquire_made_meanwhile(env):
+    """Start-up reads the lease rows in a thread and takes them up on the
+    loop. An acquire that got there first keeps its holding and its grant."""
+    await _held(env)
+    mine = env.host.holding(ORG, FID, VM)
+    found = env.host.remote_leases([ORG])           # as the start-up thread reads them
+    assert [h.address for h in found] == [mine.address]
+    assert env.host._holdings[mine.address] is mine  # reading touched nothing
+    assert env.host.adopt(found) == []
+    assert env.host.holding(ORG, FID, VM) is mine
