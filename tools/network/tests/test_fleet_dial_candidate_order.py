@@ -83,6 +83,7 @@ def _run_one_round(monkeypatch, rows, addresses=(TAILNET, BRIDGE),
         # _rank_round merges this process's last sync attempts into the
         # ranking (auto-o7dh8); a fresh scheduler has none.
         _last_attempt_ns={},
+        _org_only=False,   # a dashboard: not the host's org-only scheduler (auto-grlu2)
         authenticator=types.SimpleNamespace(machine_pub=SELF),
         store=types.SimpleNamespace(peer_last_success=lambda: {}),
         config=types.SimpleNamespace(
