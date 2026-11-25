@@ -174,6 +174,10 @@ class FolderVolumes:
         ds = self.dataset(genesis, folder_id)
         for step in image_build_plan(self._exists(image), self._exists(building)):
             if step == "destroy-building":
+                # udev may still be probing the zvol (SJC-3: "dataset is busy"
+                # for one destroyed just after it was made): settle first, as
+                # microvm does before it touches a zvol.
+                self.run(HOST + ["udevadm", "settle"])
                 self.run(["zfs", "destroy", building])
             elif step == "create-building":
                 self._parents(image)
