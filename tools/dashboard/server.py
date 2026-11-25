@@ -12022,7 +12022,8 @@ async def _session_caller_create(request, body: dict, principal) -> JSONResponse
     if isinstance(pinned, JSONResponse):
         return pinned
     account, account_org = pinned
-    launch["account"] = account
+    if account:
+        launch["account"] = account
     if account_org:
         launch["account_org"] = account_org
     if runner is not None:
@@ -12050,16 +12051,15 @@ def _parent_selection(parent: dict) -> dict:
 
 def _pinned_vault_account(parent: dict, harness: str):
     """``(account, account_org)``: the vault account a session launched from
-    this machine's vault was started with, which its child reopens exactly
-    (the launcher's chooser is strict for a named account); or a refusal.
-    A vault account belongs to one harness, so a child of another harness
-    would need a credential the parent does not hold."""
+    this machine's vault was started with, which a child of the same harness
+    reopens exactly (the launcher's chooser is strict for a named account);
+    or a refusal. A vault account belongs to one harness, so a child of
+    another harness gets ``(None, None)``: that harness's normal account
+    selection from this machine's vault, as any session launch does."""
     sel = _parent_selection(parent)
     parent_harness = parent.get("harness") or "claude"
     if harness != parent_harness or sel.get("harness", harness) != harness:
-        return JSONResponse(
-            {"error": f"this session holds no {harness} credential",
-             "refusal": "credential-not-held"}, status_code=409)
+        return None, None
     account = sel.get("account_id")
     if not isinstance(account, str) or not account:
         return JSONResponse(

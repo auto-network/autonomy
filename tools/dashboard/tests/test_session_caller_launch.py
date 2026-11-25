@@ -316,12 +316,17 @@ def test_a_body_never_selects_a_credential(env, extra):
     assert env.jobs == [] and env.checks == []
 
 
-def test_a_child_of_another_harness_is_refused(env):
+@pytest.mark.parametrize("body", [{"project": "cx"}, {"project": "dev", "harness": "codex"}])
+def test_a_child_of_another_harness_uses_that_harness_normal_selection(env, body):
+    """A Claude session starts a Codex session (the swarm's validators): the
+    child carries no pinned account, so the launcher selects a codex account
+    from this machine's vault as for any launch."""
     _parent(selection=VAULT)
-    status, data = _post(env, {"project": "cx"})
-    assert (status, data["refusal"]) == (409, "credential-not-held") and env.jobs == []
-    status, data = _post(env, {"project": "dev", "harness": "codex"})
-    assert (status, data["refusal"]) == (409, "credential-not-held")
+    status, _ = _post(env, body)
+    assert status == 202
+    config = env.jobs[0].config
+    assert "account" not in config and "account_org" not in config
+    assert env.checks == []
 
 
 @pytest.mark.parametrize("selection", [None, {"method": "environment"}])
