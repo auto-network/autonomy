@@ -26,9 +26,11 @@ Measurement backends, resolved once per session and cached:
 - Host sessions → one ``tmux display-message`` resolves the pane PID, then
   samples walk the ``/proc`` process subtree summing utime+stime and RSS.
 - MicroVM sessions (placement ``backend == "microvm"``) → their host
-  measures them: one ``GET /api/machine/resources`` per host per tick
-  answers every VM's cumulative ``cpu_ns``, ``mem_bytes`` and disk, and the
-  rows are filled in the same shape (design graph://34c55915-196 §5).
+  measures them: one ``GET /api/machine/resources`` per host and
+  organization per tick (the route answers only its caller's
+  organization's VMs, and a host serves several) gives every VM's
+  cumulative ``cpu_ns``, ``mem_bytes`` and disk, and the rows are filled in
+  the same shape (design graph://34c55915-196 §5).
 
 Disk components per session: docker overlay upper dir (direct ``du`` when
 readable, else one amortized ``docker ps -s`` per disk interval shared by
@@ -244,12 +246,13 @@ def _parse_docker_size(text: str) -> int | None:
     return None
 
 
-def _vm_host(row: dict) -> str | None:
-    """The host (its machine_pub) whose service runs a microvm session's VM;
-    None for any other session."""
-    if row.get("backend") != "microvm":
+def _vm_key(row: dict) -> tuple[str, str | None] | None:
+    """``(host machine_pub, organization)`` of a microvm session: the host
+    call that measures it. None for any other session."""
+    if row.get("backend") != "microvm" or not row.get("host_machine_pub"):
         return None
-    return row.get("host_machine_pub") or None
+    from tools.dashboard.session_presence import session_org
+    return row["host_machine_pub"], session_org(row)
 
 
 def _run_dir_for(row: dict) -> Path | None:
@@ -517,10 +520,10 @@ class ResourceMonitor:
     # ── sampling (runs in a worker thread) ───────────────────────
 
     def _tick(self, rows: list[dict], now: float,
-              vm_replies: dict[str, dict | None] | None = None) -> None:
-        """One sampling pass. *vm_replies* is each host's answer to
-        :data:`_VM_RESOURCES_PATH` this tick (None for a failed call), from
-        :meth:`_fetch_vm_replies`."""
+              vm_replies: dict[tuple, dict | None] | None = None) -> None:
+        """One sampling pass. *vm_replies* is each (host, organization)'s
+        answer to :data:`_VM_RESOURCES_PATH` this tick (None for a failed
+        call), from :meth:`_fetch_vm_replies`."""
         started = time.monotonic()
         live_names = {r["tmux_name"] for r in rows}
         for gone in set(self._states) - live_names:
@@ -532,10 +535,10 @@ class ResourceMonitor:
             if row.get("startup_state") in _BOOTING_STATES:
                 continue
             state = self._states.setdefault(name, _SessionState())
-            host = _vm_host(row)
-            if host is not None:
+            key = _vm_key(row)
+            if key is not None:
                 # Its host measured it; no local resolve and no local disk scan.
-                self._sample_vm(name, state, (vm_replies or {}).get(host), now)
+                self._sample_vm(name, state, (vm_replies or {}).get(key), now)
                 continue
             if state.kind == "unresolved":
                 if now < state.next_resolve_at:
@@ -642,10 +645,10 @@ class ResourceMonitor:
         if row is None or derive_lifecycle_state(row) in ("ENDED", "FAILED"):
             return None
         state = self._states.setdefault(tmux_name, _SessionState())
-        host = _vm_host(row)
-        if host is not None:
+        key = _vm_key(row)
+        if key is not None:
             # A VM session's disk is its host's to measure: ask it now.
-            reply = await self._call_host(host, tmux_name)
+            reply = await self._call_host(key[0], tmux_name)
             self._sample_vm(tmux_name, state, reply, time.time())
             return state.disk if state.kind == "vm" else None
         return await asyncio.to_thread(
@@ -653,16 +656,19 @@ class ResourceMonitor:
 
     # ── microvm sessions: measured by their host ─────────────────
 
-    async def _fetch_vm_replies(self, rows: list[dict]) -> dict[str, dict | None]:
-        """One :data:`_VM_RESOURCES_PATH` call per host that runs a live VM
-        session, concurrently: ``{host: reply or None}``."""
-        names: dict[str, str] = {}
+    async def _fetch_vm_replies(self, rows: list[dict]) -> dict[tuple, dict | None]:
+        """One :data:`_VM_RESOURCES_PATH` call per host and organization
+        with a live VM session, concurrently: ``{(host, org): reply or
+        None}``. The call is made in the organization of one of its
+        sessions (remote_api.host_target), so the reply lists that
+        organization's VMs on the host."""
+        names: dict[tuple, str] = {}
         for row in rows:
-            host = _vm_host(row)
-            if host is not None and row.get("startup_state") not in _BOOTING_STATES:
-                names.setdefault(host, row["tmux_name"])
+            key = _vm_key(row)
+            if key is not None and row.get("startup_state") not in _BOOTING_STATES:
+                names.setdefault(key, row["tmux_name"])
         replies = await asyncio.gather(
-            *(self._call_host(host, name) for host, name in names.items()))
+            *(self._call_host(key[0], name) for key, name in names.items()))
         return dict(zip(names, replies))
 
     async def _call_host(self, host: str, session: str) -> dict | None:

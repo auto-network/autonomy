@@ -540,9 +540,10 @@ from tools.dashboard import remote_api  # noqa: E402
 HOST_A, HOST_B = "a1" * 32, "b2" * 32
 
 
-def _vm_row(name, host):
+def _vm_row(name, host, org=None):
     return {"tmux_name": name, "backend": "microvm", "host_machine_pub": host,
-            "startup_state": None, "entry_count": 1, "created_at": time.time()}
+            "startup_state": None, "entry_count": 1, "created_at": time.time(),
+            "org": org}
 
 
 def _vm_entry(cpu_ns, mem=512 << 20):
@@ -555,19 +556,29 @@ def _vm_entry(cpu_ns, mem=512 << 20):
 
 class FakeHosts:
     """remote_api as the collector reaches a host: each call is recorded and
-    answered from ``replies[host]`` (a dict, an exception, or a delay)."""
+    answered from ``replies[(host, org)]`` or ``replies[host]`` (a dict, an
+    exception, or a delay). A row's organization is its ``org`` field; the
+    call's target is in the organization of the session it was made for,
+    as fleet_machines.session_host_target makes it."""
 
     def __init__(self, monkeypatch):
         self.calls: list[tuple] = []
-        self.replies: dict[str, object] = {}
+        self.orgs: list[str | None] = []
+        self.replies: dict[object, object] = {}
+        org_of: dict[str, str | None] = {}
+
+        def session_org(row):
+            org_of[row["tmux_name"]] = row.get("org")
+            return row.get("org")
 
         async def host_target(host, session):
-            return ("org-target", host)
+            return ("org-target", host, org_of[session])
 
         async def call_json(target, method, path, body=None, *, query="", timeout=0):
-            host = target[1]
+            _, host, org = target
             self.calls.append((host, method, path))
-            reply = self.replies[host]
+            self.orgs.append(org)
+            reply = self.replies.get((host, org), self.replies.get(host))
             if isinstance(reply, Exception):
                 raise reply
             if isinstance(reply, float):
@@ -575,6 +586,7 @@ class FakeHosts:
                 return 200, {"sampled_at": 1, "vms": {}}, {}
             return 200, reply, {"ok": True}
 
+        monkeypatch.setattr("tools.dashboard.session_presence.session_org", session_org)
         monkeypatch.setattr(remote_api, "host_target", host_target)
         monkeypatch.setattr(remote_api, "call_json", call_json)
 
@@ -663,3 +675,28 @@ def test_refresh_of_a_vm_session_asks_its_host(monitor, hosts, monkeypatch):
     assert monitor._test_writes == []             # nothing measured locally
     hosts.replies[HOST_A] = ConnectionError("down")
     assert asyncio.run(monitor.refresh_disk("auto-v")) is None
+
+
+def test_a_host_serving_two_organizations_is_called_once_for_each(monitor, hosts):
+    """The route answers only its caller's organization's VMs, and a host
+    serves several: one call per host per organization, each in that
+    organization, and every session gets its own organization's reply."""
+    rows = [_vm_row("auto-a1", HOST_A, "acme"), _vm_row("auto-a2", HOST_A, "acme"),
+            _vm_row("auto-w1", HOST_A, "widgets"), _vm_row("auto-b1", HOST_B, "acme")]
+    hosts.replies[(HOST_A, "acme")] = {"sampled_at": 1.0, "vms": {
+        "auto-a1": _vm_entry(0), "auto-a2": _vm_entry(0)}}
+    hosts.replies[(HOST_A, "widgets")] = {"sampled_at": 1.0, "vms": {
+        "auto-w1": _vm_entry(0, mem=7)}}
+    hosts.replies[(HOST_B, "acme")] = {"sampled_at": 1.0, "vms": {"auto-b1": _vm_entry(0)}}
+    _run_tick(monitor, rows, 1.0)
+    assert sorted(zip((h for h, _, _ in hosts.calls), hosts.orgs)) == sorted(
+        [(HOST_A, "acme"), (HOST_A, "widgets"), (HOST_B, "acme")])
+    snap = monitor.snapshot()["sessions"]
+    assert set(snap) == {"auto-a1", "auto-a2", "auto-w1", "auto-b1"}
+    assert snap["auto-w1"]["mem_bytes"] == 7
+    # One organization's call failing leaves the other's sessions on that host.
+    hosts.replies[(HOST_A, "widgets")] = ConnectionError("refused")
+    hosts.replies[(HOST_A, "acme")] = {"sampled_at": 7.0, "vms": {
+        "auto-a1": _vm_entry(6), "auto-a2": _vm_entry(6)}}
+    _run_tick(monitor, rows, 7.0)
+    assert set(monitor.snapshot()["sessions"]) == {"auto-a1", "auto-a2", "auto-b1"}
