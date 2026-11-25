@@ -352,3 +352,72 @@ def test_a_host_reply_is_its_body_or_a_named_refusal():
         with pytest.raises(HostRefused) as refused:
             reply(status, data, record)
         assert refused.value.code == code
+
+
+# ── review of 4474507f1 (merge coordinator, 2026-11-25) ─────────────────
+
+def test_adoption_at_start_survives_a_row_it_cannot_read(env):
+    """Start-up adoption runs before the lease host starts: one unreadable
+    lease row or head must not leave the machine with no lease host."""
+    env.rows.rows[FID] = {"id": "id-1", "payload": {
+        "session": VM, "machine": HERE, "persona": PERSONA, "expires": int(env.clock.now) + 600}}
+    host = env.make()
+    host.read_head = lambda org, f: (_ for _ in ()).throw(RuntimeError("store unreadable"))
+    assert host.adopt_remote([ORG]) == []
+    broken = env.make()
+    broken.lease_store = lambda org: (_ for _ in ()).throw(RuntimeError("store unreadable"))
+    assert broken.adopt_remote([ORG]) == []
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_placement_is_the_container_path_as_before(env):
+    """Before this change an acquire never read placement. A placement that
+    cannot be read is treated as a session this machine runs: the local
+    liveness check decides, and a session not running here is refused."""
+    def unreadable(session):
+        raise RuntimeError("dashboard.db busy")
+    env.host.runtime_host = unreadable
+    with pytest.raises(FolderLeaseError) as refused:
+        await env.host.acquire(ORG, FID, VM, wait_s=1)
+    assert refused.value.code == "session_not_live"      # not placement_unknown
+    assert env.fake.calls == [] and env.rows.rows == {}
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_grant_keeps_the_lease_whatever_the_host_refuses(env):
+    """A grant repeated after a restart or reconnect must not discard the
+    session's uncommitted work because the host was slow or erred."""
+    await _held(env)
+    for refusal in (HostRefused("host_status_500", "boom", 500),
+                    HostRefused("not_at_manifest", "still fetching")):
+        env.fake.refuse["grant"] = refusal
+        env.host._loop = asyncio.get_running_loop()
+        env.host.on_host_connected(HOST)
+        await asyncio.sleep(0.4)
+        holding = env.host.holding(ORG, FID, VM)
+        assert holding.state == "held" and FID in env.rows.rows, refusal.code
+        assert "release" not in env.fake.verbs()
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_grant_whose_copy_is_on_another_base_ends_the_holding(env):
+    """After a restart the base is taken as the current head. The host says
+    which version its writer's copy was made from; if that is not the head,
+    another commit became the head meanwhile and this copy cannot commit."""
+    await _held(env)
+    restarted = env.make()
+    restarted.adopt_remote([ORG])
+    restarted._loop = asyncio.get_running_loop()
+    real = env.fake.call
+
+    async def stale(host, session, org, folder_id, verb, body=None):
+        if verb == "grant":
+            env.fake.calls.append((verb, dict(body or {})))
+            return {"base": "9" * 64, "working_path": "/shared/librarian-work"}
+        return await real(host, session, org, folder_id, verb, body)
+
+    env.fake.call = stale
+    restarted.on_host_connected(HOST)
+    await asyncio.sleep(0.05)
+    holding = restarted.holding(ORG, FID, VM)
+    assert (holding.state, holding.reason) == ("lost", "head_changed")

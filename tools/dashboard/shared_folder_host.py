@@ -67,9 +67,7 @@ from tools.network.shared_folders.lease import (
     LeaseStore,
 )
 from tools.network.shared_folders.writer import WriterCopies, WriterCopyError
-from tools.dashboard.shared_folder_remote import (
-    NOT_AT_MANIFEST, UNREACHABLE, HostCalls, HostRefused,
-)
+from tools.dashboard.shared_folder_remote import NOT_AT_MANIFEST, HostCalls, HostRefused
 
 logger = logging.getLogger(__name__)
 
@@ -382,27 +380,39 @@ class LeaseHost:
                 logger.warning("shared folders: lease rows of %s unreadable", org, exc_info=True)
                 continue
             for folder_id, payload in rows:
-                session = str(payload.get("session") or "")
-                if payload.get("machine") != machine or not session \
-                        or (org, folder_id, session) in self._holdings:
-                    continue
-                if self.lease_store(org).holder(folder_id) is None:
-                    continue
+                # One row that cannot be read is skipped and named: this runs
+                # at start, and must never keep the lease host from starting.
                 try:
-                    host = self.runtime_host(session)
+                    holding = self._adopt_remote_row(org, folder_id, payload, machine)
                 except Exception:
-                    host = None
-                if host is None:
-                    continue            # a container session: adopt_existing's
-                head = self.read_head(org, folder_id)
-                holding = Holding(
-                    org, folder_id, session, state="held", host=host,
-                    base=head["manifest_sha256"] if head else None,
-                    base_generation=int(head["generation"]) if head else 0,
-                    mount=self._mount_quietly(org, folder_id, session))
-                self._holdings[holding.address] = holding
-                adopted.append(holding)
+                    logger.warning("shared folders: lease row %s/%s not adopted", org, folder_id,
+                                   exc_info=True)
+                    continue
+                if holding is not None:
+                    self._holdings[holding.address] = holding
+                    adopted.append(holding)
         return adopted
+
+    def _adopt_remote_row(self, org: str, folder_id: str, payload: dict,
+                          machine: str) -> Holding | None:
+        session = str(payload.get("session") or "")
+        if payload.get("machine") != machine or not session \
+                or (org, folder_id, session) in self._holdings:
+            return None
+        host = self.runtime_host(session)
+        if host is None:
+            return None                 # a container session: adopt_existing's
+        if self.lease_store(org).holder(folder_id) is None:
+            return None
+        head = self.read_head(org, folder_id)
+        # The base is taken as the current head: while the lease stands no
+        # other commit can have become the head. The repeated grant checks it
+        # against what the host's copy was made from (_grant_remote).
+        return Holding(
+            org, folder_id, session, state="held", host=host,
+            base=head["manifest_sha256"] if head else None,
+            base_generation=int(head["generation"]) if head else 0,
+            mount=self._mount_quietly(org, folder_id, session))
 
     def on_host_connected(self, host: str) -> None:
         """Thread-safe. This dashboard's connection to *host* is up (again):
@@ -429,12 +439,17 @@ class LeaseHost:
         task.add_done_callback(self._background.discard)
         return task
 
-    def _session_host(self, session: str) -> str | None:
+    async def _session_host(self, session: str) -> str | None:
+        """The host that runs *session*'s microVM, read off the event loop.
+        A placement that cannot be read is treated as a session this machine
+        runs, as before placement was consulted: the local liveness check
+        then decides, and a session that does not run here is refused."""
         try:
-            return self.runtime_host(session)
-        except Exception as exc:
-            raise FolderLeaseError("placement_unknown",
-                                   f"where {session} runs could not be read", 503) from exc
+            return await asyncio.to_thread(self.runtime_host, session)
+        except Exception:
+            logger.warning("shared folders: where %s runs could not be read; treating it as "
+                           "a session of this machine", session, exc_info=True)
+            return None
 
     def _alive(self, session: str, host: str | None) -> bool:
         """A container session is live while its process runs here; a
@@ -523,7 +538,7 @@ class LeaseHost:
         the head)."""
         holding = self.holding(org, folder_id, session)
         if holding is None or holding.state in ("lost", "released"):
-            host = self._session_host(session)
+            host = await self._session_host(session)
             mount = self._check_may_hold(org, folder_id, session, host)
             if host is not None:
                 await self._check_host_copy(host, org, folder_id, session)
@@ -659,17 +674,28 @@ class LeaseHost:
                         holding.host, session, org, folder_id, "grant", {"head": manifest})
                     break
                 except HostRefused as exc:
-                    if claimed and exc.code == UNREACHABLE:
-                        # A repeated grant the host could not be asked for:
-                        # the lease stands, and the next connection repeats it.
+                    retry = exc.code == NOT_AT_MANIFEST and time.monotonic() < deadline
+                    if claimed and not retry:
+                        # A repeated grant the host refused or could not be
+                        # asked for: the lease stands and the session's
+                        # uncommitted work with it; the next connection
+                        # repeats the grant.
+                        logger.warning("shared folder %s/%s %s: the repeated grant was not "
+                                       "given (%s); the lease is kept", org, folder_id, session,
+                                       exc.code)
                         return
                     if exc.code != NOT_AT_MANIFEST:
                         return self._lose(holding, exc.code, detail=str(exc))
-                    if time.monotonic() >= deadline:
+                    if not retry:
                         return self._lose(holding, "head_not_reached")
                     await asyncio.sleep(self.host_retry_s)
             if holding.state not in ("syncing", "held"):
                 return                      # lost or released while the host worked
+            if "base" in answer and answer["base"] != manifest:
+                # The host's writer's copy was made from another version than
+                # the head: another commit became the head, so this copy
+                # cannot commit (v8 "Concurrent commits" case 2).
+                return self._lose(holding, "head_changed")
             holding.base = manifest
             holding.base_generation = int(head["generation"]) if head else 0
             holding.host_working_path = answer.get("working_path") or holding.host_working_path
