@@ -30,6 +30,7 @@ from tools.graph.schemas.registry import (
     SettingSchema,
     field,
     home,
+    host_readable,
     keyed_per_entity,
     publication_band,
 )
@@ -81,6 +82,7 @@ def _require_hex64(cls: type, payload: dict, name: str) -> None:
         raise SchemaValidationError(f"{cls.__name__}: {name!r} must be 64 lowercase hex")
 
 
+@host_readable
 @home("organization")
 @publication_band(max="raw")
 @keyed_per_entity(key_strategy="folder_id")
@@ -110,6 +112,7 @@ class SharedFolderV1(SettingSchema):
             )
 
 
+@host_readable
 @home("organization")
 @publication_band(max="raw")
 @keyed_per_entity(

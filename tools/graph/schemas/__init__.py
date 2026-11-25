@@ -67,6 +67,8 @@ from .registry import (
     # Whether this set's payloads are secrets stored as encrypted storage
     # objects, and who must participate to read one back.
     signer,
+    host_readable,
+    host_readable_set_ids,
     signer_declaration,
     vaulted,
     payload_union,
@@ -198,6 +200,8 @@ __all__ = [
     "PUBLICATION_ORDER",
     "VALID_HOMES",
     "signer",
+    "host_readable",
+    "host_readable_set_ids",
     "signer_declaration",
     "vaulted",
     "payload_union",

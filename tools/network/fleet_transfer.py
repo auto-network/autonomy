@@ -358,6 +358,14 @@ def _machines(org: str, scheduler=None) -> List[Tuple[str, Any, Tuple[str, ...],
             if machine != me and machine not in out:
                 out[machine] = (machine, channel, tuple(peers.get(machine) or ()),
                                 channel)
+        # The organization's hosts hold its shared folders too, and after a
+        # microVM session's commit the new delta is on its host first. They
+        # are asked as holders here and nowhere else: organization sync
+        # still never pulls from a host (scheduler._co_member).
+        hosts = getattr(scheduler, "_org_host_locators", {}).get(org, {})
+        for machine in sorted(hosts):
+            if machine != me and machine not in out:
+                out[machine] = (machine, channel, (), channel)
     return list(out.values())
 
 

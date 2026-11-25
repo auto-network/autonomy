@@ -10,8 +10,9 @@ changes; a projection is a filter, not a new surface).
 
 - :attr:`Projection.HOST` is the surface a host service's admission receives
   (auto-yhsbs.4; decision note graph://d8214670-eb6 Q7, T4): the
-  organization's ledger events and adopted membership checkpoints -- the
-  ``settings`` rows of :data:`HOST_SET_IDS` -- and no other table or set.
+  organization's ledger events, adopted membership checkpoints and shared-folder
+  and folder-head rows (the sets whose schema declares ``@host_readable``) -- the
+  ``settings`` rows of :func:`host_set_ids` -- and no other table or set.
   The server chooses it when the admitted persona holds the host role in the
   fold (``org_authority.is_host``); the peer cannot ask for it or avoid it.
 
@@ -113,16 +114,18 @@ def settings_row_is_public(row: Mapping[str, object]) -> bool:
     )
 
 
-#: The settings sets a host admission receives: the organization's ledger
-#: events and its adopted membership checkpoints (the bead's "the ledger and
-#: nothing else"). Nothing else crosses to a host.
-HOST_SET_IDS: frozenset[str] = frozenset({
-    "autonomy.org.ledger-event",
-    "autonomy.network.membership-checkpoint",
-})
+def host_set_ids() -> frozenset[str]:
+    """The settings sets a host admission receives: those whose schema
+    declares ``@host_readable`` (``tools/graph/schemas/registry.py``). Who
+    may read a set is declared by its schema, never by a list here
+    (graph://d72e25ec-a41). Today: the organization's ledger events and
+    adopted membership checkpoints, which a host verifies launches against,
+    and the shared-folder and folder-head rows, which it keeps a copy by.
+    Nothing else crosses to a host."""
+    from tools.graph.schemas import host_readable_set_ids
 
-#: ``HOST_SET_IDS`` as a SQL value list.
-HOST_SET_IDS_SQL = ", ".join(f"'{set_id}'" for set_id in sorted(HOST_SET_IDS))
+    return host_readable_set_ids()
+
 
 #: Every table the HOST projection can emit.
 HOST_TABLES = ("settings",)
@@ -132,16 +135,18 @@ def host_predicate_sql(table: str) -> str | None:
     """The SQL admittance expression for *table* under HOST, or None when the
     table is excluded entirely."""
     if table == "settings":
-        return f"set_id IN ({HOST_SET_IDS_SQL})"
+        # Set ids are code constants (schema ``set_id`` values), never input.
+        listed = ", ".join(f"'{set_id}'" for set_id in sorted(host_set_ids()))
+        return f"set_id IN ({listed})" if listed else "0"
     return None
 
 
 def host_address_admitted(table: str, address: tuple) -> bool:
     """Whether a catalog address belongs to the HOST surface: a ``settings``
-    row (whose address leads with its ``set_id``) of :data:`HOST_SET_IDS`.
+    row (whose address leads with its ``set_id``) of a host-readable set.
     Decided on the address alone, so a tombstone of any other set is never
     sent to a host either."""
-    return table == "settings" and bool(address) and address[0] in HOST_SET_IDS
+    return table == "settings" and bool(address) and address[0] in host_set_ids()
 
 
 def predicate_sql(projection: "Projection", table: str) -> str | None:

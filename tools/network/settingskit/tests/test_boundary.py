@@ -161,3 +161,19 @@ def test_a_persona_prefixed_set_declares_the_prefix_strategy():
     from tools.network.settingskit.authority import signing_key_strategy
 
     assert signing_key_strategy(ORG_SESSION_RUNNER_SET_ID, ORG_SESSION_RUNNER_REVISION) == "persona_prefix"
+
+
+def test_a_host_cannot_sign_a_shared_folder_lease_head_or_folder_row():
+    """The Host role names one settings scope (its usage rows), so it is
+    narrowed to it: a host reads the organization's shared folders and can
+    write none of their rows (operator 2026-11-24: "The host itself has no
+    authority to write to the mount itself"; graph://f7dc2e42-622)."""
+    sim = Sim()
+    host = _member(sim, "host", scope_set=["host:serve", settings_sign_scope("autonomy.org.host-usage")])
+    fold = sim.fold()
+    for set_id in ("autonomy.org.shared-folder-lease", "autonomy.org.shared-folder-head",
+                   "autonomy.org.shared-folder"):
+        refused = check_signer(fold, signing_key=host.public_hex, set_id=set_id,
+                               key_strategy="delegate", row_key="developer-storage")
+        assert not refused.ok and refused.reason == "signer_lacks_settings_sign", set_id
+    assert persona_holds_settings_sign(fold, host.public_hex, "autonomy.org.host-usage")

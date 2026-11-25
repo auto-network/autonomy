@@ -2776,6 +2776,11 @@ class FleetSyncScheduler:
         #: scope -> {peer key: (persona_pub, machine)} relay slots for org
         #: co-members this round (see _org_peer_candidates).
         self._org_relay_locators: dict[str, dict[str, tuple[str, str]]] = {}
+        #: The organization's Host-role machines serving at its relay, by
+        #: scope and machine. Never sync peers (_co_member); folder transfer
+        #: asks them as holders, because after a microVM session's commit
+        #: the new delta is on its host first (graph://f7dc2e42-622 part A).
+        self._org_host_locators: dict[str, dict[str, tuple[str, str]]] = {}
         #: genesis -> the error the host check last failed with (logged once
         #: per organization per failure state; _is_host).
         self._host_check_failing: dict[str, str] = {}
@@ -3221,6 +3226,8 @@ class FleetSyncScheduler:
             relay_slots = self._org_relay_slots().get(scope) or ()
             locators = self._org_relay_locators.setdefault(scope, {})
             locators.clear()
+            host_locators = self._org_host_locators.setdefault(scope, {})
+            host_locators.clear()
             for slot in relay_slots:
                 persona = slot.get("persona_pub") if isinstance(slot, Mapping) else None
                 machine = slot.get("machine") if isinstance(slot, Mapping) else None
@@ -3230,6 +3237,8 @@ class FleetSyncScheduler:
                 # An unknown member is dialled, as before: the org hello
                 # proves who on connect. A host never is (auto-bbfl1).
                 if not self._co_member(channel, persona, unknown=True):
+                    if channel.is_member(persona) and self._is_host(channel.org, persona):
+                        host_locators[str(machine)] = (str(persona), str(machine))
                     continue
                 locators[str(machine)] = (str(persona), str(machine))
                 bucket.setdefault(str(machine), [])
@@ -3349,9 +3358,11 @@ class FleetSyncScheduler:
         if op is not None and op.startswith("fountain."):
             # Shared-folder objects (RaptorQ, tools/network/fleet_transfer):
             # the same admitted channel, confined by the same admission.
-            # A follow admission carries no shared folders, and a host
-            # admission is served the ledger and nothing else (auto-yhsbs.4).
-            if follow_admission or host_admission:
+            # A follow admission carries no shared folders. A host admission
+            # is served them: the host service keeps the organization's
+            # folder copies with this same transfer (operator 2026-11-24,
+            # graph://f7dc2e42-622 decisions 1, 2 and 11).
+            if follow_admission:
                 return canonical_json({"v": 1, "ok": False, "error": "unavailable"})
             authorize(peer_pub)
             from tools.network.fleet_transfer import serve as transfer_serve
@@ -4309,7 +4320,8 @@ class FleetSyncScheduler:
         delegate_kwargs: dict = {}
         if org_channel is not None:
             delegate_kwargs["org"] = scope
-            slot = self._org_relay_locators.get(scope, {}).get(machine_pub)
+            slot = self._org_relay_locators.get(scope, {}).get(machine_pub) \
+                or self._org_host_locators.get(scope, {}).get(machine_pub)
             if slot is not None:
                 delegate_kwargs["slot"] = slot
         if job is not None:

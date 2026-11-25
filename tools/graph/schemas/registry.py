@@ -1264,6 +1264,41 @@ def signer(tier: str) -> Any:
     return _wrap
 
 
+def host_readable(target: type) -> type:
+    """Schema decorator: a Host-role machine of the organization receives
+    this set's rows.
+
+    A host service is not a member; organization sync serves it only the
+    sets that declare this (the HOST projection,
+    ``tools/network/fleet_sync/projection.py``, is derived from the
+    declarations). It is a read declaration only: what a host may SIGN is
+    its role's ``settings:sign:`` scopes, checked at the boundary. Declared
+    on the ledger sets a host verifies launches against, and on the
+    shared-folder sets it keeps a copy by (operator 2026-11-24: the host
+    service maintains the copies, as "part of the host role implicitly").
+    """
+    target._host_readable = True
+    return target
+
+
+def host_readable_set_ids() -> frozenset[str]:
+    """The set ids at least one registered revision of which declares
+    :func:`host_readable`. Read from the registry each call, so a schema
+    registered later (a plugin's) is seen."""
+    global _HOST_READABLE_CACHE
+    if _HOST_READABLE_CACHE[0] != len(SCHEMAS):
+        # Asked once per row a host is served; recomputed only when a schema
+        # has been registered since.
+        _HOST_READABLE_CACHE = (len(SCHEMAS), frozenset(
+            key.split("#", 1)[0] for key, cls in SCHEMAS.items()
+            if cls.__dict__.get("_host_readable") is True
+        ))
+    return _HOST_READABLE_CACHE[1]
+
+
+_HOST_READABLE_CACHE: tuple[int, frozenset[str]] = (-1, frozenset())
+
+
 def declared_signer(set_id: str, revision: int) -> str:
     """The signing tier governing rows of ``set_id`` AT ``revision``.
 

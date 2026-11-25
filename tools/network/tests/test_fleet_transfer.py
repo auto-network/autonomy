@@ -126,6 +126,51 @@ def test_follow_admission_gets_no_shared_folders(tmp_path, pair):
     assert b'"ok":false' in reply
 
 
+def test_host_admission_is_served_its_orgs_shared_folder_objects(tmp_path, pair):
+    """A host service keeps the organization's folder copies with this same
+    transfer (graph://f7dc2e42-622 part A): its admission is served, confined
+    to its organization like any other."""
+    from tools.network.fleet_sync.projection import Projection
+
+    a, _, served, _ = pair
+    path, _ = _file(tmp_path / "x", 1 << 20)
+    mine = asyncio.run(served.seed(path, org=ORG))
+    other_path, _ = _file(tmp_path / "y", 1 << 20)
+    theirs = asyncio.run(served.seed(other_path, org=OTHER_ORG))
+    scheduler = a.scheduler()
+    scheduler._projection_for = lambda follow, org, peer: Projection.HOST
+
+    def ask_for(name):
+        request = (b'{"object":"%s","op":"fountain.file","v":1}' % name.encode())
+        return asyncio.run(scheduler._handle(
+            "t" * 32, request, "host-machine", authorize=lambda _pub: None,
+            admission=Admission(kind="org", org=ORG)))
+
+    assert b'"ok":true' in ask_for(mine)
+    assert b'"ok":false' in ask_for(theirs)
+
+
+def test_folder_transfer_asks_the_orgs_hosts_as_holders_and_sync_does_not(tmp_path, pair):
+    """After a microVM session's commit the new delta is on its host first,
+    so folder transfer lists the organization's hosts among the machines it
+    asks. They are never organization-sync peers."""
+    a, b, _, _ = pair
+    client = b.scheduler(org_peers=lambda: {"alpha": {a.machine.public_hex: ["ws://127.0.0.1:1"]}})
+    # The relay lists the organization's serving machines; one of them is a
+    # host by the ledger.
+    client._org_relay_slots = lambda: {"alpha": [
+        {"persona_pub": "host-persona", "machine": "host-machine"}]}
+    channel = client._org_channels()["alpha"]
+    known = channel.is_member
+    channel.is_member = lambda persona: True if persona == "host-persona" else known(persona)
+    client._is_host = lambda genesis, persona: persona == "host-persona"
+    machines = {m for m, _auth, _addrs, _ch in ft._machines("alpha", client)}
+    assert machines == {a.machine.public_hex, "host-machine"}
+    host = [row for row in ft._machines("alpha", client) if row[0] == "host-machine"][0]
+    assert host[2] == () and host[3] is not None       # no direct address: the relay slot
+    assert "host-machine" not in client._org_peer_candidates(client._org_channels()).get("alpha", {})
+
+
 def test_ask_is_answered_for_the_admitted_org_and_seeded(tmp_path, pair):
     a, b, served, _ = pair
     built, data = _file(tmp_path / "built", 1 << 20)

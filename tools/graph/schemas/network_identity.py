@@ -46,6 +46,7 @@ from typing import Any
 
 from .registry import register_upconverter as _register_upconverter
 from .registry import (
+    host_readable,
     publication_band,
     SchemaValidationError,
     SettingSchema,
@@ -1053,6 +1054,7 @@ def _validate_checkpoint_record(cls_name: str, seq: object, record: object, wher
             f"{cls_name}: {where} must be the checkpoint object whose seq matches")
 
 
+@host_readable
 @home("organization")
 @publication_band(min="raw", max="raw")
 @singleton(key="default")
@@ -1074,6 +1076,7 @@ class NetworkMembershipCheckpointV1(SettingSchema):
             _validate_checkpoint_record(cls.__name__, payload.get("seq"), payload.get("record"), "'record'")
 
 
+@host_readable
 @home("organization")
 @publication_band(min="raw", max="raw")
 @singleton(key="default")

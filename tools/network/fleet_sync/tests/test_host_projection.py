@@ -1,8 +1,10 @@
-"""The host projection (bead auto-yhsbs.4; decision note graph://d8214670-eb6
-Q7, T4, T8): a sync request from a persona holding the host role is served
-the organization's ledger events and adopted membership checkpoints, and zero
-rows of any other table or Settings set; an ordinary member is served FULL as
-before; the choice is the server's, read from the fold at the request."""
+"""The host projection (beads auto-yhsbs.4, auto-xaegu; decision note
+graph://d8214670-eb6 Q7, T4, T8; graph://f7dc2e42-622 part A): a sync request
+from a persona holding the host role is served the sets whose schema declares
+``@host_readable`` -- the organization's ledger events, adopted membership
+checkpoints, shared folders and folder heads -- and zero rows of any other
+table or Settings set; an ordinary member is served FULL as before; the
+choice is the server's, read from the fold at the request."""
 
 from __future__ import annotations
 
@@ -20,6 +22,28 @@ from tools.network import fleet_sync_scheduler as fss
 
 CHECKPOINT_SET = "autonomy.network.membership-checkpoint"
 LEDGER_SET = "autonomy.org.ledger-event"
+FOLDER_SET = "autonomy.org.shared-folder"
+HEAD_SET = "autonomy.org.shared-folder-head"
+LEASE_SET = "autonomy.org.shared-folder-lease"
+HOST_SETS = {LEDGER_SET, CHECKPOINT_SET, FOLDER_SET, HEAD_SET}
+
+
+def test_the_host_surface_is_what_the_schemas_declare_and_no_list_in_code():
+    """Who may read a set is declared by its schema (graph://d72e25ec-a41):
+    exactly these four declare ``@host_readable``; the lease set, which a
+    host has no use for, does not."""
+    from tools.graph.schemas import get_schema, host_readable_set_ids
+    from tools.network.fleet_sync import projection
+
+    assert host_readable_set_ids() == HOST_SETS
+    assert projection.host_set_ids() == HOST_SETS
+    assert not hasattr(projection, "HOST_SET_IDS")
+    assert LEASE_SET not in projection.host_set_ids()
+    assert get_schema(LEASE_SET, 1) is not None        # registered, just not declared
+    for set_id in HOST_SETS:
+        assert projection.host_address_admitted("settings", (set_id, 1, "k", "raw", "base"))
+    assert not projection.host_address_admitted("settings", (LEASE_SET, 1, "k", "raw", "base"))
+    assert not projection.host_address_admitted("sources", (FOLDER_SET,))
 
 
 def _seed(catalog):
@@ -27,9 +51,15 @@ def _seed(catalog):
     with catalog.transaction(1100, "checkpoint"):
         _insert_setting(catalog.conn, identity="set_cp", set_id=CHECKPOINT_SET,
                         key="default", state="raw")
+        _insert_setting(catalog.conn, identity="set_folder", set_id=FOLDER_SET,
+                        key="developer-storage", state="raw")
+        _insert_setting(catalog.conn, identity="set_head", set_id=HEAD_SET,
+                        key="developer-storage", state="raw")
+        _insert_setting(catalog.conn, identity="set_lease", set_id=LEASE_SET,
+                        key="developer-storage", state="raw")
 
 
-def test_every_serve_path_under_host_emits_only_the_ledger_and_checkpoints(tmp_path: Path):
+def test_every_serve_path_under_host_emits_only_the_host_readable_sets(tmp_path: Path):
     db = GraphDB(tmp_path / "org.db")
     try:
         catalog = _catalog(db)
@@ -41,9 +71,9 @@ def test_every_serve_path_under_host_emits_only_the_ledger_and_checkpoints(tmp_p
                                        projection=Projection.HOST)
         for name, items in (("walk", walk), ("delta", [m.mutation for m in delta])):
             assert {m.table for m in items} == {"settings"}, name
-            assert {m.address[0] for m in items} == {LEDGER_SET, CHECKPOINT_SET}, name
+            assert {m.address[0] for m in items} == HOST_SETS, name
         assert page.records and {r.mutation.table for r in page.records} == {"settings"}
-        assert {r.mutation.address[0] for r in page.records} == {LEDGER_SET, CHECKPOINT_SET}
+        assert {r.mutation.address[0] for r in page.records} == HOST_SETS
         # The same store under FULL still serves everything (an ordinary member).
         full = list(catalog.iter_mutations(projection=Projection.FULL))
         assert {m.mutation.table for m in full} >= {"sources", "thoughts", "settings"}
@@ -57,11 +87,12 @@ def test_no_tombstone_of_another_set_reaches_a_host(tmp_path: Path):
         catalog = _catalog(db)
         _seed(catalog)
         with catalog.transaction(2000, "deletes"):
-            db.conn.execute("DELETE FROM settings WHERE id IN ('set_reach','set_ledger')")
+            db.conn.execute("DELETE FROM settings WHERE id IN ('set_reach','set_ledger','set_lease','set_head')")
             db.conn.execute("DELETE FROM sources WHERE id='s_raw'")
         delta = [m.mutation for m in catalog.iter_mutations(projection=Projection.HOST)
                  if m.mutation.tombstone]
-        assert [(m.table, m.address[0]) for m in delta] == [("settings", LEDGER_SET)]
+        assert sorted((m.table, m.address[0]) for m in delta) == [
+            ("settings", LEDGER_SET), ("settings", HEAD_SET)]
     finally:
         db.close()
 

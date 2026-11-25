@@ -42,6 +42,7 @@ from .registry import (
     SchemaValidationError,
     append_only_log,
     home,
+    host_readable,
     publication_band,
 )
 
@@ -55,6 +56,7 @@ MAX_WIRE_CHARS = 16_384
 _EVENT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
+@host_readable
 @publication_band(min="raw", max="published")
 @home("organization")
 @append_only_log(key="event_id_sha256", permanent=True)
