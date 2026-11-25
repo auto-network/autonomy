@@ -133,6 +133,11 @@ def _run(argv, check=True):
     return subprocess.run(argv, capture_output=True, text=True, check=check)
 
 
+# A deliberate copy of tools/dashboard/service_gateway.UnixHTTPConnection:
+# this module is installed standalone in /opt/firecracker/lib and runs on the
+# host's own python3, standard library only (install.sh:44), so it cannot
+# import service_gateway; and service_gateway cannot import from an
+# install-only path.
 class _UnixHTTPConnection(http.client.HTTPConnection):
     """HTTP over a Unix socket: Firecracker's API socket."""
 
