@@ -527,3 +527,139 @@ def test_resolve_container_without_graphdriver(monitor, tmp_path, monkeypatch):
     assert state.container_id == CID
     assert state.privileged is True
     assert state.upper_dir is None
+
+
+# ── microvm sessions: one host call per host per tick (auto-bspiu) ──────────
+# graph://34c55915-196 §5: the host's GET /api/machine/resources answers
+# {sampled_at, vms: {<session>: {vmid, cpu_ns, mem_bytes, disk, disk_sampled_at}}}.
+
+import asyncio  # noqa: E402
+
+from tools.dashboard import remote_api  # noqa: E402
+
+HOST_A, HOST_B = "a1" * 32, "b2" * 32
+
+
+def _vm_row(name, host):
+    return {"tmux_name": name, "backend": "microvm", "host_machine_pub": host,
+            "startup_state": None, "entry_count": 1, "created_at": time.time()}
+
+
+def _vm_entry(cpu_ns, mem=512 << 20):
+    return {"vmid": "fcs-1", "cpu_ns": cpu_ns, "mem_bytes": mem,
+            "disk": {"components": {"session_disk": 3 << 30, "scratch": 1 << 30,
+                                    "root_written": 200 << 20},
+                     "timings_ms": {}, "total": (4 << 30) + (200 << 20)},
+            "disk_sampled_at": 1000.0}
+
+
+class FakeHosts:
+    """remote_api as the collector reaches a host: each call is recorded and
+    answered from ``replies[host]`` (a dict, an exception, or a delay)."""
+
+    def __init__(self, monkeypatch):
+        self.calls: list[tuple] = []
+        self.replies: dict[str, object] = {}
+
+        async def host_target(host, session):
+            return ("org-target", host)
+
+        async def call_json(target, method, path, body=None, *, query="", timeout=0):
+            host = target[1]
+            self.calls.append((host, method, path))
+            reply = self.replies[host]
+            if isinstance(reply, Exception):
+                raise reply
+            if isinstance(reply, float):
+                await asyncio.sleep(reply)
+                return 200, {"sampled_at": 1, "vms": {}}, {}
+            return 200, reply, {"ok": True}
+
+        monkeypatch.setattr(remote_api, "host_target", host_target)
+        monkeypatch.setattr(remote_api, "call_json", call_json)
+
+
+@pytest.fixture
+def hosts(monkeypatch):
+    return FakeHosts(monkeypatch)
+
+
+def _run_tick(m, rows, now):
+    replies = asyncio.run(m._fetch_vm_replies(rows))
+    m._tick(rows, now, replies)
+
+
+def test_a_vm_row_has_a_container_rows_shape(monitor, tmp_path, hosts):
+    """Shape parity: the card reads a VM session's row exactly as a
+    container's, CPU from the cpu_ns delta, memory and disk as the host
+    reports them."""
+    container = _host_row(tmp_path, name="auto-c")
+    _prime_host_state(monitor, "auto-c")
+    rows = [container, _vm_row("auto-v", HOST_A)]
+    hosts.replies[HOST_A] = {"sampled_at": 1000.0, "vms": {"auto-v": _vm_entry(10**9)}}
+    _run_tick(monitor, rows, 1000.0)
+    hosts.replies[HOST_A] = {"sampled_at": 1006.0, "vms": {"auto-v": _vm_entry(4 * 10**9)}}
+    _run_tick(monitor, rows, 1006.0)
+    snap = monitor.snapshot(include_history=True)["sessions"]
+    vm, ct = snap["auto-v"], snap["auto-c"]
+    assert set(vm) == set(ct)
+    assert (vm["kind"], vm["backend"]) == ("vm", "microvm")
+    assert vm["cpu_pct"] == 50.0                  # 3 s of CPU over 6 s
+    assert vm["mem_bytes"] == 512 << 20
+    assert vm["sampled_at"] == 1006.0
+    assert vm["disk"] == _vm_entry(0)["disk"] and vm["disk_sampled_at"] == 1000.0
+    assert vm["history"] == [(1006.0, 50.0, 512 << 20)]
+    assert all(c[2] == "/api/machine/resources" and c[1] == "GET" for c in hosts.calls)
+
+
+def test_one_host_call_per_host_for_three_sessions(monitor, hosts):
+    rows = [_vm_row(f"auto-v{i}", HOST_A) for i in range(3)] + [_vm_row("auto-w", HOST_B)]
+    rows.append({**_vm_row("auto-boot", HOST_B), "startup_state": "launching_container"})
+    hosts.replies[HOST_A] = {"sampled_at": 1.0, "vms": {
+        f"auto-v{i}": _vm_entry(i) for i in range(3)}}
+    hosts.replies[HOST_B] = {"sampled_at": 1.0, "vms": {"auto-w": _vm_entry(0)}}
+    _run_tick(monitor, rows, 1.0)
+    assert sorted(h for h, _, _ in hosts.calls) == [HOST_A, HOST_B]
+    assert set(monitor.snapshot()["sessions"]) == {"auto-v0", "auto-v1", "auto-v2", "auto-w"}
+    _run_tick(monitor, rows, 7.0)
+    assert len(hosts.calls) == 4                  # again one per host
+
+
+def test_an_unreachable_host_leaves_only_its_sessions_unresolved(monitor, tmp_path,
+                                                                 hosts, monkeypatch):
+    monkeypatch.setattr("tools.dashboard.resource_monitor._VM_CALL_TIMEOUT_S", 0.2)
+    _prime_host_state(monitor, "auto-c")
+    rows = [_host_row(tmp_path, name="auto-c"), _vm_row("auto-a", HOST_A),
+            _vm_row("auto-b", HOST_B)]
+    hosts.replies[HOST_A] = {"sampled_at": 1.0, "vms": {"auto-a": _vm_entry(0)}}
+    hosts.replies[HOST_B] = {"sampled_at": 1.0, "vms": {"auto-b": _vm_entry(0)}}
+    _run_tick(monitor, rows, 1.0)
+    assert set(monitor.snapshot()["sessions"]) == {"auto-c", "auto-a", "auto-b"}
+    for failure in (ConnectionError("no route"), 5.0):     # refused, then hangs
+        hosts.replies[HOST_A] = {"sampled_at": 7.0, "vms": {"auto-a": _vm_entry(6)}}
+        hosts.replies[HOST_B] = failure
+        t0 = time.monotonic()
+        _run_tick(monitor, rows, 7.0)
+        assert time.monotonic() - t0 < 2              # one timeout, not a hang
+        snap = monitor.snapshot()
+        assert set(snap["sessions"]) == {"auto-c", "auto-a"}
+        assert snap["health"]["unresolved"] == ["auto-b"]
+    # A host that answers without the session leaves it unresolved too.
+    hosts.replies[HOST_B] = {"sampled_at": 9.0, "vms": {}}
+    _run_tick(monitor, rows, 9.0)
+    assert "auto-b" not in monitor.snapshot()["sessions"]
+
+
+def test_refresh_of_a_vm_session_asks_its_host(monitor, hosts, monkeypatch):
+    row = _vm_row("auto-v", HOST_A)
+    monkeypatch.setattr("tools.dashboard.dao.dashboard_db.get_session", lambda n: row)
+    monkeypatch.setattr(
+        "tools.dashboard.session_lifecycle_worker.derive_lifecycle_state",
+        lambda r: "RUNNING")
+    hosts.replies[HOST_A] = {"sampled_at": 5.0, "vms": {"auto-v": _vm_entry(0)}}
+    disk = asyncio.run(monitor.refresh_disk("auto-v"))
+    assert hosts.calls == [(HOST_A, "GET", "/api/machine/resources")]
+    assert disk == _vm_entry(0)["disk"]
+    assert monitor._test_writes == []             # nothing measured locally
+    hosts.replies[HOST_A] = ConnectionError("down")
+    assert asyncio.run(monitor.refresh_disk("auto-v")) is None

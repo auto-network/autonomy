@@ -4804,13 +4804,16 @@ async def api_resources(request):
     return JSONResponse(resource_monitor.snapshot(include_history=include_history))
 
 
-@remote_api.remote("fleet", session_field="tmux_name", runtime=True)
+@remote_api.remote("fleet", session_field="tmux_name")
 async def api_resources_refresh(request):
     """POST /api/resources/{tmux_name}/refresh — force a full disk re-measure.
 
     Backs the UI refresh affordance under the disk stat: bypasses the
     cadence clocks and the idle skip, so the baseline cadence can stay slow.
-    Returns the fresh merged disk dict.
+    Returns the fresh merged disk dict. Runs where the session's record is:
+    for a microvm session the collector asks its host's
+    ``/api/machine/resources`` at once (graph://34c55915-196 §5), rather than
+    forwarding to a route the host does not serve.
     """
     tmux_name = request.path_params["tmux_name"]
     disk = await resource_monitor.refresh_disk(tmux_name)

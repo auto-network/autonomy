@@ -25,6 +25,10 @@ Measurement backends, resolved once per session and cached:
   v2 cgroupfs, or v1 layouts — probed at resolve time).
 - Host sessions → one ``tmux display-message`` resolves the pane PID, then
   samples walk the ``/proc`` process subtree summing utime+stime and RSS.
+- MicroVM sessions (placement ``backend == "microvm"``) → their host
+  measures them: one ``GET /api/machine/resources`` per host per tick
+  answers every VM's cumulative ``cpu_ns``, ``mem_bytes`` and disk, and the
+  rows are filled in the same shape (design graph://34c55915-196 §5).
 
 Disk components per session: docker overlay upper dir (direct ``du`` when
 readable, else one amortized ``docker ps -s`` per disk interval shared by
@@ -97,6 +101,11 @@ _NESTED_DU_TIMEOUT_S = 900.0
 # Sessions the liveness loop considers still-booting have no container yet;
 # resolving them would burn a docker-inspect for nothing. Mirrors
 # SessionMonitor._STARTUP_BOOTING_STATES.
+#: The host route that samples every VM it runs (graph://34c55915-196 §5),
+#: and how long one host may hold up a tick (S3: one timeout per host).
+_VM_RESOURCES_PATH = "/api/machine/resources"
+_VM_CALL_TIMEOUT_S = 5.0
+
 _BOOTING_STATES = frozenset({
     "requesting", "uploading_workspace", "preparing_workspace", "launching_container",
     "harness_starting",
@@ -235,6 +244,14 @@ def _parse_docker_size(text: str) -> int | None:
     return None
 
 
+def _vm_host(row: dict) -> str | None:
+    """The host (its machine_pub) whose service runs a microvm session's VM;
+    None for any other session."""
+    if row.get("backend") != "microvm":
+        return None
+    return row.get("host_machine_pub") or None
+
+
 def _run_dir_for(row: dict) -> Path | None:
     """The session's run dir: the ancestor directly under ``agent-runs``."""
     raw = row.get("resolution_dir") or row.get("jsonl_path")
@@ -249,7 +266,7 @@ def _run_dir_for(row: dict) -> Path | None:
 
 @dataclass
 class _SessionState:
-    kind: str = "unresolved"            # container | host | unresolved
+    kind: str = "unresolved"            # container | host | vm | unresolved
     backend: str = ""                   # cgroup layout / "proc"
     container_id: str = ""
     upper_dir: Path | None = None
@@ -356,7 +373,8 @@ class ResourceMonitor:
                 # Agentic actions are deliberately absent from interactive
                 # session lists but still need cgroup telemetry for Activity.
                 rows = await asyncio.to_thread(get_live_sessions, include_agentic=True)
-                await asyncio.to_thread(self._tick, rows, time.time())
+                vm_replies = await self._fetch_vm_replies(rows)
+                await asyncio.to_thread(self._tick, rows, time.time(), vm_replies)
                 # Push the latest samples (no history — the frontend keeps
                 # its own ring buffer by appending these) over the shared
                 # SSE bus. Dedup means an all-idle fleet broadcasts nothing;
@@ -498,7 +516,11 @@ class ResourceMonitor:
 
     # ── sampling (runs in a worker thread) ───────────────────────
 
-    def _tick(self, rows: list[dict], now: float) -> None:
+    def _tick(self, rows: list[dict], now: float,
+              vm_replies: dict[str, dict | None] | None = None) -> None:
+        """One sampling pass. *vm_replies* is each host's answer to
+        :data:`_VM_RESOURCES_PATH` this tick (None for a failed call), from
+        :meth:`_fetch_vm_replies`."""
         started = time.monotonic()
         live_names = {r["tmux_name"] for r in rows}
         for gone in set(self._states) - live_names:
@@ -510,6 +532,11 @@ class ResourceMonitor:
             if row.get("startup_state") in _BOOTING_STATES:
                 continue
             state = self._states.setdefault(name, _SessionState())
+            host = _vm_host(row)
+            if host is not None:
+                # Its host measured it; no local resolve and no local disk scan.
+                self._sample_vm(name, state, (vm_replies or {}).get(host), now)
+                continue
             if state.kind == "unresolved":
                 if now < state.next_resolve_at:
                     continue
@@ -615,8 +642,68 @@ class ResourceMonitor:
         if row is None or derive_lifecycle_state(row) in ("ENDED", "FAILED"):
             return None
         state = self._states.setdefault(tmux_name, _SessionState())
+        host = _vm_host(row)
+        if host is not None:
+            # A VM session's disk is its host's to measure: ask it now.
+            reply = await self._call_host(host, tmux_name)
+            self._sample_vm(tmux_name, state, reply, time.time())
+            return state.disk if state.kind == "vm" else None
         return await asyncio.to_thread(
             self._scan_disk, row, state, time.time(), force=True)
+
+    # ── microvm sessions: measured by their host ─────────────────
+
+    async def _fetch_vm_replies(self, rows: list[dict]) -> dict[str, dict | None]:
+        """One :data:`_VM_RESOURCES_PATH` call per host that runs a live VM
+        session, concurrently: ``{host: reply or None}``."""
+        names: dict[str, str] = {}
+        for row in rows:
+            host = _vm_host(row)
+            if host is not None and row.get("startup_state") not in _BOOTING_STATES:
+                names.setdefault(host, row["tmux_name"])
+        replies = await asyncio.gather(
+            *(self._call_host(host, name) for host, name in names.items()))
+        return dict(zip(names, replies))
+
+    async def _call_host(self, host: str, session: str) -> dict | None:
+        """The host's reply, or None when it failed or timed out."""
+        from tools.dashboard import remote_api
+        try:
+            target = await remote_api.host_target(host, session)
+            status, data, _record = await asyncio.wait_for(
+                remote_api.call_json(target, "GET", _VM_RESOURCES_PATH,
+                                     timeout=_VM_CALL_TIMEOUT_S),
+                _VM_CALL_TIMEOUT_S)
+        except Exception:
+            logger.debug("resource_monitor: %s on %s failed", _VM_RESOURCES_PATH,
+                         host[:12], exc_info=True)
+            return None
+        if status != 200 or not isinstance(data, dict) \
+                or not isinstance(data.get("vms"), dict):
+            return None
+        return data
+
+    def _sample_vm(self, name: str, state: _SessionState,
+                   reply: dict | None, now: float) -> None:
+        """Fill a VM session's row from its host's reply; without one (the
+        call failed, or the host does not list it) it is unresolved, as a
+        container whose cgroup cannot be read."""
+        vm = (reply or {}).get("vms", {}).get(name) if reply else None
+        try:
+            cpu_ns = int(vm["cpu_ns"])
+            mem = vm.get("mem_bytes")
+            mem = int(mem) if mem is not None else None
+            at = float(reply.get("sampled_at") or now)
+        except (TypeError, KeyError, ValueError):
+            state.kind = "unresolved"
+            return
+        state.kind, state.backend = "vm", "microvm"
+        if isinstance(vm.get("disk"), dict):
+            state.disk = vm["disk"]
+            state.disk_sampled_at = float(vm.get("disk_sampled_at") or 0)
+        if state.last_cpu_at and at <= state.last_cpu_at:
+            return                      # the host has not sampled again
+        self._apply_sample(state, cpu_ns, mem, at)
 
     def _resolve(self, name: str, state: _SessionState) -> None:
         """Bind a session to its measurement backend. One-time subprocess."""
@@ -681,6 +768,13 @@ class ResourceMonitor:
             # Container restarted / process gone — re-resolve next tick.
             self._states[name] = _SessionState()
             return
+        self._apply_sample(state, cpu_ns, mem, now)
+
+    @staticmethod
+    def _apply_sample(state: _SessionState, cpu_ns: int, mem: int | None,
+                      now: float) -> None:
+        """CPU percent from the cumulative counter's change over wall time,
+        then the latest figures and a history point."""
         if state.last_cpu_at > 0 and now > state.last_cpu_at:
             delta_ns = max(0, cpu_ns - state.last_cpu_ns)
             state.cpu_pct = round(
