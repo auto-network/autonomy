@@ -119,6 +119,18 @@ BUNDLE_ROOT = ENV.get("FC_BUNDLE_ROOT", "/")
 #: The workspace image's user, working directory and environment, recorded by
 #: fc-golden-session from the image's config (docker export drops them).
 SESSION_USER_FILE = ENV.get("FC_SESSION_USER_FILE", "/etc/autonomy-fc/session-user.json")
+# Shared folders (graph://e76eed17-f80 §8.2, §8.1.6). The writable slot is
+# mounted at FOLDER_W; its commit directory is the one place outside the
+# output directory files.get reads from, and files.put may also write it.
+FOLDER_W = ENV.get("FC_FOLDER_W", "/run/folder-w")
+COMMIT_ROOT = os.path.join(FOLDER_W, "commit")
+#: The drives the host attaches: folders after scratch, then the slot, last
+#: (vmlife, E5.1). FC_DEVICE_RE and FC_SYS_BLOCK point the tests elsewhere.
+DEVICE_RE = re.compile(ENV.get("FC_DEVICE_RE", r"/dev/vd[a-z]{1,2}"))
+SYS_BLOCK = ENV.get("FC_SYS_BLOCK", "/sys/block")
+#: The agent's own state (the tmux socket's directory): slot.json records the
+#: mounted slot, so a restarted agent answers slot ops for the same boot.
+STATE_DIR = ENV.get("FC_AGENT_STATE_DIR", os.path.dirname(TMUX_SOCKET))
 
 
 
@@ -399,6 +411,7 @@ class Agent:
         self.harness_running = False
         self.setup_lock = threading.Lock()
         self.setup_proc = None
+        self.slot_lock = threading.Lock()
 
     # events ---------------------------------------------------------------
 
@@ -777,7 +790,123 @@ class Agent:
         threading.Thread(target=_power_off, daemon=True).start()
         return {"synced": True}
 
+    # shared folders (E5.2) ----------------------------------------------
+
+    def op_folders_mount(self, body):
+        """Mount each read-only folder drive at its path, before
+        harness.start (§8.2). A path that is already a mount point is left
+        as it is, so a restarted start sequence mounts nothing twice."""
+        folders = body.get("folders")
+        if not isinstance(folders, list):
+            raise Refusal("bad-request", "folders must be a list")
+        plan = []
+        for f in folders:
+            if not isinstance(f, dict):
+                raise Refusal("bad-request", "a folders entry must be an object")
+            plan.append((_device(f.get("device")), _mount_path(f.get("path"))))
+        out = []
+        for device, path in plan:
+            if _is_mount(path):
+                out.append({"path": path, "mounted": False})
+                continue
+            os.makedirs(path, exist_ok=True)
+            _run(["mount", "-t", "squashfs", "-o", "ro", device, path], "mount-failed")
+            out.append({"path": path, "mounted": True})
+        return {"folders": out}
+
+    def op_slot_mount(self, body):
+        """The writer's copy (§8.1.6 create): mount the slot's ext4 at
+        FOLDER_W, grow it online to the clone's volsize, bind its current/
+        to the working path and its commit/ to the commit directory, both
+        owned by the session user. The same request again answers with the
+        mount it made (the host's idempotent grant)."""
+        path = _mount_path(body.get("path"))
+        commit_dir = _mount_path(body.get("commit_dir"))
+        if path == commit_dir:
+            raise Refusal("bad-request", "path and commit_dir must differ")
+        with self.slot_lock:
+            st = _slot_state()
+            if st is not None:
+                if (st["path"], st["commit_dir"]) != (path, commit_dir):
+                    raise Refusal("slot-in-use", f"the slot is mounted at {st['path']}")
+                return {**st, "mounted": False}
+            device = _device(body["device"]) if "device" in body else _last_drive()
+            done = []
+            try:
+                os.makedirs(FOLDER_W, mode=0o700, exist_ok=True)
+                _run(["mount", "-t", "ext4", device, FOLDER_W], "mount-failed")
+                done.append(FOLDER_W)
+                _run(["resize2fs", device], "resize-failed")
+                current = os.path.join(FOLDER_W, "current")
+                if os.path.islink(current) or not os.path.isdir(current):
+                    raise Refusal("slot-invalid", "the slot has no current/ directory")
+                if os.path.islink(COMMIT_ROOT):
+                    raise Refusal("slot-invalid", "the slot's commit/ is a symlink")
+                os.makedirs(COMMIT_ROOT, exist_ok=True)
+                for src, dst in ((current, path), (COMMIT_ROOT, commit_dir)):
+                    os.makedirs(dst, exist_ok=True)
+                    _run(["mount", "--bind", src, dst], "mount-failed")
+                    done.append(dst)
+                    os.chown(dst, self.user.uid, self.user.gid)
+                # Changes after this ctime are the session's (slot.dirty).
+                st = {"device": device, "path": path, "commit_dir": commit_dir,
+                      "mark_ns": os.lstat(path).st_ctime_ns}
+                _write_slot_state(st)
+            except BaseException:
+                for target in reversed(done):
+                    subprocess.run(["umount", target], capture_output=True)
+                raise
+            return {**st, "mounted": True}
+
+    def op_slot_remount(self, body):
+        """freeze (ro) and thaw (rw) of the writer's copy: the working path's
+        bind mount alone, as the Docker variant remounts its target; the
+        commit directory stays writable for candidate.build."""
+        mode = body.get("mode")
+        if mode not in ("ro", "rw"):
+            raise Refusal("bad-request", "mode must be ro or rw")
+        with self.slot_lock:
+            st = _require_slot()
+            _run(["mount", "-o", f"remount,bind,{mode}", st["path"]], "busy")
+        return {"path": st["path"], "mode": mode}
+
+    def op_slot_unmount(self, body):
+        """Unmount the commit directory, the working path and the slot. A
+        mount still in use is refused and left mounted: the host swaps the
+        drive back only after this answers (T3)."""
+        with self.slot_lock:
+            st = _slot_state()
+            if st is None:
+                return {"unmounted": False}
+            for target in (st["commit_dir"], st["path"], FOLDER_W):
+                if _is_mount(target):
+                    _run(["umount", target], "busy")
+            os.unlink(os.path.join(STATE_DIR, "slot.json"))
+        return {"unmounted": True}
+
+    def op_slot_dirty(self, body):
+        """Whether anything under the working path changed since the mount
+        (a ctime after it), for release --discard-uncommitted's warning."""
+        with self.slot_lock:
+            st = _require_slot()
+        mark = st["mark_ns"]
+        if os.lstat(st["path"]).st_ctime_ns > mark:
+            return {"dirty": True}
+        for d, dirs, files in os.walk(st["path"]):
+            for name in dirs + files:
+                try:
+                    if os.lstat(os.path.join(d, name)).st_ctime_ns > mark:
+                        return {"dirty": True}
+                except FileNotFoundError:
+                    return {"dirty": True}    # removed while we looked
+        return {"dirty": False}
+
     CONTROL_OPS = {
+        "folders.mount": op_folders_mount,
+        "slot.mount": op_slot_mount,
+        "slot.remount": op_slot_remount,
+        "slot.unmount": op_slot_unmount,
+        "slot.dirty": op_slot_dirty,
         "shutdown": op_shutdown,
         "bundle.apply": op_bundle_apply,
         "harness.start": op_harness_start,
@@ -923,12 +1052,18 @@ class Agent:
 
     def st_files_get(self, conn, rid, body):
         """A file of the session's output directory, as the dashboard's own
-        output route serves only the run directory (auto-hcddq). Opened
-        non-blocking, so a FIFO is refused and never waited on."""
+        output route serves only the run directory (auto-hcddq), or of the
+        writable slot's commit directory (the candidate, §7.3), where no
+        symlink is followed at all. Opened non-blocking, so a FIFO is
+        refused and never waited on."""
         path = _abs_path(body.get("path"))
         real = os.path.realpath(path)
         out = os.path.realpath(OUTPUT_DIR)
-        if not (real == out or real.startswith(out.rstrip("/") + "/")):
+        if _under(path, COMMIT_ROOT):
+            commit = os.path.realpath(COMMIT_ROOT)
+            if real != os.path.normpath(os.path.join(commit, os.path.relpath(path, COMMIT_ROOT))):
+                raise Refusal("path-refused", f"{path} passes through a symlink")
+        elif not _under(real, out):
             raise Refusal("path-refused", f"{path} is outside {OUTPUT_DIR}")
         try:
             fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -966,8 +1101,10 @@ class Agent:
         for p in (os.path.realpath(directory), os.path.realpath(path)):
             if p == secrets_dir or p.startswith(secrets_dir.rstrip("/") + "/"):
                 raise Refusal("path-refused", f"{path} is in {SECRETS_DIR}")
+        if _under(path, COMMIT_ROOT) and not os.path.isdir(COMMIT_ROOT):
+            raise Refusal("path-refused", f"{COMMIT_ROOT} is not mounted")
         os.makedirs(directory, exist_ok=True)
-        _check_under_roots(os.path.realpath(directory))
+        _check_under_roots(os.path.realpath(directory), _put_roots())
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".put-", suffix=".tmp")
         size, done = 0, False
         try:
@@ -1070,25 +1207,97 @@ def _abs_path(path):
     return os.path.normpath(path)
 
 
-def _check_under_roots(real):
-    for root in WRITABLE_ROOTS:
-        r = os.path.realpath(root)
-        if real == r or real.startswith(r.rstrip("/") + "/"):
+def _under(path, root):
+    r = os.path.normpath(root)
+    return path == r or path.startswith(r.rstrip("/") + "/")
+
+
+def _check_under_roots(real, roots=None):
+    for root in WRITABLE_ROOTS if roots is None else roots:
+        if _under(real, os.path.realpath(root)):
             return
     raise Refusal("path-refused", f"{real} is outside the writable roots")
 
 
+def _put_roots():
+    """files.put's roots: the writable roots and the slot's commit
+    directory, where the host places the base indexes (§8.1.6)."""
+    return [*WRITABLE_ROOTS, COMMIT_ROOT]
+
+
 def _writable_path(path):
     path = _abs_path(path)
+    roots = _put_roots()
     # Resolve the deepest existing ancestor, so a symlink cannot lead out.
     probe = os.path.dirname(path)
     while not os.path.exists(probe):
         probe = os.path.dirname(probe)
-    _check_under_roots(os.path.realpath(probe))
-    _check_under_roots(path)
+    _check_under_roots(os.path.realpath(probe), roots)
+    _check_under_roots(path, roots)
     if os.path.islink(path) or (os.path.exists(path) and not os.path.isfile(path)):
         raise Refusal("path-refused", f"{path} is not a regular file")
     return path
+
+
+def _run(argv, refusal):
+    """Run a mount-side command the agent chose; a failure is *refusal*."""
+    p = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL)
+    if p.returncode != 0:
+        raise Refusal(refusal, f"{argv[0]}: rc={p.returncode} "
+                      f"{p.stderr.decode(errors='replace').strip()}")
+
+
+def _is_mount(path):
+    return subprocess.run(["mountpoint", "-q", path], capture_output=True).returncode == 0
+
+
+def _device(dev):
+    """A drive the host attached, by the name the host chose."""
+    if not isinstance(dev, str) or not DEVICE_RE.fullmatch(dev):
+        raise Refusal("bad-request", f"device {dev!r} is not a VM drive")
+    return dev
+
+
+def _last_drive():
+    """The slot: the last drive the host attached (vmlife, E5.1)."""
+    try:
+        names = [n for n in os.listdir(SYS_BLOCK) if re.fullmatch(r"vd[a-z]{1,2}", n)]
+    except OSError:
+        names = []
+    if not names:
+        raise Refusal("slot-invalid", "the VM has no drives")
+    return _device("/dev/" + max(names, key=lambda n: (len(n), n)))
+
+
+def _mount_path(path):
+    """A mount target the host chose: absolute, and not inside the slot."""
+    path = _abs_path(path)
+    if path == "/" or _under(path, FOLDER_W) or _under(FOLDER_W, path):
+        raise Refusal("path-refused", f"{path} cannot be a folder mount")
+    return path
+
+
+def _slot_state():
+    try:
+        with open(os.path.join(STATE_DIR, "slot.json")) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def _write_slot_state(st):
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    tmp = os.path.join(STATE_DIR, ".slot.json.tmp")
+    with open(tmp, "w") as f:
+        json.dump(st, f)
+    os.replace(tmp, os.path.join(STATE_DIR, "slot.json"))
+
+
+def _require_slot():
+    st = _slot_state()
+    if st is None:
+        raise Refusal("slot-not-mounted", "the slot is not mounted")
+    return st
 
 
 _SECRET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:+-]{0,127}$")
