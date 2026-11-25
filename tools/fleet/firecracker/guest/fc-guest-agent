@@ -870,11 +870,8 @@ class Agent:
             return {"dirty": True}
         for d, dirs, files in os.walk(st["path"]):
             for name in dirs + files:
-                try:
-                    if os.lstat(os.path.join(d, name)).st_ctime_ns > mark:
-                        return {"dirty": True}
-                except FileNotFoundError:
-                    return {"dirty": True}    # removed while we looked
+                if os.lstat(os.path.join(d, name)).st_ctime_ns > mark:
+                    return {"dirty": True}
         return {"dirty": False}
 
     CONTROL_OPS = {
