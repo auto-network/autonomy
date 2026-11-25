@@ -3566,11 +3566,22 @@ class FleetSyncScheduler:
                             origin: min(int(follow_frontier), int(held))
                             for origin, held in sweep_frontier.items()
                         }
+                    # The source is the key this side authenticated with on
+                    # THIS connection: the organization channel's machine key
+                    # for an org hello, the personal one otherwise. The puller
+                    # requires it to be the peer it authenticated, and the two
+                    # keys can differ on one machine (a host's first pull,
+                    # SJC-3 2026-11-25: "sweep.begin source is not the
+                    # authenticated peer").
+                    source_channel = (self._org_channel_for_genesis(admitted_org)
+                                      if admitted_org is not None else None)
                     begin_body = {
                         "v": protocol_version,
                         "kind": SWEEP_BEGIN_KIND,
                         "scope": wire_scope,
-                        "source_machine_pub": self.authenticator.machine_pub,
+                        "source_machine_pub": (
+                            source_channel.machine_pub if source_channel is not None
+                            else self.authenticator.machine_pub),
                         "frontier": sweep_frontier,
                     }
                     if follow_admission:

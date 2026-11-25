@@ -594,6 +594,28 @@ def test_an_org_admitted_pull_may_name_the_organization_by_its_identity(tmp_path
     with pytest.raises(fss.FleetSyncProtocolError):
         server._confine_scope(OTHER_ORG, OTHER_ORG)      # no channel for that organization
 
+    # The machine's personal key and the key its organization channel
+    # authenticates with can differ. The sweep must name the one this
+    # connection authenticated (SJC-3's host, 2026-11-25: "sweep.begin source
+    # is not the authenticated peer"). Here the organization channel reports
+    # another key than the personal authenticator's.
+    real_channel_for = server._org_channel_for_genesis
+
+    class ChannelWithItsOwnKey:
+        def __init__(self, channel):
+            self._channel = channel
+
+        machine_pub = "dd" * 32
+
+        def __getattr__(self, name):
+            return getattr(self._channel, name)
+
+    def channel_for(genesis):
+        channel = real_channel_for(genesis)
+        return ChannelWithItsOwnKey(channel) if channel is not None else None
+
+    server._org_channel_for_genesis = channel_for
+
     async def run() -> dict:
         await server.start()
         addr = f"ws://127.0.0.1:{server.port}"
@@ -619,3 +641,5 @@ def test_an_org_admitted_pull_may_name_the_organization_by_its_identity(tmp_path
     begin = asyncio.run(run())
     assert begin["kind"] == SWEEP_BEGIN_KIND
     assert begin["scope"] == ORG, "the reply names the scope as the peer asked for it"
+    assert begin["source_machine_pub"] == "dd" * 32 != server.authenticator.machine_pub, \
+        "the sweep's source is the organization channel's key, not the personal one"
