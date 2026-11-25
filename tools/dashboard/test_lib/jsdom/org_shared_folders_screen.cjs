@@ -86,12 +86,12 @@ async function main() {
   assert.equal(q('[data-testid="orgset-rail-shared-folders"]').textContent.trim(), "Shared mounts");
   assert.equal(qa("[data-folder-row]").length, 4);
 
-  // one row: name, description, size, last change (time and size), lease, status, workspaces
+  // one row: name, description, status, size, last change, lease, workspaces
   const lib = '[data-folder-row="librarian-db"]';
   assert.equal(text(`${lib} .mem-line1`), "Librarian database");
   assert.equal(text(`${lib} .mem-line2`), "The librarian's catalog.");
   assert.match(text(lib), /4\.1 GB/);
-  assert.match(text(lib), /2 hr ago\s*38\.4 MB/);
+  assert.match(text(lib), /2 hr ago/);
   assert.match(text(lib), /Free/);
   assert.match(text('[data-testid="sf-status-librarian-db"]'), /Up to date/);
   assert.deepEqual(qa(`${lib} .sf-ws span`).map((s) => s.textContent), ["librarian", "research"]);
@@ -103,6 +103,20 @@ async function main() {
   assert.match(notes, /Dana Okafor/);
   assert.match(notes, /auto-1105-185501/);
   assert.ok(!notes.includes("@"));
+
+  // the switch is on the title row; the status opens the details and nothing
+  // is open until it is tapped
+  assert.ok(q(`${lib} .sf-switchc [data-switch="librarian-db"]`), "the switch is not beside the title");
+  assert.equal(qa(".sf-detail").length, 0);
+  assert.equal(q('[data-folder-row="site-data"] .sf-numbers'), null, "transfer numbers shown before a tap");
+  assert.match(text('[data-testid="sf-status-site-data"]'), /^Syncing 23%$/);
+  // no machine counts or peers from the API: no bar, no such rows
+  assert.equal(qa(".sf-mbar").length, 0);
+  // with nothing to reveal, the status is not a button
+  assert.equal(q('[data-more="librarian-db"]'), null);
+  assert.match(text('[data-testid="sf-status-librarian-db"]'), /^Up to date$/);
+  q('[data-more="site-data"]').click();
+  assert.equal(q('[data-more="site-data"]').getAttribute("aria-expanded"), "true");
 
   // syncing: received of total, rate, peers, time left; live and forward only
   const numbers = () => text('[data-folder-row="site-data"] .sf-numbers');
@@ -120,8 +134,32 @@ async function main() {
   assert.match(text('[data-testid="sf-status-site-data"]'), /Up to date/);
   assert.equal(q('[data-folder-row="site-data"] .sf-numbers'), null);
 
-  // suspended: Resume calls the folder service's route and takes its answer
-  assert.match(text('[data-testid="sf-status-embeddings"]'), /Suspended\s*No peers/);
+  // the organization's machines as counts and the peers in the exchange,
+  // when the view carries them: one proportional bar, counts, peers by name
+  w.__view.folders[0].machines = { total: 214, current: 171, syncing: 9, behind: 31, failed: 2, disabled: 1 };
+  w.__view.folders[0].peers = [{ machine: "SJC-1", direction: "sending", rate_bytes_per_s: 2_100_000, path: "direct" }];
+  w.__emit("setting.changed", { set_id: "autonomy.org.shared-folder", org: "acme" });
+  await settle(10);
+  const bar = q(`${lib} .sf-mbar`);
+  assert.equal(bar.getAttribute("aria-label"), "171 of 214 machines up to date");
+  assert.deepEqual([...bar.children].map((seg) => [seg.className, seg.style.flexGrow]),
+    [["good", "171"], ["busy", "9"], ["warn", "31"], ["bad", "2"], ["off", "1"]]);
+  q('[data-more="librarian-db"]').click();
+  assert.equal(text(`${lib} .sf-dl`),
+    "SJC-1↑ 2.1 MB/s · DirectUp to date171 machinesSyncing9 machinesBehind31 machinesFailed2 machinesOff1 machine");
+  assert.ok(!text(lib).includes("27"), "no generation number on screen");
+  q('[data-more="librarian-db"]').click();
+  assert.equal(q(`${lib} .sf-detail`), null, "a second tap does not close the details");
+  delete w.__view.folders[0].machines; delete w.__view.folders[0].peers;
+  w.__emit("setting.changed", { set_id: "autonomy.org.shared-folder", org: "acme" });
+  await settle(10);
+
+  // suspended: the reason is in the details; Resume calls the folder
+  // service's route and takes its answer
+  assert.match(text('[data-testid="sf-status-embeddings"]'), /^Suspended/);
+  q('[data-more="embeddings"]').click();
+  assert.match(text('[data-folder-row="embeddings"] .sf-dl'), /ReasonNo peers/);
+  q('[data-more="embeddings"]').click();
   q('[data-resume="embeddings"]').click();
   assert.equal(q('[data-resume="embeddings"]').disabled, true);
   await settle(10);

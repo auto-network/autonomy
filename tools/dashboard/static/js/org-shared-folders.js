@@ -1,7 +1,14 @@
 // Organization settings → Shared mounts: every shared folder of the
 // organization, its size, last change and lease, and this machine's copy.
-// Approved Design Studio design a2357a71 (revision d9a0d998), integrated
-// verbatim; only its simulated inputs were replaced. Reads
+// Approved Design Studio design a2357a71 (revision b992b3d4, operator
+// 2026-11-25: "Ok that's the one"), integrated verbatim; only its simulated
+// inputs were replaced. The switch sits on the title row; the status opens
+// the details. A folder may carry `machines` ({total, current, syncing,
+// behind, failed, disabled}: the organization's machines by state, drawn as
+// one proportional bar and listed as counts) and `peers` ([{machine,
+// direction, rate_bytes_per_s, path}]: the machines this one is exchanging
+// the folder with now). The API does not supply either yet; without them
+// the bar and those rows are absent. Reads
 // GET /api/orgs/{slug}/shared-folders ({service_running, folders: [{id, name,
 // description?, workspaces, head: {generation, committed_at, delta_bytes,
 // folder_bytes}, lease: null | {session, persona_name}, local}]}). Live: the
@@ -68,6 +75,9 @@
   var RESUME_ERRORS = {
     invalid_folder_id: 'Unknown folder', wrong_org: 'Not allowed', service_not_running: 'Not running',
   };
+  function count(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  var PATHS = { direct: 'Direct', lan: 'LAN', relay: 'Relay' };
+  var CHEVRON = '<svg viewBox="0 0 8 8" aria-hidden="true"><path d="M2.5 1l3 3-3 3"/></svg>';
   var LOCK = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>';
 
   function Controller(slug, root, view) {
@@ -77,6 +87,7 @@
     this.folders = view.folders || [];
     this.resuming = {};
     this.switching = {};
+    this.open = {};
     this.confirming = null;
     this.errors = {};
   }
@@ -92,7 +103,10 @@
     switch (local.state) {
       case 'current': return { tone: 'good', text: 'Up to date' };
       case 'behind': return { tone: 'warn', text: 'Behind' };
-      case 'syncing': return { tone: 'busy', text: 'Syncing' };
+      case 'syncing':
+        var t = local.transfer;
+        return { tone: 'busy', text: 'Syncing' + (t && t.total_bytes
+          ? ' ' + Math.floor(100 * t.received_bytes / t.total_bytes) + '%' : '') };
       case 'failed': return { tone: 'bad', text: 'Failed', sub: REASONS[local.reason] || local.reason };
       case 'suspended': return { tone: 'bad', text: 'Suspended', sub: REASONS[local.reason] || local.reason, resume: true };
       case 'disabled': return { tone: 'muted', text: 'Disabled' };
@@ -102,20 +116,69 @@
 
   Controller.prototype.transferHtml = function (t) {
     var pct = t.total_bytes ? Math.min(100, 100 * t.received_bytes / t.total_bytes) : 0;
-    var peers = (t.sources || []).length;
+    var peers = (t.sources || []).length || t.peers || 0;
     var parts = [bytes(t.received_bytes) + ' of ' + bytes(t.total_bytes)];
     if (t.rate_bytes_per_s) parts.push(bytes(t.rate_bytes_per_s) + '/s');
     if (peers) parts.push(peers + (peers === 1 ? ' peer' : ' peers'));
     if (left(t.seconds_left)) parts.push(left(t.seconds_left));
-    return '<div class="sf-span sf-transfer">'
+    return '<div class="sf-transfer">'
       + '<div class="sf-bar" role="progressbar" aria-label="Received" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.floor(pct) + '"><i style="width:' + pct.toFixed(1) + '%"></i></div>'
       + '<p class="sf-numbers">' + esc(parts.join(' · ')) + '</p></div>';
+  };
+
+  // The organization's machines by state, as counts: the bar is proportional
+  // and the details summarize, so the card is the same size for two
+  // machines or two thousand. Only the peers this machine is exchanging the
+  // folder with right now are listed by name.
+  var SEG = [['current', 'good', 'Up to date'], ['syncing', 'busy', 'Syncing'], ['behind', 'warn', 'Behind'],
+             ['failed', 'bad', 'Failed'], ['disabled', 'off', 'Off']];
+  var DIRECTION = { receiving: '↓', sending: '↑' };
+  Controller.prototype.barHtml = function (f) {
+    var m = f.machines;
+    if (!m || !m.total) return '';
+    return '<div class="sf-span sf-mbar" role="img" aria-label="' + (m.current || 0) + ' of ' + m.total + ' machines up to date">'
+      + SEG.map(function (seg) {
+        return m[seg[0]] ? '<span class="' + seg[1] + '" style="flex-grow:' + m[seg[0]] + '"></span>' : '';
+      }).join('') + '</div>';
+  };
+
+  // What a tap on the status reveals: the transfer in progress here, the
+  // peers it runs with, the machine counts, or why the last one failed.
+  Controller.prototype.detailHtml = function (f, st) {
+    var local = f.local || {};
+    var t = this.running && local.state === 'syncing' ? local.transfer : null;
+    var rows = [];
+    (f.peers || []).forEach(function (peer) {
+      var parts = [(DIRECTION[peer.direction] || '') + ' ' + bytes(peer.rate_bytes_per_s) + '/s', PATHS[peer.path] || peer.path];
+      rows.push([peer.machine, parts.join(' · '), 'busy']);
+    });
+    var m = f.machines;
+    if (m && m.total) {
+      SEG.forEach(function (seg) {
+        if (m[seg[0]]) rows.push([seg[2], count(m[seg[0]]) + (m[seg[0]] === 1 ? ' machine' : ' machines'), seg[1]]);
+      });
+    }
+    if (st.sub) rows.push(['Reason', st.sub, 'bad']);
+    if (local.attempts) rows.push(['Attempts', local.attempts + ' of 10']);
+    return '<div class="sf-span sf-detail" data-detail="' + esc(f.id) + '">'
+      + (t ? this.transferHtml(t) : '')
+      + '<dl class="sf-dl">' + rows.map(function (row) {
+        return '<dt>' + esc(row[0]) + '</dt><dd' + (row[2] ? ' class="' + row[2] + '"' : '') + '>' + esc(row[1]) + '</dd>';
+      }).join('') + '</dl></div>';
+  };
+
+  // The status opens the details only when there is something in them: a
+  // transfer here, peers, the organization's machine counts, or a failure.
+  // (The design always has the counts; the API does not supply them yet.)
+  Controller.prototype.hasDetail = function (f, st) {
+    var local = f.local || {};
+    return !!((this.running && local.state === 'syncing' && local.transfer)
+      || (f.peers || []).length || (f.machines && f.machines.total) || st.sub || local.attempts);
   };
 
   Controller.prototype.rowHtml = function (f) {
     var st = this.status(f);
     var head = f.head;
-    var local = f.local || {};
     var lease = f.lease
       ? '<span class="sf-lease">' + LOCK + '<span>' + esc(f.lease.persona_name || 'Unknown member') + '</span></span>'
         + '<em class="sf-session" title="' + esc(f.lease.session) + '">' + esc(f.lease.session) + '</em>'
@@ -124,21 +187,23 @@
     return '<div class="mem-trow sf-grid" data-folder-row="' + esc(f.id) + '">'
       + '<div class="mem-main"><div class="mem-line1"><strong>' + esc(f.name) + '</strong></div>'
       + (f.description ? '<div class="mem-line2">' + esc(f.description) + '</div>' : '') + '</div>'
+      + '<div class="sf-switchc">' + this.switchHtml(f) + '</div>'
       + '<div class="sf-vals">'
-      + '<span class="sf-c sf-num"><small>Size</small>' + esc(head ? bytes(head.folder_bytes) : '—') + '</span>'
-      + '<span class="sf-c sf-num"><small>Last change</small>' + (head
-        ? esc(ago(head.committed_at)) + '<em>' + esc(bytes(head.delta_bytes)) + '</em>'
-        : '—') + '</span>'
-      + '<span class="sf-c"><small>Lease</small>' + lease + '</span>'
-      + '<span class="sf-c sf-status ' + st.tone + '" data-testid="sf-status-' + esc(f.id) + '"><small>This machine</small>'
-      + '<span class="sf-state">' + esc(st.text) + this.switchHtml(f) + '</span>'
-      + (st.sub ? '<em>' + esc(st.sub) + '</em>' : '')
+      + '<span class="sf-c sf-status ' + st.tone + '" data-testid="sf-status-' + esc(f.id) + '">'
+      + (this.hasDetail(f, st)
+        ? '<button type="button" class="sf-more" data-more="' + esc(f.id) + '" aria-expanded="' + (this.open[f.id] ? 'true' : 'false') + '">'
+          + esc(st.text) + CHEVRON + '</button>'
+        : '<span class="sf-more">' + esc(st.text) + '</span>')
       + (st.resume ? '<button type="button" class="mem-secondary sf-resume" data-resume="' + esc(f.id) + '"'
         + (this.resuming[f.id] ? ' disabled>Resuming' : '>Resume') + '</button>' : '')
       + (this.errors[f.id] ? '<em class="sf-error">' + esc(this.errors[f.id]) + '</em>' : '') + '</span>'
+      + '<span class="sf-c sf-num sf-size">' + esc(head ? bytes(head.folder_bytes) : '—') + '</span>'
+      + '<span class="sf-c sf-num sf-change">' + (head ? esc(ago(head.committed_at)) : '—') + '</span>'
+      + '<span class="sf-c sf-leasec' + (f.lease ? '' : ' is-free') + '">' + lease + '</span>'
       + '</div>'
+      + this.barHtml(f)
       + (ws ? '<div class="sf-span sf-ws" aria-label="Workspaces">' + ws + '</div>' : '')
-      + (this.running && local.state === 'syncing' && local.transfer ? this.transferHtml(local.transfer) : '')
+      + (this.open[f.id] && this.hasDetail(f, st) ? this.detailHtml(f, st) : '')
       + (this.confirming === f.id ? this.confirmHtml(f) : '')
       + '</div>';
   };
@@ -189,9 +254,9 @@
 
   Controller.prototype.render = function () {
     var self = this;
-    var head = '<div class="sf-grid sf-head" aria-hidden="true"><span>Folder</span><span class="sf-vals">'
-      + '<span class="sf-num">Size</span><span class="sf-num">Last change</span>'
-      + '<span>Lease</span><span>This machine</span></span></div>';
+    var head = '<div class="sf-grid sf-head" aria-hidden="true"><span>Folder</span><span></span><span class="sf-vals">'
+      + '<span>Sync</span><span class="sf-num">Size</span><span class="sf-num">Last change</span>'
+      + '<span>Lease</span></span></div>';
     var rows = this.folders.map(function (f) { return '<div>' + self.rowHtml(f) + '</div>'; }).join('');
     this.root.innerHTML = '<div class="mem-section"><div class="mem-table" data-testid="shared-folders">'
       + (rows ? head + rows : '<div class="mem-empty" style="border:0">No shared folders.</div>')
@@ -201,6 +266,13 @@
         var id = button.getAttribute('data-switch');
         if (button.getAttribute('aria-checked') === 'true') { self.confirming = id; self.render(); }
         else self.setEnabled(id, true);
+      });
+    });
+    this.root.querySelectorAll('[data-more]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        var id = button.getAttribute('data-more');
+        self.open[id] = !self.open[id];
+        self.render();
       });
     });
     var cancel = this.root.querySelector('[data-confirm-cancel]');
