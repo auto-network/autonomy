@@ -1694,6 +1694,28 @@ class MutationCatalog:
                 self.conn.execute("ROLLBACK")
             raise
 
+    def complete_below_write_floor_locked(
+        self, origin: str, write_floor_ns: int, left_open: Sequence[str] = (),
+    ) -> int:
+        """Mark complete every transaction of *origin* at or below a floor
+        just received that is still held incomplete; returns how many. Only
+        for the adoption of a floor at the end of the pull reply that carried
+        it (write_floors.adopt_machine_write_floor says why that is sound):
+        the server no longer sends anything about a transaction it has no
+        row left of, so nothing else would ever complete one. *left_open*
+        names the transactions that reply itself sent part of; they stay
+        incomplete. Caller holds the write transaction."""
+        origin_id = self._origin_id(origin)
+        if origin_id is None:
+            return 0
+        skip = [str(txid) for txid in left_open]
+        return int(self.conn.execute(
+            "UPDATE fleet_sync_transactions SET complete=1 "
+            "WHERE origin_id=? AND complete=0 AND timestamp_ns<=? "
+            f"AND transaction_id NOT IN ({','.join('?' * len(skip))})",
+            (origin_id, int(write_floor_ns), *skip),
+        ).rowcount)
+
     def claim_write_floor_locked(self, origin: str, write_floor_ns: int) -> bool:
         """claim_write_floor inside the caller's write transaction."""
         ensure_origin_cursor_schema(self.conn)
@@ -2506,7 +2528,8 @@ class MutationCatalog:
             sql += (
                 " OR (o.incarnation, t.transaction_id) IN (SELECT q.origin, "
                 "q.transaction_id FROM fleet_sync_quarantine q "
-                "WHERE q.frame IS NOT NULL AND q.operation_index IS NOT NULL)"
+                "WHERE q.frame IS NOT NULL AND q.operation_index IS NOT NULL "
+                "AND q.reason NOT IN ('settings_signature_invalid','settings_signer_stale'))"
             )
         return sql + ")", params
 

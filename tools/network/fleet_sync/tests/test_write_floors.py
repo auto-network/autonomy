@@ -318,6 +318,84 @@ def test_a_puller_passes_a_transaction_it_is_sent_nothing_of_by_the_write_floor(
     asyncio.run(run())
 
 
+def test_a_transaction_held_in_part_whose_rest_was_overwritten_is_whole_at_the_floor(tmp_path: Path) -> None:
+    """A pull dropped after the first group of a transaction, so the puller
+    holds it incomplete and its cursor waits before it. Before the next pull
+    every row of it is overwritten on the server, which now sends nothing
+    about it. The floor that ends that reply completes it here: the cursor
+    reaches the floor instead of waiting for ever (review of 7f51adf6e)."""
+    import json as _json
+
+    root, machine, peer = KeyPair.generate(), KeyPair.generate(), KeyPair.generate()
+    server_path, client_path = tmp_path / "server.db", tmp_path / "client.db"
+    _prepare(server_path, machine)
+    _prepare(client_path, peer)
+    origin = machine.public_hex
+    for i in range(3):
+        _insert(server_path, f"row-{i}", "one")
+    server_db, client_db = GraphDB(server_path), GraphDB(client_path)
+    try:
+        server_catalog = server_db.conn._fleet_sync_functions_owner
+        client_catalog = client_db.conn._fleet_sync_functions_owner
+        served = server_catalog.next_transactions_for_origin(origin, 0, None, limit=10)
+        assert len(served) == 3
+        client_catalog.apply_remote_batch(served[0][3], complete=True)
+        client_catalog.apply_remote_batch(served[1][3], complete=False)   # the pull drops here
+        held_at = client_catalog.origin_watermarks()[origin]
+        assert held_at == served[0][1]
+        middle = served[1][2]
+        server_db.conn.execute("UPDATE sources SET title='two' WHERE id='row-1'")
+        server_db.conn.commit()
+    finally:
+        server_db.close(); client_db.close()
+    store = SQLiteFleetSyncStore(server_path)
+    assert store.seal_machine_write_floor(machine, time.time_ns()) is not None
+    entries = [enroll(root, machine_pub=machine.public_hex),
+               enroll(root, machine_pub=peer.public_hex, seq=1)]
+    server = _scheduler(machine, root, entries, server_path)
+    server._roster_snapshot = tuple(entries)
+    request = encode_pull_request(
+        roster_epoch(server._roster_snapshot, root.public_hex),
+        compat=store.compatibility_digest(), watermarks={origin: held_at},
+    )
+
+    async def frames() -> list[bytes]:
+        stream = await server._handle("t" * 32, request, peer.public_hex)
+        return [f async for f in stream]
+
+    out = asyncio.run(frames())
+    assert not any(middle.encode() in f for f in out), "nothing is sent about the overwritten transaction"
+    assert not any(b'"transaction.empty"' in f for f in out)
+    floors = [_json.loads(f) for f in out if f.startswith(b"{") and b'"machine.write_floor"' in f]
+    assert [f["origin"] for f in floors] == [origin]
+    client = SQLiteFleetSyncStore(client_path)
+    # The reply's rows are applied before its floor is adopted, as a pull does.
+    client_db = GraphDB(client_path)
+    server_db = GraphDB(server_path)
+    try:
+        rest = [row for row in server_db.conn._fleet_sync_functions_owner
+                .next_transactions_for_origin(origin, held_at, None, limit=10) if row[3]]
+        assert rest and middle not in [row[2] for row in rest]
+        for row in rest:
+            client_db.conn._fleet_sync_functions_owner.apply_remote_batch(row[3], complete=True)
+    finally:
+        server_db.close(); client_db.close()
+    def unresolved() -> dict:
+        db = GraphDB(client_path)
+        try:
+            return db.conn._fleet_sync_functions_owner.unresolved_transactions()
+        finally:
+            db.close()
+
+    assert unresolved() == {origin: len(rest) + 1}
+    # A transaction the reply itself left open is not completed by its floor.
+    client.adopt_machine_write_floor(floors[0], (middle,))
+    assert unresolved() == {origin: len(rest) + 1}
+    client.adopt_machine_write_floor(floors[0])
+    assert unresolved() == {}
+    assert client.origin_watermarks()[origin] == int(floors[0]["write_floor_ns"])
+
+
 def test_write_floor_frames_follow_every_transaction_in_a_served_stream(tmp_path: Path) -> None:
     """The adoption invariant on the wire: no machine.write_floor frame precedes any
     transaction header in one pull reply."""

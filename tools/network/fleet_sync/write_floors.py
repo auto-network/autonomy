@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from typing import Mapping
+from typing import Mapping, Sequence
 
 from tools.network.fleet_process_scope import FLEET_SYNC_SCOPE, scope_problem
 from tools.network.idkit import DelegationCert, IdkitError, canonical_json
@@ -214,7 +214,8 @@ def verify_machine_write_floor(record: Mapping, *, now: int | None = None) -> di
             "cert": cert_data if signer != origin else None}
 
 
-def adopt_machine_write_floor(conn: sqlite3.Connection, record: Mapping, *, catalog=None) -> bool:
+def adopt_machine_write_floor(conn: sqlite3.Connection, record: Mapping, *, catalog=None,
+                              left_open: Sequence[str] = ()) -> bool:
     """Verify and store an origin's write floor if newer than the one held.
     With *catalog* (the receiving store's MutationCatalog on *conn*), also
     claim it as the cursor in the same transaction where every row of that
@@ -246,6 +247,15 @@ def adopt_machine_write_floor(conn: sqlite3.Connection, record: Mapping, *, cata
                  json.dumps(verified["cert"], sort_keys=True) if verified["cert"] else None),
             )
         if catalog is not None:
+            # The reply that carries this floor served, from below this
+            # side's cursor, every row of the origin at or below the floor
+            # that still exists anywhere the server knows. A transaction held
+            # here with only some of its groups (a pull that dropped mid-
+            # transaction) and not completed by this reply therefore has no
+            # further row to receive: what was missing has been overwritten,
+            # and the winners came in this reply. It is whole. Not so a
+            # transaction this very reply sent part of (*left_open*).
+            catalog.complete_below_write_floor_locked(origin, write_floor_ns, left_open)
             catalog.claim_write_floor_locked(origin, write_floor_ns)
         conn.execute("COMMIT")
         return moved

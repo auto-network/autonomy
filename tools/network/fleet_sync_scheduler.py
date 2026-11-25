@@ -2144,12 +2144,15 @@ class SQLiteFleetSyncStore:
         finally:
             conn.close()
 
-    def adopt_machine_write_floor(self, record) -> bool:
+    def adopt_machine_write_floor(self, record, left_open=()) -> bool:
+        """*left_open*: transaction ids of the floor's origin that the reply
+        carrying it sent in part and did not finish."""
         from tools.network.fleet_sync import write_floors
 
         conn, catalog = self._open()
         try:
-            return write_floors.adopt_machine_write_floor(conn, record, catalog=catalog)
+            return write_floors.adopt_machine_write_floor(
+                conn, record, catalog=catalog, left_open=left_open)
         finally:
             conn.close()
 
@@ -5527,6 +5530,12 @@ class FleetSyncScheduler:
                 """
                 await asyncio.to_thread(store.apply_swept_page, items)
 
+            #: Transactions THIS reply sent a group of without (yet) the
+            #: last one. A floor at the end of the reply completes what this
+            #: side held in part from an earlier pull and the reply said
+            #: nothing of; never one the reply itself left open.
+            left_open: set[tuple[str, str]] = set()
+
             async def apply_pending(
                 items: list[AuthoredMutation], *, complete: bool = True,
             ) -> None:
@@ -5536,6 +5545,12 @@ class FleetSyncScheduler:
                         items[0].origin_incarnation[:8], items[0].transaction_id,
                         items[0].mutation.timestamp_ns,
                     ))
+                if items:
+                    named = (items[0].origin_incarnation, items[0].transaction_id)
+                    if complete:
+                        left_open.discard(named)
+                    else:
+                        left_open.add(named)
                 batch.append((list(items), complete))
                 # Operations, not bytes, bound the batch: frames were
                 # already size-checked on decode, and a transaction is at
@@ -5735,7 +5750,12 @@ class FleetSyncScheduler:
                                 # as the cursor where every row of that origin
                                 # at or below it is resolved here (zero rows
                                 # resolve): catalog.claim_write_floor_locked.
-                                await asyncio.to_thread(store.adopt_machine_write_floor, control)
+                                await asyncio.to_thread(
+                                    store.adopt_machine_write_floor, control,
+                                    tuple(sorted(
+                                        txid for origin, txid in left_open
+                                        if origin == control.get("origin"))),
+                                )
                             else:
                                 if scope_org is None:
                                     # No org channel names this scope's
