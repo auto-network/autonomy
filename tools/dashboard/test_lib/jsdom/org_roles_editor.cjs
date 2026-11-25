@@ -202,7 +202,8 @@ async function main() {
     // The editor says what every role can do, and it is not a checkbox.
     p.querySelector('[data-action="open-define"]').click();
     await settle();
-    assert.match(p.querySelector('[data-testid="role-baseline"]').textContent, /Every role can write organization data/);
+    // No sentence explains it (labels and values only): the preview line states it.
+    assert.ok(!p.querySelector('[data-testid="role-baseline"]'));
     assert.ok(!p.querySelector('[data-role-scope^="storage:"]'));
     assert.match(p.querySelector('[data-testid="role-preview"]').textContent, /New role: write organization data\./);
     assert.equal(p.querySelector('[data-role-threshold]').getAttribute('max'), '16');

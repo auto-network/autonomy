@@ -597,7 +597,6 @@
       });
       html += '</div>';
     });
-    html += '<p class="mem-hint" data-testid="role-baseline">Every role can write organization data from its holders\u2019 own machines. That is part of being a member and is not a choice here.</p>';
     html += '<label for="mem-role-requires">Joining</label>'
       + '<select id="mem-role-requires" data-role-requires>'
       + [['admin-ack', 'After approval'], ['sponsor', 'When the inviter approves'], ['self', 'Immediately, on a direct invitation']].map(function (pair) {

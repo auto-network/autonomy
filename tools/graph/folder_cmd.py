@@ -195,7 +195,9 @@ def cmd_folder_commit(args):
         _status, body = _post(args.folder, "commit", {"action": "confirm",
                                                       "commit_id": commit_id, "wait_seconds": 60})
         if body.get("state") == "awaiting_approval":
-            print(f"waiting for the operator's approval ({body.get('approval_id')})")
+            # Flushed: with stdout a file or a pipe the line otherwise stays in
+            # the buffer for as long as the approval takes.
+            print(f"waiting for the operator's approval ({body.get('approval_id')})", flush=True)
         while body.get("state") == "awaiting_approval":
             _status, body = _post(args.folder, "commit", {"action": "status",
                                                           "commit_id": commit_id, "wait_seconds": 60})
