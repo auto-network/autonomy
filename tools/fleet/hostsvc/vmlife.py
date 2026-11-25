@@ -143,12 +143,16 @@ class Lifecycle:
 
     def __init__(self, run=microvm._run, state_dir=STATE_DIR, lock_file=LOCK_FILE,
                  jail_base=microvm.JAIL_BASE, cgroup_parent=microvm.CGROUP_PARENT, sleep=time.sleep,
-                 fc: microvm.Host | None = None, folder_image=None):
+                 fc: microvm.Host | None = None, folder_image=None, folders_released=None):
         self.run = run
         # (org, folder_id) -> the zvol holding the folder's current version
         # image, or None when the host holds none (the folder volumes, E5.5,
         # supply it; until then every folder gets a placeholder).
         self.folder_image = folder_image or (lambda org, folder_id: None)
+        # Called with a stopped VM's folder drives, once its record is gone:
+        # the folder volumes (E5.5) destroy an old version's image no VM
+        # attaches any more (graph://e76eed17-f80 §8.1.4).
+        self.folders_released = folders_released or (lambda folders: None)
         self.state_dir = state_dir
         self.lock_file = lock_file
         self.cgroup_parent = cgroup_parent
@@ -363,8 +367,12 @@ class Lifecycle:
             left = self.leftovers(slot)
             if left:
                 raise HostError("stop-incomplete", "; ".join(left))
-            return {"session": session, "vmid": slot.vmid, "stopped": True,
-                    "kept": rec["disks"]["session"]}
+        try:
+            self.folders_released(rec.get("folders", []))
+        except Exception:
+            logger.warning("hostsvc: releasing %s's folder images failed", session, exc_info=True)
+        return {"session": session, "vmid": slot.vmid, "stopped": True,
+                "kept": rec["disks"]["session"]}
 
     def _teardown(self, slot: Slot, rec=None) -> bool:
         """Remove everything but the session disk. Tolerates any part being

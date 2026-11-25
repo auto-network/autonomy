@@ -608,3 +608,34 @@ def test_a_version_reached_during_an_image_build_still_gets_its_image(host):
 
     asyncio.run(scenario())
     assert built == [("snapshot", m1), ("image", m1), ("snapshot", m2), ("image", m2)]
+
+
+def test_an_image_attached_during_a_newer_generation_is_collected_once_its_vm_stops(tmp_path):
+    """§8.1.4: an image is kept while its version is current or a VM has it
+    attached, and destroyed after. A newer generation's pass keeps the image a
+    running VM attaches; when that VM stops, its folders get the pass, and the
+    old image goes, then its snapshot."""
+    from tools.fleet.hostsvc.tests.test_folder_volumes import F, G, M1, M2, Host, Volumes
+
+    host_zfs = Host()
+    volumes = Volumes(tmp_path / "folders", run=host_zfs)
+    volumes.ensure(G, F)
+    volumes.snapshot(G, F, M1)
+    old = volumes.build_image(G, F, M1)
+    in_vm = [{"org": G, "folder_id": F, "image": True, "dataset": old},
+             {"org": G, "folder_id": "p" + "0" * 15, "image": False, "dataset": "placeholder"}]
+    records = [{"session": "s-a", "folders": in_vm}]
+    life = SimpleNamespace(records=lambda: list(records))
+    serving = SimpleNamespace(served={G: object()})
+    fleet = fleet_runtime.HostFleetRuntime(serving, SimpleNamespace(machine_id="ab" * 32),
+                                           orgs_dir=str(tmp_path / "orgs"), life=life,
+                                           volumes=volumes, folders_root=str(tmp_path / "folders"))
+    fleet._local_manifest = lambda g, f: M2
+    volumes.snapshot(G, F, M2)                                   # the newer generation
+    volumes.build_image(G, F, M2)
+    volumes.collect(G, F, M2, fleet._attached())
+    assert old in host_zfs.datasets                              # attached: kept
+    records.clear()                                              # the VM stopped
+    fleet.folders_released(in_vm)
+    assert old not in host_zfs.datasets
+    assert [d for d in host_zfs.datasets if "@" in d] == [f"{volumes.dataset(G, F)}@m{M2[:16]}"]

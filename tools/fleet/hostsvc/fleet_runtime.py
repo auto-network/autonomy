@@ -267,6 +267,9 @@ class HostFleetRuntime:
         if self.life is not None:
             # A VM's read-only folder drive is the folder's current image.
             self.life.folder_image = self.folder_image
+            # A stopped VM's old folder images are collected then, not only
+            # when a newer generation arrives.
+            self.life.folders_released = self.folders_released
         self.folders.start()
         logger.info("hostsvc: fleet sync and folder service running for %s",
                     ", ".join(g[:12] + "…" for g in sorted(self.serving.served)) or "no organization")
@@ -354,6 +357,19 @@ class HostFleetRuntime:
         except Exception:
             logger.error("hostsvc: version of folder %s…/%s not snapshotted or imaged",
                          genesis[:12], folder_id, exc_info=True)
+
+    def folders_released(self, folders: list) -> None:
+        """vmlife's folders_released: a VM stopped. Each folder whose image it
+        had attached gets the lifetime pass now, so an old version's image no
+        VM attaches any more is destroyed, then its snapshot (§8.1.4)."""
+        for f in folders:
+            genesis, folder_id = f.get("org"), f.get("folder_id")
+            if not f.get("image") or genesis not in self.serving.served:
+                continue
+            current = self._local_manifest(genesis, folder_id)
+            if current is None:
+                continue
+            self.volumes.collect(genesis, folder_id, current, self._attached())
 
     def _attached(self) -> set:
         if self.life is None:
