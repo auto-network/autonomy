@@ -5,27 +5,23 @@ operator 2026-11-25: "One storage volume for folder sounds right to me.").
 * **Volume.** Each folder the host keeps lives on a sparse zvol
   ``data/fc/folders/<genesis12>/<folder_id>``, ext4, mounted with ``discard``
   at the folder's FolderDir root ``<folders root>/<genesis>/<folder_id>``, so
-  the folder's whole copy (current/, indexes, staging, deltas) is on one
-  filesystem. Created at the folder's first arrival at
-  ``max(1 GiB, 2 x folder_bytes)``; grown (``zfs set volsize``, then online
-  ``resize2fs``) when free space falls below ``max(1 GiB, folder_bytes)``.
-  ``discard`` returns the space ext4 frees to the pool (R2b).
-* **Snapshot.** Per version, ``@m<manifest[:16]>``, taken with the folder's
+  the folder's whole copy is on one filesystem. Created at
+  ``max(1 GiB, 2 x folder_bytes)`` (:func:`volume_size`); grown (``zfs set
+  volsize``, then online ``resize2fs``) when free space falls below
+  ``max(1 GiB, folder_bytes)`` (:func:`grown_volsize`).
+* **Snapshot.** One per version, ``@m<manifest[:16]>``, taken with the folder's
   ext4 frozen (``fsfreeze``) by the caller holding the folder service's lock
   at the head (fleet_runtime: ``FolderService.at_head``).
 * **Image.** The zvol has ``snapdev=visible``; the host mounts its own
   snapshot ``ro,noload`` and runs ``mksquashfs current/`` (zstd, 16 threads)
   onto the zvol ``data/fc/folders-img/<genesis12>/<folder_id>/m<manifest16>``.
-  A sparse image zvol of the folder volume's size always holds the image and
-  costs only what is written. ``autonomy:image=complete`` marks a finished
-  image; an unmarked one (an interrupted build) is rebuilt.
-* **Lifetime.** A version that is not current: its image is destroyed when no
-  VM has it attached, then its snapshot when no image and no writer's clone
-  of it remains. Clones are their writers' to destroy (E5.6).
+* **Lifetime** (:func:`collect_plan`): a version that is not current has its
+  image destroyed when no VM has it attached, then its snapshot when no image
+  and no writer's clone of it remains.
 
-zfs and mount run in the host service's namespaces, as vmlife does; device
-nodes are made by the host's udev (``udevadm settle`` through PID 1). Names
-of volumes and images never leave this machine: nothing here writes a row.
+zfs runs in the host's namespaces, as vmlife does, device nodes after the
+host's ``udevadm settle``. Names of volumes and images never leave this
+machine: nothing here writes a row.
 """
 
 from __future__ import annotations
@@ -43,7 +39,37 @@ logger = logging.getLogger(__name__)
 POOL_ROOT = "data/fc/folders"
 IMAGE_ROOT = "data/fc/folders-img"
 GIB = 1024 ** 3
-IMAGE_DONE = "autonomy:image"
+
+
+def volume_size(folder_bytes: int) -> int:
+    """A new folder volume's size: max(1 GiB, 2 x folder_bytes), in whole GiB."""
+    return _round_up(max(GIB, 2 * int(folder_bytes)))
+
+
+def grown_volsize(volsize: int, free: int, folder_bytes: int) -> int | None:
+    """The size a volume with *free* bytes free grows to, so that max(1 GiB,
+    folder_bytes) is free, in whole GiB; None when that much is free already."""
+    need = max(GIB, int(folder_bytes))
+    return None if free >= need else _round_up(volsize + need - free)
+
+
+def collect_plan(snapshots: list[str], current: str, images: set, attached: set,
+                 cloned: set) -> list[tuple[str, str]]:
+    """What the lifetime pass destroys, in order, for one folder: each version
+    tag (``m<manifest16>``) in *snapshots* other than *current*: its image
+    (present in *images*) unless a VM has it attached (*attached*), then its
+    snapshot once it has no image left and no clone (*cloned*)."""
+    plan = []
+    for tag in snapshots:
+        if tag == current:
+            continue
+        if tag in images:
+            if tag in attached:
+                continue
+            plan.append(("image", tag))
+        if tag not in cloned:
+            plan.append(("snapshot", tag))
+    return plan
 
 
 class FolderVolumes:
@@ -74,13 +100,7 @@ class FolderVolumes:
 
     def _device(self, dataset: str) -> str:
         self.run(HOST + ["udevadm", "settle"])
-        path = f"/dev/zvol/{dataset}"
-        if not os.path.exists(path):
-            raise microvm.HostError("disk-unavailable", f"{path} not present after udevadm settle")
-        return path
-
-    def _mounted(self, path: Path) -> bool:
-        return self.run(["mountpoint", "-q", str(path)], check=False).returncode == 0
+        return f"/dev/zvol/{dataset}"
 
     def _parents(self, dataset: str) -> None:
         parent = dataset.rsplit("/", 1)[0]
@@ -88,43 +108,37 @@ class FolderVolumes:
             self.run(["zfs", "create", "-p", "-o", "mountpoint=none", "-o", "canmount=off", parent])
 
     # ---- the volume ------------------------------------------------------------
-    def ensure(self, genesis: str, folder_id: str, folder_bytes: int = 0) -> Path:
+    def ensure(self, genesis: str, folder_id: str, folder_bytes: int) -> Path:
         """The folder's volume, created at its first arrival and mounted at
         its FolderDir root (again after a restart of the host service)."""
         ds, mount = self.dataset(genesis, folder_id), self.mountpoint(genesis, folder_id)
         if not self._exists(ds):
             self._parents(ds)
-            size = max(GIB, 2 * int(folder_bytes or 0))
             self.run(["zfs", "create", "-s", "-o", f"volblocksize={VOLBLOCKSIZE_ARG}",
-                      "-o", "snapdev=visible", "-V", str(_round_up(size)), ds])
+                      "-o", "snapdev=visible", "-V", str(volume_size(folder_bytes)), ds])
             self.run(["mkfs.ext4", "-q", "-E", "nodiscard", self._device(ds)])
-            logger.info("hostsvc: folder volume %s created (%d bytes)", ds, _round_up(size))
-        if not self._mounted(mount):
+        if self.run(["mountpoint", "-q", str(mount)], check=False).returncode != 0:
             mount.mkdir(parents=True, exist_ok=True)
             self.run(["mount", "-o", "discard", self._device(ds), str(mount)])
         return mount
 
-    def grow_if_needed(self, genesis: str, folder_id: str, folder_bytes: int) -> bool:
-        """Grow the volume when its free space is below max(1 GiB,
-        folder_bytes): an apply needs room for a new copy of each changed
-        file. Returns whether it grew."""
-        ds, mount = self.dataset(genesis, folder_id), self.mountpoint(genesis, folder_id)
-        stat = os.statvfs(mount)
-        free = stat.f_bavail * stat.f_frsize
-        need = max(GIB, int(folder_bytes or 0))
-        if free >= need:
-            return False
-        volsize = int(self._zget("volsize", ds))
-        grown = _round_up(volsize + (need - free))
-        self.run(["zfs", "set", f"volsize={grown}", ds])
-        self.run(["resize2fs", self._device(ds)])
-        logger.info("hostsvc: folder volume %s grown to %d bytes", ds, grown)
-        return True
+    def grow_if_needed(self, genesis: str, folder_id: str, folder_bytes: int) -> int | None:
+        """Grow the volume when an apply could not fit (:func:`grown_volsize`);
+        returns the new size, or None."""
+        ds = self.dataset(genesis, folder_id)
+        stat = os.statvfs(self.mountpoint(genesis, folder_id))
+        grown = grown_volsize(int(self._zget("volsize", ds)), stat.f_bavail * stat.f_frsize,
+                              folder_bytes)
+        if grown is not None:
+            self.run(["zfs", "set", f"volsize={grown}", ds])
+            self.run(["resize2fs", self._device(ds)])
+        return grown
 
     # ---- versions --------------------------------------------------------------
     def snapshot(self, genesis: str, folder_id: str, manifest: str) -> str:
-        """``@m<manifest16>`` of the folder's volume, the filesystem frozen
-        around it. The caller holds the folder at this manifest."""
+        """The version's snapshot ``@m<manifest16>``, the filesystem frozen
+        around it. One per version: a version already snapshotted (before a
+        restart of the host service) is not snapshotted again."""
         snap = f"{self.dataset(genesis, folder_id)}@m{manifest[:16]}"
         if self._exists(snap):
             return snap
@@ -138,64 +152,47 @@ class FolderVolumes:
 
     def build_image(self, genesis: str, folder_id: str, manifest: str) -> str:
         """The version's squashfs image of current/, from the host's own
-        snapshot mounted ro,noload."""
+        snapshot mounted ro,noload, onto a sparse zvol the size of the
+        folder's volume (the image is never larger than the files it holds)."""
         image = self.image(genesis, folder_id, manifest)
         if self._exists(image):
-            if self._zget(IMAGE_DONE, image) == "complete":
-                return image
-            self.run(["zfs", "destroy", image])           # an interrupted build
-        snap = f"{self.dataset(genesis, folder_id)}@m{manifest[:16]}"
+            return image
+        ds = self.dataset(genesis, folder_id)
         self._parents(image)
         self.run(["zfs", "create", "-s", "-o", f"volblocksize={VOLBLOCKSIZE_ARG}",
-                  "-V", self._zget("volsize", self.dataset(genesis, folder_id)), image])
+                  "-V", self._zget("volsize", ds), image])
         source = tempfile.mkdtemp(prefix="folder-snap-")
-        try:
-            self.run(["mount", "-o", "ro,noload", self._device(snap), source])
-            try:
-                self.run(["mksquashfs", os.path.join(source, "current"), self._device(image),
-                          "-noappend", "-quiet", "-comp", "zstd", "-processors", "16"])
-            finally:
-                self.run(["umount", source])
-        except BaseException:
-            self.run(["zfs", "destroy", image], check=False)
-            raise
-        finally:
-            os.rmdir(source)
-        self.run(["zfs", "set", f"{IMAGE_DONE}=complete", image])
+        self.run(["mount", "-o", "ro,noload", self._device(f"{ds}@m{manifest[:16]}"), source])
+        self.run(["mksquashfs", os.path.join(source, "current"), self._device(image),
+                  "-noappend", "-quiet", "-comp", "zstd", "-processors", "16"])
+        self.run(["umount", source])
+        os.rmdir(source)
         return image
 
     def current_image(self, genesis: str, folder_id: str, manifest: str | None) -> str | None:
-        """The finished image of *manifest*, or None."""
-        if not manifest:
-            return None
-        image = self.image(genesis, folder_id, manifest)
-        if self._exists(image) and self._zget(IMAGE_DONE, image) == "complete":
-            return image
-        return None
+        """The image of *manifest* when the host holds it, else None."""
+        image = self.image(genesis, folder_id, manifest) if manifest else None
+        return image if image and self._exists(image) else None
 
     def collect(self, genesis: str, folder_id: str, current: str, attached: set) -> list[str]:
-        """Destroy what versions other than *current* no longer need: an image
-        no VM has attached (*attached*: image datasets in VMs), then a
-        snapshot with no image and no clone left. Returns what it destroyed."""
+        """Destroy, per :func:`collect_plan`, what versions other than
+        *current* no longer need; *attached*: image datasets VMs attach.
+        Returns the datasets destroyed."""
         ds = self.dataset(genesis, folder_id)
-        snaps = self.run(["zfs", "list", "-H", "-o", "name", "-t", "snapshot", "-d", "1", ds],
-                         check=False).stdout.split()
+        image_parent = f"{IMAGE_ROOT}/{genesis[:12]}/{folder_id}"
+        tags = [s.rsplit("@", 1)[-1] for s in self.run(
+            ["zfs", "list", "-H", "-o", "name", "-t", "snapshot", "-d", "1", ds]).stdout.split()]
+        tags = [t for t in tags if t.startswith("m")]
+        images = {t for t in tags if self._exists(f"{image_parent}/{t}")}
+        cloned = {t for t in tags if self._zget("clones", f"{ds}@{t}") not in ("", "-")}
+        plan = collect_plan(tags, f"m{current[:16]}", images,
+                            {a.rsplit("/", 1)[-1] for a in attached
+                             if a.startswith(image_parent + "/")}, cloned)
         destroyed = []
-        for snap in snaps:
-            tag = snap.rsplit("@", 1)[-1]
-            if not tag.startswith("m") or tag == f"m{current[:16]}":
-                continue
-            image = f"{IMAGE_ROOT}/{genesis[:12]}/{folder_id}/{tag}"
-            if self._exists(image):
-                if image in attached:
-                    continue
-                self.run(["zfs", "destroy", image])
-                destroyed.append(image)
-            clones = self._zget("clones", snap)
-            if clones not in ("", "-"):
-                continue
-            self.run(["zfs", "destroy", snap])
-            destroyed.append(snap)
+        for kind, tag in plan:
+            target = f"{image_parent}/{tag}" if kind == "image" else f"{ds}@{tag}"
+            self.run(["zfs", "destroy", target])
+            destroyed.append(target)
         return destroyed
 
 

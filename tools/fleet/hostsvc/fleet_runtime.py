@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from pathlib import Path
 
 from tools.fleet.hostsvc.folder_volumes import FolderVolumes
@@ -49,10 +50,6 @@ FLEET_ORGS_DIR = "/var/lib/autonomy-hostsvc/fleet/orgs"
 TRANSFER_ROOT = "/var/lib/autonomy-hostsvc/transfer/objects"
 #: The folder service's root: each folder's copy is <root>/<genesis>/<folder_id>.
 FOLDERS_ROOT = "/var/lib/autonomy-hostsvc/folders"
-#: How long a version's snapshot waits for the folder's lock at its head: the
-#: folder service has just reported it current, so only a pass in flight is
-#: waited for.
-AT_HEAD_TIMEOUT_S = 60.0
 #: How long a control call from the scheduler's worker thread waits for the
 #: connector op it runs on the event loop (the dashboard's control default).
 CONTROL_TIMEOUT_S = 30.0
@@ -290,46 +287,30 @@ class HostFleetRuntime:
     # ---- folder volumes (§8.1.3, §8.1.4) ------------------------------------
     def kept(self) -> set[tuple[str, str]]:
         """Every folder of every served organization (§8.1.2), each on its own
-        volume: made at the folder's first arrival, mounted at its FolderDir
-        root before the folder service writes there. A folder whose volume
-        cannot be made is not kept, so its copy is never written beside it."""
-        out = set()
-        for genesis, folder_id in _org_folders(list(self.serving.served)):
+        volume: made at the folder's first arrival (sized from the head row's
+        folder_bytes, 0 before a head exists), mounted at its FolderDir root
+        before the folder service writes there (§8.1.3)."""
+        folders = _org_folders(list(self.serving.served))
+        for genesis, folder_id in folders:
             head = self._head(genesis, folder_id)
-            try:
-                self.volumes.ensure(genesis, folder_id, (head or {}).get("folder_bytes", 0))
-            except Exception:
-                logger.error("hostsvc: no volume for folder %s…/%s; not kept", genesis[:12],
-                             folder_id, exc_info=True)
-                continue
-            out.add((genesis, folder_id))
-        return out
+            self.volumes.ensure(genesis, folder_id, (head or {}).get("folder_bytes", 0))
+        return folders
 
     def _head(self, genesis: str, folder_id: str) -> dict | None:
         from tools.network.shared_folders.service import _read_head_row
 
-        try:
-            return _read_head_row(genesis, folder_id)
-        except Exception:
-            return None
+        return _read_head_row(genesis, folder_id)
 
     def published(self, topic: str, data: dict) -> None:
         """The folder service's status: before a pull ("syncing") the volume
-        grows if an apply could not fit; at a new version ("current") the
-        version's snapshot, image and the lifetime pass run (a task: this is
-        called holding the folder's lock, which at_head takes)."""
-        folder = data.get("folder") or {}
-        genesis, folder_id = data.get("org"), folder.get("id")
-        state = (folder.get("local") or {}).get("state")
-        if not genesis or not folder_id:
-            return
+        grows if an apply could not fit (§8.1.3); at a new version ("current")
+        the version's snapshot, image and lifetime pass run (§8.1.4; a task:
+        this is called holding the folder's lock, which at_head takes)."""
+        genesis, folder_id = data["org"], data["folder"]["id"]
+        state = data["folder"]["local"]["state"]
         if state == "syncing":
             head = self._head(genesis, folder_id) or {}
-            try:
-                self.volumes.grow_if_needed(genesis, folder_id, head.get("folder_bytes", 0))
-            except Exception:
-                logger.error("hostsvc: folder volume %s…/%s not grown", genesis[:12], folder_id,
-                             exc_info=True)
+            self.volumes.grow_if_needed(genesis, folder_id, head.get("folder_bytes", 0))
         elif state == "current" and (genesis, folder_id) not in self._versions:
             self._versions.add((genesis, folder_id))
             task = asyncio.get_running_loop().create_task(self._version(genesis, folder_id))
@@ -340,36 +321,29 @@ class HostFleetRuntime:
         then build that version's image and run the lifetime pass; again for
         as long as the copy moved to a newer version meanwhile (a "current"
         reported while this ran is not a second pass, and the folder service
-        reports only changes of state, so every version gets its image)."""
-        try:
-            while True:
-                async with self.folders.at_head(genesis, folder_id,
-                                                timeout=AT_HEAD_TIMEOUT_S) as (local, _head):
-                    if local is None:
-                        return
-                    manifest = local.manifest_sha256
-                    await asyncio.to_thread(self.volumes.snapshot, genesis, folder_id, manifest)
-                await asyncio.to_thread(self.volumes.build_image, genesis, folder_id, manifest)
-                await asyncio.to_thread(self.volumes.collect, genesis, folder_id, manifest,
-                                        self._attached())
-                if self._local_manifest(genesis, folder_id) in (None, manifest):
-                    return
-        except Exception:
-            logger.error("hostsvc: version of folder %s…/%s not snapshotted or imaged",
-                         genesis[:12], folder_id, exc_info=True)
+        reports only changes of state, so every version gets its image).
+        at_head requires a timeout; none is specified, so it is unbounded."""
+        while True:
+            async with self.folders.at_head(genesis, folder_id, timeout=math.inf) as (local, _h):
+                if local is None:
+                    return                         # no copy at a head (at_head's contract)
+                manifest = local.manifest_sha256
+                await asyncio.to_thread(self.volumes.snapshot, genesis, folder_id, manifest)
+            await asyncio.to_thread(self.volumes.build_image, genesis, folder_id, manifest)
+            await asyncio.to_thread(self.volumes.collect, genesis, folder_id, manifest,
+                                    self._attached())
+            if self._local_manifest(genesis, folder_id) == manifest:
+                return
 
     def folders_released(self, folders: list) -> None:
         """vmlife's folders_released: a VM stopped. Each folder whose image it
         had attached gets the lifetime pass now, so an old version's image no
         VM attaches any more is destroyed, then its snapshot (§8.1.4)."""
         for f in folders:
-            genesis, folder_id = f.get("org"), f.get("folder_id")
-            if not f.get("image") or genesis not in self.serving.served:
-                continue
-            current = self._local_manifest(genesis, folder_id)
-            if current is None:
-                continue
-            self.volumes.collect(genesis, folder_id, current, self._attached())
+            if f["image"]:
+                self.volumes.collect(f["org"], f["folder_id"],
+                                     self._local_manifest(f["org"], f["folder_id"]),
+                                     self._attached())
 
     def _attached(self) -> set:
         if self.life is None:
@@ -382,15 +356,12 @@ class HostFleetRuntime:
         from tools.network.shared_folders import state as st
         from tools.network.shared_folders.paths import folder_root
 
-        try:
-            local = st.FolderDir(folder_root(genesis, folder_id, root=self.folders_root)).read_state()
-        except Exception:
-            return None
+        local = st.FolderDir(folder_root(genesis, folder_id, root=self.folders_root)).read_state()
         return local.manifest_sha256 if local else None
 
     def folder_image(self, genesis: str, folder_id: str) -> str | None:
-        """vmlife's folder_image: the finished image of the folder's current
-        version on this host (the version its copy is at), or None."""
+        """vmlife's folder_image: the image of the folder's current version
+        on this host (the version its copy is at), or None."""
         return self.volumes.current_image(genesis, folder_id,
                                           self._local_manifest(genesis, folder_id))
 

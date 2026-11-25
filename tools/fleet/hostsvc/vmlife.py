@@ -367,10 +367,7 @@ class Lifecycle:
             left = self.leftovers(slot)
             if left:
                 raise HostError("stop-incomplete", "; ".join(left))
-        try:
-            self.folders_released(rec.get("folders", []))
-        except Exception:
-            logger.warning("hostsvc: releasing %s's folder images failed", session, exc_info=True)
+        self.folders_released(rec.get("folders", []))
         return {"session": session, "vmid": slot.vmid, "stopped": True,
                 "kept": rec["disks"]["session"]}
 

@@ -569,7 +569,7 @@ def test_patch_drive_speaks_http_over_the_unix_socket(tmp_path):
 def test_stop_hands_the_vms_folder_drives_to_folders_released_once_its_record_is_gone(life, host):
     """A stopped VM no longer attaches its folder images: the folder volumes
     learn it at stop (graph://e76eed17-f80 §8.1.4), with the VM's record gone
-    and the lifecycle lock released, and their failure never fails the stop."""
+    and the lifecycle lock released."""
     host.datasets.add(IMAGE)
     life.folder_image = lambda org, fid: IMAGE if fid == "f-docs" else None
     rec = start(life, folders=FOLDERS)
@@ -579,7 +579,6 @@ def test_stop_hands_the_vms_folder_drives_to_folders_released_once_its_record_is
         seen.append((folders, [r["session"] for r in life.records()]))
         with life.locked():                         # not held by stop
             pass
-        raise RuntimeError("the folder volumes failed")
 
     life.folders_released = released
     assert life.stop("s-a")["stopped"] is True
