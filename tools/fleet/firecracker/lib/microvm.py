@@ -268,7 +268,8 @@ class Host:
         """Point the running VM's drive *drive_id* at the zvol *dataset*: its
         device node is made in the jail as *path_on_host* (one name at the
         jail's root, as boot() makes them; an existing node of that name is
-        replaced), then PATCH /drives/{drive_id} over <jail>/root/api.sock.
+        replaced), then PATCH /drives/{drive_id} over <jail>/root/api.sock;
+        when the PATCH fails, the node it made is removed.
         The guest sees the new backing and capacity; the drive keeps the
         read-only flag and cache mode it booted with. Raises HostError."""
         name = path_on_host[1:] if path_on_host.startswith("/") else ""
@@ -286,9 +287,19 @@ class Host:
             status, text = self._api(self.api_sock_path(jail_id), "PATCH", f"/drives/{drive_id}",
                                      {"drive_id": drive_id, "path_on_host": path_on_host})
         except OSError as e:
+            self._unstage(node)
             raise HostError("patch-drive-failed", f"{jail_id} api.sock: {e}") from e
         if status != 204:
+            self._unstage(node)
             raise HostError("patch-drive-failed", f"PATCH /drives/{drive_id} -> {status} {text.strip()[:400]}")
+
+    @staticmethod
+    def _unstage(node):
+        """A refused PATCH leaves no node it staged in the jail."""
+        try:
+            os.unlink(node)
+        except FileNotFoundError:
+            pass
 
     def halt(self, spec: Spec):
         """Stop the VM and remove its tap, jail and cgroup; its disks are the

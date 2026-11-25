@@ -71,6 +71,9 @@ SLOT_SIZE = "64M"          # the empty writable slot (R2)
 PLACEHOLDER_SIZE = "1M"    # an empty read-only folder drive: no image held yet
 FOLDER_KEYS = ("org", "folder_id", "path", "working_path")
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+#: tools/graph/schemas/shared_folder.FOLDER_ID_PATTERN, duplicated so that
+#: vmlife stays free of graph imports; a test pins the two equal.
+FOLDER_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
 def guest_device(index: int) -> str:
@@ -86,8 +89,8 @@ def guest_device(index: int) -> str:
 
 def check_folders(folders) -> list[dict]:
     """The create request's mount plan, ``[{org, folder_id, path,
-    working_path}]``, checked for shape: exactly those keys, org and
-    folder_id plain names, the paths absolute. Raises HostError
+    working_path}]``, checked for shape: exactly those keys, org a plain
+    name, folder_id a folder id (FOLDER_ID_PATTERN), the paths absolute. Raises HostError
     ``folders-malformed``. Returns a copy with only those keys."""
     if folders is None:
         return []
@@ -98,9 +101,10 @@ def check_folders(folders) -> list[dict]:
         if not isinstance(f, dict) or set(f) != set(FOLDER_KEYS) \
                 or not all(isinstance(f[k], str) for k in FOLDER_KEYS):
             raise HostError("folders-malformed", f"folders[{i}] must be {{{', '.join(FOLDER_KEYS)}}} strings")
-        for k in ("org", "folder_id"):
-            if not _NAME_RE.fullmatch(f[k]):
-                raise HostError("folders-malformed", f"folders[{i}].{k} is not a plain name")
+        if not _NAME_RE.fullmatch(f["org"]):
+            raise HostError("folders-malformed", f"folders[{i}].org is not a plain name")
+        if not FOLDER_ID_PATTERN.fullmatch(f["folder_id"]):
+            raise HostError("folders-malformed", f"folders[{i}].folder_id is not a folder id")
         for k in ("path", "working_path"):
             if not f[k].startswith("/") or "\0" in f[k] or len(f[k]) > 4096:
                 raise HostError("folders-malformed", f"folders[{i}].{k} must be an absolute path")

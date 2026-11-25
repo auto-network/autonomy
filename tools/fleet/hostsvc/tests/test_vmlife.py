@@ -255,6 +255,25 @@ def test_a_malformed_mount_plan_starts_nothing(life, host, folders):
     assert not any(c[:1] == ["zfs"] and c[1] in ("create", "clone") for c in host.calls)
 
 
+def test_the_folder_id_check_is_the_shared_folder_schemas():
+    from tools.graph.schemas.shared_folder import FOLDER_ID_PATTERN
+    assert vmlife.FOLDER_ID_PATTERN.pattern == FOLDER_ID_PATTERN.pattern
+    assert vmlife.FOLDER_ID_PATTERN.flags == FOLDER_ID_PATTERN.flags
+
+
+@pytest.mark.parametrize("folder_id", ["F-docs", "a" * 65, "_x", ".x", "a b"])
+def test_a_folder_id_the_schema_refuses_is_refused(life, host, folder_id):
+    with pytest.raises(HostError) as e:
+        start(life, folders=[{**FOLDERS[0], "folder_id": folder_id}])
+    assert e.value.code == "folders-malformed" and "folder_id" in e.value.detail
+    assert not any(c[:1] == ["zfs"] and c[1] in ("create", "clone") for c in host.calls)
+
+
+def test_a_folder_id_of_the_schemas_longest_form_is_accepted(life):
+    rec = start(life, folders=[{**FOLDERS[0], "folder_id": "a" + "-" * 63}])
+    assert rec["folders"][0]["folder_id"] == "a" + "-" * 63
+
+
 def test_guest_device_names():
     assert [vmlife.guest_device(i) for i in (0, 3, 25, 26, 27)] == ["vda", "vdd", "vdz", "vdaa", "vdab"]
 
@@ -534,6 +553,18 @@ def test_patch_drive_failure_is_typed(host, tmp_path, answer):
     with pytest.raises(HostError) as e:
         fc.patch_drive("fcs-3", "slot", "/w", dataset="d/clone", uid=1)
     assert e.value.code == "patch-drive-failed"
+
+
+@pytest.mark.parametrize("answer", [(400, '{"fault_message":"bad"}'), ConnectionRefusedError("no socket")])
+def test_a_refused_patch_leaves_no_staged_node_in_the_jail(host, tmp_path, answer):
+    fc = ApiFC(host, tmp_path, answer=answer)
+    jail = os.path.join(fc.jail_dir("fcs-3"), "root")
+    os.makedirs(jail)
+    host.datasets.add("d/clone")
+    with pytest.raises(HostError):
+        fc.patch_drive("fcs-3", "slot", "/w-f-docs", dataset="d/clone", uid=1)
+    assert os.path.join(jail, "w-f-docs") in fc.nodes        # it was staged...
+    assert not os.path.exists(os.path.join(jail, "w-f-docs"))  # ...and removed
 
 
 @pytest.mark.parametrize("path", ["w", "/", "/a/b", "/..", "/../x"])
