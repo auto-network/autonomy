@@ -183,13 +183,40 @@ def test_a_valid_grant_starts_the_vm_and_its_state_is_reported(keys, svc):
     (start,) = life.starts
     assert start == {"session": SESSION, "golden": "autonomy-developer", "vcpu": 16,
                      "mem_mib": 16384, "session_gib": 16,
-                     "session_disk_id": DISK["session_disk_id"], "scratch_gib": 64}
+                     "session_disk_id": DISK["session_disk_id"], "scratch_gib": 64,
+                     "folders": None}
     # The bundle is kept for the guest, byte for byte.
     with open(service.session(SESSION)["bundle"], "rb") as f:
         assert f.read() == BUNDLE
     assert _call(app, "GET", f"/api/session/{SESSION}/vm") == (
         200, {"vm_state": "BOOTING", "reason": None, "boot_id": None, "guest_pub": None,
               "setup": None, "responsive": True, "since": None})
+
+
+FOLDERS = [{"org": "autonomy", "folder_id": "f-docs", "path": "/shared/docs",
+            "working_path": "/home/autonomy/shared/docs"}]
+
+
+def test_the_create_carries_the_folder_mount_plan_to_the_vm(keys, svc):
+    _service, life, app = svc
+    status, _body = _create(app, {**_launch(_grant(keys)), "folders": FOLDERS})
+    assert status == 202
+    (start,) = life.starts
+    assert start["folders"] == FOLDERS
+
+
+@pytest.mark.parametrize("folders", [
+    {"org": "autonomy"},                                                     # not a list
+    [{"org": "autonomy", "folder_id": "f", "path": "/a"}],                   # a key missing
+    [{**FOLDERS[0], "extra": 1}],                                            # a key too many
+    [{**FOLDERS[0], "folder_id": "../x"}],                                   # not a plain name
+    [{**FOLDERS[0], "working_path": "relative"}],                            # not absolute
+])
+def test_a_malformed_folder_plan_is_refused_before_anything_starts(keys, svc, folders):
+    _service, life, app = svc
+    status, body = _create(app, {**_launch(_grant(keys)), "folders": folders})
+    assert (status, body["refusal"]) == (400, "create-malformed")
+    assert life.starts == []
 
 
 def test_a_repeated_operation_returns_the_same_vm(keys, svc):

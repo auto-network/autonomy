@@ -10,8 +10,10 @@ This module is the route layer only: VM start and stop are the skeleton's
 ``Lifecycle`` (lane 1), used as they are.
 
 * ``POST /api/session/create``: a multipart body (note v11 §10.1), part
-  ``launch`` the create JSON with the grant and ``bundle_sha256``, part
-  ``bundle`` the launch tar, streamed to a file as it arrives. The grant
+  ``launch`` the create JSON with the grant and ``bundle_sha256`` (and,
+  optionally, ``folders``: the dashboard's mount plan ``[{org, folder_id,
+  path, working_path}]``, one read-only drive each, graph://e76eed17-f80
+  §8.2), part ``bundle`` the launch tar, streamed to a file as it arrives. The grant
   must verify for this host and be in date (``session_grant.verify``,
   ``check_expiry``), and name the calling dashboard as the one its relays go
   to. Every create of a new VM is admitted by the capacity rule (§10.2).
@@ -56,7 +58,7 @@ from starlette.routing import Route
 from tools.dashboard import remote_api
 from tools.fleet.hostsvc.multipart import MultipartStream
 from tools.fleet.hostsvc.guest_link import GuestRefused
-from tools.fleet.hostsvc.vmlife import HostError
+from tools.fleet.hostsvc.vmlife import HostError, check_folders
 from tools.network import session_grant
 
 logger = logging.getLogger(__name__)
@@ -326,6 +328,10 @@ class SessionService:
         if not isinstance(operation_id, str) or not _OP_RE.fullmatch(operation_id):
             return 400, {"refusal": BAD_REQUEST, "error": "operation_id must be 32 lowercase hex"}
         try:
+            check_folders(launch.get("folders"))
+        except HostError as exc:
+            return 400, {"refusal": BAD_REQUEST, "error": exc.detail}
+        try:
             grant = session_grant.verify(launch.get("grant"),
                                          host_machine_pub=self.host_for(launch.get("grant")),
                                          check_expiry=True, now=int(self.clock()))
@@ -501,7 +507,7 @@ class SessionService:
                 session=name, golden=self.golden_for(grant["image"]), vcpu=grant["size"]["vcpu"],
                 mem_mib=grant["size"]["mem_mib"], session_gib=grant["disk"]["session_gib"],
                 session_disk_id=grant["disk"]["session_disk_id"],
-                scratch_gib=grant["disk"]["scratch_gib"])
+                scratch_gib=grant["disk"]["scratch_gib"], folders=launch.get("folders"))
         except HostError as exc:
             if record["phase"] == "preparing":
                 # Nothing runs under this grant: no record of a session (P7:

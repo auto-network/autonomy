@@ -9,6 +9,15 @@ module adds what a session VM has beyond that:
 - a session disk: a sparse zvol keyed by the grant's session_disk_id, created
   on first start and kept across stops (/dev/vdb);
 - a scratch disk: a sparse zvol created empty at every start (/dev/vdc);
+- one read-only drive per shared folder the create request declares
+  (graph://e76eed17-f80 §8.2), in declared order from /dev/vdd: the folder's
+  current version image when the host holds one (`folder_image`), else an
+  empty read-only placeholder zvol made at this start (a session always
+  starts);
+- the writable slot (drive "slot", not the network slot below): an empty
+  64 MiB zvol made at every start, the last drive. On a
+  lease grant the writer's copy is swapped in with microvm.Host.patch_drive
+  and swapped back on release (Firecracker cannot add a drive to a running VM);
 - a slot: a tap with its own routed /30 in 10.201.0.0/16, confined by
   fc-net-up's fcs+ rules to the internet (design §11 P5), uid 30000+slot, and a
   guest CID unique on this host, 10000+slot. The VM's vsock socket in its jail
@@ -18,8 +27,9 @@ Firecracker's unit is started through nsenter into PID 1's mount namespace, so
 it lives outside the host-service container's process group and cgroup:
 restarting or updating the container leaves every VM running (§11 P10).
 
-Stop removes the VM, its tap, jail, cgroup, root clone and scratch disk, and
-keeps only the session disk (§11 P13).
+Stop removes the VM, its tap, jail, cgroup, root clone, scratch disk,
+placeholders and slot, and keeps only the session disk (§11 P13). A folder's
+version image is not the VM's: it is never destroyed here.
 
 Machine-local state (which VM runs in which slot) is a JSON file per VM in
 STATE_DIR. It is a fact about processes on this box, never replicated.
@@ -31,6 +41,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -56,6 +67,49 @@ UID_BASE = 30000   # fc-vm uses 20000+idx (idx <= 1127)
 VOLBLOCKSIZE = 16384
 VOLBLOCKSIZE_ARG = "16K"
 MEM_OVERHEAD_MIB = microvm.MEM_OVERHEAD_MIB
+SLOT_SIZE = "64M"          # the empty writable slot (R2)
+PLACEHOLDER_SIZE = "1M"    # an empty read-only folder drive: no image held yet
+FOLDER_KEYS = ("org", "folder_id", "path", "working_path")
+_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def guest_device(index: int) -> str:
+    """The guest's name for the virtio block device at drive *index*
+    (vda, ..., vdz, vdaa, ...): Firecracker attaches drives in order."""
+    name = ""
+    index += 1
+    while index:
+        index, r = divmod(index - 1, 26)
+        name = chr(ord("a") + r) + name
+    return f"vd{name}"
+
+
+def check_folders(folders) -> list[dict]:
+    """The create request's mount plan, ``[{org, folder_id, path,
+    working_path}]``, checked for shape: exactly those keys, org and
+    folder_id plain names, the paths absolute. Raises HostError
+    ``folders-malformed``. Returns a copy with only those keys."""
+    if folders is None:
+        return []
+    if not isinstance(folders, list):
+        raise HostError("folders-malformed", "folders must be a list")
+    out, seen = [], set()
+    for i, f in enumerate(folders):
+        if not isinstance(f, dict) or set(f) != set(FOLDER_KEYS) \
+                or not all(isinstance(f[k], str) for k in FOLDER_KEYS):
+            raise HostError("folders-malformed", f"folders[{i}] must be {{{', '.join(FOLDER_KEYS)}}} strings")
+        for k in ("org", "folder_id"):
+            if not _NAME_RE.fullmatch(f[k]):
+                raise HostError("folders-malformed", f"folders[{i}].{k} is not a plain name")
+        for k in ("path", "working_path"):
+            if not f[k].startswith("/") or "\0" in f[k] or len(f[k]) > 4096:
+                raise HostError("folders-malformed", f"folders[{i}].{k} must be an absolute path")
+        if (f["org"], f["folder_id"]) in seen:
+            raise HostError("folders-malformed", f"folders[{i}] declares {f['org']}/{f['folder_id']} twice")
+        seen.add((f["org"], f["folder_id"]))
+        out.append({k: f[k] for k in FOLDER_KEYS})
+    return out
+
 
 @dataclass(frozen=True)
 class Slot:
@@ -90,17 +144,25 @@ class Slot:
         return "06:00:0a:c9:%02x:%02x" % (self.n // 256, self.n % 256)
 
     def spec(self, rec=None) -> microvm.Spec:
-        """The microVM: three drives with explicit cache modes (Writeback for the
+        """The microVM: drives with explicit cache modes (Writeback for the
         root and session disks, so guest flushes reach ZFS; Unsafe for the
-        scratch disk, which is new at every start), a routed /30 tap, its own CID."""
+        scratch disk, which is new at every start, and for the read-only
+        folder drives, which take no writes; Writeback for the slot, which
+        backs a writer's copy), a routed /30 tap, its own CID. Order:
+        root, session, scratch, one read-only drive per folder, the slot."""
         rec = rec or {}
         disks = rec.get("disks", {})
+        drives = [microvm.Drive("rootfs", disks.get("root", ""), "Writeback", root=True),
+                  microvm.Drive("session", disks.get("session", ""), "Writeback"),
+                  microvm.Drive("scratch", disks.get("scratch", ""), "Unsafe")]
+        drives += [microvm.Drive(f["drive_id"], f["dataset"], "Unsafe", read_only=True)
+                   for f in rec.get("folders", [])]
+        if disks.get("slot"):
+            drives.append(microvm.Drive("slot", disks["slot"], "Writeback"))
         return microvm.Spec(
             jail_id=self.vmid, unit=self.vmid, uid=self.uid,
             vcpu=rec.get("vcpu", 1), mem_mib=rec.get("mem_mib", 128),
-            drives=(microvm.Drive("rootfs", disks.get("root", ""), "Writeback", root=True),
-                    microvm.Drive("session", disks.get("session", ""), "Writeback"),
-                    microvm.Drive("scratch", disks.get("scratch", ""), "Unsafe")),
+            drives=tuple(drives),
             net=microvm.Net(self.tap, self.guest_ip, self.host_ip, 30, self.mac),
             cid=self.cid, hostname=self.vmid)
 
@@ -111,8 +173,12 @@ class Lifecycle:
 
     def __init__(self, run=microvm._run, state_dir=STATE_DIR, lock_file=LOCK_FILE,
                  jail_base=microvm.JAIL_BASE, cgroup_parent=microvm.CGROUP_PARENT, sleep=time.sleep,
-                 fc: microvm.Host | None = None):
+                 fc: microvm.Host | None = None, folder_image=None):
         self.run = run
+        # (org, folder_id) -> the zvol holding the folder's current version
+        # image, or None when the host holds none (the folder volumes, E5.5,
+        # supply it; until then every folder gets a placeholder).
+        self.folder_image = folder_image or (lambda org, folder_id: None)
         self.state_dir = state_dir
         self.lock_file = lock_file
         self.cgroup_parent = cgroup_parent
@@ -227,10 +293,14 @@ class Lifecycle:
                 raise HostError("network-rules-missing", f"{table} {chain} {' '.join(rule)} (run fc-net-up)")
 
     # ---- start -------------------------------------------------------------
-    def start(self, *, session, golden, vcpu, mem_mib, session_gib, session_disk_id, scratch_gib) -> dict:
+    def start(self, *, session, golden, vcpu, mem_mib, session_gib, session_disk_id, scratch_gib,
+              folders=None) -> dict:
         """Values come from a verified launch grant (session_grant checks the
         session name, disk id and image formats, and the machine type); each
-        reaches a command only as one argv element, never through a shell."""
+        reaches a command only as one argv element, never through a shell.
+        *folders* is the create request's mount plan (check_folders): one
+        read-only drive each, after scratch."""
+        folders = check_folders(folders)
         with self.locked():
             existing = self.find(session)
             if existing:
@@ -257,7 +327,9 @@ class Lifecycle:
                 "session_gib": session_gib, "scratch_gib": scratch_gib,
                 "disks": {"root": f"{RUN_ROOT}/{slot.vmid}/root",
                           "session": f"{DISK_ROOT}/{session_disk_id}",
-                          "scratch": f"{RUN_ROOT}/{slot.vmid}/scratch"},
+                          "scratch": f"{RUN_ROOT}/{slot.vmid}/scratch",
+                          "slot": f"{RUN_ROOT}/{slot.vmid}/slot"},
+                "folders": self._folder_drives(slot, folders),
                 "vsock": self.fc.vsock_path(slot.vmid),
                 "unit": f"{slot.vmid}.service",
             }
@@ -274,6 +346,22 @@ class Lifecycle:
                 raise HostError("start-failed", repr(e)) from e
             return rec
 
+    def _folder_drives(self, slot: Slot, folders) -> list[dict]:
+        """One read-only drive per declared folder, from /dev/vdd in order:
+        the image `folder_image` names when it exists, else a placeholder
+        zvol in the VM's run dataset (made by _create_disks)."""
+        out = []
+        for i, f in enumerate(folders):
+            image = self.folder_image(f["org"], f["folder_id"])
+            if image is not None and not self._exists(image):
+                logger.warning("hostsvc: folder image %s for %s/%s is absent; a placeholder is attached",
+                               image, f["org"], f["folder_id"])
+                image = None
+            out.append({**f, "drive_id": f"folder{i}", "device": guest_device(3 + i),
+                        "image": image is not None,
+                        "dataset": image or f"{RUN_ROOT}/{slot.vmid}/folder{i}"})
+        return out
+
     def _create_disks(self, slot: Slot, rec, golden_ds):
         """Root clone, kept session disk, fresh scratch disk: zvols at 16K
         (ZFS 2.1.5 defaults to 8K) with primarycache=metadata (the guest caches
@@ -289,6 +377,10 @@ class Lifecycle:
         if not self._exists(rec["disks"]["session"]):
             z(["zfs", "create"] + zvol + ["-V", f"{rec['session_gib']}G", rec["disks"]["session"]])
         z(["zfs", "create"] + zvol + ["-V", f"{rec['scratch_gib']}G", rec["disks"]["scratch"]])
+        for f in rec["folders"]:
+            if not f["image"]:
+                z(["zfs", "create"] + zvol + ["-V", PLACEHOLDER_SIZE, f["dataset"]])
+        z(["zfs", "create"] + zvol + ["-V", SLOT_SIZE, rec["disks"]["slot"]])
 
     # ---- stop --------------------------------------------------------------
     def stop(self, session) -> dict:

@@ -152,7 +152,7 @@ def test_start_creates_three_disks_tap_jail_and_unit(life, host):
     assert rec["disks"]["session"] == f"data/fc/session/disk/{DISK_A}"
     assert "fcs0" in host.taps and "fcs-0" in host.units
     jail = os.path.join(life.jail_base, "firecracker", "fcs-0", "root")
-    assert sorted(os.listdir(jail)) == ["rootfs", "scratch", "session", "vm.json", "vmlinux"]
+    assert sorted(os.listdir(jail)) == ["rootfs", "scratch", "session", "slot", "vm.json", "vmlinux"]
     assert all(uid == rec["uid"] for _, _, uid in life.nodes.values())
 
 
@@ -180,10 +180,83 @@ def test_missing_golden_is_refused(life, host):
 
 def test_drive_cache_modes_and_layout(life):
     cfg = config_of(life, start(life))
-    drives = [(d["drive_id"], d["path_on_host"], d["cache_type"], d["is_root_device"]) for d in cfg["drives"]]
-    assert drives == [("rootfs", "/rootfs", "Writeback", True),
-                      ("session", "/session", "Writeback", False),
-                      ("scratch", "/scratch", "Unsafe", False)]
+    drives = [(d["drive_id"], d["path_on_host"], d["cache_type"], d["is_root_device"], d["is_read_only"])
+              for d in cfg["drives"]]
+    assert drives == [("rootfs", "/rootfs", "Writeback", True, False),
+                      ("session", "/session", "Writeback", False, False),
+                      ("scratch", "/scratch", "Unsafe", False, False),
+                      ("slot", "/slot", "Writeback", False, False)]
+
+
+FOLDERS = [{"org": "autonomy", "folder_id": "f-docs", "path": "/shared/docs",
+            "working_path": "/home/autonomy/shared/docs"},
+           {"org": "anchore", "folder_id": "f-specs", "path": "/shared/specs",
+            "working_path": "/home/autonomy/shared/specs"}]
+IMAGE = "data/fc/folders-img/abc/f-docs/m0123456789abcdef"
+
+
+def test_folder_drives_follow_scratch_read_only_in_declared_order_then_the_slot(life, host):
+    host.datasets.add(IMAGE)
+    life.folder_image = lambda org, fid: IMAGE if (org, fid) == ("autonomy", "f-docs") else None
+    rec = start(life, folders=FOLDERS)
+    cfg = config_of(life, rec)
+    drives = [(d["drive_id"], d["cache_type"], d["is_read_only"]) for d in cfg["drives"]]
+    assert drives == [("rootfs", "Writeback", False), ("session", "Writeback", False),
+                      ("scratch", "Unsafe", False),
+                      ("folder0", "Unsafe", True), ("folder1", "Unsafe", True),
+                      ("slot", "Writeback", False)]
+    f0, f1 = rec["folders"]
+    # The guest's device names, in Firecracker's attach order: vda root ... vdf slot.
+    assert (f0["device"], f1["device"]) == ("vdd", "vde")
+    assert f0["dataset"] == IMAGE and f0["image"] is True
+    assert f1["dataset"] == "data/fc/session/run/fcs-0/folder1" and f1["image"] is False
+    assert {k: f0[k] for k in vmlife.FOLDER_KEYS} == FOLDERS[0]
+    # The device nodes behind each drive are the datasets named.
+    jail = os.path.join(life.jail_base, "firecracker", "fcs-0", "root")
+    assert life.nodes[os.path.join(jail, "folder0")][1] == sorted(host.datasets).index(IMAGE)
+    assert life.nodes[os.path.join(jail, "slot")][1] == sorted(host.datasets).index(rec["disks"]["slot"])
+
+
+def test_placeholder_and_slot_are_empty_zvols_in_the_run_dataset(life, host):
+    rec = start(life, folders=FOLDERS[:1])
+    placeholder, slot = rec["folders"][0]["dataset"], rec["disks"]["slot"]
+    creates = {c[-1]: c for c in host.calls if c[:2] == ["zfs", "create"]}
+    assert creates[slot][creates[slot].index("-V") + 1] == "64M"
+    assert creates[placeholder][creates[placeholder].index("-V") + 1] == vmlife.PLACEHOLDER_SIZE
+    assert "volblocksize=16K" in host.props[slot] and "-s" in host.props[slot]
+    assert slot.startswith("data/fc/session/run/fcs-0/") and placeholder.startswith("data/fc/session/run/fcs-0/")
+
+
+def test_an_image_the_host_does_not_hold_gets_a_placeholder(life, host):
+    life.folder_image = lambda org, fid: IMAGE          # named, but not on this pool
+    rec = start(life, folders=FOLDERS[:1])
+    assert rec["folders"][0]["image"] is False and rec["folders"][0]["dataset"] in host.datasets
+
+
+def test_stop_removes_placeholders_and_slot_but_never_a_folder_image(life, host):
+    host.datasets.add(IMAGE)
+    life.folder_image = lambda org, fid: IMAGE if fid == "f-docs" else None
+    rec = start(life, folders=FOLDERS)
+    life.stop("s-a")
+    assert IMAGE in host.datasets
+    assert rec["folders"][1]["dataset"] not in host.datasets and rec["disks"]["slot"] not in host.datasets
+    assert life.leftovers(Slot(0)) == []
+
+
+@pytest.mark.parametrize("folders", [
+    "x", [["autonomy"]], [{"org": "autonomy"}], [{**FOLDERS[0], "folder_id": "a/b"}],
+    [{**FOLDERS[0], "org": ""}], [{**FOLDERS[0], "path": "rel"}], [{**FOLDERS[0], "path": 3}],
+    [FOLDERS[0], dict(FOLDERS[0])],
+])
+def test_a_malformed_mount_plan_starts_nothing(life, host, folders):
+    with pytest.raises(HostError) as e:
+        start(life, folders=folders)
+    assert e.value.code == "folders-malformed"
+    assert not any(c[:1] == ["zfs"] and c[1] in ("create", "clone") for c in host.calls)
+
+
+def test_guest_device_names():
+    assert [vmlife.guest_device(i) for i in (0, 3, 25, 26, 27)] == ["vda", "vdd", "vdz", "vdaa", "vdab"]
 
 
 def test_each_vm_gets_its_own_cid_socket_tap_and_network(life):
@@ -406,3 +479,100 @@ def test_stop_unknown_session(life):
     with pytest.raises(HostError) as e:
         life.stop("nobody")
     assert e.value.code == "no-such-session"
+
+
+# ---- microvm: read_only and patch_drive ---------------------------------------
+
+def test_vm_config_honours_read_only():
+    spec = microvm.Spec("j", "u", 1, 1, 128, (microvm.Drive("rootfs", "d/r", "Writeback", root=True),
+                                              microvm.Drive("ro", "d/i", "Unsafe", read_only=True)),
+                        microvm.Net("t", "10.0.0.2", "10.0.0.1", 30, "06:00:00:00:00:01"), 3, "h")
+    assert [d["is_read_only"] for d in microvm.vm_config(spec)["drives"]] == [False, True]
+    assert microvm.Drive("x", "d", "Unsafe").read_only is False
+
+
+class ApiFC(FakeFC):
+    def __init__(self, run, tmp, answer=(204, "")):
+        super().__init__(run, tmp)
+        self.requests, self.answer = [], answer
+
+    def _api(self, sock, method, path, body):
+        self.requests.append((sock, method, path, body))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def test_patch_drive_makes_the_node_in_the_jail_and_patches_over_api_sock(host, tmp_path):
+    fc = ApiFC(host, tmp_path)
+    jail = os.path.join(fc.jail_dir("fcs-3"), "root")
+    os.makedirs(jail)
+    clone = "data/fc/session/run/fcs-3/w-f-docs"
+    host.datasets.add(clone)
+    fc.patch_drive("fcs-3", "slot", "/w-f-docs", dataset=clone, uid=30003)
+    assert fc.nodes[os.path.join(jail, "w-f-docs")] == (230, sorted(host.datasets).index(clone), 30003)
+    assert fc.requests == [(os.path.join(jail, "api.sock"), "PATCH", "/drives/slot",
+                            {"drive_id": "slot", "path_on_host": "/w-f-docs"})]
+    assert host.calls.index(HOST + ["udevadm", "settle"]) == 0    # node made after settle
+
+
+def test_patch_drive_back_replaces_an_existing_node(host, tmp_path):
+    fc = ApiFC(host, tmp_path)
+    jail = os.path.join(fc.jail_dir("fcs-3"), "root")
+    os.makedirs(jail)
+    open(os.path.join(jail, "slot"), "w").close()        # the node boot() made
+    host.datasets.add("data/fc/session/run/fcs-3/slot")
+    fc.patch_drive("fcs-3", "slot", "/slot", dataset="data/fc/session/run/fcs-3/slot", uid=30003)
+    assert os.path.join(jail, "slot") in fc.nodes and fc.requests[0][2] == "/drives/slot"
+
+
+@pytest.mark.parametrize("answer", [(400, '{"fault_message":"bad"}'), ConnectionRefusedError("no socket")])
+def test_patch_drive_failure_is_typed(host, tmp_path, answer):
+    fc = ApiFC(host, tmp_path, answer=answer)
+    os.makedirs(os.path.join(fc.jail_dir("fcs-3"), "root"))
+    host.datasets.add("d/clone")
+    with pytest.raises(HostError) as e:
+        fc.patch_drive("fcs-3", "slot", "/w", dataset="d/clone", uid=1)
+    assert e.value.code == "patch-drive-failed"
+
+
+@pytest.mark.parametrize("path", ["w", "/", "/a/b", "/..", "/../x"])
+def test_patch_drive_node_is_one_name_at_the_jail_root(host, tmp_path, path):
+    fc = ApiFC(host, tmp_path)
+    with pytest.raises(HostError) as e:
+        fc.patch_drive("fcs-3", "slot", path, dataset="d/clone", uid=1)
+    assert e.value.code == "patch-drive-failed" and fc.requests == [] and fc.nodes == {}
+
+
+def test_patch_drive_speaks_http_over_the_unix_socket(tmp_path):
+    """The real _api against a Unix-socket server standing in for Firecracker."""
+    import socket
+    import threading
+    sock_path = str(tmp_path / "api.sock")
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_path)
+    srv.listen(1)
+    seen = {}
+
+    def serve():
+        conn, _ = srv.accept()
+        data = b""
+        while b"\r\n\r\n" not in data:
+            data += conn.recv(4096)
+        head, _, body = data.partition(b"\r\n\r\n")
+        length = int([h for h in head.split(b"\r\n") if h.lower().startswith(b"content-length")][0].split(b":")[1])
+        while len(body) < length:
+            body += conn.recv(4096)
+        seen["line"], seen["body"] = head.split(b"\r\n")[0], json.loads(body)
+        conn.sendall(b"HTTP/1.1 204 No Content\r\n\r\n")
+        conn.close()
+
+    t = threading.Thread(target=serve)
+    t.start()
+    try:
+        status, _ = microvm.Host()._api(sock_path, "PATCH", "/drives/slot", {"drive_id": "slot", "path_on_host": "/w"})
+    finally:
+        t.join(5)
+        srv.close()
+    assert status == 204 and seen["line"] == b"PATCH /drives/slot HTTP/1.1"
+    assert seen["body"] == {"drive_id": "slot", "path_on_host": "/w"}

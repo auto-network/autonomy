@@ -6,7 +6,8 @@ Two callers describe their VMs as a `Spec` and hand it to `Host`:
 - fc-vm (bin/fc-vm): node and test-node VMs, jail vm<idx>, unit fc-vm<idx>, a
   kept ZFS clone as the only disk, a bridge port on fcbr0 or a routed fctn tap;
 - the host service's session VMs (tools/fleet/hostsvc/vmlife.py): jail and
-  unit fcs-<slot>, three disks, a routed fcs tap.
+  unit fcs-<slot>, three disks, a read-only drive per shared folder and the
+  writable slot, a routed fcs tap.
 
 A VM is: a tap (deleted first if one is left over), the jail
 <jail_base>/firecracker/<jail_id>/root holding the kernel, one block-device
@@ -14,7 +15,10 @@ node per drive, vm.json and, once Firecracker runs, its vsock socket v.sock;
 and Firecracker under the jailer in a transient host systemd unit, as uid/gid
 `uid`, with cgroup v2 cpu.max at the vCPU count and memory.max at the guest's
 memory plus MEM_OVERHEAD_MIB. Disks are ZFS zvols the caller has created;
-their device nodes are found after `udevadm settle`.
+their device nodes are found after `udevadm settle`. A running VM's drive can
+be pointed at another zvol with `Host.patch_drive` (Firecracker's
+PATCH /drives/{id} over the jail's api.sock); Firecracker cannot add a drive to
+a running VM, so every drive is attached at boot.
 
 `host` prefixes every command that must run in the host's own namespaces: empty
 for fc-vm, which runs on the host; nsenter into PID 1 for the host-service
@@ -26,9 +30,11 @@ fc-vm, which runs on the host's own python3.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import time
@@ -59,6 +65,7 @@ class Drive:
     dataset: str         # the zvol, created by the caller
     cache_type: str      # Firecracker's "Unsafe" or "Writeback", always explicit
     root: bool = False
+    read_only: bool = False   # Firecracker's is_read_only: the guest cannot write it
 
 
 @dataclass(frozen=True)
@@ -101,7 +108,7 @@ def vm_config(spec: Spec) -> dict:
     return {
         "boot-source": {"kernel_image_path": "/vmlinux", "boot_args": boot_args(spec)},
         "drives": [{"drive_id": d.drive_id, "path_on_host": f"/{d.drive_id}", "is_root_device": d.root,
-                    "is_read_only": False, "cache_type": d.cache_type} for d in spec.drives],
+                    "is_read_only": d.read_only, "cache_type": d.cache_type} for d in spec.drives],
         "machine-config": {"vcpu_count": spec.vcpu, "mem_size_mib": spec.mem_mib},
         "network-interfaces": [{"iface_id": "eth0", "guest_mac": spec.net.mac,
                                 "host_dev_name": spec.net.tap}],
@@ -126,6 +133,19 @@ def _run(argv, check=True):
     return subprocess.run(argv, capture_output=True, text=True, check=check)
 
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    """HTTP over a Unix socket: Firecracker's API socket."""
+
+    def __init__(self, path, timeout=10):
+        super().__init__("localhost", timeout=timeout)
+        self._path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self._path)
+
+
 class Host:
     """Boot and halt VMs on this host. Every command goes through `self.run`."""
 
@@ -145,6 +165,9 @@ class Host:
 
     def vsock_path(self, jail_id) -> str:
         return os.path.join(self.jail_dir(jail_id), "root", "v.sock")
+
+    def api_sock_path(self, jail_id) -> str:
+        return os.path.join(self.jail_dir(jail_id), "root", "api.sock")
 
     def active(self, unit) -> bool:
         r = self.run(self.host + ["systemctl", "is-active", "--quiet", f"{unit}.service"], check=False)
@@ -203,6 +226,17 @@ class Host:
             json.dump(cfg, f)
         os.chown(path, uid, uid)
 
+    def _api(self, sock, method, path, body) -> tuple:
+        """One request to Firecracker's API socket: (status, response text)."""
+        conn = _UnixHTTPConnection(sock)
+        try:
+            conn.request(method, path, body=json.dumps(body),
+                         headers={"Content-Type": "application/json", "Accept": "application/json"})
+            resp = conn.getresponse()
+            return resp.status, resp.read().decode("utf-8", "replace")
+        finally:
+            conn.close()
+
     # ---- boot and halt ---------------------------------------------------------
     def boot(self, spec: Spec):
         """Tap, jail and unit for *spec*, whose disks already exist. Raises
@@ -229,6 +263,32 @@ class Host:
             self._mknod(os.path.join(jail, d.drive_id), major, minor, spec.uid)
         self._write_config(os.path.join(jail, "vm.json"), vm_config(spec), spec.uid)
         z(jailer_argv(spec, self.host, self.fc_dir))
+
+    def patch_drive(self, jail_id, drive_id, path_on_host, *, dataset, uid):
+        """Point the running VM's drive *drive_id* at the zvol *dataset*: its
+        device node is made in the jail as *path_on_host* (one name at the
+        jail's root, as boot() makes them; an existing node of that name is
+        replaced), then PATCH /drives/{drive_id} over <jail>/root/api.sock.
+        The guest sees the new backing and capacity; the drive keeps the
+        read-only flag and cache mode it booted with. Raises HostError."""
+        name = path_on_host[1:] if path_on_host.startswith("/") else ""
+        if not name or "/" in name or name in (".", "..") or "\0" in name:
+            raise HostError("patch-drive-failed", f"path_on_host {path_on_host!r} is not one name at the jail root")
+        self.run(self.host + ["udevadm", "settle"])
+        major, minor = self._device(dataset)
+        node = os.path.join(self.jail_dir(jail_id), "root", name)
+        try:
+            os.unlink(node)
+        except FileNotFoundError:
+            pass
+        self._mknod(node, major, minor, uid)
+        try:
+            status, text = self._api(self.api_sock_path(jail_id), "PATCH", f"/drives/{drive_id}",
+                                     {"drive_id": drive_id, "path_on_host": path_on_host})
+        except OSError as e:
+            raise HostError("patch-drive-failed", f"{jail_id} api.sock: {e}") from e
+        if status != 204:
+            raise HostError("patch-drive-failed", f"PATCH /drives/{drive_id} -> {status} {text.strip()[:400]}")
 
     def halt(self, spec: Spec):
         """Stop the VM and remove its tap, jail and cgroup; its disks are the
