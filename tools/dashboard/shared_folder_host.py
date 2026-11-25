@@ -33,6 +33,13 @@ becomes the new manifest) or releases it. The host never reads the overlay.
 State kept here is per process: holdings are rebuilt at start from this
 machine's lease rows and the writers' copies on disk; a prepared commit is
 not, and is prepared again after a restart.
+
+**A microVM session** (graph://f7dc2e42-622 part B) runs on a host, and the
+folder's copy, the writer's copy and the commit pipeline are on that host.
+The same steps run in two places: this lease host keeps the authority (who
+may hold, the lease row, the approval, the head row) and calls the session's
+host for the rest (:mod:`shared_folder_remote`). ``Holding.host`` names the
+host; None is a container session, whose path is unchanged.
 """
 
 from __future__ import annotations
@@ -60,6 +67,9 @@ from tools.network.shared_folders.lease import (
     LeaseStore,
 )
 from tools.network.shared_folders.writer import WriterCopies, WriterCopyError
+from tools.dashboard.shared_folder_remote import (
+    NOT_AT_MANIFEST, UNREACHABLE, HostCalls, HostRefused,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +107,7 @@ class Prepared:
     commit_id: str
     base: str | None
     manifest: str
-    delta_path: Path
+    delta_path: Path | None            # None when the session's host holds the delta
     delta_sha256: str
     delta_bytes: int
     folder_bytes: int
@@ -153,6 +163,11 @@ class Holding:
     #: Frozen for a candidate build (begin), until prepare or FREEZE_S.
     frozen: bool = False
     thaw_task: asyncio.Task | None = None
+    #: The machine_pub of the host that runs the session's microVM; None for
+    #: a container session on this machine.
+    host: str | None = None
+    #: Where the session writes, as its host reported at the grant.
+    host_working_path: str | None = None
 
     @property
     def address(self) -> tuple[str, str, str]:
@@ -167,6 +182,30 @@ def _tmux_alive(session: str) -> bool:
     from tools.dashboard import tmux_route
     return subprocess.run(tmux_route.argv(session, "has-session", "-t", session),
                           capture_output=True).returncode == 0
+
+
+def _runtime_host(session: str) -> str | None:
+    """The host that runs *session*'s microVM, or None for a session this
+    machine runs (tmux_route.runtime_host)."""
+    from tools.dashboard import tmux_route
+    return tmux_route.runtime_host(session)
+
+
+def _vm_live(session: str) -> bool:
+    """Whether *session*'s microVM is up, by this dashboard's own record of
+    it (microvm_lifecycle keeps the row from the host's events and answers)."""
+    from tools.dashboard.dao import dashboard_db
+    row = dashboard_db.get_session(session)
+    return bool(row) and row.get("state") == "ACTIVE"
+
+
+def _lease_rows(org: str) -> list[tuple[str, dict]]:
+    """``(folder_id, payload)`` of every lease row of *org* held here."""
+    from tools.graph import ops
+    from tools.network.shared_folders.lease import LEASE_SET_ID
+    members = ops.read_set(LEASE_SET_ID, org=org, peers=[])
+    return [(str(m.key), dict(getattr(m, "payload", None) or {}))
+            for m in getattr(members, "members", []) or []]
 
 
 def _machine_pub() -> str:
@@ -256,7 +295,12 @@ class LeaseHost:
                  root: Path | None = None,
                  clock: Callable[[], float] = time.time,
                  settle_s: float = CLAIM_WAIT_S,
-                 sync_wait_s: float = SYNC_WAIT_S):
+                 sync_wait_s: float = SYNC_WAIT_S,
+                 runtime_host: Callable[[str], str | None] = _runtime_host,
+                 vm_live: Callable[[str], bool] = _vm_live,
+                 host_calls: Any = None,
+                 lease_rows: Callable[[str], list] = _lease_rows,
+                 host_retry_s: float = 5.0):
         self.copies = copies or WriterCopies(root=root)
         self.folder_service = folder_service
         self.lease_store = lease_store or (lambda org: LeaseStore(org, clock=clock))
@@ -275,6 +319,12 @@ class LeaseHost:
         self.clock = clock
         self.settle_s = settle_s
         self.sync_wait_s = sync_wait_s
+        self.runtime_host = runtime_host
+        self.vm_live = vm_live
+        self.host_calls = host_calls or HostCalls()
+        self.lease_rows = lease_rows
+        self.host_retry_s = host_retry_s
+        self._background: set[asyncio.Task] = set()
         self._holdings: dict[tuple[str, str, str], Holding] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._renewer: asyncio.Task | None = None
@@ -318,6 +368,94 @@ class LeaseHost:
                         self._holdings[holding.address] = holding
                     else:
                         self._destroy_quietly(org, folder_id, session)
+
+    def adopt_remote(self, orgs: list[str]) -> list[Holding]:
+        """At start: every lease row that names this machine and a session
+        running in a microVM on a host is a holding again. The host holds
+        the writer's copy; :meth:`on_host_connected` has it granted again
+        (the host answers idempotently) once its connection is up."""
+        machine, adopted = self.machine(), []
+        for org in orgs:
+            try:
+                rows = self.lease_rows(org)
+            except Exception:
+                logger.warning("shared folders: lease rows of %s unreadable", org, exc_info=True)
+                continue
+            for folder_id, payload in rows:
+                session = str(payload.get("session") or "")
+                if payload.get("machine") != machine or not session \
+                        or (org, folder_id, session) in self._holdings:
+                    continue
+                if self.lease_store(org).holder(folder_id) is None:
+                    continue
+                try:
+                    host = self.runtime_host(session)
+                except Exception:
+                    host = None
+                if host is None:
+                    continue            # a container session: adopt_existing's
+                head = self.read_head(org, folder_id)
+                holding = Holding(
+                    org, folder_id, session, state="held", host=host,
+                    base=head["manifest_sha256"] if head else None,
+                    base_generation=int(head["generation"]) if head else 0,
+                    mount=self._mount_quietly(org, folder_id, session))
+                self._holdings[holding.address] = holding
+                adopted.append(holding)
+        return adopted
+
+    def on_host_connected(self, host: str) -> None:
+        """Thread-safe. This dashboard's connection to *host* is up (again):
+        have it grant again every lease held for a session it runs, so a
+        host that restarted has the writer's copy back."""
+        if self._loop is None:
+            return
+        self._loop.call_soon_threadsafe(self._regrant_host, host)
+
+    def _regrant_host(self, host: str) -> None:
+        for holding in list(self._holdings.values()):
+            if holding.host == host and holding.state == "held" and not holding.publishing \
+                    and (holding.task is None or holding.task.done()):
+                holding.task = self._spawn(self._grant_remote(holding, claimed=True))
+
+    def _spawn(self, coro) -> asyncio.Task | None:
+        """Run *coro* on this host's loop without waiting for it."""
+        try:
+            task = asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:
+            coro.close()
+            return None
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+        return task
+
+    def _session_host(self, session: str) -> str | None:
+        try:
+            return self.runtime_host(session)
+        except Exception as exc:
+            raise FolderLeaseError("placement_unknown",
+                                   f"where {session} runs could not be read", 503) from exc
+
+    def _alive(self, session: str, host: str | None) -> bool:
+        """A container session is live while its process runs here; a
+        microVM session while this dashboard's record says its VM is up."""
+        return self.vm_live(session) if host is not None else self.alive(session)
+
+    async def _host(self, holding: Holding, verb: str, body: dict | None = None) -> dict:
+        """One call to the session's host; its refusal as this host's."""
+        try:
+            return await self.host_calls.call(holding.host, holding.session, holding.org,
+                                              holding.folder_id, verb, body)
+        except HostRefused as exc:
+            raise FolderLeaseError(exc.code, str(exc), exc.status) from None
+
+    async def _host_quietly(self, holding: Holding, verb: str, body: dict | None = None) -> None:
+        try:
+            await self.host_calls.call(holding.host, holding.session, holding.org,
+                                       holding.folder_id, verb, body)
+        except Exception as exc:
+            logger.warning("shared folder %s/%s %s: the host's %s failed: %s",
+                           holding.org, holding.folder_id, holding.session, verb, exc)
 
     def _mount_quietly(self, org: str, folder_id: str, session: str) -> dict | None:
         try:
@@ -385,7 +523,10 @@ class LeaseHost:
         the head)."""
         holding = self.holding(org, folder_id, session)
         if holding is None or holding.state in ("lost", "released"):
-            mount = self._check_may_hold(org, folder_id, session)
+            host = self._session_host(session)
+            mount = self._check_may_hold(org, folder_id, session, host)
+            if host is not None:
+                await self._check_host_copy(host, org, folder_id, session)
             persona = self.persona(org)
             if not persona:
                 raise FolderLeaseError("no_persona", f"this machine has no persona in {org}", 409)
@@ -395,15 +536,17 @@ class LeaseHost:
             except LeaseHeld as held:
                 raise FolderLeaseError("held", f"the lease is held by {held.holder.session}",
                                        409, holder=self._holder_body(held.holder)) from None
-            holding = Holding(org, folder_id, session, mount=mount)
+            holding = Holding(org, folder_id, session, mount=mount, host=host)
             self._holdings[holding.address] = holding
-            holding.task = asyncio.create_task(self._grant(holding),
-                                               name=f"shared-folder-grant-{folder_id}-{session}")
+            holding.task = asyncio.create_task(
+                self._grant_remote(holding) if host is not None else self._grant(holding),
+                name=f"shared-folder-grant-{folder_id}-{session}")
         await self.wait_while(holding, ("claiming", "syncing"), wait_s)
         return self.granted_body(holding)
 
-    def _check_may_hold(self, org: str, folder_id: str, session: str) -> dict:
-        if not self.alive(session):
+    def _check_may_hold(self, org: str, folder_id: str, session: str,
+                        host: str | None = None) -> dict:
+        if not self._alive(session, host):
             raise FolderLeaseError("session_not_live", f"{session} is not running here", 409)
         other = self._other_lease(org, folder_id, session)
         if other is not None:
@@ -416,14 +559,28 @@ class LeaseHost:
         if mount is None:
             raise FolderLeaseError("folder_not_declared",
                                    f"this session's workspace does not declare {folder_id}", 403)
-        if not self.has_copy(org, folder_id):
+        if host is None and not self.has_copy(org, folder_id):
             # v13: no lease is requested where the folder is not kept; nothing
-            # is written.
+            # is written. (A microVM session's copy is its host's:
+            # _check_host_copy.)
             raise FolderLeaseError(
                 "no_local_copy",
                 f"this machine has no copy of {folder_id}, so no lease can be requested here",
                 409)
         return mount
+
+    async def _check_host_copy(self, host: str, org: str, folder_id: str, session: str) -> None:
+        """v13 for a microVM session: the copy is its host's, so the host is
+        asked. Nothing is written when it has none."""
+        try:
+            answer = await self.host_calls.call(host, session, org, folder_id, "copy")
+        except HostRefused as exc:
+            raise FolderLeaseError(exc.code, str(exc), exc.status) from None
+        if not answer.get("has_copy"):
+            raise FolderLeaseError(
+                "no_local_copy",
+                f"the session's host has no copy of {folder_id}, so no lease can be requested",
+                409)
 
     def _other_lease(self, org: str, folder_id: str, session: str) -> Holding | None:
         """An active holding of *session* on any other folder. Only this
@@ -438,7 +595,8 @@ class LeaseHost:
         body = self.status(holding.org, holding.folder_id, holding.session)
         mount = holding.mount or {}
         if holding.state == "held" and mount.get("container_path"):
-            body["working_path"] = folder_paths.working_container_path(mount["container_path"])
+            body["working_path"] = holding.host_working_path \
+                or folder_paths.working_container_path(mount["container_path"])
             body["read_path"] = mount["container_path"]
         return body
 
@@ -477,6 +635,53 @@ class LeaseHost:
             logger.warning("lease grant %s/%s %s failed", org, folder_id, session, exc_info=True)
             self._lose(holding, "grant_failed", detail=str(exc))
 
+    async def _grant_remote(self, holding: Holding, *, claimed: bool = False) -> None:
+        """:meth:`_grant` for a microVM session: the lease row is this
+        dashboard's; the writer's copy at the head is the host's. The host
+        refuses ``not_at_manifest`` until its own copy is at the head named
+        here, and is asked again inside ``sync_wait_s``. *claimed*: the lease
+        already stands (a grant repeated after a restart or a reconnect)."""
+        org, folder_id, session = holding.address
+        try:
+            if not claimed:
+                await asyncio.sleep(self.settle_s)
+                lease = self.lease_store(org).read(folder_id)
+                if lease is None or not lease.names(session, self.machine()):
+                    return self._lose(holding, "claim_lost", destroy=False)
+                holding.state = "syncing"
+                self._changed(holding)
+            deadline = time.monotonic() + self.sync_wait_s
+            while True:
+                head = self.read_head(org, folder_id)
+                manifest = head["manifest_sha256"] if head else None
+                try:
+                    answer = await self.host_calls.call(
+                        holding.host, session, org, folder_id, "grant", {"head": manifest})
+                    break
+                except HostRefused as exc:
+                    if claimed and exc.code == UNREACHABLE:
+                        # A repeated grant the host could not be asked for:
+                        # the lease stands, and the next connection repeats it.
+                        return
+                    if exc.code != NOT_AT_MANIFEST:
+                        return self._lose(holding, exc.code, detail=str(exc))
+                    if time.monotonic() >= deadline:
+                        return self._lose(holding, "head_not_reached")
+                    await asyncio.sleep(self.host_retry_s)
+            if holding.state not in ("syncing", "held"):
+                return                      # lost or released while the host worked
+            holding.base = manifest
+            holding.base_generation = int(head["generation"]) if head else 0
+            holding.host_working_path = answer.get("working_path") or holding.host_working_path
+            holding.state = "held"
+            self._changed(holding)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("lease grant %s/%s %s on its host failed", org, folder_id, session,
+                           exc_info=True)
+            self._lose(holding, "grant_failed", detail=str(exc))
+
     # ── losing and releasing ────────────────────────────────────────────
 
     def _lose(self, holding: Holding, reason: str, *, destroy: bool = True,
@@ -484,7 +689,7 @@ class LeaseHost:
         """End *holding*: its uncommitted changes are discarded."""
         org, folder_id, session = holding.address
         if destroy:
-            self._destroy_quietly(org, folder_id, session)
+            self._destroy(holding)
         if release:
             try:
                 self.lease_store(org).release(folder_id, session=session, machine=self.machine())
@@ -495,6 +700,13 @@ class LeaseHost:
         holding.state = "lost"
         holding.reason = f"{reason}: {detail}" if detail else reason
         self._changed(holding)
+
+    def _destroy(self, holding: Holding) -> None:
+        """Discard the writer's copy: here, or on the session's host."""
+        if holding.host is not None:
+            self._spawn(self._host_quietly(holding, "release", {"discard_uncommitted": True}))
+        else:
+            self._destroy_quietly(*holding.address)
 
     def _destroy_quietly(self, org: str, folder_id: str, session: str) -> None:
         try:
@@ -516,12 +728,29 @@ class LeaseHost:
             return {"ok": True, "state": "released"}
         if holding.publishing:
             raise FolderLeaseError("commit_in_progress", "a commit is being published", 409)
-        if holding.state == "held" and not discard_uncommitted and self._dirty(holding):
-            raise FolderLeaseError(
-                "uncommitted_changes",
-                "the working copy has uncommitted changes; commit, or release with "
-                "discard_uncommitted to throw them away", 409)
-        await asyncio.to_thread(self._destroy_quietly, org, folder_id, session)
+        if holding.host is not None:
+            # The host answers the uncommitted-changes check (its guest
+            # agent sees the copy) and destroys the copy in the same call.
+            try:
+                await self.host_calls.call(holding.host, session, org, folder_id, "release",
+                                           {"discard_uncommitted": bool(discard_uncommitted)})
+            except HostRefused as exc:
+                if exc.code == "uncommitted_changes":
+                    raise FolderLeaseError(
+                        "uncommitted_changes",
+                        "the working copy has uncommitted changes; commit, or release with "
+                        "discard_uncommitted to throw them away", 409) from None
+                # The lease is released all the same: a host that cannot be
+                # asked keeps the copy attached until the VM stops.
+                logger.warning("shared folder %s/%s %s: the host's release failed: %s",
+                               org, folder_id, session, exc)
+        else:
+            if holding.state == "held" and not discard_uncommitted and self._dirty(holding):
+                raise FolderLeaseError(
+                    "uncommitted_changes",
+                    "the working copy has uncommitted changes; commit, or release with "
+                    "discard_uncommitted to throw them away", 409)
+            await asyncio.to_thread(self._destroy_quietly, org, folder_id, session)
         self.lease_store(org).release(folder_id, session=session, machine=self.machine())
         self._drop_commit(holding, "released")
         self._unfreeze(holding)
@@ -550,7 +779,7 @@ class LeaseHost:
             if holding.state not in ("claiming", "syncing", "held"):
                 continue
             org, folder_id, session = holding.address
-            if not self.alive(session):
+            if not self._alive(session, holding.host):
                 self._lose_threadsafe(holding, "session_ended", release=False)
                 continue
             if self.lease_store(org).renew(folder_id, session=session, machine=machine) is None:
@@ -637,6 +866,18 @@ class LeaseHost:
             raise FolderLeaseError("commit_in_progress", "a commit is waiting or publishing", 409)
         self._check_base(holding)
         self._drop_commit(holding, "replaced")
+        if holding.host is not None:
+            # The host freezes the writer's copy and thaws it itself (at
+            # prepare, or after its own freeze limit).
+            answer = await self._host(holding, "begin")
+            holding.frozen = True
+            container = (holding.mount or {}).get("container_path") or ""
+            return {"ok": True, "state": "frozen", "base_generation": holding.base_generation,
+                    "working_path": holding.host_working_path
+                    or (folder_paths.working_container_path(container) if container else None),
+                    "commit_dir": answer.get("commit_dir")
+                    or (folder_paths.commit_container_path(container) if container else None),
+                    "expires_in_s": FREEZE_S}
         (self._commit_dir(*holding.address) / self.candidates.CANDIDATE_NAME).unlink(missing_ok=True)
         if not holding.frozen:
             await asyncio.to_thread(self.copies.freeze, org, folder_id, session)
@@ -682,6 +923,8 @@ class LeaseHost:
         if not holding.frozen:
             raise FolderLeaseError("not_begun", "begin the commit first; graph folder commit "
                                    "builds the candidate in the session", 409)
+        if holding.host is not None:
+            return await self._prepare_remote(holding, release)
         await self._thaw(holding)
         self._check_base(holding)
         commit_id = "c-" + secrets.token_hex(8)
@@ -706,6 +949,97 @@ class LeaseHost:
             candidate=taken, info=info)
         self._changed(holding)
         return {"ok": True, **holding.commit.public()}
+
+    async def _prepare_remote(self, holding: Holding, release: bool) -> dict:
+        """:meth:`prepare` for a microVM session: the host thaws the copy,
+        takes the candidate from the guest and inspects it; what it found is
+        the commit's impact."""
+        holding.frozen = False
+        self._check_base(holding)
+        answer = await self._host(holding, "prepare", {"release": bool(release)})
+        if answer.get("no_changes"):
+            return {"ok": True, "state": "no_changes"}
+        try:
+            commit = Prepared(
+                str(answer["commit_id"]), holding.base, str(answer["manifest"]), None,
+                str(answer["candidate_sha256"]), int(answer["candidate_bytes"]),
+                int(answer.get("folder_bytes") or 0),
+                list(answer.get("changed") or []), list(answer.get("deleted") or []),
+                release, self.clock())
+            base = answer["base"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise FolderLeaseError("host_reply_malformed",
+                                   f"the host's prepare reply lacks {exc}", 502) from None
+        if base != holding.base:
+            self._spawn(self._host_quietly(holding, "abandon", {"commit_id": commit.commit_id}))
+            raise FolderLeaseError("not_on_current_version",
+                                   "the candidate was not built on the current version", 422)
+        holding.commit = commit
+        self._changed(holding)
+        return {"ok": True, **commit.public()}
+
+    async def _publish_remote(self, holding: Holding, commit: Prepared, head: dict | None) -> None:
+        """:meth:`_publish` for a microVM session. The host applies,
+        verifies, re-cuts and, on a match, adopts the delta; this dashboard
+        writes the head row from what the host reports and tells the host it
+        is published. A head row that cannot be written has the host abandon
+        the delta it adopted."""
+        org, folder_id, session = holding.address
+        holding.publishing = True
+        try:
+            try:
+                result = await self._host(holding, "process", {"commit_id": commit.commit_id})
+                try:
+                    manifest, delta_sha256 = str(result["manifest_sha256"]), str(result["delta_sha256"])
+                    delta_bytes, folder_bytes = int(result["delta_bytes"]), int(result["folder_bytes"])
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise FolderLeaseError("host_reply_malformed",
+                                           f"the host's process reply lacks {exc}", 502) from None
+                if (manifest, delta_sha256, delta_bytes) != (
+                        commit.manifest, commit.delta_sha256, commit.delta_bytes):
+                    # The commit proceeds only if the host's delta is the
+                    # candidate that was shown and approved (v21 step 6).
+                    raise FolderLeaseError("candidate_mismatch",
+                                           "the host's delta is not the prepared candidate", 422)
+            except FolderLeaseError as exc:
+                self._drop_commit(holding, exc.code)
+                self._changed(holding)
+                raise
+            generation = (int(head["generation"]) if head else 0) + 1
+            before = (holding.base, holding.base_generation)
+            # The base moves before the head row is written, so this
+            # machine's own head arrival is not taken for another commit.
+            holding.base, holding.base_generation = manifest, generation
+            try:
+                self.write_head(org, folder_id, {
+                    "generation": generation,
+                    "manifest_sha256": manifest,
+                    "committed_at": int(self.clock()),
+                    "delta_sha256": delta_sha256,
+                    "delta_bytes": delta_bytes,
+                    "folder_bytes": folder_bytes,
+                })
+            except Exception as exc:
+                logger.warning("shared folder %s/%s: the head row was not written",
+                               org, folder_id, exc_info=True)
+                holding.base, holding.base_generation = before
+                self._drop_commit(holding, "head_not_written")      # the host abandons
+                self._changed(holding)
+                raise FolderLeaseError("head_not_written",
+                                       f"the head row could not be written: {exc}", 500) from None
+            commit.folder_bytes = folder_bytes
+            commit.state, commit.generation = "committed", generation
+            # The head row stands whatever the host answers here.
+            await self._host_quietly(holding, "published", {
+                "commit_id": commit.commit_id, "generation": generation,
+                "release": bool(commit.release)})
+        finally:
+            holding.publishing = False
+        if commit.release:
+            await self._host_quietly(holding, "release", {"discard_uncommitted": True})
+            self.lease_store(org).release(folder_id, session=session, machine=self.machine())
+            holding.state = "released"
+        self._changed(holding)
 
     async def _rebuild(self, holding: Holding, commit: Prepared) -> None:
         """v21 step 6, after approval or under the limit: apply the candidate
@@ -817,6 +1151,8 @@ class LeaseHost:
         org, folder_id, session = holding.address
         self._held(org, folder_id, session)
         head = self._check_base(holding)
+        if holding.host is not None:
+            return await self._publish_remote(holding, commit, head)
         service = self.folder_service()
         if service is None:
             raise FolderLeaseError("folder_service_unavailable", "the folder service is not running", 503)
@@ -865,7 +1201,11 @@ class LeaseHost:
             except Exception:
                 logger.debug("canceling approval %s failed", commit.approval_id, exc_info=True)
         commit.state, commit.reason = "dropped", reason
-        commit.delta_path.unlink(missing_ok=True)
+        if holding.host is not None:
+            # The candidate, the staging and any adopted delta are the host's.
+            self._spawn(self._host_quietly(holding, "abandon", {"commit_id": commit.commit_id}))
+        if commit.delta_path is not None:
+            commit.delta_path.unlink(missing_ok=True)
         if commit.candidate is not None:
             commit.candidate.unlink(missing_ok=True)
 

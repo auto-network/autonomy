@@ -25818,8 +25818,17 @@ async def _on_startup():
         _orgs = sorted(p.name for p in _store_root.iterdir() if p.is_dir()) \
             if _store_root.is_dir() else []
         await asyncio.to_thread(_lease.adopt_existing, _orgs)
+        # Leases held for microVM sessions: the writer's copy is on the
+        # session's host, which is asked to grant again when its event
+        # stream connects (remote_sessions) and once here, for a stream
+        # that connected before this point.
+        from tools.graph.cross_org import list_org_slugs as _list_org_slugs
+        _adopted = await asyncio.to_thread(
+            _lease.adopt_remote, sorted(set(await asyncio.to_thread(_list_org_slugs))))
         _lease_host.install(_lease)
         _lease.start()
+        for _vm_host in sorted({h.host for h in _adopted}):
+            _lease.on_host_connected(_vm_host)
     except Exception:
         logger.exception("shared-folder lease host failed to start")
     _mark("shared_folder_lease_host.start")

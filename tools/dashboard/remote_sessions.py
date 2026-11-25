@@ -438,6 +438,15 @@ class RemoteEvents:
         self._set_live(pub, True)
         # Whatever a microvm host reported while its stream was down.
         asyncio.get_running_loop().create_task(microvm_lifecycle.on_connected(pub))
+        # Shared-folder leases held for that host's microVM sessions are
+        # granted again there (a host that restarted lost the writers' copies).
+        try:
+            from tools.dashboard import shared_folder_host
+            lease_host = shared_folder_host.host()
+            if lease_host is not None:
+                lease_host.on_host_connected(pub)
+        except Exception:
+            logger.warning("shared-folder re-grant on %s failed to start", pub[:12], exc_info=True)
         machine = {"machine": self._names.get(pub, pub[:12]), "machine_pub": pub,
                    "machine_reachable": True}
         sse = _Sse()
