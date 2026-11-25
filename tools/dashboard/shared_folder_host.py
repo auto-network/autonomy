@@ -197,6 +197,15 @@ def _vm_live(session: str) -> bool:
     return bool(row) and row.get("state") == "ACTIVE"
 
 
+async def _vm_reply(host: str, session: str) -> dict | None:
+    """The host's ``GET /api/session/{s}/vm`` answer for *session*, or None
+    when the host did not give one."""
+    from tools.dashboard import remote_api
+    status, data, _record = await remote_api.call_json(
+        await remote_api.host_target(host, session), "GET", f"/api/session/{session}/vm")
+    return data if status == 200 and isinstance(data, dict) else None
+
+
 def _lease_rows(org: str) -> list[tuple[str, dict]]:
     """``(folder_id, payload)`` of every lease row of *org* held here."""
     from tools.graph import ops
@@ -514,6 +523,30 @@ class LeaseHost:
             if holding.commit is not None and holding.commit.state != "dropped":
                 body["commit"] = holding.commit.public()
         return body
+
+    async def view(self, org: str, folder_id: str, session: str) -> dict:
+        """For a microVM session only (auto-rwlxn; operator 2026-11-25: "the
+        graph folder status command should report that a restart to see newer
+        files is required. If it detects you're in a micro VM firecracker
+        environment and a new generation is available."): the generation its
+        read-only view shows, the current one, and whether a newer one is
+        available. A microVM's view is the version attached when its VM
+        started or resumed and does not change while it runs; a container
+        session's view updates live, and gets ``{}``.
+
+        The mounted generation is the host's ``folders`` entry in its VM
+        answer. A folder the host attached empty has no entry: generation 0,
+        as everywhere a folder with no version is."""
+        holding = self.holding(org, folder_id, session)
+        host = holding.host if holding is not None else await self._session_host(session)
+        if host is None:
+            return {}
+        head = self.read_head(org, folder_id)
+        current = int(head["generation"]) if head else 0
+        vm = await _vm_reply(host, session)
+        mounted = int(vm["folders"].get(folder_id, {}).get("generation", 0))
+        return {"current_generation": current, "mounted_generation": mounted,
+                "restart_required": current > mounted}
 
     async def wait(self, holding: Holding, seconds: float) -> None:
         if seconds <= 0:

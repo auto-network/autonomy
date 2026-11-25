@@ -89,7 +89,17 @@ def _print_lease(body: dict) -> None:
     holder = body.get("holder")
     if holder and state != "held":
         line += f"\n  holder: {holder.get('session')} ({holder.get('expires_in_s', '?')} s left)"
+    line += _view_line(body)
     print(line)
+
+
+def _view_line(body: dict) -> str:
+    """For a microVM session whose read-only view is older than the current
+    generation: a restart is required to see the newer files."""
+    if not body.get("restart_required"):
+        return ""
+    return (f"\n  restart required: generation {body.get('current_generation')} is available; "
+            f"this session sees generation {body.get('mounted_generation')} until it restarts")
 
 
 def _print_commit(body: dict) -> None:

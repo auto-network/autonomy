@@ -434,3 +434,50 @@ async def test_adoption_never_replaces_a_holding_an_acquire_made_meanwhile(env):
     assert env.host._holdings[mine.address] is mine  # reading touched nothing
     assert env.host.adopt(found) == []
     assert env.host.holding(ORG, FID, VM) is mine
+
+
+# ── what a microVM session's read-only view shows (auto-rwlxn) ──────────
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("folders,expected", [
+    # the VM started on the current generation
+    ({FID: {"generation": 3, "manifest_sha256": M0}},
+     {"current_generation": 3, "mounted_generation": 3, "restart_required": False}),
+    # a newer generation is available than the one attached at start
+    ({FID: {"generation": 2, "manifest_sha256": M1}},
+     {"current_generation": 3, "mounted_generation": 2, "restart_required": True}),
+    # the host attached the folder empty (it held no version at start): generation 0
+    ({}, {"current_generation": 3, "mounted_generation": 0, "restart_required": True}),
+])
+async def test_status_tells_a_vm_session_when_a_newer_generation_is_available(
+        env, monkeypatch, folders, expected):
+    async def vm_reply(host, session):
+        assert (host, session) == (HOST, VM)
+        return {"vm_state": "RUNNING", "folders": folders}
+    monkeypatch.setattr(shared_folder_host, "_vm_reply", vm_reply)
+    assert await env.host.view(ORG, FID, VM) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_container_session_gets_no_view_fields(env, monkeypatch):
+    async def vm_reply(host, session):
+        raise AssertionError("a container session's host is never asked")
+    monkeypatch.setattr(shared_folder_host, "_vm_reply", vm_reply)
+    assert await env.host.view(ORG, FID, "auto-1") == {}
+
+
+def test_the_status_command_says_when_a_restart_is_required(capsys):
+    from tools.graph import folder_cmd
+    folder_cmd._print_lease({"folder": FID, "state": "none", "current_generation": 5,
+                             "mounted_generation": 4, "restart_required": True})
+    # After the restart the view is current: nothing is reported.
+    folder_cmd._print_lease({"folder": FID, "state": "none", "current_generation": 5,
+                             "mounted_generation": 5, "restart_required": False})
+    # A container session's reply has no view fields.
+    folder_cmd._print_lease({"folder": FID, "state": "none"})
+    assert capsys.readouterr().out.splitlines() == [
+        f"{FID}: none",
+        "  restart required: generation 5 is available; this session sees generation 4 until it restarts",
+        f"{FID}: none",
+        f"{FID}: none",
+    ]

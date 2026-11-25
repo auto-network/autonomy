@@ -146,6 +146,9 @@ async def api_shared_folder_lease(request: Request) -> JSONResponse:
             if holding is not None:
                 await host.wait(holding, _wait(body, 0))
             result = host.granted_body(holding) if holding else host.status(org, folder, session)
+            # A microVM session: what its read-only view shows and whether a
+            # restart is needed to see newer files (auto-rwlxn).
+            result.update(await host.view(org, folder, session))
         else:
             return _error("invalid_request", f"unknown action: {action}", 400)
     except FolderLeaseError as exc:
