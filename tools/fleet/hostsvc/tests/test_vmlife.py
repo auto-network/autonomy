@@ -193,11 +193,12 @@ FOLDERS = [{"org": "autonomy", "folder_id": "f-docs", "path": "/shared/docs",
            {"org": "anchore", "folder_id": "f-specs", "path": "/shared/specs",
             "working_path": "/home/autonomy/shared/specs"}]
 IMAGE = "data/fc/folders-img/abc/f-docs/m0123456789abcdef"
+IMAGE_AT = {"dataset": IMAGE, "generation": 7, "manifest_sha256": "0123456789abcdef" + "0" * 48}
 
 
 def test_folder_drives_follow_scratch_read_only_in_declared_order_then_the_slot(life, host):
     host.datasets.add(IMAGE)
-    life.folder_image = lambda org, fid: IMAGE if (org, fid) == ("autonomy", "f-docs") else None
+    life.folder_image = lambda org, fid: IMAGE_AT if (org, fid) == ("autonomy", "f-docs") else None
     rec = start(life, folders=FOLDERS)
     cfg = config_of(life, rec)
     drives = [(d["drive_id"], d["cache_type"], d["is_read_only"]) for d in cfg["drives"]]
@@ -210,6 +211,9 @@ def test_folder_drives_follow_scratch_read_only_in_declared_order_then_the_slot(
     assert (f0["device"], f1["device"]) == ("vdd", "vde")
     assert f0["dataset"] == IMAGE and f0["image"] is True
     assert f1["dataset"] == "data/fc/session/run/fcs-0/folder1" and f1["image"] is False
+    # auto-rwlxn: the image drive records the version it was attached with.
+    assert (f0["generation"], f0["manifest_sha256"]) == (7, IMAGE_AT["manifest_sha256"])
+    assert "generation" not in f1 and "manifest_sha256" not in f1
     assert {k: f0[k] for k in ("org", "folder_id", "path", "working_path")} == FOLDERS[0]
     # The device nodes behind each drive are the datasets named.
     jail = os.path.join(life.jail_base, "firecracker", "fcs-0", "root")
@@ -228,14 +232,14 @@ def test_placeholder_and_slot_are_empty_zvols_in_the_run_dataset(life, host):
 
 
 def test_an_image_the_host_does_not_hold_gets_a_placeholder(life, host):
-    life.folder_image = lambda org, fid: IMAGE          # named, but not on this pool
+    life.folder_image = lambda org, fid: IMAGE_AT       # named, but not on this pool
     rec = start(life, folders=FOLDERS[:1])
     assert rec["folders"][0]["image"] is False and rec["folders"][0]["dataset"] in host.datasets
 
 
 def test_stop_removes_placeholders_and_slot_but_never_a_folder_image(life, host):
     host.datasets.add(IMAGE)
-    life.folder_image = lambda org, fid: IMAGE if fid == "f-docs" else None
+    life.folder_image = lambda org, fid: IMAGE_AT if fid == "f-docs" else None
     rec = start(life, folders=FOLDERS)
     life.stop("s-a")
     assert IMAGE in host.datasets
@@ -571,7 +575,7 @@ def test_stop_hands_the_vms_folder_drives_to_folders_released_once_its_record_is
     learn it at stop (graph://e76eed17-f80 §8.1.4), with the VM's record gone
     and the lifecycle lock released."""
     host.datasets.add(IMAGE)
-    life.folder_image = lambda org, fid: IMAGE if fid == "f-docs" else None
+    life.folder_image = lambda org, fid: IMAGE_AT if fid == "f-docs" else None
     rec = start(life, folders=FOLDERS)
     seen = []
 

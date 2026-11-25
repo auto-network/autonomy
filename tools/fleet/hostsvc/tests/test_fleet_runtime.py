@@ -474,3 +474,30 @@ def test_the_host_refuses_an_org_sync_pull_and_answers_a_fountain_ask(host, orga
 
     reply = asyncio.run(scenario())
     assert reply["ok"] is True and reply["object"]
+
+
+def test_a_vms_folder_image_carries_the_generation_and_manifest_of_the_hosts_copy(tmp_path):
+    """auto-rwlxn: vmlife's folder_image names the image of the version the
+    host's copy is at, with that copy's generation and manifest (its
+    state.json), and nothing when the host has no copy or no image of it."""
+    from tools.fleet.hostsvc.folder_volumes import FolderVolumes
+    from tools.network.shared_folders import state as st
+    from tools.network.shared_folders.paths import folder_root
+
+    genesis, folder_id = "ab" * 32, "f" + "0" * 15
+    images = set()
+    zfs = lambda argv, check=True: SimpleNamespace(  # noqa: E731
+        returncode=0 if argv[-1] in images else 1, stdout="", stderr="")
+    fleet = fleet_runtime.HostFleetRuntime(
+        SimpleNamespace(served={genesis: object()}), SimpleNamespace(machine_id="cd" * 32),
+        orgs_dir=str(tmp_path / "orgs"), folders_root=str(tmp_path / "folders"),
+        volumes=FolderVolumes(tmp_path / "folders", run=zfs))
+    assert fleet.folder_image(genesis, folder_id) is None                  # no copy
+    manifest = "12" * 32
+    st.FolderDir(folder_root(genesis, folder_id, root=tmp_path / "folders")).write_state(
+        st.LocalState(9, manifest, 0, False))
+    assert fleet.folder_image(genesis, folder_id) is None                  # no image of it
+    images.add(FolderVolumes.image(genesis, folder_id, manifest))
+    assert fleet.folder_image(genesis, folder_id) == {
+        "dataset": FolderVolumes.image(genesis, folder_id, manifest),
+        "generation": 9, "manifest_sha256": manifest}

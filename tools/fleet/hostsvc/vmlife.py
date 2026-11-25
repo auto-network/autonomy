@@ -145,9 +145,10 @@ class Lifecycle:
                  jail_base=microvm.JAIL_BASE, cgroup_parent=microvm.CGROUP_PARENT, sleep=time.sleep,
                  fc: microvm.Host | None = None, folder_image=None, folders_released=None):
         self.run = run
-        # (org, folder_id) -> the zvol holding the folder's current version
-        # image, or None when the host holds none (the folder volumes, E5.5,
-        # supply it; until then every folder gets a placeholder).
+        # (org, folder_id) -> the folder's current version image as
+        # {dataset, generation, manifest_sha256}, or None when the host holds
+        # none (the folder volumes, E5.5). The drive records the generation
+        # and manifest it was attached with (auto-rwlxn).
         self.folder_image = folder_image or (lambda org, folder_id: None)
         # Called with a stopped VM's folder drives, once its record is gone:
         # the folder volumes (E5.5) destroy an old version's image no VM
@@ -322,18 +323,23 @@ class Lifecycle:
 
     def _folder_drives(self, slot: Slot, folders) -> list[dict]:
         """One read-only drive per declared folder, from /dev/vdd in order:
-        the image `folder_image` names when it exists, else a placeholder
-        zvol in the VM's run dataset (made by _create_disks)."""
+        the image `folder_image` names when it exists, with the generation and
+        manifest it holds, else a placeholder zvol in the VM's run dataset
+        (made by _create_disks)."""
         out = []
         for i, f in enumerate(folders):
             image = self.folder_image(f["org"], f["folder_id"])
-            if image is not None and not self._exists(image):
+            if image is not None and not self._exists(image["dataset"]):
                 logger.warning("hostsvc: folder image %s for %s/%s is absent; a placeholder is attached",
-                               image, f["org"], f["folder_id"])
+                               image["dataset"], f["org"], f["folder_id"])
                 image = None
-            out.append({**f, "drive_id": f"folder{i}", "device": guest_device(3 + i),
-                        "image": image is not None,
-                        "dataset": image or f"{RUN_ROOT}/{slot.vmid}/folder{i}"})
+            drive = {**f, "drive_id": f"folder{i}", "device": guest_device(3 + i),
+                     "image": image is not None,
+                     "dataset": image["dataset"] if image else f"{RUN_ROOT}/{slot.vmid}/folder{i}"}
+            if image is not None:
+                drive["generation"] = image["generation"]
+                drive["manifest_sha256"] = image["manifest_sha256"]
+            out.append(drive)
         return out
 
     def _create_disks(self, slot: Slot, rec, golden_ds):

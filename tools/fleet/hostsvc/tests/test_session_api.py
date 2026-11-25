@@ -190,11 +190,27 @@ def test_a_valid_grant_starts_the_vm_and_its_state_is_reported(keys, svc):
         assert f.read() == BUNDLE
     assert _call(app, "GET", f"/api/session/{SESSION}/vm") == (
         200, {"vm_state": "BOOTING", "reason": None, "boot_id": None, "guest_pub": None,
-              "setup": None, "responsive": True, "since": None})
+              "setup": None, "responsive": True, "since": None, "folders": {}})
 
 
 FOLDERS = [{"org": "autonomy", "folder_id": "f-docs", "path": "/shared/docs",
             "working_path": "/home/autonomy/shared/docs"}]
+
+
+def test_vm_reports_the_version_each_folder_image_was_attached_with(keys, svc):
+    """auto-rwlxn: GET /vm carries, per folder, the generation and manifest
+    of the image its drive was attached with at start (vmlife's record); a
+    placeholder drive (no image held) carries none."""
+    _service, life, app = svc
+    assert _create(app, {**_launch(_grant(keys)), "folders": FOLDERS})[0] == 202
+    life.vms[SESSION]["folders"] = [
+        {**FOLDERS[0], "drive_id": "folder0", "image": True, "dataset": "img",
+         "generation": 4, "manifest_sha256": "ab" * 32},
+        {"org": "autonomy", "folder_id": "f-empty", "drive_id": "folder1", "image": False,
+         "dataset": "placeholder"}]
+    status, body = _call(app, "GET", f"/api/session/{SESSION}/vm")
+    assert status == 200
+    assert body["folders"] == {"f-docs": {"generation": 4, "manifest_sha256": "ab" * 32}}
 
 
 def test_the_create_carries_the_folder_mount_plan_to_the_vm(keys, svc):
@@ -769,7 +785,7 @@ def test_the_session_is_allocated_from_the_grant_before_the_bundle_arrives(keys,
     seen, status = asyncio.run(run(False))
     assert seen["during"] == (200, {"vm_state": "ALLOCATED", "reason": None, "boot_id": None,
                                     "guest_pub": None, "setup": None,
-                                    "responsive": True, "since": None})
+                                    "responsive": True, "since": None, "folders": {}})
     assert status == 400 and life.starts == []
     assert service.session(SESSION) is None
     assert _call(app, "GET", f"/api/session/{SESSION}/vm")[0] == 404

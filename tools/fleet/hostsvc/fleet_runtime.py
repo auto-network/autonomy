@@ -359,12 +359,21 @@ class HostFleetRuntime:
         local = st.FolderDir(folder_root(genesis, folder_id, root=self.folders_root)).read_state()
         return local.manifest_sha256 if local else None
 
-    def folder_image(self, genesis: str, folder_id: str) -> str | None:
-        """vmlife's folder_image: the image of the folder's current version
-        on this host (the version its copy is at), or None."""
-        return self.volumes.current_image(genesis, folder_id,
-                                          self._local_manifest(genesis, folder_id))
+    def folder_image(self, genesis: str, folder_id: str) -> dict | None:
+        """vmlife's folder_image: the image of the folder's current version on
+        this host (the version its copy is at) as {dataset, generation,
+        manifest_sha256}, or None when the host holds no image of it."""
+        from tools.network.shared_folders import state as st
+        from tools.network.shared_folders.paths import folder_root
 
+        local = st.FolderDir(folder_root(genesis, folder_id, root=self.folders_root)).read_state()
+        if local is None:
+            return None
+        image = self.volumes.current_image(genesis, folder_id, local.manifest_sha256)
+        if image is None:
+            return None
+        return {"dataset": image, "generation": local.generation,
+                "manifest_sha256": local.manifest_sha256}
 
 def _org_folders(orgs: list[str]) -> set[tuple[str, str]]:
     from tools.network.shared_folders import keep

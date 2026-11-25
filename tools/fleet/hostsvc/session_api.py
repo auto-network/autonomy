@@ -640,7 +640,7 @@ class SessionService:
         return True
 
     def vm(self, name: str, control=None, silent_since: float | None = None) -> dict:
-        """``{vm_state, reason, boot_id, guest_pub, setup}`` (contract S):
+        """``{vm_state, reason, boot_id, guest_pub, setup, folders}`` (contract S):
         from the session's record, the skeleton's record and, once the guest
         has said hello, its control connection (*control*,
         ``guest_link.Control``; never opened here). *silent_since*: when an
@@ -648,7 +648,7 @@ class SessionService:
         record = self.session(name) or {}
         # No guest to answer heartbeats yet (or any more): not unresponsive.
         none = {"boot_id": None, "guest_pub": None, "setup": None,
-                "responsive": True, "since": None}
+                "responsive": True, "since": None, "folders": {}}
         if record.get("stopped"):
             return {"vm_state": "STOPPED", "reason": record.get("stopped_reason") or "stopped",
                     **none}
@@ -681,7 +681,12 @@ class SessionService:
                 # auto-2uxol.7: whether the guest answers its heartbeats, and
                 # since when (epoch seconds) it has not.
                 "responsive": silent_since is None,
-                "since": None if silent_since is None else round(wall_clock(silent_since), 3)}
+                "since": None if silent_since is None else round(wall_clock(silent_since), 3),
+                # auto-rwlxn: the image each folder drive was attached with at
+                # start or resume (a placeholder drive holds none).
+                "folders": {f["folder_id"]: {"generation": f["generation"],
+                                             "manifest_sha256": f["manifest_sha256"]}
+                            for f in found.get("folders", []) if f["image"]}}
 
 
 def wall_clock(monotonic_at: float) -> float:
