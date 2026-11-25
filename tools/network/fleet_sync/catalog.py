@@ -2474,7 +2474,6 @@ class MutationCatalog:
         rows the projection hides, is never walked, built or named to the
         reader. The reader's position passes it by the write floor that ends
         the reply (write_floors.py), once, not once per transaction."""
-        sendable, sendable_params = self._sendable_sql(projection)
         if after_transaction_id is None:
             where = "t.timestamp_ns>?"
             params: tuple = (incarnation, int(after_timestamp_ns))
@@ -2489,6 +2488,26 @@ class MutationCatalog:
             # so a puller's cursor never crosses a gap it cannot see.
             where += " AND t.timestamp_ns<=?"
             params = (*params, int(through_ns))
+        if projection is Projection.HOST:
+            # A host reads a few sets out of a whole store. Start from what
+            # it may read (the catalog's address ranges of those sets, a few
+            # rows) and look up the transactions they cite, instead of
+            # walking every transaction of the origin to ask whether it
+            # cites one: 430,598 index probes for 17 transactions on Home's
+            # autonomy store, 912 ms (2026-11-25).
+            readable, readable_params = self._host_readable_refs_sql()
+            return [
+                (int(r[0]), int(r[1]), str(r[2]))
+                for r in self.conn.execute(
+                    f"SELECT t.id,t.timestamp_ns,t.transaction_id FROM ({readable}) s "
+                    "CROSS JOIN fleet_sync_transactions t ON t.id=s.ref "
+                    "CROSS JOIN fleet_sync_origins o ON o.id=t.origin_id "
+                    f"WHERE o.incarnation=? AND {where} "
+                    "ORDER BY t.timestamp_ns, t.transaction_id LIMIT ?",
+                    (*readable_params, *params, int(limit)),
+                ).fetchall()
+            ]
+        sendable, sendable_params = self._sendable_sql(projection)
         params = (*params, *sendable_params, int(limit))
         return [
             (int(r[0]), int(r[1]), str(r[2]))
@@ -2502,26 +2521,48 @@ class MutationCatalog:
             ).fetchall()
         ]
 
+    def _host_readable_refs_sql(self) -> tuple[str, tuple]:
+        """A query yielding ``ref``, the id of every transaction a host can
+        be sent something of, and its parameters: the transactions cited by
+        a winner in a host-readable set (one range scan of the catalog's
+        address key per range), and those with a parked settings row. The
+        same set _sendable_sql(HOST) admits, enumerated from the readable
+        rows rather than tested per transaction."""
+        parts = []
+        params: tuple = ()
+        for low, high in host_address_ranges():
+            parts.append(
+                "SELECT c.transaction_ref AS ref FROM fleet_sync_catalog c "
+                "WHERE c.address>=? AND c.address<?"
+            )
+            params = (*params, low, high)
+        if self._table_exists(self.conn, "fleet_sync_quarantine"):
+            ensure_quarantine_table(self.conn)   # older tables lack the frame columns
+            parts.append(
+                "SELECT t2.id AS ref FROM fleet_sync_quarantine q "
+                "JOIN fleet_sync_origins o2 ON o2.incarnation=q.origin "
+                "JOIN fleet_sync_transactions t2 ON t2.origin_id=o2.id "
+                "AND t2.transaction_id=q.transaction_id "
+                "WHERE q.frame IS NOT NULL AND q.operation_index IS NOT NULL "
+                "AND q.table_name='settings' "
+                "AND q.reason NOT IN ('settings_signature_invalid','settings_signer_stale')"
+            )
+        if not parts:
+            return "SELECT NULL AS ref WHERE 0", ()
+        return " UNION ".join(parts), params
+
     def _sendable_sql(self, projection: Projection) -> tuple[str, tuple]:
         """A predicate over ``fleet_sync_transactions t`` joined to its origin
-        ``o``, and its parameters:
-        whether transaction_group can build anything for the transaction
-        under *projection*. A winner still cites it (for a host, a winner in
-        a host-readable set: an index range per set over the catalog's
-        address key, never a row read), or a row of it is parked with its
-        frame. Under PUBLIC it is the FULL rule: which rows are public is a
-        property of the live rows, decided when the group is built."""
+        ``o``, and its parameters: whether transaction_group can build
+        anything for the transaction. A winner still cites it, or a row of
+        it is parked with its frame. FULL and PUBLIC (which rows are public
+        is a property of the live rows, decided when the group is built); a
+        host's transactions are enumerated from the rows it may read
+        instead (_host_readable_refs_sql)."""
+        if projection is Projection.HOST:
+            raise ValueError("a host's transactions are enumerated, not tested")
         cited = "c.transaction_ref=t.id"
         params: tuple = ()
-        if projection is Projection.HOST:
-            ranges = host_address_ranges()
-            if ranges:
-                cited += " AND (" + " OR ".join(
-                    "(c.address>=? AND c.address<?)" for _ in ranges
-                ) + ")"
-                params = tuple(bound for pair in ranges for bound in pair)
-            else:
-                cited += " AND 0"
         sql = f"(EXISTS(SELECT 1 FROM fleet_sync_catalog c WHERE {cited})"
         if self._table_exists(self.conn, "fleet_sync_quarantine"):
             ensure_quarantine_table(self.conn)   # older tables lack the frame columns
