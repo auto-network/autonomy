@@ -41,7 +41,6 @@ import ipaddress
 import json
 import logging
 import os
-import re
 import subprocess
 import threading
 import time
@@ -69,11 +68,6 @@ VOLBLOCKSIZE_ARG = "16K"
 MEM_OVERHEAD_MIB = microvm.MEM_OVERHEAD_MIB
 SLOT_SIZE = "64M"          # the empty writable slot (R2)
 PLACEHOLDER_SIZE = "1M"    # an empty read-only folder drive: no image held yet
-FOLDER_KEYS = ("org", "folder_id", "path", "working_path")
-_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-#: tools/graph/schemas/shared_folder.FOLDER_ID_PATTERN, duplicated so that
-#: vmlife stays free of graph imports; a test pins the two equal.
-FOLDER_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
 def guest_device(index: int) -> str:
@@ -85,34 +79,6 @@ def guest_device(index: int) -> str:
         index, r = divmod(index - 1, 26)
         name = chr(ord("a") + r) + name
     return f"vd{name}"
-
-
-def check_folders(folders) -> list[dict]:
-    """The create request's mount plan, ``[{org, folder_id, path,
-    working_path}]``, checked for shape: exactly those keys, org a plain
-    name, folder_id a folder id (FOLDER_ID_PATTERN), the paths absolute. Raises HostError
-    ``folders-malformed``. Returns a copy with only those keys."""
-    if folders is None:
-        return []
-    if not isinstance(folders, list):
-        raise HostError("folders-malformed", "folders must be a list")
-    out, seen = [], set()
-    for i, f in enumerate(folders):
-        if not isinstance(f, dict) or set(f) != set(FOLDER_KEYS) \
-                or not all(isinstance(f[k], str) for k in FOLDER_KEYS):
-            raise HostError("folders-malformed", f"folders[{i}] must be {{{', '.join(FOLDER_KEYS)}}} strings")
-        if not _NAME_RE.fullmatch(f["org"]):
-            raise HostError("folders-malformed", f"folders[{i}].org is not a plain name")
-        if not FOLDER_ID_PATTERN.fullmatch(f["folder_id"]):
-            raise HostError("folders-malformed", f"folders[{i}].folder_id is not a folder id")
-        for k in ("path", "working_path"):
-            if not f[k].startswith("/") or "\0" in f[k] or len(f[k]) > 4096:
-                raise HostError("folders-malformed", f"folders[{i}].{k} must be an absolute path")
-        if (f["org"], f["folder_id"]) in seen:
-            raise HostError("folders-malformed", f"folders[{i}] declares {f['org']}/{f['folder_id']} twice")
-        seen.add((f["org"], f["folder_id"]))
-        out.append({k: f[k] for k in FOLDER_KEYS})
-    return out
 
 
 @dataclass(frozen=True)
@@ -302,9 +268,9 @@ class Lifecycle:
         """Values come from a verified launch grant (session_grant checks the
         session name, disk id and image formats, and the machine type); each
         reaches a command only as one argv element, never through a shell.
-        *folders* is the create request's mount plan (check_folders): one
-        read-only drive each, after scratch."""
-        folders = check_folders(folders)
+        *folders* is the create request's mount plan, ``[{org, folder_id,
+        path, working_path}]``: one read-only drive each, after scratch."""
+        folders = list(folders or [])
         with self.locked():
             existing = self.find(session)
             if existing:

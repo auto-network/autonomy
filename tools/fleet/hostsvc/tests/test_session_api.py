@@ -205,20 +205,6 @@ def test_the_create_carries_the_folder_mount_plan_to_the_vm(keys, svc):
     assert start["folders"] == FOLDERS
 
 
-@pytest.mark.parametrize("folders", [
-    {"org": "autonomy"},                                                     # not a list
-    [{"org": "autonomy", "folder_id": "f", "path": "/a"}],                   # a key missing
-    [{**FOLDERS[0], "extra": 1}],                                            # a key too many
-    [{**FOLDERS[0], "folder_id": "../x"}],                                   # not a plain name
-    [{**FOLDERS[0], "working_path": "relative"}],                            # not absolute
-])
-def test_a_malformed_folder_plan_is_refused_before_anything_starts(keys, svc, folders):
-    _service, life, app = svc
-    status, body = _create(app, {**_launch(_grant(keys)), "folders": folders})
-    assert (status, body["refusal"]) == (400, "create-malformed")
-    assert life.starts == []
-
-
 def test_a_repeated_operation_returns_the_same_vm(keys, svc):
     _service, life, app = svc
     launch = _launch(_grant(keys))

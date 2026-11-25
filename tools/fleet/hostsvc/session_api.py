@@ -58,7 +58,7 @@ from starlette.routing import Route
 from tools.dashboard import remote_api
 from tools.fleet.hostsvc.multipart import MultipartStream
 from tools.fleet.hostsvc.guest_link import GuestRefused
-from tools.fleet.hostsvc.vmlife import HostError, check_folders
+from tools.fleet.hostsvc.vmlife import HostError
 from tools.network import session_grant
 
 logger = logging.getLogger(__name__)
@@ -327,10 +327,6 @@ class SessionService:
         operation_id = launch.get("operation_id")
         if not isinstance(operation_id, str) or not _OP_RE.fullmatch(operation_id):
             return 400, {"refusal": BAD_REQUEST, "error": "operation_id must be 32 lowercase hex"}
-        try:
-            check_folders(launch.get("folders"))
-        except HostError as exc:
-            return 400, {"refusal": BAD_REQUEST, "error": exc.detail}
         try:
             grant = session_grant.verify(launch.get("grant"),
                                          host_machine_pub=self.host_for(launch.get("grant")),

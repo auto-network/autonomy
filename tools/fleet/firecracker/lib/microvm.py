@@ -136,13 +136,12 @@ def _run(argv, check=True):
 class _UnixHTTPConnection(http.client.HTTPConnection):
     """HTTP over a Unix socket: Firecracker's API socket."""
 
-    def __init__(self, path, timeout=10):
-        super().__init__("localhost", timeout=timeout)
+    def __init__(self, path):
+        super().__init__("localhost")
         self._path = path
 
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(self.timeout)
         self.sock.connect(self._path)
 
 
@@ -269,8 +268,6 @@ class Host:
         device node is made in the jail as *path_on_host* (one name at the
         jail's root, as boot() makes them; an existing node of that name is
         replaced), then PATCH /drives/{drive_id} over <jail>/root/api.sock.
-        A failed PATCH (refused, unreachable, a malformed reply) leaves the
-        jail as it was: the staged node removed, a replaced node restored.
         The guest sees the new backing and capacity; the drive keeps the
         read-only flag and cache mode it booted with. Raises HostError."""
         name = path_on_host[1:] if path_on_host.startswith("/") else ""
@@ -279,40 +276,18 @@ class Host:
         self.run(self.host + ["udevadm", "settle"])
         major, minor = self._device(dataset)
         node = os.path.join(self.jail_dir(jail_id), "root", name)
-        # An existing node of that name is moved aside, not removed, so that
-        # a failed PATCH puts it back: the jail is left exactly as it was.
-        kept = os.path.join(self.jail_dir(jail_id), "root", f".{name}.patch-prev")
-        if os.path.lexists(kept):
-            os.unlink(kept)
-        had = os.path.lexists(node)
-        if had:
-            os.rename(node, kept)
-        try:
-            self._mknod(node, major, minor, uid)
-            status, text = self._api(self.api_sock_path(jail_id), "PATCH", f"/drives/{drive_id}",
-                                     {"drive_id": drive_id, "path_on_host": path_on_host})
-        except (OSError, http.client.HTTPException) as e:
-            self._restore(node, kept, had)
-            raise HostError("patch-drive-failed", f"{jail_id} api.sock: {e!r}") from e
-        except BaseException:
-            self._restore(node, kept, had)
-            raise
-        if status != 204:
-            self._restore(node, kept, had)
-            raise HostError("patch-drive-failed", f"PATCH /drives/{drive_id} -> {status} {text.strip()[:400]}")
-        if had:
-            os.unlink(kept)
-
-    @staticmethod
-    def _restore(node, kept, had):
-        """Undo a failed patch: the node it staged goes, and the node it
-        replaced, if any, returns under its own name."""
         try:
             os.unlink(node)
         except FileNotFoundError:
             pass
-        if had:
-            os.rename(kept, node)
+        self._mknod(node, major, minor, uid)
+        try:
+            status, text = self._api(self.api_sock_path(jail_id), "PATCH", f"/drives/{drive_id}",
+                                     {"drive_id": drive_id, "path_on_host": path_on_host})
+        except OSError as e:
+            raise HostError("patch-drive-failed", f"{jail_id} api.sock: {e}") from e
+        if status != 204:
+            raise HostError("patch-drive-failed", f"PATCH /drives/{drive_id} -> {status} {text.strip()}")
 
     def halt(self, spec: Spec):
         """Stop the VM and remove its tap, jail and cgroup; its disks are the

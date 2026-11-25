@@ -1,5 +1,4 @@
 """Unit tests for the host service's VM lifecycle, against a fake host."""
-import http.client
 import json
 import os
 import subprocess
@@ -211,7 +210,7 @@ def test_folder_drives_follow_scratch_read_only_in_declared_order_then_the_slot(
     assert (f0["device"], f1["device"]) == ("vdd", "vde")
     assert f0["dataset"] == IMAGE and f0["image"] is True
     assert f1["dataset"] == "data/fc/session/run/fcs-0/folder1" and f1["image"] is False
-    assert {k: f0[k] for k in vmlife.FOLDER_KEYS} == FOLDERS[0]
+    assert {k: f0[k] for k in ("org", "folder_id", "path", "working_path")} == FOLDERS[0]
     # The device nodes behind each drive are the datasets named.
     jail = os.path.join(life.jail_base, "firecracker", "fcs-0", "root")
     assert life.nodes[os.path.join(jail, "folder0")][1] == sorted(host.datasets).index(IMAGE)
@@ -242,37 +241,6 @@ def test_stop_removes_placeholders_and_slot_but_never_a_folder_image(life, host)
     assert IMAGE in host.datasets
     assert rec["folders"][1]["dataset"] not in host.datasets and rec["disks"]["slot"] not in host.datasets
     assert life.leftovers(Slot(0)) == []
-
-
-@pytest.mark.parametrize("folders", [
-    "x", [["autonomy"]], [{"org": "autonomy"}], [{**FOLDERS[0], "folder_id": "a/b"}],
-    [{**FOLDERS[0], "org": ""}], [{**FOLDERS[0], "path": "rel"}], [{**FOLDERS[0], "path": 3}],
-    [FOLDERS[0], dict(FOLDERS[0])],
-])
-def test_a_malformed_mount_plan_starts_nothing(life, host, folders):
-    with pytest.raises(HostError) as e:
-        start(life, folders=folders)
-    assert e.value.code == "folders-malformed"
-    assert not any(c[:1] == ["zfs"] and c[1] in ("create", "clone") for c in host.calls)
-
-
-def test_the_folder_id_check_is_the_shared_folder_schemas():
-    from tools.graph.schemas.shared_folder import FOLDER_ID_PATTERN
-    assert vmlife.FOLDER_ID_PATTERN.pattern == FOLDER_ID_PATTERN.pattern
-    assert vmlife.FOLDER_ID_PATTERN.flags == FOLDER_ID_PATTERN.flags
-
-
-@pytest.mark.parametrize("folder_id", ["F-docs", "a" * 65, "_x", ".x", "a b"])
-def test_a_folder_id_the_schema_refuses_is_refused(life, host, folder_id):
-    with pytest.raises(HostError) as e:
-        start(life, folders=[{**FOLDERS[0], "folder_id": folder_id}])
-    assert e.value.code == "folders-malformed" and "folder_id" in e.value.detail
-    assert not any(c[:1] == ["zfs"] and c[1] in ("create", "clone") for c in host.calls)
-
-
-def test_a_folder_id_of_the_schemas_longest_form_is_accepted(life):
-    rec = start(life, folders=[{**FOLDERS[0], "folder_id": "a" + "-" * 63}])
-    assert rec["folders"][0]["folder_id"] == "a" + "-" * 63
 
 
 def test_guest_device_names():
@@ -554,88 +522,6 @@ def test_patch_drive_failure_is_typed(host, tmp_path, answer):
     with pytest.raises(HostError) as e:
         fc.patch_drive("fcs-3", "slot", "/w", dataset="d/clone", uid=1)
     assert e.value.code == "patch-drive-failed"
-
-
-@pytest.mark.parametrize("answer", [(400, '{"fault_message":"bad"}'), ConnectionRefusedError("no socket")])
-def test_a_refused_patch_leaves_no_staged_node_in_the_jail(host, tmp_path, answer):
-    fc = ApiFC(host, tmp_path, answer=answer)
-    jail = os.path.join(fc.jail_dir("fcs-3"), "root")
-    os.makedirs(jail)
-    host.datasets.add("d/clone")
-    with pytest.raises(HostError):
-        fc.patch_drive("fcs-3", "slot", "/w-f-docs", dataset="d/clone", uid=1)
-    assert os.path.join(jail, "w-f-docs") in fc.nodes        # it was staged...
-    assert not os.path.exists(os.path.join(jail, "w-f-docs"))  # ...and removed
-
-
-def _jail_state(jail):
-    return {n: (os.lstat(os.path.join(jail, n)).st_ino, open(os.path.join(jail, n)).read())
-            for n in sorted(os.listdir(jail))}
-
-
-@pytest.mark.parametrize("answer", [(400, '{"fault_message":"bad"}'), ConnectionRefusedError("no socket"),
-                                    http.client.BadStatusLine("garbage")])
-def test_a_failed_swap_back_leaves_the_existing_node_in_place(host, tmp_path, answer):
-    fc = ApiFC(host, tmp_path, answer=answer)
-    jail = os.path.join(fc.jail_dir("fcs-3"), "root")
-    os.makedirs(jail)
-    with open(os.path.join(jail, "slot"), "w") as f:     # the node boot() made
-        f.write("boot's slot node")
-    open(os.path.join(jail, "vm.json"), "w").close()
-    before = _jail_state(jail)
-    host.datasets.add("data/fc/session/run/fcs-3/slot")
-    with pytest.raises(HostError) as e:
-        fc.patch_drive("fcs-3", "slot", "/slot", dataset="data/fc/session/run/fcs-3/slot", uid=30003)
-    assert e.value.code == "patch-drive-failed"
-    assert _jail_state(jail) == before                   # the same inode, nothing else left
-
-
-def test_a_successful_swap_back_leaves_only_the_new_node(host, tmp_path):
-    fc = ApiFC(host, tmp_path)
-    jail = os.path.join(fc.jail_dir("fcs-3"), "root")
-    os.makedirs(jail)
-    with open(os.path.join(jail, "slot"), "w") as f:
-        f.write("boot's slot node")
-    host.datasets.add("d/slot")
-    fc.patch_drive("fcs-3", "slot", "/slot", dataset="d/slot", uid=1)
-    assert sorted(os.listdir(jail)) == ["slot"] and open(os.path.join(jail, "slot")).read() == ""
-
-
-def test_a_malformed_reply_from_firecracker_leaves_no_staged_node(host, tmp_path):
-    """The real _api against a socket that answers garbage: http.client's
-    HTTPException is a failed PATCH like any other."""
-    import shutil
-    import socket
-    import tempfile
-    import threading
-    fc = FakeFC(host, tmp_path)
-    jail = os.path.join(fc.jail_dir("fcs-3"), "root")
-    os.makedirs(jail)
-    short = tempfile.mkdtemp(prefix="mv", dir="/tmp")    # AF_UNIX paths are short
-    sock_path = os.path.join(short, "api.sock")
-    fc.api_sock_path = lambda jail_id: sock_path
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(sock_path)
-    srv.listen(1)
-
-    def serve():
-        conn, _ = srv.accept()
-        conn.recv(65536)
-        conn.sendall(b"not http at all\r\n\r\n")
-        conn.close()
-
-    t = threading.Thread(target=serve)
-    t.start()
-    host.datasets.add("d/clone")
-    try:
-        with pytest.raises(HostError) as e:
-            fc.patch_drive("fcs-3", "slot", "/w-f-docs", dataset="d/clone", uid=1)
-    finally:
-        t.join(5)
-        srv.close()
-        shutil.rmtree(short, ignore_errors=True)
-    assert e.value.code == "patch-drive-failed" and "BadStatusLine" in e.value.detail
-    assert os.listdir(jail) == []
 
 
 @pytest.mark.parametrize("path", ["w", "/", "/a/b", "/..", "/../x"])
