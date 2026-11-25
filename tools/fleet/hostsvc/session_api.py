@@ -293,7 +293,7 @@ class SessionService:
 
         key = (name, vm["vmid"])
         young, old = cgroup_sample.DISK_FAST_CADENCE
-        interval = young if now - record.get("created_at", now) < cgroup_sample.DISK_YOUNG_AGE_S else old
+        interval = young if now - record["created_at"] < cgroup_sample.DISK_YOUNG_AGE_S else old
         kept = self._disk.get(key)
         if kept is not None and now - kept[0] < interval:
             return kept
