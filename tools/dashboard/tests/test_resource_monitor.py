@@ -547,10 +547,11 @@ def _vm_row(name, host, org=None):
 
 
 def _vm_entry(cpu_ns, mem=512 << 20):
+    # §5's disk: the three zvols as components, total their sum.
     return {"vmid": "fcs-1", "cpu_ns": cpu_ns, "mem_bytes": mem,
             "disk": {"components": {"session_disk": 3 << 30, "scratch": 1 << 30,
                                     "root_written": 200 << 20},
-                     "timings_ms": {}, "total": (4 << 30) + (200 << 20)},
+                     "total": (4 << 30) + (200 << 20)},
             "disk_sampled_at": 1000.0}
 
 
@@ -565,6 +566,7 @@ class FakeHosts:
         self.calls: list[tuple] = []
         self.orgs: list[str | None] = []
         self.replies: dict[object, object] = {}
+        self.target_delay: dict[str, float] = {}
         org_of: dict[str, str | None] = {}
 
         def session_org(row):
@@ -572,6 +574,8 @@ class FakeHosts:
             return row.get("org")
 
         async def host_target(host, session):
+            if host in self.target_delay:
+                await asyncio.sleep(self.target_delay[host])
             return ("org-target", host, org_of[session])
 
         async def call_json(target, method, path, body=None, *, query="", timeout=0):
@@ -601,27 +605,42 @@ def _run_tick(m, rows, now):
     m._tick(rows, now, replies)
 
 
-def test_a_vm_row_has_a_container_rows_shape(monitor, tmp_path, hosts):
-    """Shape parity: the card reads a VM session's row exactly as a
-    container's, CPU from the cpu_ns delta, memory and disk as the host
-    reports them."""
-    container = _host_row(tmp_path, name="auto-c")
-    _prime_host_state(monitor, "auto-c")
-    rows = [container, _vm_row("auto-v", HOST_A)]
+def test_a_vm_row_has_a_container_rows_shape(monitor, tmp_path, hosts, monkeypatch):
+    """Shape parity against a real container row: the container session is
+    resolved by docker inspect, read from a cgroup tree and disk-scanned by
+    the container path; the VM row, filled from its host's reply, has the
+    same fields with the same types, and the disk fields the card reads."""
+    cgroup = _make_v2_tree(tmp_path / "cgroup", f"system.slice/docker-{CID}.scope")
+    monkeypatch.setattr(_CgroupReader, "ROOT", tmp_path / "cgroup")
+    upper = tmp_path / "upper"
+    upper.mkdir()
+    (upper / "layer.bin").write_bytes(b"u" * 8192)
+    inspect = json.dumps([{"Id": CID, "GraphDriver": {"Data": {"UpperDir": str(upper)}},
+                           "HostConfig": {"Privileged": False}}])
+    monkeypatch.setattr("tools.dashboard.resource_monitor.subprocess.run",
+                        lambda cmd, **kw: _Done(inspect))
+    rows = [_host_row(tmp_path, name="auto-c"), _vm_row("auto-v", HOST_A)]
     hosts.replies[HOST_A] = {"sampled_at": 1000.0, "vms": {"auto-v": _vm_entry(10**9)}}
     _run_tick(monitor, rows, 1000.0)
+    (cgroup / "cpu.stat").write_text("usage_usec 8000000\n")       # +3 s of CPU
     hosts.replies[HOST_A] = {"sampled_at": 1006.0, "vms": {"auto-v": _vm_entry(4 * 10**9)}}
     _run_tick(monitor, rows, 1006.0)
     snap = monitor.snapshot(include_history=True)["sessions"]
-    vm, ct = snap["auto-v"], snap["auto-c"]
+    ct, vm = snap["auto-c"], snap["auto-v"]
+    assert (ct["kind"], ct["backend"]) == ("container", "v2-systemd")
+    assert "container_fs" in ct["disk"]["components"]
     assert set(vm) == set(ct)
+    assert {k: type(v) for k, v in vm.items()} == {k: type(v) for k, v in ct.items()}
+    for row in (ct, vm):
+        assert isinstance(row["disk"]["components"], dict)
+        assert row["disk"]["total"] == sum(row["disk"]["components"].values())
+        assert [len(p) for p in row["history"]] == [3]
     assert (vm["kind"], vm["backend"]) == ("vm", "microvm")
-    assert vm["cpu_pct"] == 50.0                  # 3 s of CPU over 6 s
-    assert vm["mem_bytes"] == 512 << 20
-    assert vm["sampled_at"] == 1006.0
+    assert vm["cpu_pct"] == ct["cpu_pct"] == 50.0       # 3 s of CPU over 6 s, both paths
+    assert vm["mem_bytes"] == 512 << 20 and vm["sampled_at"] == 1006.0
     assert vm["disk"] == _vm_entry(0)["disk"] and vm["disk_sampled_at"] == 1000.0
     assert vm["history"] == [(1006.0, 50.0, 512 << 20)]
-    assert all(c[2] == "/api/machine/resources" and c[1] == "GET" for c in hosts.calls)
+    assert all(c[1:] == ("GET", "/api/machine/resources") for c in hosts.calls)
 
 
 def test_one_host_call_per_host_for_three_sessions(monitor, hosts):
@@ -700,3 +719,18 @@ def test_a_host_serving_two_organizations_is_called_once_for_each(monitor, hosts
         "auto-a1": _vm_entry(6), "auto-a2": _vm_entry(6)}}
     _run_tick(monitor, rows, 7.0)
     assert set(monitor.snapshot()["sessions"]) == {"auto-a1", "auto-a2", "auto-b1"}
+
+
+def test_a_slow_target_resolution_is_inside_the_one_timeout(monitor, hosts, monkeypatch):
+    """S3: resolving the host's call target counts against the same one
+    timeout per host per tick as the call itself."""
+    monkeypatch.setattr("tools.dashboard.resource_monitor._VM_CALL_TIMEOUT_S", 0.2)
+    rows = [_vm_row("auto-a", HOST_A), _vm_row("auto-b", HOST_B)]
+    hosts.replies[HOST_A] = {"sampled_at": 1.0, "vms": {"auto-a": _vm_entry(0)}}
+    hosts.replies[HOST_B] = {"sampled_at": 1.0, "vms": {"auto-b": _vm_entry(0)}}
+    hosts.target_delay[HOST_B] = 5.0
+    t0 = time.monotonic()
+    _run_tick(monitor, rows, 1.0)
+    assert time.monotonic() - t0 < 2
+    assert set(monitor.snapshot()["sessions"]) == {"auto-a"}
+    assert [h for h, _, _ in hosts.calls] == [HOST_A]       # B never got past its target

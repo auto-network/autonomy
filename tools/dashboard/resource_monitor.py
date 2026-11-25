@@ -672,14 +672,16 @@ class ResourceMonitor:
         return dict(zip(names, replies))
 
     async def _call_host(self, host: str, session: str) -> dict | None:
-        """The host's reply, or None when it failed or timed out."""
+        """The host's reply, or None when it failed or did not answer within
+        :data:`_VM_CALL_TIMEOUT_S`, target resolution included (S3)."""
         from tools.dashboard import remote_api
-        try:
+
+        async def ask():
             target = await remote_api.host_target(host, session)
-            status, data, _record = await asyncio.wait_for(
-                remote_api.call_json(target, "GET", _VM_RESOURCES_PATH,
-                                     timeout=_VM_CALL_TIMEOUT_S),
-                _VM_CALL_TIMEOUT_S)
+            return await remote_api.call_json(target, "GET", _VM_RESOURCES_PATH,
+                                              timeout=_VM_CALL_TIMEOUT_S)
+        try:
+            status, data, _record = await asyncio.wait_for(ask(), _VM_CALL_TIMEOUT_S)
         except Exception:
             logger.debug("resource_monitor: %s on %s failed", _VM_RESOURCES_PATH,
                          host[:12], exc_info=True)
