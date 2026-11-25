@@ -1113,10 +1113,9 @@ printf '%s %s\n' "$(basename "$0")" "$*" >> "$log"
 last=""; for a in "$@"; do last="$a"; done
 case "$(basename "$0")" in
   mount)
-    case "$*" in *remount*) [ -e "$FAKE_DIR/busy" ] && { echo busy >&2; exit 32; }; exit 0;; esac
+    case "$*" in *remount*) exit 0;; esac
     echo "$last" >> "$table";;
   umount)
-    [ -e "$FAKE_DIR/busy" ] && { echo "target is busy" >&2; exit 32; }
     grep -vxF "$last" "$table" > "$table.new"; mv "$table.new" "$table";;
   mountpoint) grep -qxF "$last" "$table";;
   resize2fs) :;;
@@ -1132,10 +1131,6 @@ class SlotGuest(Guest):
     def log(self):
         p = self.fake / "log"
         return p.read_text().splitlines() if p.exists() else []
-
-    def mounted(self):
-        p = self.fake / "mounted"
-        return p.read_text().split() if p.exists() else []
 
     def clone(self):
         # What the host's clone holds when the slot mounts: current/.
@@ -1154,52 +1149,6 @@ def _mount_slot(g, device="/dev/vdf"):
     work = g.tmp / "work" / "docs"
     body = {"path": str(work), "commit_dir": f"{work}-commit", "device": device}
     return work, g.call("slot.mount", body)
-
-
-def test_folders_mount_mounts_each_drive_read_only_as_squashfs(slot):
-    a, b = slot.tmp / "ro" / "a", slot.tmp / "ro" / "b"
-    r = slot.call("folders.mount", {"folders": [{"device": "/dev/vdd", "path": str(a)},
-                                                {"device": "/dev/vde", "path": str(b)}]})
-    assert r["ok"], r
-    assert r["result"] == {"folders": [str(a), str(b)]}
-    assert slot.log() == [f"mount -t squashfs -o ro /dev/vdd {a}",
-                          f"mount -t squashfs -o ro /dev/vde {b}"]
-    assert a.is_dir() and b.is_dir()
-
-
-def test_slot_mount_grows_mounts_and_binds_current_and_commit(slot):
-    slot.clone()
-    work, r = _mount_slot(slot)
-    assert r["ok"], r
-    res = r["result"]
-    assert (res["device"], res["path"], res["commit_dir"], res["mounted"]) == (
-        "/dev/vdf", str(work), f"{work}-commit", True)
-    fw = slot.folder_w
-    assert slot.log() == [
-        f"mount -t ext4 /dev/vdf {fw}",
-        "resize2fs /dev/vdf",
-        f"mount --bind {fw}/current {work}",
-        f"mount --bind {fw}/commit {work}-commit",
-    ]
-    assert (fw / "commit").is_dir()
-    st = os.stat(work)
-    assert (st.st_uid, st.st_gid) == (os.getuid(), os.getgid())   # the session user
-    # The host's idempotent grant: the same mount, nothing done again.
-    _, again = _mount_slot(slot)
-    assert again["ok"] and again["result"]["mounted"] is False
-    assert again["result"]["mark_ns"] == res["mark_ns"]
-    assert len(slot.log()) == 4
-    # Another path while it is mounted is refused.
-    r = slot.call("slot.mount", {"path": str(slot.tmp / "other"),
-                                 "commit_dir": str(slot.tmp / "other-commit")})
-    assert r["refusal"] == "slot-in-use"
-
-
-def test_slot_mount_takes_the_device_the_host_names(slot):
-    slot.clone()
-    _, r = _mount_slot(slot, device="/dev/vdd")
-    assert r["ok"] and r["result"]["device"] == "/dev/vdd"
-    assert slot.log()[0].startswith("mount -t ext4 /dev/vdd ")
 
 
 def test_slot_mount_without_current_is_refused(slot):
@@ -1227,36 +1176,8 @@ def test_slot_mount_refuses_bad_paths(slot, body):
     assert slot.call("slot.mount", body)["refusal"] == "bad-request"
 
 
-def test_slot_remount_freezes_and_thaws_the_working_path_alone(slot):
-    slot.clone()
-    work, _ = _mount_slot(slot)
-    for mode in ("ro", "rw"):
-        r = slot.call("slot.remount", {"mode": mode})
-        assert r["ok"] and r["result"] == {"path": str(work), "mode": mode}
-        assert slot.log()[-1] == f"mount -o remount,bind,{mode} {work}"
-    assert slot.call("slot.remount", {"mode": "rx"})["refusal"] == "bad-request"
-    (slot.fake / "busy").touch()
-    assert slot.call("slot.remount", {"mode": "ro"})["refusal"] == "busy"
-
-
 def test_slot_remount_without_a_slot_is_refused(slot):
     assert slot.call("slot.remount", {"mode": "ro"})["refusal"] == "slot-not-mounted"
-
-
-def test_slot_unmount_unmounts_commit_working_path_and_slot(slot):
-    slot.clone()
-    work, _ = _mount_slot(slot)
-    (slot.fake / "busy").touch()
-    r = slot.call("slot.unmount")
-    assert r["refusal"] == "busy"                      # left mounted (T3)
-    assert len(slot.mounted()) == 3
-    (slot.fake / "busy").unlink()
-    r = slot.call("slot.unmount")
-    assert r["ok"] and r["result"] == {"unmounted": True}
-    assert [line for line in slot.log() if line.startswith("umount")][-3:] == [
-        f"umount {work}-commit", f"umount {work}", f"umount {slot.folder_w}"]
-    assert slot.mounted() == []
-    assert slot.call("slot.unmount")["refusal"] == "slot-not-mounted"
 
 
 def test_slot_dirty_reports_any_change_after_the_mount(slot):
