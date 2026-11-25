@@ -334,17 +334,23 @@ class HostFleetRuntime:
 
     async def _version(self, genesis: str, folder_id: str) -> None:
         """Snapshot the folder at its head inside at_head (no apply can start),
-        then build that version's image and run the lifetime pass."""
+        then build that version's image and run the lifetime pass; again for
+        as long as the copy moved to a newer version meanwhile (a "current"
+        reported while this ran is not a second pass, and the folder service
+        reports only changes of state, so every version gets its image)."""
         try:
-            async with self.folders.at_head(genesis, folder_id, timeout=AT_HEAD_TIMEOUT_S) as (
-                    local, _head):
-                if local is None:
+            while True:
+                async with self.folders.at_head(genesis, folder_id,
+                                                timeout=AT_HEAD_TIMEOUT_S) as (local, _head):
+                    if local is None:
+                        return
+                    manifest = local.manifest_sha256
+                    await asyncio.to_thread(self.volumes.snapshot, genesis, folder_id, manifest)
+                await asyncio.to_thread(self.volumes.build_image, genesis, folder_id, manifest)
+                await asyncio.to_thread(self.volumes.collect, genesis, folder_id, manifest,
+                                        self._attached())
+                if self._local_manifest(genesis, folder_id) in (None, manifest):
                     return
-                manifest = local.manifest_sha256
-                await asyncio.to_thread(self.volumes.snapshot, genesis, folder_id, manifest)
-            await asyncio.to_thread(self.volumes.build_image, genesis, folder_id, manifest)
-            await asyncio.to_thread(self.volumes.collect, genesis, folder_id, manifest,
-                                    self._attached())
         except Exception:
             logger.error("hostsvc: version of folder %s…/%s not snapshotted or imaged",
                          genesis[:12], folder_id, exc_info=True)
@@ -355,9 +361,8 @@ class HostFleetRuntime:
         return {f.get("dataset") for rec in self.life.records()
                 for f in rec.get("folders", []) if f.get("image")}
 
-    def folder_image(self, genesis: str, folder_id: str) -> str | None:
-        """vmlife's folder_image: the finished image of the folder's current
-        version on this host (the version its copy is at), or None."""
+    def _local_manifest(self, genesis: str, folder_id: str) -> str | None:
+        """The manifest this host's copy of the folder is at, or None."""
         from tools.network.shared_folders import state as st
         from tools.network.shared_folders.paths import folder_root
 
@@ -365,8 +370,13 @@ class HostFleetRuntime:
             local = st.FolderDir(folder_root(genesis, folder_id, root=self.folders_root)).read_state()
         except Exception:
             return None
+        return local.manifest_sha256 if local else None
+
+    def folder_image(self, genesis: str, folder_id: str) -> str | None:
+        """vmlife's folder_image: the finished image of the folder's current
+        version on this host (the version its copy is at), or None."""
         return self.volumes.current_image(genesis, folder_id,
-                                          local.manifest_sha256 if local else None)
+                                          self._local_manifest(genesis, folder_id))
 
 
 def _org_folders(orgs: list[str]) -> set[tuple[str, str]]:

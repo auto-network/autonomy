@@ -565,3 +565,46 @@ def test_a_vms_folder_drive_is_the_folders_current_image(host):
     folder = st.FolderDir(folder_root(genesis, "f" + "0" * 15, root=fleet.folders_root))
     folder.write_state(st.LocalState(3, "cd" * 32, 0.0, False))
     assert fleet.folder_image(genesis, "f" + "0" * 15) == "image-of-cdcd"
+
+
+def test_a_version_reached_during_an_image_build_still_gets_its_image(host):
+    """The folder service reports only changes of state, and a "current"
+    reported while a version's pass runs is not a second pass: after its
+    image, the pass re-reads the copy's manifest and goes again when the copy
+    moved on, so every version gets its snapshot and image (§8.1.4)."""
+    import contextlib
+
+    fleet, _serving, genesis = host
+    m1, m2 = "11" * 32, "22" * 32
+    copy = {"at": m1}
+    built = []
+
+    class Volumes(_RecordingVolumes):
+        def snapshot(self, g, f, m):
+            built.append(("snapshot", m))
+
+        def build_image(self, g, f, m):
+            built.append(("image", m))
+            if m == m1:
+                copy["at"] = m2                                  # applied meanwhile
+                fleet.published("s", {"org": genesis, "folder": {
+                    "id": "f1", "local": {"state": "current"}}})  # not a second pass
+
+        def collect(self, g, f, current, attached):
+            pass
+
+    class Folders:
+        @contextlib.asynccontextmanager
+        async def at_head(self, g, f, *, timeout):
+            yield SimpleNamespace(manifest_sha256=copy["at"]), {}
+
+    fleet.volumes, fleet.folders = Volumes(), Folders()
+    fleet._local_manifest = lambda g, f: copy["at"]
+
+    async def scenario():
+        fleet.published("s", {"org": genesis, "folder": {"id": "f1", "local": {"state": "current"}}})
+        while fleet._versions:
+            await asyncio.sleep(0.01)
+
+    asyncio.run(scenario())
+    assert built == [("snapshot", m1), ("image", m1), ("snapshot", m2), ("image", m2)]
