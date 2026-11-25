@@ -1,7 +1,8 @@
 """Cgroup memory as the resource monitor measures it, and its sampling
-cadence: shared by the dashboard's resource monitor (per container) and the
-host service's capacity rule (per session VM), so both count a session's
-memory the same way. No imports beyond the standard library: the host
+cadences: shared by the dashboard's resource monitor (per container) and the
+host service (per session VM: its capacity rule and its resources route), so
+both count a session's memory the same way and sample disk on the same
+clocks. No imports beyond the standard library: the host
 service's image carries this module without the dashboard's stores."""
 
 from __future__ import annotations
@@ -14,6 +15,13 @@ def default_cpu_interval() -> float:
     """The resource monitor's CPU and RAM sampling cadence in seconds
     (``RESOURCE_CPU_INTERVAL``, default 6)."""
     return float(os.environ.get("RESOURCE_CPU_INTERVAL", "6"))
+
+
+#: The fast disk class's clocks, (young interval, old interval) in seconds,
+#: and the age below which a session is young: the resource monitor's run-dir
+#: components and a session VM's zvols are measured on these.
+DISK_FAST_CADENCE = (60.0, 300.0)
+DISK_YOUNG_AGE_S = 30 * 60.0
 
 
 def read_first_int(path: Path) -> int:

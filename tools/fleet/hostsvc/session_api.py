@@ -30,6 +30,15 @@ This module is the route layer only: VM start and stop are the skeleton's
   stopped record does not hold the name against a new grant.
 * ``GET /api/session/{s}/vm``: ``{vm_state, reason, boot_id, guest_pub,
   setup}``.
+* ``GET /api/machine/resources``: ``{sampled_at, vms: {<session>: {vmid,
+  cpu_ns, mem_bytes, disk: {components: {run_dir, nested_docker,
+  container_fs}, total}, disk_sampled_at}}}`` for the running VMs of the
+  caller's organization (graph://34c55915-196 §5, v3): CPU the VM cgroup's
+  cumulative ``usage_usec`` in ns, memory the guest's latest heartbeat
+  ``mem_used_bytes``, disk ``zfs used`` of its three zvols on the resource
+  monitor's fast disk clocks, under the component names the session card
+  renders: the session disk as ``run_dir``, the scratch disk as
+  ``nested_docker``, the root clone's own blocks as ``container_fs``.
 
 Every request to an existing session is checked against the grant it was
 created under (P3): the stored grant must still verify for this host, and
@@ -171,6 +180,8 @@ class SessionService:
         self.clock = clock
         self.sleep = sleep
         self._lock = threading.Lock()
+        #: (session, vmid) -> (sampled_at, disk): each VM's last zfs reading.
+        self._disk: dict[tuple[str, str], tuple[float, dict]] = {}
         #: (grant_id, operation_id) -> _Upload: the creates whose bundle is
         #: still arriving (auto-q3p11), so a repeat waits on one, a second
         #: upload of it is refused, and a kill aborts it.
@@ -247,6 +258,57 @@ class SessionService:
                 "active": len(vms),
                 "live_sessions": len(vms), "resources": machine_resources.sample("/"),
                 "firecracker": self.capacity.firecracker_status(len(vms), workspace)}
+
+    def resources(self, org: str | None, heartbeat=lambda session: None) -> dict:
+        """``GET /api/machine/resources``: each running VM of organization
+        *org* (its grant's), with its CPU counter, the guest's memory in use
+        from *heartbeat(session)* (the latest heartbeat body, or None), and
+        its disk."""
+        from pathlib import Path
+
+        from tools.dashboard import cgroup_sample
+
+        now = self.clock()
+        vms = {}
+        for vm in self.life.status():
+            if not vm.get("running"):
+                continue
+            name = vm["session"]
+            try:
+                record = self.session(name) or {}
+            except RecordUnreadable:
+                record = {}
+            if (record.get("grant") or {}).get("org") != org:
+                continue
+            usec = cgroup_sample.read_stat_field(
+                Path(self.life.cgroup_parent) / vm["vmid"] / "cpu.stat", "usage_usec")
+            disk_at, disk = self._vm_disk(name, vm, record, now)
+            vms[name] = {"vmid": vm["vmid"], "cpu_ns": usec * 1000,
+                         "mem_bytes": (heartbeat(name) or {}).get("mem_used_bytes"),
+                         "disk": disk, "disk_sampled_at": disk_at}
+        return {"sampled_at": now, "vms": vms}
+
+    def _vm_disk(self, name: str, vm: dict, record: dict, now: float) -> tuple[float, dict]:
+        """``zfs used`` of the VM's session disk, scratch disk and root
+        clone, read again when the fast disk clock is due (young sessions
+        every 60 s, older ones every 300 s, as the resource monitor)."""
+        from tools.dashboard import cgroup_sample
+
+        key = (name, vm["vmid"])
+        young, old = cgroup_sample.DISK_FAST_CADENCE
+        interval = young if now - record.get("created_at", now) < cgroup_sample.DISK_YOUNG_AGE_S else old
+        kept = self._disk.get(key)
+        if kept is not None and now - kept[0] < interval:
+            return kept
+        disks = vm["disks"]
+        # The session card's component names (sessions.js renders only those).
+        names = {"run_dir": disks["session"], "nested_docker": disks["scratch"],
+                 "container_fs": disks["root"]}
+        out = self.life.run(["zfs", "get", "-Hp", "-o", "name,value", "used", *names.values()]).stdout
+        used = dict(line.split("\t") for line in out.splitlines() if line)
+        components = {k: int(used[ds]) for k, ds in names.items()}
+        self._disk[key] = (now, {"components": components, "total": sum(components.values())})
+        return self._disk[key]
 
     def sessions(self) -> list[str]:
         """The sessions with a record here."""
@@ -954,8 +1016,20 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         org = caller.org if caller is not None and caller.kind == remote_api.ORG else None
         return JSONResponse(await asyncio.to_thread(service.status, workspace, org))
 
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
+    async def machine_resources(request: Request):
+        caller = _caller(request)
+        org = caller.org if caller is not None and caller.kind == remote_api.ORG else None
+
+        def heartbeat(name):
+            control = guests.peek(name) if guests is not None else None
+            return control.events.get("heartbeat") if control is not None else None
+
+        return JSONResponse(await asyncio.to_thread(service.resources, org, heartbeat))
+
     return Starlette(lifespan=lifespan, routes=[
         Route("/api/machine/status", machine_status, methods=["GET"]),
+        Route("/api/machine/resources", machine_resources, methods=["GET"]),
         Route("/api/session/create", create, methods=["POST"]),
         Route("/api/terminal/{session}/kill", kill, methods=["POST"]),
         Route("/api/session/{session}/vm", vm, methods=["GET"]),

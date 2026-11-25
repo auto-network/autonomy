@@ -913,7 +913,7 @@ def test_no_host_route_accepts_a_fleet_caller(tmp_path):
     declared = {path: rule.kinds for path, rule in rules.items() if rule is not None}
     # The session routes and the runtime routes, all of them declared.
     assert {"/api/session/create", "/api/session/{session}/vm", "/api/events",
-            "/api/machine/status"} <= set(declared)
+            "/api/machine/status", "/api/machine/resources"} <= set(declared)
     assert {path: kinds for path, kinds in declared.items() if kinds != (remote_api.ORG,)} == {}
     assert [path for path, rule in rules.items() if rule is None
             and path.startswith("/api/")] == []
@@ -1086,3 +1086,117 @@ def test_a_kill_while_the_bundle_arrives_aborts_the_upload_and_no_vm_is_built(ke
     assert (status, body["refusal"]) == (409, session_api.SESSION_STOPPED)
     assert life.starts == []
     assert service.session(SESSION)["stopped"]["vm_state"] == "STOPPED"
+
+
+# ---- GET /api/machine/resources (auto-pxp8v) ----------------------------------
+
+OTHER_ORG = "genesis-" + "cd" * 28
+
+
+class ResLife(FakeLife):
+    """VMs with disks, a fake cgroup tree and a fake zfs."""
+
+    def __init__(self, tmp):
+        super().__init__()
+        self.cgroup_parent = str(tmp / "cg")
+        self.used: dict[str, int] = {}
+        self.zfs_calls: list[list] = []
+
+    def add(self, session, vmid, usage_usec, running=True):
+        self.vms[session] = {"session": session, "vmid": vmid,
+                             "disks": {"root": f"data/fc/session/run/{vmid}/root",
+                                       "session": f"data/fc/session/disk/{session}",
+                                       "scratch": f"data/fc/session/run/{vmid}/scratch"}}
+        if not running:
+            self.down.add(session)
+        cg = __import__("pathlib").Path(self.cgroup_parent) / vmid
+        cg.mkdir(parents=True, exist_ok=True)
+        (cg / "cpu.stat").write_text(f"usage_usec {usage_usec}\nuser_usec 1\nsystem_usec 2\n")
+
+    def run(self, argv, check=True):
+        import subprocess
+
+        assert argv[:6] == ["zfs", "get", "-Hp", "-o", "name,value", "used"], argv
+        self.zfs_calls.append(argv)
+        out = "".join(f"{ds}\t{self.used[ds]}\n" for ds in argv[6:])
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+
+class HeartbeatGuests:
+    def __init__(self, heartbeats):
+        self.heartbeats = heartbeats
+
+    def peek(self, name):
+        if name not in self.heartbeats:
+            return None
+        return type("Control", (), {"events": {"heartbeat": self.heartbeats[name]}})()
+
+
+@pytest.fixture
+def res(tmp_path):
+    life = ResLife(tmp_path)
+    now = [1_000_000.0]
+    service = session_api.SessionService(life, host_machine_pub=HOST, state_dir=str(tmp_path),
+                                         capacity=capacity_for(tmp_path), clock=lambda: now[0])
+    for name, vmid, org, usec, running in (("auto-a", "fcs-0", ORG, 1_500_000, True),
+                                           ("auto-b", "fcs-1", ORG, 7, True),
+                                           ("auto-c", "fcs-2", OTHER_ORG, 9, True),
+                                           ("auto-d", "fcs-3", ORG, 11, False)):
+        life.add(name, vmid, usec, running)
+        service.save_session(name, {"grant": {"org": org}, "created_at": now[0] - 60})
+        for i, ds in enumerate(life.vms[name]["disks"].values()):
+            life.used[ds] = (i + 1) * 1000 + int(vmid[-1])
+    return service, life, now
+
+
+def test_resources_reports_each_running_vm_of_the_callers_organization(res):
+    service, life, now = res
+    out = service.resources(ORG, {"auto-a": {"boot_id": "x", "mem_used_bytes": 123456789}}.get)
+    assert out["sampled_at"] == now[0]
+    assert set(out["vms"]) == {"auto-a", "auto-b"}          # not another org's, not a stopped VM
+    a = out["vms"]["auto-a"]
+    assert a == {"vmid": "fcs-0", "cpu_ns": 1_500_000 * 1000, "mem_bytes": 123456789,
+                 "disk": {"components": {"run_dir": 2000, "nested_docker": 3000, "container_fs": 1000},
+                          "total": 6000},
+                 "disk_sampled_at": now[0]}
+    assert out["vms"]["auto-b"]["mem_bytes"] is None        # no heartbeat yet
+    assert set(service.resources(OTHER_ORG)["vms"]) == {"auto-c"}
+
+
+def test_disk_is_read_on_the_fast_disk_clocks(res):
+    service, life, now = res
+    service.resources(ORG)
+    assert len(life.zfs_calls) == 2                          # one zfs get per VM
+    now[0] += 59
+    first = service.resources(ORG)["vms"]["auto-a"]["disk_sampled_at"]
+    assert len(life.zfs_calls) == 2 and first == now[0] - 59   # young: kept for 60 s
+    now[0] += 1
+    service.resources(ORG)
+    assert len(life.zfs_calls) == 4
+    # Older than 30 minutes: every 300 s.
+    for name in ("auto-a", "auto-b"):
+        service.save_session(name, {"grant": {"org": ORG}, "created_at": now[0] - 31 * 60})
+    now[0] += 299
+    service.resources(ORG)
+    assert len(life.zfs_calls) == 4
+    now[0] += 1
+    service.resources(ORG)
+    assert len(life.zfs_calls) == 6
+
+
+def test_the_route_answers_the_callers_organization_with_the_guests_heartbeat(res):
+    service, life, _now = res
+    app = session_api.make_app(service, guests=HeartbeatGuests({"auto-a": {"mem_used_bytes": 42}}))
+    status, body = _call(app, "GET", "/api/machine/resources")
+    assert status == 200 and set(body["vms"]) == {"auto-a", "auto-b"}
+    assert body["vms"]["auto-a"]["mem_bytes"] == 42 and body["vms"]["auto-b"]["mem_bytes"] is None
+
+    async def as_other_org():
+        reply = await remote_api.dispatch(app, {
+            "method": "GET", "path": "/api/machine/resources", "query": "", "headers": {}},
+            _caller(org=OTHER_ORG), None)
+        messages = [m async for m in reply]
+        return json.loads(messages[0])["result"]["status"], json.loads(b"".join(messages[1:]))
+
+    status, body = asyncio.run(as_other_org())
+    assert status == 200 and set(body["vms"]) == {"auto-c"}

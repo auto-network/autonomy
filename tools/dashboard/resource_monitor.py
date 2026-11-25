@@ -49,6 +49,7 @@ from pathlib import Path
 
 from tools.dashboard import tmux_route
 from tools.dashboard.cgroup_sample import (
+    DISK_FAST_CADENCE, DISK_YOUNG_AGE_S,
     default_cpu_interval, memory_bytes as _cgroup_memory_bytes,
     read_first_int as _read_first_int, read_stat_field as _read_stat_field,
 )
@@ -81,10 +82,10 @@ _DISK_WARN_MS = 2000.0
 _FAST, _HEAVY = "fast", "heavy"
 _DISK_CADENCE: dict[str, tuple[float, float]] = {
     # class: (young interval, old interval) in seconds
-    _FAST: (60.0, 300.0),
+    _FAST: DISK_FAST_CADENCE,
     _HEAVY: (300.0, 1800.0),
 }
-_YOUNG_AGE_S = 30 * 60.0
+_YOUNG_AGE_S = DISK_YOUNG_AGE_S
 _DOCKER_SIZES_TTL = 240.0       # docker ps -s fallback cache lifetime
 _DOCKER_SIZES_FORCE_TTL = 5.0   # …when a force refresh asks for fresh data
 # Slow docker queries run on their own background thread, never in the tick:
