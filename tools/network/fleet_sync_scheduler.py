@@ -370,6 +370,13 @@ class FleetSyncRuntimeConfig:
     require_delegation: bool = False
     listen_host: str = "127.0.0.1"
     listen_port: int = 0
+    #: ``scope -> KeyPair`` this machine writes into an organization scope's
+    #: store under: the store's writer identity (its activation origin) and
+    #: its machine write floor's signer. None, or a None answer: machine_key,
+    #: one identity for every store, as dashboards run. The host service
+    #: gives each organization its own serving key, so no key is shared
+    #: between its organizations (graph://d8214670-eb6 T2, R-UNLINK).
+    scope_writer_key: "Callable[[str], KeyPair | None] | None" = None
     #: False: no direct listener is started; peers reach this machine only
     #: through its connectors' fleet-directed-stream/1 offers. The host
     #: service sets it: it binds no listener or port (auto-yhsbs.3).
@@ -2896,6 +2903,13 @@ class FleetSyncScheduler:
                     scopes[str(slug)] = Path(path)
         return scopes
 
+    def _writer_key(self, scope: str) -> KeyPair:
+        """The key this machine writes into *scope*'s store under
+        (config.scope_writer_key; machine_key when it names none)."""
+        provider = self.config.scope_writer_key
+        key = provider(scope) if provider is not None and scope != "personal" else None
+        return key if key is not None else self.config.machine_key
+
     def _store_for(self, scope: str) -> SQLiteFleetSyncStore:
         """The scope's store, with its fleet writers activated once.
 
@@ -2932,7 +2946,7 @@ class FleetSyncScheduler:
             graph = GraphDB(path)
             try:
                 graph.activate_fleet_sync_writers(
-                    self.authenticator.machine_pub
+                    self._writer_key(scope).public_hex
                 )
             finally:
                 graph.close()
@@ -4577,7 +4591,6 @@ class FleetSyncScheduler:
     def _seal_write_floors(self, roster_machines: set[str]) -> None:
         """One machine write floor per scope store, then the persona write floor per org
         scope that has a channel. Blocking; run in a worker thread."""
-        signer = self.config.machine_key
         channels = self._org_channels()
         followed = self._followed_scopes()
         for scope in sorted(self._scope_paths()):
@@ -4592,6 +4605,12 @@ class FleetSyncScheduler:
             except Exception:
                 logger.warning("fleet sync: no store for scope %r at write floor time", scope, exc_info=True)
                 continue
+            signer = self._writer_key(scope)
+            # This machine is known in this scope's store by its writer key.
+            scope_roster = roster_machines
+            if signer is not self.config.machine_key:
+                scope_roster = ({m for m in roster_machines if m != self.authenticator.machine_pub}
+                                | {signer.public_hex})
             floor = store.seal_machine_write_floor(
                 signer, time.time_ns(), cert=self.config.delegation_cert,
             )
@@ -4615,7 +4634,7 @@ class FleetSyncScheduler:
             # different delegate).
             sealed = store.seal_persona_write_floor(
                 signer=channel.machine_key, persona_cert=channel.persona_cert,
-                org=channel.org, roster_machines=roster_machines,
+                org=channel.org, roster_machines=scope_roster,
             )
             if sealed is not None:
                 logger.info(
@@ -4626,9 +4645,9 @@ class FleetSyncScheduler:
                 continue
             reason = store.persona_seal_blocker(
                 persona=str(channel.persona_cert.subject.id),
-                roster_machines=roster_machines,
+                roster_machines=scope_roster,
             )
-            gap_ns = store.persona_seal_gap_ns(roster_machines) if reason else None
+            gap_ns = store.persona_seal_gap_ns(scope_roster) if reason else None
             self._log_seal_decline(scope, reason or "unknown", gap_ns=gap_ns)
 
     def _log_seal_decline(self, scope: str, reason: str, *, gap_ns: int | None = None) -> None:

@@ -264,3 +264,47 @@ def test_a_restarted_host_still_writes_to_the_stores_it_activated(host, tmp_path
     again = fleet_runtime.HostFleetRuntime(serving, reloaded, orgs_dir=str(fleet.orgs_dir))
     assert again.config().machine_key.public_hex == fleet.config().machine_key.public_hex
     FleetSyncScheduler(again.config())._store_for(genesis)       # no IntegrityError
+
+
+def test_each_organizations_store_has_its_own_writer_identity_across_restarts(tmp_path,
+                                                                              monkeypatch):
+    """graph://d8214670-eb6 T2, R-UNLINK (Q4: 0 keys shared): a host's
+    organizations cannot link it, so each organization's fleet store is written
+    under that organization's serving key, never one key for all, and each
+    stays writable after a restart (the key derives from the persistent seed)."""
+    from types import SimpleNamespace
+
+    from tools.fleet.hostsvc import identity
+    from tools.network.fleet_sync_scheduler import FleetSyncScheduler
+
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "fleet" / "orgs"))
+    orgs = ["1" * 64, "2" * 64]
+    serving = SimpleNamespace(
+        served={g: SimpleNamespace(record={"stable_id": str(uuid.uuid4())}) for g in orgs},
+        runtime=SimpleNamespace(channels={}), load=lambda: list(orgs))
+
+    def started(host_identity):
+        fleet = fleet_runtime.HostFleetRuntime(serving, host_identity,
+                                               orgs_dir=str(tmp_path / "fleet" / "orgs"))
+        scheduler = FleetSyncScheduler(fleet.config())
+        for genesis in orgs:
+            fleet.ensure_store(genesis)
+            scheduler._store_for(genesis)               # activates, or re-opens
+        return fleet
+
+    host_id = identity.ensure(str(tmp_path / "identity"))
+    fleet = started(host_id)
+
+    def writer(genesis):
+        db = sqlite3.connect(fleet.store_path(genesis))
+        try:
+            return db.execute("SELECT origin_incarnation FROM fleet_sync_state").fetchone()[0]
+        finally:
+            db.close()
+
+    writers = {g: writer(g) for g in orgs}
+    assert writers == {g: host_id.serving(g).public_hex for g in orgs}
+    assert len(set(writers.values())) == 2
+    assert host_id.machine_key().public_hex not in writers.values()
+    started(identity.ensure(str(tmp_path / "identity")))   # the restart: no IntegrityError
+    assert {g: writer(g) for g in orgs} == writers

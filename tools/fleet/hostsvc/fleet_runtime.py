@@ -92,6 +92,15 @@ class HostFleetRuntime:
         return {genesis: channels[genesis] for genesis in self.serving.served
                 if genesis in channels}
 
+    def writer_key(self, genesis: str):
+        """The key this host writes into *genesis*'s fleet store under: its
+        serving key in that organization (HostIdentity.serving, from the
+        persistent seed: the same at every start). None for a scope the host
+        does not serve."""
+        if genesis not in self.serving.served:
+            return None
+        return self.identity.serving(genesis)
+
     def is_host(self, genesis: str, persona_pub: str) -> bool:
         """The scheduler's host check (FleetSyncRuntimeConfig.is_host):
         whether *persona_pub* is a host in this host's own fold of the
@@ -170,11 +179,11 @@ class HostFleetRuntime:
         from tools.network.fleet_roster import enroll
         from tools.network.fleet_sync_scheduler import FleetSyncRuntimeConfig
 
-        # The host's sync key: the writer identity its fleet stores are
-        # activated under (fleet_sync_state.origin_incarnation), so it must be
-        # the same at every start (HostIdentity.machine_key, from the persistent
-        # seed and machine id). Every pull this host makes is authenticated by
-        # the organization's hello (its serving key), not by this key.
+        # The scheduler's own key, from the host's persistent identity. It
+        # writes no organization store (each is written under that
+        # organization's serving key: writer_key) and every pull is
+        # authenticated by the organization's hello, so it crosses to no
+        # organization.
         key = self.identity.machine_key()
         # No personal root or fleet: the personal roster is this key alone,
         # enrolled under itself, so the personal authenticator admits no other
@@ -192,6 +201,10 @@ class HostFleetRuntime:
             relay_pull=relay_pull_delegate(self.control),
             sync_scopes=self.sync_scopes,
             org_channels=self.org_channels,
+            # Each organization's store is written under that organization's
+            # serving key, so no key is shared between the host's organizations
+            # (graph://d8214670-eb6 T2, R-UNLINK).
+            scope_writer_key=self.writer_key,
             # Hosts are never pulled from, and one connecting here is served
             # Projection.HOST, as on every dashboard.
             is_host=self.is_host,
