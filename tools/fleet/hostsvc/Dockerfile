@@ -9,17 +9,33 @@ FROM ubuntu:22.04
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 python3-pip zfsutils-linux iproute2 \
-        iptables util-linux procps \
+        iptables util-linux procps curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
+# desync (org-shared folders): the host verifies and applies each commit's
+# candidate and builds the deltas other machines apply (graph://e76eed17-f80
+# §8.1-8.2). Fetched and checksum-pinned exactly as deploy/Dockerfile and
+# agents/Dockerfile do; version and checksum must match
+# tools/network/folderkit/desync.py (VERSION, RELEASE_SHA256): holders produce
+# identical bytes only on one version.
+ARG DESYNC_VERSION=1.1.5
+ARG DESYNC_SHA256=19da8689aff8e85b90c5cafd5999087e390bc5b12982a8a9cea79c9c72c8a412
+RUN curl -fsSL -o /tmp/desync.tgz \
+      "https://github.com/folbricht/desync/releases/download/v${DESYNC_VERSION}/desync_${DESYNC_VERSION}_linux_amd64.tar.gz" \
+    && echo "${DESYNC_SHA256}  /tmp/desync.tgz" | sha256sum -c - \
+    && tar xzf /tmp/desync.tgz -C /tmp desync \
+    && install -m 0755 /tmp/desync /usr/local/bin/desync \
+    && rm -f /tmp/desync.tgz /tmp/desync
 # The Python the host service imports (starlette for the routes, cryptography
 # for idkit's grant and sealing, h11 for the session relay, websockets for the
 # relay connections: the join channel's viewer and each organization's
 # connector, pydantic for the graph database's Settings schemas every ledger
-# append imports), at exactly the dashboard image's pins: they are read from
-# deploy/requirements.txt, the one place those pins live.
+# append imports, raptorq for fleet_transfer's fountain-coded shared-folder
+# objects, tools/network/swarmkit/fountain.py), at exactly the dashboard
+# image's pins: they are read from deploy/requirements.txt, the one place
+# those pins live.
 COPY deploy/requirements.txt /tmp/dashboard-requirements.txt
-RUN grep -E '^(starlette|cryptography|h11|websockets|pydantic)==' /tmp/dashboard-requirements.txt > /tmp/hostsvc-requirements.txt \
- && test "$(wc -l < /tmp/hostsvc-requirements.txt)" -eq 5 \
+RUN grep -E '^(starlette|cryptography|h11|websockets|pydantic|raptorq)==' /tmp/dashboard-requirements.txt > /tmp/hostsvc-requirements.txt \
+ && test "$(wc -l < /tmp/hostsvc-requirements.txt)" -eq 6 \
  && pip3 install --no-cache-dir -r /tmp/hostsvc-requirements.txt \
  && rm -f /tmp/*-requirements.txt
 # The tools packages the host service imports: its own (tools/fleet), the
@@ -42,5 +58,10 @@ ENV PYTHONPATH=/app PYTHONUNBUFFERED=1
 # The build fails if the session app does not import and answer on this
 # Python (3.10): shared tools/ code must not need a newer one here.
 RUN python3 -m tools.fleet.hostsvc.smoke
+# And it fails if the folder tools do not load: raptorq (installed above at
+# deploy/requirements.txt's exact pin) imports, and desync answers at
+# folderkit's VERSION.
+RUN python3 -c "import importlib.metadata as m, raptorq; print('raptorq', m.version('raptorq'))" \
+ && python3 -c "from tools.network.folderkit.desync import desync_path, VERSION; print('desync', VERSION, desync_path())"
 ENTRYPOINT ["python3", "-m", "tools.fleet.hostsvc"]
 CMD ["serve"]

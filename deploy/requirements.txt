@@ -31,7 +31,8 @@ websockets==16.1
 # RaptorQ (RFC 6330) codec for swarmkit's fountain transfer of shared-folder
 # objects over fleet sync (tools/network/fleet_transfer.py). PyO3 bindings of
 # the Apache-2.0 cberner/raptorq crate. 2.0.2 is the version the 20-dashboard
-# test ran on a free-threaded base; agents/Dockerfile.platform still pins 2.0.0.
+# test ran on a free-threaded base; agents/Dockerfile.platform and the host
+# service image (tools/fleet/hostsvc/Dockerfile) install the same pin.
 raptorq==2.0.2
 pyyaml==6.0.3
 pydantic==2.13.4

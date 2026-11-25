@@ -65,7 +65,7 @@ except ImportError as exc:  # pragma: no cover
     raise ImportError(
         "swarmkit.fountain needs the 'raptorq' PyPI package "
         "(PyO3 bindings of the Apache-2.0 cberner/raptorq crate); "
-        "pin: raptorq==2.0.0"
+        "pin: raptorq==2.0.2"
     ) from exc
 
 FOUNTAIN_VERSION = 1
