@@ -463,6 +463,10 @@ def test_the_host_refuses_an_org_sync_pull_and_answers_a_fountain_ask(host, orga
         with pytest.raises(FleetSyncProtocolError, match="serves no sync pulls"):
             await scheduler._handle("t", pull, member, admitted_org=genesis,
                                     authorize=lambda pub: None)
+        blob = canonical_json({"v": 1, "op": "blob", "digests": []})
+        with pytest.raises(FleetSyncProtocolError, match="serves no sync pulls"):
+            await scheduler._handle("t", blob, member, admitted_org=genesis,
+                                    authorize=lambda pub: None)
         ask = canonical_json({"v": 1, "op": "fountain.ask", "query": {"folder": "f"}})
         return json.loads(await scheduler._handle("t", ask, member, admitted_org=genesis,
                                                   authorize=lambda pub: None))

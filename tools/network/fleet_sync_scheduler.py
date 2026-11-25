@@ -3441,6 +3441,14 @@ class FleetSyncScheduler:
             return await transfer_serve(
                 message, peer_pub=peer_pub, admitted_org=admitted_org,
             )
+        # Everything below is organization sync: attachment bodies ("blob")
+        # and row pulls. A host service serves neither; shared-folder objects
+        # (fountain.*, above) are all it holds for others.
+        if not getattr(self.config, "serves_org_pulls", True):
+            raise FleetSyncProtocolError(
+                "this machine serves no sync pulls (a host service: organization "
+                "sync never pulls from a host)"
+            )
         if op == "blob":
             if follow_admission or host_admission:
                 # A follow admission serves attachment METADATA only; blob
@@ -3452,11 +3460,6 @@ class FleetSyncScheduler:
             return self._blob_response(
                 message, peer_pub, telemetry_channel,
                 authorize=authorize, admitted_org=admitted_org,
-            )
-        if not getattr(self.config, "serves_org_pulls", True):
-            raise FleetSyncProtocolError(
-                "this machine serves no sync pulls (a host service: organization "
-                "sync never pulls from a host)"
             )
         (
             _requested_epoch, resume_trail, peer_digest, scope, bootstrap,
