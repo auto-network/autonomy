@@ -336,6 +336,9 @@ def routes(service, folders: HostFolders, callers: tuple, wrong_org: str) -> lis
                                                   request.scope.get(remote_api.SCOPE_KEY))
         if refused is not None:
             return refused
+        # graph://d8214670-eb6 Q10: "Accepted only in the organization's
+        # scope, from the host the grant names": a folder of another
+        # organization than the session's grant is refused.
         if record["grant"].get("org") != org:
             return JSONResponse({"error": wrong_org,
                                  "detail": "the folder is not of the session's organization"},
