@@ -10,6 +10,73 @@ G1 (`auto-57hav`, spec `graph://eb245082-b76` §10) adds the network-fabric
 rungs above that floor: the peer relay, the direct path, and the fallback
 chain that walks them — see "G1: the connectivity fallback chain" below.
 
+## The common network stack — binding contract
+
+Every node-to-node feature rides one network stack. This is the operator's
+standing direction ("I do not want 17 different ways for these nodes to
+connect to each other … all of it should be a common network stack that is
+resilient and smart enough to make direct connections when available or
+relay connections when needed", 2026-11-25) and the plan of record
+`graph://9642ab99-bae` ("RelayKit is the one primitive. It finds the best
+path (direct, else relay), authenticates by scope, and returns a
+connection. Everything above it is agnostic").
+
+**The rules.**
+
+1. Every feature that connects two nodes — a dashboard or a host service;
+   fleet, Settings and organization sync; shared-folder rows and RaptorQ
+   objects; the ledger catch-up; session control; member messages and the
+   remote API; the host's session relay — gets its peer connection from the
+   one relaykit primitive, `connect(peer, scope)`. No feature opens its own
+   socket, listener, relay pair kind, handshake or record layer.
+2. Direct versus relay, and any NAT traversal added later (hole punching
+   with the relay-observed external address, `graph://e107d89b-a01`
+   comments), is decided only inside `connect`. A new transport is added
+   beneath `connect`, never inside a feature, so every feature gains it at
+   once.
+3. One peer connection per (peer, scope); features multiplex over it
+   through the message session. Flow control belongs to the transport.
+4. A host service is a node like any other: it uses the same connector,
+   the same organization hello and the same capabilities a dashboard uses
+   for the same purpose. Its narrower authority comes from its ledger role
+   (Host), never from a separate transport or route.
+5. Capabilities are registered once (`fleet_stream_wire`) and each role
+   declares its set from that registry.
+
+**The layers, bottom to top.**
+
+| Layer | What it is | Components |
+|---|---|---|
+| Discovery | where a peer can be reached | registry announce/lookup (first contact), organization reachability rows, relay slot lists |
+| Transport | how bytes travel | the relay tunnel (`TunnelConnector`, `/t/{org}`, `frames.py` multiplexing); the direct WebSocket listener; future: punched UDP |
+| Path selection | which transport, now | `connect(peer, scope)`: candidate order, single-flight per (peer, scope), generation fencing |
+| Handshake per scope | who the peer is | personal fleet hello; organization hello with ledger membership; anonymous link hello |
+| Record layer | confidentiality and integrity | `channel.py` `ChannelCrypto` — the only AEAD record implementation |
+| Message session | many requests over one connection | `message_session` tagged requests and chunked replies |
+| Features | what is exchanged | the sync protocol, the `api` op (remote API, member messages, host calls), shared-folder `fountain.*` |
+
+**Allowed exceptions, each a different trust boundary.** The anonymous link
+viewer channel (no identity on the viewer side); join and enrollment (no
+identity exists yet, `ViewerChannel` over the join link); relay fan-out (a
+one-to-many delivery contract). Nothing else.
+
+**Where the code is today (2026-11-25), and what closes each gap.** Path
+selection still lives inside fleet sync (`fleet_sync_scheduler.open_peer_channel`,
+`_relay_fallback`, `fleet_peer_path.PeerPathController`), so only fleet sync
+can use a direct connection; session control, member messages, the remote
+API, the host connector and the microVM relay are relay-only until
+`connect` exists (T6, bead `auto-k7cc8`) and fleet sync consumes it (T7,
+`auto-2wipc`). `fleet_transfer` layers its own direct-then-relay policy on
+the scheduler's primitives and folds into `connect` with T7. Relay pulls
+and folder transfers open a pair per operation rather than reusing the
+(peer, scope) connection. A dashboard reaches its own connector two ways
+(`local_stream` for messages; `link_serving_supervisor.control` for relay
+pulls). The dormant G1 dialer (`dialer.dial_peer`, below) and the WebRTC/ICE
+code are not on any node-to-node path; each becomes a transport under
+`connect` or is deleted. The capstone and this document's upkeep are T9
+(`auto-4z42v`). A change to a transport updates its row in the
+connectivity signpost `graph://3c9844ac-a49` in the same commit.
+
 ## Architecture
 
 ```
