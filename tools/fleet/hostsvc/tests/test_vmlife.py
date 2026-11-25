@@ -1,4 +1,5 @@
 """Unit tests for the host service's VM lifecycle, against a fake host."""
+import http.client
 import json
 import os
 import subprocess
@@ -565,6 +566,76 @@ def test_a_refused_patch_leaves_no_staged_node_in_the_jail(host, tmp_path, answe
         fc.patch_drive("fcs-3", "slot", "/w-f-docs", dataset="d/clone", uid=1)
     assert os.path.join(jail, "w-f-docs") in fc.nodes        # it was staged...
     assert not os.path.exists(os.path.join(jail, "w-f-docs"))  # ...and removed
+
+
+def _jail_state(jail):
+    return {n: (os.lstat(os.path.join(jail, n)).st_ino, open(os.path.join(jail, n)).read())
+            for n in sorted(os.listdir(jail))}
+
+
+@pytest.mark.parametrize("answer", [(400, '{"fault_message":"bad"}'), ConnectionRefusedError("no socket"),
+                                    http.client.BadStatusLine("garbage")])
+def test_a_failed_swap_back_leaves_the_existing_node_in_place(host, tmp_path, answer):
+    fc = ApiFC(host, tmp_path, answer=answer)
+    jail = os.path.join(fc.jail_dir("fcs-3"), "root")
+    os.makedirs(jail)
+    with open(os.path.join(jail, "slot"), "w") as f:     # the node boot() made
+        f.write("boot's slot node")
+    open(os.path.join(jail, "vm.json"), "w").close()
+    before = _jail_state(jail)
+    host.datasets.add("data/fc/session/run/fcs-3/slot")
+    with pytest.raises(HostError) as e:
+        fc.patch_drive("fcs-3", "slot", "/slot", dataset="data/fc/session/run/fcs-3/slot", uid=30003)
+    assert e.value.code == "patch-drive-failed"
+    assert _jail_state(jail) == before                   # the same inode, nothing else left
+
+
+def test_a_successful_swap_back_leaves_only_the_new_node(host, tmp_path):
+    fc = ApiFC(host, tmp_path)
+    jail = os.path.join(fc.jail_dir("fcs-3"), "root")
+    os.makedirs(jail)
+    with open(os.path.join(jail, "slot"), "w") as f:
+        f.write("boot's slot node")
+    host.datasets.add("d/slot")
+    fc.patch_drive("fcs-3", "slot", "/slot", dataset="d/slot", uid=1)
+    assert sorted(os.listdir(jail)) == ["slot"] and open(os.path.join(jail, "slot")).read() == ""
+
+
+def test_a_malformed_reply_from_firecracker_leaves_no_staged_node(host, tmp_path):
+    """The real _api against a socket that answers garbage: http.client's
+    HTTPException is a failed PATCH like any other."""
+    import shutil
+    import socket
+    import tempfile
+    import threading
+    fc = FakeFC(host, tmp_path)
+    jail = os.path.join(fc.jail_dir("fcs-3"), "root")
+    os.makedirs(jail)
+    short = tempfile.mkdtemp(prefix="mv", dir="/tmp")    # AF_UNIX paths are short
+    sock_path = os.path.join(short, "api.sock")
+    fc.api_sock_path = lambda jail_id: sock_path
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_path)
+    srv.listen(1)
+
+    def serve():
+        conn, _ = srv.accept()
+        conn.recv(65536)
+        conn.sendall(b"not http at all\r\n\r\n")
+        conn.close()
+
+    t = threading.Thread(target=serve)
+    t.start()
+    host.datasets.add("d/clone")
+    try:
+        with pytest.raises(HostError) as e:
+            fc.patch_drive("fcs-3", "slot", "/w-f-docs", dataset="d/clone", uid=1)
+    finally:
+        t.join(5)
+        srv.close()
+        shutil.rmtree(short, ignore_errors=True)
+    assert e.value.code == "patch-drive-failed" and "BadStatusLine" in e.value.detail
+    assert os.listdir(jail) == []
 
 
 @pytest.mark.parametrize("path", ["w", "/", "/a/b", "/..", "/../x"])

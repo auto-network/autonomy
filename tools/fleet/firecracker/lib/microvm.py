@@ -268,8 +268,9 @@ class Host:
         """Point the running VM's drive *drive_id* at the zvol *dataset*: its
         device node is made in the jail as *path_on_host* (one name at the
         jail's root, as boot() makes them; an existing node of that name is
-        replaced), then PATCH /drives/{drive_id} over <jail>/root/api.sock;
-        when the PATCH fails, the node it made is removed.
+        replaced), then PATCH /drives/{drive_id} over <jail>/root/api.sock.
+        A failed PATCH (refused, unreachable, a malformed reply) leaves the
+        jail as it was: the staged node removed, a replaced node restored.
         The guest sees the new backing and capacity; the drive keeps the
         read-only flag and cache mode it booted with. Raises HostError."""
         name = path_on_host[1:] if path_on_host.startswith("/") else ""
@@ -278,28 +279,40 @@ class Host:
         self.run(self.host + ["udevadm", "settle"])
         major, minor = self._device(dataset)
         node = os.path.join(self.jail_dir(jail_id), "root", name)
+        # An existing node of that name is moved aside, not removed, so that
+        # a failed PATCH puts it back: the jail is left exactly as it was.
+        kept = os.path.join(self.jail_dir(jail_id), "root", f".{name}.patch-prev")
+        if os.path.lexists(kept):
+            os.unlink(kept)
+        had = os.path.lexists(node)
+        if had:
+            os.rename(node, kept)
         try:
-            os.unlink(node)
-        except FileNotFoundError:
-            pass
-        self._mknod(node, major, minor, uid)
-        try:
+            self._mknod(node, major, minor, uid)
             status, text = self._api(self.api_sock_path(jail_id), "PATCH", f"/drives/{drive_id}",
                                      {"drive_id": drive_id, "path_on_host": path_on_host})
-        except OSError as e:
-            self._unstage(node)
-            raise HostError("patch-drive-failed", f"{jail_id} api.sock: {e}") from e
+        except (OSError, http.client.HTTPException) as e:
+            self._restore(node, kept, had)
+            raise HostError("patch-drive-failed", f"{jail_id} api.sock: {e!r}") from e
+        except BaseException:
+            self._restore(node, kept, had)
+            raise
         if status != 204:
-            self._unstage(node)
+            self._restore(node, kept, had)
             raise HostError("patch-drive-failed", f"PATCH /drives/{drive_id} -> {status} {text.strip()[:400]}")
+        if had:
+            os.unlink(kept)
 
     @staticmethod
-    def _unstage(node):
-        """A refused PATCH leaves no node it staged in the jail."""
+    def _restore(node, kept, had):
+        """Undo a failed patch: the node it staged goes, and the node it
+        replaced, if any, returns under its own name."""
         try:
             os.unlink(node)
         except FileNotFoundError:
             pass
+        if had:
+            os.rename(kept, node)
 
     def halt(self, spec: Spec):
         """Stop the VM and remove its tap, jail and cgroup; its disks are the
