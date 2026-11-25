@@ -135,7 +135,9 @@ class FirecrackerWriterCopies:
             # (which the guest may have mounted) is never PATCHed again.
             self._patch(rec, node, clone)
         self._request(session, "slot.mount", {
-            "device": vmlife.guest_device(3 + len(rec.get("folders", []))),
+            # The guest agent mounts the device path as given (fc-guest-agent
+            # _device): the slot is the drive after the folders' (vmlife).
+            "device": "/dev/" + vmlife.guest_device(3 + len(rec.get("folders", []))),
             "path": f["working_path"], "commit_dir": commit_path(f["working_path"])})
         return f["working_path"]
 
