@@ -2762,7 +2762,9 @@ class FleetSyncScheduler:
         if self._org_only:
             if (config.machine_key is not None or config.roster_entries is not None
                     or config.peer_addresses is not None
-                    or config.personal_db_path is not None):
+                    or config.personal_db_path is not None
+                    or config.roster_machine_pub is not None
+                    or config.delegation_cert is not None or config.require_delegation):
                 raise ValueError("an org-only fleet sync config names no personal identity")
             if config.scope_writer_key is None or config.direct_listener:
                 raise ValueError("an org-only fleet sync config sets scope_writer_key "

@@ -372,6 +372,8 @@ def test_an_org_only_config_names_no_personal_identity():
     FleetSyncScheduler(FleetSyncRuntimeConfig(scope_writer_key=writer, direct_listener=False))
     for bad in ({"machine_key": KeyPair.generate()}, {"roster_entries": lambda: ()},
                 {"peer_addresses": lambda: {}}, {"personal_db_path": Path("/x.db")},
+                {"roster_machine_pub": "ab" * 32}, {"delegation_cert": object()},
+                {"require_delegation": True},
                 {"scope_writer_key": None}, {"direct_listener": True}):
         kwargs = {"scope_writer_key": writer, "direct_listener": False, **bad}
         with pytest.raises(ValueError):
