@@ -172,7 +172,8 @@ def set_settings_materialization_hook(hook: Callable[..., object] | None) -> Non
 
     The hook is a wake hint, never synchronization authority.  It receives at
     most 256 payload-free Settings addresses and a ``gap`` flag after a delta
-    transaction commits or a bootstrap sweep completes.  Hook failure can never
+    transaction commits; a ``gap`` alone after a bootstrap sweep's rows commit
+    and after a drain lands rows that were parked on arrival.  Hook failure can never
     fail or roll back Fleet synchronization.
     """
     global _settings_materialization_hook
@@ -5810,6 +5811,13 @@ class FleetSyncScheduler:
                         # > F half still owes, and the frontier stays
                         # unadvertised until it is durably applied.
                         await asyncio.to_thread(store.record_sweep_delivered)
+                        # The swept rows are committed. They arrive as pages,
+                        # not as transactions, so no per-row hint named them:
+                        # one gap hint asks every consumer to re-resolve.
+                        # Without it a first-time reader's consumers learned
+                        # of nothing until their own slow sweep (a host's
+                        # folder service waited 600 s, SJC-3 2026-11-25).
+                        _emit_settings_materialized(gap=True)
                         continue
                     if kind == SWEEP_BEGIN_KIND:
                         # The serving store's frontier, once, before any page.
@@ -5977,6 +5985,9 @@ class FleetSyncScheduler:
                         "fleet sync scope %r: %d parked signed row(s) landed on "
                         "re-judgement (genesis or signer authority arrived)", scope, cleared,
                     )
+                    # Rows that landed here were parked when they arrived, so
+                    # the apply that received them named nothing.
+                    _emit_settings_materialized(gap=True)
             except Exception:
                 logger.warning(
                     "fleet signature drain failed", exc_info=True
@@ -5991,6 +6002,8 @@ class FleetSyncScheduler:
                         "fleet sync scope %r: quarantine drain landed %d row(s), "
                         "%d still held", scope, cleared, retried,
                     )
+                if cleared:
+                    _emit_settings_materialized(gap=True)
             except Exception:
                 logger.warning(
                     "fleet quarantine drain failed", exc_info=True
