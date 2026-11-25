@@ -49,6 +49,7 @@ class GuestCopy:
         self.calls: list[str] = []
         self.unmounts = True
         self.is_dirty = False
+        self.place_failures = 0
 
     @property
     def current(self) -> Path:
@@ -92,6 +93,9 @@ class GuestCopy:
         return True
 
     def place_base(self, org, folder_id, session, indexes, base, generation):
+        if self.place_failures:
+            self.place_failures -= 1
+            raise WriterCopyError("files.put base.bundle: guest-unreachable")
         cand.place_base(self.commit, indexes, base, generation)
 
     def take(self, org, folder_id, session, dest):
@@ -215,9 +219,8 @@ def test_a_repeated_grant_answers_with_the_existing_copys_base_not_the_named_hea
     h = host
     call(h, "grant", {"head": h["manifest"]})
     h["folders"]._holdings.clear()                    # a host-service restart
-    h["copy"].base_prop = "c" * 64                    # the clone's recorded base
-    out = call(h, "grant", {"head": h["manifest"]})
-    assert out["base"] == "c" * 64
+    out = call(h, "grant", {"head": "f" * 64})        # the dashboard names another head
+    assert out["base"] == h["manifest"]               # the clone's recorded base
     assert h["copy"].calls == [f"create {h['volumes'].snapshots[0]}", "create None"]
     assert len(h["volumes"].snapshots) == 1           # no second clone or snapshot
 
@@ -360,6 +363,43 @@ def test_abandon_after_prepare_deletes_the_candidate(host):
     call(h, "abandon", {"commit_id": prepared["commit_id"]})
     assert list((h["fdir"].root / "commits").iterdir()) == []
     assert refused(h, "process", {"commit_id": prepared["commit_id"]}).code == "unknown_commit"
+
+
+def test_a_grant_whose_base_was_not_placed_places_it_when_retried(host):
+    h = host
+    h["copy"].place_failures = 1
+    with pytest.raises(WriterCopyError):
+        call(h, "grant", {"head": h["manifest"]})
+    assert h["copy"].guest.exists() and not (h["copy"].commit / cand.BASE_NAME).exists()
+    out = call(h, "grant", {"head": h["manifest"]})          # the existing-copy branch
+    assert out["base"] == h["manifest"]
+    assert json.loads((h["copy"].commit / cand.BASE_NAME).read_text()) == {
+        "manifest": h["manifest"], "generation": 1}
+    store = folderkit.IndexStore(h["copy"].tmp / "check")
+    assert store.import_bundle(h["copy"].commit / cand.BUNDLE_NAME) == h["manifest"]
+
+
+def test_a_lost_published_then_release_keeps_the_adopted_delta(host):
+    h = host
+    _g, _prepared, processed = commit_through(h)
+    adopted = h["fdir"].delta(h["manifest"], processed["manifest_sha256"])
+    # The dashboard wrote the head row; its published call never arrived.
+    assert call(h, "release", {"discard_uncommitted": True}) == {}
+    assert adopted.is_file()                                 # T8: only abandon deletes it
+
+
+def test_a_lost_published_then_begin_keeps_the_adopted_delta(host):
+    h = host
+    _g, prepared, processed = commit_through(h)
+    adopted = h["fdir"].delta(h["manifest"], processed["manifest_sha256"])
+    # The head row the dashboard wrote reached this host; published did not.
+    h["heads"][(ORG, FID)] = {"generation": 2, "manifest_sha256": processed["manifest_sha256"]}
+    call(h, "begin")
+    assert adopted.is_file()
+    assert list((h["fdir"].root / "commits").iterdir()) == []   # candidate and work delta gone
+    # abandon of that commit after begin dropped it does not delete it either.
+    call(h, "abandon", {"commit_id": prepared["commit_id"]})
+    assert adopted.is_file()
 
 
 # ---- release ---------------------------------------------------------------------

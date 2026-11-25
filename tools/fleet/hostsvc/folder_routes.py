@@ -151,6 +151,12 @@ class HostFolders:
         if exists:
             working = await asyncio.to_thread(self.writers.create, org, folder_id, session,
                                               None, base, 0)
+            # A grant answers only with the base placed (C1): an earlier
+            # grant may have made the copy and failed to place it.
+            head_row = service.read_head(org, folder_id)
+            await asyncio.to_thread(self.writers.place_base, org, folder_id, session,
+                                    self._fdir(org, folder_id).indexes(), base,
+                                    int(head_row["generation"]) if head_row else 0)
         else:
             try:
                 async with service.at_head(org, folder_id, timeout=0) as (local, head_row):
@@ -277,7 +283,7 @@ class HostFolders:
         holding = self._holdings.get((session, org, folder_id))
         commit = holding.commit if holding is not None else None
         if commit is not None and commit.commit_id == body.get("commit_id"):
-            self._drop(holding, org, folder_id)
+            self._drop(holding, org, folder_id, adopted=True)
         return {}
 
     async def release(self, session: str, org: str, folder_id: str, body: dict) -> dict:
@@ -301,14 +307,16 @@ class HostFolders:
             logger.warning("hostsvc: %s's writer's copy of %s/%s stays attached until its VM "
                            "stops: the guest did not unmount it (T3)", session, org, folder_id)
 
-    def _drop(self, holding: Holding, org: str, folder_id: str) -> None:
-        """The commit's candidate and delta go; an adopted delta whose head
-        row was never written too (C7). A committed one stays: it is the
-        head's."""
+    def _drop(self, holding: Holding, org: str, folder_id: str, *, adopted: bool = False) -> None:
+        """The commit's candidate and working delta go. The adopted delta
+        goes only with *adopted*, which abandon alone passes (C7, T8): the
+        head row may have been written with only a lost ``published`` call
+        to say so, and this host may be its only holder; otherwise the folder
+        service's own _retain removes it once a different head is applied."""
         commit = holding.commit
         if commit is None or commit.state in ("committed", "dropped"):
             return
-        if commit.state == "processed":
+        if commit.state == "processed" and adopted:
             self._fdir(org, folder_id).delta(commit.base, commit.manifest).unlink(missing_ok=True)
         commit.state = "dropped"
         commit.delta_path.unlink(missing_ok=True)
