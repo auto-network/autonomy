@@ -180,24 +180,36 @@ def _worktree_for_tree(session: str, tree: str) -> str | None:
     return hits[0] if len(hits) == 1 else None
 
 
-def _vm_worktree_for_tree(host: str, session: str, tree: str) -> str | None:
-    """A microVM session's repository holding *tree*: its host's POST
-    /api/worktrees/{session}/locate-tree (auto-zh47m: the guest's
-    git.locate_tree over the session's clones), called on the dashboard's
-    loop from the planner's worker thread (tmux_send.run_on_loop). None
-    unless the host names exactly one."""
+def _vm_locate_tree(host: str, session: str, tree: str,
+                    parent: str | None = None) -> dict | None:
+    """A microVM session's host answering which of its clones holds *tree*
+    and that tree's change against *parent* (POST
+    /api/worktrees/{session}/locate-tree, auto-zh47m: the guest's
+    git.locate_tree, ``{repo, tree, files, patch}`` in
+    workspace_manager.sign_request_diff's shape), called on the dashboard's
+    loop from a worker thread (tmux_send.run_on_loop); None unless the host
+    names exactly one."""
     from tools.dashboard import remote_api, tmux_send
+
+    body = {"tree": tree}
+    if parent:
+        body["parent"] = parent
 
     async def locate():
         return await remote_api.call_json(
             await remote_api.host_target(host, session), "POST",
-            f"/api/worktrees/{session}/locate-tree", {"tree": tree},
-            timeout=LOCATE_TREE_TIMEOUT_S)
+            f"/api/worktrees/{session}/locate-tree", body, timeout=LOCATE_TREE_TIMEOUT_S)
 
     status, data, _record = tmux_send.run_on_loop(locate(), None)
-    if status != 200 or not isinstance(data, dict):
+    if status != 200 or not isinstance(data, dict) or not data.get("repo"):
         return None
-    return data.get("repo") or None
+    return data
+
+
+def _vm_worktree_for_tree(host: str, session: str, tree: str) -> str | None:
+    """A microVM session's repository holding *tree* (:func:`_vm_locate_tree`)."""
+    located = _vm_locate_tree(host, session, tree)
+    return located["repo"] if located else None
 
 
 def _session_org(session: str) -> str | None:
@@ -367,7 +379,17 @@ def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
 
 
 def _diff(session: str, repo: str, parent: str | None, tree: str) -> dict:
+    """The commit's change for the review: from the session's worktree here,
+    or, for a microVM session, from its host's locate-tree answer (the
+    guest's clone; the same ``{files, patch}``)."""
     from agents import workspace_manager
+    from tools.dashboard import tmux_route
+    host = tmux_route.runtime_host(session)
+    if host is not None:
+        located = _vm_locate_tree(host, session, tree, parent)
+        if located is None or located["repo"] != repo:
+            raise LookupError(f"{session}'s host does not hold {tree} in {repo}")
+        return {"files": located["files"], "patch": located["patch"]}
     return workspace_manager.sign_request_diff(session, repo, parent, tree)
 
 

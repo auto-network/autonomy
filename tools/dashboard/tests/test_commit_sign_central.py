@@ -480,3 +480,35 @@ def test_a_container_sessions_tree_is_still_found_in_its_worktrees(monkeypatch, 
         AssertionError("a container session's host is never asked")))
     monkeypatch.setattr(wm, "WORKTREES_DIR", tmp_path)
     assert csc._worktree_for_tree("auto-c-1", "a" * 40) is None
+
+
+def test_a_vm_sessions_review_diff_comes_from_its_hosts_answer(monkeypatch):
+    """The desk's diff for a microVM session (CommitSignDesk.diff -> _diff)
+    is the host's locate-tree answer for the commit's tree and parent, the
+    same {files, patch}; no worktree of this dashboard is read."""
+    import asyncio
+
+    from agents import workspace_manager
+    from tools.dashboard import commit_sign_central as csc, remote_api, tmux_route, tmux_send
+
+    calls = []
+    monkeypatch.setattr(tmux_route, "runtime_host", lambda session: "c3" * 32)
+
+    async def host_target(host, session):
+        return ("org", {"org": "autonomy", "persona_pub": "d3" * 32, "machine_pub": host})
+
+    async def call_json(target, method, path, body=None, *, query="", timeout=0):
+        calls.append((path, body))
+        return 200, {"repo": "enterprise", "tree": body["tree"],
+                     "files": [{"path": "a.txt", "status": "M"}], "patch": "diff --git a/a.txt"}, {}
+
+    monkeypatch.setattr(remote_api, "host_target", host_target)
+    monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(tmux_send, "run_on_loop", lambda coro, timeout: asyncio.run(coro))
+    monkeypatch.setattr(workspace_manager, "sign_request_diff", lambda *a: (_ for _ in ()).throw(
+        AssertionError("no local worktree is read for a VM session")))
+    assert csc._diff("auto-vm-1", "enterprise", "p" * 40, "t" * 40) == {
+        "files": [{"path": "a.txt", "status": "M"}], "patch": "diff --git a/a.txt"}
+    assert calls == [("/api/worktrees/auto-vm-1/locate-tree", {"tree": "t" * 40, "parent": "p" * 40})]
+    with pytest.raises(LookupError):
+        csc._diff("auto-vm-1", "another-repo", "p" * 40, "t" * 40)
