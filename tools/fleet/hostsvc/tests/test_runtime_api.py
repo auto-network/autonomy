@@ -1519,12 +1519,12 @@ def vm_rows(through_host, monkeypatch):
     mw, app, source, mount, _calls = through_host
     lists = []
 
-    async def call_json(target, method, path, body=None, *, query="", timeout=None):
+    async def read(target, method, path, *, what, body=None, headers=None):
         lists.append((target, method, path))
         status, data = await asyncio.to_thread(_call, app, method, path)
-        return status, data, {"ok": True}
+        return status, json.dumps(data).encode()
 
-    monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(mw, "_read", read)
     monkeypatch.setattr(fleet_machines, "host_target", lambda org, host: ("org", host))
     monkeypatch.setattr(mw, "_hosts", lambda session_filter=None: {(HOST, "autonomy"): [SESSION]})
     monkeypatch.setattr(mw, "_target", lambda clone: ("master", _g(clone, "rev-parse", "master")))
@@ -1601,12 +1601,12 @@ def test_the_worktrees_list_shows_a_vm_sessions_clone_from_one_host_call(through
     mw, app, source, mount, _calls = through_host
     lists = []
 
-    async def call_json(target, method, path, body=None, *, query="", timeout=None):
+    async def read(target, method, path, *, what, body=None, headers=None):
         lists.append((target, method, path))
         status, data = await asyncio.to_thread(_call, app, method, path)
-        return status, data, {"ok": True}
+        return status, json.dumps(data).encode()
 
-    monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(mw, "_read", read)
     monkeypatch.setattr(fleet_machines, "host_target", lambda org, host: ("org", host))
     monkeypatch.setattr(mw, "_hosts", lambda session_filter=None: {(HOST, "autonomy"): [SESSION]})
     monkeypatch.setattr(mw, "_target", lambda clone: ("master", _g(clone, "rev-parse", "master")))

@@ -6067,14 +6067,14 @@ def test_a_vm_sessions_rows_join_the_sweep_and_survive_a_one_session_refresh(mon
 
     async def vm_rows(session_filter=None):
         asked.append(session_filter)
-        return [vm] if session_filter is None or session_filter("auto-vm") else []
+        return [("h", "o", [vm] if session_filter is None or session_filter("auto-vm") else [])]
 
     async def fake_fetch(row, all_rows, *, watch_mode="silent"):
         fetched.append(row.session_name)
         return {"state": "ready", "implementation": "autonomy/github", "reason": None,
                 "review": None, "watch": {"mode": watch_mode}}
 
-    monkeypatch.setattr(microvm_worktrees, "rows", vm_rows)
+    monkeypatch.setattr(microvm_worktrees, "host_rows", vm_rows)
     monkeypatch.setattr(wm_module, "_fetch_source_control", fake_fetch)
     monkeypatch.setattr(wm_module, "scan_all_worktrees",
                         lambda session_filter=None, **kw: [local] if session_filter is None
@@ -6087,3 +6087,24 @@ def test_a_vm_sessions_rows_join_the_sweep_and_survive_a_one_session_refresh(mon
     assert {r.session_name for r in monitor.get_all()} == {"auto-local", "auto-vm"}
     asyncio.run(monitor.refresh_local_one("auto-vm", "autonomy"))
     assert {r.session_name for r in monitor.get_all()} == {"auto-local", "auto-vm"}
+
+
+
+def test_a_vm_host_that_does_not_answer_leaves_every_other_row_publishing(monkeypatch):
+    """Validator on auto-smc8m: one VM host failing leaves out its own rows
+    this sweep; the container rows and another host's VM rows publish, so
+    containers behave as before VM rows existed."""
+    from tools.dashboard import microvm_worktrees
+    from tools.dashboard import worktree_monitor as wm_module
+
+    local, vm = _row(session="auto-local"), _row(session="auto-vm-ok")
+
+    async def host_rows(session_filter=None):
+        return [("f3" * 32, "o", microvm_worktrees.VmWorktreeError("down", 502)),
+                ("f4" * 32, "o", [vm])]
+
+    monkeypatch.setattr(microvm_worktrees, "host_rows", host_rows)
+    monkeypatch.setattr(wm_module, "scan_all_worktrees", lambda **kw: [local])
+    monitor = wm_module.WorktreeMonitor()
+    asyncio.run(monitor.refresh())
+    assert {r.session_name for r in monitor.get_all()} == {"auto-local", "auto-vm-ok"}

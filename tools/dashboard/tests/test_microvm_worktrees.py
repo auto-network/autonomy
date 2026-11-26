@@ -198,14 +198,50 @@ def test_a_vm_rows_host_call_never_runs_under_the_monitors_lock(monkeypatch):
 
     held = []
 
-    async def rows(session_filter=None):
+    async def host_rows(session_filter=None):
         held.append(monitor._lock.locked())
         return []
 
-    monkeypatch.setattr(mw, "rows", rows)
+    monkeypatch.setattr(mw, "host_rows", host_rows)
     monkeypatch.setattr(wm_module, "scan_all_worktrees", lambda **kw: [])
     monitor = wm_module.WorktreeMonitor()
     asyncio.run(monitor.refresh())
     asyncio.run(monitor.refresh_one("auto-x", "autonomy"))
     asyncio.run(monitor.refresh_local_one("auto-x", "autonomy"))
     assert held == [False, False, False]
+
+
+
+def test_a_hosts_clone_list_is_bounded_in_size_and_time(monkeypatch):
+    """Validator on auto-smc8m: the list read is bounded as every other host
+    answer is (OUTPUT_MAX_BYTES, TRANSFER_TIMEOUT_S); a host past it raises
+    for itself, and rows() raises with it."""
+    from tools.dashboard import fleet_machines, remote_api
+    from tools.fleet.hostsvc import runtime_api
+
+    monkeypatch.setattr(runtime_api, "OUTPUT_MAX_BYTES", 10)
+    monkeypatch.setattr(mw, "_hosts", lambda session_filter=None: {("f3" * 32, "o"): [SESSION]})
+    monkeypatch.setattr(fleet_machines, "host_target", lambda org, host: ("org", host))
+    seen = {}
+
+    class Pieces:
+        def __aiter__(self):
+            async def gen():
+                for _ in range(5):
+                    yield b"[0,0,0,0]", False
+            return gen()
+
+        async def cancel(self):
+            seen["cancelled"] = True
+
+    async def call(target, method, path, *, body=None, headers=None, timeout=None, **kw):
+        seen["timeout"], seen["path"] = timeout, path
+        return {"ok": True, "result": {"status": 200}}, Pieces()
+
+    monkeypatch.setattr(remote_api, "call", call)
+    ((host, _org, result),) = asyncio.run(mw.host_rows())
+    assert isinstance(result, mw.VmWorktreeError) and "more than 10 bytes" in str(result)
+    assert (seen["path"], seen["timeout"], seen["cancelled"]) == (
+        "/api/worktrees", mw.TRANSFER_TIMEOUT_S, True)
+    with pytest.raises(mw.VmWorktreeError):
+        asyncio.run(mw.rows())

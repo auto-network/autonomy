@@ -460,10 +460,19 @@ async def _vm_rows(session_filter: Callable[[str], bool] | None = None) -> list[
     """The worktree rows of this dashboard's microVM sessions (their clones
     are in their guests, read through their hosts: microvm_worktrees, E2.3).
     Read before the monitor's lock is taken: a host call never runs under it
-    (security review)."""
+    (security review). A host that does not answer contributes no rows this
+    sweep, logged: every container row and every other host's rows still
+    publish, so containers behave as they did before VM rows existed."""
     from tools.dashboard import microvm_worktrees
 
-    return await microvm_worktrees.rows(session_filter)
+    out = []
+    for host, _org, result in await microvm_worktrees.host_rows(session_filter):
+        if isinstance(result, BaseException):
+            logger.warning("worktree_monitor: %s's microVM rows unavailable: %s",
+                           host[:12], result)
+            continue
+        out += result
+    return out
 
 
 def review_title(session_name: str, repo_name: str, repo_slug: str, review_id: int | str,

@@ -18,6 +18,7 @@ dashboard reads it through the host the session runs on:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import subprocess
 import tempfile
@@ -125,56 +126,80 @@ def _hosts(session_filter=None) -> dict[tuple, list[str]]:
     return out
 
 
-async def rows(session_filter=None) -> list:
-    """One WorktreeState per writable clone of this dashboard's live microVM
-    sessions (those *session_filter* accepts), one host call per host and
-    organization: the host's GET /api/worktrees answers only for the calling
-    organization's sessions, so a call per (host, organization) is the least
-    that covers every session. A host that does not answer raises."""
-    from tools.dashboard import fleet_machines, remote_api
+async def host_rows(session_filter=None) -> list[tuple[str, object, list | Exception]]:
+    """``[(host, org, rows or the exception it raised)]``: one WorktreeState
+    per writable clone of this dashboard's live microVM sessions (those
+    *session_filter* accepts), one host call per host and organization: the
+    host's GET /api/worktrees answers only for the calling organization's
+    sessions, so a call per (host, organization) is the least that covers
+    every session. Each answer is bounded as :func:`_read` bounds one."""
+    from tools.dashboard import fleet_machines
 
     groups = await asyncio.to_thread(_hosts, session_filter)
 
     async def one(host: str, org, names: list[str]) -> list:
         target = await asyncio.to_thread(fleet_machines.host_target, org, host)
-        status, data, record = await remote_api.call_json(target, "GET", "/api/worktrees")
-        if status != 200 or not isinstance(data, list):
-            raise VmWorktreeError(f"{host[:12]} did not list its clones: "
-                                  f"{record.get('refusal') if status is None else status}", 502)
+        status, raw = await _read(target, "GET", "/api/worktrees", what=host[:12])
+        try:
+            data = json.loads(raw) if status == 200 else None
+        except ValueError:
+            data = None
+        if not isinstance(data, list):
+            raise VmWorktreeError(f"{host[:12]} did not list its clones: {status}", 502)
         wanted = set(names)
         items = [i for i in data if isinstance(i, dict) and i.get("session") in wanted
                  and isinstance(i.get("repo"), str)]
         return await asyncio.to_thread(lambda: [_row(i) for i in items])
 
-    found = await asyncio.gather(*(one(host, org, names)
-                                   for (host, org), names in groups.items()))
-    return [row for group in found for row in group]
+    keys = list(groups)
+    found = await asyncio.gather(*(one(host, org, groups[(host, org)]) for host, org in keys),
+                                 return_exceptions=True)
+    return [(host, org, result) for (host, org), result in zip(keys, found)]
 
 
-async def _host_call(session: str, host: str, method: str, path: str, *, body=None,
-                     headers=None):
-    """``(status, bytes)`` of *path* on the session's host: at most the
-    host's OUTPUT_MAX_BYTES, within TRANSFER_TIMEOUT_S (security review: as
+async def rows(session_filter=None) -> list:
+    """Every VM clone's row (:func:`host_rows`); a host that does not answer
+    raises."""
+    out = []
+    for _host, _org, result in await host_rows(session_filter):
+        if isinstance(result, BaseException):
+            raise result
+        out += result
+    return out
+
+
+async def _read(target, method: str, path: str, *, what: str, body=None, headers=None):
+    """``(status, bytes)`` of *path* at *target*: at most the host's
+    OUTPUT_MAX_BYTES, within TRANSFER_TIMEOUT_S (security review: as
     commit_sign_central._vm_tree_bundle reads one)."""
     from tools.dashboard import remote_api
     from tools.fleet.hostsvc.runtime_api import OUTPUT_MAX_BYTES
 
-    target = await remote_api.host_target(host, session)
     record, pieces = await remote_api.call(target, method, path, body=body, headers=headers,
                                            timeout=TRANSFER_TIMEOUT_S)
     if not record.get("ok") or pieces is None:
         if pieces is not None:
             await pieces.cancel()
-        raise VmWorktreeError(f"{session}'s host did not answer: "
+        raise VmWorktreeError(f"{what}'s host did not answer: "
                               f"{record.get('refusal') or 'no reply'}", 502)
     data = bytearray()
     async for piece, _end in pieces:
         data += piece
         if len(data) > OUTPUT_MAX_BYTES:
             await pieces.cancel()
-            raise VmWorktreeError(f"{session}'s host answered more than {OUTPUT_MAX_BYTES} "
+            raise VmWorktreeError(f"{what}'s host answered more than {OUTPUT_MAX_BYTES} "
                                   "bytes", 502)
     return int((record.get("result") or {}).get("status") or 502), bytes(data)
+
+
+async def _host_call(session: str, host: str, method: str, path: str, *, body=None,
+                     headers=None):
+    """``(status, bytes)`` of *path* on the session's host, bounded
+    (:func:`_read`)."""
+    from tools.dashboard import remote_api
+
+    return await _read(await remote_api.host_target(host, session), method, path,
+                       what=session, body=body, headers=headers)
 
 
 def _git(cwd: Path, *args: str, timeout: int = 120) -> str:
