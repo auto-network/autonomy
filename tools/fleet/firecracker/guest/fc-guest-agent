@@ -405,6 +405,10 @@ class Agent:
             _secrets.token_bytes(32), SEAL_PURPOSE)
         self.control = None                  # the current control Conn
         self.control_lock = threading.Lock()
+        #: Each transcript file's inode when a follow last read it, per path,
+        #: across streams: a file replaced while no stream was open (the
+        #: dashboard disconnected) is followed from 0 on the next (auto-mz8k8).
+        self.transcript_inodes = {}
         self.seq = 0
         self.seq_lock = threading.Lock()
         # The latest of each REPLAYED event, sent again after the hello on a
@@ -1031,10 +1035,10 @@ class Agent:
         offsets = {}
         for rel, off in start.items():
             offsets[_safe_rel(rel)] = off
-        #: Each file's inode when last read: a file replaced under its name
-        #: (or truncated below the offset) is followed from 0 again, which
-        #: the dashboard takes as the file starting over (auto-mz8k8).
-        inodes = {}
+        # A file replaced under its name (a new inode since any follow read
+        # it) or truncated below the offset is followed from 0 again, which
+        # the dashboard takes as the file starting over (auto-mz8k8).
+        inodes = self.transcript_inodes
         harness = launch_harness()
         named = TRANSCRIPT_ROOTS[harness]
         layout = TRANSCRIPT_LAYOUTS[harness]
@@ -1057,6 +1061,10 @@ class Agent:
                     st = os.fstat(fd)
                     size = st.st_size
                     if inodes.get(rel, st.st_ino) != st.st_ino or size < off:
+                        if off and not size:
+                            # Started over empty: an empty record at 0 says so.
+                            conn.send({"file": rel, "offset": 0, "data_b64": ""})
+                            sent = True
                         off = 0                    # replaced or truncated: from 0 again
                     inodes[rel] = st.st_ino
                     while off < size and not gone.is_set():

@@ -186,7 +186,6 @@ async def follow_once(name: str, host: str, root: Path, connected=None, *,
     from tools.dashboard import remote_api
 
     lengths = await asyncio.to_thread(local_lengths, root)
-    held = sum(lengths.values())
     record, pieces = await remote_api.call(
         await remote_api.host_target(host, name), "GET", f"/api/session/{name}/transcript",
         query=urlencode({"from": json.dumps(lengths, sort_keys=True)}),
@@ -207,9 +206,14 @@ async def follow_once(name: str, host: str, root: Path, connected=None, *,
     try:
         async for chunk, _end in pieces:
             for rec in _records(sse, chunk):
-                room = None if limit is None else limit - held
-                held += await asyncio.to_thread(write_record, root, rec, harness=harness,
+                rel = rec.get("file")
+                if rec.get("offset") == 0 and rel in lengths:
+                    lengths[rel] = 0               # the file starts over (auto-mz8k8)
+                room = None if limit is None else limit - sum(lengths.values())
+                wrote = await asyncio.to_thread(write_record, root, rec, harness=harness,
                                                 room=room)
+                if wrote:
+                    lengths[rel] = lengths.get(rel, 0) + wrote
     except Gap as exc:
         return f"gap: {exc}"
     except Malformed as exc:

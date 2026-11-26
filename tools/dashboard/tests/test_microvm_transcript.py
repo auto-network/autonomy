@@ -626,3 +626,17 @@ def test_a_record_at_offset_zero_over_a_longer_copy_starts_the_file_over(root):
     with pytest.raises(mt.Malformed):
         mt.write_record(root, record(2, b"xx"))
     assert _local(root) == {FILE: b"new\n"}
+
+
+def test_a_file_starting_over_counts_only_its_new_length_against_the_limit(root, monkeypatch):
+    """auto-mz8k8: under a size limit, a file that starts over (a record at
+    offset 0 over a longer copy) counts only its new bytes, not its old ones
+    as well: 8 bytes held, a 10-byte limit, and a 6-byte restart fits."""
+    assert mt.write_record(root, {"file": FILE, "offset": 0,
+                                  "data_b64": base64.b64encode(b"12345678").decode()}) == 8
+    guest = Guest(monkeypatch, {})
+    guest.inject = [{"file": FILE, "offset": 0, "data_b64": base64.b64encode(b"abcdef").decode()}]
+    guest.drop_after = 0
+    why = asyncio.run(mt.follow_once(VM, HOST, root, limit=10))
+    assert not why.startswith("too"), why
+    assert _local(root) == {FILE: b"abcdef"}

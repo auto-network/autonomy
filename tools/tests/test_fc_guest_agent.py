@@ -491,6 +491,37 @@ def test_transcript_follow_restarts_a_replaced_file_from_zero(guest):
     s.close()
 
 
+def test_a_file_replaced_while_no_stream_was_open_is_followed_from_zero(guest):
+    """auto-mz8k8: the agent remembers each file's inode across streams, so
+    a file replaced while the dashboard was disconnected is followed from 0
+    when it reconnects at the old length, not just the suffix past it."""
+    a = guest.transcripts / "-workspace-repo" / "a.jsonl"
+    a.parent.mkdir()
+    a.write_bytes(b"x" * 50)
+    s, _start = guest.stream("transcript.follow", {"from": {}})
+    assert _collect(s, 50)[0]["-workspace-repo/a.jsonl"] == b"x" * 50
+    s.close()                                         # the dashboard disconnects
+    tmp = a.with_name(".a.jsonl.tmp")
+    tmp.write_bytes(b"y" * 80)
+    os.replace(tmp, a)
+    s, _start = guest.stream("transcript.follow", {"from": {"-workspace-repo/a.jsonl": 50}})
+    assert _record(s) == ("-workspace-repo/a.jsonl", 0, b"y" * 80)
+    s.close()
+
+
+def test_a_file_reset_to_empty_is_sent_as_an_empty_record_at_zero(guest):
+    """auto-mz8k8: a held file truncated to nothing has no bytes to send from
+    0, so an empty record at offset 0 tells the dashboard it started over."""
+    a = guest.transcripts / "-workspace-repo" / "a.jsonl"
+    a.parent.mkdir()
+    a.write_bytes(b"a" * 100)
+    s, _start = guest.stream("transcript.follow", {"from": {}})
+    assert _collect(s, 100)[0]["-workspace-repo/a.jsonl"] == b"a" * 100
+    a.write_bytes(b"")
+    assert _record(s) == ("-workspace-repo/a.jsonl", 0, b"")
+    s.close()
+
+
 def test_the_accept_loop_waits_rather_than_spins_when_out_of_descriptors(monkeypatch):
     """auto-mz8k8: when accept() fails for want of a descriptor (EMFILE), the
     pending connection stays queued and accept() fails again at once; the
