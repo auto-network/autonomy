@@ -284,7 +284,7 @@ def connect_host(port, timeout=None):
     return s
 
 
-#: After accept() fails for want of a file descriptor (EMFILE, ENFILE), the
+#: After accept() fails for want of a file descriptor (EMFILE), the
 #: connection stays queued and accept() fails again at once: the loop waits
 #: this long before retrying instead of spinning a CPU until one frees.
 ACCEPT_BACKOFF_S = 0.1
@@ -295,7 +295,7 @@ def serve(sock, handler):
         try:
             conn, _ = sock.accept()
         except OSError as e:
-            if e.errno in (errno.EMFILE, errno.ENFILE):
+            if e.errno == errno.EMFILE:
                 time.sleep(ACCEPT_BACKOFF_S)
             continue
         threading.Thread(target=handler, args=(conn,), daemon=True).start()
