@@ -1612,3 +1612,17 @@ def test_the_worktrees_list_shows_a_vm_sessions_clone_from_one_host_call(through
     _g(source, "commit", "-q", "-am", "the target moves")
     (row,) = asyncio.run(mw.rows())
     assert (row.clone_stale, row.ff_eligible) == (True, False)
+
+
+def test_gh_repos_names_the_branch_checked_out_in_the_guest(through_host, monkeypatch):
+    """E2.4: the gh broker's repositories for a VM session carry the branch
+    its guest has checked out, read through the host's status."""
+    mw, _app, _source, mount, calls = through_host
+    monkeypatch.setattr(mw, "_gh_repo_slugs", lambda session: {
+        "autonomy": {"slug": "acme/autonomy", "worktree": None, "branch": None},
+        "other": {"slug": "acme/other", "worktree": None, "branch": None}})
+    _g(mount, "checkout", "-q", "-b", "feature/x")
+    repos = asyncio.run(mw.gh_repos(SESSION, "autonomy", HOST))
+    assert repos == {"autonomy": {"slug": "acme/autonomy", "worktree": None, "branch": "feature/x"},
+                     "other": {"slug": "acme/other", "worktree": None, "branch": None}}
+    assert calls == [("GET", f"{WT}/status")]

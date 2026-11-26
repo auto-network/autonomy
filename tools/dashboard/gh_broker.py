@@ -38,6 +38,7 @@ c58f3bf6).
 from __future__ import annotations
 
 import base64
+import contextvars
 import json
 import logging
 import os
@@ -375,6 +376,12 @@ def _slug(value: str) -> str | None:
     return "/".join(parts).lower() if len(parts) == 2 and all(parts) else None
 
 
+#: ``(session, repos)`` that :func:`run` was given for a session with no
+#: worktree here (a microVM session's, auto-elc3o), seen by every
+#: :func:`prepare` for that session while it runs.
+_GIVEN_REPOS: contextvars.ContextVar = contextvars.ContextVar("gh_broker_given_repos", default=None)
+
+
 def session_repos(session: str, worktrees_dir: Path = wm.WORKTREES_DIR) -> dict[str, dict]:
     """The session's worktrees whose origin is on GitHub (wm.github_host):
     ``{repo name: {"slug", "worktree"}}``."""
@@ -523,7 +530,7 @@ class Prepared:
     slug: str                      # the worktree's owner/name: GH_REPO
     owner: str                     # whose token runs it
     branch: str | None
-    worktree: Path
+    worktree: Path | None          # None: a microVM session's, in its guest
     allowed: list[str]             # every GitHub repository of the session's worktrees
     args: list[str]                # what gh runs (file names as the session wrote them)
     files: dict[str, bytes]
@@ -532,8 +539,11 @@ class Prepared:
 
 def prepare(session: str, repo: str, argv: list[str], *, files: dict[str, bytes] | None = None,
             cwd: str | None = None, toplevel: str | None = None, org_for=None,
-            worktrees_dir: Path = wm.WORKTREES_DIR) -> Prepared:
-    """Classify and scope one command for *session*; raises Refused."""
+            worktrees_dir: Path = wm.WORKTREES_DIR, repos: dict | None = None) -> Prepared:
+    """Classify and scope one command for *session*; raises Refused. *repos*
+    is :func:`session_repos`' answer when the session has no worktree here: a
+    microVM session's (microvm_worktrees.gh_repos, auto-elc3o), each with
+    its ``branch`` and no ``worktree``."""
     if org_for is None:
         from tools.dashboard.worktree_monitor import org_for_session as org_for
     files = files or {}
@@ -548,13 +558,15 @@ def prepare(session: str, repo: str, argv: list[str], *, files: dict[str, bytes]
     if tier == "refuse":
         raise Refused(f"`gh {p.command}`: {(rule or {}).get('message') or AUTH_MESSAGE}", tier)
 
-    repos = session_repos(session, worktrees_dir)
+    if repos is None:
+        given = _GIVEN_REPOS.get()
+        repos = given[1] if given and given[0] == session else session_repos(session, worktrees_dir)
     if repo not in repos:
         raise Refused(f"session {session!r} has no GitHub worktree {repo!r}", tier)
     worktree = repos[repo]["worktree"]
     default = repos[repo]["slug"]
     allowed = {r["slug"].lower(): r["slug"] for r in repos.values()}
-    branch = wm._worktree_branch_name(worktree)
+    branch = repos[repo]["branch"] if worktree is None else wm._worktree_branch_name(worktree)
     try:
         targets = _targets(p, default, branch)
     except Refused as exc:
@@ -565,6 +577,11 @@ def prepare(session: str, repo: str, argv: list[str], *, files: dict[str, bytes]
                       f"({', '.join(sorted(allowed.values()))})", tier)
     dest = None
     if tier == "read" and p.command in _DOWNLOADS and "-" not in p.values("-O", "--output"):
+        if worktree is None:
+            # A microVM session's checkout is in its guest: nothing here to
+            # deliver a download into.
+            raise Refused("downloads are delivered into the session's worktree, which for this "
+                          "session is in its VM: pass -O - to write to standard output", tier)
         try:
             dest = _download_dest(p, cwd, toplevel, worktree)
         except Refused as exc:
@@ -796,7 +813,7 @@ def bind_created_pr(pp: Prepared, stdout: bytes, token: str) -> str:
 def run(session: str, repo: str, argv: list[str], *, files: dict[str, bytes] | None = None,
         cwd: str | None = None, toplevel: str | None = None, org_for=None, token_for=None,
         open_gated=None, bind=bind_created_pr,
-        worktrees_dir: Path = wm.WORKTREES_DIR) -> Result:
+        worktrees_dir: Path = wm.WORKTREES_DIR, repos: dict | None = None) -> Result:
     """Classify and serve one forwarded gh command line for *session*.
 
     *open_gated(body)* opens the gated write's Central approval for the raw
@@ -806,6 +823,16 @@ def run(session: str, repo: str, argv: list[str], *, files: dict[str, bytes] | N
         from agents.capabilities.github.service import github_token_for_owner as token_for
     from agents.capabilities.github.service import GithubCredentialError
 
+    if repos is not None:
+        # The gated write's planner prepares the command again inside
+        # open_gated, on this thread: it sees the same repositories.
+        token = _GIVEN_REPOS.set((session, repos))
+        try:
+            return run(session, repo, argv, files=files, cwd=cwd, toplevel=toplevel,
+                       org_for=org_for, token_for=token_for, open_gated=open_gated, bind=bind,
+                       worktrees_dir=worktrees_dir)
+        finally:
+            _GIVEN_REPOS.reset(token)
     files = files or {}
     try:
         pp = prepare(session, repo, argv, files=files, cwd=cwd, toplevel=toplevel,

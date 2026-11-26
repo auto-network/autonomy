@@ -107,8 +107,11 @@ def _verify(clone: Path, shas: list[str], org: str) -> list[dict]:
 
 def push_signed(session: str, repo: str, branch: str, *,
                 org_for=None, token_for=None, policy_for=_workspace_policy,
-                worktrees_dir: Path = wm.WORKTREES_DIR) -> dict:
-    """Push *branch* of *session*'s *repo* worktree; raises Refused or PushError."""
+                worktrees_dir: Path = wm.WORKTREES_DIR, clone: Path | None = None) -> dict:
+    """Push *branch* of *session*'s *repo* worktree; raises Refused or PushError.
+    *clone* is the managed clone to push from when the session has no
+    worktree here: a microVM session's, its commits imported into it
+    (microvm_worktrees.import_session_branch, auto-elc3o)."""
     if org_for is None:
         from tools.dashboard.worktree_monitor import org_for_session as org_for
     if token_for is None:
@@ -116,13 +119,14 @@ def push_signed(session: str, repo: str, branch: str, *,
     from agents.capabilities.github.service import GithubCredentialError
     from tools.graph.commit_policy import _requires_gpg
 
-    try:
-        worktree = wm._session_worktree_path(session, repo, worktrees_dir=worktrees_dir)
-    except wm.WorkspaceError as exc:
-        raise Refused(str(exc)) from exc
-    clone = wm._find_managed_clone_for_worktree(worktree)
     if clone is None:
-        raise Refused(f"managed clone not found for worktree {worktree}")
+        try:
+            worktree = wm._session_worktree_path(session, repo, worktrees_dir=worktrees_dir)
+        except wm.WorkspaceError as exc:
+            raise Refused(str(exc)) from exc
+        clone = wm._find_managed_clone_for_worktree(worktree)
+        if clone is None:
+            raise Refused(f"managed clone not found for worktree {worktree}")
     if branch.startswith("-") or _git(clone, "check-ref-format", "--branch", branch)[0]:
         raise Refused(f"{branch!r} is not a valid branch name")
     rc, head, _ = _git(clone, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")

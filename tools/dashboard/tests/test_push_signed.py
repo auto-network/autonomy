@@ -331,3 +331,23 @@ def test_real_signatures_gate_the_push(tmp_path, monkeypatch):
         w.push("feat")
     assert unsigned[:12] in e.value.reasons[0] and "unsigned" in e.value.reasons[0]
     assert w.remote_sha("feat") == signed
+
+
+def test_a_vm_session_pushes_from_the_managed_clone_its_commits_were_imported_into(w, tmp_path):
+    """auto-elc3o: a microVM session has no worktree here; its commits are
+    imported into the managed clone as session/<name>
+    (microvm_worktrees.import_session_branch), and push-signed pushes from
+    that clone with every check unchanged."""
+    (a,) = w.branch(f"session/{SESSION}", "vm work")
+    none = tmp_path / "no-worktrees"
+    with pytest.raises(ps.Refused, match="worktree not found"):
+        ps.push_signed(SESSION, "app", f"session/{SESSION}", worktrees_dir=none,
+                       org_for=lambda s: "acme-org", token_for=w.token_for, policy_for=w.policy_for)
+    res = ps.push_signed(SESSION, "app", f"session/{SESSION}", worktrees_dir=none, clone=w.clone,
+                         org_for=lambda s: "acme-org", token_for=w.token_for,
+                         policy_for=w.policy_for)
+    assert res["pushed"] and res["remote_sha_after"] == a and w.remote_sha(f"session/{SESSION}") == a
+    w.branch(f"session/{SESSION}", "BAD unsigned in the vm")
+    with pytest.raises(ps.Refused, match="unsigned"):
+        ps.push_signed(SESSION, "app", f"session/{SESSION}", worktrees_dir=none, clone=w.clone,
+                       org_for=lambda s: "acme-org", token_for=w.token_for, policy_for=w.policy_for)

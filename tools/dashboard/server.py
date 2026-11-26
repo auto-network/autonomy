@@ -16313,7 +16313,42 @@ def _other_sessions_request(request, session_name: str) -> bool:
         and principal.subject != session_name
 
 
-@remote_api.remote("fleet", session_field="session", runtime=True)
+async def _vm_push_signed(request, host: str) -> JSONResponse:
+    """api_worktree_push_signed for a microVM session (E2.4): the guest's
+    commits are imported into the managed clone as session/<name>
+    (microvm_worktrees.import_session_branch, as merge does), then the
+    existing push-signed pushes from that clone."""
+    from tools.dashboard import microvm_worktrees, push_signed
+
+    session_name = request.path_params["session"]
+    repo_name = request.path_params["repo"]
+    if _other_sessions_request(request, session_name):
+        return JSONResponse({"error": "a session may push only its own branches"}, status_code=403)
+    try:
+        body = json.loads(await request.body() or b"{}")
+    except ValueError:
+        body = None
+    branch = body.get("branch") if isinstance(body, dict) else None
+    if not isinstance(branch, str) or not branch:
+        return JSONResponse({"error": "body must be {branch}"}, status_code=400)
+    try:
+        await microvm_worktrees.import_session_branch(session_name, repo_name, host)
+        clone = await asyncio.to_thread(microvm_worktrees._clone_for, session_name, repo_name)
+    except microvm_worktrees.VmWorktreeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    try:
+        result = await asyncio.to_thread(push_signed.push_signed, session_name, repo_name,
+                                         branch, clone=clone)
+    except push_signed.Refused as exc:
+        return JSONResponse({"refused": True, "branch": branch, "reasons": exc.reasons},
+                            status_code=409)
+    except push_signed.PushError as exc:
+        return JSONResponse({"pushed": False, "branch": branch, "error": str(exc)}, status_code=502)
+    return JSONResponse(result)
+
+
+@remote_api.remote("fleet", session_field="session", runtime=True,
+                   runtime_forward=_vm_push_signed)
 async def api_worktree_push_signed(request):
     """POST /api/worktrees/{session}/{repo}/push-signed ``{branch}`` --
     push the session's branch to GitHub as the workspace's commit policy
@@ -16406,7 +16441,14 @@ async def api_git_github(request):
 GH_BROKER_MAX_BODY = 16 * 1024 * 1024
 
 
-@remote_api.remote("fleet", session_field="session", max_body=GH_BROKER_MAX_BODY, runtime=True)
+async def _vm_gh(request, host: str) -> JSONResponse:
+    """api_worktree_gh for a microVM session (E2.4): the same broker, run
+    here, with the session's repositories and branch read through its host."""
+    return await _worktree_gh(request, host)
+
+
+@remote_api.remote("fleet", session_field="session", max_body=GH_BROKER_MAX_BODY, runtime=True,
+                   runtime_forward=_vm_gh)
 async def api_worktree_gh(request):
     """POST /api/worktrees/{session}/{repo}/gh ``{argv, files?, cwd?, toplevel?}`` --
     a session's forwarded gh command, classified and run here with the
@@ -16417,6 +16459,11 @@ async def api_worktree_gh(request):
     content. Answers ``{exit_code, stdout_b64, stderr, tier, refused}``, plus
     ``approval: {id, expires_in_s, command, repository}`` for a gated write,
     whose result the session holds for on GET /api/approvals/<id>?wait=."""
+    return await _worktree_gh(request)
+
+
+async def _worktree_gh(request, host: str | None = None):
+    """The body of api_worktree_gh; *host* is a microVM session's host."""
     import base64
     import binascii
 
@@ -16447,9 +16494,19 @@ async def api_worktree_gh(request):
     def open_gated(body):
         return desk.open(principal, body)
 
+    repos = None
+    if host is not None:
+        # A microVM session (E2.4): its repositories by their managed clones,
+        # its branch the one checked out in its guest, through its host.
+        from tools.dashboard import microvm_worktrees
+
+        try:
+            repos = await microvm_worktrees.gh_repos(session_name, request.path_params["repo"], host)
+        except microvm_worktrees.VmWorktreeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status)
     result = await asyncio.to_thread(gh_broker.run, session_name, request.path_params["repo"],
                                      argv, files=files, cwd=cwd, toplevel=toplevel,
-                                     open_gated=open_gated)
+                                     open_gated=open_gated, repos=repos)
     return JSONResponse(result.to_json())
 
 

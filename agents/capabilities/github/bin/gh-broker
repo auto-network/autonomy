@@ -38,6 +38,12 @@ def git(*args):
 
 
 def repo_name(argv):
+    if os.environ.get("AUTONOMY_SESSION_BACKEND") == "microvm":
+        # A VM session's clone came from its launch bundle, which is its
+        # origin; its repository's name is in its config (auto-5xjcf).
+        name = git("config", "--get", "autonomy.worktree.repo")
+        if name:
+            return name
     url = git("config", "--get", "remote.origin.url").rstrip("/")
     if not url:
         given = [v for f, v in zip(argv, argv[1:]) if f in ("-R", "--repo")]

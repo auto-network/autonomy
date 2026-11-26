@@ -223,13 +223,12 @@ async def sync_base(session: str, repo: str, host: str) -> None:
         raise VmWorktreeError(f"{session}'s clone did not take the base: {raw[:300]!r}", status)
 
 
-async def merge(session: str, repo: str, host: str) -> dict | None:
-    """Import the guest's commits (the host's bundle of base..session/<name>)
-    into the managed clone as ``session/<name>``, then run the existing
-    merge: its result, or None when nothing is ahead."""
+async def import_session_branch(session: str, repo: str, host: str) -> Path | None:
+    """Import the guest's commits (the host's bundle of base..its session
+    branch) into the managed clone as ``session/<name>``: the clone, or None
+    when nothing is ahead of the base. What merge and push-signed act on for a
+    VM session (E2.3, E2.4)."""
     from urllib.parse import quote
-
-    from agents.workspace_manager import WorkspaceError, merge_branch_from_clone
 
     clone = await asyncio.to_thread(_clone_for, session, repo)
     status, raw = await _host_call(
@@ -238,9 +237,8 @@ async def merge(session: str, repo: str, host: str) -> dict | None:
         return None
     if status != 200:
         raise VmWorktreeError(f"{session}'s commits could not be read: {raw[:300]!r}", status)
-    branch = f"session/{session}"
 
-    def run() -> dict:
+    def run() -> None:
         with tempfile.NamedTemporaryFile(suffix=".bundle") as f:
             f.write(raw)
             f.flush()
@@ -249,10 +247,64 @@ async def merge(session: str, repo: str, host: str) -> dict | None:
                      _git(clone, "bundle", "list-heads", f.name).splitlines() if " " in line]
             if len(heads) != 1:
                 raise VmWorktreeError(f"{session}'s bundle names {len(heads)} heads, not one")
-            _git(clone, "fetch", "-q", f.name, f"+{heads[0]}:refs/heads/{branch}")
-        return merge_branch_from_clone(clone, repo, branch)
+            _git(clone, "fetch", "-q", f.name, f"+{heads[0]}:refs/heads/session/{session}")
 
+    await asyncio.to_thread(run)
+    return clone
+
+
+async def merge(session: str, repo: str, host: str) -> dict | None:
+    """Import the guest's commits into the managed clone as
+    ``session/<name>`` (:func:`import_session_branch`), then run the existing
+    merge: its result, or None when nothing is ahead."""
+    from agents.workspace_manager import WorkspaceError, merge_branch_from_clone
+
+    clone = await import_session_branch(session, repo, host)
+    if clone is None:
+        return None
     try:
-        return await asyncio.to_thread(run)
+        return await asyncio.to_thread(merge_branch_from_clone, clone, repo, f"session/{session}")
     except WorkspaceError as exc:
         raise VmWorktreeError(str(exc)) from None
+
+
+def _gh_repo_slugs(session: str) -> dict[str, dict]:
+    """``{repo name: {slug, worktree: None, branch: None}}``: the session's
+    workspace repositories whose managed clone's origin is on GitHub."""
+    from agents import workspace_manager as wm
+    from agents.workspace_settings import get_workspace
+    from tools.dashboard import session_presence
+    from tools.dashboard.dao import dashboard_db
+
+    row = dashboard_db.get_session(session) or {}
+    try:
+        workspace = get_workspace(row.get("project") or "", org=session_presence.session_org(row))
+    except KeyError:
+        return {}
+    out = {}
+    for spec in workspace.repos:
+        try:
+            origin = _git(wm.managed_clone_path(spec.url), "config", "--get", "remote.origin.url")
+            gh_host, slug = wm.parse_repo_url(origin)
+        except (VmWorktreeError, wm.WorkspaceError, OSError):
+            continue
+        if wm.github_host(gh_host):
+            out[wm._worktree_basename(spec.url)] = {"slug": slug, "worktree": None, "branch": None}
+    return out
+
+
+async def gh_repos(session: str, repo: str, host: str) -> dict[str, dict]:
+    """gh_broker's ``{repo name: {slug, worktree, branch}}`` for a VM session
+    (E2.4): its workspace's GitHub repositories (:func:`_gh_repo_slugs`), with
+    no worktree here (its clone is in its guest); *repo*'s branch is the one
+    checked out in the guest, from its host's status."""
+    import json
+    from urllib.parse import quote
+
+    repos = await asyncio.to_thread(_gh_repo_slugs, session)
+    if repo in repos:
+        status, raw = await _host_call(
+            session, host, "GET", f"/api/worktrees/{quote(session, safe='')}/{quote(repo, safe='')}/status")
+        if status == 200:
+            repos[repo]["branch"] = (json.loads(raw) or {}).get("branch")
+    return repos

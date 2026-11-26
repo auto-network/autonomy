@@ -3,12 +3,6 @@
 # every gh command goes to the dashboard through gh-broker (auto-l3j2q,
 # auto-kwb7h), which runs it with the member's token.
 
-# A session VM has no GitHub tools until milestone 3 (auto-2uxol.8).
-if [ "${AUTONOMY_SESSION_BACKEND:-}" = "microvm" ]; then
-    echo "gh: not available in a VM session yet (milestone 3)" >&2
-    exit 69
-fi
-
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 SELF_DIR="$(dirname "$SELF")"
 CAP_BIN="${AUTONOMY_CAPABILITY_BIN:-/etc/autonomy/cap-bin}"

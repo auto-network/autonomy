@@ -44,7 +44,7 @@ def test_a_microvm_primer_lists_what_is_not_available_instead_of_describing_it(c
     assert "## Not available in a VM session yet" in out
     section = out.split("## Not available in a VM session yet", 1)[1].split("\n## ", 1)[0]
     for line in ("Organization shared folders (`/opt/widgets-data`) (milestone 4)",
-                 "GitHub tools (autonomy/github: gh, push-signed, fetch-origin) (milestone 3)",
+                 "`fetch-origin` (autonomy/github)",
                  "autonomy/mermaid — its host-installed runtime is not in a VM session"):
         assert line in section, line
     # The replaced sections are gone.
@@ -54,7 +54,9 @@ def test_a_microvm_primer_lists_what_is_not_available_instead_of_describing_it(c
     # auto-smc8m: graph worktree serves a VM session through its host.
     assert "graph worktree" not in section
     assert "graph worktree sync [PATH]" in out
-    assert "### autonomy/github — source_control@1" not in out
+    # auto-elc3o: gh and push-signed serve a VM session; its block is described.
+    assert "### autonomy/github — source_control@1" in out
+    assert "GitHub tools" not in section
     assert "### autonomy/mermaid — diagram@1" not in out
     # A capability with no host_install still renders.
     assert "### autonomy/jira — issue_tracker@1" in out
@@ -77,16 +79,6 @@ def _run(argv, *, microvm: bool):
     return subprocess.run(argv, capture_output=True, text=True, env=env, cwd=REPO, timeout=60)
 
 
-@pytest.mark.parametrize("argv, message", [
-    (["bash", str(REPO / "agents/capabilities/github/bin/gh"), "pr", "list"],
-     "gh: not available in a VM session yet (milestone 3)"),
-])
-def test_each_command_says_so_in_one_line_in_a_vm_session(argv, message):
-    r = _run(argv, microvm=True)
-    assert r.returncode == 69
-    assert r.stderr.strip() == message and r.stdout == ""
-
-
 def test_without_the_backend_the_commands_run_as_before():
     # Each reaches its own behaviour, not the VM line (exit code is theirs).
     for argv in (["bash", str(REPO / "tools/beads/bd"), "--version"],
@@ -100,3 +92,34 @@ def test_graph_worktree_runs_in_a_vm_session():
     behaviour in a VM session."""
     r = _run([sys.executable, "-m", "tools.graph", "worktree", "--help"], microvm=True)
     assert r.returncode == 0 and "not available in a VM session" not in r.stderr + r.stdout
+
+
+def test_gh_runs_in_a_vm_session():
+    """auto-elc3o: the gh shim's exit-69 gate is gone."""
+    r = _run(["bash", str(REPO / "agents/capabilities/github/bin/gh"), "--version"], microvm=True)
+    assert r.returncode != 69 and "not available in a VM session" not in r.stderr + r.stdout
+
+
+@pytest.mark.parametrize("script", ["push-signed", "gh-broker"])
+def test_in_a_vm_session_the_github_clients_name_the_repository_from_its_config(
+        script, tmp_path, monkeypatch):
+    """auto-elc3o: a VM session's clone has its launch bundle as origin; the
+    clients name the repository from autonomy.worktree.repo (auto-5xjcf)."""
+    import importlib.machinery
+    import importlib.util
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin",
+                    "/run/autonomy/bundle/repos/autonomy.bundle"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "autonomy.worktree.repo", "autonomy"],
+                   check=True)
+    monkeypatch.chdir(tmp_path)
+    loader = importlib.machinery.SourceFileLoader(
+        f"client_{script.replace('-', '_')}", str(REPO / "agents/capabilities/github/bin" / script))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    name = (lambda: module.repo_name()) if script == "push-signed" else (lambda: module.repo_name([]))
+    monkeypatch.delenv("AUTONOMY_SESSION_BACKEND", raising=False)
+    assert name() == "autonomy.bundle"               # a container reads origin's name
+    monkeypatch.setenv("AUTONOMY_SESSION_BACKEND", "microvm")
+    assert name() == "autonomy"

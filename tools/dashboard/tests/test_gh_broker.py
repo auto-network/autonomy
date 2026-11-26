@@ -521,3 +521,53 @@ def test_a_routine_mutation_whose_repository_cannot_be_read_is_refused(w):
     doc = "mutation { resolveReviewThread(input:{threadId:\"T1\"}) { thread { id } } }"
     r = w.run("api", "graphql", "-f", f"query={doc}")
     assert r.refused and "'T1'" in r.stderr and len(w.calls()) == 1
+
+
+# ---- a microVM session (auto-elc3o) -----------------------------------------
+
+VM_REPOS = {"app": {"slug": "acme/app", "worktree": None, "branch": "session/vm-branch"}}
+
+
+def test_a_vm_sessions_command_runs_on_its_repositories_and_guest_branch(w, tmp_path):
+    """A microVM session has no worktree here: the broker takes its
+    repositories and the branch checked out in its guest (gh_repos), and
+    serves the command exactly as for a container."""
+    none = tmp_path / "no-worktrees"
+    r = gb.run(SESSION, "app", ["pr", "view", "--json", "state"], org_for=lambda s: "acme-org",
+               token_for=w.token_for, worktrees_dir=none)
+    assert r.refused                                  # no worktree, no repositories given
+    r = gb.run(SESSION, "app", ["pr", "view", "--json", "state"], org_for=lambda s: "acme-org",
+               token_for=w.token_for, worktrees_dir=none, repos=VM_REPOS)
+    assert (r.exit_code, r.refused) == (0, False)
+    assert r.stdout.decode() == "gh-out pr view --json state session/vm-branch\n"
+    r = gb.run(SESSION, "app", ["pr", "view", "1", "-R", "cli/cli"], org_for=lambda s: "acme-org",
+               token_for=w.token_for, worktrees_dir=none, repos=VM_REPOS)
+    assert r.refused and "not a repository of this session's workspace" in r.stderr
+
+
+def test_a_vm_sessions_download_is_refused_with_no_worktree_to_deliver_into(w, tmp_path):
+    r = gb.run(SESSION, "app", ["run", "download", "5"], org_for=lambda s: "acme-org",
+               token_for=w.token_for, worktrees_dir=tmp_path / "none", repos=VM_REPOS,
+               cwd="/workspace/repo", toplevel="/workspace/repo")
+    assert r.refused and "in its VM" in r.stderr
+
+
+def test_a_vm_sessions_gated_write_is_planned_on_the_same_repositories(w, tmp_path):
+    """The gated write's planner prepares the command again inside
+    open_gated: it sees the repositories run was given for that session."""
+    planned = []
+
+    def open_gated(body):
+        pp = gb.prepare(SESSION, body["repo"], body["argv"], org_for=lambda s: "acme-org",
+                        worktrees_dir=tmp_path / "none")
+        planned.append((pp.slug, pp.branch, pp.args))
+        return {"id": "central-x", "expires_in_s": 3600}
+
+    r = gb.run(SESSION, "app", ["pr", "merge", "--merge"], org_for=lambda s: "acme-org",
+               token_for=w.token_for, worktrees_dir=tmp_path / "none", repos=VM_REPOS,
+               open_gated=open_gated)
+    assert r.approval == {"id": "central-x", "expires_in_s": 3600}
+    assert planned == [("acme/app", "session/vm-branch", ["pr", "merge", "--merge", "session/vm-branch"])]
+    with pytest.raises(gb.Refused):                   # outside that run: no repositories
+        gb.prepare(SESSION, "app", ["pr", "merge", "--merge"], org_for=lambda s: "acme-org",
+                   worktrees_dir=tmp_path / "none")
