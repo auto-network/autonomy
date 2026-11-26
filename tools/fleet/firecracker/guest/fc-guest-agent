@@ -952,10 +952,24 @@ class Agent:
                                      f"{base}...{branch}"]).split()
         dirty = [line for line in self._git_ok(
             repo, ["status", "--porcelain", "--untracked-files=normal"]).splitlines() if line]
+        # What the container scan measures besides the counts (auto-smc8m,
+        # workspace_manager's _worktree_commits_ahead and _worktree_net_empty,
+        # the same git commands): the commits whose patches are not on the
+        # base (git cherry's "+"), none without a shared history; and whether
+        # those commits cancel out to no change.
+        pending, net_empty = 0, False
+        if self._git(repo, ["merge-base", base, branch]).stdout.strip():
+            cherry = self._git(repo, ["cherry", base, branch])
+            if cherry.returncode == 0:
+                pending = sum(1 for line in cherry.stdout.decode().splitlines()
+                              if line.startswith("+ "))
+            net_empty = pending > 0 and self._git(
+                repo, ["diff", "--quiet", f"{base}...{branch}"]).returncode == 0
         return {"branch": head_branch.stdout.decode().strip() or None,
                 "head": self._git_ok(repo, ["rev-parse", "HEAD"]).strip(),
                 "base_head": self._git_ok(repo, ["rev-parse", base]).strip(),
                 "behind": int(counts[0]), "ahead": int(counts[1]),
+                "pending": pending, "net_empty": net_empty,
                 "dirty": bool(dirty), "dirty_files": len(dirty)}
 
     def op_git_apply_bundle(self, body):

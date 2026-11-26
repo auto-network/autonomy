@@ -80,16 +80,27 @@ def _row(item: dict):
         _branch, target_head = _target(clone)
     except VmWorktreeError:
         clone, target_head = None, None
-    ahead, behind = int(item.get("ahead") or 0), int(item.get("behind") or 0)
-    # The guest's base is what a container's managed clone is: stale when
-    # the merge target has moved past it.
+    behind = int(item.get("behind") or 0)
+    # The container scan's rules (scan_all_worktrees), on what the guest
+    # measured with the same git commands (worktree.status): the guest's base
+    # is what a container's managed clone is, stale when the merge target
+    # has moved past it; pending commits are those whose patches are not on
+    # the base, none when they cancel out; a rebase is required only when not
+    # stale; fast-forward needs a named branch, pending commits, no staleness
+    # or rebase, and the base an ancestor of the branch (nothing behind).
     stale = bool(target_head) and item.get("base_head") != target_head
+    raw_pending = int(item.get("pending") or 0)
+    net_empty = raw_pending > 0 and bool(item.get("net_empty"))
+    pending = 0 if net_empty else raw_pending
+    rebase_required = pending > 0 and not stale and behind > 0
+    git_ff_eligible = (item.get("branch") is not None and raw_pending > 0 and not stale
+                       and not rebase_required and behind == 0)
     return WorktreeState(
         session_name=session, repo_name=repo, worktree_path=Path(str(item.get("mount") or "/")),
-        managed_clone=clone, branch=item.get("branch"), commits_ahead=ahead,
-        is_dirty=bool(item.get("dirty")), ff_eligible=ahead > 0 and not behind and not stale,
-        clone_stale=stale, rebase_required=ahead > 0 and behind > 0, session_live=True,
-        target_branch=target_branch)
+        managed_clone=clone, branch=item.get("branch"), commits_ahead=pending,
+        is_dirty=bool(item.get("dirty")), ff_eligible=git_ff_eligible and pending > 0,
+        clone_stale=stale, rebase_required=rebase_required, session_live=True,
+        target_branch=target_branch, net_empty=net_empty)
 
 
 def _hosts(session_filter=None) -> dict[tuple, list[str]]:

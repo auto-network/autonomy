@@ -1791,7 +1791,31 @@ def test_worktree_status_counts_ahead_behind_and_dirty(guest, clone):
     assert r["ok"], r
     assert r["result"] == {"branch": "session/auto-vm-1", "head": _git(mount, "rev-parse", "HEAD"),
                            "base_head": _git(clone, "rev-parse", "master"),
-                           "behind": 0, "ahead": 1, "dirty": True, "dirty_files": 1}
+                           "behind": 0, "ahead": 1, "pending": 1, "net_empty": False,
+                           "dirty": True, "dirty_files": 1}
+
+
+def test_worktree_status_measures_pending_and_net_empty_as_the_container_scan(guest, clone):
+    """auto-smc8m: a commit whose patch is already on the base is not
+    pending (git cherry); commits that cancel out are net-empty."""
+    mount = _session_clone(guest, clone)
+    (mount / "work.txt").write_text("committed\n")
+    _git(mount, "add", "work.txt")
+    _git(mount, "commit", "-q", "-m", "session work")
+    _git(mount, "revert", "--no-edit", "HEAD")
+    r = guest.call("worktree.status", {"path": str(mount), **GIT_REFS})
+    assert (r["result"]["ahead"], r["result"]["pending"], r["result"]["net_empty"]) == (2, 2, True)
+    # The same patch already on the base under another commit: not pending.
+    _git(mount, "reset", "-q", "--hard", "HEAD~2")
+    (clone / "same.txt").write_text("same\n")
+    _git(clone, "add", "same.txt")
+    _git(clone, "commit", "-q", "-m", "on the base")
+    _git(mount, "fetch", "-q", "origin")
+    (mount / "same.txt").write_text("same\n")
+    _git(mount, "add", "same.txt")
+    _git(mount, "commit", "-q", "-m", "the same patch in the session")
+    r = guest.call("worktree.status", {"path": str(mount), **GIT_REFS})
+    assert (r["result"]["ahead"], r["result"]["pending"], r["result"]["net_empty"]) == (1, 0, False)
 
 
 def test_git_bundle_is_the_session_commits_and_fetches_into_a_scratch_clone(guest, clone, tmp_path):

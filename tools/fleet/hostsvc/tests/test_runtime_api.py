@@ -1187,7 +1187,7 @@ def test_status_and_diff_answer_for_the_vm_sessions_clone(repo_host):
     assert status == 200 and body == {
         "branch": "session/auto-vm-1", "head": _g(mount, "rev-parse", "HEAD"),
         "base_head": _g(source, "rev-parse", "master"), "behind": 0, "ahead": 1,
-        "dirty": True, "dirty_files": 1}
+        "pending": 1, "net_empty": False, "dirty": True, "dirty_files": 1}
     status, body = _call(app, "GET", f"{WT}/diff")
     assert status == 200
     assert body["files"] == [{"status": "M", "path": "file.txt", "additions": 1,
@@ -1427,7 +1427,7 @@ def test_one_call_lists_the_status_of_every_session_clone_the_caller_holds(repo_
         "session": SESSION, "repo": "autonomy", "base": "refs/remotes/origin/master",
         "mount": str(mount), "branch": "session/auto-vm-1", "head": _g(mount, "rev-parse", "HEAD"),
         "base_head": _g(source, "rev-parse", "master"), "behind": 0, "ahead": 1,
-        "dirty": False, "dirty_files": 0}]
+        "pending": 1, "net_empty": False, "dirty": False, "dirty_files": 0}]
     status, body = _call(app, "GET", "/api/worktrees", caller="b7" * 32)
     assert (status, body) == (200, [])
 
@@ -1498,6 +1498,73 @@ def test_merge_imports_the_guests_commits_as_the_session_branch_then_merges(thro
     assert merged == [(source, "autonomy", branch)]
     assert result == {"commit": _g(mount, "rev-parse", "HEAD")}
     assert _g(source, "rev-parse", f"refs/heads/{branch}") == _g(mount, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def vm_rows(through_host, monkeypatch):
+    """The real row code (microvm_worktrees.rows) on this host's list, the
+    merge target being the source repository's master."""
+    from tools.dashboard import fleet_machines
+
+    mw, app, source, mount, _calls = through_host
+    lists = []
+
+    async def call_json(target, method, path, body=None, *, query="", timeout=None):
+        lists.append((target, method, path))
+        status, data = await asyncio.to_thread(_call, app, method, path)
+        return status, data, {"ok": True}
+
+    monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(fleet_machines, "host_target", lambda org, host: ("org", host))
+    monkeypatch.setattr(mw, "_hosts", lambda session_filter=None: {(HOST, "autonomy"): [SESSION]})
+    monkeypatch.setattr(mw, "_target", lambda clone: ("master", _g(clone, "rev-parse", "master")))
+
+    def one():
+        (row,) = asyncio.run(mw.rows())
+        return row
+
+    return one, mw, source, mount, lists
+
+
+def _move_master(source, subject):
+    (source / "file.txt").write_text(subject + "\n")
+    _g(source, "commit", "-q", "-am", subject)
+
+
+def test_a_detached_vm_checkout_is_never_fast_forward_eligible(vm_rows):
+    """As the container scan: fast-forward needs a named branch."""
+    row_of, _mw, _source, mount, _lists = vm_rows
+    _commit(mount)
+    _g(mount, "checkout", "-q", "--detach")
+    row = row_of()
+    assert (row.branch, row.commits_ahead, row.ff_eligible) == (None, 1, False)
+
+
+def test_vm_commits_that_cancel_out_are_net_empty_and_nothing_to_merge(vm_rows):
+    """As the container scan: commits that cancel out leave nothing pending."""
+    row_of, _mw, _source, mount, _lists = vm_rows
+    _commit(mount)
+    _g(mount, "revert", "--no-edit", "HEAD")
+    row = row_of()
+    assert (row.net_empty, row.commits_ahead, row.ff_eligible, row.rebase_required) == (
+        True, 0, False, False)
+
+
+def test_a_stale_divergent_vm_row_does_not_ask_for_a_rebase(vm_rows, tmp_path):
+    """As the container scan: a rebase is required only when the base is
+    current; while it is stale the row says so and nothing else."""
+    row_of, _mw, source, mount, _lists = vm_rows
+    _commit(mount)
+    old = _g(source, "rev-parse", "master")
+    _move_master(source, "v2")
+    newer = tmp_path / "newer.bundle"
+    _g(source, "bundle", "create", str(newer), f"{old}..master")
+    _g(mount, "fetch", "-q", str(newer), "refs/heads/master:refs/remotes/origin/master")
+    row = row_of()                      # divergent, base current: rebase
+    assert (row.clone_stale, row.rebase_required, row.ff_eligible) == (False, True, False)
+    _move_master(source, "v3")
+    row = row_of()                      # divergent and stale: stale only
+    assert (row.clone_stale, row.rebase_required, row.ff_eligible) == (True, False, False)
 
 
 def test_the_worktrees_list_shows_a_vm_sessions_clone_from_one_host_call(through_host, monkeypatch):
