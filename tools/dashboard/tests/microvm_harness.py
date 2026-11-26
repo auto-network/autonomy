@@ -85,9 +85,11 @@ class GuestVM:
         for d in self.dirs.values():
             d.mkdir(parents=True, exist_ok=True)
 
-    def boot(self) -> None:
+    def boot(self, extra_env: dict | None = None) -> None:
+        """*extra_env* is added to the agent's environment (the parity
+        board's tmux recorder, auto-6r4x0)."""
         self.prepare()
-        env = {**os.environ,
+        env = {**os.environ, **(extra_env or {}),
                "FC_GUEST_VSOCK_DIR": str(self.vsock),
                "FC_TMUX_SOCKET": str(self.root / "tmux" / "tmux.sock"),
                "FC_OUTPUT_DIR": str(self.dirs["output"]),
@@ -122,8 +124,9 @@ class GuestVM:
                        capture_output=True)
 
 
-def guest_life(base: Path, connector):
-    """The host service's lifecycle with a real guest agent as each VM."""
+def guest_life(base: Path, connector, extra_env: dict | None = None):
+    """The host service's lifecycle with a real guest agent as each VM
+    (*extra_env* added to each agent's environment)."""
     from tools.fleet.hostsvc.tests.test_session_api import FakeLife
 
     class GuestLife(FakeLife):
@@ -138,7 +141,7 @@ def guest_life(base: Path, connector):
             rec = super().start(**kw)
             if not rec.get("already_running"):
                 vm = self.guest(kw["session"])
-                vm.boot()
+                vm.boot(extra_env)
                 connector.dirs[kw["session"]] = str(vm.vsock)
             return rec
 

@@ -4439,21 +4439,19 @@ async def api_terminals(request):
             result.append({"id": name, "alive": True, **info})
     return JSONResponse(result)
 
-async def _kill_on_host(request, host: str) -> JSONResponse:
+async def _kill_on_host(request, host: str) -> Response:
     """api_terminal_kill for a microvm session: the stop goes through its
-    host's kill route, and its answer is given in the container's shape,
-    202 ``{"status": "stopping", "id"}`` (auto-ldis5; coordinator: no host
-    contract change, the dashboard maps the reply at the forward). A refusal
-    is passed on as it came."""
+    host's kill route; the host's 200 is given in the container's shape, 202
+    ``{"status": "stopping", "id"}`` (auto-ldis5; coordinator: no host
+    contract change, the dashboard maps the reply at the forward). Any other
+    reply, a named refusal included, is passed on as it is."""
     name = request.path_params["id"]
-    status, data, record = await remote_api.call_json(
-        await remote_api.host_target(host, name), "POST", request.url.path, {})
+    record, status, headers, raw = await _host_post(host, name, request.url.path)
     if status is None:
         return remote_api.refused_response(record)
     if status == 200:
         return JSONResponse({"status": "stopping", "id": name}, status_code=202)
-    return JSONResponse(data if data is not None else {"error": f"host answered {status}"},
-                        status_code=status)
+    return _host_reply(status, headers, raw)
 
 
 @remote_api.remote("fleet", "org", session_field="id", check_is_owner=True, runtime=True,
@@ -8371,21 +8369,42 @@ async def api_agent_test_leases(request):
     return JSONResponse(result, status_code=status_code)
 
 
-async def _keys_on_host(request, host: str) -> JSONResponse:
+async def _host_post(host: str, name: str, path: str):
+    """POST *path* (an empty JSON object) on *name*'s host: ``(record,
+    status, headers, body bytes)``; *status* None when the call was refused."""
+    record, pieces = await remote_api.call(
+        await remote_api.host_target(host, name), "POST", path, body=b"{}",
+        headers={"content-type": "application/json"})
+    if not record.get("ok") or pieces is None:
+        if pieces is not None:
+            await pieces.cancel()
+        return record, None, {}, b""
+    raw = bytearray()
+    async for piece, _end in pieces:
+        raw += piece
+    result = record.get("result") or {}
+    return record, int(result.get("status") or 502), result.get("headers") or {}, bytes(raw)
+
+
+def _host_reply(status: int, headers: dict, raw: bytes) -> Response:
+    """A host reply passed on as it is."""
+    return Response(raw, status_code=status,
+                    media_type=(headers or {}).get("content-type") or "application/json")
+
+
+async def _keys_on_host(request, host: str) -> Response:
     """api_session_interrupt and api_session_background for a microvm
-    session: the key goes through its host's route, and its answer is given
+    session: the key goes through its host's route; the host's 200 is given
     in the container's shape, ``{"ok": true}`` (auto-6p10l; coordinator: no
-    host contract change, the dashboard maps the reply at the forward). A
-    refusal is passed on as it came."""
-    tmux_name = request.path_params["tmux_name"]
-    status, data, record = await remote_api.call_json(
-        await remote_api.host_target(host, tmux_name), "POST", request.url.path, {})
+    host contract change, the dashboard maps the reply at the forward). Any
+    other reply, a named refusal included, is passed on as it is."""
+    record, status, headers, raw = await _host_post(host, request.path_params["tmux_name"],
+                                                    request.url.path)
     if status is None:
         return remote_api.refused_response(record)
     if status == 200:
         return JSONResponse({"ok": True})
-    return JSONResponse(data if data is not None else {"error": f"host answered {status}"},
-                        status_code=status)
+    return _host_reply(status, headers, raw)
 
 
 @remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True,
@@ -15526,18 +15545,7 @@ async def _send_dashboard_ui_crosstalk(
         f'</crosstalk>'
     )
 
-    host = await asyncio.to_thread(tmux_route.runtime_host, target_session)
-    if host is not None:
-        # A microvm session's terminal is in its VM: the message goes through
-        # its host's send route, as the viewer's send does (auto-77yqo).
-        status, data, record = await remote_api.call_json(
-            await remote_api.host_target(host, target_session), "POST", "/api/session/send",
-            {"tmux_session": target_session, "message": envelope})
-        if status is None or status >= 400:
-            raise WorkspaceError(
-                f"{target_session}'s host did not take the message: "
-                f"{record.get('refusal') if status is None else (data or {}).get('error') or status}")
-    elif await_delivery:
+    if await_delivery:
         await tmux_send_awaited(target_session, envelope)
     else:
         await tmux_send(target_session, envelope)

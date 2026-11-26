@@ -24,7 +24,6 @@ import asyncio
 import json
 import uuid
 import os
-import shutil
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,8 +61,10 @@ class Row:
     runtime: bool = False
     #: A known microVM parity gap: "<bead or milestone>: why".
     vm_gap: str | None = None
-    #: A runtime row its route answers here for a microVM session, by
-    #: design: why (it does not reach the host within the call).
+    #: A runtime row its route answers here for a microVM session by design,
+    #: and the design it is traced to: the copy Home pulled of a shared file
+    #: (§2 row 9, auto-hcddq), a relaunch the lifecycle worker makes after
+    #: the answer (auto-0f369).
     vm_here: str | None = None
     #: Answer fields that name the session's own filesystem, which for a
     #: microVM session is its guest's.
@@ -167,7 +168,8 @@ ROWS = [
         vm_gap="auto-sm3y9: the host serves no resources refresh for a VM session"),
     Row("card: restart", "POST", "/api/session/{s}/restart", {},
         runtime=True,
-        vm_here="auto-0f369: a VM restart is relaunched on its kept disk in the background", vm_gap="auto-0f369: the VM restart answers without the container's attempt count"),
+        vm_gap="auto-0f369: the VM restart answers without the container's attempt count",
+        vm_here="auto-0f369 (E4.1): _vm_restart queues the lifecycle worker's restart job, which reaches the host after the answer"),
     Row("card: topics", "PUT", "/api/session/{s}/topics", {"topics": ["a", "b"]}),
     Row("card: role", "PUT", "/api/session/{s}/role", {"role": "builder"}),
     # The terminal (a stream: its status is compared and it is closed).
@@ -182,7 +184,8 @@ ROWS = [
         expect=("the session found where it ran",
                 lambda j: "unknown session" not in json.dumps(j)),
         runtime=True,
-        vm_here="auto-0f369: a VM resume is relaunched on its kept disk in the background", vm_gap="auto-0f369: an ended VM session resumes (202) where the container's answers 409 here"),
+        vm_gap="auto-0f369: an ended VM session resumes (202) where the container's answers 409 here",
+        vm_here="auto-0f369 (E4.1): _vm_resume queues the lifecycle worker's resume job, which reaches the host after the answer"),
 ]
 
 
@@ -394,8 +397,6 @@ def _report(board: list[dict]) -> str:
 @pytest.fixture
 def sim_host(test_app, monkeypatch, tmp_path):
     """The parity simulator with its microVM host (parity_sim.install_host)."""
-    if shutil.which("tmux") is None:
-        pytest.skip("the simulated guest agent needs tmux")
     sim = ParitySim(test_app, monkeypatch).install()
     _seed(sim, monkeypatch, tmp_path)
     host = install_host(sim, monkeypatch, tmp_path)

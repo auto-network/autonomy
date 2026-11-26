@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from dataclasses import dataclass, field
 
 from tools.dashboard import session_control_client as scc
@@ -553,6 +554,16 @@ class FakeTmux:
             return real.CompletedProcess(argv, 0, b"", b"")
 
         async def paste(name, message, *args, **kwargs):
+            # A microvm session has no pane here: tmux_send's own path sends
+            # its text through its host (tools/dashboard/tmux_send.py), run
+            # for real and awaited so the call's effect is complete when it
+            # answers. Only a pane on this machine is faked.
+            from tools.dashboard import tmux_route
+            from tools.dashboard import tmux_send as real_send
+
+            if tmux_route.runtime_host(name) is not None:
+                await real_send.tmux_send_awaited(name, message)
+                return
             # A CrossTalk envelope carries the second it was built.
             self.log.append(("paste", name, re.sub(r'timestamp="[^"]*"', 'timestamp=""',
                                                    str(message))))
@@ -667,9 +678,10 @@ sys.exit(subprocess.run([os.environ["FC_SIM_REAL_TMUX"], *argv], input=data).ret
 class SimHost:
     """The host service a microVM session runs on, played by its REAL app
     (``session_api.make_app``: the session routes and the runtime routes that
-    call the guest agent), with the VM lifecycle replaced (the host service
-    tests' FakeLife) and the REAL guest agent running for the session, its
-    vsock ports as Unix sockets. The session is created on it through
+    call the guest agent), its VM lifecycle the S1 harness's
+    (``microvm_harness.guest_life``: the host tests' FakeLife whose start
+    boots the REAL guest agent, ``GuestVM``, its vsock ports as Unix sockets,
+    auto-c08ol). The session is created on it through
     ``POST /api/session/create`` with a real grant, by this dashboard's
     serving key and persona in the session's organization: every later call
     arrives as that member's dashboard, as production's organization channel
@@ -681,75 +693,43 @@ class SimHost:
     def __init__(self, tmp_path, session: str, org: str):
         self.tmp, self.session, self.org = tmp_path / "simhost", session, org
         self.calls: list[tuple[str, str, str, int]] = []
-        self.proc = None
-        self.links = None
 
-    # the guest agent ------------------------------------------------------
+    # the host service, its VM the real guest agent (microvm_harness) ----
 
-    def _start_guest(self) -> dict:
-        import os
-        import socket
-        import subprocess
-        import sys
+    def start(self) -> "SimHost":
+        import asyncio
+        import hashlib
+        import shutil
         import time
-        from pathlib import Path
 
-        repo = Path(__file__).resolve().parents[3]
-        vsock = self.tmp / "vsock"
-        vsock.mkdir(parents=True)
-        self.dirs = {n: self.tmp / n for n in ("output", "transcripts", "secrets", "root")}
-        for d in self.dirs.values():
-            d.mkdir()
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            relay_port = s.getsockname()[1]
-        self.tmux_socket = self.tmp / "tmux" / "tmux.sock"
+        from tools.dashboard import microvm_launch, remote_api
+        from tools.dashboard.tests import microvm_harness
+        from tools.fleet.hostsvc import guest_link, session_api
+        from tools.fleet.hostsvc.tests.test_session_api import capacity_for
+        from tools.network import session_grant
+        from tools.network.idkit import KeyPair, Subject, issue_cert
+
         # The guest's tmux, through a shim that logs each command: what the
         # guest typed into its terminal (effects_since), as FakeTmux logs
         # this machine's.
-        import shutil
-
+        self.tmp.mkdir(parents=True)
         shim_dir = self.tmp / "shim"
         shim_dir.mkdir()
         (shim_dir / "tmux").write_text(TMUX_SHIM)
         (shim_dir / "tmux").chmod(0o755)
         self.tmux_log = self.tmp / "tmux-commands.jsonl"
         self.tmux_log.touch()
-        env = {**os.environ, "FC_GUEST_VSOCK_DIR": str(vsock),
-               "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
-               "FC_SIM_TMUX_LOG": str(self.tmux_log),
-               "FC_SIM_REAL_TMUX": shutil.which("tmux") or "tmux",
-               "FC_TMUX_SOCKET": str(self.tmux_socket),
-               "FC_OUTPUT_DIR": str(self.dirs["output"]),
-               "FC_TRANSCRIPT_ROOT": str(self.dirs["transcripts"]),
-               "FC_SECRETS_DIR": str(self.dirs["secrets"]),
-               "FC_WRITABLE_ROOTS": ":".join(str(d) for d in self.dirs.values()),
-               "FC_RELAY_BIND": "127.0.0.1", "FC_RELAY_PORT": str(relay_port),
-               "FC_IDKIT_DIR": str(repo / "tools/network/idkit"),
-               "FC_HEARTBEAT_S": "0.3", "FC_BUNDLE_ROOT": str(self.dirs["root"])}
-        self.proc = subprocess.Popen(
-            [sys.executable, str(repo / "tools/fleet/firecracker/guest/fc-guest-agent")], env=env)
-        deadline = time.time() + 10
-        while not (vsock / "ready").exists():
-            if self.proc.poll() is not None or time.time() > deadline:
-                raise RuntimeError("the simulated guest agent did not start")
-            time.sleep(0.02)
-        return {"vsock": str(vsock)}
+        import os
 
-    # the host service -----------------------------------------------------
+        env = {"PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
+               "FC_SIM_TMUX_LOG": str(self.tmux_log), "FC_SIM_REAL_TMUX": shutil.which("tmux")}
+        self.links_connector = guest_link.UnixDirConnector({})
+        # A short base, as the S1 tests use: a socket path is bounded.
+        import tempfile
 
-    def start(self) -> "SimHost":
-        import asyncio
+        self.vms = Path(tempfile.mkdtemp(prefix="pb-", dir="/tmp"))
+        self.life = microvm_harness.guest_life(self.vms, self.links_connector, env)
 
-        from tools.dashboard import microvm_launch, remote_api
-        from tools.fleet.hostsvc import guest_link, session_api
-        from tools.fleet.hostsvc.tests.test_session_api import FakeLife, capacity_for
-        from tools.network import session_grant
-        from tools.network.idkit import KeyPair, Subject, issue_cert
-        import hashlib
-        import time
-
-        guest = self._start_guest()
         self.persona, self.serving = KeyPair.generate(), KeyPair.generate()
         now = int(time.time())
         cert = issue_cert(self.persona, self.serving.public_hex, scope=("fleet:sync",),
@@ -761,13 +741,13 @@ class SimHost:
             size=GRANT_SIZE, disk=GRANT_DISK)
         self.caller = remote_api.RemoteCaller(remote_api.ORG, machine_pub=self.serving.public_hex,
                                               persona=self.persona.public_hex, org=self.org)
-        self.service = session_api.SessionService(FakeLife(), host_machine_pub=HOST_PUB,
+        self.service = session_api.SessionService(self.life, host_machine_pub=HOST_PUB,
                                                   state_dir=str(self.tmp / "state"),
                                                   capacity=capacity_for(self.tmp))
-        self.links = guest_link.GuestLinks(
-            guest_link.UnixDirConnector({self.session: guest["vsock"]}))
+        self.links = guest_link.GuestLinks(self.links_connector)
+        self.vm = self.life.guest(self.session)
         self.app = session_api.make_app(self.service, self.links,
-                                        guest_output=str(self.dirs["output"]))
+                                        guest_output=str(self.vm.dirs["output"]))
         bundle = b"launch-bundle-tar"
         launch = {"session": self.session, "project": "autonomy-developer", "harness": "claude",
                   "operation_id": "0f" * 16, "size": GRANT_SIZE, "grant": self.grant,
@@ -838,21 +818,12 @@ class SimHost:
         return await remote_loopback.as_relayed(reply)
 
     def close(self) -> None:
-        import os
-        import signal
-        import subprocess
+        import shutil
 
-        for ctl in list((self.links.controls if self.links else {}).values()):
-            try:
-                ctl.sock.close()
-            except OSError:
-                pass
-        if self.proc is not None:
-            os.kill(self.proc.pid, signal.SIGCONT)
-            self.proc.terminate()
-            self.proc.wait(5)
-            subprocess.run(["tmux", "-S", str(self.tmux_socket), "kill-server"],
-                           capture_output=True)
+        for ctl in list(self.links.controls.values()):
+            ctl.sock.close()
+        self.life.halt_all()
+        shutil.rmtree(self.vms)
 
 
 def install_host(sim: "ParitySim", monkeypatch, tmp_path) -> SimHost:

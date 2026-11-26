@@ -120,13 +120,10 @@ def vm(test_app, monkeypatch, tmp_path):
     service (its real routes and guest agent); the browser is the signed-in
     operator."""
     import importlib
-    import shutil
 
     from tools.dashboard import session_upload_settings
     from tools.dashboard.tests.parity_sim import ParitySim, install_host
 
-    if shutil.which("tmux") is None:
-        pytest.skip("the simulated guest agent needs tmux")
     try:
         importlib.reload(session_upload_settings)
     except TypeError:
