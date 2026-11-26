@@ -1583,16 +1583,17 @@ DELIVER_TIMEOUT_S = 30.0
 
 
 def _missing_for_host(store_path, event, host_heads: list) -> list:
-    """The revoke's ancestry that the host, at *host_heads*, does not hold,
-    in the store's ancestry order (heads this ledger does not know are
-    skipped: their ancestry is not computable here)."""
+    """The revoke's ancestry the host, at *host_heads*, does not hold: the
+    ledger sync's own answer to what a peer at those heads lacks
+    (ledger.sync.SyncPeer.missing_for; heads this ledger does not know add
+    nothing), kept to the revoke's ancestry (a delivery is that removal)."""
     from tools.network.ledger import LedgerStore
+    from tools.network.ledger.sync import SyncPeer
 
     with LedgerStore(store_path) as store:
-        known = [h for h in host_heads if h in store.ledger]
-        held = store.ledger.ancestry(known) if known else frozenset()
-        needed = store.ledger.ancestry(event.parents) - held
-        return [e.to_json().decode("utf-8") for e in store.events() if e.event_id in needed]
+        ancestry = store.ledger.ancestry(event.parents)
+        return [e.to_json().decode("utf-8") for e in SyncPeer(store).missing_for(host_heads)
+                if e.event_id in ancestry]
 
 
 async def _deliver_removal(org: str, target: tuple, store_path, event) -> dict:
