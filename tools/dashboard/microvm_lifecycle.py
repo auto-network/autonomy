@@ -82,6 +82,13 @@ def remember_launch(name: str, launch: dict) -> None:
     _launches[name] = kept
 
 
+def relaunch_begins(name: str) -> None:
+    """A resume, retry or restart of *name* begins (microvm_placement.relaunch):
+    the new launch's start job is enqueued again at its harness.started, as
+    the first launch's was (the name is the same, the launch is new)."""
+    _started.discard(name)
+
+
 def _start(row: dict) -> None:
     """Enqueue *row*'s start job once: the screen poll, the trust dialog,
     the first message and ACTIVE, as for a container (§5.2; auto-wn013)."""

@@ -289,8 +289,10 @@ async def relaunch(request, name: str) -> tuple[int, dict]:
               "model": row.get("model"), "operation_id": secrets.token_hex(16),
               "resume_uuid": row.get("session_uuid") or None}
     # Row-prep for a relaunch, as a container retry does: the previous
-    # process's tail offset and screen state are not this one's.
+    # process's tail offset and screen state are not this one's; this launch
+    # gets its own start job.
     await asyncio.to_thread(dashboard_db.revive_session, name, file_offset=0)
+    microvm_lifecycle.relaunch_begins(name)
     status, data, record = await microvm_launch.launch_on_host(
         request, launch, host, placement["microvm_size"],
         resume={"resume_of": placement["grant_id"],
@@ -307,6 +309,14 @@ async def relaunch(request, name: str) -> tuple[int, dict]:
                      "refusal": record.get("refusal"), "tmux_name": name,
                      "machine_pub": host["machine_pub"]}
     microvm_launch.discard_launch_secrets(name)
+    # A definite refusal or a create never delivered: the host keeps the
+    # session's STOPPED record under the previous grant (it puts it back), so
+    # the record names that grant again for the next resume or retry.
+    await asyncio.to_thread(
+        dashboard_db.set_session_placement, name, backend=dashboard_db.BACKEND_MICROVM,
+        host=placement.get("host"), host_machine_pub=placement["host_machine_pub"],
+        grant_id=placement["grant_id"], host_persona_pub=placement["host_persona_pub"],
+        session_disk_id=placement["session_disk_id"], size=placement["microvm_size"])
     if status is None:
         reason = (f"the session's host could not be reached "
                   f"({record.get('refusal') or 'no reply'})")

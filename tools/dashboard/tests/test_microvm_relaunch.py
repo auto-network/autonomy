@@ -90,7 +90,8 @@ def host(monkeypatch):
             launch_doc, _bundle = _parts(headers["content-type"], raw)
         calls.append({"target": target, "method": method, "path": path, "body": launch_doc,
                       "state": dashboard_db.get_session(NAME)["state"]})
-        status, data, record = replies.pop(0)(path) if callable(replies[0]) else replies.pop(0)
+        reply = replies.pop(0)
+        status, data, record = reply(path, launch_doc) if callable(reply) else reply
         if status is None:
             return record, None
         return ({"v": 1, "ok": True, "result": {"status": status, "headers": {}}},
@@ -165,7 +166,7 @@ def test_restart_stops_the_vm_then_resumes_it_on_its_kept_disk(
         test_client, queued, host, monkeypatch, tmp_path):
     _vm(monkeypatch, tmp_path, "ACTIVE")
 
-    def kill(path):
+    def kill(path, _doc):
         assert path == f"/api/terminal/{NAME}/kill"
         # The host stopped the VM: its vm.state STOPPED ends the row.
         STATE_AUTHORITY.transition(NAME, "ENDED", cause="microvm:vm-stopped")
@@ -184,6 +185,60 @@ def test_restart_stops_the_vm_then_resumes_it_on_its_kept_disk(
     assert [c["path"] for c in host.calls if c["path"] in steps] == list(steps)
     _assert_resumed_on_the_kept_disk(host, SimpleNamespace(status_code=202, text=""))
     assert queued == []
+
+
+def test_a_refused_resume_leaves_the_previous_grant_for_the_next_retry(
+        test_client, queued, host, monkeypatch, tmp_path):
+    """The host puts the session's STOPPED record back, under the previous
+    grant, when a resume does not start: the record names that grant again,
+    so the next retry's resume_of is accepted."""
+    _vm(monkeypatch, tmp_path, "ENDED")
+    held = {"grant": "g-1"}                              # the host's STOPPED record
+    refuse_once = [True]
+
+    def host_side(path, doc):
+        grant = doc["grant"]
+        if grant["resume_of"] != held["grant"]:
+            return 409, {"refusal": "not-resumable", "error": "not that grant"}, {}
+        if refuse_once:
+            refuse_once.pop()
+            return 409, {"refusal": "host-at-capacity", "error": "full"}, {}
+        held["grant"] = grant["grant_id"]
+        return ACCEPTED
+
+    host.replies.extend([host_side, host_side])
+    first = test_client.post(f"/api/session/{NAME}/resume", json={})
+    assert first.status_code == 409 and first.json()["refusal"] == "host-at-capacity"
+    assert dashboard_db.get_session_placement(NAME)["grant_id"] == "g-1"
+    second = test_client.post(f"/api/session/{NAME}/retry")
+    assert second.status_code == 202, second.text[:300]
+    creates = [c for c in host.calls if c["path"] == "/api/session/create"]
+    assert [c["body"]["grant"]["resume_of"] for c in creates] == ["g-1", "g-1"]
+    assert dashboard_db.get_session_placement(NAME)["grant_id"] == held["grant"]
+
+
+def test_a_relaunched_session_gets_its_start_job_again_and_reaches_active(
+        test_client, queued, host, monkeypatch, tmp_path):
+    """The start job (screen poll, then ACTIVE) runs for each launch of the
+    name: one already enqueued for the first launch does not suppress the
+    relaunch's."""
+    from tools.dashboard import microvm_lifecycle
+
+    _vm(monkeypatch, tmp_path, "ENDED")
+    monkeypatch.setattr(microvm_lifecycle, "_started", {NAME})     # the first launch's
+    jobs = []
+
+    def start_job(name, config):                         # stands in for the worker's job
+        jobs.append(name)
+        STATE_AUTHORITY.transition(name, "ACTIVE", cause="start-job")
+        return True
+
+    monkeypatch.setattr(microvm_lifecycle, "_start_hook", start_job)
+    host.replies.append(ACCEPTED)
+    assert test_client.post(f"/api/session/{NAME}/resume", json={}).status_code == 202
+    microvm_lifecycle.apply_event(HOST_PUB, "harness.started", {"s": NAME})
+    assert jobs == [NAME]
+    assert dashboard_db.get_session(NAME)["state"] == "ACTIVE"
 
 
 def test_a_lost_session_disk_is_the_hosts_refusal_on_the_card(
