@@ -15926,7 +15926,16 @@ async def api_worktree_refresh(request):
     return JSONResponse(_worktree_state_json(row))
 
 
-@remote_api.remote("fleet", session_field="session", runtime=True)
+async def _vm_worktree_invalidate(request, host: str) -> JSONResponse:
+    """api_worktree_invalidate for a microVM session: the hooks E2.1 installs
+    in its guest call it through the relay, and the host serves no such
+    route, so it is answered here as for a container. The queued refresh
+    reads a VM session's row through its host (refresh_local_one)."""
+    return await _worktree_invalidate(request)
+
+
+@remote_api.remote("fleet", session_field="session", runtime=True,
+                   runtime_forward=_vm_worktree_invalidate)
 async def api_worktree_invalidate(request):
     """Accept an authenticated, state-free advisory refresh hint.
 
@@ -15934,6 +15943,11 @@ async def api_worktree_invalidate(request):
     endpoint performs no Git work and therefore remains safe for synchronous
     Git hooks with a very small client timeout.
     """
+    return await _worktree_invalidate(request)
+
+
+async def _worktree_invalidate(request):
+    """The body of api_worktree_invalidate."""
     identity, error = await asyncio.to_thread(authenticate_session_request, request)
     if error is not None:
         return error

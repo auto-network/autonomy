@@ -366,3 +366,26 @@ async def test_a_vm_push_pushes_the_guests_current_head_over_a_stale_import(vm_p
     assert (status, body["remote_sha_after"], vm_push.remote_head()) == (200, newer, newer)
     status, body = await vm_push.push("feature/other")
     assert status == 409 and "session branch" in body["reasons"][0]
+
+
+@sync
+async def test_a_vm_sessions_invalidate_hook_is_handled_here_not_forwarded(vm, test_app, monkeypatch):
+    """The commit-msg and invalidation hooks E2.1 installs in a VM call
+    /invalidate through the relay: this dashboard handles it itself (the
+    host serves no such route), queueing the row's refresh, which reads a VM
+    session's row through its host (worktree_monitor.refresh_local_one)."""
+    from types import SimpleNamespace
+
+    from tools.dashboard import server
+
+    queued = []
+    monitor = SimpleNamespace(
+        get_all=lambda: [SimpleNamespace(session_name=VM, repo_name="autonomy")],
+        invalidate=lambda session, repo, *, reason: queued.append((session, repo, reason)))
+    monkeypatch.setattr(server, "worktree_monitor", monitor)
+    monkeypatch.setattr(server, "authenticate_session_request", lambda request: ((VM, None), None))
+    status, _headers, out = await remote_loopback.http(
+        test_app, "POST", f"/api/worktrees/{VM}/autonomy/invalidate", body={"reason": "post_commit"})
+    assert status == 202, out[:300]
+    assert vm.calls == []
+    assert queued == [(VM, "autonomy", "post_commit")]
