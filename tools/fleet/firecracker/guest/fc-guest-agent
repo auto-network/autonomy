@@ -638,7 +638,8 @@ class Agent:
 
     def _clone_repos(self):
         """The repositories the bundle carries (launch.json ``repos``, work
-        breakdown E1), each cloned from its git bundle at its mount: a
+        breakdown E1), each cloned from its git bundle (or, with ``mirror``,
+        from the host's copy of its bare mirror, auto-ge2s4) at its mount: a
         writable one on its session branch at the base commit, onto the
         session disk (:meth:`_keep_on_session_disk`), a read-only one
         detached there (§10.3: before setup.run).
@@ -666,17 +667,24 @@ class Agent:
         if not isinstance(repo, dict):
             raise Refusal("bundle-invalid", "a launch.json repos entry is not an object")
         rel, mount = repo.get("path"), repo.get("mount")
+        mirror = repo.get("mirror")
         commit, branch = repo.get("base_commit"), repo.get("session_branch")
-        if not isinstance(rel, str) or not isinstance(commit, str) \
+        if not (isinstance(rel, str) or isinstance(mirror, str)) or not isinstance(commit, str) \
                 or not re.fullmatch(r"[0-9a-f]{40}", commit):
-            raise Refusal("bundle-invalid", "a repos entry needs path and a base_commit")
+            raise Refusal("bundle-invalid",
+                          "a repos entry needs path (or mirror) and a base_commit")
         if branch is not None and (not isinstance(branch, str)
                                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/_.-]{0,200}", branch)
                                    or ".." in branch):
             raise Refusal("bundle-invalid", f"session_branch {branch!r} is not a branch name")
         mount = _abs_path(mount)
         _check_under_roots(os.path.realpath(mount))
-        bundle = os.path.join(BUNDLE_ROOT, _safe_rel(rel))
+        # The host's copy of the repository's bare mirror, in a read-only
+        # shared folder (auto-ge2s4, graph://5c028ad6-074 §6.7): cloned from
+        # in place of a git bundle, which then is not shipped at all.
+        source = _abs_path(mirror) if isinstance(mirror, str) \
+            else os.path.join(BUNDLE_ROOT, _safe_rel(rel))
+        rel = rel if isinstance(rel, str) else mirror
         if branch is not None:
             self._keep_on_session_disk(mount, uid, gid)
         setup = repo.get("git") if branch is not None else None
@@ -685,16 +693,16 @@ class Agent:
                 apply_commit_setup(mount, setup, uid, gid)
             return {"mount": mount, "cloned": False}
         want = repo.get("sha256")
-        if isinstance(want, str):
+        if isinstance(want, str) and not isinstance(mirror, str):
             h = hashlib.sha256()
-            with open(bundle, "rb") as f:
+            with open(source, "rb") as f:
                 for chunk in iter(lambda: f.read(1 << 20), b""):
                     h.update(chunk)
             if h.hexdigest() != want:
                 raise Refusal("bundle-invalid", f"{rel}: sha256 is {h.hexdigest()}")
         os.makedirs(mount, exist_ok=True)
         git = ["git", "-c", f"safe.directory={mount}"]
-        steps = [("clone", git + ["clone", "-q", "--no-checkout", bundle, mount]),
+        steps = [("clone", git + ["clone", "-q", "--no-checkout", source, mount]),
                  ("checkout", git + ["-C", mount, "checkout", "-q"]
                   + (["-b", branch, commit] if branch else ["--detach", commit]))]
         for step, argv in steps:

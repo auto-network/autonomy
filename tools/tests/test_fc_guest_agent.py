@@ -1063,6 +1063,54 @@ def test_a_repository_bundle_that_is_not_the_one_named_or_mounted_outside_is_ref
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
+def _launch_with_mirror(clone, mirror, mount, *, writable):
+    """launch.json naming the repo by the host's copy of its bare mirror
+    (auto-ge2s4): no git bundle in the tar at all."""
+    _git(clone.parent, "clone", "-q", "--bare", str(clone), str(mirror))
+    entry = {"mirror": str(mirror), "ref": "refs/heads/master",
+             "base_commit": _git(clone, "rev-parse", "master"), "mount": str(mount),
+             "writable": writable, "session_branch": "session/auto-vm-1" if writable else None}
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        doc = json.dumps({"v": 1, "repos": [entry]}).encode()
+        info = tarfile.TarInfo(".autonomy/launch.json")
+        info.size, info.mode = len(doc), 0o644
+        tar.addfile(info, io.BytesIO(doc))
+        assert [m.name for m in tar.getmembers()] == [".autonomy/launch.json"]
+    return buf.getvalue(), entry
+
+
+def test_a_repository_is_cloned_from_the_hosts_mirror_when_no_bundle_is_shipped(guest, clone):
+    """auto-ge2s4 (graph://5c028ad6-074 §6.7): with ``mirror`` the clone comes
+    from the host's copy of the bare mirror, at the base commit, origin the
+    mirror (its base where the worktree ops look: refs/remotes/origin/master)."""
+    mirror = guest.root / "workspace" / "mirrors" / "autonomy.git"
+    mirror.parent.mkdir(parents=True)
+    mount = guest.worktree / "docs"
+    tar, entry = _launch_with_mirror(clone, mirror, mount, writable=False)
+    r = _apply(guest, tar)
+    assert r["ok"], r
+    assert r["result"]["repos"] == [{"mount": str(mount), "cloned": True,
+                                     "head": entry["base_commit"]}]
+    assert _git(mount, "rev-parse", "HEAD") == entry["base_commit"]
+    assert _git(mount, "config", "remote.origin.url") == str(mirror)
+    assert _git(mount, "rev-parse", "refs/remotes/origin/master") == entry["base_commit"]
+    assert (mount / "file.txt").read_text() == "v2\n"
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="a writable checkout is bound from the session disk: root")
+def test_a_writable_repository_from_the_mirror_is_on_its_session_branch(guest, clone):
+    guest.session_disk.mkdir()
+    mirror = guest.root / "workspace" / "mirrors" / "autonomy.git"
+    mirror.parent.mkdir(parents=True)
+    mount = guest.worktree / "repo"
+    tar, entry = _launch_with_mirror(clone, mirror, mount, writable=True)
+    assert _apply(guest, tar)["ok"]
+    assert _git(mount, "rev-parse", "--abbrev-ref", "HEAD") == "session/auto-vm-1"
+    assert _git(mount, "rev-parse", "HEAD") == entry["base_commit"]
+    subprocess.run(["umount", str(mount)], capture_output=True)
+
+
 def test_the_clone_is_owned_as_the_bundles_files_are(guest, clone):
     """§10.3: the bundle's files are owned by the session user; so is the
     clone (its owner is launch.json's, as the tar gave it)."""
