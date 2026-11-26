@@ -1317,14 +1317,78 @@ def test_a_sync_base_body_over_the_limit_is_refused(repo_host, monkeypatch):
     assert status == 413 and json.loads(body)["refusal"] == "too-large"
 
 
-@pytest.mark.parametrize("answer", [b"not json", b"[1, 2]"])
-def test_a_guest_answer_that_is_not_a_json_object_is_a_typed_refusal(repo_host, guest_says,
-                                                                     answer):
+class _PutStream:
+    """files.put's guest side: takes every record, then answers ok; records
+    the deadline each send and the answer's wait were given."""
+
+    def __init__(self, waits):
+        self.waits, self.result = waits, {}
+
+    def send(self, rec, timeout=None):
+        self.waits.append(("send", timeout))
+
+    def recv(self, timeout=None):
+        self.waits.append(("recv", timeout))
+        return {"ok": True, "result": {"size": 0}}
+
+    def close(self):
+        pass
+
+
+def test_sync_base_uploads_the_bundle_to_the_guest_within_deadlines(repo_host, monkeypatch,
+                                                                    tmp_path):
+    """sync-base's files.put to the guest: its open, every send and the
+    final answer each wait at most the per-record deadline (auto-z766l)."""
+    from tools.fleet.hostsvc.folder_writer import STREAM_RECORD_TIMEOUT_S
+
     app, _source, _mount = repo_host
-    guest_says({"size": 0}, [answer])
-    status, body = _call(app, "GET", f"{WT}/diff")
-    assert status == 502 and body["refusal"] == "guest-bad-reply"
-    guest_says({"size": 0}, [answer])
+    waits = []
+
+    def stream(self, session, op, body, timeout=None):
+        assert op == "files.put"
+        waits.append(("open", timeout))
+        return _PutStream(waits)
+
+    monkeypatch.setattr(guest_link.GuestLinks, "stream", stream)
+    _raw(app, "POST", f"{WT}/sync-base", headers={"content-type": "application/octet-stream"},
+         body=os.urandom(200_000))                  # several PUT_CHUNK records
+    kinds = [k for k, _ in waits]
+    assert kinds[0] == "open" and kinds[-1] == "recv" and kinds.count("send") >= 3, kinds
+    assert all(w is not None and 0 < w <= STREAM_RECORD_TIMEOUT_S for _, w in waits), waits
+
+
+def test_locate_tree_names_the_hosts_repository_whatever_the_guest_says(repo_host, guest_says):
+    """The repository is the host's, from launch.json: a guest answer
+    carrying its own 'repo' never replaces it (the commit-sign approval's
+    title and expected-repo check read it)."""
+    app, _source, mount = repo_host
+    guest_says({"size": 0}, [json.dumps({"path": str(mount), "tree": "a" * 40, "files": [],
+                                         "patch": "", "repo": "someone-elses"}).encode()])
     status, body = _call(app, "POST", f"/api/worktrees/{SESSION}/locate-tree",
-                         json_body={"tree": "0" * 40})
+                         json_body={"tree": "a" * 40})
+    assert status == 200 and body["repo"] == "autonomy", body
+
+
+def test_locate_tree_refuses_a_body_that_is_not_a_json_object(repo_host):
+    app, _source, _mount = repo_host
+    for raw in (b"not json", b"[1]"):
+        status, _h, body = _raw(app, "POST", f"/api/worktrees/{SESSION}/locate-tree",
+                                headers={"content-type": "application/json"}, body=raw)
+        assert status == 400, (raw, body)
+
+
+def test_a_guest_record_that_is_not_base64_is_a_typed_refusal(repo_host, monkeypatch):
+    app, _source, _mount = repo_host
+
+    class Bad(_GuestStream):
+        def recv(self, timeout=None):
+            self.waits.append(timeout)
+            if self.records:
+                self.records.pop()
+                return {"data_b64": "%%% not base64 %%%"}
+            return {"end": True}
+
+    monkeypatch.setattr(guest_link.GuestLinks, "stream",
+                        lambda self, s, op, body, timeout=None: Bad({}, [b"x"], []))
+    status, body = _call(app, "GET", f"{WT}/diff")
     assert status == 502 and body["refusal"] == "guest-bad-reply"

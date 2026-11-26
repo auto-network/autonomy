@@ -90,7 +90,7 @@ GUEST_OUTPUT = "/workspace/output"
 #: The output route's limit (§10.1: share tiles, decision.json; 64 MiB).
 OUTPUT_MAX_BYTES = 64 * 1024 * 1024
 TOO_LARGE = "too-large"
-#: A guest's git answer that is not the JSON object its op promises.
+#: A guest stream record whose bytes are not base64.
 GUEST_BAD_REPLY = "guest-bad-reply"
 #: Raw bytes per files.put record (start_sequence's PUT_CHUNK).
 PUT_CHUNK = 48 * 1024
@@ -105,6 +105,20 @@ def clamp(value, default: int) -> int:
 
 class _TooLarge(Exception):
     pass
+
+
+class _BadReply(Exception):
+    pass
+
+
+def _guest_bytes(data_b64: str, op: str) -> bytes:
+    """A guest stream record's bytes; _BadReply when they are not base64."""
+    import binascii
+
+    try:
+        return base64.b64decode(data_b64, validate=True)
+    except (binascii.Error, ValueError):
+        raise _BadReply(f"the guest's {op} record is not base64") from None
 
 
 def _transfer_deadline(limit: int) -> float:
@@ -209,18 +223,23 @@ class Runtime:
         stream.close()
         return True
 
-    def put(self, name: str, local: str, path: str) -> int:
+    def put(self, name: str, local: str, path: str, deadline: float | None = None) -> int:
         """``files.put`` the file *local* at the guest's *path*, declaring
-        its size; the size written."""
+        its size; the size written. With *deadline* (a transfer deadline,
+        time.monotonic()), the open, each send and the final answer wait at
+        most the per-record deadline within it (GuestRefused guest-timeout)."""
+        def wait():
+            return None if deadline is None else _record_wait(deadline)
+
         size = os.path.getsize(local)
         stream = self.guests.stream(name, "files.put", {"path": path, "mode": 0o644,
-                                                        "size": size})
+                                                        "size": size}, wait())
         try:
             with open(local, "rb") as f:
                 for chunk in iter(lambda: f.read(PUT_CHUNK), b""):
-                    stream.send({"data_b64": base64.b64encode(chunk).decode("ascii")})
-            stream.send({"end": True})
-            done = stream.recv()
+                    stream.send({"data_b64": base64.b64encode(chunk).decode("ascii")}, wait())
+            stream.send({"end": True}, wait())
+            done = stream.recv(wait())
         finally:
             stream.close()
         if not done or not done.get("ok"):
@@ -653,7 +672,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
                 if rec is None or rec.get("end"):
                     return bytes(data)
                 if isinstance(rec.get("data_b64"), str):
-                    data += base64.b64decode(rec["data_b64"])
+                    data += _guest_bytes(rec["data_b64"], op)
                     if len(data) > limit:
                         raise _TooLarge(f"{op} answered more than {limit} bytes")
         finally:
@@ -661,7 +680,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
 
     async def stream_json(name: str, op: str, body: dict):
         """``(the guest's JSON object, None)`` from :func:`stream_all`, or
-        ``(None, refusal)``: too large, timed out, refused, or not an object."""
+        ``(None, refusal)``: too large, timed out, refused, or not base64."""
         try:
             data = await stream_all(name, op, body)
         except GuestRefused as exc:
@@ -669,14 +688,10 @@ def routes(service, runtime: Runtime) -> list[Route]:
         except _TooLarge as exc:
             return None, JSONResponse({"error": str(exc), "refusal": TOO_LARGE},
                                       status_code=413)
-        try:
-            result = json.loads(data)
-        except ValueError:
-            result = None
-        if not isinstance(result, dict):
-            return None, JSONResponse({"error": f"the guest's {op} answer is not a JSON object",
-                                       "refusal": GUEST_BAD_REPLY}, status_code=502)
-        return result, None
+        except _BadReply as exc:
+            return None, JSONResponse({"error": str(exc), "refusal": GUEST_BAD_REPLY},
+                                      status_code=502)
+        return json.loads(data), None
 
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
     async def worktree_bundle(request: Request):
@@ -713,7 +728,10 @@ def routes(service, runtime: Runtime) -> list[Route]:
                     if rec is None or rec.get("end"):
                         return
                     if isinstance(rec.get("data_b64"), str):
-                        piece = base64.b64decode(rec["data_b64"])[:size - sent]
+                        try:
+                            piece = _guest_bytes(rec["data_b64"], "git.bundle")[:size - sent]
+                        except _BadReply:
+                            return          # nothing past the last good record is relayed
                         sent += len(piece)
                         if piece:
                             yield piece
@@ -753,7 +771,12 @@ def routes(service, runtime: Runtime) -> list[Route]:
         repos, refused = await session_repos(request)
         if refused is not None:
             return refused
-        body = await request.json()
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "the body is not JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "the body is not a JSON object"}, status_code=400)
         name = request.path_params["session"]
         if not repos:
             return JSONResponse({"error": f"{name} has no repository", "repo": None},
@@ -768,7 +791,8 @@ def routes(service, runtime: Runtime) -> list[Route]:
             return JSONResponse({"error": f"no single repository of {name} holds tree "
                                           f"{result.get('tree')}", "repo": None},
                                 status_code=404)
-        return JSONResponse({"repo": repo_name(entry), **result})
+        # The host's repository name, never one the guest's answer carries.
+        return JSONResponse({**result, "repo": repo_name(entry)})
 
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session", max_body=None)
     async def worktree_sync_base(request: Request):
@@ -792,7 +816,8 @@ def routes(service, runtime: Runtime) -> list[Route]:
             refs = git_refs(entry)
             guest_path = f"{runtime.guest_output}/.uploads/sync-base-{secrets.token_hex(6)}.bundle"
             try:
-                await asyncio.to_thread(runtime.put, name, local, guest_path)
+                await asyncio.to_thread(runtime.put, name, local, guest_path,
+                                        _transfer_deadline(received))
             except GuestRefused as exc:
                 return _guest_refusal(exc)
             result, refusal = await guest(name, "git.apply_bundle", {
