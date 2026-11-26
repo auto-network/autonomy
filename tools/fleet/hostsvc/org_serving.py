@@ -737,8 +737,9 @@ class HostOrgServing:
         first, then its watch, relay and status: the host's one stop,
         session_api.stop_session). Last, its folder content on this host is
         destroyed (E5.7, auto-od8ch: HostFleetRuntime.destroy_org), once its
-        VMs, which attach its folder images and clones, are stopped: when a
-        stop fails, the content is kept and that is reported."""
+        VMs, which attach its folder images and clones, are stopped (a stop
+        that failed is reported, and the destroy runs all the same: what a
+        still-running VM holds refuses its destroy, reported as undone)."""
         from tools.fleet.hostsvc import session_api
 
         org = self.served.pop(genesis_id, None)
@@ -764,9 +765,12 @@ class HostOrgServing:
             if status != 200:
                 failed.append((name, status, body))
         if failed:
-            logger.warning("hostsvc: organization %s… keeps its folder content on this host: "
-                           "%d of its VMs did not stop: %s", genesis_id[:12], len(failed), failed)
-        elif self.fleet is not None:
+            # S8 still holds: the content is destroyed all the same. A volume a
+            # VM still holds refuses its zfs destroy by itself (never forced),
+            # and that step is reported as undone (HostFleetRuntime.destroy_org).
+            logger.warning("hostsvc: %d VM(s) of organization %s… did not stop: %s",
+                           len(failed), genesis_id[:12], failed)
+        if self.fleet is not None:
             await self.fleet.destroy_org(genesis_id)
 
     @staticmethod

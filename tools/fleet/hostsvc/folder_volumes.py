@@ -255,8 +255,6 @@ class FolderVolumes:
                 if kind == "umount":
                     self.run(["umount", str(self.mountpoint(genesis, target))])
                 else:
-                    # udev may still hold a zvol it is probing: settle first.
-                    self.run(HOST + ["udevadm", "settle"])
                     self.run(["zfs", "destroy", "-r", target])
             except Exception as exc:
                 failed.append((kind, target, str(exc)))

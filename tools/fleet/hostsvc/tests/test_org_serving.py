@@ -1249,9 +1249,12 @@ def test_close_out_destroys_the_folder_content_after_the_vms_are_stopped(tmp_pat
     assert destroyed == [(removed, ["auto-a1"])]
 
 
-def test_close_out_keeps_the_folder_content_when_a_vm_did_not_stop(tmp_path):
-    """auto-od8ch (validator): a VM whose stop failed may still attach the
-    organization's folder images and clones: nothing is destroyed."""
+def test_close_out_destroys_the_folder_content_even_when_a_vm_did_not_stop(tmp_path, caplog):
+    """auto-od8ch (Pass B 2e1f, S8): a VM whose stop failed is reported, and
+    the destroy runs all the same (what that VM still holds refuses its own
+    zfs destroy, reported as an undone step)."""
+    import logging
+
     from tools.fleet.hostsvc.tests.test_session_api import FakeLife as Life
 
     life = Life()
@@ -1275,12 +1278,15 @@ def test_close_out_keeps_the_folder_content_when_a_vm_did_not_stop(tmp_path):
             task=asyncio.create_task(asyncio.sleep(3600)))
         await serving.close_out(removed)
 
-    asyncio.run(go())
-    assert life.stops == ["auto-a1"] and destroyed == []
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(go())
+    assert life.stops == ["auto-a1"] and destroyed == [removed]
+    assert "1 VM(s) of organization" in caplog.text and "auto-a1" in caplog.text
 
 
-def test_close_out_keeps_the_folder_content_when_a_vm_stop_raises(tmp_path, monkeypatch):
-    """auto-od8ch: a stop that raises counts as one that did not stop."""
+def test_close_out_still_destroys_when_a_vm_stop_raises(tmp_path, monkeypatch):
+    """auto-od8ch: a stop that raises is reported as one that did not stop;
+    the destroy still runs (S8)."""
     from tools.fleet.hostsvc.tests.test_session_api import FakeLife as Life
 
     life = Life()
@@ -1306,4 +1312,4 @@ def test_close_out_keeps_the_folder_content_when_a_vm_stop_raises(tmp_path, monk
         await serving.close_out(removed)
 
     asyncio.run(go())
-    assert destroyed == [] and removed not in serving.served
+    assert destroyed == [removed] and removed not in serving.served
