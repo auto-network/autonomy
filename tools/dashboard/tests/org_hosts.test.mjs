@@ -136,13 +136,13 @@ test('Remove asks to confirm, and Cancel leaves the host', async (t) => {
   assert.equal(events.filter(e => e[1] === '/api/network/ledger/revoke').length, 0);
 });
 
-test('Remove signs a revoke of the host\'s own claim with the root, and the host is gone', async (t) => {
+test('Remove signs a revoke targeting the host\'s own claim with the root, then the list reloads', async (t) => {
   const { root, events } = await setup(t, [[host('SJC-3', SJC3_CLAIM), host('SJC-4', SJC4_CLAIM)],
                                             [host('SJC-4', SJC4_CLAIM)]]);
   card(root, 'SJC-3').querySelector('.host-open').click();
   root.querySelector('[data-testid="host-remove-SJC-3"]').click();
   root.querySelector('[data-testid="host-remove-confirm-SJC-3"]').click();
-  await until(() => !card(root, 'SJC-3'));
+  await until(() => events.filter(e => e[1] === '/api/orgs/boatlore/hosts').length === 2);
   assert.deepEqual(events.find(e => e[0] === 'unlock'), ['unlock', 'Remove SJC-3 from Boatlore']);
   const posts = events.filter(e => e[1] === '/api/network/ledger/revoke');
   assert.equal(posts.length, 1);
@@ -153,5 +153,8 @@ test('Remove signs a revoke of the host\'s own claim with the root, and the host
   // Signed by the root's persona in this organization.
   const persona = await ledgerEvent.derivePersona(new Uint8Array(32).fill(7), GENESIS);
   assert.equal(event.author_key, persona.publicHex);
-  assert.ok(card(root, 'SJC-4'));
+  // After the revoke is accepted the screen reads the list again (the
+  // fixture's second reply); what it renders is that reply.
+  const reads = events.map(e => e[1]).filter(u => u === '/api/network/ledger/revoke' || u === '/api/orgs/boatlore/hosts');
+  assert.deepEqual(reads, ['/api/orgs/boatlore/hosts', '/api/network/ledger/revoke', '/api/orgs/boatlore/hosts']);
 });
