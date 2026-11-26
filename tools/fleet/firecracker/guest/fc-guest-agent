@@ -696,13 +696,21 @@ class Agent:
     def _keep_on_session_disk(self, mount, uid, gid):
         """Every writable checkout lives on the session disk (auto-9wc9v,
         graph://4a7f1a6b-b71 §5 E3): bind :func:`checkout_dir` onto *mount*,
-        made and owned by the session user when new, unless *mount* is a
-        mount point already (fc-init-session binds /workspace/repo). Done at
-        every start, before the clone: after a stop the bind brings the kept
-        checkout back, uncommitted work included, and it is not cloned again.
-        Without a session disk (a node VM) there is nothing to bind."""
-        if not os.path.isdir(SESSION_DISK) or os.path.ismount(mount):
+        made and owned by the session user when new. Done at every start,
+        before the clone: after a stop the bind brings the kept checkout
+        back, uncommitted work included, and it is not cloned again. A mount
+        already bound from the session disk is left as it is (this start's
+        earlier apply, or fc-init-session's /workspace/repo); anything else
+        mounted there is refused. Without a session disk (a node VM) there
+        is nothing to bind."""
+        if not os.path.isdir(SESSION_DISK):
             return
+        bound = _from_session_disk(mount, _mountinfo())
+        if bound is True:
+            return
+        if bound is False:
+            raise Refusal("checkout-bind-failed",
+                          f"{mount} has a filesystem other than the session disk mounted")
         src = checkout_dir(mount)
         if not os.path.isdir(src):
             os.makedirs(src)
@@ -1192,6 +1200,42 @@ def launch_harness():
 def transcript_root():
     """The transcript root of the session's harness."""
     return TRANSCRIPT_ROOTS[launch_harness()]
+
+
+def _unescape_mountinfo(field):
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def _mountinfo(text=None):
+    """The mounts of /proc/self/mountinfo: ``[{dev, root, point}]`` in
+    mount order (the last at a point is the one in effect)."""
+    if text is None:
+        with open("/proc/self/mountinfo") as f:
+            text = f.read()
+    out = []
+    for line in text.splitlines():
+        fields = line.split(" - ", 1)[0].split()
+        if len(fields) >= 5:
+            out.append({"dev": fields[2], "root": _unescape_mountinfo(fields[3]),
+                        "point": _unescape_mountinfo(fields[4])})
+    return out
+
+
+def _from_session_disk(mount, mounts):
+    """Whether what is mounted at *mount* is a bind from the session disk:
+    None when nothing is mounted there; else whether the mount in effect is
+    the filesystem holding SESSION_DISK, at a root inside it."""
+    point = os.path.realpath(mount)
+    at = [m for m in mounts if m["point"] == point]
+    if not at:
+        return None
+    disk = os.path.realpath(SESSION_DISK)
+    holder = max((m for m in mounts if _under(disk, m["point"])),
+                 key=lambda m: len(m["point"]), default=None)
+    if holder is None:
+        return False
+    disk_root = os.path.normpath(os.path.join(holder["root"], os.path.relpath(disk, holder["point"])))
+    return at[-1]["dev"] == holder["dev"] and _under(at[-1]["root"], disk_root)
 
 
 def checkout_dir(mount):

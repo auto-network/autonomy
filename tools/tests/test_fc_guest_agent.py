@@ -1420,8 +1420,25 @@ def test_a_writable_checkouts_place_on_the_session_disk_is_its_mount_path(monkey
     agent = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(agent)
     assert agent.SESSION_DISK == "/session"          # where fc-init-session mounts /dev/vdb
+    monkeypatch.setattr(agent.os.path, "realpath", lambda p: agent.os.path.normpath(p))
     assert agent.checkout_dir("/workspace/widgets") == "/session/checkouts/workspace/widgets"
     assert agent.checkout_dir("/workspace/widgets_ng/") == "/session/checkouts/workspace/widgets_ng"
+    # What fc-init-session and the agent leave in /proc/self/mountinfo in a VM:
+    # root on vda, the session disk (vdb) at /session, its repo bound at
+    # /workspace/repo, a checkout bound at /workspace/widgets, and a tmpfs
+    # someone mounted at /workspace/other.
+    mounts = agent._mountinfo(
+        "22 1 254:0 / / rw,relatime - ext4 /dev/vda rw\n"
+        "30 22 254:16 / /session rw,noatime - ext4 /dev/vdb rw\n"
+        "31 22 254:16 /repo /workspace/repo rw,noatime - ext4 /dev/vdb rw\n"
+        "40 22 254:16 /checkouts/workspace/widgets /workspace/widgets rw - ext4 /dev/vdb rw\n"
+        "41 22 0:52 / /workspace/other rw - tmpfs tmpfs rw\n"
+        "42 22 254:16 /checkouts/workspace/with\\040space /workspace/with\\040space rw - ext4 /dev/vdb rw\n")
+    assert agent._from_session_disk("/workspace/widgets", mounts) is True
+    assert agent._from_session_disk("/workspace/repo", mounts) is True
+    assert agent._from_session_disk("/workspace/with space", mounts) is True
+    assert agent._from_session_disk("/workspace/other", mounts) is False
+    assert agent._from_session_disk("/workspace/nothing", mounts) is None
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="bind mounts need root")
@@ -1434,12 +1451,15 @@ def test_a_writable_checkout_survives_a_stop_on_the_kept_session_disk(guest, clo
     disk.mkdir()
     mount = guest.worktree / "enterprise"
     tar, _entry = _launch_with_repo(clone, mount)
+    kept = disk / "checkouts" / str(mount).lstrip("/")
     try:
         r = _apply(guest, tar)
         assert r["ok"], r
         assert r["result"]["repos"][0]["cloned"] is True
-        assert os.path.ismount(mount)
-        kept = disk / "checkouts" / str(mount).lstrip("/")
+        # Read from the kernel's own table: a bind on one filesystem has the
+        # same device as its target's directory, so os.path.ismount misses it.
+        assert _bound_root(mount) == os.path.join(
+            "/", os.path.relpath(os.path.realpath(kept), _fs_point(kept)))
         assert (kept / ".git").is_dir()
         (mount / "uncommitted.txt").write_text("the session's work\n")
         # The stop: the root clone (with the mount point) is gone, the disk stays.
@@ -1454,5 +1474,40 @@ def test_a_writable_checkout_survives_a_stop_on_the_kept_session_disk(guest, clo
     ro_mount = guest.worktree / "reference"
     tar, _entry = _launch_with_repo(clone, ro_mount, writable=False)
     assert _apply(guest, tar)["ok"]
-    assert not os.path.ismount(ro_mount)
+    assert _bound_root(ro_mount) is None
     assert not (disk / "checkouts" / str(ro_mount).lstrip("/")).exists()
+
+
+def _mountinfo_rows():
+    with open("/proc/self/mountinfo") as f:
+        return [line.split(" - ", 1)[0].split() for line in f]
+
+
+def _bound_root(path):
+    """The root (source path within its filesystem) of the mount in effect at
+    *path*, from /proc/self/mountinfo; None when nothing is mounted there."""
+    rows = [r for r in _mountinfo_rows() if r[4] == os.path.realpath(path)]
+    return rows[-1][3] if rows else None
+
+
+def _fs_point(path):
+    """The mount point of the filesystem holding *path*."""
+    real = os.path.realpath(path)
+    points = [r[4] for r in _mountinfo_rows() if real == r[4] or real.startswith(r[4].rstrip("/") + "/")]
+    return max(points, key=len)
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="mounts need root")
+def test_a_checkout_mount_holding_another_filesystem_is_refused(guest, clone):
+    """Something other than the session disk mounted at a writable checkout's
+    mount is refused, never taken for the kept checkout."""
+    (guest.tmp / "session").mkdir()
+    mount = guest.worktree / "enterprise"
+    mount.mkdir()
+    subprocess.run(["mount", "-t", "tmpfs", "tmpfs", str(mount)], check=True)
+    try:
+        tar, _entry = _launch_with_repo(clone, mount)
+        r = _apply(guest, tar)
+        assert (r["ok"], r["refusal"]) == (False, "checkout-bind-failed"), r
+    finally:
+        subprocess.run(["umount", str(mount)], capture_output=True)
