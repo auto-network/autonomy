@@ -3,7 +3,9 @@
 # graph://11b8d0f1-4b0 §4, §10.3). Disks, from the host service (vmlife):
 #   /dev/vda  root: a clone of the golden image
 #   /dev/vdb  session disk, kept across stop and resume: /workspace/output, the
-#             harness transcripts and the worktree. Formatted only when it is
+#             harness transcripts, /workspace/repo and every other writable
+#             checkout (bound by fc-guest-agent from /session/checkouts at
+#             bundle.apply, auto-9wc9v). Formatted only when it is
 #             new (reads as zeros); a disk that cannot be mounted fails the start.
 #   /dev/vdc  scratch disk, new at every start: /tmp, /var/lib/docker and
 #             /var/lib/containerd. Formatted at every boot.

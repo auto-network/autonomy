@@ -115,6 +115,12 @@ RAMFS_MAGIC = 0x858458F6
 SESSION_SECRET_UID = 1000
 # The launch bundle's member names are in-guest paths relative to this root.
 BUNDLE_ROOT = ENV.get("FC_BUNDLE_ROOT", "/")
+#: The session disk fc-init-session mounts (/dev/vdb, kept across stops). A
+#: writable repository's mount that fc-init-session does not bind itself is
+#: bound from <SESSION_DISK>/checkouts/<mount> (auto-9wc9v): a stop discards
+#: the root clone, never the session disk. FC_SESSION_DISK points the tests
+#: elsewhere.
+SESSION_DISK = ENV.get("FC_SESSION_DISK", "/session")
 #: The workspace image's user, working directory and environment, recorded by
 #: fc-golden-session from the image's config (docker export drops them).
 SESSION_USER_FILE = ENV.get("FC_SESSION_USER_FILE", "/etc/autonomy-fc/session-user.json")
@@ -620,9 +626,10 @@ class Agent:
 
     def _clone_repos(self):
         """The repositories the bundle carries (launch.json ``repos``, work
-        breakdown E1), each cloned from its git bundle onto the session
-        disk at its mount: a writable one on its session branch at the base
-        commit, a read-only one detached there (§10.3: before setup.run).
+        breakdown E1), each cloned from its git bundle at its mount: a
+        writable one on its session branch at the base commit, onto the
+        session disk (:meth:`_keep_on_session_disk`), a read-only one
+        detached there (§10.3: before setup.run).
         A mount that already holds a repository (the same boot's restarted
         start sequence, or a kept session disk) is left as it is. The clone
         is owned as the bundle's files are, by the session user (§10.3)."""
@@ -658,6 +665,8 @@ class Agent:
         mount = _abs_path(mount)
         _check_under_roots(os.path.realpath(mount))
         bundle = os.path.join(BUNDLE_ROOT, _safe_rel(rel))
+        if branch is not None:
+            self._keep_on_session_disk(mount, uid, gid)
         if os.path.exists(os.path.join(mount, ".git")):
             return {"mount": mount, "cloned": False}
         want = repo.get("sha256")
@@ -683,6 +692,27 @@ class Agent:
                 os.lchown(os.path.join(root, name), uid, gid)
         os.lchown(mount, uid, gid)
         return {"mount": mount, "cloned": True, "head": branch or commit}
+
+    def _keep_on_session_disk(self, mount, uid, gid):
+        """Every writable checkout lives on the session disk (auto-9wc9v,
+        graph://4a7f1a6b-b71 §5 E3): bind :func:`checkout_dir` onto *mount*,
+        made and owned by the session user when new, unless *mount* is a
+        mount point already (fc-init-session binds /workspace/repo). Done at
+        every start, before the clone: after a stop the bind brings the kept
+        checkout back, uncommitted work included, and it is not cloned again.
+        Without a session disk (a node VM) there is nothing to bind."""
+        if not os.path.isdir(SESSION_DISK) or os.path.ismount(mount):
+            return
+        src = checkout_dir(mount)
+        if not os.path.isdir(src):
+            os.makedirs(src)
+            os.chown(src, uid, gid)
+        os.makedirs(mount, exist_ok=True)
+        p = subprocess.run(["mount", "--bind", src, mount], capture_output=True,
+                           stdin=subprocess.DEVNULL)
+        if p.returncode != 0:
+            raise Refusal("checkout-bind-failed", f"{src} onto {mount}: "
+                          f"{p.stderr.decode(errors='replace').strip()}")
 
     # setup ----------------------------------------------------------------
 
@@ -1162,6 +1192,12 @@ def launch_harness():
 def transcript_root():
     """The transcript root of the session's harness."""
     return TRANSCRIPT_ROOTS[launch_harness()]
+
+
+def checkout_dir(mount):
+    """Where on the session disk the writable checkout at *mount* lives:
+    <SESSION_DISK>/checkouts/<mount>, the mount's own path below it."""
+    return os.path.join(SESSION_DISK, "checkouts", os.path.normpath(mount).lstrip("/"))
 
 
 def _log_tail(path, lines=20, limit=1000):

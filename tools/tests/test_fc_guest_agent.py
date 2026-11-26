@@ -120,6 +120,8 @@ class Guest:
             "FC_MEMINFO": str(tmp / "meminfo"),
             "FC_BUNDLE_ROOT": str(tmp / "root"),
             "FC_FOLDER_W": str(tmp / "folder-w"),
+            # Absent unless a test makes it: a node VM, no session disk.
+            "FC_SESSION_DISK": str(tmp / "session"),
         }
         (tmp / "meminfo").write_text(MEMINFO)
         if session_user is not None:
@@ -1405,3 +1407,52 @@ def test_real_mounts_on_loop_devices(tmp_path):
         for t in (f"{work}-commit", work, tmp_path / "folder-w", ro):
             subprocess.run(["umount", str(t)], capture_output=True)
         subprocess.run(["losetup", "-d", slot_dev, ro_dev], capture_output=True)
+
+
+# ── E3: every writable checkout on the session disk (auto-9wc9v) ───────────
+
+def test_a_writable_checkouts_place_on_the_session_disk_is_its_mount_path(monkeypatch):
+    import importlib.machinery
+    import importlib.util
+    monkeypatch.setenv("FC_IDKIT_DIR", str(REPO / "tools/network/idkit"))
+    monkeypatch.delenv("FC_SESSION_DISK", raising=False)
+    loader = importlib.machinery.SourceFileLoader("fc_guest_agent_e3", str(AGENT))
+    agent = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(agent)
+    assert agent.SESSION_DISK == "/session"          # where fc-init-session mounts /dev/vdb
+    assert agent.checkout_dir("/workspace/widgets") == "/session/checkouts/workspace/widgets"
+    assert agent.checkout_dir("/workspace/widgets_ng/") == "/session/checkouts/workspace/widgets_ng"
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="bind mounts need root")
+def test_a_writable_checkout_survives_a_stop_on_the_kept_session_disk(guest, clone):
+    """A non-platform checkout (widgets-ng's /workspace/widgets) is
+    bound from the session disk, so a stop, which discards everything else,
+    keeps it: at the next start the bind brings it back, uncommitted work
+    included, and it is not cloned again. A read-only checkout is not kept."""
+    disk = guest.tmp / "session"
+    disk.mkdir()
+    mount = guest.worktree / "enterprise"
+    tar, _entry = _launch_with_repo(clone, mount)
+    try:
+        r = _apply(guest, tar)
+        assert r["ok"], r
+        assert r["result"]["repos"][0]["cloned"] is True
+        assert os.path.ismount(mount)
+        kept = disk / "checkouts" / str(mount).lstrip("/")
+        assert (kept / ".git").is_dir()
+        (mount / "uncommitted.txt").write_text("the session's work\n")
+        # The stop: the root clone (with the mount point) is gone, the disk stays.
+        subprocess.run(["umount", str(mount)], check=True)
+        shutil.rmtree(mount)
+        r = _apply(guest, tar)
+        assert r["result"]["repos"] == [{"mount": str(mount), "cloned": False}]
+        assert (mount / "uncommitted.txt").read_text() == "the session's work\n"
+        assert "uncommitted.txt" in _git(mount, "status", "--porcelain")
+    finally:
+        subprocess.run(["umount", str(mount)], capture_output=True)
+    ro_mount = guest.worktree / "reference"
+    tar, _entry = _launch_with_repo(clone, ro_mount, writable=False)
+    assert _apply(guest, tar)["ok"]
+    assert not os.path.ismount(ro_mount)
+    assert not (disk / "checkouts" / str(ro_mount).lstrip("/")).exists()
