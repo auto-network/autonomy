@@ -737,7 +737,8 @@ class HostOrgServing:
         first, then its watch, relay and status: the host's one stop,
         session_api.stop_session). Last, its folder content on this host is
         destroyed (E5.7, auto-od8ch: HostFleetRuntime.destroy_org), once its
-        VMs, which attach its folder images and clones, are stopped."""
+        VMs, which attach its folder images and clones, are stopped: when a
+        stop fails, the content is kept and that is reported."""
         from tools.fleet.hostsvc import session_api
 
         org = self.served.pop(genesis_id, None)
@@ -747,15 +748,21 @@ class HostOrgServing:
                        "served", org.record["org"] if org else "?", genesis_id[:12])
         state = self.app.state
         service = state.service
+        failed = []
         for name in service.sessions():
             record = await asyncio.to_thread(service.session, name)
             if record is None or record.get("stopped") or record["grant"].get("org") != genesis_id:
                 continue
-            await asyncio.to_thread(
+            status, body = await asyncio.to_thread(
                 session_api.stop_session, service, name, record,
                 guests=getattr(state, "guests", None), relay=getattr(state, "relay", None),
                 hub=getattr(state, "hub", None))
-        if self.fleet is not None:
+            if status != 200:
+                failed.append((name, status, body))
+        if failed:
+            logger.warning("hostsvc: organization %s… keeps its folder content on this host: "
+                           "%d of its VMs did not stop: %s", genesis_id[:12], len(failed), failed)
+        elif self.fleet is not None:
             await self.fleet.destroy_org(genesis_id)
 
     @staticmethod
