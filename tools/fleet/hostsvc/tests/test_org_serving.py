@@ -1220,3 +1220,30 @@ def test_a_delivery_for_an_organization_this_host_does_not_serve_is_refused(two_
     serving.served.pop(genesis)
     status, body = _deliver(serving, genesis, home_id, [])
     assert status == 404 and body["refusal"] == "unknown-organization", body
+def test_close_out_destroys_the_folder_content_after_the_vms_are_stopped(tmp_path):
+    """auto-od8ch: the organization's folder content goes last, once its VMs
+    (which attach its folder images and clones) are stopped."""
+    from tools.fleet.hostsvc.tests.test_session_api import FakeLife as Life
+
+    life = Life()
+    app = session_api.build(life, host_machine_pub=lambda: set(), connector=UnixDirConnector({}),
+                            state_dir=str(tmp_path / "state"), measures=FakeMeasures())
+    removed = "genesis-" + "ab" * 28
+    _vm_session(app.state.service, life, "auto-a1", removed)
+    serving = org_serving.HostOrgServing(app, None, orgs_dir=str(tmp_path / "orgs"))
+    destroyed = []
+
+    class Fleet:
+        async def destroy_org(self, genesis):
+            destroyed.append((genesis, list(life.stops)))
+
+    serving.fleet = Fleet()
+
+    async def go():
+        serving.served[removed] = org_serving.ServedOrg(
+            record={"org": "uuid-x", "genesis_id": removed}, source=None,
+            task=asyncio.create_task(asyncio.sleep(3600)))
+        await serving.close_out(removed)
+
+    asyncio.run(go())
+    assert destroyed == [(removed, ["auto-a1"])]

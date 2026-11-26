@@ -735,8 +735,9 @@ class HostOrgServing:
         request or sync of it is answered, and its connector halted), then
         kill its VMs through SessionService.kill (the guest asked to shut down
         first, then its watch, relay and status: the host's one stop,
-        session_api.stop_session). The organization's other close-out steps
-        follow here, at the end (E5.7: its folder content)."""
+        session_api.stop_session). Last, its folder content on this host is
+        destroyed (E5.7, auto-od8ch: HostFleetRuntime.destroy_org), once its
+        VMs, which attach its folder images and clones, are stopped."""
         from tools.fleet.hostsvc import session_api
 
         org = self.served.pop(genesis_id, None)
@@ -754,6 +755,8 @@ class HostOrgServing:
                 session_api.stop_session, service, name, record,
                 guests=getattr(state, "guests", None), relay=getattr(state, "relay", None),
                 hub=getattr(state, "hub", None))
+        if self.fleet is not None:
+            await self.fleet.destroy_org(genesis_id)
 
     @staticmethod
     def _tasks(org: ServedOrg) -> list:

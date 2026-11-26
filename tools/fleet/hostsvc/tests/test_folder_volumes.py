@@ -54,3 +54,20 @@ def test_an_image_is_written_under_a_temporary_name_and_renamed_only_once_finish
         "destroy-building", "create-building", "squash", "rename"]
     assert image_build_plan(built=True, building=False) == []
     assert image_build_plan(built=True, building=True) == []
+
+
+def test_an_organizations_content_is_unmounted_then_its_images_then_its_volumes_destroyed():
+    """auto-od8ch (S8): the removed organization's mounted volumes are
+    unmounted first, then its images go, then its volumes with their
+    snapshots (a snapshot cannot go while an image built from it is in use;
+    the images are separate zvols, destroyed first)."""
+    from tools.fleet.hostsvc.folder_volumes import destroy_plan
+
+    g = "ab" * 32
+    assert destroy_plan(g, ["docs", "data"], mounted={"docs"}, images=True) == [
+        ("umount", "docs"),
+        ("destroy", "data/fc/folders-img/abababababab"),
+        ("destroy", "data/fc/folders/abababababab")]
+    assert destroy_plan(g, ["docs"], mounted=set(), images=False) == [
+        ("destroy", "data/fc/folders/abababababab")]
+    assert destroy_plan(g, [], mounted=set(), images=False) == []

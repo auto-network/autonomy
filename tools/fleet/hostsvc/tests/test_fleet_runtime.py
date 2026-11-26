@@ -501,3 +501,35 @@ def test_a_vms_folder_image_carries_the_generation_and_manifest_of_the_hosts_cop
     assert fleet.folder_image(genesis, folder_id) == {
         "dataset": FolderVolumes.image(genesis, folder_id, manifest),
         "generation": 9, "manifest_sha256": manifest}
+
+
+def test_destroying_an_organization_leaves_none_of_its_folder_content(host, tmp_path, monkeypatch):
+    """auto-od8ch: the close-out's last step stops the organization's folders
+    in the folder service, destroys its volumes, unseeds the transfer
+    objects held for it (and only those), and deletes its fleet store."""
+    fleet, _serving, genesis = host
+    other = "cd" * 32
+    store = fleet.ensure_store(genesis)
+    store.with_name(store.name + "-wal").write_bytes(b"wal")
+    transfer = fleet_transfer.FleetTransfer(root=str(tmp_path / "transfer" / "objects"))
+    monkeypatch.setattr(fleet_transfer, "transfer", transfer)
+    seeded = {}
+    for org, name in ((genesis, "a"), (genesis, "b"), (other, "c")):
+        path = tmp_path / f"{name}.delta"
+        path.write_bytes(name.encode() * 4096)
+        seeded[name] = asyncio.run(transfer.seed(str(path), org=org))
+    steps = []
+
+    class Folders:
+        async def drop_org(self, org):
+            steps.append(("drop_org", org))
+
+    class Volumes:
+        def destroy_org(self, org):
+            steps.append(("destroy_org", org))
+
+    fleet.folders, fleet.volumes = Folders(), Volumes()
+    asyncio.run(fleet.destroy_org(genesis))
+    assert steps == [("drop_org", genesis), ("destroy_org", genesis)]
+    assert transfer.registry.names() == [seeded["c"]]
+    assert not store.exists() and not store.with_name(store.name + "-wal").exists()

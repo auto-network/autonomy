@@ -284,6 +284,29 @@ class HostFleetRuntime:
         fleet_sync_scheduler.set_settings_materialization_hook(None)
 
 
+    # ---- an organization that removed this host (auto-od8ch) ----------------
+    async def destroy_org(self, genesis: str) -> None:
+        """The close-out's last step (graph://e76eed17-f80 S8, T5; plan D5):
+        the organization *genesis*, already out of the served set (so out of
+        the sync scopes and the kept folders) with its VMs stopped, leaves
+        nothing of its folders here. Its folders stop being synced and
+        served (FolderService.drop_org), its folder volumes, snapshots and
+        images are destroyed (FolderVolumes.destroy_org), the transfer
+        objects held for it are unseeded, and its fleet store is deleted."""
+        from tools.network import fleet_transfer
+
+        if self.folders is not None:
+            await self.folders.drop_org(genesis)
+        await asyncio.to_thread(self.volumes.destroy_org, genesis)
+        transfer = fleet_transfer.transfer
+        for name in transfer.registry.names():
+            if (transfer.registry.attrs(name) or {}).get("org") == genesis:
+                transfer.unseed(name)
+        store = self.store_path(genesis)
+        for path in (store, *(store.with_name(store.name + s) for s in ("-wal", "-shm", "-journal"))):
+            path.unlink(missing_ok=True)
+        logger.warning("hostsvc: the folder content of organization %s… is destroyed", genesis[:12])
+
     # ---- folder volumes (§8.1.3, §8.1.4) ------------------------------------
     def kept(self) -> set[tuple[str, str]]:
         """Every folder of every served organization (§8.1.2), each on its own

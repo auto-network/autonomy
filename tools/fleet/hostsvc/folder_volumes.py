@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -83,6 +84,22 @@ def collect_plan(snapshots: list[str], current: str, images: set, attached: set,
             plan.append(("image", tag))
         if tag not in cloned:
             plan.append(("snapshot", tag))
+    return plan
+
+
+def destroy_plan(genesis: str, volumes: list[str], mounted: set, images: bool) -> list[tuple]:
+    """What destroying organization *genesis*'s folder content on this host
+    does, in order (auto-od8ch; graph://e76eed17-f80 S8): unmount each of its
+    folder volumes that is mounted (*volumes*: its folder ids, *mounted*:
+    those mounted), then destroy its images (when it has any) and then its
+    volumes with their version snapshots. A writer's clone of a snapshot is
+    the VM's (its run dataset), gone with the VM the close-out stopped
+    first; a snapshot that still had one would refuse its destroy."""
+    plan = [("umount", folder_id) for folder_id in volumes if folder_id in mounted]
+    if images:
+        plan.append(("destroy", f"{IMAGE_ROOT}/{genesis[:12]}"))
+    if volumes:
+        plan.append(("destroy", f"{POOL_ROOT}/{genesis[:12]}"))
     return plan
 
 
@@ -201,6 +218,27 @@ class FolderVolumes:
         image = self.image(genesis, folder_id, manifest) if manifest else None
         return image if image and self._exists(image) else None
 
+    def destroy_org(self, genesis: str) -> list[tuple]:
+        """Destroy organization *genesis*'s folder content on this host
+        (:func:`destroy_plan`): its volumes unmounted, its images, then its
+        volumes and their snapshots, then its FolderDir roots' directory.
+        Returns the steps run."""
+        pool = f"{POOL_ROOT}/{genesis[:12]}"
+        volumes = _children(self.run(["zfs", "list", "-H", "-o", "name", "-d", "1", pool],
+                                     check=False).stdout) if self._exists(pool) else []
+        mounted = {f for f in volumes if self.run(
+            ["mountpoint", "-q", str(self.mountpoint(genesis, f))], check=False).returncode == 0}
+        plan = destroy_plan(genesis, volumes, mounted, self._exists(f"{IMAGE_ROOT}/{genesis[:12]}"))
+        for kind, target in plan:
+            if kind == "umount":
+                self.run(["umount", str(self.mountpoint(genesis, target))])
+            else:
+                # udev may still hold a zvol it is probing: settle first.
+                self.run(HOST + ["udevadm", "settle"])
+                self.run(["zfs", "destroy", "-r", target])
+        shutil.rmtree(self.root / genesis, ignore_errors=True)
+        return plan
+
     def collect(self, genesis: str, folder_id: str, current: str, attached: set) -> list[str]:
         """Destroy, per :func:`collect_plan`, what versions other than
         *current* no longer need; *attached*: image datasets VMs attach.
@@ -221,6 +259,10 @@ class FolderVolumes:
             self.run(["zfs", "destroy", target])
             destroyed.append(target)
         return destroyed
+
+
+def _children(lines: str) -> list[str]:
+    return [line.rsplit("/", 1)[-1] for line in lines.split()[1:]]
 
 
 def _round_up(size: int) -> int:
