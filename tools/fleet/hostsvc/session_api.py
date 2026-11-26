@@ -89,6 +89,11 @@ NOT_OWNER = "not-owner"
 SESSION_MISMATCH = "grant-session-mismatch"
 IMAGE_UNAVAILABLE = "image-unavailable"
 RECORD_UNREADABLE = "session-record-unreadable"
+#: A session whose grant its dashboard revoked (POST /api/host/grants/revoke,
+#: graph://11b8d0f1-4b0 §10.2, §6.5): its VM is stopped with this reason, and
+#: its relayed calls are refused with this code.
+GRANT_REVOKED = "grant-revoked"
+REVOKE_MALFORMED = "revoke-malformed"
 #: auto-q3p11: a repeat (launch.repeat, no bundle) for an operation this host
 #: never had; a second full create of an operation whose upload is still
 #: arriving; a create whose session was stopped while its bundle arrived.
@@ -660,6 +665,33 @@ class SessionService:
                                      "stopped_reason": reason})
         return 200, answer
 
+    def revoke(self, caller, *, grant_ids=None, persona_pub=None, reason: str,
+               guests=None) -> tuple[int, dict]:
+        """``POST /api/host/grants/revoke`` (§10.2, §6.5): the caller's own
+        sessions whose grant is one of *grant_ids*, or names *persona_pub*,
+        are marked revoked in their records (host-local, never synced; the
+        relay re-checks it on every call), then stopped with reason
+        ``grant-revoked``, keeping their session disks (:meth:`kill`).
+        A dashboard revokes only grants it issued (:meth:`authorize`)."""
+        if (grant_ids is None) == (persona_pub is None) or not isinstance(reason, str):
+            return 400, {"refusal": REVOKE_MALFORMED,
+                         "error": "one of grant_ids or persona_pub, and a reason"}
+        wanted = set(grant_ids or ())
+        revoked = []
+        for name in self.sessions():
+            record, refused = self.authorize(name, caller)
+            if refused is not None:
+                continue
+            grant = record["grant"]
+            if not (grant["grant_id"] in wanted or grant["persona_pub"] == persona_pub):
+                continue
+            if not record.get("revoked"):
+                self.save_session(name, {**record, "revoked": {"reason": reason, "at": self.clock()}})
+            status, answer = self.kill(name, reason=GRANT_REVOKED, guests=guests)
+            revoked.append({"grant_id": grant["grant_id"], "session": name,
+                            "vm_state": answer.get("vm_state"), "status": status})
+        return 200, {"revoked": revoked}
+
     def _shutdown_guest(self, name: str, guests) -> bool:
         """Ask the guest to shut down and wait for its VM to end, all within
         one deadline, SHUTDOWN_GRACE_S from now; False when the guest did not
@@ -1080,6 +1112,25 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
                 task.cancel()
 
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
+    async def revoke(request: Request):
+        body = await request.json()
+        caller = _caller(request)
+        status, answer = await asyncio.to_thread(
+            service.revoke, caller, grant_ids=body.get("grant_ids"),
+            persona_pub=body.get("persona_pub"), reason=body.get("reason"), guests=guests)
+        for entry in answer.get("revoked", []):
+            if entry["status"] != 200:
+                continue                   # a stop that failed leaves its watch and relay
+            if guests is not None:
+                guests.forget(entry["session"])
+            if relay is not None:
+                await relay.close(entry["session"])
+            if hub is not None:
+                hub.vm_state(entry["session"], "STOPPED", reason=GRANT_REVOKED,
+                             owner=caller.machine_pub)
+        return JSONResponse(answer, status_code=status)
+
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
     async def machine_status(request: Request):
         workspace = request.query_params.get("workspace") or None
         caller = _caller(request)
@@ -1103,5 +1154,6 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         Route("/api/session/create", create, methods=["POST"]),
         Route("/api/terminal/{session}/kill", kill, methods=["POST"]),
         Route("/api/session/{session}/vm", vm, methods=["GET"]),
+        Route("/api/host/grants/revoke", revoke, methods=["POST"]),
         *runtime,
     ])

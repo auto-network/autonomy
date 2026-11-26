@@ -9,7 +9,8 @@ names its grant: identity is the channel, never anything the guest sends.
 
 For each HTTP request on that connection the host service:
 
-1. refuses a session that is stopped or holds no verifiable grant;
+1. refuses a session whose grant was revoked, that is stopped, or that
+   holds no verifiable grant;
 2. keeps only the headers a remote API call carries
    (``remote_api.REQUEST_HEADERS``: content type, accept, range), so the
    guest's Authorization, Cookie and X-Autonomy-* go nowhere;
@@ -50,7 +51,7 @@ import h11
 
 from tools.dashboard import remote_api
 from tools.network import session_grant
-from tools.fleet.hostsvc.session_api import RecordUnreadable
+from tools.fleet.hostsvc.session_api import GRANT_REVOKED, RecordUnreadable
 
 logger = logging.getLogger(__name__)
 
@@ -218,6 +219,10 @@ class Relay:
         refusal = None
         if record is None:
             refusal = 403, {"refusal": NO_GRANT, "error": "this VM has no session grant here"}
+        elif record.get("revoked"):
+            # The mid-run re-check point (graph://11b8d0f1-4b0 §10.2, §6.5):
+            # every relayed call is checked against the host's revocations.
+            refusal = 403, {"refusal": GRANT_REVOKED, "error": f"{session}'s grant was revoked"}
         elif record.get("stopped"):
             refusal = 409, {"refusal": STOPPED, "error": f"{session} is stopped"}
         else:

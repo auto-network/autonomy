@@ -252,6 +252,26 @@ def test_a_stopped_session_or_a_missing_grant_is_refused(stack, keys):
     assert (s2, b2["refusal"]) == (403, host_relay.NO_GRANT)
 
 
+def test_a_revoked_grants_relayed_calls_are_refused(stack, keys):
+    """auto-vpom7: the mid-run re-check point (graph://11b8d0f1-4b0 §10.2):
+    every relayed call is checked against the host's revocations, before the
+    stop has ended the VM."""
+    port = stack[3]["relay_port"]
+    service = stack[1]
+
+    def steps():
+        deadline = time.time() + 10
+        while not (service.session(SESSION) or {}).get("failed"):
+            assert time.time() < deadline
+            time.sleep(0.05)
+        record = service.session(SESSION)
+        service.save_session(SESSION, {**record, "revoked": {"reason": "x", "at": 0}})
+        return _from_vm(port, "GET", "/api/whoami")
+
+    status, body, _ = _run(stack, keys, steps)
+    assert (status, body["refusal"]) == (403, session_api.GRANT_REVOKED)
+
+
 def test_a_restarted_host_service_reopens_a_running_sessions_relay(stack, keys, tmp_path):
     """P10: a host-service update must not cut a running session off. A
     new service object over the same records and the same running VM

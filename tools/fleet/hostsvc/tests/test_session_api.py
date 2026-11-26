@@ -151,14 +151,21 @@ def _launch(grant, op="0f" * 16, bundle=BUNDLE, **kw):
             "bundle_sha256": hashlib.sha256(bundle).hexdigest(), **kw}
 
 
-def _call(app, method, path, *, caller=HOME, launch=None, bundle=BUNDLE):
+def _call(app, method, path, *, caller=HOME, launch=None, bundle=BUNDLE, json_body=None):
     """The request as the member's dashboard sends it (launch_on_host's own
-    multipart body), dispatched as the api op from *caller*."""
+    multipart body, or a JSON body), dispatched as the api op from *caller*."""
     headers, body = {}, None
     if launch is not None:
         content_type, pieces = microvm_launch.multipart(launch, bundle)
         headers = {"content-type": content_type}
         body = pieces()
+    if json_body is not None:
+        headers = {"content-type": "application/json"}
+
+        async def one():
+            yield json.dumps(json_body).encode()
+
+        body = one()
     payload = {"method": method, "path": path, "query": "", "headers": headers}
 
     async def run():
@@ -1317,3 +1324,60 @@ def test_an_abandoned_resume_puts_the_stopped_record_back(keys, svc):
 
 def tsa_caller():
     return _caller()
+
+# ---- grant revocation (auto-vpom7; graph://11b8d0f1-4b0 §10.2, §6.5) --------
+
+
+def _second(keys, svc, session="auto-0101-000002"):
+    """Another session of this dashboard, on its own disk."""
+    disk = {**DISK, "session_disk_id": "d2" + DISK["session_disk_id"][2:]}
+    grant = _grant(keys, session=session, disk=disk)
+    assert _create(svc[2], _launch(grant, op="1e" * 16))[0] == 202
+    return grant
+
+
+def test_revoking_a_grant_stops_its_vm_keeps_its_disk_and_marks_it_revoked(keys, svc):
+    service, life, app = svc
+    grant = _grant(keys)
+    assert _create(app, _launch(grant))[0] == 202
+    other = _second(keys, svc)
+    status, body = _call(app, "POST", "/api/host/grants/revoke",
+                         json_body={"grant_ids": [grant["grant_id"]], "reason": "member left"})
+    assert status == 200
+    assert body == {"revoked": [{"grant_id": grant["grant_id"], "session": SESSION,
+                                 "vm_state": "STOPPED", "status": 200}]}
+    assert life.stops == [SESSION]                              # the other keeps running
+    vm = _call(app, "GET", f"/api/session/{SESSION}/vm")[1]
+    assert (vm["vm_state"], vm["reason"]) == ("STOPPED", session_api.GRANT_REVOKED)
+    assert service.session(SESSION)["revoked"]["reason"] == "member left"
+    assert "revoked" not in service.session(other["session"])
+    assert _call(app, "GET", f"/api/session/{other['session']}/vm")[1]["vm_state"] != "STOPPED"
+
+
+def test_revoking_by_persona_stops_every_session_of_that_persona_this_dashboard_holds(keys, svc):
+    service, life, app = svc
+    assert _create(app, _launch(_grant(keys)))[0] == 202
+    other = _second(keys, svc)
+    status, body = _call(app, "POST", "/api/host/grants/revoke",
+                         json_body={"persona_pub": other["persona_pub"], "reason": "removed"})
+    assert status == 200 and sorted(r["session"] for r in body["revoked"]) == sorted(
+        [SESSION, other["session"]])
+    assert sorted(life.stops) == sorted([SESSION, other["session"]])
+
+
+def test_a_dashboard_revokes_only_the_grants_it_issued(keys, svc):
+    service, life, app = svc
+    grant = _grant(keys)
+    assert _create(app, _launch(grant))[0] == 202
+    status, body = _call(app, "POST", "/api/host/grants/revoke", caller="c0" * 32,
+                         json_body={"grant_ids": [grant["grant_id"]], "reason": "x"})
+    assert (status, body) == (200, {"revoked": []})
+    assert life.stops == [] and "revoked" not in service.session(SESSION)
+
+
+def test_a_revoke_names_grant_ids_or_a_persona_and_a_reason(keys, svc):
+    _service, _life, app = svc
+    for bad in ({"reason": "x"}, {"grant_ids": ["g"], "persona_pub": "p", "reason": "x"},
+                {"grant_ids": ["g"]}):
+        status, body = _call(app, "POST", "/api/host/grants/revoke", json_body=bad)
+        assert (status, body["refusal"]) == (400, session_api.REVOKE_MALFORMED)
