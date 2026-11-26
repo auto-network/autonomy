@@ -94,6 +94,8 @@ RECORD_UNREADABLE = "session-record-unreadable"
 #: its relayed calls are refused with this code.
 GRANT_REVOKED = "grant-revoked"
 REVOKE_MALFORMED = "revoke-malformed"
+#: This host's revoked grants, {grant_id: {reason, at}}, in its state directory.
+REVOKED_FILE = "revoked-grants.json"
 #: auto-q3p11: a repeat (launch.repeat, no bundle) for an operation this host
 #: never had; a second full create of an operation whose upload is still
 #: arriving; a create whose session was stopped while its bundle arrived.
@@ -407,6 +409,8 @@ class SessionService:
             # auto-9dgsv), never the grant (auto-1r48d).
             logger.warning("hostsvc create refused: %s: %s", exc.code, exc.detail)
             return 403, {"refusal": exc.code, "error": exc.detail}
+        if self.is_revoked(grant["grant_id"]):
+            return 403, {"refusal": GRANT_REVOKED, "error": "this grant was revoked on this host"}
         try:
             # The caller's own grant (auto-yhsbs.6, Q9, T7). The caller's
             # membership was decided at its org hello, and only there.
@@ -667,30 +671,74 @@ class SessionService:
 
     def revoke(self, caller, *, grant_ids=None, persona_pub=None, reason: str,
                guests=None) -> tuple[int, dict]:
-        """``POST /api/host/grants/revoke`` (§10.2, §6.5): the caller's own
-        sessions whose grant is one of *grant_ids*, or names *persona_pub*,
-        are marked revoked in their records (host-local, never synced; the
-        relay re-checks it on every call), then stopped with reason
-        ``grant-revoked``, keeping their session disks (:meth:`kill`).
-        A dashboard revokes only grants it issued (:meth:`authorize`)."""
-        if (grant_ids is None) == (persona_pub is None) or not isinstance(reason, str):
+        """``POST /api/host/grants/revoke`` (§10.2, §6.5): *grant_ids*, or the
+        grants of the caller's own sessions that name *persona_pub*, join this
+        host's revoked grants (host-local, never synced, kept across restarts;
+        create and the relay check them on every call); then the caller's own
+        sessions under them are stopped with reason ``grant-revoked``, keeping
+        their session disks (:meth:`kill`). A dashboard stops only sessions
+        it created (:meth:`authorize`)."""
+        if (grant_ids is None) == (persona_pub is None) or not isinstance(reason, str) \
+                or (grant_ids is not None and not (
+                    isinstance(grant_ids, list) and all(isinstance(g, str) for g in grant_ids))) \
+                or (persona_pub is not None and not isinstance(persona_pub, str)):
             return 400, {"refusal": REVOKE_MALFORMED,
-                         "error": "one of grant_ids or persona_pub, and a reason"}
+                         "error": "one of grant_ids (a list of strings) or persona_pub "
+                                  "(a string), and a reason (a string)"}
         wanted = set(grant_ids or ())
-        revoked = []
+        matched, others = [], set()
         for name in self.sessions():
+            held = self.session(name) or {}
+            if held.get("caller") != getattr(caller, "machine_pub", None) and held.get("grant"):
+                others.add(held["grant"].get("grant_id"))      # another dashboard's session
             record, refused = self.authorize(name, caller)
             if refused is not None:
                 continue
             grant = record["grant"]
-            if not (grant["grant_id"] in wanted or grant["persona_pub"] == persona_pub):
-                continue
-            if not record.get("revoked"):
-                self.save_session(name, {**record, "revoked": {"reason": reason, "at": self.clock()}})
+            if grant["grant_id"] in wanted or grant["persona_pub"] == persona_pub:
+                matched.append((name, grant["grant_id"]))
+        # Revoked before any VM is stopped, so the relay refuses at once, and
+        # for good: a create naming a revoked grant is refused too. A grant of
+        # another dashboard's session here is never this caller's to revoke.
+        self._revoke_grants((wanted - others) | {gid for _name, gid in matched}, reason)
+        revoked = []
+        for name, grant_id in matched:
             status, answer = self.kill(name, reason=GRANT_REVOKED, guests=guests)
-            revoked.append({"grant_id": grant["grant_id"], "session": name,
+            revoked.append({"grant_id": grant_id, "session": name,
                             "vm_state": answer.get("vm_state"), "status": status})
         return 200, {"revoked": revoked}
+
+    def _revoked_path(self) -> str:
+        return os.path.join(self.state_dir, REVOKED_FILE)
+
+    def is_revoked(self, grant_id: str) -> bool:
+        """Whether *grant_id* was revoked on this host (create and the relay
+        check it on every call)."""
+        try:
+            with open(self._revoked_path()) as fh:
+                return grant_id in json.load(fh)
+        except FileNotFoundError:
+            return False
+
+    def _revoke_grants(self, grant_ids: set, reason: str) -> None:
+        """Add *grant_ids* to this host's revoked grants: a file in its state
+        directory (host-local, never synced), written whole and renamed into
+        place, so it survives a restart of the service."""
+        with self._lock:
+            path = self._revoked_path()
+            try:
+                with open(path) as fh:
+                    held = json.load(fh)
+            except FileNotFoundError:
+                held = {}
+            at = self.clock()
+            for grant_id in grant_ids:
+                held.setdefault(grant_id, {"reason": reason, "at": at})
+            os.makedirs(self.state_dir, exist_ok=True)
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "w") as fh:
+                json.dump(held, fh, sort_keys=True)
+            os.replace(tmp, path)
 
     def _shutdown_guest(self, name: str, guests) -> bool:
         """Ask the guest to shut down and wait for its VM to end, all within
@@ -1113,7 +1161,12 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
 
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
     async def revoke(request: Request):
-        body = await request.json()
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return _refuse(REVOKE_MALFORMED, 400, "the body is a JSON object")
         caller = _caller(request)
         status, answer = await asyncio.to_thread(
             service.revoke, caller, grant_ids=body.get("grant_ids"),

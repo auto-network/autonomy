@@ -219,7 +219,7 @@ class Relay:
         refusal = None
         if record is None:
             refusal = 403, {"refusal": NO_GRANT, "error": "this VM has no session grant here"}
-        elif record.get("revoked"):
+        elif self.service.is_revoked(record["grant"]["grant_id"]):
             # The mid-run re-check point (graph://11b8d0f1-4b0 §10.2, §6.5):
             # every relayed call is checked against the host's revocations.
             refusal = 403, {"refusal": GRANT_REVOKED, "error": f"{session}'s grant was revoked"}

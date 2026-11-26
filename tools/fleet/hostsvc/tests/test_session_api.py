@@ -1349,8 +1349,8 @@ def test_revoking_a_grant_stops_its_vm_keeps_its_disk_and_marks_it_revoked(keys,
     assert life.stops == [SESSION]                              # the other keeps running
     vm = _call(app, "GET", f"/api/session/{SESSION}/vm")[1]
     assert (vm["vm_state"], vm["reason"]) == ("STOPPED", session_api.GRANT_REVOKED)
-    assert service.session(SESSION)["revoked"]["reason"] == "member left"
-    assert "revoked" not in service.session(other["session"])
+    assert service.is_revoked(grant["grant_id"])
+    assert not service.is_revoked(other["grant_id"])
     assert _call(app, "GET", f"/api/session/{other['session']}/vm")[1]["vm_state"] != "STOPPED"
 
 
@@ -1372,12 +1372,36 @@ def test_a_dashboard_revokes_only_the_grants_it_issued(keys, svc):
     status, body = _call(app, "POST", "/api/host/grants/revoke", caller="c0" * 32,
                          json_body={"grant_ids": [grant["grant_id"]], "reason": "x"})
     assert (status, body) == (200, {"revoked": []})
-    assert life.stops == [] and "revoked" not in service.session(SESSION)
+    assert life.stops == [] and not service.is_revoked(grant["grant_id"])
 
 
 def test_a_revoke_names_grant_ids_or_a_persona_and_a_reason(keys, svc):
     _service, _life, app = svc
     for bad in ({"reason": "x"}, {"grant_ids": ["g"], "persona_pub": "p", "reason": "x"},
-                {"grant_ids": ["g"]}):
+                {"grant_ids": ["g"]}, {"grant_ids": [1], "reason": "x"},
+                {"grant_ids": "g", "reason": "x"}, {"persona_pub": 7, "reason": "x"},
+                ["not", "an", "object"], "nor-this"):
         status, body = _call(app, "POST", "/api/host/grants/revoke", json_body=bad)
-        assert (status, body["refusal"]) == (400, session_api.REVOKE_MALFORMED)
+        assert (status, body["refusal"]) == (400, session_api.REVOKE_MALFORMED), bad
+
+
+def test_a_revoked_grant_never_starts_a_vm_again_even_after_a_restart(keys, svc, tmp_path):
+    """The revoked grants are this host's own state, kept across a restart of
+    the service (graph://11b8d0f1-4b0 §10.2, plan E7: Class 0, never synced):
+    a create naming one is refused 403 grant-revoked."""
+    service, life, app = svc
+    grant = _grant(keys)
+    assert _create(app, _launch(grant))[0] == 202
+    assert _call(app, "POST", "/api/host/grants/revoke",
+                 json_body={"grant_ids": [grant["grant_id"]], "reason": "x"})[0] == 200
+    restarted = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
+                                           state_dir=service.state_dir,
+                                           capacity=capacity_for(tmp_path / "again"))
+    app2 = session_api.make_app(restarted)
+    status, body = _create(app2, _launch(grant, op="2d" * 16))
+    assert (status, body["refusal"]) == (403, session_api.GRANT_REVOKED)
+    unused = _grant(keys, session="auto-0101-000003")            # revoked before any use
+    assert _call(app2, "POST", "/api/host/grants/revoke",
+                 json_body={"grant_ids": [unused["grant_id"]], "reason": "x"})[0] == 200
+    status, body = _create(app2, _launch(unused, op="3c" * 16))
+    assert (status, body["refusal"]) == (403, session_api.GRANT_REVOKED)
