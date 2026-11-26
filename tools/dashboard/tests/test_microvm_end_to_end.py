@@ -106,7 +106,7 @@ def world(test_app, keys, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(workspace_settings, "get_workspace",
                         lambda name, org=None: proj if name == proj.id else (_ for _ in ()).throw(KeyError(name)))
 
-    def add_repository(project, *, session, org):
+    def add_repository(project, *, session, org, host_folders=None):
         def add(tar):
             entry = microvm_launch_repo.bundle_repo(managed, tar, "repos/autonomy.bundle")
             # Read-only, detached at the base: a writable checkout is bound

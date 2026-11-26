@@ -199,7 +199,7 @@ async def place(request, launch: dict, size: dict, host: str | None = None) -> t
     for target in order:
         attempt = {**launch, "session": name, "operation_id": secrets.token_hex(16)}
         status, data, record = await microvm_launch.launch_on_host(
-            request, attempt, target["host"], size)
+            request, attempt, target["host"], size, host_folders=target.get("folders"))
         if status is not None and 200 <= status < 300:
             data = data if isinstance(data, dict) else {}
             from tools.dashboard import microvm_lifecycle

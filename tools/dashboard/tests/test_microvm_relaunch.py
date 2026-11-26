@@ -73,7 +73,7 @@ def host(monkeypatch):
     monkeypatch.setattr(microvm_launch, "host_name", lambda pub, org=None: "SJC-3")
     built = []
 
-    def build_bundle(proj_, launch, choice, where):
+    def build_bundle(proj_, launch, choice, where, host_folders=None):
         built.append(dict(launch))
         data = b"bundle-for-" + launch["session"].encode()
         return io.BytesIO(data), hashlib.sha256(data).hexdigest(), SimpleNamespace(

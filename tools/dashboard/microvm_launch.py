@@ -127,14 +127,16 @@ class RepoRefused(Exception):
     the launch itself, made before any host is tried."""
 
 
-def _add_repository(project: str, *, session: str, org: str | None):
+def _add_repository(project: str, *, session: str, org: str | None,
+                    host_folders: dict | None = None):
     """E1's hook (``microvm_launch_repo.add_base_bundle``); its refusals
     become :class:`RepoRefused`."""
     from tools.dashboard import microvm_launch_repo
 
     def add(tar):
         try:
-            return microvm_launch_repo.add_base_bundle(tar, project, session=session, org=org)
+            return microvm_launch_repo.add_base_bundle(tar, project, session=session, org=org,
+                                                       host_folders=host_folders)
         except KeyError as exc:
             raise RepoRefused(f"unknown workspace {exc}") from exc
         except Exception as exc:
@@ -145,7 +147,8 @@ def _add_repository(project: str, *, session: str, org: str | None):
     return add
 
 
-def build_bundle(proj, launch: dict, choice: dict, where: dict):
+def build_bundle(proj, launch: dict, choice: dict, where: dict,
+                 host_folders: dict | None = None):
     """``(bundle file, sha256, prep)`` for *launch* of workspace *proj*
     (the bundle in an anonymous temporary file, which the caller closes),
     from the workspace inputs the lifecycle worker's start passes to
@@ -200,7 +203,8 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict):
         sha = launch_bundle.build(prep, bundle, session_type="terminal", name=name,
                                   graph_tags=meta.get("graph_tags"),
                                   add_repository=_add_repository(
-                                      proj.id, session=name, org=proj.graph_project))
+                                      proj.id, session=name, org=proj.graph_project,
+                                      host_folders=host_folders))
     except BaseException:
         bundle.close()
         raise
@@ -371,7 +375,7 @@ async def _record(name: str, proj, harness: str, choice: dict, where: dict,
 
 
 async def launch_on_host(request, launch: dict, host: dict, size: dict,
-                         resume: dict | None = None):
+                         resume: dict | None = None, host_folders: dict | None = None):
     """One launch attempt on the organization host *host* (``{org,
     persona_pub, machine_pub}``, fleet_machines.org_hosts; *machine_pub* its
     serving key), called in its organization: ``(status, data, record)``
@@ -383,7 +387,9 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict,
     the caller's (one session name per launch, one operation id per host).
     *resume*: ``{resume_of, session_disk_id}`` for a resume or retry of a VM
     session (graph://c3bb7668-cbf task 1): the grant names the previous grant
-    and the kept disk, so the host reattaches it."""
+    and the kept disk, so the host reattaches it. *host_folders*: the host's
+    status ``folders`` (the folder versions whose image it holds), so a
+    repository whose mirror it holds ships no bundle (auto-ge2s4)."""
     from agents import session_launcher, workspace_settings
     from tools.dashboard import org_sync_channels, remote_api
     from tools.network import session_grant
@@ -428,7 +434,8 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict,
     where = await asyncio.to_thread(_where, host_machine_pub, proj.graph_project)
     bundle = None
     try:
-        bundle, sha, prep = await asyncio.to_thread(build_bundle, proj, launch, choice, where)
+        bundle, sha, prep = await asyncio.to_thread(build_bundle, proj, launch, choice, where,
+                                                    host_folders)
         grant = session_grant.build(
             channel.machine_key, channel.persona_cert, session=name,
             host_machine_pub=host_machine_pub, workspace=proj.id, image=proj.image,

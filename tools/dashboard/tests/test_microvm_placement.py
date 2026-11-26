@@ -73,7 +73,7 @@ class Hosts:
         import tools.dashboard as pkg
         monkeypatch.setattr(pkg, "microvm_launch", module, raising=False)
 
-    async def launch_on_host(self, request, launch, target, size):
+    async def launch_on_host(self, request, launch, target, size, host_folders=None):
         host = target["machine_pub"]
         self.attempts.append({"host": host, "target": target, **launch, "size": size})
         if dashboard_db.get_session(launch["session"]) is None:
@@ -271,7 +271,7 @@ def test_the_row_is_written_before_any_work(db, monkeypatch):
     seen = {}
 
     class Recording(Hosts):
-        async def launch_on_host(self, request, launch, host, size):
+        async def launch_on_host(self, request, launch, host, size, host_folders=None):
             seen.setdefault(launch["session"], dashboard_db.get_session(launch["session"]))
             return await super().launch_on_host(request, launch, host, size)
 

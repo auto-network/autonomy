@@ -1062,7 +1062,6 @@ def test_a_repository_bundle_that_is_not_the_one_named_or_mounted_outside_is_ref
     assert not (tmp_path / "elsewhere").exists()
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
 def _launch_with_mirror(clone, mirror, mount, *, writable):
     """launch.json naming the repo by the host's copy of its bare mirror
     (auto-ge2s4): no git bundle in the tar at all."""
@@ -1111,6 +1110,7 @@ def test_a_writable_repository_from_the_mirror_is_on_its_session_branch(guest, c
     subprocess.run(["umount", str(mount)], capture_output=True)
 
 
+@pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
 def test_the_clone_is_owned_as_the_bundles_files_are(guest, clone):
     """§10.3: the bundle's files are owned by the session user; so is the
     clone (its owner is launch.json's, as the tar gave it)."""

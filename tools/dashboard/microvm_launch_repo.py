@@ -80,8 +80,48 @@ def bundle_repo(clone: Path, tar: tarfile.TarFile, arcname: str) -> dict:
     return entry
 
 
+def mirror_shares(project: str, org: str | None) -> dict[str, tuple[str, str]]:
+    """``{repo name: (folder id, container path)}`` of workspace *project*'s
+    git_mirror mounts (autonomy.workspace.mount#4, auto-7hn16)."""
+    from agents.workspace_settings import load_mounts
+
+    out = {}
+    for member in load_mounts(project, org=org).values():
+        payload = member.payload
+        mirror = getattr(payload, "git_mirror", None)
+        if mirror is not None and payload.shared_folder:
+            out[mirror.repo] = (payload.shared_folder, payload.container_path)
+    return out
+
+
+def mirror_entry(org: str, folder_id: str, container_path: str, repo: str,
+                 host_folders: dict | None, *, root: Path | None = None) -> dict | None:
+    """The launch.json source of *repo* from the host's copy of its mirror
+    (graph://5c028ad6-074 §6.7), or None to ship its bundle as today (D5):
+    ``{mirror, ref, base_commit}`` only when the host holds the folder's
+    version (its status ``folders``) and this dashboard's own copy is that
+    same version (manifest_sha256), the base commit read from this copy's
+    ``<repo>.git``, so the guest's clone has it."""
+    from tools.network.shared_folders import paths as folder_paths
+    from tools.network.shared_folders import state as folder_state
+
+    held = (host_folders or {}).get(folder_id)
+    if not isinstance(held, dict):
+        return None
+    fdir = folder_state.FolderDir(folder_paths.folder_root(org, folder_id, root=root))
+    local = fdir.read_state()
+    if local is None or local.manifest_sha256 != held.get("manifest_sha256"):
+        return None
+    mirror = fdir.current / f"{repo}.git"
+    if not (mirror / "HEAD").is_file():
+        return None
+    ref = _git(mirror, "symbolic-ref", "HEAD")
+    return {"mirror": f"{container_path.rstrip('/')}/{repo}.git", "ref": ref,
+            "base_commit": _git(mirror, "rev-parse", "--verify", f"{ref}^{{commit}}")}
+
+
 def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
-                    org: str | None = None) -> dict:
+                    org: str | None = None, host_folders: dict | None = None) -> dict:
     """Bundle every repository of workspace *project* into *tar* for session
     *session*: ``{"repos": [{mount, writable, path, sha256, size, ref,
     base_commit, session_branch, git?}]}``. The guest clones ``path`` at
@@ -90,18 +130,35 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
     writable one carries ``git``, what a container's worktree setup writes
     into its checkout (the commit policy's config and the commit-msg and
     invalidation hooks, workspace_manager.session_commit_setup), which the
-    guest applies (auto-5xjcf)."""
+    guest applies (auto-5xjcf).
+
+    A writable repository whose workspace declares a git_mirror share for it
+    (mount#4) ships no bundle when the host holds the share's version
+    (*host_folders*, its status) and this dashboard's own copy is that
+    version: its entry is ``{mirror, ref, base_commit, ...}`` and the guest
+    clones from the share mounted at its container path (auto-ge2s4,
+    graph://5c028ad6-074 §6.7). Otherwise the bundle, as before (D5)."""
     from agents.workspace_manager import (
         _worktree_basename, commit_repo_slug, ensure_managed_clone, session_commit_setup,
     )
     from agents.workspace_settings import get_workspace
 
     workspace = get_workspace(project, org=org)
+    org_slug = getattr(workspace, "graph_project", None)
+    shares = mirror_shares(project, org) if host_folders else {}
     repos = []
     for repo in workspace.repos:
-        clone = ensure_managed_clone(repo.url, org=getattr(workspace, "graph_project", None))
+        clone = ensure_managed_clone(repo.url, org=org_slug)
         name = _worktree_basename(repo.url)
-        entry = bundle_repo(clone, tar, f"{TAR_DIR}/{name}.bundle")
+        share = shares.get(name.removesuffix(".git")) if repo.writable else None
+        entry = mirror_entry(org_slug, share[0], share[1], name.removesuffix(".git"),
+                             host_folders) if share and org_slug else None
+        if entry is not None:
+            # The host holds the mirror's version: no bundle (auto-ge2s4).
+            logger.info("microvm launch %s: %s cloned from the host's mirror %s at %s; "
+                        "no bundle", session, name, entry["mirror"], entry["base_commit"][:12])
+        else:
+            entry = bundle_repo(clone, tar, f"{TAR_DIR}/{name}.bundle")
         entry.update(mount=repo.mount, writable=bool(repo.writable),
                      session_branch=f"session/{session}" if repo.writable else None)
         if repo.writable:
@@ -110,8 +167,9 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
                 org=getattr(workspace, "graph_project", None),
                 workspace_id=getattr(workspace, "workspace_id", None)
                 or getattr(workspace, "id", None))
-        logger.info("microvm launch %s: %s bundled at %s (%d bytes)",
-                    session, name, entry["base_commit"][:12], entry["size"])
+        if "path" in entry:
+            logger.info("microvm launch %s: %s bundled at %s (%d bytes)",
+                        session, name, entry["base_commit"][:12], entry["size"])
         repos.append(entry)
     if not any(r.mount == PLATFORM_MOUNT for r in workspace.repos):
         add_platform(tar, session=session)

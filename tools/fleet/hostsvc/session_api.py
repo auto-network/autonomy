@@ -110,6 +110,14 @@ NOT_RESUMABLE = "not-resumable"
 SESSION_DISK_LOST = "session-disk-lost"
 
 
+def _org_folders(org: str) -> set[tuple[str, str]]:
+    """Every ``(org, folder_id)`` of organization *org* (its shared-folder
+    rows, as the host's fleet runtime keeps them)."""
+    from tools.network.shared_folders import keep
+
+    return keep.org_folders(orgs=lambda: [org])
+
+
 class RecordUnreadable(Exception):
     """A session or operation record that does not parse: only its own
     session is affected (auto-2uxol.9)."""
@@ -283,10 +291,31 @@ class SessionService:
             machine_pub = self.host_key_for(org)
         else:
             machine_pub = self.host_machine_pub if isinstance(self.host_machine_pub, str) else None
-        return {"machine_pub": machine_pub,
-                "active": len(vms),
-                "live_sessions": len(vms), "resources": machine_resources.sample("/"),
-                "firecracker": self.capacity.firecracker_status(len(vms), workspace)}
+        out = {"machine_pub": machine_pub,
+               "active": len(vms),
+               "live_sessions": len(vms), "resources": machine_resources.sample("/"),
+               "firecracker": self.capacity.firecracker_status(len(vms), workspace)}
+        if org is not None:
+            # The organization's folders whose current version's image this
+            # host holds, by version (auto-ge2s4; graph://5c028ad6-074 §6.7):
+            # a launch ships no repository bundle for a mirror it holds.
+            out["folders"] = self.held_folders(org)
+        return out
+
+    def held_folders(self, org: str) -> dict:
+        """``{folder_id: {generation, manifest_sha256}}`` of *org*'s folders
+        whose current-version image this host holds (vmlife.folder_image,
+        the fleet runtime's)."""
+        image_of = getattr(self.life, "folder_image", None)
+        if image_of is None:
+            return {}
+        held = {}
+        for _org, folder_id in sorted(_org_folders(org)):
+            image = image_of(org, folder_id)
+            if image:
+                held[folder_id] = {"generation": image["generation"],
+                                   "manifest_sha256": image["manifest_sha256"]}
+        return held
 
     def resources(self, org: str | None, heartbeat=lambda session: None) -> dict:
         """``GET /api/machine/resources``: each running VM of organization

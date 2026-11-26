@@ -1606,3 +1606,21 @@ def test_a_repeated_revoke_keeps_the_first_record(keys, svc):
                      json_body={"grant_ids": [grant["grant_id"]], "reason": reason}) == (200, {})
     (record,) = service._revoked_grants().values()
     assert record["reason"] == "first"
+
+
+def test_status_names_the_organizations_folder_versions_the_host_holds(tmp_path, monkeypatch):
+    """auto-ge2s4 (graph://5c028ad6-074 §6.7): an organization's caller
+    learns which of its folders' current versions the host holds an image
+    of, by version; the fleet caller gets no folders."""
+    org = "aa" * 32
+    life = FakeLife()
+    images = {"f-mirror": {"dataset": "data/fc/folders/x", "generation": 4,
+                           "manifest_sha256": "c" * 64}}
+    life.folder_image = lambda o, folder_id: images.get(folder_id) if o == org else None
+    monkeypatch.setattr(session_api, "_org_folders",
+                        lambda o: {(o, "f-mirror"), (o, "f-no-image")})
+    service = session_api.SessionService(life, host_machine_pub=HOST, host_key_for={org: HOST}.get,
+                                         state_dir=str(tmp_path), capacity=capacity_for(tmp_path))
+    assert service.status(org=org)["folders"] == {
+        "f-mirror": {"generation": 4, "manifest_sha256": "c" * 64}}
+    assert "folders" not in service.status()

@@ -269,6 +269,10 @@ async def launch_targets(org: str | None = None) -> list[dict]:
             # Its machine types and what it admits now (graph://11b8d0f1-4b0
             # §10.2), for placement (microvm_placement).
             target["firecracker"] = result["firecracker"]
+        if isinstance(result.get("folders"), dict):
+            # The organization's folder versions whose image it holds
+            # (auto-ge2s4): the launch ships no bundle for a mirror it holds.
+            target["folders"] = result["folders"]
         return target
 
     hosts = await asyncio.to_thread(org_hosts, [org]) if org else []

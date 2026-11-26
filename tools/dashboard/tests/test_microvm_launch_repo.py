@@ -222,3 +222,93 @@ def test_a_read_only_repository_carries_no_commit_setup(workspace, monkeypatch, 
     monkeypatch.setattr(workspace_settings, "get_workspace", lambda wid, org=None: ro)
     manifest, _buf = _launch_tar()
     assert "git" not in manifest["repos"][0]
+
+
+# ── a writable repository whose mirror the host holds (auto-ge2s4) ──────────
+
+FID = "autonomy-mirror"
+MANIFEST = "d" * 64
+
+
+@pytest.fixture
+def mirror(tmp_path, monkeypatch, clone):
+    """This dashboard's copy of the git_mirror share, at version MANIFEST:
+    its bare autonomy.git, the base branch only (as refresh.py writes it)."""
+    from tools.network.shared_folders import paths as folder_paths
+    from tools.network.shared_folders import state as folder_state
+
+    monkeypatch.setenv("AUTONOMY_SHARED_FOLDERS_DIR", str(tmp_path / "shared-folders"))
+    fdir = folder_state.FolderDir(folder_paths.folder_root("autonomy", FID))
+    bare = fdir.current / "autonomy.git"
+    bare.parent.mkdir(parents=True)
+    _git(tmp_path, "init", "--bare", "-q", str(bare))
+    _git(bare, "fetch", "-q", str(clone), "+refs/heads/master:refs/heads/master")
+    _git(bare, "symbolic-ref", "HEAD", "refs/heads/master")
+    fdir.write_state(folder_state.LocalState(4, MANIFEST, 0))
+    monkeypatch.setattr(microvm_launch_repo, "mirror_shares",
+                        lambda project, org: {"autonomy": (FID, "/shared/autonomy-mirror")})
+    return bare
+
+
+def _tar_with(host_folders):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        manifest = microvm_launch_repo.add_base_bundle(tar, "autonomy-developer",
+                                                       session="auto-vm-1", org="autonomy",
+                                                       host_folders=host_folders)
+    buf.seek(0)
+    with tarfile.open(fileobj=buf) as tar:
+        names = tar.getnames()
+    return manifest, names
+
+
+def test_a_mirror_the_host_holds_is_cloned_from_with_no_bundle(workspace, clone, mirror):
+    manifest, names = _tar_with({FID: {"generation": 4, "manifest_sha256": MANIFEST}})
+    [repo] = manifest["repos"]
+    assert repo["mirror"] == "/shared/autonomy-mirror/autonomy.git"
+    assert repo["ref"] == "refs/heads/master"
+    assert repo["base_commit"] == _git(mirror, "rev-parse", "refs/heads/master")
+    assert (repo["mount"], repo["writable"], repo["session_branch"]) == (
+        "/workspace/repo", True, "session/auto-vm-1")
+    assert "git" in repo and "path" not in repo
+    assert not any(n.startswith("repos/") for n in names)          # no bundle shipped
+
+
+@pytest.mark.parametrize("host_folders", [
+    None,                                                          # no host status
+    {},                                                            # the host holds no version
+    {FID: {"generation": 3, "manifest_sha256": "e" * 64}},         # another version than ours
+])
+def test_otherwise_the_bundle_ships_as_today(workspace, clone, mirror, host_folders):
+    manifest, names = _tar_with(host_folders)
+    [repo] = manifest["repos"]
+    assert "mirror" not in repo and repo["path"] == "repos/autonomy.bundle"
+    assert "repos/autonomy.bundle" in names
+
+
+def test_a_read_only_repository_keeps_its_bundle(workspace, clone, mirror, monkeypatch):
+    from agents import workspace_settings
+
+    ro = SimpleNamespace(repos=(SimpleNamespace(url="git@github-autonomy:auto-network/autonomy.git",
+                                                mount="/workspace/repo", writable=False),),
+                         graph_project="autonomy")
+    monkeypatch.setattr(workspace_settings, "get_workspace", lambda wid, org=None: ro)
+    manifest, _names = _tar_with({FID: {"generation": 4, "manifest_sha256": MANIFEST}})
+    assert "mirror" not in manifest["repos"][0]
+
+
+def test_the_mirror_shares_are_the_workspaces_git_mirror_mounts(monkeypatch):
+    from agents import workspace_settings
+    from tools.graph.schemas.mount import WorkspaceMountV4
+
+    rows = {
+        "ws:mirror": SimpleNamespace(payload=WorkspaceMountV4(
+            container_path="/shared/m", kind="dir", mode="ro", visibility="organization",
+            shared_folder=FID, git_mirror={"repo": "autonomy"})),
+        "ws:plain": SimpleNamespace(payload=WorkspaceMountV4(
+            container_path="/shared/p", kind="dir", mode="ro", visibility="organization",
+            shared_folder="plain-folder")),
+    }
+    monkeypatch.setattr(workspace_settings, "load_mounts", lambda project, org=None: rows)
+    assert microvm_launch_repo.mirror_shares("ws", "autonomy") == {
+        "autonomy": (FID, "/shared/m")}
