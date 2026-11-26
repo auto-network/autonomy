@@ -149,6 +149,10 @@ def parse_commit(payload: bytes) -> dict:
             "message_lines": [_CONTROL_RE.sub(" ", line) for line in lines]}
 
 
+#: How long the planner waits for a VM session's host to locate a tree.
+LOCATE_TREE_TIMEOUT_S = 30.0
+
+
 def _worktree_for_tree(session: str, tree: str) -> str | None:
     """The repository of the requesting session's worktree whose clone holds
     *tree*, or None unless exactly one does.
@@ -156,8 +160,13 @@ def _worktree_for_tree(session: str, tree: str) -> str | None:
     git writes the commit's tree object before it calls the signing shim, so
     the worktree is found from the commit itself. Nothing the shim or a git
     config says is consulted: the shim sends only the commit bytes, and the
-    session is the request's bearer."""
+    session is the request's bearer. A microVM session's clones are in its
+    guest, so its host is asked (:func:`_vm_worktree_for_tree`)."""
     from agents import workspace_manager as wm
+    from tools.dashboard import tmux_route
+    host = tmux_route.runtime_host(session)
+    if host is not None:
+        return _vm_worktree_for_tree(host, session, tree)
     session_dir = wm.WORKTREES_DIR / session
     if not session_dir.is_dir():
         return None
@@ -169,6 +178,26 @@ def _worktree_for_tree(session: str, tree: str) -> str | None:
         if rc == 0:
             hits.append(wm._logical_repo_name(worktree.name, session))
     return hits[0] if len(hits) == 1 else None
+
+
+def _vm_worktree_for_tree(host: str, session: str, tree: str) -> str | None:
+    """A microVM session's repository holding *tree*: its host's POST
+    /api/worktrees/{session}/locate-tree (auto-zh47m: the guest's
+    git.locate_tree over the session's clones), called on the dashboard's
+    loop from the planner's worker thread (tmux_send.run_on_loop). None
+    unless the host names exactly one."""
+    from tools.dashboard import remote_api, tmux_send
+
+    async def locate():
+        return await remote_api.call_json(
+            await remote_api.host_target(host, session), "POST",
+            f"/api/worktrees/{session}/locate-tree", {"tree": tree},
+            timeout=LOCATE_TREE_TIMEOUT_S)
+
+    status, data, _record = tmux_send.run_on_loop(locate(), None)
+    if status != 200 or not isinstance(data, dict):
+        return None
+    return data.get("repo") or None
 
 
 def _session_org(session: str) -> str | None:

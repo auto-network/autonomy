@@ -153,3 +153,43 @@ def test_worktree_commands_reach_the_dashboard_without_a_token_only_in_a_vm(monk
     monkeypatch.setenv("AUTONOMY_SESSION_BACKEND", "microvm")
     worktree_cmd._api_request("GET", "/api/worktrees/x")
     assert dashboard.seen[-1] == ("GET", "/api/worktrees/x", None)
+
+
+def test_a_vm_clone_ends_up_configured_exactly_as_a_container_worktree(monkeypatch, tmp_path):
+    """Parity against the real container path: a worktree set up by
+    configure_commit_signing and the two hook installers, and a plain clone
+    set up by the guest agent's apply_commit_setup from the launch bundle's
+    session_commit_setup, give the same value for every key the setup
+    names and the same hook files."""
+    import importlib.machinery
+    import importlib.util
+
+    _policy(monkeypatch, {"signature_requirement": "signoff_and_gpg",
+                          "author_policy": {"required_identity": IDENTITY}})
+    git = lambda cwd, *a: subprocess.run(["git", "-C", str(cwd), *a], check=True,
+                                         capture_output=True, text=True).stdout.strip()
+    # The container: a managed clone and the session's worktree on it.
+    clone = tmp_path / "managed"
+    clone.mkdir()
+    git(clone, "init", "-q", "-b", "master")
+    git(clone, "-c", "user.name=a", "-c", "user.email=a@x", "commit", "-q", "--allow-empty", "-m", "base")
+    worktree = tmp_path / "worktrees" / "auto-1" / "autonomy"
+    git(clone, "worktree", "add", "-q", "-b", "session/auto-1", str(worktree))
+    assert wm.configure_commit_signing(worktree, repo_slug="o/r") is True
+    assert wm._install_commit_msg_hook(worktree) is True
+    assert wm._install_invalidation_hooks(worktree, "autonomy") is True
+    # The VM: the bundle's clone, set up by the guest agent.
+    vm = tmp_path / "vm" / "autonomy"
+    git(tmp_path, "clone", "-q", str(clone), str(vm))
+    agent_path = Path(__file__).resolve().parents[2] / "tools/fleet/firecracker/guest/fc-guest-agent"
+    monkeypatch.setenv("FC_IDKIT_DIR", str(agent_path.parents[3] / "network/idkit"))
+    loader = importlib.machinery.SourceFileLoader("fc_guest_agent_parity", str(agent_path))
+    agent = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(agent)
+    setup = wm.session_commit_setup(repo_slug="o/r", repo_name="autonomy")
+    agent.apply_commit_setup(str(vm), setup, os.getuid(), os.getgid())
+    for key, _value in setup["config"]:
+        assert git(vm, "config", "--get", key) == git(worktree, "config", "--get", key), key
+    container_hooks = Path(git(worktree, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
+    for name in setup["hooks"]:
+        assert (vm / ".git" / "hooks" / name).read_text() == (container_hooks / name).read_text(), name

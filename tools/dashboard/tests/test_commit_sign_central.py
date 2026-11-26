@@ -436,3 +436,47 @@ def test_an_old_shims_session_field_is_dropped_never_used(monkeypatch, body, acc
     else:
         assert response.status_code == 400 and created == []
 
+
+
+# ── a microVM session's tree is in its guest (auto-5xjcf, auto-zh47m) ───────
+
+def test_a_vm_sessions_tree_is_located_by_its_host(monkeypatch):
+    """The planner asks a microVM session's host (POST
+    /api/worktrees/{s}/locate-tree, the guest's git.locate_tree) rather than
+    scanning this dashboard's worktrees, which hold none of the VM's."""
+    import asyncio
+
+    from tools.dashboard import commit_sign_central as csc, remote_api, tmux_route, tmux_send
+
+    calls = []
+    monkeypatch.setattr(tmux_route, "runtime_host",
+                        lambda session: "c3" * 32 if session == "auto-vm-1" else None)
+
+    async def host_target(host, session):
+        return ("org", {"org": "autonomy", "persona_pub": "d3" * 32, "machine_pub": host})
+
+    answers = {"tree-in-guest": (200, {"repo": "enterprise", "tree": "t", "files": [], "patch": ""}, {}),
+               "tree-nowhere": (404, {"error": "no single repository", "repo": None}, {})}
+
+    async def call_json(target, method, path, body=None, *, query="", timeout=0):
+        calls.append((target[1]["machine_pub"], method, path, body, timeout))
+        return answers[body["tree"]]
+
+    monkeypatch.setattr(remote_api, "host_target", host_target)
+    monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(tmux_send, "run_on_loop", lambda coro, timeout: asyncio.run(coro))
+    assert csc._worktree_for_tree("auto-vm-1", "tree-in-guest") == "enterprise"
+    assert calls == [("c3" * 32, "POST", "/api/worktrees/auto-vm-1/locate-tree",
+                      {"tree": "tree-in-guest"}, csc.LOCATE_TREE_TIMEOUT_S)]
+    assert csc._worktree_for_tree("auto-vm-1", "tree-nowhere") is None
+
+
+def test_a_container_sessions_tree_is_still_found_in_its_worktrees(monkeypatch, tmp_path):
+    from agents import workspace_manager as wm
+    from tools.dashboard import commit_sign_central as csc, remote_api, tmux_route
+
+    monkeypatch.setattr(tmux_route, "runtime_host", lambda session: None)
+    monkeypatch.setattr(remote_api, "call_json", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("a container session's host is never asked")))
+    monkeypatch.setattr(wm, "WORKTREES_DIR", tmp_path)
+    assert csc._worktree_for_tree("auto-c-1", "a" * 40) is None
