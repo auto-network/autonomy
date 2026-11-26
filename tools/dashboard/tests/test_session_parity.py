@@ -34,6 +34,7 @@ import pytest
 from tools.dashboard.tests.parity_sim import (
     PROJECT, SESSION, ParitySim, install_host, route_rule,
 )
+from tools.parity import board as parity_board
 
 CORRECTION_ID = "msg-parity-1"
 
@@ -375,34 +376,31 @@ async def _one(sim: ParitySim, row: Row, where: str):
         await stream.close()
 
 
-def _why(gap, diffs) -> str:
+def _why(gap, diffs, shown: int = 3) -> str:
     why = gap or ""
     if diffs:
-        why = (why + ": " if why else "") + "; ".join(diffs[:3])
+        why = (why + ": " if why else "") + "; ".join(diffs[:shown])
     return why.replace("|", "/")
 
 
 def _report(board: list[dict]) -> str:
     vm = any("vm_green" in r for r in board)
-    lines = ["| | feature | call | local | remote | gap / differences |"
-             + (" VM | VM | VM gap / differences |" if vm else ""),
-             "|---|---|---|---|---|---|" + ("---|---|---|" if vm else "")]
+    rows = []
     for r in board:
         row = r["row"]
-        mark = "🟢" if r["green"] else "🔴"
-        line = (f"| {mark} | {row.feature} | `{row.method} {row.template}` | "
-                f"{r['local']} | {r['remote']} | {_why(row.gap, r['diffs'])} |")
+        cells = [row.feature, f"`{row.method} {row.template}`", r["local"], r["remote"],
+                 _why(row.gap, r["diffs"])]
         if "vm_green" in r:
             kind = "runtime" if row.runtime else "kept"
-            line += (f" {'🟢' if r['vm_green'] else '🔴'} | {r['vm']} ({kind}) | "
-                     f"{_why(row.vm_gap, r['vm_routing'] + r['vm_diffs'])} |")
-        lines.append(line)
-    green = sum(r["green"] for r in board)
-    lines.append(f"\n**{green}/{len(board)} rows at parity.**")
+            cells += [parity_board.MARKS[r["vm_green"]], f"{r['vm']} ({kind})",
+                      _why(row.vm_gap, r["vm_routing"] + r["vm_diffs"])]
+        rows.append((r["green"], cells))
+    out = parity_board.table(["feature", "call", "local", "remote", "gap / differences"]
+                             + (["VM", "VM", "VM gap / differences"] if vm else []), rows)
     if vm:
-        lines.append(f"**{sum(r['vm_green'] for r in board)}/{len(board)} rows at parity "
-                     "for a microVM session.**")
-    return "\n".join(lines)
+        out += (f"\n**{sum(r['vm_green'] for r in board)}/{len(board)} rows at parity "
+                "for a microVM session.**")
+    return out
 
 
 @pytest.fixture
@@ -500,18 +498,15 @@ def test_session_parity_board(sim_host, test_app, monkeypatch, tmp_path):
         # Seen only under large parallel runs (2026-10-05): the session's own
         # lookup answered "Session not found". Say what the lookup saw.
         report += "\n\n" + _session_lookup_facts()
-    fixed = [r for r in board if r["green"] and r["row"].gap]
-    problems = [f"REGRESSED {r['row'].feature}: {r['diffs']}" for r in regressed]
-    problems += [f"NOW AT PARITY, delete its gap= ({r['row'].gap}): {r['row'].feature}"
-                 for r in fixed]
+    problems = parity_board.gap_problems(
+        ((r["row"].feature, r["green"], r["row"].gap, r["diffs"]) for r in board), field="gap=")
     # The microVM column: routing is never excused; answers follow the
     # board's rules, with vm_gap.
     problems += [f"VM ROUTING {r['row'].feature}: {r['vm_routing']}" for r in board
                  if r["vm_routing"]]
-    problems += [f"VM REGRESSED {r['row'].feature}: {r['vm_diffs']}" for r in board
-                 if r["vm_diffs"] and not r["row"].vm_gap]
-    problems += [f"VM NOW AT PARITY, delete its vm_gap= ({r['row'].vm_gap}): {r['row'].feature}"
-                 for r in board if not r["vm_diffs"] and r["row"].vm_gap]
+    problems += parity_board.gap_problems(
+        ((r["row"].feature, not r["vm_diffs"], r["row"].vm_gap, r["vm_diffs"]) for r in board),
+        field="vm_gap=", prefix="VM ")
     # Each row's runtime mark is its route's own rule (§10.1).
     for r in board:
         rule = route_rule(test_app, r["row"].method, sim.path(r["row"].template, "local"))
@@ -1120,20 +1115,14 @@ def _diff_events(sim, local, remote, location=frozenset()):
 def test_live_event_parity_board(test_app, monkeypatch):
     sim = ParitySim(test_app, monkeypatch).install()
     board = asyncio.run(_event_board(sim))
-    lines = ["| | live event | topic | gap / differences |", "|---|---|---|---|"]
-    for r in board:
-        why = r["row"].gap or ""
-        if r["diffs"]:
-            why = (why + ": " if why else "") + "; ".join(r["diffs"][:4])
-        lines.append(f"| {'🟢' if r['green'] else '🔴'} | {r['row'].feature} | "
-                     f"`{r['row'].topic}` | {why.replace('|', '/')} |")
-    lines.append(f"\n**{sum(r['green'] for r in board)}/{len(board)} live events at parity.**")
-    report = "\n".join(lines)
+    report = parity_board.table(
+        ["live event", "topic", "gap / differences"],
+        [(r["green"], [r["row"].feature, f"`{r['row'].topic}`",
+                       _why(r["row"].gap, r["diffs"], shown=4)]) for r in board],
+        what="live events")
     Path(os.environ.get("PARITY_EVENTS_REPORT") or "/tmp/parity-events.md").write_text(report + "\n")
-    problems = [f"REGRESSED {r['row'].feature}: {r['diffs']}"
-                for r in board if not r["green"] and not r["row"].gap]
-    problems += [f"NOW AT PARITY, delete its gap= ({r['row'].gap}): {r['row'].feature}"
-                 for r in board if r["green"] and r["row"].gap]
+    problems = parity_board.gap_problems(
+        ((r["row"].feature, r["green"], r["row"].gap, r["diffs"]) for r in board), field="gap=")
     assert not problems, "\n".join(problems) + "\n\n" + report
 
 

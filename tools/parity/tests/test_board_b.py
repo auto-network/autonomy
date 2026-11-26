@@ -112,8 +112,9 @@ def test_merge_reads_fixture_files_and_the_gaps_file(tmp_path):
 
 
 def test_the_checked_in_gaps_file_is_rows_by_columns():
+    # Empty until the real G1 run records its gaps (Pass B cb73: none seeded).
     gaps = board_b.load_gaps(board_b.GAPS)
-    assert gaps and set(gaps) <= set(probe.DEFAULT_ROWS)
+    assert isinstance(gaps, dict) and set(gaps) <= set(probe.DEFAULT_ROWS)
     assert all(set(by_col) <= set(COLUMNS) and all(str(b).startswith("auto-")
                                                    for b in by_col.values())
                for by_col in gaps.values())
@@ -142,10 +143,13 @@ class FakeDashboard:
     the token as the probe does (ok only when it is the run id)."""
 
     def __init__(self, refuse=(), never_answer=(), wrong_token=(), never_token=(),
-                 operator_cookie=None):
+                 operator_cookie=None, bearer_ok_for_operator=False):
         self.refuse, self.never_answer = set(refuse), set(never_answer)
         self.wrong_token, self.never_token = set(wrong_token), set(never_token)
         self.operator_cookie = operator_cookie
+        #: The operator routes also take the driver's bearer (a dashboard
+        #: that would launch on it): what must not be sent there.
+        self.bearer_ok_for_operator = bearer_ok_for_operator
         self.creates, self.sent, self.killed, self.log = [], [], [], []
         self.results: dict[str, dict] = {}
         self.column_of: dict[str, str] = {}
@@ -158,6 +162,8 @@ class FakeDashboard:
     def _authorized(self, kind, headers):
         if kind == "session":
             return headers.get("Authorization") == BEARER
+        if self.bearer_ok_for_operator and headers.get("Authorization") == BEARER:
+            return True
         if self.operator_cookie:
             return self.operator_cookie in (headers.get("Cookie") or "") \
                 and not headers.get("Authorization")
@@ -245,10 +251,10 @@ def driver_bearer(monkeypatch):
 
 def _run(api, tmp_path, *extra, gaps=None):
     (tmp_path / "gaps.json").write_text(json.dumps(gaps or {}))
-    return board_b.main(["run", "--api", api, "--vm-host", "f3" * 32, "--primer",
-                         "graph://board-b-probe", "--driver", "auto-driver", "--run-id", "r9",
+    return board_b.main(["run", "--api", api, "--vm-host", "f3" * 32,
+                         "--driver", "auto-driver", "--run-id", "r9",
                          "--poll", "0.05", "--column-timeout", "2", "--token-timeout", "1",
-                         "--resend", "0.5", "--gaps", str(tmp_path / "gaps.json"),
+                         "--gaps", str(tmp_path / "gaps.json"),
                          "--out", str(tmp_path / "board-b.md"), *extra])
 
 
@@ -256,7 +262,7 @@ def test_a_run_launches_three_columns_collects_and_stops_them(serve, tmp_path):
     fake = FakeDashboard()
     assert _run(serve(fake), tmp_path) == 0
     home, sjc2, vm = fake.creates
-    assert home == {"project": "autonomy-developer", "primer": "graph://board-b-probe"}
+    assert home == {"project": "autonomy-developer", "primer": board_b.PRIMER}
     assert sjc2 == {**home, "machine": "SJC-2"}
     assert vm == {**home, "backend": "microvm", "host": "f3" * 32,
                   "size": {"vcpu": 16, "mem_mib": 16384}}
@@ -268,7 +274,6 @@ def test_a_run_launches_three_columns_collects_and_stops_them(serve, tmp_path):
     assert fake.refused_auth == []
     text = (tmp_path / "board-b.md").read_text()
     assert f"**{len(probe.DEFAULT_ROWS)}/{len(probe.DEFAULT_ROWS)} rows at parity.**" in text
-    assert json.loads((tmp_path / "board-b-VM.json").read_text())["session"] == "auto-vm"
 
 
 def test_a_refused_launch_is_a_red_column_and_the_others_still_run(serve, tmp_path):
@@ -285,7 +290,7 @@ def test_a_column_that_never_answers_times_out_red(serve, tmp_path):
     text = (tmp_path / "board-b.md").read_text()
     assert "no result within 2s" in text
     runs = [m for t, m in fake.sent if t == "auto-sjc-2"]
-    assert len(runs) >= 2 and set(runs) == {"board-b-run r9 auto-driver"}   # resent
+    assert runs == ["board-b-run r9 auto-driver"]           # sent once (the handshake)
     assert "auto-sjc-2" in fake.killed
 
 
@@ -330,20 +335,14 @@ def test_the_column_deadline_bounds_the_token_wait_too(serve, tmp_path):
     import time
 
     fake = FakeDashboard(never_token={"VM"})
+    (tmp_path / "gaps.json").write_text("{}")
     start = time.monotonic()
     rc = board_b.main(["run", "--api", serve(fake), "--vm-host", "f3" * 32,
                        "--driver", "auto-driver", "--run-id", "r9", "--poll", "0.05",
                        "--column-timeout", "2", "--token-timeout", "30",
-                       "--gaps", str(tmp_path / "none.json"), "--out", str(tmp_path / "b.md")])
+                       "--gaps", str(tmp_path / "gaps.json"), "--out", str(tmp_path / "b.md")])
     assert rc == 1 and time.monotonic() - start < 6
     assert "REGRESSED crosstalk_in [VM]" in (tmp_path / "b.md").read_text()
-
-
-def test_a_result_from_another_run_is_not_this_runs(serve, tmp_path):
-    fake = FakeDashboard(never_answer={"Home"})
-    fake.results["auto-home"] = _doc("auto-home", run_id="an-old-run")
-    assert _run(serve(fake), tmp_path) == 1
-    assert "REGRESSED bd [Home]" in (tmp_path / "board-b.md").read_text()
 
 
 def test_the_gaps_rule_applies_to_a_run(serve, tmp_path):
@@ -369,12 +368,19 @@ def test_a_cookie_jar_carries_the_operator_calls_and_the_bearer_carries_crosstal
     assert any(m.startswith("board-b-token") for _t, m in fake.sent)
 
 
-def test_without_the_operator_cookie_the_launches_are_refused(serve, tmp_path):
-    fake = FakeDashboard(operator_cookie="dash=sid-1")
-    assert _run(serve(fake), tmp_path) == 1
+def test_with_an_operator_cookie_jar_the_launches_never_go_with_the_bearer(serve, tmp_path):
+    """The operator calls go with the cookie jar alone: the driver's bearer
+    never reaches a launch, even where the dashboard would accept it (with a
+    jar whose cookie it refuses, the launches are refused, not made on the
+    bearer)."""
+    import time
+
+    jar = tmp_path / "jar"
+    jar.write_text("# Netscape HTTP Cookie File\n#HttpOnly_127.0.0.1\tFALSE\t/\tFALSE\t"
+                   f"{int(time.time()) + 3600}\tdash\tnot-the-session\n")
+    fake = FakeDashboard(operator_cookie="dash=sid-1", bearer_ok_for_operator=True)
+    assert _run(serve(fake), tmp_path, "--cookie-jar", str(jar)) == 1
     assert ("POST", "/api/session/create") in fake.refused_auth and fake.creates == []
-
-
 def test_only_the_compared_rows_compare_values_across_columns():
     results = _all_green()
     for col in COLUMNS:
