@@ -95,7 +95,9 @@ RECORD_UNREADABLE = "session-record-unreadable"
 GRANT_REVOKED = "grant-revoked"
 REVOKE_MALFORMED = "revoke-malformed"
 #: This host's revoked grants, {grant_id: {reason, at}}, in its state directory.
-REVOKED_FILE = "revoked-grants.json"     # {grant_id: {reason, at, issuer}}
+#: Keyed "<dashboard>/<persona>/<org>/<grant_id>" (_revoked_key), each
+#: {reason, at, grant_id, issuer}.
+REVOKED_FILE = "revoked-grants.json"
 #: auto-q3p11: a repeat (launch.repeat, no bundle) for an operation this host
 #: never had; a second full create of an operation whose upload is still
 #: arriving; a create whose session was stopped while its bundle arrived.
@@ -141,6 +143,14 @@ def golden_for_image(image: str) -> str | None:
 def _issuer(grant: dict) -> dict:
     """Who issued *grant*: its dashboard, persona and organization."""
     return {k: grant.get(k) for k in ("dashboard_machine_pub", "persona_pub", "org")}
+
+
+def _revoked_key(grant: dict) -> str:
+    """A revocation's key: its issuer and grant id together, since a grant id
+    is chosen by its dashboard and two issuers may choose the same one."""
+    issuer = _issuer(grant)
+    return "/".join([issuer["dashboard_machine_pub"] or "", issuer["persona_pub"] or "",
+                     issuer["org"] or "", grant.get("grant_id") or ""])
 
 
 def _refuse(code: str, status: int, detail: str = "") -> JSONResponse:
@@ -723,10 +733,9 @@ class SessionService:
         and the relay check it on every call)."""
         try:
             with open(self._revoked_path()) as fh:
-                held = json.load(fh).get(grant.get("grant_id"))
+                return _revoked_key(grant) in json.load(fh)
         except FileNotFoundError:
             return False
-        return held is not None and held["issuer"] == _issuer(grant)
 
     def _revoke_grants(self, grants: list, reason: str) -> None:
         """Add *grants* to this host's revoked grants, each bound to its
@@ -741,8 +750,9 @@ class SessionService:
                 held = {}
             at = self.clock()
             for grant in grants:
-                held.setdefault(grant["grant_id"], {"reason": reason, "at": at,
-                                                    "issuer": _issuer(grant)})
+                held.setdefault(_revoked_key(grant), {"reason": reason, "at": at,
+                                                      "grant_id": grant["grant_id"],
+                                                      "issuer": _issuer(grant)})
             os.makedirs(self.state_dir, exist_ok=True)
             tmp = f"{path}.{os.getpid()}.tmp"
             with open(tmp, "w") as fh:

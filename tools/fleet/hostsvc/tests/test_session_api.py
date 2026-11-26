@@ -1412,3 +1412,27 @@ def test_a_revoked_grant_never_starts_a_vm_again_even_after_a_restart(keys, svc,
     app2 = session_api.make_app(restarted)
     status, body = _create(app2, _launch(grant, op="2d" * 16))
     assert (status, body["refusal"]) == (403, session_api.GRANT_REVOKED)
+
+
+def test_two_issuers_revoking_one_grant_id_are_recorded_and_refused_independently(keys, svc):
+    """A grant id is chosen by its dashboard, so two issuers can use the same
+    one: each issuer's revocation is its own, and refuses only its grant."""
+    service, _life, _app = svc
+    grant = _grant(keys)
+    other_persona, other_serving = KeyPair.generate(), KeyPair.generate()
+    now = int(time.time())
+    other_cert = issue_cert(other_persona, other_serving.public_hex, scope=("fleet:sync",), org=ORG,
+                            subject=Subject("persona", other_persona.public_hex),
+                            not_before=now - 60, not_after=now + 3600)
+    twin = session_grant.build(other_serving, other_cert, session="auto-0101-000004",
+                               host_machine_pub=HOST, workspace="autonomy-developer",
+                               image="autonomy/autonomy-developer", size=SIZE, disk=DISK,
+                               grant_id=grant["grant_id"])                 # the same id
+    service._revoke_grants([grant], "first")
+    assert service.is_revoked(grant) and not service.is_revoked(twin)
+    service._revoke_grants([twin], "second")
+    assert service.is_revoked(grant) and service.is_revoked(twin)
+    with open(service._revoked_path()) as fh:
+        held = json.load(fh)
+    assert sorted(v["reason"] for v in held.values()) == ["first", "second"]
+    assert {v["grant_id"] for v in held.values()} == {grant["grant_id"]}
