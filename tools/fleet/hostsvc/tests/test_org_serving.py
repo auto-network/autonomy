@@ -876,15 +876,54 @@ def test_a_verified_ledger_removing_this_host_is_stored_and_reported(two_hosts):
     wires = _ledger_wires_of(org)
     orgs = str(tmp_path / "host" / "orgs")
     source = org_serving.LedgerSource(genesis, join.ledger_path(genesis, orgs))
-    with pytest.raises(org_serving.HostRemoved) as e:
+    with pytest.raises(org_serving.HostRemoved):
         org_serving.append_verified(source, join.joined(orgs)[0],
                                     host_id.persona(genesis).public_hex, wires)
-    assert e.value.added == 1 and source.holds(removal)
+    assert source.holds(removal)
     orgs2 = str(tmp_path / "host2" / "orgs")
     source2 = org_serving.LedgerSource(genesis, join.ledger_path(genesis, orgs2))
     assert org_serving.append_verified(source2, join.joined(orgs2)[0],
                                        host2_id.persona(genesis).public_hex, wires) == 1
     assert source2.holds(removal)
+
+
+def test_a_stale_ledger_showing_a_removal_since_undone_does_not_close_out(two_hosts):
+    """The removal is decided from the fold of the host's MERGED ledger: a
+    host removed and then re-admitted, to which a peer serves the ledger only
+    up to the removal, stays a member, and is not closed out."""
+    _registry, genesis, _home_id, host_id, tmp_path, org, _host2 = two_hosts
+    persona = host_id.persona(genesis)
+    removal = org.remove_member(persona)
+    stale = _ledger_wires_of(org)                         # up to the removal
+    org.claim(org.invite("host", invite_key=persona), persona, persona)   # re-admitted
+    orgs = str(tmp_path / "host" / "orgs")
+    source = org_serving.LedgerSource(genesis, join.ledger_path(genesis, orgs))
+    record = join.joined(orgs)[0]
+    assert org_serving.append_verified(source, record, persona.public_hex,
+                                       _ledger_wires_of(org)) == 3
+    # A peer now serves the stale ledger: the host's own store says member.
+    assert org_serving.append_verified(source, record, persona.public_hex, stale) == 0
+    assert source.holds(removal)
+
+
+def test_a_claim_lost_to_a_concurrent_invite_revocation_is_not_a_removal(two_hosts):
+    """Close-out is explicit removal only: a host whose claim died to an
+    invite revoked concurrently with it (no revoke of the claim itself) is
+    refused as not admitted, nothing stored, and not closed out."""
+    _registry, genesis, _home_id, host_id, tmp_path, org, _host2 = two_hosts
+    persona = host_id.persona(genesis)
+    claim = org.sim.ledger.get(next(
+        e.event_id for e in org.sim.ledger.events()
+        if e.type == "member.claim" and e.payload.get("persona_pub") == persona.public_hex))
+    race = org.sim.revoke_event(org.sim.root, claim.payload["invite_ref"],
+                                parents=list(claim.parents))
+    assert persona.public_hex not in org.fold().members
+    orgs = str(tmp_path / "host" / "orgs")
+    source = org_serving.LedgerSource(genesis, join.ledger_path(genesis, orgs))
+    with pytest.raises(org_serving.LedgerPullRefused, match="does not admit"):
+        org_serving.append_verified(source, join.joined(orgs)[0], persona.public_hex,
+                                    _ledger_wires_of(org))
+    assert not source.holds(race)
 
 
 def test_a_persona_the_ledger_never_admitted_is_still_refused_and_nothing_stored(two_hosts):
@@ -954,25 +993,24 @@ def test_close_out_stops_serving_the_removed_organization_and_kills_only_its_vms
             serving.served[g] = org_serving.ServedOrg(record={"org": f"uuid-{g[-4:]}",
                                                               "genesis_id": g},
                                                       source=None, task=tasks[g])
-        killed = await serving.close_out(removed)
+        await serving.close_out(removed)
         await asyncio.sleep(0)
         state = (tasks[removed].cancelled(), tasks[kept].done())
         tasks[kept].cancel()
-        return killed, state
+        return state
 
-    killed, (removed_halted, kept_done) = asyncio.run(go())
-    assert sorted(killed) == ["auto-a1", "auto-a2"]
+    removed_halted, kept_done = asyncio.run(go())
     assert set(serving.served) == {kept} and removed_halted and not kept_done
     assert sorted(life.stops) == ["auto-a1", "auto-a2"]
     for name in ("auto-a1", "auto-a2"):
         record = service.session(name)
         assert record["stopped"]["status"] == "killed"
-        assert record["stopped_reason"] == org_serving.REMOVED_REASON
+        assert record["stopped_reason"] == "stopped"
     assert not service.session("auto-b1").get("stopped") and "auto-b1" in life.vms
     # The kill route's whole stop: watch forgotten, STOPPED published.
     assert sorted(forgotten) == ["auto-a1", "auto-a2"]
-    assert sorted(published) == [("auto-a1", "STOPPED", org_serving.REMOVED_REASON),
-                                 ("auto-a2", "STOPPED", org_serving.REMOVED_REASON)]
+    assert sorted(published) == [("auto-a1", "STOPPED", "stopped"),
+                                 ("auto-a2", "STOPPED", "stopped")]
 
 
 def test_a_pull_that_finds_this_host_removed_closes_the_organization_out(two_hosts, monkeypatch):

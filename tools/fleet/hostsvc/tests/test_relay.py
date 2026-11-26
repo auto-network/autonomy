@@ -534,6 +534,9 @@ def test_a_failed_stop_keeps_the_relay_of_a_vm_that_may_still_run(keys, tmp_path
         async def close(self, name):
             self.closed.append(name)
 
+        def close_soon(self, name):          # the stop path's (relay.Relay's), from a thread
+            self.closed.append(name)
+
     life = FakeLife()
     service = session_api.SessionService(life, host_machine_pub=HOST, state_dir=str(tmp_path),
                                          capacity=capacity_for(tmp_path))

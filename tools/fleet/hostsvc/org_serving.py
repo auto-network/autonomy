@@ -122,18 +122,10 @@ class LedgerPullRefused(Exception):
     """A pulled ledger failed the join's verification; nothing was stored."""
 
 
-#: The reason a removed organization's VMs are stopped with (their /vm reason).
-REMOVED_REASON = "host-removed-from-organization"
-
-
 class HostRemoved(Exception):
     """The verified ledger shows this host removed from the organization: its
-    events were stored (*added* of them new); the host closes it out
-    (HostOrgServing.close_out; operator D5, graph://ab78ce59-8f5 task 1)."""
-
-    def __init__(self, added: int):
-        super().__init__("this host was removed from the organization")
-        self.added = added
+    events were stored; the host closes it out (HostOrgServing.close_out;
+    operator D5, graph://ab78ce59-8f5 task 1)."""
 
 
 def append_verified(source: LedgerSource, record: dict, persona_pub: str, wires) -> int:
@@ -143,10 +135,12 @@ def append_verified(source: LedgerSource, record: dict, persona_pub: str, wires)
     against the facts this host's join pinned in *record* (org.json: the
     organization's uuid, genesis id, root key and registry url), and then
     the join's host-only role check (join.bootstrap). Returns how many were
-    appended; raises :class:`LedgerPullRefused` (nothing is stored). When the
-    verified fold shows this host removed (a persona that held a claim and is
-    no member any more), the events are stored and :class:`HostRemoved` is
-    raised."""
+    appended; raises :class:`LedgerPullRefused` (nothing is stored). Served
+    events whose fold explicitly revokes this host's claim are stored too; then,
+    when the fold of the host's MERGED ledger shows it removed (not a member,
+    its claim explicitly revoked: operator D5, "learns ... that it was
+    removed"), :class:`HostRemoved` is raised. A peer serving a stale or
+    partial ledger cannot close the host out over what its own store holds."""
     from tools.fleet.hostsvc import join
     from tools.network.ledger import LedgerError
     from tools.network.ledger.install import verify_bootstrap
@@ -160,15 +154,17 @@ def append_verified(source: LedgerSource, record: dict, persona_pub: str, wires)
             require_member=False)
     except (LedgerError, ValueError, TypeError, KeyError) as exc:
         raise LedgerPullRefused(f"the pulled ledger does not verify: {exc}") from None
-    state = verified.state
-    member = state.members.get(persona_pub)
-    removed = member is None and persona_pub in state.claimed_personas
-    if not removed:
-        if member is None or state.valid.get(member.claim_id) is not True:
+    served = verified.state
+    member = served.members.get(persona_pub)
+    if member is not None:
+        if served.valid.get(member.claim_id) is not True:
             raise LedgerPullRefused("the pulled ledger does not verify: the ledger does not "
                                     "admit this persona")
         if set(member.roles) != {join.HOST_ROLE}:
             raise LedgerPullRefused("the pulled ledger gives this host another role")
+    elif not served.claim_revoked(persona_pub):
+        raise LedgerPullRefused("the pulled ledger does not verify: the ledger does not "
+                                "admit this persona")
     store = source.open_ledger()
     try:
         known = {event.event_id for event in store.events()}
@@ -176,10 +172,11 @@ def append_verified(source: LedgerSource, record: dict, persona_pub: str, wires)
         if new:
             store.append_bundle(new)
             store.refresh_projections(now=max(event.hlc.ts for event in new))
+        merged = store.fold()
     finally:
         store.close()
-    if removed:
-        raise HostRemoved(len(new))
+    if persona_pub not in merged.members and merged.claim_revoked(persona_pub):
+        raise HostRemoved("this host was removed from the organization")
     return len(new)
 
 
@@ -632,16 +629,15 @@ class HostOrgServing:
             org.refused.clear()
             await org.refused.wait()       # a hello refused: the tunnel is down
 
-    async def close_out(self, genesis_id: str) -> list[str]:
+    async def close_out(self, genesis_id: str) -> None:
         """This host was removed from the organization (operator D5,
         graph://ab78ce59-8f5 task 1; the verified events are already stored,
         append_verified): stop serving it (out of :attr:`served`, so no
         request or sync of it is answered, and its connector halted), then
         kill its VMs through SessionService.kill (the guest asked to shut down
-        first, then its watch, relay and status as the kill route does:
-        session_api.stop_session). Returns the sessions killed. The
-        organization's other close-out steps follow here, at the end (E5.7:
-        its folder content)."""
+        first, then its watch, relay and status: the host's one stop,
+        session_api.stop_session). The organization's other close-out steps
+        follow here, at the end (E5.7: its folder content)."""
         from tools.fleet.hostsvc import session_api
 
         org = self.served.pop(genesis_id, None)
@@ -651,23 +647,14 @@ class HostOrgServing:
                        "served", org.record["org"] if org else "?", genesis_id[:12])
         state = self.app.state
         service = state.service
-        killed = []
         for name in service.sessions():
             record = await asyncio.to_thread(service.session, name)
             if record is None or record.get("stopped") or record["grant"].get("org") != genesis_id:
                 continue
-            status, body = await session_api.stop_session(
-                service, name, record, guests=getattr(state, "guests", None),
-                relay=getattr(state, "relay", None), hub=getattr(state, "hub", None),
-                reason=REMOVED_REASON)
-            if status == 200:
-                killed.append(name)
-            else:
-                logger.error("hostsvc: %s of the removed organization was not stopped: %s",
-                             name, body)
-        logger.warning("hostsvc: the removed organization's VMs were stopped: %s",
-                       ", ".join(killed) or "none")
-        return killed
+            await asyncio.to_thread(
+                session_api.stop_session, service, name, record,
+                guests=getattr(state, "guests", None), relay=getattr(state, "relay", None),
+                hub=getattr(state, "hub", None))
 
     @staticmethod
     def _tasks(org: ServedOrg) -> list:

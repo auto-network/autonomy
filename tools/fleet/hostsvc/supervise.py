@@ -80,19 +80,20 @@ class Supervisor:
         if record is None or record.get("stopped"):
             return                      # stopped meanwhile (a kill)
         reason = f"harness exited with {code}"
-        status, body = self.service.kill(session, reason=reason)
+        # The host's one whole stop (session_api.stop_session); the harness
+        # has exited, so the guest is not asked to shut down first.
+        from tools.fleet.hostsvc.session_api import stop_session
+
+        status, body = stop_session(self.service, session, record, guests=self.guests,
+                                    relay=self.relay, hub=self.hub, reason=reason,
+                                    shutdown=False)
         if status != 200:
             logger.warning("hostsvc %s: the VM was not stopped after its harness exited: %s",
                            session, body)
             return
         logger.info("hostsvc %s: %s; VM stopped", session, reason)
-        self.guests.forget(session)
-        if self.relay is not None:
-            self.relay.close_soon(session)
         with self.lock:
             self.silent.pop(session, None)
-        if self.hub is not None:
-            self.hub.vm_state(session, "STOPPED", reason=reason, owner=record["caller"])
 
     def drain(self, session: str) -> str:
         """Wait until *session*'s transcript has drained (see the module):
