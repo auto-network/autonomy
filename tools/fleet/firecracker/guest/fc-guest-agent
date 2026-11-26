@@ -957,20 +957,41 @@ class Agent:
     def op_git_apply_bundle(self, body):
         """Fetch *ref* from a bundle the host put (under the output
         directory) into *into*, fast-forward only (sync-base: the base's
-        newer commits). The bundle file goes once read."""
+        newer commits): refused not-fast-forward unless *into* does not exist
+        yet or its commit is an ancestor of the bundle's. git itself would
+        let a fetch replace a ref outside refs/heads with any history, so the
+        fetch updates no ref and *into* moves only by a checked
+        compare-and-swap. The bundle file goes once read."""
         repo = _git_repo(body.get("path"))
         ref, into = _ref(body.get("ref"), "ref"), _ref(body.get("into"), "into")
         bundle = _abs_path(body.get("bundle"))
         if not _under(os.path.realpath(bundle), os.path.realpath(OUTPUT_DIR)):
             raise Refusal("path-refused", f"{bundle} is outside {OUTPUT_DIR}")
         try:
-            self._git_ok(repo, ["fetch", "-q", bundle, f"{ref}:{into}"])
+            # The objects only: the fetched commit is read from the bundle's
+            # own listing, not FETCH_HEAD.
+            self._git_ok(repo, ["fetch", "-q", bundle, ref])
+            new = None
+            for line in self._git_ok(repo, ["bundle", "list-heads", bundle, ref]).splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[1] == ref:
+                    new = parts[0]
+            if new is None:
+                raise Refusal("git-failed", f"the bundle has no {ref}")
         finally:
             try:
                 os.unlink(bundle)
             except OSError:
                 pass
-        return {"into": into, "head": self._git_ok(repo, ["rev-parse", into]).strip()}
+        new = self._git_ok(repo, ["rev-parse", "--verify", f"{new}^{{commit}}"]).strip()
+        old = self._git(repo, ["rev-parse", "--verify", "-q", f"{into}^{{commit}}"])
+        current = old.stdout.decode().strip() if old.returncode == 0 else ""
+        if current and self._git(repo, ["merge-base", "--is-ancestor", current, new]).returncode:
+            raise Refusal("not-fast-forward",
+                          f"{ref} in the bundle ({new[:12]}) does not descend from {into} "
+                          f"({current[:12]})")
+        self._git_ok(repo, ["update-ref", into, new, current or "0" * len(new)])
+        return {"into": into, "head": new}
 
     CONTROL_OPS = {
         "worktree.status": op_worktree_status,

@@ -1928,3 +1928,52 @@ def test_git_locate_tree_refuses_what_is_not_an_object_id_or_a_session_clone(gue
             for k, v in body.items()}
     first, _ = _stream_bytes(guest, "git.locate_tree", body)
     assert not first["ok"] and first["refusal"] in ("bad-request", "path-refused")
+
+
+def _put_bundle(guest, tmp_path, repo, revs, name):
+    bundle = tmp_path / f"{name}.bundle"
+    _git(repo, "bundle", "create", str(bundle), *revs)
+    path = guest.output / ".uploads" / f"{name}.bundle"
+    assert _put(guest, path, [bundle.read_bytes()])["ok"]
+    return path
+
+
+@pytest.mark.parametrize("which", ["older", "unrelated"])
+def test_git_apply_bundle_refuses_a_bundle_that_does_not_fast_forward_the_base(
+        guest, clone, tmp_path, which):
+    """sync-base is fast-forward only: a bundle of an older base, or of an
+    unrelated history, never replaces refs/remotes/origin/master (git would
+    let a fetch rewrite a ref outside refs/heads without force)."""
+    mount = _session_clone(guest, clone)
+    base = _git(mount, "rev-parse", "refs/remotes/origin/master")
+    if which == "older":
+        old = tmp_path / "old"
+        subprocess.run(["git", "clone", "-q", str(clone), str(old)], check=True,
+                       capture_output=True)
+        _git(old, "reset", "-q", "--hard", "HEAD~1")
+        path = _put_bundle(guest, tmp_path, old, ["master"], which)
+    else:
+        other = tmp_path / "other"
+        _git(tmp_path, "init", "-q", "-b", "master", str(other))
+        (other / "x.txt").write_text("unrelated\n")
+        _git(other, "add", "x.txt")
+        _git(other, "-c", "user.name=o", "-c", "user.email=o@example.com", "commit", "-q",
+             "-m", "unrelated root")
+        path = _put_bundle(guest, tmp_path, other, ["master"], which)
+    r = guest.call("git.apply_bundle", {"path": str(mount), "bundle": str(path),
+                                        "ref": "refs/heads/master",
+                                        "into": "refs/remotes/origin/master"})
+    assert (r["ok"], r.get("refusal")) == (False, "not-fast-forward"), r
+    assert _git(mount, "rev-parse", "refs/remotes/origin/master") == base
+    assert not path.exists()
+
+
+def test_git_apply_bundle_creates_a_base_that_does_not_exist_yet(guest, clone, tmp_path):
+    mount = _session_clone(guest, clone)
+    path = _put_bundle(guest, tmp_path, clone, ["master"], "fresh")
+    r = guest.call("git.apply_bundle", {"path": str(mount), "bundle": str(path),
+                                        "ref": "refs/heads/master",
+                                        "into": "refs/remotes/upstream/master"})
+    assert r["ok"], r
+    assert _git(mount, "rev-parse", "refs/remotes/upstream/master") == _git(clone, "rev-parse",
+                                                                            "master")
