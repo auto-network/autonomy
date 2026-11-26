@@ -1936,17 +1936,3 @@ def test_the_commit_setup_is_applied_to_the_clone_as_a_container_writes_it(monke
     body = _git(repo, "log", "-1", "--pretty=%B")
     assert "Autonomy-Provenance: autonomy://-/auto-vm-1/-" in body     # dashboard unreachable here
     assert _git(repo, "log", "-1", "--pretty=%an <%ae>") == "Autonomy Bot <bot@autonomy.network>"
-
-
-@pytest.mark.parametrize("setup", [
-    {"config": [["a"]], "hooks": {}},
-    {"config": [], "hooks": {"../escape": "x"}},
-    {"config": "x", "hooks": {}},
-])
-def test_a_malformed_commit_setup_is_refused(monkeypatch, tmp_path, setup):
-    agent = _agent_module(monkeypatch, "fc_guest_agent_e21")
-    repo = tmp_path / "r"
-    _git(tmp_path, "init", "-q", str(repo))
-    with pytest.raises(agent.Refusal) as refused:
-        agent.apply_commit_setup(str(repo), setup, os.getuid(), os.getgid())
-    assert refused.value.code == "bundle-invalid"

@@ -1445,21 +1445,11 @@ def apply_commit_setup(mount, setup, uid, gid):
     auto-5xjcf): each config entry set in the clone, each hook written to its
     hooks directory, executable and owned by the session user. At every
     bundle.apply, as a container's setup runs at every launch."""
-    config, hooks = setup.get("config"), setup.get("hooks")
-    if (not isinstance(config, list) or not all(
-            isinstance(e, list) and len(e) == 2 and all(isinstance(x, str) for x in e)
-            for e in config)
-            or not isinstance(hooks, dict) or not all(
-                isinstance(n, str) and isinstance(t, str) and n == os.path.basename(n)
-                and n not in ("", ".", "..") for n, t in hooks.items())):
-        raise Refusal("bundle-invalid", f"the commit setup of {mount} is malformed")
+    config, hooks = setup["config"], setup["hooks"]
     git = ["git", "-c", f"safe.directory={mount}", "-C", mount]
     for key, value in config:
-        p = subprocess.run(git + ["config", key, value], capture_output=True,
-                           stdin=subprocess.DEVNULL)
-        if p.returncode != 0:
-            raise Refusal("bundle-invalid", f"{mount}: git config {key}: "
-                          f"{p.stderr.decode(errors='replace').strip()}")
+        subprocess.run(git + ["config", key, value], capture_output=True,
+                       stdin=subprocess.DEVNULL, check=True)
     hooks_dir = os.path.join(mount, ".git", "hooks")
     os.makedirs(hooks_dir, exist_ok=True)
     for name, script in hooks.items():

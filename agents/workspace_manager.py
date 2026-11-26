@@ -5206,15 +5206,31 @@ def sign_request_diff(
     return _tree_diff(worktree, repo_name, parent_sha, tree_sha)
 
 
+class DiffTooLarge(WorkspaceError):
+    """A commit's patch over the bound a signature may cover: refused whole,
+    never truncated (an approval covers the whole diff)."""
+
+    def __init__(self, size: int):
+        self.size = size
+        super().__init__(f"diff too large: {size} bytes")
+
+
 def bundled_tree_diff(clone: Path, bundle: bytes | None, repo_name: str, parent_sha: str | None,
-                      tree_sha: str) -> dict:
+                      tree_sha: str, *, signed=None, max_patch: int | None = None) -> dict:
     """:func:`sign_request_diff` for a microVM session, from the objects
     themselves (auto-5xjcf): *bundle* (its guest's git.bundle with the
     commit's tree) is fetched into a scratch repository whose alternate is
     the managed *clone* (read only: nothing is written into it), and the
-    tree and the parent (at or behind the base, through the alternate) must
-    both be there, else WorkspaceError. *bundle* None: the guest had
-    nothing beyond the base to send (a tree the base already holds)."""
+    tree must be there, else WorkspaceError. *bundle* None: the guest had
+    nothing beyond the base to send (a tree the base already holds).
+
+    The parent is bound too (security review): it must be at or behind the
+    clone's integration base (``merge-base --is-ancestor`` in the clone, not
+    the scratch), or a commit *signed* accepts (``signed(scratch, parent)``:
+    an earlier commit of the session, signed through the desk); anything
+    else is refused, so a fabricated parent cannot carry content the
+    operator never saw. A patch over *max_patch* bytes raises
+    :class:`DiffTooLarge`."""
     import tempfile
 
     rc, common, err = _git_output(["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -5236,10 +5252,34 @@ def bundled_tree_diff(clone: Path, bundle: bytes | None, repo_name: str, parent_
             if rc != 0:
                 raise WorkspaceError(f"the session's bundle of {repo_name} does not fetch: "
                                      f"{err.strip()[:500]}")
-        if parent_sha is not None and _git_output(
-                ["cat-file", "-e", f"{parent_sha}^{{commit}}"], scratch)[0] != 0:
-            raise WorkspaceError(f"parent {parent_sha} is not in {repo_name}")
+        if parent_sha is not None:
+            if _git_output(["cat-file", "-e", f"{parent_sha}^{{commit}}"], scratch)[0] != 0:
+                raise WorkspaceError(f"parent {parent_sha} is not in {repo_name}")
+            base = _repo_integration_base_ref(clone)
+            in_base = _git_output(["merge-base", "--is-ancestor", parent_sha, base], clone)[0] == 0
+            if not in_base and not (signed is not None and signed(scratch, parent_sha)):
+                raise WorkspaceError(f"parent {parent_sha} is neither at or behind {base} "
+                                     f"of {repo_name} nor a signed commit")
+        if max_patch is not None:
+            size = _patch_size(scratch, parent_sha or _EMPTY_TREE, tree_sha)
+            if size > max_patch:
+                raise DiffTooLarge(size)
         return _tree_diff(scratch, repo_name, parent_sha, tree_sha)
+
+
+def _patch_size(repo: Path, base: str, tree: str) -> int:
+    """The byte length of the patch _tree_diff would show, counted as git
+    writes it and never held."""
+    proc = subprocess.Popen(["git", "diff-tree", "-p", "--find-renames", base, tree],
+                            cwd=str(repo), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    size = 0
+    try:
+        for chunk in iter(lambda: proc.stdout.read(1 << 20), b""):
+            size += len(chunk)
+    finally:
+        proc.stdout.close()
+        proc.wait()
+    return size
 
 
 def _tree_diff(worktree: Path, repo_name: str, parent_sha: str | None, tree_sha: str) -> dict:

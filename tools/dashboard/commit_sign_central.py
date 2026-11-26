@@ -91,8 +91,10 @@ SIGNED = "signed"
 class CommitSignError(RuntimeError):
     """A bounded refusal on the operator routes. ``code`` is the public message."""
 
-    def __init__(self, code: str, *, machine: str = ""):
+    def __init__(self, code: str, *, machine: str = "", reason: str = ""):
         self.code = code
+        #: For "diff_too_large": "diff too large: N bytes".
+        self.reason = reason
         # For "elsewhere": the session's machine (its machine_pub, or its
         # label for a request staged before the pub was recorded), where the
         # route forwards the read.
@@ -180,20 +182,14 @@ def _worktree_for_tree(session: str, tree: str) -> str | None:
     return hits[0] if len(hits) == 1 else None
 
 
-def _vm_locate_tree(host: str, session: str, tree: str,
-                    parent: str | None = None) -> dict | None:
+def _vm_locate_tree(host: str, session: str, tree: str) -> dict | None:
     """A microVM session's host answering which of its clones holds *tree*
-    and that tree's change against *parent* (POST
-    /api/worktrees/{session}/locate-tree, auto-zh47m: the guest's
-    git.locate_tree, ``{repo, tree, files, patch}`` in
-    workspace_manager.sign_request_diff's shape), called on the dashboard's
-    loop from a worker thread (tmux_send.run_on_loop); None unless the host
-    names exactly one."""
+    (POST /api/worktrees/{session}/locate-tree, auto-zh47m: the guest's
+    git.locate_tree), called on the dashboard's loop from a worker thread
+    (tmux_send.run_on_loop); None unless the host names exactly one."""
     from tools.dashboard import remote_api, tmux_send
 
     body = {"tree": tree}
-    if parent:
-        body["parent"] = parent
 
     async def locate():
         return await remote_api.call_json(
@@ -429,22 +425,32 @@ def _vm_tree_bundle(host: str, session: str, repo: str, tree: str) -> bytes | No
     return data
 
 
+def _signed(repo, sha: str, session: str) -> bool:
+    """Whether commit *sha* verifies against the session's organization's
+    commit-signing key (commit_verify, as push_signed checks a branch)."""
+    from tools.dashboard import commit_verify
+    org = _session_org(session)
+    try:
+        return bool(org) and commit_verify.verify_commit(repo, sha, org)["ok"]
+    except Exception:
+        return False
+
+
 def _diff(session: str, repo: str, parent: str | None, tree: str) -> dict:
     """The commit's change for the review: from the session's worktree here,
     or, for a microVM session, from the objects themselves (auto-5xjcf):
     its guest's bundle, with the commit's tree, fetched beside the managed
-    clone (workspace_manager.bundled_tree_diff). The host's locate-tree only
-    names the repository; the diff it reports is never what is shown."""
+    clone (workspace_manager.bundled_tree_diff); the guest's own account of
+    the diff (locate-tree's) is never what is shown."""
     from agents import workspace_manager
     from tools.dashboard import tmux_route
     host = tmux_route.runtime_host(session)
     if host is not None:
-        located = _vm_locate_tree(host, session, tree, parent)
-        if located is None or located["repo"] != repo:
-            raise LookupError(f"{session}'s host does not hold {tree} in {repo}")
+        from tools.fleet.hostsvc.runtime_api import OUTPUT_MAX_BYTES
         return workspace_manager.bundled_tree_diff(
             _vm_managed_clone(session, repo), _vm_tree_bundle(host, session, repo, tree),
-            repo, parent, tree)
+            repo, parent, tree, signed=lambda scratch, sha: _signed(scratch, sha, session),
+            max_patch=OUTPUT_MAX_BYTES)
     return workspace_manager.sign_request_diff(session, repo, parent, tree)
 
 
@@ -516,9 +522,13 @@ class CommitSignDesk:
         request = payload["request"]
         encoded = _payload(request)
         commit = parse_commit(base64.b64decode(encoded))
+        from agents.workspace_manager import DiffTooLarge
         try:
             shown = self._diff(staged["session"], request["repo"],
                                commit["parent"], commit["tree"])
+        except DiffTooLarge as exc:
+            # Refused, never truncated: an approval covers the whole diff.
+            raise CommitSignError("diff_too_large", reason=str(exc)) from None
         except Exception:
             raise CommitSignError("unavailable") from None
         return {"files": shown["files"], "patch": shown["patch"], "payload_b64": encoded}

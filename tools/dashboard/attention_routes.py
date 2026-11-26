@@ -971,17 +971,20 @@ async def api_attention_commit_sign_diff(request: Request):
         machine = getattr(exc, "machine", "")
         if code == "elsewhere" and machine and not forwarded:
             return await _commit_sign_diff_from(request, desk, machine)
-        return _commit_sign_refusal(code)
+        return _commit_sign_refusal(code, getattr(exc, "reason", ""))
     return _no_store(result)
 
 
-_COMMIT_SIGN_DIFF_STATUS = {"not_found": 404, "unavailable": 410, "content_mismatch": 409}
+_COMMIT_SIGN_DIFF_STATUS = {"not_found": 404, "unavailable": 410, "content_mismatch": 409,
+                            "diff_too_large": 413}
 
 
-def _commit_sign_refusal(code: str) -> JSONResponse:
+def _commit_sign_refusal(code: str, reason: str = "") -> JSONResponse:
     status_code = _COMMIT_SIGN_DIFF_STATUS.get(code, 503)
-    return _no_store({"error": code if status_code != 503 else "unavailable"},
-                     status_code=status_code)
+    body = {"error": code if status_code != 503 else "unavailable"}
+    if code == "diff_too_large" and reason:
+        body["reason"] = reason
+    return _no_store(body, status_code=status_code)
 
 
 async def _commit_sign_diff_from(request: Request, desk: Any, machine: str) -> Response:

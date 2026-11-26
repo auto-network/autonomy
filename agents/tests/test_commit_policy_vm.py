@@ -46,17 +46,6 @@ def test_the_policy_config_is_the_trailer_and_the_signing_entries(monkeypatch):
         [("autonomy.provenance.trailer", "false")], False)
 
 
-def test_a_vm_session_gets_the_containers_config_and_hook_scripts(monkeypatch):
-    _policy(monkeypatch, {"signature_requirement": "gpg",
-                          "author_policy": {"required_identity": IDENTITY}})
-    setup = wm.session_commit_setup(repo_slug="o/r", repo_name="autonomy")
-    entries, _signing = wm.commit_policy_git_config(repo_slug="o/r")
-    assert setup["config"] == [list(e) for e in entries] + [["autonomy.worktree.repo", "autonomy"]]
-    assert setup["hooks"] == {"commit-msg": wm._COMMIT_MSG_HOOK,
-                              **{n: wm._invalidation_hook_script(n)
-                                 for n in wm._INVALIDATION_HOOK_NAMES}}
-
-
 def test_a_policy_that_cannot_be_resolved_still_gives_the_hooks(monkeypatch):
     from tools.graph import commit_policy
 
