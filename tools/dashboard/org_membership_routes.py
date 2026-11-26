@@ -427,6 +427,19 @@ async def get_membership(request: Request) -> JSONResponse:
     return JSONResponse(view)
 
 
+async def get_hosts(request: Request) -> JSONResponse:
+    """GET /api/orgs/{slug}/hosts: the organization's hosts for the Hosts
+    screen (design 3ccb4b19, auto-vqd76), one row each
+    (fleet_machines.org_host_rows)."""
+    refusal = api_auth.require_global_api_authority(request)
+    if refusal is not None:
+        return refusal
+    from tools.dashboard import fleet_machines
+
+    slug = request.path_params.get("slug") or ""
+    return JSONResponse({"hosts": await fleet_machines.org_host_rows(slug)})
+
+
 def _current_identity_payload(slug: str) -> dict:
     """The org's current resolved ``autonomy.org`` payload, or ``{}``.
 
@@ -730,6 +743,7 @@ async def delete_org_icon(request: Request) -> JSONResponse:
 
 ROUTES = [
     Route("/api/orgs/{slug}/membership", get_membership, methods=["GET"]),
+    Route("/api/orgs/{slug}/hosts", get_hosts, methods=["GET"]),
     Route(
         "/api/orgs/{slug}/membership/members/{persona}/removal",
         get_removal_view, methods=["GET"],

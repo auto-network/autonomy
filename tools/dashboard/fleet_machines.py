@@ -152,7 +152,10 @@ def org_hosts(orgs=None) -> list[dict]:
             out.append({"org": slug, "persona_pub": member.current_key,
                         "machine_pub": profile["serving_pub"],
                         "machine_id": profile["machine_id"],
-                        "invite_id": member.invite_id})
+                        "invite_id": member.invite_id,
+                        # The host's own claim: the revoke that removes it
+                        # from the organization names this event (L4).
+                        "claim_id": member.claim_id})
     return out
 
 
@@ -285,6 +288,55 @@ async def launch_targets(org: str | None = None) -> list[dict]:
                                    *(ask_host(h) for h in hosts))
     targets.extend(t for t in answers if t is not None)
     return targets
+
+
+def host_state(reply: dict, unreachable_since: float | None = None) -> dict:
+    """The Hosts screen's one classifier (design 3ccb4b19, view state
+    host-view-state-analysis.md): a host's status reply becomes one state.
+    ``ready``: it answered and admits its first machine type (16 vCPU /
+    16 GB); ``full``: it answered and refuses that type, *check* naming the
+    refusing check; ``not_serving``: reachable but refused (machine_state's
+    not_enabled), *reason* the refusal code; ``offline``: it did not
+    answer, *since* when its event stream was lost (an epoch second), or
+    None when this dashboard holds no stream from it."""
+    if reply.get("ok"):
+        fc = reply["result"]["firecracker"]
+        first = fc["machine_types"][0]
+        admit = next(a for a in fc["admits"]
+                     if (a["vcpu"], a["mem_mib"]) == (first["vcpu"], first["mem_mib"]))
+        if admit["ok"]:
+            return {"state": "ready", "since": None, "check": None, "reason": None}
+        return {"state": "full", "since": None, "check": admit["check"], "reason": None}
+    if machine_state(reply)["state"] == "not_enabled":
+        return {"state": "not_serving", "since": None, "check": None,
+                "reason": reply.get("refusal")}
+    return {"state": "offline", "since": unreachable_since, "check": None, "reason": None}
+
+
+async def org_host_rows(org: str) -> list[dict]:
+    """The Hosts screen's rows for organization *org*: each host its fold
+    lists that has an invitation label (as launch_targets lists them), asked
+    for its status in that organization: ``{label, claim_id, state, since,
+    check, reason, resources, vms}``, *resources* and *vms* None when it did
+    not answer."""
+    from tools.dashboard import remote_api, tmux_route
+
+    hosts = await asyncio.to_thread(org_hosts, [org])
+    labels = await asyncio.to_thread(host_labels, org) if hosts else {}
+    hosts = [h for h in hosts if h.get("invite_id") in labels]
+
+    async def row(host: dict) -> dict:
+        call = {k: host[k] for k in ("org", "persona_pub", "machine_pub")}
+        reply = await _ask(host["machine_pub"], target=(remote_api.ORG, call))
+        since = (tmux_route._host_unreachable_since(host["machine_pub"])
+                 if tmux_route._host_unreachable_since is not None else None)
+        result = reply.get("result") if reply.get("ok") else None
+        return {"label": labels[host["invite_id"]], "claim_id": host["claim_id"],
+                **host_state(reply, since),
+                "resources": result["resources"] if result else None,
+                "vms": result["active"] if result else None}
+
+    return list(await asyncio.gather(*(row(h) for h in hosts)))
 
 
 def label_for(pub: str) -> str:

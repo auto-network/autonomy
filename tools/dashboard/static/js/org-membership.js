@@ -1240,7 +1240,13 @@
   // One persona-signed revoke at the current heads, re-signed through 409
   // races; the route trial-folds it and refuses what the fold refuses.
   Controller.prototype.signAndPostRevoke = function (opened, payload) {
-    var self = this;
+    return signAndPostRevoke(this.slug, this.view.genesis_id, opened, payload);
+  };
+  // One client-signed revoke on organization *slug*'s ledger: signed by the
+  // opened root's persona there (*genesisId*), on the current heads, posted
+  // to /api/network/ledger/revoke, again on a 409 (the heads moved), twice.
+  // Membership's member removal and the Hosts screen's Remove (auto-vqd76).
+  function signAndPostRevoke(slug, genesisId, opened, payload) {
     var modules = hooks().ledgerModules ? Promise.resolve(hooks().ledgerModules) : Promise.all([
       import('/static/js/ceremony/ledger-event.js'),
       import('/static/js/ceremony/primitives.js'),
@@ -1248,9 +1254,9 @@
     return modules.then(function (loaded) {
       var ledger = loaded[0];
       var primitives = loaded[1];
-      return ledger.derivePersona(new Uint8Array(opened.seed), self.view.genesis_id).then(function (persona) {
+      return ledger.derivePersona(new Uint8Array(opened.seed), genesisId).then(function (persona) {
         var attempt = function (remaining) {
-          return request('/api/network/ledger/heads?org=' + encodeURIComponent(self.slug)).then(function (heads) {
+          return request('/api/network/ledger/heads?org=' + encodeURIComponent(slug)).then(function (heads) {
             var event = ledger.buildEvent({
               authorKey: persona.publicHex,
               parents: heads.heads,
@@ -1261,7 +1267,7 @@
               return request('/api/network/ledger/revoke', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ org: self.slug, event: primitives.canonicalJson(signed) }),
+                body: JSON.stringify({ org: slug, event: primitives.canonicalJson(signed) }),
               });
             });
           }).catch(function (error) {
@@ -1272,7 +1278,8 @@
         return attempt(2);
       });
     });
-  };
+  }
+  window.AutonomyOrgMembership = { signAndPostRevoke: signAndPostRevoke };
 
   // ── removing a member (auto-r2lpw.18; approved design 213d8a4c) ──────
   //
