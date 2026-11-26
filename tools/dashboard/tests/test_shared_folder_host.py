@@ -747,3 +747,19 @@ async def test_a_job_whose_container_stopped_gets_no_pre_approval(env):
     waiting = await env.host.confirm(ORG, FID, JOB, prepared["commit_id"], principal="the-job",
                                      wait_s=0.05)
     assert waiting["state"] == "awaiting_approval" and env.notes == []
+
+
+@pytest.mark.asyncio
+async def test_a_job_whose_definition_is_not_the_operators_signed_one_waits(env):
+    """jobs.signed_definition refuses a definition not signed by this
+    dashboard's operator (E6.1's security fix); the lookup gives none, and
+    the commit takes the approval path."""
+    _as_job_host(env)
+    await env.host.acquire(ORG, FID, JOB, wait_s=1)
+    env.host.job_definition = lambda org, key: None
+    env.copies.delta_bytes = COMMIT_APPROVAL_BYTES + 1
+    await env.host.begin(ORG, FID, JOB)
+    prepared = await env.host.prepare(ORG, FID, JOB)
+    waiting = await env.host.confirm(ORG, FID, JOB, prepared["commit_id"], principal="the-job",
+                                     wait_s=0.05)
+    assert waiting["state"] == "awaiting_approval" and env.notes == []
