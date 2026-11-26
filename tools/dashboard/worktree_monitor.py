@@ -458,15 +458,12 @@ def _read_review_state_cache(repo_slug: str | None, org: str) -> dict[str, dict]
 
 async def _vm_rows(session_filter: Callable[[str], bool] | None = None) -> list[WorktreeState]:
     """The worktree rows of this dashboard's microVM sessions (their clones
-    are in their guests, read through their hosts: microvm_worktrees, E2.3);
-    none when that read fails, logged."""
+    are in their guests, read through their hosts: microvm_worktrees, E2.3).
+    Read before the monitor's lock is taken: a host call never runs under it
+    (security review)."""
     from tools.dashboard import microvm_worktrees
 
-    try:
-        return await microvm_worktrees.rows(session_filter)
-    except Exception:  # noqa: BLE001 - the local rows still publish
-        logger.warning("worktree_monitor: microVM worktree rows unavailable", exc_info=True)
-        return []
+    return await microvm_worktrees.rows(session_filter)
 
 
 def review_title(session_name: str, repo_name: str, repo_slug: str, review_id: int | str,
@@ -1260,6 +1257,7 @@ class WorktreeMonitor:
         """
         if self._lock is None:
             self._lock = asyncio.Lock()
+        vm_rows = await _vm_rows(lambda name: name == session_name)
         async with self._lock:
             previous = next(
                 (
@@ -1296,8 +1294,7 @@ class WorktreeMonitor:
             if replacement is None:
                 # A microVM session's clone is in its guest (E2.3).
                 replacement = next(
-                    (row for row in await _vm_rows(lambda name: name == session_name)
-                     if row.repo_name == repo_name), None,
+                    (row for row in vm_rows if row.repo_name == repo_name), None,
                 )
             kept = [
                 row for row in self._cache
@@ -1629,6 +1626,7 @@ class WorktreeMonitor:
         """
         if self._lock is None:
             self._lock = asyncio.Lock()
+        vm_rows = await _vm_rows(session_filter)
         async with self._lock:
             sweep_start = time.monotonic()
             calls_before = git_call_count()
@@ -1642,7 +1640,6 @@ class WorktreeMonitor:
             sweep_seconds = time.monotonic() - sweep_start
             hits_after, misses_after = scan_cache_stats()
             git_calls = git_call_count() - calls_before
-            vm_rows = await _vm_rows(session_filter)
             if session_filter is not None:
                 kept = [
                     row for row in self._cache
@@ -1697,6 +1694,7 @@ class WorktreeMonitor:
         """
         if self._lock is None:
             self._lock = asyncio.Lock()
+        vm_rows = await _vm_rows(lambda name: name == session_name)
         async with self._lock:
             # Scope the git sweep to the one session being refreshed —
             # a single overlay Refresh click shouldn't pay for a full
@@ -1707,7 +1705,7 @@ class WorktreeMonitor:
                 )
             )
             kept = [row for row in self._cache if row.session_name != session_name]
-            self._cache = kept + rows + await _vm_rows(lambda name: name == session_name)
+            self._cache = kept + rows + vm_rows
             target = next(
                 (
                     r for r in rows

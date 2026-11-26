@@ -123,3 +123,12 @@ def test_in_a_vm_session_the_github_clients_name_the_repository_from_its_config(
     assert name() == "autonomy.bundle"               # a container reads origin's name
     monkeypatch.setenv("AUTONOMY_SESSION_BACKEND", "microvm")
     assert name() == "autonomy"
+    # Without it a VM session's clone names no repository: refused, never the
+    # bundle's name (auto-elc3o Pass B b615).
+    subprocess.run(["git", "-C", str(tmp_path), "config", "--unset", "autonomy.worktree.repo"],
+                   check=True)
+    if script == "push-signed":
+        with pytest.raises(subprocess.CalledProcessError):
+            name()
+    else:
+        assert name() == ""

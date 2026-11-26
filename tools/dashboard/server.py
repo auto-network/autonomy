@@ -15823,6 +15823,40 @@ async def _vm_worktree_sync_base(request, host: str) -> JSONResponse:
     return JSONResponse({"ok": True, "state": _worktree_state_json(row)})
 
 
+async def _merge_gate(session_name: str, repo_name: str):
+    """``(row, None)`` when the worktree may be merged, else ``(row or None,
+    the answer)``: the merge's eligibility check, for a container's worktree
+    and a microVM session's clone alike (security review of auto-smc8m)."""
+    row = _find_worktree_row(worktree_monitor.get_all(), session_name, repo_name)
+    if row is not None and not row.ff_eligible:
+        rows = await worktree_monitor.refresh_one(session_name, repo_name)
+        row = _find_worktree_row(rows, session_name, repo_name)
+    if row is None:
+        return None, JSONResponse({"error": "worktree not found"}, status_code=404)
+    if not row.ff_eligible:
+        # NOTHING TO MERGE IS NOT A REFUSAL. A branch whose commits are
+        # already on master is not ff-eligible for the plain reason that
+        # there is nothing left to fast-forward, and reporting that as a
+        # failure reads as "your merge did not happen" -- which invites
+        # committing the same work again.
+        if not getattr(row, "commits_ahead", None) and not getattr(row, "is_dirty", False):
+            return row, JSONResponse({
+                "ok": True,
+                "merged": False,
+                "reason": "nothing to merge — this branch is already on the target",
+                "state": _worktree_state_json(row),
+            })
+        return row, JSONResponse(
+            {
+                "error": "worktree is not ff-eligible",
+                "state": _worktree_state_json(row),
+            },
+            status_code=409,
+        )
+
+    return row, None
+
+
 async def _vm_worktree_merge(request, host: str) -> JSONResponse:
     """api_worktree_merge for a microVM session (E2.3): the guest's commits
     are imported into the managed clone as session/<name>, then the existing
@@ -15831,6 +15865,9 @@ async def _vm_worktree_merge(request, host: str) -> JSONResponse:
 
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
+    _row, refused = await _merge_gate(session_name, repo_name)
+    if refused is not None:
+        return refused
     try:
         result = await microvm_worktrees.merge(session_name, repo_name, host)
     except microvm_worktrees.VmWorktreeError as exc:
@@ -16267,32 +16304,9 @@ async def api_worktree_merge(request):
     # itself is the real check and fails safely. A cached "not eligible" is
     # the one that costs a caller minutes. So spend the refresh there, on
     # the path that would otherwise be a refusal, and nowhere else.
-    row = _find_worktree_row(worktree_monitor.get_all(), session_name, repo_name)
-    if row is not None and not row.ff_eligible:
-        rows = await worktree_monitor.refresh_one(session_name, repo_name)
-        row = _find_worktree_row(rows, session_name, repo_name)
-    if row is None:
-        return JSONResponse({"error": "worktree not found"}, status_code=404)
-    if not row.ff_eligible:
-        # NOTHING TO MERGE IS NOT A REFUSAL. A branch whose commits are
-        # already on master is not ff-eligible for the plain reason that
-        # there is nothing left to fast-forward, and reporting that as a
-        # failure reads as "your merge did not happen" -- which invites
-        # committing the same work again.
-        if not getattr(row, "commits_ahead", None) and not getattr(row, "is_dirty", False):
-            return JSONResponse({
-                "ok": True,
-                "merged": False,
-                "reason": "nothing to merge — this branch is already on the target",
-                "state": _worktree_state_json(row),
-            })
-        return JSONResponse(
-            {
-                "error": "worktree is not ff-eligible",
-                "state": _worktree_state_json(row),
-            },
-            status_code=409,
-        )
+    row, refused = await _merge_gate(session_name, repo_name)
+    if refused is not None:
+        return refused
 
     try:
         result = await asyncio.to_thread(

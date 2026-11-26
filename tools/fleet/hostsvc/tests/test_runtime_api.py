@@ -1104,13 +1104,23 @@ def repo_host(keys, guest, tmp_path):
         _g(source, "commit", "-q", "-m", f"commit {i}")
     mount = tmp_path / "root" / "repo"
     subprocess.run(["git", "clone", "-q", str(source), str(mount)], check=True, capture_output=True)
-    _g(mount, "checkout", "-q", "-b", "session/auto-vm-1")
+    _g(mount, "checkout", "-q", "-b", f"session/{SESSION}")
     _g(mount, "config", "user.email", "s@example.com")
     _g(mount, "config", "user.name", "s")
     entry = {"path": "repos/autonomy.bundle", "ref": "refs/heads/master",
              "base_commit": _g(source, "rev-parse", "master"), "mount": str(mount),
-             "writable": True, "session_branch": "session/auto-vm-1"}
-    tar = _bundle_tar({".autonomy/launch.json": json.dumps({"v": 1, "repos": [entry]}).encode()})
+             "writable": True, "session_branch": f"session/{SESSION}"}
+    # A read-only repository beside it, as microvm_launch_repo writes one: a
+    # mount, detached, no session branch.
+    readonly = tmp_path / "root" / "platform"
+    subprocess.run(["git", "clone", "-q", str(source), str(readonly)], check=True,
+                   capture_output=True)
+    _g(readonly, "checkout", "-q", "--detach")
+    platform = {"path": "repos/platform.bundle", "ref": "refs/heads/master",
+                "base_commit": entry["base_commit"], "mount": str(readonly),
+                "writable": False, "session_branch": None}
+    tar = _bundle_tar({".autonomy/launch.json": json.dumps(
+        {"v": 1, "repos": [entry, platform]}).encode()})
     service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
                                          state_dir=str(tmp_path / "state"),
                                          capacity=capacity_for(tmp_path))
@@ -1144,7 +1154,7 @@ def test_the_vm_sessions_commit_comes_back_as_a_bundle_that_fetches_cleanly(repo
     app, source, mount = repo_host
     status, _h, body = _raw(app, "GET", f"{WT}/bundle")
     assert status == 409 and json.loads(body) == {
-        "error": "no commits of session/auto-vm-1 ahead of refs/remotes/origin/master", "ahead": 0}
+        "error": f"no commits of session/{SESSION} ahead of refs/remotes/origin/master", "ahead": 0}
     _commit(mount)
     status, headers, data = _raw(app, "GET", f"{WT}/bundle")
     assert status == 200 and len(data) > 0
@@ -1153,7 +1163,7 @@ def test_the_vm_sessions_commit_comes_back_as_a_bundle_that_fetches_cleanly(repo
     bundle.write_bytes(data)
     scratch = tmp_path / "scratch"
     subprocess.run(["git", "clone", "-q", str(source), str(scratch)], check=True, capture_output=True)
-    _g(scratch, "fetch", "-q", str(bundle), "session/auto-vm-1:refs/heads/review")
+    _g(scratch, "fetch", "-q", str(bundle), f"session/{SESSION}:refs/heads/review")
     assert _g(scratch, "rev-parse", "review") == _g(mount, "rev-parse", "HEAD")
 
 
@@ -1185,7 +1195,7 @@ def test_status_and_diff_answer_for_the_vm_sessions_clone(repo_host):
     (mount / "file.txt").write_text("edited\n")
     status, body = _call(app, "GET", f"{WT}/status")
     assert status == 200 and body == {
-        "branch": "session/auto-vm-1", "head": _g(mount, "rev-parse", "HEAD"),
+        "branch": f"session/{SESSION}", "head": _g(mount, "rev-parse", "HEAD"),
         "base_head": _g(source, "rev-parse", "master"), "behind": 0, "ahead": 1,
         "pending": 1, "net_empty": False, "dirty": True, "dirty_files": 1}
     status, body = _call(app, "GET", f"{WT}/diff")
@@ -1215,7 +1225,7 @@ def test_sync_base_applies_a_bundle_of_newer_master_commits_in_the_guest(repo_ho
 def test_an_unknown_repository_or_another_dashboard_is_refused(repo_host):
     app, _source, _mount = repo_host
     status, body = _call(app, "GET", f"/api/worktrees/{SESSION}/other/status")
-    assert status == 404 and "no repository" in body["error"]
+    assert status == 404 and "no writable repository" in body["error"]
     status, body = _call(app, "GET", f"{WT}/status", caller="b7" * 32)
     assert status == 403
 
@@ -1425,7 +1435,7 @@ def test_one_call_lists_the_status_of_every_session_clone_the_caller_holds(repo_
     status, body = _call(app, "GET", "/api/worktrees")
     assert status == 200 and body == [{
         "session": SESSION, "repo": "autonomy", "base": "refs/remotes/origin/master",
-        "mount": str(mount), "branch": "session/auto-vm-1", "head": _g(mount, "rev-parse", "HEAD"),
+        "mount": str(mount), "branch": f"session/{SESSION}", "head": _g(mount, "rev-parse", "HEAD"),
         "base_head": _g(source, "rev-parse", "master"), "behind": 0, "ahead": 1,
         "pending": 1, "net_empty": False, "dirty": False, "dirty_files": 0}]
     status, body = _call(app, "GET", "/api/worktrees", caller="b7" * 32)
@@ -1604,7 +1614,7 @@ def test_the_worktrees_list_shows_a_vm_sessions_clone_from_one_host_call(through
     (row,) = asyncio.run(mw.rows())
     assert lists == [(("org", HOST), "GET", "/api/worktrees")]
     assert (row.session_name, row.repo_name, row.branch, row.target_branch) == (
-        SESSION, "autonomy", "session/auto-vm-1", "master")
+        SESSION, "autonomy", f"session/{SESSION}", "master")
     assert (row.worktree_path, row.managed_clone) == (mount, source)
     assert (row.commits_ahead, row.ff_eligible, row.clone_stale, row.rebase_required) == (
         1, True, False, False)
@@ -1626,3 +1636,20 @@ def test_gh_repos_names_the_branch_checked_out_in_the_guest(through_host, monkey
     assert repos == {"autonomy": {"slug": "acme/autonomy", "worktree": None, "branch": "feature/x"},
                      "other": {"slug": "acme/other", "worktree": None, "branch": None}}
     assert calls == [("GET", f"{WT}/status")]
+
+
+
+def test_a_read_only_repository_has_no_worktree_routes(repo_host):
+    """Security review of auto-smc8m: a read-only repository (no session
+    branch) has no bundle, status, diff or sync-base, as a container's has no
+    worktree: nothing can be merged or pushed from it."""
+    app, _source, _mount = repo_host
+    ro = f"/api/worktrees/{SESSION}/platform"
+    for method, suffix in (("GET", "bundle"), ("GET", "status"), ("GET", "diff")):
+        status, _h, body = _raw(app, method, f"{ro}/{suffix}")
+        assert status == 404 and b"no writable repository" in body, (suffix, body)
+    status, _h, body = _raw(app, "POST", f"{ro}/sync-base",
+                            headers={"content-type": "application/octet-stream"}, body=b"x")
+    assert status == 404 and b"no writable repository" in body
+    status, listed = _call(app, "GET", "/api/worktrees")
+    assert [i["repo"] for i in listed] == ["autonomy"]

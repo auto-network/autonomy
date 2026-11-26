@@ -25,11 +25,13 @@ import urllib.request
 def repo_name() -> str:
     if os.environ.get("AUTONOMY_SESSION_BACKEND") == "microvm":
         # A VM session's clone came from its launch bundle, which is its
-        # origin; its repository's name is in its config (auto-5xjcf).
+        # origin; its repository's name is in its config (auto-5xjcf), and
+        # nothing else names it.
         name = subprocess.run(["git", "config", "--get", "autonomy.worktree.repo"],
                               capture_output=True, text=True).stdout.strip()
-        if name:
-            return name
+        if not name:
+            raise subprocess.CalledProcessError(1, "git config --get autonomy.worktree.repo")
+        return name
     url = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True,
                          text=True, check=True).stdout.strip().rstrip("/")
     name = url.rsplit("/", 1)[-1].rsplit(":", 1)[-1]

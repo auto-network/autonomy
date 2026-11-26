@@ -25,9 +25,10 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-#: How long one host may take to list its clones before the sweep goes on
-#: without them.
-LIST_TIMEOUT_S = 20.0
+#: The bound on a guest's bytes read here (a bundle, a diff): the host's own
+#: (runtime_api.OUTPUT_MAX_BYTES), as commit_sign_central._vm_tree_bundle
+#: reads one; and the time a bundle may take.
+TRANSFER_TIMEOUT_S = 30.0
 BASE_PREFIX = "refs/remotes/origin/"
 
 
@@ -56,6 +57,10 @@ def _clone_for(session: str, repo: str) -> Path:
         raise VmWorktreeError(f"{session}'s workspace is unknown", 404) from None
     for spec in workspace.repos:
         if _worktree_basename(spec.url) == repo:
+            if not spec.writable:
+                # A read-only repository has no worktree in a container: no
+                # merge, sync, push or gh write acts on it (security review).
+                raise VmWorktreeError(f"{repo} is read-only in {session}'s workspace", 404)
             return managed_clone_path(spec.url)
     raise VmWorktreeError(f"{session} has no repository {repo!r}", 404)
 
@@ -105,9 +110,9 @@ def _row(item: dict):
 
 
 def _hosts(session_filter=None) -> dict[tuple, list[str]]:
-    """{(host, org): [session]}: this dashboard's live microVM sessions on
-    other machines, by the host and organization a call reaches them in."""
-    from tools.dashboard import session_presence, tmux_route
+    """{(host, org): [session]}: this dashboard's live microVM sessions, by
+    the host and organization a call reaches them in."""
+    from tools.dashboard import session_presence
     from tools.dashboard.dao import dashboard_db
 
     out: dict[tuple, list[str]] = {}
@@ -115,8 +120,6 @@ def _hosts(session_filter=None) -> dict[tuple, list[str]]:
         for name in dashboard_db.live_microvm_sessions(host):
             if session_filter is not None and not session_filter(name):
                 continue
-            if tmux_route.runtime_host(name) is None:
-                continue                   # run by this machine itself
             org = session_presence.session_org(dashboard_db.get_session(name) or {})
             out.setdefault((host, org), []).append(name)
     return out
@@ -125,26 +128,22 @@ def _hosts(session_filter=None) -> dict[tuple, list[str]]:
 async def rows(session_filter=None) -> list:
     """One WorktreeState per writable clone of this dashboard's live microVM
     sessions (those *session_filter* accepts), one host call per host and
-    organization. A host that does not answer contributes none, logged."""
+    organization: the host's GET /api/worktrees answers only for the calling
+    organization's sessions, so a call per (host, organization) is the least
+    that covers every session. A host that does not answer raises."""
     from tools.dashboard import fleet_machines, remote_api
 
     groups = await asyncio.to_thread(_hosts, session_filter)
 
     async def one(host: str, org, names: list[str]) -> list:
         target = await asyncio.to_thread(fleet_machines.host_target, org, host)
-        try:
-            status, data, record = await remote_api.call_json(
-                target, "GET", "/api/worktrees", timeout=LIST_TIMEOUT_S)
-        except Exception:  # noqa: BLE001 - one host's failure leaves the others
-            logger.warning("microvm worktrees: %s did not list", host[:12], exc_info=True)
-            return []
+        status, data, record = await remote_api.call_json(target, "GET", "/api/worktrees")
         if status != 200 or not isinstance(data, list):
-            logger.warning("microvm worktrees: %s answered %s %s", host[:12], status,
-                           record.get("refusal") if status is None else data)
-            return []
+            raise VmWorktreeError(f"{host[:12]} did not list its clones: "
+                                  f"{record.get('refusal') if status is None else status}", 502)
         wanted = set(names)
         items = [i for i in data if isinstance(i, dict) and i.get("session") in wanted
-                 and isinstance(i.get("repo"), str) and not i.get("error")]
+                 and isinstance(i.get("repo"), str)]
         return await asyncio.to_thread(lambda: [_row(i) for i in items])
 
     found = await asyncio.gather(*(one(host, org, names)
@@ -154,11 +153,15 @@ async def rows(session_filter=None) -> list:
 
 async def _host_call(session: str, host: str, method: str, path: str, *, body=None,
                      headers=None):
-    """``(status, bytes)`` of *path* on the session's host."""
+    """``(status, bytes)`` of *path* on the session's host: at most the
+    host's OUTPUT_MAX_BYTES, within TRANSFER_TIMEOUT_S (security review: as
+    commit_sign_central._vm_tree_bundle reads one)."""
     from tools.dashboard import remote_api
+    from tools.fleet.hostsvc.runtime_api import OUTPUT_MAX_BYTES
 
     target = await remote_api.host_target(host, session)
-    record, pieces = await remote_api.call(target, method, path, body=body, headers=headers)
+    record, pieces = await remote_api.call(target, method, path, body=body, headers=headers,
+                                           timeout=TRANSFER_TIMEOUT_S)
     if not record.get("ok") or pieces is None:
         if pieces is not None:
             await pieces.cancel()
@@ -167,6 +170,10 @@ async def _host_call(session: str, host: str, method: str, path: str, *, body=No
     data = bytearray()
     async for piece, _end in pieces:
         data += piece
+        if len(data) > OUTPUT_MAX_BYTES:
+            await pieces.cancel()
+            raise VmWorktreeError(f"{session}'s host answered more than {OUTPUT_MAX_BYTES} "
+                                  "bytes", 502)
     return int((record.get("result") or {}).get("status") or 502), bytes(data)
 
 
@@ -180,16 +187,18 @@ def _git(cwd: Path, *args: str, timeout: int = 120) -> str:
 
 def _base_bundle(clone: Path, branch: str, have: str | None) -> bytes | None:
     """The clone's ``refs/heads/<branch>`` commits after *have* (the guest's
-    base) as a git bundle; None when the guest already has them all."""
+    base) as a git bundle; None when the guest already has them all. The
+    guest's account of its base is checked here: it must be an ancestor of
+    the target in the managed clone (security review), else refused."""
     ref = f"refs/heads/{branch}"
     tip = _git(clone, "rev-parse", "--verify", f"{ref}^{{commit}}")
     if tip == have:
         return None
-    known = bool(have) and subprocess.run(
-        ["git", "-C", str(clone), "cat-file", "-e", f"{have}^{{commit}}"],
-        capture_output=True).returncode == 0
-    result = subprocess.run(["git", "-C", str(clone), "bundle", "create", "-", ref]
-                            + ([f"^{have}"] if known else []),
+    if not have or subprocess.run(
+            ["git", "-C", str(clone), "merge-base", "--is-ancestor", have, tip],
+            capture_output=True).returncode != 0:
+        raise VmWorktreeError(f"the VM's base {str(have)[:12]!r} is not an ancestor of {ref}")
+    result = subprocess.run(["git", "-C", str(clone), "bundle", "create", "-", ref, f"^{have}"],
                             capture_output=True, timeout=600)
     if result.returncode != 0:
         raise VmWorktreeError(result.stderr.decode(errors="replace").strip() or "bundle failed")
@@ -238,17 +247,24 @@ async def import_session_branch(session: str, repo: str, host: str) -> tuple[Pat
     if status != 200:
         raise VmWorktreeError(f"{session}'s commits could not be read: {raw[:300]!r}", status)
 
+    branch = f"refs/heads/session/{session}"
+
     def run() -> str:
-        with tempfile.NamedTemporaryFile(suffix=".bundle") as f:
-            f.write(raw)
-            f.flush()
-            # The bundle names the guest's session branch, its one head.
-            heads = [line.split(" ", 1) for line in
-                     _git(clone, "bundle", "list-heads", f.name).splitlines() if " " in line]
-            if len(heads) != 1:
-                raise VmWorktreeError(f"{session}'s bundle names {len(heads)} heads, not one")
-            sha, ref = heads[0]
-            _git(clone, "fetch", "-q", f.name, f"+{ref}:refs/heads/session/{session}")
+        # Through a scratch repository whose alternate is the managed clone
+        # (as workspace_manager.bundled_tree_diff fetches a guest's bundle):
+        # only the session branch, verified a commit there, then reaches the
+        # clone (security review).
+        common = _git(clone, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        with tempfile.TemporaryDirectory(prefix="vm-import-") as tmp:
+            scratch = Path(tmp) / "scratch.git"
+            _git(Path(tmp), "init", "-q", "--bare", str(scratch))
+            (scratch / "objects" / "info" / "alternates").write_text(
+                str(Path(common) / "objects") + "\n")
+            bundle = Path(tmp) / "session.bundle"
+            bundle.write_bytes(raw)
+            _git(scratch, "fetch", "-q", "--no-tags", str(bundle), f"+{branch}:refs/fetched/session")
+            sha = _git(scratch, "rev-parse", "--verify", "refs/fetched/session^{commit}")
+            _git(clone, "fetch", "-q", "--no-tags", str(scratch), f"+{sha}:{branch}")
             return sha
 
     return clone, await asyncio.to_thread(run)
@@ -282,14 +298,16 @@ def _gh_repo_slugs(session: str) -> dict[str, dict]:
     try:
         workspace = get_workspace(row.get("project") or "", org=session_presence.session_org(row))
     except KeyError:
-        return {}
+        raise VmWorktreeError(f"{session}'s workspace is unknown", 404) from None
     out = {}
     for spec in workspace.repos:
+        if not spec.writable:
+            continue                  # as a container: no worktree, no gh on it
+        origin = _git(wm.managed_clone_path(spec.url), "config", "--get", "remote.origin.url")
         try:
-            origin = _git(wm.managed_clone_path(spec.url), "config", "--get", "remote.origin.url")
             gh_host, slug = wm.parse_repo_url(origin)
-        except (VmWorktreeError, wm.WorkspaceError, OSError):
-            continue
+        except wm.WorkspaceError:
+            continue                  # not a GitHub repository (session_repos skips it too)
         if wm.github_host(gh_host):
             out[wm._worktree_basename(spec.url)] = {"slug": slug, "worktree": None, "branch": None}
     return out
@@ -307,6 +325,20 @@ async def gh_repos(session: str, repo: str, host: str) -> dict[str, dict]:
     if repo in repos:
         status, raw = await _host_call(
             session, host, "GET", f"/api/worktrees/{quote(session, safe='')}/{quote(repo, safe='')}/status")
-        if status == 200:
-            repos[repo]["branch"] = (json.loads(raw) or {}).get("branch")
+        if status != 200:
+            raise VmWorktreeError(f"{session}'s branch could not be read: {raw[:300]!r}", status)
+        branch = (json.loads(raw) or {}).get("branch")
+        if branch is not None and not _branch_name(branch):
+            # The guest's word, appended to a gh command line: a branch
+            # name or nothing (security review: no option injection).
+            raise VmWorktreeError(f"{session}'s branch {branch!r} is not a branch name", 502)
+        repos[repo]["branch"] = branch
     return repos
+
+
+def _branch_name(name) -> bool:
+    """Whether *name* is a branch name (git check-ref-format --branch), never
+    an option."""
+    return (isinstance(name, str) and bool(name) and not name.startswith("-")
+            and subprocess.run(["git", "check-ref-format", "--branch", name],
+                               capture_output=True).returncode == 0)

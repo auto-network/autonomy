@@ -645,9 +645,12 @@ def routes(service, runtime: Runtime) -> list[Route]:
         repos, refused = await session_repos(request)
         if refused is not None:
             return None, refused
-        entry = next((r for r in repos if repo_name(r) == repo), None)
+        # Only a writable repository, checked out on a session branch, has
+        # worktree routes; a read-only one has none, as a container's has no
+        # worktree (security review of auto-smc8m).
+        entry = next((r for r in repos if repo_name(r) == repo and r.get("session_branch")), None)
         if entry is None:
-            return None, JSONResponse({"error": f"{name} has no repository {repo!r}"},
+            return None, JSONResponse({"error": f"{name} has no writable repository {repo!r}"},
                                       status_code=404)
         return entry, None
 
@@ -656,7 +659,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
         a clone from the bundle names it) and its session branch."""
         branch = str(entry["ref"]).removeprefix("refs/heads/")
         return {"path": entry["mount"], "base": f"refs/remotes/origin/{branch}",
-                "branch": entry.get("session_branch") or "HEAD"}
+                "branch": entry["session_branch"]}
 
     async def stream_all(name: str, op: str, body: dict) -> bytes:
         """The whole of a guest stream's bytes, at most OUTPUT_MAX_BYTES of

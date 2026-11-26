@@ -545,13 +545,6 @@ def test_a_vm_sessions_command_runs_on_its_repositories_and_guest_branch(w, tmp_
     assert r.refused and "not a repository of this session's workspace" in r.stderr
 
 
-def test_a_vm_sessions_download_is_refused_with_no_worktree_to_deliver_into(w, tmp_path):
-    r = gb.run(SESSION, "app", ["run", "download", "5"], org_for=lambda s: "acme-org",
-               token_for=w.token_for, worktrees_dir=tmp_path / "none", repos=VM_REPOS,
-               cwd="/workspace/repo", toplevel="/workspace/repo")
-    assert r.refused and "in its VM" in r.stderr
-
-
 def test_a_vm_sessions_gated_write_is_planned_on_the_same_repositories(w, tmp_path):
     """The gated write's planner prepares the command again inside
     open_gated: it sees the repositories run was given for that session."""

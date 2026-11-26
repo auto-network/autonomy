@@ -577,11 +577,6 @@ def prepare(session: str, repo: str, argv: list[str], *, files: dict[str, bytes]
                       f"({', '.join(sorted(allowed.values()))})", tier)
     dest = None
     if tier == "read" and p.command in _DOWNLOADS and "-" not in p.values("-O", "--output"):
-        if worktree is None:
-            # A microVM session's checkout is in its guest: nothing here to
-            # deliver a download into.
-            raise Refused("downloads are delivered into the session's worktree, which for this "
-                          "session is in its VM: pass -O - to write to standard output", tier)
         try:
             dest = _download_dest(p, cwd, toplevel, worktree)
         except Refused as exc:

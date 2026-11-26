@@ -268,11 +268,54 @@ async def test_a_vm_sessions_merge_runs_here_through_its_host(vm, test_app, monk
 
     monkeypatch.setattr(microvm_worktrees, "merge", merge)
     monkeypatch.setattr(server, "_deliver_merge_notification_and_timeline", delivered)
+    _monitor(monkeypatch, ff=True)
     status, _headers, out = await remote_loopback.http(
         test_app, "POST", f"/api/worktrees/{VM}/autonomy/merge", body={})
     assert status == 200, out[:300]
     assert json.loads(out) == {"ok": True, "commit": "c" * 40, "message": "m"}
     assert merged == [(VM, "autonomy", HOST_PUB)] and vm.calls == []
+
+
+def _monitor(monkeypatch, *, ff: bool, dirty: bool = False):
+    """The worktree monitor holding the VM session's row (ff-eligible or not),
+    as the merge's eligibility check reads it."""
+    from types import SimpleNamespace
+
+    from tools.dashboard import server
+    from tools.dashboard.tests.test_worktrees import _row
+
+    row = _row(session=VM, ff=ff, dirty=dirty, live=True)
+    refreshed = []
+
+    async def refresh_one(session, repo):
+        refreshed.append((session, repo))
+        return [row]
+
+    monkeypatch.setattr(server, "worktree_monitor", SimpleNamespace(
+        get_all=lambda: [row], refresh_one=refresh_one,
+        invalidate_repo=lambda repo, reason: 0, get_source_control=lambda s, r: None))
+    return refreshed
+
+
+@sync
+async def test_a_vm_sessions_merge_is_refused_when_its_row_is_not_eligible(vm, test_app, monkeypatch):
+    """Security review of auto-smc8m: a VM session's merge passes the
+    container merge's eligibility check (re-read once when it says no), so a
+    dirty, stale or rebase-required clone is never merged."""
+    from tools.dashboard import microvm_worktrees
+
+    merged = []
+
+    async def merge(session, repo, host):
+        merged.append(session)
+        return {"commit": "c" * 40, "message": "m"}
+
+    monkeypatch.setattr(microvm_worktrees, "merge", merge)
+    refreshed = _monitor(monkeypatch, ff=False, dirty=True)
+    status, _headers, out = await remote_loopback.http(
+        test_app, "POST", f"/api/worktrees/{VM}/autonomy/merge", body={})
+    assert status == 409 and json.loads(out)["error"] == "worktree is not ff-eligible", out[:300]
+    assert refreshed == [(VM, "autonomy")] and merged == [] and vm.calls == []
 
 
 @pytest.fixture
