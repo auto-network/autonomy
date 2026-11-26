@@ -300,6 +300,7 @@ def test_crosstalk_in_counts_only_with_the_token_this_run_sent(serve, tmp_path):
     {"sender_session": "auto-someone-else", "delivered": 1},       # matching text, another sender
     {"target_session": "auto-other-driver", "delivered": 1},       # sent elsewhere
     {"delivered": 0},                                              # not delivered
+    "no-delivered-field",                                          # does not say delivered
 ])
 def test_crosstalk_out_counts_only_a_delivered_entry_from_that_column_to_the_driver(
         serve, tmp_path, entry):
@@ -309,7 +310,11 @@ def test_crosstalk_out_counts_only_a_delivered_entry_from_that_column_to_the_dri
     def log(method, path, body, headers):
         out = real(method, path, body, headers)
         if path.startswith("/api/crosstalk/log"):
-            msgs = [] if entry is None else [{**m, **entry} for m in out[1]["messages"]]
+            if entry == "no-delivered-field":
+                msgs = [{k: v for k, v in m.items() if k != "delivered"}
+                        for m in out[1]["messages"]]
+            else:
+                msgs = [] if entry is None else [{**m, **entry} for m in out[1]["messages"]]
             return 200, {"messages": msgs}
         return out
 

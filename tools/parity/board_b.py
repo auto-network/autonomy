@@ -228,11 +228,12 @@ class Dashboard:
 
 def delivered_from(messages, session: str, driver: str, text: str) -> bool:
     """Whether the CrossTalk log holds *text* sent by *session* (by its
-    name, bare or as name@machine) to *driver*, delivered."""
+    name, bare or as name@machine) to *driver*, marked delivered (an entry
+    that does not say so is not)."""
     for m in messages:
         sender = str(m.get("sender_session") or "")
         if (m.get("message") == text and m.get("target_session") == driver
-                and sender.split("@", 1)[0] == session and m.get("delivered", 1)):
+                and sender.split("@", 1)[0] == session and m.get("delivered")):
             return True
     return False
 
