@@ -1310,7 +1310,56 @@ class Agent:
         finally:
             os.unlink(f.name)
 
+    def st_git_locate_tree(self, conn, rid, body):
+        """The clone holding the tree object *tree*, among the clones at
+        *paths* the host named, and that tree's change against *parent* (the
+        empty tree for a root commit): what the commit-sign planner needs
+        (design §3.2.3; commit_sign_central's worktree_for_tree and the
+        diff workspace_manager.sign_request_diff gives a container's). git
+        writes a commit's tree before it calls the signing shim, so the tree
+        is here before the commit is. ``{path, tree, files, patch}`` streamed
+        as JSON (a patch can exceed a control record); ``path`` None, with no
+        diff, unless exactly one clone holds it."""
+        tree = _object_id(body.get("tree"), "tree")
+        parent = body.get("parent")
+        base = _EMPTY_TREE if parent is None else _object_id(parent, "parent")
+        paths = body.get("paths")
+        if not isinstance(paths, list) or not paths:
+            raise Refusal("bad-request", "paths is not a list of repositories")
+        repos = [_git_repo(p) for p in paths]
+        hits = [r for r in repos
+                if self._git(r, ["cat-file", "-e", f"{tree}^{{tree}}"]).returncode == 0]
+        result = {"path": None, "tree": tree}
+        if len(hits) == 1:
+            repo = hits[0]
+            counts = {}
+            for line in self._git_ok(repo, ["diff-tree", "-r", "--numstat", "--find-renames",
+                                            base, tree]).splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 3:
+                    counts[parts[-1]] = (0 if parts[0] == "-" else int(parts[0]),
+                                         0 if parts[1] == "-" else int(parts[1]))
+            files = []
+            for line in self._git_ok(repo, ["diff-tree", "-r", "--name-status", "--find-renames",
+                                            base, tree]).splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 2:
+                    add, dele = counts.get(parts[-1], (0, 0))
+                    files.append({"status": parts[0], "path": parts[-1],
+                                  "additions": add, "deletions": dele})
+            patch = self._git_ok(repo, ["diff-tree", "-p", "--find-renames", base, tree])
+            result = {"path": paths[repos.index(repo)], "tree": tree,
+                      "files": files, "patch": patch}
+        with tempfile.NamedTemporaryFile("w", prefix="git-locate-", suffix=".json",
+                                         delete=False) as f:
+            json.dump(result, f)
+        try:
+            self._send_file(conn, rid, f.name)
+        finally:
+            os.unlink(f.name)
+
     STREAM_OPS = {
+        "git.locate_tree": st_git_locate_tree,
         "git.bundle": st_git_bundle,
         "git.diff": st_git_diff,
         "term.attach": st_term_attach,
@@ -1438,6 +1487,18 @@ def _ref(value, field):
     """A ref or branch name the host named (never an option, never ..)."""
     if not isinstance(value, str) or not _REF_RE.fullmatch(value) or ".." in value:
         raise Refusal("bad-request", f"{field} is not a ref name")
+    return value
+
+
+_OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+#: git's empty tree: a root commit's change is against it.
+_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def _object_id(value, field):
+    """A full git object id (sha-1 or sha-256), never an option or a rev."""
+    if not isinstance(value, str) or not _OBJECT_ID_RE.fullmatch(value):
+        raise Refusal("bad-request", f"{field} is not an object id")
     return value
 
 

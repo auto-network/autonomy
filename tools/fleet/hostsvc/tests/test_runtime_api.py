@@ -1197,3 +1197,30 @@ def test_an_unknown_repository_or_another_dashboard_is_refused(repo_host):
     assert status == 404 and "no repository" in body["error"]
     status, body = _call(app, "GET", f"{WT}/status", caller="b7" * 32)
     assert status == 403
+
+
+def test_locate_tree_names_the_vm_sessions_repository_and_the_trees_change(repo_host):
+    """The commit-sign planner's worktree_for_tree and diff for a VM session
+    (design §3.2.3): the tree git wrote before calling the signing shim is
+    in the session's clone, so the host names its repository and its change."""
+    app, _source, mount = repo_host
+    parent = _g(mount, "rev-parse", "HEAD")
+    (mount / "file.txt").write_text("signed change\n")
+    _g(mount, "add", "file.txt")
+    tree = _g(mount, "write-tree")
+    status, body = _call(app, "POST", f"/api/worktrees/{SESSION}/locate-tree",
+                         json_body={"tree": tree, "parent": parent})
+    assert status == 200, body
+    assert (body["repo"], body["tree"]) == ("autonomy", tree)
+    assert body["files"] == [{"status": "M", "path": "file.txt", "additions": 1,
+                              "deletions": 1}]
+    assert "+signed change" in body["patch"]
+    status, body = _call(app, "POST", f"/api/worktrees/{SESSION}/locate-tree",
+                         json_body={"tree": "0" * 40, "parent": parent})
+    assert status == 404 and body["repo"] is None
+    status, body = _call(app, "POST", f"/api/worktrees/{SESSION}/locate-tree",
+                         json_body={"tree": "HEAD"})
+    assert status == 400 and body["refusal"] == "bad-request"
+    status, _body = _call(app, "POST", f"/api/worktrees/{SESSION}/locate-tree",
+                          json_body={"tree": tree}, caller="b7" * 32)
+    assert status == 403

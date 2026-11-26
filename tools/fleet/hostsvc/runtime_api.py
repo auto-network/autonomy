@@ -36,6 +36,11 @@ answered by calling the session's guest agent over Contract V.
   guest's typed refusal (``guest-key-changed``). The host carries the sealed
   records as they came: it never opens one and never logs a body (P4).
 
+* ``POST /api/worktrees/{s}/locate-tree`` (E2.2, design §3.2.3) -> the
+  guest's ``git.locate_tree``: which of the session's repositories holds a
+  commit's tree, and its change against the parent (the commit-sign
+  planner's worktree_for_tree and diff for a VM session).
+
 * ``/api/worktrees/{s}/{repo}/{bundle,status,diff,sync-base}`` (E2.2,
   graph://aaecb7c9-ab2 task 2) -> the guest's git ops on the session's clone
   of *repo* (its mount, base and session branch from the launch bundle's
@@ -572,12 +577,13 @@ def routes(service, runtime: Runtime) -> list[Route]:
                              "host_path": first["host_path"], "filename": first["filename"]})
 
     # ---- worktrees (E2.2) -------------------------------------------------------
-    async def worktree(request: Request):
-        """``(repo entry, None)`` for the session's launch.json repo named in
-        the path (its git bundle ``<repo>.bundle``), or ``(None, refusal)``."""
+    async def session_repos(request: Request):
+        """``(the session's launch.json repo entries, None)``, or ``(None,
+        refusal)``; a repo is named by its git bundle's stem
+        (``<repo>.bundle``)."""
         from tools.fleet.hostsvc.start_sequence import launch_doc
 
-        name, repo = request.path_params["session"], request.path_params["repo"]
+        name = request.path_params["session"]
         record, refused = await authorized(request, name)
         if refused is not None:
             return None, refused
@@ -586,8 +592,19 @@ def routes(service, runtime: Runtime) -> list[Route]:
         except (OSError, ValueError, KeyError) as exc:
             return None, JSONResponse({"error": f"no launch bundle for {name}: {exc}"},
                                       status_code=404)
-        entry = next((r for r in repos if isinstance(r, dict)
-                      and PurePosixPath(str(r.get("path") or "")).stem == repo), None)
+        return [r for r in repos if isinstance(r, dict) and r.get("mount")], None
+
+    def repo_name(entry: dict) -> str:
+        return PurePosixPath(str(entry.get("path") or "")).stem
+
+    async def worktree(request: Request):
+        """``(repo entry, None)`` for the session's launch.json repo named in
+        the path, or ``(None, refusal)``."""
+        name, repo = request.path_params["session"], request.path_params["repo"]
+        repos, refused = await session_repos(request)
+        if refused is not None:
+            return None, refused
+        entry = next((r for r in repos if repo_name(r) == repo), None)
         if entry is None:
             return None, JSONResponse({"error": f"{name} has no repository {repo!r}"},
                                       status_code=404)
@@ -662,6 +679,40 @@ def routes(service, runtime: Runtime) -> list[Route]:
             return _guest_refusal(exc)
         return JSONResponse(json.loads(data))
 
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
+    async def worktree_locate_tree(request: Request):
+        """For the commit-sign planner (design §3.2.3, table row 17): which of
+        the session's repositories holds the tree ``{tree, parent?}`` names,
+        and that tree's change against *parent*, from the guest's clones
+        (``git.locate_tree``). ``{repo, tree, files, patch}``; 404 ``{repo:
+        null}`` unless exactly one holds it."""
+        repos, refused = await session_repos(request)
+        if refused is not None:
+            return refused
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "the body is not a JSON object"}, status_code=400)
+        name = request.path_params["session"]
+        if not repos:
+            return JSONResponse({"error": f"{name} has no repository", "repo": None},
+                                status_code=404)
+        try:
+            data = await stream_all(name, "git.locate_tree", {
+                "paths": [r["mount"] for r in repos], "tree": body.get("tree"),
+                "parent": body.get("parent")})
+        except GuestRefused as exc:
+            return _guest_refusal(exc)
+        result = json.loads(data)
+        entry = next((r for r in repos if r["mount"] == result.pop("path", None)), None)
+        if entry is None:
+            return JSONResponse({"error": f"no single repository of {name} holds tree "
+                                          f"{result.get('tree')}", "repo": None},
+                                status_code=404)
+        return JSONResponse({"repo": repo_name(entry), **result})
+
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session", max_body=None)
     async def worktree_sync_base(request: Request):
         entry, refused = await worktree(request)
@@ -731,6 +782,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
         Route("/api/session/{session}/secrets", secrets_route, methods=["POST"]),
         Route("/api/session/{session}/output/{path:path}", output, methods=["GET"]),
         Route("/api/session/{session}/upload", upload, methods=["POST"]),
+        Route("/api/worktrees/{session}/locate-tree", worktree_locate_tree, methods=["POST"]),
         Route("/api/worktrees/{session}/{repo}/bundle", worktree_bundle, methods=["GET"]),
         Route("/api/worktrees/{session}/{repo}/status", worktree_status, methods=["GET"]),
         Route("/api/worktrees/{session}/{repo}/diff", worktree_diff, methods=["GET"]),

@@ -1860,3 +1860,71 @@ def test_git_ops_refuse_paths_outside_the_roots_and_refs_that_are_not_refs(guest
     body = {k: (str(mount) if v == "WORKTREE" else v) for k, v in body.items()}
     r = guest.call("worktree.status", body)
     assert not r["ok"] and r["refusal"] in ("path-refused", "bad-request")
+
+
+def _staged_tree(mount):
+    """A commit's tree as git writes it before it calls the signing shim:
+    the index's tree, no commit yet."""
+    (mount / "file.txt").write_text("v2\nsigned change\n")
+    (mount / "added.txt").write_text("new file\n")
+    _git(mount, "add", "file.txt", "added.txt")
+    return _git(mount, "write-tree")
+
+
+def test_git_locate_tree_names_the_one_clone_holding_the_tree_with_the_containers_diff(
+        guest, clone, monkeypatch):
+    """The commit-sign planner's question for a VM session (design §3.2.3):
+    which repository holds the commit's tree, and that tree's change against
+    the parent, as workspace_manager.sign_request_diff gives a container's."""
+    from agents import workspace_manager
+
+    mount = _session_clone(guest, clone)
+    other = guest.worktree / "other"
+    subprocess.run(["git", "clone", "-q", str(clone), str(other)], check=True, capture_output=True)
+    parent = _git(mount, "rev-parse", "HEAD")
+    tree = _staged_tree(mount)
+    first, data = _stream_bytes(guest, "git.locate_tree", {
+        "paths": [str(other), str(mount)], "tree": tree, "parent": parent})
+    assert first["ok"], first
+    doc = json.loads(data)
+    monkeypatch.setattr(workspace_manager, "_session_worktree_path",
+                        lambda session, repo, worktrees_dir=None: mount)
+    container = workspace_manager.sign_request_diff("auto-vm-1", "repo", parent, tree)
+    assert doc == {"path": str(mount), "tree": tree, **container}
+    assert [f["path"] for f in doc["files"]] == ["added.txt", "file.txt"]
+
+
+def test_git_locate_tree_of_a_root_commit_diffs_against_the_empty_tree(guest, clone):
+    mount = _session_clone(guest, clone)
+    tree = _staged_tree(mount)
+    first, data = _stream_bytes(guest, "git.locate_tree", {"paths": [str(mount)], "tree": tree})
+    doc = json.loads(data)
+    assert first["ok"] and doc["path"] == str(mount)
+    assert {f["path"] for f in doc["files"]} == {"added.txt", "file.txt"}
+    assert all(f["status"] == "A" for f in doc["files"])
+
+
+def test_git_locate_tree_names_no_clone_unless_exactly_one_holds_it(guest, clone):
+    mount = _session_clone(guest, clone)
+    other = guest.worktree / "other"
+    subprocess.run(["git", "clone", "-q", str(clone), str(other)], check=True, capture_output=True)
+    shared = _git(mount, "rev-parse", "HEAD^{tree}")          # in both clones
+    for tree in (shared, "0" * 40):
+        first, data = _stream_bytes(guest, "git.locate_tree", {
+            "paths": [str(mount), str(other)], "tree": tree})
+        assert first["ok"] and json.loads(data) == {"path": None, "tree": tree}
+
+
+@pytest.mark.parametrize("body", [
+    {"paths": ["WORKTREE"], "tree": "HEAD"},                     # a rev, not an object id
+    {"paths": ["WORKTREE"], "tree": "--output=x"},
+    {"paths": ["WORKTREE"], "tree": "0" * 40, "parent": "HEAD~1"},
+    {"paths": ["/etc"], "tree": "0" * 40},                        # outside the roots
+    {"paths": [], "tree": "0" * 40},
+])
+def test_git_locate_tree_refuses_what_is_not_an_object_id_or_a_session_clone(guest, clone, body):
+    mount = _session_clone(guest, clone)
+    body = {k: ([str(mount) if p == "WORKTREE" else p for p in v] if k == "paths" else v)
+            for k, v in body.items()}
+    first, _ = _stream_bytes(guest, "git.locate_tree", body)
+    assert not first["ok"] and first["refusal"] in ("bad-request", "path-refused")
