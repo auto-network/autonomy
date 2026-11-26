@@ -261,55 +261,119 @@ describe('a workspace picker reads its own organization', () => {
   });
 });
 
-// auto-1sbir: a host row (an organization's Firecracker host, by its
-// invitation label) was offered as a place to launch, but choosing it posted
-// `machine`, which never reaches a host. It launches a microVM pinned to
-// that host, at the first machine type the host admits now; a host that
-// admits none is disabled and says so.
-describe('a host row launches a microVM on that host', () => {
+// auto-ih76z (design bbf22200, accepted 2026-11-25): the organization's
+// Firecracker hosts are one pooled card, never a tile each. It opens in place
+// to their machine types, each with room or none from the hosts' live admits;
+// a type with room goes on to the account step and launches a microVM at that
+// type, placed by the server (no host is named). A launch no host took
+// reopens the menu on the open card with the refusals.
+describe('the Firecracker card', () => {
   const SMALL = { vcpu: 16, mem_mib: 16384 };
   const LARGE = { vcpu: 32, mem_mib: 32768 };
-  const host = (admitsSmall) => ({
-    machine_pub: 'c4', label: 'SJC-4', local: false, reachable: true, state: 'reachable',
-    org: 'autonomy', host: { org: 'autonomy', persona_pub: 'd4', machine_pub: 'c4' },
-    live_sessions: 0, cpus: 64, load_1m: 0,
+  const host = (pub, label, admits, vms) => ({
+    machine_pub: pub, label, local: false, reachable: true, state: 'reachable',
+    org: 'autonomy', host: { org: 'autonomy', persona_pub: 'p' + pub, machine_pub: pub },
+    live_sessions: vms, cpus: 64, load_1m: 0,
     firecracker: { machine_types: [SMALL, LARGE],
-      admits: [{ ...SMALL, ok: admitsSmall }, { ...LARGE, ok: true }] },
+      admits: [{ ...SMALL, ok: admits[0], check: admits[0] ? null : 'memory' },
+               { ...LARGE, ok: admits[1], check: admits[1] ? null : admits[2] || 'memory' }],
+      usage: { vms } },
   });
-  function chooser(row) {
+  function chooser(rows) {
     const p = makeSessionsPage({ CustomEvent });
-    const created = [];
+    const created = [], events = [];
     p.__window.addEventListener('create-terminal', (e) => created.push(e.detail));
+    p.__window.addEventListener('launch-menu-open', (e) => events.push(e.type));
+    p.__window.addEventListener('launch-menu-close', (e) => events.push(e.type));
     p.launchTargetsState = 'ready';
     p.launchTargetsOrg = 'autonomy';
-    p.launchTargets = [HOME, row];
+    p.launchTargets = [HOME, SJC, ...rows];
     p.pickWorkspace({ id: 'autonomy-developer', name: 'Developer', graph_project: 'autonomy' });
-    return { p, created };
+    return { p, created, events };
   }
 
-  it('posts a microVM launch pinned to the host, never a machine', () => {
-    const { p, created } = chooser(host(true));
-    assert.equal(p.launchOn(p.launchTargets[1]), true);
+  it('pools the hosts: machines are tiles, the hosts one card with their types once', () => {
+    const { p } = chooser([host('c3', 'SJC-3', [true, false], 2), host('c4', 'SJC-4', [true, true], 3)]);
+    assert.deepEqual(Array.from(p.machineTargets(), (t) => t.label), ['home', 'sjc-2']);
+    assert.deepEqual(Array.from(p.fcHosts(), (t) => t.label), ['SJC-3', 'SJC-4']);
+    assert.deepEqual(Array.from(p.fcTypes(), (t) => p.typeLabel(t)), ['16 vCPU · 16 GB', '32 vCPU · 32 GB']);
+    assert.equal(p.fcVms(), 5);
+  });
+
+  it('says per type whether any host has room, and what it is short of', () => {
+    const { p } = chooser([host('c3', 'SJC-3', [true, false, 'memory'], 0),
+                           host('c4', 'SJC-4', [true, false, 'cpu'], 0)]);
+    assert.equal(p.roomFor(SMALL), true);
+    assert.equal(p.typeNote(SMALL), 'Room on 2 hosts now');
+    assert.equal(p.roomFor(LARGE), false);
+    assert.equal(p.typeNote(LARGE), 'Every host is full for this type');
+    assert.equal(p.noRoomText(LARGE), 'Short of memory and CPU load');
+  });
+
+  it('a type with room goes to the account step and launches a placed microVM', () => {
+    const { p, created, events } = chooser([host('c3', 'SJC-3', [true, true], 0)]);
+    p.toggleFc();
+    assert.equal(p.fcOpen, true);
+    p.pickType(LARGE);
+    // One account or none to choose between: the launcher picks, the menu closes.
+    assert.deepEqual(Array.from(events), ['launch-menu-close']);
     assert.equal(created.length, 1);
     const d = created[0];
     assert.equal(d.machine, undefined);
-    assert.deepEqual({ backend: d.backend, host: d.host, size: { ...d.size } },
-      { backend: 'microvm', host: 'c4', size: SMALL });
+    assert.equal(d.host, undefined);
+    assert.deepEqual({ backend: d.backend, size: { ...d.size } }, { backend: 'microvm', size: LARGE });
+    assert.equal(p.fcOpen, false);
+    assert.equal(p.launchPanel, 'workspaces');
   });
 
-  it('takes the first advertised type the host admits now', () => {
-    const { p, created } = chooser(host(false));            // SMALL full, LARGE free
-    p.launchOn(p.launchTargets[1]);
-    assert.deepEqual({ ...created[0].size }, LARGE);
-  });
-
-  it('a host that admits no type is disabled and says At capacity', () => {
-    const full = host(false);
-    full.firecracker.admits[1].ok = false;
-    const { p, created } = chooser(full);
-    assert.equal(p.launchTargetDisabled(full), true);
-    assert.equal(p.launchTargetStats(full), 'At capacity');
-    assert.equal(p.launchOn(full), false);
+  it('names the type in the account step, and a type with no room does nothing', () => {
+    const { p, created } = chooser([host('c3', 'SJC-3', [true, false], 0)]);
+    p.launchAccountsState = { claude: 'ready' };
+    p.launchAccounts = { claude: [
+      { account_id: 'a', harness: 'claude', source: 'personal', launchable: true },
+      { account_id: 'b', harness: 'claude', source: 'personal', launchable: true }] };
+    p.pickType(LARGE);
+    assert.equal(p.launchPanel, 'machines');
     assert.equal(created.length, 0);
+    p.pickType(SMALL);
+    assert.equal(p.launchPanel, 'accounts');
+    assert.equal(p.launchTargetLabel(), 'Firecracker 16 vCPU · 16 GB');
+    p.accountBack();
+    assert.equal(p.launchPanel, 'machines');
+  });
+
+  it('a launch no host took reopens the menu on the open card, its types refreshed', () => {
+    const { p, events } = chooser([host('c3', 'SJC-3', [true, true], 0), host('c4', 'SJC-4', [true, true], 0)]);
+    const ws = p.launchWorkspace;
+    p.launchWithAccount(null);
+    assert.equal(p.launchWorkspace, null);
+    const refusals = [
+      { machine_pub: 'c3', label: 'SJC-3', refusal: 'host-at-capacity', check: 'memory',
+        measured: { mem_available_min_15m_mib: 16486, expected_mib: 32768, reserve_mib: 4096 } },
+      { machine_pub: 'c4', label: 'SJC-4', refusal: 'host-at-capacity', check: 'cpu',
+        measured: { load_15m: 61.2, threads: 64 } }];
+    p._bounce({ backend: 'microvm', size: LARGE, workspace: ws },
+              { refusal: 'no-host-has-room', size: LARGE, refusals });
+    assert.deepEqual(Array.from(events), ['launch-menu-open']);
+    assert.equal(p.launchPanel, 'machines');
+    assert.equal(p.launchWorkspace, ws);
+    assert.equal(p.fcOpen, true);
+    assert.equal(p.roomFor(LARGE), false);
+    assert.equal(p.roomFor(SMALL), true);
+    assert.equal(p.noRoomText(LARGE), 'Short of memory and CPU load');
+    assert.deepEqual(Array.from(p.bounce.refusals, (r, i) => p.refusalText(r, i)), [
+      'Host 1: short of memory (16.1 GB available, needs 36 GB)',
+      'Host 2: short of CPU load (load 61.2 of 64 threads)']);
+    p.toggleFc();
+    assert.equal(p.bounce, null);
+  });
+
+  it('the + menu has the card, its types inline, and reopens on a bounce', () => {
+    const html = fs.readFileSync(SESSIONS_HTML, 'utf8');
+    assert.match(html, /x-for="t in machineTargets\(\)"/);
+    assert.match(html, /data-testid="launch-machine-Firecracker"/);
+    assert.match(html, /data-testid="launch-machine-type-chooser"/);
+    assert.match(html, /data-testid="launch-no-room"/);
+    assert.match(html, /@launch-menu-open\.window="open = true"/);
   });
 });

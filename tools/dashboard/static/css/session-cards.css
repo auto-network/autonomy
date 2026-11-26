@@ -856,3 +856,41 @@ body.zoom-compact .sc-phase-chip {
 .lmt-status-error { color: #fca5a5; display: flex; flex-direction: column; gap: .375rem; }
 .lmt-status-action { align-self: flex-start; font-size: .75rem; color: #e5e7eb;
   background: #374151; border-radius: .25rem; padding: .125rem .5rem; }
+
+/* auto-ih76z, design bbf22200 (accepted 2026-11-25), verbatim. */
+/* Firecracker: one pooled target. Its machine types open inside the tile,
+   in place; the member never picks a host. */
+.lmt-fc-types { display: flex; flex-direction: column; gap: .25rem; margin-top: .375rem; }
+.lmt-fc-type { display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+  font-size: .6875rem; color: #d1d5db; }
+.lmt-fc-room { font-size: .625rem; font-weight: 600; padding: .0625rem .375rem; border-radius: .25rem;
+  background: #052e16; color: #86efac; white-space: nowrap; }
+.lmt-fc-room--none { background: #2a1215; color: #fca5a5; }
+.lmt-fc-spec { font-size: .875rem; font-weight: 600; color: #f3f4f6; }
+.launch-machine-tile.lmt-fc { padding: 0; overflow: hidden; }
+.launch-machine-tile.lmt-fc:hover { background: #111827; }
+.launch-machine-tile.lmt-fc.lmt-fc--open { border-color: #6b7280; }
+.lmt-fc-toggle { display: block; width: 100%; text-align: left; padding: .625rem .75rem;
+  color: inherit; transition: background-color .12s; }
+.lmt-fc-toggle:hover { background: #1f2937; }
+.lmt-fc-toggle:focus-visible { outline: 2px solid #7dd3fc; outline-offset: -2px; border-radius: .5rem; }
+.lmt-fc-chevron { width: .75rem; height: .75rem; color: #9ca3af; flex: none; align-self: center;
+  transition: transform .18s ease; }
+.lmt-fc--open .lmt-fc-chevron { transform: rotate(180deg); }
+.lmt-fc-fold { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .2s ease, opacity .2s ease; }
+.lmt-fc-fold > div { min-height: 0; overflow: hidden; }
+.lmt-fc-fold.is-folded { grid-template-rows: 0fr; opacity: 0; }
+.lmt-fc-options { display: flex; flex-direction: column; gap: .375rem; padding: 0 .5rem .5rem; }
+.lmt-fc-option { display: block; width: 100%; text-align: left; padding: .5rem .625rem;
+  border: 1px solid #374151; border-radius: .375rem; background: #1f2937; color: #e5e7eb;
+  transition: border-color .12s, background-color .12s; }
+.lmt-fc-option:hover:not([disabled]) { border-color: #9ca3af; background: #273244; }
+.lmt-fc-option[disabled] { opacity: .55; cursor: not-allowed; }
+.lmt-fc-option .lmt-capacity { margin: .125rem 0 0; }
+.lmt-bounce { margin: 0 0 .125rem; padding: .5rem .625rem; border-radius: .375rem;
+  background: #2a1215; border: 1px solid #7f1d1d; color: #fecaca; font-size: .75rem; }
+.lmt-bounce-title { font-weight: 600; margin-bottom: .25rem; }
+.lmt-bounce-row { color: #fca5a5; font-size: .6875rem; }
+@media (prefers-reduced-motion: reduce) {
+  .lmt-fc-fold, .lmt-fc-chevron { transition: none; }
+}

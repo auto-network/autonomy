@@ -354,6 +354,9 @@
     Alpine.store('sessionZoom', level);
   };
 
+  // A host's capacity check, in words (the Firecracker card's no-room text).
+  var FC_CHECK = {memory: 'memory', cpu: 'CPU load', disk: 'disk space'};
+
   document.addEventListener('alpine:init', () => {
     Alpine.store('sessionZoom', _savedZoom);
 
@@ -380,6 +383,12 @@
       launchAccounts: {},
       launchAccountsState: {},
       launchTarget: null,
+      // The Firecracker card (auto-ih76z, design bbf22200): the machine type
+      // picked inside it, whether it is open, and the refusals of a launch
+      // no host had room for, shown when the menu reopens on it.
+      launchSize: null,
+      fcOpen: false,
+      bounce: null,
       launchNow: Date.now() / 1000,
       launchAccountsTimeoutMs: 10000,
       recent: [],
@@ -1595,8 +1604,9 @@
             // sends it there over session-control.
             if (detail.machine) body.machine = detail.machine;
             // A host chosen in the picker: a microVM launch pinned to it (auto-1sbir).
+            // The Firecracker card's machine type: the server places it (auto-ih76z).
             if (detail.backend === 'microvm') {
-              body.backend = 'microvm'; body.host = detail.host; body.size = detail.size;
+              body.backend = 'microvm'; body.size = detail.size;
             }
             // The account picked in the chooser: strict on the server, never
             // substituted (auto-k784w). Absent, the launcher picks one.
@@ -1609,6 +1619,16 @@
             });
             if (!res.ok && res.status !== 202) {
               var err = await res.json().catch(function () { return {}; });
+              if (detail.backend === 'microvm' && Array.isArray(err.refusals) && err.refusals.length) {
+                // No host took it: the menu reopens on Firecracker, its types
+                // refreshed from the refusals (design bbf22200).
+                try {
+                  delete Alpine.store('sessions')[pendingId];
+                  this._updateFromStore();
+                } catch (_) {}
+                this._bounce(detail, err);
+                return;
+              }
               throw new Error(this._createErrorText(err, detail));
             }
             var created = await res.json();
@@ -1693,7 +1713,8 @@
       // accounts load together, so each step renders without waiting.
       async openLaunchMenu() {
         this.launchPanel = 'workspaces';
-        this.launchTarget = null;
+        this.launchTarget = null; this.launchSize = null;
+        this.fcOpen = false; this.bounce = null;
         this._fetchLaunchTargets();
         await this._fetchProjects();
         this.$nextTick(() => this._revealLaunchOrg());
@@ -1764,6 +1785,7 @@
       },
 
       launchTargetLabel() {
+        if (this.launchTarget && this.launchTarget.firecracker) return 'Firecracker ' + this.typeLabel(this.launchSize);
         if (this.launchTarget) return this.launchTarget.label;
         var here = this._localMachineLabel();
         return here || 'this machine';
@@ -1773,6 +1795,7 @@
       // the account step is showing.
       _chooseAccount(target) {
         this.launchTarget = target && !target.local ? target : null;
+        if (!this.launchTarget || !this.launchTarget.firecracker) this.launchSize = null;
         var w = this.launchWorkspace;
         var st = this.launchAccountsState[(w && w.harness) || 'claude'];
         // Never asked for (the list is requested when + opens), unreadable,
@@ -1794,13 +1817,13 @@
         if (a && (a.exhausted || !a.launchable)) return false;
         var detail = {project: this.launchWorkspace.id};
         var t = this.launchTarget;
-        if (t && t.host) {
-          // A Firecracker host's row (auto-1sbir): a microVM launch pinned to
-          // that host, at the first machine type it admits now.
-          var size = this.hostSize(t);
-          if (!size) return false;
-          detail.backend = 'microvm'; detail.host = t.machine_pub; detail.size = size;
-          detail.machineLabel = t.label;
+        if (t && t.firecracker) {
+          // The Firecracker card (auto-ih76z): a microVM at the machine type
+          // picked in it, placed by the server on a host with room
+          // (microvm_placement.place), never a host the member chose. The
+          // workspace rides along so a launch no host took reopens on it.
+          detail.backend = 'microvm'; detail.size = this.launchSize;
+          detail.machineLabel = 'Firecracker'; detail.workspace = this.launchWorkspace;
         } else if (t) { detail.machine = t.machine_pub; detail.machineLabel = t.label; }
         if (a) {
           detail.account = a.account_id;
@@ -1810,6 +1833,8 @@
         this.launchPanel = 'workspaces';
         this.launchWorkspace = null;
         this.launchTarget = null;
+        this.launchSize = null;
+        this.fcOpen = false;
         return true;
       },
 
@@ -1902,7 +1927,6 @@
 
       launchTargetStats(t) {
         if (t.state === 'not_enabled') return this._refusalText(t.reason, t.at, t.label);
-        if (t.reachable && t.host && !this.hostSize(t)) return 'At capacity';
         if (!t.reachable) {
           return t.unreachable_since
             ? 'unreachable since ' + new Date(t.unreachable_since * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})
@@ -1953,6 +1977,7 @@
       // when the menu should close.
       pickWorkspace(p) {
         var org = this._workspaceOrg(p);
+        this.fcOpen = false; this.bounce = null;
         if (this.launchTargetsState === 'idle' || this.launchTargetsOrg !== org) this._fetchLaunchTargets(org);
         if (this.launchTargetsState !== 'ready') {
           this.launchWorkspace = p;
@@ -1965,28 +1990,107 @@
         return false;
       },
 
-      // The size a host row launches at (auto-1sbir): the first machine type
-      // the host advertises whose live admits entry is ok; null when none is.
-      hostSize(t) {
-        var fc = (t && t.firecracker) || {};
-        var admits = Array.isArray(fc.admits) ? fc.admits : [];
-        var types = Array.isArray(fc.machine_types) ? fc.machine_types : [];
-        for (var i = 0; i < types.length; i++) {
-          var type = types[i];
-          var ok = admits.some(function(a) { return a && a.ok && a.vcpu === type.vcpu && a.mem_mib === type.mem_mib; });
-          if (ok) return {vcpu: type.vcpu, mem_mib: type.mem_mib};
-        }
-        return null;
-      },
-
       launchTargetDisabled(t) {
-        return !t.reachable || (!!t.host && !this.hostSize(t));
+        return !t.reachable || t.state === 'not_enabled';
       },
 
       launchOn(t) {
         if (!t.reachable || t.state === 'not_enabled' || !this.launchWorkspace) return false;
-        if (t.host && !this.hostSize(t)) return false;
+        this.fcOpen = false; this.bounce = null;
         return this._chooseAccount(t);
+      },
+
+      // ── The Firecracker card (auto-ih76z, design bbf22200) ─────────────
+      // The machines (this one and the fleet) render as tiles; the
+      // organization's Firecracker hosts are one pooled card that opens in
+      // place to their machine types, each with room or none. The member
+      // picks a type, never a host.
+      machineTargets() {
+        return this.launchTargets.filter(function(t) { return !t.host; });
+      },
+      fcHosts() {
+        return this.launchTargets.filter(function(t) { return t.host && t.firecracker; });
+      },
+      fcTypes() {
+        var seen = {}, out = [], self = this;
+        this.fcHosts().forEach(function(h) {
+          (h.firecracker.machine_types || []).forEach(function(mt) {
+            var k = self.typeKey(mt);
+            if (!seen[k]) { seen[k] = true; out.push({vcpu: mt.vcpu, mem_mib: mt.mem_mib}); }
+          });
+        });
+        return out;
+      },
+      fcVms() {
+        return this.fcHosts().reduce(function(n, h) { return n + ((h.firecracker.usage && h.firecracker.usage.vms) || 0); }, 0);
+      },
+      typeKey(mt) { return mt.vcpu + '-' + mt.mem_mib; },
+      typeLabel(mt) { return mt.vcpu + ' vCPU \u00b7 ' + Math.round(mt.mem_mib / 1024) + ' GB'; },
+      _admit(h, mt) {
+        return (h.firecracker.admits || []).find(function(a) { return a && a.vcpu === mt.vcpu && a.mem_mib === mt.mem_mib; });
+      },
+      admitting(mt) {
+        var self = this;
+        return this.fcHosts().filter(function(h) { var a = self._admit(h, mt); return h.reachable && a && a.ok; });
+      },
+      roomFor(mt) { return this.admitting(mt).length > 0; },
+      typeNote(mt) {
+        var n = this.admitting(mt).length;
+        return n ? 'Room on ' + n + (n === 1 ? ' host' : ' hosts') + ' now' : 'Every host is full for this type';
+      },
+      noRoomText(mt) {
+        var self = this, checks = [];
+        this.fcHosts().forEach(function(h) {
+          var a = self._admit(h, mt);
+          if (a && !a.ok && FC_CHECK[a.check] && checks.indexOf(FC_CHECK[a.check]) < 0) checks.push(FC_CHECK[a.check]);
+        });
+        return checks.length ? 'Short of ' + checks.join(' and ') : 'No host can take it now';
+      },
+      _measuredText(check, m) {
+        if (!m) return '';
+        if (check === 'memory' && m.mem_available_min_15m_mib != null)
+          return (m.mem_available_min_15m_mib / 1024).toFixed(1) + ' GB available, needs ' +
+            Math.round((m.expected_mib + (m.reserve_mib || 0)) / 1024) + ' GB';
+        if (check === 'cpu' && m.load_15m != null) return 'load ' + m.load_15m + ' of ' + m.threads + ' threads';
+        if (check === 'disk' && m.pool_free_pct != null) return m.pool_free_pct + '% of the pool free';
+        return '';
+      },
+      refusalText(r, i) {
+        var m = this._measuredText(r.check, r.measured);
+        return 'Host ' + (i + 1) + ': short of ' + (FC_CHECK[r.check] || r.refusal) + (m ? ' (' + m + ')' : '');
+      },
+      toggleFc() {
+        this.fcOpen = !this.fcOpen;
+        if (!this.fcOpen) this.bounce = null;
+      },
+      pickType(mt) {
+        if (!this.launchWorkspace || !this.roomFor(mt)) return;
+        this.bounce = null;
+        this.launchSize = {vcpu: mt.vcpu, mem_mib: mt.mem_mib};
+        if (this._chooseAccount({firecracker: true, label: 'Firecracker'})) {
+          window.dispatchEvent(new CustomEvent('launch-menu-close'));
+        }
+      },
+      // A launch no host took (POST /api/session/create's 409 with one
+      // refusal per host): each refusing host's type no longer admits, and
+      // the menu reopens on the open Firecracker card with the refusals.
+      _bounce(detail, err) {
+        var size = err.size || detail.size;
+        var self = this;
+        err.refusals.forEach(function(r) {
+          var h = self.launchTargets.find(function(t) { return t.machine_pub === r.machine_pub && t.firecracker; });
+          if (!h) return;
+          h.firecracker.admits = (h.firecracker.admits || []).map(function(x) {
+            return x.vcpu === size.vcpu && x.mem_mib === size.mem_mib
+              ? Object.assign({}, x, {ok: false, check: r.check}) : x;
+          });
+        });
+        this.launchTargets = this.launchTargets.slice();
+        this.launchWorkspace = detail.workspace || null;
+        this.launchPanel = 'machines';
+        this.fcOpen = true;
+        this.bounce = {size: size, refusals: err.refusals};
+        window.dispatchEvent(new CustomEvent('launch-menu-open'));
       },
 
       machineTitle(s) {
