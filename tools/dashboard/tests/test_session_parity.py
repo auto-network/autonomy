@@ -154,11 +154,13 @@ ROWS = [
     # Worktrees: the machine's list (the session's own rows are the
     # worktree tests' content).
     Row("worktree indicator: the session's machine's rows", "GET", "/api/worktrees?{m}"),
-    # The session's worktree (_seed_worktree): one commit and one uncommitted
-    # edit, the same in a container's linked worktree and in a VM's guest.
+    # The session's worktree (_seed_worktree): one commit, one uncommitted
+    # edit and an untracked directory, the same in a container's linked
+    # worktree and in a VM's guest.
     Row("worktree review: changes", "GET", "/api/worktrees/{s}/autonomy/changes",
         runtime=True,
-        expect=("the uncommitted edit", lambda j: [f["path"] for f in j["files"]] == ["file.txt"])),
+        expect=("the uncommitted edit and an untracked directory",
+                lambda j: sorted(f["path"].rstrip("/") for f in j["files"]) == ["file.txt", "notes"])),
     Row("worktree review: integrated diff", "GET", "/api/worktrees/{s}/autonomy/pr-diff",
         runtime=True,
         expect=("the committed change", lambda j: [f["path"] for f in j["files"]] == ["work.txt"])),
@@ -454,6 +456,8 @@ def _seed_worktree(monkeypatch, tmp_path) -> dict:
     _git(worktree, "add", "work.txt")
     _git(worktree, "commit", "-q", "-m", "session work")
     (worktree / "file.txt").write_text("edited\n")
+    (worktree / "notes").mkdir()                       # an untracked directory
+    (worktree / "notes" / "todo.txt").write_text("later\n")
     for name in ("get_session_worktree_dirty_detail", "get_session_worktree_integrated_diff"):
         monkeypatch.setattr(server, name, functools.partial(getattr(wm, name),
                                                             worktrees_dir=worktrees))
@@ -476,6 +480,8 @@ def _seed_guest_clone(tmp_path, seed: dict, mount: Path) -> None:
     _git(mount, "fetch", "-q", str(seed["worktree"]), f"session/{SESSION}")
     _git(mount, "checkout", "-q", "-b", f"session/{SESSION}", "FETCH_HEAD")
     (mount / "file.txt").write_text("edited\n")
+    (mount / "notes").mkdir()
+    (mount / "notes" / "todo.txt").write_text("later\n")
 
 
 def test_session_parity_board(sim_host, test_app, monkeypatch, tmp_path):

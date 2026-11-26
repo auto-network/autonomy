@@ -384,8 +384,13 @@ async def changes(session: str, repo: str, host: str) -> tuple[int, dict]:
         session, host, "GET", f"/api/worktrees/{quote(session, safe='')}/{quote(repo, safe='')}/diff")
     data = json.loads(raw)
     if status == 200:
-        # As the container's _worktree_dirty_patch gives it: stripped.
+        # As the container's dirty detail gives them: the patch stripped
+        # (_worktree_dirty_patch), and every file, an untracked directory
+        # included, with is_dir false (get_session_worktree_dirty_detail
+        # builds each GitFileChange without it).
         data["patch"] = data["patch"].strip()
+        for f in data["files"]:
+            f["is_dir"] = False
     return status, data
 
 
