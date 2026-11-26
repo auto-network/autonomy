@@ -742,14 +742,9 @@ class SessionService:
                 # another's under the same id (security re-review).
                 held[_revoked_key(grant)] = {"reason": reason, "grant_id": grant["grant_id"],
                                              "issuer": _issuer(grant)}
-            os.makedirs(self.state_dir, exist_ok=True)
             # Written whole beside it and renamed into place: a write cut off
             # midway never leaves a truncated store that fails every lookup.
-            path = self._revoked_path()
-            tmp = f"{path}.{os.getpid()}.tmp"
-            with open(tmp, "w") as fh:
-                json.dump(held, fh, sort_keys=True)
-            os.replace(tmp, path)
+            self._write_json(self._revoked_path(), held)
 
     def _shutdown_guest(self, name: str, guests) -> bool:
         """Ask the guest to shut down and wait for its VM to end, all within
