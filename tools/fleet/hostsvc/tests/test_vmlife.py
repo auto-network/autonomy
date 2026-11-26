@@ -328,8 +328,10 @@ def test_a_resume_whose_session_disk_is_gone_is_refused_and_creates_nothing(life
     with pytest.raises(HostError) as e:
         start(life, resume=True)
     assert e.value.code == "session-disk-lost"
-    assert not any(c[:2] in (["zfs", "create"], ["zfs", "clone"]) for c in host.calls)
-    assert life.records() == []
+    disk = f"data/fc/session/disk/{DISK_A}"
+    assert disk not in host.datasets                     # never made, even once
+    assert not any(c[:2] == ["zfs", "create"] and c[-1] == disk for c in host.calls)
+    assert life.records() == [] and life.leftovers(Slot(0)) == []
 
 
 def test_a_resume_reattaches_the_kept_session_disk(life, host):

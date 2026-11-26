@@ -287,10 +287,6 @@ class Lifecycle:
             for r in self.records():
                 if r["session_disk_id"] == session_disk_id:
                     raise HostError("session-disk-in-use", f"{session_disk_id} is attached to {r['session']}")
-            if resume and not self._exists(f"{DISK_ROOT}/{session_disk_id}"):
-                # A resume reattaches the kept disk; it never makes an empty
-                # one in its place (graph://c3bb7668-cbf; design §9 Q4, D13).
-                raise HostError("session-disk-lost", f"{session_disk_id} is not on this host")
             golden_ds = f"{GOLDEN_ROOT}/{golden}"
             if not self._exists(f"{golden_ds}@base"):
                 raise HostError("image-unavailable", f"{golden_ds}@base")
@@ -314,7 +310,7 @@ class Lifecycle:
             }
             self._write_state(rec)
             try:
-                self._create_disks(slot, rec, golden_ds)
+                self._create_disks(slot, rec, golden_ds, resume=resume)
                 self.fc.boot(slot.spec(rec))
             except Exception as e:
                 self._teardown(slot, rec)
@@ -346,7 +342,7 @@ class Lifecycle:
             out.append(drive)
         return out
 
-    def _create_disks(self, slot: Slot, rec, golden_ds):
+    def _create_disks(self, slot: Slot, rec, golden_ds, *, resume: bool = False):
         """Root clone, kept session disk, fresh scratch disk: zvols at 16K
         (ZFS 2.1.5 defaults to 8K) with primarycache=metadata (the guest caches
         its own data). Clones inherit volblocksize from the golden."""
@@ -359,6 +355,11 @@ class Lifecycle:
         z(["zfs", "create", "-o", "mountpoint=none", "-o", "canmount=off"] + mc + [f"{RUN_ROOT}/{slot.vmid}"])
         z(["zfs", "clone"] + mc + [f"{golden_ds}@base", rec["disks"]["root"]])
         if not self._exists(rec["disks"]["session"]):
+            if resume:
+                # A resume reattaches the kept disk; nothing makes an empty
+                # one in its place (graph://c3bb7668-cbf; design §9 Q4, D13).
+                raise HostError("session-disk-lost",
+                                f"{rec['session_disk_id']} is not on this host")
             z(["zfs", "create"] + zvol + ["-V", f"{rec['session_gib']}G", rec["disks"]["session"]])
         z(["zfs", "create"] + zvol + ["-V", f"{rec['scratch_gib']}G", rec["disks"]["scratch"]])
         for f in rec["folders"]:

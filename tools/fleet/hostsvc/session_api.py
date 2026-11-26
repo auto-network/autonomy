@@ -453,6 +453,13 @@ class SessionService:
         # on its kept disk.
         live = existing is not None and not existing.get("stopped")
         resumes = None
+        if refusal is None and grant.get("resume_of") is not None and existing is not None:
+            # The prior record is the caller's own, checked as every request
+            # to an existing session is (authorize: its stored grant, its
+            # creator's machine, persona and organization; §6.5).
+            _record, refused = self.authorize(name, caller)
+            if refused is not None:
+                refusal = refused.status_code, json.loads(refused.body)
         if refusal is None and grant.get("resume_of") is not None:
             if existing is None or not existing.get("stopped") \
                     or existing["grant"]["grant_id"] != grant["resume_of"] \

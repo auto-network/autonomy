@@ -1261,6 +1261,34 @@ def test_a_resume_that_is_not_the_sessions_own_stopped_record_is_refused(keys, s
     assert len(life.starts) == 1
 
 
+def test_another_dashboards_resume_of_a_stopped_session_is_refused(keys, svc):
+    """§6.5, a disk belongs to its session: a resume_of grant is checked
+    against the prior record as every request to a session is (authorize),
+    so another member's dashboard, with a grant of its own naming the same
+    grant id and disk, cannot resume it."""
+    service, life, app = svc
+    first = _stopped(keys, svc)
+    stopped = service.session(SESSION)
+    other_persona, other_keys = _chain("44" * 32, "55" * 32)
+    other = _grant(other_keys, resume_of=first["grant_id"])
+    launch = _launch(other, op="1f" * 16)
+    caller = _caller(pub=other_keys[0].public_hex, persona=other_persona.public_hex)
+
+    async def go():
+        content_type, pieces = microvm_launch.multipart(launch, BUNDLE)
+        reply = await remote_api.dispatch(app, {"method": "POST", "path": "/api/session/create",
+                                                "query": "", "headers": {"content-type": content_type}},
+                                          caller, pieces())
+        if isinstance(reply, dict):
+            return reply
+        messages = [m async for m in reply]
+        return json.loads(messages[0])["result"]["status"], json.loads(b"".join(messages[1:]))
+
+    status, body = asyncio.run(go())
+    assert status == 403 and body["refusal"] in (session_grant.GRANT_INVALID, session_api.NOT_OWNER)
+    assert len(life.starts) == 1 and service.session(SESSION) == stopped
+
+
 def test_a_resume_whose_disk_is_lost_is_refused_and_keeps_the_stopped_record(keys, svc):
     """§6.5: deleting a disk is the dashboard's act; a failed resume never
     takes the session's link to its kept disk away."""
