@@ -4439,7 +4439,25 @@ async def api_terminals(request):
             result.append({"id": name, "alive": True, **info})
     return JSONResponse(result)
 
-@remote_api.remote("fleet", "org", session_field="id", check_is_owner=True, runtime=True)
+async def _kill_on_host(request, host: str) -> JSONResponse:
+    """api_terminal_kill for a microvm session: the stop goes through its
+    host's kill route, and its answer is given in the container's shape,
+    202 ``{"status": "stopping", "id"}`` (auto-ldis5; coordinator: no host
+    contract change, the dashboard maps the reply at the forward). A refusal
+    is passed on as it came."""
+    name = request.path_params["id"]
+    status, data, record = await remote_api.call_json(
+        await remote_api.host_target(host, name), "POST", request.url.path, {})
+    if status is None:
+        return remote_api.refused_response(record)
+    if status == 200:
+        return JSONResponse({"status": "stopping", "id": name}, status_code=202)
+    return JSONResponse(data if data is not None else {"error": f"host answered {status}"},
+                        status_code=status)
+
+
+@remote_api.remote("fleet", "org", session_field="id", check_is_owner=True, runtime=True,
+                   runtime_forward=_kill_on_host)
 async def api_terminal_kill(request):
     """Stop a terminal session via the lifecycle worker.
 

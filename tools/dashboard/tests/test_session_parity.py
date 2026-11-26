@@ -174,9 +174,7 @@ ROWS = [
     Row("viewer: terminal", "GET", "/api/terminal/{s}/stream?rows=40&cols=120",
         runtime=True, stream=True),
     # It stops the session: next to last, before resume ends it anyway.
-    Row("card: close (kill)", "POST", "/api/terminal/{s}/kill", {}, runtime=True,
-        vm_gap="auto-e3wza (no bead yet): the host's kill answers 200 killed with the VM's "
-               "state; a container's answers 202 stopping"),
+    Row("card: close (kill)", "POST", "/api/terminal/{s}/kill", {}, runtime=True),
     # Last: it ends the session first. A launch cannot finish in a test, so
     # what is checked is that the session's own machine found it.
     Row("card / viewer: resume an ended session", "POST", "/api/session/{s}/resume", {},
