@@ -139,7 +139,7 @@ def test_a_close_out_leaves_an_organization_sharing_the_genesis_prefix_untouched
         zfs.datasets.update("/".join(image[:i]) for i in range(1, len(image) + 1))
     assert volumes.dataset(victim, "docs") != volumes.dataset(attacker, "docs")
     victims = {d for d in zfs.datasets if victim in d}
-    volumes.destroy_org(attacker)
+    assert volumes.destroy_org(attacker) == []
     assert not any(attacker in d for d in zfs.datasets)
     assert {d for d in zfs.datasets if victim in d} == victims and len(victims) == 6
 
@@ -157,3 +157,32 @@ def test_a_volume_named_by_the_genesis_prefix_is_renamed_at_its_first_ensure(tmp
     assert {f"data/fc/folders/{g}/docs", f"data/fc/folders/{g}/docs@m1e1e",
             f"data/fc/folders-img/{g}/docs/m1e1e"} <= zfs.datasets
     assert not any(d.startswith(f"data/fc/folders/{g[:12]}/") for d in zfs.datasets)
+
+
+def test_every_destroy_step_is_tried_and_the_failed_ones_returned(tmp_path):
+    """auto-od8ch (validator): a destroy that fails and a FolderDir root that
+    cannot be removed are both reported; the other steps still run."""
+    import shutil
+    import subprocess
+
+    from tools.fleet.hostsvc.folder_volumes import FolderVolumes
+
+    zfs = _Zfs()
+    g = "0d8c" * 4 + "ab" * 24
+    volumes = FolderVolumes(tmp_path, run=zfs)
+    volumes.ensure(g, "docs", 0)
+    image = volumes.image(g, "docs", "1e1e").split("/")
+    zfs.datasets.update("/".join(image[:i]) for i in range(1, len(image) + 1))
+
+    def run(cmd, check=True):
+        if cmd[:3] == ["zfs", "destroy", "-r"] and "folders-img" in cmd[-1]:
+            raise subprocess.CalledProcessError(1, cmd, "", "dataset is busy")
+        return zfs(cmd, check=check)
+
+    volumes.run = run
+    shutil.rmtree(tmp_path / g)                           # ensure made <root>/<genesis>/docs
+    (tmp_path / g).write_text("not a directory")          # rmtree refuses it
+    failed = volumes.destroy_org(g)
+    assert [(kind, target) for kind, target, _err in failed] == [
+        ("destroy", f"data/fc/folders-img/{g}"), ("rmtree", str(tmp_path / g))]
+    assert not any(d.startswith(f"data/fc/folders/{g}") for d in zfs.datasets)

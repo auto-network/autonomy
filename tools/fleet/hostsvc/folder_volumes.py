@@ -241,7 +241,8 @@ class FolderVolumes:
         """Destroy organization *genesis*'s folder content on this host
         (:func:`destroy_plan`): its volumes unmounted, its images, then its
         volumes and their snapshots, then its FolderDir roots' directory.
-        Returns the steps run."""
+        Every step is tried; returns those that failed, ``[(kind, target,
+        error)]`` (empty: nothing of it is left), for the caller to report."""
         pool = f"{POOL_ROOT}/{genesis}"
         volumes = _children(self.run(["zfs", "list", "-H", "-o", "name", "-d", "1", pool],
                                      check=False).stdout) if self._exists(pool) else []
@@ -259,11 +260,13 @@ class FolderVolumes:
                     self.run(["zfs", "destroy", "-r", target])
             except Exception as exc:
                 failed.append((kind, target, str(exc)))
-        if failed:
-            logger.warning("hostsvc: destroying the folder content of organization %s… left "
-                           "%d step(s) undone: %s", genesis[:12], len(failed), failed)
-        shutil.rmtree(self.root / genesis, ignore_errors=True)
-        return plan
+        try:
+            shutil.rmtree(self.root / genesis)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            failed.append(("rmtree", str(self.root / genesis), str(exc)))
+        return failed
 
     def collect(self, genesis: str, folder_id: str, current: str, attached: set) -> list[str]:
         """Destroy, per :func:`collect_plan`, what versions other than

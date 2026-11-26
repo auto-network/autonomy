@@ -298,10 +298,9 @@ class HostFleetRuntime:
         if self.folders is not None:
             await self.folders.drop_org(genesis)
         try:
-            await asyncio.to_thread(self.volumes.destroy_org, genesis)
-        except Exception:
-            logger.warning("hostsvc: destroying the folder volumes of organization %s… failed",
-                           genesis[:12], exc_info=True)
+            failed = list(await asyncio.to_thread(self.volumes.destroy_org, genesis) or [])
+        except Exception as exc:
+            failed = [("volumes", genesis, repr(exc))]
         transfer = fleet_transfer.transfer
         for name in transfer.registry.names():
             if (transfer.registry.attrs(name) or {}).get("org") == genesis:
@@ -309,7 +308,12 @@ class HostFleetRuntime:
         store = self.store_path(genesis)
         for path in (store, *(store.with_name(store.name + s) for s in ("-wal", "-shm", "-journal"))):
             path.unlink(missing_ok=True)
-        logger.warning("hostsvc: the folder content of organization %s… is destroyed", genesis[:12])
+        if failed:
+            logger.warning("hostsvc: destroying the folder content of organization %s… left "
+                           "%d step(s) undone: %s", genesis[:12], len(failed), failed)
+        else:
+            logger.warning("hostsvc: the folder content of organization %s… is destroyed",
+                           genesis[:12])
 
     # ---- folder volumes (§8.1.3, §8.1.4) ------------------------------------
     def kept(self) -> set[tuple[str, str]]:

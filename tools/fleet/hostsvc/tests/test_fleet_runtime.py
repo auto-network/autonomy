@@ -533,3 +533,21 @@ def test_destroying_an_organization_leaves_none_of_its_folder_content(host, tmp_
     assert steps == [("drop_org", genesis), ("destroy_org", genesis)]
     assert transfer.registry.names() == [seeded["c"]]
     assert not store.exists() and not store.with_name(store.name + "-wal").exists()
+
+
+def test_a_partly_failed_destroy_is_reported_not_called_destroyed(host, caplog):
+    """auto-od8ch (validator): 'destroyed' only when every step succeeded."""
+    import logging
+
+    fleet, _serving, genesis = host
+
+    class Volumes:
+        def destroy_org(self, org):
+            return [("destroy", f"data/fc/folders-img/{org}", "dataset is busy")]
+
+    fleet.folders, fleet.volumes = None, Volumes()
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(fleet.destroy_org(genesis))
+    text = caplog.text
+    assert "1 step(s) undone" in text and "dataset is busy" in text
+    assert "is destroyed" not in text
