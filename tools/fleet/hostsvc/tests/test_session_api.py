@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import time
 
 import pytest
@@ -1345,12 +1346,12 @@ def test_revoking_a_grant_stops_its_vm_keeps_its_disk_and_marks_it_revoked(keys,
                          json_body={"grant_ids": [grant["grant_id"]], "reason": "member left"})
     assert status == 200
     assert body == {"revoked": [{"grant_id": grant["grant_id"], "session": SESSION,
-                                 "vm_state": "STOPPED", "status": 200}]}
+                                 "vm_state": "STOPPED", "status": 200}], "not_revoked": []}
     assert life.stops == [SESSION]                              # the other keeps running
     vm = _call(app, "GET", f"/api/session/{SESSION}/vm")[1]
     assert (vm["vm_state"], vm["reason"]) == ("STOPPED", session_api.GRANT_REVOKED)
-    assert service.is_revoked(grant["grant_id"])
-    assert not service.is_revoked(other["grant_id"])
+    assert service.is_revoked(grant)
+    assert not service.is_revoked(other)
     assert _call(app, "GET", f"/api/session/{other['session']}/vm")[1]["vm_state"] != "STOPPED"
 
 
@@ -1366,13 +1367,24 @@ def test_revoking_by_persona_stops_every_session_of_that_persona_this_dashboard_
 
 
 def test_a_dashboard_revokes_only_the_grants_it_issued(keys, svc):
+    """§10.2: a dashboard revokes its own grants. Another dashboard's grant,
+    and a grant id of no session here, are not revoked, persisted or stopped:
+    the reply lists them not_revoked."""
     service, life, app = svc
     grant = _grant(keys)
     assert _create(app, _launch(grant))[0] == 202
+    unknown = "0" * 8 + "-0000-4000-8000-" + "0" * 12
     status, body = _call(app, "POST", "/api/host/grants/revoke", caller="c0" * 32,
-                         json_body={"grant_ids": [grant["grant_id"]], "reason": "x"})
-    assert (status, body) == (200, {"revoked": []})
-    assert life.stops == [] and not service.is_revoked(grant["grant_id"])
+                         json_body={"grant_ids": [grant["grant_id"], unknown], "reason": "x"})
+    assert (status, body) == (200, {"revoked": [],
+                                    "not_revoked": sorted([grant["grant_id"], unknown])})
+    assert life.stops == [] and not service.is_revoked(grant)
+    status, body = _call(app, "POST", "/api/host/grants/revoke",
+                         json_body={"grant_ids": [unknown], "reason": "x"})
+    assert (status, body) == (200, {"revoked": [], "not_revoked": [unknown]})
+    path = service._revoked_path()
+    held = json.load(open(path)) if os.path.exists(path) else {}
+    assert unknown not in held and grant["grant_id"] not in held
 
 
 def test_a_revoke_names_grant_ids_or_a_persona_and_a_reason(keys, svc):
@@ -1388,7 +1400,7 @@ def test_a_revoke_names_grant_ids_or_a_persona_and_a_reason(keys, svc):
 def test_a_revoked_grant_never_starts_a_vm_again_even_after_a_restart(keys, svc, tmp_path):
     """The revoked grants are this host's own state, kept across a restart of
     the service (graph://11b8d0f1-4b0 §10.2, plan E7: Class 0, never synced):
-    a create naming one is refused 403 grant-revoked."""
+    a create naming one of them is refused 403 grant-revoked."""
     service, life, app = svc
     grant = _grant(keys)
     assert _create(app, _launch(grant))[0] == 202
@@ -1399,9 +1411,4 @@ def test_a_revoked_grant_never_starts_a_vm_again_even_after_a_restart(keys, svc,
                                            capacity=capacity_for(tmp_path / "again"))
     app2 = session_api.make_app(restarted)
     status, body = _create(app2, _launch(grant, op="2d" * 16))
-    assert (status, body["refusal"]) == (403, session_api.GRANT_REVOKED)
-    unused = _grant(keys, session="auto-0101-000003")            # revoked before any use
-    assert _call(app2, "POST", "/api/host/grants/revoke",
-                 json_body={"grant_ids": [unused["grant_id"]], "reason": "x"})[0] == 200
-    status, body = _create(app2, _launch(unused, op="3c" * 16))
     assert (status, body["refusal"]) == (403, session_api.GRANT_REVOKED)

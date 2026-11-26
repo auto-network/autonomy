@@ -95,7 +95,7 @@ RECORD_UNREADABLE = "session-record-unreadable"
 GRANT_REVOKED = "grant-revoked"
 REVOKE_MALFORMED = "revoke-malformed"
 #: This host's revoked grants, {grant_id: {reason, at}}, in its state directory.
-REVOKED_FILE = "revoked-grants.json"
+REVOKED_FILE = "revoked-grants.json"     # {grant_id: {reason, at, issuer}}
 #: auto-q3p11: a repeat (launch.repeat, no bundle) for an operation this host
 #: never had; a second full create of an operation whose upload is still
 #: arriving; a create whose session was stopped while its bundle arrived.
@@ -136,6 +136,11 @@ def golden_for_image(image: str) -> str | None:
     reference that names none."""
     name = (image or "").rsplit("/", 1)[-1].split(":", 1)[0].split("@", 1)[0]
     return name or None
+
+
+def _issuer(grant: dict) -> dict:
+    """Who issued *grant*: its dashboard, persona and organization."""
+    return {k: grant.get(k) for k in ("dashboard_machine_pub", "persona_pub", "org")}
 
 
 def _refuse(code: str, status: int, detail: str = "") -> JSONResponse:
@@ -409,7 +414,7 @@ class SessionService:
             # auto-9dgsv), never the grant (auto-1r48d).
             logger.warning("hostsvc create refused: %s: %s", exc.code, exc.detail)
             return 403, {"refusal": exc.code, "error": exc.detail}
-        if self.is_revoked(grant["grant_id"]):
+        if self.is_revoked(grant):
             return 403, {"refusal": GRANT_REVOKED, "error": "this grant was revoked on this host"}
         try:
             # The caller's own grant (auto-yhsbs.6, Q9, T7). The caller's
@@ -671,13 +676,15 @@ class SessionService:
 
     def revoke(self, caller, *, grant_ids=None, persona_pub=None, reason: str,
                guests=None) -> tuple[int, dict]:
-        """``POST /api/host/grants/revoke`` (§10.2, §6.5): *grant_ids*, or the
-        grants of the caller's own sessions that name *persona_pub*, join this
-        host's revoked grants (host-local, never synced, kept across restarts;
-        create and the relay check them on every call); then the caller's own
-        sessions under them are stopped with reason ``grant-revoked``, keeping
-        their session disks (:meth:`kill`). A dashboard stops only sessions
-        it created (:meth:`authorize`)."""
+        """``POST /api/host/grants/revoke`` (§10.2, §6.5): a dashboard revokes
+        its own grants. The grants of the caller's sessions here
+        (:meth:`authorize`: its machine, persona and organization) that are
+        one of *grant_ids*, or name *persona_pub*, join this host's revoked
+        grants, bound to their issuer (host-local, never synced, kept across
+        restarts; create and the relay check them on every call). Then those
+        sessions are stopped with reason ``grant-revoked``, keeping their
+        session disks (:meth:`kill`). Named grants that are no session of
+        the caller's here are listed ``not_revoked``."""
         if (grant_ids is None) == (persona_pub is None) or not isinstance(reason, str) \
                 or (grant_ids is not None and not (
                     isinstance(grant_ids, list) and all(isinstance(g, str) for g in grant_ids))) \
@@ -686,44 +693,45 @@ class SessionService:
                          "error": "one of grant_ids (a list of strings) or persona_pub "
                                   "(a string), and a reason (a string)"}
         wanted = set(grant_ids or ())
-        matched, others = [], set()
+        matched = []
         for name in self.sessions():
-            held = self.session(name) or {}
-            if held.get("caller") != getattr(caller, "machine_pub", None) and held.get("grant"):
-                others.add(held["grant"].get("grant_id"))      # another dashboard's session
             record, refused = self.authorize(name, caller)
             if refused is not None:
-                continue
+                continue                   # not this caller's (machine, persona, org)
             grant = record["grant"]
             if grant["grant_id"] in wanted or grant["persona_pub"] == persona_pub:
-                matched.append((name, grant["grant_id"]))
-        # Revoked before any VM is stopped, so the relay refuses at once, and
-        # for good: a create naming a revoked grant is refused too. A grant of
-        # another dashboard's session here is never this caller's to revoke.
-        self._revoke_grants((wanted - others) | {gid for _name, gid in matched}, reason)
+                matched.append((name, grant))
+        # Only grants of sessions this caller may act on are revoked, each
+        # bound to its issuer; recorded before any VM is stopped, so the relay
+        # refuses at once, and for good: create refuses them too.
+        self._revoke_grants([grant for _name, grant in matched], reason)
         revoked = []
-        for name, grant_id in matched:
+        for name, grant in matched:
+            grant_id = grant["grant_id"]
             status, answer = self.kill(name, reason=GRANT_REVOKED, guests=guests)
             revoked.append({"grant_id": grant_id, "session": name,
                             "vm_state": answer.get("vm_state"), "status": status})
-        return 200, {"revoked": revoked}
+        # Named grants that are no session of this caller's here: not revoked.
+        not_revoked = sorted(wanted - {grant["grant_id"] for _name, grant in matched})
+        return 200, {"revoked": revoked, "not_revoked": not_revoked}
 
     def _revoked_path(self) -> str:
         return os.path.join(self.state_dir, REVOKED_FILE)
 
-    def is_revoked(self, grant_id: str) -> bool:
-        """Whether *grant_id* was revoked on this host (create and the relay
-        check it on every call)."""
+    def is_revoked(self, grant: dict) -> bool:
+        """Whether *grant* was revoked on this host by its own issuer (create
+        and the relay check it on every call)."""
         try:
             with open(self._revoked_path()) as fh:
-                return grant_id in json.load(fh)
+                held = json.load(fh).get(grant.get("grant_id"))
         except FileNotFoundError:
             return False
+        return held is not None and held["issuer"] == _issuer(grant)
 
-    def _revoke_grants(self, grant_ids: set, reason: str) -> None:
-        """Add *grant_ids* to this host's revoked grants: a file in its state
-        directory (host-local, never synced), written whole and renamed into
-        place, so it survives a restart of the service."""
+    def _revoke_grants(self, grants: list, reason: str) -> None:
+        """Add *grants* to this host's revoked grants, each bound to its
+        issuer: a file in its state directory (host-local, never synced),
+        written whole and renamed into place, so it survives a restart."""
         with self._lock:
             path = self._revoked_path()
             try:
@@ -732,8 +740,9 @@ class SessionService:
             except FileNotFoundError:
                 held = {}
             at = self.clock()
-            for grant_id in grant_ids:
-                held.setdefault(grant_id, {"reason": reason, "at": at})
+            for grant in grants:
+                held.setdefault(grant["grant_id"], {"reason": reason, "at": at,
+                                                    "issuer": _issuer(grant)})
             os.makedirs(self.state_dir, exist_ok=True)
             tmp = f"{path}.{os.getpid()}.tmp"
             with open(tmp, "w") as fh:

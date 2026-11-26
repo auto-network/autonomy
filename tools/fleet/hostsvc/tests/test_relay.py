@@ -264,7 +264,7 @@ def test_a_revoked_grants_relayed_calls_are_refused(stack, keys):
         while not (service.session(SESSION) or {}).get("failed"):
             assert time.time() < deadline
             time.sleep(0.05)
-        service._revoke_grants({service.session(SESSION)["grant"]["grant_id"]}, "x")
+        service._revoke_grants([service.session(SESSION)["grant"]], "x")
         return _from_vm(port, "GET", "/api/whoami")
 
     status, body, _ = _run(stack, keys, steps)
