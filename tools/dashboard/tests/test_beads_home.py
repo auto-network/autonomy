@@ -349,10 +349,16 @@ def test_a_vm_sessions_bd_runs_where_the_tracker_is_as_a_containers_does(sim, mo
     session's call is (test_bd_runs_where_the_tracker_is_as_the_caller)."""
     _place(monkeypatch, SJC_PUB)
     ran = _bd_recorder(monkeypatch)
-    status, out, crossed = _relayed_bd(sim, {"args": ["show", "auto-1"]})
+    status, out, crossed = _relayed_bd(sim, {"args": ["comment", "auto-1", "--stdin"],
+                                             "stdin": "from the VM\n"})
     assert status == 200 and out["rc"] == 0, out
     assert [c[3] for c in crossed] == ["/api/beads/bd"], "ran on the tracker's machine"
-    assert ran[0][0] == ["bd", "show", "auto-1"]
+    # The actor a token-bearing container session here gets on that path: the
+    # forwarding machine's key (cross-machine attribution is auto-95b6j).
+    from tools.dashboard.tests.remote_loopback import CALLER_MACHINE
+
+    assert ran[0] == (["bd", "--actor", f"session:{CALLER_MACHINE}", "comment", "auto-1", "--stdin"],
+                      "from the VM\n")
 
 
 def test_the_bd_shim_in_a_vm_session_reaches_the_relay_with_its_stdin(tmp_path):
