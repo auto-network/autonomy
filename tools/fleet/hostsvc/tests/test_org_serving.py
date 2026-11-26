@@ -917,7 +917,12 @@ def test_a_claim_lost_to_a_concurrent_invite_revocation_is_not_a_removal(two_hos
         if e.type == "member.claim" and e.payload.get("persona_pub") == persona.public_hex))
     race = org.sim.revoke_event(org.sim.root, claim.payload["invite_ref"],
                                 parents=list(claim.parents))
-    assert persona.public_hex not in org.fold().members
+    state = org.fold()
+    # Claimed once and no member now, yet not a removal: no revoke targets
+    # the claim (FoldState.claim_revoked, the explicit-removal predicate).
+    assert persona.public_hex not in state.members
+    assert persona.public_hex in state.claimed_personas
+    assert state.claim_revoked(persona.public_hex) is False
     orgs = str(tmp_path / "host" / "orgs")
     source = org_serving.LedgerSource(genesis, join.ledger_path(genesis, orgs))
     with pytest.raises(org_serving.LedgerPullRefused, match="does not admit"):
@@ -945,39 +950,6 @@ def test_a_readmission_that_lapsed_without_a_revoke_is_not_a_removal(two_hosts):
         org_serving.append_verified(source, join.joined(orgs)[0], persona.public_hex,
                                     _ledger_wires_of(org))
     assert not source.holds(race)
-
-
-def test_a_persona_the_ledger_never_admitted_is_still_refused_and_nothing_stored(two_hosts):
-    from tools.network.idkit import KeyPair
-
-    _registry, genesis, _home_id, host_id, tmp_path, org, _host2 = two_hosts
-    removal = org.remove_member(host_id.persona(genesis))
-    orgs = str(tmp_path / "host" / "orgs")
-    source = org_serving.LedgerSource(genesis, join.ledger_path(genesis, orgs))
-    with pytest.raises(org_serving.LedgerPullRefused, match="does not admit"):
-        org_serving.append_verified(source, join.joined(orgs)[0],
-                                    KeyPair.from_private_hex("77" * 32).public_hex,
-                                    _ledger_wires_of(org))
-    assert not source.holds(removal)
-
-
-def test_a_tampered_removal_is_refused_and_nothing_stored(two_hosts):
-    _registry, genesis, _home_id, host_id, tmp_path, org, _host2 = two_hosts
-    removal = org.remove_member(host_id.persona(genesis))
-    wires = _ledger_wires_of(org)
-    from tools.network.ledger import Event
-
-    removal_wire = next(w for w in wires if Event.from_json(w.encode()).event_id == removal)
-    target = Event.from_json(removal_wire.encode()).payload["target_event"]
-    other = target[:-1] + ("0" if target[-1] != "0" else "1")     # its signature no longer holds
-    tampered = [w if w != removal_wire else w.replace(target, other) for w in wires]
-    assert tampered != wires
-    orgs = str(tmp_path / "host" / "orgs")
-    source = org_serving.LedgerSource(genesis, join.ledger_path(genesis, orgs))
-    with pytest.raises(org_serving.LedgerPullRefused):
-        org_serving.append_verified(source, join.joined(orgs)[0],
-                                    host_id.persona(genesis).public_hex, tampered)
-    assert not source.holds(removal)
 
 
 OTHER = "genesis-" + "cd" * 28

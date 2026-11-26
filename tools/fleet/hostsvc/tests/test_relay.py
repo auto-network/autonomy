@@ -526,7 +526,7 @@ def test_a_failed_stop_keeps_the_relay_of_a_vm_that_may_still_run(keys, tmp_path
 
     class Relay:
         def __init__(self):
-            self.opened, self.closed = [], []
+            self.opened, self.closed, self.closed_soon = [], [], []
 
         async def open(self, name):
             self.opened.append(name)
@@ -535,7 +535,7 @@ def test_a_failed_stop_keeps_the_relay_of_a_vm_that_may_still_run(keys, tmp_path
             self.closed.append(name)
 
         def close_soon(self, name):          # the stop path's (relay.Relay's), from a thread
-            self.closed.append(name)
+            self.closed_soon.append(name)
 
     life = FakeLife()
     service = session_api.SessionService(life, host_machine_pub=HOST, state_dir=str(tmp_path),
@@ -546,10 +546,13 @@ def test_a_failed_stop_keeps_the_relay_of_a_vm_that_may_still_run(keys, tmp_path
     real = life.stop
     life.stop = lambda s: (_ for _ in ()).throw(HostError("stop-incomplete", "unit active"))
     status, body = _call(app, "POST", f"/api/terminal/{SESSION}/kill")
-    assert (status, body["refusal"]) == (500, "stop-incomplete") and relay.closed == []
+    assert (status, body["refusal"]) == (500, "stop-incomplete")
+    assert relay.closed == relay.closed_soon == []
     life.stop = real
     assert _call(app, "POST", f"/api/terminal/{SESSION}/kill")[0] == 200
-    assert relay.closed == [SESSION]
+    # The host's one stop (session_api.stop_session) closes the relay from
+    # its worker thread: close_soon, on the relay's own loop.
+    assert relay.closed_soon == [SESSION] and relay.closed == []
 
 
 def test_a_guest_cannot_grow_the_hosts_event_table_with_invented_names():
