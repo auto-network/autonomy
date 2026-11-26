@@ -158,7 +158,15 @@ def start_run(key: str, org: str, *, launch: Callable[[dict, str, str], str | No
     holder = holder_for(workspace, name, started_at)
     run_key = f"{key}:{started_at}"
     row = {"definition": key, "holder": holder, "state": "running", "notes": []}
-    _write_run(org, run_key, row)
+    from tools.graph import settings_ops
+    try:
+        # A second start in the same second would share the run key and the
+        # holder, and overwrite a run that is still going: refused, nothing
+        # written.
+        settings_ops.upsert_by_key(JOB_RUN_SET_ID, JOB_RUN_REVISION, run_key, row, org=org,
+                                   if_absent=True)
+    except settings_ops.SettingExists:
+        raise JobRefused(f"run {run_key} already exists; start it again in a second") from None
 
     def finish(exit_code: int, note: str | None = None) -> None:
         with _RUN_LOCK:

@@ -10697,6 +10697,9 @@ def _launch_job(definition: dict, holder: str, org: str) -> str | None:
         credential_group=getattr(proj, "audience", None),
         github_repos=fetch_origin_repos(getattr(proj, "repos", ()),
                                         getattr(proj, "graph_project", None)),
+        github_alias_hosts=tuple({
+            r.host for r in getattr(proj, "repos", ())
+            if github_host(r.host or "") and r.host.lower() != "github.com"}),
         command=list(definition["argv"]),
     )
 

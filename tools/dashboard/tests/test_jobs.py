@@ -186,3 +186,43 @@ def test_notes_appended_during_a_run_are_kept_when_it_ends(org):
     assert (run["state"], run["container"]) == ("succeeded", "cid-3")
     assert jobs.run_for_holder("job-nobody", ORG) is None
     assert jobs.append_note("job-nobody", "x", ORG) is False
+
+
+def test_a_second_start_in_the_same_second_is_refused_and_writes_nothing(org):
+    """Two starts of one definition in one UTC second share the run key and
+    holder: the second is refused, and the first run's row is untouched."""
+    _sign_definition(org)
+    jobs.start_run(KEY, ORG, launch=lambda *a: "cid-1", wait=lambda h: 0,
+                   now=lambda: NOW, background=False)
+    before = _runs()
+    with pytest.raises(jobs.JobRefused, match="already exists"):
+        jobs.start_run(KEY, ORG, launch=lambda *a: pytest.fail("launched"),
+                       wait=lambda h: pytest.fail("waited"), now=lambda: NOW, background=False)
+    assert _runs() == before
+
+
+def test_a_jobs_launch_passes_the_workspaces_github_alias_hosts(monkeypatch, tmp_path):
+    """The job's container gets what a session of its workspace gets: the
+    github-* ssh alias hosts reach github_redirect_env as for a session."""
+    from types import SimpleNamespace
+
+    from tools.dashboard import server
+
+    repos = (SimpleNamespace(host="github.com", url="git@github.com:o/a.git"),
+             SimpleNamespace(host="github-acme", url="git@github-acme:o/b.git"),
+             SimpleNamespace(host="gitlab.example", url="git@gitlab.example:o/c.git"))
+    proj = SimpleNamespace(
+        id="widgets-ng", graph_project=ORG, env={}, env_from_host=(), image="img",
+        harness="claude", needs_nested_docker=False, session_runtime=None, working_dir=None,
+        network_host=True, capabilities=(), vault_links=(), audience=None, repos=repos)
+    monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda w, org=None: proj)
+    monkeypatch.setattr(server.workspace_settings, "materialize_startup_script",
+                        lambda p, run_dir: None)
+    monkeypatch.setattr(server, "prepare_session_mounts", lambda *a, **k: {})
+    monkeypatch.setattr(server, "_session_machine_context", lambda name: None)
+    monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
+    launched = {}
+    monkeypatch.setattr(server, "launch_session", lambda **kw: launched.update(kw) or "cid")
+    assert server._launch_job(DEFINITION, "job-x", ORG) == "cid"
+    assert launched["github_alias_hosts"] == ("github-acme",)
+    assert launched["command"] == DEFINITION["argv"] and launched["name"] == "job-x"
