@@ -675,10 +675,33 @@ def test_an_unreachable_host_leaves_only_its_sessions_unresolved(monitor, tmp_pa
         snap = monitor.snapshot()
         assert set(snap["sessions"]) == {"auto-c", "auto-a"}
         assert snap["health"]["unresolved"] == ["auto-b"]
-    # A host that answers without the session leaves it unresolved too.
-    hosts.replies[HOST_B] = {"sampled_at": 9.0, "vms": {}}
-    _run_tick(monitor, rows, 9.0)
-    assert "auto-b" not in monitor.snapshot()["sessions"]
+
+
+def test_a_reply_that_breaks_the_routes_contract_leaves_its_sessions_unresolved_and_is_logged(
+        monitor, hosts, caplog):
+    """A bad host reply is handled as an unreachable host (S3): its sessions
+    unresolved, the others unaffected, and the failure logged at warning,
+    not hidden."""
+    import logging
+
+    rows = [_vm_row("auto-a", HOST_A), _vm_row("auto-b", HOST_B)]
+    hosts.replies[HOST_A] = {"sampled_at": 1.0, "vms": {"auto-a": _vm_entry(0)}}
+    hosts.replies[HOST_B] = {"sampled_at": 1.0, "vms": {"auto-b": {"cpu_ns": 1}}}
+    with caplog.at_level(logging.WARNING, logger="tools.dashboard.resource_monitor"):
+        _run_tick(monitor, rows, 1.0)
+    assert set(monitor.snapshot()["sessions"]) == {"auto-a"}
+    assert "broke its contract" in caplog.text and HOST_B[:12] in caplog.text
+
+
+def test_a_microvm_session_without_a_host_is_unresolved_not_measured_here(
+        monitor, hosts, monkeypatch):
+    """A microvm placement naming no host is not resolved as a local
+    container or pane (no docker inspect), and no host is called."""
+    monkeypatch.setattr("tools.dashboard.resource_monitor.subprocess.run",
+                        lambda *a, **k: pytest.fail("measured as a local session"))
+    rows = [_vm_row("auto-v", None)]
+    _run_tick(monitor, rows, 1.0)
+    assert hosts.calls == [] and "auto-v" not in monitor.snapshot()["sessions"]
 
 
 def test_refresh_of_a_vm_session_asks_its_host(monitor, hosts, monkeypatch):

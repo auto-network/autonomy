@@ -170,7 +170,10 @@ ROWS = [
         "/api/resources?history=1&{m}"),
     Row("card: refresh disk usage", "POST", "/api/resources/{s}/refresh", {},
         runtime=True,
-        vm_gap="auto-sm3y9: the host serves no resources refresh for a VM session"),
+        vm_here="graph://34c55915-196 §5 Refresh (auto-bspiu): a VM session's refresh asks its host's /api/machine/resources from here",
+        # The numbers measure the session's own storage: a VM's are its
+        # three zvols, as the host reports them (§5 Disk).
+        vm_location=("container_fs", "nested_docker", "run_dir", "jsonl", "total")),
     Row("card: restart", "POST", "/api/session/{s}/restart", {},
         runtime=True,
         vm_gap="auto-0f369: the VM restart answers without the container's attempt count",

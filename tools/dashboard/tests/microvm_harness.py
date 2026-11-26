@@ -137,6 +137,18 @@ def guest_life(base: Path, connector, extra_env: dict | None = None, namespace: 
         def __init__(self):
             super().__init__()
             self.guests: dict[str, GuestVM] = {}
+            # What /api/machine/resources reads of a VM (auto-bspiu): its
+            # cgroup's cpu.stat under cgroup_parent, and `zfs used` of its
+            # three disks through run(), as the host's own route test has
+            # them (test_session_api.ResLife).
+            self.cgroup_parent = str(base / "cgroup")
+
+        def run(self, argv, check=True):
+            import subprocess
+
+            assert argv[:6] == ["zfs", "get", "-Hp", "-o", "name,value", "used"], argv
+            return subprocess.CompletedProcess(
+                argv, 0, "".join(f"{ds}\t{1 << 20}\n" for ds in argv[6:]), "")
 
         def guest(self, session: str) -> GuestVM:
             return self.guests.setdefault(session, GuestVM(base / session))
@@ -144,6 +156,13 @@ def guest_life(base: Path, connector, extra_env: dict | None = None, namespace: 
         def start(self, **kw):
             rec = super().start(**kw)
             if not rec.get("already_running"):
+                vmid = rec["vmid"]
+                rec["disks"] = {"root": f"data/fc/session/run/{vmid}/root",
+                                "session": f"data/fc/session/disk/{kw['session']}",
+                                "scratch": f"data/fc/session/run/{vmid}/scratch"}
+                cgroup = Path(self.cgroup_parent) / vmid
+                cgroup.mkdir(parents=True, exist_ok=True)
+                (cgroup / "cpu.stat").write_text("usage_usec 1000000\n")
                 vm = self.guest(kw["session"])
                 vm.boot(extra_env, namespace)
                 connector.dirs[kw["session"]] = str(vm.vsock)

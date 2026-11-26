@@ -248,11 +248,13 @@ def _parse_docker_size(text: str) -> int | None:
 
 def _vm_key(row: dict) -> tuple[str, str | None] | None:
     """``(host machine_pub, organization)`` of a microvm session: the host
-    call that measures it. None for any other session."""
-    if row.get("backend") != "microvm" or not row.get("host_machine_pub"):
+    call that measures it (host None when its placement names none: no call,
+    so it is unresolved, never measured as a local session). None for any
+    other session."""
+    if row.get("backend") != "microvm":
         return None
     from tools.dashboard.session_presence import session_org
-    return row["host_machine_pub"], session_org(row)
+    return row.get("host_machine_pub") or None, session_org(row)
 
 
 def _run_dir_for(row: dict) -> Path | None:
@@ -648,7 +650,7 @@ class ResourceMonitor:
         key = _vm_key(row)
         if key is not None:
             # A VM session's disk is its host's to measure: ask it now.
-            reply = await self._call_host(key[0], tmux_name)
+            reply = await self._call_host(key[0], tmux_name) if key[0] else None
             self._sample_vm(tmux_name, state, reply, time.time())
             return state.disk if state.kind == "vm" else None
         return await asyncio.to_thread(
@@ -668,8 +670,8 @@ class ResourceMonitor:
             if key is not None and row.get("startup_state") not in _BOOTING_STATES:
                 names.setdefault(key, row["tmux_name"])
         replies = await asyncio.gather(
-            *(self._call_host(key[0], name) for key, name in names.items()))
-        return dict(zip(names, replies))
+            *(self._call_host(key[0], name) for key, name in names.items() if key[0]))
+        return dict(zip([key for key in names if key[0]], replies))
 
     async def _call_host(self, host: str, session: str) -> dict | None:
         """The host's reply, or None when it failed or did not answer within
@@ -681,37 +683,45 @@ class ResourceMonitor:
             return await remote_api.call_json(target, "GET", _VM_RESOURCES_PATH,
                                               timeout=_VM_CALL_TIMEOUT_S)
         try:
-            status, data, _record = await asyncio.wait_for(ask(), _VM_CALL_TIMEOUT_S)
-        except Exception:
-            logger.debug("resource_monitor: %s on %s failed", _VM_RESOURCES_PATH,
-                         host[:12], exc_info=True)
+            status, data, record = await asyncio.wait_for(ask(), _VM_CALL_TIMEOUT_S)
+        except (asyncio.TimeoutError, OSError) as exc:
+            logger.debug("resource_monitor: %s on %s failed: %s", _VM_RESOURCES_PATH,
+                         host[:12], exc)
             return None
-        if status != 200 or not isinstance(data, dict) \
-                or not isinstance(data.get("vms"), dict):
+        if status != 200:
+            logger.warning("resource_monitor: %s on %s answered %s", _VM_RESOURCES_PATH,
+                           host[:12], status if status is not None else record.get("refusal"))
             return None
-        return data
+        try:
+            return {"sampled_at": float(data["sampled_at"]),
+                    "vms": {name: {"cpu_ns": int(vm["cpu_ns"]),
+                                   "mem_bytes": None if vm["mem_bytes"] is None
+                                   else int(vm["mem_bytes"]),
+                                   "disk": vm["disk"], "disk_sampled_at": vm["disk_sampled_at"]}
+                            for name, vm in data["vms"].items()}}
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            # Not the route's contract (session_api: /api/machine/resources):
+            # its sessions stay unresolved, as for an unreachable host (S3),
+            # and the failure is logged where it can be seen.
+            logger.warning("resource_monitor: %s on %s broke its contract: %r",
+                           _VM_RESOURCES_PATH, host[:12], exc)
+            return None
 
     def _sample_vm(self, name: str, state: _SessionState,
                    reply: dict | None, now: float) -> None:
         """Fill a VM session's row from its host's reply; without one (the
         call failed, or the host does not list it) it is unresolved, as a
         container whose cgroup cannot be read."""
-        vm = (reply or {}).get("vms", {}).get(name) if reply else None
-        try:
-            cpu_ns = int(vm["cpu_ns"])
-            mem = vm.get("mem_bytes")
-            mem = int(mem) if mem is not None else None
-            at = float(reply.get("sampled_at") or now)
-        except (TypeError, KeyError, ValueError):
+        vm = reply["vms"].get(name) if reply is not None else None
+        if vm is None:
             state.kind = "unresolved"
             return
         state.kind, state.backend = "vm", "microvm"
-        if isinstance(vm.get("disk"), dict):
-            state.disk = vm["disk"]
-            state.disk_sampled_at = float(vm.get("disk_sampled_at") or 0)
+        state.disk, state.disk_sampled_at = vm["disk"], vm["disk_sampled_at"]
+        at = reply["sampled_at"]
         if state.last_cpu_at and at <= state.last_cpu_at:
             return                      # the host has not sampled again
-        self._apply_sample(state, cpu_ns, mem, at)
+        self._apply_sample(state, vm["cpu_ns"], vm["mem_bytes"], at)
 
     def _resolve(self, name: str, state: _SessionState) -> None:
         """Bind a session to its measurement backend. One-time subprocess."""

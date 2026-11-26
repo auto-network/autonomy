@@ -4804,16 +4804,28 @@ async def api_resources(request):
     return JSONResponse(resource_monitor.snapshot(include_history=include_history))
 
 
-@remote_api.remote("fleet", session_field="tmux_name")
+async def _vm_resources_refresh(request, host):
+    """The refresh route's runtime forward for a microvm session
+    (graph://34c55915-196 §5 "Refresh"): an immediate call to its host's
+    ``/api/machine/resources`` from here, where its record is, instead of
+    forwarding to a route the host does not serve."""
+    tmux_name = request.path_params["tmux_name"]
+    disk = await resource_monitor.refresh_disk(tmux_name)
+    if disk is None:
+        return JSONResponse(
+            {"error": f"no live session: {tmux_name}"}, status_code=404)
+    return JSONResponse({"tmux_name": tmux_name, "disk": disk})
+
+
+@remote_api.remote("fleet", session_field="tmux_name", runtime=True,
+                   runtime_forward=_vm_resources_refresh)
 async def api_resources_refresh(request):
     """POST /api/resources/{tmux_name}/refresh — force a full disk re-measure.
 
     Backs the UI refresh affordance under the disk stat: bypasses the
     cadence clocks and the idle skip, so the baseline cadence can stay slow.
-    Returns the fresh merged disk dict. Runs where the session's record is:
-    for a microvm session the collector asks its host's
-    ``/api/machine/resources`` at once (graph://34c55915-196 §5), rather than
-    forwarding to a route the host does not serve.
+    Returns the fresh merged disk dict. Runs where the session runs, as
+    before; a microvm session's is :func:`_vm_resources_refresh`.
     """
     tmux_name = request.path_params["tmux_name"]
     disk = await resource_monitor.refresh_disk(tmux_name)
