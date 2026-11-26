@@ -554,4 +554,4 @@ def test_a_vm_sessions_machine_context_is_the_launching_dashboards(monkeypatch):
     assert where == {"machine": "Home", "machine_pub": "b0" * 32, "home_machine": "Home",
                      "home_machine_pub": "b0" * 32, "launched_by": "local", "remote": False,
                      "placement": "a Firecracker microVM on the host Rack-7"}
-    assert microvm_launch._where("c9" * 32, "autonomy")["placement"].endswith("c9" * 6)
+    assert "placement" not in microvm_launch._where("c9" * 32, "autonomy")   # no label, no line

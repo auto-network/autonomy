@@ -10494,10 +10494,9 @@ def _session_machine_context(tmux_name: str) -> dict | None:
         # The machine context of a microVM session is the dashboard that
         # launched it (operator, 2026-11-24; auto-2otuh, reversing auto-q6upb's
         # host here): its host only as one line of information.
-        located = _vm_location(row)
-        host = located.get("host_label") or located.get("host")
-        if host:
-            where["placement"] = vm_placement(host)
+        label = _vm_location(row).get("host_label")
+        if label:
+            where["placement"] = vm_placement(label)
     return where
 
 

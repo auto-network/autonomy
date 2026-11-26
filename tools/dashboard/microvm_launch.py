@@ -76,30 +76,33 @@ def _where(host_machine_pub: str, org: str | None = None) -> dict:
     shape): this dashboard's machine, which launched it (operator,
     2026-11-24: "The machine context of a micro VM is the home dashboard";
     auto-2otuh), and the host, by the label organization *org* gave it,
-    only as one line of information."""
+    only as one line of information (none for a host without a label)."""
     from tools.dashboard import fleet_machines, server, session_presence
 
     local = session_presence.local_machine()
     pub = local.machine_pub if local else ""
     label = fleet_machines.label_for(pub) if pub else ""
-    return {
+    where = {
         "machine": label,
         "machine_pub": pub,
         "home_machine": label,
         "home_machine_pub": pub,
         "launched_by": "local",
         "remote": False,
-        "placement": server.vm_placement(host_name(host_machine_pub, org)),
     }
+    host = host_name(host_machine_pub, org)
+    if host:
+        where["placement"] = server.vm_placement(host)
+    return where
 
 
-def host_name(host_machine_pub: str, org: str | None = None) -> str:
-    """The host by the label organization *org* gave it (its key's prefix
-    when it has none): the placement, kept apart from the machine context,
-    which names the launching dashboard."""
+def host_name(host_machine_pub: str, org: str | None = None) -> str | None:
+    """The host by the label organization *org* gave it, or None when it has
+    none: the placement, kept apart from the machine context, which names the
+    launching dashboard."""
     from tools.dashboard import fleet_machines
 
-    return fleet_machines.host_label(org, host_machine_pub) or host_machine_pub[:12]
+    return fleet_machines.host_label(org, host_machine_pub)
 
 
 def _run_dir(name: str):

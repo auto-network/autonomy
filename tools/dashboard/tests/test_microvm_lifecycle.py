@@ -649,4 +649,4 @@ def test_a_vm_session_is_named_by_its_hosts_label_on_the_vm_seam_never_as_a_remo
     assert "host_label" not in bare and "machine" not in bare
     unlabelled = server._session_machine_context("auto-unlabelled")
     assert unlabelled["machine_pub"] == local.machine_pub
-    assert unlabelled["placement"] == f"a Firecracker microVM on the host {bare['host']}"
+    assert "placement" not in unlabelled          # a host without a label: no line
