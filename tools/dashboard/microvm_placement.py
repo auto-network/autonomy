@@ -253,14 +253,6 @@ HOST_UNREACHABLE = "host-unreachable"
 RESTART_POLL_S = 0.5
 
 
-def _on_loop(loop, coro):
-    """Run *coro* from the worker's thread on the dashboard's event loop, where
-    its host calls belong, or in this thread when there is none (unit tests)."""
-    if loop is not None and loop.is_running():
-        return asyncio.run_coroutine_threadsafe(coro, loop).result()
-    return asyncio.run(coro)
-
-
 def run_relaunch(job, writer) -> None:
     """The worker's job resuming (from ENDED) or retrying (from FAILED) the
     microvm session ``job.tmux_name``: a new VM on the SAME host, on its kept
@@ -278,7 +270,9 @@ def run_relaunch(job, writer) -> None:
                              cause="microvm:relaunch", only_from=("ENDED", "FAILED")):
         logger.info("microvm relaunch %s: not ended or failed (already launching)", name)
         return
-    _on_loop(job.config.get("event_loop"), _relaunch(name))
+    from tools.dashboard.tmux_send import run_on_loop
+
+    run_on_loop(_relaunch(name), None)
 
 
 async def _relaunch(name: str) -> None:
@@ -340,6 +334,7 @@ def run_restart(job, writer) -> None:
     from tools.dashboard import fleet_machines, remote_api
     from tools.dashboard.dao import dashboard_db
     from tools.dashboard.session_lifecycle_worker import STEP_TIMEOUTS_S
+    from tools.dashboard.tmux_send import run_on_loop
 
     name = job.tmux_name
     row = dashboard_db.get_session(name) or {}
@@ -348,9 +343,9 @@ def run_restart(job, writer) -> None:
         logger.info("microvm restart %s: no longer the VM it was admitted for; nothing to do",
                     name)
         return
-    status, data, record = _on_loop(job.config.get("event_loop"), remote_api.call_json(
+    status, data, record = run_on_loop(remote_api.call_json(
         fleet_machines.session_host_target(name, job.config["host"]),
-        "POST", f"/api/terminal/{name}/kill", {}))
+        "POST", f"/api/terminal/{name}/kill", {}), None)
     stopped = status is not None and 200 <= status < 300
 
     def ended() -> bool:

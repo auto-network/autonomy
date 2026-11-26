@@ -13193,9 +13193,7 @@ def _enqueue_vm_job(action: str, tmux_name: str, status: str, config: dict) -> J
     as the session lifecycle worker's job, as a container's is; the job runs
     it on the session's own host, on its kept disk, never as a local container
     (microvm_placement.run_relaunch / run_restart; graph://c3bb7668-cbf task 1)."""
-    job = LifecycleJob(action, tmux_name, {
-        **config, "kind": "microvm", "relaunch": True,
-        "event_loop": asyncio.get_running_loop()})
+    job = LifecycleJob(action, tmux_name, {**config, "kind": "microvm", "relaunch": True})
     if not _SESSION_LIFECYCLE_WORKER.try_enqueue(job):
         reason = "session lifecycle queue is full"
         _SESSION_LIFECYCLE_WORKER.state_writer.fail(

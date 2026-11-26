@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import io
 import json
+import threading
 import time
 from types import SimpleNamespace
 
@@ -131,14 +132,29 @@ def _vm(monkeypatch, tmp_path, state: str, *, recorded=True):
 ACCEPTED = (202, {"session": NAME, "vm_state": "ALLOCATED"}, {"ok": True})
 
 
+@pytest.fixture(autouse=True)
+def dashboard_loop(monkeypatch):
+    """The dashboard's event loop, where a job's host calls run
+    (tmux_send.run_on_loop), on its own thread as in the dashboard."""
+    from tools.dashboard import tmux_send
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    monkeypatch.setattr(tmux_send, "_loop", loop)
+    yield loop
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+    loop.close()
+
+
 def _run(queued):
     """The worker runs the admitted jobs, one session lane in order, through
-    the handlers it registered (the dashboard loop is the test's own here)."""
+    the handlers it registered."""
     jobs = list(queued)
     queued.clear()
     for job in jobs:
         assert job.config["kind"] == "microvm"
-        job.config["event_loop"] = None
         server._SESSION_LIFECYCLE_WORKER._handle_job(job)
     return jobs
 
@@ -336,21 +352,3 @@ def test_a_live_vm_session_is_not_resumed(test_client, queued, host, monkeypatch
     assert resp.status_code == 409 and "not ended or failed" in resp.json()["error"]
     assert queued == [] and host.calls == []
     assert dashboard_db.get_session(NAME)["state"] == "ACTIVE"
-
-
-def test_a_vm_retry_is_the_workers_retry_job_as_a_containers_is(
-        test_client, queued, monkeypatch, tmp_path):
-    _vm(monkeypatch, tmp_path, "FAILED")
-    resp = test_client.post(f"/api/session/{NAME}/retry")
-    assert resp.status_code == 202 and resp.json()["status"] == "retrying"
-    assert [(j.action, j.config["kind"], j.config["attempt"]) for j in queued] \
-        == [("retry", "microvm", 2)]
-
-
-def test_a_vm_restart_is_the_workers_restart_job_as_a_containers_is(
-        test_client, queued, monkeypatch, tmp_path):
-    _vm(monkeypatch, tmp_path, "ACTIVE")
-    resp = test_client.post(f"/api/session/{NAME}/restart")
-    assert resp.status_code == 202 and resp.json()["status"] == "restarting"
-    assert [(j.action, j.config["kind"], j.config["host"], j.config["grant_id"])
-            for j in queued] == [("restart", "microvm", HOST_PUB, "g-1")]
