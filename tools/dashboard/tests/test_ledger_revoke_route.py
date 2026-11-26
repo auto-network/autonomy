@@ -187,7 +187,8 @@ def test_member_revoke_outside_the_sponsor_chain_is_refused(founded):
 
 # ── a host's removal is delivered to it before the append (auto-lndht) ─────
 
-def _as_host(monkeypatch, store_path, claim_id, calls, *, heads, post=None, on_post=None):
+def _as_host(monkeypatch, store_path, claim_id, calls, *, heads, post=None, on_post=None,
+             on_get=None):
     """The organization's fold lists one host whose claim is *claim_id*
     (fleet_machines.org_hosts; its own tests cover the listing). The host's
     GET /api/host/ledger answers *heads*; each POST is recorded with what the
@@ -208,6 +209,8 @@ def _as_host(monkeypatch, store_path, claim_id, calls, *, heads, post=None, on_p
         assert path == "/api/host/ledger" and timeout == network_routes.DELIVER_TIMEOUT_S
         if method == "GET":
             calls.append({"method": "GET"})
+            if on_get is not None:
+                on_get()
             if isinstance(heads, Exception):
                 raise heads
             return 200, {"heads": heads}, {}
@@ -347,3 +350,50 @@ def test_a_members_removal_is_delivered_to_no_host(founded, monkeypatch):
         "org": "testorg", "event": _revoke_wire(store, founder, bob_claim)})
     assert response.status_code == 200, response.text
     assert calls == [] and "host_delivery" not in response.json()
+
+
+def test_an_append_that_fails_after_a_delivery_the_host_did_not_close_out_on_says_what_it_said(
+        founded, monkeypatch):
+    """The host took the delivery but its merged fold did not show the removal
+    (removed false: an unplaceable delivery, or a revoke the fold marked
+    invalid): the refusal never claims a close-out, and reports the delivery."""
+    store, record, founder, _invite_id = founded
+    host = derive_persona(OTHER_SEED, record.genesis_id)
+    host_claim = admit(store, founder, host, NOW_MS + 2_000)
+    calls = []
+    _as_host(monkeypatch, store.path, host_claim, calls, heads=[host_claim],
+             post=(200, {"removed": False, "added": 0}, {}),
+             on_post=lambda: _invites(store, founder, 1, 900))
+    response = _client().post("/api/network/ledger/revoke", json={
+        "org": "testorg", "event": _revoke_wire(store, founder, host_claim)})
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert "closed the organization out, but" not in body["error"]
+    assert body["error"].startswith("the host took the delivery but did not close the "
+                                    "organization out")
+    assert body["host_delivery"] == {"delivered": True, "removed": False}
+
+
+def test_an_append_that_fails_after_an_undelivered_removal_still_reports_the_delivery(
+        founded, monkeypatch):
+    """A delivery that failed stays reported when the append fails too (the
+    heads moved while the host was asked)."""
+    store, record, founder, _invite_id = founded
+    host = derive_persona(OTHER_SEED, record.genesis_id)
+    host_claim = admit(store, founder, host, NOW_MS + 2_000)
+    calls = []
+
+    def move_heads():
+        _invites(store, founder, 1, 900)
+        raise_unreachable()
+
+    def raise_unreachable():
+        raise ConnectionError("unreachable")
+
+    _as_host(monkeypatch, store.path, host_claim, calls, heads=[host_claim], on_get=move_heads)
+    response = _client().post("/api/network/ledger/revoke", json={
+        "org": "testorg", "event": _revoke_wire(store, founder, host_claim)})
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["error"] == "authority ledger advanced; refresh and retry"
+    assert body["host_delivery"] == {"delivered": False, "error": "unreachable"}

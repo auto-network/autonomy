@@ -1800,17 +1800,24 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
             status_code=400,
         )
     if isinstance(outcome, JSONResponse):
-        if delivery is not None and delivery.get("delivered"):
-            # The host took its removal and closed the organization out, but
-            # this dashboard did not record it: say so plainly.
-            refusal = json.loads(outcome.body)
+        if delivery is None:
+            return outcome
+        refusal = json.loads(outcome.body)
+        # Whether the host was told goes back in every answer (auto-lndht).
+        refusal["host_delivery"] = delivery
+        if delivery.get("removed"):
+            # The host closed the organization out, but this dashboard did
+            # not record the removal: say so plainly.
             refusal["error"] = (
                 "the host received its removal and closed the organization out, but the "
                 "organization did not record the removal (" + str(refusal.get("error"))
                 + "): run Remove again")
-            refusal["host_delivery"] = delivery
-            return JSONResponse(refusal, status_code=outcome.status_code)
-        return outcome
+        elif delivery.get("delivered"):
+            refusal["error"] = (
+                "the host took the delivery but did not close the organization out, and the "
+                "organization did not record the removal (" + str(refusal.get("error"))
+                + "): run Remove again")
+        return JSONResponse(refusal, status_code=outcome.status_code)
     revoke_id = outcome
     # Removing someone from the organization rewrites every private group
     # they were in (operator 2026-11-05, OQ3 = (b)): a deletion signed with
