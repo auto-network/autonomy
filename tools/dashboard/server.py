@@ -15489,7 +15489,18 @@ async def _send_dashboard_ui_crosstalk(
         f'</crosstalk>'
     )
 
-    if await_delivery:
+    host = await asyncio.to_thread(tmux_route.runtime_host, target_session)
+    if host is not None:
+        # A microvm session's terminal is in its VM: the message goes through
+        # its host's send route, as the viewer's send does (auto-77yqo).
+        status, data, record = await remote_api.call_json(
+            await remote_api.host_target(host, target_session), "POST", "/api/session/send",
+            {"tmux_session": target_session, "message": envelope})
+        if status is None or status >= 400:
+            raise WorkspaceError(
+                f"{target_session}'s host did not take the message: "
+                f"{record.get('refusal') if status is None else (data or {}).get('error') or status}")
+    elif await_delivery:
         await tmux_send_awaited(target_session, envelope)
     else:
         await tmux_send(target_session, envelope)

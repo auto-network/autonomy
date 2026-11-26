@@ -28,6 +28,7 @@ import shutil
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -121,11 +122,9 @@ ROWS = [
     Row("attachment tiles: record after send", "POST", "/api/session/{n}/uploads?{m}",
         {"uploads": [{"filename": "share.txt", "rel_path": "share.txt",
                       "timestamp": "2026-10-04T00:00:00Z"}]}),
-    Row("identity refresh", "POST", "/api/session/{s}/request-identity-refresh", {},
-        vm_gap="auto-e3wza (no bead yet): the identity-refresh CrossTalk is pasted into a tmux on Home; a VM session's must go through its host's send"),
+    Row("identity refresh", "POST", "/api/session/{s}/request-identity-refresh", {}),
     Row("identity refresh (explicit target)", "POST",
-        "/api/session/{n}/request-identity-refresh?{m}", {},
-        vm_gap="auto-e3wza (no bead yet): the identity-refresh CrossTalk is pasted into a tmux on Home; a VM session's must go through its host's send"),
+        "/api/session/{n}/request-identity-refresh?{m}", {}),
     Row("composer: attach a file", "POST", "/api/session/{s}/upload",
         form={"file": ("note.txt", b"attached from the viewer\n")},
         before=lambda: _clear_uploads(),
@@ -301,12 +300,17 @@ async def _vm_view(sim: ParitySim, row: Row, local) -> tuple:
         vm = await sim.call(row.method, row.template, "vm", body=row.body, form=row.form)
     finally:
         sim.vm(False)
-    reached, left = len(sim.host.calls) > at_host, len(sim.calls) > elsewhere
+    # Forwarded: the host saw this request's own path. A route answered here
+    # may still call the host for what it does (a message delivered through
+    # the host's send): that is its effect, not a forward.
+    own = urlsplit(sim.path(row.template, "vm")).path
+    forwarded = any(call[1] == own for call in sim.host.calls[at_host:])
+    left = len(sim.calls) > elsewhere
     diffs = []
-    if row.runtime and not reached and not row.vm_here:
+    if row.runtime and not forwarded and not row.vm_here:
         diffs.append("runtime call never reached the host")
-    if not row.runtime and reached:
-        diffs.append(f"kept call went to the host: {sim.host.calls[at_host:]}")
+    if not row.runtime and forwarded:
+        diffs.append(f"kept call was forwarded to the host: {sim.host.calls[at_host:]}")
     if left:
         diffs.append(f"left this machine: {sim.calls[elsewhere:]}")
     if sim.tmux.log:
