@@ -151,16 +151,17 @@ ROWS = [
     Row("card: nag on (explicit target)", "PUT", "/api/session/{n}/nag?{m}",
         {"enabled": True, "interval": 10}),
     Row("card: nag off (explicit target)", "DELETE", "/api/session/{n}/nag?{m}"),
-    # Worktrees: the test session has no git worktree, so these prove the
-    # route crosses and answers alike, not its content (the worktree tests
-    # cover content).
+    # Worktrees: the machine's list (the session's own rows are the
+    # worktree tests' content).
     Row("worktree indicator: the session's machine's rows", "GET", "/api/worktrees?{m}"),
+    # The session's worktree (_seed_worktree): one commit and one uncommitted
+    # edit, the same in a container's linked worktree and in a VM's guest.
     Row("worktree review: changes", "GET", "/api/worktrees/{s}/autonomy/changes",
         runtime=True,
-        vm_gap="auto-9s1jd: the host serves no changes or pr-diff route for a VM session's clone"),
+        expect=("the uncommitted edit", lambda j: [f["path"] for f in j["files"]] == ["file.txt"])),
     Row("worktree review: integrated diff", "GET", "/api/worktrees/{s}/autonomy/pr-diff",
         runtime=True,
-        vm_gap="auto-9s1jd: the host serves no changes or pr-diff route for a VM session's clone"),
+        expect=("the committed change", lambda j: [f["path"] for f in j["files"]] == ["work.txt"])),
     Row("card: CPU/RAM/disk history (the session's machine's map)", "GET",
         "/api/resources?history=1&{m}"),
     Row("card: refresh disk usage", "POST", "/api/resources/{s}/refresh", {},
@@ -330,13 +331,16 @@ async def _vm_view(sim: ParitySim, row: Row, local) -> tuple:
         vm = await _one(sim, row, "vm")
     finally:
         sim.vm(False)
-    # Forwarded: the host saw this request's own path. A route answered here
-    # may still call the host for what it does (a message delivered through
-    # the host's send): that is its effect, not a forward.
+    # A runtime call reaches the host (forwarded as it is, or served from the
+    # host's own routes: a worktree's diff from its diff and bundle routes).
+    # A kept call is never forwarded: the host never sees its own path, though
+    # the route may call the host for what it does (a message delivered
+    # through the host's send), which is its effect.
     own = urlsplit(sim.path(row.template, "vm")).path
+    reached = len(sim.host.calls) > at_host
     forwarded = any(call[1] == own for call in sim.host.calls[at_host:])
     routing = []
-    if row.runtime and not forwarded and not row.vm_here:
+    if row.runtime and not reached and not row.vm_here:
         routing.append("runtime call never reached the host")
     if not row.runtime and forwarded:
         routing.append(f"kept call was forwarded to the host: {sim.host.calls[at_host:]}")
@@ -399,11 +403,79 @@ def sim_host(test_app, monkeypatch, tmp_path):
     """The parity simulator with its microVM host (parity_sim.install_host)."""
     sim = ParitySim(test_app, monkeypatch).install()
     _seed(sim, monkeypatch, tmp_path)
-    host = install_host(sim, monkeypatch, tmp_path)
+    worktree = _seed_worktree(monkeypatch, tmp_path)
+    repos = []
+
+    def repos_for(dirs):
+        repos.append(_guest_entry(worktree, Path(dirs["home"]) / "repo"))
+        return repos
+
+    host = install_host(sim, monkeypatch, tmp_path, repos_for=repos_for)
+    _seed_guest_clone(tmp_path, worktree, Path(repos[0]["mount"]))
     try:
         yield sim
     finally:
         host.close()
+
+
+def _git(cwd, *args) -> str:
+    import subprocess
+
+    env = {**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.test",
+           "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.test",
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
+                          check=True, env=env).stdout.strip()
+
+
+def _seed_worktree(monkeypatch, tmp_path) -> dict:
+    """The session's repository, as a container has it: a managed clone of
+    its origin and a linked worktree on session/<name> with one commit and
+    one uncommitted edit, where the worktree routes read it; and the VM's own
+    managed clone (the one its commits are imported into)."""
+    import functools
+
+    from agents import workspace_manager as wm
+    from tools.dashboard import microvm_worktrees, server
+
+    source, local, vm_clone = (tmp_path / n for n in ("wt-origin", "wt-clone", "wt-clone-vm"))
+    worktrees = tmp_path / "worktrees"
+    _git(tmp_path, "init", "-q", "-b", "master", str(source))
+    for i in range(2):
+        (source / "file.txt").write_text(f"v{i}\n")
+        _git(source, "add", "file.txt")
+        _git(source, "commit", "-q", "-m", f"commit {i}")
+    _git(tmp_path, "clone", "-q", str(source), str(local))
+    _git(tmp_path, "clone", "-q", str(source), str(vm_clone))
+    worktree = worktrees / SESSION / f"autonomy-{SESSION}"
+    worktree.parent.mkdir(parents=True)
+    _git(local, "worktree", "add", "-q", "-b", f"session/{SESSION}", str(worktree))
+    (worktree / "work.txt").write_text("committed\n")
+    _git(worktree, "add", "work.txt")
+    _git(worktree, "commit", "-q", "-m", "session work")
+    (worktree / "file.txt").write_text("edited\n")
+    for name in ("get_session_worktree_dirty_detail", "get_session_worktree_integrated_diff"):
+        monkeypatch.setattr(server, name, functools.partial(getattr(wm, name),
+                                                            worktrees_dir=worktrees))
+    monkeypatch.setattr(microvm_worktrees, "_clone_for", lambda session, repo: vm_clone)
+    return {"origin": source, "worktree": worktree}
+
+
+def _guest_entry(seed: dict, mount: Path) -> dict:
+    """launch.json's entry for the session's writable clone in its guest."""
+    return {"path": "repos/autonomy.bundle", "ref": "refs/heads/master",
+            "base_commit": _git(seed["origin"], "rev-parse", "master"), "mount": str(mount),
+            "writable": True, "session_branch": f"session/{SESSION}"}
+
+
+def _seed_guest_clone(tmp_path, seed: dict, mount: Path) -> None:
+    """The same repository in the VM's guest: a clone of the origin at the
+    mount, on session/<name> at the worktree's very commit, with the same
+    uncommitted edit."""
+    _git(tmp_path, "clone", "-q", str(seed["origin"]), str(mount))
+    _git(mount, "fetch", "-q", str(seed["worktree"]), f"session/{SESSION}")
+    _git(mount, "checkout", "-q", "-b", f"session/{SESSION}", "FETCH_HEAD")
+    (mount / "file.txt").write_text("edited\n")
 
 
 def test_session_parity_board(sim_host, test_app, monkeypatch, tmp_path):

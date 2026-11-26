@@ -690,8 +690,11 @@ class SimHost:
     ``calls`` receives ``(method, path, query, request body bytes)`` for
     each call that reached it."""
 
-    def __init__(self, tmp_path, session: str, org: str):
+    def __init__(self, tmp_path, session: str, org: str, repos_for=None):
         self.tmp, self.session, self.org = tmp_path / "simhost", session, org
+        #: ``repos_for(guest dirs) -> launch.json repos``: the session's clones
+        #: in its guest, as the host's worktree routes read them.
+        self.repos_for = repos_for
         self.calls: list[tuple[str, str, str, int]] = []
 
     # the host service, its VM the real guest agent (microvm_harness) ----
@@ -751,7 +754,7 @@ class SimHost:
         self.vm = self.life.guest(self.session)
         self.app = session_api.make_app(self.service, self.links,
                                         guest_output=str(self.vm.dirs["output"]))
-        bundle = b"launch-bundle-tar"
+        bundle = self._bundle(self.repos_for(self.vm.dirs) if self.repos_for else [])
         launch = {"session": self.session, "project": "autonomy-developer", "harness": "claude",
                   "operation_id": "0f" * 16, "size": GRANT_SIZE, "grant": self.grant,
                   "bundle_sha256": hashlib.sha256(bundle).hexdigest()}
@@ -797,6 +800,20 @@ class SimHost:
                 out.append(("keys", self.session, keys))
         return out
 
+    @staticmethod
+    def _bundle(repos: list) -> bytes:
+        """The launch bundle: a tar holding .autonomy/launch.json."""
+        import io
+        import tarfile
+
+        doc = json.dumps({"v": 1, "repos": repos}).encode()
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as tar:
+            info = tarfile.TarInfo(".autonomy/launch.json")
+            info.size = len(doc)
+            tar.addfile(info, io.BytesIO(doc))
+        return out.getvalue()
+
     async def request(self, body: dict, request_body):
         """One ``api`` call reaching the host, as the member's dashboard."""
         from tools.dashboard import remote_api
@@ -829,7 +846,7 @@ class SimHost:
         shutil.rmtree(self.vms)
 
 
-def install_host(sim: "ParitySim", monkeypatch, tmp_path) -> SimHost:
+def install_host(sim: "ParitySim", monkeypatch, tmp_path, repos_for=None) -> SimHost:
     """Give *sim* a microVM view: the simulated host service, its
     organization listing it, and the transport sending the host's calls to
     it (every other call still loops back as SJC). ``sim.vm(True)`` records
@@ -843,7 +860,7 @@ def install_host(sim: "ParitySim", monkeypatch, tmp_path) -> SimHost:
     org = session_presence.session_org(dashboard_db.get_session(sim.session) or {})
     if not org:
         raise RuntimeError(f"{sim.session} belongs to no organization")
-    host = SimHost(tmp_path, sim.session, org).start()
+    host = SimHost(tmp_path, sim.session, org, repos_for).start()
     listed = {"org": org, "persona_pub": HOST_PERSONA, "machine_pub": HOST_PUB,
               "machine_id": "e3" * 32, "invite_id": "inv-host"}
     real_hosts = fleet_machines.org_hosts
