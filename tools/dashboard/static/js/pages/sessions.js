@@ -1546,8 +1546,13 @@
         //   detail.project   → workspace container
         //   detail.type='host' → host session
         //   (empty)          → default autonomy container
-        this._onCreateTerminal = async (e) => {
-          var detail = e.detail || {};
+        this._onCreateTerminal = (e) => this.createSession(e.detail || {});
+        window.addEventListener('create-terminal', this._onCreateTerminal);
+      },
+
+      // A launch from the + menu (the create-terminal event): an optimistic
+      // tile at once, then POST /api/session/create.
+      async createSession(detail) {
           this._creating = true;
           // ── Optimistic launching tile (auto-yfcoc PART 2) ──
           // Render a tile the instant the workspace is picked — before the
@@ -1622,10 +1627,8 @@
               if (detail.backend === 'microvm' && Array.isArray(err.refusals) && err.refusals.length) {
                 // No host took it: the menu reopens on Firecracker, its types
                 // refreshed from the refusals (design bbf22200).
-                try {
-                  delete Alpine.store('sessions')[pendingId];
-                  this._updateFromStore();
-                } catch (_) {}
+                delete Alpine.store('sessions')[pendingId];
+                this._updateFromStore();
                 this._bounce(detail, err);
                 return;
               }
@@ -1659,8 +1662,6 @@
           } finally {
             this._creating = false;
           }
-        };
-        window.addEventListener('create-terminal', this._onCreateTerminal);
       },
 
       get remoteLaunchTargets() {
@@ -2075,18 +2076,17 @@
       // refusal per host): each refusing host's type no longer admits, and
       // the menu reopens on the open Firecracker card with the refusals.
       _bounce(detail, err) {
-        var size = err.size || detail.size;
+        var size = err.size;
         var self = this;
         err.refusals.forEach(function(r) {
           var h = self.launchTargets.find(function(t) { return t.machine_pub === r.machine_pub && t.firecracker; });
-          if (!h) return;
-          h.firecracker.admits = (h.firecracker.admits || []).map(function(x) {
+          h.firecracker.admits = h.firecracker.admits.map(function(x) {
             return x.vcpu === size.vcpu && x.mem_mib === size.mem_mib
               ? Object.assign({}, x, {ok: false, check: r.check}) : x;
           });
         });
         this.launchTargets = this.launchTargets.slice();
-        this.launchWorkspace = detail.workspace || null;
+        this.launchWorkspace = detail.workspace;
         this.launchPanel = 'machines';
         this.fcOpen = true;
         this.bounce = {size: size, refusals: err.refusals};

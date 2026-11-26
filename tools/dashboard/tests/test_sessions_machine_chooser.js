@@ -292,7 +292,7 @@ describe('the Firecracker card', () => {
     return { p, created, events };
   }
 
-  it('pools the hosts: machines are tiles, the hosts one card with their types once', () => {
+  it('partitions the rows: the machines, the pooled hosts, their types once and their VMs summed', () => {
     const { p } = chooser([host('c3', 'SJC-3', [true, false], 2), host('c4', 'SJC-4', [true, true], 3)]);
     assert.deepEqual(Array.from(p.machineTargets(), (t) => t.label), ['home', 'sjc-2']);
     assert.deepEqual(Array.from(p.fcHosts(), (t) => t.label), ['SJC-3', 'SJC-4']);
@@ -342,19 +342,43 @@ describe('the Firecracker card', () => {
     assert.equal(p.launchPanel, 'machines');
   });
 
-  it('a launch no host took reopens the menu on the open card, its types refreshed', () => {
-    const { p, events } = chooser([host('c3', 'SJC-3', [true, true], 0), host('c4', 'SJC-4', [true, true], 0)]);
-    const ws = p.launchWorkspace;
-    p.launchWithAccount(null);
-    assert.equal(p.launchWorkspace, null);
+  it('a launch no host took reopens the menu on the open card, its types refreshed', async () => {
+    // The create request itself: POST /api/session/create answers 409 with
+    // one refusal per host, as microvm_placement.place does.
     const refusals = [
       { machine_pub: 'c3', label: 'SJC-3', refusal: 'host-at-capacity', check: 'memory',
         measured: { mem_available_min_15m_mib: 16486, expected_mib: 32768, reserve_mib: 4096 } },
       { machine_pub: 'c4', label: 'SJC-4', refusal: 'host-at-capacity', check: 'cpu',
         measured: { load_15m: 61.2, threads: 64 } }];
-    p._bounce({ backend: 'microvm', size: LARGE, workspace: ws },
-              { refusal: 'no-host-has-room', size: LARGE, refusals });
+    const posted = [];
+    const toasts = [];
+    const p = makeSessionsPage({ CustomEvent, fetch: (url, opts) => {
+      posted.push([url, JSON.parse(opts.body)]);
+      return Promise.resolve({ ok: false, status: 409, json: () => Promise.resolve(
+        { error: 'no Firecracker host has room for 32 vCPU / 32 GB', refusal: 'no-host-has-room',
+          size: LARGE, tmux_name: 'auto-x', refusals }) });
+    } });
+    const events = [];
+    p.__window.addEventListener('launch-menu-open', (e) => events.push(e.type));
+    p.__window.showToast = (text) => toasts.push(text);
+    p.__stores.sessions = {};
+    p.__window.getSessionStore = (id) => (p.__stores.sessions[id] = p.__stores.sessions[id] || {});
+    p._updateFromStore = () => {};
+    p.launchTargetsState = 'ready';
+    p.launchTargetsOrg = 'autonomy';
+    p.launchTargets = [HOME, SJC, host('c3', 'SJC-3', [true, true], 0), host('c4', 'SJC-4', [true, true], 0)];
+    const ws = { id: 'autonomy-developer', name: 'Developer', graph_project: 'autonomy' };
+    const dispatched = [];
+    p.__window.addEventListener('create-terminal', (e) => dispatched.push(e.detail));
+    p.pickWorkspace(ws);
+    p.pickType(LARGE);                                   // one account: launches at once
+    assert.equal(dispatched.length, 1);
+    await p.createSession(dispatched[0]);                // what the create-terminal listener runs
+    assert.deepEqual(posted.map(([u, b]) => [u, b.backend, { ...b.size }, b.host]),
+      [['/api/session/create', 'microvm', LARGE, undefined]]);
     assert.deepEqual(Array.from(events), ['launch-menu-open']);
+    assert.deepEqual(toasts, []);
+    assert.deepEqual(Object.keys(p.__stores.sessions), []);   // the optimistic tile is gone
     assert.equal(p.launchPanel, 'machines');
     assert.equal(p.launchWorkspace, ws);
     assert.equal(p.fcOpen, true);

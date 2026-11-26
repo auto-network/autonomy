@@ -32,9 +32,14 @@ function makeSessionsPage(overrides) {
     removeEventListener() {},
     getElementById() { return null; },
   };
+  // Alpine's stores, by name: Alpine.store(name, value) sets, store(name) reads.
+  const stores = {};
   const Alpine = {
     data(name, factory) { components[name] = factory; },
-    store() {},
+    store(name, value) {
+      if (arguments.length > 1) { stores[name] = value; return undefined; }
+      return stores[name];
+    },
   };
   const window = {
     SessionStats: {
@@ -60,6 +65,8 @@ function makeSessionsPage(overrides) {
   const page = components.sessionsPage();
   // The sandbox window, for tests that stub page globals (actionSheet, ...).
   Object.defineProperty(page, '__window', { value: window });
+  // The sandbox's Alpine stores, for tests that seed one ('sessions', ...).
+  Object.defineProperty(page, '__stores', { value: stores });
   return page;
 }
 
