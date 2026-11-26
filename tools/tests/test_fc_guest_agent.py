@@ -1795,6 +1795,20 @@ def test_worktree_status_counts_ahead_behind_and_dirty(guest, clone):
                            "dirty": True, "dirty_files": 1}
 
 
+def test_worktree_status_measures_the_checkout_as_the_container_scan(guest, clone):
+    """auto-smc8m: the container scan measures a worktree's HEAD; a checkout
+    switched away from the session branch is measured where it is."""
+    mount = _session_clone(guest, clone)
+    _git(mount, "checkout", "-q", "-b", "elsewhere")
+    for name in ("a.txt", "b.txt"):
+        (mount / name).write_text(name + "\n")
+        _git(mount, "add", name)
+        _git(mount, "commit", "-q", "-m", name)
+    r = guest.call("worktree.status", {"path": str(mount), **GIT_REFS})
+    assert (r["result"]["branch"], r["result"]["ahead"], r["result"]["pending"]) == (
+        "elsewhere", 2, 2)
+
+
 def test_worktree_status_measures_pending_and_net_empty_as_the_container_scan(guest, clone):
     """auto-smc8m: a commit whose patch is already on the base is not
     pending (git cherry); commits that cancel out are net-empty."""

@@ -1567,6 +1567,21 @@ def test_a_stale_divergent_vm_row_does_not_ask_for_a_rebase(vm_rows, tmp_path):
     assert (row.clone_stale, row.rebase_required, row.ff_eligible) == (True, False, False)
 
 
+def test_a_vm_row_with_no_local_target_never_asks_for_a_rebase(vm_rows, tmp_path, monkeypatch):
+    """As _worktree_rebase_required: a clone whose target has no local head
+    (no host-side target) never requires a rebase through the dashboard."""
+    row_of, mw, source, mount, _lists = vm_rows
+    _commit(mount)
+    old = _g(source, "rev-parse", "master")
+    _move_master(source, "v2")
+    newer = tmp_path / "newer.bundle"
+    _g(source, "bundle", "create", str(newer), f"{old}..master")
+    _g(mount, "fetch", "-q", str(newer), "refs/heads/master:refs/remotes/origin/master")
+    monkeypatch.setattr(mw, "_target", lambda clone: (None, None))
+    row = row_of()                      # divergent from its base, no local target
+    assert (row.commits_ahead, row.clone_stale, row.rebase_required) == (1, False, False)
+
+
 def test_the_worktrees_list_shows_a_vm_sessions_clone_from_one_host_call(through_host, monkeypatch):
     """The Worktrees row of a VM session's clone, from its host's list: ahead
     and fast-forward eligible while its base is the merge target's head;

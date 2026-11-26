@@ -944,12 +944,13 @@ class Agent:
         return p.stdout.decode(errors="replace")
 
     def op_worktree_status(self, body):
-        """The clone's branch and head, how far its session branch is ahead
-        of and behind its base, and whether it has uncommitted changes."""
-        repo, base, branch = body.get("path"), body.get("base"), body.get("branch")
+        """The clone's branch and head, how far its checkout (HEAD, as the
+        container scan measures a worktree) is ahead of and behind its base,
+        and whether it has uncommitted changes."""
+        repo, base = body.get("path"), body.get("base")
         head_branch = self._git(repo, ["symbolic-ref", "--short", "-q", "HEAD"])
         counts = self._git_ok(repo, ["rev-list", "--left-right", "--count",
-                                     f"{base}...{branch}"]).split()
+                                     f"{base}...HEAD"]).split()
         dirty = [line for line in self._git_ok(
             repo, ["status", "--porcelain", "--untracked-files=normal"]).splitlines() if line]
         # What the container scan measures besides the counts (auto-smc8m,
@@ -958,13 +959,13 @@ class Agent:
         # base (git cherry's "+"), none without a shared history; and whether
         # those commits cancel out to no change.
         pending, net_empty = 0, False
-        if self._git(repo, ["merge-base", base, branch]).stdout.strip():
-            cherry = self._git(repo, ["cherry", base, branch])
+        if self._git(repo, ["merge-base", base, "HEAD"]).stdout.strip():
+            cherry = self._git(repo, ["cherry", base, "HEAD"])
             if cherry.returncode == 0:
                 pending = sum(1 for line in cherry.stdout.decode().splitlines()
                               if line.startswith("+ "))
             net_empty = pending > 0 and self._git(
-                repo, ["diff", "--quiet", f"{base}...{branch}"]).returncode == 0
+                repo, ["diff", "--quiet", f"{base}...HEAD"]).returncode == 0
         return {"branch": head_branch.stdout.decode().strip() or None,
                 "head": self._git_ok(repo, ["rev-parse", "HEAD"]).strip(),
                 "base_head": self._git_ok(repo, ["rev-parse", base]).strip(),

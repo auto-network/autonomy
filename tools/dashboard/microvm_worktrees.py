@@ -86,13 +86,14 @@ def _row(item: dict):
     # is what a container's managed clone is, stale when the merge target
     # has moved past it; pending commits are those whose patches are not on
     # the base, none when they cancel out; a rebase is required only when not
-    # stale; fast-forward needs a named branch, pending commits, no staleness
+    # stale and the target has a local head; fast-forward needs a named branch, pending commits, no staleness
     # or rebase, and the base an ancestor of the branch (nothing behind).
     stale = bool(target_head) and item.get("base_head") != target_head
     raw_pending = int(item.get("pending") or 0)
     net_empty = raw_pending > 0 and bool(item.get("net_empty"))
     pending = 0 if net_empty else raw_pending
-    rebase_required = pending > 0 and not stale and behind > 0
+    # As _worktree_rebase_required: no local target head, no rebase.
+    rebase_required = pending > 0 and not stale and bool(target_head) and behind > 0
     git_ff_eligible = (item.get("branch") is not None and raw_pending > 0 and not stale
                        and not rebase_required and behind == 0)
     return WorktreeState(
