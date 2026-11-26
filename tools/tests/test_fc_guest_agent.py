@@ -471,7 +471,10 @@ def test_transcript_follow_restarts_a_truncated_file_from_zero(guest):
     assert start["ok"]
     assert _collect(s, 100)[0]["-workspace-repo/a.jsonl"] == b"a" * 100
     a.write_bytes(b"new\n")                          # truncated and rewritten
-    assert _record(s) == ("-workspace-repo/a.jsonl", 0, b"new\n")
+    rec = _record(s)
+    if rec == ("-workspace-repo/a.jsonl", 0, b""):
+        rec = _record(s)       # the follow saw it empty, between truncation and write
+    assert rec == ("-workspace-repo/a.jsonl", 0, b"new\n")
     s.close()
 
 
@@ -520,6 +523,82 @@ def test_a_file_reset_to_empty_is_sent_as_an_empty_record_at_zero(guest):
     a.write_bytes(b"")
     assert _record(s) == ("-workspace-repo/a.jsonl", 0, b"")
     s.close()
+
+
+def _agent_module(monkeypatch, name, **env):
+    import importlib.machinery
+    import importlib.util
+    monkeypatch.setenv("FC_IDKIT_DIR", str(REPO / "tools/network/idkit"))
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    loader = importlib.machinery.SourceFileLoader(name, str(AGENT))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+class _FollowConn:
+    """One transcript.follow stream's connection, in process: records what
+    the agent sends; *on_send(conn, record)* may act on (or refuse) a record;
+    the stream ends when :meth:`end` is called."""
+
+    def __init__(self, on_send=None):
+        self.records, self.on_send, self.closed = [], on_send, threading.Event()
+
+    def send(self, record):
+        if self.on_send is not None:
+            self.on_send(self, record)
+        self.records.append(record)
+
+    def recv(self):
+        self.closed.wait()
+        return None
+
+    def end(self):
+        self.closed.set()
+
+    def data(self):
+        return [(r["file"], r["offset"], base64.b64decode(r["data_b64"]))
+                for r in self.records if "data_b64" in r]
+
+
+def test_a_replacement_whose_restart_could_not_be_sent_is_restarted_on_the_next_stream(
+        monkeypatch, tmp_path):
+    """auto-mz8k8: the agent records a replaced file's new inode only once its
+    records were sent. If the stream fails on the restart (the dashboard has
+    gone), the next stream still sees the replacement and starts it from 0."""
+    from types import SimpleNamespace
+
+    root = tmp_path / "transcripts"
+    (root / "-workspace-repo").mkdir(parents=True)
+    agent = _agent_module(monkeypatch, "fc_guest_agent_follow", FC_TRANSCRIPT_ROOT=str(root),
+                          FC_BUNDLE_ROOT=str(tmp_path / "bundle"))
+    a = root / "-workspace-repo" / "a.jsonl"
+    a.write_bytes(b"x" * 50)
+    me = SimpleNamespace(transcript_inodes={})
+
+    def replace_then_fail(conn, record):
+        if record.get("offset") == 0 and conn.data() and record.get("data_b64") is not None \
+                and base64.b64decode(record["data_b64"])[:1] == b"y":
+            raise OSError("the dashboard is gone")       # the restart's first record
+        if sum(len(d) for _f, _o, d in conn.data()) + len(
+                base64.b64decode(record.get("data_b64") or "")) == 50:
+            tmp = a.with_name(".a.jsonl.tmp")
+            tmp.write_bytes(b"y" * 80)
+            os.replace(tmp, a)                           # replaced as the head goes out
+
+    first = _FollowConn(replace_then_fail)
+    with pytest.raises(OSError):
+        agent.Agent.st_transcript_follow(me, first, "r1", {"from": {}})
+    assert first.data() == [("-workspace-repo/a.jsonl", 0, b"x" * 50)]
+
+    def enough(conn, record):
+        if record.get("data_b64"):
+            conn.end()                                   # one data record is the answer
+
+    second = _FollowConn(enough)
+    agent.Agent.st_transcript_follow(me, second, "r2", {"from": {"-workspace-repo/a.jsonl": 50}})
+    assert second.data() == [("-workspace-repo/a.jsonl", 0, b"y" * 80)]
 
 
 def test_the_accept_loop_waits_rather_than_spins_when_out_of_descriptors(monkeypatch):

@@ -1066,7 +1066,6 @@ class Agent:
                             conn.send({"file": rel, "offset": 0, "data_b64": ""})
                             sent = True
                         off = 0                    # replaced or truncated: from 0 again
-                    inodes[rel] = st.st_ino
                     while off < size and not gone.is_set():
                         data = os.pread(fd, min(CHUNK, size - off), off)
                         if not data:
@@ -1076,6 +1075,9 @@ class Agent:
                         sent = True
                 finally:
                     os.close(fd)
+                # Only once its records were sent: a send that fails leaves the
+                # replacement unknown, so the next stream starts it from 0.
+                inodes[rel] = st.st_ino
                 offsets[rel] = off
             if not sent:
                 gone.wait(0.25)
