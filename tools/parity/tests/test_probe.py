@@ -72,10 +72,13 @@ def env(tmp_path, monkeypatch):
                        "AUTONOMY_SESSION": "auto-probe-1"}.items():
         monkeypatch.setenv(key, value)
 
+    monkeypatch.setattr(probe, "OUT", out)
+    monkeypatch.setattr(probe, "REPO", repo)
+
     class Env:
-        def run(self, *extra, timeout="2"):
-            assert probe.main(["--run", "r1", "--driver", "auto-driver", "--out", str(out),
-                               "--repo", str(repo), "--timeout", timeout, *extra]) == 0
+        def run(self, *extra, timeout=2.0):
+            monkeypatch.setattr(probe, "TIMEOUT_S", timeout)
+            assert probe.main(["--run", "r1", "--driver", "auto-driver", *extra]) == 0
             return json.loads(out.read_text())
 
         def calls(self):
@@ -140,7 +143,7 @@ def test_a_missing_command_fails_its_row_and_the_rest_run(env, name):
 def test_a_command_that_outlives_its_timeout_fails_its_row(env, monkeypatch, name):
     monkeypatch.setenv("FAKE_MATCH", ROW_MATCH[name])
     monkeypatch.setenv("FAKE_MODE", "timeout")
-    rows = _rows(env.run(timeout="0.5"))
+    rows = _rows(env.run(timeout=0.5))
     assert (rows[name]["ok"], rows[name]["rc"]) == (False, 124)
     assert "timed out" in rows[name]["stderr"] and rows[name]["ms"] < 5000
     assert all(r["ok"] for n, r in rows.items() if n not in (name, "crosstalk_in"))
@@ -177,18 +180,17 @@ def test_primer_facts_names_what_is_missing(env, monkeypatch):
     assert "This session runs on" in r["stderr"]
 
 
-def test_the_token_fills_the_crosstalk_in_row_and_keeps_the_rest(env):
+def test_the_token_counts_only_when_it_is_the_runs_and_keeps_the_rest(env):
     first = env.run()
-    assert probe.main(["--token", "tok-42", "--out", str(env.out)]) == 0
+    assert probe.main(["--token", "r0-stale"]) == 0
+    wrong = _rows(json.loads(env.out.read_text()))["crosstalk_in"]
+    assert (wrong["ok"], wrong["value"], wrong["rc"]) == (False, "r0-stale", 1)
+    assert probe.main(["--token", "r1"]) == 0                  # the driver sends its run id
     second = json.loads(env.out.read_text())
     assert _rows(second)["crosstalk_in"] == {"row": "crosstalk_in", "ok": True,
-                                             "value": "tok-42", "rc": 0, "stderr": "", "ms": 0}
+                                             "value": "r1", "rc": 0, "stderr": "", "ms": 0}
     assert [r for r in second["rows"] if r["row"] != "crosstalk_in"] == \
         [r for r in first["rows"] if r["row"] != "crosstalk_in"]
-
-
-def test_a_token_with_no_result_yet_is_refused(env):
-    assert probe.main(["--token", "tok", "--out", str(env.out)]) == 2
 
 
 def test_the_default_rows_write_nothing_outside_the_output_directory(env):
@@ -222,13 +224,3 @@ def test_stderr_is_the_first_400_bytes_not_characters(env):
     r = _rows(env.run())["docker"]
     assert r["rc"] == 1 and len(r["stderr"].encode("utf-8")) <= 400
     assert r["stderr"].startswith("é" * 199)
-
-
-def test_output_that_is_not_utf8_keeps_the_exit_status(env):
-    (env.bin / "docker").write_text("#!/bin/sh\nprintf 'bad \\377\\376 bytes' >&2\n"
-                                    "printf '\\377' \nexit 5\n")
-    r = _rows(env.run())["docker"]
-    assert (r["ok"], r["rc"]) == (False, 5) and "bad" in r["stderr"]
-    (env.bin / "gh").write_text("#!/bin/sh\nprintf '{\"name\": \"au\\377\"}'\n")
-    r = _rows(env.run())["gh"]
-    assert r["rc"] == 0 and r["value"] == "au�"

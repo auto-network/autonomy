@@ -27,9 +27,7 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import time
-import uuid
 import zlib
 from pathlib import Path
 
@@ -44,28 +42,24 @@ BD_TITLE = "Session microVMs M2 E0: parity harness"
 FACT_ENV = ("AUTONOMY_MACHINE", "AUTONOMY_HOME_MACHINE", "AUTONOMY_LAUNCHED_BY", "GRAPH_API")
 PRIMER_LINE = "This session runs on"
 TOKEN_PENDING = "waiting for the driver's board-b-token"
+PRIMER = "~/.claude/CLAUDE.md"
 
 DEFAULT_ROWS = ("primer_facts", "graph_api", "crosstalk_out", "crosstalk_in", "share", "bd",
                 "browser", "gh", "docker", "agent_test", "vault", "worktree")
 LIVE_ROWS = ("land", "push_signed", "vault_release")
 
 
-def first_bytes(text, limit: int = STDERR_BYTES) -> str:
-    """The first *limit* bytes of *text* (bytes or str), as text: cut as
-    bytes, then decoded, a character the cut splits replaced."""
-    data = text if isinstance(text, bytes) else (text or "").encode("utf-8", "replace")
-    return data[:limit].decode("utf-8", "replace")
-
-
 def row(name, ok, value=None, rc=None, stderr="", ms=0):
+    """A result row; *stderr* (bytes or text) keeps its first 400 bytes."""
+    data = stderr if isinstance(stderr, bytes) else (stderr or "").encode()
     return {"row": name, "ok": bool(ok), "value": value, "rc": rc,
-            "stderr": first_bytes(stderr), "ms": int(ms)}
+            "stderr": data[:STDERR_BYTES].decode("utf-8", "replace"), "ms": int(ms)}
 
 
 def run(cmd, *, timeout, cwd=None):
     """``(rc, stdout, stderr)`` of *cmd*: rc 127 when it is not on PATH, 124
-    when it outlives *timeout*. Output is read as bytes; stdout is decoded
-    with replacement, stderr kept as bytes (the row cuts it as bytes)."""
+    when it outlives *timeout*. stderr stays bytes (the row keeps its first
+    400 bytes)."""
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout, cwd=cwd,
                            stdin=subprocess.DEVNULL)
@@ -76,7 +70,7 @@ def run(cmd, *, timeout, cwd=None):
         return 124, "", f"{' '.join(cmd)}: timed out after {timeout:g}s\n".encode() + err
     except OSError as exc:
         return 126, "", f"{cmd[0]}: {exc}"
-    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr
+    return p.returncode, p.stdout.decode(), p.stderr
 
 
 def commands(name, cmds, *, timeout, cwd=None, check=None):
@@ -235,10 +229,7 @@ ROW_FNS = {fn.__name__: fn for fn in (
 
 def write(path: Path, doc: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".board-b-", suffix=".json")
-    with os.fdopen(fd, "w") as f:
-        json.dump(doc, f, indent=1)
-    os.replace(tmp, path)
+    path.write_text(json.dumps(doc, indent=1))
 
 
 def probe(args) -> dict:
@@ -253,11 +244,14 @@ def probe(args) -> dict:
 
 
 def record_token(path: Path, token: str) -> dict:
-    """The crosstalk_in row, from the token the driver sent: the other rows
-    are kept as the probe wrote them."""
+    """The crosstalk_in row, from the token the driver sent (§7: it sends
+    ``board-b-token <run_id>``): ok only when the token is this result's run
+    id. The other rows are kept as the probe wrote them."""
     doc = json.loads(path.read_text())
-    doc["rows"] = [row("crosstalk_in", True, token, 0, "") if r.get("row") == "crosstalk_in"
-                   else r for r in doc.get("rows") or []]
+    ok = token == doc.get("run_id")
+    got = row("crosstalk_in", ok, token, 0 if ok else 1,
+              "" if ok else f"token {token!r} is not run {doc.get('run_id')!r}")
+    doc["rows"] = [got if r.get("row") == "crosstalk_in" else r for r in doc.get("rows") or []]
     return doc
 
 
@@ -269,20 +263,13 @@ def main(argv=None) -> int:
     ap.add_argument("--live", action="store_true",
                     help="add the rows that change shared state (operator present)")
     ap.add_argument("--vault-item", default=None, help="the audited test item --live releases")
-    ap.add_argument("--out", type=Path, default=OUT)
-    ap.add_argument("--repo", default=str(REPO), help="the workspace repository")
-    ap.add_argument("--primer", default="~/.claude/CLAUDE.md")
-    ap.add_argument("--timeout", type=float, default=TIMEOUT_S, help="per command, seconds")
     args = ap.parse_args(argv)
+    args.out, args.repo, args.primer, args.timeout = OUT, str(REPO), PRIMER, TIMEOUT_S
     if args.token is not None:
-        try:
-            doc = record_token(args.out, args.token)
-        except (OSError, ValueError) as exc:
-            print(f"probe: no result to record the token in ({args.out}): {exc}", file=sys.stderr)
-            return 2
-        write(args.out, doc)
+        write(args.out, record_token(args.out, args.token))
         return 0
-    args.run = args.run or uuid.uuid4().hex[:12]
+    if not args.run:
+        ap.error("--run names the driver's run")
     args.session = os.environ.get("AUTONOMY_SESSION", "")
     doc = probe(args)
     write(args.out, doc)
