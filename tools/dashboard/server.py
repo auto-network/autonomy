@@ -8353,7 +8353,25 @@ async def api_agent_test_leases(request):
     return JSONResponse(result, status_code=status_code)
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True)
+async def _keys_on_host(request, host: str) -> JSONResponse:
+    """api_session_interrupt and api_session_background for a microvm
+    session: the key goes through its host's route, and its answer is given
+    in the container's shape, ``{"ok": true}`` (auto-6p10l; coordinator: no
+    host contract change, the dashboard maps the reply at the forward). A
+    refusal is passed on as it came."""
+    tmux_name = request.path_params["tmux_name"]
+    status, data, record = await remote_api.call_json(
+        await remote_api.host_target(host, tmux_name), "POST", request.url.path, {})
+    if status is None:
+        return remote_api.refused_response(record)
+    if status == 200:
+        return JSONResponse({"ok": True})
+    return JSONResponse(data if data is not None else {"error": f"host answered {status}"},
+                        status_code=status)
+
+
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True,
+                   runtime_forward=_keys_on_host)
 async def api_session_interrupt(request):
     """Send Escape key to a tmux session to interrupt a running tool.
 
@@ -8381,7 +8399,8 @@ async def api_session_interrupt(request):
     return JSONResponse({"ok": True})
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True,
+                   runtime_forward=_keys_on_host)
 async def api_session_background(request):
     """Send Ctrl-B to a tmux session to background a running task.
 
