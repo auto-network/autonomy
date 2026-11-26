@@ -749,9 +749,10 @@ class SessionService:
             for grant in grants:
                 # Keyed by issuer and grant id: grant ids are chosen by their
                 # dashboard, so one dashboard's revocation never replaces
-                # another's under the same id (security re-review).
-                held[_revoked_key(grant)] = {"reason": reason, "grant_id": grant["grant_id"],
-                                             "issuer": _issuer(grant)}
+                # another's under the same id (security re-review). A grant
+                # is revoked once: a repeat leaves the first record as it is.
+                held.setdefault(_revoked_key(grant), {"reason": reason, "grant_id": grant["grant_id"],
+                                                      "issuer": _issuer(grant)})
             # Written whole beside it and renamed into place: a write cut off
             # midway never leaves a truncated store that fails every lookup.
             self._write_json(self._revoked_path(), held)
@@ -1206,14 +1207,18 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
             body = await request.json()
         except ValueError:
             body = None
+        # Contract H (graph://11b8d0f1-4b0 §10.2): "{grant_ids} or
+        # {persona_pub}, reason": one selector, never both or neither;
+        # grant_ids a list of strings, persona_pub a string; reason given.
         grant_ids = body.get("grant_ids") if isinstance(body, dict) else None
-        if not isinstance(body, dict) or (grant_ids is not None and not (
-                isinstance(grant_ids, list) and all(isinstance(g, str) for g in grant_ids))):
+        persona_pub = body.get("persona_pub") if isinstance(body, dict) else None
+        if not isinstance(body, dict) or (grant_ids is None) == (persona_pub is None) or (
+                grant_ids is not None and not (
+                    isinstance(grant_ids, list) and all(isinstance(g, str) for g in grant_ids))) or (
+                persona_pub is not None and not isinstance(persona_pub, str)) or (
+                not isinstance(body.get("reason"), str)):
             return _refuse(REVOKE_MALFORMED, 400,
-                           "the body is a JSON object, and grant_ids a list of strings")
-        if (grant_ids is None) == (body.get("persona_pub") is None):
-            # Exactly one selector (coordinator ruling on auto-vpom7 (c)).
-            return _refuse(REVOKE_MALFORMED, 400, "name exactly one of grant_ids and persona_pub")
+                           "{grant_ids: [string]} or {persona_pub: string}, and reason: string")
         await asyncio.to_thread(
             service.revoke, _caller(request), grant_ids=body.get("grant_ids"),
             persona_pub=body.get("persona_pub"), reason=body.get("reason"))

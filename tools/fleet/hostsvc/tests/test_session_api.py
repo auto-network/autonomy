@@ -1581,11 +1581,28 @@ def test_another_dashboard_cannot_block_an_unused_grant(keys, svc):
 
 
 @pytest.mark.parametrize("body", [{"reason": "x"},
-                                  {"grant_ids": ["g"], "persona_pub": PERSONA, "reason": "x"}])
-def test_a_revoke_names_exactly_one_selector(keys, svc, body):
-    """Coordinator ruling on auto-vpom7 (c): both grant_ids and persona_pub,
-    or neither, is 400 revoke-malformed."""
+                                  {"grant_ids": ["g"], "persona_pub": PERSONA, "reason": "x"},
+                                  {"persona_pub": 7, "reason": "x"},
+                                  {"grant_ids": ["g"]},
+                                  {"persona_pub": PERSONA, "reason": ["not", "a", "string"]}])
+def test_a_revoke_is_contract_h_or_malformed(keys, svc, body):
+    """Contract H (graph://11b8d0f1-4b0 §10.2): "{grant_ids} or {persona_pub},
+    reason". Neither selector or both, a persona_pub that is not a string, or
+    no string reason: 400 revoke-malformed, nothing revoked or stopped."""
     service, life, app = svc
     status, out = _call(app, "POST", "/api/host/grants/revoke", json_body=body)
     assert (status, out["refusal"]) == (400, session_api.REVOKE_MALFORMED)
     assert life.stops == [] and not service._revoked_grants()
+
+
+def test_a_repeated_revoke_keeps_the_first_record(keys, svc):
+    """A grant is revoked once: revoking it again leaves its first record, the
+    first reason included."""
+    service, _life, app = svc
+    grant = _grant(keys)
+    assert _create(app, _launch(grant))[0] == 202
+    for reason in ("first", "second"):
+        assert _call(app, "POST", "/api/host/grants/revoke",
+                     json_body={"grant_ids": [grant["grant_id"]], "reason": reason}) == (200, {})
+    (record,) = service._revoked_grants().values()
+    assert record["reason"] == "first"
