@@ -2,10 +2,11 @@
 task 1): each is a new VM on the SAME host, on the session's kept disk, at the
 machine type the member chose, under a fresh grant whose resume_of is the
 previous grant, entered through the lifecycle FSM from a terminal state; never a
-local container. Driven through the real routes, microvm_placement.relaunch,
-microvm_launch.launch_on_host, its record and the transition authority; only
-the host call (remote_api.call), the bundle build and the sign-in and serving-key
-lookups are stand-ins. A container row behaves as before."""
+local container. Each is admitted by its route as the session lifecycle
+worker's job, as a container's is, and the job runs through the real handlers,
+microvm_placement, microvm_launch.launch_on_host, its record and the transition
+authority; only the host call (remote_api.call), the bundle build and the
+sign-in and serving-key lookups are stand-ins."""
 
 from __future__ import annotations
 
@@ -130,8 +131,23 @@ def _vm(monkeypatch, tmp_path, state: str, *, recorded=True):
 ACCEPTED = (202, {"session": NAME, "vm_state": "ALLOCATED"}, {"ok": True})
 
 
-def _assert_resumed_on_the_kept_disk(host, resp):
-    assert resp.status_code == 202, resp.text[:300]
+def _run(queued):
+    """The worker runs the admitted jobs, one session lane in order, through
+    the handlers it registered (the dashboard loop is the test's own here)."""
+    jobs = list(queued)
+    queued.clear()
+    for job in jobs:
+        assert job.config["kind"] == "microvm"
+        job.config["event_loop"] = None
+        server._SESSION_LIFECYCLE_WORKER._handle_job(job)
+    return jobs
+
+
+def _reason():
+    return json.loads(dashboard_db.get_session(NAME)["lifecycle_detail"])["reason"]
+
+
+def _assert_resumed_on_the_kept_disk(host):
     (create,) = [c for c in host.calls if c["path"] == "/api/session/create"]
     grant = session_grant.verify(create["body"]["grant"], host_machine_pub=HOST_PUB,
                                  check_expiry=True)
@@ -140,7 +156,7 @@ def _assert_resumed_on_the_kept_disk(host, resp):
     assert grant["size"] == SIZE                             # the member's machine type
     assert create["target"] == ("org", {"org": "autonomy", "persona_pub": HOST_PERSONA,
                                         "machine_pub": HOST_PUB})    # the same host
-    # Entered through the FSM (register_pending), from the terminal state.
+    # Entered through the FSM, from the terminal state.
     assert create["state"] == "LAUNCHING"
     assert host.built[-1]["resume_uuid"] == UUID             # the harness's own transcript
     placement = dashboard_db.get_session_placement(NAME)
@@ -148,18 +164,21 @@ def _assert_resumed_on_the_kept_disk(host, resp):
         == (grant["grant_id"], DISK, SIZE)
 
 
-@pytest.mark.parametrize("state, call", [
-    ("FAILED", lambda c, jsonl: c.post(f"/api/session/{NAME}/retry")),
-    ("ENDED", lambda c, jsonl: c.post(f"/api/session/{NAME}/resume", json={})),
+@pytest.mark.parametrize("state, call, action", [
+    ("FAILED", lambda c, jsonl: c.post(f"/api/session/{NAME}/retry"), "retry"),
+    ("ENDED", lambda c, jsonl: c.post(f"/api/session/{NAME}/resume", json={}), "start"),
     ("ENDED", lambda c, jsonl: c.post(
-        "/api/session/resume", json={"session_uuid": UUID, "file_path": jsonl})),
+        "/api/session/resume", json={"session_uuid": UUID, "file_path": jsonl}), "start"),
 ])
 def test_resume_and_retry_relaunch_on_the_same_host_and_kept_disk(
-        test_client, queued, host, monkeypatch, tmp_path, state, call):
+        test_client, queued, host, monkeypatch, tmp_path, state, call, action):
     jsonl = _vm(monkeypatch, tmp_path, state)
     host.replies.append(ACCEPTED)
-    _assert_resumed_on_the_kept_disk(host, call(test_client, jsonl))
-    assert queued == []                                      # never a local container's job
+    resp = call(test_client, jsonl)
+    assert resp.status_code == 202, resp.text[:300]
+    assert host.calls == []                                  # admitted, not yet run
+    assert [j.action for j in _run(queued)] == [action]      # the worker's job, as a container's
+    _assert_resumed_on_the_kept_disk(host)
 
 
 def test_restart_stops_the_vm_then_resumes_it_on_its_kept_disk(
@@ -175,16 +194,22 @@ def test_restart_stops_the_vm_then_resumes_it_on_its_kept_disk(
     host.replies.extend([kill, ACCEPTED])
     resp = test_client.post(f"/api/session/{NAME}/restart")
     assert resp.status_code == 202 and resp.json()["status"] == "restarting"
-    steps = (f"/api/terminal/{NAME}/kill", "/api/session/create")
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline and \
-            [c["path"] for c in host.calls if c["path"] in steps] != list(steps):
-        time.sleep(0.05)
-    # The kill first, then the create on the kept disk (the event stream the
-    # launch opens is the host's usual one).
-    assert [c["path"] for c in host.calls if c["path"] in steps] == list(steps)
-    _assert_resumed_on_the_kept_disk(host, SimpleNamespace(status_code=202, text=""))
-    assert queued == []
+    assert [j.action for j in _run(queued)] == ["restart"]
+    # The kill first, then the create on the kept disk.
+    assert [c["path"] for c in host.calls] == [f"/api/terminal/{NAME}/kill",
+                                               "/api/session/create"]
+    _assert_resumed_on_the_kept_disk(host)
+
+
+def test_a_restart_whose_vm_does_not_stop_fails_as_a_containers_teardown(
+        test_client, queued, host, monkeypatch, tmp_path):
+    _vm(monkeypatch, tmp_path, "ACTIVE")
+    host.replies.append((409, {"error": "no such VM"}, {}))
+    assert test_client.post(f"/api/session/{NAME}/restart").status_code == 202
+    _run(queued)
+    assert [c["path"] for c in host.calls] == [f"/api/terminal/{NAME}/kill"]
+    assert dashboard_db.get_session(NAME)["state"] == "FAILED"
+    assert "did not reach the ended state" in _reason() and "no such VM" in _reason()
 
 
 def test_a_refused_resume_leaves_the_previous_grant_for_the_next_retry(
@@ -207,14 +232,17 @@ def test_a_refused_resume_leaves_the_previous_grant_for_the_next_retry(
         return ACCEPTED
 
     host.replies.extend([host_side, host_side])
-    first = test_client.post(f"/api/session/{NAME}/resume", json={})
-    assert first.status_code == 409 and first.json()["refusal"] == "host-at-capacity"
+    assert test_client.post(f"/api/session/{NAME}/resume", json={}).status_code == 202
+    _run(queued)
+    assert "host-at-capacity" in _reason()
     assert dashboard_db.get_session_placement(NAME)["grant_id"] == "g-1"
     second = test_client.post(f"/api/session/{NAME}/retry")
     assert second.status_code == 202, second.text[:300]
+    _run(queued)
     creates = [c for c in host.calls if c["path"] == "/api/session/create"]
     assert [c["body"]["grant"]["resume_of"] for c in creates] == ["g-1", "g-1"]
     assert dashboard_db.get_session_placement(NAME)["grant_id"] == held["grant"]
+    assert dashboard_db.get_session(NAME)["state"] == "LAUNCHING"
 
 
 def test_a_relaunched_session_gets_its_start_job_again_and_reaches_active(
@@ -236,31 +264,22 @@ def test_a_relaunched_session_gets_its_start_job_again_and_reaches_active(
     monkeypatch.setattr(microvm_lifecycle, "_start_hook", start_job)
     host.replies.append(ACCEPTED)
     assert test_client.post(f"/api/session/{NAME}/resume", json={}).status_code == 202
+    _run(queued)
     microvm_lifecycle.apply_event(HOST_PUB, "harness.started", {"s": NAME})
     assert jobs == [NAME]
     assert dashboard_db.get_session(NAME)["state"] == "ACTIVE"
 
 
-def test_two_concurrent_relaunches_reach_the_host_once_and_the_loser_changes_nothing(
+def test_two_admitted_relaunches_reach_the_host_once_and_the_loser_changes_nothing(
         test_client, queued, host, monkeypatch, tmp_path):
-    """The first act of a relaunch is the FSM's conditional transition into
-    LAUNCHING (only from ENDED or FAILED): a second relaunch of the same
-    session loses it, is refused 409, and touches nothing."""
-    from tools.dashboard import microvm_placement
-
+    """Both requests find the row ENDED and are admitted; the job's first act
+    is the FSM's conditional transition into LAUNCHING (only from ENDED or
+    FAILED), so the second job loses it and touches nothing."""
     _vm(monkeypatch, tmp_path, "ENDED")
     host.replies.append(ACCEPTED)
-
-    async def both():
-        return await asyncio.gather(microvm_placement.relaunch(None, NAME),
-                                    microvm_placement.relaunch(None, NAME))
-
-    results = asyncio.run(both())
-    assert sorted(status for status, _ in results) == [202, 409]
-    loser = next(body for status, body in results if status == 409)
-    # Refused by the state the winner's transition left (not ENDED or FAILED),
-    # or by losing the transition itself: either way, before anything else.
-    assert "already launching" in loser["error"] or "not ended or failed" in loser["error"]
+    for _ in range(2):
+        assert test_client.post(f"/api/session/{NAME}/resume", json={}).status_code == 202
+    assert len(_run(queued)) == 2
     creates = [c for c in host.calls if c["path"] == "/api/session/create"]
     assert len(creates) == 1                             # exactly one reached the host
     winner = creates[0]["body"]["grant"]["grant_id"]
@@ -272,48 +291,44 @@ def test_a_lost_session_disk_is_the_hosts_refusal_on_the_card(
         test_client, queued, host, monkeypatch, tmp_path):
     _vm(monkeypatch, tmp_path, "ENDED")
     host.replies.append((409, {"refusal": "session-disk-lost", "error": "not on this host"}, {}))
-    resp = test_client.post(f"/api/session/{NAME}/resume", json={})
-    assert resp.status_code == 409 and resp.json()["refusal"] == "session-disk-lost"
-    row = dashboard_db.get_session(NAME)
-    assert row["state"] == "FAILED"
-    assert "session-disk-lost" in json.loads(row["lifecycle_detail"])["reason"]
+    assert test_client.post(f"/api/session/{NAME}/resume", json={}).status_code == 202
+    _run(queued)
+    assert dashboard_db.get_session(NAME)["state"] == "FAILED"
+    assert "session-disk-lost" in _reason()
 
 
 def test_an_unreachable_host_is_host_unreachable_on_the_card(
         test_client, queued, host, monkeypatch, tmp_path):
     _vm(monkeypatch, tmp_path, "FAILED")
     host.replies.append((None, None, {"refusal": "connector-refused-request", "at": "local"}))
-    resp = test_client.post(f"/api/session/{NAME}/retry")
-    assert resp.status_code == 503 and resp.json()["refusal"] == "host-unreachable"
-    row = dashboard_db.get_session(NAME)
-    assert row["state"] == "FAILED"
-    assert "could not be reached" in json.loads(row["lifecycle_detail"])["reason"]
-
-
-def test_a_vm_row_without_its_disk_and_machine_type_is_not_resumable(
-        test_client, queued, host, monkeypatch, tmp_path):
-    _vm(monkeypatch, tmp_path, "ENDED", recorded=False)
-    resp = test_client.post(f"/api/session/{NAME}/resume", json={})
-    assert resp.status_code == 409 and resp.json()["refusal"] == "not-resumable"
-    assert host.calls == [] and dashboard_db.get_session(NAME)["state"] == "ENDED"
+    assert test_client.post(f"/api/session/{NAME}/retry").status_code == 202
+    _run(queued)
+    assert dashboard_db.get_session(NAME)["state"] == "FAILED"
+    assert "host-unreachable" in _reason() and "could not be reached" in _reason()
 
 
 def test_a_live_vm_session_is_not_resumed(test_client, queued, host, monkeypatch, tmp_path):
+    """Entry into a launch only from a terminal state: refused at admission."""
     _vm(monkeypatch, tmp_path, "ACTIVE")
     resp = test_client.post(f"/api/session/{NAME}/resume", json={})
-    assert resp.status_code == 409 and host.calls == []
+    assert resp.status_code == 409 and "not ended or failed" in resp.json()["error"]
+    assert queued == [] and host.calls == []
     assert dashboard_db.get_session(NAME)["state"] == "ACTIVE"
 
 
-def test_a_container_row_still_retries(test_client, queued, monkeypatch):
-    STATE_AUTHORITY.transition(NAME, "FAILED", cause="t", failed_phase="waiting_ready",
-                               reason="boom")
+def test_a_vm_retry_is_the_workers_retry_job_as_a_containers_is(
+        test_client, queued, monkeypatch, tmp_path):
+    _vm(monkeypatch, tmp_path, "FAILED")
     resp = test_client.post(f"/api/session/{NAME}/retry")
-    assert resp.status_code == 202, resp.text[:300]
-    assert [j.action for j in queued] == ["retry"]
+    assert resp.status_code == 202 and resp.json()["status"] == "retrying"
+    assert [(j.action, j.config["kind"], j.config["attempt"]) for j in queued] \
+        == [("retry", "microvm", 2)]
 
 
-def test_a_container_row_still_restarts(test_client, queued):
+def test_a_vm_restart_is_the_workers_restart_job_as_a_containers_is(
+        test_client, queued, monkeypatch, tmp_path):
+    _vm(monkeypatch, tmp_path, "ACTIVE")
     resp = test_client.post(f"/api/session/{NAME}/restart")
-    assert resp.status_code == 202, resp.text[:300]
-    assert [j.action for j in queued] == ["restart"]
+    assert resp.status_code == 202 and resp.json()["status"] == "restarting"
+    assert [(j.action, j.config["kind"], j.config["host"]) for j in queued] \
+        == [("restart", "microvm", HOST_PUB)]

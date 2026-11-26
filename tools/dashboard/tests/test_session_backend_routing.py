@@ -64,7 +64,7 @@ def test_a_row_without_a_backend_reads_as_a_container(db):
     _row("auto-c")
     assert dashboard_db.get_session_placement("auto-c") == {
         "backend": "container", "host": None, "host_machine_pub": None, "grant_id": None,
-        "host_persona_pub": None}
+        "host_persona_pub": None, "session_disk_id": None, "microvm_size": None}
     assert dashboard_db.get_session_placement("auto-absent") is None
     assert tmux_route.runtime_host("auto-c") is None
 
@@ -73,10 +73,12 @@ def test_the_record_carries_backend_host_and_grant(db):
     _row("auto-v")
     dashboard_db.set_session_placement("auto-v", backend="microvm", host="SJC-3",
                                        host_machine_pub=HOST_PUB, grant_id=GRANT,
-                                       host_persona_pub="c1" * 32)
+                                       host_persona_pub="c1" * 32, session_disk_id="disk-v",
+                                       size={"vcpu": 2, "mem_mib": 4096})
     assert dashboard_db.get_session_placement("auto-v") == {
         "backend": "microvm", "host": "SJC-3", "host_machine_pub": HOST_PUB,
-        "grant_id": GRANT, "host_persona_pub": "c1" * 32}
+        "grant_id": GRANT, "host_persona_pub": "c1" * 32, "session_disk_id": "disk-v",
+        "microvm_size": {"vcpu": 2, "mem_mib": 4096}}
     got = dashboard_db.get_session_by_grant(GRANT)
     assert got["tmux_name"] == "auto-v" and got["backend"] == "microvm"
     assert got["host_machine_pub"] == HOST_PUB and got["project"] == PROJECT

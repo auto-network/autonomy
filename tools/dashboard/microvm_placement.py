@@ -244,53 +244,51 @@ async def place(request, launch: dict, size: dict, host: str | None = None) -> t
 
 
 # ---- resume, retry and restart (graph://c3bb7668-cbf task 1) --------------------
+# Each is the session lifecycle worker's job for a microvm row (resume: start,
+# retry: retry, restart: restart), admitted by its route as a container's is.
 
 #: The session's host could not be asked (design §9 Q4, D13).
 HOST_UNREACHABLE = "host-unreachable"
-#: A VM row without the disk and machine type a resume names again (launched
-#: before they were recorded), or without its placement.
-NOT_RESUMABLE = "not-resumable"
-#: How often restart looks whether the stopped VM's row has ENDED.
+#: How often a restart looks whether the stopped VM's row has ENDED.
 RESTART_POLL_S = 0.5
 
 
-async def relaunch(request, name: str) -> tuple[int, dict]:
-    """Resume (from ENDED) or retry (from FAILED) the microvm session *name*:
-    a new VM on the SAME host, on its kept session disk, under a fresh grant
-    whose ``resume_of`` is the previous grant (the host checks it is this
-    session's own STOPPED record and disk), at the machine type the member
-    chose. The row enters LAUNCHING through the transition authority's
-    conditional transition, legal only from ENDED or FAILED, before anything
-    else: a second relaunch of the same session loses it and is refused 409
-    without touching anything (so a refusal's rollback and FAILED are only
-    ever the winner's). The harness continues its transcript when the row has
-    one. ``(http status, body)``; a refusal fails the row with its reason, as
-    a launch no host took does."""
+def _on_loop(loop, coro):
+    """Run *coro* from the worker's thread on the dashboard's event loop, where
+    its host calls belong, or in this thread when there is none (unit tests)."""
+    if loop is not None and loop.is_running():
+        return asyncio.run_coroutine_threadsafe(coro, loop).result()
+    return asyncio.run(coro)
+
+
+def run_relaunch(job, writer) -> None:
+    """The worker's job resuming (from ENDED) or retrying (from FAILED) the
+    microvm session ``job.tmux_name``: a new VM on the SAME host, on its kept
+    session disk, under a fresh grant whose ``resume_of`` is the previous grant
+    (the host checks it is this session's own STOPPED record and disk), at the
+    machine type the member chose; the harness continues its transcript.
+
+    Its first act is the transition authority's conditional transition into
+    LAUNCHING, legal only from ENDED or FAILED: a second relaunch of the same
+    session admitted meanwhile loses it and changes nothing, so a refusal's
+    restore and FAILED are only ever the winner's. A refusal fails the row
+    with its reason, as a launch no host took does."""
+    name = job.tmux_name
+    if not writer.transition(name, "LAUNCHING", phase="requesting",
+                             cause="microvm:relaunch", only_from=("ENDED", "FAILED")):
+        logger.info("microvm relaunch %s: not ended or failed (already launching)", name)
+        return
+    _on_loop(job.config.get("event_loop"), _relaunch(name))
+
+
+async def _relaunch(name: str) -> None:
     from agents import workspace_settings
     from tools.dashboard import microvm_launch, microvm_lifecycle
     from tools.dashboard.dao import dashboard_db
-    from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
 
-    # Synchronous, on the event loop, up to and including the transition:
-    # every relaunch runs here, so two of one session cannot both take it.
-    row = dashboard_db.get_session(name)
-    placement = dashboard_db.get_session_placement(name)
-    needed = ("host_machine_pub", "host_persona_pub", "grant_id", "session_disk_id",
-              "microvm_size")
-    if row is not None and row.get("state") not in ("ENDED", "FAILED"):
-        # Entry into a launch only from a terminal state (graph://92ed929a-3ec).
-        return 409, {"error": f"session '{name}' is not ended or failed", "tmux_name": name}
-    if row is None or placement is None or not all(placement.get(k) for k in needed):
-        return 409, {"error": f"{name} has no recorded host, disk and machine type to resume on",
-                     "refusal": NOT_RESUMABLE, "tmux_name": name}
-    try:
-        proj = workspace_settings.get_workspace(row.get("project") or "")
-    except KeyError:
-        return 400, {"error": f"unknown project {row.get('project')!r}",
-                     "refusal": "unknown-project", "tmux_name": name}
-    if not STATE_AUTHORITY.transition(name, "LAUNCHING", phase="requesting",
-                                      cause="microvm:relaunch", only_from=("ENDED", "FAILED")):
-        return 409, {"error": f"session '{name}' is already launching", "tmux_name": name}
+    row = await asyncio.to_thread(dashboard_db.get_session, name)
+    placement = await asyncio.to_thread(dashboard_db.get_session_placement, name)
+    proj = await asyncio.to_thread(workspace_settings.get_workspace, row.get("project") or "")
     host = {"org": proj.graph_project, "persona_pub": placement["host_persona_pub"],
             "machine_pub": placement["host_machine_pub"]}
     launch = {"session": name, "project": proj.id, "harness": row.get("harness"),
@@ -302,20 +300,14 @@ async def relaunch(request, name: str) -> tuple[int, dict]:
     await asyncio.to_thread(dashboard_db.revive_session, name, file_offset=0)
     microvm_lifecycle.relaunch_begins(name)
     status, data, record = await microvm_launch.launch_on_host(
-        request, launch, host, placement["microvm_size"],
+        None, launch, host, placement["microvm_size"],
         resume={"resume_of": placement["grant_id"],
                 "session_disk_id": placement["session_disk_id"]})
-    if status is not None and 200 <= status < 300:
+    if (status is not None and 200 <= status < 300) or _lost(status, record):
+        # Accepted, or (as placement) the reply was lost and the VM may be
+        # running there: the host's events, reconcile and the reaper settle it.
         microvm_lifecycle.remember_launch(name, launch)
-        return 202, {"tmux_name": name, "status": "resuming", "backend": "microvm",
-                     "machine_pub": host["machine_pub"]}
-    if _lost(status, record):
-        # As placement: the VM may be running there; the host's events,
-        # reconcile and the reaper settle the row.
-        microvm_lifecycle.remember_launch(name, launch)
-        return 502, {"error": record.get("detail") or record.get("refusal"),
-                     "refusal": record.get("refusal"), "tmux_name": name,
-                     "machine_pub": host["machine_pub"]}
+        return
     microvm_launch.discard_launch_secrets(name)
     # A definite refusal or a create never delivered: the host keeps the
     # session's STOPPED record under the previous grant (it puts it back), so
@@ -326,57 +318,47 @@ async def relaunch(request, name: str) -> tuple[int, dict]:
         grant_id=placement["grant_id"], host_persona_pub=placement["host_persona_pub"],
         session_disk_id=placement["session_disk_id"], size=placement["microvm_size"])
     if status is None:
-        reason = (f"the session's host could not be reached "
+        reason = (f"{HOST_UNREACHABLE}: the session's host could not be reached "
                   f"({record.get('refusal') or 'no reply'})")
-        await asyncio.to_thread(_fail, name, reason)
-        return 503, {"error": reason, "refusal": HOST_UNREACHABLE, "tmux_name": name,
-                     "machine_pub": host["machine_pub"]}
-    body = dict(data) if isinstance(data, dict) else {}
-    code = body.get("refusal") or "refused"
-    await asyncio.to_thread(_fail, name, f"{code}: {body.get('error') or code}")
-    return status, {**body, "refusal": code, "tmux_name": name}
+    else:
+        body = data if isinstance(data, dict) else {}
+        code = body.get("refusal") or "refused"
+        reason = f"{code}: {body.get('error') or code}"
+    await asyncio.to_thread(_fail, name, reason)
 
 
-async def restart(request, name: str) -> tuple[int, dict]:
-    """Restart the microvm session *name*: stop its VM through the forwarded
-    kill (the session disk is kept), wait for its row to END (the host's
-    vm.state STOPPED, through microvm_lifecycle), then resume it
-    (:func:`relaunch`). The kill is answered here; the rest runs on, as a
-    container restart is one lifecycle job admitted by the request."""
-    from tools.dashboard import fleet_machines, remote_api, tmux_route
+def run_restart(job, writer) -> None:
+    """The worker's restart job for the microvm session ``job.tmux_name``, as
+    a container's restart is one: stop its VM through its host's kill (the
+    session disk is kept), wait for its row to END (the host's vm.state
+    STOPPED, through microvm_lifecycle), then resume it (:func:`run_relaunch`).
+    A row that does not END fails as a container's teardown that does not."""
+    from tools.dashboard import fleet_machines, remote_api
     from tools.dashboard.dao import dashboard_db
     from tools.dashboard.session_lifecycle_worker import STEP_TIMEOUTS_S
 
-    host = await asyncio.to_thread(tmux_route.runtime_host, name)
-    if host is None:
-        return 409, {"error": f"{name} has no recorded host", "refusal": NOT_RESUMABLE,
-                     "tmux_name": name}
-    status, data, record = await remote_api.call_json(
-        fleet_machines.session_host_target(name, host), "POST", f"/api/terminal/{name}/kill", {})
-    if status is None:
-        return 503, {"error": "the session's host could not be reached "
-                              f"({record.get('refusal') or 'no reply'})",
-                     "refusal": HOST_UNREACHABLE, "tmux_name": name}
-    if not 200 <= status < 300:
-        body = dict(data) if isinstance(data, dict) else {}
-        return status, {**body, "tmux_name": name}
+    name = job.tmux_name
+    status, data, record = _on_loop(job.config.get("event_loop"), remote_api.call_json(
+        fleet_machines.session_host_target(name, job.config["host"]),
+        "POST", f"/api/terminal/{name}/kill", {}))
+    stopped = status is not None and 200 <= status < 300
 
-    async def resume_once_ended():
-        deadline = time.monotonic() + STEP_TIMEOUTS_S["stopping"]
-        while time.monotonic() < deadline:
-            row = await asyncio.to_thread(dashboard_db.get_session, name)
-            if row is not None and row.get("state") == "ENDED":
-                await relaunch(request, name)
-                return
-            await asyncio.sleep(RESTART_POLL_S)
-        logger.warning("microvm restart %s: the stopped VM's row did not end in %ss; "
-                       "not resumed", name, STEP_TIMEOUTS_S["stopping"])
+    def ended() -> bool:
+        return (dashboard_db.get_session(name) or {}).get("state") == "ENDED"
 
-    _restarts.add(asyncio.get_running_loop().create_task(resume_once_ended()))
-    for task in [t for t in _restarts if t.done()]:
-        _restarts.discard(task)
-    return 202, {"tmux_name": name, "status": "restarting", "backend": "microvm"}
-
-
-#: Restarts waiting for their stopped VM's row to end (a reference each).
-_restarts: set = set()
+    deadline = time.monotonic() + STEP_TIMEOUTS_S["stopping"]
+    while stopped and not ended() and time.monotonic() < deadline:
+        time.sleep(RESTART_POLL_S)
+    if not ended():
+        if status is None:
+            why = f" ({HOST_UNREACHABLE}: {record.get('refusal') or 'no reply'})"
+        elif not stopped:
+            error = data.get("error") if isinstance(data, dict) else None
+            why = f" (the host refused the stop: {error or status})"
+        else:
+            why = ""
+        writer.fail(name, phase="restart",
+                    reason="session teardown did not reach the ended state" + why,
+                    retryable=True, attempt=int(job.config.get("attempt", 1)))
+        return
+    run_relaunch(job, writer)
