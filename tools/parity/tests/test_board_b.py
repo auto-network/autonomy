@@ -313,3 +313,13 @@ def test_only_the_compared_rows_compare_values_across_columns():
     table = board_b.cells(results)
     assert all(table["crosstalk_in"][col]["ok"] for col in COLUMNS)
     assert board_b.COMPARED == ("primer_facts", "gh")
+
+
+def test_the_default_primer_is_the_published_board_b_probe_note(serve, tmp_path):
+    fake = FakeDashboard()
+    (tmp_path / "gaps.json").write_text("{}")
+    board_b.main(["run", "--api", serve(fake), "--vm-host", "f3" * 32, "--driver", "auto-driver",
+                  "--run-id", "r9", "--poll", "0.05", "--column-timeout", "2",
+                  "--token-timeout", "1", "--gaps", str(tmp_path / "gaps.json"),
+                  "--out", str(tmp_path / "board-b.md")])
+    assert {c["primer"] for c in fake.creates} == {"graph://e33679c6-a0e"}

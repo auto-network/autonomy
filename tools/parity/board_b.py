@@ -50,6 +50,8 @@ GAPS = HERE / "gaps.json"
 OUT = Path("/workspace/output/parity/board-b.md")
 RESULT_PATH = "parity/board-b.json"
 PROJECT = "autonomy-developer"
+#: The "Board B probe" note (tools/parity/primer.md, published).
+PRIMER = "graph://e33679c6-a0e"
 #: The smallest machine type a VM is granted (tools/network/session_grant.MACHINE_TYPES).
 SMALLEST_VM = {"vcpu": 16, "mem_mib": 16384}
 POLL_S = 10.0
@@ -300,7 +302,7 @@ def main(argv=None) -> int:
     r.add_argument("--vm-host", required=True, help="the Firecracker host's serving key")
     r.add_argument("--remote-machine", default="SJC-2")
     r.add_argument("--project", default=PROJECT)
-    r.add_argument("--primer", required=True, help="graph:// of the 'Board B probe' note")
+    r.add_argument("--primer", default=PRIMER, help="graph:// of the 'Board B probe' note")
     r.add_argument("--driver", default=os.environ.get("AUTONOMY_SESSION", ""))
     r.add_argument("--run-id", default=None)
     r.add_argument("--api", default=os.environ.get("GRAPH_API", "https://localhost:8080"))
