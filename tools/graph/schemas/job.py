@@ -7,8 +7,10 @@
   pre-approvals (the first, ``shared_folder_commit`` above the commit gate,
   scoped to named folders), so a definition nobody signed must never run.
   Keyed ``<workspace>:<name>``.
-* ``autonomy.job.run#1`` — one run of a definition, written by the dashboard
-  that started it: its holder (the name its container and token carry), its
+* ``autonomy.job.run#1`` — one run of a definition, written (and signed, by
+  its delegate, unattended: ``@signer("delegate")``) by the dashboard that
+  started it; a reader counts only rows whose signer resolves to its own
+  operator (tools/dashboard/jobs.py): its holder (the name its container and token carry), its
   state and exit code, and the notes the job appends (its measured
   timings). Keyed ``<definition key>:<started_at>`` (``YYYYmmddTHHMMSSZ``,
   UTC): the start time is the key's, not repeated in the payload.
@@ -29,7 +31,6 @@ from tools.graph.schemas.registry import (
     field,
     home,
     keyed_per_entity,
-    publication_band,
     signer,
 )
 
@@ -75,7 +76,6 @@ def _split_definition_key(key: str) -> tuple[str, str]:
 
 
 @home("organization")
-@publication_band(max="raw")
 @keyed_per_entity(key_strategy="workspace_id:name",
                   key_references={"workspace_id": "autonomy.workspace"})
 @signer("persona")
@@ -137,8 +137,8 @@ class JobDefinitionV1(SettingSchema):
 
 
 @home("organization")
-@publication_band(max="raw")
 @keyed_per_entity(key_strategy="definition_key:started_at")
+@signer("delegate")
 class JobRunV1(SettingSchema):
     """One run of a job definition, written by the dashboard that started it."""
 
@@ -152,7 +152,10 @@ class JobRunV1(SettingSchema):
     )
     container: str = field(required=False, description="The container id, once it started.")
     state: str = field(required=True, description="running, succeeded or failed.")
-    exit_code: int = field(required=False, description="The container's exit status, once ended.")
+    exit_code: int = field(
+        required=False,
+        description="The container's exit status, once ended; absent when no container "
+                    "exit status was obtained (the run is then failed).")
     ended_at: str = field(required=False, description="YYYYmmddTHHMMSSZ, UTC, once ended.")
     notes: list = field(
         required=False,
@@ -167,5 +170,3 @@ class JobRunV1(SettingSchema):
             return
         if payload.get("state") not in RUN_STATES:
             raise SchemaValidationError(f"{cls.__name__}: 'state' must be one of {list(RUN_STATES)}")
-        if payload.get("state") != "running" and not isinstance(payload.get("exit_code"), int):
-            raise SchemaValidationError(f"{cls.__name__}: an ended run carries its exit_code")

@@ -2,11 +2,23 @@
 
 A job is a workspace's deterministic command, not an agent: the dashboard
 reads its definition (``autonomy.job.definition``), refuses it unless the row
-verifies as signed by a member's persona, writes a run row
-(``autonomy.job.run``), and launches a container through the session launch
-path with the definition's argv in place of the harness: the workspace's
-mounts, its environment and an organization token minted for the run's
-holder. When the container ends the run row records its exit code.
+verifies as signed by the persona of THIS dashboard's operator in that
+organization (``org_ops.persona_pub_for_org``: the persona this node holds
+the seed for; any other member's signature, persona or delegate, is
+refused), writes a run row (``autonomy.job.run``), and launches a container
+through the session launch path with the definition's argv in place of the
+harness: the workspace's mounts, its environment and an organization token
+minted for the run's holder, expiring after :data:`JOB_MAX_RUN_S`. When the
+container ends, or that bound passes, the container is removed, the token
+revoked, the run's worktrees, session branch and run directory deleted,
+and the run row records how it ended. The run row is the record and stays.
+
+A run row counts only when its signature verifies and its signer resolves
+to this dashboard's operator (its delegate writes them): a row another
+member writes under the same set is never read as one of this dashboard's
+runs (:func:`run_for_holder`).
+
+One run of a definition at a time: a start while one is running is refused.
 
 There is no scheduler: a cron line on Home runs ``graph job run
 <workspace>:<name> --org <org>`` with the host terminal's credentials; each
@@ -28,7 +40,6 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from tools.graph.schemas.job import (
-    JOB_DEFINITION_REVISION,
     JOB_DEFINITION_SET_ID,
     JOB_RUN_REVISION,
     JOB_RUN_SET_ID,
@@ -37,72 +48,128 @@ from tools.graph.schemas.job import (
 
 logger = logging.getLogger(__name__)
 
+#: A job's maximum run time: its token expires then, and a container still
+#: running is removed and the run marked failed. A git-mirror refresh (the
+#: first job) takes minutes; a seed about 5 minutes (R1).
+JOB_MAX_RUN_S = 24 * 3600
+
 
 class JobRefused(Exception):
     """A job that may not run; the message says why."""
 
 
-def signed_definition(key: str, org: str) -> dict:
-    """The payload of job definition *key* in *org*'s store, only when its
-    row verifies (its envelope against its signing key, its signer against
-    the organization's fold) and that key is a member's own persona key, not
-    a delegate acting for one. Raises :class:`JobRefused` otherwise."""
-    from tools.graph import schemas, settings_ops
+def operator_persona(genesis: str) -> str | None:
+    """This dashboard's operator's persona in the organization *genesis*."""
+    from tools.graph import org_ops
+    return org_ops.persona_pub_for_org(genesis)
+
+
+def _verified_rows(org: str, set_id: str, clause: str, params: tuple) -> tuple[str, list]:
+    """``(genesis, [(row, persona, persona_signed)])``: the live rows of
+    *set_id* in *org*'s store matching *clause* whose envelope verifies
+    against its signing key and whose signer the organization's fold accepts;
+    *persona* is the member the signer resolves to. A row failing either is
+    left out. Raises :class:`JobRefused` when the store holds no ledger."""
+    from tools.graph import settings_ops
     from tools.network.fleet_sync.materialize import store_genesis_id
     from tools.network.settingskit.authority import judge_row, persona_signed, store_fold
     from tools.network.settingskit.envelope import record_from_row, verify_record
 
-    db = settings_ops._open_read(org, JOB_DEFINITION_SET_ID)
+    db = settings_ops._open_read(org, set_id)
     try:
         conn = db.conn
         before, conn.row_factory = conn.row_factory, sqlite3.Row
         try:
             rows = [dict(r) for r in conn.execute(
-                "SELECT * FROM settings WHERE set_id=? AND key=? AND deprecated=0 "
-                "AND supersedes IS NULL AND excludes IS NULL",
-                (JOB_DEFINITION_SET_ID, key)).fetchall()]
+                "SELECT * FROM settings WHERE set_id=? AND deprecated=0 "
+                "AND supersedes IS NULL AND excludes IS NULL AND " + clause,
+                (set_id, *params)).fetchall()]
         finally:
             conn.row_factory = before
-        if not rows:
-            raise JobRefused(f"no job definition {key!r} in {org}")
-        if len(rows) != 1:
-            raise JobRefused(f"job definition {key!r} has {len(rows)} live rows in {org}")
-        row = rows[0]
-        if not row.get("signature"):
-            raise JobRefused(f"job definition {key!r} is not signed")
         genesis = store_genesis_id(conn)
-        if genesis is None:
-            raise JobRefused(f"{org}'s store holds no organization ledger")
-        try:
-            verify_record(record_from_row(row, genesis), str(row["signature"]))
-        except Exception:
-            raise JobRefused(f"job definition {key!r}: its signature does not verify") from None
         fold = store_fold(conn)
-        if fold is None:
+        if genesis is None or fold is None:
             raise JobRefused(f"{org}'s store holds no organization ledger")
-        verdict = judge_row(fold, row)
-        if not verdict.ok:
-            raise JobRefused(f"job definition {key!r}: {verdict.reason}")
-        if not persona_signed(fold, str(row["signing_key"])):
-            raise JobRefused(f"job definition {key!r} is not signed by a member's persona")
+        out = []
+        for row in rows:
+            if not row.get("signature"):
+                continue
+            try:
+                verify_record(record_from_row(row, genesis), str(row["signature"]))
+            except Exception:
+                continue
+            verdict = judge_row(fold, row)
+            if verdict.ok:
+                out.append((row, verdict.persona, persona_signed(fold, str(row["signing_key"]))))
+        return genesis, out
     finally:
         db.close()
-    payload = json.loads(row["payload"]) if isinstance(row["payload"], str) else row["payload"]
-    schemas.validate_payload(JOB_DEFINITION_SET_ID, JOB_DEFINITION_REVISION, payload)
-    return payload
 
 
-def _stamp(now: datetime) -> str:
-    return now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+def _payload(row: dict) -> dict:
+    return json.loads(row["payload"]) if isinstance(row["payload"], str) else dict(row["payload"])
 
+
+def signed_definition(key: str, org: str) -> dict:
+    """Job definition *key* as it resolves in *org* (the Settings resolver:
+    its base and any override), only when every row it resolves from
+    verifies and is signed by this dashboard's operator's own persona key
+    (not a delegate, not another member). Raises :class:`JobRefused`
+    otherwise."""
+    from tools.graph import settings_ops
+
+    resolved = settings_ops.read_set_key(JOB_DEFINITION_SET_ID, key, org=org, peers=[])
+    if resolved is None:
+        raise JobRefused(f"no job definition {key!r} in {org}")
+    base = str(resolved["id"])
+    genesis, rows = _verified_rows(org, JOB_DEFINITION_SET_ID, "(id=? OR supersedes=?)",
+                                   (base, base))
+    operator = operator_persona(genesis)
+    if operator is None:
+        raise JobRefused(f"this dashboard holds no persona in {org}")
+    verified = {row["id"]: (persona, by_persona) for row, persona, by_persona in rows}
+    contributing = _contributing_ids(org, base)
+    for row_id in contributing:
+        persona, by_persona = verified.get(row_id, (None, False))
+        if not by_persona:
+            raise JobRefused(f"job definition {key!r} is not signed by a member's persona")
+        if persona != operator:
+            raise JobRefused(f"job definition {key!r} is not signed by this dashboard's operator")
+    member = settings_ops.read_set(JOB_DEFINITION_SET_ID, org=org, peers=[], key_equals=key)
+    return dict(next(iter(member)).payload)
+
+
+def _contributing_ids(org: str, base: str) -> list[str]:
+    """The live rows the resolver merges for base row *base*: it and its
+    overrides."""
+    from tools.graph import settings_ops
+
+    db = settings_ops._open_read(org, JOB_DEFINITION_SET_ID)
+    try:
+        return [r[0] for r in db.conn.execute(
+            "SELECT id FROM settings WHERE set_id=? AND deprecated=0 AND excludes IS NULL "
+            "AND (id=? OR supersedes=?)", (JOB_DEFINITION_SET_ID, base, base)).fetchall()]
+    finally:
+        db.close()
+
+
+# ── run rows ────────────────────────────────────────────────────────────────
 
 _RUN_LOCK = threading.Lock()
 
 
+def _own_runs(org: str, clause: str, params: tuple) -> list[tuple[str, dict]]:
+    """``[(run key, payload)]``: run rows this dashboard wrote (signed for
+    its operator's persona), matching *clause*."""
+    genesis, rows = _verified_rows(org, JOB_RUN_SET_ID, clause, params)
+    operator = operator_persona(genesis)
+    return [(row["key"], _payload(row)) for row, persona, _p in rows
+            if operator is not None and persona == operator]
+
+
 def _stored_run(org: str, run_key: str) -> dict | None:
-    from tools.graph import settings_ops
-    row = settings_ops.read_set_key(JOB_RUN_SET_ID, run_key, org=org, peers=[])
-    return dict(row["payload"]) if row else None
+    found = _own_runs(org, '"key"=?', (run_key,))
+    return found[0][1] if found else None
 
 
 def _write_run(org: str, run_key: str, payload: dict) -> None:
@@ -119,13 +186,11 @@ def _update_run(org: str, run_key: str, **fields) -> dict:
 
 
 def run_for_holder(holder: str, org: str) -> tuple[str, dict] | None:
-    """``(run key, payload)`` of the run whose holder is *holder* in *org*, or
-    None: a holder is looked up through ``payload.holder``, never parsed."""
-    from tools.graph import settings_ops
-    for member in settings_ops.read_set(JOB_RUN_SET_ID, org=org, peers=[],
-                                        where_payload={"holder": holder}):
-        return member.key, dict(member.payload)
-    return None
+    """``(run key, payload)`` of this dashboard's run whose holder is
+    *holder* in *org*, or None: looked up through ``payload.holder``, never
+    parsed, and only among rows this dashboard wrote."""
+    found = _own_runs(org, "json_extract(payload, '$.holder')=?", (holder,))
+    return found[0] if found else None
 
 
 def append_note(holder: str, note: str, org: str) -> bool:
@@ -142,70 +207,91 @@ def append_note(holder: str, note: str, org: str) -> bool:
     return True
 
 
-def start_run(key: str, org: str, *, launch: Callable[[dict, str, str], str | None],
-              wait: Callable[[str], int], now: Callable[[], datetime] | None = None,
-              background: bool = True) -> dict:
-    """Run job *key* of *org*: ``{run, holder}``. The definition must be
-    persona-signed (:func:`signed_definition`). The run row is written
-    ``running``; then, in the background, ``launch(definition, holder,
-    org)`` starts the container (its id, or None when the launch is
-    refused) and ``wait(holder)`` returns its exit code, and the row is
-    marked ``succeeded`` (0) or ``failed``."""
-    definition = signed_definition(key, org)
-    clock = now or (lambda: datetime.now(timezone.utc))
-    started_at = _stamp(clock())
-    workspace, _sep, name = key.partition(":")
-    holder = holder_for(workspace, name, started_at)
-    run_key = f"{key}:{started_at}"
-    row = {"definition": key, "holder": holder, "state": "running", "notes": []}
-    from tools.graph import settings_ops
-    try:
-        # A second start in the same second would share the run key and the
-        # holder, and overwrite a run that is still going: refused, nothing
-        # written.
-        settings_ops.upsert_by_key(JOB_RUN_SET_ID, JOB_RUN_REVISION, run_key, row, org=org,
-                                   if_absent=True)
-    except settings_ops.SettingExists:
-        raise JobRefused(f"run {run_key} already exists; start it again in a second") from None
+def _stamp(now: datetime) -> str:
+    return now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
-    def finish(exit_code: int, note: str | None = None) -> None:
+
+_START_LOCK = threading.Lock()
+
+
+def start_run(key: str, org: str, *, launch: Callable[[dict, str, str], str | None],
+              wait: Callable[[str], int], cleanup: Callable[[str], list],
+              alive: Callable[[str], bool]) -> dict:
+    """Run job *key* of *org*: ``{run, holder}``. The definition must be
+    signed by this dashboard's operator (:func:`signed_definition`), and no
+    run of it may be running (security review: one run per definition; a
+    row marked running counts while its container is being started or
+    ``alive(holder)``; one whose container is gone is marked failed). The
+    run row is written ``running``; then, in the background, ``launch(
+    definition, holder, org)`` starts the container and ``wait(holder)``
+    returns its exit code; at the end ``cleanup(holder)`` removes what the
+    run made (security review: the container, its token, worktrees, run
+    directory; what it could not remove becomes notes) and the row is
+    marked ``succeeded`` (exit 0) or ``failed``. A run that ends with no
+    exit code (no container started, or none obtained) is ``failed`` with
+    no exit_code."""
+    from tools.graph import settings_ops
+
+    definition = signed_definition(key, org)
+    with _START_LOCK:
+        for run_key_, run in _own_runs(org, "json_extract(payload, '$.definition')=? AND "
+                                            "json_extract(payload, '$.state')='running'", (key,)):
+            if not run.get("container") or alive(run["holder"]):
+                raise JobRefused(f"job {key!r} is already running ({run['holder']})")
+            _update_run(org, run_key_, state="failed", ended_at=_stamp(_now()))
+        started_at = _stamp(_now())
+        workspace, _sep, name = key.partition(":")
+        holder = holder_for(workspace, name, started_at)
+        run_key = f"{key}:{started_at}"
+        row = {"definition": key, "holder": holder, "state": "running", "notes": []}
+        _write_run(org, run_key, row)
+
+    def finish(exit_code: int | None) -> None:
+        left = [str(x) for x in (cleanup(holder) or [])]
         with _RUN_LOCK:
             ended = {**(_stored_run(org, run_key) or row),
                      "state": "succeeded" if exit_code == 0 else "failed",
-                     "exit_code": int(exit_code), "ended_at": _stamp(clock())}
-            if note:
-                ended["notes"] = [*(ended.get("notes") or []), note]
+                     "ended_at": _stamp(_now())}
+            if exit_code is not None:
+                ended["exit_code"] = int(exit_code)
+            ended["notes"] = [*(ended.get("notes") or []), *left]
             _write_run(org, run_key, ended)
         logger.info("job %s: run %s ended %s (exit %s)", key, holder, ended["state"], exit_code)
 
     def run() -> None:
+        code = None
         try:
             container = launch(definition, holder, org)
-        except Exception as exc:
-            logger.exception("job %s: the launch of %s failed", key, holder)
-            finish(-1, f"launch failed: {type(exc).__name__}: {exc}")
-            return
-        if not container:
-            finish(-1, "launch refused")
-            return
-        _update_run(org, run_key, container=container)
-        try:
-            code = wait(holder)
-        except Exception as exc:
-            finish(-1, f"waiting for the container failed: {type(exc).__name__}: {exc}")
-            return
-        finish(code)
+            if container:
+                _update_run(org, run_key, container=container)
+                code = wait(holder)
+        except Exception:
+            logger.exception("job %s: run %s", key, holder)
+        finally:
+            finish(code)
 
-    if background:
-        threading.Thread(target=run, name=f"job-{holder}", daemon=True).start()
-    else:
-        run()
+    threading.Thread(target=run, name=f"job-{holder}", daemon=True).start()
     return {"run": run_key, "holder": holder}
 
 
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def docker_wait(holder: str) -> int:
-    """The exit code of container *holder*, once it ends (``docker wait``)."""
+    """The exit code of container *holder* once it ends (``docker wait``),
+    within :data:`JOB_MAX_RUN_S` (subprocess.TimeoutExpired past it)."""
     import subprocess
 
-    done = subprocess.run(["docker", "wait", holder], capture_output=True, text=True, check=True)
+    done = subprocess.run(["docker", "wait", holder], capture_output=True, text=True,
+                          check=True, timeout=JOB_MAX_RUN_S)
     return int(done.stdout.strip().splitlines()[-1])
+
+
+def docker_alive(holder: str) -> bool:
+    """Whether container *holder* is running."""
+    import subprocess
+
+    done = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", holder],
+                          capture_output=True, text=True)
+    return done.returncode == 0 and done.stdout.strip() == "true"

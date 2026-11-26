@@ -3286,6 +3286,7 @@ def launch_session(
     github_repos: tuple = (),
     github_alias_hosts: tuple = (),
     command: list | None = None,
+    token_expires_at: float | None = None,
 ) -> str | None:
     """Launch an agent container session.
 
@@ -3316,6 +3317,8 @@ def launch_session(
             whose SSH URLs git in the session sends there too.
         command: The argv the container runs instead of the harness (a
             job's, auto-9grfd; :func:`prepare_launch`).
+        token_expires_at: When the session token minted here expires (epoch
+            seconds): a job's maximum run time. None: it does not.
         output_dir: Pre-created output directory. If None, a new directory under
                     data/agent-runs/ is created using name + UTC timestamp.
         model: Optional model id to pass to the selected harness. When omitted,
@@ -3525,7 +3528,7 @@ def launch_session(
         token_org = token_org.strip()
     raw_token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
-    auth_db.insert_token(token_hash, name, token_org)
+    auth_db.insert_token(token_hash, name, token_org, expires_at=token_expires_at)
     _lap("session_token")
 
     # ── Networking ─────────────────────────────────────────────

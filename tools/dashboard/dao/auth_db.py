@@ -172,19 +172,22 @@ class _ThreadConn:
 # -- Token operations ----------------------------------------------------------
 
 
-def insert_token(token_hash: str, tmux_name: str, org: str | None) -> None:
+def insert_token(token_hash: str, tmux_name: str, org: str | None, *,
+                 expires_at: float | None = None) -> None:
     """Store a hashed session token stamped with its owning organization.
 
     ``org`` is required at the call site (no default) so both minters decide it
     explicitly: the container launcher passes the canonical org and refuses to
     mint without one; the host CLI passes ``None`` (a local caller, unscoped).
     ``None`` is a deliberate value here, never an accidental omission.
+    ``expires_at`` (epoch seconds) bounds the token's life: a job's token
+    (auto-9grfd); None, every session's, does not expire.
     """
     conn = get_conn()
     conn.execute(
-        "INSERT INTO session_tokens (token_hash, tmux_name, created_at, org)"
-        " VALUES (?, ?, ?, ?)",
-        (token_hash, tmux_name, time.time(), org),
+        "INSERT INTO session_tokens (token_hash, tmux_name, created_at, org, expires_at)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (token_hash, tmux_name, time.time(), org, expires_at),
     )
     conn.commit()
 
@@ -194,7 +197,7 @@ def resolve_token(token_hash: str) -> tuple[str, str | None] | None:
 
     ``org`` is the organization stamped at mint: a slug for a container token,
     ``None`` for a host/local token (or for a token minted before the org column
-    existed). Returns ``None`` when the token is unknown or revoked. Callers that
+    existed). Returns ``None`` when the token is unknown, revoked or expired. Callers that
     use ``org`` for authority must not treat ``None`` as local without first
     checking the session has no workspace — see the guard in server.py.
 
@@ -208,8 +211,9 @@ def resolve_token(token_hash: str) -> tuple[str, str | None] | None:
     conn = get_conn()
     row = conn.execute(
         "SELECT tmux_name, org FROM session_tokens"
-        " WHERE token_hash=? AND revoked_at IS NULL AND kind IS NULL",
-        (token_hash,),
+        " WHERE token_hash=? AND revoked_at IS NULL AND kind IS NULL"
+        " AND (expires_at IS NULL OR expires_at > ?)",
+        (token_hash, time.time()),
     ).fetchone()
     return (row["tmux_name"], row["org"]) if row else None
 

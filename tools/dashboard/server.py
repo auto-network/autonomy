@@ -10666,7 +10666,10 @@ def _launch_job(definition: dict, holder: str, org: str) -> str | None:
     workspace's mounts, environment and startup script, as a session of it
     gets them, an organization token minted for *holder*, and the
     definition's argv run instead of the harness. Its container id, or None
-    when the launch is refused."""
+    when the launch is refused. The token expires after the job's maximum
+    run time (jobs.JOB_MAX_RUN_S); it is revoked when the run ends."""
+    from tools.dashboard import jobs
+
     proj = workspace_settings.get_workspace(definition["workspace"], org=org)
     mounts = prepare_session_mounts(proj, holder, refresh_existing_worktree=True)
     extra_env: dict[str, str] = dict(proj.env) if proj.env else {}
@@ -10701,7 +10704,38 @@ def _launch_job(definition: dict, holder: str, org: str) -> str | None:
             r.host for r in getattr(proj, "repos", ())
             if github_host(r.host or "") and r.host.lower() != "github.com"}),
         command=list(definition["argv"]),
+        token_expires_at=time.time() + jobs.JOB_MAX_RUN_S,
     )
+
+
+def _cleanup_job(holder: str) -> list[str]:
+    """What a finished job run made, removed (auto-9grfd): its container
+    (which carries its token in its env), its token, its worktrees and
+    session branch, and its run directory. The run row stays. Returns what
+    could not be removed, for the run's notes."""
+    import shutil
+
+    from tools.dashboard.dao import auth_db
+
+    left: list[str] = []
+    done = subprocess.run(["docker", "rm", "-f", holder], capture_output=True, text=True)
+    if done.returncode != 0 and "No such container" not in done.stderr:
+        left.append(f"container not removed: {done.stderr.strip()[:300]}")
+    try:
+        auth_db.revoke_token(holder)
+    except Exception as exc:
+        left.append(f"token not revoked: {exc}")
+    try:
+        from agents.workspace_manager import WORKTREES_DIR, cleanup_session_worktrees
+        result = cleanup_session_worktrees(holder, force=True, worktrees_dir=WORKTREES_DIR)
+        left += [f"worktree not removed: {path}: {why}" for path, why in result.errors]
+    except Exception as exc:
+        left.append(f"worktrees not removed: {exc}")
+    for run_dir in (DATA_ROOT / "agent-runs").glob(f"{holder}-*"):
+        shutil.rmtree(run_dir, ignore_errors=True)
+        if run_dir.exists():
+            left.append(f"run directory not removed: {run_dir}")
+    return left
 
 
 async def api_jobs_run(request):
@@ -10726,7 +10760,8 @@ async def api_jobs_run(request):
     try:
         started = await asyncio.to_thread(
             jobs.start_run, body["definition"], body["org"],
-            launch=_launch_job, wait=jobs.docker_wait)
+            launch=_launch_job, wait=jobs.docker_wait, cleanup=_cleanup_job,
+            alive=jobs.docker_alive)
     except jobs.JobRefused as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     return JSONResponse(started)

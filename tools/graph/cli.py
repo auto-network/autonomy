@@ -2691,7 +2691,7 @@ def cmd_job_run(args):
     operator authority (the host terminal's credentials; a cron line on Home
     runs it). Prints the run's key and holder."""
     out = _dashboard_json("POST", "/api/jobs/run",
-                          {"definition": args.definition, "org": args.org}, timeout=120)
+                          {"definition": args.definition, "org": args.org})
     print(f"  run {out.get('run')}  holder {out.get('holder')}")
 
 
