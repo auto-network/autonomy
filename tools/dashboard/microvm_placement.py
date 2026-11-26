@@ -259,17 +259,22 @@ async def relaunch(request, name: str) -> tuple[int, dict]:
     a new VM on the SAME host, on its kept session disk, under a fresh grant
     whose ``resume_of`` is the previous grant (the host checks it is this
     session's own STOPPED record and disk), at the machine type the member
-    chose. The row enters LAUNCHING through the transition authority
-    (launch_on_host's _record: register_pending), legal only from a terminal
-    state; the harness continues its transcript when the row has one.
-    ``(http status, body)``; a refusal fails the row with its reason, as a
-    launch no host took does."""
+    chose. The row enters LAUNCHING through the transition authority's
+    conditional transition, legal only from ENDED or FAILED, before anything
+    else: a second relaunch of the same session loses it and is refused 409
+    without touching anything (so a refusal's rollback and FAILED are only
+    ever the winner's). The harness continues its transcript when the row has
+    one. ``(http status, body)``; a refusal fails the row with its reason, as
+    a launch no host took does."""
     from agents import workspace_settings
     from tools.dashboard import microvm_launch, microvm_lifecycle
     from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
 
-    row = await asyncio.to_thread(dashboard_db.get_session, name)
-    placement = await asyncio.to_thread(dashboard_db.get_session_placement, name)
+    # Synchronous, on the event loop, up to and including the transition:
+    # every relaunch runs here, so two of one session cannot both take it.
+    row = dashboard_db.get_session(name)
+    placement = dashboard_db.get_session_placement(name)
     needed = ("host_machine_pub", "host_persona_pub", "grant_id", "session_disk_id",
               "microvm_size")
     if row is not None and row.get("state") not in ("ENDED", "FAILED"):
@@ -279,10 +284,13 @@ async def relaunch(request, name: str) -> tuple[int, dict]:
         return 409, {"error": f"{name} has no recorded host, disk and machine type to resume on",
                      "refusal": NOT_RESUMABLE, "tmux_name": name}
     try:
-        proj = await asyncio.to_thread(workspace_settings.get_workspace, row.get("project") or "")
+        proj = workspace_settings.get_workspace(row.get("project") or "")
     except KeyError:
         return 400, {"error": f"unknown project {row.get('project')!r}",
                      "refusal": "unknown-project", "tmux_name": name}
+    if not STATE_AUTHORITY.transition(name, "LAUNCHING", phase="requesting",
+                                      cause="microvm:relaunch", only_from=("ENDED", "FAILED")):
+        return 409, {"error": f"session '{name}' is already launching", "tmux_name": name}
     host = {"org": proj.graph_project, "persona_pub": placement["host_persona_pub"],
             "machine_pub": placement["host_machine_pub"]}
     launch = {"session": name, "project": proj.id, "harness": row.get("harness"),

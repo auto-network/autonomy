@@ -241,6 +241,33 @@ def test_a_relaunched_session_gets_its_start_job_again_and_reaches_active(
     assert dashboard_db.get_session(NAME)["state"] == "ACTIVE"
 
 
+def test_two_concurrent_relaunches_reach_the_host_once_and_the_loser_changes_nothing(
+        test_client, queued, host, monkeypatch, tmp_path):
+    """The first act of a relaunch is the FSM's conditional transition into
+    LAUNCHING (only from ENDED or FAILED): a second relaunch of the same
+    session loses it, is refused 409, and touches nothing."""
+    from tools.dashboard import microvm_placement
+
+    _vm(monkeypatch, tmp_path, "ENDED")
+    host.replies.append(ACCEPTED)
+
+    async def both():
+        return await asyncio.gather(microvm_placement.relaunch(None, NAME),
+                                    microvm_placement.relaunch(None, NAME))
+
+    results = asyncio.run(both())
+    assert sorted(status for status, _ in results) == [202, 409]
+    loser = next(body for status, body in results if status == 409)
+    # Refused by the state the winner's transition left (not ENDED or FAILED),
+    # or by losing the transition itself: either way, before anything else.
+    assert "already launching" in loser["error"] or "not ended or failed" in loser["error"]
+    creates = [c for c in host.calls if c["path"] == "/api/session/create"]
+    assert len(creates) == 1                             # exactly one reached the host
+    winner = creates[0]["body"]["grant"]["grant_id"]
+    assert dashboard_db.get_session_placement(NAME)["grant_id"] == winner
+    assert dashboard_db.get_session(NAME)["state"] == "LAUNCHING"
+
+
 def test_a_lost_session_disk_is_the_hosts_refusal_on_the_card(
         test_client, queued, host, monkeypatch, tmp_path):
     _vm(monkeypatch, tmp_path, "ENDED")
