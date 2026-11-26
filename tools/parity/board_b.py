@@ -12,11 +12,11 @@ E0.3). Run on Home, in a session that can reach its dashboard ($GRAPH_API).
    VM host at the smallest machine type;
 2. sends each ``board-b-run <run_id> <driver>`` by CrossTalk (again every
    minute until its result appears), polls
-   GET /api/session/<name>/output/parity/board-b.json every 10 s (at most
-   10 min per column), then sends ``board-b-token <token>`` and re-reads until
-   its crosstalk_in row carries that token (at most 120 s);
-3. checks each crosstalk_out arrived (the CrossTalk log holds
-   ``board-b <run_id> <session>``), merges the three results into board-b.md
+   GET /api/session/<name>/output/parity/board-b.json every 10 s, then sends
+   ``board-b-token <run_id>`` and re-reads until its crosstalk_in row carries
+   it (at most 120 s); 10 min per column bound all of it;
+3. checks each crosstalk_out arrived (a delivered CrossTalk entry from that
+   column's session to the driver, ``board-b <run_id> <session>``), merges the three results into board-b.md
    in Board A's format, and applies tools/parity/gaps.json
    (``{row: {column: bead}}``): a cell that is red without a gap, or green
    with one, is a violation (D2, D3) and the exit status is 1;
@@ -161,30 +161,37 @@ def judge(results: dict, gaps: dict, out: Path, run_id: str = "",
 # ---- the dashboard ---------------------------------------------------------------
 
 class Dashboard:
-    """The dashboard's API as this session reaches it: its bearer token, or
-    an operator dashboard session (a `graph session-auth` cookie jar)."""
+    """The dashboard's API as this session reaches it. CrossTalk goes as the
+    driver session (its bearer: the send and log routes authenticate a
+    session); launches, stops and output reads go with the operator's
+    dashboard session when one is given (a `graph session-auth` cookie jar:
+    the machine and microvm launches need operator authority), else the
+    bearer."""
 
     def __init__(self, api: str, token: str = "", cookie_jar: str | None = None):
         self.api = api.rstrip("/")
-        handlers = [urllib.request.HTTPSHandler(context=ssl._create_unverified_context())]
+        https = urllib.request.HTTPSHandler(context=ssl._create_unverified_context())
         self.token = token
+        self.session = urllib.request.build_opener(https)
+        self.operator = None
         if cookie_jar:
             jar = http.cookiejar.MozillaCookieJar(cookie_jar)
             jar.load(ignore_discard=True, ignore_expires=True)
-            handlers.append(urllib.request.HTTPCookieProcessor(jar))
-            self.token = ""
-        self.opener = urllib.request.build_opener(*handlers)
+            self.operator = urllib.request.build_opener(
+                https, urllib.request.HTTPCookieProcessor(jar))
 
-    def call(self, method: str, path: str, body=None, timeout: float = 60.0):
+    def call(self, method: str, path: str, body=None, timeout: float = 60.0,
+             operator: bool = False):
         """``(status, parsed JSON or bytes)``; status None when unreachable."""
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(self.api + path, data=data, method=method)
         if data is not None:
             req.add_header("Content-Type", "application/json")
-        if self.token:
+        opener = self.operator if operator and self.operator is not None else self.session
+        if opener is self.session and self.token:
             req.add_header("Authorization", f"Bearer {self.token}")
         try:
-            with self.opener.open(req, timeout=timeout) as resp:
+            with opener.open(req, timeout=max(1.0, timeout)) as resp:
                 status, raw = resp.status, resp.read()
         except urllib.error.HTTPError as exc:
             status, raw = exc.code, exc.read()
@@ -196,16 +203,16 @@ class Dashboard:
             return status, raw
 
     def create(self, body: dict):
-        return self.call("POST", "/api/session/create", body)
+        return self.call("POST", "/api/session/create", body, operator=True)
 
-    def result(self, name: str):
+    def result(self, name: str, timeout: float = 60.0):
         status, doc = self.call("GET", f"/api/session/{urllib.parse.quote(name)}/output/"
-                                       f"{RESULT_PATH}")
+                                       f"{RESULT_PATH}", timeout=timeout, operator=True)
         return doc if status == 200 and isinstance(doc, dict) else None
 
-    def send(self, target: str, message: str) -> bool:
+    def send(self, target: str, message: str, timeout: float = 60.0) -> bool:
         status, _ = self.call("POST", "/api/crosstalk/send",
-                              {"target": target, "message": message})
+                              {"target": target, "message": message}, timeout=timeout)
         return status is not None and 200 <= status < 300
 
     def messages(self, session: str):
@@ -214,8 +221,20 @@ class Dashboard:
         return (doc or {}).get("messages") or [] if status == 200 and isinstance(doc, dict) else []
 
     def kill(self, name: str) -> bool:
-        status, _ = self.call("POST", f"/api/terminal/{urllib.parse.quote(name)}/kill", {})
+        status, _ = self.call("POST", f"/api/terminal/{urllib.parse.quote(name)}/kill", {},
+                              operator=True)
         return status is not None and 200 <= status < 300
+
+
+def delivered_from(messages, session: str, driver: str, text: str) -> bool:
+    """Whether the CrossTalk log holds *text* sent by *session* (by its
+    name, bare or as name@machine) to *driver*, delivered."""
+    for m in messages:
+        sender = str(m.get("sender_session") or "")
+        if (m.get("message") == text and m.get("target_session") == driver
+                and sender.split("@", 1)[0] == session and m.get("delivered", 1)):
+            return True
+    return False
 
 
 # ---- the run ----------------------------------------------------------------------
@@ -240,47 +259,56 @@ def run(args, dash: Dashboard, clock=time.monotonic, sleep=time.sleep) -> int:
             continue
         sessions[col] = name
     try:
-        tokens = {col: f"{run_id}-{secrets.token_hex(4)}" for col in sessions}
+        # The token is the run id (§7: board-b-token <run_id>); the probe
+        # marks its row ok only when it matches.
         pending = set(sessions)
         sent_run: dict[str, float] = {}
         token_sent: dict[str, float] = {}
+        # One hard bound per column, the result, the token wait and every
+        # call within it.
         deadline = {col: clock() + args.column_timeout for col in sessions}
         while pending:
-            now = clock()
             for col in sorted(pending):
                 name = sessions[col]
-                doc = dash.result(name)
+                left = deadline[col] - clock()
+                if left <= 0:
+                    pending.discard(col)
+                    continue
+                doc = dash.result(name, timeout=min(60.0, left))
                 fresh = doc if doc and doc.get("run_id") == run_id else None
+                now = clock()
                 if fresh is None:
-                    if now - sent_run.get(col, -1e9) >= args.resend:
-                        dash.send(name, f"board-b-run {run_id} {driver}")
+                    if now - sent_run.get(col, -1e9) >= args.resend and now < deadline[col]:
+                        dash.send(name, f"board-b-run {run_id} {driver}",
+                                  timeout=min(60.0, deadline[col] - now))
                         sent_run[col] = now
-                    if now >= deadline[col]:
-                        pending.discard(col)
                     continue
                 results[col] = fresh
-                if col not in token_sent:
-                    dash.send(name, f"board-b-token {tokens[col]}")
+                if col not in token_sent and now < deadline[col]:
+                    dash.send(name, f"board-b-token {run_id}",
+                              timeout=min(60.0, deadline[col] - now))
                     token_sent[col] = now
-                    deadline[col] = now + args.token_timeout
                 got = next((r for r in fresh.get("rows") or [] if r.get("row") == "crosstalk_in"),
                            {})
-                if got.get("ok") and got.get("value") == tokens[col] or now >= deadline[col]:
+                if got.get("ok") and got.get("value") == run_id \
+                        or now >= token_sent.get(col, now) + args.token_timeout:
                     pending.discard(col)
             if pending:
                 sleep(args.poll)
-        # The token row counts only with the token this run sent.
+        # The token row counts only with this run's token.
         for col, doc in results.items():
             for r in doc.get("rows") or []:
-                if r.get("row") == "crosstalk_in" and r.get("value") != tokens.get(col):
-                    r.update(ok=False, stderr=f"token {tokens.get(col)} not recorded")
-        # crosstalk_out counts only if the driver received it.
-        log = [m.get("message") or "" for m in dash.messages(driver)]
+                if r.get("row") == "crosstalk_in" and not (r.get("ok") and r.get("value") == run_id):
+                    r.update(ok=False, stderr=r.get("stderr") or f"token {run_id} not recorded")
+        # crosstalk_out counts only from a delivered entry from that column's
+        # session to the driver.
+        log = dash.messages(driver)
         for col, doc in results.items():
-            want = f"board-b {run_id} {doc.get('session')}"
+            text = f"board-b {run_id} {doc.get('session')}"
             for r in doc.get("rows") or []:
-                if r.get("row") == "crosstalk_out" and r.get("ok") and want not in log:
-                    r.update(ok=False, stderr=f"the driver received no {want!r}")
+                if r.get("row") == "crosstalk_out" and r.get("ok") and not delivered_from(
+                        log, sessions[col], driver, text):
+                    r.update(ok=False, stderr=f"no delivered {text!r} from {sessions[col]}")
     finally:
         for col, name in sessions.items():
             if not args.keep and not dash.kill(name):

@@ -129,25 +129,46 @@ def test_the_driver_rows_and_smallest_vm_match_their_sources():
 
 # ── a run against a fake dashboard ──────────────────────────────────────────
 
-class FakeDashboard:
-    """The four routes the driver calls. Each launched session plays its
-    agent: on ``board-b-run`` it writes its probe result (and sends the
-    driver its crosstalk_out), on ``board-b-token`` it records the token."""
+BEARER = "Bearer tok-driver"
 
-    def __init__(self, refuse=(), never_answer=(), wrong_token=()):
-        self.refuse, self.never_answer, self.wrong_token = set(refuse), set(never_answer), set(wrong_token)
+
+class FakeDashboard:
+    """The routes the driver calls, with their authentication: CrossTalk
+    (send, log) takes the driver session's bearer only; launches, stops and
+    output reads take the operator's cookie when *operator_cookie* is set
+    (else the bearer). Each launched session plays its agent: on
+    ``board-b-run`` it writes its probe result and sends the driver its
+    crosstalk_out (a delivered log entry); on ``board-b-token`` it records
+    the token as the probe does (ok only when it is the run id)."""
+
+    def __init__(self, refuse=(), never_answer=(), wrong_token=(), never_token=(),
+                 operator_cookie=None):
+        self.refuse, self.never_answer = set(refuse), set(never_answer)
+        self.wrong_token, self.never_token = set(wrong_token), set(never_token)
+        self.operator_cookie = operator_cookie
         self.creates, self.sent, self.killed, self.log = [], [], [], []
         self.results: dict[str, dict] = {}
         self.column_of: dict[str, str] = {}
-        self.auth = []
+        self.refused_auth = []
 
     def column(self, body):
         return "VM" if body.get("backend") == "microvm" else (
             "SJC-2" if body.get("machine") else "Home")
 
+    def _authorized(self, kind, headers):
+        if kind == "session":
+            return headers.get("Authorization") == BEARER
+        if self.operator_cookie:
+            return self.operator_cookie in (headers.get("Cookie") or "") \
+                and not headers.get("Authorization")
+        return headers.get("Authorization") == BEARER
+
     def handle(self, method, path, body, headers):
-        self.auth.append(headers.get("Authorization"))
         url = urllib.parse.urlparse(path)
+        kind = "session" if url.path.startswith("/api/crosstalk/") else "operator"
+        if not self._authorized(kind, headers):
+            self.refused_auth.append((method, url.path))
+            return 401, {"error": "not authorized"}
         if (method, url.path) == ("POST", "/api/session/create"):
             self.creates.append(body)
             col = self.column(body)
@@ -168,12 +189,14 @@ class FakeDashboard:
                 run_id, driver = words[1], words[2]
                 self.results[name] = _doc(name, run_id)
                 self.log.append({"sender_session": name, "target_session": driver,
-                                 "message": f"board-b {run_id} {name}"})
-            elif words[0] == "board-b-token" and name in self.results:
+                                 "message": f"board-b {run_id} {name}", "delivered": 1})
+            elif words[0] == "board-b-token" and name in self.results \
+                    and col not in self.never_token:
                 token = "not-it" if col in self.wrong_token else words[1]
+                ok = token == self.results[name]["run_id"]
                 for r in self.results[name]["rows"]:
                     if r["row"] == "crosstalk_in":
-                        r.update(ok=True, value=token, stderr="")
+                        r.update(ok=ok, value=token, rc=0 if ok else 1)
             return 200, {"ok": True}
         if method == "GET" and url.path == "/api/crosstalk/log":
             return 200, {"messages": list(self.log)}
@@ -215,6 +238,11 @@ def serve():
         s.shutdown()
 
 
+@pytest.fixture(autouse=True)
+def driver_bearer(monkeypatch):
+    monkeypatch.setenv("CROSSTALK_TOKEN", "tok-driver")
+
+
 def _run(api, tmp_path, *extra, gaps=None):
     (tmp_path / "gaps.json").write_text(json.dumps(gaps or {}))
     return board_b.main(["run", "--api", api, "--vm-host", "f3" * 32, "--primer",
@@ -224,8 +252,7 @@ def _run(api, tmp_path, *extra, gaps=None):
                          "--out", str(tmp_path / "board-b.md"), *extra])
 
 
-def test_a_run_launches_three_columns_collects_and_stops_them(serve, tmp_path, monkeypatch):
-    monkeypatch.setenv("CROSSTALK_TOKEN", "tok-driver")
+def test_a_run_launches_three_columns_collects_and_stops_them(serve, tmp_path):
     fake = FakeDashboard()
     assert _run(serve(fake), tmp_path) == 0
     home, sjc2, vm = fake.creates
@@ -236,9 +263,9 @@ def test_a_run_launches_three_columns_collects_and_stops_them(serve, tmp_path, m
     for name in ("auto-home", "auto-sjc-2", "auto-vm"):
         msgs = [m for t, m in fake.sent if t == name]
         assert msgs[0] == "board-b-run r9 auto-driver"
-        assert any(m.startswith("board-b-token r9-") for m in msgs)
+        assert "board-b-token r9" in msgs                      # the run id (§7)
     assert sorted(fake.killed) == ["auto-home", "auto-sjc-2", "auto-vm"]
-    assert set(fake.auth) == {"Bearer tok-driver"}
+    assert fake.refused_auth == []
     text = (tmp_path / "board-b.md").read_text()
     assert f"**{len(probe.DEFAULT_ROWS)}/{len(probe.DEFAULT_ROWS)} rows at parity.**" in text
     assert json.loads((tmp_path / "board-b-VM.json").read_text())["session"] == "auto-vm"
@@ -268,19 +295,43 @@ def test_crosstalk_in_counts_only_with_the_token_this_run_sent(serve, tmp_path):
     assert "REGRESSED crosstalk_in [VM]" in (tmp_path / "board-b.md").read_text()
 
 
-def test_crosstalk_out_counts_only_if_the_driver_received_it(serve, tmp_path):
+@pytest.mark.parametrize("entry", [
+    None,                                                          # nothing arrived
+    {"sender_session": "auto-someone-else", "delivered": 1},       # matching text, another sender
+    {"target_session": "auto-other-driver", "delivered": 1},       # sent elsewhere
+    {"delivered": 0},                                              # not delivered
+])
+def test_crosstalk_out_counts_only_a_delivered_entry_from_that_column_to_the_driver(
+        serve, tmp_path, entry):
     fake = FakeDashboard()
     real = fake.handle
 
-    def no_log(method, path, body, headers):
+    def log(method, path, body, headers):
+        out = real(method, path, body, headers)
         if path.startswith("/api/crosstalk/log"):
-            return 200, {"messages": []}
-        return real(method, path, body, headers)
+            msgs = [] if entry is None else [{**m, **entry} for m in out[1]["messages"]]
+            return 200, {"messages": msgs}
+        return out
 
-    fake.handle = no_log
+    fake.handle = log
     assert _run(serve(fake), tmp_path) == 1
     text = (tmp_path / "board-b.md").read_text()
     assert all(f"REGRESSED crosstalk_out [{col}]" in text for col in COLUMNS)
+
+
+def test_the_column_deadline_bounds_the_token_wait_too(serve, tmp_path):
+    """The first result does not restart the column's clock: a token that
+    never comes ends the column at its 2 s bound, not 2 s + the token wait."""
+    import time
+
+    fake = FakeDashboard(never_token={"VM"})
+    start = time.monotonic()
+    rc = board_b.main(["run", "--api", serve(fake), "--vm-host", "f3" * 32,
+                       "--driver", "auto-driver", "--run-id", "r9", "--poll", "0.05",
+                       "--column-timeout", "2", "--token-timeout", "30",
+                       "--gaps", str(tmp_path / "none.json"), "--out", str(tmp_path / "b.md")])
+    assert rc == 1 and time.monotonic() - start < 6
+    assert "REGRESSED crosstalk_in [VM]" in (tmp_path / "b.md").read_text()
 
 
 def test_a_result_from_another_run_is_not_this_runs(serve, tmp_path):
@@ -297,13 +348,26 @@ def test_the_gaps_rule_applies_to_a_run(serve, tmp_path):
         (tmp_path / "board-b.md").read_text()
 
 
-def test_a_cookie_jar_replaces_the_bearer(serve, tmp_path, monkeypatch):
-    monkeypatch.setenv("CROSSTALK_TOKEN", "tok-driver")
+def test_a_cookie_jar_carries_the_operator_calls_and_the_bearer_carries_crosstalk(serve,
+                                                                                 tmp_path):
     jar = tmp_path / "jar"
-    jar.write_text("# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\tdash\tsid-1\n")
-    fake = FakeDashboard()
-    _run(serve(fake), tmp_path, "--cookie-jar", str(jar))
-    assert set(fake.auth) == {None}
+    # As `graph session-auth` writes it (tools/graph/cli.py), but not
+    # secure-only: the fake dashboard speaks plain HTTP.
+    import time
+
+    jar.write_text("# Netscape HTTP Cookie File\n#HttpOnly_127.0.0.1\tFALSE\t/\tFALSE\t"
+                   f"{int(time.time()) + 3600}\tdash\tsid-1\n")
+    fake = FakeDashboard(operator_cookie="dash=sid-1")
+    assert _run(serve(fake), tmp_path, "--cookie-jar", str(jar)) == 0, \
+        (tmp_path / "board-b.md").read_text()
+    assert fake.refused_auth == [] and len(fake.creates) == 3 and len(fake.killed) == 3
+    assert any(m.startswith("board-b-token") for _t, m in fake.sent)
+
+
+def test_without_the_operator_cookie_the_launches_are_refused(serve, tmp_path):
+    fake = FakeDashboard(operator_cookie="dash=sid-1")
+    assert _run(serve(fake), tmp_path) == 1
+    assert ("POST", "/api/session/create") in fake.refused_auth and fake.creates == []
 
 
 def test_only_the_compared_rows_compare_values_across_columns():
