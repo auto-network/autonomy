@@ -297,7 +297,11 @@ class HostFleetRuntime:
 
         if self.folders is not None:
             await self.folders.drop_org(genesis)
-        await asyncio.to_thread(self.volumes.destroy_org, genesis)
+        try:
+            await asyncio.to_thread(self.volumes.destroy_org, genesis)
+        except Exception:
+            logger.warning("hostsvc: destroying the folder volumes of organization %s… failed",
+                           genesis[:12], exc_info=True)
         transfer = fleet_transfer.transfer
         for name in transfer.registry.names():
             if (transfer.registry.attrs(name) or {}).get("org") == genesis:

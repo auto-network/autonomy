@@ -1277,3 +1277,33 @@ def test_close_out_keeps_the_folder_content_when_a_vm_did_not_stop(tmp_path):
 
     asyncio.run(go())
     assert life.stops == ["auto-a1"] and destroyed == []
+
+
+def test_close_out_keeps_the_folder_content_when_a_vm_stop_raises(tmp_path, monkeypatch):
+    """auto-od8ch: a stop that raises counts as one that did not stop."""
+    from tools.fleet.hostsvc.tests.test_session_api import FakeLife as Life
+
+    life = Life()
+    app = session_api.build(life, host_machine_pub=lambda: set(), connector=UnixDirConnector({}),
+                            state_dir=str(tmp_path / "state"), measures=FakeMeasures())
+    removed = "genesis-" + "ab" * 28
+    _vm_session(app.state.service, life, "auto-a1", removed)
+    monkeypatch.setattr(session_api, "stop_session",
+                        lambda *a, **kw: (_ for _ in ()).throw(OSError("guest link gone")))
+    serving = org_serving.HostOrgServing(app, None, orgs_dir=str(tmp_path / "orgs"))
+    destroyed = []
+
+    class Fleet:
+        async def destroy_org(self, genesis):
+            destroyed.append(genesis)
+
+    serving.fleet = Fleet()
+
+    async def go():
+        serving.served[removed] = org_serving.ServedOrg(
+            record={"org": "uuid-x", "genesis_id": removed}, source=None,
+            task=asyncio.create_task(asyncio.sleep(3600)))
+        await serving.close_out(removed)
+
+    asyncio.run(go())
+    assert destroyed == [] and removed not in serving.served

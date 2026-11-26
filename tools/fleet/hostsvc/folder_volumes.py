@@ -3,7 +3,9 @@ auto-2uklq; design graph://e76eed17-f80 §8.1.3, §8.1.4; P1 approved by the
 operator 2026-11-25: "One storage volume for folder sounds right to me.").
 
 * **Volume.** Each folder the host keeps lives on a sparse zvol
-  ``data/fc/folders/<genesis12>/<folder_id>``, ext4, mounted with ``discard``
+  ``data/fc/folders/<genesis>/<folder_id>`` (the full genesis id: a prefix
+  can be ground, and two organizations sharing one would share volumes and
+  a close-out's destroy, auto-od8ch), ext4, mounted with ``discard``
   at the folder's FolderDir root ``<folders root>/<genesis>/<folder_id>``, so
   the folder's whole copy is on one filesystem. Created at
   ``max(1 GiB, 2 x folder_bytes)`` (:func:`volume_size`); grown (``zfs set
@@ -14,7 +16,7 @@ operator 2026-11-25: "One storage volume for folder sounds right to me.").
   at the head (fleet_runtime: ``FolderService.at_head``).
 * **Image.** The zvol has ``snapdev=visible``; the host mounts its own
   snapshot ``ro,noload`` and runs ``mksquashfs current/`` (zstd, 16 threads)
-  onto the zvol ``data/fc/folders-img/<genesis12>/<folder_id>/m<manifest16>``,
+  onto the zvol ``data/fc/folders-img/<genesis>/<folder_id>/m<manifest16>``,
   written as ``…/m<manifest16>.building`` and renamed once finished
   (:func:`image_build_plan`), so a VM is only ever given a finished image.
 * **Lifetime** (:func:`collect_plan`): a version that is not current has its
@@ -97,9 +99,9 @@ def destroy_plan(genesis: str, volumes: list[str], mounted: set, images: bool) -
     first; a snapshot that still had one would refuse its destroy."""
     plan = [("umount", folder_id) for folder_id in volumes if folder_id in mounted]
     if images:
-        plan.append(("destroy", f"{IMAGE_ROOT}/{genesis[:12]}"))
+        plan.append(("destroy", f"{IMAGE_ROOT}/{genesis}"))
     if volumes:
-        plan.append(("destroy", f"{POOL_ROOT}/{genesis[:12]}"))
+        plan.append(("destroy", f"{POOL_ROOT}/{genesis}"))
     return plan
 
 
@@ -109,15 +111,17 @@ class FolderVolumes:
         #: <root>/<genesis>/<folder_id> (shared_folders.paths.folder_root).
         self.root = Path(root)
         self.run = run
+        #: Folders whose prefix-named datasets were looked for (_migrate).
+        self._migrated: set = set()
 
     # ---- names -----------------------------------------------------------------
     @staticmethod
     def dataset(genesis: str, folder_id: str) -> str:
-        return f"{POOL_ROOT}/{genesis[:12]}/{folder_id}"
+        return f"{POOL_ROOT}/{genesis}/{folder_id}"
 
     @staticmethod
     def image(genesis: str, folder_id: str, manifest: str) -> str:
-        return f"{IMAGE_ROOT}/{genesis[:12]}/{folder_id}/m{manifest[:16]}"
+        return f"{IMAGE_ROOT}/{genesis}/{folder_id}/m{manifest[:16]}"
 
     def mountpoint(self, genesis: str, folder_id: str) -> Path:
         return self.root / genesis / folder_id
@@ -143,6 +147,9 @@ class FolderVolumes:
         """The folder's volume, created at its first arrival and mounted at
         its FolderDir root (again after a restart of the host service)."""
         ds, mount = self.dataset(genesis, folder_id), self.mountpoint(genesis, folder_id)
+        if (genesis, folder_id) not in self._migrated:
+            self._migrate(genesis, folder_id)
+            self._migrated.add((genesis, folder_id))
         if not self._exists(ds):
             self._parents(ds)
             self.run(["zfs", "create", "-s", "-o", f"volblocksize={VOLBLOCKSIZE_ARG}",
@@ -152,6 +159,18 @@ class FolderVolumes:
             mount.mkdir(parents=True, exist_ok=True)
             self.run(["mount", "-o", "discard", self._device(ds), str(mount)])
         return mount
+
+    def _migrate(self, genesis: str, folder_id: str) -> None:
+        """A folder's volume and images named by the genesis id's first 12
+        characters (before auto-od8ch) are renamed to the full id's names, at
+        the folder's first ensure (only SJC-3 test hosts had any)."""
+        for root, new in ((POOL_ROOT, self.dataset(genesis, folder_id)),
+                          (IMAGE_ROOT, f"{IMAGE_ROOT}/{genesis}/{folder_id}")):
+            old = f"{root}/{genesis[:12]}/{folder_id}"
+            if old != new and self._exists(old) and not self._exists(new):
+                self._parents(new)
+                self.run(["zfs", "rename", old, new])
+                logger.warning("hostsvc: folder dataset %s renamed %s", old, new)
 
     def grow_if_needed(self, genesis: str, folder_id: str, folder_bytes: int) -> int | None:
         """Grow the volume when an apply could not fit (:func:`grown_volsize`);
@@ -223,19 +242,26 @@ class FolderVolumes:
         (:func:`destroy_plan`): its volumes unmounted, its images, then its
         volumes and their snapshots, then its FolderDir roots' directory.
         Returns the steps run."""
-        pool = f"{POOL_ROOT}/{genesis[:12]}"
+        pool = f"{POOL_ROOT}/{genesis}"
         volumes = _children(self.run(["zfs", "list", "-H", "-o", "name", "-d", "1", pool],
                                      check=False).stdout) if self._exists(pool) else []
         mounted = {f for f in volumes if self.run(
             ["mountpoint", "-q", str(self.mountpoint(genesis, f))], check=False).returncode == 0}
-        plan = destroy_plan(genesis, volumes, mounted, self._exists(f"{IMAGE_ROOT}/{genesis[:12]}"))
+        plan = destroy_plan(genesis, volumes, mounted, self._exists(f"{IMAGE_ROOT}/{genesis}"))
+        failed = []
         for kind, target in plan:
-            if kind == "umount":
-                self.run(["umount", str(self.mountpoint(genesis, target))])
-            else:
-                # udev may still hold a zvol it is probing: settle first.
-                self.run(HOST + ["udevadm", "settle"])
-                self.run(["zfs", "destroy", "-r", target])
+            try:
+                if kind == "umount":
+                    self.run(["umount", str(self.mountpoint(genesis, target))])
+                else:
+                    # udev may still hold a zvol it is probing: settle first.
+                    self.run(HOST + ["udevadm", "settle"])
+                    self.run(["zfs", "destroy", "-r", target])
+            except Exception as exc:
+                failed.append((kind, target, str(exc)))
+        if failed:
+            logger.warning("hostsvc: destroying the folder content of organization %s… left "
+                           "%d step(s) undone: %s", genesis[:12], len(failed), failed)
         shutil.rmtree(self.root / genesis, ignore_errors=True)
         return plan
 
@@ -244,7 +270,7 @@ class FolderVolumes:
         *current* no longer need; *attached*: image datasets VMs attach.
         Returns the datasets destroyed."""
         ds = self.dataset(genesis, folder_id)
-        image_parent = f"{IMAGE_ROOT}/{genesis[:12]}/{folder_id}"
+        image_parent = f"{IMAGE_ROOT}/{genesis}/{folder_id}"
         tags = [s.rsplit("@", 1)[-1] for s in self.run(
             ["zfs", "list", "-H", "-o", "name", "-t", "snapshot", "-d", "1", ds]).stdout.split()]
         tags = [t for t in tags if t.startswith("m")]

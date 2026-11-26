@@ -66,8 +66,94 @@ def test_an_organizations_content_is_unmounted_then_its_images_then_its_volumes_
     g = "ab" * 32
     assert destroy_plan(g, ["docs", "data"], mounted={"docs"}, images=True) == [
         ("umount", "docs"),
-        ("destroy", "data/fc/folders-img/abababababab"),
-        ("destroy", "data/fc/folders/abababababab")]
+        ("destroy", f"data/fc/folders-img/{g}"),
+        ("destroy", f"data/fc/folders/{g}")]
     assert destroy_plan(g, ["docs"], mounted=set(), images=False) == [
-        ("destroy", "data/fc/folders/abababababab")]
+        ("destroy", f"data/fc/folders/{g}")]
     assert destroy_plan(g, [], mounted=set(), images=False) == []
+
+
+class _Zfs:
+    """The zfs commands FolderVolumes runs, over a set of dataset names (no
+    pool here): list, create, destroy -r, rename, get; everything else
+    (mkfs, mount, mountpoint, udevadm) answers success, mountpoint 'not
+    mounted'."""
+
+    def __init__(self):
+        self.datasets: set = set()
+
+    def __call__(self, cmd, check=True):
+        import subprocess
+
+        def done(rc=0, out=""):
+            if check and rc:
+                raise subprocess.CalledProcessError(rc, cmd)
+            return subprocess.CompletedProcess(cmd, rc, out, "")
+
+        if cmd[:1] == ["mountpoint"]:
+            return done(1)
+        if cmd[:1] != ["zfs"]:
+            return done()
+        verb, name = cmd[1], cmd[-1]
+        under = sorted(d for d in self.datasets if d == name or d.startswith(name + "/")
+                       or d.startswith(name + "@"))
+        if verb == "list":
+            if name not in self.datasets:
+                return done(1)
+            if "-d" in cmd:
+                depth = name.count("/") + 1
+                under = [d for d in under if "@" not in d and d.count("/") <= depth]
+            return done(0, "\n".join(under if "-d" in cmd else [name]) + "\n")
+        if verb == "create":
+            parts = name.split("/")
+            self.datasets.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
+        elif verb == "snapshot":
+            self.datasets.add(name)
+        elif verb == "destroy":
+            self.datasets -= set(under)
+        elif verb == "rename":
+            old = cmd[-2]
+            moved = {d for d in self.datasets if d == old or d.startswith(old + "/")
+                     or d.startswith(old + "@")}
+            self.datasets = (self.datasets - moved) | {name + d[len(old):] for d in moved}
+        elif verb == "get":
+            return done(0, str(GIB) + "\n")
+        return done()
+
+
+def test_a_close_out_leaves_an_organization_sharing_the_genesis_prefix_untouched(tmp_path):
+    """auto-od8ch (security review): datasets are named by the full genesis
+    id, so an organization whose genesis shares the first 12 characters
+    (a prefix can be ground) neither shares volumes with another nor loses
+    its own when the other's content is destroyed."""
+    from tools.fleet.hostsvc.folder_volumes import FolderVolumes
+
+    zfs = _Zfs()
+    volumes = FolderVolumes(tmp_path, run=zfs)
+    victim, attacker = "0d8c" * 4 + "ab" * 24, "0d8c" * 4 + "cd" * 24
+    assert victim[:12] == attacker[:12]
+    for g in (victim, attacker):
+        volumes.ensure(g, "docs", 0)
+        zfs.datasets.add(f"{volumes.dataset(g, 'docs')}@m1e1e")
+        image = volumes.image(g, "docs", "1e1e").split("/")
+        zfs.datasets.update("/".join(image[:i]) for i in range(1, len(image) + 1))
+    assert volumes.dataset(victim, "docs") != volumes.dataset(attacker, "docs")
+    victims = {d for d in zfs.datasets if victim in d}
+    volumes.destroy_org(attacker)
+    assert not any(attacker in d for d in zfs.datasets)
+    assert {d for d in zfs.datasets if victim in d} == victims and len(victims) == 6
+
+
+def test_a_volume_named_by_the_genesis_prefix_is_renamed_at_its_first_ensure(tmp_path):
+    from tools.fleet.hostsvc.folder_volumes import FolderVolumes
+
+    zfs = _Zfs()
+    g = "0d8c" * 4 + "ab" * 24
+    zfs.datasets |= {"data", "data/fc", "data/fc/folders", f"data/fc/folders/{g[:12]}",
+                     f"data/fc/folders/{g[:12]}/docs", f"data/fc/folders/{g[:12]}/docs@m1e1e",
+                     "data/fc/folders-img", f"data/fc/folders-img/{g[:12]}",
+                     f"data/fc/folders-img/{g[:12]}/docs", f"data/fc/folders-img/{g[:12]}/docs/m1e1e"}
+    FolderVolumes(tmp_path, run=zfs).ensure(g, "docs", 0)
+    assert {f"data/fc/folders/{g}/docs", f"data/fc/folders/{g}/docs@m1e1e",
+            f"data/fc/folders-img/{g}/docs/m1e1e"} <= zfs.datasets
+    assert not any(d.startswith(f"data/fc/folders/{g[:12]}/") for d in zfs.datasets)

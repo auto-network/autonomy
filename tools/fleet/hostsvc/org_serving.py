@@ -750,13 +750,17 @@ class HostOrgServing:
         service = state.service
         failed = []
         for name in service.sessions():
-            record = await asyncio.to_thread(service.session, name)
-            if record is None or record.get("stopped") or record["grant"].get("org") != genesis_id:
-                continue
-            status, body = await asyncio.to_thread(
-                session_api.stop_session, service, name, record,
-                guests=getattr(state, "guests", None), relay=getattr(state, "relay", None),
-                hub=getattr(state, "hub", None))
+            try:
+                record = await asyncio.to_thread(service.session, name)
+                if record is None or record.get("stopped") or \
+                        record["grant"].get("org") != genesis_id:
+                    continue
+                status, body = await asyncio.to_thread(
+                    session_api.stop_session, service, name, record,
+                    guests=getattr(state, "guests", None), relay=getattr(state, "relay", None),
+                    hub=getattr(state, "hub", None))
+            except Exception as exc:
+                status, body = None, repr(exc)
             if status != 200:
                 failed.append((name, status, body))
         if failed:
