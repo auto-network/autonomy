@@ -184,7 +184,7 @@ def test_a_valid_grant_starts_the_vm_and_its_state_is_reported(keys, svc):
     assert start == {"session": SESSION, "golden": "autonomy-developer", "vcpu": 16,
                      "mem_mib": 16384, "session_gib": 16,
                      "session_disk_id": DISK["session_disk_id"], "scratch_gib": 64,
-                     "folders": None}
+                     "folders": None, "resume": False}
     # The bundle is kept for the guest, byte for byte.
     with open(service.session(SESSION)["bundle"], "rb") as f:
         assert f.read() == BUNDLE
@@ -1216,3 +1216,76 @@ def test_the_route_answers_the_callers_organization_with_the_guests_heartbeat(re
 
     status, body = asyncio.run(as_other_org())
     assert status == 200 and set(body["vms"]) == {"auto-c"}
+
+
+# ---- resume (auto-5khgz; graph://c3bb7668-cbf task 2; design §6.5) -------------
+
+def _stopped(keys, svc):
+    """A session created and killed: its STOPPED record and the first grant."""
+    service, life, app = svc
+    first = _grant(keys)
+    assert _create(app, _launch(first))[0] == 202
+    assert _call(app, "POST", f"/api/terminal/{SESSION}/kill")[0] == 200
+    assert service.session(SESSION)["stopped"]
+    return first
+
+
+def test_a_resume_of_the_sessions_own_stopped_record_starts_it_on_its_kept_disk(keys, svc):
+    service, life, app = svc
+    first = _stopped(keys, svc)
+    resume = _grant(keys, resume_of=first["grant_id"])
+    status, body = _create(app, _launch(resume, op="1a" * 16))
+    assert (status, body["session"]) == (202, SESSION)
+    assert life.starts[-1]["resume"] is True
+    assert life.starts[-1]["session_disk_id"] == DISK["session_disk_id"]
+    record = service.session(SESSION)
+    assert record["grant"]["grant_id"] == resume["grant_id"] and not record.get("stopped")
+    assert "resumes" not in record                       # nothing of the old record kept
+    assert life.starts[0]["resume"] is False             # a fresh create is no resume
+
+
+@pytest.mark.parametrize("change", ["another_grant", "another_disk", "live"])
+def test_a_resume_that_is_not_the_sessions_own_stopped_record_is_refused(keys, svc, change):
+    service, life, app = svc
+    first = _grant(keys)
+    assert _create(app, _launch(first))[0] == 202
+    if change != "live":
+        assert _call(app, "POST", f"/api/terminal/{SESSION}/kill")[0] == 200
+    kw = {"resume_of": first["grant_id"]}
+    if change == "another_grant":
+        kw["resume_of"] = "f" * 32
+    if change == "another_disk":                         # §6.5: a disk belongs to its session
+        kw["disk"] = {**DISK, "session_disk_id": "0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0aff"}
+    status, body = _create(app, _launch(_grant(keys, **kw), op="1b" * 16))
+    assert (status, body["refusal"]) == (409, session_api.NOT_RESUMABLE)
+    assert len(life.starts) == 1
+
+
+def test_a_resume_whose_disk_is_lost_is_refused_and_keeps_the_stopped_record(keys, svc):
+    """§6.5: deleting a disk is the dashboard's act; a failed resume never
+    takes the session's link to its kept disk away."""
+    service, life, app = svc
+    first = _stopped(keys, svc)
+    stopped = service.session(SESSION)
+    life.fail = HostError(session_api.SESSION_DISK_LOST, "not on this host")
+    status, body = _create(app, _launch(_grant(keys, resume_of=first["grant_id"]), op="1c" * 16))
+    assert (status, body["refusal"]) == (409, session_api.SESSION_DISK_LOST)
+    assert service.session(SESSION) == stopped           # the STOPPED record is back
+    life.fail = None                                     # asked again: it can resume
+    assert _create(app, _launch(_grant(keys, resume_of=first["grant_id"]), op="1d" * 16))[0] == 202
+
+
+def test_an_abandoned_resume_puts_the_stopped_record_back(keys, svc):
+    service, life, app = svc
+    first = _stopped(keys, svc)
+    stopped = service.session(SESSION)
+    launch = _launch(_grant(keys, resume_of=first["grant_id"]), op="1e" * 16)
+    assert service.begin(launch, tsa_caller()) is None   # allocated, the bundle not yet in
+    assert service.session(SESSION)["phase"] == "allocated"
+    service.upload_done(launch)
+    service.abandon(launch)                              # the upload never arrived whole
+    assert service.session(SESSION) == stopped
+
+
+def tsa_caller():
+    return _caller()

@@ -269,7 +269,7 @@ class Lifecycle:
 
     # ---- start -------------------------------------------------------------
     def start(self, *, session, golden, vcpu, mem_mib, session_gib, session_disk_id, scratch_gib,
-              folders=None) -> dict:
+              folders=None, resume: bool = False) -> dict:
         """Values come from a verified launch grant (session_grant checks the
         session name, disk id and image formats, and the machine type); each
         reaches a command only as one argv element, never through a shell.
@@ -287,6 +287,10 @@ class Lifecycle:
             for r in self.records():
                 if r["session_disk_id"] == session_disk_id:
                     raise HostError("session-disk-in-use", f"{session_disk_id} is attached to {r['session']}")
+            if resume and not self._exists(f"{DISK_ROOT}/{session_disk_id}"):
+                # A resume reattaches the kept disk; it never makes an empty
+                # one in its place (graph://c3bb7668-cbf; design §9 Q4, D13).
+                raise HostError("session-disk-lost", f"{session_disk_id} is not on this host")
             golden_ds = f"{GOLDEN_ROOT}/{golden}"
             if not self._exists(f"{golden_ds}@base"):
                 raise HostError("image-unavailable", f"{golden_ds}@base")

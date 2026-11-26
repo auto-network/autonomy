@@ -322,6 +322,25 @@ def test_a_dead_vm_is_cleared_before_a_new_start(life, host):
     assert "already_running" not in rec and "fcs-0" in host.units
 
 
+def test_a_resume_whose_session_disk_is_gone_is_refused_and_creates_nothing(life, host):
+    """auto-5khgz (design §9 Q4, D13): a resume reattaches the kept disk and
+    never makes an empty one in its place."""
+    with pytest.raises(HostError) as e:
+        start(life, resume=True)
+    assert e.value.code == "session-disk-lost"
+    assert not any(c[:2] in (["zfs", "create"], ["zfs", "clone"]) for c in host.calls)
+    assert life.records() == []
+
+
+def test_a_resume_reattaches_the_kept_session_disk(life, host):
+    start(life)
+    life.stop("s-a")
+    host.calls.clear()
+    rec = start(life, resume=True)
+    assert rec["disks"]["session"] in host.datasets
+    assert not any(c[:2] == ["zfs", "create"] and c[-1] == rec["disks"]["session"] for c in host.calls)
+
+
 def test_session_disk_cannot_be_attached_twice(life):
     start(life)
     with pytest.raises(HostError) as e:

@@ -95,6 +95,10 @@ RECORD_UNREADABLE = "session-record-unreadable"
 OPERATION_UNKNOWN = "operation-unknown"
 OPERATION_IN_FLIGHT = "operation-in-flight"
 SESSION_STOPPED = "session-stopped"
+#: A resume_of grant with no STOPPED record of that grant and disk here.
+NOT_RESUMABLE = "not-resumable"
+#: A resume whose kept session disk is not on this host (design §9 Q4, D13).
+SESSION_DISK_LOST = "session-disk-lost"
 
 
 class RecordUnreadable(Exception):
@@ -443,9 +447,22 @@ class SessionService:
         except RecordUnreadable as exc:
             logger.warning("hostsvc: %s", exc)
             return 500, {"refusal": RECORD_UNREADABLE, "error": str(exc)}
-        # A stopped session's kept record does not hold its name (what it is
-        # kept for, resume, is milestone 2).
+        # A stopped session's kept record does not hold its name. A create
+        # whose grant has resume_of resumes it (graph://c3bb7668-cbf task 2):
+        # only the session's own STOPPED record, under the grant it names,
+        # on its kept disk.
         live = existing is not None and not existing.get("stopped")
+        resumes = None
+        if refusal is None and grant.get("resume_of") is not None:
+            if existing is None or not existing.get("stopped") \
+                    or existing["grant"]["grant_id"] != grant["resume_of"] \
+                    or existing["grant"]["disk"]["session_disk_id"] \
+                    != grant["disk"]["session_disk_id"]:
+                refusal = 409, {"refusal": NOT_RESUMABLE,
+                                "error": f"{name} has no stopped session here under that grant "
+                                         "and disk to resume"}
+            else:
+                resumes = existing
         if refusal is None and live and existing["grant"]["grant_id"] != grant["grant_id"]:
             refusal = 409, {"refusal": "session-exists",
                             "error": f"{name} runs here under another grant"}
@@ -472,7 +489,9 @@ class SessionService:
             launch["allocation"] = secrets.token_hex(8)
             self.save_session(name, {"grant": grant, "caller": caller.machine_pub,
                                      "phase": "allocated", "allocation": launch["allocation"],
-                                     "created_at": self.clock()})
+                                     "created_at": self.clock(),
+                                     # A resume that does not start puts this back.
+                                     **({"resumes": resumes} if resumes else {})})
         with self._lock:
             self._inflight[key] = _Upload(name)
         return None
@@ -554,7 +573,8 @@ class SessionService:
         os.replace(upload, bundle_path)
         record = {"grant": grant, "caller": caller.machine_pub, "bundle": bundle_path,
                   "bundle_sha256": sha256, "created_at": existing.get("created_at", self.clock()),
-                  "phase": "preparing"}
+                  "phase": "preparing",
+                  **({"resumes": existing["resumes"]} if existing.get("resumes") else {})}
         if existing.get("phase", "started") == "started" and not existing.get("stopped"):
             # The VM this grant started: its start-sequence marks stay.
             record = {**existing, **record, "phase": "started"}
@@ -564,16 +584,19 @@ class SessionService:
                 session=name, golden=self.golden_for(grant["image"]), vcpu=grant["size"]["vcpu"],
                 mem_mib=grant["size"]["mem_mib"], session_gib=grant["disk"]["session_gib"],
                 session_disk_id=grant["disk"]["session_disk_id"],
-                scratch_gib=grant["disk"]["scratch_gib"], folders=launch.get("folders"))
+                scratch_gib=grant["disk"]["scratch_gib"], folders=launch.get("folders"),
+                resume=grant.get("resume_of") is not None)
         except HostError as exc:
             if record["phase"] == "preparing":
                 # Nothing runs under this grant: no record of a session (P7:
                 # the refusal is typed and goes back to the dashboard).
                 self._forget(name)
-            status = 409 if exc.code in (IMAGE_UNAVAILABLE, "session-disk-in-use") else 500
+            status = 409 if exc.code in (IMAGE_UNAVAILABLE, "session-disk-in-use",
+                                         SESSION_DISK_LOST) else 500
             return status, {"refusal": exc.code, "error": exc.detail}
         if record["phase"] == "preparing":
-            self.save_session(name, {**record, "phase": "started"})
+            started = {k: v for k, v in record.items() if k != "resumes"}
+            self.save_session(name, {**started, "phase": "started"})
         logger.info("hostsvc create %s grant=%s vm=%s", name, grant["grant_id"], vm.get("vmid"))
         # "repeated" is the dashboard's own create's word for "this is the
         # session an earlier create started" (server.api_session_create).
@@ -581,8 +604,18 @@ class SessionService:
                      **({"repeated": True} if vm.get("already_running") else {})}
 
     def _forget(self, name: str) -> None:
-        for path in (self._path("session", f"{name}.json"), self._path("bundle", f"{name}.tar")):
-            _unlink(path)
+        """Nothing runs under this create: its record goes, or, for a resume,
+        the STOPPED record it resumed is back (so the resume can be asked
+        again)."""
+        try:
+            resumed = (self.session(name) or {}).get("resumes")
+        except RecordUnreadable:
+            resumed = None
+        _unlink(self._path("bundle", f"{name}.tar"))
+        if resumed:
+            self.save_session(name, resumed)
+        else:
+            _unlink(self._path("session", f"{name}.json"))
 
     # ---- kill, vm ----------------------------------------------------------
     def kill(self, name: str, *, reason: str = "stopped", guests=None) -> tuple[int, dict]:
