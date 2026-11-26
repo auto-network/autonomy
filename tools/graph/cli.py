@@ -2685,6 +2685,16 @@ def _dashboard_json(method: str, path: str, payload: dict | None = None, *,
     sys.exit(1)
 
 
+def cmd_job_run(args):
+    """``graph job run <workspace>:<name> --org <org>`` (auto-9grfd): run a
+    persona-signed job definition through the dashboard, with the caller's
+    operator authority (the host terminal's credentials; a cron line on Home
+    runs it). Prints the run's key and holder."""
+    out = _dashboard_json("POST", "/api/jobs/run",
+                          {"definition": args.definition, "org": args.org}, timeout=120)
+    print(f"  run {out.get('run')}  holder {out.get('holder')}")
+
+
 def _group_slugify(text: str) -> str:
     import re as _re
     return _re.sub(r"[^a-z0-9]+", "-", (text or "").strip().lower()).strip("-")[:40]
@@ -6912,6 +6922,14 @@ def main():
     _register_folder(sub)
 
     # worktree — inspect and integrate the current session worktree
+    p_job = sub.add_parser("job", help="Run a signed job definition (a workspace's command)")
+    job_sub = p_job.add_subparsers(dest="job_subcmd", required=True)
+    p_job_run = job_sub.add_parser(
+        "run", help="Run job <workspace>:<name> now, as the operator (cron runs this)")
+    p_job_run.add_argument("definition", help="The job definition's key, <workspace>:<name>")
+    p_job_run.add_argument("--org", required=True, help="The organization whose job it is")
+    p_job_run.set_defaults(func=cmd_job_run)
+
     p_wt = sub.add_parser("worktree", help="Inspect, synchronize, and merge session worktrees")
     p_wt.add_argument("--worktrees-dir", help="Override data/worktrees/ path (debugging)")
     p_wt.set_defaults(func=cmd_worktree_default)

@@ -457,3 +457,25 @@ def test_the_bundle_is_written_to_its_file_as_it_is_built(pinned, monkeypatch):
     sha = launch_bundle.build(prep, sink, session_type="terminal", name="auto-1120-stream")
     assert sha == hashlib.sha256(bytes(sink.data)).hexdigest()
     assert len(writes) > 1 and max(writes) <= 64 * 1024
+
+
+def test_a_command_override_replaces_only_the_harness_command(pinned, captured_run, fake_crosstalk):
+    """A job's launch (auto-9grfd): the same container as a session of the
+    workspace (mounts, env, token), the definition's argv run instead of the
+    harness, and nothing else about the argv changed."""
+    tmp, primer, startup = pinned
+    argv = ["python3", "tools/git_mirror/refresh.py", "--once"]
+    result = session_launcher.launch_session(
+        session_type="container", name="auto-1106-claude", prompt=None, detach=True,
+        image="autonomy/autonomy-developer", working_dir="/workspace/repo",
+        metadata={"org": "autonomy", "graph_tags": ["microvm", "m1"]},
+        output_dir=str(tmp / "run-claude"), global_claude_md=primer, startup_script=startup,
+        extra_env={"LITERAL": "plain", "SECRET": "credential:autonomy:test.key"},
+        command=argv, **CASES["claude"],
+    )
+    assert result == "fake-container-id"
+    got = [_normalize(a, tmp) for a in captured_run[-1]]
+    golden = _golden()["claude"]["argv"]
+    harness = golden[-4:]
+    assert harness[:3] == ["claude", "--dangerously-skip-permissions", "--model"]
+    assert got == golden[:-4] + argv

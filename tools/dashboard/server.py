@@ -10661,6 +10661,74 @@ def _stop_given_up_vm(tmux_name: str) -> None:
     microvm_lifecycle.stop_given_up(tmux_name)
 
 
+def _launch_job(definition: dict, holder: str, org: str) -> str | None:
+    """Start a job's container (auto-9grfd, graph://5c028ad6-074 §6.2): the
+    workspace's mounts, environment and startup script, as a session of it
+    gets them, an organization token minted for *holder*, and the
+    definition's argv run instead of the harness. Its container id, or None
+    when the launch is refused."""
+    proj = workspace_settings.get_workspace(definition["workspace"], org=org)
+    mounts = prepare_session_mounts(proj, holder, refresh_existing_worktree=True)
+    extra_env: dict[str, str] = dict(proj.env) if proj.env else {}
+    _apply_env_from_host(proj.env_from_host, extra_env,
+                         context=f"job {holder} of workspace {proj.id}")
+    extra_env.update(_machine_env(_session_machine_context(holder)))
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    run_dir = DATA_ROOT / "agent-runs" / f"{holder}-{ts}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    return launch_session(
+        session_type="job",
+        name=holder,
+        prompt=None,
+        detach=True,
+        image=proj.image,
+        mounts=mounts or None,
+        metadata={"project": proj.id, "org": proj.graph_project, "job_holder": holder},
+        harness=proj.harness or "claude",
+        extra_env=extra_env or None,
+        output_dir=str(run_dir),
+        startup_script=workspace_settings.materialize_startup_script(proj, run_dir),
+        needs_nested_docker=proj.needs_nested_docker,
+        runtime=proj.session_runtime,
+        working_dir=proj.working_dir or "/workspace/repo",
+        network_host=proj.network_host,
+        capabilities=proj.capabilities,
+        vault_links=getattr(proj, "vault_links", ()),
+        credential_group=getattr(proj, "audience", None),
+        github_repos=fetch_origin_repos(getattr(proj, "repos", ()),
+                                        getattr(proj, "graph_project", None)),
+        command=list(definition["argv"]),
+    )
+
+
+async def api_jobs_run(request):
+    """POST /api/jobs/run ``{definition: "<workspace>:<name>", org}`` (auto-9grfd,
+    ``graph job run``): with operator authority (the operator's browser, or
+    a local session such as the host terminal a cron line runs in), run the
+    job: ``{run, holder}``. 403 without that authority; 409 when the
+    definition is missing or not signed by a member's persona."""
+    from tools.dashboard import api_auth, jobs
+
+    principal = api_auth.principal_from_request(request)
+    if not principal.global_authority:
+        return JSONResponse({"error": "operator authority required"}, status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("definition"), str) \
+            or not isinstance(body.get("org"), str) or not body["org"]:
+        return JSONResponse({"error": "the body is {definition: '<workspace>:<name>', org}"},
+                            status_code=400)
+    try:
+        started = await asyncio.to_thread(
+            jobs.start_run, body["definition"], body["org"],
+            launch=_launch_job, wait=jobs.docker_wait)
+    except jobs.JobRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse(started)
+
+
 def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateWriter) -> None:
     """Worker-thread implementation of workspace prepare/launch/tmux/register."""
     tmux_name = job.tmux_name
@@ -25277,6 +25345,7 @@ routes = [
     # Monitor IPC — dispatcher registers dispatch/librarian sessions here so
     # inotify watches + SSE broadcasts are wired up in-process.
     Route("/api/resources", api_resources),
+    Route("/api/jobs/run", api_jobs_run, methods=["POST"]),
     Route("/api/resources/{tmux_name}/refresh", api_resources_refresh, methods=["POST"]),
     Route("/api/monitor/register", api_monitor_register, methods=["POST"]),
     Route("/api/monitor/deregister", api_monitor_deregister, methods=["POST"]),

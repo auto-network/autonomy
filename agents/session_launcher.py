@@ -2662,6 +2662,7 @@ def prepare_launch(
     lap=None,
     signin_choice: dict | None = None,
     host_env_names=(),
+    command: list | None = None,
 ) -> "LaunchPreparation | None":
     """Prepare a session without starting anything (auto-tyscf): the
     account, the run directory and its meta file, the mount plan, the
@@ -2684,9 +2685,12 @@ def prepare_launch(
         ``env``, as a capability binding read from this machine or the vault
         is: a container takes it as an env var unchanged, a microVM receives
         it sealed as ``env.<NAME>`` and never in its bundle (register P4).
+    command: the argv the container runs instead of the harness (a job's,
+        auto-9grfd); everything else about the launch is unchanged.
 
     Returns None, having printed why, when the launch is refused.
     """
+    command_override = list(command) if command is not None else None
 
     if harness not in SUPPORTED_HARNESSES:
         print(
@@ -3232,6 +3236,8 @@ def prepare_launch(
                 codex_args.append(initial_message)
             command = [*codex_args]
 
+    if command_override is not None:
+        command = command_override
 
     return LaunchPreparation(
         image=image, working_dir=working_dir, harness=harness, run_dir=run_dir,
@@ -3279,6 +3285,7 @@ def launch_session(
     initial_message: str | None = None,
     github_repos: tuple = (),
     github_alias_hosts: tuple = (),
+    command: list | None = None,
 ) -> str | None:
     """Launch an agent container session.
 
@@ -3307,6 +3314,8 @@ def launch_session(
             git in the session sends them to fetch-origin/push-signed.
         github_alias_hosts: The workspace's github-* ssh-config alias hosts,
             whose SSH URLs git in the session sends there too.
+        command: The argv the container runs instead of the harness (a
+            job's, auto-9grfd; :func:`prepare_launch`).
         output_dir: Pre-created output directory. If None, a new directory under
                     data/agent-runs/ is created using name + UTC timestamp.
         model: Optional model id to pass to the selected harness. When omitted,
@@ -3444,6 +3453,7 @@ def launch_session(
         github_repos=github_repos,
         github_alias_hosts=github_alias_hosts,
         validate_plan=_validate, lap=_lap,
+        command=command,
     )
     if prep is None:
         return None
