@@ -1044,6 +1044,9 @@ def test_a_pull_that_finds_this_host_removed_closes_the_organization_out(two_hos
 
 # ---- delivery of the removal by the removing dashboard (auto-lndht) -------
 
+from tools.network.idkit import KeyPair  # noqa: E402
+from tools.network.ledger import Event  # noqa: E402
+
 def _deliver(serving, genesis, home_id, events):
     """POST /api/host/ledger {events} on the host's app, as the organization's
     member (its dashboard) calls it over the api op: ``(status, body)``."""
@@ -1111,16 +1114,60 @@ def test_a_forged_delivery_is_refused_and_nothing_stored(two_hosts):
     assert genesis in serving.served
 
 
-def test_a_delivery_that_does_not_extend_the_ledger_is_refused(two_hosts):
-    """Events that do not build on the organization's genesis (here, the
-    ledger without its first events) do not verify: refused, nothing stored."""
+def test_a_delivery_of_only_the_removal_extends_what_the_host_holds(two_hosts):
+    """The removing dashboard sends only what the host cannot already hold
+    (here the revoke alone, as when the host is at the adopted checkpoint
+    head): merged with the host's own ledger it verifies, and closes out."""
     _registry, genesis, home_id, host_id, tmp_path, org, _host2 = two_hosts
+    serving = _serving_host(host_id, genesis, tmp_path)
+    source = serving.served[genesis].source
+    store = source.open_ledger()
+    try:
+        held = {e.event_id for e in store.events()}
+    finally:
+        store.close()
+    removal = org.remove_member(host_id.persona(genesis))
+    missing = [w for w in _ledger_wires_of(org)
+               if Event.from_json(w.encode()).event_id not in held]
+    status, body = _deliver(serving, genesis, home_id, missing)
+    assert (status, body) == (200, {"removed": True})
+    assert source.holds(removal) and genesis not in serving.served
+
+
+def test_a_fork_beside_the_hosts_ledger_is_refused_and_nothing_stored(two_hosts):
+    """Validly signed events that do not descend from this host's heads (a
+    branch from before its head) do not extend its ledger: refused."""
+    _registry, genesis, home_id, host_id, tmp_path, org, _host2 = two_hosts
+    serving = _serving_host(host_id, genesis, tmp_path)
+    source = serving.served[genesis].source
+    store = source.open_ledger()
+    try:
+        [head] = store.heads()
+        head_event = store.get(head)
+    finally:
+        store.close()
+    older = list(head_event.parents)
+    target = next(e.event_id for e in org.sim.ledger.events() if e.event_id in older)
+    fork = org.sim.revoke_event(org.sim.root, target, parents=older)
+    wire = org.sim.ledger.get(fork).to_json().decode("utf-8")
+    status, body = _deliver(serving, genesis, home_id, [wire])
+    assert status == 400 and body["refusal"] == "ledger-refused", body
+    assert "do not extend" in body["error"]
+    assert not source.holds(fork) and genesis in serving.served
+
+
+def test_a_delivery_whose_parents_the_host_lacks_is_refused(two_hosts):
+    """The revoke alone, to a host that does not hold its ancestors (behind
+    the checkpoint), cannot be placed: refused, nothing stored."""
+    _registry, genesis, home_id, host_id, tmp_path, org, host2_id = two_hosts
+    org.claim(org.invite("host", invite_key=KeyPair.from_private_hex("66" * 32)),
+              KeyPair.from_private_hex("66" * 32), KeyPair.from_private_hex("66" * 32))
     removal = org.remove_member(host_id.persona(genesis))
     serving = _serving_host(host_id, genesis, tmp_path)
-    status, body = _deliver(serving, genesis, home_id, _ledger_wires_of(org)[2:])
+    wire = org.sim.ledger.get(removal).to_json().decode("utf-8")
+    status, body = _deliver(serving, genesis, home_id, [wire])
     assert status == 400 and body["refusal"] == "ledger-refused", body
     assert not serving.served[genesis].source.holds(removal)
-    assert genesis in serving.served
 
 
 def test_a_delivery_to_a_host_still_a_member_appends_and_keeps_serving(two_hosts):

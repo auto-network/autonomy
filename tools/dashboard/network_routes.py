@@ -1688,9 +1688,11 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
     def _check_revoke():
         """The revoke checked against the current heads, its target and a
         trial fold: ``(refusal, delivery)``. *delivery*, when the target is
-        an organization host's own claim, is ``(host call target, the
-        ledger's event wires and the revoke's)``, read from the fold that
-        still lists the host (auto-lndht)."""
+        an organization host's own claim, is ``(host call target, event
+        wires)``, read from the fold that still lists the host (auto-lndht):
+        the revoke and its ancestors outside the ancestry of the registry's
+        adopted checkpoint head, which the host keeps up with (its ledger
+        catch-up, auto-jydk0); without an adopted checkpoint, all of them."""
         with LedgerStore(store_path) as store:
             current_heads = store.heads()
             if event.parents != current_heads:
@@ -1729,7 +1731,14 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
                     },
                     status_code=403,
                 ), None
-            wires = [e.to_json().decode("utf-8") for e in store.events()]
+            from tools.dashboard import membership_checkpoint
+            history = membership_checkpoint.adopted_history(requested_org)
+            adopted = history[max(history)]["ledger_head"] if history else None
+            held = (store.ledger.ancestry([adopted])
+                    if adopted is not None and adopted in store.ledger else frozenset())
+            needed = store.ledger.ancestry(event.parents) - held
+            wires = [e.to_json().decode("utf-8") for e in store.events()
+                     if e.event_id in needed]
         from tools.dashboard import fleet_machines, remote_api
         host = next((h for h in fleet_machines.org_hosts([requested_org])
                      if h["claim_id"] == event.payload["target_event"]), None)

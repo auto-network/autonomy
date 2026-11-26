@@ -180,6 +180,36 @@ def append_verified(source: LedgerSource, record: dict, persona_pub: str, wires)
     return len(new)
 
 
+def delivery_wires(source: LedgerSource, wires) -> list:
+    """This host's own ledger and the delivered *wires* as one ledger's
+    wires, for :func:`append_verified`, when the delivered events extend it:
+    every parent held (here or in the delivery) and each of this host's heads
+    in their ancestry. Otherwise :class:`LedgerPullRefused`: a delivery that
+    does not build on what this host holds, a fork beside it, is refused."""
+    from tools.network.ledger import Event, Ledger, LedgerError
+
+    store = source.open_ledger()
+    try:
+        own = store.events()
+        heads = store.heads()
+    finally:
+        store.close()
+    try:
+        delivered = [Event.from_json(wire.encode("utf-8")) for wire in wires]
+        ledger = Ledger()
+        ledger.ingest(own)
+        ledger.ingest(delivered)
+        reach = ledger.ancestry(event.event_id for event in delivered)
+    except (LedgerError, ValueError, TypeError, KeyError) as exc:
+        raise LedgerPullRefused(f"the delivered events do not verify: {exc}") from None
+    if not delivered or not set(heads) <= reach:
+        raise LedgerPullRefused("the delivered events do not extend this host's ledger")
+    known = {event.event_id for event in own}
+    return ([event.to_json().decode("utf-8") for event in own]
+            + [event.to_json().decode("utf-8") for event in delivered
+               if event.event_id not in known])
+
+
 class AppLink:
     """The inbound broker's link for a process that is its own dashboard:
     each request is dispatched into *app* in-process as the ``org`` caller
@@ -382,22 +412,25 @@ class HostOrgServing:
         return added
 
     async def receive_ledger(self, genesis_id: str, wires) -> dict:
-        """The organization's ledger as the dashboard that removed this host
-        delivered it (POST /api/host/ledger, auto-lndht): verified and the
-        events this host lacks appended exactly as a pull (:func:`append_verified`,
-        which refuses forged or non-extending events with
-        :class:`LedgerPullRefused`). When the merged ledger shows this host
-        removed, the close-out runs as its own task (the delivery rides the
-        organization's connector, which it halts): ``{removed: true}``; else
-        ``{removed: false, added: n}``. An organization this host does not
-        serve raises :class:`LookupError`."""
+        """Events the dashboard that removed this host delivered (POST
+        /api/host/ledger, auto-lndht): the revoke and the ancestors this host
+        cannot already hold (:func:`delivery_wires`). They must extend this
+        host's own ledger (each of its heads in their ancestry, every parent
+        held), and the merged ledger is then verified and the new events
+        appended exactly as a pull's (:func:`append_verified`); otherwise
+        :class:`LedgerPullRefused`, nothing stored. When the merged ledger
+        shows this host removed, the close-out runs as its own task (the
+        delivery rides the organization's connector, which it halts):
+        ``{removed: true}``; else ``{removed: false, added: n}``. An
+        organization this host does not serve raises :class:`LookupError`."""
         org = self.served.get(genesis_id)
         if org is None:
             raise LookupError("this host does not serve that organization")
         persona_pub = str(org.fleet_sync.subject.id)
+        merged = await asyncio.to_thread(delivery_wires, org.source, wires)
         try:
             added = await asyncio.to_thread(append_verified, org.source, org.record, persona_pub,
-                                            wires)
+                                            merged)
         except HostRemoved:
             self._closing.add(asyncio.get_running_loop().create_task(self.close_out(genesis_id)))
             return {"removed": True}
