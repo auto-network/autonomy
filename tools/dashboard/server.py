@@ -13243,7 +13243,11 @@ async def _vm_restart(request, host):
     refused = _restart_refused(tmux_name, row)
     if refused is not None:
         return refused
-    return _enqueue_vm_job("restart", tmux_name, "restarting", {"host": host})
+    placement = await asyncio.to_thread(dashboard_db.get_session_placement, tmux_name)
+    # The VM this restart is for: a second restart queued behind it must not
+    # stop the replacement the first one started under the same name.
+    return _enqueue_vm_job("restart", tmux_name, "restarting",
+                           {"host": host, "grant_id": (placement or {}).get("grant_id")})
 
 
 async def _vm_resume(request, host):

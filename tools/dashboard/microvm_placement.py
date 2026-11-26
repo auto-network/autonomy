@@ -332,12 +332,22 @@ def run_restart(job, writer) -> None:
     a container's restart is one: stop its VM through its host's kill (the
     session disk is kept), wait for its row to END (the host's vm.state
     STOPPED, through microvm_lifecycle), then resume it (:func:`run_relaunch`).
-    A row that does not END fails as a container's teardown that does not."""
+    A row that does not END fails as a container's teardown that does not.
+
+    The job is for the VM it was admitted for (``grant_id``): when the row is
+    no longer ACTIVE under that grant (an earlier restart queued on the same
+    row has replaced it), it does nothing, so it never stops the replacement."""
     from tools.dashboard import fleet_machines, remote_api
     from tools.dashboard.dao import dashboard_db
     from tools.dashboard.session_lifecycle_worker import STEP_TIMEOUTS_S
 
     name = job.tmux_name
+    row = dashboard_db.get_session(name) or {}
+    placement = dashboard_db.get_session_placement(name) or {}
+    if row.get("state") != "ACTIVE" or placement.get("grant_id") != job.config.get("grant_id"):
+        logger.info("microvm restart %s: no longer the VM it was admitted for; nothing to do",
+                    name)
+        return
     status, data, record = _on_loop(job.config.get("event_loop"), remote_api.call_json(
         fleet_machines.session_host_target(name, job.config["host"]),
         "POST", f"/api/terminal/{name}/kill", {}))

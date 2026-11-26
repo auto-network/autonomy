@@ -201,6 +201,28 @@ def test_restart_stops_the_vm_then_resumes_it_on_its_kept_disk(
     _assert_resumed_on_the_kept_disk(host)
 
 
+def test_two_queued_restarts_stop_and_relaunch_one_vm(
+        test_client, queued, host, monkeypatch, tmp_path):
+    """Both requests find the row ACTIVE and are admitted for its VM; the
+    second job finds that VM replaced by the first's relaunch and does
+    nothing: it never kills the replacement by the reused name."""
+    _vm(monkeypatch, tmp_path, "ACTIVE")
+
+    def kill(path, _doc):
+        STATE_AUTHORITY.transition(NAME, "ENDED", cause="microvm:vm-stopped")
+        return 200, {"status": "killed", "id": NAME}, {"ok": True}
+
+    host.replies.extend([kill, ACCEPTED])
+    for _ in range(2):
+        assert test_client.post(f"/api/session/{NAME}/restart").status_code == 202
+    assert [j.config["grant_id"] for j in queued] == ["g-1", "g-1"]
+    _run(queued)
+    assert [c["path"] for c in host.calls] == [f"/api/terminal/{NAME}/kill",
+                                               "/api/session/create"]
+    _assert_resumed_on_the_kept_disk(host)
+    assert dashboard_db.get_session(NAME)["state"] == "LAUNCHING"
+
+
 def test_a_restart_whose_vm_does_not_stop_fails_as_a_containers_teardown(
         test_client, queued, host, monkeypatch, tmp_path):
     _vm(monkeypatch, tmp_path, "ACTIVE")
@@ -330,5 +352,5 @@ def test_a_vm_restart_is_the_workers_restart_job_as_a_containers_is(
     _vm(monkeypatch, tmp_path, "ACTIVE")
     resp = test_client.post(f"/api/session/{NAME}/restart")
     assert resp.status_code == 202 and resp.json()["status"] == "restarting"
-    assert [(j.action, j.config["kind"], j.config["host"]) for j in queued] \
-        == [("restart", "microvm", HOST_PUB)]
+    assert [(j.action, j.config["kind"], j.config["host"], j.config["grant_id"])
+            for j in queued] == [("restart", "microvm", HOST_PUB, "g-1")]
