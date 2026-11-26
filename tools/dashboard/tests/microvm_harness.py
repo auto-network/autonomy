@@ -85,9 +85,12 @@ class GuestVM:
         for d in self.dirs.values():
             d.mkdir(parents=True, exist_ok=True)
 
-    def boot(self, extra_env: dict | None = None) -> None:
+    def boot(self, extra_env: dict | None = None, namespace: bool = True) -> None:
         """*extra_env* is added to the agent's environment (the parity
-        board's tmux recorder, auto-6r4x0)."""
+        board's tmux recorder, auto-6r4x0). *namespace* False runs the agent
+        without its own user and mount namespace: for a caller that delivers
+        no secrets (the agent mounts its ramfs only to write one), so it runs
+        where user namespaces are not allowed (Home's gate, auto-6r4x0)."""
         self.prepare()
         env = {**os.environ, **(extra_env or {}),
                "FC_GUEST_VSOCK_DIR": str(self.vsock),
@@ -103,7 +106,7 @@ class GuestVM:
         # mounts its secrets ramfs there (the agent refuses anything else),
         # unprivileged, keeping this uid for the session user it chowns to.
         argv = [sys.executable, str(AGENT)]
-        if os.geteuid() != 0:
+        if os.geteuid() != 0 and namespace:
             argv = [*USERNS, *argv]
         self.proc = subprocess.Popen(argv, env=env)
         deadline = time.time() + 10
@@ -124,9 +127,10 @@ class GuestVM:
                        capture_output=True)
 
 
-def guest_life(base: Path, connector, extra_env: dict | None = None):
+def guest_life(base: Path, connector, extra_env: dict | None = None, namespace: bool = True):
     """The host service's lifecycle with a real guest agent as each VM
-    (*extra_env* added to each agent's environment)."""
+    (*extra_env* added to each agent's environment; *namespace* as
+    GuestVM.boot's)."""
     from tools.fleet.hostsvc.tests.test_session_api import FakeLife
 
     class GuestLife(FakeLife):
@@ -141,7 +145,7 @@ def guest_life(base: Path, connector, extra_env: dict | None = None):
             rec = super().start(**kw)
             if not rec.get("already_running"):
                 vm = self.guest(kw["session"])
-                vm.boot(extra_env)
+                vm.boot(extra_env, namespace)
                 connector.dirs[kw["session"]] = str(vm.vsock)
             return rec
 

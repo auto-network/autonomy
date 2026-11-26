@@ -728,7 +728,10 @@ class SimHost:
         import tempfile
 
         self.vms = Path(tempfile.mkdtemp(prefix="pb-", dir="/tmp"))
-        self.life = microvm_harness.guest_life(self.vms, self.links_connector, env)
+        # The board delivers no secrets, so its guest needs no ramfs and no
+        # user namespace: it runs wherever the gate runs.
+        self.life = microvm_harness.guest_life(self.vms, self.links_connector, env,
+                                               namespace=False)
 
         self.persona, self.serving = KeyPair.generate(), KeyPair.generate()
         now = int(time.time())
