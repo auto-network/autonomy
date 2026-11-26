@@ -1237,32 +1237,34 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
 
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
     async def host_ledger(request: Request):
-        """``POST /api/host/ledger`` ``{events, final}`` (auto-lndht): one batch
-        of the calling organization's ledger events, as the dashboard that
-        removed this host sends them (*final*: the batch carrying the
-        revoke), verified and appended by the host's organization serving
+        """``/api/host/ledger`` (auto-lndht), for the dashboard that removes
+        this host from the calling organization: ``GET`` ``{heads}``, this
+        host's ledger heads there; ``POST`` ``{events}``, one batch of the
+        removal (a revoke of this host's claim and part of its ancestry),
+        kept and appended by the host's organization serving
         (HostOrgServing.receive_ledger): ``{removed, added?}``, 400 refused
-        when the events do not extend this host's own ledger."""
+        when it is not such a delivery or does not verify."""
         from tools.fleet.hostsvc.org_serving import LedgerPullRefused
 
         caller = _caller(request)
         serving = request.app.state.serving
         try:
-            body = await request.json()
-        except ValueError:
-            body = None
-        events = body.get("events") if isinstance(body, dict) else None
-        if not isinstance(events, list) or not all(isinstance(e, str) for e in events):
-            return JSONResponse({"error": "events must be a list of event wire strings",
-                                 "refusal": "bad-request"}, status_code=400)
-        try:
-            result = await serving.receive_ledger(caller.org, events, body.get("final") is True)
+            if request.method == "GET":
+                return JSONResponse({"heads": await serving.ledger_heads(caller.org)})
+            try:
+                body = await request.json()
+            except ValueError:
+                body = None
+            events = body.get("events") if isinstance(body, dict) else None
+            if not isinstance(events, list) or not all(isinstance(e, str) for e in events):
+                return JSONResponse({"error": "events must be a list of event wire strings",
+                                     "refusal": "bad-request"}, status_code=400)
+            return JSONResponse(await serving.receive_ledger(caller.org, events))
         except LookupError as exc:
             return JSONResponse({"error": str(exc), "refusal": "unknown-organization"},
                                 status_code=404)
         except LedgerPullRefused as exc:
             return JSONResponse({"error": str(exc), "refusal": "ledger-refused"}, status_code=400)
-        return JSONResponse(result)
 
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
     async def machine_resources(request: Request):
@@ -1278,7 +1280,7 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
     return Starlette(lifespan=lifespan, routes=[
         Route("/api/machine/status", machine_status, methods=["GET"]),
         Route("/api/machine/resources", machine_resources, methods=["GET"]),
-        Route("/api/host/ledger", host_ledger, methods=["POST"]),
+        Route("/api/host/ledger", host_ledger, methods=["GET", "POST"]),
         Route("/api/session/create", create, methods=["POST"]),
         Route("/api/terminal/{session}/kill", kill, methods=["POST"]),
         Route("/api/session/{session}/vm", vm, methods=["GET"]),

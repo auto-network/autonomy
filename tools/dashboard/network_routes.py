@@ -1582,55 +1582,58 @@ def _rewrite_private_groups(org: str) -> None:
 DELIVER_TIMEOUT_S = 30.0
 
 
-def _delivery_batches(wires: list, limit: int) -> list[list]:
-    """*wires* (in ancestry order, the revoke last) in consecutive batches
-    whose request body ``{"events": [...], "final": ...}`` stays under
-    *limit* bytes; the revoke is in the last."""
+def _missing_for_host(store_path, event, host_heads: list) -> list:
+    """The revoke's ancestry that the host, at *host_heads*, does not hold,
+    in the store's ancestry order (heads this ledger does not know are
+    skipped: their ancestry is not computable here)."""
+    from tools.network.ledger import LedgerStore
+
+    with LedgerStore(store_path) as store:
+        known = [h for h in host_heads if h in store.ledger]
+        held = store.ledger.ancestry(known) if known else frozenset()
+        needed = store.ledger.ancestry(event.parents) - held
+        return [e.to_json().decode("utf-8") for e in store.events() if e.event_id in needed]
+
+
+async def _deliver_removal(org: str, target: tuple, store_path, event) -> dict:
+    """Deliver the revoke of a host's own claim to that host (auto-lndht): it
+    is asked for its ledger heads (GET /api/host/ledger), then sent, in one
+    request, exactly the revoke's ancestry it lacks and the revoke (POST).
+    The host keeps only valid events and closes the organization out when
+    its merged ledger shows the removal. A delivery over the api op's body
+    bound (remote_api.MAX_BODY_BYTES) is not sent. The report, ``{delivered,
+    removed?, error?}``, goes back in the revoke route's answer, for the
+    operator; a host not told stays refused at its hello ("Not serving"), as
+    for a removal made elsewhere."""
     import json
 
-    batches: list[list] = [[]]
-    size = len(json.dumps({"events": [], "final": False}))
-    for wire in wires:
-        cost = len(json.dumps(wire)) + 2
-        if batches[-1] and size + cost > limit:
-            batches.append([])
-            size = len(json.dumps({"events": [], "final": False}))
-        batches[-1].append(wire)
-        size += cost
-    return batches
-
-
-async def _deliver_removal(org: str, target: tuple, wires: list) -> None:
-    """Send the revoke of a host's own claim, with the ancestors it cannot
-    hold, to that host (its POST /api/host/ledger, auto-lndht), before this
-    dashboard appends the revoke: afterwards its own fold no longer lists the
-    host, so neither its call path nor its hello would reach it. The api op's
-    body is bounded (remote_api.MAX_BODY_BYTES), so the events go in
-    batches, in ancestry order, each extending what the host holds, the
-    revoke in the last (``final``); a refused batch ends the delivery. The
-    host verifies them and closes the organization out. Whatever it answers,
-    the revoke is appended next; a host that was not told stays refused at
-    its hello ("Not serving"), as for a removal made elsewhere."""
     from tools.dashboard import remote_api
 
-    batches = _delivery_batches(wires, remote_api.MAX_BODY_BYTES)
-    for i, batch in enumerate(batches):
-        final = i == len(batches) - 1
-        try:
-            status, data, record = await remote_api.call_json(
-                target, "POST", "/api/host/ledger", {"events": batch, "final": final},
-                timeout=DELIVER_TIMEOUT_S)
-        except Exception:
-            logger.warning("ledger revoke: delivering the removal to host %s… of %s failed",
-                           target[1]["machine_pub"][:12], org, exc_info=True)
-            return
+    pub = target[1]["machine_pub"][:12]
+    try:
+        status, data, record = await remote_api.call_json(
+            target, "GET", "/api/host/ledger", timeout=DELIVER_TIMEOUT_S)
         if status != 200:
-            logger.warning("ledger revoke: host %s… of %s did not take batch %d of %d: %s %s",
-                           target[1]["machine_pub"][:12], org, i + 1, len(batches), status,
-                           (data or {}).get("error") if isinstance(data, dict) else record)
-            return
-    logger.info("ledger revoke: host %s… of %s received its removal in %d batch(es): %s",
-                target[1]["machine_pub"][:12], org, len(batches), data)
+            raise ConnectionError(f"its heads: {status or record.get('refusal')} "
+                                  f"{(data or {}).get('error') if isinstance(data, dict) else ''}")
+        missing = await asyncio.to_thread(_missing_for_host, store_path, event, data["heads"])
+        body = {"events": missing + [event.to_json().decode("utf-8")]}
+        size = len(json.dumps(body))
+        if size > remote_api.MAX_BODY_BYTES:
+            raise ValueError(f"the host lacks {len(missing)} event(s) of the removal's ancestry "
+                             f"({size} bytes), over the {remote_api.MAX_BODY_BYTES}-byte bound "
+                             "of one delivery")
+        status, data, record = await remote_api.call_json(
+            target, "POST", "/api/host/ledger", body, timeout=DELIVER_TIMEOUT_S)
+        if status != 200:
+            raise ConnectionError(f"{status or record.get('refusal')} "
+                                  f"{(data or {}).get('error') if isinstance(data, dict) else ''}")
+    except Exception as exc:
+        logger.warning("ledger revoke: delivering the removal to host %s… of %s failed: %s",
+                       pub, org, exc)
+        return {"delivered": False, "error": str(exc).strip()}
+    logger.info("ledger revoke: host %s… of %s took its removal: %s", pub, org, data)
+    return {"delivered": True, "removed": bool(data.get("removed"))}
 
 
 async def post_ledger_revoke(request: Request) -> JSONResponse:
@@ -1712,12 +1715,9 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
     # the org DB write lock and must not stall the event loop (auto-kd6tl).
     def _check_revoke():
         """The revoke checked against the current heads, its target and a
-        trial fold: ``(refusal, delivery)``. *delivery*, when the target is
-        an organization host's own claim, is ``(host call target, event
-        wires)``, read from the fold that still lists the host (auto-lndht):
-        the revoke and its ancestors outside the ancestry of the registry's
-        adopted checkpoint head, which the host keeps up with (its ledger
-        catch-up, auto-jydk0); without an adopted checkpoint, all of them."""
+        trial fold: ``(refusal, host)``. *host*, when the target is an
+        organization host's own claim, is that host's call target, read from
+        the fold that still lists it (auto-lndht)."""
         with LedgerStore(store_path) as store:
             current_heads = store.heads()
             if event.parents != current_heads:
@@ -1756,28 +1756,19 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
                     },
                     status_code=403,
                 ), None
-            from tools.dashboard import membership_checkpoint
-            history = membership_checkpoint.adopted_history(requested_org)
-            adopted = history[max(history)]["ledger_head"] if history else None
-            held = (store.ledger.ancestry([adopted])
-                    if adopted is not None and adopted in store.ledger else frozenset())
-            needed = store.ledger.ancestry(event.parents) - held
-            wires = [e.to_json().decode("utf-8") for e in store.events()
-                     if e.event_id in needed]
         from tools.dashboard import fleet_machines, remote_api
         host = next((h for h in fleet_machines.org_hosts([requested_org])
                      if h["claim_id"] == event.payload["target_event"]), None)
         if host is None:
             return None, None
         call = {k: host[k] for k in ("org", "persona_pub", "machine_pub")}
-        return None, ((remote_api.ORG, call), wires + [event.to_json().decode("utf-8")])
+        return None, (remote_api.ORG, call)
 
     def _append_revoke():
         with LedgerStore(store_path) as store:
-            # The heads may have moved while the host was told (a race the
-            # browser meets as 409 and re-signs on the new heads; the host
-            # then holds a valid signed revoke that never lands, and is out
-            # either way).
+            # The heads may have moved while the host was told: the browser
+            # re-signs on the new heads and posts again (signAndPostRevoke's
+            # retry on 409), and a repeated delivery is a no-op on the host.
             if event.parents != store.heads():
                 return JSONResponse(
                     {
@@ -1799,16 +1790,26 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
         )
     if refused is not None:
         return refused
-    if delivery is not None:
-        await _deliver_removal(requested_org, *delivery)
+    delivery = (await _deliver_removal(requested_org, delivery, store_path, event)
+                if delivery is not None else None)
     try:
         outcome = await asyncio.to_thread(_append_revoke)
     except (LedgerError, OSError) as exc:
-        return JSONResponse(
+        outcome = JSONResponse(
             {"ok": False, "error": f"could not append revocation: {exc}"},
             status_code=400,
         )
     if isinstance(outcome, JSONResponse):
+        if delivery is not None and delivery.get("delivered"):
+            # The host took its removal and closed the organization out, but
+            # this dashboard did not record it: say so plainly.
+            refusal = json.loads(outcome.body)
+            refusal["error"] = (
+                "the host received its removal and closed the organization out, but the "
+                "organization did not record the removal (" + str(refusal.get("error"))
+                + "): run Remove again")
+            refusal["host_delivery"] = delivery
+            return JSONResponse(refusal, status_code=outcome.status_code)
         return outcome
     revoke_id = outcome
     # Removing someone from the organization rewrites every private group
@@ -1817,7 +1818,11 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
     _rewrite_private_groups(requested_org)
     from tools.dashboard import membership_checkpoint as cp
     checkpoint = await asyncio.to_thread(cp.publish_after_membership_change, requested_org)
-    return JSONResponse({"ok": True, "revoke_id": revoke_id, "checkpoint": checkpoint})
+    body = {"ok": True, "revoke_id": revoke_id, "checkpoint": checkpoint}
+    if delivery is not None:
+        # Whether the host was told (auto-lndht), for the operator.
+        body["host_delivery"] = delivery
+    return JSONResponse(body)
 
 
 

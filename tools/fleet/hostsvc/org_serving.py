@@ -180,41 +180,68 @@ def append_verified(source: LedgerSource, record: dict, persona_pub: str, wires)
     return len(new)
 
 
-def delivery_wires(source: LedgerSource, wires, final: bool) -> tuple[list, int]:
-    """This host's own ledger and the delivered *wires* as one ledger's
-    wires, for :func:`append_verified`, and how many of the delivered events
-    are new to it, when the delivered events extend it:
-    every parent held (here, stored from an earlier batch, or in this one),
-    and, for the *final* batch (the one carrying the revoke), each of this
-    host's heads in their ancestry. Otherwise :class:`LedgerPullRefused`.
-    Only the final batch is checked for descent from the heads: an earlier
-    batch is a prefix of the revoke's ancestry in ancestry order and may
-    hold a concurrent branch that does not descend from them (coordinator
-    ruling A, 2026-11-26); those are the organization's own valid signed
-    events, stored as they verify. A final batch that does not build on what
-    this host holds, a fork beside it, is refused."""
+def delivery_wires(source: LedgerSource, wires, persona_pub: str) -> list:
+    """This host's own ledger and the delivered events it keeps, as one
+    ledger's wires for :func:`append_verified` (auto-lndht). A delivery is a
+    revoke of one of this host's own claims (*persona_pub*'s member.claim
+    events) and part of that revoke's ancestry, every delivered event in it;
+    anything else is :class:`LedgerPullRefused` (no chain of events that is
+    not this removal's). Of the delivered events, only those placeable on
+    this host's ledger (every parent held or kept) and marked valid by the
+    fold of the merged ledger are kept: an event whose ancestry has not
+    arrived yet waits for a later batch, and an event without the authority
+    for what it does is never stored."""
     from tools.network.ledger import Event, Ledger, LedgerError
+    from tools.network.ledger.fold import fold
 
     store = source.open_ledger()
     try:
         own = store.events()
-        heads = store.heads()
     finally:
         store.close()
+    held = {event.event_id for event in own}
+    claims = {event.event_id for event in own
+              if event.type == "member.claim" and event.payload.get("persona_pub") == persona_pub}
     try:
         delivered = [Event.from_json(wire.encode("utf-8")) for wire in wires]
+        anchors = [event for event in delivered if event.type == "revoke"
+                   and event.payload.get("target_event") in claims]
+        if len(anchors) != 1:
+            raise LedgerPullRefused("the delivery carries no single revoke of this host's claim")
+        by_id = {event.event_id: event for event in delivered}
+        reach: set = set()
+        stack = [anchors[0].event_id]
+        while stack:
+            event_id = stack.pop()
+            if event_id in reach or event_id in held:
+                continue
+            reach.add(event_id)
+            if event_id in by_id:
+                stack.extend(by_id[event_id].parents)
+        if set(by_id) - reach:
+            raise LedgerPullRefused("the delivery carries events outside the revoke's ancestry")
         ledger = Ledger()
         ledger.ingest(own)
-        ledger.ingest(delivered)
-        reach = ledger.ancestry(event.event_id for event in delivered)
+        ledger.ingest(delivered, set_aside_orphans=True)
+    except LedgerPullRefused:
+        raise
     except (LedgerError, ValueError, TypeError, KeyError) as exc:
         raise LedgerPullRefused(f"the delivered events do not verify: {exc}") from None
-    if not delivered or (final and not set(heads) <= reach):
-        raise LedgerPullRefused("the delivered events do not extend this host's ledger")
-    known = {event.event_id for event in own}
-    new = [event for event in delivered if event.event_id not in known]
+    valid = fold(ledger).valid
+    kept: list = []
+    kept_ids = set(held)
+    pending = [event for event in delivered if event.event_id in ledger and event.event_id not in held]
+    while True:
+        ready = [event for event in pending if valid.get(event.event_id) is True
+                 and all(parent in kept_ids for parent in event.parents)]
+        if not ready:
+            break
+        for event in ready:
+            kept.append(event)
+            kept_ids.add(event.event_id)
+            pending.remove(event)
     return ([event.to_json().decode("utf-8") for event in own]
-            + [event.to_json().decode("utf-8") for event in new], len(new))
+            + [event.to_json().decode("utf-8") for event in kept])
 
 
 class AppLink:
@@ -418,32 +445,47 @@ class HostOrgServing:
                     org.record["org"], added, str(peer["persona_pub"])[:12])
         return added
 
-    async def receive_ledger(self, genesis_id: str, wires, final: bool) -> dict:
-        """One batch of the events the dashboard that removed this host
-        delivers (POST /api/host/ledger, auto-lndht): the revoke and the
-        ancestors this host cannot already hold, in ancestry order, the
-        revoke in the *final* batch. Each batch must extend this host's own
-        ledger (:func:`delivery_wires`), and the merged ledger is then verified
-        and the new events appended exactly as a pull's
-        (:func:`append_verified`); otherwise :class:`LedgerPullRefused`,
-        nothing stored. When the merged ledger shows this host removed after
-        the *final* batch (which passed the head-descent check), the close-out
-        runs as its own task (the delivery rides the organization's connector,
-        which it halts): ``{removed: true}``. A removal in an earlier batch is
-        stored as it verifies and closes nothing out until the final batch.
-        Otherwise ``{removed: false, added: n}``. An organization this host
-        does not serve raises :class:`LookupError`."""
+    def _served_org(self, genesis_id: str) -> ServedOrg:
         org = self.served.get(genesis_id)
         if org is None:
             raise LookupError("this host does not serve that organization")
+        return org
+
+    async def ledger_heads(self, genesis_id: str) -> list:
+        """This host's ledger heads in the organization (GET /api/host/ledger,
+        auto-lndht): the removing dashboard sends only what these do not
+        already hold."""
+        org = self._served_org(genesis_id)
+
+        def heads():
+            store = org.source.open_ledger()
+            try:
+                return list(store.heads())
+            finally:
+                store.close()
+
+        return await asyncio.to_thread(heads)
+
+    async def receive_ledger(self, genesis_id: str, wires) -> dict:
+        """One batch of the removal the removing dashboard delivers (POST
+        /api/host/ledger, auto-lndht): a revoke of this host's own claim and
+        part of its ancestry. Only what the merged fold marks valid is kept
+        (:func:`delivery_wires`), then verified and appended exactly as a
+        pull's (:func:`append_verified`). The close-out is decided as a pull
+        decides it, whichever batch completes the removal: when the merged
+        fold shows this host's claim explicitly revoked (HostRemoved), it runs
+        as its own task (the delivery rides the organization's connector,
+        which it halts): ``{removed: true}``; else ``{removed: false, added:
+        n}``. A delivery that is not one is :class:`LedgerPullRefused`,
+        nothing stored; an organization this host does not serve raises
+        :class:`LookupError`."""
+        org = self._served_org(genesis_id)
         persona_pub = str(org.fleet_sync.subject.id)
-        merged, new = await asyncio.to_thread(delivery_wires, org.source, wires, final)
+        merged = await asyncio.to_thread(delivery_wires, org.source, wires, persona_pub)
         try:
             added = await asyncio.to_thread(append_verified, org.source, org.record, persona_pub,
                                             merged)
         except HostRemoved:
-            if not final:
-                return {"removed": False, "added": new}
             self._closing.add(asyncio.get_running_loop().create_task(self.close_out(genesis_id)))
             return {"removed": True}
         return {"removed": False, "added": added}
