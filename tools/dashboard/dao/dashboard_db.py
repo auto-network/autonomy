@@ -584,8 +584,12 @@ def init_db(db_path: Path | None = None) -> None:
     # the launch grant (§10.4); relayed calls carry it (D3). host_persona_pub
     # is the host's persona in the session's organization: with
     # host_machine_pub (its serving key there) it names the one host a
-    # relayed call is accepted from (auto-yhsbs.5).
-    for column in ("backend", "host", "host_machine_pub", "grant_id", "host_persona_pub"):
+    # relayed call is accepted from (auto-yhsbs.5). session_disk_id and
+    # microvm_size (the grant's {vcpu, mem_mib}, JSON) are what a resume's
+    # grant names again: the kept disk and the machine type the member chose
+    # (graph://c3bb7668-cbf task 1).
+    for column in ("backend", "host", "host_machine_pub", "grant_id", "host_persona_pub",
+                   "session_disk_id", "microvm_size"):
         try:
             _conn.execute(f"SELECT {column} FROM tmux_sessions LIMIT 0")
         except sqlite3.OperationalError:
@@ -597,16 +601,20 @@ def init_db(db_path: Path | None = None) -> None:
 #: The two backends a session runs on (§10.1). NULL in the column is CONTAINER.
 BACKEND_CONTAINER, BACKEND_MICROVM = "container", "microvm"
 BACKENDS = (BACKEND_CONTAINER, BACKEND_MICROVM)
-_PLACEMENT = ("backend", "host", "host_machine_pub", "grant_id", "host_persona_pub")
+_PLACEMENT = ("backend", "host", "host_machine_pub", "grant_id", "host_persona_pub",
+              "session_disk_id", "microvm_size")
 
 
 def set_session_placement(
     tmux_name: str, *, backend: str, host: str | None = None,
     host_machine_pub: str | None = None, grant_id: str | None = None,
-    host_persona_pub: str | None = None,
+    host_persona_pub: str | None = None, session_disk_id: str | None = None,
+    size: dict | None = None,
 ) -> None:
     """Record which backend runs *tmux_name*, on which host (its serving key
-    and, in the session's organization, its persona), under which grant."""
+    and, in the session's organization, its persona), under which grant; for
+    a microvm session also its session disk and machine type (*size*, the
+    grant's ``{vcpu, mem_mib}``), which a resume names again."""
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}, not {backend!r}")
     if backend == BACKEND_MICROVM and not host_machine_pub:
@@ -614,24 +622,28 @@ def set_session_placement(
     conn = get_conn()
     conn.execute(
         "UPDATE tmux_sessions SET backend = ?, host = ?, host_machine_pub = ?, "
-        "grant_id = ?, host_persona_pub = ? WHERE tmux_name = ?",
-        (backend, host, host_machine_pub, grant_id, host_persona_pub, tmux_name),
+        "grant_id = ?, host_persona_pub = ?, session_disk_id = ?, microvm_size = ? "
+        "WHERE tmux_name = ?",
+        (backend, host, host_machine_pub, grant_id, host_persona_pub, session_disk_id,
+         json.dumps(size, sort_keys=True) if size is not None else None, tmux_name),
     )
     conn.commit()
 
 
 def get_session_placement(tmux_name: str) -> dict | None:
-    """``{backend, host, host_machine_pub, grant_id, host_persona_pub}`` for *tmux_name*, or
-    None when there is no such session. A row that never recorded a backend
-    reads as a container."""
+    """``{backend, host, host_machine_pub, grant_id, host_persona_pub,
+    session_disk_id, microvm_size}`` for *tmux_name* (*microvm_size* a dict
+    or None), or None when there is no such session. A row that never
+    recorded a backend reads as a container."""
     row = get_conn().execute(
-        "SELECT backend, host, host_machine_pub, grant_id, host_persona_pub FROM tmux_sessions "
-        "WHERE tmux_name = ?", (tmux_name,),
+        "SELECT backend, host, host_machine_pub, grant_id, host_persona_pub, session_disk_id, "
+        "microvm_size FROM tmux_sessions WHERE tmux_name = ?", (tmux_name,),
     ).fetchone()
     if row is None:
         return None
     out = dict(zip(_PLACEMENT, tuple(row)))
     out["backend"] = out["backend"] or BACKEND_CONTAINER
+    out["microvm_size"] = json.loads(out["microvm_size"]) if out["microvm_size"] else None
     return out
 
 

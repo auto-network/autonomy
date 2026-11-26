@@ -13168,33 +13168,33 @@ def _build_session_relaunch_config(
     }, None
 
 
-#: The one refusal retry, resume and restart answer for a microvm session:
-#: each is milestone 2 (graph://11b8d0f1-4b0 §10.1), and until then a VM
-#: session is never relaunched, least of all as a local container
-#: (auto-2uxol.6).
-VM_RELAUNCH_REFUSED = "vm-relaunch-not-available"
-
-
-def _vm_relaunch_refused(operation: str, tmux_name: str) -> JSONResponse:
-    return JSONResponse(
-        {"error": f"{operation} is not available for a VM session yet "
-                  f"(it comes with milestone 2)",
-         "refusal": VM_RELAUNCH_REFUSED, "operation": operation, "tmux_name": tmux_name},
-        status_code=409)
-
-
 def _is_vm_row(row: dict | None) -> bool:
     return bool(row) and row.get("backend") == dashboard_db.BACKEND_MICROVM
 
 
-async def _refuse_vm_restart(request, host):
-    """restart's runtime forward: a VM session is refused here, never forwarded."""
-    return _vm_relaunch_refused("restart", request.path_params["tmux_name"])
+async def _vm_relaunch(tmux_name: str, request) -> JSONResponse:
+    """Resume or retry a microvm session on its kept disk, on its own host
+    (microvm_placement.relaunch; graph://c3bb7668-cbf task 1), never as a
+    local container."""
+    from tools.dashboard import microvm_placement
+
+    status, body = await microvm_placement.relaunch(request, tmux_name)
+    return JSONResponse(body, status_code=status)
 
 
-async def _refuse_vm_resume(request, host):
-    """resume's runtime forward: a VM session is refused here, never forwarded."""
-    return _vm_relaunch_refused("resume", request.path_params["tmux_name"])
+async def _vm_restart(request, host):
+    """restart's runtime forward for a microvm session: stop its VM, then
+    resume it on its kept disk (microvm_placement.restart)."""
+    from tools.dashboard import microvm_placement
+
+    status, body = await microvm_placement.restart(request, request.path_params["tmux_name"])
+    return JSONResponse(body, status_code=status)
+
+
+async def _vm_resume(request, host):
+    """resume's runtime forward for a microvm session: resumed on its kept
+    disk, on its own host, never as a local container."""
+    return await _vm_relaunch(request.path_params["tmux_name"], request)
 
 
 async def api_session_retry(request):
@@ -13211,8 +13211,6 @@ async def api_session_retry(request):
     row = dashboard_db.get_session(tmux_name)
     if not row:
         return JSONResponse({"error": f"unknown session '{tmux_name}'"}, status_code=404)
-    if _is_vm_row(row):
-        return _vm_relaunch_refused("retry", tmux_name)
     failed = (
         row.get("activity_state") == "failed"
         or row.get("startup_state") == "setup_failed"
@@ -13222,6 +13220,8 @@ async def api_session_retry(request):
             {"error": f"session '{tmux_name}' is not in a failed state"},
             status_code=409,
         )
+    if _is_vm_row(row):
+        return await _vm_relaunch(tmux_name, request)
 
     try:
         detail = json.loads(row.get("lifecycle_detail") or "{}")
@@ -13270,7 +13270,7 @@ async def api_session_retry(request):
 
 
 @remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True,
-                   runtime_forward=_refuse_vm_restart)
+                   runtime_forward=_vm_restart)
 async def api_session_restart(request):
     """Gracefully stop and resume a live session as one lifecycle job.
 
@@ -13364,7 +13364,7 @@ async def api_session_resume(request):
 
 
 @remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True,
-                   runtime_forward=_refuse_vm_resume)
+                   runtime_forward=_vm_resume)
 async def api_session_resume_named(request):
     """POST /api/session/{tmux_name}/resume -- resume the ended session
     *tmux_name* from this machine's own record of it (its graph source, or
@@ -13503,9 +13503,9 @@ async def _resume_session(request, body: dict):
         session_uuid=session_uuid, file_path=file_path,
     )
     if _is_vm_row(dead_session):
-        # Its transcript copy is here, but the session is a VM's: resuming
-        # it would start a local container under its record.
-        return _vm_relaunch_refused("resume", dead_session["tmux_name"])
+        # Its transcript copy is here, but the session is a VM's: it resumes
+        # on its kept disk, on its own host, never as a local container.
+        return await _vm_relaunch(dead_session["tmux_name"], request)
 
     if dead_session and derive_lifecycle_state(dead_session) in ("ENDED", "FAILED"):
         # Reuse the original session identity

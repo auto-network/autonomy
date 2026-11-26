@@ -180,6 +180,11 @@ def test_a_launch_sends_a_grant_for_that_host_and_records_the_placement(env):
     row = env.db.get_session_by_grant(grant["grant_id"])
     assert (row["tmux_name"], row["backend"], row["host_machine_pub"],
             row["host_persona_pub"]) == (SESSION, "microvm", HOST, HOST_PERSONA)
+    # ... with the disk and machine type a resume names again (E4.1).
+    placement = env.db.get_session_placement(SESSION)
+    assert (placement["session_disk_id"], placement["microvm_size"]) == (
+        grant["disk"]["session_disk_id"], SIZE)
+    assert grant["resume_of"] is None                       # a first launch resumes nothing
     # The selection carries the resolved credential env names for D4.
     import json
 

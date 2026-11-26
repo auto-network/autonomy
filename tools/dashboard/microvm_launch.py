@@ -187,6 +187,9 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict):
         github_repos=session_launcher.fetch_origin_repos(
             getattr(proj, "repos", ()), getattr(proj, "graph_project", None)),
         signin_choice=choice,
+        # A resume or retry continues the harness's own transcript, which is
+        # on the kept session disk, as a container resume does (E4).
+        resume_uuid=launch.get("resume_uuid") or None,
         host_env_names=frozenset(n for n in (proj.env_from_host or ())
                                  if n in extra_env),
     )
@@ -314,6 +317,9 @@ def discard_launch_secrets(name: str) -> None:
 async def _record(name: str, proj, harness: str, choice: dict, where: dict,
                   host: dict, grant: dict, operation_id: str,
                   credential_env: list) -> None:
+    """The session's record before the create is sent; for a resume or retry
+    (a row in ENDED or FAILED) register_pending is its entry into LAUNCHING
+    through the transition authority."""
     from tools.dashboard import server
     from tools.dashboard.dao import dashboard_db
 
@@ -333,10 +339,12 @@ async def _record(name: str, proj, harness: str, choice: dict, where: dict,
         # (which names this dashboard, auto-2otuh).
         host=await asyncio.to_thread(host_name, host["machine_pub"], proj.graph_project),
         host_machine_pub=host["machine_pub"],
-        host_persona_pub=host["persona_pub"], grant_id=grant["grant_id"])
+        host_persona_pub=host["persona_pub"], grant_id=grant["grant_id"],
+        session_disk_id=grant["disk"]["session_disk_id"], size=grant["size"])
 
 
-async def launch_on_host(request, launch: dict, host: dict, size: dict):
+async def launch_on_host(request, launch: dict, host: dict, size: dict,
+                         resume: dict | None = None):
     """One launch attempt on the organization host *host* (``{org,
     persona_pub, machine_pub}``, fleet_machines.org_hosts; *machine_pub* its
     serving key), called in its organization: ``(status, data, record)``
@@ -344,8 +352,11 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict):
     (``status`` set, ``data.refusal``) before anything reached the host.
 
     *launch*: ``{session, project, operation_id, harness?, model?, account?,
-    primer?, primer_text?}``; *session* and *operation_id* are the caller's
-    (one session name per launch, one operation id per host)."""
+    primer?, primer_text?, resume_uuid?}``; *session* and *operation_id* are
+    the caller's (one session name per launch, one operation id per host).
+    *resume*: ``{resume_of, session_disk_id}`` for a resume or retry of a VM
+    session (graph://c3bb7668-cbf task 1): the grant names the previous grant
+    and the kept disk, so the host reattaches it."""
     from agents import session_launcher, workspace_settings
     from tools.dashboard import org_sync_channels, remote_api
     from tools.network import session_grant
@@ -394,8 +405,11 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict):
         grant = session_grant.build(
             channel.machine_key, channel.persona_cert, session=name,
             host_machine_pub=host_machine_pub, workspace=proj.id, image=proj.image,
-            size=size, disk={"session_gib": SESSION_GIB, "session_disk_id": str(uuid.uuid4()),
-                             "scratch_gib": SCRATCH_GIB})
+            size=size, disk={"session_gib": SESSION_GIB,
+                             "session_disk_id": (resume or {}).get("session_disk_id")
+                             or str(uuid.uuid4()),
+                             "scratch_gib": SCRATCH_GIB},
+            resume_of=(resume or {}).get("resume_of"))
     except session_grant.GrantRefused as exc:
         bundle.close()
         return _refused(400, exc.code, exc.detail)
