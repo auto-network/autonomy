@@ -1249,12 +1249,10 @@ def test_close_out_destroys_the_folder_content_after_the_vms_are_stopped(tmp_pat
     assert destroyed == [(removed, ["auto-a1"])]
 
 
-def test_close_out_destroys_the_folder_content_even_when_a_vm_did_not_stop(tmp_path, caplog):
-    """auto-od8ch (Pass B 2e1f, S8): a VM whose stop failed is reported, and
-    the destroy runs all the same (what that VM still holds refuses its own
-    zfs destroy, reported as an undone step)."""
-    import logging
-
+def test_close_out_destroys_the_folder_content_even_when_a_vm_did_not_stop(tmp_path):
+    """auto-od8ch (Pass B 2e1f, S8): the destroy runs even when a VM's stop
+    failed (what that VM still holds refuses its own zfs destroy, reported
+    as an undone step)."""
     from tools.fleet.hostsvc.tests.test_session_api import FakeLife as Life
 
     life = Life()
@@ -1278,15 +1276,13 @@ def test_close_out_destroys_the_folder_content_even_when_a_vm_did_not_stop(tmp_p
             task=asyncio.create_task(asyncio.sleep(3600)))
         await serving.close_out(removed)
 
-    with caplog.at_level(logging.WARNING):
-        asyncio.run(go())
+    asyncio.run(go())
     assert life.stops == ["auto-a1"] and destroyed == [removed]
-    assert "1 VM(s) of organization" in caplog.text and "auto-a1" in caplog.text
 
 
 def test_close_out_still_destroys_when_a_vm_stop_raises(tmp_path, monkeypatch):
-    """auto-od8ch: a stop that raises is reported as one that did not stop;
-    the destroy still runs (S8)."""
+    """auto-od8ch: a stop that raises does not end the close-out; the
+    destroy still runs (S8)."""
     from tools.fleet.hostsvc.tests.test_session_api import FakeLife as Life
 
     life = Life()

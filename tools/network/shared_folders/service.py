@@ -349,14 +349,12 @@ class FolderService:
         """Stop syncing and serving every folder of organization *org* here,
         as its organization removed this machine (the host's close-out,
         auto-od8ch; *kept* must already omit it): each folder is no longer
-        kept, a pass in flight finishes, and it is forgotten. Its copy is
-        the caller's to destroy."""
+        kept and is forgotten (a pass in flight is not waited for). Its copy
+        is the caller's to destroy."""
         for address in [a for a in self._folders if a[0] == org]:
-            folder = self._folders[address]
-            folder.kept = False
+            self._folders[address].kept = False
             self._queue.discard(address)
-            async with folder.lock:
-                self._folders.pop(address, None)
+            self._folders.pop(address, None)
 
     def _drop_stale_catch_ups(self, folder: _Folder) -> None:
         """Catch-up deltas left by an earlier process lost their idle watch:

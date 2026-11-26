@@ -737,9 +737,9 @@ class HostOrgServing:
         first, then its watch, relay and status: the host's one stop,
         session_api.stop_session). Last, its folder content on this host is
         destroyed (E5.7, auto-od8ch: HostFleetRuntime.destroy_org), once its
-        VMs, which attach its folder images and clones, are stopped (a stop
-        that failed is reported, and the destroy runs all the same: what a
-        still-running VM holds refuses its destroy, reported as undone)."""
+        VMs, which attach its folder images and clones, are stopped (S8: the
+        destroy runs all the same; what a still-running VM holds refuses its
+        destroy, reported as undone)."""
         from tools.fleet.hostsvc import session_api
 
         org = self.served.pop(genesis_id, None)
@@ -749,27 +749,19 @@ class HostOrgServing:
                        "served", org.record["org"] if org else "?", genesis_id[:12])
         state = self.app.state
         service = state.service
-        failed = []
         for name in service.sessions():
+            record = await asyncio.to_thread(service.session, name)
+            if record is None or record.get("stopped") or record["grant"].get("org") != genesis_id:
+                continue
             try:
-                record = await asyncio.to_thread(service.session, name)
-                if record is None or record.get("stopped") or \
-                        record["grant"].get("org") != genesis_id:
-                    continue
-                status, body = await asyncio.to_thread(
+                await asyncio.to_thread(
                     session_api.stop_session, service, name, record,
                     guests=getattr(state, "guests", None), relay=getattr(state, "relay", None),
                     hub=getattr(state, "hub", None))
-            except Exception as exc:
-                status, body = None, repr(exc)
-            if status != 200:
-                failed.append((name, status, body))
-        if failed:
-            # S8 still holds: the content is destroyed all the same. A volume a
-            # VM still holds refuses its zfs destroy by itself (never forced),
-            # and that step is reported as undone (HostFleetRuntime.destroy_org).
-            logger.warning("hostsvc: %d VM(s) of organization %s… did not stop: %s",
-                           len(failed), genesis_id[:12], failed)
+            except Exception:
+                # S8: the content is destroyed all the same; a volume this VM
+                # still holds refuses its zfs destroy by itself (never forced)
+                logger.exception("hostsvc: stopping %s for the removal failed", name)
         if self.fleet is not None:
             await self.fleet.destroy_org(genesis_id)
 

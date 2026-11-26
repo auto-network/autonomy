@@ -1,6 +1,6 @@
 """An organization that removed this machine (the host's close-out,
-auto-od8ch): its folders stop being synced and served here, after a pass in
-flight finishes; the other organizations' folders are untouched."""
+auto-od8ch): its folders stop being synced and served here without waiting for a pass
+in flight; the other organizations' folders are untouched."""
 
 from __future__ import annotations
 
@@ -22,31 +22,21 @@ class _Nothing:
         return False
 
 
-def test_dropping_an_organization_waits_for_its_pass_and_forgets_only_its_folders(tmp_path):
+def test_dropping_an_organization_does_not_wait_for_its_pass_and_forgets_only_its_folders(tmp_path):
     kept = {("acme", "docs"): [], ("acme", "data"): [], ("other", "docs"): []}
     service = FolderService(transfer=_Transfer(), read_head=lambda org, fid: None,
                             kept=lambda: dict(kept), root=tmp_path, clock=lambda: 1000.0,
                             suspensions=_Nothing(), disabled=_Nothing())
     service._refresh_kept()
-    order = []
 
     async def run():
         busy = service._folders[("acme", "docs")]
-        await busy.lock.acquire()                    # a pass in flight
-
-        async def finish():
-            await asyncio.sleep(0.05)
-            order.append("pass finished")
-            busy.lock.release()
-
+        await busy.lock.acquire()                    # a pass in flight, never finishing here
         for address in [a for a in kept if a[0] == "acme"]:
             del kept[address]                        # the organization is no longer served
-        finisher = asyncio.create_task(finish())
-        await service.drop_org("acme")
-        order.append("dropped")
-        await finisher
+        await asyncio.wait_for(service.drop_org("acme"), timeout=1)
+        assert busy.kept is False
 
     asyncio.run(run())
-    assert order == ["pass finished", "dropped"]
     assert set(service._folders) == {("other", "docs")}
     assert service.local_status("acme") == {}
