@@ -52,6 +52,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import termios
 import threading
 import time
@@ -919,7 +920,61 @@ class Agent:
                     return {"dirty": True}
         return {"dirty": False}
 
+    # git (E2.2; design §3.2.3, graph://aaecb7c9-ab2) ------------------------
+    # The worktree operations a container's dashboard runs on its own
+    # worktree (agents/workspace_manager.py), run here on the session's clone,
+    # as the session user. The host names the repository's mount, its base
+    # ref and its session branch, from the launch bundle's launch.json.
+
+    def _git(self, repo, args, timeout=600):
+        return subprocess.run(["git", "-c", f"safe.directory={repo}", "-C", repo, *args],
+                              capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout,
+                              **self.user.popen_kw())
+
+    def _git_ok(self, repo, args, timeout=600):
+        p = self._git(repo, args, timeout)
+        if p.returncode != 0:
+            raise Refusal("git-failed", f"git {args[0]}: "
+                          f"{p.stderr.decode(errors='replace').strip()[:2000]}")
+        return p.stdout.decode(errors="replace")
+
+    def op_worktree_status(self, body):
+        """The clone's branch and head, how far its session branch is ahead
+        of and behind its base, and whether it has uncommitted changes."""
+        repo = _git_repo(body.get("path"))
+        base, branch = _ref(body.get("base"), "base"), _ref(body.get("branch"), "branch")
+        head_branch = self._git(repo, ["symbolic-ref", "--short", "-q", "HEAD"])
+        counts = self._git_ok(repo, ["rev-list", "--left-right", "--count",
+                                     f"{base}...{branch}"]).split()
+        dirty = [line for line in self._git_ok(
+            repo, ["status", "--porcelain", "--untracked-files=normal"]).splitlines() if line]
+        return {"branch": head_branch.stdout.decode().strip() or None,
+                "head": self._git_ok(repo, ["rev-parse", "HEAD"]).strip(),
+                "base_head": self._git_ok(repo, ["rev-parse", base]).strip(),
+                "behind": int(counts[0]), "ahead": int(counts[1]),
+                "dirty": bool(dirty), "dirty_files": len(dirty)}
+
+    def op_git_apply_bundle(self, body):
+        """Fetch *ref* from a bundle the host put (under the output
+        directory) into *into*, fast-forward only (sync-base: the base's
+        newer commits). The bundle file goes once read."""
+        repo = _git_repo(body.get("path"))
+        ref, into = _ref(body.get("ref"), "ref"), _ref(body.get("into"), "into")
+        bundle = _abs_path(body.get("bundle"))
+        if not _under(os.path.realpath(bundle), os.path.realpath(OUTPUT_DIR)):
+            raise Refusal("path-refused", f"{bundle} is outside {OUTPUT_DIR}")
+        try:
+            self._git_ok(repo, ["fetch", "-q", bundle, f"{ref}:{into}"])
+        finally:
+            try:
+                os.unlink(bundle)
+            except OSError:
+                pass
+        return {"into": into, "head": self._git_ok(repo, ["rev-parse", into]).strip()}
+
     CONTROL_OPS = {
+        "worktree.status": op_worktree_status,
+        "git.apply_bundle": op_git_apply_bundle,
         "folders.mount": op_folders_mount,
         "slot.mount": op_slot_mount,
         "slot.remount": op_slot_remount,
@@ -1200,7 +1255,64 @@ class Agent:
             os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
             conn.send(reply_ok(rid, {"size": size}))
 
+    def _send_file(self, conn, rid, path):
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            conn.send(reply_ok(rid, {"size": size}, end=False))
+            for data in iter(lambda: f.read(CHUNK), b""):
+                conn.send({"data_b64": b64(data)})
+        conn.send({"end": True})
+
+    def st_git_bundle(self, conn, rid, body):
+        """The session branch's commits ahead of the base as a git bundle
+        (base..branch), streamed as files.get streams a file; refused
+        nothing-ahead when there are none (the dashboard's own bundle route's
+        WorktreeNothingAhead)."""
+        repo = _git_repo(body.get("path"))
+        base, branch = _ref(body.get("base"), "base"), _ref(body.get("branch"), "branch")
+        with tempfile.TemporaryDirectory(prefix="git-bundle-") as tmp:
+            os.chown(tmp, self.user.uid, self.user.gid)
+            out = os.path.join(tmp, "out.bundle")
+            p = self._git(repo, ["bundle", "create", out, f"{base}..{branch}"])
+            if p.returncode != 0:
+                detail = p.stderr.decode(errors="replace").strip()
+                if "empty bundle" in detail:
+                    raise Refusal("nothing-ahead", f"no commits of {branch} ahead of {base}")
+                raise Refusal("git-failed", f"git bundle: {detail[:2000]}")
+            self._send_file(conn, rid, out)
+
+    def st_git_diff(self, conn, rid, body):
+        """The uncommitted changes, as the dashboard's changes route gives a
+        container's (workspace_manager's dirty detail): ``{files: [{status,
+        path, additions, deletions, is_dir}], patch}``, streamed as JSON
+        (a patch can exceed a control record)."""
+        repo = _git_repo(body.get("path"))
+        numstats = {}
+        for line in self._git_ok(repo, ["diff", "--numstat", "--find-renames", "HEAD"]).splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3:
+                numstats[parts[-1]] = (0 if parts[0] == "-" else int(parts[0]),
+                                       0 if parts[1] == "-" else int(parts[1]))
+        files = []
+        for line in self._git_ok(repo, ["status", "--porcelain",
+                                        "--untracked-files=normal"]).splitlines():
+            path = line[3:].strip() if len(line) > 3 else ""
+            if path:
+                add, dele = numstats.get(path, (0, 0))
+                files.append({"status": line[:2].strip() or line[:2], "path": path,
+                              "additions": add, "deletions": dele, "is_dir": path.endswith("/")})
+        patch = self._git_ok(repo, ["diff", "--patch", "--find-renames", "HEAD"])
+        with tempfile.NamedTemporaryFile("w", prefix="git-diff-", suffix=".json",
+                                         delete=False) as f:
+            json.dump({"files": files, "patch": patch}, f)
+        try:
+            self._send_file(conn, rid, f.name)
+        finally:
+            os.unlink(f.name)
+
     STREAM_OPS = {
+        "git.bundle": st_git_bundle,
+        "git.diff": st_git_diff,
         "term.attach": st_term_attach,
         "transcript.follow": st_transcript_follow,
         "files.get": st_files_get,
@@ -1317,6 +1429,26 @@ def _abs_path(path):
 def _under(path, root):
     r = os.path.normpath(root)
     return path == r or path.startswith(r.rstrip("/") + "/")
+
+
+_REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9/_.-]{0,200}")
+
+
+def _ref(value, field):
+    """A ref or branch name the host named (never an option, never ..)."""
+    if not isinstance(value, str) or not _REF_RE.fullmatch(value) or ".." in value:
+        raise Refusal("bad-request", f"{field} is not a ref name")
+    return value
+
+
+def _git_repo(path):
+    """The repository at the mount the host named: under the writable roots
+    and holding .git."""
+    real = os.path.realpath(_abs_path(path))
+    _check_under_roots(real)
+    if not os.path.isdir(os.path.join(real, ".git")):
+        raise Refusal("not-a-repository", f"{path} holds no repository")
+    return real
 
 
 def _check_under_roots(real, roots=None):

@@ -1079,3 +1079,121 @@ def test_an_upload_with_no_file_or_not_multipart_is_refused(files_host, tmp_path
                             headers=headers, body=body)
     assert (status, json.loads(body)) == (400, {"error": "file field is required"})
     assert list((tmp_path / "state" / "upload-spool").iterdir()) == []
+
+
+# ---- worktrees (E2.2; graph://aaecb7c9-ab2 task 2) -------------------------------
+
+def _g(cwd, *args):
+    return subprocess.run(["git", "-c", f"safe.directory={cwd}", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def repo_host(keys, guest, tmp_path):
+    """A session whose launch bundle names its repository: the clone
+    bundle.apply leaves at its mount (origin's master its base, the session
+    branch checked out), under the guest's writable roots."""
+    source = tmp_path / "managed"
+    source.mkdir()
+    _g(source, "init", "-q", "-b", "master")
+    _g(source, "config", "user.email", "t@example.com")
+    _g(source, "config", "user.name", "t")
+    for i in range(2):
+        (source / "file.txt").write_text(f"v{i}\n")
+        _g(source, "add", "file.txt")
+        _g(source, "commit", "-q", "-m", f"commit {i}")
+    mount = tmp_path / "root" / "repo"
+    subprocess.run(["git", "clone", "-q", str(source), str(mount)], check=True, capture_output=True)
+    _g(mount, "checkout", "-q", "-b", "session/auto-vm-1")
+    _g(mount, "config", "user.email", "s@example.com")
+    _g(mount, "config", "user.name", "s")
+    entry = {"path": "repos/autonomy.bundle", "ref": "refs/heads/master",
+             "base_commit": _g(source, "rev-parse", "master"), "mount": str(mount),
+             "writable": True, "session_branch": "session/auto-vm-1"}
+    tar = _bundle_tar({".autonomy/launch.json": json.dumps({"v": 1, "repos": [entry]}).encode()})
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
+                                         state_dir=str(tmp_path / "state"),
+                                         capacity=capacity_for(tmp_path))
+    links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}))
+    app = session_api.make_app(service, links, guest_output=str(tmp_path / "output"))
+    launch = {**_launch(_grant(keys)), "bundle_sha256": hashlib.sha256(tar).hexdigest()}
+    content_type, pieces = microvm_launch.multipart(launch, tar)
+
+    async def create():
+        reply = await remote_api.dispatch(app, _payload(
+            "POST", "/api/session/create", headers={"content-type": content_type}),
+            _caller(), pieces())
+        return json.loads([m async for m in reply][0])["result"]["status"]
+
+    assert asyncio.run(create()) == 202
+    yield app, source, mount
+    for ctl in list(links.controls.values()):
+        ctl.sock.close()
+
+
+def _commit(mount, name="work.txt", subject="session work"):
+    (mount / name).write_text("committed\n")
+    _g(mount, "add", name)
+    _g(mount, "commit", "-q", "-m", subject)
+
+
+WT = f"/api/worktrees/{SESSION}/autonomy"
+
+
+def test_the_vm_sessions_commit_comes_back_as_a_bundle_that_fetches_cleanly(repo_host, tmp_path):
+    app, source, mount = repo_host
+    status, _h, body = _raw(app, "GET", f"{WT}/bundle")
+    assert status == 409 and json.loads(body) == {
+        "error": "no commits of session/auto-vm-1 ahead of refs/remotes/origin/master", "ahead": 0}
+    _commit(mount)
+    status, headers, data = _raw(app, "GET", f"{WT}/bundle")
+    assert status == 200 and len(data) > 0
+    assert {k.lower(): v for k, v in headers.items()}.get("content-type") == "application/octet-stream"
+    bundle = tmp_path / "s.bundle"
+    bundle.write_bytes(data)
+    scratch = tmp_path / "scratch"
+    subprocess.run(["git", "clone", "-q", str(source), str(scratch)], check=True, capture_output=True)
+    _g(scratch, "fetch", "-q", str(bundle), "session/auto-vm-1:refs/heads/review")
+    assert _g(scratch, "rev-parse", "review") == _g(mount, "rev-parse", "HEAD")
+
+
+def test_status_and_diff_answer_for_the_vm_sessions_clone(repo_host):
+    app, source, mount = repo_host
+    _commit(mount)
+    (mount / "file.txt").write_text("edited\n")
+    status, body = _call(app, "GET", f"{WT}/status")
+    assert status == 200 and body == {
+        "branch": "session/auto-vm-1", "head": _g(mount, "rev-parse", "HEAD"),
+        "base_head": _g(source, "rev-parse", "master"), "behind": 0, "ahead": 1,
+        "dirty": True, "dirty_files": 1}
+    status, body = _call(app, "GET", f"{WT}/diff")
+    assert status == 200
+    assert body["files"] == [{"status": "M", "path": "file.txt", "additions": 1,
+                              "deletions": 1, "is_dir": False}]
+    assert "-v1" in body["patch"] and "+edited" in body["patch"]
+
+
+def test_sync_base_applies_a_bundle_of_newer_master_commits_in_the_guest(repo_host, tmp_path):
+    app, source, mount = repo_host
+    old = _g(source, "rev-parse", "master")
+    (source / "file.txt").write_text("v2\n")
+    _g(source, "commit", "-q", "-am", "newer master")
+    newer = tmp_path / "newer.bundle"
+    _g(source, "bundle", "create", str(newer), f"{old}..master")
+    status, _h, body = _raw(app, "POST", f"{WT}/sync-base",
+                            headers={"content-type": "application/octet-stream"},
+                            body=newer.read_bytes())
+    assert status == 200, body
+    assert json.loads(body) == {"ok": True, "into": "refs/remotes/origin/master",
+                                "head": _g(source, "rev-parse", "master")}
+    assert _g(mount, "rev-parse", "refs/remotes/origin/master") == _g(source, "rev-parse", "master")
+    assert _call(app, "GET", f"{WT}/status")[1]["behind"] == 1
+    assert not list((tmp_path / "output" / ".uploads").glob("sync-base-*.bundle"))
+
+
+def test_an_unknown_repository_or_another_dashboard_is_refused(repo_host):
+    app, _source, _mount = repo_host
+    status, body = _call(app, "GET", f"/api/worktrees/{SESSION}/other/status")
+    assert status == 404 and "no repository" in body["error"]
+    status, body = _call(app, "GET", f"{WT}/status", caller="b7" * 32)
+    assert status == 403

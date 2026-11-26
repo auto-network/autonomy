@@ -1748,3 +1748,115 @@ def _fs_point(path):
     real = os.path.realpath(path)
     points = [r[4] for r in _mountinfo_rows() if real == r[4] or real.startswith(r[4].rstrip("/") + "/")]
     return max(points, key=len)
+
+
+# ── git (E2.2; design §3.2.3, graph://aaecb7c9-ab2) ─────────────────────────────
+
+def _session_clone(guest, clone):
+    """The session's clone as bundle.apply leaves one: origin's master as the
+    base (refs/remotes/origin/master), the session branch checked out."""
+    mount = guest.worktree / "repo"
+    subprocess.run(["git", "clone", "-q", str(clone), str(mount)], check=True, capture_output=True)
+    _git(mount, "checkout", "-q", "-b", "session/auto-vm-1")
+    _git(mount, "config", "user.email", "s@example.com")
+    _git(mount, "config", "user.name", "s")
+    return mount
+
+
+GIT_REFS = {"base": "refs/remotes/origin/master", "branch": "session/auto-vm-1"}
+
+
+def _stream_bytes(guest, op, body):
+    s, first = guest.stream(op, body)
+    if not first["ok"]:
+        s.close()
+        return first, b""
+    data = b""
+    while True:
+        rec = recv(s)
+        if rec is None or rec.get("end"):
+            break
+        data += base64.b64decode(rec["data_b64"])
+    s.close()
+    return first, data
+
+
+def test_worktree_status_counts_ahead_behind_and_dirty(guest, clone):
+    mount = _session_clone(guest, clone)
+    (mount / "work.txt").write_text("committed\n")
+    _git(mount, "add", "work.txt")
+    _git(mount, "commit", "-q", "-m", "session work")
+    (mount / "file.txt").write_text("edited, not committed\n")
+    r = guest.call("worktree.status", {"path": str(mount), **GIT_REFS})
+    assert r["ok"], r
+    assert r["result"] == {"branch": "session/auto-vm-1", "head": _git(mount, "rev-parse", "HEAD"),
+                           "base_head": _git(clone, "rev-parse", "master"),
+                           "behind": 0, "ahead": 1, "dirty": True, "dirty_files": 1}
+
+
+def test_git_bundle_is_the_session_commits_and_fetches_into_a_scratch_clone(guest, clone, tmp_path):
+    mount = _session_clone(guest, clone)
+    (mount / "work.txt").write_text("committed\n")
+    _git(mount, "add", "work.txt")
+    _git(mount, "commit", "-q", "-m", "session work")
+    first, data = _stream_bytes(guest, "git.bundle", {"path": str(mount), **GIT_REFS})
+    assert first["ok"] and first["result"]["size"] == len(data) > 0
+    bundle = tmp_path / "session.bundle"
+    bundle.write_bytes(data)
+    scratch = tmp_path / "scratch"
+    subprocess.run(["git", "clone", "-q", str(clone), str(scratch)], check=True, capture_output=True)
+    _git(scratch, "fetch", "-q", str(bundle), "session/auto-vm-1:refs/heads/review")
+    assert _git(scratch, "rev-parse", "review") == _git(mount, "rev-parse", "HEAD")
+    assert _git(scratch, "log", "-1", "--format=%s", "review") == "session work"
+
+
+def test_git_bundle_with_nothing_ahead_is_refused(guest, clone):
+    mount = _session_clone(guest, clone)
+    first, _ = _stream_bytes(guest, "git.bundle", {"path": str(mount), **GIT_REFS})
+    assert (first["ok"], first["refusal"]) == (False, "nothing-ahead")
+
+
+def test_git_diff_is_the_uncommitted_change_as_the_changes_route_shows_it(guest, clone):
+    mount = _session_clone(guest, clone)
+    (mount / "file.txt").write_text("v2\nand a line\n")
+    (mount / "new.txt").write_text("untracked\n")
+    first, data = _stream_bytes(guest, "git.diff", {"path": str(mount)})
+    assert first["ok"]
+    doc = json.loads(data)
+    assert doc["files"] == [{"status": "M", "path": "file.txt", "additions": 1, "deletions": 0,
+                             "is_dir": False},
+                            {"status": "??", "path": "new.txt", "additions": 0, "deletions": 0,
+                             "is_dir": False}]
+    assert doc["patch"] == _git(mount, "diff", "--patch", "--find-renames", "HEAD") + "\n"
+
+
+def test_git_apply_bundle_fast_forwards_the_base_from_a_bundle_the_host_put(guest, clone, tmp_path):
+    mount = _session_clone(guest, clone)
+    old = _git(clone, "rev-parse", "master")
+    (clone / "file.txt").write_text("v3\n")
+    _git(clone, "commit", "-q", "-am", "newer master")
+    newer = tmp_path / "newer.bundle"
+    _git(clone, "bundle", "create", str(newer), f"{old}..master")
+    path = guest.output / ".uploads" / "sync-base.bundle"
+    assert _put(guest, path, [newer.read_bytes()])["ok"]
+    r = guest.call("git.apply_bundle", {"path": str(mount), "bundle": str(path),
+                                        "ref": "refs/heads/master",
+                                        "into": "refs/remotes/origin/master"})
+    assert r["ok"], r
+    assert r["result"] == {"into": "refs/remotes/origin/master",
+                           "head": _git(clone, "rev-parse", "master")}
+    assert not path.exists()                              # the bundle goes once read
+    status = guest.call("worktree.status", {"path": str(mount), **GIT_REFS})["result"]
+    assert (status["behind"], status["ahead"]) == (1, 0)
+
+
+@pytest.mark.parametrize("body", [
+    {"path": "/etc", **GIT_REFS},                                   # outside the roots
+    {"path": "WORKTREE", "base": "--upload-pack=x", "branch": "b"},  # an option, not a ref
+    {"path": "WORKTREE", "base": "a..b", "branch": "b"},
+])
+def test_git_ops_refuse_paths_outside_the_roots_and_refs_that_are_not_refs(guest, clone, body):
+    mount = _session_clone(guest, clone)
+    body = {k: (str(mount) if v == "WORKTREE" else v) for k, v in body.items()}
+    r = guest.call("worktree.status", body)
+    assert not r["ok"] and r["refusal"] in ("path-refused", "bad-request")

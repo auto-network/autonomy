@@ -36,6 +36,16 @@ answered by calling the session's guest agent over Contract V.
   guest's typed refusal (``guest-key-changed``). The host carries the sealed
   records as they came: it never opens one and never logs a body (P4).
 
+* ``/api/worktrees/{s}/{repo}/{bundle,status,diff,sync-base}`` (E2.2,
+  graph://aaecb7c9-ab2 task 2) -> the guest's git ops on the session's clone
+  of *repo* (its mount, base and session branch from the launch bundle's
+  launch.json): ``GET bundle`` (``git.bundle``, base..session/<name>, the
+  bytes; 409 ``{error, ahead: 0}`` when nothing is ahead, as the dashboard's
+  own bundle route), ``GET status`` (``worktree.status``), ``GET diff``
+  (``git.diff``, the changes route's ``{files, patch}``) and ``POST
+  sync-base`` (the body a bundle of the base's newer commits: ``files.put``
+  into the guest, then ``git.apply_bundle`` fast-forwards the base).
+
 Every route first checks the session's grant and caller
 (``SessionService.authorize``, P3).
 """
@@ -84,6 +94,13 @@ def clamp(value, default: int) -> int:
         return max(MIN_DIM, min(MAX_DIM, int(value)))
     except (TypeError, ValueError):
         return default
+
+
+def _unlink_quietly(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def _guest_refusal(exc: GuestRefused) -> JSONResponse:
@@ -554,6 +571,125 @@ def routes(service, runtime: Runtime) -> list[Route]:
         return JSONResponse({"ok": True, "files": results, "path": first["path"],
                              "host_path": first["host_path"], "filename": first["filename"]})
 
+    # ---- worktrees (E2.2) -------------------------------------------------------
+    async def worktree(request: Request):
+        """``(repo entry, None)`` for the session's launch.json repo named in
+        the path (its git bundle ``<repo>.bundle``), or ``(None, refusal)``."""
+        from tools.fleet.hostsvc.start_sequence import launch_doc
+
+        name, repo = request.path_params["session"], request.path_params["repo"]
+        record, refused = await authorized(request, name)
+        if refused is not None:
+            return None, refused
+        try:
+            repos = (await asyncio.to_thread(launch_doc, record.get("bundle") or "")).get("repos") or []
+        except (OSError, ValueError, KeyError) as exc:
+            return None, JSONResponse({"error": f"no launch bundle for {name}: {exc}"},
+                                      status_code=404)
+        entry = next((r for r in repos if isinstance(r, dict)
+                      and PurePosixPath(str(r.get("path") or "")).stem == repo), None)
+        if entry is None:
+            return None, JSONResponse({"error": f"{name} has no repository {repo!r}"},
+                                      status_code=404)
+        return entry, None
+
+    def git_refs(entry: dict) -> dict:
+        """The clone's mount, its base (origin's copy of the bundled ref, as
+        a clone from the bundle names it) and its session branch."""
+        branch = str(entry["ref"]).removeprefix("refs/heads/")
+        return {"path": entry["mount"], "base": f"refs/remotes/origin/{branch}",
+                "branch": entry.get("session_branch") or "HEAD"}
+
+    async def stream_all(name: str, op: str, body: dict) -> bytes:
+        stream = await asyncio.to_thread(runtime.guests.stream, name, op, body)
+        data = bytearray()
+        try:
+            while True:
+                rec = await asyncio.to_thread(stream.recv)
+                if rec is None or rec.get("end"):
+                    return bytes(data)
+                if isinstance(rec.get("data_b64"), str):
+                    data += base64.b64decode(rec["data_b64"])
+        finally:
+            await asyncio.to_thread(stream.close)
+
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
+    async def worktree_bundle(request: Request):
+        entry, refused = await worktree(request)
+        if refused is not None:
+            return refused
+        name = request.path_params["session"]
+        try:
+            stream = await asyncio.to_thread(runtime.guests.stream, name, "git.bundle",
+                                             git_refs(entry))
+        except GuestRefused as exc:
+            if exc.code == "nothing-ahead":
+                return JSONResponse({"error": exc.detail, "ahead": 0}, status_code=409)
+            return _guest_refusal(exc)
+
+        async def body():
+            try:
+                while True:
+                    rec = await asyncio.to_thread(stream.recv)
+                    if rec is None or rec.get("end"):
+                        return
+                    if isinstance(rec.get("data_b64"), str):
+                        yield base64.b64decode(rec["data_b64"])
+            finally:
+                await asyncio.to_thread(stream.close)
+
+        return StreamingResponse(body(), media_type="application/octet-stream",
+                                 headers={"content-length": str(int(stream.result.get("size") or 0))})
+
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
+    async def worktree_status(request: Request):
+        entry, refused = await worktree(request)
+        if refused is not None:
+            return refused
+        result, refusal = await guest(request.path_params["session"], "worktree.status",
+                                      git_refs(entry))
+        return refusal if refusal is not None else JSONResponse(result)
+
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
+    async def worktree_diff(request: Request):
+        entry, refused = await worktree(request)
+        if refused is not None:
+            return refused
+        try:
+            data = await stream_all(request.path_params["session"], "git.diff",
+                                    {"path": entry["mount"]})
+        except GuestRefused as exc:
+            return _guest_refusal(exc)
+        return JSONResponse(json.loads(data))
+
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session", max_body=None)
+    async def worktree_sync_base(request: Request):
+        entry, refused = await worktree(request)
+        if refused is not None:
+            return refused
+        name = request.path_params["session"]
+        spool = os.path.join(service.state_dir, "upload-spool")
+        os.makedirs(spool, exist_ok=True)
+        fd, local = tempfile.mkstemp(prefix="sync-base-", suffix=".bundle", dir=spool)
+        try:
+            with os.fdopen(fd, "wb") as out:
+                async for chunk in request.stream():
+                    out.write(chunk)
+            refs = git_refs(entry)
+            guest_path = f"{runtime.guest_output}/.uploads/sync-base-{secrets.token_hex(6)}.bundle"
+            try:
+                await asyncio.to_thread(runtime.put, name, local, guest_path)
+            except GuestRefused as exc:
+                return _guest_refusal(exc)
+            result, refusal = await guest(name, "git.apply_bundle", {
+                "path": refs["path"], "bundle": guest_path, "ref": entry["ref"],
+                "into": refs["base"]})
+            if refusal is not None:
+                return refusal
+            return JSONResponse({"ok": True, **result})
+        finally:
+            _unlink_quietly(local)
+
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
     async def secrets_route(request: Request):
         name = request.path_params["session"]
@@ -595,4 +731,8 @@ def routes(service, runtime: Runtime) -> list[Route]:
         Route("/api/session/{session}/secrets", secrets_route, methods=["POST"]),
         Route("/api/session/{session}/output/{path:path}", output, methods=["GET"]),
         Route("/api/session/{session}/upload", upload, methods=["POST"]),
+        Route("/api/worktrees/{session}/{repo}/bundle", worktree_bundle, methods=["GET"]),
+        Route("/api/worktrees/{session}/{repo}/status", worktree_status, methods=["GET"]),
+        Route("/api/worktrees/{session}/{repo}/diff", worktree_diff, methods=["GET"]),
+        Route("/api/worktrees/{session}/{repo}/sync-base", worktree_sync_base, methods=["POST"]),
     ]
