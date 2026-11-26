@@ -20,8 +20,11 @@ def _git(cwd, *args):
                           cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
+URL = "git@github.com:anchore/widgets.git"
+
+
 @pytest.fixture
-def repos(tmp_path):
+def repos(tmp_path, monkeypatch):
     """A managed clone (main, two commits) and a job checkout: a worktree
     sharing it, as a session's is."""
     clone = tmp_path / "repos" / "enterprise"
@@ -35,6 +38,9 @@ def repos(tmp_path):
     _git(clone, "worktree", "add", "-q", "-b", "session/job", str(checkout))
     work = tmp_path / "work"
     work.mkdir()
+    # The managed clone of URL (workspace_manager.managed_clone_path's path
+    # in the job's container) is this clone.
+    monkeypatch.setattr(refresh, "managed_clone", lambda url: clone if url == URL else None)
     return SimpleNamespace(clone=clone, checkout=checkout, work=work)
 
 
@@ -79,7 +85,7 @@ def _loose(mirror):
 
 def test_the_first_refresh_creates_the_bare_mirror_and_fetches_the_base(repos):
     dash = FakeDashboard(repos.work)
-    note = refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), dash)
+    note = refresh.refresh("enterprise-git", "enterprise", URL, dash)
     mirror = _mirror(repos)
     assert _git(mirror, "rev-parse", "--is-bare-repository") == "true"
     assert _git(mirror, "config", "transfer.unpackLimit") == "1"
@@ -97,10 +103,10 @@ def test_the_first_refresh_creates_the_bare_mirror_and_fetches_the_base(repos):
 
 def test_a_later_refresh_only_fetches_and_keeps_every_pack(repos):
     dash = FakeDashboard(repos.work)
-    refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), dash)
+    refresh.refresh("enterprise-git", "enterprise", URL, dash)
     (repos.clone / "f.txt").write_text("v2\n")
     _git(repos.clone, "commit", "-q", "-am", "c2")
-    refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), dash)
+    refresh.refresh("enterprise-git", "enterprise", URL, dash)
     mirror = _mirror(repos)
     assert _git(mirror, "rev-parse", "refs/heads/main") == _git(repos.clone, "rev-parse", "main")
     # A new pack beside the first: nothing repacked or collected them.
@@ -110,25 +116,33 @@ def test_a_later_refresh_only_fetches_and_keeps_every_pack(repos):
 
 def test_only_the_base_branch_is_mirrored(repos):
     _git(repos.clone, "branch", "feature")
-    refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), FakeDashboard(repos.work))
+    refresh.refresh("enterprise-git", "enterprise", URL, FakeDashboard(repos.work))
     refs = _git(_mirror(repos), "for-each-ref", "--format=%(refname)").splitlines()
     assert refs == ["refs/heads/main"]
 
 
-def test_the_base_is_origins_head_when_the_clone_has_one(repos):
-    _git(repos.clone, "branch", "-m", "main", "trunk")
-    _git(repos.clone, "update-ref", "refs/remotes/origin/trunk", "trunk")
-    _git(repos.clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
-    assert refresh.base_branch(refresh.managed_clone(str(repos.checkout))) == "trunk"
+def test_the_base_is_the_worktree_codes_integration_base(repos):
+    """workspace_manager's _repo_integration_base_ref and
+    _repo_default_branch choose it, as for a worktree."""
+    assert refresh.base_ref(repos.clone) == ("refs/heads/main", "main")
+    _git(repos.clone, "update-ref", "refs/remotes/origin/main", "main")
+    (repos.clone / "f.txt").write_text("ahead on origin\n")
+    _git(repos.clone, "commit", "-q", "-am", "origin moved")
+    _git(repos.clone, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repos.clone, "reset", "-q", "--hard", "HEAD~1")
+    assert refresh.base_ref(repos.clone) == ("refs/remotes/origin/main", "main")
 
 
-def test_the_managed_clone_is_the_one_the_checkout_shares(repos):
-    assert refresh.managed_clone(str(repos.checkout)) == repos.clone.resolve()
+def test_the_managed_clone_is_workspace_managers(monkeypatch):
+    from agents import workspace_manager
+
+    monkeypatch.undo()
+    assert refresh.managed_clone(URL) == workspace_manager.managed_clone_path(URL)
 
 
 def test_a_commit_that_does_not_land_fails_the_refresh(repos):
     with pytest.raises(RuntimeError, match="commit dropped"):
-        refresh.refresh("enterprise-git", "enterprise", str(repos.checkout),
+        refresh.refresh("enterprise-git", "enterprise", URL,
                         FakeDashboard(repos.work, state="dropped"))
 
 
@@ -144,19 +158,19 @@ def test_the_workspaces_git_mirror_mounts_and_checkouts_are_found():
         _member("ws:license", container_path="/opt/l"),
     ]
     assert refresh.mirror_mounts("ws", read_set=lambda: members) == [("enterprise-git", "enterprise")]
-    workspace = _member("ws", repos=[{"repo": "anchore/widgets", "mount": "/workspace/widgets"},
-                                     {"repo": "anchore/sbom-tool.git", "mount": "/workspace/sbom-tool"}])
-    assert refresh.workspace_checkouts("ws", read_member=lambda: workspace) == {
-        "enterprise": "/workspace/widgets", "sbom-tool": "/workspace/sbom-tool"}
+    workspace = SimpleNamespace(repos=[SimpleNamespace(url=URL),
+                                       SimpleNamespace(url="https://github.com/anchore/sbom-tool.git")])
+    assert refresh.workspace_repos("ws", get_workspace=lambda ws: workspace) == {
+        "enterprise": URL, "sbom-tool": "https://github.com/anchore/sbom-tool.git"}
 
 
 def test_main_records_a_mirror_it_cannot_refresh_and_fails(monkeypatch, capsys):
     notes = []
     monkeypatch.setattr(refresh, "mirror_mounts", lambda ws: [("enterprise-git", "enterprise")])
-    monkeypatch.setattr(refresh, "workspace_checkouts", lambda ws: {})
+    monkeypatch.setattr(refresh, "workspace_repos", lambda ws: {})
     monkeypatch.setattr(refresh.Dashboard, "note", lambda self, text: notes.append(text))
     assert refresh.main(["--workspace", "ws"]) == 1
-    assert notes == ["git-mirror enterprise -> enterprise-git: failed: ws has no checkout of "
+    assert notes == ["git-mirror enterprise -> enterprise-git: failed: ws has no repository "
                      "enterprise"]
 
 
@@ -207,9 +221,9 @@ def test_the_lease_is_given_up_on_every_path(repos, dash_kw, raises, releases):
     dash = FakeDashboard(repos.work, **dash_kw)
     if raises:
         with pytest.raises(RuntimeError, match=raises):
-            refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), dash)
+            refresh.refresh("enterprise-git", "enterprise", URL, dash)
     else:
-        refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), dash)
+        refresh.refresh("enterprise-git", "enterprise", URL, dash)
     assert dash.releases == releases
 
 
@@ -226,7 +240,7 @@ def test_a_refused_release_fails_the_refresh_with_no_success_note(repos):
 
     dash.release = refuse
     with pytest.raises(RuntimeError, match="the lease was not released: uncommitted changes"):
-        refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), dash)
+        refresh.refresh("enterprise-git", "enterprise", URL, dash)
     assert dash.releases == [("enterprise-git", True)] and dash.notes == []
 
 
@@ -235,8 +249,7 @@ def test_main_writes_the_failure_note_when_the_release_is_refused(repos, monkeyp
 
     notes = []
     monkeypatch.setattr(refresh, "mirror_mounts", lambda ws: [("enterprise-git", "enterprise")])
-    monkeypatch.setattr(refresh, "workspace_checkouts",
-                        lambda ws: {"enterprise": str(repos.checkout)})
+    monkeypatch.setattr(refresh, "workspace_repos", lambda ws: {"enterprise": URL})
     fake = FakeDashboard(repos.work, state="no_changes")
     for verb in ("fetch_origin", "acquire", "commit"):
         monkeypatch.setattr(refresh.Dashboard, verb,
@@ -253,9 +266,10 @@ def test_main_writes_the_failure_note_when_the_release_is_refused(repos, monkeyp
 
 def test_a_failed_fetch_releases_the_lease_too(repos, monkeypatch):
     dash = FakeDashboard(repos.work)
-    monkeypatch.setattr(refresh, "base_branch", lambda clone: "no-such-branch")
+    monkeypatch.setattr(refresh, "base_ref",
+                        lambda clone: ("refs/heads/no-such-branch", "no-such-branch"))
     with pytest.raises(subprocess.CalledProcessError):
-        refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), dash)
+        refresh.refresh("enterprise-git", "enterprise", URL, dash)
     assert dash.releases == [("enterprise-git", True)]
 
 

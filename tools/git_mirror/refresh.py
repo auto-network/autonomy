@@ -16,8 +16,9 @@ workspace:
    and opens its working path;
 3. in ``<working path>/<repo>.git``, created bare on the first run with
    ``transfer.unpackLimit=1`` and ``gc.auto=0``, it fetches
-   ``+refs/heads/<base>:refs/heads/<base>`` from the managed clone the job's
-   checkout shares (bind-mounted at its own path);
+   the managed clone's integration base (workspace_manager.managed_clone_path,
+   _repo_integration_base_ref; the clone bind-mounted at its own path, as in
+   a session) into ``refs/heads/<base>``;
 4. it commits the folder version (as `graph folder commit` does, released
    once committed) and appends the bytes and seconds to its run row
    (POST /api/jobs/note).
@@ -76,51 +77,54 @@ def mirror_mounts(workspace: str, read_set=None) -> list[tuple[str, str]]:
     return out
 
 
-def workspace_checkouts(workspace: str, read_member=None) -> dict[str, str]:
-    """``{repo name: checkout path in this container}`` of *workspace*'s repos;
-    a repo is named by its last path segment, as fetch-origin names it."""
-    if read_member is None:
-        from tools.graph.client import get_client
-        read_member = lambda: get_client().read_set_member(WORKSPACE_SET_ID, workspace, org=None)
-    member = read_member()
-    payload = (member.payload if isinstance(member.payload, dict) else member.payload.model_dump()) \
-        if member is not None else {}
+def workspace_repos(workspace: str, get_workspace=None) -> dict[str, str]:
+    """``{repo name: clone URL}`` of *workspace*'s repositories, as the
+    workspace layer reads them (agents.workspace_settings.get_workspace); a
+    repository is named as fetch-origin names it (its worktree basename)."""
+    from agents.workspace_manager import _worktree_basename
+
+    if get_workspace is None:
+        from agents.workspace_settings import get_workspace
     out = {}
-    for repo in payload.get("repos") or []:
-        slug, mount = str(repo.get("repo") or ""), repo.get("mount")
-        if slug and mount:
-            out[slug.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")] = mount
+    for repo in get_workspace(workspace).repos:
+        out[_worktree_basename(repo.url).removesuffix(".git")] = repo.url
     return out
 
 
 # ---- git ------------------------------------------------------------------------
 
-def managed_clone(checkout: str) -> Path:
-    """The managed clone a checkout's worktree shares (at the same path in
-    the container)."""
-    common = Path(git("-C", checkout, "rev-parse", "--git-common-dir"))
-    if not common.is_absolute():
-        common = (Path(checkout) / common).resolve()
-    return common.parent if common.name == ".git" else common
+def managed_clone(url: str) -> Path:
+    """The managed clone of *url* (workspace_manager.managed_clone_path),
+    bind-mounted at its own path in the job's container as in a session's."""
+    from agents.workspace_manager import managed_clone_path
+
+    return managed_clone_path(url)
 
 
-def base_branch(clone: Path) -> str:
-    try:
-        return git("-C", str(clone), "symbolic-ref", "--short",
-                   "refs/remotes/origin/HEAD").removeprefix("origin/")
-    except subprocess.CalledProcessError:
-        return git("-C", str(clone), "symbolic-ref", "--short", "HEAD")
+def base_ref(clone: Path) -> tuple[str, str]:
+    """``(the full ref of the clone's integration base, its branch name)``,
+    as a worktree's base is chosen (workspace_manager's
+    _repo_integration_base_ref and _repo_default_branch)."""
+    from agents.workspace_manager import _repo_default_branch, _repo_integration_base_ref
+
+    branch = _repo_default_branch(clone)
+    if not branch:
+        raise RuntimeError(f"{clone} has no integration branch")
+    full = git("-C", str(clone), "rev-parse", "--symbolic-full-name",
+               _repo_integration_base_ref(clone))
+    return full, branch
 
 
-def fetch_into_mirror(mirror: Path, clone: Path, base: str) -> None:
-    """Fetch the base branch into the bare mirror (created on first use);
-    fetch only, never gc or repack."""
+def fetch_into_mirror(mirror: Path, clone: Path, base: str, source: str | None = None) -> None:
+    """Fetch the clone's integration base (*source*, a full ref; default
+    refs/heads/<base>) into the bare mirror's refs/heads/<base> (created on
+    first use); fetch only, never gc or repack."""
     if not (mirror / "HEAD").exists():
         git("init", "--bare", "-q", str(mirror))
     for key, value in MIRROR_CONFIG:
         git("-C", str(mirror), "config", key, value)
     git("-C", str(mirror), "fetch", "--no-tags", "-q", str(clone),
-        f"+refs/heads/{base}:refs/heads/{base}")
+        f"+{source or f'refs/heads/{base}'}:refs/heads/{base}")
     git("-C", str(mirror), "symbolic-ref", "HEAD", f"refs/heads/{base}")
 
 
@@ -174,7 +178,7 @@ def _give_up(dash, folder: str, failure: BaseException | None) -> None:
         raise RuntimeError(f"{failure}; and the lease was not released: {exc}") from failure
 
 
-def refresh(folder: str, repo: str, checkout: str, dash, clock=time.monotonic) -> str:
+def refresh(folder: str, repo: str, url: str, dash, clock=time.monotonic) -> str:
     """One mirror: refresh the managed clone, lease, fetch, commit, record."""
     started = clock()
     dash.fetch_origin(repo)
@@ -182,10 +186,10 @@ def refresh(folder: str, repo: str, checkout: str, dash, clock=time.monotonic) -
     try:
         if lease.get("state") != "held" or not lease.get("working_path"):
             raise RuntimeError(f"{folder}: no lease ({lease.get('state')}: {lease.get('reason')})")
-        clone = managed_clone(checkout)
-        base = base_branch(clone)
+        clone = managed_clone(url)
+        source, base = base_ref(clone)
         fetch_started = clock()
-        fetch_into_mirror(Path(lease["working_path"]) / f"{repo}.git", clone, base)
+        fetch_into_mirror(Path(lease["working_path"]) / f"{repo}.git", clone, base, source)
         fetched = clock()
         committed = dash.commit(folder)
         done = clock()
@@ -214,13 +218,13 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     session = os.environ.get("AUTONOMY_SESSION", "")
     dash = Dashboard(session)
-    checkouts = workspace_checkouts(args.workspace)
+    urls = workspace_repos(args.workspace)
     failed = 0
     for folder, repo in mirror_mounts(args.workspace):
         try:
-            if repo not in checkouts:
-                raise RuntimeError(f"{args.workspace} has no checkout of {repo}")
-            print(refresh(folder, repo, checkouts[repo], dash), flush=True)
+            if repo not in urls:
+                raise RuntimeError(f"{args.workspace} has no repository {repo}")
+            print(refresh(folder, repo, urls[repo], dash), flush=True)
         except (RuntimeError, subprocess.CalledProcessError, folder_cmd.FolderCommandError) as exc:
             failed += 1
             print(f"git-mirror {repo} -> {folder}: failed: {exc}", file=sys.stderr, flush=True)
