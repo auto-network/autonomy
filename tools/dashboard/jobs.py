@@ -40,6 +40,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from tools.graph.schemas.job import (
+    JOB_DEFINITION_REVISION,
     JOB_DEFINITION_SET_ID,
     JOB_RUN_REVISION,
     JOB_RUN_SET_ID,
@@ -64,12 +65,14 @@ def operator_persona(genesis: str) -> str | None:
     return org_ops.persona_pub_for_org(genesis)
 
 
-def _verified_rows(org: str, set_id: str, clause: str, params: tuple) -> tuple[str, list]:
-    """``(genesis, [(row, persona, persona_signed)])``: the live rows of
-    *set_id* in *org*'s store matching *clause* whose envelope verifies
-    against its signing key and whose signer the organization's fold accepts;
-    *persona* is the member the signer resolves to. A row failing either is
-    left out. Raises :class:`JobRefused` when the store holds no ledger."""
+def _read_rows(org: str, set_id: str, clause: str, params: tuple) -> tuple[str, list]:
+    """``(genesis, [(row, persona, persona_signed)])``: every live
+    (undeprecated) row of *set_id* in *org*'s store matching *clause*, oldest
+    first, read once. *persona* is the member its signer resolves to when its
+    envelope verifies against its signing key and the organization's fold
+    accepts the signer, else None; *persona_signed* whether that key is the
+    member's own persona key. Raises :class:`JobRefused` when the store holds
+    no ledger."""
     from tools.graph import settings_ops
     from tools.network.fleet_sync.materialize import store_genesis_id
     from tools.network.settingskit.authority import judge_row, persona_signed, store_fold
@@ -81,9 +84,8 @@ def _verified_rows(org: str, set_id: str, clause: str, params: tuple) -> tuple[s
         before, conn.row_factory = conn.row_factory, sqlite3.Row
         try:
             rows = [dict(r) for r in conn.execute(
-                "SELECT * FROM settings WHERE set_id=? AND deprecated=0 "
-                "AND supersedes IS NULL AND excludes IS NULL AND " + clause,
-                (set_id, *params)).fetchall()]
+                "SELECT * FROM settings WHERE set_id=? AND deprecated=0 AND " + clause
+                + " ORDER BY created_at ASC, rowid ASC", (set_id, *params)).fetchall()]
         finally:
             conn.row_factory = before
         genesis = store_genesis_id(conn)
@@ -92,15 +94,17 @@ def _verified_rows(org: str, set_id: str, clause: str, params: tuple) -> tuple[s
             raise JobRefused(f"{org}'s store holds no organization ledger")
         out = []
         for row in rows:
-            if not row.get("signature"):
-                continue
-            try:
-                verify_record(record_from_row(row, genesis), str(row["signature"]))
-            except Exception:
-                continue
-            verdict = judge_row(fold, row)
-            if verdict.ok:
-                out.append((row, verdict.persona, persona_signed(fold, str(row["signing_key"]))))
+            persona, by_persona = None, False
+            if row.get("signature"):
+                try:
+                    verify_record(record_from_row(row, genesis), str(row["signature"]))
+                    verdict = judge_row(fold, row)
+                except Exception:
+                    verdict = None
+                if verdict is not None and verdict.ok:
+                    persona = verdict.persona
+                    by_persona = persona_signed(fold, str(row["signing_key"]))
+            out.append((row, persona, by_persona))
         return genesis, out
     finally:
         db.close()
@@ -111,46 +115,36 @@ def _payload(row: dict) -> dict:
 
 
 def signed_definition(key: str, org: str) -> dict:
-    """Job definition *key* as it resolves in *org* (the Settings resolver:
-    its base and any override), only when every row it resolves from
-    verifies and is signed by this dashboard's operator's own persona key
-    (not a delegate, not another member). Raises :class:`JobRefused`
-    otherwise."""
-    from tools.graph import settings_ops
+    """Job definition *key* in *org*, resolved from exactly the rows that
+    were verified, in one read: the newest live base row and the overrides
+    attached to it, merged as the resolver merges them (RFC 7396, oldest
+    override first). Every one of those rows must verify and be signed by
+    this dashboard's operator's own persona key (not a delegate, not another
+    member); an excluded base, or any other signer, is refused
+    (:class:`JobRefused`)."""
+    from tools.graph import schemas, settings_ops
 
-    resolved = settings_ops.read_set_key(JOB_DEFINITION_SET_ID, key, org=org, peers=[])
-    if resolved is None:
+    genesis, rows = _read_rows(org, JOB_DEFINITION_SET_ID, '"key"=?', (key,))
+    bases = [r for r in rows if r[0]["supersedes"] is None and r[0]["excludes"] is None]
+    if not bases:
         raise JobRefused(f"no job definition {key!r} in {org}")
-    base = str(resolved["id"])
-    genesis, rows = _verified_rows(org, JOB_DEFINITION_SET_ID, "(id=? OR supersedes=?)",
-                                   (base, base))
+    base = bases[-1]
+    if any(r[0]["excludes"] == base[0]["id"] for r in rows):
+        raise JobRefused(f"job definition {key!r} is excluded in {org}")
+    contributing = [base, *(r for r in rows if r[0]["supersedes"] == base[0]["id"])]
     operator = operator_persona(genesis)
     if operator is None:
         raise JobRefused(f"this dashboard holds no persona in {org}")
-    verified = {row["id"]: (persona, by_persona) for row, persona, by_persona in rows}
-    contributing = _contributing_ids(org, base)
-    for row_id in contributing:
-        persona, by_persona = verified.get(row_id, (None, False))
+    for _row, persona, by_persona in contributing:
         if not by_persona:
             raise JobRefused(f"job definition {key!r} is not signed by a member's persona")
         if persona != operator:
             raise JobRefused(f"job definition {key!r} is not signed by this dashboard's operator")
-    member = settings_ops.read_set(JOB_DEFINITION_SET_ID, org=org, peers=[], key_equals=key)
-    return dict(next(iter(member)).payload)
-
-
-def _contributing_ids(org: str, base: str) -> list[str]:
-    """The live rows the resolver merges for base row *base*: it and its
-    overrides."""
-    from tools.graph import settings_ops
-
-    db = settings_ops._open_read(org, JOB_DEFINITION_SET_ID)
-    try:
-        return [r[0] for r in db.conn.execute(
-            "SELECT id FROM settings WHERE set_id=? AND deprecated=0 AND excludes IS NULL "
-            "AND (id=? OR supersedes=?)", (JOB_DEFINITION_SET_ID, base, base)).fetchall()]
-    finally:
-        db.close()
+    payload = _payload(contributing[0][0])
+    for row, _persona, _p in contributing[1:]:
+        payload = settings_ops.json_merge_patch(payload, _payload(row))
+    schemas.validate_payload(JOB_DEFINITION_SET_ID, JOB_DEFINITION_REVISION, payload)
+    return payload
 
 
 # ── run rows ────────────────────────────────────────────────────────────────
@@ -161,7 +155,8 @@ _RUN_LOCK = threading.Lock()
 def _own_runs(org: str, clause: str, params: tuple) -> list[tuple[str, dict]]:
     """``[(run key, payload)]``: run rows this dashboard wrote (signed for
     its operator's persona), matching *clause*."""
-    genesis, rows = _verified_rows(org, JOB_RUN_SET_ID, clause, params)
+    genesis, rows = _read_rows(org, JOB_RUN_SET_ID,
+                               "supersedes IS NULL AND excludes IS NULL AND " + clause, params)
     operator = operator_persona(genesis)
     return [(row["key"], _payload(row)) for row, persona, _p in rows
             if operator is not None and persona == operator]
@@ -238,7 +233,11 @@ def start_run(key: str, org: str, *, launch: Callable[[dict, str, str], str | No
                                             "json_extract(payload, '$.state')='running'", (key,)):
             if not run.get("container") or alive(run["holder"]):
                 raise JobRefused(f"job {key!r} is already running ({run['holder']})")
-            _update_run(org, run_key_, state="failed", ended_at=_stamp(_now()))
+            # Its container is gone: what that run made is removed as at
+            # any run's end, and the row marked failed.
+            left = [str(x) for x in (cleanup(run["holder"]) or [])]
+            _update_run(org, run_key_, state="failed", ended_at=_stamp(_now()),
+                        notes=[*(run.get("notes") or []), *left])
         started_at = _stamp(_now())
         workspace, _sep, name = key.partition(":")
         holder = holder_for(workspace, name, started_at)
