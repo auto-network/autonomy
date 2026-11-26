@@ -859,3 +859,153 @@ def test_a_link_viewer_offered_to_a_host_is_refused_as_not_served_with_why(organ
     [(_kind, _channel, payload)] = [f for f in sent if f[0] == connector_module.FRAME_CLOSE]
     code, reason = decode_close_payload(payload)
     assert code == 4505 and "serves no links" in reason, (code, reason)
+
+
+# ---- removal close-out (auto-2zwax; operator D5, graph://ab78ce59-8f5 task 1) -----
+
+def _ledger_wires_of(org):
+    return [e.to_json().decode("utf-8") for e in org.sim.ledger.events()]
+
+
+def test_a_verified_ledger_removing_this_host_is_stored_and_reported(two_hosts):
+    """The removal is verified as a join's ledger is (signed, the pinned
+    genesis, root and registry), stored, and reported as HostRemoved; the
+    other host, still a member, appends it as any event."""
+    _registry, genesis, _home_id, host_id, tmp_path, org, host2_id = two_hosts
+    removal = org.remove_member(host_id.persona(genesis))
+    wires = _ledger_wires_of(org)
+    orgs = str(tmp_path / "host" / "orgs")
+    source = org_serving.LedgerSource(genesis, join.ledger_path(genesis, orgs))
+    with pytest.raises(org_serving.HostRemoved) as e:
+        org_serving.append_verified(source, join.joined(orgs)[0],
+                                    host_id.persona(genesis).public_hex, wires)
+    assert e.value.added == 1 and source.holds(removal)
+    orgs2 = str(tmp_path / "host2" / "orgs")
+    source2 = org_serving.LedgerSource(genesis, join.ledger_path(genesis, orgs2))
+    assert org_serving.append_verified(source2, join.joined(orgs2)[0],
+                                       host2_id.persona(genesis).public_hex, wires) == 1
+    assert source2.holds(removal)
+
+
+def test_a_persona_the_ledger_never_admitted_is_still_refused_and_nothing_stored(two_hosts):
+    from tools.network.idkit import KeyPair
+
+    _registry, genesis, _home_id, host_id, tmp_path, org, _host2 = two_hosts
+    removal = org.remove_member(host_id.persona(genesis))
+    orgs = str(tmp_path / "host" / "orgs")
+    source = org_serving.LedgerSource(genesis, join.ledger_path(genesis, orgs))
+    with pytest.raises(org_serving.LedgerPullRefused, match="does not admit"):
+        org_serving.append_verified(source, join.joined(orgs)[0],
+                                    KeyPair.from_private_hex("77" * 32).public_hex,
+                                    _ledger_wires_of(org))
+    assert not source.holds(removal)
+
+
+def test_a_tampered_removal_is_refused_and_nothing_stored(two_hosts):
+    _registry, genesis, _home_id, host_id, tmp_path, org, _host2 = two_hosts
+    removal = org.remove_member(host_id.persona(genesis))
+    wires = _ledger_wires_of(org)
+    from tools.network.ledger import Event
+
+    removal_wire = next(w for w in wires if Event.from_json(w.encode()).event_id == removal)
+    target = Event.from_json(removal_wire.encode()).payload["target_event"]
+    other = target[:-1] + ("0" if target[-1] != "0" else "1")     # its signature no longer holds
+    tampered = [w if w != removal_wire else w.replace(target, other) for w in wires]
+    assert tampered != wires
+    orgs = str(tmp_path / "host" / "orgs")
+    source = org_serving.LedgerSource(genesis, join.ledger_path(genesis, orgs))
+    with pytest.raises(org_serving.LedgerPullRefused):
+        org_serving.append_verified(source, join.joined(orgs)[0],
+                                    host_id.persona(genesis).public_hex, tampered)
+    assert not source.holds(removal)
+
+
+OTHER = "genesis-" + "cd" * 28
+
+
+def _vm_session(service, life, name, genesis):
+    service.save_session(name, {"grant": {"org": genesis, "session": name}, "caller": "dash",
+                                "phase": "started", "created_at": 1})
+    life.vms[name] = {"session": name, "vmid": f"fcs-{len(life.vms)}"}
+
+
+def test_close_out_stops_serving_the_removed_organization_and_kills_only_its_vms(tmp_path):
+    from tools.fleet.hostsvc.tests.test_session_api import FakeLife as Life
+
+    life = Life()
+    app = session_api.build(life, host_machine_pub=lambda: set(), connector=UnixDirConnector({}),
+                            state_dir=str(tmp_path / "state"), measures=FakeMeasures())
+    service = app.state.service
+    removed, kept = "genesis-" + "ab" * 28, OTHER
+    _vm_session(service, life, "auto-a1", removed)
+    _vm_session(service, life, "auto-a2", removed)
+    _vm_session(service, life, "auto-b1", kept)
+    published = []
+    real = app.state.hub.vm_state
+    app.state.hub.vm_state = lambda s, state, **kw: (published.append((s, state, kw.get("reason"))),
+                                                     real(s, state, **kw))
+    forgotten = []
+    app.state.guests.forget = forgotten.append
+    serving = org_serving.HostOrgServing(app, None, orgs_dir=str(tmp_path / "orgs"))
+
+    async def go():
+        tasks = {g: asyncio.create_task(asyncio.sleep(3600)) for g in (removed, kept)}
+        for g in (removed, kept):
+            serving.served[g] = org_serving.ServedOrg(record={"org": f"uuid-{g[-4:]}",
+                                                              "genesis_id": g},
+                                                      source=None, task=tasks[g])
+        killed = await serving.close_out(removed)
+        await asyncio.sleep(0)
+        state = (tasks[removed].cancelled(), tasks[kept].done())
+        tasks[kept].cancel()
+        return killed, state
+
+    killed, (removed_halted, kept_done) = asyncio.run(go())
+    assert sorted(killed) == ["auto-a1", "auto-a2"]
+    assert set(serving.served) == {kept} and removed_halted and not kept_done
+    assert sorted(life.stops) == ["auto-a1", "auto-a2"]
+    for name in ("auto-a1", "auto-a2"):
+        record = service.session(name)
+        assert record["stopped"]["status"] == "killed"
+        assert record["stopped_reason"] == org_serving.REMOVED_REASON
+    assert not service.session("auto-b1").get("stopped") and "auto-b1" in life.vms
+    # The kill route's whole stop: watch forgotten, STOPPED published.
+    assert sorted(forgotten) == ["auto-a1", "auto-a2"]
+    assert sorted(published) == [("auto-a1", "STOPPED", org_serving.REMOVED_REASON),
+                                 ("auto-a2", "STOPPED", org_serving.REMOVED_REASON)]
+
+
+def test_a_pull_that_finds_this_host_removed_closes_the_organization_out(two_hosts, monkeypatch):
+    """The trigger: pull_ledger's verified events show this host removed; the
+    events are stored and the organization closed out (in its own task, as
+    the pull runs in the connector the close-out halts)."""
+    from tools.network import fleet_relay_carrier
+    from tools.network.relaykit.fleet_stream_wire import CAP_MEMBER_MESSAGE
+
+    _registry, genesis, home_id, host_id, tmp_path, org, _host2 = two_hosts
+    removal = org.remove_member(host_id.persona(genesis))
+    wires = _ledger_wires_of(org)
+    app = _host_app(host_id, genesis, tmp_path)
+    serving = org_serving.HostOrgServing(app, host_id, orgs_dir=str(tmp_path / "host" / "orgs"))
+    serving.load()
+    served = serving.served[genesis]
+    serving.arm(served)
+    served.connector = object()
+
+    async def slots(_connector, timeout=None):
+        return [{"persona_pub": home_id.persona(genesis).public_hex, "machine": "m",
+                 "caps": [CAP_MEMBER_MESSAGE]}]
+
+    async def ledger_wires(_org, _persona, _machine, _deadline):
+        return wires
+
+    monkeypatch.setattr(fleet_relay_carrier, "list_org_slots", slots)
+    monkeypatch.setattr(serving, "_ledger_wires", ledger_wires)
+
+    async def go():
+        with pytest.raises(org_serving.HostRemoved):
+            await serving.pull_ledger(served)
+        await asyncio.gather(*serving._closing)
+
+    asyncio.run(go())
+    assert genesis not in serving.served and served.source.holds(removal)

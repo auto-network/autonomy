@@ -53,7 +53,7 @@ class BindingRootDisagrees(ValueError):
 
 
 def verify_bootstrap(wires, *, org_uuid: str, genesis_id: str, persona_pub: str,
-                     binding: dict) -> VerifiedBootstrap:
+                     binding: dict, require_member: bool = True) -> VerifiedBootstrap:
     """The verified material, or ``ValueError`` (or a ``LedgerError``) naming
     the first check that failed.
 
@@ -62,6 +62,11 @@ def verify_bootstrap(wires, *, org_uuid: str, genesis_id: str, persona_pub: str,
     genesis names it by its stable database id. The binding links them: its
     uuid must be the invitation's and its root key must be the ledger's
     current root (the genesis root after any verified rotations).
+
+    *require_member*: the ledger must admit *persona_pub* (a join, a catch-up).
+    A host that learns of its own removal (graph://ab78ce59-8f5 task 1) passes
+    False: the events are verified the same way, and it reads its membership
+    from the returned fold.
     """
     events = [Event.from_json(wire.encode("utf-8")) for wire in wires]
     # The organization serves its events as a set; order them like a sync
@@ -92,7 +97,7 @@ def verify_bootstrap(wires, *, org_uuid: str, genesis_id: str, persona_pub: str,
         raise BindingRootDisagrees(
             "the registry binding's root key is not the ledger's current root key")
     member = state.members.get(persona_pub)
-    if member is None or state.valid.get(member.claim_id) is not True:
+    if require_member and (member is None or state.valid.get(member.claim_id) is not True):
         raise ValueError("the ledger does not admit this persona")
     if state.genesis_id != genesis_id:
         raise ValueError("fold genesis mismatch")

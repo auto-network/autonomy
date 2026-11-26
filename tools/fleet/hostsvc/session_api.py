@@ -879,6 +879,27 @@ async def reopen_sessions(app) -> list[str]:
     return reopened
 
 
+async def stop_session(service: SessionService, name: str, record: dict, *, guests=None,
+                       relay=None, hub=None, reason: str = "stopped") -> tuple[int, dict]:
+    """The kill route's whole stop, for any caller of it (the route, and a
+    removed organization's close-out, org_serving.close_out): the VM stopped
+    through SessionService.kill (the guest asked to shut down first), then its
+    guest watch forgotten, its relay closed and STOPPED published to *record*'s
+    creator. A stop that failed leaves a VM that may still run: its watch and
+    relay stay."""
+    import asyncio
+
+    status, body = await asyncio.to_thread(service.kill, name, reason=reason, guests=guests)
+    if status == 200:
+        if guests is not None:
+            guests.forget(name)
+        if relay is not None:
+            await relay.close(name)
+        if hub is not None:
+            hub.vm_state(name, "STOPPED", reason=reason, owner=record["caller"])
+    return status, body
+
+
 def make_app(service: SessionService, guests=None, hub=None, relay=None,
              supervisor=None, flow=None, guest_output: str | None = None,
              folders=None) -> Starlette:
@@ -978,16 +999,8 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         record, refused = await asyncio.to_thread(service.authorize, name, _caller(request))
         if refused is not None:
             return refused
-        status, body = await asyncio.to_thread(service.kill, name, guests=guests)
-        if status == 200:
-            # A stop that failed leaves a VM that may still run: its watch
-            # and relay stay.
-            if guests is not None:
-                guests.forget(name)
-            if relay is not None:
-                await relay.close(name)
-            if hub is not None:
-                hub.vm_state(name, "STOPPED", reason="stopped", owner=record["caller"])
+        status, body = await stop_session(service, name, record, guests=guests, relay=relay,
+                                          hub=hub)
         return JSONResponse(body, status_code=status)
 
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
