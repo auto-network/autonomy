@@ -601,6 +601,58 @@ def test_a_replacement_whose_restart_could_not_be_sent_is_restarted_on_the_next_
     assert second.data() == [("-workspace-repo/a.jsonl", 0, b"y" * 80)]
 
 
+def test_a_replacement_seen_as_the_stream_ends_is_restarted_on_the_next_stream(
+        monkeypatch, tmp_path):
+    """auto-mz8k8: when the stream ends between the follow seeing a replaced
+    file and sending its restart, nothing of the restart was sent, so its new
+    inode is not recorded and the next stream starts the file from 0."""
+    import os as real_os
+    from types import SimpleNamespace
+
+    root = tmp_path / "transcripts"
+    (root / "-workspace-repo").mkdir(parents=True)
+    agent = _agent_module(monkeypatch, "fc_guest_agent_gone", FC_TRANSCRIPT_ROOT=str(root),
+                          FC_BUNDLE_ROOT=str(tmp_path / "bundle"))
+    a = root / "-workspace-repo" / "a.jsonl"
+    a.write_bytes(b"x" * 50)
+    first_inode = a.stat().st_ino
+    me = SimpleNamespace(transcript_inodes={})
+
+    def replace_after_head(conn, record):
+        if record.get("data_b64"):
+            tmp = a.with_name(".a.jsonl.tmp")
+            tmp.write_bytes(b"y" * 80)
+            real_os.replace(tmp, a)
+
+    first = _FollowConn(replace_after_head)
+
+    class Os:
+        """The agent's os, whose fstat of the replaced file ends the stream
+        and waits until the follow has seen it end."""
+        def __getattr__(self, name):
+            return getattr(real_os, name)
+
+        def fstat(self, fd):
+            st = real_os.fstat(fd)
+            if st.st_ino != first_inode and not first.closed.is_set():
+                first.end()
+                time.sleep(0.3)                          # the drain thread sets gone
+            return st
+
+    monkeypatch.setattr(agent, "os", Os())
+    agent.Agent.st_transcript_follow(me, first, "r1", {"from": {}})
+    assert first.data() == [("-workspace-repo/a.jsonl", 0, b"x" * 50)]
+    monkeypatch.setattr(agent, "os", real_os)
+
+    def enough(conn, record):
+        if record.get("data_b64"):
+            conn.end()
+
+    second = _FollowConn(enough)
+    agent.Agent.st_transcript_follow(me, second, "r2", {"from": {"-workspace-repo/a.jsonl": 50}})
+    assert second.data() == [("-workspace-repo/a.jsonl", 0, b"y" * 80)]
+
+
 def test_the_accept_loop_waits_rather_than_spins_when_out_of_descriptors(monkeypatch):
     """auto-mz8k8: when accept() fails for want of a descriptor (EMFILE), the
     pending connection stays queued and accept() fails again at once; the

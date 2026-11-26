@@ -1057,27 +1057,31 @@ class Agent:
                     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
                 except OSError:
                     continue
+                restarting = False
                 try:
                     st = os.fstat(fd)
                     size = st.st_size
                     if inodes.get(rel, st.st_ino) != st.st_ino or size < off:
-                        if off and not size:
+                        restarting = True      # replaced or truncated: from 0 again
+                        if off and not size and not gone.is_set():
                             # Started over empty: an empty record at 0 says so.
                             conn.send({"file": rel, "offset": 0, "data_b64": ""})
-                            sent = True
-                        off = 0                    # replaced or truncated: from 0 again
+                            sent, restarting = True, False
+                        off = 0
                     while off < size and not gone.is_set():
                         data = os.pread(fd, min(CHUNK, size - off), off)
                         if not data:
                             break
                         conn.send({"file": rel, "offset": off, "data_b64": b64(data)})
                         off += len(data)
-                        sent = True
+                        sent, restarting = True, False
                 finally:
                     os.close(fd)
-                # Only once its records were sent: a send that fails leaves the
-                # replacement unknown, so the next stream starts it from 0.
-                inodes[rel] = st.st_ino
+                # A restart is known only once a record of it was sent: if the
+                # send failed, or the stream ended first, the next stream still
+                # sees the replacement and starts it from 0.
+                if not restarting:
+                    inodes[rel] = st.st_ino
                 offsets[rel] = off
             if not sent:
                 gone.wait(0.25)
