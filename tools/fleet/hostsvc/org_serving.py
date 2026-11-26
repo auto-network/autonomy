@@ -180,12 +180,18 @@ def append_verified(source: LedgerSource, record: dict, persona_pub: str, wires)
     return len(new)
 
 
-def delivery_wires(source: LedgerSource, wires) -> list:
+def delivery_wires(source: LedgerSource, wires, final: bool) -> list:
     """This host's own ledger and the delivered *wires* as one ledger's
     wires, for :func:`append_verified`, when the delivered events extend it:
-    every parent held (here or in the delivery) and each of this host's heads
-    in their ancestry. Otherwise :class:`LedgerPullRefused`: a delivery that
-    does not build on what this host holds, a fork beside it, is refused."""
+    every parent held (here, stored from an earlier batch, or in this one),
+    and, for the *final* batch (the one carrying the revoke), each of this
+    host's heads in their ancestry. Otherwise :class:`LedgerPullRefused`.
+    Only the final batch is checked for descent from the heads: an earlier
+    batch is a prefix of the revoke's ancestry in ancestry order and may
+    hold a concurrent branch that does not descend from them (coordinator
+    ruling A, 2026-11-26); those are the organization's own valid signed
+    events, stored as they verify. A final batch that does not build on what
+    this host holds, a fork beside it, is refused."""
     from tools.network.ledger import Event, Ledger, LedgerError
 
     store = source.open_ledger()
@@ -202,7 +208,7 @@ def delivery_wires(source: LedgerSource, wires) -> list:
         reach = ledger.ancestry(event.event_id for event in delivered)
     except (LedgerError, ValueError, TypeError, KeyError) as exc:
         raise LedgerPullRefused(f"the delivered events do not verify: {exc}") from None
-    if not delivered or not set(heads) <= reach:
+    if not delivered or (final and not set(heads) <= reach):
         raise LedgerPullRefused("the delivered events do not extend this host's ledger")
     known = {event.event_id for event in own}
     return ([event.to_json().decode("utf-8") for event in own]
@@ -411,14 +417,15 @@ class HostOrgServing:
                     org.record["org"], added, str(peer["persona_pub"])[:12])
         return added
 
-    async def receive_ledger(self, genesis_id: str, wires) -> dict:
-        """Events the dashboard that removed this host delivered (POST
-        /api/host/ledger, auto-lndht): the revoke and the ancestors this host
-        cannot already hold (:func:`delivery_wires`). They must extend this
-        host's own ledger (each of its heads in their ancestry, every parent
-        held), and the merged ledger is then verified and the new events
-        appended exactly as a pull's (:func:`append_verified`); otherwise
-        :class:`LedgerPullRefused`, nothing stored. When the merged ledger
+    async def receive_ledger(self, genesis_id: str, wires, final: bool) -> dict:
+        """One batch of the events the dashboard that removed this host
+        delivers (POST /api/host/ledger, auto-lndht): the revoke and the
+        ancestors this host cannot already hold, in ancestry order, the
+        revoke in the *final* batch. Each batch must extend this host's own
+        ledger (:func:`delivery_wires`), and the merged ledger is then verified
+        and the new events appended exactly as a pull's
+        (:func:`append_verified`); otherwise :class:`LedgerPullRefused`,
+        nothing stored. When the merged ledger
         shows this host removed, the close-out runs as its own task (the
         delivery rides the organization's connector, which it halts):
         ``{removed: true}``; else ``{removed: false, added: n}``. An
@@ -427,7 +434,7 @@ class HostOrgServing:
         if org is None:
             raise LookupError("this host does not serve that organization")
         persona_pub = str(org.fleet_sync.subject.id)
-        merged = await asyncio.to_thread(delivery_wires, org.source, wires)
+        merged = await asyncio.to_thread(delivery_wires, org.source, wires, final)
         try:
             added = await asyncio.to_thread(append_verified, org.source, org.record, persona_pub,
                                             merged)

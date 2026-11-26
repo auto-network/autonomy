@@ -1582,30 +1582,55 @@ def _rewrite_private_groups(org: str) -> None:
 DELIVER_TIMEOUT_S = 30.0
 
 
+def _delivery_batches(wires: list, limit: int) -> list[list]:
+    """*wires* (in ancestry order, the revoke last) in consecutive batches
+    whose request body ``{"events": [...], "final": ...}`` stays under
+    *limit* bytes; the revoke is in the last."""
+    import json
+
+    batches: list[list] = [[]]
+    size = len(json.dumps({"events": [], "final": False}))
+    for wire in wires:
+        cost = len(json.dumps(wire)) + 2
+        if batches[-1] and size + cost > limit:
+            batches.append([])
+            size = len(json.dumps({"events": [], "final": False}))
+        batches[-1].append(wire)
+        size += cost
+    return batches
+
+
 async def _deliver_removal(org: str, target: tuple, wires: list) -> None:
-    """Send the organization's ledger with the revoke of a host's own claim to
-    that host (its POST /api/host/ledger, auto-lndht), before this dashboard
-    appends the revoke: afterwards its own fold no longer lists the host, so
-    neither its call path nor its hello would reach it. The host verifies the
-    events and closes the organization out. Whatever it answers, the revoke
-    is appended next; a host that was not told stays refused at its hello
-    ("Not serving"), as for a removal made elsewhere."""
+    """Send the revoke of a host's own claim, with the ancestors it cannot
+    hold, to that host (its POST /api/host/ledger, auto-lndht), before this
+    dashboard appends the revoke: afterwards its own fold no longer lists the
+    host, so neither its call path nor its hello would reach it. The api op's
+    body is bounded (remote_api.MAX_BODY_BYTES), so the events go in
+    batches, in ancestry order, each extending what the host holds, the
+    revoke in the last (``final``); a refused batch ends the delivery. The
+    host verifies them and closes the organization out. Whatever it answers,
+    the revoke is appended next; a host that was not told stays refused at
+    its hello ("Not serving"), as for a removal made elsewhere."""
     from tools.dashboard import remote_api
 
-    try:
-        status, data, record = await remote_api.call_json(
-            target, "POST", "/api/host/ledger", {"events": wires}, timeout=DELIVER_TIMEOUT_S)
-    except Exception:
-        logger.warning("ledger revoke: delivering the removal to host %s… of %s failed",
-                       target[1]["machine_pub"][:12], org, exc_info=True)
-        return
-    if status == 200:
-        logger.info("ledger revoke: host %s… of %s received its removal: %s",
-                    target[1]["machine_pub"][:12], org, data)
-    else:
-        logger.warning("ledger revoke: host %s… of %s did not take its removal: %s %s",
-                       target[1]["machine_pub"][:12], org, status,
-                       (data or {}).get("error") if isinstance(data, dict) else record)
+    batches = _delivery_batches(wires, remote_api.MAX_BODY_BYTES)
+    for i, batch in enumerate(batches):
+        final = i == len(batches) - 1
+        try:
+            status, data, record = await remote_api.call_json(
+                target, "POST", "/api/host/ledger", {"events": batch, "final": final},
+                timeout=DELIVER_TIMEOUT_S)
+        except Exception:
+            logger.warning("ledger revoke: delivering the removal to host %s… of %s failed",
+                           target[1]["machine_pub"][:12], org, exc_info=True)
+            return
+        if status != 200:
+            logger.warning("ledger revoke: host %s… of %s did not take batch %d of %d: %s %s",
+                           target[1]["machine_pub"][:12], org, i + 1, len(batches), status,
+                           (data or {}).get("error") if isinstance(data, dict) else record)
+            return
+    logger.info("ledger revoke: host %s… of %s received its removal in %d batch(es): %s",
+                target[1]["machine_pub"][:12], org, len(batches), data)
 
 
 async def post_ledger_revoke(request: Request) -> JSONResponse:

@@ -1047,15 +1047,16 @@ def test_a_pull_that_finds_this_host_removed_closes_the_organization_out(two_hos
 from tools.network.idkit import KeyPair  # noqa: E402
 from tools.network.ledger import Event  # noqa: E402
 
-def _deliver(serving, genesis, home_id, events):
-    """POST /api/host/ledger {events} on the host's app, as the organization's
-    member (its dashboard) calls it over the api op: ``(status, body)``."""
+def _deliver(serving, genesis, home_id, events, final=True):
+    """POST /api/host/ledger {events, final} on the host's app, as the
+    organization's member (its dashboard) calls it over the api op:
+    ``(status, body)``."""
     import json
 
     from tools.dashboard import remote_api
 
     app = serving.app
-    raw = json.dumps({"events": events}).encode()
+    raw = json.dumps({"events": events, "final": final}).encode()
 
     async def one():
         yield raw
@@ -1187,3 +1188,50 @@ def test_a_delivery_for_an_organization_this_host_does_not_serve_is_refused(two_
     serving.served.pop(genesis)
     status, body = _deliver(serving, genesis, home_id, _ledger_wires_of(org))
     assert status == 404 and body["refusal"] == "unknown-organization", body
+
+
+def test_an_earlier_batch_beside_the_hosts_heads_is_stored(two_hosts):
+    """Ruling A: only the final batch (the revoke's) must descend from the
+    host's heads. An earlier batch whose parents the host holds is the
+    organization's own valid signed events and is stored, even on a branch
+    beside the heads."""
+    _registry, genesis, home_id, host_id, tmp_path, org, _host2 = two_hosts
+    serving = _serving_host(host_id, genesis, tmp_path)
+    source = serving.served[genesis].source
+    store = source.open_ledger()
+    try:
+        [head] = store.heads()
+        older = list(store.get(head).parents)
+    finally:
+        store.close()
+    target = next(e.event_id for e in org.sim.ledger.events() if e.event_id in older)
+    branch = org.sim.revoke_event(org.sim.root, target, parents=older)
+    wire = org.sim.ledger.get(branch).to_json().decode("utf-8")
+    status, body = _deliver(serving, genesis, home_id, [wire], final=False)
+    assert (status, body) == (200, {"removed": False, "added": 1})
+    assert source.holds(branch) and genesis in serving.served
+
+
+def test_a_removal_delivered_in_batches_closes_out_on_the_last(two_hosts):
+    """The events the host lacks, in ancestry order across two batches, the
+    revoke in the final one: the first is stored, the last closes out."""
+    _registry, genesis, home_id, host_id, tmp_path, org, _host2 = two_hosts
+    serving = _serving_host(host_id, genesis, tmp_path)
+    source = serving.served[genesis].source
+    store = source.open_ledger()
+    try:
+        held = {e.event_id for e in store.events()}
+    finally:
+        store.close()
+    org.invite("host", invite_key=KeyPair.from_private_hex("65" * 32))   # an event it lacks
+    removal = org.remove_member(host_id.persona(genesis))
+    missing = [w for w in _ledger_wires_of(org) if Event.from_json(w.encode()).event_id not in held]
+    assert len(missing) >= 2
+    # Ancestry order: the revoke last (the sim ledger's own order is not it).
+    last = [w for w in missing if Event.from_json(w.encode()).event_id == removal]
+    first = [w for w in missing if w not in last]
+    assert _deliver(serving, genesis, home_id, first, final=False) == (
+        200, {"removed": False, "added": len(first)})
+    assert genesis in serving.served
+    assert _deliver(serving, genesis, home_id, last) == (200, {"removed": True})
+    assert source.holds(removal) and genesis not in serving.served

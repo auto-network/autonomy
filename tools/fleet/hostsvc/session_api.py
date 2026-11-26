@@ -1237,11 +1237,12 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
 
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
     async def host_ledger(request: Request):
-        """``POST /api/host/ledger`` ``{events}`` (auto-lndht): the calling
-        organization's ledger, as the dashboard that removed this host sends
-        it, verified and appended by the host's organization serving
+        """``POST /api/host/ledger`` ``{events, final}`` (auto-lndht): one batch
+        of the calling organization's ledger events, as the dashboard that
+        removed this host sends them (*final*: the batch carrying the
+        revoke), verified and appended by the host's organization serving
         (HostOrgServing.receive_ledger): ``{removed, added?}``, 400 refused
-        when the events do not verify against this host's own ledger."""
+        when the events do not extend this host's own ledger."""
         from tools.fleet.hostsvc.org_serving import LedgerPullRefused
 
         caller = _caller(request)
@@ -1255,7 +1256,7 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
             return JSONResponse({"error": "events must be a list of event wire strings",
                                  "refusal": "bad-request"}, status_code=400)
         try:
-            result = await serving.receive_ledger(caller.org, events)
+            result = await serving.receive_ledger(caller.org, events, body.get("final") is True)
         except LookupError as exc:
             return JSONResponse({"error": str(exc), "refusal": "unknown-organization"},
                                 status_code=404)

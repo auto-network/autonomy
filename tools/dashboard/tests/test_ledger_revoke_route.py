@@ -230,7 +230,7 @@ def test_a_hosts_removal_is_delivered_to_it_before_the_revoke_is_appended(founde
                                       "machine_pub": "c3" * 32})
     assert (call["method"], call["path"]) == ("POST", "/api/host/ledger")
     # No adopted checkpoint: the revoke and all its ancestors.
-    assert call["body"] == {"events": before + [wire]}
+    assert call["body"] == {"events": before + [wire], "final": True}
     # Delivered before the append: the dashboard's own fold still listed the host.
     assert call["held"] == before
     assert call["timeout"] == network_routes.DELIVER_TIMEOUT_S
@@ -308,5 +308,35 @@ def test_only_what_the_host_cannot_hold_is_delivered_however_large_the_ledger(fo
     response = _client().post("/api/network/ledger/revoke", json={"org": "testorg", "event": wire})
     assert response.status_code == 200, response.text
     [call] = calls
-    assert call["body"] == {"events": [wire]}
+    assert call["body"] == {"events": [wire], "final": True}
     assert len(json.dumps(call["body"])) < remote_api.MAX_BODY_BYTES
+
+
+def test_without_a_checkpoint_a_large_removal_goes_in_batches_under_the_bound(founded, monkeypatch):
+    """No adopted checkpoint and a ledger past the api op's bound: the
+    revoke's ancestry goes in batches, in ancestry order, each under the
+    bound, the revoke last in the final one."""
+    import json
+
+    from tools.dashboard import remote_api
+
+    store, record, founder, _invite_id = founded
+    host = derive_persona(OTHER_SEED, record.genesis_id)
+    host_claim = admit(store, founder, host, NOW_MS + 2_000)
+    for i in range(400):
+        store.append(make_event(founder, {
+            "type": "invite", "granted_role": "owner", "expiry": NOW_MS + 999_999_999,
+            "sponsor": founder.public_hex,
+            "token_hash": hashlib.sha256(f"bearer-{i}".encode()).hexdigest(),
+        }, list(store.heads()), HLC(NOW_MS + 3_000 + i, 0)))
+    before = [e.to_json().decode("utf-8") for e in store.events()]
+    calls = []
+    _as_host(monkeypatch, store.path, host_claim, calls)
+    wire = _revoke_wire(store, founder, host_claim)
+    response = _client().post("/api/network/ledger/revoke", json={"org": "testorg", "event": wire})
+    assert response.status_code == 200, response.text
+    assert len(calls) > 1
+    assert all(len(json.dumps(c["body"])) < remote_api.MAX_BODY_BYTES for c in calls)
+    assert [c["body"]["final"] for c in calls] == [False] * (len(calls) - 1) + [True]
+    assert [w for c in calls for w in c["body"]["events"]] == before + [wire]
+    assert all(c["held"] == before for c in calls)       # all before the local append
