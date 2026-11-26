@@ -51,7 +51,6 @@ import asyncio
 import json
 import logging
 import secrets
-import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -241,22 +240,13 @@ class HostFolders:
         if commit.state != "prepared":
             raise FolderRefused("commit_in_progress", f"the commit is {commit.state}")
         service = self._service()
-        # In flight from here: one pipeline task per commit, shielded from
-        # the caller, sets the outcome; every other verb on the commit is
-        # refused commit_in_progress until it has.
+        # In flight from here (every other verb on the commit is refused
+        # commit_in_progress): stage -> process -> adopt -> set_base -> the
+        # holding's base. A failure after adoption undoes what was completed
+        # (the moved base, the adopted delta), as abandon would; any failure
+        # drops the commit.
         commit.state = "processing"
-        task = asyncio.ensure_future(self._pipeline(service, holding, commit, session, org, folder_id))
-        task.add_done_callback(_observed)
-        return await asyncio.shield(task)
-
-    async def _pipeline(self, service, holding: Holding, commit: Prepared, session: str, org: str,
-                        folder_id: str) -> dict:
-        """stage -> process -> adopt -> set_base -> the holding's base, as one
-        task a caller's cancel never interrupts. Success: processed. Failure:
-        what it completed is undone in reverse (the moved base, the adopted
-        delta, the staging), as abandon would, then dropped."""
         fdir = self._fdir(org, folder_id)
-        staging = None
         adopted = based = False
         try:
             try:
@@ -264,12 +254,9 @@ class HostFolders:
                     self._check_base(holding, org, folder_id)
                     staging = await asyncio.to_thread(candidate_mod.stage, fdir.current,
                                                       fdir.root / "commit-staging")
-                try:
-                    result = await asyncio.to_thread(
-                        candidate_mod.process, commit.candidate, staging, current=commit.base,
-                        indexes=fdir.indexes(), out=commit.delta_path, expect=commit.info)
-                finally:
-                    staging = None                 # process removes it either way
+                result = await asyncio.to_thread(
+                    candidate_mod.process, commit.candidate, staging, current=commit.base,
+                    indexes=fdir.indexes(), out=commit.delta_path, expect=commit.info)
             except candidate_mod.CandidateRefused as exc:
                 raise FolderRefused(exc.code, str(exc), 422) from None
             except TimeoutError:
@@ -293,8 +280,6 @@ class HostFolders:
                                             commit.base)
                 if adopted:
                     fdir.delta(commit.base, commit.manifest).unlink(missing_ok=True)
-                if staging is not None:
-                    shutil.rmtree(staging, ignore_errors=True)
             finally:
                 self._drop(holding, org, folder_id)
             raise
@@ -370,14 +355,6 @@ class HostFolders:
         commit.delta_path.unlink(missing_ok=True)
         if commit.candidate is not None:
             commit.candidate.unlink(missing_ok=True)
-
-
-def _observed(task: asyncio.Task) -> None:
-    """A pipeline whose caller went away still has its failure logged."""
-    if not task.cancelled() and task.exception() is not None:
-        exc = task.exception()
-        if not isinstance(exc, FolderRefused):
-            logger.warning("hostsvc: a folder commit's processing failed: %r", exc)
 
 
 VERBS = {"copy": "GET", "grant": "POST", "begin": "POST", "prepare": "POST", "process": "POST",
