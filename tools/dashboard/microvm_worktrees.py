@@ -371,3 +371,57 @@ def _branch_name(name) -> bool:
     return (isinstance(name, str) and bool(name) and not name.startswith("-")
             and subprocess.run(["git", "check-ref-format", "--branch", name],
                                capture_output=True).returncode == 0)
+
+
+async def changes(session: str, repo: str, host: str) -> tuple[int, dict]:
+    """The changes route's answer for a VM session (auto-9s1jd): the guest's
+    uncommitted changes as E2.2's host diff route gives them (the guest's
+    git.diff runs the commands the container's dirty detail runs, in its
+    shape, ``{files, patch}``): ``(status, data)``."""
+    from urllib.parse import quote
+
+    status, raw = await _host_call(
+        session, host, "GET", f"/api/worktrees/{quote(session, safe='')}/{quote(repo, safe='')}/diff")
+    data = json.loads(raw)
+    if status == 200:
+        # As the container's _worktree_dirty_patch gives it: stripped.
+        data["patch"] = data["patch"].strip()
+    return status, data
+
+
+async def integrated_diff(session: str, repo: str, host: str, *,
+                          base_sha: str | None = None, head_sha: str | None = None):
+    """The pr-diff route's WorktreeDirtyDetail for a VM session
+    (auto-9s1jd): the guest's commits imported into the managed clone as
+    session/<name> (:func:`import_session_branch`), then the container's own
+    get_session_worktree_integrated_diff run on a temporary linked worktree
+    of the clone at that branch, so the base, the range and the git commands
+    are the container's. Nothing ahead of the base is an empty diff."""
+    from agents.workspace_manager import (
+        WorkspaceError, WorktreeDirtyDetail, get_session_worktree_integrated_diff,
+    )
+
+    imported = await import_session_branch(session, repo, host)
+    if imported is None:
+        return WorktreeDirtyDetail(files=[], patch="")
+    clone, head = imported
+
+    def run():
+        with tempfile.TemporaryDirectory(prefix="vm-pr-diff-") as tmp:
+            worktree = Path(tmp) / session / f"{repo}-{session}"
+            worktree.parent.mkdir(parents=True)
+            _git(clone, "worktree", "add", "--detach", "-q", str(worktree), head)
+            try:
+                return get_session_worktree_integrated_diff(
+                    session, repo, base_sha=base_sha, head_sha=head_sha,
+                    worktrees_dir=Path(tmp))
+            finally:
+                subprocess.run(["git", "-C", str(clone), "worktree", "remove", "--force",
+                                str(worktree)], capture_output=True)
+                subprocess.run(["git", "-C", str(clone), "worktree", "prune"],
+                               capture_output=True)
+
+    try:
+        return await asyncio.to_thread(run)
+    except WorkspaceError as exc:
+        raise VmWorktreeError(str(exc), 404) from None

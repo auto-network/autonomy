@@ -1653,3 +1653,34 @@ def test_a_read_only_repository_has_no_worktree_routes(repo_host):
     assert status == 404 and b"no writable repository" in body
     status, listed = _call(app, "GET", "/api/worktrees")
     assert [i["repo"] for i in listed] == ["autonomy"]
+
+
+def test_a_vm_sessions_changes_are_its_guests_uncommitted_changes(through_host):
+    """auto-9s1jd: the changes route for a VM session answers the guest's
+    uncommitted changes through the host's diff route, in its shape."""
+    mw, _app, _source, mount, calls = through_host
+    (mount / "file.txt").write_text("edited\n")
+    status, body = asyncio.run(mw.changes(SESSION, "autonomy", HOST))
+    assert status == 200
+    assert body["files"] == [{"status": "M", "path": "file.txt", "additions": 1,
+                              "deletions": 1, "is_dir": False}]
+    assert "+edited" in body["patch"]
+    assert calls == [("GET", f"{WT}/diff")]
+
+
+def test_a_vm_sessions_pr_diff_is_the_containers_diff_of_its_imported_commits(through_host):
+    """auto-9s1jd: pr-diff imports the guest's commits and runs the
+    container's integrated diff on them; nothing ahead is an empty diff."""
+    mw, _app, source, mount, _calls = through_host
+    detail = asyncio.run(mw.integrated_diff(SESSION, "autonomy", HOST))
+    assert (detail.files, detail.patch) == ([], "")
+    _commit(mount, name="work.txt", subject="session work")
+    detail = asyncio.run(mw.integrated_diff(SESSION, "autonomy", HOST))
+    assert [(f.status, f.path, f.additions) for f in detail.files] == [("A", "work.txt", 1)]
+    assert "+committed" in detail.patch
+    head = _g(mount, "rev-parse", "HEAD")
+    scoped = asyncio.run(mw.integrated_diff(SESSION, "autonomy", HOST,
+                                            base_sha=_g(source, "rev-parse", "master"),
+                                            head_sha=head))
+    assert [f.path for f in scoped.files] == ["work.txt"] and not getattr(scoped, "stale", False)
+    assert not _g(source, "worktree", "list").count("vm-pr-diff-")    # the temporary worktree went

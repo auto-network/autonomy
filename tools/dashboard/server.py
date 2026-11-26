@@ -16070,7 +16070,39 @@ async def api_worktree_bundle(request):
     return Response(data, media_type="application/octet-stream")
 
 
-@remote_api.remote("fleet", session_field="session", runtime=True)
+async def _vm_worktree_changes(request, host: str) -> JSONResponse:
+    """api_worktree_changes for a microVM session (auto-9s1jd): the guest's
+    uncommitted changes through its host's diff route, in the same shape."""
+    from tools.dashboard import microvm_worktrees
+
+    try:
+        status, data = await microvm_worktrees.changes(
+            request.path_params["session"], request.path_params["repo"], host)
+    except microvm_worktrees.VmWorktreeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    return JSONResponse(data, status_code=status)
+
+
+async def _vm_worktree_integrated_diff(request, host: str) -> JSONResponse:
+    """api_worktree_integrated_diff for a microVM session (auto-9s1jd): the
+    same binding scope, the container's diff on the guest's imported commits
+    (microvm_worktrees.integrated_diff)."""
+    from tools.dashboard import microvm_worktrees
+
+    session_name = request.path_params["session"]
+    repo_name = request.path_params["repo"]
+    base_sha, head_sha = _resolve_binding_diff_shas(
+        session_name, repo_name, review_id=request.query_params.get("review_id"))
+    try:
+        detail = await microvm_worktrees.integrated_diff(
+            session_name, repo_name, host, base_sha=base_sha, head_sha=head_sha)
+    except microvm_worktrees.VmWorktreeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    return JSONResponse(_worktree_dirty_detail_json(detail))
+
+
+@remote_api.remote("fleet", session_field="session", runtime=True,
+                   runtime_forward=_vm_worktree_changes)
 async def api_worktree_changes(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -16093,7 +16125,8 @@ async def api_worktree_changes(request):
     return JSONResponse(_worktree_dirty_detail_json(detail))
 
 
-@remote_api.remote("fleet", session_field="session", runtime=True)
+@remote_api.remote("fleet", session_field="session", runtime=True,
+                   runtime_forward=_vm_worktree_integrated_diff)
 async def api_worktree_integrated_diff(request):
     """Integrated PR diff for one worktree.
 
