@@ -481,6 +481,14 @@ async def forward(request: Request, target: tuple[str, object], *,
                                 headers=dict(request.headers), acting_org=acting_org)
     if present is not None:
         return await present(request, address, target, record, pieces)
+    return await relayed_response(request, record, pieces)
+
+
+async def relayed_response(request: Request, record: dict, pieces) -> Response:
+    """The far machine's reply to *request* as this machine's: its status,
+    the headers a forward keeps, and its body as it arrives; a refused call
+    as its refusal. :func:`forward`'s own answer, for a *present* that maps
+    some replies and passes the rest on as they are."""
     if not record.get("ok") or pieces is None:
         if pieces is not None:
             await pieces.cancel()

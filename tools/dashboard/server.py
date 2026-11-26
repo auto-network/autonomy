@@ -4439,19 +4439,31 @@ async def api_terminals(request):
             result.append({"id": name, "alive": True, **info})
     return JSONResponse(result)
 
+def _host_ok_as(answer):
+    """A forward *present* (remote_api.forward) for a microvm session's
+    route whose host answers 200 in its own shape: the 200 becomes
+    ``answer(request)`` (``(body, status)``), the container's shape; any
+    other reply, a named refusal included, passes on as the forward gives it
+    (remote_api.relayed_response)."""
+    async def present(request, _address, _target, record: dict, pieces):
+        result = record.get("result") or {}
+        if record.get("ok") and pieces is not None and int(result.get("status") or 0) == 200:
+            await pieces.cancel()
+            body, status = answer(request)
+            return JSONResponse(body, status_code=status)
+        return await remote_api.relayed_response(request, record, pieces)
+    return present
+
+
 async def _kill_on_host(request, host: str) -> Response:
-    """api_terminal_kill for a microvm session: the stop goes through its
-    host's kill route; the host's 200 is given in the container's shape, 202
+    """api_terminal_kill for a microvm session: forwarded to its host's kill
+    route; the host's 200 is given in the container's shape, 202
     ``{"status": "stopping", "id"}`` (auto-ldis5; coordinator: no host
-    contract change, the dashboard maps the reply at the forward). Any other
-    reply, a named refusal included, is passed on as it is."""
+    contract change, the dashboard maps the reply at the forward)."""
     name = request.path_params["id"]
-    record, status, headers, raw = await _host_post(host, name, request.url.path)
-    if status is None:
-        return remote_api.refused_response(record)
-    if status == 200:
-        return JSONResponse({"status": "stopping", "id": name}, status_code=202)
-    return _host_reply(status, headers, raw)
+    return await remote_api.forward(
+        request, await remote_api.host_target(host, name),
+        present=_host_ok_as(lambda _r: ({"status": "stopping", "id": name}, 202)))
 
 
 @remote_api.remote("fleet", "org", session_field="id", check_is_owner=True, runtime=True,
@@ -8369,42 +8381,14 @@ async def api_agent_test_leases(request):
     return JSONResponse(result, status_code=status_code)
 
 
-async def _host_post(host: str, name: str, path: str):
-    """POST *path* (an empty JSON object) on *name*'s host: ``(record,
-    status, headers, body bytes)``; *status* None when the call was refused."""
-    record, pieces = await remote_api.call(
-        await remote_api.host_target(host, name), "POST", path, body=b"{}",
-        headers={"content-type": "application/json"})
-    if not record.get("ok") or pieces is None:
-        if pieces is not None:
-            await pieces.cancel()
-        return record, None, {}, b""
-    raw = bytearray()
-    async for piece, _end in pieces:
-        raw += piece
-    result = record.get("result") or {}
-    return record, int(result.get("status") or 502), result.get("headers") or {}, bytes(raw)
-
-
-def _host_reply(status: int, headers: dict, raw: bytes) -> Response:
-    """A host reply passed on as it is."""
-    return Response(raw, status_code=status,
-                    media_type=(headers or {}).get("content-type") or "application/json")
-
-
 async def _keys_on_host(request, host: str) -> Response:
     """api_session_interrupt and api_session_background for a microvm
-    session: the key goes through its host's route; the host's 200 is given
-    in the container's shape, ``{"ok": true}`` (auto-6p10l; coordinator: no
-    host contract change, the dashboard maps the reply at the forward). Any
-    other reply, a named refusal included, is passed on as it is."""
-    record, status, headers, raw = await _host_post(host, request.path_params["tmux_name"],
-                                                    request.url.path)
-    if status is None:
-        return remote_api.refused_response(record)
-    if status == 200:
-        return JSONResponse({"ok": True})
-    return _host_reply(status, headers, raw)
+    session: forwarded to its host's route; the host's 200 is given in the
+    container's shape, ``{"ok": true}`` (auto-6p10l; coordinator: no host
+    contract change, the dashboard maps the reply at the forward)."""
+    return await remote_api.forward(
+        request, await remote_api.host_target(host, request.path_params["tmux_name"]),
+        present=_host_ok_as(lambda _r: ({"ok": True}, 200)))
 
 
 @remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True,
