@@ -114,35 +114,40 @@ def _payload(row: dict) -> dict:
     return json.loads(row["payload"]) if isinstance(row["payload"], str) else dict(row["payload"])
 
 
-def signed_definition(key: str, org: str) -> dict:
-    """Job definition *key* in *org*, resolved from exactly the rows that
-    were verified, in one read: the newest live base row and the overrides
-    attached to it, merged as the resolver merges them (RFC 7396, oldest
-    override first). Every one of those rows must verify and be signed by
-    this dashboard's operator's own persona key (not a delegate, not another
-    member); an excluded base, or any other signer, is refused
-    (:class:`JobRefused`)."""
-    from tools.graph import schemas, settings_ops
+def _operator_signed(set_id: str, key: str, org: str, what: str) -> dict:
+    """*key* of *set_id* in *org* as the canonical Settings resolver resolves
+    it (settings_ops.chain_setting: its base, the overrides it applied, and
+    the merged result), only when every one of the rows it used verifies and
+    is signed by this dashboard's operator's own persona key (not a
+    delegate, not another member). Raises :class:`JobRefused` otherwise."""
+    from tools.graph import settings_ops
 
-    genesis, rows = _read_rows(org, JOB_DEFINITION_SET_ID, '"key"=?', (key,))
-    bases = [r for r in rows if r[0]["supersedes"] is None and r[0]["excludes"] is None]
-    if not bases:
-        raise JobRefused(f"no job definition {key!r} in {org}")
-    base = bases[-1]
-    if any(r[0]["excludes"] == base[0]["id"] for r in rows):
-        raise JobRefused(f"job definition {key!r} is excluded in {org}")
-    contributing = [base, *(r for r in rows if r[0]["supersedes"] == base[0]["id"])]
+    chain = settings_ops.chain_setting(set_id, key, org=org, peers=[])
+    if not chain or not chain.get("layers"):
+        raise JobRefused(f"no {what} {key!r} in {org}")
+    ids = [layer["id"] for layer in chain["layers"]]
+    genesis, rows = _read_rows(org, set_id, "id IN (" + ",".join("?" * len(ids)) + ")",
+                               tuple(ids))
+    verified = {row["id"]: (persona, by_persona) for row, persona, by_persona in rows}
     operator = operator_persona(genesis)
     if operator is None:
         raise JobRefused(f"this dashboard holds no persona in {org}")
-    for _row, persona, by_persona in contributing:
+    for row_id in ids:
+        persona, by_persona = verified.get(row_id, (None, False))
         if not by_persona:
-            raise JobRefused(f"job definition {key!r} is not signed by a member's persona")
+            raise JobRefused(f"{what} {key!r} is not signed by a member's persona")
         if persona != operator:
-            raise JobRefused(f"job definition {key!r} is not signed by this dashboard's operator")
-    payload = _payload(contributing[0][0])
-    for row, _persona, _p in contributing[1:]:
-        payload = settings_ops.json_merge_patch(payload, _payload(row))
+            raise JobRefused(f"{what} {key!r} is not signed by this dashboard's operator")
+    return chain["final"]
+
+
+def signed_definition(key: str, org: str) -> dict:
+    """Job definition *key* in *org*, resolved by the canonical resolver,
+    every row it used signed by this dashboard's operator
+    (:func:`_operator_signed`)."""
+    from tools.graph import schemas
+
+    payload = _operator_signed(JOB_DEFINITION_SET_ID, key, org, "job definition")
     schemas.validate_payload(JOB_DEFINITION_SET_ID, JOB_DEFINITION_REVISION, payload)
     return payload
 
@@ -275,6 +280,7 @@ def start_run(key: str, org: str, *, launch: Callable[[dict, str, str], str | No
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
 
 
 def docker_wait(holder: str) -> int:

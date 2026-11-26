@@ -158,7 +158,10 @@ def test_an_altered_or_unsigned_definition_is_refused(org):
         jobs.signed_definition(KEY, ORG)
     _sql("UPDATE settings SET signed_at=NULL, signing_key=NULL, signature=NULL, witness=NULL, "
          "terminal_persona=NULL WHERE set_id=?", JOB_DEFINITION_SET_ID)
-    with pytest.raises(jobs.JobRefused, match="not signed by a member's persona"):
+    # The canonical resolver itself drops an unsigned row of a persona-signed
+    # set: there is no definition to run.
+    with pytest.raises(jobs.JobRefused,
+                       match="not signed by a member's persona|no job definition"):
         jobs.signed_definition(KEY, ORG)
 
 
