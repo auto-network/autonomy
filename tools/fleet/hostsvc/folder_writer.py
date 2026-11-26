@@ -24,7 +24,8 @@ clone of the folder version's snapshot behind the VM's writable slot drive:
 * **take**: ``files.get`` of the guest's ``candidate.delta`` into a host file,
   bounded by the clone's size (no honest candidate is larger; not a quota,
   decision 10); the guest's file is read, never parsed here. Every stream
-  record waits at most STREAM_RECORD_TIMEOUT_S.
+  record waits at most STREAM_RECORD_TIMEOUT_S, and a whole transfer at most
+  TRANSFER_BASE_S plus its limit at TRANSFER_MIN_BYTES_PER_S.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ import base64
 import io
 import json
 import tempfile
+import time
 from pathlib import Path
 
 from tools.fleet.hostsvc import vmlife
@@ -54,6 +56,17 @@ PUT_CHUNK = 48 * 1024
 #: before it is refused guest-timeout (guest_link's OP_TIMEOUT_S): a silent
 #: guest does not hold a worker thread (graph://11b8d0f1-4b0 §11 P1).
 STREAM_RECORD_TIMEOUT_S = 10.0
+#: A whole files.get or files.put also has a deadline, scaled to what it may
+#: carry: TRANSFER_BASE_S plus its byte limit at TRANSFER_MIN_BYTES_PER_S, a
+#: rate far below a local vsock's, so honest transfers never meet it while a
+#: guest sending a tiny record just inside each record's deadline cannot hold
+#: a worker for ever (graph://11b8d0f1-4b0 §11 P1, T2). A changeable default.
+TRANSFER_BASE_S = 30.0
+TRANSFER_MIN_BYTES_PER_S = 8_000_000
+
+
+def transfer_deadline(limit: int, now: float) -> float:
+    return now + TRANSFER_BASE_S + int(limit) / TRANSFER_MIN_BYTES_PER_S
 
 
 def headroom(folder_bytes: int) -> int:
@@ -72,10 +85,30 @@ class FirecrackerWriterCopies:
     zfs through life.run); *guests* is guest_link.GuestLinks; *volumes* is
     folder_volumes.FolderVolumes (the folder's volume and snapshots)."""
 
-    def __init__(self, life, guests, volumes):
+    def __init__(self, life, guests, volumes, *, clock=time.monotonic):
         self.life = life
         self.guests = guests
         self.volumes = volumes
+        self.clock = clock
+
+    def _wait(self, deadline: float) -> float:
+        """How long the next stream record may take: the record's deadline,
+        within what the transfer's own deadline leaves. GuestRefused
+        guest-timeout once that is spent."""
+        from tools.fleet.hostsvc.guest_link import GUEST_TIMEOUT, GuestRefused
+
+        left = deadline - self.clock()
+        if left <= 0:
+            raise GuestRefused(GUEST_TIMEOUT, "the transfer's deadline passed")
+        return min(STREAM_RECORD_TIMEOUT_S, left)
+
+    def _patch(self, rec: dict, node: str, dataset: str) -> None:
+        """PATCH the slot; a refusal is WriterCopyError, so a route answers it
+        as {"error", "detail"} (§8.3)."""
+        try:
+            self.life.fc.patch_drive(rec["vmid"], "slot", node, dataset=dataset, uid=rec["uid"])
+        except vmlife.HostError as exc:
+            raise WriterCopyError(f"slot: {exc}") from None
 
     # ---- names ---------------------------------------------------------------
     def _vm(self, session: str) -> dict:
@@ -138,8 +171,7 @@ class FirecrackerWriterCopies:
                                          origin]).stdout.strip()) + headroom(folder_bytes)
             self.life.run(["zfs", "clone", "-o", f"volsize={volsize}",
                            "-o", f"{BASE_PROPERTY}={base or '-'}", snapshot, clone])
-            self.life.fc.patch_drive(rec["vmid"], "slot", f"/w-{folder_id}", dataset=clone,
-                                     uid=rec["uid"])
+            self._patch(rec, f"/w-{folder_id}", clone)
         self._request(session, "slot.mount", {
             # The guest agent mounts the device path as given (fc-guest-agent
             # _device): the slot is the drive after the folders' (vmlife).
@@ -171,8 +203,7 @@ class FirecrackerWriterCopies:
         except GuestRefused as exc:
             if exc.code != "slot-not-mounted":
                 return False
-        self.life.fc.patch_drive(rec["vmid"], "slot", "/slot", dataset=rec["disks"]["slot"],
-                                 uid=rec["uid"])
+        self._patch(rec, "/slot", rec["disks"]["slot"])
         self.life.run(vmlife.HOST + ["udevadm", "settle"])
         self.life.run(["zfs", "destroy", clone])
         return True
@@ -200,10 +231,11 @@ class FirecrackerWriterCopies:
         from tools.fleet.hostsvc.guest_link import GUEST_TIMEOUT, GuestRefused
 
         limit = self.volsize(org, folder_id, session)
+        deadline = transfer_deadline(limit, self.clock())
         path = f"{GUEST_COMMIT_ROOT}/{candidate_mod.CANDIDATE_NAME}"
         try:
             stream = self.guests.stream(session, "files.get", {"path": path},
-                                        timeout=STREAM_RECORD_TIMEOUT_S)
+                                        timeout=self._wait(deadline))
         except GuestRefused as exc:
             if exc.code == "not-found":
                 raise candidate_mod.CandidateRefused("no_candidate",
@@ -221,7 +253,7 @@ class FirecrackerWriterCopies:
             with open(dest, "wb") as out:
                 while True:
                     try:
-                        rec = stream.recv(timeout=STREAM_RECORD_TIMEOUT_S)
+                        rec = stream.recv(timeout=self._wait(deadline))
                     except GuestRefused as exc:
                         raise candidate_mod.CandidateRefused("guest_timeout", str(exc)) from None
                     if rec is None:
@@ -244,16 +276,17 @@ class FirecrackerWriterCopies:
     def _put(self, session: str, name: str, source, size: int) -> None:
         from tools.fleet.hostsvc.guest_link import GuestRefused
 
+        deadline = transfer_deadline(size, self.clock())
         try:
             stream = self.guests.stream(session, "files.put", {
                 "path": f"{GUEST_COMMIT_ROOT}/{name}", "mode": 0o644, "size": size},
-                timeout=STREAM_RECORD_TIMEOUT_S)
+                timeout=self._wait(deadline))
             try:
                 for chunk in iter(lambda: source.read(PUT_CHUNK), b""):
                     stream.send({"data_b64": base64.b64encode(chunk).decode("ascii")},
-                                timeout=STREAM_RECORD_TIMEOUT_S)
-                stream.send({"end": True}, timeout=STREAM_RECORD_TIMEOUT_S)
-                done = stream.recv(timeout=STREAM_RECORD_TIMEOUT_S)
+                                timeout=self._wait(deadline))
+                stream.send({"end": True}, timeout=self._wait(deadline))
+                done = stream.recv(timeout=self._wait(deadline))
             finally:
                 stream.close()
         except GuestRefused as exc:

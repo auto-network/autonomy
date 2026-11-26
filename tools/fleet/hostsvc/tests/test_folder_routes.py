@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import shutil
 import subprocess
@@ -496,6 +497,67 @@ def test_a_release_waiting_on_the_copy_is_refused_when_a_process_began_meanwhile
     assert h["copy"].guest.exists() and "destroy" not in h["copy"].calls
 
 
+def test_process_moves_the_clones_base_while_the_commit_is_still_in_flight(host, monkeypatch):
+    """3: set_base runs before the commit is processed, so no abandon (refused
+    while processing) can race it on the clone."""
+    h = host
+    seen = []
+    real = h["copy"].set_base
+
+    def watching(org, folder_id, session, manifest):
+        seen.append(h["folders"]._holdings[(SESSION, ORG, FID)].commit.state)
+        real(org, folder_id, session, manifest)
+
+    monkeypatch.setattr(h["copy"], "set_base", watching)
+    commit_through(h)
+    assert seen == ["processing"]
+
+
+def test_a_cancelled_process_keeps_the_commit_in_flight_until_its_worker_returns(host, monkeypatch):
+    """4: nothing drops the commit's files under a worker still writing them."""
+    import threading
+
+    h = host
+    call(h, "grant", {"head": h["manifest"]})
+    call(h, "begin")
+    edit(h["copy"])
+    h["copy"].build()
+    prepared = call(h, "prepare", {})
+    entered, gate, real = threading.Event(), threading.Event(), cand.process
+
+    def slow(*a, **k):
+        entered.set()
+        gate.wait(10)
+        return real(*a, **k)
+
+    monkeypatch.setattr(cand, "process", slow)
+    folders = h["folders"]
+    commit = folders._holdings[(SESSION, ORG, FID)].commit
+
+    async def go():
+        task = asyncio.create_task(folders.process(SESSION, ORG, FID, {"commit_id": prepared["commit_id"]}))
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        during = commit.state
+        try:
+            await folders.abandon(SESSION, ORG, FID, {"commit_id": prepared["commit_id"]})
+            abandon = "accepted"
+        except folder_routes.FolderRefused as exc:
+            abandon = exc.code
+        gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return during, abandon
+
+    during, abandon = asyncio.run(go())
+    assert (during, abandon) == ("processing", "commit_in_progress")
+    assert commit.state == "dropped"
+    assert list((h["fdir"].root / "commits").iterdir()) == []       # the worker's delta went after it
+    assert not h["fdir"].deltas.exists() or list(h["fdir"].deltas.iterdir()) == []
+
+
 def test_a_process_that_fails_after_it_began_does_not_wedge_the_holding(host, monkeypatch):
     h = host
     call(h, "grant", {"head": h["manifest"]})
@@ -606,8 +668,12 @@ class Jail:
     def __init__(self, log):
         self.log = log
 
+    refuse = False
+
     def patch_drive(self, jail_id, drive_id, path_on_host, *, dataset, uid):
         self.log.append(("patch", jail_id, drive_id, path_on_host, dataset, uid))
+        if self.refuse:
+            raise vmlife.HostError("patch-drive-failed", "PATCH /drives/slot -> 400")
 
 
 class Life:
@@ -633,10 +699,12 @@ class Stream:
 
     def send(self, rec, timeout=None):
         self.guest.timeouts.append(timeout)
+        self.guest.now[0] += self.guest.tick
         self.sent.append(rec)
 
     def recv(self, timeout=None):
         self.guest.timeouts.append(timeout)
+        self.guest.now[0] += self.guest.tick
         if self.guest.silent:
             raise GuestRefused("guest-timeout", f"no record from the guest in {timeout:.0f}s")
         if self.op == "files.put":
@@ -658,6 +726,8 @@ class Guest:
         self.declared: dict[str, int] = {}
         self.timeouts: list = []
         self.silent = False
+        self.now = [0.0]       # the writer's clock; each stream record advances it by tick
+        self.tick = 0.0
 
     def request(self, session, op, body):
         self.log.append((op, body))
@@ -682,7 +752,8 @@ class Volumes:
 def fc():
     log: list = []
     life, guest = Life(log), Guest(log)
-    return folder_writer.FirecrackerWriterCopies(life, guest, Volumes()), life, guest, log
+    return (folder_writer.FirecrackerWriterCopies(life, guest, Volumes(), clock=lambda: guest.now[0]),
+            life, guest, log)
 
 
 def test_create_clones_with_headroom_swaps_the_slot_and_mounts_it(fc):
@@ -824,6 +895,42 @@ def test_a_silent_guest_is_refused_guest_timeout_not_waited_on(fc, tmp_path):
     assert set(guest.timeouts) == {folder_writer.STREAM_RECORD_TIMEOUT_S}
 
 
+def test_a_guest_dripping_records_just_inside_each_deadline_meets_the_transfers(fc, tmp_path):
+    """F1 (P1/T2): a whole take has a deadline, TRANSFER_BASE_S plus its limit
+    at TRANSFER_MIN_BYTES_PER_S: a record every 9.9 s, each in time, staying
+    under the clone's size, is refused once that is spent."""
+    w, life, guest, _log = fc
+    w.create(ORG, FID, SESSION, "s@m1", "b" * 64, 0)
+    life.run.props[("data/fc/session/run/fcs-4/w-docs", "volsize")] = "1000"
+    guest.files_out[CANDIDATE] = [{"data_b64": base64.b64encode(b"x").decode()}] * 100 + [{"end": True}]
+    guest.tick = 9.9
+    with pytest.raises(cand.CandidateRefused) as e:
+        w.take(ORG, FID, SESSION, tmp_path / "c")
+    assert e.value.code == "guest_timeout" and not (tmp_path / "c").exists()
+    deadline = folder_writer.TRANSFER_BASE_S + 1000 / folder_writer.TRANSFER_MIN_BYTES_PER_S
+    assert guest.now[0] < deadline + 9.9                       # refused at the deadline, not after
+    assert all(t <= folder_writer.STREAM_RECORD_TIMEOUT_S for t in guest.timeouts)
+    assert min(guest.timeouts) < folder_writer.STREAM_RECORD_TIMEOUT_S   # the last wait is what is left
+
+
+def test_a_put_to_a_dripping_guest_meets_the_transfers_deadline(fc):
+    w, _l, guest, _log = fc
+    guest.tick = 9.9
+    data = b"z" * (10 * folder_writer.PUT_CHUNK)
+    with pytest.raises(WriterCopyError, match="guest-timeout"):
+        w._put(SESSION, "base.bundle", io.BytesIO(data), len(data))
+    assert "/run/folder-w/commit/base.bundle" not in guest.files_in
+
+
+def test_a_refused_patch_is_the_writers_error(fc):
+    """§8.3: a refusal is {"error", "detail"}: a refused PATCH reaches the
+    route as WriterCopyError (working_copy_failed), never a bare 500."""
+    w, life, _g, _log = fc
+    life.fc.refuse = True
+    with pytest.raises(WriterCopyError, match="patch-drive-failed"):
+        w.create(ORG, FID, SESSION, "s@m1", "b" * 64, 0)
+
+
 def test_a_session_whose_vm_does_not_mount_the_folder_has_no_copy(fc):
     w, life, _g, _log = fc
     life.rec["folders"] = []
@@ -898,6 +1005,18 @@ def test_the_routes_answer_the_sessions_dashboard_for_its_organizations_folder(s
     assert (status, body) == (200, {"commit_dir": "/home/agent/shared/docs-work-commit"})
     status, body = _dispatch(app, "POST", f"{base}/prepare", {"release": False})
     assert (status, body["error"]) == (422, "no_candidate") and set(body) == {"error", "detail"}
+
+
+def test_a_writers_copy_failure_is_a_json_refusal(started, host, monkeypatch):
+    app, tsa = started
+
+    def refused(*a):
+        raise folder_routes.WriterCopyError("slot: patch-drive-failed: PATCH /drives/slot -> 400")
+
+    monkeypatch.setattr(host["copy"], "create", refused)
+    status, body = _dispatch(app, "POST", f"/api/session/{tsa.SESSION}/folder/{ORG}/{FID}/grant",
+                             {"head": host["manifest"]})
+    assert status == 500 and body["error"] == "working_copy_failed" and "patch-drive-failed" in body["detail"]
 
 
 def test_another_organizations_folder_or_another_dashboard_is_refused(started, host):

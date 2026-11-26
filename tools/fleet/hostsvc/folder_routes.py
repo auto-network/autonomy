@@ -248,9 +248,9 @@ class HostFolders:
             try:
                 async with service.at_head(org, folder_id, timeout=REBUILD_HEAD_WAIT_S) as (_l, _h):
                     self._check_base(holding, org, folder_id)
-                    staging = await asyncio.to_thread(candidate_mod.stage, fdir.current,
-                                                      fdir.root / "commit-staging")
-                result = await asyncio.to_thread(
+                    staging = await _worker(candidate_mod.stage, fdir.current,
+                                            fdir.root / "commit-staging")
+                result = await _worker(
                     candidate_mod.process, commit.candidate, staging, current=commit.base,
                     indexes=fdir.indexes(), out=commit.delta_path, expect=commit.info)
             except candidate_mod.CandidateRefused as exc:
@@ -259,17 +259,19 @@ class HostFolders:
                 raise FolderRefused("head_not_reached", "this host is not at the head") from None
             finally:
                 commit.candidate.unlink(missing_ok=True)
-            await asyncio.to_thread(service.adopt_commit_delta, org, folder_id, commit.base,
-                                    commit.manifest, commit.delta_path)
+            await _worker(service.adopt_commit_delta, org, folder_id, commit.base,
+                          commit.manifest, commit.delta_path)
             commit.delta_path.unlink(missing_ok=True)
+            # The writer's base moves before the head row is written (C7), so
+            # this host's own head arrival is not taken for another commit;
+            # on the clone first, while the commit is still in flight, so no
+            # abandon can race it.
+            await _worker(self.writers.set_base, org, folder_id, session, commit.manifest)
+            holding.base = commit.manifest
             commit.state, commit.folder_bytes = "processed", result.folder_bytes
         finally:
             if commit.state == "processing":       # it failed: nothing was adopted
                 self._drop(holding, org, folder_id)
-        # The writer's base moves before the head row is written (C7), so
-        # this host's own head arrival is not taken for another commit.
-        holding.base = commit.manifest
-        await asyncio.to_thread(self.writers.set_base, org, folder_id, session, commit.manifest)
         return {"manifest_sha256": result.manifest_sha256, "delta_sha256": result.delta_sha256,
                 "delta_bytes": result.delta_bytes, "folder_bytes": result.folder_bytes}
 
@@ -341,6 +343,25 @@ class HostFolders:
         commit.delta_path.unlink(missing_ok=True)
         if commit.candidate is not None:
             commit.candidate.unlink(missing_ok=True)
+
+
+async def _worker(fn, *args, **kwargs):
+    """*fn* in a worker thread, awaited to its end even when the request is
+    cancelled meanwhile (the cancellation is raised once it ended): a commit
+    stays processing, and nothing drops its files, while a thread still
+    writes them."""
+    task = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        raise
 
 
 VERBS = {"copy": "GET", "grant": "POST", "begin": "POST", "prepare": "POST", "process": "POST",
