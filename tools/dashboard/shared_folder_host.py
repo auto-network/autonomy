@@ -191,7 +191,7 @@ PRE_APPROVAL_COMMIT = "shared_folder_commit"
 
 
 def is_job(holder: str) -> bool:
-    return str(holder).startswith(JOB_PREFIX)
+    return holder.startswith(JOB_PREFIX)
 
 
 def _job_run(org: str, holder: str) -> tuple[str, dict] | None:
@@ -523,14 +523,20 @@ class LeaseHost:
                            "a session of this machine", session, exc_info=True)
             return None
 
+    def _live_job(self, org: str, holder: str) -> tuple[str, dict] | None:
+        """The run of job *holder* while it is live: its run row running and
+        its container running (§6.3); else None."""
+        run = self.job_run(org, holder)
+        if run is None or run[1].get("state") != "running" or not run[1].get("container"):
+            return None
+        return run if self.container_running(run[1]["container"]) else None
+
     def _alive(self, org: str, session: str, host: str | None) -> bool:
         """A container session is live while its process runs here; a
         microVM session while this dashboard's record says its VM is up; a
         job while its run row is running and its container runs (§6.3)."""
         if is_job(session):
-            run = self.job_run(org, session)
-            return run is not None and run[1].get("state") == "running" \
-                and bool(run[1].get("container")) and self.container_running(run[1]["container"])
+            return self._live_job(org, session) is not None
         return self.vm_live(session) if host is not None else self.alive(session)
 
     def _workspace(self, org: str, session: str) -> str | None:
@@ -542,19 +548,17 @@ class LeaseHost:
         return self.workspace_of(session)
 
     def _pre_approved(self, holding: "Holding") -> tuple[str, dict] | None:
-        """The job run whose definition pre-approves a commit to this folder
-        above the gate (§6.4), or None for any other holder."""
-        if not is_job(holding.session) or not self._alive(holding.org, holding.session, None):
-            # A live job only: its run row running AND its container
-            # running, the lease's own test (§6.3).
+        """The live job run whose operator-signed definition pre-approves a
+        commit to this folder above the gate (§6.4), or None for any other
+        holder."""
+        if not is_job(holding.session):
             return None
-        run = self.job_run(holding.org, holding.session)
+        run = self._live_job(holding.org, holding.session)
         if run is None:
             return None
-        definition = self.job_definition(holding.org, run[1].get("definition") or "") or {}
+        definition = self.job_definition(holding.org, run[1]["definition"]) or {}
         for grant in definition.get("pre_approvals") or []:
-            if isinstance(grant, dict) and grant.get("type") == PRE_APPROVAL_COMMIT \
-                    and holding.folder_id in (grant.get("folders") or []):
+            if grant["type"] == PRE_APPROVAL_COMMIT and holding.folder_id in grant["folders"]:
                 return run
         return None
 
@@ -1237,10 +1241,10 @@ class LeaseHost:
             run = self._pre_approved(holding)
             if run is not None:
                 # The job's operator-signed definition pre-approves this
-                # folder; recorded on its run row (§6.4).
+                # folder; recorded on its run row once published (§6.4).
+                await self._publish(holding, commit)
                 self.job_note(holding.org, holding.session,
                               f"pre-approved commit {folder_id} {commit.delta_bytes}")
-                await self._publish(holding, commit)
                 return {"ok": True, **commit.public()}
         if commit.delta_bytes > COMMIT_APPROVAL_BYTES:
             if commit.state == "prepared":

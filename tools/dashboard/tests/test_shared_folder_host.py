@@ -713,27 +713,6 @@ async def test_a_job_under_the_gate_commits_as_any_holder_does_with_no_note(env)
     assert done["state"] == "committed" and env.notes == []
 
 
-def test_the_default_job_lookups_are_the_job_settings_helpers(monkeypatch):
-    """Through tools/dashboard/jobs (E6.1): the run by payload.holder, the
-    definition only when persona-signed, the note appended to the run."""
-    from tools.dashboard import jobs
-
-    calls = []
-    monkeypatch.setattr(jobs, "run_for_holder",
-                        lambda holder, org: calls.append(("run", holder, org)) or ("k", {}))
-    monkeypatch.setattr(jobs, "append_note",
-                        lambda holder, note, org: calls.append(("note", holder, note, org)) or True)
-
-    def refused(key, org):
-        raise jobs.JobRefused("not persona-signed")
-
-    monkeypatch.setattr(jobs, "signed_definition", refused)
-    assert shared_folder_host._job_run(ORG, JOB) == ("k", {})
-    assert shared_folder_host._job_definition(ORG, "autonomy-developer:refresh") is None
-    shared_folder_host._job_note(ORG, JOB, "pre-approved commit f 1")
-    assert calls == [("run", JOB, ORG), ("note", JOB, "pre-approved commit f 1", ORG)]
-
-
 @pytest.mark.asyncio
 async def test_a_job_whose_container_stopped_gets_no_pre_approval(env):
     """Between the container stopping and the next renewal dropping the
@@ -744,22 +723,6 @@ async def test_a_job_whose_container_stopped_gets_no_pre_approval(env):
     await env.host.begin(ORG, FID, JOB)
     prepared = await env.host.prepare(ORG, FID, JOB)
     env.host.container_running = lambda name: False          # the row still says running
-    waiting = await env.host.confirm(ORG, FID, JOB, prepared["commit_id"], principal="the-job",
-                                     wait_s=0.05)
-    assert waiting["state"] == "awaiting_approval" and env.notes == []
-
-
-@pytest.mark.asyncio
-async def test_a_job_whose_definition_is_not_the_operators_signed_one_waits(env):
-    """jobs.signed_definition refuses a definition not signed by this
-    dashboard's operator (E6.1's security fix); the lookup gives none, and
-    the commit takes the approval path."""
-    _as_job_host(env)
-    await env.host.acquire(ORG, FID, JOB, wait_s=1)
-    env.host.job_definition = lambda org, key: None
-    env.copies.delta_bytes = COMMIT_APPROVAL_BYTES + 1
-    await env.host.begin(ORG, FID, JOB)
-    prepared = await env.host.prepare(ORG, FID, JOB)
     waiting = await env.host.confirm(ORG, FID, JOB, prepared["commit_id"], principal="the-job",
                                      wait_s=0.05)
     assert waiting["state"] == "awaiting_approval" and env.notes == []

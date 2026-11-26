@@ -386,3 +386,45 @@ def test_cleanup_removes_the_container_token_worktrees_and_run_directory(monkeyp
     assert calls == [["docker", "rm", "-f", "job-x"], ("revoke", "job-x"),
                      ("worktrees", "job-x", True)]
     assert not run_dir.exists()
+# ── the lease's pre-approval, against the real signed rows (auto-8e3k6) ─────
+
+
+def _lease_host(tmp_path):
+    """The lease host with its real job lookups (jobs.py, against the
+    signed store); only the container check is a stand-in."""
+    from tools.dashboard import shared_folder_host
+
+    return shared_folder_host.LeaseHost(container_running=lambda container: True,
+                                        root=tmp_path)
+
+
+def _running_run():
+    stamp = jobs._stamp(jobs._now())
+    holder = f"job-widgets-ng-git-mirror-{stamp}"
+    jobs._write_run(ORG, f"{KEY}:{stamp}", {"definition": KEY, "holder": holder,
+                                            "state": "running", "container": "cid-1",
+                                            "notes": []})
+    return holder
+
+
+def test_the_lease_pre_approves_only_with_the_operators_signed_definition(org, tmp_path):
+    host = _lease_host(tmp_path)
+    _sign_definition(org)
+    holder = _running_run()
+    holding = SimpleNamespace(org=ORG, session=holder, folder_id="f-mirror", host=None)
+    run = host._pre_approved(holding)
+    assert run is not None and run[1]["holder"] == holder
+    assert host._pre_approved(SimpleNamespace(org=ORG, session=holder, folder_id="other",
+                                              host=None)) is None
+    _sign_definition(org, by=org.other)            # re-signed by another member
+    assert host._pre_approved(holding) is None
+
+
+def test_the_leases_note_lands_on_the_jobs_run_row(org, tmp_path):
+    from tools.dashboard import shared_folder_host
+
+    _sign_definition(org)
+    holder = _running_run()
+    shared_folder_host._job_note(ORG, holder, "pre-approved commit f-mirror 1")
+    run = next(r for r in _runs() if r["holder"] == holder)
+    assert run["notes"] == ["pre-approved commit f-mirror 1"]
