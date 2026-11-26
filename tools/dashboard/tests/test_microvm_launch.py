@@ -43,7 +43,7 @@ def env(tmp_path, monkeypatch):
     channel = SimpleNamespace(machine_key=serving, persona_cert=cert)
     channels = {"autonomy": channel}
     monkeypatch.setattr(org_sync_channels, "provider", lambda: lambda: channels)
-    proj = SimpleNamespace(id="autonomy-developer", graph_project="autonomy", harness="claude",
+    proj = SimpleNamespace(mounts={}, id="autonomy-developer", graph_project="autonomy", harness="claude",
                            image="autonomy/autonomy-developer")
     monkeypatch.setattr(workspace_settings, "get_workspace",
                         lambda name: proj if name == proj.id else (_ for _ in ()).throw(KeyError(name)))
@@ -339,7 +339,7 @@ def test_the_bundle_is_the_workspace_launch_prepared_for_the_host(tmp_path, monk
     monkeypatch.setattr(session_launcher, "_signin_payloads", opened)
     monkeypatch.setattr(session_launcher, "_resolve_credentials", opened)
     monkeypatch.setenv("HOST_PASSTHROUGH", "host-plaintext")
-    proj = SimpleNamespace(
+    proj = SimpleNamespace(mounts={}, 
         id="autonomy-developer", graph_project="autonomy", harness="claude",
         image="autonomy/autonomy-developer", default_tags=(), env={"LITERAL": "x"},
         env_from_host=("HOST_PASSTHROUGH",), model=None, needs_nested_docker=False, session_runtime=None,
@@ -560,3 +560,38 @@ def test_a_vm_sessions_machine_context_is_the_launching_dashboards(monkeypatch):
                      "home_machine_pub": "b0" * 32, "launched_by": "local", "remote": False,
                      "placement": "a Firecracker microVM on the host Rack-7"}
     assert "placement" not in microvm_launch._where("c9" * 32, "autonomy")   # no label, no line
+
+
+def test_the_create_carries_the_workspaces_shared_folders(env, monkeypatch):
+    """auto-xdfmq (graph://e76eed17-f80 §8.2): the create names each
+    shared_folder mount the workspace declares, by the organization's
+    genesis and the folder id, at its container path and working path, so
+    the host attaches its image and mounts it before the bundle is applied.
+    A mount that is not a shared folder is not among them."""
+    from agents import workspace_settings
+    from tools.dashboard import member_message_client
+    from tools.graph.schemas.mount import WorkspaceMountV3
+
+    proj = workspace_settings.get_workspace("autonomy-developer")
+    folder = "0123456789abcdef0123456789abcdef"
+    proj.mounts = {
+        "autonomy-developer:docs": SimpleNamespace(payload=WorkspaceMountV3(
+            container_path="/workspace/docs", kind="dir", mode="ro",
+            visibility="organization", shared_folder=folder)),
+        "autonomy-developer:licence": SimpleNamespace(payload=WorkspaceMountV3(
+            container_path="/opt/licence", kind="file")),
+    }
+    monkeypatch.setattr(member_message_client, "genesis_of",
+                        lambda slug: ORG if slug == "autonomy" else None)
+    env.replies.append((202, {"session": SESSION, "vm_state": "ALLOCATED"}, {"ok": True}))
+    assert _launch()[0] == 202
+    (call,) = env.calls
+    assert call["body"]["folders"] == [{"org": ORG, "folder_id": folder,
+                                        "path": "/workspace/docs",
+                                        "working_path": "/workspace/docs-work"}]
+
+
+def test_a_workspace_without_shared_folders_creates_with_none(env):
+    env.replies.append((202, {"session": SESSION, "vm_state": "ALLOCATED"}, {"ok": True}))
+    assert _launch()[0] == 202
+    assert "folders" not in env.calls[0]["body"]

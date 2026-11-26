@@ -1684,3 +1684,69 @@ def test_a_vm_sessions_pr_diff_is_the_containers_diff_of_its_imported_commits(th
                                             head_sha=head))
     assert [f.path for f in scoped.files] == ["work.txt"] and not getattr(scoped, "stale", False)
     assert not _g(source, "worktree", "list").count("vm-pr-diff-")    # the temporary worktree went
+
+def test_the_folders_are_mounted_before_the_bundle_is_applied_once_per_boot(tmp_path):
+    """auto-xdfmq (graph://e76eed17-f80 §8.2, S2): the VM's read-only folder
+    drives (vmlife's list, each at the path the create's plan named) are
+    mounted before bundle.apply, so a repository cloned from a mirror share
+    finds it, and before the harness; a reconnect to the same boot does not
+    mount them again. A VM with no folders mounts nothing."""
+    from types import SimpleNamespace
+
+    from tools.fleet.hostsvc import start_sequence
+
+    launch_json = {"v": 1, "harness": {"argv": ["sh"]}}
+    bundle = tmp_path / "bundle.tar"
+    bundle.write_bytes(_bundle_tar({".autonomy/launch.json": json.dumps(launch_json).encode()}))
+    sha = hashlib.sha256(bundle.read_bytes()).hexdigest()
+    ops = []
+
+    class Stream:
+        def send(self, rec):
+            pass
+
+        def recv(self):
+            return {"ok": True}
+
+        def close(self):
+            pass
+
+    class Guests:
+        def request(self, session, op, body, timeout=None):
+            ops.append((op, body))
+
+        def stream(self, session, op, body):
+            ops.append((op, None))
+            return Stream()
+
+        def peek(self, session):
+            return None
+
+    drives = [{"device": "/dev/vdd", "path": "/workspace/docs", "org": "g", "folder_id": "f1",
+               "working_path": "/workspace/docs-work", "image": True},
+              {"device": "/dev/vde", "path": "/workspace/mirror", "org": "g", "folder_id": "f2",
+               "working_path": "/workspace/mirror-work", "image": False}]
+    records = {SESSION: {"bundle": str(bundle), "bundle_sha256": sha}}
+
+    class Service:
+        life = SimpleNamespace(status=lambda: [{"session": SESSION, "folders": drives},
+                                               {"session": "other", "folders": []}])
+
+        def session(self, name):
+            return records.get(name)
+
+        def save_session(self, name, record):
+            records[name] = record
+
+    seq = start_sequence.StartSequence(Service(), Guests())
+    seq.run(SESSION, "boot-1")
+    names = [op for op, _ in ops]
+    assert names[:3] == ["folders.mount", "files.put", "bundle.apply"], names
+    assert ops[0][1] == {"folders": [{"device": "/dev/vdd", "path": "/workspace/docs"},
+                                     {"device": "/dev/vde", "path": "/workspace/mirror"}]}
+    assert names.index("folders.mount") < names.index("harness.start")
+    ops.clear()
+    records[SESSION].pop("started_boot_id")
+    seq.run(SESSION, "boot-1")                     # the same boot again
+    assert "folders.mount" not in [op for op, _ in ops]
+    assert seq._folder_mounts("other") == []

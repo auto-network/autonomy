@@ -2,6 +2,9 @@
 hello (design graph://11b8d0f1-4b0 v19 §10.3 "Start sequence"; bead
 auto-is2mz, C1's host side):
 
+0. ``folders.mount [{device, path}]``: the VM's read-only shared-folder
+   drives, at the paths the create's ``folders`` plan named (auto-xdfmq),
+   when it has any;
 1. ``files.put`` the launch bundle the create carried to
    ``/workspace/output/.uploads/launch-bundle.tar``;
 2. ``bundle.apply {path, sha256}``: the guest checks the hash and untars it;
@@ -129,6 +132,14 @@ class StartSequence:
         self.phase[session] = "preparing"
         record = self.service.session(session)
         doc = launch_doc(record["bundle"])
+        # The workspace's shared folders first (auto-xdfmq; graph://e76eed17-f80
+        # §8.2, S2 "before the harness starts"): before bundle.apply, so a
+        # repository cloned from a git-mirror share finds it (auto-ge2s4).
+        mounts = self._folder_mounts(session)
+        if mounts and not self._done(session, "folders_boot_id", boot_id):
+            self.phase[session] = "mounting_folders"
+            self.guests.request(session, "folders.mount", {"folders": mounts})
+            self._mark(session, "folders_boot_id", boot_id)
         if not self._done(session, "applied_boot_id", boot_id):
             self._put_and_apply(session, record)
             self._mark(session, "applied_boot_id", boot_id)
@@ -150,6 +161,13 @@ class StartSequence:
                    {"argv": harness.get("argv") or [], "env": harness.get("env") or {}, **cwd})
         logger.info("hostsvc start %s: bundle applied, setup %s, harness started",
                     session, "started" if setup.get("argv") else "none")
+
+    def _folder_mounts(self, session: str) -> list[dict]:
+        """``[{device, path}]``: the read-only folder drives the VM was
+        started with (vmlife's drive list, one per declared folder, an image
+        or a placeholder), each at the path the dashboard's plan named."""
+        vm = next((v for v in self.service.life.status() if v["session"] == session), {})
+        return [{"device": f["device"], "path": f["path"]} for f in vm.get("folders", [])]
 
     def _once(self, session: str, op: str, already: str, body: dict) -> None:
         """*op*, where the guest's *already* refusal means it is done."""

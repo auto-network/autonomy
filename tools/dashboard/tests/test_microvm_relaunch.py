@@ -59,7 +59,7 @@ def host(monkeypatch):
                       not_before=now - 60, not_after=now + 86_400)
     monkeypatch.setattr(org_sync_channels, "provider", lambda: lambda: {
         "autonomy": SimpleNamespace(machine_key=serving, persona_cert=cert)})
-    proj = SimpleNamespace(id="autonomy", graph_project="autonomy", harness="claude",
+    proj = SimpleNamespace(mounts={}, id="autonomy", graph_project="autonomy", harness="claude",
                            image="autonomy/autonomy-developer", capabilities=())
     monkeypatch.setattr(workspace_settings, "get_workspace",
                         lambda name: proj if name == "autonomy" else (_ for _ in ()).throw(KeyError(name)))

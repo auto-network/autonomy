@@ -98,7 +98,7 @@ def world(test_app, keys, monkeypatch, tmp_path):  # noqa: F811
     _git(managed, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q",
          "--allow-empty", "-m", "base")
     mount = vm.dirs["bundle"] / "workspace" / "repo"
-    proj = SimpleNamespace(
+    proj = SimpleNamespace(mounts={}, 
         id="autonomy-developer", graph_project="autonomy", harness="claude",
         image="autonomy/autonomy-developer", default_tags=(), env={}, env_from_host=(),
         model=None, needs_nested_docker=False, session_runtime=None,

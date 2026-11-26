@@ -207,6 +207,33 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict):
     return bundle, sha, prep
 
 
+def folder_plan(proj) -> list[dict]:
+    """The create's ``folders`` (auto-xdfmq; graph://e76eed17-f80 §8.2): one
+    ``{org, folder_id, path, working_path}`` per shared_folder mount the
+    workspace declares, in container_path order, *org* the organization's
+    genesis id (the host's folder copies are keyed by it). The host attaches
+    each folder's current image (or an empty placeholder) as a read-only
+    drive and mounts it at *path* before the bundle is applied; the
+    working path is where a lease holder's writable copy appears, as in a
+    container (shared_folders.paths.working_container_path). Empty when the
+    workspace declares none, or when this dashboard knows no genesis for
+    the organization (the session then starts without its folders)."""
+    from tools.dashboard import member_message_client
+    from tools.network.shared_folders.paths import working_container_path
+
+    mounts = sorted((m.payload.container_path, m.payload.shared_folder)
+                    for m in proj.mounts.values() if m.payload.shared_folder)
+    if not mounts:
+        return []
+    genesis = member_message_client.genesis_of(proj.graph_project)
+    if not genesis:
+        logger.warning("microvm launch: no genesis known for %s; its shared folders are not "
+                       "mounted", proj.graph_project)
+        return []
+    return [{"org": genesis, "folder_id": folder, "path": path,
+             "working_path": working_container_path(path)} for path, folder in mounts]
+
+
 #: The bundle crosses in pieces of this size (the peer layer bounds each
 #: chunk of a streamed request body itself).
 BUNDLE_PIECE_BYTES = 1024 * 1024
@@ -428,6 +455,9 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict,
         body = {"session": name, "project": proj.id, "harness": harness,
                 "model": launch.get("model"), "operation_id": operation_id, "size": size,
                 "grant": grant, "bundle_sha256": sha}
+        folders = await asyncio.to_thread(folder_plan, proj)
+        if folders:
+            body["folders"] = folders
         # The opened sign-ins, the workspace's vault links (vault.<entry>,
         # opened by the preparation), and each resolved credential env value
         # as its env.<NAME> file go to D4's guest.ready delivery in memory:

@@ -104,7 +104,7 @@ def db(tmp_path, monkeypatch):
     from agents import workspace_settings
     from tools.dashboard import session_monitor as sm
 
-    workspaces = {"autonomy-developer": SimpleNamespace(id="autonomy-developer",
+    workspaces = {"autonomy-developer": SimpleNamespace(mounts={}, id="autonomy-developer",
                                                         harness="claude",
                                                         graph_project="autonomy")}
 
