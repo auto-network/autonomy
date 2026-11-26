@@ -427,7 +427,9 @@ def test_a_commit_being_processed_refuses_a_second_process_and_a_begin(host, mon
         while not entered.is_set():
             await asyncio.sleep(0.01)
         codes = []
-        for verb, body in (("process", {"commit_id": prepared["commit_id"]}), ("begin", {})):
+        for verb, body in (("process", {"commit_id": prepared["commit_id"]}), ("begin", {}),
+                           ("abandon", {"commit_id": prepared["commit_id"]}),
+                           ("release", {"discard_uncommitted": True})):
             try:
                 await getattr(folders, verb)(SESSION, ORG, FID, body)
             except folder_routes.FolderRefused as exc:
@@ -436,8 +438,11 @@ def test_a_commit_being_processed_refuses_a_second_process_and_a_begin(host, mon
         return await task, codes
 
     result, codes = asyncio.run(go())
-    assert codes == ["commit_in_progress", "commit_in_progress"]
+    assert codes == ["commit_in_progress"] * 4
     assert result["delta_sha256"] == prepared["candidate_sha256"]   # the one process completed
+    # Nothing was dropped or destroyed under it: the delta is adopted, the copy stands.
+    assert h["fdir"].delta(h["manifest"], result["manifest_sha256"]).is_file()
+    assert h["copy"].guest.exists() and "destroy" not in h["copy"].calls
 
 
 def test_a_process_that_fails_after_it_began_does_not_wedge_the_holding(host, monkeypatch):
@@ -889,4 +894,43 @@ def test_a_stream_with_a_timeout_refuses_a_silent_guest():
         assert e.value.code == guest_link.GUEST_TIMEOUT
         stream.close()
     finally:
+        guest_end.close()
+
+
+def test_a_guest_dribbling_one_record_is_refused_at_the_records_deadline():
+    """F1: the deadline is the record's, across the recvs that assemble it,
+    not each recv's: one byte a second never resets it."""
+    import socket
+    import threading
+    import time as _time
+
+    from tools.fleet.hostsvc import guest_link
+
+    host_end, guest_end = socket.socketpair()
+    stop = threading.Event()
+
+    def guest():
+        guest_link.read(guest_end)
+        guest_end.sendall(guest_link.encode({"ok": True, "end": False, "result": {}}))
+        for byte in guest_link.encode({"data_b64": "eHh4eHh4eHh4eHh4"}):
+            if stop.wait(0.3):            # one byte every 0.3 s: 30+ bytes take ~10 s
+                return
+            try:
+                guest_end.sendall(bytes([byte]))
+            except OSError:
+                return
+
+    t = threading.Thread(target=guest)
+    t.start()
+    try:
+        stream = guest_link.Stream(host_end, "files.get", {"path": "/x"}, timeout=2)
+        began = _time.monotonic()
+        with pytest.raises(GuestRefused) as e:
+            stream.recv(timeout=1.0)
+        took = _time.monotonic() - began
+        assert e.value.code == guest_link.GUEST_TIMEOUT and took < 2.0
+        stream.close()
+    finally:
+        stop.set()
+        t.join()
         guest_end.close()

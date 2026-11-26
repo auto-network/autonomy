@@ -291,6 +291,8 @@ class HostFolders:
         holding = self._holdings.get((session, org, folder_id))
         commit = holding.commit if holding is not None else None
         if commit is not None and commit.commit_id == body.get("commit_id"):
+            if commit.state == "processing":
+                raise FolderRefused("commit_in_progress", "the commit is being processed; ask again")
             if commit.state == "processed":
                 # Its head row was not written: as if it never happened (C7),
                 # the copy's base is again the one it had before process.
@@ -301,6 +303,8 @@ class HostFolders:
 
     async def release(self, session: str, org: str, folder_id: str, body: dict) -> dict:
         holding = self._holdings.get((session, org, folder_id))
+        if holding is not None and holding.commit is not None and holding.commit.state == "processing":
+            raise FolderRefused("commit_in_progress", "a commit is being processed; ask again")
         exists, _base = await asyncio.to_thread(self.writers.base, org, folder_id, session)
         if exists and not body.get("discard_uncommitted") \
                 and await asyncio.to_thread(self.writers.dirty, org, folder_id, session):

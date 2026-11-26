@@ -69,9 +69,17 @@ def encode(rec: dict) -> bytes:
     return struct.pack(">I", len(body)) + body
 
 
-def _exact(sock, n: int) -> bytes | None:
+def _exact(sock, n: int, deadline: float | None = None) -> bytes | None:
+    """*n* bytes. With *deadline* (time.monotonic()), every recv waits only
+    the time left, so a guest sending a byte at a time cannot hold one record
+    past it: socket.timeout then."""
     buf = bytearray()
     while len(buf) < n:
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise socket.timeout("record deadline passed")
+            sock.settimeout(left)
         chunk = sock.recv(n - len(buf))
         if not chunk:
             return None
@@ -79,15 +87,17 @@ def _exact(sock, n: int) -> bytes | None:
     return bytes(buf)
 
 
-def read(sock) -> dict | None:
-    """One record, or None when the guest closed or broke the framing."""
-    head = _exact(sock, 4)
+def read(sock, deadline: float | None = None) -> dict | None:
+    """One record, or None when the guest closed or broke the framing. With
+    *deadline*, the whole record (header and body) by then, else
+    socket.timeout."""
+    head = _exact(sock, 4, deadline)
     if head is None:
         return None
     (n,) = struct.unpack(">I", head)
     if n > MAX_RECORD:
         return None
-    body = _exact(sock, n)
+    body = _exact(sock, n, deadline)
     if body is None:
         return None
     try:
@@ -273,7 +283,7 @@ class Stream:
         try:
             sock.settimeout(timeout)
             sock.sendall(encode({"v": 1, "id": rid, "op": op, "body": body}))
-            first = read(sock)
+            first = read(sock, None if timeout is None else time.monotonic() + timeout)
         except socket.timeout:
             sock.close()
             raise GuestRefused(GUEST_TIMEOUT, f"{op} not answered in {timeout:.0f}s") from None
@@ -299,10 +309,8 @@ class Stream:
                 raise GuestRefused(GUEST_TIMEOUT, f"the guest took no data in {timeout:.0f}s") from None
 
     def recv(self, timeout: float | None = None) -> dict | None:
-        if timeout is not None:
-            self.sock.settimeout(timeout)
         try:
-            return read(self.sock)
+            return read(self.sock, None if timeout is None else time.monotonic() + timeout)
         except socket.timeout:
             raise GuestRefused(GUEST_TIMEOUT, f"no record from the guest in {timeout:.0f}s") from None
         except OSError:
