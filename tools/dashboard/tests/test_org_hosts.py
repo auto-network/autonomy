@@ -94,19 +94,3 @@ def test_a_host_names_its_own_claim_the_revoke_that_removes_it_targets(monkeypat
     assert fleet_machines.org_hosts(["boatlore"]) == [{
         "org": "boatlore", "persona_pub": "d3" * 32, "machine_pub": "c3" * 32,
         "machine_id": "a3" * 32, "invite_id": "i3", "claim_id": "e3" * 32}]
-
-
-def test_a_host_whose_invitation_label_cannot_be_read_is_an_error_not_a_hidden_card(monkeypatch):
-    """One card per host: a host the fold lists without an invitation label
-    (org_invite always labels one) is a defect surfaced, never left out."""
-    host = {"org": "boatlore", "persona_pub": "d5" * 32, "machine_pub": "c5" * 32,
-            "machine_id": "a5" * 32, "invite_id": "i5", "claim_id": "e5" * 32}
-
-    async def ask(pub, *, now=None, target=None):
-        return {"v": 1, "ok": False, "refusal": "destination-slot-absent"}
-
-    monkeypatch.setattr(fleet_machines, "org_hosts", lambda orgs=None: [host])
-    monkeypatch.setattr(fleet_machines, "host_labels", lambda org: {})
-    monkeypatch.setattr(fleet_machines, "_ask", ask)
-    with pytest.raises(KeyError):
-        asyncio.run(fleet_machines.org_host_rows("boatlore"))

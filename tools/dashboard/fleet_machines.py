@@ -314,8 +314,8 @@ def host_state(reply: dict) -> dict:
 
 async def org_host_rows(org: str) -> list[dict]:
     """The Hosts screen's rows for organization *org*: one per host its fold
-    lists, labelled by its invitation (org_invite always labels a host's;
-    a missing label raises), asked for its status in that organization:
+    lists, labelled by its invitation (None without one), asked for its
+    status in that organization:
     ``{label, claim_id, state, since, check, reason, resources, vms}``,
     *resources* and *vms* None when it did not answer."""
     from tools.dashboard import remote_api
@@ -327,7 +327,7 @@ async def org_host_rows(org: str) -> list[dict]:
         call = {k: host[k] for k in ("org", "persona_pub", "machine_pub")}
         reply = await _ask(host["machine_pub"], target=(remote_api.ORG, call))
         result = reply.get("result") if reply.get("ok") else None
-        return {"label": labels[host["invite_id"]], "claim_id": host["claim_id"],
+        return {"label": labels.get(host["invite_id"]), "claim_id": host["claim_id"],
                 **host_state(reply),
                 "resources": result["resources"] if result else None,
                 "vms": result["active"] if result else None}

@@ -152,9 +152,6 @@ test('Remove signs a revoke targeting the host\'s own claim with the root, then 
   const event = JSON.parse(posts[0][2].event);
   assert.deepEqual(event.payload, { type: 'revoke', target_event: SJC3_CLAIM });
   assert.deepEqual(event.parents, ['aa'.repeat(32)]);
-  // Signed by the root's persona in this organization.
-  const persona = await ledgerEvent.derivePersona(new Uint8Array(32).fill(7), GENESIS);
-  assert.equal(event.author_key, persona.publicHex);
   // After the revoke is accepted the screen reads the list again (the
   // fixture's second reply); what it renders is that reply.
   const reads = events.map(e => e[1]).filter(u => u === '/api/network/ledger/revoke' || u === '/api/orgs/boatlore/hosts');

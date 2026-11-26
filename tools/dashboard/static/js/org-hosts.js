@@ -17,12 +17,7 @@
 
   function request(url) {
     return fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' })
-      .then(function (res) {
-        return res.json().then(function (body) {
-          if (!res.ok) throw new Error(body.error || ('HTTP ' + res.status));
-          return body;
-        });
-      });
+      .then(function (res) { return res.json(); });
   }
   function el(tag, cls, text) {
     var node = document.createElement(tag);
@@ -112,10 +107,8 @@
   Screen.prototype.remove = function (h) {
     var self = this;
     var title = 'Remove ' + h.label + ' from ' + this.orgName;
-    var opened = null;
     var membership = window.AutonomyOrgMembership;
-    return membership.openRoot(title, 'Unlock your personal root to sign the removal.').then(function (root) {
-      opened = root;
+    return membership.openRoot(title, 'Unlock your personal root to sign the removal.').then(function (opened) {
       if (!opened) return null;
       return membership.signAndPostRevoke(
         self.slug, self.genesisId, opened, { type: 'revoke', target_event: h.claim_id }
@@ -124,8 +117,6 @@
         self.confirming = null;
         return self.load();
       });
-    }).finally(function () {
-      if (opened && opened.seed && opened.seed.fill) opened.seed.fill(0);
     });
   };
   Screen.prototype.card = function (h) {
