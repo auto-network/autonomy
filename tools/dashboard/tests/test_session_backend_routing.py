@@ -273,3 +273,96 @@ async def test_a_vm_sessions_merge_runs_here_through_its_host(vm, test_app, monk
     assert status == 200, out[:300]
     assert json.loads(out) == {"ok": True, "commit": "c" * 40, "message": "m"}
     assert merged == [(VM, "autonomy", HOST_PUB)] and vm.calls == []
+
+
+@pytest.fixture
+def vm_push(vm, monkeypatch, tmp_path):
+    """push-signed for the VM session, end to end through the route: its
+    guest's clone (a real repository) answers the host's bundle route, the
+    managed clone is real, and origin is a local bare repository standing in
+    for GitHub. Nothing is stubbed between the route and push_signed."""
+    import subprocess
+    from types import SimpleNamespace
+
+    from agents.capabilities.github import service as gh_service
+    from tools.dashboard import microvm_worktrees, push_signed, worktree_monitor
+    from tools.graph import commit_policy
+
+    env = {"GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.test", "GIT_COMMITTER_NAME": "T",
+           "GIT_COMMITTER_EMAIL": "t@example.test", "GIT_CONFIG_GLOBAL": "/dev/null",
+           "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin:/usr/local/bin"}
+
+    def git(cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
+                              check=True, env=env).stdout.strip()
+
+    seed, remote, clone, guest = (tmp_path / n for n in ("seed", "remote.git", "clone", "guest"))
+    git(tmp_path, "init", "-q", "-b", "main", str(seed))
+    git(seed, "commit", "-q", "--allow-empty", "-m", "base")
+    git(tmp_path, "clone", "-q", "--bare", str(seed), str(remote))
+    git(tmp_path, "clone", "-q", str(remote), str(clone))
+    git(clone, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+    git(tmp_path, "clone", "-q", str(remote), str(guest))
+    git(guest, "checkout", "-q", "-b", f"session/{VM}")
+
+    async def host_call(session, host, method, path, *, body=None, headers=None):
+        assert (session, host, method) == (VM, HOST_PUB, "GET") and path.endswith("/bundle")
+        p = subprocess.run(["git", "-C", str(guest), "bundle", "create", "-",
+                            f"origin/main..session/{VM}"], capture_output=True, env=env)
+        return (200, p.stdout) if p.returncode == 0 else (409, b'{"ahead": 0}')
+
+    monkeypatch.setattr(microvm_worktrees, "_host_call", host_call)
+    monkeypatch.setattr(microvm_worktrees, "_clone_for", lambda session, repo: clone)
+    monkeypatch.setattr(push_signed, "remote_url", lambda slug: str(remote))
+    monkeypatch.setattr(gh_service, "github_token_for_owner", lambda owner, *, org: "tok")
+    monkeypatch.setattr(worktree_monitor, "org_for_session", lambda session: "acme-org")
+    monkeypatch.setattr(commit_policy, "resolve_commit_policy", lambda **kw: SimpleNamespace(payload={
+        "profile": "test", "push_requirement": "required", "signature_requirement": "none",
+        "ref_update_permissions": "direct_target_allowed"}))
+
+    def commit(msg):
+        git(guest, "commit", "-q", "--allow-empty", "-m", msg)
+        return git(guest, "rev-parse", "HEAD")
+
+    def remote_head():
+        p = subprocess.run(["git", "-C", str(remote), "rev-parse", "--verify", "--quiet",
+                            f"refs/heads/session/{VM}"], capture_output=True, text=True)
+        return p.stdout.strip() or None
+
+    async def push(branch=f"session/{VM}"):
+        status, _h, out = await remote_loopback.http(
+            test_app_ref[0], "POST", f"/api/worktrees/{VM}/autonomy/push-signed",
+            body={"branch": branch})
+        return status, json.loads(out)
+
+    test_app_ref = []
+    return SimpleNamespace(commit=commit, remote_head=remote_head, push=push, clone=clone,
+                           git=git, app=test_app_ref)
+
+
+@sync
+async def test_a_vm_push_with_nothing_imported_is_refused(vm_push, test_app):
+    """auto-elc3o validator: no bundle (nothing ahead in the guest) refuses the
+    push with that reason; a stale earlier import is never pushed instead."""
+    vm_push.app.append(test_app)
+    vm_push.git(vm_push.clone, "update-ref", f"refs/heads/session/{VM}", "HEAD")   # stale ref
+    status, body = await vm_push.push()
+    assert status == 409 and body["refused"] and "nothing to push" in body["reasons"][0]
+    assert vm_push.remote_head() is None
+
+
+@sync
+async def test_a_vm_push_pushes_the_guests_current_head_over_a_stale_import(vm_push, test_app):
+    """auto-elc3o validator: with an earlier import in the managed clone and a
+    newer commit in the guest, the route imports again and pushes exactly the
+    guest's new head; another branch name is refused."""
+    vm_push.app.append(test_app)
+    first = vm_push.commit("first")
+    status, body = await vm_push.push()
+    assert (status, body["remote_sha_after"], vm_push.remote_head()) == (200, first, first)
+    newer = vm_push.commit("second")
+    assert vm_push.git(vm_push.clone, "rev-parse", f"session/{VM}") == first     # stale here
+    status, body = await vm_push.push()
+    assert (status, body["remote_sha_after"], vm_push.remote_head()) == (200, newer, newer)
+    status, body = await vm_push.push("feature/other")
+    assert status == 409 and "session branch" in body["reasons"][0]

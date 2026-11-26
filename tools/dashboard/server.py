@@ -16331,14 +16331,26 @@ async def _vm_push_signed(request, host: str) -> JSONResponse:
     branch = body.get("branch") if isinstance(body, dict) else None
     if not isinstance(branch, str) or not branch:
         return JSONResponse({"error": "body must be {branch}"}, status_code=400)
+    imported_branch = f"session/{session_name}"
+    if branch != imported_branch:
+        # What is pushed is exactly what was just imported from the guest.
+        return JSONResponse({"refused": True, "branch": branch, "reasons": [
+            f"a VM session pushes its session branch, {imported_branch}: that is what is "
+            "imported from its VM"]}, status_code=409)
     try:
-        await microvm_worktrees.import_session_branch(session_name, repo_name, host)
-        clone = await asyncio.to_thread(microvm_worktrees._clone_for, session_name, repo_name)
+        imported = await microvm_worktrees.import_session_branch(session_name, repo_name, host)
     except microvm_worktrees.VmWorktreeError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+        return JSONResponse({"refused": True, "branch": branch, "reasons": [
+            f"the session's commits could not be imported from its VM: {exc}"]},
+            status_code=409)
+    if imported is None:
+        return JSONResponse({"refused": True, "branch": branch, "reasons": [
+            f"{branch} has no commits ahead of its base in the VM: nothing to push"]},
+            status_code=409)
+    clone, head = imported
     try:
         result = await asyncio.to_thread(push_signed.push_signed, session_name, repo_name,
-                                         branch, clone=clone)
+                                         branch, clone=clone, head=head)
     except push_signed.Refused as exc:
         return JSONResponse({"refused": True, "branch": branch, "reasons": exc.reasons},
                             status_code=409)

@@ -223,11 +223,11 @@ async def sync_base(session: str, repo: str, host: str) -> None:
         raise VmWorktreeError(f"{session}'s clone did not take the base: {raw[:300]!r}", status)
 
 
-async def import_session_branch(session: str, repo: str, host: str) -> Path | None:
+async def import_session_branch(session: str, repo: str, host: str) -> tuple[Path, str] | None:
     """Import the guest's commits (the host's bundle of base..its session
-    branch) into the managed clone as ``session/<name>``: the clone, or None
-    when nothing is ahead of the base. What merge and push-signed act on for a
-    VM session (E2.3, E2.4)."""
+    branch) into the managed clone as ``session/<name>``: ``(clone, the
+    imported head)``, or None when nothing is ahead of the base. What merge
+    and push-signed act on for a VM session (E2.3, E2.4)."""
     from urllib.parse import quote
 
     clone = await asyncio.to_thread(_clone_for, session, repo)
@@ -238,19 +238,20 @@ async def import_session_branch(session: str, repo: str, host: str) -> Path | No
     if status != 200:
         raise VmWorktreeError(f"{session}'s commits could not be read: {raw[:300]!r}", status)
 
-    def run() -> None:
+    def run() -> str:
         with tempfile.NamedTemporaryFile(suffix=".bundle") as f:
             f.write(raw)
             f.flush()
             # The bundle names the guest's session branch, its one head.
-            heads = [line.split(" ", 1)[1] for line in
+            heads = [line.split(" ", 1) for line in
                      _git(clone, "bundle", "list-heads", f.name).splitlines() if " " in line]
             if len(heads) != 1:
                 raise VmWorktreeError(f"{session}'s bundle names {len(heads)} heads, not one")
-            _git(clone, "fetch", "-q", f.name, f"+{heads[0]}:refs/heads/session/{session}")
+            sha, ref = heads[0]
+            _git(clone, "fetch", "-q", f.name, f"+{ref}:refs/heads/session/{session}")
+            return sha
 
-    await asyncio.to_thread(run)
-    return clone
+    return clone, await asyncio.to_thread(run)
 
 
 async def merge(session: str, repo: str, host: str) -> dict | None:
@@ -259,9 +260,10 @@ async def merge(session: str, repo: str, host: str) -> dict | None:
     merge: its result, or None when nothing is ahead."""
     from agents.workspace_manager import WorkspaceError, merge_branch_from_clone
 
-    clone = await import_session_branch(session, repo, host)
-    if clone is None:
+    imported = await import_session_branch(session, repo, host)
+    if imported is None:
         return None
+    clone, _head = imported
     try:
         return await asyncio.to_thread(merge_branch_from_clone, clone, repo, f"session/{session}")
     except WorkspaceError as exc:
