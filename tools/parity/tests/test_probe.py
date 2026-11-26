@@ -214,3 +214,21 @@ def test_live_adds_the_operator_rows(env):
     assert "graph worktree merge" in calls and "graph vault read board-b-test" in calls
     assert any(c.startswith("push-signed ") for c in calls)
     assert all(rows[n]["ok"] for n in probe.LIVE_ROWS), rows
+
+
+def test_stderr_is_the_first_400_bytes_not_characters(env):
+    (env.bin / "docker").write_text("#!/bin/sh\ni=0\nwhile [ $i -lt 400 ]; do printf 'é' >&2; "
+                                    "i=$((i+1)); done\nexit 1\n")
+    r = _rows(env.run())["docker"]
+    assert r["rc"] == 1 and len(r["stderr"].encode("utf-8")) <= 400
+    assert r["stderr"].startswith("é" * 199)
+
+
+def test_output_that_is_not_utf8_keeps_the_exit_status(env):
+    (env.bin / "docker").write_text("#!/bin/sh\nprintf 'bad \\377\\376 bytes' >&2\n"
+                                    "printf '\\377' \nexit 5\n")
+    r = _rows(env.run())["docker"]
+    assert (r["ok"], r["rc"]) == (False, 5) and "bad" in r["stderr"]
+    (env.bin / "gh").write_text("#!/bin/sh\nprintf '{\"name\": \"au\\377\"}'\n")
+    r = _rows(env.run())["gh"]
+    assert r["rc"] == 0 and r["value"] == "au�"

@@ -50,25 +50,33 @@ DEFAULT_ROWS = ("primer_facts", "graph_api", "crosstalk_out", "crosstalk_in", "s
 LIVE_ROWS = ("land", "push_signed", "vault_release")
 
 
+def first_bytes(text, limit: int = STDERR_BYTES) -> str:
+    """The first *limit* bytes of *text* (bytes or str), as text: cut as
+    bytes, then decoded, a character the cut splits replaced."""
+    data = text if isinstance(text, bytes) else (text or "").encode("utf-8", "replace")
+    return data[:limit].decode("utf-8", "replace")
+
+
 def row(name, ok, value=None, rc=None, stderr="", ms=0):
     return {"row": name, "ok": bool(ok), "value": value, "rc": rc,
-            "stderr": (stderr or "")[:STDERR_BYTES], "ms": int(ms)}
+            "stderr": first_bytes(stderr), "ms": int(ms)}
 
 
 def run(cmd, *, timeout, cwd=None):
     """``(rc, stdout, stderr)`` of *cmd*: rc 127 when it is not on PATH, 124
-    when it outlives *timeout*."""
+    when it outlives *timeout*. Output is read as bytes; stdout is decoded
+    with replacement, stderr kept as bytes (the row cuts it as bytes)."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd,
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout, cwd=cwd,
                            stdin=subprocess.DEVNULL)
     except FileNotFoundError:
         return 127, "", f"{cmd[0]}: command not found"
     except subprocess.TimeoutExpired as exc:
-        err = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        return 124, "", f"{' '.join(cmd)}: timed out after {timeout:g}s\n{err}"
+        err = exc.stderr if isinstance(exc.stderr, bytes) else b""
+        return 124, "", f"{' '.join(cmd)}: timed out after {timeout:g}s\n".encode() + err
     except OSError as exc:
         return 126, "", f"{cmd[0]}: {exc}"
-    return p.returncode, p.stdout, p.stderr
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr
 
 
 def commands(name, cmds, *, timeout, cwd=None, check=None):
