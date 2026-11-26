@@ -182,6 +182,47 @@ def _tmux_alive(session: str) -> bool:
                           capture_output=True).returncode == 0
 
 
+# ── a job as a lease holder (graph://5c028ad6-074 §6.3-6.4; auto-8e3k6) ────
+
+#: A job run's holder (tools/graph/schemas/job.holder_for:
+#: job-<workspace>-<name>-<started_at>), never a session's (auto-…, host-…).
+JOB_PREFIX = "job-"
+PRE_APPROVAL_COMMIT = "shared_folder_commit"
+
+
+def is_job(holder: str) -> bool:
+    return str(holder).startswith(JOB_PREFIX)
+
+
+def _job_run(org: str, holder: str) -> tuple[str, dict] | None:
+    """``(run key, payload)`` of *org*'s run whose payload.holder is *holder*."""
+    from tools.dashboard import jobs
+    return jobs.run_for_holder(holder, org)
+
+
+def _job_definition(org: str, key: str) -> dict | None:
+    """Job definition *key* of *org*, only when its row verifies as the
+    operator's persona-signed (jobs.signed_definition); else None."""
+    from tools.dashboard import jobs
+    try:
+        return jobs.signed_definition(key, org)
+    except jobs.JobRefused as exc:
+        logger.warning("shared folders: job definition %s/%s not honoured: %s", org, key, exc)
+        return None
+
+
+def _container_running(container: str) -> bool:
+    import subprocess
+    r = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", str(container)],
+                       capture_output=True, text=True)
+    return r.returncode == 0 and r.stdout.strip() == "true"
+
+
+def _job_note(org: str, holder: str, note: str) -> None:
+    from tools.dashboard import jobs
+    jobs.append_note(holder, note, org)
+
+
 def _runtime_host(session: str) -> str | None:
     """The host that runs *session*'s microVM, or None for a session this
     machine runs (tmux_route.runtime_host)."""
@@ -307,7 +348,11 @@ class LeaseHost:
                  vm_live: Callable[[str], bool] = _vm_live,
                  host_calls: Any = None,
                  lease_rows: Callable[[str], list] = _lease_rows,
-                 host_retry_s: float = 5.0):
+                 host_retry_s: float = 5.0,
+                 job_run: Callable[[str, str], tuple[str, dict] | None] = _job_run,
+                 job_definition: Callable[[str, str], dict | None] = _job_definition,
+                 container_running: Callable[[str], bool] = _container_running,
+                 job_note: Callable[[str, str, str], None] = _job_note):
         self.copies = copies or WriterCopies(root=root)
         self.folder_service = folder_service
         self.lease_store = lease_store or (lambda org: LeaseStore(org, clock=clock))
@@ -331,6 +376,10 @@ class LeaseHost:
         self.host_calls = host_calls or HostCalls()
         self.lease_rows = lease_rows
         self.host_retry_s = host_retry_s
+        self.job_run = job_run
+        self.job_definition = job_definition
+        self.container_running = container_running
+        self.job_note = job_note
         self._background: set[asyncio.Task] = set()
         self._holdings: dict[tuple[str, str, str], Holding] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -474,10 +523,38 @@ class LeaseHost:
                            "a session of this machine", session, exc_info=True)
             return None
 
-    def _alive(self, session: str, host: str | None) -> bool:
+    def _alive(self, org: str, session: str, host: str | None) -> bool:
         """A container session is live while its process runs here; a
-        microVM session while this dashboard's record says its VM is up."""
+        microVM session while this dashboard's record says its VM is up; a
+        job while its run row is running and its container runs (§6.3)."""
+        if is_job(session):
+            run = self.job_run(org, session)
+            return run is not None and run[1].get("state") == "running" \
+                and bool(run[1].get("container")) and self.container_running(run[1]["container"])
         return self.vm_live(session) if host is not None else self.alive(session)
+
+    def _workspace(self, org: str, session: str) -> str | None:
+        """The workspace *session* runs: a job's is its definition's (§6.3)."""
+        if is_job(session):
+            run = self.job_run(org, session)
+            definition = self.job_definition(org, run[1].get("definition") or "") if run else None
+            return (definition or {}).get("workspace")
+        return self.workspace_of(session)
+
+    def _pre_approved(self, holding: "Holding") -> tuple[str, dict] | None:
+        """The job run whose definition pre-approves a commit to this folder
+        above the gate (§6.4), or None for any other holder."""
+        if not is_job(holding.session):
+            return None
+        run = self.job_run(holding.org, holding.session)
+        if run is None or run[1].get("state") != "running":
+            return None
+        definition = self.job_definition(holding.org, run[1].get("definition") or "") or {}
+        for grant in definition.get("pre_approvals") or []:
+            if isinstance(grant, dict) and grant.get("type") == PRE_APPROVAL_COMMIT \
+                    and holding.folder_id in (grant.get("folders") or []):
+                return run
+        return None
 
     async def _host(self, holding: Holding, verb: str, body: dict | None = None) -> dict:
         """One call to the session's host; its refusal as this host's."""
@@ -497,7 +574,7 @@ class LeaseHost:
 
     def _mount_quietly(self, org: str, folder_id: str, session: str) -> dict | None:
         try:
-            return self.declared_mount(org, folder_id, self.workspace_of(session))
+            return self.declared_mount(org, folder_id, self._workspace(org, session))
         except Exception:
             return None
 
@@ -608,7 +685,7 @@ class LeaseHost:
 
     def _check_may_hold(self, org: str, folder_id: str, session: str,
                         host: str | None = None) -> dict:
-        if not self._alive(session, host):
+        if not self._alive(org, session, host):
             raise FolderLeaseError("session_not_live", f"{session} is not running here", 409)
         other = self._other_lease(org, folder_id, session)
         if other is not None:
@@ -617,7 +694,7 @@ class LeaseHost:
                 "holds_another_lease",
                 f"{session} already holds the lease on {other.folder_id}; release it first",
                 409, held_folder=other.folder_id, held_org=other.org)
-        mount = self.declared_mount(org, folder_id, self.workspace_of(session))
+        mount = self.declared_mount(org, folder_id, self._workspace(org, session))
         if mount is None:
             raise FolderLeaseError("folder_not_declared",
                                    f"this session's workspace does not declare {folder_id}", 403)
@@ -852,7 +929,7 @@ class LeaseHost:
             if holding.state not in ("claiming", "syncing", "held"):
                 continue
             org, folder_id, session = holding.address
-            if not self._alive(session, holding.host):
+            if not self._alive(holding.org, session, holding.host):
                 self._lose_threadsafe(holding, "session_ended", release=False)
                 continue
             if self.lease_store(org).renew(folder_id, session=session, machine=machine) is None:
@@ -1154,6 +1231,15 @@ class LeaseHost:
         holding, commit = self._commit(org, folder_id, session, commit_id)
         if commit.state == "committed":
             return {"ok": True, **commit.public()}
+        if commit.delta_bytes > COMMIT_APPROVAL_BYTES and commit.state == "prepared":
+            run = self._pre_approved(holding)
+            if run is not None:
+                # The job's operator-signed definition pre-approves this
+                # folder; recorded on its run row (§6.4).
+                self.job_note(holding.org, holding.session,
+                              f"pre-approved commit {folder_id} {commit.delta_bytes}")
+                await self._publish(holding, commit)
+                return {"ok": True, **commit.public()}
         if commit.delta_bytes > COMMIT_APPROVAL_BYTES:
             if commit.state == "prepared":
                 commit.principal = principal

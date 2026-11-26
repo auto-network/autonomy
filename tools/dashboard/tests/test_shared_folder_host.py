@@ -603,3 +603,132 @@ async def test_a_host_delta_that_does_not_match_the_candidate_refuses_the_commit
     assert FID not in env.heads
     status = env.host.status(ORG, FID, SESSION)
     assert status["state"] == "held" and "commit" not in status
+
+
+# ── a job as the holder (graph://5c028ad6-074 §6.3-6.4; auto-8e3k6) ────────
+
+JOB = "job-autonomy-developer-refresh-20261126T040000Z"
+RUN_KEY = "autonomy-developer:refresh:20261126T040000Z"
+
+
+def _as_job_host(env, *, state="running", container_up=True, folders=(FID,),
+                 workspace="autonomy-developer"):
+    """The env's host with a job run and its definition: the run row found
+    by payload.holder, the definition naming the workspace and its
+    pre-approvals; the mount declared only for that workspace."""
+    run = {"definition": "autonomy-developer:refresh", "holder": JOB, "container": "c-refresh",
+           "state": state, "notes": []}
+    definition = {"workspace": workspace, "argv": ["python3", "refresh.py"],
+                  "pre_approvals": [{"type": "shared_folder_commit", "folders": list(folders)}]}
+    notes = []
+    env.host.job_run = lambda org, holder: (RUN_KEY, run) if holder == JOB else None
+    env.host.job_definition = lambda org, key: definition if key == run["definition"] else None
+    env.host.container_running = lambda name: container_up and name == "c-refresh"
+    env.host.job_note = lambda org, holder, note: notes.append((org, holder, note))
+    env.host.declared_mount = lambda org, f, ws: MOUNT if (f, ws) == (FID, "autonomy-developer") \
+        else None
+    env.notes, env.definition = notes, definition
+    return env
+
+
+@pytest.mark.asyncio
+async def test_a_live_job_holds_the_lease(env):
+    _as_job_host(env)
+    body = await env.host.acquire(ORG, FID, JOB, wait_s=1)
+    assert body["state"] == "held" and env.rows.rows[FID]["payload"]["session"] == JOB
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kw", [{"state": "succeeded"}, {"state": "failed"},
+                                {"container_up": False}])
+async def test_a_job_whose_run_ended_or_whose_container_stopped_is_not_live(env, kw):
+    _as_job_host(env, **kw)
+    with pytest.raises(FolderLeaseError) as refused:
+        await env.host.acquire(ORG, FID, JOB, wait_s=0)
+    assert refused.value.code == "session_not_live" and FID not in env.rows.rows
+
+
+@pytest.mark.asyncio
+async def test_a_job_with_no_run_row_is_not_live(env):
+    _as_job_host(env)
+    with pytest.raises(FolderLeaseError) as refused:
+        await env.host.acquire(ORG, FID, "job-autonomy-developer-other-20261126T000000Z",
+                               wait_s=0)
+    assert refused.value.code == "session_not_live"
+
+
+@pytest.mark.asyncio
+async def test_a_jobs_workspace_is_its_definitions(env):
+    _as_job_host(env, workspace="some-other-workspace")
+    with pytest.raises(FolderLeaseError) as refused:
+        await env.host.acquire(ORG, FID, JOB, wait_s=0)
+    assert refused.value.code == "folder_not_declared"
+
+
+@pytest.mark.asyncio
+async def test_the_jobs_pre_approval_commits_over_the_gate_without_approval(env):
+    _as_job_host(env)
+    await env.host.acquire(ORG, FID, JOB, wait_s=1)
+    env.copies.delta_bytes = COMMIT_APPROVAL_BYTES + 1
+    await env.host.begin(ORG, FID, JOB)
+    prepared = await env.host.prepare(ORG, FID, JOB)
+    done = await env.host.confirm(ORG, FID, JOB, prepared["commit_id"], principal="the-job")
+    assert done["state"] == "committed" and env.approvals.created == []
+    assert env.heads[FID]["generation"] == 1
+    assert env.notes == [(ORG, JOB, f"pre-approved commit {FID} {COMMIT_APPROVAL_BYTES + 1}")]
+
+
+@pytest.mark.asyncio
+async def test_a_session_over_the_gate_still_waits_even_with_a_job_pre_approval(env):
+    _as_job_host(env)
+    await _held(env)
+    env.copies.delta_bytes = COMMIT_APPROVAL_BYTES + 1
+    prepared = await _prepare(env, ORG, FID, SESSION)
+    waiting = await env.host.confirm(ORG, FID, SESSION, prepared["commit_id"],
+                                     principal="the-session", wait_s=0.05)
+    assert waiting["state"] == "awaiting_approval" and len(env.approvals.created) == 1
+    assert env.notes == [] and FID not in env.heads
+
+
+@pytest.mark.asyncio
+async def test_a_job_whose_definition_does_not_name_the_folder_waits_for_approval(env):
+    _as_job_host(env, folders=("some-other-folder",))
+    await env.host.acquire(ORG, FID, JOB, wait_s=1)
+    env.copies.delta_bytes = COMMIT_APPROVAL_BYTES + 1
+    await env.host.begin(ORG, FID, JOB)
+    prepared = await env.host.prepare(ORG, FID, JOB)
+    waiting = await env.host.confirm(ORG, FID, JOB, prepared["commit_id"], principal="the-job",
+                                     wait_s=0.05)
+    assert waiting["state"] == "awaiting_approval" and env.notes == []
+
+
+@pytest.mark.asyncio
+async def test_a_job_under_the_gate_commits_as_any_holder_does_with_no_note(env):
+    _as_job_host(env)
+    await env.host.acquire(ORG, FID, JOB, wait_s=1)
+    env.copies.delta_bytes = COMMIT_APPROVAL_BYTES
+    await env.host.begin(ORG, FID, JOB)
+    prepared = await env.host.prepare(ORG, FID, JOB)
+    done = await env.host.confirm(ORG, FID, JOB, prepared["commit_id"])
+    assert done["state"] == "committed" and env.notes == []
+
+
+def test_the_default_job_lookups_are_the_job_settings_helpers(monkeypatch):
+    """Through tools/dashboard/jobs (E6.1): the run by payload.holder, the
+    definition only when persona-signed, the note appended to the run."""
+    from tools.dashboard import jobs
+
+    calls = []
+    monkeypatch.setattr(jobs, "run_for_holder",
+                        lambda holder, org: calls.append(("run", holder, org)) or ("k", {}))
+    monkeypatch.setattr(jobs, "append_note",
+                        lambda holder, note, org: calls.append(("note", holder, note, org)) or True)
+
+    def refused(key, org):
+        raise jobs.JobRefused("not persona-signed")
+
+    monkeypatch.setattr(jobs, "signed_definition", refused)
+    assert shared_folder_host._job_run(ORG, JOB) == ("k", {})
+    assert shared_folder_host._job_definition(ORG, "autonomy-developer:refresh") is None
+    shared_folder_host._job_note(ORG, JOB, "pre-approved commit f 1")
+    assert calls == [("run", JOB, ORG), ("note", JOB, "pre-approved commit f 1", ORG)]
