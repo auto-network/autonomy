@@ -22,6 +22,9 @@
 fc_boot() {
   mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
   mkdir -p /dev/pts /dev/shm; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /dev/shm
+  # /dev/fd, which devtmpfs does not make (udev does on a host): process
+  # substitution and tools that read /dev/fd/N need it (auto-2otuh).
+  ln -sfn /proc/self/fd /dev/fd
   mount -t tmpfs tmpfs /run
   # Shared, so a container's rslave binds (the dashboard's key cache) see mounts.
   mount --make-rshared /

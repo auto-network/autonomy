@@ -30,6 +30,9 @@ The operator holds the organization `{{ onboarding.org }}`; whether they founded
 {% else %}
 - It was launched on this machine.
 {% endif %}
+{% if where.get("placement") %}
+- It runs in {{ where.placement }}, as information only: nothing about this session depends on that.
+{% endif %}
 - Sessions on the operator's other machines appear in `graph sessions --status` as `<name>@<machine>`. Reach one with `graph crosstalk send <name>@<machine> "..."`.
 - The same facts are in `AUTONOMY_MACHINE`, `AUTONOMY_MACHINE_PUB`, `AUTONOMY_HOME_MACHINE` and `AUTONOMY_LAUNCHED_BY`.
 

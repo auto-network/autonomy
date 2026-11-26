@@ -71,20 +71,26 @@ def _refused(status: int, code: str, detail: str) -> tuple[int, dict, dict]:
     return status, {"error": detail, "refusal": code, "at": "local"}, {"v": 1, "ok": True}
 
 
-def _where(host_machine_pub: str) -> dict:
+def _where(host_machine_pub: str, org: str | None = None) -> dict:
     """The session's machine context (server._session_machine_context's
-    shape): it runs on the host, launched from here."""
-    from tools.dashboard import fleet_machines, session_presence
+    shape): this dashboard's machine, which launched it (operator,
+    2026-11-24: "The machine context of a micro VM is the home dashboard";
+    auto-2otuh), and the host, by the label organization *org* gave it,
+    only as one line of information."""
+    from tools.dashboard import fleet_machines, server, session_presence
 
     local = session_presence.local_machine()
-    home = local.machine_pub if local else ""
+    pub = local.machine_pub if local else ""
+    label = fleet_machines.label_for(pub) if pub else ""
     return {
-        "machine": fleet_machines.label_for(host_machine_pub),
-        "machine_pub": host_machine_pub,
-        "home_machine": fleet_machines.label_for(home) if home else "",
-        "home_machine_pub": home,
+        "machine": label,
+        "machine_pub": pub,
+        "home_machine": label,
+        "home_machine_pub": pub,
         "launched_by": "local",
-        "remote": True,
+        "remote": False,
+        "placement": server.vm_placement(fleet_machines.host_label(org, host_machine_pub)
+                                         or host_machine_pub[:12]),
     }
 
 
@@ -367,7 +373,7 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict):
         if isinstance(opened, str):
             return _refused(409, SIGNIN_UNAVAILABLE, opened)
         payloads = opened
-    where = await asyncio.to_thread(_where, host_machine_pub)
+    where = await asyncio.to_thread(_where, host_machine_pub, proj.graph_project)
     bundle = None
     try:
         bundle, sha, prep = await asyncio.to_thread(build_bundle, proj, launch, choice, where)

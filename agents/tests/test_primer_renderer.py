@@ -1509,6 +1509,19 @@ def test_where_section_for_a_local_launch():
     assert "launched from **" not in out
 
 
+def test_a_microvm_sessions_where_section_names_its_dashboard_and_one_placement_line():
+    """auto-2otuh: a microVM session's machine is the dashboard that launched
+    it; where its VM runs is one informational line, at most."""
+    out = render_workspace_primer(_cfg(), where={
+        **_WHERE_REMOTE, "machine": "home", "home_machine": "home", "remote": False,
+        "launched_by": "local", "placement": "a Firecracker microVM on the host Rack-7"})
+    assert "runs on **home**" in out and "launched on this machine" in out
+    assert out.count("Firecracker microVM") == 1
+    assert "It runs in a Firecracker microVM on the host Rack-7" in out
+    assert "microVM" not in render_workspace_primer(_cfg(), where={
+        **_WHERE_REMOTE, "remote": False, "launched_by": "local"})
+
+
 def test_the_primer_names_each_vault_link_by_path_never_a_value(monkeypatch):
     """The session learns where its secret files are (auto-2eqpb), never what
     they hold; the old /etc/autonomy/artifacts mount listing is gone. Each is

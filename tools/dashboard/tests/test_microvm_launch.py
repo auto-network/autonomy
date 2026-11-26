@@ -62,9 +62,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(session_launcher, "open_launch_signins", open_launch_signins)
     monkeypatch.setattr(microvm_launch, "_SECRETS", {})
     held = microvm_launch._SECRETS
-    monkeypatch.setattr(microvm_launch, "_where", lambda host: {
-        "machine": "SJC-3", "machine_pub": host, "home_machine": "Home",
-        "home_machine_pub": "b0" * 32, "launched_by": "local", "remote": True})
+    monkeypatch.setattr(microvm_launch, "_where", lambda host, org=None: {
+        "machine": "Home", "machine_pub": "b0" * 32, "home_machine": "Home",
+        "home_machine_pub": "b0" * 32, "launched_by": "local", "remote": False,
+        "placement": "a Firecracker microVM on the host SJC-3"})
     built = {}
 
     def build_bundle(proj_, launch, choice, where):
@@ -339,8 +340,9 @@ def test_the_bundle_is_the_workspace_launch_prepared_for_the_host(tmp_path, monk
         env_from_host=("HOST_PASSTHROUGH",), model=None, needs_nested_docker=False, session_runtime=None,
         working_dir="/workspace/repo", capabilities=(), vault_links=(), audience=None,
         repos=())
-    where = {"machine": "SJC-3", "machine_pub": HOST, "home_machine": "Home",
-             "home_machine_pub": "b0" * 32, "launched_by": "local", "remote": True}
+    where = {"machine": "Home", "machine_pub": "b0" * 32, "home_machine": "Home",
+             "home_machine_pub": "b0" * 32, "launched_by": "local", "remote": False,
+             "placement": "a Firecracker microVM on the host SJC-3"}
     signin = session_launcher.CLAUDE_BUNDLE_FILENAME
     choice = {"account_id": "acct-1", "signins": [signin], "selection": None}
     bundle_file, sha, prep = microvm_launch.build_bundle(
@@ -351,10 +353,11 @@ def test_the_bundle_is_the_workspace_launch_prepared_for_the_host(tmp_path, monk
     assert hashlib.sha256(bundle).hexdigest() == sha
     members = {m.name: m for m in tarfile.open(fileobj=io.BytesIO(bundle)).getmembers()}
     tar = tarfile.open(fileobj=io.BytesIO(bundle))
-    assert tar.extractfile("home/agent/.claude/CLAUDE.md").read() == b"# primer on SJC-3\n"
+    assert tar.extractfile("home/agent/.claude/CLAUDE.md").read() == b"# primer on Home\n"
     doc = json.loads(tar.extractfile(".autonomy/launch.json").read())
     env = doc["harness"]["env"]
-    assert (env["AUTONOMY_MACHINE"], env["AUTONOMY_MACHINE_PUB"]) == ("SJC-3", HOST)
+    # auto-2otuh: the launching dashboard's machine, not the host.
+    assert (env["AUTONOMY_MACHINE"], env["AUTONOMY_MACHINE_PUB"]) == ("Home", "b0" * 32)
     assert env["GRAPH_API"] == "http://127.0.0.1:8080" and env["LITERAL"] == "x"
     # The env_from_host value travels sealed as env.HOST_PASSTHROUGH, not here.
     assert "HOST_PASSTHROUGH" not in env and b"host-plaintext" not in bundle
@@ -517,3 +520,23 @@ def test_the_create_is_the_upload_phase_until_the_hosts_202_however_long_deliver
     assert status == 202
     assert len(seen) > 10 and set(seen) == {("LAUNCHING", "uploading_workspace")}
     assert env.db.get_session(SESSION)["startup_state"] == "preparing_workspace"
+
+
+
+def test_a_vm_sessions_machine_context_is_the_launching_dashboards(monkeypatch):
+    """auto-2otuh (operator, 2026-11-24: "The machine context of a micro VM is
+    the home dashboard"): the context a VM launch renders its primer and
+    AUTONOMY_MACHINE* from names this dashboard's machine, launched here, and
+    the host only in one placement line, by its organization's label."""
+    from tools.dashboard import fleet_machines, session_presence
+
+    monkeypatch.setattr(session_presence, "local_machine",
+                        lambda: session_presence.LocalMachine("b0" * 32, "m-home"))
+    monkeypatch.setattr(fleet_machines, "label_for", lambda pub: {"b0" * 32: "Home"}.get(pub, pub[:12]))
+    monkeypatch.setattr(fleet_machines, "host_label",
+                        lambda org, pub: "Rack-7" if (org, pub) == ("autonomy", HOST) else None)
+    where = microvm_launch._where(HOST, "autonomy")
+    assert where == {"machine": "Home", "machine_pub": "b0" * 32, "home_machine": "Home",
+                     "home_machine_pub": "b0" * 32, "launched_by": "local", "remote": False,
+                     "placement": "a Firecracker microVM on the host Rack-7"}
+    assert microvm_launch._where("c9" * 32, "autonomy")["placement"].endswith("c9" * 6)

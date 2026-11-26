@@ -10482,21 +10482,7 @@ def _session_machine_context(tmux_name: str) -> dict | None:
         logger.debug("session machine context unavailable", exc_info=True)
         return None
     home = row.get("home_machine") or machine.machine_pub
-    if row.get("backend") == dashboard_db.BACKEND_MICROVM:
-        # A microvm session runs on its host, launched from here: the host
-        # by its label, from the launch row (auto-q6upb).
-        located = _vm_location(row)
-        return {
-            "machine": located.get("host_label"),
-            "machine_pub": located.get("host_machine_pub"),
-            "backend": located.get("backend"),
-            "host_label": located.get("host_label"),
-            "home_machine": names.get(roster.get(home, "")) or home[:12],
-            "home_machine_pub": home,
-            "launched_by": row.get("launched_by") or "local",
-            "remote": False,
-        }
-    return {
+    where = {
         "machine": names.get(machine.machine_id) or machine.machine_pub[:12],
         "machine_pub": machine.machine_pub,
         "home_machine": names.get(roster.get(home, "")) or home[:12],
@@ -10504,6 +10490,19 @@ def _session_machine_context(tmux_name: str) -> dict | None:
         "launched_by": row.get("launched_by") or "local",
         "remote": home != machine.machine_pub,
     }
+    if row.get("backend") == dashboard_db.BACKEND_MICROVM:
+        # The machine context of a microVM session is the dashboard that
+        # launched it (operator, 2026-11-24; auto-2otuh, reversing auto-q6upb's
+        # host here): its host only as one line of information.
+        located = _vm_location(row)
+        where["placement"] = vm_placement(located.get("host_label") or located.get("host"))
+    return where
+
+
+def vm_placement(host: str | None) -> str:
+    """The one informational line a microVM session's primer carries about
+    where its VM runs (auto-2otuh): nothing it does depends on it."""
+    return f"a Firecracker microVM on the host {host or 'its organization chose'}"
 
 
 def _machine_env(where: dict | None) -> dict[str, str]:
