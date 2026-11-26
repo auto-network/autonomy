@@ -732,3 +732,18 @@ def test_the_default_job_lookups_are_the_job_settings_helpers(monkeypatch):
     assert shared_folder_host._job_definition(ORG, "autonomy-developer:refresh") is None
     shared_folder_host._job_note(ORG, JOB, "pre-approved commit f 1")
     assert calls == [("run", JOB, ORG), ("note", JOB, "pre-approved commit f 1", ORG)]
+
+
+@pytest.mark.asyncio
+async def test_a_job_whose_container_stopped_gets_no_pre_approval(env):
+    """Between the container stopping and the next renewal dropping the
+    lease, the holder is no longer a live job: the commit waits."""
+    _as_job_host(env)
+    await env.host.acquire(ORG, FID, JOB, wait_s=1)
+    env.copies.delta_bytes = COMMIT_APPROVAL_BYTES + 1
+    await env.host.begin(ORG, FID, JOB)
+    prepared = await env.host.prepare(ORG, FID, JOB)
+    env.host.container_running = lambda name: False          # the row still says running
+    waiting = await env.host.confirm(ORG, FID, JOB, prepared["commit_id"], principal="the-job",
+                                     wait_s=0.05)
+    assert waiting["state"] == "awaiting_approval" and env.notes == []

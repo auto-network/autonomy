@@ -544,10 +544,12 @@ class LeaseHost:
     def _pre_approved(self, holding: "Holding") -> tuple[str, dict] | None:
         """The job run whose definition pre-approves a commit to this folder
         above the gate (§6.4), or None for any other holder."""
-        if not is_job(holding.session):
+        if not is_job(holding.session) or not self._alive(holding.org, holding.session, None):
+            # A live job only: its run row running AND its container
+            # running, the lease's own test (§6.3).
             return None
         run = self.job_run(holding.org, holding.session)
-        if run is None or run[1].get("state") != "running":
+        if run is None:
             return None
         definition = self.job_definition(holding.org, run[1].get("definition") or "") or {}
         for grant in definition.get("pre_approvals") or []:
