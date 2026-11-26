@@ -1235,3 +1235,19 @@ def test_a_removal_delivered_in_batches_closes_out_on_the_last(two_hosts):
     assert genesis in serving.served
     assert _deliver(serving, genesis, home_id, last) == (200, {"removed": True})
     assert source.holds(removal) and genesis not in serving.served
+
+
+def test_a_removal_in_an_earlier_batch_closes_out_only_on_the_final_one(two_hosts):
+    """A removal that arrives before the final batch is stored as it
+    verifies but closes nothing out: only the final batch, which passes the
+    head-descent check, does."""
+    _registry, genesis, home_id, host_id, tmp_path, org, _host2 = two_hosts
+    serving = _serving_host(host_id, genesis, tmp_path)
+    source = serving.served[genesis].source
+    removal = org.remove_member(host_id.persona(genesis))
+    wire = org.sim.ledger.get(removal).to_json().decode("utf-8")
+    assert _deliver(serving, genesis, home_id, [wire], final=False) == (
+        200, {"removed": False, "added": 1})
+    assert source.holds(removal) and genesis in serving.served
+    assert _deliver(serving, genesis, home_id, [wire]) == (200, {"removed": True})
+    assert genesis not in serving.served

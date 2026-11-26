@@ -180,9 +180,10 @@ def append_verified(source: LedgerSource, record: dict, persona_pub: str, wires)
     return len(new)
 
 
-def delivery_wires(source: LedgerSource, wires, final: bool) -> list:
+def delivery_wires(source: LedgerSource, wires, final: bool) -> tuple[list, int]:
     """This host's own ledger and the delivered *wires* as one ledger's
-    wires, for :func:`append_verified`, when the delivered events extend it:
+    wires, for :func:`append_verified`, and how many of the delivered events
+    are new to it, when the delivered events extend it:
     every parent held (here, stored from an earlier batch, or in this one),
     and, for the *final* batch (the one carrying the revoke), each of this
     host's heads in their ancestry. Otherwise :class:`LedgerPullRefused`.
@@ -211,9 +212,9 @@ def delivery_wires(source: LedgerSource, wires, final: bool) -> list:
     if not delivered or (final and not set(heads) <= reach):
         raise LedgerPullRefused("the delivered events do not extend this host's ledger")
     known = {event.event_id for event in own}
+    new = [event for event in delivered if event.event_id not in known]
     return ([event.to_json().decode("utf-8") for event in own]
-            + [event.to_json().decode("utf-8") for event in delivered
-               if event.event_id not in known])
+            + [event.to_json().decode("utf-8") for event in new], len(new))
 
 
 class AppLink:
@@ -425,20 +426,24 @@ class HostOrgServing:
         ledger (:func:`delivery_wires`), and the merged ledger is then verified
         and the new events appended exactly as a pull's
         (:func:`append_verified`); otherwise :class:`LedgerPullRefused`,
-        nothing stored. When the merged ledger
-        shows this host removed, the close-out runs as its own task (the
-        delivery rides the organization's connector, which it halts):
-        ``{removed: true}``; else ``{removed: false, added: n}``. An
-        organization this host does not serve raises :class:`LookupError`."""
+        nothing stored. When the merged ledger shows this host removed after
+        the *final* batch (which passed the head-descent check), the close-out
+        runs as its own task (the delivery rides the organization's connector,
+        which it halts): ``{removed: true}``. A removal in an earlier batch is
+        stored as it verifies and closes nothing out until the final batch.
+        Otherwise ``{removed: false, added: n}``. An organization this host
+        does not serve raises :class:`LookupError`."""
         org = self.served.get(genesis_id)
         if org is None:
             raise LookupError("this host does not serve that organization")
         persona_pub = str(org.fleet_sync.subject.id)
-        merged = await asyncio.to_thread(delivery_wires, org.source, wires, final)
+        merged, new = await asyncio.to_thread(delivery_wires, org.source, wires, final)
         try:
             added = await asyncio.to_thread(append_verified, org.source, org.record, persona_pub,
                                             merged)
         except HostRemoved:
+            if not final:
+                return {"removed": False, "added": new}
             self._closing.add(asyncio.get_running_loop().create_task(self.close_out(genesis_id)))
             return {"removed": True}
         return {"removed": False, "added": added}
