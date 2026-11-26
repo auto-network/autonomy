@@ -124,3 +124,14 @@ def test_an_organization_session_does_not_see_another_organization(org, monkeypa
     from tools.dashboard import api_auth
     monkeypatch.setattr(api_auth, "caller_org_scope_hides", lambda request, slug: True)
     assert _get("acme")[0] == 404
+
+
+def test_a_git_mirror_mount_row_reads_and_names_its_workspace(org):
+    """mount#4 (auto-7hn16): a row carrying git_mirror is read at revision 4
+    like any other shared-folder row."""
+    settings_ops.add_setting("autonomy.workspace.mount", 4, "mirror:new",
+                             {**_mount("new-folder", "/workspace/mirror"),
+                              "git_mirror": {"repo": "enterprise"}},
+                             org="acme", state="raw")
+    new = {f["id"]: f for f in _view()["folders"]}["new-folder"]
+    assert new["workspaces"] == ["mirror"]

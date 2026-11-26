@@ -16609,14 +16609,30 @@ async def api_worktree_fetch_origin(request):
     session_name = request.path_params["session"]
     if _other_sessions_request(request, session_name):
         return JSONResponse({"error": "a session may fetch only for itself"}, status_code=403)
+    kwargs = {}
+    from tools.dashboard import shared_folder_host
+    if shared_folder_host.is_job(session_name):
+        # A job (auto-7hn16) has no session row: its organization is its run
+        # row's, found as the lease finds it (jobs.run_for_holder).
+        org = await asyncio.to_thread(_job_org, request, session_name)
+        kwargs["org_for"] = lambda _session: org
     try:
         result = await asyncio.to_thread(fetch_origin.fetch_origin, session_name,
-                                         request.path_params["repo"])
+                                         request.path_params["repo"], **kwargs)
     except fetch_origin.Refused as exc:
         return JSONResponse({"refused": True, "reasons": exc.reasons}, status_code=409)
     except fetch_origin.FetchError as exc:
         return JSONResponse({"fetched": False, "error": str(exc)}, status_code=502)
     return JSONResponse(result)
+
+
+def _job_org(request, holder: str) -> str | None:
+    """The organization of the job run *holder*: the caller's (its minted
+    token's) when that organization holds the run row for it, else None."""
+    from tools.dashboard import jobs
+
+    org = api_auth.principal_from_request(request).org
+    return org if org and jobs.run_for_holder(holder, org) is not None else None
 
 
 async def api_git_github(request):

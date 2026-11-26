@@ -45,7 +45,7 @@ from starlette.routing import Route
 logger = logging.getLogger(__name__)
 
 MOUNT_SET_ID = "autonomy.workspace.mount"
-MOUNT_REVISION = 3
+MOUNT_REVISION = 4
 _HEAD_FIELDS = ("generation", "committed_at", "delta_bytes", "folder_bytes")
 
 

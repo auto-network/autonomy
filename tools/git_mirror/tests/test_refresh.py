@@ -39,8 +39,12 @@ def repos(tmp_path):
 
 
 class FakeDashboard:
-    def __init__(self, work, state="committed"):
+    def __init__(self, work, state="committed", lease_state="held"):
         self.work, self.state, self.calls, self.notes = work, state, [], []
+        self.lease_state, self.releases = lease_state, []
+
+    def release(self, folder, discard):
+        self.releases.append((folder, discard))
 
     def fetch_origin(self, repo):
         self.calls.append(("fetch-origin", repo))
@@ -48,11 +52,13 @@ class FakeDashboard:
 
     def acquire(self, folder):
         self.calls.append(("acquire", folder))
-        return {"state": "held", "working_path": str(self.work)}
+        return {"state": self.lease_state, "working_path": str(self.work)}
 
     def commit(self, folder):
         self.calls.append(("commit", folder))
         size = sum(p.stat().st_size for p in self.work.rglob("*") if p.is_file())
+        if self.state == "no_changes":
+            return {"ok": True, "state": "no_changes"}
         return {"state": self.state, "commit_bytes": size, "generation": 3}
 
     def note(self, text):
@@ -189,3 +195,49 @@ def test_the_note_route_appends_only_a_jobs_own_note(monkeypatch):
     assert call(api_auth.ApiPrincipalKind.ORG_SESSION, "auto-1126-000000", {"note": "x"}) == 403
     assert call(api_auth.ApiPrincipalKind.ORG_SESSION, job, {"note": ""}) == 400
     assert len(appended) == 1
+
+
+@pytest.mark.parametrize("dash_kw, raises, discard", [
+    ({}, None, False),                                   # committed
+    ({"state": "no_changes"}, None, False),              # an unchanged mirror keeps the lease
+    ({"state": "dropped"}, "commit dropped", True),      # a commit that does not land
+    ({"lease_state": "syncing"}, "no lease", True),      # no lease
+])
+def test_the_lease_is_released_on_every_path(repos, dash_kw, raises, discard):
+    dash = FakeDashboard(repos.work, **dash_kw)
+    if raises:
+        with pytest.raises(RuntimeError, match=raises):
+            refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), dash)
+    else:
+        refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), dash)
+    assert dash.releases == [("enterprise-git", discard)]
+
+
+def test_a_failed_fetch_releases_the_lease_too(repos, monkeypatch):
+    dash = FakeDashboard(repos.work)
+    monkeypatch.setattr(refresh, "base_branch", lambda clone: "no-such-branch")
+    with pytest.raises(subprocess.CalledProcessError):
+        refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), dash)
+    assert dash.releases == [("enterprise-git", True)]
+
+
+def test_fetch_origin_for_a_job_resolves_its_org_from_its_run_row(monkeypatch):
+    """A job has no session row (worktree_monitor.org_for_session finds
+    nothing): the fetch-origin route takes its organization from its run
+    row, found as the lease finds it (jobs.run_for_holder), in the
+    organization its token names."""
+    from tools.dashboard import api_auth, jobs, server
+
+    job = "job-widgets-ng-git-mirror-20261126T041700Z"
+    runs = {(job, "anchore"): ("widgets-ng:git-mirror:20261126T041700Z", {"holder": job})}
+    monkeypatch.setattr(jobs, "run_for_holder", lambda holder, org: runs.get((holder, org)))
+
+    def org_of(org):
+        principal = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject=job,
+                                          org=org)
+        monkeypatch.setattr(api_auth, "principal_from_request", lambda request: principal)
+        return server._job_org(object(), job)
+
+    assert org_of("anchore") == "anchore"
+    assert org_of("someone-else") is None                     # no run row there
+    assert org_of(None) is None

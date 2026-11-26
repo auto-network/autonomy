@@ -154,6 +154,10 @@ class Dashboard:
                                                        "wait_seconds": 60})[1]
         return body
 
+    def release(self, folder: str, discard: bool) -> None:
+        folder_cmd._post(folder, "lease", {"action": "release",
+                                           "discard_uncommitted": bool(discard)})
+
     def note(self, text: str) -> None:
         folder_cmd._request("/api/jobs/note", {"note": text})
 
@@ -163,17 +167,30 @@ def refresh(folder: str, repo: str, checkout: str, dash, clock=time.monotonic) -
     started = clock()
     dash.fetch_origin(repo)
     lease = dash.acquire(folder)
-    if lease.get("state") != "held" or not lease.get("working_path"):
-        raise RuntimeError(f"{folder}: no lease ({lease.get('state')}: {lease.get('reason')})")
-    clone = managed_clone(checkout)
-    base = base_branch(clone)
-    fetch_started = clock()
-    fetch_into_mirror(Path(lease["working_path"]) / f"{repo}.git", clone, base)
-    fetched = clock()
-    committed = dash.commit(folder)
-    done = clock()
-    if committed.get("state") not in ("committed", "no_changes"):
-        raise RuntimeError(f"{folder}: commit {committed.get('state')}: {committed.get('reason')}")
+    landed = False
+    try:
+        if lease.get("state") != "held" or not lease.get("working_path"):
+            raise RuntimeError(f"{folder}: no lease ({lease.get('state')}: {lease.get('reason')})")
+        clone = managed_clone(checkout)
+        base = base_branch(clone)
+        fetch_started = clock()
+        fetch_into_mirror(Path(lease["working_path"]) / f"{repo}.git", clone, base)
+        fetched = clock()
+        committed = dash.commit(folder)
+        done = clock()
+        if committed.get("state") not in ("committed", "no_changes"):
+            raise RuntimeError(f"{folder}: commit {committed.get('state')}: "
+                               f"{committed.get('reason')}")
+        landed = True
+    finally:
+        # The lease is given up on every path, so the next mirror (and the
+        # next run) can take it: an unchanged mirror's prepare keeps it, and
+        # a failure's half-fetched copy is discarded (the next run fetches
+        # again).
+        try:
+            dash.release(folder, discard=not landed)
+        except folder_cmd.FolderCommandError:
+            pass
     note = (f"git-mirror {repo} ({base}) -> {folder}: fetch {fetched - fetch_started:.1f}s, "
             f"commit {int(committed.get('commit_bytes') or 0)} bytes in {done - fetched:.1f}s, "
             f"{committed.get('state')}"
