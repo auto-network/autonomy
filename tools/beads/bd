@@ -20,12 +20,6 @@
 
 set -u
 
-# A session VM has no bead tracker until milestone 6 (auto-2uxol.8).
-if [ "${AUTONOMY_SESSION_BACKEND:-}" = "microvm" ]; then
-    echo "bd: not available in a VM session yet (milestone 6)" >&2
-    exit 69
-fi
-
 _real_bd() {
     # The first `bd` on PATH that is not this script.
     local self cand
@@ -39,10 +33,12 @@ _real_bd() {
 REAL_BD="$(_real_bd)"
 
 # ── A session with no tracker of its own ─────────────────────────────
-# On a machine that holds no bead tracker (SJC, 2026-10-05), the same
-# command runs through the dashboard (POST /api/beads/bd), which runs it
-# where the caller organization's tracker is, as this session, limited to
-# its organization. Output and exit code are bd's own.
+# On a machine that holds no bead tracker (SJC, 2026-10-05), and in a VM
+# session (which never holds one: its GRAPH_API is the guest's relay, which
+# carries the call as the session with no token), the same command runs
+# through the dashboard (POST /api/beads/bd), which runs it where the caller
+# organization's tracker is, as this session, limited to its organization.
+# Output and exit code are bd's own.
 _local_tracker() { [ -f "${BEADS_DIR:-/data/.beads}/metadata.json" ]; }
 
 _BD_REMOTE_PY='
@@ -55,6 +51,8 @@ for i, a in enumerate(args):
         value = value or (args[i + 1] if i + 1 < len(args) else "")
         if value == "-":
             stdin = sys.stdin.read()
+    elif flag == "--stdin" and stdin is None:
+        stdin = sys.stdin.read()
 api = os.environ.get("GRAPH_API", "https://localhost:8080").rstrip("/")
 req = urllib.request.Request(
     api + "/api/beads/bd", method="POST",

@@ -318,7 +318,6 @@ Canonical how-to with examples + security model: `graph read 3570406f-29a`.
 2. `graph wait <bead-id>` — block until dispatched bead completes
 3. `graph dispatch status` — check overall queue at any time
 
-{% if not microvm %}
 ### bd — Beads Issue Tracker
 Work tracking. Dolt-backed, read-write in this session.
 
@@ -329,7 +328,6 @@ bd dep tree <id>             # dependency tree
 bd close <id> --reason "…"   # close a completed bead
 ```
 Run `bd --help` for full reference.
-{% endif %}
 
 ### “What NOW?” — fast reorientation
 

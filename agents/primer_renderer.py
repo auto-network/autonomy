@@ -596,7 +596,6 @@ def _vm_unavailable(capability_blocks: list[dict], org_mounts: list) -> tuple[li
     rows = [{"what": "Organization shared folders"
                      + (" (" + ", ".join(f"`{m['path']}`" for m in org_mounts) + ")"
                         if org_mounts else ""), "milestone": 4},
-            {"what": "`bd`, the beads tracker", "milestone": 6},
             {"what": "`graph worktree` (status, sync, merge)", "milestone": 3},
             *missing]
     return kept, rows

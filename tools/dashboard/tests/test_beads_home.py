@@ -281,3 +281,118 @@ def test_the_bd_shim_uses_the_dashboard_when_there_is_no_tracker(tmp_path):
     assert seen["path"] == "/api/beads/bd" and seen["auth"] == "Bearer tok-123"
     assert seen["body"] == {"args": ["update", "auto-1", "--body-file", "-"],
                             "stdin": "new body\n"}
+
+
+# ── bd in a VM session (auto-2l9hx): the same broker, through the relay ───────
+
+def _relayed_bd(sim, body):
+    """POST /api/beads/bd as a VM session's guest sends it: carried by its
+    host's relay (session_relay.dispatch), as the session, with no token."""
+    from tools.dashboard import session_relay
+
+    relayed = session_relay.RelayedSession(session="auto-vm-1", org="autonomy",
+                                           grant_id="g-vm", host_machine_pub="a3" * 32)
+
+    async def go():
+        before = len(sim.calls)
+        reply = await session_relay.dispatch(sim.app, {
+            "method": "POST", "path": "/api/beads/bd", "query": "",
+            "headers": {"content-type": "application/json"}}, relayed,
+            _chunks(json.dumps(body).encode()))
+        assert not isinstance(reply, dict), reply
+        messages = [m async for m in reply]
+        record = json.loads(messages[0])
+        return record["result"]["status"], json.loads(b"".join(messages[1:])), sim.calls[before:]
+
+    return asyncio.run(go())
+
+
+async def _chunks(data):
+    yield data
+
+
+def _bd_recorder(monkeypatch):
+    from tools.dashboard import server
+
+    ran = []
+
+    async def fake_run(cmd, timeout=30, stdin_data=None, beads_dir=None):
+        ran.append((cmd, stdin_data))
+        return "commented on auto-1\n", "", 0
+
+    monkeypatch.setattr(server, "run_cli", fake_run)
+    return ran
+
+
+def test_a_vm_sessions_bd_runs_here_as_that_session_when_the_tracker_is_here(
+        sim, monkeypatch, tmp_path):
+    from tools import beads_provision
+
+    _place(monkeypatch, HOME_PUB)
+    trackers = []
+    monkeypatch.setattr(beads_provision, "beads_dir_for_write",
+                        lambda org: trackers.append(org) or tmp_path)
+    ran = _bd_recorder(monkeypatch)
+    status, out, crossed = _relayed_bd(sim, {"args": ["comment", "auto-1", "--stdin"],
+                                             "stdin": "from the VM\n"})
+    assert status == 200 and out["stdout"] == "commented on auto-1\n" and out["rc"] == 0
+    assert crossed == []
+    (cmd, stdin), = ran
+    assert cmd == ["bd", "--actor", "session:auto-vm-1", "comment", "auto-1", "--stdin"]
+    assert stdin == "from the VM\n"
+    assert trackers == ["autonomy"]                      # the session's organization's tracker
+
+
+def test_a_vm_sessions_bd_runs_where_the_tracker_is_as_a_containers_does(sim, monkeypatch):
+    """The org's tracker is on another machine: the relayed call is forwarded
+    there in the session's organization, exactly as a token-bearing
+    session's call is (test_bd_runs_where_the_tracker_is_as_the_caller)."""
+    _place(monkeypatch, SJC_PUB)
+    ran = _bd_recorder(monkeypatch)
+    status, out, crossed = _relayed_bd(sim, {"args": ["show", "auto-1"]})
+    assert status == 200 and out["rc"] == 0, out
+    assert [c[3] for c in crossed] == ["/api/beads/bd"], "ran on the tracker's machine"
+    assert ran[0][0] == ["bd", "show", "auto-1"]
+
+
+def test_the_bd_shim_in_a_vm_session_reaches_the_relay_with_its_stdin(tmp_path):
+    """tools/beads/bd in a VM session: no tracker and no token, so the
+    command goes to GRAPH_API (the guest's relay) with --stdin's content."""
+    import http.server
+    import os
+    import subprocess
+    import threading
+    from pathlib import Path
+
+    seen = {}
+
+    class Stub(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen["path"] = self.path
+            seen["body"] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            out = json.dumps({"stdout": "ok\n", "stderr": "", "rc": 0}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Stub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    shim = Path(__file__).resolve().parents[2] / "beads" / "bd"
+    env = {k: v for k, v in os.environ.items() if k not in ("CROSSTALK_TOKEN", "BEADS_DIR")}
+    env.update({"AUTONOMY_SESSION_BACKEND": "microvm", "HOME": str(tmp_path),
+                "BEADS_DIR": str(tmp_path / "no-tracker"),
+                "GRAPH_API": f"http://127.0.0.1:{server.server_address[1]}"})
+    try:
+        done = subprocess.run(["bash", str(shim), "comment", "auto-1", "--stdin"],
+                              input="from the VM\n", capture_output=True, text=True, env=env,
+                              timeout=30)
+    finally:
+        server.shutdown()
+    assert done.returncode == 0 and done.stdout == "ok\n", done.stderr
+    assert seen["path"] == "/api/beads/bd"
+    assert seen["body"] == {"args": ["comment", "auto-1", "--stdin"], "stdin": "from the VM\n"}

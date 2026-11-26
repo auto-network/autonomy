@@ -1,7 +1,8 @@
 """A VM session's primer and commands say which container features it does
-not have yet (auto-2uxol.8): shared folders, bd, the worktree commands, the
+not have yet (auto-2uxol.8): shared folders, the worktree commands, the
 GitHub tools, and each capability whose host-installed runtime the launch
-bundle does not carry. A container session is unchanged."""
+bundle does not carry. bd is a VM session's as a container's (auto-2l9hx).
+A container session is unchanged."""
 
 from __future__ import annotations
 
@@ -43,14 +44,14 @@ def test_a_microvm_primer_lists_what_is_not_available_instead_of_describing_it(c
     assert "## Not available in a VM session yet" in out
     section = out.split("## Not available in a VM session yet", 1)[1].split("\n## ", 1)[0]
     for line in ("Organization shared folders (`/opt/widgets-data`) (milestone 4)",
-                 "`bd`, the beads tracker (milestone 6)",
                  "`graph worktree` (status, sync, merge) (milestone 3)",
                  "GitHub tools (autonomy/github: gh, push-signed, fetch-origin) (milestone 3)",
                  "autonomy/mermaid — its host-installed runtime is not in a VM session"):
         assert line in section, line
     # The replaced sections are gone.
     assert "## Organizational Mounts" not in out
-    assert "### bd — Beads Issue Tracker" not in out
+    # bd works in a VM session as in a container (auto-2l9hx): described, not listed.
+    assert "### bd — Beads Issue Tracker" in out and "`bd`" not in section
     assert "graph worktree sync [PATH]" not in out
     assert "### autonomy/github — source_control@1" not in out
     assert "### autonomy/mermaid — diagram@1" not in out
@@ -76,8 +77,6 @@ def _run(argv, *, microvm: bool):
 
 
 @pytest.mark.parametrize("argv, message", [
-    (["bash", str(REPO / "tools/beads/bd"), "ready"],
-     "bd: not available in a VM session yet (milestone 6)"),
     (["bash", str(REPO / "agents/capabilities/github/bin/gh"), "pr", "list"],
      "gh: not available in a VM session yet (milestone 3)"),
     ([sys.executable, "-m", "tools.graph", "worktree", "status"],
