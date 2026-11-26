@@ -170,26 +170,41 @@ async def rows(session_filter=None) -> list:
 
 async def _read(target, method: str, path: str, *, what: str, body=None, headers=None):
     """``(status, bytes)`` of *path* at *target*: at most the host's
-    OUTPUT_MAX_BYTES, within TRANSFER_TIMEOUT_S (security review: as
-    commit_sign_central._vm_tree_bundle reads one)."""
+    OUTPUT_MAX_BYTES, the call and every piece of its answer within one
+    TRANSFER_TIMEOUT_S deadline (security review: as
+    commit_sign_central._vm_tree_bundle reads one; the call's own timeout
+    bounds only its first record)."""
     from tools.dashboard import remote_api
     from tools.fleet.hostsvc.runtime_api import OUTPUT_MAX_BYTES
 
-    record, pieces = await remote_api.call(target, method, path, body=body, headers=headers,
-                                           timeout=TRANSFER_TIMEOUT_S)
-    if not record.get("ok") or pieces is None:
-        if pieces is not None:
-            await pieces.cancel()
-        raise VmWorktreeError(f"{what}'s host did not answer: "
-                              f"{record.get('refusal') or 'no reply'}", 502)
-    data = bytearray()
-    async for piece, _end in pieces:
-        data += piece
-        if len(data) > OUTPUT_MAX_BYTES:
-            await pieces.cancel()
-            raise VmWorktreeError(f"{what}'s host answered more than {OUTPUT_MAX_BYTES} "
-                                  "bytes", 502)
-    return int((record.get("result") or {}).get("status") or 502), bytes(data)
+    held = {}
+
+    async def whole():
+        record, pieces = await remote_api.call(target, method, path, body=body,
+                                               headers=headers, timeout=TRANSFER_TIMEOUT_S)
+        if not record.get("ok") or pieces is None:
+            if pieces is not None:
+                await pieces.cancel()
+            raise VmWorktreeError(f"{what}'s host did not answer: "
+                                  f"{record.get('refusal') or 'no reply'}", 502)
+        held["pieces"] = pieces
+        data = bytearray()
+        async for piece, _end in pieces:
+            data += piece
+            if len(data) > OUTPUT_MAX_BYTES:
+                await pieces.cancel()
+                raise VmWorktreeError(f"{what}'s host answered more than {OUTPUT_MAX_BYTES} "
+                                      "bytes", 502)
+        held.pop("pieces")
+        return int((record.get("result") or {}).get("status") or 502), bytes(data)
+
+    try:
+        return await asyncio.wait_for(whole(), TRANSFER_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        if "pieces" in held:
+            await held["pieces"].cancel()
+        raise VmWorktreeError(f"{what}'s host did not finish answering within "
+                              f"{TRANSFER_TIMEOUT_S:g}s", 504) from None
 
 
 async def _host_call(session: str, host: str, method: str, path: str, *, body=None,

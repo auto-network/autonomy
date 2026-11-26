@@ -245,3 +245,34 @@ def test_a_hosts_clone_list_is_bounded_in_size_and_time(monkeypatch):
         "/api/worktrees", mw.TRANSFER_TIMEOUT_S, True)
     with pytest.raises(mw.VmWorktreeError):
         asyncio.run(mw.rows())
+
+
+def test_a_host_answer_that_stalls_after_its_first_record_gives_up_at_the_deadline(monkeypatch):
+    """Validator on auto-smc8m: the call's timeout bounds only its first
+    record; the whole read (the call and every piece) has one deadline."""
+    import time
+
+    from tools.dashboard import remote_api
+
+    monkeypatch.setattr(mw, "TRANSFER_TIMEOUT_S", 0.3)
+    cancelled = []
+
+    class Pieces:
+        def __aiter__(self):
+            async def gen():
+                yield b"first piece", False
+                await asyncio.sleep(3600)              # the host stalls
+            return gen()
+
+        async def cancel(self):
+            cancelled.append(True)
+
+    async def call(target, method, path, **kw):
+        return {"ok": True, "result": {"status": 200}}, Pieces()
+
+    monkeypatch.setattr(remote_api, "call", call)
+    start = time.monotonic()
+    with pytest.raises(mw.VmWorktreeError) as refused:
+        asyncio.run(mw._read(("org", {}), "GET", "/x", what="h"))
+    assert refused.value.status == 504 and time.monotonic() - start < 2
+    assert cancelled == [True]
