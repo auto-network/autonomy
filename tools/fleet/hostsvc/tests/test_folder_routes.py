@@ -513,49 +513,97 @@ def test_process_moves_the_clones_base_while_the_commit_is_still_in_flight(host,
     assert seen == ["processing"]
 
 
-def test_a_cancelled_process_keeps_the_commit_in_flight_until_its_worker_returns(host, monkeypatch):
-    """4: nothing drops the commit's files under a worker still writing them."""
+def _gated(monkeypatch, h, step):
+    """Hold the pipeline in *step* until the returned gate opens."""
     import threading
 
+    entered, gate = threading.Event(), threading.Event()
+    owner, name = {"stage": (cand, "stage"), "process": (cand, "process"),
+                   "adopt": (h["service"], "adopt_commit_delta"),
+                   "set_base": (h["copy"], "set_base")}[step]
+    real = getattr(owner, name)
+
+    def held(*a, **k):
+        entered.set()
+        gate.wait(10)
+        return real(*a, **k)
+
+    monkeypatch.setattr(owner, name, held)
+    return entered, gate
+
+
+def _staging_left(h):
+    staging = h["fdir"].root / "commit-staging"
+    return sorted(p.name for p in staging.iterdir()) if staging.exists() else []
+
+
+@pytest.mark.parametrize("step", ["stage", "process", "adopt", "set_base"])
+def test_a_callers_cancel_at_any_step_never_interrupts_the_pipeline(host, monkeypatch, step):
+    """The pipeline is one task shielded from its caller: cancelled while it
+    runs any step, it still completes; memory and the clone agree, nothing is
+    left in staging, and the adopted delta is present because it processed."""
     h = host
     call(h, "grant", {"head": h["manifest"]})
     call(h, "begin")
     edit(h["copy"])
     h["copy"].build()
     prepared = call(h, "prepare", {})
-    entered, gate, real = threading.Event(), threading.Event(), cand.process
-
-    def slow(*a, **k):
-        entered.set()
-        gate.wait(10)
-        return real(*a, **k)
-
-    monkeypatch.setattr(cand, "process", slow)
+    entered, gate = _gated(monkeypatch, h, step)
     folders = h["folders"]
     commit = folders._holdings[(SESSION, ORG, FID)].commit
 
     async def go():
-        task = asyncio.create_task(folders.process(SESSION, ORG, FID, {"commit_id": prepared["commit_id"]}))
+        caller = asyncio.create_task(folders.process(SESSION, ORG, FID,
+                                                     {"commit_id": prepared["commit_id"]}))
         while not entered.is_set():
             await asyncio.sleep(0.01)
-        task.cancel()
-        await asyncio.sleep(0.05)
-        during = commit.state
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        refused = None
         try:
             await folders.abandon(SESSION, ORG, FID, {"commit_id": prepared["commit_id"]})
-            abandon = "accepted"
         except folder_routes.FolderRefused as exc:
-            abandon = exc.code
+            refused = exc.code
         gate.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        return during, abandon
+        while commit.state == "processing":
+            await asyncio.sleep(0.01)
+        return refused
 
-    during, abandon = asyncio.run(go())
-    assert (during, abandon) == ("processing", "commit_in_progress")
-    assert commit.state == "dropped"
-    assert list((h["fdir"].root / "commits").iterdir()) == []       # the worker's delta went after it
+    assert asyncio.run(go()) == "commit_in_progress"
+    assert commit.state == "processed"
+    holding = folders._holdings[(SESSION, ORG, FID)]
+    assert holding.base == h["copy"].base_prop == commit.manifest
+    assert _staging_left(h) == []
+    assert h["fdir"].delta(h["manifest"], commit.manifest).is_file()
+    assert list((h["fdir"].root / "commits").iterdir()) == []
+
+
+def test_set_base_failing_after_adoption_rolls_the_commit_back(host, monkeypatch):
+    h = host
+    call(h, "grant", {"head": h["manifest"]})
+    call(h, "begin")
+    edit(h["copy"])
+    h["copy"].build()
+    prepared = call(h, "prepare", {})
+    real = h["copy"].set_base
+    calls = []
+
+    def fails_forward(org, folder_id, session, manifest):
+        calls.append(manifest)
+        if manifest != h["manifest"]:
+            raise OSError("zfs set failed")
+        real(org, folder_id, session, manifest)
+
+    monkeypatch.setattr(h["copy"], "set_base", fails_forward)
+    with pytest.raises(OSError):
+        call(h, "process", {"commit_id": prepared["commit_id"]})
+    holding = h["folders"]._holdings[(SESSION, ORG, FID)]
+    assert holding.commit.state == "dropped"
+    assert holding.base == h["copy"].base_prop == h["manifest"]      # never moved
     assert not h["fdir"].deltas.exists() or list(h["fdir"].deltas.iterdir()) == []
+    assert _staging_left(h) == [] and list((h["fdir"].root / "commits").iterdir()) == []
+    call(h, "begin")
 
 
 def test_a_process_that_fails_after_it_began_does_not_wedge_the_holding(host, monkeypatch):

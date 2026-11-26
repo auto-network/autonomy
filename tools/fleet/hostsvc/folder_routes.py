@@ -51,6 +51,7 @@ import asyncio
 import json
 import logging
 import secrets
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -240,40 +241,66 @@ class HostFolders:
         if commit.state != "prepared":
             raise FolderRefused("commit_in_progress", f"the commit is {commit.state}")
         service = self._service()
-        fdir = self._fdir(org, folder_id)
-        # In flight from here (a repeated process, or a begin, is refused
-        # until it ends): one process writes the commit's files.
+        # In flight from here: one pipeline task per commit, shielded from
+        # the caller, sets the outcome; every other verb on the commit is
+        # refused commit_in_progress until it has.
         commit.state = "processing"
+        task = asyncio.ensure_future(self._pipeline(service, holding, commit, session, org, folder_id))
+        task.add_done_callback(_observed)
+        return await asyncio.shield(task)
+
+    async def _pipeline(self, service, holding: Holding, commit: Prepared, session: str, org: str,
+                        folder_id: str) -> dict:
+        """stage -> process -> adopt -> set_base -> the holding's base, as one
+        task a caller's cancel never interrupts. Success: processed. Failure:
+        what it completed is undone in reverse (the moved base, the adopted
+        delta, the staging), as abandon would, then dropped."""
+        fdir = self._fdir(org, folder_id)
+        staging = None
+        adopted = based = False
         try:
             try:
                 async with service.at_head(org, folder_id, timeout=REBUILD_HEAD_WAIT_S) as (_l, _h):
                     self._check_base(holding, org, folder_id)
-                    staging = await _worker(candidate_mod.stage, fdir.current,
-                                            fdir.root / "commit-staging")
-                result = await _worker(
-                    candidate_mod.process, commit.candidate, staging, current=commit.base,
-                    indexes=fdir.indexes(), out=commit.delta_path, expect=commit.info)
+                    staging = await asyncio.to_thread(candidate_mod.stage, fdir.current,
+                                                      fdir.root / "commit-staging")
+                try:
+                    result = await asyncio.to_thread(
+                        candidate_mod.process, commit.candidate, staging, current=commit.base,
+                        indexes=fdir.indexes(), out=commit.delta_path, expect=commit.info)
+                finally:
+                    staging = None                 # process removes it either way
             except candidate_mod.CandidateRefused as exc:
                 raise FolderRefused(exc.code, str(exc), 422) from None
             except TimeoutError:
                 raise FolderRefused("head_not_reached", "this host is not at the head") from None
-            finally:
-                commit.candidate.unlink(missing_ok=True)
-            await _worker(service.adopt_commit_delta, org, folder_id, commit.base,
-                          commit.manifest, commit.delta_path)
-            commit.delta_path.unlink(missing_ok=True)
+            await asyncio.to_thread(service.adopt_commit_delta, org, folder_id, commit.base,
+                                    commit.manifest, commit.delta_path)
+            adopted = True
             # The writer's base moves before the head row is written (C7), so
-            # this host's own head arrival is not taken for another commit;
-            # on the clone first, while the commit is still in flight, so no
-            # abandon can race it.
-            await _worker(self.writers.set_base, org, folder_id, session, commit.manifest)
+            # this host's own head arrival is not taken for another commit.
+            await asyncio.to_thread(self.writers.set_base, org, folder_id, session, commit.manifest)
+            based = True
             holding.base = commit.manifest
             commit.state, commit.folder_bytes = "processed", result.folder_bytes
-        finally:
-            if commit.state == "processing":       # it failed: nothing was adopted
+            return {"manifest_sha256": result.manifest_sha256, "delta_sha256": result.delta_sha256,
+                    "delta_bytes": result.delta_bytes, "folder_bytes": result.folder_bytes}
+        except BaseException:
+            try:
+                if based:
+                    holding.base = commit.base
+                    await asyncio.to_thread(self.writers.set_base, org, folder_id, session,
+                                            commit.base)
+                if adopted:
+                    fdir.delta(commit.base, commit.manifest).unlink(missing_ok=True)
+                if staging is not None:
+                    shutil.rmtree(staging, ignore_errors=True)
+            finally:
                 self._drop(holding, org, folder_id)
-        return {"manifest_sha256": result.manifest_sha256, "delta_sha256": result.delta_sha256,
-                "delta_bytes": result.delta_bytes, "folder_bytes": result.folder_bytes}
+            raise
+        finally:
+            commit.candidate.unlink(missing_ok=True)
+            commit.delta_path.unlink(missing_ok=True)
 
     async def published(self, session: str, org: str, folder_id: str, body: dict) -> dict:
         holding = self._held(session, org, folder_id)
@@ -345,23 +372,12 @@ class HostFolders:
             commit.candidate.unlink(missing_ok=True)
 
 
-async def _worker(fn, *args, **kwargs):
-    """*fn* in a worker thread, awaited to its end even when the request is
-    cancelled meanwhile (the cancellation is raised once it ended): a commit
-    stays processing, and nothing drops its files, while a thread still
-    writes them."""
-    task = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                continue
-            except Exception:
-                break
-        raise
+def _observed(task: asyncio.Task) -> None:
+    """A pipeline whose caller went away still has its failure logged."""
+    if not task.cancelled() and task.exception() is not None:
+        exc = task.exception()
+        if not isinstance(exc, FolderRefused):
+            logger.warning("hostsvc: a folder commit's processing failed: %r", exc)
 
 
 VERBS = {"copy": "GET", "grant": "POST", "begin": "POST", "prepare": "POST", "process": "POST",
