@@ -10495,14 +10495,16 @@ def _session_machine_context(tmux_name: str) -> dict | None:
         # launched it (operator, 2026-11-24; auto-2otuh, reversing auto-q6upb's
         # host here): its host only as one line of information.
         located = _vm_location(row)
-        where["placement"] = vm_placement(located.get("host_label") or located.get("host"))
+        host = located.get("host_label") or located.get("host")
+        if host:
+            where["placement"] = vm_placement(host)
     return where
 
 
-def vm_placement(host: str | None) -> str:
+def vm_placement(host: str) -> str:
     """The one informational line a microVM session's primer carries about
     where its VM runs (auto-2otuh): nothing it does depends on it."""
-    return f"a Firecracker microVM on the host {host or 'its organization chose'}"
+    return f"a Firecracker microVM on the host {host}"
 
 
 def _machine_env(where: dict | None) -> dict[str, str]:

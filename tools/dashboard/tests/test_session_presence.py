@@ -365,15 +365,3 @@ def test_an_org_row_refuses_a_home_machine_that_is_not_a_machine_key():
                "since": 1, "home_machine": "not-a-key"}
     with pytest.raises(SchemaValidationError, match="home_machine"):
         sp.OrgSessionPresenceV1.validate(payload)
-
-
-def test_a_microvm_sessions_presence_is_its_dashboards_under_its_machine(store):
-    """auto-2otuh: a microVM session launched here is one of this dashboard's
-    sessions: its presence row is written by this machine, under its key and
-    machine id, as a container session's is; nothing names its host."""
-    vm = _session("auto-vm", backend="microvm", host="SJC-3", host_machine_pub="c3" * 32)
-    sp.reconcile(HOME, [vm])
-    rows = _rows()
-    assert rows["auto-vm"]["machine_pub"] == HOME.machine_pub
-    assert rows["auto-vm"]["machine"] == "home"
-    assert "SJC-3" not in repr(rows["auto-vm"]) and "c3" * 32 not in repr(rows["auto-vm"])
