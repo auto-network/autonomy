@@ -1446,3 +1446,19 @@ def test_a_revoked_session_whose_stop_failed_is_stopped_when_the_service_restart
     assert opened == [] and life.stops == [SESSION]
     vm = restarted.vm(SESSION)
     assert (vm["vm_state"], vm["reason"]) == ("STOPPED", session_api.GRANT_REVOKED)
+
+
+def test_a_resume_of_a_revoked_grant_is_refused(keys, svc):
+    """auto-vpom7 with auto-5khgz: a resume names the grant it resumes
+    (resume_of), a use of that grant, so a revoked one is refused 403
+    grant-revoked and nothing starts."""
+    service, life, app = svc
+    first = _grant(keys)
+    assert _create(app, _launch(first))[0] == 202
+    assert _call(app, "POST", "/api/host/grants/revoke",
+                 json_body={"grant_ids": [first["grant_id"]], "reason": "x"}) == (200, {})
+    assert service.session(SESSION)["stopped"]
+    starts = len(life.starts)
+    status, body = _create(app, _launch(_grant(keys, resume_of=first["grant_id"]), op="4d" * 16))
+    assert (status, body["refusal"]) == (403, session_api.GRANT_REVOKED)
+    assert len(life.starts) == starts

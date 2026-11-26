@@ -485,6 +485,11 @@ class SessionService:
                 refusal = 409, {"refusal": NOT_RESUMABLE,
                                 "error": f"{name} has no stopped session here under that grant "
                                          "and disk to resume"}
+            elif self.is_revoked(existing["grant"]):
+                # A resume is a use of the grant it resumes: a revoked one is
+                # refused, as create refuses it (auto-vpom7, §10.4).
+                refusal = 403, {"refusal": GRANT_REVOKED,
+                                "error": "the grant this resumes was revoked on this host"}
             else:
                 resumes = existing
         if refusal is None and live and existing["grant"]["grant_id"] != grant["grant_id"]:
