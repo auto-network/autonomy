@@ -225,10 +225,6 @@ class Host:
         shutil.copyfile(os.path.realpath(self.kernel), dst)
         os.chown(dst, uid, uid)
 
-    def _node_device(self, path) -> tuple:
-        st = os.stat(path)
-        return os.major(st.st_rdev), os.minor(st.st_rdev)
-
     def _write_config(self, path, cfg, uid):
         with open(path, "w") as f:
             json.dump(cfg, f)
@@ -238,7 +234,7 @@ class Host:
         """One request to Firecracker's API socket: (status, response text)."""
         conn = _UnixHTTPConnection(sock)
         try:
-            conn.request(method, path, body=None if body is None else json.dumps(body),
+            conn.request(method, path, body=json.dumps(body),
                          headers={"Content-Type": "application/json", "Accept": "application/json"})
             resp = conn.getresponse()
             return resp.status, resp.read().decode("utf-8", "replace")
@@ -297,35 +293,6 @@ class Host:
             raise HostError("patch-drive-failed", f"{jail_id} api.sock: {e}") from e
         if status != 204:
             raise HostError("patch-drive-failed", f"PATCH /drives/{drive_id} -> {status} {text.strip()}")
-
-    def drive_path(self, jail_id, drive_id) -> str | None:
-        """The path in the jail that Firecracker's drive *drive_id* is backed
-        by now, from GET /vm/config over <jail>/root/api.sock (a PATCH that
-        failed leaves the earlier one). None when there is no such drive.
-        Raises HostError."""
-        try:
-            status, text = self._api(self.api_sock_path(jail_id), "GET", "/vm/config", None)
-        except OSError as e:
-            raise HostError("vm-config-unreadable", f"{jail_id} api.sock: {e}") from e
-        if status != 200:
-            raise HostError("vm-config-unreadable", f"GET /vm/config -> {status} {text.strip()}")
-        try:
-            drives = json.loads(text).get("drives") or []
-        except (ValueError, AttributeError) as e:
-            raise HostError("vm-config-unreadable", f"GET /vm/config: {e}") from e
-        return next((d.get("path_on_host") for d in drives if d.get("drive_id") == drive_id), None)
-
-    def drive_backed_by(self, jail_id, drive_id, path_on_host, dataset) -> bool:
-        """Whether *drive_id* is backed by the zvol *dataset* at
-        *path_on_host*: Firecracker reports that path for it, and the node
-        there is *dataset*'s device (the stat boot() makes nodes from)."""
-        if self.drive_path(jail_id, drive_id) != path_on_host:
-            return False
-        node = os.path.join(self.jail_dir(jail_id), "root", path_on_host.lstrip("/"))
-        try:
-            return self._node_device(node) == self._device(dataset)
-        except (FileNotFoundError, HostError):
-            return False
 
     def halt(self, spec: Spec):
         """Stop the VM and remove its tap, jail and cgroup; its disks are the

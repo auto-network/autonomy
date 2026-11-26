@@ -528,48 +528,6 @@ def test_patch_drive_failure_is_typed(host, tmp_path, answer):
     assert e.value.code == "patch-drive-failed"
 
 
-def _vm_config(path_on_host):
-    return (200, json.dumps({"drives": [
-        {"drive_id": "rootfs", "path_on_host": "/rootfs"},
-        {"drive_id": "slot", "path_on_host": path_on_host}]}))
-
-
-class NodeFC(ApiFC):
-    def _node_device(self, path):
-        if path not in self.nodes:
-            raise FileNotFoundError(path)
-        return self.nodes[path][:2]
-
-
-def test_drive_path_is_what_firecracker_reports(host, tmp_path):
-    fc = ApiFC(host, tmp_path, answer=_vm_config("/w-docs"))
-    assert fc.drive_path("fcs-3", "slot") == "/w-docs"
-    assert fc.drive_path("fcs-3", "nope") is None
-    assert fc.requests == [(os.path.join(fc.jail_dir("fcs-3"), "root", "api.sock"), "GET",
-                            "/vm/config", None)] * 2
-
-
-@pytest.mark.parametrize("answer", [(500, "boom"), (200, "not json"), ConnectionRefusedError("x")])
-def test_an_unreadable_vm_config_is_typed(host, tmp_path, answer):
-    fc = ApiFC(host, tmp_path, answer=answer)
-    with pytest.raises(HostError) as e:
-        fc.drive_path("fcs-3", "slot")
-    assert e.value.code == "vm-config-unreadable"
-
-
-def test_drive_backed_by_needs_both_firecrackers_path_and_the_nodes_device(host, tmp_path):
-    clone, other = "data/fc/session/run/fcs-3/w-docs", "data/fc/session/run/fcs-3/slot"
-    host.datasets |= {clone, other}
-    fc = NodeFC(host, tmp_path, answer=(204, ""))
-    os.makedirs(os.path.join(fc.jail_dir("fcs-3"), "root"))
-    fc.patch_drive("fcs-3", "slot", "/w-docs", dataset=clone, uid=1)   # the node, made from the clone
-    fc.answer = _vm_config("/slot")                    # but the PATCH did not take
-    assert fc.drive_backed_by("fcs-3", "slot", "/w-docs", clone) is False
-    fc.answer = _vm_config("/w-docs")
-    assert fc.drive_backed_by("fcs-3", "slot", "/w-docs", clone) is True
-    assert fc.drive_backed_by("fcs-3", "slot", "/w-docs", other) is False   # another zvol's node
-
-
 @pytest.mark.parametrize("path", ["w", "/", "/a/b", "/..", "/../x"])
 def test_patch_drive_node_is_one_name_at_the_jail_root(host, tmp_path, path):
     fc = ApiFC(host, tmp_path)

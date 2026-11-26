@@ -9,9 +9,7 @@ clone of the folder version's snapshot behind the VM's writable slot drive:
   folder_bytes)>`` (sparse) of the version's snapshot, named
   ``data/fc/session/run/<vm>/w-<folder_id>``, with the version's manifest as
   the clone's ``autonomy:base`` property; its device node in the jail and
-  ``PATCH /drives/slot`` (microvm.Host.patch_drive), again for an existing
-  clone only when Firecracker does not report the slot backed by it
-  (microvm.Host.drive_backed_by); then the guest agent's
+  ``PATCH /drives/slot`` (microvm.Host.patch_drive); then the guest agent's
   ``slot.mount``: the guest grows the ext4, binds ``current/`` at the working
   path and the clone's ``commit/`` at ``<working path>-commit``. The base
   version's ``base.bundle`` and ``base.json`` are placed there with
@@ -24,7 +22,9 @@ clone of the folder version's snapshot behind the VM's writable slot drive:
   destroys it with the run dataset (T3): a VM is never stopped here.
 * **dirty**: the guest's ``slot.dirty`` (release's uncommitted check).
 * **take**: ``files.get`` of the guest's ``candidate.delta`` into a host file,
-  no size cap (decision 10); the guest's file is read, never parsed here.
+  bounded by the clone's size (no honest candidate is larger; not a quota,
+  decision 10); the guest's file is read, never parsed here. Every stream
+  record waits at most STREAM_RECORD_TIMEOUT_S.
 """
 
 from __future__ import annotations
@@ -50,6 +50,10 @@ BASE_PROPERTY = "autonomy:base"
 GUEST_COMMIT_ROOT = "/run/folder-w/commit"
 #: Raw bytes per files.put record (runtime_api's PUT_CHUNK).
 PUT_CHUNK = 48 * 1024
+#: How long a files.get/files.put stream waits for each record or write
+#: before it is refused guest-timeout (guest_link's OP_TIMEOUT_S): a silent
+#: guest does not hold a worker thread (graph://11b8d0f1-4b0 §11 P1).
+STREAM_RECORD_TIMEOUT_S = 10.0
 
 
 def headroom(folder_bytes: int) -> int:
@@ -107,10 +111,17 @@ class FirecrackerWriterCopies:
         value = self.life.run(["zfs", "get", "-H", "-o", "value", BASE_PROPERTY, clone]).stdout.strip()
         return True, (None if value in ("", "-", "none") else value)
 
-    def set_base(self, org: str, folder_id: str, session: str, manifest: str) -> None:
-        """The copy's base moved (a processed commit, §8.4 C7)."""
+    def set_base(self, org: str, folder_id: str, session: str, manifest: str | None) -> None:
+        """The copy's base moved (a processed commit, §8.4 C7), or moved back
+        (that commit abandoned)."""
         clone = self.clone_name(self._vm(session)["vmid"], folder_id)
-        self.life.run(["zfs", "set", f"{BASE_PROPERTY}={manifest}", clone])
+        self.life.run(["zfs", "set", f"{BASE_PROPERTY}={manifest or '-'}", clone])
+
+    def volsize(self, org: str, folder_id: str, session: str) -> int:
+        """The writer's clone's size: no candidate built from it is larger."""
+        clone = self.clone_name(self._vm(session)["vmid"], folder_id)
+        return int(self.life.run(["zfs", "get", "-H", "-p", "-o", "value", "volsize",
+                                  clone]).stdout.strip())
 
     # ---- the copy's lifecycle ------------------------------------------------
     def create(self, org: str, folder_id: str, session: str, snapshot: str, base: str | None,
@@ -121,37 +132,20 @@ class FirecrackerWriterCopies:
         rec = self._vm(session)
         f = self._folder(rec, org, folder_id)
         clone = self.clone_name(rec["vmid"], folder_id)
-        node = f"/w-{folder_id}"
         if not self._exists(clone):
             origin = self.volumes.dataset(org, folder_id)
             volsize = int(self.life.run(["zfs", "get", "-H", "-p", "-o", "value", "volsize",
                                          origin]).stdout.strip()) + headroom(folder_bytes)
             self.life.run(["zfs", "clone", "-o", f"volsize={volsize}",
                            "-o", f"{BASE_PROPERTY}={base or '-'}", snapshot, clone])
-            self._patch(rec, node, clone)
-        elif not self._backed(rec, node, clone):
-            # An earlier create made the clone and its PATCH failed: the slot
-            # is still the empty zvol. A slot already backed by the clone
-            # (which the guest may have mounted) is never PATCHed again.
-            self._patch(rec, node, clone)
+            self.life.fc.patch_drive(rec["vmid"], "slot", f"/w-{folder_id}", dataset=clone,
+                                     uid=rec["uid"])
         self._request(session, "slot.mount", {
             # The guest agent mounts the device path as given (fc-guest-agent
             # _device): the slot is the drive after the folders' (vmlife).
             "device": "/dev/" + vmlife.guest_device(3 + len(rec.get("folders", []))),
             "path": f["working_path"], "commit_dir": commit_path(f["working_path"])})
         return f["working_path"]
-
-    def _patch(self, rec: dict, node: str, dataset: str) -> None:
-        try:
-            self.life.fc.patch_drive(rec["vmid"], "slot", node, dataset=dataset, uid=rec["uid"])
-        except vmlife.HostError as exc:
-            raise WriterCopyError(f"slot: {exc}") from None
-
-    def _backed(self, rec: dict, node: str, dataset: str) -> bool:
-        try:
-            return self.life.fc.drive_backed_by(rec["vmid"], "slot", node, dataset)
-        except vmlife.HostError as exc:
-            raise WriterCopyError(f"slot: {exc}") from None
 
     def freeze(self, org: str, folder_id: str, session: str) -> None:
         self._request(session, "slot.remount", {"mode": "ro"})
@@ -177,7 +171,8 @@ class FirecrackerWriterCopies:
         except GuestRefused as exc:
             if exc.code != "slot-not-mounted":
                 return False
-        self._patch(rec, "/slot", rec["disks"]["slot"])
+        self.life.fc.patch_drive(rec["vmid"], "slot", "/slot", dataset=rec["disks"]["slot"],
+                                 uid=rec["uid"])
         self.life.run(vmlife.HOST + ["udevadm", "settle"])
         self.life.run(["zfs", "destroy", clone])
         return True
@@ -198,29 +193,47 @@ class FirecrackerWriterCopies:
         self._put(session, candidate_mod.BASE_NAME, io.BytesIO(body), len(body))
 
     def take(self, org: str, folder_id: str, session: str, dest: Path) -> Path:
-        """The guest's candidate into host-owned *dest*, no size cap."""
-        from tools.fleet.hostsvc.guest_link import GuestRefused
+        """The guest's candidate into host-owned *dest*. Refused once it is
+        larger than the writer's clone it was built from (no honest candidate
+        is: this bounds a hostile guest, it is not a quota; decision 10), or
+        when the guest leaves a record unanswered for STREAM_RECORD_TIMEOUT_S."""
+        from tools.fleet.hostsvc.guest_link import GUEST_TIMEOUT, GuestRefused
 
+        limit = self.volsize(org, folder_id, session)
         path = f"{GUEST_COMMIT_ROOT}/{candidate_mod.CANDIDATE_NAME}"
         try:
-            stream = self.guests.stream(session, "files.get", {"path": path})
+            stream = self.guests.stream(session, "files.get", {"path": path},
+                                        timeout=STREAM_RECORD_TIMEOUT_S)
         except GuestRefused as exc:
             if exc.code == "not-found":
                 raise candidate_mod.CandidateRefused("no_candidate",
                                                      "no candidate was handed over") from None
-            raise candidate_mod.CandidateRefused("bad_candidate",
-                                                 f"the candidate cannot be read: {exc}") from None
+            raise candidate_mod.CandidateRefused(
+                "guest_timeout" if exc.code == GUEST_TIMEOUT else "bad_candidate",
+                f"the candidate cannot be read: {exc}") from None
         dest.parent.mkdir(parents=True, exist_ok=True)
+        too_large = candidate_mod.CandidateRefused(
+            "candidate_too_large", f"the candidate is larger than its writer's copy ({limit} bytes)")
         try:
+            if (stream.result.get("size") or 0) > limit:
+                raise too_large
+            taken = 0
             with open(dest, "wb") as out:
                 while True:
-                    rec = stream.recv()
+                    try:
+                        rec = stream.recv(timeout=STREAM_RECORD_TIMEOUT_S)
+                    except GuestRefused as exc:
+                        raise candidate_mod.CandidateRefused("guest_timeout", str(exc)) from None
                     if rec is None:
                         raise candidate_mod.CandidateRefused(
                             "bad_candidate", "the candidate stream ended early")
                     if rec.get("end"):
                         break
-                    out.write(base64.b64decode(rec.get("data_b64") or ""))
+                    data = base64.b64decode(rec.get("data_b64") or "")
+                    taken += len(data)
+                    if taken > limit:
+                        raise too_large
+                    out.write(data)
         except BaseException:
             dest.unlink(missing_ok=True)
             raise
@@ -231,15 +244,20 @@ class FirecrackerWriterCopies:
     def _put(self, session: str, name: str, source, size: int) -> None:
         from tools.fleet.hostsvc.guest_link import GuestRefused
 
-        stream = self.guests.stream(session, "files.put", {
-            "path": f"{GUEST_COMMIT_ROOT}/{name}", "mode": 0o644, "size": size})
         try:
-            for chunk in iter(lambda: source.read(PUT_CHUNK), b""):
-                stream.send({"data_b64": base64.b64encode(chunk).decode("ascii")})
-            stream.send({"end": True})
-            done = stream.recv()
-        finally:
-            stream.close()
+            stream = self.guests.stream(session, "files.put", {
+                "path": f"{GUEST_COMMIT_ROOT}/{name}", "mode": 0o644, "size": size},
+                timeout=STREAM_RECORD_TIMEOUT_S)
+            try:
+                for chunk in iter(lambda: source.read(PUT_CHUNK), b""):
+                    stream.send({"data_b64": base64.b64encode(chunk).decode("ascii")},
+                                timeout=STREAM_RECORD_TIMEOUT_S)
+                stream.send({"end": True}, timeout=STREAM_RECORD_TIMEOUT_S)
+                done = stream.recv(timeout=STREAM_RECORD_TIMEOUT_S)
+            finally:
+                stream.close()
+        except GuestRefused as exc:
+            raise WriterCopyError(f"placing {name}: {exc}") from None
         if not done or not done.get("ok"):
             raise WriterCopyError(f"placing {name}: {(done or {}).get('refusal')} "
                                   f"{(done or {}).get('detail', '')}")

@@ -402,6 +402,77 @@ def test_a_lost_published_then_begin_keeps_the_adopted_delta(host):
     assert adopted.is_file()
 
 
+def test_a_commit_being_processed_refuses_a_second_process_and_a_begin(host, monkeypatch):
+    """A2/C: one process writes a commit's files; a retry or a begin waits."""
+    import threading
+
+    h = host
+    call(h, "grant", {"head": h["manifest"]})
+    call(h, "begin")
+    edit(h["copy"])
+    h["copy"].build()
+    prepared = call(h, "prepare", {})
+    entered, gate, real = threading.Event(), threading.Event(), cand.process
+
+    def slow(*a, **k):
+        entered.set()
+        gate.wait(10)
+        return real(*a, **k)
+
+    monkeypatch.setattr(cand, "process", slow)
+    folders = h["folders"]
+
+    async def go():
+        task = asyncio.create_task(folders.process(SESSION, ORG, FID, {"commit_id": prepared["commit_id"]}))
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+        codes = []
+        for verb, body in (("process", {"commit_id": prepared["commit_id"]}), ("begin", {})):
+            try:
+                await getattr(folders, verb)(SESSION, ORG, FID, body)
+            except folder_routes.FolderRefused as exc:
+                codes.append(exc.code)
+        gate.set()
+        return await task, codes
+
+    result, codes = asyncio.run(go())
+    assert codes == ["commit_in_progress", "commit_in_progress"]
+    assert result["delta_sha256"] == prepared["candidate_sha256"]   # the one process completed
+
+
+def test_a_process_that_fails_after_it_began_does_not_wedge_the_holding(host, monkeypatch):
+    h = host
+    call(h, "grant", {"head": h["manifest"]})
+    call(h, "begin")
+    edit(h["copy"])
+    h["copy"].build()
+    prepared = call(h, "prepare", {})
+
+    def broken(*a, **k):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(h["service"], "adopt_commit_delta", broken)
+    with pytest.raises(OSError):
+        call(h, "process", {"commit_id": prepared["commit_id"]})
+    assert h["folders"]._holdings[(SESSION, ORG, FID)].commit.state == "dropped"
+    assert list((h["fdir"].root / "commits").iterdir()) == []
+    call(h, "begin")                                          # a new commit can start
+
+
+def test_abandon_of_a_processed_commit_restores_the_copys_base(host):
+    """E1/C7: when the head row is not written, it is as if the commit never
+    happened: the base is again the one before process, and a new commit
+    can begin (the head row is still that base)."""
+    h = host
+    _g, prepared, processed = commit_through(h)
+    assert h["copy"].base_prop == processed["manifest_sha256"]
+    call(h, "abandon", {"commit_id": prepared["commit_id"]})
+    assert h["folders"]._holdings[(SESSION, ORG, FID)].base == h["manifest"]
+    assert h["copy"].base_prop == h["manifest"]
+    assert not h["fdir"].delta(h["manifest"], processed["manifest_sha256"]).exists()
+    call(h, "begin")                                          # not head_changed
+
+
 # ---- release ---------------------------------------------------------------------
 
 def test_release_refuses_a_dirty_copy_unless_the_discard_is_asked(host):
@@ -458,7 +529,7 @@ class ZfsHost:
             rc = 0 if argv[-1] in self.datasets else 1
         elif argv[:2] == ["zfs", "get"]:
             prop, ds = argv[-2], argv[-1]
-            out = str(3 * folder_writer.GIB) if prop == "volsize" else self.props.get((ds, prop), "-")
+            out = self.props.get((ds, prop), str(3 * folder_writer.GIB) if prop == "volsize" else "-")
         elif argv[:2] == ["zfs", "clone"]:
             self.datasets.add(argv[-1])
             for i, a in enumerate(argv):
@@ -476,25 +547,11 @@ class ZfsHost:
 
 
 class Jail:
-    """microvm.Host as the writer's copy uses it: Firecracker's slot backing
-    moves only on a PATCH that succeeds."""
-
     def __init__(self, log):
         self.log = log
-        self.backing = ("/slot", "data/fc/session/run/fcs-4/slot")
-        self.patch_failures = 0
-        self.asked: list = []
 
     def patch_drive(self, jail_id, drive_id, path_on_host, *, dataset, uid):
         self.log.append(("patch", jail_id, drive_id, path_on_host, dataset, uid))
-        if self.patch_failures:
-            self.patch_failures -= 1
-            raise vmlife.HostError("patch-drive-failed", "PATCH /drives/slot -> 400")
-        self.backing = (path_on_host, dataset)
-
-    def drive_backed_by(self, jail_id, drive_id, path_on_host, dataset):
-        self.asked.append((path_on_host, dataset))
-        return self.backing == (path_on_host, dataset)
 
 
 class Life:
@@ -516,11 +573,16 @@ class Stream:
         self.guest, self.op, self.body = guest, op, body
         self.sent: list[dict] = []
         self.out = list(guest.files_out.get(body["path"], []))
+        self.result = {"size": guest.declared.get(body["path"])}
 
-    def send(self, rec):
+    def send(self, rec, timeout=None):
+        self.guest.timeouts.append(timeout)
         self.sent.append(rec)
 
-    def recv(self):
+    def recv(self, timeout=None):
+        self.guest.timeouts.append(timeout)
+        if self.guest.silent:
+            raise GuestRefused("guest-timeout", f"no record from the guest in {timeout:.0f}s")
         if self.op == "files.put":
             data = b"".join(base64.b64decode(r.get("data_b64", "")) for r in self.sent)
             self.guest.files_in[self.body["path"]] = data
@@ -537,6 +599,9 @@ class Guest:
         self.refuse: dict[str, GuestRefused] = {}
         self.files_in: dict[str, bytes] = {}
         self.files_out: dict[str, list] = {}
+        self.declared: dict[str, int] = {}
+        self.timeouts: list = []
+        self.silent = False
 
     def request(self, session, op, body):
         self.log.append((op, body))
@@ -544,7 +609,8 @@ class Guest:
             raise self.refuse[op]
         return {"dirty": True} if op == "slot.dirty" else {}
 
-    def stream(self, session, op, body):
+    def stream(self, session, op, body, timeout=None):
+        self.timeouts.append(timeout)
         if op == "files.get" and body["path"] not in self.files_out:
             raise GuestRefused("not-found", body["path"])
         return Stream(self, op, body)
@@ -598,23 +664,6 @@ def test_create_of_an_existing_copy_only_mounts_it_again(fc):
     assert len([c for c in life.run.calls if c[:2] == ["zfs", "clone"]]) == 1
 
 
-def test_a_create_whose_patch_failed_is_patched_when_retried_and_never_again(fc):
-    w, life, _g, log = fc
-    clone = "data/fc/session/run/fcs-4/w-docs"
-    life.fc.patch_failures = 1
-    with pytest.raises(WriterCopyError):
-        w.create(ORG, FID, SESSION, "s@m1", "b" * 64, 0)
-    assert clone in life.run.datasets and life.fc.backing[0] == "/slot"
-    assert [e[0] for e in log] == ["patch"]                    # no slot.mount on the empty slot
-    log.clear()
-    w.create(ORG, FID, SESSION, None, "b" * 64, 0)            # the retry
-    assert life.fc.asked == [("/w-docs", clone)]
-    assert [e[0] for e in log] == ["patch", "slot.mount"] and life.fc.backing == ("/w-docs", clone)
-    log.clear()
-    w.create(ORG, FID, SESSION, None, "b" * 64, 0)            # backed already: mount only
-    assert [e[0] for e in log] == ["slot.mount"]
-
-
 def test_destroy_unmounts_then_swaps_back_then_destroys(fc):
     w, life, _g, log = fc
     w.create(ORG, FID, SESSION, "s@m1", "b" * 64, 0)
@@ -662,6 +711,7 @@ def test_place_base_puts_the_bundle_and_base_json_in_the_clones_commit_directory
 
 def test_take_writes_the_guests_candidate_to_a_host_file(fc, tmp_path):
     w, _l, guest, _log = fc
+    w.create(ORG, FID, SESSION, "s@m1", "b" * 64, 0)
     data = b"delta" * 100_000
     guest.files_out["/run/folder-w/commit/candidate.delta"] = [
         {"data_b64": base64.b64encode(data[:300_000]).decode()},
@@ -672,6 +722,7 @@ def test_take_writes_the_guests_candidate_to_a_host_file(fc, tmp_path):
 
 def test_take_with_no_candidate_or_a_cut_stream_is_refused_and_leaves_no_file(fc, tmp_path):
     w, _l, guest, _log = fc
+    w.create(ORG, FID, SESSION, "s@m1", "b" * 64, 0)
     with pytest.raises(cand.CandidateRefused) as e:
         w.take(ORG, FID, SESSION, tmp_path / "c")
     assert e.value.code == "no_candidate"
@@ -679,6 +730,42 @@ def test_take_with_no_candidate_or_a_cut_stream_is_refused_and_leaves_no_file(fc
     with pytest.raises(cand.CandidateRefused) as e:
         w.take(ORG, FID, SESSION, tmp_path / "c")
     assert e.value.code == "bad_candidate" and not (tmp_path / "c").exists()
+
+
+CANDIDATE = "/run/folder-w/commit/candidate.delta"
+
+
+def test_a_candidate_larger_than_its_writers_clone_is_refused(fc, tmp_path):
+    """A1 (graph://11b8d0f1-4b0 §11 P1, T2): bounded by the clone's volsize."""
+    w, life, guest, _log = fc
+    w.create(ORG, FID, SESSION, "s@m1", "b" * 64, 0)
+    life.run.props[("data/fc/session/run/fcs-4/w-docs", "volsize")] = "1000"
+    guest.files_out[CANDIDATE] = [{"data_b64": base64.b64encode(b"x" * 600).decode()}] * 2 + [{"end": True}]
+    with pytest.raises(cand.CandidateRefused) as e:          # streamed past the size
+        w.take(ORG, FID, SESSION, tmp_path / "c")
+    assert e.value.code == "candidate_too_large" and not (tmp_path / "c").exists()
+    guest.declared[CANDIDATE] = 1001                          # declared past it: nothing read
+    guest.files_out[CANDIDATE] = []
+    with pytest.raises(cand.CandidateRefused) as e:
+        w.take(ORG, FID, SESSION, tmp_path / "c")
+    assert e.value.code == "candidate_too_large" and not (tmp_path / "c").exists()
+    guest.declared[CANDIDATE] = 1000                          # exactly the clone's size is taken
+    guest.files_out[CANDIDATE] = [{"data_b64": base64.b64encode(b"y" * 1000).decode()}, {"end": True}]
+    assert w.take(ORG, FID, SESSION, tmp_path / "c").read_bytes() == b"y" * 1000
+
+
+def test_a_silent_guest_is_refused_guest_timeout_not_waited_on(fc, tmp_path):
+    """F1 (graph://11b8d0f1-4b0 §11 P1): every stream record has a deadline."""
+    w, _l, guest, _log = fc
+    w.create(ORG, FID, SESSION, "s@m1", "b" * 64, 0)
+    guest.files_out[CANDIDATE] = [{"end": True}]
+    guest.silent = True
+    with pytest.raises(cand.CandidateRefused) as e:
+        w.take(ORG, FID, SESSION, tmp_path / "c")
+    assert e.value.code == "guest_timeout" and not (tmp_path / "c").exists()
+    with pytest.raises(WriterCopyError, match="guest-timeout"):
+        w.place_base(ORG, FID, SESSION, None, None, 0)
+    assert set(guest.timeouts) == {folder_writer.STREAM_RECORD_TIMEOUT_S}
 
 
 def test_a_session_whose_vm_does_not_mount_the_folder_has_no_copy(fc):
@@ -768,3 +855,38 @@ def test_another_organizations_folder_or_another_dashboard_is_refused(started, h
     status, body = _dispatch(app, "GET", f"/api/session/{tsa.SESSION}/folder/{ORG}/{FID}/grant")
     assert (status, body["error"]) == (404, "no_such_verb")
     assert host["copy"].calls == []
+
+
+# ---- guest_link.Stream's deadline (F1) ---------------------------------------------
+
+def test_a_stream_with_a_timeout_refuses_a_silent_guest():
+    import socket
+    import threading
+
+    from tools.fleet.hostsvc import guest_link
+
+    host_end, guest_end = socket.socketpair()
+    try:
+        with pytest.raises(GuestRefused) as e:                 # no first reply
+            guest_link.Stream(host_end, "files.get", {"path": "/x"}, timeout=0.2)
+        assert e.value.code == guest_link.GUEST_TIMEOUT
+    finally:
+        guest_end.close()
+    host_end, guest_end = socket.socketpair()
+
+    def answer_then_go_quiet():
+        guest_link.read(guest_end)
+        guest_end.sendall(guest_link.encode({"ok": True, "end": False, "result": {"size": 3}}))
+
+    t = threading.Thread(target=answer_then_go_quiet)
+    t.start()
+    try:
+        stream = guest_link.Stream(host_end, "files.get", {"path": "/x"}, timeout=2)
+        t.join()
+        assert stream.result == {"size": 3}
+        with pytest.raises(GuestRefused) as e:                 # no record after it
+            stream.recv(timeout=0.2)
+        assert e.value.code == guest_link.GUEST_TIMEOUT
+        stream.close()
+    finally:
+        guest_end.close()

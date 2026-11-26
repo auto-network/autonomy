@@ -260,15 +260,23 @@ class Control:
 
 
 class Stream:
-    """One port-5001 stream: its first reply, then records until it ends."""
+    """One port-5001 stream: its first reply, then records until it ends.
+    With *timeout*, the first reply and each later :meth:`recv` and
+    :meth:`send` given one wait at most that long, else GuestRefused
+    ``guest-timeout`` (a silent guest holds no caller); without it they wait
+    as long as the guest takes."""
 
-    def __init__(self, sock: socket.socket, op: str, body: dict):
+    def __init__(self, sock: socket.socket, op: str, body: dict, timeout: float | None = None):
         self.sock = sock
         self.lock = threading.Lock()
         rid = uuid.uuid4().hex
         try:
+            sock.settimeout(timeout)
             sock.sendall(encode({"v": 1, "id": rid, "op": op, "body": body}))
             first = read(sock)
+        except socket.timeout:
+            sock.close()
+            raise GuestRefused(GUEST_TIMEOUT, f"{op} not answered in {timeout:.0f}s") from None
         except OSError as exc:
             sock.close()
             raise GuestRefused(GUEST_UNREACHABLE, f"{op}: {exc}") from None
@@ -281,13 +289,22 @@ class Stream:
                                str(first.get("detail") or ""))
         self.result = first.get("result") or {}
 
-    def send(self, rec: dict) -> None:
+    def send(self, rec: dict, timeout: float | None = None) -> None:
         with self.lock:
-            self.sock.sendall(encode(rec))
+            if timeout is not None:
+                self.sock.settimeout(timeout)
+            try:
+                self.sock.sendall(encode(rec))
+            except socket.timeout:
+                raise GuestRefused(GUEST_TIMEOUT, f"the guest took no data in {timeout:.0f}s") from None
 
-    def recv(self) -> dict | None:
+    def recv(self, timeout: float | None = None) -> dict | None:
+        if timeout is not None:
+            self.sock.settimeout(timeout)
         try:
             return read(self.sock)
+        except socket.timeout:
+            raise GuestRefused(GUEST_TIMEOUT, f"no record from the guest in {timeout:.0f}s") from None
         except OSError:
             return None
 
@@ -388,8 +405,8 @@ class GuestLinks:
                                f"{MISSED_HEARTBEATS} heartbeats")
         return self.control(session).request(op, body, timeout)
 
-    def stream(self, session: str, op: str, body: dict) -> Stream:
-        return Stream(self.connector.connect(session, STREAM_PORT), op, body)
+    def stream(self, session: str, op: str, body: dict, timeout: float | None = None) -> Stream:
+        return Stream(self.connector.connect(session, STREAM_PORT), op, body, timeout)
 
     def forget(self, session: str) -> None:
         with self.lock:

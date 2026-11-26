@@ -179,6 +179,8 @@ class HostFolders:
 
     async def begin(self, session: str, org: str, folder_id: str, body: dict) -> dict:
         holding = self._held(session, org, folder_id)
+        if holding.commit is not None and holding.commit.state == "processing":
+            raise FolderRefused("commit_in_progress", "a commit is being processed")
         self._check_base(holding, org, folder_id)
         self._drop(holding, org, folder_id)
         if not holding.frozen:
@@ -239,25 +241,31 @@ class HostFolders:
             raise FolderRefused("commit_in_progress", f"the commit is {commit.state}")
         service = self._service()
         fdir = self._fdir(org, folder_id)
+        # In flight from here (a repeated process, or a begin, is refused
+        # until it ends): one process writes the commit's files.
+        commit.state = "processing"
         try:
-            async with service.at_head(org, folder_id, timeout=REBUILD_HEAD_WAIT_S) as (_l, _h):
-                self._check_base(holding, org, folder_id)
-                staging = await asyncio.to_thread(candidate_mod.stage, fdir.current,
-                                                  fdir.root / "commit-staging")
-            result = await asyncio.to_thread(
-                candidate_mod.process, commit.candidate, staging, current=commit.base,
-                indexes=fdir.indexes(), out=commit.delta_path, expect=commit.info)
-        except candidate_mod.CandidateRefused as exc:
-            self._drop(holding, org, folder_id)
-            raise FolderRefused(exc.code, str(exc), 422) from None
-        except TimeoutError:
-            raise FolderRefused("head_not_reached", "this host is not at the head") from None
+            try:
+                async with service.at_head(org, folder_id, timeout=REBUILD_HEAD_WAIT_S) as (_l, _h):
+                    self._check_base(holding, org, folder_id)
+                    staging = await asyncio.to_thread(candidate_mod.stage, fdir.current,
+                                                      fdir.root / "commit-staging")
+                result = await asyncio.to_thread(
+                    candidate_mod.process, commit.candidate, staging, current=commit.base,
+                    indexes=fdir.indexes(), out=commit.delta_path, expect=commit.info)
+            except candidate_mod.CandidateRefused as exc:
+                raise FolderRefused(exc.code, str(exc), 422) from None
+            except TimeoutError:
+                raise FolderRefused("head_not_reached", "this host is not at the head") from None
+            finally:
+                commit.candidate.unlink(missing_ok=True)
+            await asyncio.to_thread(service.adopt_commit_delta, org, folder_id, commit.base,
+                                    commit.manifest, commit.delta_path)
+            commit.delta_path.unlink(missing_ok=True)
+            commit.state, commit.folder_bytes = "processed", result.folder_bytes
         finally:
-            commit.candidate.unlink(missing_ok=True)
-        await asyncio.to_thread(service.adopt_commit_delta, org, folder_id, commit.base,
-                                commit.manifest, commit.delta_path)
-        commit.delta_path.unlink(missing_ok=True)
-        commit.state, commit.folder_bytes = "processed", result.folder_bytes
+            if commit.state == "processing":       # it failed: nothing was adopted
+                self._drop(holding, org, folder_id)
         # The writer's base moves before the head row is written (C7), so
         # this host's own head arrival is not taken for another commit.
         holding.base = commit.manifest
@@ -283,6 +291,11 @@ class HostFolders:
         holding = self._holdings.get((session, org, folder_id))
         commit = holding.commit if holding is not None else None
         if commit is not None and commit.commit_id == body.get("commit_id"):
+            if commit.state == "processed":
+                # Its head row was not written: as if it never happened (C7),
+                # the copy's base is again the one it had before process.
+                holding.base = commit.base
+                await asyncio.to_thread(self.writers.set_base, org, folder_id, session, commit.base)
             self._drop(holding, org, folder_id, adopted=True)
         return {}
 
