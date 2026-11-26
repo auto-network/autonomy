@@ -164,10 +164,13 @@ class StartSequence:
 
     def _folder_mounts(self, session: str) -> list[dict]:
         """``[{device, path}]``: the read-only folder drives the VM was
-        started with (vmlife's drive list, one per declared folder, an image
-        or a placeholder), each at the path the dashboard's plan named."""
+        started with that carry the folder's image (vmlife's drive list, one
+        per declared folder), each at the path the dashboard's plan named."""
         vm = next((v for v in self.service.life.status() if v["session"] == session), {})
-        return [{"device": f["device"], "path": f["path"]} for f in vm.get("folders", [])]
+        # A placeholder (no image held yet) stays attached and unmounted
+        # (§8.2): an empty zvol is not a squashfs.
+        return [{"device": f["device"], "path": f["path"]}
+                for f in vm.get("folders", []) if f["image"]]
 
     def _once(self, session: str, op: str, already: str, body: dict) -> None:
         """*op*, where the guest's *already* refusal means it is done."""

@@ -1690,7 +1690,8 @@ def test_the_folders_are_mounted_before_the_bundle_is_applied_once_per_boot(tmp_
     drives (vmlife's list, each at the path the create's plan named) are
     mounted before bundle.apply, so a repository cloned from a mirror share
     finds it, and before the harness; a reconnect to the same boot does not
-    mount them again. A VM with no folders mounts nothing."""
+    mount them again. A placeholder drive (no image held yet) is not
+    mounted; a VM with no folders mounts nothing."""
     from types import SimpleNamespace
 
     from tools.fleet.hostsvc import start_sequence
@@ -1742,11 +1743,16 @@ def test_the_folders_are_mounted_before_the_bundle_is_applied_once_per_boot(tmp_
     seq.run(SESSION, "boot-1")
     names = [op for op, _ in ops]
     assert names[:3] == ["folders.mount", "files.put", "bundle.apply"], names
-    assert ops[0][1] == {"folders": [{"device": "/dev/vdd", "path": "/workspace/docs"},
-                                     {"device": "/dev/vde", "path": "/workspace/mirror"}]}
+    # vde is a placeholder (the host held no image yet): attached, not mounted.
+    assert ops[0][1] == {"folders": [{"device": "/dev/vdd", "path": "/workspace/docs"}]}
     assert names.index("folders.mount") < names.index("harness.start")
     ops.clear()
     records[SESSION].pop("started_boot_id")
     seq.run(SESSION, "boot-1")                     # the same boot again
     assert "folders.mount" not in [op for op, _ in ops]
     assert seq._folder_mounts("other") == []
+    drives[0]["image"] = False                     # only placeholders: nothing to mount
+    ops.clear()
+    records[SESSION] = {"bundle": str(bundle), "bundle_sha256": sha}
+    seq.run(SESSION, "boot-2")
+    assert "folders.mount" not in [op for op, _ in ops] and "bundle.apply" in [op for op, _ in ops]
