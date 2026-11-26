@@ -66,9 +66,11 @@ def host(monkeypatch):
     monkeypatch.setattr(session_launcher, "choose_launch_signins",
                         lambda harness, account=None, account_org=None: (None, [], {}))
     monkeypatch.setattr(session_launcher, "secret_file_refusals", lambda caps, where: [])
-    monkeypatch.setattr(microvm_launch, "_where", lambda pub: {
-        "machine": "SJC-3", "machine_pub": pub, "home_machine": "Home",
-        "home_machine_pub": HOME_PUB, "launched_by": "local", "remote": True})
+    monkeypatch.setattr(microvm_launch, "_where", lambda pub, org=None: {
+        "machine": "Home", "machine_pub": HOME_PUB, "home_machine": "Home",
+        "home_machine_pub": HOME_PUB, "launched_by": "local", "remote": False,
+        "placement": "a Firecracker microVM on the host SJC-3"})
+    monkeypatch.setattr(microvm_launch, "host_name", lambda pub, org=None: "SJC-3")
     built = []
 
     def build_bundle(proj_, launch, choice, where):
