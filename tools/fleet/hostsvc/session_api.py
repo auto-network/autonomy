@@ -453,23 +453,26 @@ class SessionService:
         # on its kept disk.
         live = existing is not None and not existing.get("stopped")
         resumes = None
-        if refusal is None and grant.get("resume_of") is not None and existing is not None:
-            # The prior record is the caller's own, checked as every request
-            # to an existing session is (authorize: its stored grant, its
-            # creator's machine, persona and organization; §6.5).
-            _record, refused = self.authorize(name, caller)
-            if refused is not None:
-                refusal = refused.status_code, json.loads(refused.body)
+        not_resumable = 409, {"refusal": NOT_RESUMABLE,
+                              "error": f"{name} has no stopped session here under that grant "
+                                       "and disk to resume"}
         if refusal is None and grant.get("resume_of") is not None:
-            if existing is None or not existing.get("stopped") \
-                    or existing["grant"]["grant_id"] != grant["resume_of"] \
-                    or existing["grant"]["disk"]["session_disk_id"] \
+            # One snapshot of the prior record for every check and the
+            # rollback: the one authorize returns, having checked it is the
+            # caller's own as every request to an existing session is (its
+            # stored grant, its creator's machine, persona and organization;
+            # §6.5).
+            prior, refused = self.authorize(name, caller)
+            if refused is not None:
+                body = json.loads(refused.body)
+                refusal = not_resumable if body.get("refusal") == NO_SUCH_SESSION \
+                    else (refused.status_code, body)
+            elif not prior.get("stopped") or prior["grant"]["grant_id"] != grant["resume_of"] \
+                    or prior["grant"]["disk"]["session_disk_id"] \
                     != grant["disk"]["session_disk_id"]:
-                refusal = 409, {"refusal": NOT_RESUMABLE,
-                                "error": f"{name} has no stopped session here under that grant "
-                                         "and disk to resume"}
+                refusal = not_resumable
             else:
-                resumes = existing
+                resumes = prior
         if refusal is None and live and existing["grant"]["grant_id"] != grant["grant_id"]:
             refusal = 409, {"refusal": "session-exists",
                             "error": f"{name} runs here under another grant"}
@@ -494,11 +497,17 @@ class SessionService:
             # reconcile during the upload finds it (I9). The token lets only
             # this create abandon it.
             launch["allocation"] = secrets.token_hex(8)
-            self.save_session(name, {"grant": grant, "caller": caller.machine_pub,
-                                     "phase": "allocated", "allocation": launch["allocation"],
-                                     "created_at": self.clock(),
-                                     # A resume that does not start puts this back.
-                                     **({"resumes": resumes} if resumes else {})})
+            with self._lock:
+                # A resume allocates only over the very record it checked:
+                # one that changed meanwhile (another resume) is refused.
+                if resumes is not None and self.session(name) != resumes:
+                    self._remember(grant["grant_id"], operation_id, *not_resumable)
+                    return not_resumable
+                self.save_session(name, {"grant": grant, "caller": caller.machine_pub,
+                                         "phase": "allocated", "allocation": launch["allocation"],
+                                         "created_at": self.clock(),
+                                         # A resume that does not start puts this back.
+                                         **({"resumes": resumes} if resumes else {})})
         with self._lock:
             self._inflight[key] = _Upload(name)
         return None
