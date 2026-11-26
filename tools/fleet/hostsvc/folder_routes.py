@@ -303,8 +303,6 @@ class HostFolders:
 
     async def release(self, session: str, org: str, folder_id: str, body: dict) -> dict:
         holding = self._holdings.get((session, org, folder_id))
-        if holding is not None and holding.commit is not None and holding.commit.state == "processing":
-            raise FolderRefused("commit_in_progress", "a commit is being processed; ask again")
         exists, _base = await asyncio.to_thread(self.writers.base, org, folder_id, session)
         if exists and not body.get("discard_uncommitted") \
                 and await asyncio.to_thread(self.writers.dirty, org, folder_id, session):
@@ -315,6 +313,10 @@ class HostFolders:
         return {}
 
     async def _release(self, holding: Holding | None, session: str, org: str, folder_id: str) -> None:
+        # Checked here, with no await before the drop: a process may have
+        # begun while release awaited the copy's state.
+        if holding is not None and holding.commit is not None and holding.commit.state == "processing":
+            raise FolderRefused("commit_in_progress", "a commit is being processed; ask again")
         if holding is not None:
             self._drop(holding, org, folder_id)
             if holding.thaw_task is not None:

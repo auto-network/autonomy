@@ -445,6 +445,57 @@ def test_a_commit_being_processed_refuses_a_second_process_and_a_begin(host, mon
     assert h["copy"].guest.exists() and "destroy" not in h["copy"].calls
 
 
+def test_a_release_waiting_on_the_copy_is_refused_when_a_process_began_meanwhile(host, monkeypatch):
+    """A2/C, the reverse ordering: release awaits the copy's state, a process
+    begins in the meantime, release resumes and is refused."""
+    import threading
+
+    h = host
+    call(h, "grant", {"head": h["manifest"]})
+    call(h, "begin")
+    edit(h["copy"])
+    h["copy"].build()
+    prepared = call(h, "prepare", {})
+    in_base, base_gate = threading.Event(), threading.Event()
+    in_process, process_gate = threading.Event(), threading.Event()
+    real_base, real_process = h["copy"].base, cand.process
+
+    def slow_base(*a):
+        in_base.set()
+        base_gate.wait(10)
+        return real_base(*a)
+
+    def slow_process(*a, **k):
+        in_process.set()
+        process_gate.wait(10)
+        return real_process(*a, **k)
+
+    monkeypatch.setattr(h["copy"], "base", slow_base)
+    monkeypatch.setattr(cand, "process", slow_process)
+    folders = h["folders"]
+
+    async def until(event):
+        while not event.is_set():
+            await asyncio.sleep(0.01)
+
+    async def go():
+        release = asyncio.create_task(folders.release(SESSION, ORG, FID, {"discard_uncommitted": True}))
+        await until(in_base)
+        process = asyncio.create_task(folders.process(SESSION, ORG, FID,
+                                                      {"commit_id": prepared["commit_id"]}))
+        await until(in_process)
+        base_gate.set()
+        with pytest.raises(folder_routes.FolderRefused) as e:
+            await release
+        process_gate.set()
+        return e.value.code, await process
+
+    code, result = asyncio.run(go())
+    assert code == "commit_in_progress"
+    assert h["fdir"].delta(h["manifest"], result["manifest_sha256"]).is_file()
+    assert h["copy"].guest.exists() and "destroy" not in h["copy"].calls
+
+
 def test_a_process_that_fails_after_it_began_does_not_wedge_the_holding(host, monkeypatch):
     h = host
     call(h, "grant", {"head": h["manifest"]})
