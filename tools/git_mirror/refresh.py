@@ -162,12 +162,23 @@ class Dashboard:
         folder_cmd._request("/api/jobs/note", {"note": text})
 
 
+def _give_up(dash, folder: str, failure: BaseException | None) -> None:
+    """Discard what the job left uncommitted and give up the lease (the
+    release verb with discard_uncommitted), so the next mirror and the next
+    run can take it. A release that fails fails the refresh."""
+    try:
+        dash.release(folder, discard=True)
+    except folder_cmd.FolderCommandError as exc:
+        if failure is None:
+            raise RuntimeError(f"{folder}: the lease was not released: {exc}") from None
+        raise RuntimeError(f"{failure}; and the lease was not released: {exc}") from failure
+
+
 def refresh(folder: str, repo: str, checkout: str, dash, clock=time.monotonic) -> str:
     """One mirror: refresh the managed clone, lease, fetch, commit, record."""
     started = clock()
     dash.fetch_origin(repo)
     lease = dash.acquire(folder)
-    landed = False
     try:
         if lease.get("state") != "held" or not lease.get("working_path"):
             raise RuntimeError(f"{folder}: no lease ({lease.get('state')}: {lease.get('reason')})")
@@ -181,16 +192,13 @@ def refresh(folder: str, repo: str, checkout: str, dash, clock=time.monotonic) -
         if committed.get("state") not in ("committed", "no_changes"):
             raise RuntimeError(f"{folder}: commit {committed.get('state')}: "
                                f"{committed.get('reason')}")
-        landed = True
-    finally:
-        # The lease is given up on every path, so the next mirror (and the
-        # next run) can take it: an unchanged mirror's prepare keeps it, and
-        # a failure's half-fetched copy is discarded (the next run fetches
-        # again).
-        try:
-            dash.release(folder, discard=not landed)
-        except folder_cmd.FolderCommandError:
-            pass
+    except BaseException as exc:
+        _give_up(dash, folder, exc)
+        raise
+    if committed.get("state") != "committed":
+        # An unchanged mirror: prepare keeps the lease (a committed version
+        # released it with the commit).
+        _give_up(dash, folder, None)
     note = (f"git-mirror {repo} ({base}) -> {folder}: fetch {fetched - fetch_started:.1f}s, "
             f"commit {int(committed.get('commit_bytes') or 0)} bytes in {done - fetched:.1f}s, "
             f"{committed.get('state')}"

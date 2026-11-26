@@ -197,20 +197,58 @@ def test_the_note_route_appends_only_a_jobs_own_note(monkeypatch):
     assert len(appended) == 1
 
 
-@pytest.mark.parametrize("dash_kw, raises, discard", [
-    ({}, None, False),                                   # committed
-    ({"state": "no_changes"}, None, False),              # an unchanged mirror keeps the lease
-    ({"state": "dropped"}, "commit dropped", True),      # a commit that does not land
-    ({"lease_state": "syncing"}, "no lease", True),      # no lease
+@pytest.mark.parametrize("dash_kw, raises, releases", [
+    ({}, None, []),                                       # committed: released with the commit
+    ({"state": "no_changes"}, None, [("enterprise-git", True)]),   # unchanged: discard, release
+    ({"state": "dropped"}, "commit dropped", [("enterprise-git", True)]),
+    ({"lease_state": "syncing"}, "no lease", [("enterprise-git", True)]),
 ])
-def test_the_lease_is_released_on_every_path(repos, dash_kw, raises, discard):
+def test_the_lease_is_given_up_on_every_path(repos, dash_kw, raises, releases):
     dash = FakeDashboard(repos.work, **dash_kw)
     if raises:
         with pytest.raises(RuntimeError, match=raises):
             refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), dash)
     else:
         refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), dash)
-    assert dash.releases == [("enterprise-git", discard)]
+    assert dash.releases == releases
+
+
+def test_a_refused_release_fails_the_refresh_with_no_success_note(repos):
+    """The release endpoint can refuse (409 uncommitted_changes); the
+    refresh then fails, and main records the failure, never success."""
+    from tools.graph.folder_cmd import FolderCommandError
+
+    dash = FakeDashboard(repos.work, state="no_changes")
+
+    def refuse(folder, discard):
+        dash.releases.append((folder, discard))
+        raise FolderCommandError("uncommitted changes", {"error": "uncommitted_changes"})
+
+    dash.release = refuse
+    with pytest.raises(RuntimeError, match="the lease was not released: uncommitted changes"):
+        refresh.refresh("enterprise-git", "enterprise", str(repos.checkout), dash)
+    assert dash.releases == [("enterprise-git", True)] and dash.notes == []
+
+
+def test_main_writes_the_failure_note_when_the_release_is_refused(repos, monkeypatch):
+    from tools.graph.folder_cmd import FolderCommandError
+
+    notes = []
+    monkeypatch.setattr(refresh, "mirror_mounts", lambda ws: [("enterprise-git", "enterprise")])
+    monkeypatch.setattr(refresh, "workspace_checkouts",
+                        lambda ws: {"enterprise": str(repos.checkout)})
+    fake = FakeDashboard(repos.work, state="no_changes")
+    for verb in ("fetch_origin", "acquire", "commit"):
+        monkeypatch.setattr(refresh.Dashboard, verb,
+                            lambda self, *a, _v=verb: getattr(fake, _v)(*a))
+
+    def refuse(self, folder, discard):
+        raise FolderCommandError("uncommitted changes")
+
+    monkeypatch.setattr(refresh.Dashboard, "release", refuse)
+    monkeypatch.setattr(refresh.Dashboard, "note", lambda self, text: notes.append(text))
+    assert refresh.main(["--workspace", "ws"]) == 1
+    assert len(notes) == 1 and "failed" in notes[0] and "not released" in notes[0]
 
 
 def test_a_failed_fetch_releases_the_lease_too(repos, monkeypatch):
