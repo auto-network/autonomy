@@ -248,3 +248,28 @@ async def test_an_unreadable_placement_is_refused_not_run_here(vm, test_app, mon
         test_app, "POST", f"/api/session/{VM}/interrupt", body={})
     assert status == 503 and json.loads(out)["refusal"] == "placement-unknown"
     assert vm.calls == []
+
+
+@sync
+async def test_a_vm_sessions_merge_runs_here_through_its_host(vm, test_app, monkeypatch):
+    """auto-smc8m: the merge of a VM session is this dashboard's (the guest's
+    commits imported into the managed clone, then the existing merge), not a
+    forward of /merge to the host, which serves none."""
+    from tools.dashboard import microvm_worktrees, server
+
+    merged = []
+
+    async def merge(session, repo, host):
+        merged.append((session, repo, host))
+        return {"commit": "c" * 40, "message": "m"}
+
+    async def delivered(**kw):
+        return None
+
+    monkeypatch.setattr(microvm_worktrees, "merge", merge)
+    monkeypatch.setattr(server, "_deliver_merge_notification_and_timeline", delivered)
+    status, _headers, out = await remote_loopback.http(
+        test_app, "POST", f"/api/worktrees/{VM}/autonomy/merge", body={})
+    assert status == 200, out[:300]
+    assert json.loads(out) == {"ok": True, "commit": "c" * 40, "message": "m"}
+    assert merged == [(VM, "autonomy", HOST_PUB)] and vm.calls == []
