@@ -159,6 +159,36 @@ def test_a_volume_named_by_the_genesis_prefix_is_renamed_at_its_first_ensure(tmp
     assert not any(d.startswith(f"data/fc/folders/{g[:12]}/") for d in zfs.datasets)
 
 
+def test_a_failed_unmount_leaves_the_mounted_files_alone(tmp_path):
+    """auto-od8ch (security re-review): rmtree would cross a volume still
+    mounted under <root>/<genesis>, so a failed unmount skips it and says so."""
+    import subprocess
+    from types import SimpleNamespace
+
+    from tools.fleet.hostsvc.folder_volumes import FolderVolumes
+
+    zfs = _Zfs()
+    g = "0d8c" * 4 + "cd" * 24
+    volumes = FolderVolumes(tmp_path, run=zfs)
+    volumes.ensure(g, "docs", 0)
+    held = tmp_path / g / "docs" / "kept.txt"
+    held.parent.mkdir(parents=True, exist_ok=True)
+    held.write_text("on the mounted volume")
+
+    def run(cmd, check=True):
+        if cmd[0] == "mountpoint":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if cmd[0] == "umount":
+            raise subprocess.CalledProcessError(32, cmd, "", "target is busy")
+        return zfs(cmd, check=check)
+
+    volumes.run = run
+    failed = volumes.destroy_org(g)
+    assert ("umount", "docs") in [(k, t) for k, t, _ in failed]
+    assert ("rmtree", str(tmp_path / g), "skipped: a volume is still mounted") in failed
+    assert held.read_text() == "on the mounted volume"
+
+
 def test_every_destroy_step_is_tried_and_the_failed_ones_returned(tmp_path):
     """auto-od8ch (validator): a destroy that fails and a FolderDir root that
     cannot be removed are both reported; the other steps still run."""

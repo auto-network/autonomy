@@ -258,6 +258,10 @@ class FolderVolumes:
                     self.run(["zfs", "destroy", "-r", target])
             except Exception as exc:
                 failed.append((kind, target, str(exc)))
+        if any(kind == "umount" for kind, _, _ in failed):
+            # rmtree would cross a volume still mounted there
+            failed.append(("rmtree", str(self.root / genesis), "skipped: a volume is still mounted"))
+            return failed
         try:
             shutil.rmtree(self.root / genesis)
         except FileNotFoundError:
