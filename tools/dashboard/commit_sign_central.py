@@ -450,7 +450,7 @@ def _diff(session: str, repo: str, parent: str | None, tree: str) -> dict:
         return workspace_manager.bundled_tree_diff(
             _vm_managed_clone(session, repo), _vm_tree_bundle(host, session, repo, tree),
             repo, parent, tree, signed=lambda scratch, sha: _signed(scratch, sha, session),
-            max_patch=OUTPUT_MAX_BYTES)
+            max_patch=OUTPUT_MAX_BYTES, deadline_s=LOCATE_TREE_TIMEOUT_S)
     return workspace_manager.sign_request_diff(session, repo, parent, tree)
 
 

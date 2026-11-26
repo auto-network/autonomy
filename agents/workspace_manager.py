@@ -5210,13 +5210,14 @@ class DiffTooLarge(WorkspaceError):
     """A commit's patch over the bound a signature may cover: refused whole,
     never truncated (an approval covers the whole diff)."""
 
-    def __init__(self, size: int):
-        self.size = size
-        super().__init__(f"diff too large: {size} bytes")
+    def __init__(self, limit: int):
+        self.limit = limit
+        super().__init__(f"diff too large: more than {limit} bytes")
 
 
 def bundled_tree_diff(clone: Path, bundle: bytes | None, repo_name: str, parent_sha: str | None,
-                      tree_sha: str, *, signed=None, max_patch: int | None = None) -> dict:
+                      tree_sha: str, *, signed=None, max_patch: int | None = None,
+                      deadline_s: float | None = None) -> dict:
     """:func:`sign_request_diff` for a microVM session, from the objects
     themselves (auto-5xjcf): *bundle* (its guest's git.bundle with the
     commit's tree) is fetched into a scratch repository whose alternate is
@@ -5229,8 +5230,9 @@ def bundled_tree_diff(clone: Path, bundle: bytes | None, repo_name: str, parent_
     the scratch), or a commit *signed* accepts (``signed(scratch, parent)``:
     an earlier commit of the session, signed through the desk); anything
     else is refused, so a fabricated parent cannot carry content the
-    operator never saw. A patch over *max_patch* bytes raises
-    :class:`DiffTooLarge`."""
+    operator never saw. The patch is read in one pass, at most *max_patch*
+    bytes within *deadline_s* seconds: past either, git is killed there and
+    then, and :class:`DiffTooLarge` (or WorkspaceError) is raised."""
     import tempfile
 
     rc, common, err = _git_output(["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -5260,29 +5262,54 @@ def bundled_tree_diff(clone: Path, bundle: bytes | None, repo_name: str, parent_
             if not in_base and not (signed is not None and signed(scratch, parent_sha)):
                 raise WorkspaceError(f"parent {parent_sha} is neither at or behind {base} "
                                      f"of {repo_name} nor a signed commit")
+        patch = None
         if max_patch is not None:
-            size = _patch_size(scratch, parent_sha or _EMPTY_TREE, tree_sha)
-            if size > max_patch:
-                raise DiffTooLarge(size)
-        return _tree_diff(scratch, repo_name, parent_sha, tree_sha)
+            if _git_output(["cat-file", "-e", f"{tree_sha}^{{tree}}"], scratch)[0] != 0:
+                raise WorkspaceError(f"tree {tree_sha} is not in {repo_name}")
+            patch = _bounded_patch(scratch, parent_sha or _EMPTY_TREE, tree_sha,
+                                   max_patch, deadline_s)
+        return _tree_diff(scratch, repo_name, parent_sha, tree_sha, patch=patch)
 
 
-def _patch_size(repo: Path, base: str, tree: str) -> int:
-    """The byte length of the patch _tree_diff would show, counted as git
-    writes it and never held."""
+def _bounded_patch(repo: Path, base: str, tree: str, limit: int,
+                   deadline_s: float | None) -> str:
+    """git's patch of *base*..*tree*, read once: at most *limit* bytes and
+    within *deadline_s* seconds, git killed the moment either is passed
+    (:class:`DiffTooLarge`, or WorkspaceError for the deadline)."""
+    import selectors
+    import time
+
     proc = subprocess.Popen(["git", "diff-tree", "-p", "--find-renames", base, tree],
                             cwd=str(repo), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    size = 0
+    end = None if deadline_s is None else time.monotonic() + deadline_s
+    out = bytearray()
+    done = False
     try:
-        for chunk in iter(lambda: proc.stdout.read(1 << 20), b""):
-            size += len(chunk)
+        with selectors.DefaultSelector() as sel:
+            sel.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                wait = None if end is None else end - time.monotonic()
+                if wait is not None and wait <= 0:
+                    raise WorkspaceError(f"the diff of {tree} took longer than {deadline_s} s")
+                if not sel.select(wait):
+                    continue
+                chunk = os.read(proc.stdout.fileno(), 1 << 20)
+                if not chunk:
+                    break
+                out += chunk
+                if len(out) > limit:
+                    raise DiffTooLarge(limit)
+        done = proc.wait() == 0
     finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
         proc.stdout.close()
-        proc.wait()
-    return size
+    return out.decode("utf-8", "replace") if done else ""
 
 
-def _tree_diff(worktree: Path, repo_name: str, parent_sha: str | None, tree_sha: str) -> dict:
+def _tree_diff(worktree: Path, repo_name: str, parent_sha: str | None, tree_sha: str,
+               *, patch: str | None = None) -> dict:
     rc_tree, _, _ = _git_output(["cat-file", "-e", f"{tree_sha}^{{tree}}"], worktree)
     if rc_tree != 0:
         raise WorkspaceError(f"tree {tree_sha} is not in {repo_name}")
@@ -5311,6 +5338,9 @@ def _tree_diff(worktree: Path, repo_name: str, parent_sha: str | None, tree_sha:
                 add, dele = counts.get(path, (0, 0))
                 files.append({"status": parts[0], "path": path,
                               "additions": add, "deletions": dele})
+    if patch is not None:
+        # Already read, in its one bounded pass (bundled_tree_diff).
+        return {"files": files, "patch": patch}
     rc_p, patch, _ = _git_output(
         ["diff-tree", "-p", "--find-renames", base, tree_sha], worktree
     )

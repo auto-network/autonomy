@@ -688,12 +688,16 @@ def test_a_desk_signed_earlier_session_commit_is_accepted_as_parent(vm_signing, 
     assert [f["path"] for f in shown["files"]] == ["README"]
 
 
-def test_a_patch_over_the_bound_is_refused_whole_with_its_size(vm_signing):
+def test_a_patch_over_the_bound_is_cut_off_and_refused_whole(vm_signing, monkeypatch):
     """A compressible blob inflates far past the bundle's bound: here a
-    ~72 MB text file whose bundle is a few hundred KB. The patch itself is
-    bounded (OUTPUT_MAX_BYTES), refused (never truncated) with its size."""
+    ~72 MB text file (a ~108 MB patch) whose bundle is a few hundred KB. The
+    patch is read once and git is killed as soon as OUTPUT_MAX_BYTES is
+    passed, before it reaches the end; the diff is refused whole, never
+    truncated, 413 diff_too_large."""
+    import signal
     import subprocess
 
+    from agents import workspace_manager as wm
     from agents.workspace_manager import DiffTooLarge
     from tools.fleet.hostsvc.runtime_api import OUTPUT_MAX_BYTES
 
@@ -702,15 +706,23 @@ def test_a_patch_over_the_bound_is_refused_whole_with_its_size(vm_signing):
     _git(v.guest, "add", "big.txt")
     tree = _git(v.guest, "write-tree")
     _patch_fixture_tree(v, tree)
-    proc = subprocess.Popen(["git", "diff-tree", "-p", "--find-renames", v.parent, tree],
-                            cwd=v.guest, stdout=subprocess.PIPE)
-    size = sum(len(c) for c in iter(lambda: proc.stdout.read(1 << 20), b""))
-    proc.wait()
-    assert size > OUTPUT_MAX_BYTES and len(v.state["bundle"]()) < OUTPUT_MAX_BYTES // 64
-    with pytest.raises(DiffTooLarge, match=f"^diff too large: {size} bytes$"):
+    assert len(v.state["bundle"]()) < OUTPUT_MAX_BYTES // 64
+    started = []
+    real = subprocess.Popen
+
+    def popen(args, **kw):
+        proc = real(args, **kw)
+        if args[:2] == ["git", "diff-tree"]:
+            started.append(proc)
+        return proc
+
+    monkeypatch.setattr(wm.subprocess, "Popen", popen)
+    with pytest.raises(DiffTooLarge, match=f"^diff too large: more than {OUTPUT_MAX_BYTES} bytes$"):
         cs._diff("auto-vm-1", "enterprise", v.parent, tree)
+    assert len(started) == 1 and started[0].returncode == -signal.SIGKILL   # cut off, not EOF
     from tools.dashboard import attention_routes
-    refusal = attention_routes._commit_sign_refusal("diff_too_large", f"diff too large: {size} bytes")
+    refusal = attention_routes._commit_sign_refusal(
+        "diff_too_large", f"diff too large: more than {OUTPUT_MAX_BYTES} bytes")
     assert refusal.status_code == 413
-    assert json.loads(refusal.body) == {"error": "diff_too_large",
-                                        "reason": f"diff too large: {size} bytes"}
+    assert json.loads(refusal.body) == {
+        "error": "diff_too_large", "reason": f"diff too large: more than {OUTPUT_MAX_BYTES} bytes"}
