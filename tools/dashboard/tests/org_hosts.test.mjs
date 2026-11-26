@@ -12,6 +12,7 @@ const { JSDOM } = createRequire(import.meta.url)('jsdom');
 
 const MEMBERSHIP = readFileSync(new URL('../static/js/org-membership.js', import.meta.url), 'utf8');
 const HOSTS = readFileSync(new URL('../static/js/org-hosts.js', import.meta.url), 'utf8');
+const METER = readFileSync(new URL('../static/js/lib/meter.js', import.meta.url), 'utf8');
 const GENESIS = 'ab'.repeat(32);
 const SJC3_CLAIM = 'e3'.repeat(32);
 const SJC4_CLAIM = 'e4'.repeat(32);
@@ -53,6 +54,7 @@ async function setup(t, hostsReplies) {
     if (url === '/api/network/ledger/revoke') return reply(200, { ok: true, revoke_id: 'r1' });
     throw new Error('Unexpected request ' + method + ' ' + url);
   };
+  window.eval(METER);
   window.eval(MEMBERSHIP);
   window.eval(HOSTS);
   const screen = screens.hosts;

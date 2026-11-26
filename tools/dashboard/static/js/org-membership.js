@@ -863,11 +863,16 @@
   // ── ceremonies ──────────────────────────────────────────────────────
 
   Controller.prototype.openRoot = function (title, detail) {
+    return openRoot(title, detail);
+  };
+  // The personal root, opened by the operator for one signature (Membership
+  // and the Hosts screen's Remove, auto-vqd76).
+  function openRoot(title, detail) {
     if (hooks().openRoot) return Promise.resolve(hooks().openRoot({ title: title, detail: detail }));
     return import('/static/js/ceremony/open-root.js').then(function (module) {
       return module.openRoot({ title: title, detail: detail });
     });
-  };
+  }
   function zero(opened) {
     if (opened && opened.seed && opened.seed.fill) { opened.seed.fill(0); opened.seed = null; }
   }
@@ -1279,7 +1284,7 @@
       });
     });
   }
-  window.AutonomyOrgMembership = { signAndPostRevoke: signAndPostRevoke };
+  window.AutonomyOrgMembership = { signAndPostRevoke: signAndPostRevoke, openRoot: openRoot };
 
   // ── removing a member (auto-r2lpw.18; approved design 213d8a4c) ──────
   //

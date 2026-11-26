@@ -8,7 +8,7 @@ import asyncio
 
 import pytest
 
-from tools.dashboard import fleet_machines, tmux_route
+from tools.dashboard import fleet_machines
 
 SMALL = {"vcpu": 16, "mem_mib": 16384}
 LARGE = {"vcpu": 32, "mem_mib": 32768}
@@ -45,22 +45,18 @@ def test_a_host_reachable_but_refusing_is_not_serving_with_its_code(refusal):
 
 
 @pytest.mark.parametrize("refusal", ["destination-slot-absent", "reply-timeout"])
-def test_a_host_that_does_not_answer_is_offline_since_its_stream_was_lost(refusal):
+def test_a_host_that_does_not_answer_is_offline(refusal):
     reply = {"v": 1, "ok": False, "refusal": refusal}
-    assert fleet_machines.host_state(reply, 1795600000.0) == {
-        "state": "offline", "since": 1795600000.0, "check": None, "reason": None}
-    assert fleet_machines.host_state(reply)["since"] is None
+    assert fleet_machines.host_state(reply) == {
+        "state": "offline", "since": None, "check": None, "reason": None}
 
 
-def test_rows_are_the_labelled_hosts_asked_in_their_organization(monkeypatch):
+def test_rows_are_one_per_host_asked_in_their_organization(monkeypatch):
     hosts = [
         {"org": "boatlore", "persona_pub": "d3" * 32, "machine_pub": "c3" * 32,
          "machine_id": "a3" * 32, "invite_id": "i3", "claim_id": "e3" * 32},
         {"org": "boatlore", "persona_pub": "d4" * 32, "machine_pub": "c4" * 32,
          "machine_id": "a4" * 32, "invite_id": "i4", "claim_id": "e4" * 32},
-        # No invitation label: not listed, as the launch chooser lists hosts.
-        {"org": "boatlore", "persona_pub": "d5" * 32, "machine_pub": "c5" * 32,
-         "machine_id": "a5" * 32, "invite_id": "i5", "claim_id": "e5" * 32},
     ]
     asked = []
 
@@ -72,13 +68,11 @@ def test_rows_are_the_labelled_hosts_asked_in_their_organization(monkeypatch):
     monkeypatch.setattr(fleet_machines, "org_hosts", lambda orgs=None: hosts if orgs == ["boatlore"] else [])
     monkeypatch.setattr(fleet_machines, "host_labels", lambda org: {"i3": "SJC-3", "i4": "SJC-4"})
     monkeypatch.setattr(fleet_machines, "_ask", ask)
-    monkeypatch.setattr(tmux_route, "_host_unreachable_since",
-                        lambda pub: 1795600000.0 if pub == "c4" * 32 else None)
     rows = asyncio.run(fleet_machines.org_host_rows("boatlore"))
     assert rows == [
         {"label": "SJC-3", "claim_id": "e3" * 32, "state": "full", "since": None, "check": "cpu",
          "reason": None, "resources": RES, "vms": 4},
-        {"label": "SJC-4", "claim_id": "e4" * 32, "state": "offline", "since": 1795600000.0,
+        {"label": "SJC-4", "claim_id": "e4" * 32, "state": "offline", "since": None,
          "check": None, "reason": None, "resources": None, "vms": None},
     ]
     assert [(pub, target[0], target[1]) for pub, target in asked] == [
@@ -100,3 +94,19 @@ def test_a_host_names_its_own_claim_the_revoke_that_removes_it_targets(monkeypat
     assert fleet_machines.org_hosts(["boatlore"]) == [{
         "org": "boatlore", "persona_pub": "d3" * 32, "machine_pub": "c3" * 32,
         "machine_id": "a3" * 32, "invite_id": "i3", "claim_id": "e3" * 32}]
+
+
+def test_a_host_whose_invitation_label_cannot_be_read_is_an_error_not_a_hidden_card(monkeypatch):
+    """One card per host: a host the fold lists without an invitation label
+    (org_invite always labels one) is a defect surfaced, never left out."""
+    host = {"org": "boatlore", "persona_pub": "d5" * 32, "machine_pub": "c5" * 32,
+            "machine_id": "a5" * 32, "invite_id": "i5", "claim_id": "e5" * 32}
+
+    async def ask(pub, *, now=None, target=None):
+        return {"v": 1, "ok": False, "refusal": "destination-slot-absent"}
+
+    monkeypatch.setattr(fleet_machines, "org_hosts", lambda orgs=None: [host])
+    monkeypatch.setattr(fleet_machines, "host_labels", lambda org: {})
+    monkeypatch.setattr(fleet_machines, "_ask", ask)
+    with pytest.raises(KeyError):
+        asyncio.run(fleet_machines.org_host_rows("boatlore"))

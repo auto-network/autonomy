@@ -1940,8 +1940,7 @@
       },
 
       _gbText(gb) {
-        if (gb == null) return '?';
-        return gb >= 1000 ? (gb / 1024).toFixed(1) + ' TB' : (gb >= 100 ? Math.round(gb) : gb.toFixed(1)) + ' GB';
+        return window.MachineMeter.gbText(gb);
       },
 
       // One tile meter: the used fraction drives the fill and its severity
@@ -1960,9 +1959,8 @@
           used = t.disk_total_gb ? 1 - (t.disk_free_gb / t.disk_total_gb) : 0;
           text = this._gbText(t.disk_free_gb) + ' free';
         }
-        var pct = Math.max(0, Math.min(100, Math.round(used * 100)));
-        var tone = used >= 0.9 ? 'danger' : (used >= 0.7 ? 'warning' : 'accent');
-        return { pct: pct, tone: tone, text: text };
+        var f = window.MachineMeter.fill(used);
+        return { pct: f.pct, tone: f.tone, text: text };
       },
 
       machineCapacity(t) {

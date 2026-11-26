@@ -18,7 +18,7 @@
   function request(url) {
     return fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' })
       .then(function (res) {
-        return res.json().catch(function () { return {}; }).then(function (body) {
+        return res.json().then(function (body) {
           if (!res.ok) throw new Error(body.error || ('HTTP ' + res.status));
           return body;
         });
@@ -36,10 +36,7 @@
   };
   var CHECKS = { memory: 'memory', cpu: 'CPU', disk: 'disk' };
   var ICON = '<svg class="lmt-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1.2"></rect><rect x="2.5" y="9" width="11" height="4.5" rx="1.2"></rect><path d="M5 4.75h.01M5 11.25h.01"></path></svg>';
-  function gbText(gb) {
-    if (gb == null) return '?';
-    return gb >= 1000 ? (gb / 1024).toFixed(1) + ' TB' : (gb >= 100 ? Math.round(gb) : gb.toFixed(1)) + ' GB';
-  }
+  var gbText = window.MachineMeter.gbText;
   // *since*: epoch seconds (the host's event stream lost), as the API sends it.
   function clock(since) {
     var d = new Date(since * 1000);
@@ -75,9 +72,8 @@
       used = r.disk_total_gb ? 1 - (r.disk_free_gb / r.disk_total_gb) : 0;
       text = gbText(r.disk_free_gb) + ' free of ' + gbText(r.disk_total_gb);
     }
-    var pct = Math.max(0, Math.min(100, Math.round(used * 100)));
-    var tone = used >= 0.9 ? 'danger' : (used >= 0.7 ? 'warning' : 'accent');
-    return { pct: pct, tone: tone, text: text };
+    var f = window.MachineMeter.fill(used);
+    return { pct: f.pct, tone: f.tone, text: text };
   }
   var METERS = [{ k: 'cpu', label: 'CPU' }, { k: 'ram', label: 'Memory' }, { k: 'disk', label: 'Disk' }];
 
@@ -96,11 +92,11 @@
     return Promise.all([
       request('/api/orgs/' + slug + '/hosts'),
       request('/api/orgs/' + slug + '/membership'),
-      request('/api/orgs').catch(function () { return {}; }),
+      request('/api/orgs'),
     ]).then(function (loaded) {
       self.hosts = loaded[0].hosts;
       self.genesisId = loaded[1].genesis_id;
-      var row = ((loaded[2] || {}).orgs || []).find(function (o) { return o.org && o.org.slug === self.slug; });
+      var row = loaded[2].orgs.find(function (o) { return o.org && o.org.slug === self.slug; });
       var payload = (row && row.identity && row.identity.payload) || {};
       self.orgName = payload.name || self.slug;
       self.render();
@@ -117,29 +113,17 @@
     var self = this;
     var title = 'Remove ' + h.label + ' from ' + this.orgName;
     var opened = null;
-    var detail = 'Unlock your personal root to sign the removal.';
-    // Membership's ceremony seam (AutonomyMembershipTestHooks.openRoot), as
-    // the shared revoke reads its ledger modules from it.
-    var hooks = window.AutonomyMembershipTestHooks || {};
-    var unlock = hooks.openRoot
-      ? Promise.resolve(hooks.openRoot({ title: title, detail: detail }))
-      : import('/static/js/ceremony/open-root.js').then(function (module) {
-        return module.openRoot({ title: title, detail: detail });
-      });
-    return unlock.then(function (root) {
+    var membership = window.AutonomyOrgMembership;
+    return membership.openRoot(title, 'Unlock your personal root to sign the removal.').then(function (root) {
       opened = root;
       if (!opened) return null;
-      return window.AutonomyOrgMembership.signAndPostRevoke(
+      return membership.signAndPostRevoke(
         self.slug, self.genesisId, opened, { type: 'revoke', target_event: h.claim_id }
       ).then(function () {
         self.opened = null;
         self.confirming = null;
         return self.load();
       });
-    }).catch(function (error) {
-      if (typeof window.showToast === 'function') {
-        window.showToast(h.label + ' was not removed: ' + ((error && error.message) || error), 'error');
-      }
     }).finally(function () {
       if (opened && opened.seed && opened.seed.fill) opened.seed.fill(0);
     });

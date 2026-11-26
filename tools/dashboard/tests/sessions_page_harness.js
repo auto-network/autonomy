@@ -11,6 +11,8 @@ const SESSIONS_JS = path.join(REPO_ROOT, 'tools/dashboard/static/js/pages/sessio
 // Loaded before sessions.js, as base.html loads it: the page reads
 // window.Autonomy.lifecycle (machineTitle's unreachableText, the inline actions).
 const LIFECYCLE_JS = path.join(REPO_ROOT, 'tools/dashboard/static/js/lib/lifecycle.js');
+// Loaded before sessions.js too: the chooser's meters (MachineMeter).
+const METER_JS = path.join(REPO_ROOT, 'tools/dashboard/static/js/lib/meter.js');
 const SESSIONS_HTML = path.join(REPO_ROOT, 'tools/dashboard/templates/pages/sessions.html');
 
 function makeLocalStorage() {
@@ -60,6 +62,7 @@ function makeSessionsPage(overrides) {
   window.localStorage = localStorage;
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(LIFECYCLE_JS, 'utf8'), sandbox, { filename: LIFECYCLE_JS });
+  vm.runInContext(fs.readFileSync(METER_JS, 'utf8'), sandbox, { filename: METER_JS });
   vm.runInContext(fs.readFileSync(SESSIONS_JS, 'utf8'), sandbox, { filename: SESSIONS_JS });
   (listeners['alpine:init'] || []).forEach((callback) => callback());
   const page = components.sessionsPage();
