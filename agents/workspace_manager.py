@@ -934,6 +934,64 @@ def _enable_worktree_config(worktree: Path) -> None:
 COMMIT_SIGN_SHIM = os.environ.get("COMMIT_SIGN_SHIM", "/usr/local/bin/commit-sign-shim")
 
 
+def commit_repo_slug(url: str) -> str:
+    """The repository slug a commit policy is resolved for: the GitHub slug
+    when one can be derived, else the worktree basename (a container's
+    worktree setup and a VM session's launch bundle alike)."""
+    try:
+        from agents.capabilities.github.service import derive_repo_slug
+        return derive_repo_slug(url)
+    except Exception:
+        return _worktree_basename(url)
+
+
+def commit_policy_git_config(
+    *,
+    repo_slug: str,
+    org: str | None = None,
+    workspace_id: str | None = None,
+    shim_path: str = COMMIT_SIGN_SHIM,
+) -> tuple[list[tuple[str, str]], bool]:
+    """The git config the workspace's resolved commit policy prescribes for a
+    session's checkout of *repo_slug*: ``(entries, signing)``. The first entry
+    is always ``autonomy.provenance.trailer`` (read by the commit-msg hook: a
+    policy may forbid the Autonomy-Provenance trailer). When the policy
+    requires a GPG signature (*signing*), the rest route an ordinary ``git
+    commit`` through the signing shim (the operator reviews and signs in their
+    browser; the agent never sees a key): ``commit.gpgSign``, ``gpg.program``,
+    ``autonomy.sign.requireSignoff`` when it requires a sign-off, and the org
+    signing identity for GitHub "Verified". Raises what the resolution raises.
+    A container's worktree (:func:`configure_commit_signing`) and a VM
+    session's clone (:func:`session_commit_setup`) both write these."""
+    from tools.graph.commit_policy import resolve_commit_policy
+    resolved = resolve_commit_policy(
+        workspace_id=workspace_id, repo_slug=repo_slug, org=org,
+    )
+    payload = resolved.payload or {}
+    author = payload.get("author_policy") or {}
+    entries: list[tuple[str, str]] = [
+        ("autonomy.provenance.trailer",
+         "false" if author.get("provenance_trailer") is False else "true"),
+    ]
+    sig_req = str(payload.get("signature_requirement", "none"))
+    if "gpg" not in sig_req:
+        return entries, False
+    entries += [("commit.gpgSign", "true"), ("gpg.program", shim_path)]
+    if "signoff" in sig_req:
+        # Read by the commit-msg hook (auto-append) and the shim (enforce).
+        entries.append(("autonomy.sign.requireSignoff", "true"))
+    # Org signing identity so GitHub shows "Verified" (committer email must
+    # match a verified email on the key's account). Best-effort from policy.
+    ident = payload.get("author_policy", {}).get("required_identity") or {}
+    if isinstance(ident, dict):
+        if ident.get("email"):
+            entries.append(("user.email", str(ident["email"])))
+            entries.append(("user.signingKey", str(ident["email"])))
+        if ident.get("name"):
+            entries.append(("user.name", str(ident["name"])))
+    return entries, True
+
+
 def configure_commit_signing(
     worktree: Path,
     *,
@@ -942,38 +1000,24 @@ def configure_commit_signing(
     workspace_id: str | None = None,
     shim_path: str = COMMIT_SIGN_SHIM,
 ) -> bool:
-    """Configure a worktree to sign commits via the operator when its policy says so.
-
-    If the workspace's resolved commit policy requires a GPG signature, write the
-    git config so an ordinary ``git commit`` routes through the signing shim (the
-    operator reviews + signs in their browser; the agent never sees a key):
-    ``commit.gpgSign true``, ``gpg.program`` -> the shim, the org signing identity
-    for GitHub "Verified". No session or worktree identity is written: the
-    shim's bearer names the session and the dashboard finds the worktree from
-    the commit. Returns True if signing was configured. Idempotent and best-effort —
-    never raises into worktree setup.
+    """Configure a worktree to sign commits via the operator when its policy says so
+    (:func:`commit_policy_git_config`). No session or worktree identity is
+    written: the shim's bearer names the session and the dashboard finds the
+    worktree from the commit. Returns True if signing was configured.
+    Idempotent and best-effort — never raises into worktree setup.
     """
     try:
-        from tools.graph.commit_policy import resolve_commit_policy
-        resolved = resolve_commit_policy(
-            workspace_id=workspace_id, repo_slug=repo_slug, org=org,
+        entries, signing = commit_policy_git_config(
+            repo_slug=repo_slug, org=org, workspace_id=workspace_id, shim_path=shim_path,
         )
-        payload = resolved.payload or {}
-        # Read by the commit-msg hook: a policy may forbid the
-        # Autonomy-Provenance trailer (author_policy.provenance_trailer false).
-        # Written per worktree: workspaces with different policies share one
-        # managed clone, and a plain ``git config`` here would set it for all
-        # of them (auto-61ii2). The shared value stays as the fallback for
-        # worktrees set up before this.
-        author = payload.get("author_policy") or {}
+        # The trailer is written per worktree: workspaces with different
+        # policies share one managed clone, and a plain ``git config`` here
+        # would set it for all of them (auto-61ii2). The shared value stays
+        # as the fallback for worktrees set up before this.
         _enable_worktree_config(worktree)
-        _run_git(["config", "--worktree", "autonomy.provenance.trailer",
-                  "false" if author.get("provenance_trailer") is False else "true"],
-                 cwd=worktree)
-        sig_req = str(payload.get("signature_requirement", "none"))
-        if "gpg" not in sig_req:
+        _run_git(["config", "--worktree", *entries[0]], cwd=worktree)
+        if not signing:
             return False
-        signoff_required = "signoff" in sig_req
         # Who is signing and in which worktree is never recorded here: git
         # config in a worktree is the managed clone's shared file, so a value
         # written for one session is read by every other (2026-10-08). The
@@ -981,30 +1025,42 @@ def configure_commit_signing(
         # worktree from the commit. Clear what older setups left behind.
         for stale in ("autonomy.sign.session", "autonomy.sign.repo"):
             _git_output(["config", "--unset-all", stale], worktree)
-        cfg: list[tuple[str, str]] = [
-            ("commit.gpgSign", "true"),
-            ("gpg.program", shim_path),
-        ]
-        if signoff_required:
-            # Read by the commit-msg hook (auto-append) and the shim (enforce).
-            cfg.append(("autonomy.sign.requireSignoff", "true"))
-        # Org signing identity so GitHub shows "Verified" (committer email must
-        # match a verified email on the key's account). Best-effort from policy.
-        ident = payload.get("author_policy", {}).get("required_identity") or {}
-        if isinstance(ident, dict):
-            if ident.get("email"):
-                cfg.append(("user.email", str(ident["email"])))
-                cfg.append(("user.signingKey", str(ident["email"])))
-            if ident.get("name"):
-                cfg.append(("user.name", str(ident["name"])))
-        for key, value in cfg:
+        for key, value in entries[1:]:
             _run_git(["config", key, value], cwd=worktree)
-        if signoff_required:
+        if ("autonomy.sign.requireSignoff", "true") in entries:
             _install_commit_msg_hook(worktree)
         return True
     except Exception:
         logger.exception("configure_commit_signing failed for %s", worktree)
         return False
+
+
+def session_commit_setup(
+    *,
+    repo_slug: str,
+    repo_name: str,
+    org: str | None = None,
+    workspace_id: str | None = None,
+) -> dict:
+    """What a container's worktree setup writes into a writable checkout
+    (:func:`configure_commit_signing`, :func:`_install_commit_msg_hook`,
+    :func:`_install_invalidation_hooks`), for a VM session's clone, which the
+    guest applies at bundle.apply (auto-5xjcf, graph://aaecb7c9-ab2 task 1):
+    ``{"config": [[key, value], ...], "hooks": {name: script}}``, the same
+    config entries and the same hook scripts. Best-effort as the container's:
+    a policy that cannot be resolved contributes no config, and the hooks are
+    still given."""
+    try:
+        entries, _signing = commit_policy_git_config(
+            repo_slug=repo_slug, org=org, workspace_id=workspace_id,
+        )
+    except Exception:
+        logger.exception("commit policy resolution failed for %s", repo_slug)
+        entries = []
+    hooks = {"commit-msg": _COMMIT_MSG_HOOK}
+    hooks.update({name: _invalidation_hook_script(name) for name in _INVALIDATION_HOOK_NAMES})
+    return {"config": [list(e) for e in entries] + [["autonomy.worktree.repo", repo_name]],
+            "hooks": hooks}
 
 
 # commit-msg hook: session-worktree commit hygiene, two independent self-gated
@@ -1047,8 +1103,12 @@ if git interpret-trailers --parse "$1" 2>/dev/null | grep -qi '^Autonomy-Provena
   exit 0
 fi
 stamp=""
-if [ -n "${{CROSSTALK_TOKEN:-}}" ]; then
-  stamp="$(curl -ks -m 5 -H "Authorization: Bearer ${{CROSSTALK_TOKEN}}" \\
+# A VM session holds no token: its dashboard calls go through the guest's
+# relay, where the channel is the identity (no Authorization header).
+auth=()
+[ -n "${{CROSSTALK_TOKEN:-}}" ] && auth=(-H "Authorization: Bearer ${{CROSSTALK_TOKEN}}")
+if [ -n "${{CROSSTALK_TOKEN:-}}" ] || [ "${{AUTONOMY_SESSION_BACKEND:-}}" = microvm ]; then
+  stamp="$(curl -ks -m 5 ${{auth[@]+"${{auth[@]}}"}} \\
     "${{GRAPH_API:-https://localhost:8080}}/api/provenance-stamp?format=locator" \\
     2>/dev/null | tr -d '[:space:]' || true)"
 fi
@@ -1113,9 +1173,12 @@ if [ -z "$session" ]; then
   case "$branch" in session/*) session="${{branch#session/}}" ;; esac
 fi
 repo="$(git config --get autonomy.worktree.repo 2>/dev/null || true)"
-if [ -n "$session" ] && [ -n "$repo" ] && [ -n "${{CROSSTALK_TOKEN:-}}" ]; then
+# A VM session holds no token: the relay's channel is its identity.
+auth=()
+[ -n "${{CROSSTALK_TOKEN:-}}" ] && auth=(-H "Authorization: Bearer ${{CROSSTALK_TOKEN}}")
+if [ -n "$session" ] && [ -n "$repo" ] && {{ [ -n "${{CROSSTALK_TOKEN:-}}" ] || [ "${{AUTONOMY_SESSION_BACKEND:-}}" = microvm ]; }}; then
   (curl -ks --connect-timeout 0.1 --max-time 0.25 --retry 0 \
-    -X POST -H "Authorization: Bearer ${{CROSSTALK_TOKEN}}" \
+    -X POST "${{auth[@]}}" \
     -H "Content-Type: application/json" \
     --data '{{"reason":"{reason}"}}' \
     "${{GRAPH_API:-https://localhost:8080}}/api/worktrees/${{session}}/${{repo}}/invalidate" \
@@ -1269,14 +1332,9 @@ def prepare_session_mounts(
             # worktree to sign via the operator's browser (best-effort; a policy
             # that doesn't require signing writes nothing, and any failure is
             # swallowed so it never breaks mount prep).
-            try:
-                from agents.capabilities.github.service import derive_repo_slug
-                _repo_slug = derive_repo_slug(repo.url)
-            except Exception:
-                _repo_slug = _worktree_basename(repo.url)
             configure_commit_signing(
                 worktree,
-                repo_slug=_repo_slug,
+                repo_slug=commit_repo_slug(repo.url),
                 org=getattr(workspace, "graph_project", None),
                 workspace_id=getattr(workspace, "workspace_id", None)
                 or getattr(workspace, "id", None),

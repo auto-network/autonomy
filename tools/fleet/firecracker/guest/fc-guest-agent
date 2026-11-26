@@ -679,7 +679,10 @@ class Agent:
         bundle = os.path.join(BUNDLE_ROOT, _safe_rel(rel))
         if branch is not None:
             self._keep_on_session_disk(mount, uid, gid)
+        setup = repo.get("git") if branch is not None else None
         if os.path.exists(os.path.join(mount, ".git")):
+            if setup is not None:
+                apply_commit_setup(mount, setup, uid, gid)
             return {"mount": mount, "cloned": False}
         want = repo.get("sha256")
         if isinstance(want, str):
@@ -703,6 +706,8 @@ class Agent:
             for name in [*dirs, *files]:
                 os.lchown(os.path.join(root, name), uid, gid)
         os.lchown(mount, uid, gid)
+        if setup is not None:
+            apply_commit_setup(mount, setup, uid, gid)
         return {"mount": mount, "cloned": True, "head": branch or commit}
 
     def _keep_on_session_disk(self, mount, uid, gid):
@@ -1414,6 +1419,38 @@ def _from_session_disk(mount, mounts):
         return False
     disk_root = os.path.normpath(os.path.join(holder["root"], os.path.relpath(disk, holder["point"])))
     return at[-1]["dev"] == holder["dev"] and _under(at[-1]["root"], disk_root)
+
+
+def apply_commit_setup(mount, setup, uid, gid):
+    """What a container's worktree setup writes into a writable checkout,
+    as the launch bundle carries it (``git``: ``{config: [[key, value]],
+    hooks: {name: script}}``, workspace_manager.session_commit_setup;
+    auto-5xjcf): each config entry set in the clone, each hook written to its
+    hooks directory, executable and owned by the session user. At every
+    bundle.apply, as a container's setup runs at every launch."""
+    config, hooks = setup.get("config"), setup.get("hooks")
+    if (not isinstance(config, list) or not all(
+            isinstance(e, list) and len(e) == 2 and all(isinstance(x, str) for x in e)
+            for e in config)
+            or not isinstance(hooks, dict) or not all(
+                isinstance(n, str) and isinstance(t, str) and n == os.path.basename(n)
+                and n not in ("", ".", "..") for n, t in hooks.items())):
+        raise Refusal("bundle-invalid", f"the commit setup of {mount} is malformed")
+    git = ["git", "-c", f"safe.directory={mount}", "-C", mount]
+    for key, value in config:
+        p = subprocess.run(git + ["config", key, value], capture_output=True,
+                           stdin=subprocess.DEVNULL)
+        if p.returncode != 0:
+            raise Refusal("bundle-invalid", f"{mount}: git config {key}: "
+                          f"{p.stderr.decode(errors='replace').strip()}")
+    hooks_dir = os.path.join(mount, ".git", "hooks")
+    os.makedirs(hooks_dir, exist_ok=True)
+    for name, script in hooks.items():
+        path = os.path.join(hooks_dir, name)
+        with open(path, "w") as f:
+            f.write(script)
+        os.chmod(path, 0o755)
+        os.lchown(path, uid, gid)
 
 
 def checkout_dir(mount):

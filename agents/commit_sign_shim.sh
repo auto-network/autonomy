@@ -35,6 +35,11 @@ DASH="${AUTONOMY_DASHBOARD:-${GRAPH_API:-https://localhost:8080}}"
 # other in-container call uses). ``:-`` keeps it safe under ``set -u``; an empty
 # token simply gets the ordinary 401 below, not an unbound-variable abort.
 TOKEN="${CROSSTALK_TOKEN:-}"
+# A microVM session holds no token: its dashboard calls go through the
+# guest's relay, where the channel is the identity, so no Authorization
+# header is sent (as the graph CLI's _bearer; auto-5xjcf).
+auth=()
+[ -n "$TOKEN" ] && auth=(-H "Authorization: Bearer $TOKEN")
 
 fail() { echo "$1" >&2; exit 1; }
 
@@ -69,10 +74,10 @@ print(json.dumps({"kind": "commit_sign", "request": {
 }}))
 PY
 id="$(curl -sk -X POST "$DASH/api/approvals" -H 'Content-Type: application/json' \
-        -H "Authorization: Bearer $TOKEN" \
+        ${auth[@]+"${auth[@]}"} \
         --data-binary @"$req" \
         | python3 -c 'import sys,json; print(json.load(sys.stdin).get("id",""))' 2>/dev/null)"
-[ -n "$id" ] || fail "commit signing: dashboard did not accept the request (running at $DASH, and is CROSSTALK_TOKEN set? /api/approvals requires the session bearer)."
+[ -n "$id" ] || fail "commit signing: dashboard did not accept the request (running at $DASH, and is CROSSTALK_TOKEN set, or in a VM session, is the guest relay up? /api/approvals requires the session's identity)."
 
 # block until the operator decides. No polling: ?wait= makes the server hold
 # the GET open until the decision is written (or the window elapses, in which
@@ -81,7 +86,7 @@ id="$(curl -sk -X POST "$DASH/api/approvals" -H 'Content-Type: application/json'
 # declined.
 while :; do
   state="$(curl -sk --max-time 70 "$DASH/api/approvals/$id?wait=55" \
-            -H "Authorization: Bearer $TOKEN" \
+            ${auth[@]+"${auth[@]}"} \
             | python3 -c 'import sys,json
 r=json.load(sys.stdin).get("result")
 if r is None: print("PENDING")
@@ -99,7 +104,7 @@ done
 
 # ?wait=0: decided request returns immediately on the bare (no-enrichment) path
 sig="$(curl -sk "$DASH/api/approvals/$id?wait=0" \
-        -H "Authorization: Bearer $TOKEN" \
+        ${auth[@]+"${auth[@]}"} \
         | python3 -c 'import sys,json; print(json.load(sys.stdin)["result"]["signature"])')"
 
 # hand git the armored signature (stdout) + the status line it looks for (stderr)

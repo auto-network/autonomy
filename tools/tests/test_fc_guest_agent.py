@@ -1900,3 +1900,53 @@ def test_git_locate_tree_names_no_clone_unless_exactly_one_holds_it(guest, clone
         first, data = _stream_bytes(guest, "git.locate_tree", {
             "paths": [str(mount), str(other)], "tree": tree})
         assert first["ok"] and json.loads(data) == {"path": None, "tree": tree}
+
+
+# ── E2.1: the commit policy in a VM (auto-5xjcf) ─────────────────────────────
+
+def test_the_commit_setup_is_applied_to_the_clone_as_a_container_writes_it(monkeypatch, tmp_path):
+    """The launch bundle's ``git`` (workspace_manager.session_commit_setup):
+    each config entry set in the clone, each hook written executable; a
+    commit then carries the policy identity and the provenance trailer."""
+    from types import SimpleNamespace
+
+    from agents import workspace_manager
+    from tools.graph import commit_policy
+
+    monkeypatch.setattr(commit_policy, "resolve_commit_policy", lambda **kw: SimpleNamespace(
+        payload={"signature_requirement": "signoff", "author_policy": {
+            "required_identity": {"name": "Autonomy Bot", "email": "bot@autonomy.network"}}}))
+    setup = workspace_manager.session_commit_setup(repo_slug="o/r", repo_name="autonomy")
+    agent = _agent_module(monkeypatch, "fc_guest_agent_e21")
+    repo = tmp_path / "enterprise"
+    _git(tmp_path, "init", "-q", "-b", "session/auto-vm-1", str(repo))
+    _git(repo, "config", "user.name", "Autonomy Bot")
+    _git(repo, "config", "user.email", "bot@autonomy.network")
+    agent.apply_commit_setup(str(repo), setup, os.getuid(), os.getgid())
+    assert _git(repo, "config", "autonomy.provenance.trailer") == "true"
+    assert _git(repo, "config", "autonomy.worktree.repo") == "autonomy"
+    for name, script in setup["hooks"].items():
+        hook = repo / ".git" / "hooks" / name
+        assert hook.read_text() == script and os.access(hook, os.X_OK)
+    (repo / "f").write_text("x")
+    _git(repo, "add", "f")
+    env = {k: v for k, v in os.environ.items() if k not in ("CROSSTALK_TOKEN", "AUTONOMY_SESSION")}
+    env.update(AUTONOMY_SESSION_BACKEND="microvm", GRAPH_API="http://127.0.0.1:9")
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "change"], env=env, check=True)
+    body = _git(repo, "log", "-1", "--pretty=%B")
+    assert "Autonomy-Provenance: autonomy://-/auto-vm-1/-" in body     # dashboard unreachable here
+    assert _git(repo, "log", "-1", "--pretty=%an <%ae>") == "Autonomy Bot <bot@autonomy.network>"
+
+
+@pytest.mark.parametrize("setup", [
+    {"config": [["a"]], "hooks": {}},
+    {"config": [], "hooks": {"../escape": "x"}},
+    {"config": "x", "hooks": {}},
+])
+def test_a_malformed_commit_setup_is_refused(monkeypatch, tmp_path, setup):
+    agent = _agent_module(monkeypatch, "fc_guest_agent_e21")
+    repo = tmp_path / "r"
+    _git(tmp_path, "init", "-q", str(repo))
+    with pytest.raises(agent.Refusal) as refused:
+        agent.apply_commit_setup(str(repo), setup, os.getuid(), os.getgid())
+    assert refused.value.code == "bundle-invalid"

@@ -192,3 +192,33 @@ def test_a_workspace_without_the_platform_gets_it_read_only_and_one_with_it_gets
                            cwd=mounted, capture_output=True, text=True, timeout=60,
                            env={**os.environ, "PYTHONPATH": str(mounted)})
     assert where.stdout.strip().startswith(str(mounted)), where.stdout
+
+
+def test_a_writable_repository_carries_the_containers_commit_setup(workspace, monkeypatch, clone):
+    """auto-5xjcf: the launch bundle carries, for a writable repository, what
+    a container's worktree setup writes into its checkout, resolved for the
+    workspace's policy (workspace_manager.session_commit_setup)."""
+    from agents import workspace_manager
+    from tools.graph import commit_policy
+
+    asked = []
+    monkeypatch.setattr(commit_policy, "resolve_commit_policy", lambda **kw: asked.append(kw) or
+                        SimpleNamespace(payload={"signature_requirement": "gpg", "author_policy": {}}))
+    manifest, _buf = _launch_tar()
+    [repo] = manifest["repos"]
+    assert repo["git"] == workspace_manager.session_commit_setup(
+        repo_slug=workspace_manager.commit_repo_slug(
+            "git@github-autonomy:auto-network/autonomy.git"), repo_name="autonomy", org="autonomy")
+    assert ["gpg.program", workspace_manager.COMMIT_SIGN_SHIM] in repo["git"]["config"]
+    assert asked[0]["org"] == "autonomy"
+
+
+def test_a_read_only_repository_carries_no_commit_setup(workspace, monkeypatch, clone):
+    from agents import workspace_settings
+
+    ro = SimpleNamespace(repos=(SimpleNamespace(url="git@github.com:o/docs.git",
+                                                mount="/workspace/docs", writable=False),),
+                         graph_project=None)
+    monkeypatch.setattr(workspace_settings, "get_workspace", lambda wid, org=None: ro)
+    manifest, _buf = _launch_tar()
+    assert "git" not in manifest["repos"][0]

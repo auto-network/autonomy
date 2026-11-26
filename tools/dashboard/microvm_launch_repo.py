@@ -84,10 +84,16 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
                     org: str | None = None) -> dict:
     """Bundle every repository of workspace *project* into *tar* for session
     *session*: ``{"repos": [{mount, writable, path, sha256, size, ref,
-    base_commit, session_branch}]}``. The guest clones ``path`` at
+    base_commit, session_branch, git?}]}``. The guest clones ``path`` at
     ``mount``, at ``base_commit``, onto ``session_branch`` (a writable
-    repository; a read-only one stays detached at ``base_commit``)."""
-    from agents.workspace_manager import _worktree_basename, ensure_managed_clone
+    repository; a read-only one stays detached at ``base_commit``). A
+    writable one carries ``git``, what a container's worktree setup writes
+    into its checkout (the commit policy's config and the commit-msg and
+    invalidation hooks, workspace_manager.session_commit_setup), which the
+    guest applies (auto-5xjcf)."""
+    from agents.workspace_manager import (
+        _worktree_basename, commit_repo_slug, ensure_managed_clone, session_commit_setup,
+    )
     from agents.workspace_settings import get_workspace
 
     workspace = get_workspace(project, org=org)
@@ -98,6 +104,12 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
         entry = bundle_repo(clone, tar, f"{TAR_DIR}/{name}.bundle")
         entry.update(mount=repo.mount, writable=bool(repo.writable),
                      session_branch=f"session/{session}" if repo.writable else None)
+        if repo.writable:
+            entry["git"] = session_commit_setup(
+                repo_slug=commit_repo_slug(repo.url), repo_name=name,
+                org=getattr(workspace, "graph_project", None),
+                workspace_id=getattr(workspace, "workspace_id", None)
+                or getattr(workspace, "id", None))
         logger.info("microvm launch %s: %s bundled at %s (%d bytes)",
                     session, name, entry["base_commit"][:12], entry["size"])
         repos.append(entry)
