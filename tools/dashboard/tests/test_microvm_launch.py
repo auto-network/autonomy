@@ -523,6 +523,21 @@ def test_the_create_is_the_upload_phase_until_the_hosts_202_however_long_deliver
 
 
 
+def test_the_recorded_host_is_the_placement_not_the_machine_context(env, monkeypatch):
+    """auto-2otuh validator: the machine context names the launching dashboard
+    ("Home" in the fixture), so the session's recorded host comes from the
+    placement, the host's label in its organization, never from it."""
+    from tools.dashboard import fleet_machines
+
+    monkeypatch.setattr(fleet_machines, "host_label",
+                        lambda org, pub: "SJC-3" if (org, pub) == ("autonomy", HOST) else None)
+    env.replies.append((202, {"session": SESSION, "vm_state": "ALLOCATED"}, {"ok": True}))
+    status, _data, _record = _launch()
+    assert status == 202
+    placed = env.db.get_session_placement(SESSION)
+    assert (placed["host"], placed["host_machine_pub"]) == ("SJC-3", HOST)
+
+
 def test_a_vm_sessions_machine_context_is_the_launching_dashboards(monkeypatch):
     """auto-2otuh (operator, 2026-11-24: "The machine context of a micro VM is
     the home dashboard"): the context a VM launch renders its primer and

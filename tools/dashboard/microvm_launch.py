@@ -89,9 +89,17 @@ def _where(host_machine_pub: str, org: str | None = None) -> dict:
         "home_machine_pub": pub,
         "launched_by": "local",
         "remote": False,
-        "placement": server.vm_placement(fleet_machines.host_label(org, host_machine_pub)
-                                         or host_machine_pub[:12]),
+        "placement": server.vm_placement(host_name(host_machine_pub, org)),
     }
+
+
+def host_name(host_machine_pub: str, org: str | None = None) -> str:
+    """The host by the label organization *org* gave it (its key's prefix
+    when it has none): the placement, kept apart from the machine context,
+    which names the launching dashboard."""
+    from tools.dashboard import fleet_machines
+
+    return fleet_machines.host_label(org, host_machine_pub) or host_machine_pub[:12]
 
 
 def _run_dir(name: str):
@@ -318,7 +326,10 @@ async def _record(name: str, proj, harness: str, choice: dict, where: dict,
     await asyncio.to_thread(dashboard_db.set_account_selection, name, selection)
     await asyncio.to_thread(
         dashboard_db.set_session_placement, name, backend=dashboard_db.BACKEND_MICROVM,
-        host=where["machine"], host_machine_pub=host["machine_pub"],
+        # The host's own name: the placement, never the machine context
+        # (which names this dashboard, auto-2otuh).
+        host=await asyncio.to_thread(host_name, host["machine_pub"], proj.graph_project),
+        host_machine_pub=host["machine_pub"],
         host_persona_pub=host["persona_pub"], grant_id=grant["grant_id"])
 
 

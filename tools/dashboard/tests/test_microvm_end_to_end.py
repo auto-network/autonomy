@@ -117,9 +117,10 @@ def world(test_app, keys, monkeypatch, tmp_path):  # noqa: F811
         return add
 
     monkeypatch.setattr(microvm_launch, "_add_repository", add_repository)
-    monkeypatch.setattr(microvm_launch, "_where", lambda host: {
-        "machine": "SJC-3", "machine_pub": host, "home_machine": "Home",
-        "home_machine_pub": mh.HOME_PUB, "launched_by": "local", "remote": True})
+    monkeypatch.setattr(microvm_launch, "_where", lambda host, org=None: {
+        "machine": "Home", "machine_pub": mh.HOME_PUB, "home_machine": "Home",
+        "home_machine_pub": mh.HOME_PUB, "launched_by": "local", "remote": False,
+        "placement": "a Firecracker microVM on the host SJC-3"})
     signin = session_launcher.CLAUDE_BUNDLE_FILENAME
     monkeypatch.setattr(session_launcher, "choose_launch_signins", lambda harness, account_id=None, account_org=None: (
         "acct-1", [signin], {"account_id": "acct-1", "method": "test"}))
