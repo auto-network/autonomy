@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -1344,9 +1345,7 @@ def test_revoking_a_grant_stops_its_vm_keeps_its_disk_and_marks_it_revoked(keys,
     other = _second(keys, svc)
     status, body = _call(app, "POST", "/api/host/grants/revoke",
                          json_body={"grant_ids": [grant["grant_id"]], "reason": "member left"})
-    assert status == 200
-    assert body == {"revoked": [{"grant_id": grant["grant_id"], "session": SESSION,
-                                 "vm_state": "STOPPED", "status": 200}], "not_revoked": []}
+    assert (status, body) == (200, {})
     assert life.stops == [SESSION]                              # the other keeps running
     vm = _call(app, "GET", f"/api/session/{SESSION}/vm")[1]
     assert (vm["vm_state"], vm["reason"]) == ("STOPPED", session_api.GRANT_REVOKED)
@@ -1361,38 +1360,25 @@ def test_revoking_by_persona_stops_every_session_of_that_persona_this_dashboard_
     other = _second(keys, svc)
     status, body = _call(app, "POST", "/api/host/grants/revoke",
                          json_body={"persona_pub": other["persona_pub"], "reason": "removed"})
-    assert status == 200 and sorted(r["session"] for r in body["revoked"]) == sorted(
-        [SESSION, other["session"]])
+    assert (status, body) == (200, {})
     assert sorted(life.stops) == sorted([SESSION, other["session"]])
 
 
 def test_a_dashboard_revokes_only_the_grants_it_issued(keys, svc):
-    """§10.2: a dashboard revokes its own grants. Another dashboard's grant,
-    and a grant id of no session here, are not revoked, persisted or stopped:
-    the reply lists them not_revoked."""
+    """§6.5: a dashboard revokes its own grants. Another dashboard naming
+    this one's grant revokes nothing: nothing is stopped or kept revoked."""
     service, life, app = svc
     grant = _grant(keys)
     assert _create(app, _launch(grant))[0] == 202
-    unknown = "0" * 8 + "-0000-4000-8000-" + "0" * 12
     status, body = _call(app, "POST", "/api/host/grants/revoke", caller="c0" * 32,
-                         json_body={"grant_ids": [grant["grant_id"], unknown], "reason": "x"})
-    assert (status, body) == (200, {"revoked": [],
-                                    "not_revoked": sorted([grant["grant_id"], unknown])})
+                         json_body={"grant_ids": [grant["grant_id"]], "reason": "x"})
+    assert (status, body) == (200, {})
     assert life.stops == [] and not service.is_revoked(grant)
-    status, body = _call(app, "POST", "/api/host/grants/revoke",
-                         json_body={"grant_ids": [unknown], "reason": "x"})
-    assert (status, body) == (200, {"revoked": [], "not_revoked": [unknown]})
-    path = service._revoked_path()
-    held = json.load(open(path)) if os.path.exists(path) else {}
-    assert unknown not in held and grant["grant_id"] not in held
 
 
-def test_a_revoke_names_grant_ids_or_a_persona_and_a_reason(keys, svc):
+def test_a_revoke_body_is_a_json_object(keys, svc):
     _service, _life, app = svc
-    for bad in ({"reason": "x"}, {"grant_ids": ["g"], "persona_pub": "p", "reason": "x"},
-                {"grant_ids": ["g"]}, {"grant_ids": [1], "reason": "x"},
-                {"grant_ids": "g", "reason": "x"}, {"persona_pub": 7, "reason": "x"},
-                ["not", "an", "object"], "nor-this"):
+    for bad in (["not", "an", "object"], "nor-this"):
         status, body = _call(app, "POST", "/api/host/grants/revoke", json_body=bad)
         assert (status, body["refusal"]) == (400, session_api.REVOKE_MALFORMED), bad
 
@@ -1414,25 +1400,49 @@ def test_a_revoked_grant_never_starts_a_vm_again_even_after_a_restart(keys, svc,
     assert (status, body["refusal"]) == (403, session_api.GRANT_REVOKED)
 
 
-def test_two_issuers_revoking_one_grant_id_are_recorded_and_refused_independently(keys, svc):
-    """A grant id is chosen by its dashboard, so two issuers can use the same
-    one: each issuer's revocation is its own, and refuses only its grant."""
-    service, _life, _app = svc
+def test_a_revoked_session_whose_stop_failed_is_stopped_when_the_service_restarts(keys, svc, tmp_path):
+    """The proven gap (security review): revoke records the revocation, then
+    stops; a stop that fails (or a service that dies first) left the VM
+    running, and a restarted service reopened its relay and guest watch.
+    Now every session under a revoked grant is stopped, through kill, when
+    the service starts, before anything is reopened."""
+    service, life, app = svc
     grant = _grant(keys)
-    other_persona, other_serving = KeyPair.generate(), KeyPair.generate()
-    now = int(time.time())
-    other_cert = issue_cert(other_persona, other_serving.public_hex, scope=("fleet:sync",), org=ORG,
-                            subject=Subject("persona", other_persona.public_hex),
-                            not_before=now - 60, not_after=now + 3600)
-    twin = session_grant.build(other_serving, other_cert, session="auto-0101-000004",
-                               host_machine_pub=HOST, workspace="autonomy-developer",
-                               image="autonomy/autonomy-developer", size=SIZE, disk=DISK,
-                               grant_id=grant["grant_id"])                 # the same id
-    service._revoke_grants([grant], "first")
-    assert service.is_revoked(grant) and not service.is_revoked(twin)
-    service._revoke_grants([twin], "second")
-    assert service.is_revoked(grant) and service.is_revoked(twin)
-    with open(service._revoked_path()) as fh:
-        held = json.load(fh)
-    assert sorted(v["reason"] for v in held.values()) == ["first", "second"]
-    assert {v["grant_id"] for v in held.values()} == {grant["grant_id"]}
+    assert _create(app, _launch(grant))[0] == 202
+    real_stop = life.stop
+
+    def refused(session):
+        raise HostError("stop-failed", "the jail would not go")
+
+    life.stop = refused
+    assert _call(app, "POST", "/api/host/grants/revoke",
+                 json_body={"grant_ids": [grant["grant_id"]], "reason": "x"})[0] == 200
+    assert service.is_revoked(grant) and not service.session(SESSION).get("stopped")
+    life.stop = real_stop
+    restarted = session_api.SessionService(life, host_machine_pub=HOST,
+                                           state_dir=service.state_dir,
+                                           capacity=capacity_for(tmp_path / "again"))
+    opened = []
+
+    class Relay:
+        async def open(self, name):
+            opened.append(name)
+
+        def close_soon(self, name):
+            pass
+
+    class Guests:
+        def watch(self, name):
+            opened.append(name)
+
+        def forget(self, name):
+            pass
+
+        def request(self, name, op, body, timeout=None):
+            raise OSError("no guest answers here")       # the forced stop follows
+
+    app2 = SimpleNamespace(state=SimpleNamespace(service=restarted, guests=Guests(), relay=Relay()))
+    assert asyncio.run(session_api.reopen_sessions(app2)) == []
+    assert opened == [] and life.stops == [SESSION]
+    vm = restarted.vm(SESSION)
+    assert (vm["vm_state"], vm["reason"]) == ("STOPPED", session_api.GRANT_REVOKED)

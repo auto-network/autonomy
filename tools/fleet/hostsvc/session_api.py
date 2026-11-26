@@ -95,8 +95,7 @@ RECORD_UNREADABLE = "session-record-unreadable"
 GRANT_REVOKED = "grant-revoked"
 REVOKE_MALFORMED = "revoke-malformed"
 #: This host's revoked grants, {grant_id: {reason, at}}, in its state directory.
-#: Keyed "<dashboard>/<persona>/<org>/<grant_id>" (_revoked_key), each
-#: {reason, at, grant_id, issuer}.
+#: This host's revoked grants, {grant_id: {reason, issuer}}.
 REVOKED_FILE = "revoked-grants.json"
 #: auto-q3p11: a repeat (launch.repeat, no bundle) for an operation this host
 #: never had; a second full create of an operation whose upload is still
@@ -143,14 +142,6 @@ def golden_for_image(image: str) -> str | None:
 def _issuer(grant: dict) -> dict:
     """Who issued *grant*: its dashboard, persona and organization."""
     return {k: grant.get(k) for k in ("dashboard_machine_pub", "persona_pub", "org")}
-
-
-def _revoked_key(grant: dict) -> str:
-    """A revocation's key: its issuer and grant id together, since a grant id
-    is chosen by its dashboard and two issuers may choose the same one."""
-    issuer = _issuer(grant)
-    return "/".join([issuer["dashboard_machine_pub"] or "", issuer["persona_pub"] or "",
-                     issuer["org"] or "", grant.get("grant_id") or ""])
 
 
 def _refuse(code: str, status: int, detail: str = "") -> JSONResponse:
@@ -208,6 +199,8 @@ class SessionService:
         self.clock = clock
         self.sleep = sleep
         self._lock = threading.Lock()
+        #: The revoked grants, read once (_revoked_grants).
+        self._revoked: dict | None = None
         #: (session, vmid) -> (sampled_at, disk): each VM's last zfs reading.
         self._disk: dict[tuple[str, str], tuple[float, dict]] = {}
         #: (grant_id, operation_id) -> _Upload: the creates whose bundle is
@@ -684,80 +677,58 @@ class SessionService:
                                      "stopped_reason": reason})
         return 200, answer
 
-    def revoke(self, caller, *, grant_ids=None, persona_pub=None, reason: str,
-               guests=None) -> tuple[int, dict]:
-        """``POST /api/host/grants/revoke`` (§10.2, §6.5): a dashboard revokes
-        its own grants. The grants of the caller's sessions here
+    def revoke(self, caller, *, grant_ids=None, persona_pub=None, reason=None) -> None:
+        """``POST /api/host/grants/revoke`` (§10.2, §6.5: "a dashboard revokes
+        its own grants"; the host knows a grant's owner only through its
+        session records). The grants of the caller's sessions here
         (:meth:`authorize`: its machine, persona and organization) that are
         one of *grant_ids*, or name *persona_pub*, join this host's revoked
-        grants, bound to their issuer (host-local, never synced, kept across
-        restarts; create and the relay check them on every call). Then those
-        sessions are stopped with reason ``grant-revoked``, keeping their
-        session disks (:meth:`kill`). Named grants that are no session of
-        the caller's here are listed ``not_revoked``."""
-        if (grant_ids is None) == (persona_pub is None) or not isinstance(reason, str) \
-                or (grant_ids is not None and not (
-                    isinstance(grant_ids, list) and all(isinstance(g, str) for g in grant_ids))) \
-                or (persona_pub is not None and not isinstance(persona_pub, str)):
-            return 400, {"refusal": REVOKE_MALFORMED,
-                         "error": "one of grant_ids (a list of strings) or persona_pub "
-                                  "(a string), and a reason (a string)"}
+        grants (host-local, never synced, kept across restarts; create and the
+        relay check them on every call). The route then stops every session
+        under a revoked grant (:func:`stop_revoked`)."""
         wanted = set(grant_ids or ())
-        matched = []
+        grants = []
         for name in self.sessions():
             record, refused = self.authorize(name, caller)
             if refused is not None:
                 continue                   # not this caller's (machine, persona, org)
             grant = record["grant"]
             if grant["grant_id"] in wanted or grant["persona_pub"] == persona_pub:
-                matched.append((name, grant))
-        # Only grants of sessions this caller may act on are revoked, each
-        # bound to its issuer; recorded before any VM is stopped, so the relay
-        # refuses at once, and for good: create refuses them too.
-        self._revoke_grants([grant for _name, grant in matched], reason)
-        revoked = []
-        for name, grant in matched:
-            grant_id = grant["grant_id"]
-            status, answer = self.kill(name, reason=GRANT_REVOKED, guests=guests)
-            revoked.append({"grant_id": grant_id, "session": name,
-                            "vm_state": answer.get("vm_state"), "status": status})
-        # Named grants that are no session of this caller's here: not revoked.
-        not_revoked = sorted(wanted - {grant["grant_id"] for _name, grant in matched})
-        return 200, {"revoked": revoked, "not_revoked": not_revoked}
+                grants.append(grant)
+        # Recorded before any VM is stopped, so the relay refuses at once.
+        self._revoke_grants(grants, reason)
 
     def _revoked_path(self) -> str:
         return os.path.join(self.state_dir, REVOKED_FILE)
 
+    def _revoked_grants(self) -> dict:
+        """This host's revoked grants, {grant_id: {reason, issuer}}: read from
+        its state directory once, then kept in memory (rewritten on revoke)."""
+        if self._revoked is None:
+            try:
+                with open(self._revoked_path()) as fh:
+                    self._revoked = json.load(fh)
+            except FileNotFoundError:
+                self._revoked = {}
+        return self._revoked
+
     def is_revoked(self, grant: dict) -> bool:
         """Whether *grant* was revoked on this host by its own issuer (create
         and the relay check it on every call)."""
-        try:
-            with open(self._revoked_path()) as fh:
-                return _revoked_key(grant) in json.load(fh)
-        except FileNotFoundError:
-            return False
+        held = self._revoked_grants().get(grant.get("grant_id"))
+        return held is not None and held["issuer"] == _issuer(grant)
 
-    def _revoke_grants(self, grants: list, reason: str) -> None:
-        """Add *grants* to this host's revoked grants, each bound to its
-        issuer: a file in its state directory (host-local, never synced),
-        written whole and renamed into place, so it survives a restart."""
+    def _revoke_grants(self, grants: list, reason) -> None:
+        """Add *grants* to this host's revoked grants, each with its issuer, in
+        memory and in a file in the state directory (host-local, never synced),
+        so they survive a restart."""
         with self._lock:
-            path = self._revoked_path()
-            try:
-                with open(path) as fh:
-                    held = json.load(fh)
-            except FileNotFoundError:
-                held = {}
-            at = self.clock()
+            held = self._revoked_grants()
             for grant in grants:
-                held.setdefault(_revoked_key(grant), {"reason": reason, "at": at,
-                                                      "grant_id": grant["grant_id"],
-                                                      "issuer": _issuer(grant)})
+                held[grant["grant_id"]] = {"reason": reason, "issuer": _issuer(grant)}
             os.makedirs(self.state_dir, exist_ok=True)
-            tmp = f"{path}.{os.getpid()}.tmp"
-            with open(tmp, "w") as fh:
+            with open(self._revoked_path(), "w") as fh:
                 json.dump(held, fh, sort_keys=True)
-            os.replace(tmp, path)
 
     def _shutdown_guest(self, name: str, guests) -> bool:
         """Ask the guest to shut down and wait for its VM to end, all within
@@ -1001,7 +972,13 @@ async def reopen_sessions(app) -> list[str]:
     session its record says is running: recorded, not stopped, and with a
     VM the skeleton reports up. The start sequence does not run again for
     the same boot (started_boot_id). Returns the sessions reopened."""
+    import asyncio
+
     service, guests, relay = app.state.service, app.state.guests, app.state.relay
+    # A session whose grant was revoked is stopped, not reopened: its stop
+    # failed, or the service did not live to make it (auto-vpom7).
+    await asyncio.to_thread(stop_revoked, service, guests=guests, relay=relay,
+                            hub=getattr(app.state, "hub", None))
     running = {v["session"] for v in service.life.status() if v.get("running")}
     reopened = []
     for name in service.sessions():
@@ -1039,6 +1016,24 @@ def stop_session(service: SessionService, name: str, record: dict, *, guests=Non
         if hub is not None:
             hub.vm_state(name, "STOPPED", reason=reason, owner=record["caller"])
     return status, body
+
+
+def stop_revoked(service: SessionService, *, guests=None, relay=None, hub=None) -> None:
+    """Stop every session under a revoked grant that is not stopped yet,
+    through the one whole stop (:func:`stop_session`, reason grant-revoked,
+    keeping its session disk). Run by the revoke route and when the host
+    service starts (reopen_sessions): a stop that failed, or one the service
+    did not live to make, is made then (auto-vpom7). Blocking."""
+    for name in service.sessions():
+        try:
+            record = service.session(name)
+        except RecordUnreadable as exc:
+            logger.warning("hostsvc: %s", exc)     # as reopen_sessions skips one
+            continue
+        if record is None or record.get("stopped") or not service.is_revoked(record["grant"]):
+            continue
+        stop_session(service, name, record, guests=guests, relay=relay, hub=hub,
+                     reason=GRANT_REVOKED)
 
 
 def make_app(service: SessionService, guests=None, hub=None, relay=None,
@@ -1186,21 +1181,11 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
             body = None
         if not isinstance(body, dict):
             return _refuse(REVOKE_MALFORMED, 400, "the body is a JSON object")
-        caller = _caller(request)
-        status, answer = await asyncio.to_thread(
-            service.revoke, caller, grant_ids=body.get("grant_ids"),
-            persona_pub=body.get("persona_pub"), reason=body.get("reason"), guests=guests)
-        for entry in answer.get("revoked", []):
-            if entry["status"] != 200:
-                continue                   # a stop that failed leaves its watch and relay
-            if guests is not None:
-                guests.forget(entry["session"])
-            if relay is not None:
-                await relay.close(entry["session"])
-            if hub is not None:
-                hub.vm_state(entry["session"], "STOPPED", reason=GRANT_REVOKED,
-                             owner=caller.machine_pub)
-        return JSONResponse(answer, status_code=status)
+        await asyncio.to_thread(
+            service.revoke, _caller(request), grant_ids=body.get("grant_ids"),
+            persona_pub=body.get("persona_pub"), reason=body.get("reason"))
+        await asyncio.to_thread(stop_revoked, service, guests=guests, relay=relay, hub=hub)
+        return JSONResponse({})
 
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
     async def machine_status(request: Request):
