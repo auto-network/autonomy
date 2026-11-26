@@ -203,10 +203,10 @@ def _as_host(monkeypatch, store_path, claim_id, calls, *, heads, post=None, on_p
     monkeypatch.setattr(fleet_machines, "org_hosts",
                         lambda orgs=None: [host] if orgs == ["testorg"] else [])
 
-    async def call_json(target, method, path, body=None, *, query="", timeout=0):
+    async def call_json(target, method, path, body=None, *, query="", **kw):
         assert target == ("org", {"org": "testorg", "persona_pub": "d3" * 32,
                                   "machine_pub": "c3" * 32})
-        assert path == "/api/host/ledger" and timeout == network_routes.DELIVER_TIMEOUT_S
+        assert path == "/api/host/ledger" and "timeout" not in kw   # the api op's own
         if method == "GET":
             calls.append({"method": "GET"})
             if on_get is not None:
@@ -265,7 +265,7 @@ def test_the_host_is_sent_exactly_the_revokes_ancestry_it_lacks_before_the_appen
 def test_a_removal_over_the_bound_is_not_delivered_and_is_reported(founded, monkeypatch):
     """One delivery of exactly what the host lacks: over the api op's body
     bound it is not sent; the operator learns so from the answer, and the
-    removal is appended all the same."""
+    removal is not recorded."""
     from tools.dashboard import remote_api
 
     store, record, founder, _invite_id = founded
@@ -276,16 +276,16 @@ def test_a_removal_over_the_bound_is_not_delivered_and_is_reported(founded, monk
     _as_host(monkeypatch, store.path, host_claim, calls, heads=[host_claim])
     response = _client().post("/api/network/ledger/revoke", json={
         "org": "testorg", "event": _revoke_wire(store, founder, host_claim)})
-    assert response.status_code == 200, response.text
+    assert response.status_code == 502, response.text
     assert [c["method"] for c in calls] == ["GET"]
     report = response.json()["host_delivery"]
     assert report["delivered"] is False
     assert f"over the {remote_api.MAX_BODY_BYTES}-byte bound" in report["error"]
     with LedgerStore(store.path) as fresh:
-        assert host.public_hex not in fresh.fold().members
+        assert host.public_hex in fresh.fold().members
 
 
-def test_a_delivery_that_fails_is_reported_and_the_removal_still_appended(founded, monkeypatch):
+def test_a_delivery_that_fails_is_reported_and_the_removal_not_recorded(founded, monkeypatch):
     store, record, founder, _invite_id = founded
     host = derive_persona(OTHER_SEED, record.genesis_id)
     host_claim = admit(store, founder, host, NOW_MS + 2_000)
@@ -295,11 +295,14 @@ def test_a_delivery_that_fails_is_reported_and_the_removal_still_appended(founde
                          "refusal": "ledger-refused"}, {}))
     response = _client().post("/api/network/ledger/revoke", json={
         "org": "testorg", "event": _revoke_wire(store, founder, host_claim)})
-    assert response.status_code == 200, response.text
-    report = response.json()["host_delivery"]
-    assert report["delivered"] is False and "no single revoke" in report["error"]
+    assert response.status_code == 502, response.text
+    body = response.json()
+    assert body["host_delivery"]["delivered"] is False
+    assert "no single revoke" in body["host_delivery"]["error"]
+    assert body["error"].startswith("the host was not told of its removal")
+    assert body["error"].endswith("the removal was not recorded")
     with LedgerStore(store.path) as fresh:
-        assert host.public_hex not in fresh.fold().members
+        assert host.public_hex in fresh.fold().members
 
 
 def test_a_host_whose_heads_cannot_be_read_is_reported(founded, monkeypatch):
@@ -310,9 +313,11 @@ def test_a_host_whose_heads_cannot_be_read_is_reported(founded, monkeypatch):
     _as_host(monkeypatch, store.path, host_claim, calls, heads=ConnectionError("unreachable"))
     response = _client().post("/api/network/ledger/revoke", json={
         "org": "testorg", "event": _revoke_wire(store, founder, host_claim)})
-    assert response.status_code == 200, response.text
+    assert response.status_code == 502, response.text
     assert response.json()["host_delivery"] == {"delivered": False, "error": "unreachable"}
     assert [c["method"] for c in calls] == ["GET"]
+    with LedgerStore(store.path) as fresh:
+        assert host.public_hex in fresh.fold().members
 
 
 def test_an_append_that_fails_after_the_host_took_its_removal_says_so_plainly(founded, monkeypatch):
@@ -355,8 +360,8 @@ def test_a_members_removal_is_delivered_to_no_host(founded, monkeypatch):
 def test_an_append_that_fails_after_a_delivery_the_host_did_not_close_out_on_says_what_it_said(
         founded, monkeypatch):
     """The host took the delivery but its merged fold did not show the removal
-    (removed false: an unplaceable delivery, or a revoke the fold marked
-    invalid): the refusal never claims a close-out, and reports the delivery."""
+    (removed false): the refusal never claims a close-out, and reports the
+    delivery."""
     store, record, founder, _invite_id = founded
     host = derive_persona(OTHER_SEED, record.genesis_id)
     host_claim = admit(store, founder, host, NOW_MS + 2_000)
@@ -372,28 +377,3 @@ def test_an_append_that_fails_after_a_delivery_the_host_did_not_close_out_on_say
     assert body["error"].startswith("the host took the delivery but did not close the "
                                     "organization out")
     assert body["host_delivery"] == {"delivered": True, "removed": False}
-
-
-def test_an_append_that_fails_after_an_undelivered_removal_still_reports_the_delivery(
-        founded, monkeypatch):
-    """A delivery that failed stays reported when the append fails too (the
-    heads moved while the host was asked)."""
-    store, record, founder, _invite_id = founded
-    host = derive_persona(OTHER_SEED, record.genesis_id)
-    host_claim = admit(store, founder, host, NOW_MS + 2_000)
-    calls = []
-
-    def move_heads():
-        _invites(store, founder, 1, 900)
-        raise_unreachable()
-
-    def raise_unreachable():
-        raise ConnectionError("unreachable")
-
-    _as_host(monkeypatch, store.path, host_claim, calls, heads=[host_claim], on_get=move_heads)
-    response = _client().post("/api/network/ledger/revoke", json={
-        "org": "testorg", "event": _revoke_wire(store, founder, host_claim)})
-    assert response.status_code == 409, response.text
-    body = response.json()
-    assert body["error"] == "authority ledger advanced; refresh and retry"
-    assert body["host_delivery"] == {"delivered": False, "error": "unreachable"}

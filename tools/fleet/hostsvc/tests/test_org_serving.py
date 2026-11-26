@@ -1125,10 +1125,11 @@ def test_a_delivered_removal_is_kept_and_closes_the_organization_out(two_hosts):
     assert source.holds(removal) and genesis not in serving.served
 
 
-def test_a_delivery_whose_ancestry_the_host_cannot_place_keeps_nothing(two_hosts):
-    """A host missing a deeper ancestor of the removal (here the first of two
-    events it lacks) cannot place the rest: nothing is kept, nothing closes
-    out (it catches up through its ledger pulls; a later delivery completes)."""
+def test_a_delivery_whose_ancestry_the_host_cannot_place_is_refused(two_hosts):
+    """A delivery missing a deeper ancestor of the removal (here the first of
+    two events the host lacks) does not extend the host's ledger: it is
+    refused whole, nothing stored, nothing closed out; a complete delivery
+    then closes out."""
     from tools.network.idkit import KeyPair
 
     _registry, genesis, home_id, host_id, tmp_path, org, _host2 = two_hosts
@@ -1138,8 +1139,9 @@ def test_a_delivery_whose_ancestry_the_host_cannot_place_keeps_nothing(two_hosts
     first = org.invite("host", invite_key=KeyPair.from_private_hex("65" * 32))
     second = org.invite("host", invite_key=KeyPair.from_private_hex("64" * 32))
     removal = org.remove_member(host_id.persona(genesis))
-    assert _deliver(serving, genesis, home_id, [_wire(org, second), _wire(org, removal)]) == (
-        200, {"removed": False, "added": 0})
+    status, body = _deliver(serving, genesis, home_id, [_wire(org, second), _wire(org, removal)])
+    assert status == 400 and body["refusal"] == "ledger-refused", body
+    assert "do not verify" in body["error"]
     assert not source.holds(second) and not source.holds(removal) and genesis in serving.served
     assert _deliver(serving, genesis, home_id, [_wire(org, first), _wire(org, second),
                                                 _wire(org, removal)]) == (200, {"removed": True})
@@ -1196,17 +1198,20 @@ def test_a_tampered_delivery_is_refused_and_nothing_stored(two_hosts):
 
 def test_a_revoke_without_the_authority_to_remove_is_not_stored(two_hosts):
     """Another host signs a revoke of this host's claim: a well-formed
-    delivery, but the merged fold marks the revoke invalid, so it is not
-    stored and nothing closes out."""
+    delivery, but the merged fold marks the revoke invalid, so the delivery
+    is refused whole and nothing closes out."""
     _registry, genesis, home_id, host_id, tmp_path, org, host2_id = two_hosts
     serving = _serving_host(host_id, genesis, tmp_path)
     source = serving.served[genesis].source
     held, _heads = _held(source)
     bogus = org.sim.revoke_event(host2_id.persona(genesis), _claim_of(org, host_id.persona(genesis)),
                                  parents=list(org.sim.ledger.heads()))
-    assert _deliver(serving, genesis, home_id, _missing(org, held)) == (
-        200, {"removed": False, "added": len(_missing(org, held)) - 1})
-    assert not source.holds(bogus) and genesis in serving.served
+    missing = _missing(org, held)
+    status, body = _deliver(serving, genesis, home_id, missing)
+    assert status == 400 and body["refusal"] == "ledger-refused", body
+    assert f"the delivered event {bogus[:12]} is not valid" in body["error"]
+    assert not any(source.holds(Event.from_json(w.encode()).event_id) for w in missing)
+    assert genesis in serving.served
 
 
 def test_a_delivery_for_an_organization_this_host_does_not_serve_is_refused(two_hosts):

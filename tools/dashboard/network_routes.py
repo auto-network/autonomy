@@ -1576,12 +1576,6 @@ def _rewrite_private_groups(org: str) -> None:
         _rewrite_in_background(view, None, author)
 
 
-#: How long the removing dashboard waits for the host to take its removal
-#: (the operator's Remove waits on it; the host verifies and answers at once,
-#: its close-out runs after the reply).
-DELIVER_TIMEOUT_S = 30.0
-
-
 def _missing_for_host(store_path, event, host_heads: list) -> list:
     """The revoke's ancestry the host, at *host_heads*, does not hold: the
     ledger sync's own answer to what a peer at those heads lacks
@@ -1604,8 +1598,7 @@ async def _deliver_removal(org: str, target: tuple, store_path, event) -> dict:
     its merged ledger shows the removal. A delivery over the api op's body
     bound (remote_api.MAX_BODY_BYTES) is not sent. The report, ``{delivered,
     removed?, error?}``, goes back in the revoke route's answer, for the
-    operator; a host not told stays refused at its hello ("Not serving"), as
-    for a removal made elsewhere."""
+    operator; an undelivered removal is not recorded."""
     import json
 
     from tools.dashboard import remote_api
@@ -1613,7 +1606,7 @@ async def _deliver_removal(org: str, target: tuple, store_path, event) -> dict:
     pub = target[1]["machine_pub"][:12]
     try:
         status, data, record = await remote_api.call_json(
-            target, "GET", "/api/host/ledger", timeout=DELIVER_TIMEOUT_S)
+            target, "GET", "/api/host/ledger")
         if status != 200:
             raise ConnectionError(f"its heads: {status or record.get('refusal')} "
                                   f"{(data or {}).get('error') if isinstance(data, dict) else ''}")
@@ -1625,7 +1618,7 @@ async def _deliver_removal(org: str, target: tuple, store_path, event) -> dict:
                              f"({size} bytes), over the {remote_api.MAX_BODY_BYTES}-byte bound "
                              "of one delivery")
         status, data, record = await remote_api.call_json(
-            target, "POST", "/api/host/ledger", body, timeout=DELIVER_TIMEOUT_S)
+            target, "POST", "/api/host/ledger", body)
         if status != 200:
             raise ConnectionError(f"{status or record.get('refusal')} "
                                   f"{(data or {}).get('error') if isinstance(data, dict) else ''}")
@@ -1793,6 +1786,14 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
         return refused
     delivery = (await _deliver_removal(requested_org, delivery, store_path, event)
                 if delivery is not None else None)
+    if delivery is not None and not delivery["delivered"]:
+        # The host must take its removal before the organization records it
+        # (auto-lndht): an undelivered removal is not appended.
+        return JSONResponse(
+            {"ok": False, "host_delivery": delivery,
+             "error": "the host was not told of its removal (" + delivery["error"]
+                      + "): the removal was not recorded"},
+            status_code=502)
     try:
         outcome = await asyncio.to_thread(_append_revoke)
     except (LedgerError, OSError) as exc:

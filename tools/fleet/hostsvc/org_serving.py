@@ -186,11 +186,10 @@ def delivery_wires(source: LedgerSource, wires, persona_pub: str) -> list:
     revoke of one of this host's own claims (*persona_pub*'s member.claim
     events) and part of that revoke's ancestry, every delivered event in it;
     anything else is :class:`LedgerPullRefused` (no chain of events that is
-    not this removal's). Of the delivered events, only those placeable on
-    this host's ledger (every parent held or kept) and marked valid by the
-    fold of the merged ledger are kept: an event whose ancestry has not
-    arrived yet waits for a later batch, and an event without the authority
-    for what it does is never stored."""
+    not this removal's). Every delivered event must extend this host's
+    ledger (its parents held or delivered) and be marked valid by the fold
+    of the merged ledger, or the whole delivery is refused: nothing of it is
+    stored."""
     from tools.network.ledger import Event, Ledger, LedgerError
     from tools.network.ledger.fold import fold
 
@@ -222,26 +221,17 @@ def delivery_wires(source: LedgerSource, wires, persona_pub: str) -> list:
             raise LedgerPullRefused("the delivery carries events outside the revoke's ancestry")
         ledger = Ledger()
         ledger.ingest(own)
-        ledger.ingest(delivered, set_aside_orphans=True)
+        ledger.ingest(delivered)
     except LedgerPullRefused:
         raise
     except (LedgerError, ValueError, TypeError, KeyError) as exc:
         raise LedgerPullRefused(f"the delivered events do not verify: {exc}") from None
-    valid = fold(ledger).valid
-    kept: list = []
-    kept_ids = set(held)
-    pending = [event for event in delivered if event.event_id in ledger and event.event_id not in held]
-    while True:
-        ready = [event for event in pending if valid.get(event.event_id) is True
-                 and all(parent in kept_ids for parent in event.parents)]
-        if not ready:
-            break
-        for event in ready:
-            kept.append(event)
-            kept_ids.add(event.event_id)
-            pending.remove(event)
-    return ([event.to_json().decode("utf-8") for event in own]
-            + [event.to_json().decode("utf-8") for event in kept])
+    verdict = fold(ledger)
+    invalid = [event.event_id for event in delivered if verdict.valid.get(event.event_id) is not True]
+    if invalid:
+        raise LedgerPullRefused(f"the delivered event {invalid[0][:12]} is not valid: "
+                                + verdict.reasons.get(invalid[0], "invalid"))
+    return [event.to_json().decode("utf-8") for event in own + delivered]
 
 
 class AppLink:
