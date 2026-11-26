@@ -167,11 +167,21 @@ def _readiness(row: dict) -> str:
     return "not fast-forward eligible"
 
 
-def _checkout_state(target: WorktreeTarget, row: dict) -> dict:
-    """Measure the files this CLI operates on, not a cached dashboard verdict."""
+def _local_target(row: dict) -> str:
+    """The ref this checkout compares and rebases against: the dashboard's
+    target branch; in a microVM session origin's copy of it, the base the
+    host's sync-base moves in the guest's clone (auto-zh47m, auto-smc8m)."""
+    from tools.graph.cli import _in_vm_session
+
     branch = str(row.get("target_branch") or "").strip()
     if not branch:
         raise WorktreeCommandError("dashboard did not report a target branch")
+    return f"refs/remotes/origin/{branch}" if _in_vm_session() else branch
+
+
+def _checkout_state(target: WorktreeTarget, row: dict) -> dict:
+    """Measure the files this CLI operates on, not a cached dashboard verdict."""
+    branch = _local_target(row)
     head = _git(target.root, "rev-parse", "HEAD")
     base = _git(target.root, "rev-parse", branch)
     ahead, behind = map(int, _git(
@@ -218,9 +228,7 @@ def _sync_and_rebase(target: WorktreeTarget) -> dict:
     row = response["state"]
     rebased = False
     fast_forwarded = False
-    target_branch = str(row.get("target_branch") or "").strip()
-    if not target_branch:
-        raise WorktreeCommandError("dashboard did not report a target branch")
+    target_branch = _local_target(row)
 
     # The dashboard's rebase_required flag correctly stays false when this
     # branch has no commits of its own and is merely behind the local target.

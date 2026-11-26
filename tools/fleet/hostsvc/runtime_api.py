@@ -834,6 +834,38 @@ def routes(service, runtime: Runtime) -> list[Route]:
         finally:
             _unlink_quietly(local)
 
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
+    async def worktrees_list(request: Request):
+        """``GET /api/worktrees`` (E2.3, graph://aaecb7c9-ab2 task 3): the
+        status of every session clone the caller may act on here, so its
+        dashboard's Worktrees list costs one call per host. One entry per
+        writable repository of each session not stopped: ``{session, repo,
+        base, mount, ...worktree.status}``, or ``{session, repo, error}`` when its
+        guest did not answer."""
+        from tools.fleet.hostsvc.start_sequence import launch_doc
+
+        out = []
+        for name in await asyncio.to_thread(service.sessions):
+            record, refused = await authorized(request, name)
+            if refused is not None or record.get("stopped"):
+                continue
+            try:
+                repos = (await asyncio.to_thread(launch_doc, record.get("bundle") or "")).get("repos") or []
+            except (OSError, ValueError, KeyError):
+                continue
+            for entry in repos:
+                if not isinstance(entry, dict) or not entry.get("session_branch"):
+                    continue
+                refs = git_refs(entry)
+                row = {"session": name, "repo": PurePosixPath(str(entry.get("path") or "")).stem,
+                       "base": refs["base"], "mount": refs["path"]}
+                try:
+                    row.update(await asyncio.to_thread(runtime.call, name, "worktree.status", refs))
+                except GuestRefused as exc:
+                    row["error"] = exc.code
+                out.append(row)
+        return JSONResponse(out)
+
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
     async def secrets_route(request: Request):
         name = request.path_params["session"]
@@ -876,6 +908,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
         Route("/api/session/{session}/output/{path:path}", output, methods=["GET"]),
         Route("/api/session/{session}/upload", upload, methods=["POST"]),
         Route("/api/worktrees/{session}/locate-tree", worktree_locate_tree, methods=["POST"]),
+        Route("/api/worktrees", worktrees_list, methods=["GET"]),
         Route("/api/worktrees/{session}/{repo}/bundle", worktree_bundle, methods=["GET"]),
         Route("/api/worktrees/{session}/{repo}/status", worktree_status, methods=["GET"]),
         Route("/api/worktrees/{session}/{repo}/diff", worktree_diff, methods=["GET"]),

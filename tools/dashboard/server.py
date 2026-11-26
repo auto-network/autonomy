@@ -15792,7 +15792,70 @@ async def api_worktrees_refresh(request):
     return JSONResponse(_filter_worktree_payload_by_org(payload, org))
 
 
-@remote_api.remote("fleet", session_field="session", runtime=True)
+async def _vm_worktree_refresh(request, host: str) -> JSONResponse:
+    """api_worktree_refresh for a microVM session: its clone is in its guest,
+    so its row is read again through its host (microvm_worktrees, E2.3)."""
+    session_name = request.path_params["session"]
+    repo_name = request.path_params["repo"]
+    row = _find_worktree_row(await worktree_monitor.refresh_one(session_name, repo_name),
+                             session_name, repo_name)
+    if row is None:
+        return JSONResponse({"error": "worktree not found"}, status_code=404)
+    return JSONResponse(_worktree_state_json(row))
+
+
+async def _vm_worktree_sync_base(request, host: str) -> JSONResponse:
+    """api_worktree_sync_base for a microVM session (E2.3): the managed clone
+    is refreshed as for a container session, then the guest is sent the base
+    commits it lacks through its host's sync-base."""
+    from tools.dashboard import microvm_worktrees
+
+    session_name = request.path_params["session"]
+    repo_name = request.path_params["repo"]
+    try:
+        await microvm_worktrees.sync_base(session_name, repo_name, host)
+    except microvm_worktrees.VmWorktreeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    row = _find_worktree_row(await worktree_monitor.refresh_one(session_name, repo_name),
+                             session_name, repo_name)
+    if row is None:
+        return JSONResponse({"error": "worktree not found"}, status_code=404)
+    return JSONResponse({"ok": True, "state": _worktree_state_json(row)})
+
+
+async def _vm_worktree_merge(request, host: str) -> JSONResponse:
+    """api_worktree_merge for a microVM session (E2.3): the guest's commits
+    are imported into the managed clone as session/<name>, then the existing
+    merge runs, with its notification and timeline."""
+    from tools.dashboard import microvm_worktrees
+
+    session_name = request.path_params["session"]
+    repo_name = request.path_params["repo"]
+    try:
+        result = await microvm_worktrees.merge(session_name, repo_name, host)
+    except microvm_worktrees.VmWorktreeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    if result is None:
+        return JSONResponse({"ok": True, "merged": False,
+                             "reason": "nothing to merge — this branch is already on the target"})
+    await _deliver_merge_notification_and_timeline(
+        session_name=session_name,
+        repo_name=repo_name,
+        branch=f"session/{session_name}",
+        result=result,
+        celebration_kind="ff",
+        timeline_reason="ff",
+    )
+    worktree_monitor.invalidate_repo(repo_name, reason="merge")
+    return JSONResponse({
+        "ok": True,
+        "commit": result.get("commit", ""),
+        "message": result.get("message", ""),
+    })
+
+
+@remote_api.remote("fleet", session_field="session", runtime=True,
+                   runtime_forward=_vm_worktree_refresh)
 async def api_worktree_refresh(request):
     """Force-refresh a single worktree row's source_control snapshot.
 
@@ -16171,7 +16234,8 @@ async def api_worktree_commit_merge(request):
         "message": result.get("message", ""),
     })
 
-@remote_api.remote("fleet", session_field="session", runtime=True)
+@remote_api.remote("fleet", session_field="session", runtime=True,
+                   runtime_forward=_vm_worktree_merge)
 async def api_worktree_merge(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
@@ -16490,7 +16554,8 @@ async def api_worktree_watch_set(request):
     })
 
 
-@remote_api.remote("fleet", session_field="session", runtime=True)
+@remote_api.remote("fleet", session_field="session", runtime=True,
+                   runtime_forward=_vm_worktree_sync_base)
 async def api_worktree_sync_base(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]

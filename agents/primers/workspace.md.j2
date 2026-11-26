@@ -246,11 +246,9 @@ graph set-label "title"               # set session working title
 graph set-topics "Line 1" "Line 2"    # set card status lines
 graph set-role researcher             # set session role
 graph set-nag --interval 10           # enable idle nag (--off to disable)
-{% if not microvm %}
 graph worktree status [PATH]          # current base-sync and merge readiness
 graph worktree sync [PATH]            # refresh base and safely rebase when needed
 graph worktree merge [PATH]           # one command: sync, rebase, fast-forward merge
-{% endif %}
 graph share <file> --alt "..." --caption "..."  # render a file as an inline tile in the session viewer
 graph session-auth [--browser]        # mint an operator-approved dashboard UI session (cookie jar; --browser injects into agent-browser)
 graph mission status <surface> [-v]   # structured Mission Control: report, items, add/update/state/retire, style — see `graph mission --help`

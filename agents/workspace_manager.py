@@ -4738,7 +4738,13 @@ def merge_session_worktree(
             f"worktree {session_name}/{repo_name} is not ff-eligible "
             f"(ahead={commits_ahead}, dirty={is_dirty}, branch={branch!r})"
         )
+    return merge_branch_from_clone(clone, repo_name, branch)
 
+
+def merge_branch_from_clone(clone: Path, repo_name: str, branch: str) -> dict[str, str]:
+    """Fast-forward the local target of *repo_name* to managed clone
+    *clone*'s *branch*: a container worktree's merge, and a microVM
+    session's once its commits are imported into the clone (auto-smc8m)."""
     if repo_name == "autonomy":
         target_repo = REPO_ROOT
         target_branch, _target_head = _autonomy_target_branch_and_head()
@@ -5105,7 +5111,16 @@ def sync_session_worktree_base(
         repo_name,
         worktrees_dir=worktrees_dir,
     )
+    return {
+        "target_branch": sync_managed_clone_base(clone, repo_name),
+        "managed_clone": str(clone),
+    }
 
+
+def sync_managed_clone_base(clone: Path, repo_name: str) -> str:
+    """Sync managed clone *clone*'s integration branch from the host checkout
+    (a container worktree's sync-base, and a microVM session's before its
+    guest is sent the commits, auto-smc8m): the branch."""
     if repo_name != "autonomy":
         raise WorkspaceError(
             f"merge target unsupported for repo {repo_name!r}; "
@@ -5117,10 +5132,7 @@ def sync_session_worktree_base(
         raise WorkspaceError("could not determine autonomy integration branch")
 
     _sync_managed_clone_branch_ref(clone, REPO_ROOT, target_branch)
-    return {
-        "target_branch": target_branch,
-        "managed_clone": str(clone),
-    }
+    return target_branch
 
 
 def get_session_worktree_commit_detail(

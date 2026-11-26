@@ -6052,3 +6052,38 @@ def test_only_the_two_signing_bars_add_the_safe_area_insets():
     assert len(uses) == 2, uses
     assert any("safe-area-inset-top" in u for u in uses)
     assert any("safe-area-inset-bottom" in u for u in uses)
+
+
+def test_a_vm_sessions_rows_join_the_sweep_and_survive_a_one_session_refresh(monkeypatch):
+    """auto-smc8m: the Worktrees list includes microVM sessions, whose clones
+    are read through their hosts (microvm_worktrees.rows), beside the local
+    scan; a one-session refresh reads that session's again instead of
+    dropping it, and only local rows get a source-control fetch."""
+    from tools.dashboard import microvm_worktrees
+    from tools.dashboard import worktree_monitor as wm_module
+
+    local, vm = _row(session="auto-local", live=True), _row(session="auto-vm", live=True)
+    asked, fetched = [], []
+
+    async def vm_rows(session_filter=None):
+        asked.append(session_filter)
+        return [vm] if session_filter is None or session_filter("auto-vm") else []
+
+    async def fake_fetch(row, all_rows, *, watch_mode="silent"):
+        fetched.append(row.session_name)
+        return {"state": "ready", "implementation": "autonomy/github", "reason": None,
+                "review": None, "watch": {"mode": watch_mode}}
+
+    monkeypatch.setattr(microvm_worktrees, "rows", vm_rows)
+    monkeypatch.setattr(wm_module, "_fetch_source_control", fake_fetch)
+    monkeypatch.setattr(wm_module, "scan_all_worktrees",
+                        lambda session_filter=None, **kw: [local] if session_filter is None
+                        or session_filter("auto-local") else [])
+    monitor = wm_module.WorktreeMonitor()
+    asyncio.run(monitor.refresh(force_capabilities=True))
+    assert {r.session_name for r in monitor.get_all()} == {"auto-local", "auto-vm"}
+    assert fetched == ["auto-local"]
+    asyncio.run(monitor.refresh_one("auto-vm", "autonomy"))
+    assert {r.session_name for r in monitor.get_all()} == {"auto-local", "auto-vm"}
+    asyncio.run(monitor.refresh_local_one("auto-vm", "autonomy"))
+    assert {r.session_name for r in monitor.get_all()} == {"auto-local", "auto-vm"}

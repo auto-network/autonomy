@@ -1414,3 +1414,119 @@ def test_a_guest_record_that_is_not_base64_is_a_typed_refusal(repo_host, monkeyp
                         lambda self, s, op, body, timeout=None: Bad({}, [b"x"], []))
     status, body = _call(app, "GET", f"{WT}/diff")
     assert status == 502 and body["refusal"] == "guest-bad-reply"
+
+
+def test_one_call_lists_the_status_of_every_session_clone_the_caller_holds(repo_host):
+    """E2.3: GET /api/worktrees answers each writable clone of the caller's
+    sessions with its guest's worktree.status, so a dashboard asks each host
+    once; another dashboard's call lists none of them."""
+    app, source, mount = repo_host
+    _commit(mount)
+    status, body = _call(app, "GET", "/api/worktrees")
+    assert status == 200 and body == [{
+        "session": SESSION, "repo": "autonomy", "base": "refs/remotes/origin/master",
+        "mount": str(mount), "branch": "session/auto-vm-1", "head": _g(mount, "rev-parse", "HEAD"),
+        "base_head": _g(source, "rev-parse", "master"), "behind": 0, "ahead": 1,
+        "dirty": False, "dirty_files": 0}]
+    status, body = _call(app, "GET", "/api/worktrees", caller="b7" * 32)
+    assert (status, body) == (200, [])
+
+
+# ---- the dashboard's side, through these routes (E2.3, auto-smc8m) -----------
+
+@pytest.fixture
+def through_host(repo_host, monkeypatch):
+    """microvm_worktrees with its host calls dispatched into this host app,
+    and the session's managed clone the test's source repository."""
+    from tools.dashboard import microvm_worktrees
+
+    app, source, mount = repo_host
+    calls = []
+
+    async def host_call(session, host, method, path, *, body=None, headers=None):
+        calls.append((method, path))
+
+        async def one():
+            yield body
+
+        reply = await remote_api.dispatch(app, _payload(method, path, "", headers or {}),
+                                          _caller(HOME), one() if body is not None else None)
+        messages = [m async for m in reply]
+        return json.loads(messages[0])["result"]["status"], b"".join(messages[1:])
+
+    monkeypatch.setattr(microvm_worktrees, "_host_call", host_call)
+    monkeypatch.setattr(microvm_worktrees, "_clone_for", lambda session, repo: source)
+    return microvm_worktrees, app, source, mount, calls
+
+
+def test_sync_base_sends_the_guest_the_managed_clones_newer_base(through_host, monkeypatch):
+    """sync-base for a VM session: the managed clone is refreshed as for a
+    container (sync_managed_clone_base), then the commits the guest's base
+    lacks go through the host's sync-base; with none missing nothing is sent."""
+    from agents import workspace_manager
+
+    mw, _app, source, mount, calls = through_host
+    synced = []
+    monkeypatch.setattr(workspace_manager, "sync_managed_clone_base",
+                        lambda clone, repo: synced.append((clone, repo)) or "master")
+    (source / "file.txt").write_text("v2\n")
+    _g(source, "commit", "-q", "-am", "newer master")
+    asyncio.run(mw.sync_base(SESSION, "autonomy", HOST))
+    assert synced == [(source, "autonomy")]
+    assert _g(mount, "rev-parse", "refs/remotes/origin/master") == _g(source, "rev-parse", "master")
+    assert ("POST", f"{WT}/sync-base") in calls
+    calls.clear()
+    asyncio.run(mw.sync_base(SESSION, "autonomy", HOST))
+    assert calls == [("GET", f"{WT}/status")]
+
+
+def test_merge_imports_the_guests_commits_as_the_session_branch_then_merges(through_host, monkeypatch):
+    """merge for a VM session: the host's bundle of the guest's commits is
+    imported into the managed clone as session/<name>, and the existing merge
+    runs on that branch; nothing ahead is no merge."""
+    from agents import workspace_manager
+
+    mw, _app, source, mount, _calls = through_host
+    assert asyncio.run(mw.merge(SESSION, "autonomy", HOST)) is None
+    merged = []
+    monkeypatch.setattr(workspace_manager, "merge_branch_from_clone",
+                        lambda clone, repo, branch: merged.append((clone, repo, branch))
+                        or {"commit": _g(clone, "rev-parse", branch)})
+    _commit(mount)
+    result = asyncio.run(mw.merge(SESSION, "autonomy", HOST))
+    branch = f"session/{SESSION}"
+    assert merged == [(source, "autonomy", branch)]
+    assert result == {"commit": _g(mount, "rev-parse", "HEAD")}
+    assert _g(source, "rev-parse", f"refs/heads/{branch}") == _g(mount, "rev-parse", "HEAD")
+
+
+def test_the_worktrees_list_shows_a_vm_sessions_clone_from_one_host_call(through_host, monkeypatch):
+    """The Worktrees row of a VM session's clone, from its host's list: ahead
+    and fast-forward eligible while its base is the merge target's head;
+    stale, and not eligible, once the target moves past it."""
+    from tools.dashboard import fleet_machines
+
+    mw, app, source, mount, _calls = through_host
+    lists = []
+
+    async def call_json(target, method, path, body=None, *, query="", timeout=None):
+        lists.append((target, method, path))
+        status, data = await asyncio.to_thread(_call, app, method, path)
+        return status, data, {"ok": True}
+
+    monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(fleet_machines, "host_target", lambda org, host: ("org", host))
+    monkeypatch.setattr(mw, "_hosts", lambda session_filter=None: {(HOST, "autonomy"): [SESSION]})
+    monkeypatch.setattr(mw, "_target", lambda clone: ("master", _g(clone, "rev-parse", "master")))
+    _commit(mount)
+    (row,) = asyncio.run(mw.rows())
+    assert lists == [(("org", HOST), "GET", "/api/worktrees")]
+    assert (row.session_name, row.repo_name, row.branch, row.target_branch) == (
+        SESSION, "autonomy", "session/auto-vm-1", "master")
+    assert (row.worktree_path, row.managed_clone) == (mount, source)
+    assert (row.commits_ahead, row.ff_eligible, row.clone_stale, row.rebase_required) == (
+        1, True, False, False)
+    (source / "file.txt").write_text("v2\n")
+    _g(source, "commit", "-q", "-am", "the target moves")
+    (row,) = asyncio.run(mw.rows())
+    assert (row.clone_stale, row.ff_eligible) == (True, False)

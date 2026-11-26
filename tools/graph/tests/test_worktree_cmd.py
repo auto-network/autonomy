@@ -238,3 +238,25 @@ def test_host_prune_refuses_when_liveness_cannot_be_checked(
 
     assert raised.value.code == 2
     assert "cannot verify that the target session has ended" in capsys.readouterr().err
+
+
+def test_in_a_vm_session_sync_rebases_onto_the_base_the_host_moved(checkout, monkeypatch):
+    """auto-smc8m: a VM session's clone came from a bundle, so the base its
+    host's sync-base moves is origin's copy of the target (E2.2), not a local
+    branch. sync measures and rebases against refs/remotes/origin/<target>."""
+    target, git = checkout
+    git("commit", "--allow-empty", "-m", "session work")
+    git("checkout", "master")
+    git("commit", "--allow-empty", "-m", "newer base")
+    git("update-ref", "refs/remotes/origin/master", "HEAD")
+    git("reset", "-q", "--hard", "HEAD~1")        # the local branch never moves in a VM
+    newer = git("rev-parse", "refs/remotes/origin/master")
+    git("checkout", "session/test")
+    monkeypatch.setenv("AUTONOMY_SESSION_BACKEND", "microvm")
+    monkeypatch.setattr(command, "_api_request", lambda method, path: {
+        "state": _row(rebase_required=True)} if path.endswith("sync-base") else _row())
+    row = command._sync_and_rebase(target)
+    assert row["sync_rebased"] is True
+    assert git("rev-parse", "HEAD~1") == newer
+    state = command._checkout_state(target, _row())
+    assert (state["base_commit"], state["commits_ahead"], state["commits_behind"]) == (newer, 1, 0)

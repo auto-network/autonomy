@@ -596,7 +596,6 @@ def _vm_unavailable(capability_blocks: list[dict], org_mounts: list) -> tuple[li
     rows = [{"what": "Organization shared folders"
                      + (" (" + ", ".join(f"`{m['path']}`" for m in org_mounts) + ")"
                         if org_mounts else ""), "milestone": 4},
-            {"what": "`graph worktree` (status, sync, merge)", "milestone": 3},
             *missing]
     return kept, rows
 
@@ -617,7 +616,7 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
             graph://7eb29bc8-31a §9.7), rendered as "Where this session
             runs". None omits the section.
         microvm: Render for a session VM (auto-2uxol.8): the sections on
-            shared folders, bd, the worktree commands and the GitHub tools,
+            shared folders, bd and the GitHub tools,
             and each host-installed capability, become one "Not available
             in a VM session yet" section. A container primer is unchanged.
 

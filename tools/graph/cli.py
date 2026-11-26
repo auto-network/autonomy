@@ -7320,11 +7320,6 @@ def main():
     if getattr(args, "force_host", False):
         _client_mod._FORCE_HOST_DIRECT = True
 
-    if args.command == "worktree" and os.environ.get("AUTONOMY_SESSION_BACKEND") == "microvm":
-        # A session VM's worktree commands come with milestone 3 (auto-2uxol.8).
-        print("graph worktree: not available in a VM session yet (milestone 3)",
-              file=sys.stderr)
-        sys.exit(69)
     args.func(args)
 
 

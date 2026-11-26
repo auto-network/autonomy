@@ -44,7 +44,6 @@ def test_a_microvm_primer_lists_what_is_not_available_instead_of_describing_it(c
     assert "## Not available in a VM session yet" in out
     section = out.split("## Not available in a VM session yet", 1)[1].split("\n## ", 1)[0]
     for line in ("Organization shared folders (`/opt/widgets-data`) (milestone 4)",
-                 "`graph worktree` (status, sync, merge) (milestone 3)",
                  "GitHub tools (autonomy/github: gh, push-signed, fetch-origin) (milestone 3)",
                  "autonomy/mermaid — its host-installed runtime is not in a VM session"):
         assert line in section, line
@@ -52,7 +51,9 @@ def test_a_microvm_primer_lists_what_is_not_available_instead_of_describing_it(c
     assert "## Organizational Mounts" not in out
     # bd works in a VM session as in a container (auto-2l9hx): described, not listed.
     assert "### bd — Beads Issue Tracker" in out and "`bd`" not in section
-    assert "graph worktree sync [PATH]" not in out
+    # auto-smc8m: graph worktree serves a VM session through its host.
+    assert "graph worktree" not in section
+    assert "graph worktree sync [PATH]" in out
     assert "### autonomy/github — source_control@1" not in out
     assert "### autonomy/mermaid — diagram@1" not in out
     # A capability with no host_install still renders.
@@ -79,8 +80,6 @@ def _run(argv, *, microvm: bool):
 @pytest.mark.parametrize("argv, message", [
     (["bash", str(REPO / "agents/capabilities/github/bin/gh"), "pr", "list"],
      "gh: not available in a VM session yet (milestone 3)"),
-    ([sys.executable, "-m", "tools.graph", "worktree", "status"],
-     "graph worktree: not available in a VM session yet (milestone 3)"),
 ])
 def test_each_command_says_so_in_one_line_in_a_vm_session(argv, message):
     r = _run(argv, microvm=True)
@@ -94,3 +93,10 @@ def test_without_the_backend_the_commands_run_as_before():
                  [sys.executable, "-m", "tools.graph", "worktree", "--help"]):
         r = _run(argv, microvm=False)
         assert "not available in a VM session" not in r.stderr + r.stdout
+
+
+def test_graph_worktree_runs_in_a_vm_session():
+    """auto-smc8m: the exit-69 gate is gone; graph worktree reaches its own
+    behaviour in a VM session."""
+    r = _run([sys.executable, "-m", "tools.graph", "worktree", "--help"], microvm=True)
+    assert r.returncode == 0 and "not available in a VM session" not in r.stderr + r.stdout
