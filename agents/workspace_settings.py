@@ -47,8 +47,8 @@ from tools.graph.schemas.org import ORG_SET_ID, ORG_REVISION
 from tools.graph.schemas.org_private_envelope import PRIVATE_ENVELOPE_SET_ID
 from tools.graph.schemas.mount import (
     SET_ID as MOUNT_SET_ID,
-    MOUNT_SCHEMA_REVISION_3 as MOUNT_REVISION_3,
-    WorkspaceMountV3,
+    MOUNT_SCHEMA_REVISION_4 as MOUNT_REVISION_4,
+    WorkspaceMountV4,
 )
 from tools.graph.schemas.workspace_capability_enable import (
     SET_ID as WORKSPACE_CAPABILITY_ENABLE_SET_ID,
@@ -700,17 +700,17 @@ def materialize_startup_script(proj, run_dir: Path) -> Path | None:
 def load_mounts(
     workspace_id: str, *, org: str | None = None,
 ) -> dict[str, ResolvedSetting]:
-    """Return the :class:`WorkspaceMountV3` Settings for *workspace_id*.
+    """Return the :class:`WorkspaceMountV4` Settings for *workspace_id*.
 
-    Reads ``autonomy.workspace.mount#3`` with composite-key prefix
-    ``<workspace-id>:`` and validates each payload through
-    :class:`WorkspaceMountV3`. The returned dict maps composite key
+    Reads ``autonomy.workspace.mount#4`` (rev 3 plus ``git_mirror``) with
+    composite-key prefix ``<workspace-id>:`` and validates each payload
+    through :class:`WorkspaceMountV4`. The returned dict maps composite key
     (``<workspace-id>:<mount-name>``) to the resolved Setting so
     consumers can inspect ``payload`` (typed), ``state``, and ``org``
     without re-querying. Missing schema registration returns an empty
     dict (mount declaration is optional per workspace).
     """
-    if get_schema(MOUNT_SET_ID, MOUNT_REVISION_3) is None:
+    if get_schema(MOUNT_SET_ID, MOUNT_REVISION_4) is None:
         return {}
     # Rev 3: guarded subpath, or machine-located (no source stored; the
     # machine's own artifact-path row locates it). host_path is deleted; a
@@ -720,9 +720,9 @@ def load_mounts(
         MOUNT_SET_ID,
         org=org,
         peers=[],
-        target_revision=MOUNT_REVISION_3,
+        target_revision=MOUNT_REVISION_4,
         prefix=workspace_id,
-        model=WorkspaceMountV3,
+        model=WorkspaceMountV4,
     ).to_dict()
 
 
@@ -734,16 +734,16 @@ def _mounts_by_workspace(
     grouped: dict[str, dict[str, ResolvedSetting]] = {
         wid: {} for wid in workspace_ids
     }
-    if get_schema(MOUNT_SET_ID, MOUNT_REVISION_3) is None:
+    if get_schema(MOUNT_SET_ID, MOUNT_REVISION_4) is None:
         return grouped
     if group_id is not None:
         members = [m for _gid, m in settings_ops.read_private_set(
             org, MOUNT_SET_ID, group_id=group_id,
-            target_revision=MOUNT_REVISION_3, model=WorkspaceMountV3)]
+            target_revision=MOUNT_REVISION_4, model=WorkspaceMountV4)]
     else:
         members = ops.read_set(
             MOUNT_SET_ID, org=org, peers=[],
-            target_revision=MOUNT_REVISION_3, model=WorkspaceMountV3,
+            target_revision=MOUNT_REVISION_4, model=WorkspaceMountV4,
         ).members
     for member in members:
         workspace_id, separator, _ = member.key.partition(":")

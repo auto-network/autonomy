@@ -1797,9 +1797,9 @@ def check_org_mount_readiness(*, key: str, payload: dict, org: str):
     an unanswered question instead of guessing from the wrong filesystem.
     """
     from types import SimpleNamespace
-    from tools.graph.schemas.mount import WorkspaceMountV3
+    from tools.graph.schemas.mount import WorkspaceMountV4
 
-    typed = WorkspaceMountV3.model_validate(payload)
+    typed = WorkspaceMountV4.model_validate(payload)
     pinned = _pinned_elsewhere(typed)
     if pinned is not None:
         # Its data lives on another machine; this one launches without it.

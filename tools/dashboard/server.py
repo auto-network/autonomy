@@ -10767,6 +10767,33 @@ async def api_jobs_run(request):
     return JSONResponse(started)
 
 
+async def api_jobs_note(request):
+    """POST /api/jobs/note ``{note}`` (auto-7hn16; graph://5c028ad6-074 §6.1:
+    the job script appends its measured timings to its run row's notes): a
+    job's own session (its minted token's holder, job-…) appends *note* to
+    its run row in its organization. 403 for any other caller; 404 when the
+    holder has no run row."""
+    from tools.dashboard import api_auth, jobs, shared_folder_host
+
+    principal = api_auth.principal_from_request(request)
+    holder = principal.subject or ""
+    if principal.kind is not api_auth.ApiPrincipalKind.ORG_SESSION \
+            or not shared_folder_host.is_job(holder) or not principal.org:
+        return JSONResponse({"error": "only a job's own session appends to its run"},
+                            status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    note = body.get("note") if isinstance(body, dict) else None
+    if not isinstance(note, str) or not note.strip() or len(note) > 2000:
+        return JSONResponse({"error": "the body is {note: '<at most 2000 characters>'}"},
+                            status_code=400)
+    if not await asyncio.to_thread(jobs.append_note, holder, note, principal.org):
+        return JSONResponse({"error": f"no run for {holder}"}, status_code=404)
+    return JSONResponse({"ok": True})
+
+
 def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateWriter) -> None:
     """Worker-thread implementation of workspace prepare/launch/tmux/register."""
     tmux_name = job.tmux_name
@@ -25384,6 +25411,7 @@ routes = [
     # inotify watches + SSE broadcasts are wired up in-process.
     Route("/api/resources", api_resources),
     Route("/api/jobs/run", api_jobs_run, methods=["POST"]),
+    Route("/api/jobs/note", api_jobs_note, methods=["POST"]),
     Route("/api/resources/{tmux_name}/refresh", api_resources_refresh, methods=["POST"]),
     Route("/api/monitor/register", api_monitor_register, methods=["POST"]),
     Route("/api/monitor/deregister", api_monitor_deregister, methods=["POST"]),

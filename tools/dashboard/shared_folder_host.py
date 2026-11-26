@@ -280,8 +280,8 @@ def _declared_mount(org: str, folder_id: str, workspace: str | None) -> dict | N
     if not workspace:
         return None
     from tools.graph import ops
-    from tools.graph.schemas.mount import MOUNT_SCHEMA_REVISION_3, SET_ID
-    members = ops.read_set(SET_ID, org=org, peers=[], target_revision=MOUNT_SCHEMA_REVISION_3)
+    from tools.graph.schemas.mount import MOUNT_SCHEMA_REVISION_4, SET_ID
+    members = ops.read_set(SET_ID, org=org, peers=[], target_revision=MOUNT_SCHEMA_REVISION_4)
     for member in getattr(members, "members", []) or []:
         key = str(getattr(member, "key", ""))
         payload = getattr(member, "payload", None)

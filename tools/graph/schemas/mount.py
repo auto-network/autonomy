@@ -762,3 +762,82 @@ _register_upconverter(
     SET_ID, MOUNT_SCHEMA_REVISION_2, MOUNT_SCHEMA_REVISION_3,
     lambda payload: dict(payload),
 )
+
+
+# ── Revision 4: the share that holds a repository's mirror (auto-7hn16) ──────
+#
+# graph://5c028ad6-074 §6.5: a shared_folder row may say which managed
+# repository's bare base-branch mirror the share holds, ``git_mirror:
+# {repo}``. No flag on the share itself: the workspace's mount declaration
+# says it. Optional and absent on every existing row, so the 3->4
+# upconverter is the identity.
+
+MOUNT_SCHEMA_REVISION_4 = 4
+
+
+class GitMirror(BaseModel):
+    """The repository whose base-branch mirror (``<repo>.git``) the share holds."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    repo: str = Field(..., min_length=1, max_length=200,
+                      description="The managed repository's name (its origin's last path "
+                                  "segment, as fetch-origin names it).")
+
+    @field_validator("repo")
+    @classmethod
+    def repo_is_a_name(cls, v: str) -> str:
+        if "/" in v or v in (".", "..") or v.endswith(".git") or v.strip() != v:
+            raise ValueError(f"git_mirror.repo is a repository name, not a path: {v!r}")
+        return v
+
+
+class WorkspaceMountV4(WorkspaceMountV3):
+    """Rev 3 plus ``git_mirror`` on a shared_folder row (§6.5)."""
+
+    git_mirror: GitMirror | None = Field(
+        default=None,
+        description="On a shared_folder row: the managed repository whose bare "
+                    "base-branch mirror the share holds.",
+    )
+
+    @model_validator(mode="after")
+    def git_mirror_is_on_a_shared_folder(self):
+        if self.git_mirror is not None and self.shared_folder is None:
+            raise ValueError("git_mirror is declared only on a shared_folder mount")
+        return self
+
+
+@keyed_per_entity(
+    key_strategy="workspace_id:mount_name",
+    key_references={"workspace_id": "autonomy.workspace"},
+)
+@publication_band(min="raw", max="raw")
+@home("organization")
+@readiness_gated_by("required")
+class _WorkspaceMountV4SchemaAdapter(_WorkspaceMountV3SchemaAdapter):
+    """Registers ``autonomy.workspace.mount#4``. The 3->4 upconverter is the
+    identity: ``git_mirror`` is optional and absent on every rev-3 row."""
+
+    # Declared here, not inherited: registration reads this class's own
+    # attributes.
+    set_id = SET_ID
+    schema_revision = MOUNT_SCHEMA_REVISION_4
+    model = WorkspaceMountV4
+
+    _field_metadata: dict[str, dict] = {
+        **_WorkspaceMountV3SchemaAdapter._field_metadata,
+        "git_mirror": {
+            "type": "object",
+            "description": (
+                "On a shared_folder row: {repo: <managed repository name>}, the "
+                "repository whose bare base-branch mirror the share holds."
+            ),
+        },
+    }
+
+
+_register_upconverter(
+    SET_ID, MOUNT_SCHEMA_REVISION_3, MOUNT_SCHEMA_REVISION_4,
+    lambda payload: dict(payload),
+)
