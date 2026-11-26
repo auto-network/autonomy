@@ -81,6 +81,15 @@ def free_port():
         return s.getsockname()[1]
 
 
+BOOT_WITH_SESSION_DISK = (
+    "import importlib.machinery, importlib.util, sys\n"
+    "loader = importlib.machinery.SourceFileLoader('fc_guest_agent', sys.argv[1])\n"
+    "agent = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))\n"
+    "loader.exec_module(agent)\n"
+    "agent.SESSION_DISK = sys.argv[2]\n"
+    "agent.main()\n")
+
+
 class Guest:
     """One running agent, with a control connection already open."""
 
@@ -120,8 +129,6 @@ class Guest:
             "FC_MEMINFO": str(tmp / "meminfo"),
             "FC_BUNDLE_ROOT": str(tmp / "root"),
             "FC_FOLDER_W": str(tmp / "folder-w"),
-            # Absent unless a test makes it: a node VM, no session disk.
-            "FC_SESSION_DISK": str(tmp / "session"),
         }
         (tmp / "meminfo").write_text(MEMINFO)
         if session_user is not None:
@@ -146,7 +153,11 @@ class Guest:
                 (fakebin / name).chmod(0o755)
             env["PATH"] = f"{fakebin}:{env['PATH']}"
             env["FAKE_DIR"] = str(self.fake)
-        self.proc = subprocess.Popen([sys.executable, str(AGENT)], env=env)
+        # The agent with its SESSION_DISK set to <tmp>/session (absent unless
+        # a test makes it): the module loaded, the constant set, then main().
+        self.session_disk = tmp / "session"
+        self.proc = subprocess.Popen([sys.executable, "-c", BOOT_WITH_SESSION_DISK, str(AGENT),
+                                      str(self.session_disk)], env=env)
         deadline = time.time() + 10
         while not (self.vsock / "ready").exists():
             assert self.proc.poll() is None, "agent exited at start"
@@ -749,10 +760,12 @@ def _apply(guest, tar):
                                        "sha256": hashlib.sha256(tar).hexdigest()})
 
 
+@pytest.mark.skipif(os.geteuid() != 0, reason="a writable checkout is bound from the session disk: root")
 def test_bundle_apply_clones_each_repository_onto_its_session_branch(guest, clone):
     """E1 (§10.3): after the untar, each launch.json repo's git bundle is
     cloned at its mount, on its session branch at the base commit, with its
     history and only the base; a second apply leaves the checkout as is."""
+    guest.session_disk.mkdir()
     mount = guest.worktree / "repo"
     tar, entry = _launch_with_repo(clone, mount)
     r = _apply(guest, tar)
@@ -769,6 +782,16 @@ def test_bundle_apply_clones_each_repository_onto_its_session_branch(guest, clon
     again = _apply(guest, tar)
     assert again["result"]["repos"] == [{"mount": str(mount), "cloned": False}]
     assert (mount / "work.txt").exists()
+    subprocess.run(["umount", str(mount)], capture_output=True)
+
+
+def test_a_writable_repository_without_a_session_disk_is_refused(guest, clone):
+    """auto-9wc9v: a writable checkout lives on the session disk; without one
+    it cannot be kept, so it is refused, never cloned onto the root clone."""
+    mount = guest.worktree / "enterprise"
+    r = _apply(guest, _launch_with_repo(clone, mount)[0])
+    assert (r["ok"], r["refusal"]) == (False, "checkout-bind-failed"), r
+    assert not (mount / ".git").exists()
 
 
 def test_a_read_only_repository_is_detached_at_the_base(guest, clone):
@@ -805,7 +828,7 @@ def test_the_default_roots_admit_any_workspace_checkout_and_still_refuse_the_sys
 def test_a_repository_bundle_that_is_not_the_one_named_or_mounted_outside_is_refused(
         guest, clone, tmp_path):
     mount = guest.worktree / "repo"
-    r = _apply(guest, _launch_with_repo(clone, mount, sha_wrong=True)[0])
+    r = _apply(guest, _launch_with_repo(clone, mount, writable=False, sha_wrong=True)[0])
     assert (r["ok"], r["refusal"]) == (False, "bundle-invalid") and not (mount / ".git").exists()
     r = _apply(guest, _launch_with_repo(clone, tmp_path / "elsewhere")[0])
     assert (r["ok"], r["refusal"]) == (False, "path-refused")
@@ -816,12 +839,16 @@ def test_a_repository_bundle_that_is_not_the_one_named_or_mounted_outside_is_ref
 def test_the_clone_is_owned_as_the_bundles_files_are(guest, clone):
     """§10.3: the bundle's files are owned by the session user; so is the
     clone (its owner is launch.json's, as the tar gave it)."""
+    guest.session_disk.mkdir()
     mount = guest.worktree / "repo"
     tar, _entry = _launch_with_repo(clone, mount, owner=1234)
-    assert _apply(guest, tar)["ok"]
-    owners = {os.lstat(os.path.join(root, n)).st_uid
-              for root, dirs, files in os.walk(mount) for n in [*dirs, *files]}
-    assert owners == {1234} and mount.stat().st_uid == 1234
+    try:
+        assert _apply(guest, tar)["ok"]
+        owners = {os.lstat(os.path.join(root, n)).st_uid
+                  for root, dirs, files in os.walk(mount) for n in [*dirs, *files]}
+        assert owners == {1234} and mount.stat().st_uid == 1234
+    finally:
+        subprocess.run(["umount", str(mount)], capture_output=True)
 
 
 # ── shutdown (auto-2uxol.3) ─────────────────────────────────────────────────
@@ -1415,7 +1442,6 @@ def test_a_writable_checkouts_place_on_the_session_disk_is_its_mount_path(monkey
     import importlib.machinery
     import importlib.util
     monkeypatch.setenv("FC_IDKIT_DIR", str(REPO / "tools/network/idkit"))
-    monkeypatch.delenv("FC_SESSION_DISK", raising=False)
     loader = importlib.machinery.SourceFileLoader("fc_guest_agent_e3", str(AGENT))
     agent = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(agent)
@@ -1438,7 +1464,7 @@ def test_a_writable_checkouts_place_on_the_session_disk_is_its_mount_path(monkey
     assert agent._from_session_disk("/workspace/repo", mounts) is True
     assert agent._from_session_disk("/workspace/with space", mounts) is True
     assert agent._from_session_disk("/workspace/other", mounts) is False
-    assert agent._from_session_disk("/workspace/nothing", mounts) is None
+    assert agent._from_session_disk("/workspace/nothing", mounts) is False
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="bind mounts need root")
@@ -1495,19 +1521,3 @@ def _fs_point(path):
     real = os.path.realpath(path)
     points = [r[4] for r in _mountinfo_rows() if real == r[4] or real.startswith(r[4].rstrip("/") + "/")]
     return max(points, key=len)
-
-
-@pytest.mark.skipif(os.geteuid() != 0, reason="mounts need root")
-def test_a_checkout_mount_holding_another_filesystem_is_refused(guest, clone):
-    """Something other than the session disk mounted at a writable checkout's
-    mount is refused, never taken for the kept checkout."""
-    (guest.tmp / "session").mkdir()
-    mount = guest.worktree / "enterprise"
-    mount.mkdir()
-    subprocess.run(["mount", "-t", "tmpfs", "tmpfs", str(mount)], check=True)
-    try:
-        tar, _entry = _launch_with_repo(clone, mount)
-        r = _apply(guest, tar)
-        assert (r["ok"], r["refusal"]) == (False, "checkout-bind-failed"), r
-    finally:
-        subprocess.run(["umount", str(mount)], capture_output=True)

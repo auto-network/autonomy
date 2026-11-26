@@ -806,8 +806,10 @@ def test_missed_heartbeats_and_a_dead_vm_are_reported(keys, guest, tmp_path):
 def test_the_session_starts_in_a_working_checkout_of_its_repository(keys, guest, tmp_path):
     """E1 (auto-s99lk, §10.3): Home's repository bundle (microvm_launch_repo,
     as Home writes it) is cloned by the start sequence's bundle.apply onto
-    the session's mount, and the harness starts there on its session
-    branch."""
+    the session's mount, and the harness starts there. The repository is
+    read-only, detached at the base: a writable one is bound from the
+    session disk, which needs root (auto-9wc9v; the guest agent's root tests
+    and the SJC-3 cycles cover it)."""
     import io
     import subprocess
     import tarfile
@@ -829,7 +831,7 @@ def test_the_session_starts_in_a_working_checkout_of_its_repository(keys, guest,
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         entry = microvm_launch_repo.bundle_repo(clone, tar, "repos/autonomy.bundle")
-        entry.update(mount=str(mount), writable=True, session_branch=f"session/{SESSION}")
+        entry.update(mount=str(mount), writable=False, session_branch=None)
         doc = json.dumps({"v": 1, "working_dir": str(mount), "repos": [entry], "harness": {
             "argv": ["sh", "-c", 'echo "on-$(git -c safe.directory=$PWD rev-parse '
                      '--abbrev-ref HEAD)"; exec sh'], "env": {}}}).encode()
@@ -852,7 +854,7 @@ def test_the_session_starts_in_a_working_checkout_of_its_repository(keys, guest,
 
     assert asyncio.run(create()) == 202
     _wait_vm(app, lambda v: v["vm_state"] == "RUNNING")
-    _wait_screen(app, lambda t: f"on-session/{SESSION}" in t)
+    _wait_screen(app, lambda t: "on-HEAD" in t)               # detached at the base
     assert git(mount, "rev-parse", "HEAD") == entry["base_commit"]
 
 

@@ -109,7 +109,10 @@ def world(test_app, keys, monkeypatch, tmp_path):  # noqa: F811
     def add_repository(project, *, session, org):
         def add(tar):
             entry = microvm_launch_repo.bundle_repo(managed, tar, "repos/autonomy.bundle")
-            entry.update(mount=str(mount), writable=True, session_branch=f"session/{session}")
+            # Read-only, detached at the base: a writable checkout is bound
+            # from the session disk, which needs root (auto-9wc9v; covered by
+            # the guest agent's root tests and the SJC-3 cycles).
+            entry.update(mount=str(mount), writable=False, session_branch=None)
             return {"repos": [entry]}
         return add
 
@@ -195,7 +198,7 @@ def test_a_launch_reaches_a_signed_in_harness_in_its_checkout(world):
     status, out = asyncio.run(run())
     probe = dict(line.split("=", 1) for line in world.probe.read_text().splitlines())
     assert probe["signin"] == SIGNIN.decode()                     # sealed, delivered, linked
-    assert probe["branch"] == f"session/{NAME}"                   # cloned and checked out
+    assert probe["branch"] == "HEAD"                              # cloned, detached at the base
     assert probe["cwd"] == str(world.mount)
     assert _git(world.mount, "rev-parse", "HEAD") == _git(world.managed, "rev-parse", "HEAD")
     assert status == 200 and out == world.probe.read_bytes()

@@ -118,9 +118,8 @@ BUNDLE_ROOT = ENV.get("FC_BUNDLE_ROOT", "/")
 #: The session disk fc-init-session mounts (/dev/vdb, kept across stops). A
 #: writable repository's mount that fc-init-session does not bind itself is
 #: bound from <SESSION_DISK>/checkouts/<mount> (auto-9wc9v): a stop discards
-#: the root clone, never the session disk. FC_SESSION_DISK points the tests
-#: elsewhere.
-SESSION_DISK = ENV.get("FC_SESSION_DISK", "/session")
+#: the root clone, never the session disk.
+SESSION_DISK = "/session"
 #: The workspace image's user, working directory and environment, recorded by
 #: fc-golden-session from the image's config (docker export drops them).
 SESSION_USER_FILE = ENV.get("FC_SESSION_USER_FILE", "/etc/autonomy-fc/session-user.json")
@@ -700,17 +699,13 @@ class Agent:
         before the clone: after a stop the bind brings the kept checkout
         back, uncommitted work included, and it is not cloned again. A mount
         already bound from the session disk is left as it is (this start's
-        earlier apply, or fc-init-session's /workspace/repo); anything else
-        mounted there is refused. Without a session disk (a node VM) there
-        is nothing to bind."""
+        earlier apply, or fc-init-session's /workspace/repo). Without a
+        session disk a writable checkout cannot be kept: refused."""
         if not os.path.isdir(SESSION_DISK):
-            return
-        bound = _from_session_disk(mount, _mountinfo())
-        if bound is True:
-            return
-        if bound is False:
             raise Refusal("checkout-bind-failed",
-                          f"{mount} has a filesystem other than the session disk mounted")
+                          f"no session disk at {SESSION_DISK}: {mount} cannot be kept")
+        if _from_session_disk(mount, _mountinfo()):
+            return
         src = checkout_dir(mount)
         if not os.path.isdir(src):
             os.makedirs(src)
@@ -1223,12 +1218,12 @@ def _mountinfo(text=None):
 
 def _from_session_disk(mount, mounts):
     """Whether what is mounted at *mount* is a bind from the session disk:
-    None when nothing is mounted there; else whether the mount in effect is
-    the filesystem holding SESSION_DISK, at a root inside it."""
+    the mount in effect there is the filesystem holding SESSION_DISK, at a
+    root inside it."""
     point = os.path.realpath(mount)
     at = [m for m in mounts if m["point"] == point]
     if not at:
-        return None
+        return False
     disk = os.path.realpath(SESSION_DISK)
     holder = max((m for m in mounts if _under(disk, m["point"])),
                  key=lambda m: len(m["point"]), default=None)
