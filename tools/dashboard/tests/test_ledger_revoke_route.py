@@ -213,6 +213,8 @@ def _as_host(monkeypatch, store_path, claim_id, calls, *, heads, post=None, on_p
                 on_get()
             if isinstance(heads, Exception):
                 raise heads
+            if isinstance(heads, tuple):
+                return heads
             return 200, {"heads": heads}, {}
         if on_post is not None:
             on_post()
@@ -377,3 +379,33 @@ def test_an_append_that_fails_after_a_delivery_the_host_did_not_close_out_on_say
     assert body["error"].startswith("the host took the delivery but did not close the "
                                     "organization out")
     assert body["host_delivery"] == {"delivered": True, "removed": False}
+
+
+def test_a_remove_run_again_after_the_host_closed_out_is_recorded(founded, monkeypatch):
+    """The host took its removal and closed out, but the append failed (the
+    heads moved); on Remove run again the host answers its heads read that it
+    serves no such organization: nothing is sent, and the removal is
+    recorded (coordinator ruling on Pass B 275c)."""
+    store, record, founder, _invite_id = founded
+    host = derive_persona(OTHER_SEED, record.genesis_id)
+    host_claim = admit(store, founder, host, NOW_MS + 2_000)
+    calls = []
+    _as_host(monkeypatch, store.path, host_claim, calls, heads=[host_claim],
+             on_post=lambda: _invites(store, founder, 1, 900))
+    first = _client().post("/api/network/ledger/revoke", json={
+        "org": "testorg", "event": _revoke_wire(store, founder, host_claim)})
+    assert first.status_code == 409, first.text
+    calls.clear()
+    _as_host(monkeypatch, store.path, host_claim, calls, heads=(
+        404, {"error": "this host does not serve that organization",
+              "refusal": "unknown-organization"}, {}))
+    again = _client().post("/api/network/ledger/revoke", json={
+        "org": "testorg", "event": _revoke_wire(store, founder, host_claim)})
+    assert again.status_code == 200, again.text
+    assert [c["method"] for c in calls] == ["GET"]
+    assert again.json()["host_delivery"] == {
+        "delivered": False, "already_closed_out": True,
+        "text": "the host had already closed the organization out"}
+    with LedgerStore(store.path) as fresh:
+        assert host.public_hex not in fresh.fold().members
+
