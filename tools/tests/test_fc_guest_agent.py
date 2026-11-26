@@ -449,6 +449,71 @@ def test_transcript_follow_streams_appends_and_new_files(guest):
     s.close()
 
 
+def _record(s, timeout=5.0):
+    """The next transcript record, within *timeout* seconds."""
+    s.settimeout(timeout)
+    try:
+        rec = recv(s)
+    finally:
+        s.settimeout(None)
+    assert rec is not None
+    return rec["file"], rec["offset"], base64.b64decode(rec["data_b64"])
+
+
+def test_transcript_follow_restarts_a_truncated_file_from_zero(guest):
+    """auto-mz8k8: a file shorter than the offset followed (truncated, then
+    rewritten) is followed again from 0, not left waiting until it passes
+    its old length."""
+    a = guest.transcripts / "-workspace-repo" / "a.jsonl"
+    a.parent.mkdir()
+    a.write_bytes(b"a" * 100)
+    s, start = guest.stream("transcript.follow", {"from": {}})
+    assert start["ok"]
+    assert _collect(s, 100)[0]["-workspace-repo/a.jsonl"] == b"a" * 100
+    a.write_bytes(b"new\n")                          # truncated and rewritten
+    assert _record(s) == ("-workspace-repo/a.jsonl", 0, b"new\n")
+    s.close()
+
+
+def test_transcript_follow_restarts_a_replaced_file_from_zero(guest):
+    """auto-mz8k8: a file replaced under the same name (a new inode, renamed
+    over it) is followed from 0, even when it is longer than the old offset."""
+    a = guest.transcripts / "-workspace-repo" / "a.jsonl"
+    a.parent.mkdir()
+    a.write_bytes(b"x" * 50)
+    s, start = guest.stream("transcript.follow", {"from": {}})
+    assert start["ok"]
+    assert _collect(s, 50)[0]["-workspace-repo/a.jsonl"] == b"x" * 50
+    tmp = a.with_name(".a.jsonl.tmp")
+    tmp.write_bytes(b"y" * 80)
+    os.replace(tmp, a)
+    assert _record(s) == ("-workspace-repo/a.jsonl", 0, b"y" * 80)
+    s.close()
+
+
+def test_the_accept_loop_waits_rather_than_spins_when_out_of_descriptors(monkeypatch):
+    """auto-mz8k8: when accept() fails for want of a descriptor (EMFILE), the
+    pending connection stays queued and accept() fails again at once; the
+    loop waits before retrying instead of spinning a CPU until one frees."""
+    import errno
+    import importlib.machinery
+    import importlib.util
+    monkeypatch.setenv("FC_IDKIT_DIR", str(REPO / "tools/network/idkit"))
+    loader = importlib.machinery.SourceFileLoader("fc_guest_agent_accept", str(AGENT))
+    agent = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(agent)
+    calls = []
+
+    class Exhausted:
+        def accept(self):
+            calls.append(time.monotonic())
+            raise OSError(errno.EMFILE, "Too many open files")
+
+    threading.Thread(target=agent.serve, args=(Exhausted(), lambda c: None), daemon=True).start()
+    time.sleep(0.5)
+    assert 1 <= len(calls) <= 10, len(calls)
+
+
 def _name_harness(guest, name):
     """launch.json as bundle.apply leaves it, naming the session's harness."""
     doc = guest.root / ".autonomy" / "launch.json"

@@ -284,11 +284,19 @@ def connect_host(port, timeout=None):
     return s
 
 
+#: After accept() fails for want of a file descriptor (EMFILE, ENFILE), the
+#: connection stays queued and accept() fails again at once: the loop waits
+#: this long before retrying instead of spinning a CPU until one frees.
+ACCEPT_BACKOFF_S = 0.1
+
+
 def serve(sock, handler):
     while True:
         try:
             conn, _ = sock.accept()
-        except OSError:
+        except OSError as e:
+            if e.errno in (errno.EMFILE, errno.ENFILE):
+                time.sleep(ACCEPT_BACKOFF_S)
             continue
         threading.Thread(target=handler, args=(conn,), daemon=True).start()
 
@@ -1023,6 +1031,10 @@ class Agent:
         offsets = {}
         for rel, off in start.items():
             offsets[_safe_rel(rel)] = off
+        #: Each file's inode when last read: a file replaced under its name
+        #: (or truncated below the offset) is followed from 0 again, which
+        #: the dashboard takes as the file starting over (auto-mz8k8).
+        inodes = {}
         harness = launch_harness()
         named = TRANSCRIPT_ROOTS[harness]
         layout = TRANSCRIPT_LAYOUTS[harness]
@@ -1042,7 +1054,11 @@ class Agent:
                 except OSError:
                     continue
                 try:
-                    size = os.fstat(fd).st_size
+                    st = os.fstat(fd)
+                    size = st.st_size
+                    if inodes.get(rel, st.st_ino) != st.st_ino or size < off:
+                        off = 0                    # replaced or truncated: from 0 again
+                    inodes[rel] = st.st_ino
                     while off < size and not gone.is_set():
                         data = os.pread(fd, min(CHUNK, size - off), off)
                         if not data:

@@ -125,10 +125,13 @@ def write_record(root: Path, record: dict, *, harness: str | None = "claude",
                  room: int | None = None) -> int:
     """Write one ``{file, offset, data_b64}`` record at its offset; returns
     the bytes written (0 for a refused path: not a plain relative path, or
-    not one the session's *harness* writes). The guest's files only grow,
-    so a record that rewrites bytes already held is :class:`Malformed`; a
-    record past the local length raises :class:`Gap`; one that would take
-    the copy past *room* more bytes raises :class:`TooLarge`."""
+    not one the session's *harness* writes). A record at offset 0 for a file
+    held longer means the file started over in the guest (truncated or
+    replaced; the guest follows it from 0 again, auto-mz8k8): the copy is
+    truncated, then written. Otherwise the guest's files only grow, so a
+    record that rewrites bytes already held is :class:`Malformed`; a record
+    past the local length raises :class:`Gap`; one that would take the copy
+    past *room* more bytes raises :class:`TooLarge`."""
     path = safe_path(root, record.get("file"))
     if path is None or not in_layout(record["file"], harness):
         logger.warning("microvm transcript: refused a record for %r", record.get("file"))
@@ -145,12 +148,12 @@ def write_record(root: Path, record: dict, *, harness: str | None = "claude",
     held = path.stat().st_size if path.exists() else 0
     if offset > held:
         raise Gap(f"{path.name}: offset {offset} past {held}")
-    if offset < held:
+    if 0 < offset < held:
         raise Malformed(f"{path.name}: offset {offset} rewrites bytes held to {held}")
     if room is not None and len(data) > room:
         raise TooLarge(f"{path.name}: {len(data)} more bytes, {room} left of the session disk")
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if offset == 0 else 0), 0o644)
     try:
         os.pwrite(fd, data, offset)
     finally:

@@ -559,9 +559,12 @@ def test_claude_files_are_not_written_for_another_harness(root):
 
 
 def test_a_record_that_rewrites_held_bytes_is_refused(root):
+    # Offset 0 over a longer copy is the file starting over (auto-mz8k8,
+    # test_a_record_at_offset_zero_over_a_longer_copy_starts_the_file_over);
+    # any other rewind rewrites held bytes.
     assert mt.write_record(root, _rec(FILE, 0, b'{"n":1}\n')) == 8
     with pytest.raises(mt.Malformed):
-        mt.write_record(root, _rec(FILE, 0, b'{"n":X}\n'))
+        mt.write_record(root, _rec(FILE, 4, b'X}\n'))
     assert (root / FILE).read_bytes() == b'{"n":1}\n'
     assert mt.write_record(root, _rec(FILE, 8, b'{"n":2}\n')) == 8
 
@@ -607,3 +610,19 @@ def test_the_run_directory_is_the_session_s_own_never_a_prefix_match(tmp_path):
     os.utime(other, (time.time() + 60, time.time() + 60))
     assert current_run_dir(runs, "auto-X") == mine
     assert current_run_dir(runs, "auto-X-58") == other
+
+
+def test_a_record_at_offset_zero_over_a_longer_copy_starts_the_file_over(root):
+    """auto-mz8k8: the guest follows a truncated or replaced transcript file
+    from 0 again, so a record at offset 0 for a file held longer means the
+    file starts over: the copy is truncated, then written. A rewind to any
+    other offset still rewrites held bytes and is refused."""
+    def record(offset, data):
+        return {"file": FILE, "offset": offset, "data_b64": base64.b64encode(data).decode()}
+
+    assert mt.write_record(root, record(0, b"0123456789")) == 10
+    assert mt.write_record(root, record(0, b"new\n")) == 4
+    assert _local(root) == {FILE: b"new\n"}
+    with pytest.raises(mt.Malformed):
+        mt.write_record(root, record(2, b"xx"))
+    assert _local(root) == {FILE: b"new\n"}
