@@ -1552,3 +1552,40 @@ def test_grant_ids_must_be_a_list_of_strings(keys, svc, grant_ids):
                          json_body={"grant_ids": grant_ids, "reason": "x"})
     assert (status, body["refusal"]) == (400, session_api.REVOKE_MALFORMED)
     assert life.stops == []
+
+
+def test_revoking_an_unused_grant_id_refuses_a_later_create_with_it(keys, svc):
+    """Coordinator ruling on auto-vpom7 (b): a named grant id with no session
+    here yet is kept revoked under the caller's issuer key, so creating with
+    it is refused 403 grant-revoked."""
+    service, life, app = svc
+    grant = _grant(keys)
+    status, body = _call(app, "POST", "/api/host/grants/revoke",
+                         json_body={"grant_ids": [grant["grant_id"]], "reason": "x"})
+    assert (status, body) == (200, {})
+    assert service.is_revoked(grant)
+    status, body = _create(app, _launch(grant))
+    assert (status, body["refusal"]) == (403, session_api.GRANT_REVOKED)
+    assert life.starts == []
+
+
+def test_another_dashboard_cannot_block_an_unused_grant(keys, svc):
+    """Keyed by issuer: another caller naming this dashboard's unused grant id
+    blocks nothing of this dashboard's."""
+    service, _life, app = svc
+    grant = _grant(keys)
+    assert _call(app, "POST", "/api/host/grants/revoke", caller="c0" * 32,
+                 json_body={"grant_ids": [grant["grant_id"]], "reason": "x"})[0] == 200
+    assert not service.is_revoked(grant)
+    assert _create(app, _launch(grant))[0] == 202
+
+
+@pytest.mark.parametrize("body", [{"reason": "x"},
+                                  {"grant_ids": ["g"], "persona_pub": PERSONA, "reason": "x"}])
+def test_a_revoke_names_exactly_one_selector(keys, svc, body):
+    """Coordinator ruling on auto-vpom7 (c): both grant_ids and persona_pub,
+    or neither, is 400 revoke-malformed."""
+    service, life, app = svc
+    status, out = _call(app, "POST", "/api/host/grants/revoke", json_body=body)
+    assert (status, out["refusal"]) == (400, session_api.REVOKE_MALFORMED)
+    assert life.stops == [] and not service._revoked_grants()

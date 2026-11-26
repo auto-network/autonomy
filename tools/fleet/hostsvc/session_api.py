@@ -698,7 +698,12 @@ class SessionService:
         one of *grant_ids*, or name *persona_pub*, join this host's revoked
         grants (host-local, never synced, kept across restarts; create and the
         relay check them on every call). The route then stops every session
-        under a revoked grant (:func:`stop_revoked`)."""
+        under a revoked grant (:func:`stop_revoked`).
+
+        A named grant id with no session here yet is revoked too, under the
+        caller's own issuer key (its machine, persona and organization), so a
+        later create naming it is refused; keyed by issuer, a caller can block
+        only grants it issued (coordinator ruling on auto-vpom7 (b))."""
         wanted = set(grant_ids or ())
         grants = []
         for name in self.sessions():
@@ -708,6 +713,11 @@ class SessionService:
             grant = record["grant"]
             if grant["grant_id"] in wanted or grant["persona_pub"] == persona_pub:
                 grants.append(grant)
+        if caller is not None:
+            found = {g["grant_id"] for g in grants}
+            grants += [{"grant_id": grant_id, "dashboard_machine_pub": caller.machine_pub,
+                        "persona_pub": caller.persona, "org": caller.org}
+                       for grant_id in sorted(wanted - found)]
         # Recorded before any VM is stopped, so the relay refuses at once.
         self._revoke_grants(grants, reason)
 
@@ -1201,6 +1211,9 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
                 isinstance(grant_ids, list) and all(isinstance(g, str) for g in grant_ids))):
             return _refuse(REVOKE_MALFORMED, 400,
                            "the body is a JSON object, and grant_ids a list of strings")
+        if (grant_ids is None) == (body.get("persona_pub") is None):
+            # Exactly one selector (coordinator ruling on auto-vpom7 (c)).
+            return _refuse(REVOKE_MALFORMED, 400, "name exactly one of grant_ids and persona_pub")
         await asyncio.to_thread(
             service.revoke, _caller(request), grant_ids=body.get("grant_ids"),
             persona_pub=body.get("persona_pub"), reason=body.get("reason"))
