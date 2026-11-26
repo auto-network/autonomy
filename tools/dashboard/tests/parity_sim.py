@@ -59,6 +59,8 @@ LOCATION_FIELDS = frozenset({
     "machine_not_enabled", "machine_timed_out", "home_machine", "launched_by",
     # The remote tail's viewer fields (remote_view): where, and how reached.
     "machine_address", "machine_reachable", "live_updates",
+    # A microVM session's placement (its record, §10.1): where it runs.
+    "backend", "host", "host_machine_pub", "host_label",
     # Clocks and fresh ids: two calls a few milliseconds apart.
     "last_input_at", "ids", "created_at", "updated_at", "resolved_at",
     "timings_ms",
@@ -143,9 +145,10 @@ class ParitySim:
     def address(self, where: str, name: str | None = None) -> str:
         """``local``: the bare name; ``remote``: name@SJC; ``own``: name@Home
         -- this machine's own address, as a crosstalk sender link from
-        another machine's transcript names a session here."""
+        another machine's transcript names a session here; ``vm``: the bare
+        name, the session recorded as a microVM (:func:`install_host`)."""
         name = name or self.session
-        if where == "local":
+        if where in ("local", "vm"):
             return name
         return f"{name}@{HOME_PUB}" if where == "own" else f"{name}@{SJC_PUB}"
 
@@ -157,7 +160,7 @@ class ParitySim:
         return (template.replace("{s}", self.address(where, name))
                 .replace("{p}", self.project)
                 .replace("{n}", name or self.session)
-                .replace("{m}", "" if where == "local" else f"_machine={SJC_PUB}"))
+                .replace("{m}", "" if where in ("local", "vm") else f"_machine={SJC_PUB}"))
 
     # ── calls ──────────────────────────────────────────────────────────────
 
@@ -633,3 +636,239 @@ def _install_loopback(monkeypatch, app, calls: list) -> None:
         return await handler(args.get("body") or {}, remote_loopback.CALLER_MACHINE)
 
     monkeypatch.setattr(scc, "peer_request", peer_request)
+
+
+# ── a microVM session's host (graph://11b8d0f1-4b0 §10.1, auto-6r4x0) ──────
+
+#: The Firecracker host service the VM view's session runs on, and its
+#: persona in the session's organization (as fleet_machines.org_hosts names
+#: it).
+HOST_PUB = "f3" * 32
+HOST_PERSONA = "d3" * 32
+HOST_LABEL = "SJC-3"
+GRANT_SIZE = {"vcpu": 16, "mem_mib": 16384}
+GRANT_DISK = {"session_gib": 16, "session_disk_id": "0b0c6a52-6a0e-4f43-9c4f-2f0c1e9b0a01",
+              "scratch_gib": 64}
+
+
+class SimHost:
+    """The host service a microVM session runs on, played by its REAL app
+    (``session_api.make_app``: the session routes and the runtime routes that
+    call the guest agent), with the VM lifecycle replaced (the host service
+    tests' FakeLife) and the REAL guest agent running for the session, its
+    vsock ports as Unix sockets. The session is created on it through
+    ``POST /api/session/create`` with a real grant, by this dashboard's
+    serving key and persona in the session's organization: every later call
+    arrives as that member's dashboard, as production's organization channel
+    proves it.
+
+    ``calls`` receives ``(method, path, query, request body bytes)`` for
+    each call that reached it."""
+
+    def __init__(self, tmp_path, session: str, org: str):
+        self.tmp, self.session, self.org = tmp_path / "simhost", session, org
+        self.calls: list[tuple[str, str, str, int]] = []
+        self.proc = None
+        self.links = None
+
+    # the guest agent ------------------------------------------------------
+
+    def _start_guest(self) -> dict:
+        import os
+        import socket
+        import subprocess
+        import sys
+        import time
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[3]
+        vsock = self.tmp / "vsock"
+        vsock.mkdir(parents=True)
+        self.dirs = {n: self.tmp / n for n in ("output", "transcripts", "secrets", "root")}
+        for d in self.dirs.values():
+            d.mkdir()
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            relay_port = s.getsockname()[1]
+        self.tmux_socket = self.tmp / "tmux" / "tmux.sock"
+        env = {**os.environ, "FC_GUEST_VSOCK_DIR": str(vsock),
+               "FC_TMUX_SOCKET": str(self.tmux_socket),
+               "FC_OUTPUT_DIR": str(self.dirs["output"]),
+               "FC_TRANSCRIPT_ROOT": str(self.dirs["transcripts"]),
+               "FC_SECRETS_DIR": str(self.dirs["secrets"]),
+               "FC_WRITABLE_ROOTS": ":".join(str(d) for d in self.dirs.values()),
+               "FC_RELAY_BIND": "127.0.0.1", "FC_RELAY_PORT": str(relay_port),
+               "FC_IDKIT_DIR": str(repo / "tools/network/idkit"),
+               "FC_HEARTBEAT_S": "0.3", "FC_BUNDLE_ROOT": str(self.dirs["root"])}
+        self.proc = subprocess.Popen(
+            [sys.executable, str(repo / "tools/fleet/firecracker/guest/fc-guest-agent")], env=env)
+        deadline = time.time() + 10
+        while not (vsock / "ready").exists():
+            if self.proc.poll() is not None or time.time() > deadline:
+                raise RuntimeError("the simulated guest agent did not start")
+            time.sleep(0.02)
+        return {"vsock": str(vsock)}
+
+    # the host service -----------------------------------------------------
+
+    def start(self) -> "SimHost":
+        import asyncio
+
+        from tools.dashboard import microvm_launch, remote_api
+        from tools.fleet.hostsvc import guest_link, session_api
+        from tools.fleet.hostsvc.tests.test_session_api import FakeLife, capacity_for
+        from tools.network import session_grant
+        from tools.network.idkit import KeyPair, Subject, issue_cert
+        import hashlib
+        import time
+
+        guest = self._start_guest()
+        self.persona, self.serving = KeyPair.generate(), KeyPair.generate()
+        now = int(time.time())
+        cert = issue_cert(self.persona, self.serving.public_hex, scope=("fleet:sync",),
+                          org=self.org, subject=Subject("persona", self.persona.public_hex),
+                          not_before=now - 60, not_after=now + 7 * 86_400)
+        self.grant = session_grant.build(
+            self.serving, cert, session=self.session, host_machine_pub=HOST_PUB,
+            workspace="autonomy-developer", image="autonomy/autonomy-developer",
+            size=GRANT_SIZE, disk=GRANT_DISK)
+        self.caller = remote_api.RemoteCaller(remote_api.ORG, machine_pub=self.serving.public_hex,
+                                              persona=self.persona.public_hex, org=self.org)
+        self.service = session_api.SessionService(FakeLife(), host_machine_pub=HOST_PUB,
+                                                  state_dir=str(self.tmp / "state"),
+                                                  capacity=capacity_for(self.tmp))
+        self.links = guest_link.GuestLinks(
+            guest_link.UnixDirConnector({self.session: guest["vsock"]}))
+        self.app = session_api.make_app(self.service, self.links,
+                                        guest_output=str(self.dirs["output"]))
+        bundle = b"launch-bundle-tar"
+        launch = {"session": self.session, "project": "autonomy-developer", "harness": "claude",
+                  "operation_id": "0f" * 16, "size": GRANT_SIZE, "grant": self.grant,
+                  "bundle_sha256": hashlib.sha256(bundle).hexdigest()}
+        content_type, pieces = microvm_launch.multipart(launch, bundle)
+
+        async def create():
+            reply = await remote_api.dispatch(
+                self.app, {"method": "POST", "path": "/api/session/create", "query": "",
+                           "headers": {"content-type": content_type}}, self.caller, pieces())
+            return json.loads([m async for m in reply][0])["result"]["status"]
+
+        status = asyncio.run(create())
+        if status != 202:
+            raise RuntimeError(f"the simulated host refused the session: {status}")
+        # The harness in its tmux session, as the start sequence leaves it.
+        self.links.request(self.session, "harness.start", {"argv": ["sh"], "env": {"PS1": "$ "}})
+        return self
+
+    async def request(self, body: dict, request_body):
+        """One ``api`` call reaching the host, as the member's dashboard."""
+        from tools.dashboard import remote_api
+        from tools.dashboard.tests import remote_loopback
+
+        entry = [body["method"], body["path"], body.get("query", ""), 0]
+        if isinstance(request_body, (bytes, bytearray)):
+            entry[3] = len(request_body)
+            request_body = remote_loopback._chunks(request_body)
+        elif request_body is not None:
+            inner = request_body
+
+            async def counted():
+                async for chunk in inner:
+                    entry[3] += len(chunk)
+                    yield chunk
+
+            request_body = remote_loopback._chunks(counted())
+        self.calls.append(entry)
+        reply = await remote_api.dispatch(self.app, body, self.caller, request_body)
+        self.calls[self.calls.index(entry)] = tuple(entry)
+        return await remote_loopback.as_relayed(reply)
+
+    def close(self) -> None:
+        import os
+        import signal
+        import subprocess
+
+        for ctl in list((self.links.controls if self.links else {}).values()):
+            try:
+                ctl.sock.close()
+            except OSError:
+                pass
+        if self.proc is not None:
+            os.kill(self.proc.pid, signal.SIGCONT)
+            self.proc.terminate()
+            self.proc.wait(5)
+            subprocess.run(["tmux", "-S", str(self.tmux_socket), "kill-server"],
+                           capture_output=True)
+
+
+def install_host(sim: "ParitySim", monkeypatch, tmp_path) -> SimHost:
+    """Give *sim* a microVM view: the simulated host service, its
+    organization listing it, and the transport sending the host's calls to
+    it (every other call still loops back as SJC). ``sim.vm(True)`` records
+    the session as a microVM on that host, ``sim.vm(False)`` as a container
+    again; the record is the only thing that differs (record-derived
+    placement: the address stays bare)."""
+    from tools.dashboard import fleet_machines
+    from tools.dashboard import member_message_client as mmc
+    from tools.dashboard.dao import dashboard_db
+
+    org = session_presence.session_org(dashboard_db.get_session(sim.session) or {})
+    if not org:
+        raise RuntimeError(f"{sim.session} belongs to no organization")
+    host = SimHost(tmp_path, sim.session, org).start()
+    listed = {"org": org, "persona_pub": HOST_PERSONA, "machine_pub": HOST_PUB,
+              "machine_id": "e3" * 32, "invite_id": "inv-host"}
+    real_hosts = fleet_machines.org_hosts
+    monkeypatch.setattr(fleet_machines, "org_hosts", lambda orgs=None: (
+        [dict(listed)] if orgs is None or org in orgs else []) + list(real_hosts(orgs) or []))
+    inner = mmc.request_streamed
+
+    async def org_call(target, op, body=None, *, timeout=15.0, request_body=None):
+        if isinstance(target, dict) and target.get("machine_pub") == HOST_PUB:
+            assert op == "api"
+            return await host.request(body, request_body)
+        return await inner(target, op, body, timeout=timeout, request_body=request_body)
+
+    monkeypatch.setattr(mmc, "request_streamed", org_call)
+    _bound_requests(monkeypatch)          # a host call is one peer message too
+
+    def vm(on: bool) -> None:
+        if on:
+            dashboard_db.set_session_placement(
+                sim.session, backend=dashboard_db.BACKEND_MICROVM, host=HOST_LABEL,
+                host_machine_pub=HOST_PUB, grant_id=host.grant["grant_id"],
+                host_persona_pub=HOST_PERSONA)
+        else:
+            dashboard_db.set_session_placement(sim.session, backend=dashboard_db.BACKEND_CONTAINER)
+
+    sim.host, sim.vm = host, vm
+    return host
+
+
+def route_rule(app, method: str, path: str):
+    """The ``@remote`` rule of the route *method* *path* reaches in *app*
+    (None when it has none or no route matches)."""
+    from urllib.parse import urlsplit
+
+    from starlette.routing import Match, Mount
+
+    from tools.dashboard import remote_api
+
+    scope = {"type": "http", "method": method, "path": urlsplit(path).path,
+             "root_path": "", "path_params": {}}
+
+    def walk(routes, scope):
+        for route in routes:
+            match, child = route.matches(scope)
+            if match is Match.FULL:
+                inner = getattr(route, "routes", None)
+                if isinstance(route, Mount) and inner is not None:
+                    found = walk(inner, {**scope, **child})
+                    if found is not None:
+                        return found
+                    continue
+                return route
+        return None
+
+    route = walk(app.router.routes, scope)
+    return remote_api.rule_of(getattr(route, "endpoint", None)) if route is not None else None

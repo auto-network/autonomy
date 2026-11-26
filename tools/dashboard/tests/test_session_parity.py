@@ -24,13 +24,16 @@ import asyncio
 import json
 import uuid
 import os
+import shutil
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
-from tools.dashboard.tests.parity_sim import PROJECT, SESSION, ParitySim
+from tools.dashboard.tests.parity_sim import (
+    PROJECT, SESSION, ParitySim, install_host, route_rule,
+)
 
 CORRECTION_ID = "msg-parity-1"
 
@@ -52,6 +55,18 @@ class Row:
     #: two identically empty answers are "at parity" and still wrong. The
     #: uploads route returned [] on both sides for a day because of this.
     expect: tuple | None = None
+    #: The microVM column (graph://11b8d0f1-4b0 §10.1, auto-6r4x0): a runtime
+    #: call reaches the session's host; any other is answered here, from the
+    #: record. Must agree with the route's own rule.
+    runtime: bool = False
+    #: A known microVM parity gap: "<bead or milestone>: why".
+    vm_gap: str | None = None
+    #: A runtime row its route answers here for a microVM session, by
+    #: design: why (it does not reach the host within the call).
+    vm_here: str | None = None
+    #: Answer fields that name the session's own filesystem, which for a
+    #: microVM session is its guest's.
+    vm_location: tuple = ()
 
 
 # Punch list: graph://3a26a5b9-dc2 t86 (auto-1003-225404), plan of record
@@ -68,19 +83,30 @@ ROWS = [
         expect=("the session", lambda j: j["session_uuid"] == f"uuid-{SESSION}")),
     Row("input: send", "POST", "/api/session/send",
         {"tmux_session": "{s}", "message": "hello from the viewer", "client_id": "c-1"},
-        before=lambda: _clear_outbound()),
-    Row("control: ESC", "POST", "/api/session/{s}/interrupt", {}),
-    Row("control: Ctrl-B", "POST", "/api/session/{s}/background", {}),
+        before=lambda: _clear_outbound(),
+        runtime=True),
+    Row("control: ESC", "POST", "/api/session/{s}/interrupt", {},
+        runtime=True,
+        vm_gap="auto-e3wza (no bead yet): the host's answer carries sent, the dashboard's does not"),
+    Row("control: Ctrl-B", "POST", "/api/session/{s}/background", {},
+        runtime=True,
+        vm_gap="auto-e3wza (no bead yet): the host's answer carries sent, the dashboard's does not"),
     Row("control: rename label", "PUT", "/api/session/{s}/label", {"label": "renamed"}),
     Row("turn corrections: list", "GET", "/api/session/{s}/turn-corrections"),
     Row("turn corrections: dismiss", "POST",
         f"/api/session/{{s}}/turn-corrections/{CORRECTION_ID}/dismiss",
         {"original_sha256": "0" * 64}, before=lambda: _seed_corrections()),
-    Row("attachment / share tile file", "GET", "/api/session/{s}/output/share.txt"),
+    Row("attachment / share tile file", "GET", "/api/session/{s}/output/share.txt",
+        runtime=True,
+        vm_here="§2 row 9 (auto-hcddq): a shared file is served from the copy Home pulled"),
     # auto-1003-222821, 2026-10-04: an HTML file shared on SJC did not open in
     # the operator's viewer on Home. A tile opens by its type (lightbox).
-    Row("share tile: an HTML file opens", "GET", "/api/session/{s}/output/poc.html"),
-    Row("share tile: an image shows", "GET", "/api/session/{s}/output/shot.png"),
+    Row("share tile: an HTML file opens", "GET", "/api/session/{s}/output/poc.html",
+        runtime=True,
+        vm_here="§2 row 9 (auto-hcddq): a shared file is served from the copy Home pulled"),
+    Row("share tile: an image shows", "GET", "/api/session/{s}/output/shot.png",
+        runtime=True,
+        vm_here="§2 row 9 (auto-hcddq): a shared file is served from the copy Home pulled"),
     Row("turn corrections: list (explicit target)", "GET",
         "/api/session/{n}/turn-corrections?{m}",
         expect=("both seeded corrections", lambda j: len(j["corrections"]) == 2)),
@@ -95,21 +121,27 @@ ROWS = [
     Row("attachment tiles: record after send", "POST", "/api/session/{n}/uploads?{m}",
         {"uploads": [{"filename": "share.txt", "rel_path": "share.txt",
                       "timestamp": "2026-10-04T00:00:00Z"}]}),
-    Row("identity refresh", "POST", "/api/session/{s}/request-identity-refresh", {}),
+    Row("identity refresh", "POST", "/api/session/{s}/request-identity-refresh", {},
+        vm_gap="auto-e3wza (no bead yet): the identity-refresh CrossTalk is pasted into a tmux on Home; a VM session's must go through its host's send"),
     Row("identity refresh (explicit target)", "POST",
-        "/api/session/{n}/request-identity-refresh?{m}", {}),
+        "/api/session/{n}/request-identity-refresh?{m}", {},
+        vm_gap="auto-e3wza (no bead yet): the identity-refresh CrossTalk is pasted into a tmux on Home; a VM session's must go through its host's send"),
     Row("composer: attach a file", "POST", "/api/session/{s}/upload",
         form={"file": ("note.txt", b"attached from the viewer\n")},
         before=lambda: _clear_uploads(),
         expect=("the file in the session's run dir",
-                lambda j: j["ok"] and j["files"][0]["rel_path"].endswith("note.txt"))),
+                lambda j: j["ok"] and j["files"][0]["rel_path"].endswith("note.txt")),
+        runtime=True,
+        vm_location=("path", "host_path")),
     # Larger than one peer message (256 KiB): the body crosses as chunks on
     # the request's id (graph://9642ab99-bae, streamed request bodies).
     Row("composer: attach a 1 MB screenshot", "POST", "/api/session/{s}/upload",
         form={"file": ("screenshot.png", bytes(range(256)) * 4096)},
         before=lambda: _clear_uploads(),
         expect=("the file in the session's run dir",
-                lambda j: j["ok"] and j["files"][0]["size"] == 1048576)),
+                lambda j: j["ok"] and j["files"][0]["size"] == 1048576),
+        runtime=True,
+        vm_location=("path", "host_path")),
     # The client asks each machine for its own sessions (session-contributions.js).
     Row("Design Studio / mission buttons", "POST", "/api/session-contributions?{m}",
         {"session_ids": ["{n}"]},
@@ -122,12 +154,20 @@ ROWS = [
     # route crosses and answers alike, not its content (the worktree tests
     # cover content).
     Row("worktree indicator: the session's machine's rows", "GET", "/api/worktrees?{m}"),
-    Row("worktree review: changes", "GET", "/api/worktrees/{s}/autonomy/changes"),
-    Row("worktree review: integrated diff", "GET", "/api/worktrees/{s}/autonomy/pr-diff"),
+    Row("worktree review: changes", "GET", "/api/worktrees/{s}/autonomy/changes",
+        runtime=True,
+        vm_gap="auto-9s1jd: the host serves no changes or pr-diff route for a VM session's clone"),
+    Row("worktree review: integrated diff", "GET", "/api/worktrees/{s}/autonomy/pr-diff",
+        runtime=True,
+        vm_gap="auto-9s1jd: the host serves no changes or pr-diff route for a VM session's clone"),
     Row("card: CPU/RAM/disk history (the session's machine's map)", "GET",
         "/api/resources?history=1&{m}"),
-    Row("card: refresh disk usage", "POST", "/api/resources/{s}/refresh", {}),
-    Row("card: restart", "POST", "/api/session/{s}/restart", {}),
+    Row("card: refresh disk usage", "POST", "/api/resources/{s}/refresh", {},
+        runtime=True,
+        vm_gap="auto-sm3y9: the host serves no resources refresh for a VM session"),
+    Row("card: restart", "POST", "/api/session/{s}/restart", {},
+        runtime=True,
+        vm_here="auto-0f369: a VM restart is relaunched on its kept disk in the background", vm_gap="auto-0f369: the VM restart answers without the container's attempt count"),
     Row("card: topics", "PUT", "/api/session/{s}/topics", {"topics": ["a", "b"]}),
     Row("card: role", "PUT", "/api/session/{s}/role", {"role": "builder"}),
     # Last: it ends the session first. A launch cannot finish in a test, so
@@ -135,7 +175,9 @@ ROWS = [
     Row("card / viewer: resume an ended session", "POST", "/api/session/{s}/resume", {},
         before=lambda: _end_session(),
         expect=("the session found where it ran",
-                lambda j: "unknown session" not in json.dumps(j))),
+                lambda j: "unknown session" not in json.dumps(j)),
+        runtime=True,
+        vm_here="auto-0f369: a VM resume is relaunched on its kept disk in the background", vm_gap="auto-0f369: an ended VM session resumes (202) where the container's answers 409 here"),
 ]
 
 
@@ -235,30 +277,92 @@ async def _board(sim: ParitySim) -> list[dict]:
             if not good:
                 diffs.insert(0, f"local answer wrong: expected {what}, got "
                                 f"{local.body[:120].decode('utf-8', 'replace')}")
-        out.append({"row": row, "green": not diffs, "diffs": diffs,
-                    "local": local.status, "remote": remote.status})
+        entry = {"row": row, "green": not diffs, "diffs": diffs,
+                 "local": local.status, "remote": remote.status}
+        if getattr(sim, "vm", None) is not None:
+            vm, vm_diffs = await _vm_view(sim, row, local)
+            entry.update(vm=vm.status, vm_green=not vm_diffs, vm_diffs=vm_diffs)
+        out.append(entry)
     return out
 
 
+async def _vm_view(sim: ParitySim, row: Row, local) -> tuple:
+    """The row against the session recorded as a microVM on the simulated
+    host (record-derived placement: the same bare address). A runtime call
+    must reach the host and nothing else; any other call is answered here.
+    Nothing may be typed into a terminal on this machine, and the answer must
+    match the local one."""
+    if row.before is not None:
+        row.before()
+    sim.vm(True)
+    sim.tmux.log.clear()
+    at_host, elsewhere = len(sim.host.calls), len(sim.calls)
+    try:
+        vm = await sim.call(row.method, row.template, "vm", body=row.body, form=row.form)
+    finally:
+        sim.vm(False)
+    reached, left = len(sim.host.calls) > at_host, len(sim.calls) > elsewhere
+    diffs = []
+    if row.runtime and not reached and not row.vm_here:
+        diffs.append("runtime call never reached the host")
+    if not row.runtime and reached:
+        diffs.append(f"kept call went to the host: {sim.host.calls[at_host:]}")
+    if left:
+        diffs.append(f"left this machine: {sim.calls[elsewhere:]}")
+    if sim.tmux.log:
+        diffs.append(f"typed into a terminal here: {sim.tmux.log}")
+    vm.crossed, vm.effects = True, getattr(local, "effects", None)
+    diffs += [d for d in sim.differences(local, vm)
+              if not any(re.match(rf"\$(\.\w+|\[\d+\])*\.{f}:", d) for f in row.vm_location)]
+    return vm, diffs
+
+
+def _why(gap, diffs) -> str:
+    why = gap or ""
+    if diffs:
+        why = (why + ": " if why else "") + "; ".join(diffs[:3])
+    return why.replace("|", "/")
+
+
 def _report(board: list[dict]) -> str:
-    lines = ["| | feature | call | local | remote | gap / differences |",
-             "|---|---|---|---|---|---|"]
+    vm = any("vm_green" in r for r in board)
+    lines = ["| | feature | call | local | remote | gap / differences |"
+             + (" VM | VM | VM gap / differences |" if vm else ""),
+             "|---|---|---|---|---|---|" + ("---|---|---|" if vm else "")]
     for r in board:
         row = r["row"]
         mark = "🟢" if r["green"] else "🔴"
-        why = row.gap or ""
-        if r["diffs"]:
-            why = (why + ": " if why else "") + "; ".join(r["diffs"][:3])
-        lines.append(f"| {mark} | {row.feature} | `{row.method} {row.template}` | "
-                     f"{r['local']} | {r['remote']} | {why.replace('|', '/')} |")
+        line = (f"| {mark} | {row.feature} | `{row.method} {row.template}` | "
+                f"{r['local']} | {r['remote']} | {_why(row.gap, r['diffs'])} |")
+        if "vm_green" in r:
+            kind = "runtime" if row.runtime else "kept"
+            line += (f" {'🟢' if r['vm_green'] else '🔴'} | {r['vm']} ({kind}) | "
+                     f"{_why(row.vm_gap, r['vm_diffs'])} |")
+        lines.append(line)
     green = sum(r["green"] for r in board)
     lines.append(f"\n**{green}/{len(board)} rows at parity.**")
+    if vm:
+        lines.append(f"**{sum(r['vm_green'] for r in board)}/{len(board)} rows at parity "
+                     "for a microVM session.**")
     return "\n".join(lines)
 
 
-def test_session_parity_board(test_app, monkeypatch, tmp_path):
+@pytest.fixture
+def sim_host(test_app, monkeypatch, tmp_path):
+    """The parity simulator with its microVM host (parity_sim.install_host)."""
+    if shutil.which("tmux") is None:
+        pytest.skip("the simulated guest agent needs tmux")
     sim = ParitySim(test_app, monkeypatch).install()
     _seed(sim, monkeypatch, tmp_path)
+    host = install_host(sim, monkeypatch, tmp_path)
+    try:
+        yield sim
+    finally:
+        host.close()
+
+
+def test_session_parity_board(sim_host, test_app, monkeypatch, tmp_path):
+    sim = sim_host
     board = asyncio.run(_board(sim))
     report = _report(board)
     Path(os.environ.get("PARITY_REPORT") or "/tmp/parity-board.md").write_text(report + "\n")
@@ -272,6 +376,17 @@ def test_session_parity_board(test_app, monkeypatch, tmp_path):
     problems = [f"REGRESSED {r['row'].feature}: {r['diffs']}" for r in regressed]
     problems += [f"NOW AT PARITY, delete its gap= ({r['row'].gap}): {r['row'].feature}"
                  for r in fixed]
+    # The microVM column: the same rules, with vm_gap.
+    problems += [f"VM REGRESSED {r['row'].feature}: {r['vm_diffs']}" for r in board
+                 if not r["vm_green"] and not r["row"].vm_gap]
+    problems += [f"VM NOW AT PARITY, delete its vm_gap= ({r['row'].vm_gap}): {r['row'].feature}"
+                 for r in board if r["vm_green"] and r["row"].vm_gap]
+    # Each row's runtime mark is its route's own rule (§10.1).
+    for r in board:
+        rule = route_rule(test_app, r["row"].method, sim.path(r["row"].template, "local"))
+        if bool(getattr(rule, "runtime", False)) != r["row"].runtime:
+            problems.append(f"{r['row'].feature}: marked runtime={r['row'].runtime}, but its "
+                            f"route's rule says {bool(getattr(rule, 'runtime', False))}")
     assert not problems, "\n".join(problems) + "\n\n" + report
 
 
