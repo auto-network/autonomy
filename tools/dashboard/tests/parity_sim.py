@@ -856,7 +856,12 @@ def install_host(sim: "ParitySim", monkeypatch, tmp_path, repos_for=None) -> Sim
     from tools.dashboard import fleet_machines
     from tools.dashboard import member_message_client as mmc
     from tools.dashboard.dao import dashboard_db
+    from tools.fleet.hostsvc import session_api
 
+    # The host's stop asks the guest to shut down and waits up to its grace
+    # (10 s) for the power-off; under a loaded test run the sim guest can
+    # take that long, so the kill row would measure load (auto-x4jid).
+    monkeypatch.setattr(session_api, "SHUTDOWN_GRACE_S", 1)
     org = session_presence.session_org(dashboard_db.get_session(sim.session) or {})
     if not org:
         raise RuntimeError(f"{sim.session} belongs to no organization")
