@@ -1462,3 +1462,93 @@ def test_a_resume_of_a_revoked_grant_is_refused(keys, svc):
     status, body = _create(app, _launch(_grant(keys, resume_of=first["grant_id"]), op="4d" * 16))
     assert (status, body["refusal"]) == (403, session_api.GRANT_REVOKED)
     assert len(life.starts) == starts
+
+
+def test_another_dashboards_revocation_under_the_same_grant_id_never_revives_this_one(keys, svc):
+    """Security re-review 1: grant ids are chosen by their dashboard, so a
+    revocation is keyed by its issuer with the grant id. Another dashboard
+    revoking its own grant that reuses this one's id adds its own entry; this
+    dashboard's revocation stays in force."""
+    service, _life, _app = svc
+    mine = _grant(keys)
+    other_persona, other_serving = KeyPair.generate(), KeyPair.generate()
+    now = int(time.time())
+    cert = issue_cert(other_persona, other_serving.public_hex, scope=("fleet:sync",), org=ORG,
+                      subject=Subject("persona", other_persona.public_hex),
+                      not_before=now - 60, not_after=now + 3600)
+    theirs = session_grant.build(other_serving, cert, session="auto-0101-000004",
+                                 host_machine_pub=HOST, workspace="autonomy-developer",
+                                 image="autonomy/autonomy-developer", size=SIZE, disk=DISK,
+                                 grant_id=mine["grant_id"])
+    service._revoke_grants([mine], "mine")
+    service._revoke_grants([theirs], "theirs")
+    assert service.is_revoked(mine) and service.is_revoked(theirs)
+
+
+def test_a_store_write_cut_off_midway_leaves_the_revocations_readable(keys, svc, monkeypatch, tmp_path):
+    """Security re-review 2: the store is written beside itself and renamed
+    into place, so a write that fails midway leaves the previous store whole
+    and a restarted service can still read it."""
+    service, _life, _app = svc
+    first = _grant(keys)
+    service._revoke_grants([first], "x")
+
+    def cut_off(obj, fh, **kw):
+        fh.write('{"half')
+        raise OSError("the disk filled")
+
+    monkeypatch.setattr(session_api.json, "dump", cut_off)
+    with pytest.raises(OSError):
+        service._revoke_grants([_grant(keys, session="auto-0101-000005")], "y")
+    monkeypatch.undo()
+    restarted = session_api.SessionService(FakeLife(), host_machine_pub=HOST,
+                                           state_dir=service.state_dir,
+                                           capacity=capacity_for(tmp_path / "again"))
+    assert restarted.is_revoked(first)
+
+
+def test_a_revoked_session_whose_stop_fails_again_is_not_reopened(keys, svc, tmp_path):
+    """Security re-review 3: when the stop at restart fails too, the revoked
+    session's relay and guest watch are still not reopened."""
+    service, life, app = svc
+    grant = _grant(keys)
+    assert _create(app, _launch(grant))[0] == 202
+
+    def refused(session):
+        raise HostError("stop-failed", "the jail would not go")
+
+    life.stop = refused
+    assert _call(app, "POST", "/api/host/grants/revoke",
+                 json_body={"grant_ids": [grant["grant_id"]], "reason": "x"}) == (200, {})
+    opened = []
+
+    class Relay:
+        async def open(self, name):
+            opened.append(name)
+
+        def close_soon(self, name):
+            pass
+
+    class Guests:
+        def watch(self, name):
+            opened.append(name)
+
+        def forget(self, name):
+            pass
+
+        def request(self, name, op, body, timeout=None):
+            raise OSError("no guest answers here")
+
+    app2 = SimpleNamespace(state=SimpleNamespace(service=service, guests=Guests(), relay=Relay()))
+    assert asyncio.run(session_api.reopen_sessions(app2)) == [] and opened == []
+
+
+@pytest.mark.parametrize("grant_ids", [7, "a-string", ["ok", 3]])
+def test_grant_ids_must_be_a_list_of_strings(keys, svc, grant_ids):
+    """Security re-review 4: a number gave a 500 and a string was split into
+    characters; the bead's acceptance is 400 revoke-malformed."""
+    _service, life, app = svc
+    status, body = _call(app, "POST", "/api/host/grants/revoke",
+                         json_body={"grant_ids": grant_ids, "reason": "x"})
+    assert (status, body["refusal"]) == (400, session_api.REVOKE_MALFORMED)
+    assert life.stops == []

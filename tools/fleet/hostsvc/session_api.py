@@ -95,7 +95,8 @@ RECORD_UNREADABLE = "session-record-unreadable"
 GRANT_REVOKED = "grant-revoked"
 REVOKE_MALFORMED = "revoke-malformed"
 #: This host's revoked grants, {grant_id: {reason, at}}, in its state directory.
-#: This host's revoked grants, {grant_id: {reason, issuer}}.
+#: This host's revoked grants, keyed "<dashboard>/<persona>/<org>/<grant_id>"
+#: (_revoked_key), each {reason, grant_id, issuer}.
 REVOKED_FILE = "revoked-grants.json"
 #: auto-q3p11: a repeat (launch.repeat, no bundle) for an operation this host
 #: never had; a second full create of an operation whose upload is still
@@ -142,6 +143,13 @@ def golden_for_image(image: str) -> str | None:
 def _issuer(grant: dict) -> dict:
     """Who issued *grant*: its dashboard, persona and organization."""
     return {k: grant.get(k) for k in ("dashboard_machine_pub", "persona_pub", "org")}
+
+
+def _revoked_key(grant: dict) -> str:
+    """A revocation's key: its issuer and its grant id together."""
+    issuer = _issuer(grant)
+    return "/".join([issuer["dashboard_machine_pub"] or "", issuer["persona_pub"] or "",
+                     issuer["org"] or "", grant.get("grant_id") or ""])
 
 
 def _refuse(code: str, status: int, detail: str = "") -> JSONResponse:
@@ -720,8 +728,7 @@ class SessionService:
     def is_revoked(self, grant: dict) -> bool:
         """Whether *grant* was revoked on this host by its own issuer (create
         and the relay check it on every call)."""
-        held = self._revoked_grants().get(grant.get("grant_id"))
-        return held is not None and held["issuer"] == _issuer(grant)
+        return _revoked_key(grant) in self._revoked_grants()
 
     def _revoke_grants(self, grants: list, reason) -> None:
         """Add *grants* to this host's revoked grants, each with its issuer, in
@@ -730,10 +737,19 @@ class SessionService:
         with self._lock:
             held = self._revoked_grants()
             for grant in grants:
-                held[grant["grant_id"]] = {"reason": reason, "issuer": _issuer(grant)}
+                # Keyed by issuer and grant id: grant ids are chosen by their
+                # dashboard, so one dashboard's revocation never replaces
+                # another's under the same id (security re-review).
+                held[_revoked_key(grant)] = {"reason": reason, "grant_id": grant["grant_id"],
+                                             "issuer": _issuer(grant)}
             os.makedirs(self.state_dir, exist_ok=True)
-            with open(self._revoked_path(), "w") as fh:
+            # Written whole beside it and renamed into place: a write cut off
+            # midway never leaves a truncated store that fails every lookup.
+            path = self._revoked_path()
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "w") as fh:
                 json.dump(held, fh, sort_keys=True)
+            os.replace(tmp, path)
 
     def _shutdown_guest(self, name: str, guests) -> bool:
         """Ask the guest to shut down and wait for its VM to end, all within
@@ -992,8 +1008,9 @@ async def reopen_sessions(app) -> list[str]:
         except RecordUnreadable as exc:
             logger.warning("hostsvc: not reopening %s: %s", name, exc)
             continue
-        if record is None or record.get("stopped") or name not in running:
-            continue
+        if record is None or record.get("stopped") or name not in running \
+                or service.is_revoked(record["grant"]):
+            continue                    # a revoked one whose stop failed again stays shut
         guests.watch(name)
         await relay.open(name)
         reopened.append(name)
@@ -1184,8 +1201,11 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
             body = await request.json()
         except ValueError:
             body = None
-        if not isinstance(body, dict):
-            return _refuse(REVOKE_MALFORMED, 400, "the body is a JSON object")
+        grant_ids = body.get("grant_ids") if isinstance(body, dict) else None
+        if not isinstance(body, dict) or (grant_ids is not None and not (
+                isinstance(grant_ids, list) and all(isinstance(g, str) for g in grant_ids))):
+            return _refuse(REVOKE_MALFORMED, 400,
+                           "the body is a JSON object, and grant_ids a list of strings")
         await asyncio.to_thread(
             service.revoke, _caller(request), grant_ids=body.get("grant_ids"),
             persona_pub=body.get("persona_pub"), reason=body.get("reason"))
