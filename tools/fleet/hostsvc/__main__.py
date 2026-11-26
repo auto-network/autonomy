@@ -94,6 +94,8 @@ async def serve_organizations(life: Lifecycle, host, *, orgs_dir=None, connector
                             **({"state_dir": state_dir} if state_dir else {}))
     serving = org_serving.HostOrgServing(app, host, orgs_dir=orgs_dir,
                                          connector_factory=connector_factory)
+    # POST /api/host/ledger hands a delivered ledger to it (auto-lndht).
+    app.state.serving = serving
     # The organizations' fleet sync and shared-folder copies (auto-grlu2).
     serving.fleet = fleet = fleet_runtime.HostFleetRuntime(serving, host, life=life,
                                                            **(fleet_dirs or {}))

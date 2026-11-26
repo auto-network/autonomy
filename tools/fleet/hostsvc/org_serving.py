@@ -381,6 +381,28 @@ class HostOrgServing:
                     org.record["org"], added, str(peer["persona_pub"])[:12])
         return added
 
+    async def receive_ledger(self, genesis_id: str, wires) -> dict:
+        """The organization's ledger as the dashboard that removed this host
+        delivered it (POST /api/host/ledger, auto-lndht): verified and the
+        events this host lacks appended exactly as a pull (:func:`append_verified`,
+        which refuses forged or non-extending events with
+        :class:`LedgerPullRefused`). When the merged ledger shows this host
+        removed, the close-out runs as its own task (the delivery rides the
+        organization's connector, which it halts): ``{removed: true}``; else
+        ``{removed: false, added: n}``. An organization this host does not
+        serve raises :class:`LookupError`."""
+        org = self.served.get(genesis_id)
+        if org is None:
+            raise LookupError("this host does not serve that organization")
+        persona_pub = str(org.fleet_sync.subject.id)
+        try:
+            added = await asyncio.to_thread(append_verified, org.source, org.record, persona_pub,
+                                            wires)
+        except HostRemoved:
+            self._closing.add(asyncio.get_running_loop().create_task(self.close_out(genesis_id)))
+            return {"removed": True}
+        return {"removed": False, "added": added}
+
     async def catch_up_over_link(self, org: ServedOrg) -> int:
         """Catch up with the organization's ledger over this host's JOIN
         LINK, when it has no tunnel to pull through (auto-jydk0): the join's

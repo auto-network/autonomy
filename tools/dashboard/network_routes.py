@@ -1576,6 +1576,38 @@ def _rewrite_private_groups(org: str) -> None:
         _rewrite_in_background(view, None, author)
 
 
+#: How long the removing dashboard waits for the host to take its removal
+#: (the operator's Remove waits on it; the host verifies and answers at once,
+#: its close-out runs after the reply).
+DELIVER_TIMEOUT_S = 30.0
+
+
+async def _deliver_removal(org: str, target: tuple, wires: list) -> None:
+    """Send the organization's ledger with the revoke of a host's own claim to
+    that host (its POST /api/host/ledger, auto-lndht), before this dashboard
+    appends the revoke: afterwards its own fold no longer lists the host, so
+    neither its call path nor its hello would reach it. The host verifies the
+    events and closes the organization out. Whatever it answers, the revoke
+    is appended next; a host that was not told stays refused at its hello
+    ("Not serving"), as for a removal made elsewhere."""
+    from tools.dashboard import remote_api
+
+    try:
+        status, data, record = await remote_api.call_json(
+            target, "POST", "/api/host/ledger", {"events": wires}, timeout=DELIVER_TIMEOUT_S)
+    except Exception:
+        logger.warning("ledger revoke: delivering the removal to host %s… of %s failed",
+                       target[1]["machine_pub"][:12], org, exc_info=True)
+        return
+    if status == 200:
+        logger.info("ledger revoke: host %s… of %s received its removal: %s",
+                    target[1]["machine_pub"][:12], org, data)
+    else:
+        logger.warning("ledger revoke: host %s… of %s did not take its removal: %s %s",
+                       target[1]["machine_pub"][:12], org, status,
+                       (data or {}).get("error") if isinstance(data, dict) else record)
+
+
 async def post_ledger_revoke(request: Request) -> JSONResponse:
     """Append one client-signed revoke that deactivates an invitation or
     removes a member.
@@ -1653,7 +1685,12 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
         )
     # Ledger open/fold/append runs in a worker thread: an append waits on
     # the org DB write lock and must not stall the event loop (auto-kd6tl).
-    def _append_revoke():
+    def _check_revoke():
+        """The revoke checked against the current heads, its target and a
+        trial fold: ``(refusal, delivery)``. *delivery*, when the target is
+        an organization host's own claim, is ``(host call target, the
+        ledger's event wires and the revoke's)``, read from the fold that
+        still lists the host (auto-lndht)."""
         with LedgerStore(store_path) as store:
             current_heads = store.heads()
             if event.parents != current_heads:
@@ -1663,7 +1700,7 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
                         "error": "authority ledger advanced; refresh and retry",
                     },
                     status_code=409,
-                )
+                ), None
             try:
                 target = store.get(event.payload["target_event"])
             except Exception:
@@ -1674,7 +1711,7 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
                 return JSONResponse(
                     {"ok": False, "error": "target is not an invitation or a member"},
                     status_code=400,
-                )
+                ), None
             # Trial-fold before appending: an unauthorized revoke must be a
             # refusal, never an invalid row in every replica forever.
             scratch = Ledger()
@@ -1691,11 +1728,45 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
                         ),
                     },
                     status_code=403,
+                ), None
+            wires = [e.to_json().decode("utf-8") for e in store.events()]
+        from tools.dashboard import fleet_machines, remote_api
+        host = next((h for h in fleet_machines.org_hosts([requested_org])
+                     if h["claim_id"] == event.payload["target_event"]), None)
+        if host is None:
+            return None, None
+        call = {k: host[k] for k in ("org", "persona_pub", "machine_pub")}
+        return None, ((remote_api.ORG, call), wires + [event.to_json().decode("utf-8")])
+
+    def _append_revoke():
+        with LedgerStore(store_path) as store:
+            # The heads may have moved while the host was told (a race the
+            # browser meets as 409 and re-signs on the new heads; the host
+            # then holds a valid signed revoke that never lands, and is out
+            # either way).
+            if event.parents != store.heads():
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "error": "authority ledger advanced; refresh and retry",
+                    },
+                    status_code=409,
                 )
             revoke_id = store.append(event)
             store.refresh_projections()
         return revoke_id
 
+    try:
+        refused, delivery = await asyncio.to_thread(_check_revoke)
+    except (LedgerError, OSError) as exc:
+        return JSONResponse(
+            {"ok": False, "error": f"could not append revocation: {exc}"},
+            status_code=400,
+        )
+    if refused is not None:
+        return refused
+    if delivery is not None:
+        await _deliver_removal(requested_org, *delivery)
     try:
         outcome = await asyncio.to_thread(_append_revoke)
     except (LedgerError, OSError) as exc:

@@ -1040,3 +1040,103 @@ def test_a_pull_that_finds_this_host_removed_closes_the_organization_out(two_hos
 
     asyncio.run(go())
     assert genesis not in serving.served and served.source.holds(removal)
+
+
+# ---- delivery of the removal by the removing dashboard (auto-lndht) -------
+
+def _deliver(serving, genesis, home_id, events):
+    """POST /api/host/ledger {events} on the host's app, as the organization's
+    member (its dashboard) calls it over the api op: ``(status, body)``."""
+    import json
+
+    from tools.dashboard import remote_api
+
+    app = serving.app
+    raw = json.dumps({"events": events}).encode()
+
+    async def one():
+        yield raw
+
+    async def go():
+        caller = remote_api.RemoteCaller(remote_api.ORG, machine_pub=home_id.serving(genesis).public_hex,
+                                         persona=home_id.persona(genesis).public_hex, org=genesis)
+        reply = await remote_api.dispatch(app, {"method": "POST", "path": "/api/host/ledger",
+                                                "query": "", "headers": {"content-type": "application/json"}},
+                                          caller, one())
+        messages = [m async for m in reply]
+        status = json.loads(messages[0])["result"]["status"]
+        await asyncio.gather(*serving._closing)
+        return status, json.loads(b"".join(messages[1:]))
+
+    return asyncio.run(go())
+
+
+def _serving_host(host_id, genesis, tmp_path, which="host"):
+    app = _host_app(host_id, genesis, tmp_path)
+    serving = org_serving.HostOrgServing(app, host_id, orgs_dir=str(tmp_path / which / "orgs"))
+    app.state.serving = serving
+    serving.load()
+    serving.arm(serving.served[genesis])
+    return serving
+
+
+def test_a_delivered_removal_is_verified_stored_and_closes_the_organization_out(two_hosts):
+    """The removing dashboard sends the organization's ledger with the revoke
+    of this host's claim: the host verifies it as a pull (append_verified),
+    stores it, answers removed, and closes the organization out."""
+    _registry, genesis, home_id, host_id, tmp_path, org, _host2 = two_hosts
+    removal = org.remove_member(host_id.persona(genesis))
+    serving = _serving_host(host_id, genesis, tmp_path)
+    source = serving.served[genesis].source
+    status, body = _deliver(serving, genesis, home_id, _ledger_wires_of(org))
+    assert (status, body) == (200, {"removed": True})
+    assert source.holds(removal)
+    assert genesis not in serving.served
+
+
+def test_a_forged_delivery_is_refused_and_nothing_stored(two_hosts):
+    _registry, genesis, home_id, host_id, tmp_path, org, _host2 = two_hosts
+    from tools.network.ledger import Event
+
+    removal = org.remove_member(host_id.persona(genesis))
+    wires = _ledger_wires_of(org)
+    removal_wire = next(w for w in wires if Event.from_json(w.encode()).event_id == removal)
+    target = Event.from_json(removal_wire.encode()).payload["target_event"]
+    other = target[:-1] + ("0" if target[-1] != "0" else "1")     # its signature no longer holds
+    forged = [w if w != removal_wire else w.replace(target, other) for w in wires]
+    serving = _serving_host(host_id, genesis, tmp_path)
+    status, body = _deliver(serving, genesis, home_id, forged)
+    assert status == 400 and body["refusal"] == "ledger-refused", body
+    assert not serving.served[genesis].source.holds(removal)
+    assert genesis in serving.served
+
+
+def test_a_delivery_that_does_not_extend_the_ledger_is_refused(two_hosts):
+    """Events that do not build on the organization's genesis (here, the
+    ledger without its first events) do not verify: refused, nothing stored."""
+    _registry, genesis, home_id, host_id, tmp_path, org, _host2 = two_hosts
+    removal = org.remove_member(host_id.persona(genesis))
+    serving = _serving_host(host_id, genesis, tmp_path)
+    status, body = _deliver(serving, genesis, home_id, _ledger_wires_of(org)[2:])
+    assert status == 400 and body["refusal"] == "ledger-refused", body
+    assert not serving.served[genesis].source.holds(removal)
+    assert genesis in serving.served
+
+
+def test_a_delivery_to_a_host_still_a_member_appends_and_keeps_serving(two_hosts):
+    """The other host is told nothing about itself: it appends the events as
+    a pull would and stays serving the organization."""
+    _registry, genesis, home_id, host_id, tmp_path, org, host2_id = two_hosts
+    removal = org.remove_member(host_id.persona(genesis))
+    serving = _serving_host(host2_id, genesis, tmp_path, which="host2")
+    status, body = _deliver(serving, genesis, home_id, _ledger_wires_of(org))
+    assert (status, body) == (200, {"removed": False, "added": 1})
+    assert serving.served[genesis].source.holds(removal) and genesis in serving.served
+
+
+def test_a_delivery_for_an_organization_this_host_does_not_serve_is_refused(two_hosts):
+    _registry, genesis, home_id, host_id, tmp_path, org, _host2 = two_hosts
+    serving = _serving_host(host_id, genesis, tmp_path)
+    serving.served.pop(genesis)
+    status, body = _deliver(serving, genesis, home_id, _ledger_wires_of(org))
+    assert status == 404 and body["refusal"] == "unknown-organization", body
