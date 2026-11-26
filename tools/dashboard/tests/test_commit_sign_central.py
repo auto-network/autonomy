@@ -726,3 +726,24 @@ def test_a_patch_over_the_bound_is_cut_off_and_refused_whole(vm_signing, monkeyp
     assert refusal.status_code == 413
     assert json.loads(refusal.body) == {
         "error": "diff_too_large", "reason": f"diff too large: more than {OUTPUT_MAX_BYTES} bytes"}
+
+
+def test_a_failed_patch_computation_is_refused_not_shown_as_no_changes(vm_signing, monkeypatch):
+    """git diff-tree exiting nonzero (here: a git that runs no diff) is a
+    refusal naming the exit status, never an empty patch."""
+    import subprocess
+
+    from agents import workspace_manager as wm
+    from agents.workspace_manager import WorkspaceError
+
+    v = vm_signing
+    real = subprocess.Popen
+
+    def popen(args, **kw):
+        if args[:2] == ["git", "diff-tree"]:
+            args = ["git", "diff-tree", "--no-such-option"]
+        return real(args, **kw)
+
+    monkeypatch.setattr(wm.subprocess, "Popen", popen)
+    with pytest.raises(WorkspaceError, match=r"git diff-tree of [0-9a-f]+ exited 129"):
+        cs._diff("auto-vm-1", "enterprise", v.parent, v.tree)

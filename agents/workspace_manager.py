@@ -5274,8 +5274,9 @@ def bundled_tree_diff(clone: Path, bundle: bytes | None, repo_name: str, parent_
 def _bounded_patch(repo: Path, base: str, tree: str, limit: int,
                    deadline_s: float | None) -> str:
     """git's patch of *base*..*tree*, read once: at most *limit* bytes and
-    within *deadline_s* seconds, git killed the moment either is passed
-    (:class:`DiffTooLarge`, or WorkspaceError for the deadline)."""
+    within *deadline_s* seconds (its exit included), git killed the moment
+    either is passed (:class:`DiffTooLarge`, or WorkspaceError for the
+    deadline); a nonzero exit is WorkspaceError, never an empty patch."""
     import selectors
     import time
 
@@ -5283,7 +5284,6 @@ def _bounded_patch(repo: Path, base: str, tree: str, limit: int,
                             cwd=str(repo), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     end = None if deadline_s is None else time.monotonic() + deadline_s
     out = bytearray()
-    done = False
     try:
         with selectors.DefaultSelector() as sel:
             sel.register(proc.stdout, selectors.EVENT_READ)
@@ -5299,13 +5299,20 @@ def _bounded_patch(repo: Path, base: str, tree: str, limit: int,
                 out += chunk
                 if len(out) > limit:
                     raise DiffTooLarge(limit)
-        done = proc.wait() == 0
+        wait = None if end is None else max(0.0, end - time.monotonic())
+        try:
+            status = proc.wait(timeout=wait)
+        except subprocess.TimeoutExpired:
+            raise WorkspaceError(f"the diff of {tree} took longer than {deadline_s} s") from None
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
         proc.stdout.close()
-    return out.decode("utf-8", "replace") if done else ""
+    if status != 0:
+        # Never an empty patch: that would read as "no changes".
+        raise WorkspaceError(f"git diff-tree of {tree} exited {status}")
+    return out.decode("utf-8", "replace")
 
 
 def _tree_diff(worktree: Path, repo_name: str, parent_sha: str | None, tree_sha: str,
