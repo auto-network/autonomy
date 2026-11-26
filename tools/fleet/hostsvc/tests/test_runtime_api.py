@@ -1723,10 +1723,14 @@ def test_the_folders_are_mounted_before_the_bundle_is_applied_once_per_boot(tmp_
         def peek(self, session):
             return None
 
-    drives = [{"device": "/dev/vdd", "path": "/workspace/docs", "org": "g", "folder_id": "f1",
-               "working_path": "/workspace/docs-work", "image": True},
-              {"device": "/dev/vde", "path": "/workspace/mirror", "org": "g", "folder_id": "f2",
-               "working_path": "/workspace/mirror-work", "image": False}]
+    from tools.fleet.hostsvc import vmlife
+
+    # vmlife._folder_drives' own device names: bare (guest_device), from drive 3.
+    drives = [{"device": vmlife.guest_device(3), "path": "/workspace/docs", "org": "g",
+               "folder_id": "f1", "working_path": "/workspace/docs-work", "image": True},
+              {"device": vmlife.guest_device(4), "path": "/workspace/mirror", "org": "g",
+               "folder_id": "f2", "working_path": "/workspace/mirror-work", "image": False}]
+    assert drives[0]["device"] == "vdd"
     records = {SESSION: {"bundle": str(bundle), "bundle_sha256": sha}}
 
     class Service:

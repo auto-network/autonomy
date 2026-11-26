@@ -169,7 +169,10 @@ class StartSequence:
         vm = next((v for v in self.service.life.status() if v["session"] == session), {})
         # A placeholder (no image held yet) stays attached and unmounted
         # (§8.2): an empty zvol is not a squashfs.
-        return [{"device": f["device"], "path": f["path"]}
+        # vmlife names a drive by the guest's bare device name (guest_device:
+        # "vdd"); the guest mounts what it is given, so the path is /dev/<name>
+        # (as folder_writer gives the slot's).
+        return [{"device": "/dev/" + f["device"], "path": f["path"]}
                 for f in vm.get("folders", []) if f["image"]]
 
     def _once(self, session: str, op: str, already: str, body: dict) -> None:
