@@ -989,13 +989,13 @@ def files_host(keys, guest, tmp_path):
         ctl.sock.close()
 
 
-def _raw(app, method, path, *, headers=None, body=None, caller=HOME):
+def _raw(app, method, path, *, headers=None, body=None, caller=HOME, query=""):
     """(status, headers, bytes) of a route, as the dashboard's call reads it."""
     async def run():
         async def one():
             yield body
 
-        reply = await remote_api.dispatch(app, _payload(method, path, "", headers or {}),
+        reply = await remote_api.dispatch(app, _payload(method, path, query, headers or {}),
                                           _caller(caller), one() if body is not None else None)
         if isinstance(reply, dict):
             return None, reply, b""
@@ -1155,6 +1155,28 @@ def test_the_vm_sessions_commit_comes_back_as_a_bundle_that_fetches_cleanly(repo
     subprocess.run(["git", "clone", "-q", str(source), str(scratch)], check=True, capture_output=True)
     _g(scratch, "fetch", "-q", str(bundle), "session/auto-vm-1:refs/heads/review")
     assert _g(scratch, "rev-parse", "review") == _g(mount, "rev-parse", "HEAD")
+
+
+def test_a_bundle_with_a_tree_carries_the_tree_no_ref_reaches_yet(repo_host, tmp_path):
+    """auto-5xjcf: the tree of a commit awaiting its signature (written, no
+    commit yet) comes in the bundle with ?tree=, so the dashboard diffs the
+    objects themselves; the guest's temporary ref is gone afterwards."""
+    app, source, mount = repo_host
+    (mount / "file.txt").write_text("pending\n")
+    _g(mount, "add", "file.txt")
+    tree = _g(mount, "write-tree")
+    status, _h, data = _raw(app, "GET", f"{WT}/bundle", query=f"tree={tree}")
+    assert status == 200, data
+    bundle = tmp_path / "t.bundle"
+    bundle.write_bytes(data)
+    scratch = tmp_path / "scratch"
+    subprocess.run(["git", "clone", "-q", "--bare", str(source), str(scratch)], check=True,
+                   capture_output=True)
+    _g(scratch, "fetch", "-q", str(bundle), "+refs/*:refs/fetched/*")
+    assert _g(scratch, "cat-file", "-t", tree) == "tree"
+    assert _g(mount, "for-each-ref", "refs/autonomy") == ""
+    status, _h, body = _raw(app, "GET", f"{WT}/bundle", query="tree=" + "0" * 40)
+    assert status != 200 and _g(mount, "for-each-ref", "refs/autonomy") == ""
 
 
 def test_status_and_diff_answer_for_the_vm_sessions_clone(repo_host):

@@ -5203,6 +5203,46 @@ def sign_request_diff(
     would read as "no changes" to someone about to sign it.
     """
     worktree = _session_worktree_path(session_name, repo_name, worktrees_dir=worktrees_dir)
+    return _tree_diff(worktree, repo_name, parent_sha, tree_sha)
+
+
+def bundled_tree_diff(clone: Path, bundle: bytes | None, repo_name: str, parent_sha: str | None,
+                      tree_sha: str) -> dict:
+    """:func:`sign_request_diff` for a microVM session, from the objects
+    themselves (auto-5xjcf): *bundle* (its guest's git.bundle with the
+    commit's tree) is fetched into a scratch repository whose alternate is
+    the managed *clone* (read only: nothing is written into it), and the
+    tree and the parent (at or behind the base, through the alternate) must
+    both be there, else WorkspaceError. *bundle* None: the guest had
+    nothing beyond the base to send (a tree the base already holds)."""
+    import tempfile
+
+    rc, common, err = _git_output(["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                  clone)
+    if rc != 0:
+        raise WorkspaceError(f"no managed clone of {repo_name}: {err.strip()}")
+    with tempfile.TemporaryDirectory(prefix="sign-bundle-") as tmp:
+        scratch = Path(tmp) / "scratch.git"
+        rc, _, err = _git_output(["init", "-q", "--bare", str(scratch)], Path(tmp))
+        if rc != 0:
+            raise WorkspaceError(f"scratch repository: {err.strip()}")
+        (scratch / "objects" / "info" / "alternates").write_text(
+            str(Path(common.strip()) / "objects") + "\n")
+        if bundle is not None:
+            path = Path(tmp) / "sign.bundle"
+            path.write_bytes(bundle)
+            rc, _, err = _git_output(
+                ["fetch", "-q", "--no-tags", str(path), "+refs/*:refs/fetched/*"], scratch)
+            if rc != 0:
+                raise WorkspaceError(f"the session's bundle of {repo_name} does not fetch: "
+                                     f"{err.strip()[:500]}")
+        if parent_sha is not None and _git_output(
+                ["cat-file", "-e", f"{parent_sha}^{{commit}}"], scratch)[0] != 0:
+            raise WorkspaceError(f"parent {parent_sha} is not in {repo_name}")
+        return _tree_diff(scratch, repo_name, parent_sha, tree_sha)
+
+
+def _tree_diff(worktree: Path, repo_name: str, parent_sha: str | None, tree_sha: str) -> dict:
     rc_tree, _, _ = _git_output(["cat-file", "-e", f"{tree_sha}^{{tree}}"], worktree)
     if rc_tree != 0:
         raise WorkspaceError(f"tree {tree_sha} is not in {repo_name}")

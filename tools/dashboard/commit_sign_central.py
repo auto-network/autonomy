@@ -378,10 +378,63 @@ def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     return "Sign commit", f"{review.get('repo') or '?'}: {review.get('subject') or ''}"[:240]
 
 
+def _vm_managed_clone(session: str, repo: str):
+    """The managed clone of the microVM session's repository *repo*: its
+    workspace's repo of that name, as its launch bundled it
+    (microvm_launch_repo.add_base_bundle)."""
+    from agents.workspace_manager import _worktree_basename, ensure_managed_clone
+    from agents.workspace_settings import get_workspace
+    from tools.dashboard.dao import dashboard_db
+
+    row = dashboard_db.get_session(session) or {}
+    workspace = get_workspace(row.get("project") or "", org=_session_org(session))
+    url = next((r.url for r in workspace.repos if _worktree_basename(r.url) == repo), None)
+    if url is None:
+        raise LookupError(f"{session}'s workspace has no repository {repo!r}")
+    return ensure_managed_clone(url, org=getattr(workspace, "graph_project", None))
+
+
+def _vm_tree_bundle(host: str, session: str, repo: str, tree: str) -> bytes | None:
+    """The session's commits ahead of its base and the tree *tree*, as its
+    guest bundles them (GET /api/worktrees/{s}/{repo}/bundle?tree=, the
+    existing bundle path, whose host route bounds it: OUTPUT_MAX_BYTES and
+    the transfer deadlines); None when the guest had nothing beyond the
+    base. More than that bound is never read here either."""
+    from tools.dashboard import remote_api, tmux_send
+    from tools.fleet.hostsvc.runtime_api import OUTPUT_MAX_BYTES
+
+    async def fetch():
+        record, pieces = await remote_api.call(
+            await remote_api.host_target(host, session), "GET",
+            f"/api/worktrees/{session}/{repo}/bundle", query=f"tree={tree}",
+            timeout=LOCATE_TREE_TIMEOUT_S)
+        if not record.get("ok") or pieces is None:
+            if pieces is not None:
+                await pieces.cancel()
+            raise LookupError(f"{session}'s bundle of {repo}: {record.get('refusal')}")
+        out = bytearray()
+        async for piece, _end in pieces:
+            out += piece
+            if len(out) > OUTPUT_MAX_BYTES:
+                await pieces.cancel()
+                raise LookupError(f"{session}'s bundle of {repo} exceeds "
+                                  f"{OUTPUT_MAX_BYTES} bytes")
+        return int((record.get("result") or {}).get("status") or 502), bytes(out)
+
+    status, data = tmux_send.run_on_loop(fetch(), None)
+    if status == 409:
+        return None
+    if status != 200:
+        raise LookupError(f"{session}'s host did not bundle {tree} of {repo}: {status}")
+    return data
+
+
 def _diff(session: str, repo: str, parent: str | None, tree: str) -> dict:
     """The commit's change for the review: from the session's worktree here,
-    or, for a microVM session, from its host's locate-tree answer (the
-    guest's clone; the same ``{files, patch}``)."""
+    or, for a microVM session, from the objects themselves (auto-5xjcf):
+    its guest's bundle, with the commit's tree, fetched beside the managed
+    clone (workspace_manager.bundled_tree_diff). The host's locate-tree only
+    names the repository; the diff it reports is never what is shown."""
     from agents import workspace_manager
     from tools.dashboard import tmux_route
     host = tmux_route.runtime_host(session)
@@ -389,7 +442,9 @@ def _diff(session: str, repo: str, parent: str | None, tree: str) -> dict:
         located = _vm_locate_tree(host, session, tree, parent)
         if located is None or located["repo"] != repo:
             raise LookupError(f"{session}'s host does not hold {tree} in {repo}")
-        return {"files": located["files"], "patch": located["patch"]}
+        return workspace_manager.bundled_tree_diff(
+            _vm_managed_clone(session, repo), _vm_tree_bundle(host, session, repo, tree),
+            repo, parent, tree)
     return workspace_manager.sign_request_diff(session, repo, parent, tree)
 
 

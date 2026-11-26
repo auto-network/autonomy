@@ -46,7 +46,8 @@ answered by calling the session's guest agent over Contract V.
   of *repo* (its mount, base and session branch from the launch bundle's
   launch.json): ``GET bundle`` (``git.bundle``, base..session/<name>, the
   bytes; 409 ``{error, ahead: 0}`` when nothing is ahead, as the dashboard's
-  own bundle route), ``GET status`` (``worktree.status``), ``GET diff``
+  own bundle route; ``?tree=<id>`` adds the tree of a commit awaiting its
+  signature, for the commit-sign desk's diff, auto-5xjcf), ``GET status`` (``worktree.status``), ``GET diff``
   (``git.diff``, the changes route's ``{files, patch}``) and ``POST
   sync-base`` (the body a bundle of the base's newer commits: ``files.put``
   into the guest, then ``git.apply_bundle`` fast-forwards the base).
@@ -699,10 +700,14 @@ def routes(service, runtime: Runtime) -> list[Route]:
         if refused is not None:
             return refused
         name = request.path_params["session"]
+        refs = git_refs(entry)
+        if request.query_params.get("tree"):
+            # Only after the grant and caller checks (worktree -> authorized).
+            refs["tree"] = request.query_params["tree"]
         deadline = _transfer_deadline(OUTPUT_MAX_BYTES)
         try:
             stream = await asyncio.to_thread(runtime.guests.stream, name, "git.bundle",
-                                             git_refs(entry), _record_wait(deadline))
+                                             refs, _record_wait(deadline))
         except GuestRefused as exc:
             if exc.code == "nothing-ahead":
                 return JSONResponse({"error": exc.detail, "ahead": 0}, status_code=409)

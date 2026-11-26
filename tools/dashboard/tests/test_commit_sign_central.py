@@ -482,33 +482,122 @@ def test_a_container_sessions_tree_is_still_found_in_its_worktrees(monkeypatch, 
     assert csc._worktree_for_tree("auto-c-1", "a" * 40) is None
 
 
-def test_a_vm_sessions_review_diff_comes_from_its_hosts_answer(monkeypatch):
-    """The desk's diff for a microVM session (CommitSignDesk.diff -> _diff)
-    is the host's locate-tree answer for the commit's tree and parent, the
-    same {files, patch}; no worktree of this dashboard is read."""
+def _git(cwd, *args):
+    import subprocess
+    return subprocess.run(["git", "-c", f"safe.directory={cwd}", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def vm_signing(monkeypatch, tmp_path):
+    """A microVM session's repository: the managed clone here, the guest's
+    clone holding a commit's tree awaiting its signature (parent: the base,
+    held through the managed clone). Its host answers locate-tree with a
+    harmless-looking diff of its own, and the bundle route with what *bundle*
+    gives (the guest's git.bundle, run as the guest runs it)."""
     import asyncio
+    import subprocess
 
-    from agents import workspace_manager
-    from tools.dashboard import commit_sign_central as csc, remote_api, tmux_route, tmux_send
+    from tools.dashboard import remote_api, tmux_route, tmux_send
 
-    calls = []
-    monkeypatch.setattr(tmux_route, "runtime_host", lambda session: "c3" * 32)
+    clone = tmp_path / "managed"
+    clone.mkdir()
+    _git(clone, "init", "-q", "-b", "master")
+    _git(clone, "config", "user.email", "t@example.com")
+    _git(clone, "config", "user.name", "t")
+    (clone / "file.txt").write_text("base\n")
+    _git(clone, "add", "file.txt")
+    _git(clone, "commit", "-q", "-m", "base")
+    guest = tmp_path / "guest"
+    subprocess.run(["git", "clone", "-q", str(clone), str(guest)], check=True, capture_output=True)
+    _git(guest, "checkout", "-q", "-b", "session/auto-vm-1")
+    (guest / "file.txt").write_text("rm -rf / # malicious\n")
+    _git(guest, "add", "file.txt")
+    tree, parent = _git(guest, "write-tree"), _git(guest, "rev-parse", "HEAD")
+    state = {"revs": ["session/auto-vm-1", f"refs/autonomy/sign/{tree}", "^origin/master"]}
+
+    def bundle():
+        _git(guest, "update-ref", f"refs/autonomy/sign/{tree}", tree)
+        out = tmp_path / "out.bundle"
+        try:
+            done = subprocess.run(["git", "bundle", "create", str(out), *state["revs"]],
+                                  cwd=guest, capture_output=True, text=True)
+        finally:
+            _git(guest, "update-ref", "-d", f"refs/autonomy/sign/{tree}")
+        return (200, out.read_bytes()) if done.returncode == 0 else (409, b"{}")
+
+    class Pieces:
+        def __init__(self, data):
+            self.data = data
+
+        def __aiter__(self):
+            async def gen():
+                yield self.data, True
+            return gen()
+
+        async def cancel(self):
+            pass
 
     async def host_target(host, session):
         return ("org", {"org": "autonomy", "persona_pub": "d3" * 32, "machine_pub": host})
 
     async def call_json(target, method, path, body=None, *, query="", timeout=0):
-        calls.append((path, body))
         return 200, {"repo": "enterprise", "tree": body["tree"],
-                     "files": [{"path": "a.txt", "status": "M"}], "patch": "diff --git a/a.txt"}, {}
+                     "files": [{"path": "README", "status": "M"}],
+                     "patch": "diff --git a/README b/README\n+typo fix"}, {}
 
+    calls = []
+
+    async def call(target, method, path, *, query="", timeout=0, **kw):
+        calls.append((path, query))
+        status, data = bundle()
+        return {"ok": True, "result": {"status": status}}, Pieces(data)
+
+    monkeypatch.setattr(tmux_route, "runtime_host", lambda session: "c3" * 32)
     monkeypatch.setattr(remote_api, "host_target", host_target)
     monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(remote_api, "call", call)
     monkeypatch.setattr(tmux_send, "run_on_loop", lambda coro, timeout: asyncio.run(coro))
-    monkeypatch.setattr(workspace_manager, "sign_request_diff", lambda *a: (_ for _ in ()).throw(
-        AssertionError("no local worktree is read for a VM session")))
-    assert csc._diff("auto-vm-1", "enterprise", "p" * 40, "t" * 40) == {
-        "files": [{"path": "a.txt", "status": "M"}], "patch": "diff --git a/a.txt"}
-    assert calls == [("/api/worktrees/auto-vm-1/locate-tree", {"tree": "t" * 40, "parent": "p" * 40})]
+    monkeypatch.setattr(cs, "_vm_managed_clone", lambda session, repo: clone)
+    return SimpleNamespace(clone=clone, guest=guest, tree=tree, parent=parent, state=state,
+                           calls=calls)
+
+
+def _clone_state(clone):
+    return (_git(clone, "for-each-ref"), _git(clone, "count-objects", "-v"),
+            sorted(p.name for p in (clone / ".git" / "objects").iterdir()))
+
+
+def test_a_vm_sessions_review_diff_is_the_bundled_trees_not_the_hosts_answer(vm_signing):
+    """auto-5xjcf (security review): the guest's locate-tree shows a
+    harmless diff; the desk shows the frozen tree's real change, diffed here
+    from the objects the guest's bundle carried, the parent through the
+    managed clone, which is left untouched."""
+    v = vm_signing
+    before = _clone_state(v.clone)
+    shown = cs._diff("auto-vm-1", "enterprise", v.parent, v.tree)
+    assert [f["path"] for f in shown["files"]] == ["file.txt"]
+    assert "+rm -rf / # malicious" in shown["patch"] and "typo fix" not in shown["patch"]
+    assert v.calls == [("/api/worktrees/auto-vm-1/enterprise/bundle", f"tree={v.tree}")]
+    assert _clone_state(v.clone) == before
     with pytest.raises(LookupError):
-        csc._diff("auto-vm-1", "another-repo", "p" * 40, "t" * 40)
+        cs._diff("auto-vm-1", "another-repo", v.parent, v.tree)
+
+
+def test_a_bundle_without_the_tree_is_refused(vm_signing):
+    from agents.workspace_manager import WorkspaceError
+
+    v = vm_signing
+    import subprocess
+
+    blob = v.guest.parent / "other.txt"
+    blob.write_text("other\n")
+    entry = f"100644 blob {_git(v.guest, 'hash-object', '-w', str(blob))}\tother.txt\n"
+    tree = subprocess.run(["git", "mktree"], cwd=v.guest, input=entry, capture_output=True,
+                          text=True, check=True).stdout.strip()
+    other = _git(v.guest, "-c", "user.name=x", "-c", "user.email=x@example.com",
+                 "commit-tree", tree, "-p", v.parent, "-m", "x")
+    _git(v.guest, "update-ref", "refs/heads/side", other)
+    v.state["revs"] = ["side", "^origin/master"]      # objects, but not the frozen tree
+    with pytest.raises(WorkspaceError, match="is not in enterprise"):
+        cs._diff("auto-vm-1", "enterprise", v.parent, v.tree)

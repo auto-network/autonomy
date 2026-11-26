@@ -1270,12 +1270,29 @@ class Agent:
         """The session branch's commits ahead of the base as a git bundle
         (base..branch), streamed as files.get streams a file; refused
         nothing-ahead when there are none (the dashboard's own bundle route's
-        WorktreeNothingAhead)."""
+        WorktreeNothingAhead). With *tree* (the tree of a commit awaiting its
+        signature, which no ref reaches yet), the
+        bundle also carries that tree, through a temporary ref
+        ``refs/autonomy/sign/<tree>`` deleted again whatever happens, so the
+        dashboard diffs the objects themselves (auto-5xjcf)."""
         repo, base, branch = body.get("path"), body.get("base"), body.get("branch")
+        tree = body.get("tree")
+        sign_ref = f"refs/autonomy/sign/{tree}" if tree else None
         with tempfile.TemporaryDirectory(prefix="git-bundle-") as tmp:
             os.chown(tmp, self.user.uid, self.user.gid)
             out = os.path.join(tmp, "out.bundle")
-            p = self._git(repo, ["bundle", "create", out, f"{base}..{branch}"])
+            try:
+                if sign_ref is not None:
+                    if self._git(repo, ["cat-file", "-e", f"{tree}^{{tree}}"]).returncode != 0:
+                        raise Refusal("no-such-tree", f"no tree {tree} in this clone")
+                    self._git_ok(repo, ["update-ref", sign_ref, tree])
+                    revs = [branch, sign_ref, f"^{base}"]
+                else:
+                    revs = [f"{base}..{branch}"]
+                p = self._git(repo, ["bundle", "create", out, *revs])
+            finally:
+                if sign_ref is not None:
+                    self._git(repo, ["update-ref", "-d", sign_ref])
             if p.returncode != 0:
                 detail = p.stderr.decode(errors="replace").strip()
                 if "empty bundle" in detail:
