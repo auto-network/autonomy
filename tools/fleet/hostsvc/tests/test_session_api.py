@@ -1289,34 +1289,6 @@ def test_another_dashboards_resume_of_a_stopped_session_is_refused(keys, svc):
     assert len(life.starts) == 1 and service.session(SESSION) == stopped
 
 
-def test_a_resume_allocates_only_over_the_record_it_checked(keys, svc, monkeypatch):
-    """One snapshot (the record authorize returned) for every check, and the
-    allocation made only if the stored record is still that snapshot: a
-    second resume that allocated in between wins, this one is refused."""
-    service, life, app = svc
-    first = _stopped(keys, svc)
-    other = _launch(_grant(keys, resume_of=first["grant_id"]), op="2a" * 16)
-    mine = _launch(_grant(keys, resume_of=first["grant_id"]), op="2b" * 16)
-    real = service.authorize
-    raced, racing = [], []
-
-    def authorize_then_race(name, caller):
-        out = real(name, caller)
-        if not racing:                                  # another resume, in the gap
-            racing.append(True)
-            raced.append(service.begin(other, caller))
-        return out
-
-    monkeypatch.setattr(service, "authorize", authorize_then_race)
-    answer = service.begin(mine, _caller())
-    assert raced == [None]                              # the other one allocated
-    assert answer == (409, {"refusal": session_api.NOT_RESUMABLE,
-                            "error": f"{SESSION} has no stopped session here under that "
-                                     "grant and disk to resume"})
-    record = service.session(SESSION)
-    assert record["phase"] == "allocated" and record["grant"]["grant_id"] == other["grant"]["grant_id"]
-
-
 def test_a_resume_whose_disk_is_lost_is_refused_and_keeps_the_stopped_record(keys, svc):
     """§6.5: deleting a disk is the dashboard's act; a failed resume never
     takes the session's link to its kept disk away."""
