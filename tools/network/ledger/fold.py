@@ -494,15 +494,19 @@ class FoldState:
         return set_covers(self._held.get(key, frozenset()), scope)
 
     def claim_revoked(self, persona: str) -> bool:
-        """Whether a valid revoke at these heads targets one of *persona*'s
-        claims: its membership explicitly revoked (a removal), as opposed to
-        a claim that died otherwise (an invite revoked or an inviter demoted
-        concurrently with it, a lost max_uses race)."""
+        """Whether *persona*'s membership was explicitly revoked and stays so:
+        a valid revoke at these heads targets one of its admitted claims, and
+        no admitted claim of it came after that revoke (a re-admission carries
+        the removal in its ancestry). As opposed to a claim that died
+        otherwise (an invite revoked or an inviter demoted concurrently with
+        it, a lost max_uses race), including one admitted after a removal."""
         folder = self._folder
         view = folder.ctx
         claims = {cid for cid, claim in folder.claims.items()
-                  if claim.persona_pub == persona and cid in view}
-        return any(r.target_event in claims for r in folder._kills(view))
+                  if claim.persona_pub == persona and cid in view and folder.valid.get(cid)}
+        return any(r.target_event in claims
+                   and not any(r.id in folder.anc[cid] for cid in claims)
+                   for r in folder._kills(view))
 
     def may_revoke_member(self, author: str, claim_id: str) -> bool:
         """The fold's own revoke rule for a member's claim, at this state."""

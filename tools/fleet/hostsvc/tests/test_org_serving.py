@@ -926,6 +926,27 @@ def test_a_claim_lost_to_a_concurrent_invite_revocation_is_not_a_removal(two_hos
     assert not source.holds(race)
 
 
+def test_a_readmission_that_lapsed_without_a_revoke_is_not_a_removal(two_hosts):
+    """Removed (claim A revoked), re-admitted with claim B, then B lost to an
+    invite revoked concurrently with it: A's old revoke does not make this a
+    removal; it is refused as not admitted, and not closed out."""
+    _registry, genesis, _home_id, host_id, tmp_path, org, _host2 = two_hosts
+    persona = host_id.persona(genesis)
+    org.remove_member(persona)
+    readmission = org.claim(org.invite("host", invite_key=persona), persona, persona)
+    claim_b = org.sim.ledger.get(readmission)
+    race = org.sim.revoke_event(org.sim.root, claim_b.payload["invite_ref"],
+                                parents=list(claim_b.parents))
+    state = org.fold()
+    assert persona.public_hex not in state.members and not state.claim_revoked(persona.public_hex)
+    orgs = str(tmp_path / "host" / "orgs")
+    source = org_serving.LedgerSource(genesis, join.ledger_path(genesis, orgs))
+    with pytest.raises(org_serving.LedgerPullRefused, match="does not admit"):
+        org_serving.append_verified(source, join.joined(orgs)[0], persona.public_hex,
+                                    _ledger_wires_of(org))
+    assert not source.holds(race)
+
+
 def test_a_persona_the_ledger_never_admitted_is_still_refused_and_nothing_stored(two_hosts):
     from tools.network.idkit import KeyPair
 
