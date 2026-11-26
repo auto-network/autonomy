@@ -651,6 +651,19 @@ GRANT_DISK = {"session_gib": 16, "session_disk_id": "0b0c6a52-6a0e-4f43-9c4f-2f0
               "scratch_gib": 64}
 
 
+#: The simulated guest's tmux: logs each command (with a load-buffer's
+#: stdin) as a JSON line, then runs the real tmux.
+TMUX_SHIM = """#!/usr/bin/env python3
+import json, os, subprocess, sys
+argv = sys.argv[1:]
+data = sys.stdin.buffer.read() if "load-buffer" in argv and argv[-1:] == ["-"] else None
+with open(os.environ["FC_SIM_TMUX_LOG"], "a") as log:
+    log.write(json.dumps({"argv": argv, "stdin": data.decode("utf-8", "replace")
+                          if data is not None else None}) + "\\n")
+sys.exit(subprocess.run([os.environ["FC_SIM_REAL_TMUX"], *argv], input=data).returncode)
+"""
+
+
 class SimHost:
     """The host service a microVM session runs on, played by its REAL app
     (``session_api.make_app``: the session routes and the runtime routes that
@@ -691,7 +704,21 @@ class SimHost:
             s.bind(("127.0.0.1", 0))
             relay_port = s.getsockname()[1]
         self.tmux_socket = self.tmp / "tmux" / "tmux.sock"
+        # The guest's tmux, through a shim that logs each command: what the
+        # guest typed into its terminal (effects_since), as FakeTmux logs
+        # this machine's.
+        import shutil
+
+        shim_dir = self.tmp / "shim"
+        shim_dir.mkdir()
+        (shim_dir / "tmux").write_text(TMUX_SHIM)
+        (shim_dir / "tmux").chmod(0o755)
+        self.tmux_log = self.tmp / "tmux-commands.jsonl"
+        self.tmux_log.touch()
         env = {**os.environ, "FC_GUEST_VSOCK_DIR": str(vsock),
+               "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
+               "FC_SIM_TMUX_LOG": str(self.tmux_log),
+               "FC_SIM_REAL_TMUX": shutil.which("tmux") or "tmux",
                "FC_TMUX_SOCKET": str(self.tmux_socket),
                "FC_OUTPUT_DIR": str(self.dirs["output"]),
                "FC_TRANSCRIPT_ROOT": str(self.dirs["transcripts"]),
@@ -759,6 +786,33 @@ class SimHost:
         # The harness in its tmux session, as the start sequence leaves it.
         self.links.request(self.session, "harness.start", {"argv": ["sh"], "env": {"PS1": "$ "}})
         return self
+
+    def effects_mark(self) -> int:
+        return len(self.tmux_log.read_text().splitlines())
+
+    def effects_since(self, mark: int) -> list[tuple]:
+        """What the guest typed into its harness terminal since *mark*, as
+        FakeTmux logs this machine's: ``("paste", session, text)`` for a
+        pasted buffer (its Enter keys belong to it), ``("keys", session,
+        keys)`` for keys sent."""
+        out, buffers = [], {}
+        for line in self.tmux_log.read_text().splitlines()[mark:]:
+            rec = json.loads(line)
+            words = rec["argv"][2:] if rec["argv"][:1] == ["-S"] else rec["argv"]
+            if not words:
+                continue
+            if words[0] == "load-buffer" and "-b" in words:
+                buffers[words[words.index("-b") + 1]] = rec.get("stdin") or ""
+            elif words[0] == "paste-buffer" and "-b" in words:
+                text = buffers.get(words[words.index("-b") + 1], "")
+                out.append(("paste", self.session,
+                            re.sub(r'timestamp="[^"]*"', 'timestamp=""', text)))
+            elif words[0] == "send-keys" and "-t" in words:
+                keys = tuple(words[words.index("-t") + 2:])
+                if keys == ("\r",) and out and out[-1][0] == "paste":
+                    continue
+                out.append(("keys", self.session, keys))
+        return out
 
     async def request(self, body: dict, request_body):
         """One ``api`` call reaching the host, as the member's dashboard."""

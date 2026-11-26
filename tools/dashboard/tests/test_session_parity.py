@@ -68,6 +68,9 @@ class Row:
     #: Answer fields that name the session's own filesystem, which for a
     #: microVM session is its guest's.
     vm_location: tuple = ()
+    #: A streamed answer (server-sent events): its status is compared, and
+    #: the stream closed, as a viewer going away closes it.
+    stream: bool = False
 
 
 # Punch list: graph://3a26a5b9-dc2 t86 (auto-1003-225404), plan of record
@@ -169,6 +172,13 @@ ROWS = [
         vm_here="auto-0f369: a VM restart is relaunched on its kept disk in the background", vm_gap="auto-0f369: the VM restart answers without the container's attempt count"),
     Row("card: topics", "PUT", "/api/session/{s}/topics", {"topics": ["a", "b"]}),
     Row("card: role", "PUT", "/api/session/{s}/role", {"role": "builder"}),
+    # The terminal (a stream: its status is compared and it is closed).
+    Row("viewer: terminal", "GET", "/api/terminal/{s}/stream?rows=40&cols=120",
+        runtime=True, stream=True),
+    # It stops the session: next to last, before resume ends it anyway.
+    Row("card: close (kill)", "POST", "/api/terminal/{s}/kill", {}, runtime=True,
+        vm_gap="auto-e3wza (no bead yet): the host's kill answers 200 killed with the VM's "
+               "state; a container's answers 202 stopping"),
     # Last: it ends the session first. A launch cannot finish in a test, so
     # what is checked is that the session's own machine found it.
     Row("card / viewer: resume an ended session", "POST", "/api/session/{s}/resume", {},
@@ -264,8 +274,11 @@ def _seed(sim: ParitySim, monkeypatch, tmp_path: Path) -> None:
 async def _board(sim: ParitySim) -> list[dict]:
     out = []
     for row in ROWS:
-        local, remote = await sim.both(row.method, row.template, body=row.body,
-                                       form=row.form, before=row.before)
+        if row.stream:
+            local, remote = await _both_streamed(sim, row)
+        else:
+            local, remote = await sim.both(row.method, row.template, body=row.body,
+                                           form=row.form, before=row.before)
         diffs = sim.differences(local, remote)
         if row.expect is not None:
             what, ok = row.expect
@@ -279,25 +292,43 @@ async def _board(sim: ParitySim) -> list[dict]:
         entry = {"row": row, "green": not diffs, "diffs": diffs,
                  "local": local.status, "remote": remote.status}
         if getattr(sim, "vm", None) is not None:
-            vm, vm_diffs = await _vm_view(sim, row, local)
-            entry.update(vm=vm.status, vm_green=not vm_diffs, vm_diffs=vm_diffs)
+            vm, vm_routing, vm_diffs = await _vm_view(sim, row, local)
+            entry.update(vm=vm.status, vm_green=not vm_routing and not vm_diffs,
+                         vm_routing=vm_routing, vm_diffs=vm_diffs)
         out.append(entry)
     return out
 
 
+async def _both_streamed(sim: ParitySim, row: Row) -> tuple:
+    """sim.both for a streamed row."""
+    out = []
+    for where in ("local", "remote"):
+        if row.before is not None:
+            row.before()
+        sim.tmux.log.clear()
+        sent = len(sim.calls)
+        answer = await _one(sim, row, where)
+        answer.effects, answer.crossed = list(sim.tmux.log), (where == "local" or
+                                                               len(sim.calls) > sent)
+        out.append(answer)
+    return out[0], out[1]
+
+
 async def _vm_view(sim: ParitySim, row: Row, local) -> tuple:
     """The row against the session recorded as a microVM on the simulated
-    host (record-derived placement: the same bare address). A runtime call
-    must reach the host and nothing else; any other call is answered here.
-    Nothing may be typed into a terminal on this machine, and the answer must
-    match the local one."""
+    host (record-derived placement: the same bare address): ``(answer,
+    routing differences, answer differences)``. A runtime call must be
+    forwarded to the host and nothing else; any other call is answered here;
+    nothing may be typed into a terminal on this machine. Those are routing
+    differences, which no vm_gap excuses. The answer, and what the guest
+    typed into its terminal, must match the local view's."""
     if row.before is not None:
         row.before()
     sim.vm(True)
     sim.tmux.log.clear()
-    at_host, elsewhere = len(sim.host.calls), len(sim.calls)
+    at_host, elsewhere, typed = len(sim.host.calls), len(sim.calls), sim.host.effects_mark()
     try:
-        vm = await sim.call(row.method, row.template, "vm", body=row.body, form=row.form)
+        vm = await _one(sim, row, "vm")
     finally:
         sim.vm(False)
     # Forwarded: the host saw this request's own path. A route answered here
@@ -305,20 +336,33 @@ async def _vm_view(sim: ParitySim, row: Row, local) -> tuple:
     # the host's send): that is its effect, not a forward.
     own = urlsplit(sim.path(row.template, "vm")).path
     forwarded = any(call[1] == own for call in sim.host.calls[at_host:])
-    left = len(sim.calls) > elsewhere
-    diffs = []
+    routing = []
     if row.runtime and not forwarded and not row.vm_here:
-        diffs.append("runtime call never reached the host")
+        routing.append("runtime call never reached the host")
     if not row.runtime and forwarded:
-        diffs.append(f"kept call was forwarded to the host: {sim.host.calls[at_host:]}")
-    if left:
-        diffs.append(f"left this machine: {sim.calls[elsewhere:]}")
+        routing.append(f"kept call was forwarded to the host: {sim.host.calls[at_host:]}")
+    if len(sim.calls) > elsewhere:
+        routing.append(f"left this machine: {sim.calls[elsewhere:]}")
     if sim.tmux.log:
-        diffs.append(f"typed into a terminal here: {sim.tmux.log}")
-    vm.crossed, vm.effects = True, getattr(local, "effects", None)
-    diffs += [d for d in sim.differences(local, vm)
-              if not any(re.match(rf"\$(\.\w+|\[\d+\])*\.{f}:", d) for f in row.vm_location)]
-    return vm, diffs
+        routing.append(f"typed into a terminal here: {sim.tmux.log}")
+    vm.crossed, vm.effects = True, sim.host.effects_since(typed)
+    diffs = [d for d in sim.differences(local, vm)
+             if not any(re.match(rf"\$(\.\w+|\[\d+\])*\.{f}:", d) for f in row.vm_location)]
+    return vm, routing, diffs
+
+
+async def _one(sim: ParitySim, row: Row, where: str):
+    """One view of *row*: a streamed row is opened, its status read, and
+    closed (its body is a live stream and is not compared)."""
+    if not row.stream:
+        return await sim.call(row.method, row.template, where, body=row.body, form=row.form)
+    from tools.dashboard.tests.parity_sim import Answer
+
+    stream = await sim.open_stream(row.template, where)
+    try:
+        return Answer(stream.status, {}, b"")
+    finally:
+        await stream.close()
 
 
 def _why(gap, diffs) -> str:
@@ -341,7 +385,7 @@ def _report(board: list[dict]) -> str:
         if "vm_green" in r:
             kind = "runtime" if row.runtime else "kept"
             line += (f" {'🟢' if r['vm_green'] else '🔴'} | {r['vm']} ({kind}) | "
-                     f"{_why(row.vm_gap, r['vm_diffs'])} |")
+                     f"{_why(row.vm_gap, r['vm_routing'] + r['vm_diffs'])} |")
         lines.append(line)
     green = sum(r["green"] for r in board)
     lines.append(f"\n**{green}/{len(board)} rows at parity.**")
@@ -380,11 +424,14 @@ def test_session_parity_board(sim_host, test_app, monkeypatch, tmp_path):
     problems = [f"REGRESSED {r['row'].feature}: {r['diffs']}" for r in regressed]
     problems += [f"NOW AT PARITY, delete its gap= ({r['row'].gap}): {r['row'].feature}"
                  for r in fixed]
-    # The microVM column: the same rules, with vm_gap.
+    # The microVM column: routing is never excused; answers follow the
+    # board's rules, with vm_gap.
+    problems += [f"VM ROUTING {r['row'].feature}: {r['vm_routing']}" for r in board
+                 if r["vm_routing"]]
     problems += [f"VM REGRESSED {r['row'].feature}: {r['vm_diffs']}" for r in board
-                 if not r["vm_green"] and not r["row"].vm_gap]
+                 if r["vm_diffs"] and not r["row"].vm_gap]
     problems += [f"VM NOW AT PARITY, delete its vm_gap= ({r['row'].vm_gap}): {r['row'].feature}"
-                 for r in board if r["vm_green"] and r["row"].vm_gap]
+                 for r in board if not r["vm_diffs"] and r["row"].vm_gap]
     # Each row's runtime mark is its route's own rule (§10.1).
     for r in board:
         rule = route_rule(test_app, r["row"].method, sim.path(r["row"].template, "local"))
@@ -1020,7 +1067,6 @@ VIEWER = VIEWER_FILES[0]
 #: cover yet, each with why. Shrink this list; never grow it without a reason.
 UNCOVERED = {
     "/resume": "card resume pill: Recent rows resume by source id (/api/session/resume)",
-    "/kill": "covered by T5a's own tests (api_terminal_kill); no row yet",
     "/dispatch-nag": "card dispatch-nag toggle: not @remote yet",
     "/retry": "setup-failed Retry: not @remote yet (punch-list 6)",
     "/group": "session board group move: membership is a fleet-wide setting; whether a "
