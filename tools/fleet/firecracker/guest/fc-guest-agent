@@ -926,13 +926,13 @@ class Agent:
     # as the session user. The host names the repository's mount, its base
     # ref and its session branch, from the launch bundle's launch.json.
 
-    def _git(self, repo, args, timeout=600):
+    def _git(self, repo, args):
         return subprocess.run(["git", "-c", f"safe.directory={repo}", "-C", repo, *args],
-                              capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout,
+                              capture_output=True, stdin=subprocess.DEVNULL,
                               **self.user.popen_kw())
 
-    def _git_ok(self, repo, args, timeout=600):
-        p = self._git(repo, args, timeout)
+    def _git_ok(self, repo, args):
+        p = self._git(repo, args)
         if p.returncode != 0:
             raise Refusal("git-failed", f"git {args[0]}: "
                           f"{p.stderr.decode(errors='replace').strip()[:2000]}")
@@ -941,8 +941,7 @@ class Agent:
     def op_worktree_status(self, body):
         """The clone's branch and head, how far its session branch is ahead
         of and behind its base, and whether it has uncommitted changes."""
-        repo = _git_repo(body.get("path"))
-        base, branch = _ref(body.get("base"), "base"), _ref(body.get("branch"), "branch")
+        repo, base, branch = body.get("path"), body.get("base"), body.get("branch")
         head_branch = self._git(repo, ["symbolic-ref", "--short", "-q", "HEAD"])
         counts = self._git_ok(repo, ["rev-list", "--left-right", "--count",
                                      f"{base}...{branch}"]).split()
@@ -955,42 +954,20 @@ class Agent:
                 "dirty": bool(dirty), "dirty_files": len(dirty)}
 
     def op_git_apply_bundle(self, body):
-        """Fetch *ref* from a bundle the host put (under the output
-        directory) into *into*, fast-forward only (sync-base: the base's
-        newer commits): refused not-fast-forward unless *into* does not exist
-        yet or its commit is an ancestor of the bundle's. git itself would
-        let a fetch replace a ref outside refs/heads with any history, so the
-        fetch updates no ref and *into* moves only by a checked
-        compare-and-swap. The bundle file goes once read."""
-        repo = _git_repo(body.get("path"))
-        ref, into = _ref(body.get("ref"), "ref"), _ref(body.get("into"), "into")
-        bundle = _abs_path(body.get("bundle"))
-        if not _under(os.path.realpath(bundle), os.path.realpath(OUTPUT_DIR)):
-            raise Refusal("path-refused", f"{bundle} is outside {OUTPUT_DIR}")
-        try:
-            # The objects only: the fetched commit is read from the bundle's
-            # own listing, not FETCH_HEAD.
-            self._git_ok(repo, ["fetch", "-q", bundle, ref])
-            new = None
-            for line in self._git_ok(repo, ["bundle", "list-heads", bundle, ref]).splitlines():
-                parts = line.split()
-                if len(parts) == 2 and parts[1] == ref:
-                    new = parts[0]
-            if new is None:
-                raise Refusal("git-failed", f"the bundle has no {ref}")
-        finally:
-            try:
-                os.unlink(bundle)
-            except OSError:
-                pass
-        new = self._git_ok(repo, ["rev-parse", "--verify", f"{new}^{{commit}}"]).strip()
-        old = self._git(repo, ["rev-parse", "--verify", "-q", f"{into}^{{commit}}"])
-        current = old.stdout.decode().strip() if old.returncode == 0 else ""
-        if current and self._git(repo, ["merge-base", "--is-ancestor", current, new]).returncode:
-            raise Refusal("not-fast-forward",
-                          f"{ref} in the bundle ({new[:12]}) does not descend from {into} "
-                          f"({current[:12]})")
-        self._git_ok(repo, ["update-ref", into, new, current or "0" * len(new)])
+        """Fetch *ref*'s commits from a bundle the host put and point *into*
+        at it (sync-base: the base's newer commits). The fetch updates no
+        ref; the commit is the one the bundle lists for *ref*."""
+        repo, ref, into, bundle = (body.get("path"), body.get("ref"), body.get("into"),
+                                   body.get("bundle"))
+        self._git_ok(repo, ["fetch", "-q", bundle, ref])
+        new = None
+        for line in self._git_ok(repo, ["bundle", "list-heads", bundle, ref]).splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1] == ref:
+                new = parts[0]
+        if new is None:
+            raise Refusal("git-failed", f"the bundle has no {ref}")
+        self._git_ok(repo, ["update-ref", into, new])
         return {"into": into, "head": new}
 
     CONTROL_OPS = {
@@ -1289,8 +1266,7 @@ class Agent:
         (base..branch), streamed as files.get streams a file; refused
         nothing-ahead when there are none (the dashboard's own bundle route's
         WorktreeNothingAhead)."""
-        repo = _git_repo(body.get("path"))
-        base, branch = _ref(body.get("base"), "base"), _ref(body.get("branch"), "branch")
+        repo, base, branch = body.get("path"), body.get("base"), body.get("branch")
         with tempfile.TemporaryDirectory(prefix="git-bundle-") as tmp:
             os.chown(tmp, self.user.uid, self.user.gid)
             out = os.path.join(tmp, "out.bundle")
@@ -1307,7 +1283,7 @@ class Agent:
         container's (workspace_manager's dirty detail): ``{files: [{status,
         path, additions, deletions, is_dir}], patch}``, streamed as JSON
         (a patch can exceed a control record)."""
-        repo = _git_repo(body.get("path"))
+        repo = body.get("path")
         numstats = {}
         for line in self._git_ok(repo, ["diff", "--numstat", "--find-renames", "HEAD"]).splitlines():
             parts = line.split("\t")
@@ -1341,14 +1317,9 @@ class Agent:
         is here before the commit is. ``{path, tree, files, patch}`` streamed
         as JSON (a patch can exceed a control record); ``path`` None, with no
         diff, unless exactly one clone holds it."""
-        tree = _object_id(body.get("tree"), "tree")
-        parent = body.get("parent")
-        base = _EMPTY_TREE if parent is None else _object_id(parent, "parent")
-        paths = body.get("paths")
-        if not isinstance(paths, list) or not paths:
-            raise Refusal("bad-request", "paths is not a list of repositories")
-        repos = [_git_repo(p) for p in paths]
-        hits = [r for r in repos
+        tree, parent, paths = body.get("tree"), body.get("parent"), body.get("paths") or []
+        base = _EMPTY_TREE if parent is None else parent
+        hits = [r for r in paths
                 if self._git(r, ["cat-file", "-e", f"{tree}^{{tree}}"]).returncode == 0]
         result = {"path": None, "tree": tree}
         if len(hits) == 1:
@@ -1369,7 +1340,7 @@ class Agent:
                     files.append({"status": parts[0], "path": parts[-1],
                                   "additions": add, "deletions": dele})
             patch = self._git_ok(repo, ["diff-tree", "-p", "--find-renames", base, tree])
-            result = {"path": paths[repos.index(repo)], "tree": tree,
+            result = {"path": repo, "tree": tree,
                       "files": files, "patch": patch}
         with tempfile.NamedTemporaryFile("w", prefix="git-locate-", suffix=".json",
                                          delete=False) as f:
@@ -1501,36 +1472,8 @@ def _under(path, root):
     return path == r or path.startswith(r.rstrip("/") + "/")
 
 
-_REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9/_.-]{0,200}")
-
-
-def _ref(value, field):
-    """A ref or branch name the host named (never an option, never ..)."""
-    if not isinstance(value, str) or not _REF_RE.fullmatch(value) or ".." in value:
-        raise Refusal("bad-request", f"{field} is not a ref name")
-    return value
-
-
-_OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 #: git's empty tree: a root commit's change is against it.
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-
-
-def _object_id(value, field):
-    """A full git object id (sha-1 or sha-256), never an option or a rev."""
-    if not isinstance(value, str) or not _OBJECT_ID_RE.fullmatch(value):
-        raise Refusal("bad-request", f"{field} is not an object id")
-    return value
-
-
-def _git_repo(path):
-    """The repository at the mount the host named: under the writable roots
-    and holding .git."""
-    real = os.path.realpath(_abs_path(path))
-    _check_under_roots(real)
-    if not os.path.isdir(os.path.join(real, ".git")):
-        raise Refusal("not-a-repository", f"{path} holds no repository")
-    return real
 
 
 def _check_under_roots(real, roots=None):

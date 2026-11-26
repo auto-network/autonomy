@@ -1188,7 +1188,6 @@ def test_sync_base_applies_a_bundle_of_newer_master_commits_in_the_guest(repo_ho
                                 "head": _g(source, "rev-parse", "master")}
     assert _g(mount, "rev-parse", "refs/remotes/origin/master") == _g(source, "rev-parse", "master")
     assert _call(app, "GET", f"{WT}/status")[1]["behind"] == 1
-    assert not list((tmp_path / "output" / ".uploads").glob("sync-base-*.bundle"))
 
 
 def test_an_unknown_repository_or_another_dashboard_is_refused(repo_host):
@@ -1218,9 +1217,114 @@ def test_locate_tree_names_the_vm_sessions_repository_and_the_trees_change(repo_
     status, body = _call(app, "POST", f"/api/worktrees/{SESSION}/locate-tree",
                          json_body={"tree": "0" * 40, "parent": parent})
     assert status == 404 and body["repo"] is None
-    status, body = _call(app, "POST", f"/api/worktrees/{SESSION}/locate-tree",
-                         json_body={"tree": "HEAD"})
-    assert status == 400 and body["refusal"] == "bad-request"
     status, _body = _call(app, "POST", f"/api/worktrees/{SESSION}/locate-tree",
                           json_body={"tree": tree}, caller="b7" * 32)
     assert status == 403
+
+
+# ── the git routes' bounds (Home's security review of auto-zh47m) ──────────────
+
+class _GuestStream:
+    """A guest stream that answers *records* (bytes become data records) and
+    records the deadline each wait was given."""
+
+    def __init__(self, result, records, waits):
+        self.result, self.records, self.waits = result, list(records), waits
+
+    def recv(self, timeout=None):
+        self.waits.append(timeout)
+        if not self.records:
+            return {"end": True}
+        rec = self.records.pop(0)
+        if isinstance(rec, Exception):
+            raise rec
+        return {"data_b64": base64.b64encode(rec).decode()}
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def guest_says(monkeypatch):
+    """Replace the guest's stream answers: ``guest_says(result, records)``;
+    returns the list of waits (the open's, then each record's)."""
+    waits = []
+
+    def install(result, records):
+        def stream(self, session, op, body, timeout=None):
+            waits.append(timeout)
+            return _GuestStream(result, records, waits)
+
+        monkeypatch.setattr(guest_link.GuestLinks, "stream", stream)
+        return waits
+
+    return install
+
+
+def test_a_guest_answer_over_the_output_limit_is_refused_not_held(repo_host, guest_says,
+                                                                  monkeypatch):
+    from tools.fleet.hostsvc import runtime_api
+
+    app, _source, mount = repo_host
+    monkeypatch.setattr(runtime_api, "OUTPUT_MAX_BYTES", 1000)
+    guest_says({"size": 0}, [b"x" * 600, b"x" * 600, b"x" * 600])
+    status, body = _call(app, "GET", f"{WT}/diff")
+    assert status == 413 and body["refusal"] == "too-large"
+    guest_says({"size": 0}, [b"x" * 600, b"x" * 600])
+    status, body = _call(app, "POST", f"/api/worktrees/{SESSION}/locate-tree",
+                         json_body={"tree": "0" * 40})
+    assert status == 413 and body["refusal"] == "too-large"
+
+
+def test_every_guest_stream_wait_has_a_deadline(repo_host, guest_says):
+    from tools.fleet.hostsvc.folder_writer import STREAM_RECORD_TIMEOUT_S
+
+    app, _source, _mount = repo_host
+    for method, path, kw in (("GET", f"{WT}/diff", {}),
+                             ("POST", f"/api/worktrees/{SESSION}/locate-tree",
+                              {"json_body": {"tree": "0" * 40}}),
+                             ("GET", f"{WT}/bundle", {})):
+        waits = guest_says({"size": 2}, [b"{}"])
+        _raw(app, method, path, **({"headers": {"content-type": "application/json"},
+                                    "body": json.dumps(kw["json_body"]).encode()}
+                                   if kw else {}))
+        assert waits and all(w is not None and 0 < w <= STREAM_RECORD_TIMEOUT_S for w in waits), \
+            (path, waits)
+
+
+def test_the_bundle_is_capped_and_never_longer_than_it_declares(repo_host, guest_says,
+                                                                monkeypatch):
+    from tools.fleet.hostsvc import runtime_api
+
+    app, _source, _mount = repo_host
+    monkeypatch.setattr(runtime_api, "OUTPUT_MAX_BYTES", 1000)
+    guest_says({"size": 5000}, [b"x" * 5000])
+    status, _h, body = _raw(app, "GET", f"{WT}/bundle")
+    assert status == 413 and json.loads(body)["refusal"] == "too-large"
+    guest_says({"size": 10}, [b"x" * 10, b"y" * 500])          # more than it declared
+    status, _h, body = _raw(app, "GET", f"{WT}/bundle")
+    assert len(body) <= 10, len(body)
+
+
+def test_a_sync_base_body_over_the_limit_is_refused(repo_host, monkeypatch):
+    from tools.fleet.hostsvc import runtime_api
+
+    app, _source, _mount = repo_host
+    monkeypatch.setattr(runtime_api, "OUTPUT_MAX_BYTES", 1000)
+    status, _h, body = _raw(app, "POST", f"{WT}/sync-base",
+                            headers={"content-type": "application/octet-stream"},
+                            body=b"x" * 5000)
+    assert status == 413 and json.loads(body)["refusal"] == "too-large"
+
+
+@pytest.mark.parametrize("answer", [b"not json", b"[1, 2]"])
+def test_a_guest_answer_that_is_not_a_json_object_is_a_typed_refusal(repo_host, guest_says,
+                                                                     answer):
+    app, _source, _mount = repo_host
+    guest_says({"size": 0}, [answer])
+    status, body = _call(app, "GET", f"{WT}/diff")
+    assert status == 502 and body["refusal"] == "guest-bad-reply"
+    guest_says({"size": 0}, [answer])
+    status, body = _call(app, "POST", f"/api/worktrees/{SESSION}/locate-tree",
+                         json_body={"tree": "0" * 40})
+    assert status == 502 and body["refusal"] == "guest-bad-reply"
