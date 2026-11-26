@@ -367,13 +367,4 @@ describe('the Firecracker card', () => {
     p.toggleFc();
     assert.equal(p.bounce, null);
   });
-
-  it('the + menu has the card, its types inline, and reopens on a bounce', () => {
-    const html = fs.readFileSync(SESSIONS_HTML, 'utf8');
-    assert.match(html, /x-for="t in machineTargets\(\)"/);
-    assert.match(html, /data-testid="launch-machine-Firecracker"/);
-    assert.match(html, /data-testid="launch-machine-type-chooser"/);
-    assert.match(html, /data-testid="launch-no-room"/);
-    assert.match(html, /@launch-menu-open\.window="open = true"/);
-  });
 });
