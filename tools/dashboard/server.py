@@ -16603,9 +16603,9 @@ async def _vm_worktree_fetch_origin(request, host: str) -> JSONResponse:
     """api_worktree_fetch_origin for a microVM session (auto-8yrrt): the
     managed clone is refreshed from GitHub as for a container session
     (sync_managed_clone_base's GitHub branch, fetch-origin's refresh), then
-    the guest's clone is sent the base branch's commits it lacks through its
-    host's sync-base (microvm_worktrees.sync_base). Other branches are not
-    delivered."""
+    the guest's clone is sent every refreshed origin branch and prunes the
+    rest (microvm_worktrees.fetch_origin), as a container's shared clone
+    shows them."""
     from tools.dashboard import microvm_worktrees
 
     session_name = request.path_params["session"]
@@ -16613,14 +16613,15 @@ async def _vm_worktree_fetch_origin(request, host: str) -> JSONResponse:
     if _other_sessions_request(request, session_name):
         return JSONResponse({"error": "a session may fetch only for itself"}, status_code=403)
     try:
-        await microvm_worktrees.sync_base(session_name, repo_name, host)
+        delivered = await microvm_worktrees.fetch_origin(session_name, repo_name, host)
     except microvm_worktrees.VmWorktreeError as exc:
         return JSONResponse({"fetched": False, "error": str(exc)}, status_code=exc.status)
     clone = await asyncio.to_thread(microvm_worktrees._clone_for, session_name, repo_name)
     url = await asyncio.to_thread(
         lambda: subprocess.run(["git", "-C", str(clone), "config", "--get", "remote.origin.url"],
                                capture_output=True, text=True).stdout.strip())
-    return JSONResponse({"fetched": True, "repo": repo_name, "remote": url, "branches": 1})
+    return JSONResponse({"fetched": True, "repo": repo_name, "remote": url,
+                         "branches": delivered["branches"]})
 
 
 @remote_api.remote("fleet", session_field="session", runtime=True,

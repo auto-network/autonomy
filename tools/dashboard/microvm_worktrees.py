@@ -234,6 +234,81 @@ def _base_bundle(clone: Path, branch: str, have: str | None) -> bytes | None:
     return result.stdout
 
 
+#: The ref a fetch-origin bundle names its refs map by (the guest agent's
+#: git.apply_bundle ORIGIN_REFS, auto-8yrrt).
+ORIGIN_REFS = "refs/autonomy/origin-refs"
+
+
+def _origin_bundle(clone: Path, have: str | None) -> tuple[bytes, int]:
+    """The managed clone's refs/remotes/origin/* for the guest's clone:
+    ``(bundle, how many refs)``. Built in a scratch repository whose
+    alternate is the clone (nothing is written into it): the refs, the
+    commits the guest's base *have* lacks, and ORIGIN_REFS naming a JSON
+    blob ``{"refs": {ref: sha}}``, which says every ref that exists (a
+    bundle omits a ref whose commits the guest already holds, so its heads
+    cannot). The blob carries a nonce, so the bundle is never empty."""
+    import json
+    import secrets
+
+    refs = {}
+    for line in _git(clone, "for-each-ref", "--format=%(objectname) %(refname)",
+                     "refs/remotes/origin/").splitlines():
+        sha, _sp, ref = line.partition(" ")
+        if ref != "refs/remotes/origin/HEAD":
+            refs[ref] = sha
+    common = _git(clone, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    with tempfile.TemporaryDirectory(prefix="vm-origin-") as tmp:
+        scratch = Path(tmp) / "scratch.git"
+        _git(Path(tmp), "init", "-q", "--bare", str(scratch))
+        (scratch / "objects" / "info" / "alternates").write_text(
+            str(Path(common) / "objects") + "\n")
+        for ref, sha in refs.items():
+            _git(scratch, "update-ref", ref, sha)
+        blob = subprocess.run(
+            ["git", "-C", str(scratch), "hash-object", "-w", "--stdin"], capture_output=True,
+            check=True, input=json.dumps({"refs": refs, "nonce": secrets.token_hex(8)}).encode()
+        ).stdout.decode().strip()
+        _git(scratch, "update-ref", ORIGIN_REFS, blob)
+        result = subprocess.run(["git", "-C", str(scratch), "bundle", "create", "-", "--all",
+                                 *([f"^{have}"] if have else [])],
+                                capture_output=True, timeout=600)
+    if result.returncode != 0:
+        raise VmWorktreeError(result.stderr.decode(errors="replace").strip() or "bundle failed")
+    return result.stdout, len(refs)
+
+
+async def fetch_origin(session: str, repo: str, host: str) -> dict:
+    """fetch-origin for a VM session (auto-8yrrt): the managed clone is
+    refreshed from GitHub as for a container (sync_managed_clone_base's
+    GitHub branch), then the guest's clone is sent every refreshed
+    refs/remotes/origin/* through its host's sync-base, the guest setting
+    and pruning its own (git.apply_bundle). ``{branches, pruned}``."""
+    import json
+    from urllib.parse import quote
+
+    from agents.workspace_manager import WorkspaceError, sync_managed_clone_base
+    from tools.dashboard.worktree_monitor import org_for_session
+
+    clone = await asyncio.to_thread(_clone_for, session, repo)
+    try:
+        await asyncio.to_thread(sync_managed_clone_base, clone, repo,
+                                org=org_for_session(session))
+    except WorkspaceError as exc:
+        raise VmWorktreeError(str(exc)) from None
+    path = f"/api/worktrees/{quote(session, safe='')}/{quote(repo, safe='')}"
+    status, raw = await _host_call(session, host, "GET", f"{path}/status")
+    if status != 200:
+        raise VmWorktreeError(f"{session}'s clone status: {raw[:300]!r}", status)
+    have = (json.loads(raw) or {}).get("base_head")
+    bundle, _count = await asyncio.to_thread(_origin_bundle, clone, have)
+    status, raw = await _host_call(session, host, "POST", f"{path}/sync-base", body=bundle,
+                                   headers={"content-type": "application/octet-stream"})
+    if status != 200:
+        raise VmWorktreeError(f"{session}'s clone did not take the refs: {raw[:300]!r}", status)
+    answer = json.loads(raw)
+    return {"branches": answer["branches"], "pruned": answer["pruned"]}
+
+
 async def sync_base(session: str, repo: str, host: str) -> None:
     """Refresh the managed clone as for a container session, then send the
     guest's clone the base commits it lacks through the host's sync-base."""

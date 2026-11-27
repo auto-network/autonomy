@@ -570,9 +570,9 @@ def render_host_terminal_primer() -> str:
     return render_workspace_primer(host_terminal_workspace(), host_terminal=True)
 
 
-#: The capability contract whose fetch-origin serves a VM session only in part:
-#: gh and push-signed serve it through its host (auto-elc3o); fetch-origin
-#: brings in the base branch's new commits (auto-8yrrt), not other branches.
+#: The capability contract whose fetch-origin a VM session reaches only by
+#: name: gh, push-signed and fetch-origin serve it (auto-elc3o, auto-8yrrt);
+#: a plain `git fetch origin` reads its launch bundle (auto-8yrrt (e)).
 VM_FETCH_ORIGIN_CONTRACTS = ("source_control",)
 
 
@@ -589,9 +589,9 @@ def _vm_unavailable(capability_blocks: list[dict], org_mounts: list) -> tuple[li
     for block in capability_blocks:
         if block["contract"] in VM_FETCH_ORIGIN_CONTRACTS:
             kept.append(block)
-            missing.append({"what": f"`fetch-origin` ({block['implementation']}) in full: in a VM "
-                                    "it brings in the base branch's new commits from GitHub, "
-                                    "not other branches",
+            missing.append({"what": "a plain `git fetch origin` (it reads the launch bundle; "
+                                    f"run `fetch-origin` ({block['implementation']}), which "
+                                    "brings in every origin branch, as in a container)",
                             "milestone": None})
         elif block["implementation"] in host_installed:
             missing.append({"what": f"{block['implementation']} — its host-installed "

@@ -990,9 +990,21 @@ class Agent:
     def op_git_apply_bundle(self, body):
         """Fetch *ref*'s commits from a bundle the host put and point *into*
         at it (sync-base: the base's newer commits). The fetch updates no
-        ref; the commit is the one the bundle lists for *ref*."""
+        ref; the commit is the one the bundle lists for *ref*.
+
+        A bundle that lists ORIGIN_REFS (the dashboard's fetch-origin for a
+        VM session, auto-8yrrt) instead carries the dashboard's refreshed
+        refs/remotes/origin/*: that ref names a JSON blob ``{"refs": {ref:
+        sha}}``; every listed ref is set to its commit and every other
+        refs/remotes/origin/* ref is deleted, as a container's fetch-origin
+        replaces and prunes its tracking refs. (A bundle omits a ref whose
+        commits the guest already holds, so the map, not the bundle's own
+        heads, says which refs exist.)"""
         repo, ref, into, bundle = (body.get("path"), body.get("ref"), body.get("into"),
                                    body.get("bundle"))
+        heads = self._git_ok(repo, ["bundle", "list-heads", bundle]).split()
+        if ORIGIN_REFS in heads:
+            return self._apply_origin_refs(repo, bundle)
         self._git_ok(repo, ["fetch", "-q", bundle, ref])
         new = None
         for line in self._git_ok(repo, ["bundle", "list-heads", bundle, ref]).splitlines():
@@ -1003,6 +1015,26 @@ class Agent:
             raise Refusal("git-failed", f"the bundle has no {ref}")
         self._git_ok(repo, ["update-ref", into, new])
         return {"into": into, "head": new}
+
+    def _apply_origin_refs(self, repo, bundle):
+        """git.apply_bundle's fetch-origin form (auto-8yrrt)."""
+        self._git_ok(repo, ["fetch", "-q", bundle, f"+refs/*:{INCOMING}*"])
+        try:
+            listed = json.loads(self._git_ok(repo, ["cat-file", "blob",
+                                                    INCOMING + ORIGIN_REFS[len("refs/"):]]))["refs"]
+            for name, sha in listed.items():
+                self._git_ok(repo, ["update-ref", name, sha])
+            pruned = 0
+            for name in self._git_ok(repo, ["for-each-ref", "--format=%(refname)",
+                                            "refs/remotes/origin/"]).split():
+                if name not in listed and name != "refs/remotes/origin/HEAD":
+                    self._git_ok(repo, ["update-ref", "-d", name])
+                    pruned += 1
+        finally:
+            for name in self._git(repo, ["for-each-ref", "--format=%(refname)",
+                                         INCOMING]).stdout.decode().split():
+                self._git(repo, ["update-ref", "-d", name])
+        return {"branches": len(listed), "pruned": pruned}
 
     CONTROL_OPS = {
         "worktree.status": op_worktree_status,
@@ -1547,6 +1579,10 @@ def _under(path, root):
 
 #: git's empty tree: a root commit's change is against it.
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+#: The ref a fetch-origin bundle names its refs map by (auto-8yrrt), and
+#: where its refs are fetched to before they are applied.
+ORIGIN_REFS = "refs/autonomy/origin-refs"
+INCOMING = "refs/autonomy/incoming/"
 
 
 def _check_under_roots(real, roots=None):

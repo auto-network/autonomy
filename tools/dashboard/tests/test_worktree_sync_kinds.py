@@ -199,12 +199,13 @@ def test_another_sessions_sync_base_is_refused_and_fetches_nothing(kinds, route,
     assert tokens == [] and _g(clone, "rev-parse", "refs/heads/master") == before
 
 
-def test_a_vm_sessions_fetch_origin_brings_in_the_base_branch_from_github(
+def test_a_vm_sessions_fetch_origin_sends_the_refreshed_origin_branches(
         kinds, route, test_client, monkeypatch, tmp_path):
     """auto-8yrrt: fetch-origin for a microVM session (the route's runtime
     forward) refreshes the managed clone from GitHub with the session's
-    organization's token, as for a container, then sends the guest the base
-    branch's commits its clone lacks through its host's sync-base."""
+    organization's token, as for a container, then sends the guest every
+    refreshed origin branch (with the refs map) through its host's
+    sync-base, and reports the count the guest applied."""
     import json
 
     from tools.dashboard import microvm_worktrees, tmux_route
@@ -219,7 +220,7 @@ def test_a_vm_sessions_fetch_origin_brings_in_the_base_branch_from_github(
         if path.endswith("/status"):
             return 200, json.dumps({"base_head": guest_base}).encode()
         sent.append((method, path, body))
-        return 200, b"{}"
+        return 200, json.dumps({"branches": 1, "pruned": 0}).encode()   # the guest's answer
 
     monkeypatch.setattr(tmux_route, "runtime_host", lambda session: "b4" * 32)
     monkeypatch.setattr(microvm_worktrees, "_host_call", host_call)
@@ -229,11 +230,14 @@ def test_a_vm_sessions_fetch_origin_brings_in_the_base_branch_from_github(
     assert resp.json() == {"fetched": True, "repo": "app",
                            "remote": "git@github.com:acme/app.git", "branches": 1}
     assert tokens == [("acme", "acme-org")]
-    assert _g(clone, "rev-parse", "refs/heads/master") == head
+    assert _g(clone, "rev-parse", "refs/remotes/origin/master") == head
     [(method, path, bundle)] = sent
     assert (method, path) == ("POST", f"/api/worktrees/{SESSION}/app/sync-base")
-    (tmp_path / "base.bundle").write_bytes(bundle)
-    assert _g(clone, "bundle", "list-heads", str(tmp_path / "base.bundle")).split()[0] == head
+    (tmp_path / "origin.bundle").write_bytes(bundle)
+    heads = dict(line.split()[::-1] for line in _g(
+        clone, "bundle", "list-heads", str(tmp_path / "origin.bundle")).splitlines())
+    assert heads["refs/remotes/origin/master"] == head
+    assert microvm_worktrees.ORIGIN_REFS in heads
 
 
 def test_the_fetch_origin_command_names_the_clones_repo_and_sends_no_token_in_a_vm(tmp_path):

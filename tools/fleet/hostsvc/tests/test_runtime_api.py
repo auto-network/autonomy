@@ -1490,6 +1490,42 @@ def test_sync_base_sends_the_guest_the_managed_clones_newer_base(through_host, m
     assert calls == [("GET", f"{WT}/status")]
 
 
+def test_fetch_origin_delivers_every_origin_branch_and_the_guest_prunes_the_rest(
+        through_host, monkeypatch):
+    """auto-8yrrt: a VM session's fetch-origin sends the guest every
+    refs/remotes/origin/* of the refreshed managed clone, through the host's
+    sync-base and the real guest agent's git.apply_bundle: a new branch, one
+    whose commits the guest already holds (a bundle omits it; the refs map
+    names it), the base; a guest branch GitHub no longer has is pruned, and
+    nothing of the transfer stays behind."""
+    from agents import workspace_manager
+
+    mw, _app, source, mount, calls = through_host
+    monkeypatch.setattr(workspace_manager, "sync_managed_clone_base",
+                        lambda clone, repo, **kw: "master")
+    first = _g(source, "rev-parse", "master~1")
+    _g(source, "checkout", "-q", "-b", "feature")
+    (source / "feature.txt").write_text("feature\n")
+    _g(source, "add", "feature.txt")
+    _g(source, "commit", "-q", "-m", "feature work")
+    feature = _g(source, "rev-parse", "HEAD")
+    _g(source, "checkout", "-q", "master")
+    master = _g(source, "rev-parse", "master")
+    for name, sha in (("master", master), ("feature", feature), ("old", first)):
+        _g(source, "update-ref", f"refs/remotes/origin/{name}", sha)
+    _g(mount, "update-ref", "refs/remotes/origin/gone", master)
+    result = asyncio.run(mw.fetch_origin(SESSION, "autonomy", HOST))
+    assert result == {"branches": 3, "pruned": 1}
+    refs = dict(line.split(" ")[::-1] for line in _g(
+        mount, "for-each-ref", "--format=%(objectname) %(refname)",
+        "refs/remotes/origin/", "refs/autonomy/").splitlines())
+    refs.pop("refs/remotes/origin/HEAD", None)
+    assert refs == {"refs/remotes/origin/master": master, "refs/remotes/origin/feature": feature,
+                    "refs/remotes/origin/old": first}
+    assert _g(mount, "cat-file", "-t", feature) == "commit"
+    assert ("POST", f"{WT}/sync-base") in calls
+
+
 def test_merge_imports_the_guests_commits_as_the_session_branch_then_merges(through_host, monkeypatch):
     """merge for a VM session: the host's bundle of the guest's commits is
     imported into the managed clone as session/<name>, and the existing merge
