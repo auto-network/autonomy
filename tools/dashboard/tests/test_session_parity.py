@@ -159,8 +159,10 @@ ROWS = [
     # worktree and in a VM's guest.
     Row("worktree review: changes", "GET", "/api/worktrees/{s}/autonomy/changes",
         runtime=True,
-        expect=("the uncommitted edit and an untracked directory",
-                lambda j: sorted(f["path"].rstrip("/") for f in j["files"]) == ["file.txt", "notes"])),
+        expect=("the uncommitted edit and an untracked directory, is_dir false as the "
+                "container serializes it",
+                lambda j: sorted((f["path"].rstrip("/"), f["is_dir"]) for f in j["files"])
+                == [("file.txt", False), ("notes", False)])),
     Row("worktree review: integrated diff", "GET", "/api/worktrees/{s}/autonomy/pr-diff",
         runtime=True,
         expect=("the committed change", lambda j: [f["path"] for f in j["files"]] == ["work.txt"])),
