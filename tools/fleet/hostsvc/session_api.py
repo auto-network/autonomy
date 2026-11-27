@@ -469,6 +469,20 @@ class SessionService:
         if caller.org != grant.get("org"):
             return 403, {"refusal": WRONG_ORG,
                          "error": "the grant is for another organization than the caller's"}
+        # Every folder the create names is of the grant's organization
+        # (security review, auto-xdfmq; as folder_routes refuses another
+        # organization's folder): its image is attached and mounted for this
+        # session (vmlife._folder_drives).
+        from tools.network.shared_folders import paths as folder_paths
+
+        for folder in launch.get("folders") or []:
+            if folder.get("org") != grant["org"]:
+                return 403, {"refusal": WRONG_ORG,
+                             "error": "a folder of another organization than the grant's"}
+            try:
+                folder_paths.folder_root(folder["org"], folder.get("folder_id"))
+            except ValueError as exc:
+                return 400, {"refusal": BAD_REQUEST, "error": str(exc)}
         answered = self._answered(grant["grant_id"], operation_id)
         if answered is not None:
             body = answered["body"]

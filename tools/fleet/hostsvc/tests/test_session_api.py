@@ -202,7 +202,8 @@ def test_a_valid_grant_starts_the_vm_and_its_state_is_reported(keys, svc):
               "setup": None, "responsive": True, "since": None, "folders": {}})
 
 
-FOLDERS = [{"org": "autonomy", "folder_id": "f-docs", "path": "/shared/docs",
+# The organization by its genesis id, the grant's (microvm_launch.folder_plan).
+FOLDERS = [{"org": ORG, "folder_id": "f-docs", "path": "/shared/docs",
             "working_path": "/home/autonomy/shared/docs"}]
 
 
@@ -215,7 +216,7 @@ def test_vm_reports_the_version_each_folder_image_was_attached_with(keys, svc):
     life.vms[SESSION]["folders"] = [
         {**FOLDERS[0], "drive_id": "folder0", "image": True, "dataset": "img",
          "generation": 4, "manifest_sha256": "ab" * 32},
-        {"org": "autonomy", "folder_id": "f-empty", "drive_id": "folder1", "image": False,
+        {"org": ORG, "folder_id": "f-empty", "drive_id": "folder1", "image": False,
          "dataset": "placeholder"}]
     status, body = _call(app, "GET", f"/api/session/{SESSION}/vm")
     assert status == 200
@@ -1624,3 +1625,19 @@ def test_status_names_the_organizations_folder_versions_the_host_holds(tmp_path,
     assert service.status(org=org)["folders"] == {
         "f-mirror": {"generation": 4, "manifest_sha256": "c" * 64}}
     assert "folders" not in service.status()
+
+
+def test_a_create_naming_another_organizations_folder_is_refused(keys, svc):
+    """Security review (auto-xdfmq): every launch.folders entry must be of
+    the grant's organization, or another organization's folder image would
+    be attached and mounted in this session; refused before any VM, as the
+    folder routes refuse another organization's folder."""
+    service, life, app = svc
+    folder = "0123456789abcdef0123456789abcdef"
+    plan = {"folder_id": folder, "path": "/workspace/docs", "working_path": "/workspace/docs-work"}
+    status, body = _create(app, _launch(_grant(keys), folders=[{**plan, "org": OTHER_ORG}]))
+    assert (status, body["refusal"]) == (403, session_api.WRONG_ORG)
+    assert life.starts == []
+    status, _body = _create(app, _launch(_grant(keys), op="1b" * 16,
+                                         folders=[{**plan, "org": ORG}]))
+    assert status == 202 and life.starts[-1]["folders"] == [{**plan, "org": ORG}]
