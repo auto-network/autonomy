@@ -244,7 +244,10 @@ async def sync_base(session: str, repo: str, host: str) -> None:
 
     clone = await asyncio.to_thread(_clone_for, session, repo)
     try:
-        branch = await asyncio.to_thread(sync_managed_clone_base, clone, repo)
+        from tools.dashboard.worktree_monitor import org_for_session
+
+        branch = await asyncio.to_thread(sync_managed_clone_base, clone, repo,
+                                         org=org_for_session(session))
     except WorkspaceError as exc:
         raise VmWorktreeError(str(exc)) from None
     path = f"/api/worktrees/{quote(session, safe='')}/{quote(repo, safe='')}"

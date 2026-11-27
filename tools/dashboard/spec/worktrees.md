@@ -262,7 +262,27 @@ For autonomy:
 - after success, the managed clone’s target branch ref is synced back from the
   host repo so the next scan sees the correct base
 
-Non-autonomy repos are currently review-only.
+An API-managed local backing repository (under `data/workspace-repos/`) is
+merged the same way: the managed clone's branch fast-forwards the bare
+repository's default branch, and the clone's ref is synced back from it.
+
+### Sync-base, for every repository kind
+
+`POST /api/worktrees/{session}/{repo}/sync-base` (`graph worktree sync`)
+refreshes the managed clone's integration branch from the repository's own
+source, chosen by `workspace_manager._worktree_target_repo` (auto-fe1rl):
+
+- the platform checkout (`REPO_ROOT`, autonomy): its integration branch, as
+  before;
+- an API-managed local backing repository: its default branch, exactly as a
+  merge syncs the clone back (`_sync_managed_clone_branch_ref`);
+- a GitHub repository: fetch-origin's refresh (the launch-time fetch,
+  `_ensure_managed_clone_locked`) with the session's organization's token for
+  the repository's owner, then its default branch.
+
+What follows is unchanged: a container session rebases its worktree onto the
+refreshed branch; a microVM session's guest is sent a bundle of the base
+commits its clone lacks through its host's sync-base.
 
 ### Dirty Files Do Not Block Merge
 
@@ -335,8 +355,9 @@ behavioral sweep:
 
 ## Current Limitations
 
-1. Repo-specific merge/application is not implemented
-- non-autonomy repos are still review-only
+1. Merge from the dashboard covers the platform checkout and API-managed
+   local backing repositories; a GitHub repository lands through
+   push-signed and its pull request (sync-base works for all three kinds)
 
 2. Branch-target intent is still mostly policy-driven
 - autonomy uses explicit target-branch policy

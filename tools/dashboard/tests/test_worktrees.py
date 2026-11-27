@@ -582,7 +582,7 @@ class TestWorktreeAPI:
         server, fake = _install_fake_monitor(monkeypatch, [_row(clone_stale=False)])
         called = {}
 
-        def fake_sync(session_name, repo_name):
+        def fake_sync(session_name, repo_name, *, org=None):
             called["args"] = (session_name, repo_name)
             return {"target_branch": "master", "managed_clone": "/tmp/repos/autonomy.git"}
 

@@ -5103,35 +5103,71 @@ def sync_session_worktree_base(
     session_name: str,
     repo_name: str,
     *,
+    org: str | None = None,
     worktrees_dir: Path = WORKTREES_DIR,
 ) -> dict[str, str]:
-    """Sync the managed clone integration branch from the host checkout."""
+    """Sync the managed clone's integration branch from the repository's own
+    source (:func:`sync_managed_clone_base`; *org*, the session's, for a
+    GitHub repository's token)."""
     _worktree, clone, _branch = _session_worktree_context(
         session_name,
         repo_name,
         worktrees_dir=worktrees_dir,
     )
     return {
-        "target_branch": sync_managed_clone_base(clone, repo_name),
+        "target_branch": sync_managed_clone_base(clone, repo_name, org=org),
         "managed_clone": str(clone),
     }
 
 
-def sync_managed_clone_base(clone: Path, repo_name: str) -> str:
-    """Sync managed clone *clone*'s integration branch from the host checkout
-    (a container worktree's sync-base, and a microVM session's before its
-    guest is sent the commits, auto-smc8m): the branch."""
-    if repo_name != "autonomy":
-        raise WorkspaceError(
-            f"merge target unsupported for repo {repo_name!r}; "
-            "only 'autonomy' can be merged from the dashboard today"
-        )
+def sync_managed_clone_base(clone: Path, repo_name: str, *, org: str | None = None) -> str:
+    """Sync managed clone *clone*'s integration branch from the repository's
+    own source (a container worktree's sync-base, and a microVM session's
+    before its guest is sent the commits, auto-smc8m): the branch. The source
+    is chosen by :func:`_worktree_target_repo` (auto-fe1rl):
 
-    target_branch, _target_head = _autonomy_target_branch_and_head()
+    * the platform checkout (``REPO_ROOT``): its integration branch, as
+      always;
+    * an API-managed local backing repository: its default branch, exactly
+      as :func:`merge_branch_from_clone` syncs the clone after a merge;
+    * a GitHub repository: fetch-origin's refresh (the launch-time fetch,
+      :func:`_ensure_managed_clone_locked`, with *org*'s token for the
+      repository's owner); its default branch."""
+    target_repo = _worktree_target_repo(clone)
+    if target_repo is not None and Path(target_repo).resolve() == Path(REPO_ROOT).resolve():
+        target_branch, _target_head = _autonomy_target_branch_and_head()
+        if target_branch is None:
+            raise WorkspaceError("could not determine autonomy integration branch")
+        _sync_managed_clone_branch_ref(clone, REPO_ROOT, target_branch)
+        return target_branch
+
+    local = _local_workspace_target_for_clone(clone)
+    if local is not None:
+        target_branch = _repo_default_branch(local)
+        if target_branch is None:
+            raise WorkspaceError(
+                f"could not determine integration branch for local workspace repo {repo_name!r}")
+        _sync_managed_clone_branch_ref(clone, local, target_branch)
+        return target_branch
+
+    from agents.capabilities.github.service import GithubCredentialError, github_token_for_owner
+
+    url = _run_git(["config", "--get", "remote.origin.url"], cwd=clone).strip()
+    host, slug = parse_repo_url(url)
+    if not github_host(host):
+        raise WorkspaceError(f"{repo_name!r}: origin is on {host!r}, not a GitHub repository")
+    if not org:
+        raise WorkspaceError(f"{repo_name!r}: the session's organization is not known")
+    try:
+        token = github_token_for_owner(slug.split("/", 1)[0], org=org)
+    except GithubCredentialError as exc:
+        raise WorkspaceError(str(exc)) from exc
+    with _clone_lock(clone):
+        _ensure_managed_clone_locked(url, clone, git_timeout=300,
+                                     auth=_token_git_auth(host, token))
+    target_branch = _repo_default_branch(clone)
     if target_branch is None:
-        raise WorkspaceError("could not determine autonomy integration branch")
-
-    _sync_managed_clone_branch_ref(clone, REPO_ROOT, target_branch)
+        raise WorkspaceError(f"could not determine the default branch of {repo_name!r}")
     return target_branch
 
 

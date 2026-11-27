@@ -16858,6 +16858,9 @@ async def api_worktree_sync_base(request):
             sync_session_worktree_base,
             session_name,
             repo_name,
+            # A GitHub repository is refreshed with the session's
+            # organization's token (auto-fe1rl).
+            org=org_for_session(session_name),
         )
     except WorkspaceError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
