@@ -189,6 +189,9 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict,
         credential_group=getattr(proj, "audience", None),
         github_repos=session_launcher.fetch_origin_repos(
             getattr(proj, "repos", ()), getattr(proj, "graph_project", None)),
+        github_alias_hosts=tuple({
+            r.host for r in getattr(proj, "repos", ())
+            if server.github_host(r.host or "") and r.host.lower() != "github.com"}),
         signin_choice=choice,
         # A resume or retry continues the harness's own transcript, which is
         # on the kept session disk, as a container resume does (E4).

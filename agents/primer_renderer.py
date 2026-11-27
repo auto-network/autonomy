@@ -570,30 +570,17 @@ def render_host_terminal_primer() -> str:
     return render_workspace_primer(host_terminal_workspace(), host_terminal=True)
 
 
-#: The capability contract whose fetch-origin a VM session reaches only by
-#: name: gh, push-signed and fetch-origin serve it (auto-elc3o, auto-8yrrt);
-#: a plain `git fetch origin` reads its launch bundle (auto-8yrrt (e)).
-VM_FETCH_ORIGIN_CONTRACTS = ("source_control",)
-
-
 def _vm_unavailable(capability_blocks: list[dict], org_mounts: list) -> tuple[list, list]:
     """``(kept capability blocks, not-yet-available rows)`` for a microvm
-    launch (auto-2uxol.8): fetch-origin (gh and push-signed serve a VM
-    session, auto-elc3o), and each capability whose host_install output
-    (Mermaid's node_modules) the launch bundle does not carry, are listed as
+    launch (auto-2uxol.8): each capability whose host_install output
+    (Mermaid's node_modules) the launch bundle does not carry is listed as
     not available instead of described."""
     from tools.graph.capability_host_install import discover_impls
 
     host_installed = {impl["name"] for impl in discover_impls(REPO_ROOT)}
     kept, missing = [], []
     for block in capability_blocks:
-        if block["contract"] in VM_FETCH_ORIGIN_CONTRACTS:
-            kept.append(block)
-            missing.append({"what": "a plain `git fetch origin` (it reads the launch bundle; "
-                                    f"run `fetch-origin` ({block['implementation']}), which "
-                                    "brings in every origin branch, as in a container)",
-                            "milestone": None})
-        elif block["implementation"] in host_installed:
+        if block["implementation"] in host_installed:
             missing.append({"what": f"{block['implementation']} — its host-installed "
                                     "runtime is not in a VM session", "milestone": None})
         else:

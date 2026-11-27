@@ -595,3 +595,55 @@ def test_a_workspace_without_shared_folders_creates_with_none(env):
     env.replies.append((202, {"session": SESSION, "vm_state": "ALLOCATED"}, {"ok": True}))
     assert _launch()[0] == 202
     assert "folders" not in env.calls[0]["body"]
+
+
+def test_a_github_alias_repository_gets_the_containers_redirect_in_a_vm(tmp_path, monkeypatch):
+    """auto-8yrrt (e), validator: build_bundle passes the workspace's github-*
+    alias hosts as a container launch does (server._run_project_session_start),
+    so the VM's harness env redirects the alias's SSH URL to the helper too."""
+    import io
+    import json
+    import tarfile
+
+    from agents import primer_renderer, session_launcher, workspace_settings
+    from tools.dashboard import server
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    data = tmp_path / "data"
+    (data / ".beads" / "orgs" / "autonomy").mkdir(parents=True)
+    (data / ".beads" / "orgs" / "autonomy" / "metadata.json").write_text("{}")
+    monkeypatch.setattr(session_launcher, "DATA_ROOT", data)
+    monkeypatch.setattr(server, "DATA_ROOT", data)
+    snapshot = tmp_path / "snapshot"
+    (snapshot / "data" / "uploads").mkdir(parents=True)
+    monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot", lambda: str(snapshot))
+    monkeypatch.setattr(primer_renderer, "render_workspace_primer",
+                        lambda proj, where=None, microvm=False: "# primer\n")
+    monkeypatch.setattr(workspace_settings, "materialize_startup_script", lambda proj, run_dir: None)
+    monkeypatch.setattr(microvm_launch, "_add_repository", lambda project, **kw: None)
+    # Which owners have a credential is fetch_origin_repos' own test's.
+    monkeypatch.setattr(session_launcher, "fetch_origin_repos",
+                        lambda repos, org: tuple(r.repo for r in repos))
+    repo = SimpleNamespace(host="github-autonomy", repo="auto-network/autonomy",
+                           url="git@github-autonomy:auto-network/autonomy.git",
+                           mount="/workspace/repo", writable=True)
+    proj = SimpleNamespace(
+        mounts={}, id="autonomy-developer", graph_project="autonomy", harness="claude",
+        image="autonomy/autonomy-developer", default_tags=(), env={}, env_from_host=(),
+        model=None, needs_nested_docker=False, session_runtime=None,
+        working_dir="/workspace/repo", capabilities=(), vault_links=(), audience=None,
+        repos=(repo,))
+    where = {"machine": "Home", "machine_pub": "b0" * 32, "home_machine": "Home",
+             "home_machine_pub": "b0" * 32, "launched_by": "local", "remote": False}
+    choice = {"account_id": "acct-1", "signins": [], "selection": None}
+    bundle_file, _sha, _prep = microvm_launch.build_bundle(proj, {"session": SESSION}, choice,
+                                                          where)
+    with bundle_file:
+        bundle_file.seek(0)
+        tar = tarfile.open(fileobj=io.BytesIO(bundle_file.read()))
+    env = json.loads(tar.extractfile(".autonomy/launch.json").read())["harness"]["env"]
+    redirected = {env[k] for k in env if k.startswith("GIT_CONFIG_VALUE_")}
+    assert "git@github-autonomy:auto-network/autonomy" in redirected
+    assert env["AUTONOMY_FETCH_ORIGIN_REPOS"] == "auto-network/autonomy"

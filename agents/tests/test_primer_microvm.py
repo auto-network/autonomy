@@ -44,8 +44,6 @@ def test_a_microvm_primer_lists_what_is_not_available_instead_of_describing_it(c
     assert "## Not available in a VM session yet" in out
     section = out.split("## Not available in a VM session yet", 1)[1].split("\n## ", 1)[0]
     for line in ("Organization shared folders (`/opt/widgets-data`) (milestone 4)",
-                 "a plain `git fetch origin` (it reads the launch bundle; run `fetch-origin` "
-                 "(autonomy/github), which brings in every origin branch, as in a container)",
                  "autonomy/mermaid — its host-installed runtime is not in a VM session"):
         assert line in section, line
     # The replaced sections are gone.
@@ -58,6 +56,8 @@ def test_a_microvm_primer_lists_what_is_not_available_instead_of_describing_it(c
     # auto-elc3o: gh and push-signed serve a VM session; its block is described.
     assert "### autonomy/github — source_control@1" in out
     assert "GitHub tools" not in section
+    # auto-8yrrt: fetch-origin and a plain git fetch behave as in a container.
+    assert "fetch-origin" not in section and "git fetch" not in section
     assert "### autonomy/mermaid — diagram@1" not in out
     # A capability with no host_install still renders.
     assert "### autonomy/jira — issue_tracker@1" in out
