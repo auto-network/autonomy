@@ -1478,7 +1478,7 @@ def test_sync_base_sends_the_guest_the_managed_clones_newer_base(through_host, m
     mw, _app, source, mount, calls = through_host
     synced = []
     monkeypatch.setattr(workspace_manager, "sync_managed_clone_base",
-                        lambda clone, repo: synced.append((clone, repo)) or "master")
+                        lambda clone, repo, **kw: synced.append((clone, repo)) or "master")
     (source / "file.txt").write_text("v2\n")
     _g(source, "commit", "-q", "-am", "newer master")
     asyncio.run(mw.sync_base(SESSION, "autonomy", HOST))
