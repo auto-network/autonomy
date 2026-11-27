@@ -659,9 +659,6 @@
       _nextAttachId: 0,
       _viewportResizeHandler: null,
 
-      _uploadProxy: null,
-      _uploadUnsub: null,
-      _uploadSeen: null,
 
       // Header expand/collapse
       headerOpen: false,
@@ -1969,10 +1966,6 @@
           this._resumeStartTimer = null;
         }
         this._unregisterWorkspaceHandlers();
-        if (this._uploadUnsub) {
-          try { this._uploadUnsub(); } catch (_) {}
-          this._uploadUnsub = null;
-        }
         if (this._viewportResizeHandler) {
           if (window.visualViewport) {
             window.visualViewport.removeEventListener('resize', this._viewportResizeHandler);
@@ -2304,12 +2297,10 @@
           members = await this._fetchUploads();
         } catch (err) { members = []; }
         var store = window.getSessionStore(this.sessionKey);
-        this._uploadSeen = new Set();
         store._pendingAttachments = [];
         for (var i = 0; i < members.length; i++) {
           var m = members[i];
           if (!m || !m.payload) continue;
-          this._uploadSeen.add(m.key);
           store._pendingAttachments.push(this._buildUploadEntry(m.payload));
         }
         store._pendingAttachments.sort(function(a, b) {
@@ -2323,48 +2314,12 @@
         if (window.flushPendingSessionAttachments) {
           window.flushPendingSessionAttachments(store, 'fetch');
         }
-        // Live: a new row announces itself as setting.changed on the bus.
-        if (!window.Schema || typeof window.Schema.of !== 'function') return;
-        this._uploadProxy = await window.Schema.of('dashboard.session.upload');
-        var self = this;
-        this._uploadUnsub = this._uploadProxy.onChange(function() {
-          self._handleNewUpload();
-        });
-      },
-
-      async _handleNewUpload() {
-        if (!this._tmuxSession || !this._uploadSeen) return;
-        var members;
-        try {
-          members = await this._fetchUploads();
-        } catch (err) { return; }
-        var store = window.getSessionStore && window.getSessionStore(this.sessionKey);
-        if (!store) return;
-        for (var i = 0; i < members.length; i++) {
-          var m = members[i];
-          if (!m || !m.payload || this._uploadSeen.has(m.key)) continue;
-          this._uploadSeen.add(m.key);
-          store._pendingAttachments = store._pendingAttachments || [];
-          store._pendingAttachments.push(this._buildUploadEntry(m.payload));
-          window.flushPendingSessionAttachments(store, 'sse');
-        }
+        // Live tiles arrive as session:attachments events, carrying the row
+        // (session-store.js), from this machine or another.
       },
 
       _buildUploadEntry(p) {
-        return {
-          type: 'viewer_attachment',
-          role: 'tool',
-          timestamp: p.timestamp || '',
-          rel_path: p.rel_path,
-          filename: p.filename,
-          mime: p.mime,
-          size: p.size,
-          // The address this viewer reaches the session by (name@machine
-          // for a session elsewhere), so the tile's file comes from there.
-          session: this._tmuxSession || p.target_session,
-          alt: p.alt || '',
-          caption: p.caption || '',
-        };
+        return window.sessionAttachmentEntry(p, this._tmuxSession || p.target_session);
       },
 
       // The machine this session runs on. A reopened session skips the tail

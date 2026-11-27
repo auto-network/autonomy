@@ -8673,13 +8673,32 @@ async def api_session_uploads_record(request):
     ids = []
     try:
         for row in rows:
+            key = str(uuid.uuid4())
             ids.append(await asyncio.to_thread(
                 graph_ops.add_setting, _session_upload.SESSION_UPLOAD_SET_ID,
-                _session_upload.SCHEMA_REVISION, str(uuid.uuid4()), row,
+                _session_upload.SCHEMA_REVISION, key, row,
                 org="machine", state="raw"))
+            await _broadcast_session_attachment(tmux_name, key, row)
     except SchemaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, "ids": ids}, status_code=201)
+
+
+#: The live event for one new attachment tile: ``{session_id, key, upload}``,
+#: the stored row itself. It crosses to the operator's other machines like
+#: ``session:turn_corrections`` (remote_sessions.TOPICS), so a viewer anywhere
+#: draws the tile from the event; reopening reads ``GET .../uploads``.
+SESSION_ATTACHMENTS_TOPIC = "session:attachments"
+
+
+async def _broadcast_session_attachment(tmux_name: str, key: str, payload: dict) -> None:
+    """Announce a just-persisted attachment row (persist first, broadcast
+    second, as turn corrections do)."""
+    await event_bus.broadcast(
+        SESSION_ATTACHMENTS_TOPIC,
+        {"session_id": tmux_name, "key": key, "upload": payload},
+        dedup=False,
+    )
 
 
 async def _pull_vm_output(tmux_name: str, host: str, rel_path: str):
@@ -8767,14 +8786,16 @@ async def api_session_share(request):
             status, body = pulled
             return JSONResponse(body, status_code=status)
     from tools.graph.schemas import SchemaValidationError
+    key = str(uuid.uuid4())
     try:
         sid = graph_ops.add_setting(
             _session_upload.SESSION_UPLOAD_SET_ID,
             _session_upload.SCHEMA_REVISION,
-            str(uuid.uuid4()), payload, org="machine", state="raw",
+            key, payload, org="machine", state="raw",
         )
     except SchemaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    await _broadcast_session_attachment(tmux_name, key, payload)
     return JSONResponse({"ok": True, "id": sid}, status_code=201)
 
 

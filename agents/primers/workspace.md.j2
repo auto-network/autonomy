@@ -301,11 +301,13 @@ from one canonical directory each; do not maintain harness-specific copies.
 **Sharing files with the operator (`graph share`)**
 
 Use `graph share <file> [--alt ...] [--caption ...]` to drop an image (or
-any file) into the session viewer as an inline tile. One tool call →
-one tile, rendered at the current turn. The operator clicks for fullscreen.
+any file) into the session viewer as an inline tile, rendered at the
+current turn. Each `graph share` makes one tile; several in one Bash
+command make one each. The operator clicks for fullscreen.
 
-- Delivery is an authenticated API call using the existing persisted
-  attachment records and viewer subscription, not command-output parsing.
+- Delivery is an authenticated API call, not command-output parsing: the
+  dashboard stores the tile and announces it to open viewers on every
+  machine. A share that was not stored exits non-zero and says why.
 - stdout is only a receipt: `graph share image.png >/dev/null` still delivers.
 - **No `--session` flag, no need.** The API derives the session from its bearer.
 

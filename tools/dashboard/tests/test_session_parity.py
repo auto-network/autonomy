@@ -998,12 +998,11 @@ EVENT_ROWS = [
     EventRow("turn correction overlay (graph turn-correction)", "session:turn_corrections",
              {"session_id": "{s}", "session_uuid": "{u}",
               "correction": {"target_message_id": "m1", "status": "pending"}}),
-    # A real share: `graph share` stores a row under a generated uuid key (the
-    # schema enforces it), and the change event names only that key. An
-    # earlier version of this row used a made-up "<name>:<id>" key and passed
-    # while the operator saw no tile (auto-1003-222821, 2026-10-04).
-    EventRow("share tile appears (graph share)", "setting.changed", "SHARE",
-             location=frozenset({"session"})),
+    # A real share: the event api_session_share itself broadcasts, the stored
+    # row keyed by its session. Two earlier versions of this row hand-built
+    # their event and passed while the operator saw no tile (auto-1003-222821,
+    # 2026-10-04; auto-1127-180535, 2026-11-27).
+    EventRow("share tile appears (graph share)", "session:attachments", "SHARE"),
     EventRow("Design Studio / mission button appears", "session-contributions",
              {"session_id": "{s}"}),
     EventRow("pending approval button", "approval:pending",
@@ -1045,7 +1044,7 @@ async def _event_board(sim: ParitySim) -> list[dict]:
     out = []
     for erow in EVENT_ROWS:
         if erow.data == "SHARE":
-            data = _share_event()
+            data = await _share_event()
         elif erow.data == "TERMINAL":
             from tools.dashboard.dao import dashboard_db
 
@@ -1076,30 +1075,42 @@ async def _event_board(sim: ParitySim) -> list[dict]:
     return out
 
 
-def _share_event() -> dict:
-    """What `graph share` stores and emits: a share row under a generated
-    key, and the setting.changed event naming that key (server
-    api_session_share -> the Settings change hook)."""
+async def _share_event() -> dict:
+    """The event `graph share` makes: api_session_share run on a real request,
+    its broadcast captured. The board crosses exactly what the server sends."""
     import importlib
-    import uuid as _uuid
+    import json
 
-    from tools.dashboard import session_upload_settings
-    from tools.graph import ops as graph_ops
+    from starlette.requests import Request
+
+    from tools.dashboard import server, session_upload_settings
 
     try:
         importlib.reload(session_upload_settings)
     except TypeError:
         pass
-    key = str(_uuid.uuid4())
-    graph_ops.add_setting(
-        "dashboard.session.upload", 1, key,
-        {"target_session": SESSION, "rel_path": ".attachments/x/poc.html",
-         "filename": "poc.html", "mime": "text/html", "size": 7038,
-         "timestamp": "2026-10-04T20:50:00Z", "alt": "", "caption": ""},
-        org="machine", state="raw")
-    return {"set_id": "dashboard.session.upload", "schema_revision": 1, "key": key,
-            "org": "machine", "publication_state": "raw", "deprecated": False,
-            "operation": "add"}
+    body = {"rel_path": ".attachments/x/poc.html", "filename": "poc.html",
+            "mime": "text/html", "size": 7038, "alt": "", "caption": ""}
+    sent = []
+
+    async def capture(topic, data, dedup=True):
+        sent.append((topic, data))
+
+    async def receive():
+        return {"type": "http.request", "body": json.dumps(body).encode()}
+
+    real = (server.authenticate_session_request, server.event_bus.broadcast)
+    server.authenticate_session_request = lambda _req: ((SESSION, "autonomy"), None)
+    server.event_bus.broadcast = capture
+    try:
+        req = Request({"type": "http", "method": "POST", "path": "/api/session/share",
+                       "headers": []}, receive)
+        response = await server.api_session_share(req)
+    finally:
+        server.authenticate_session_request, server.event_bus.broadcast = real
+    assert response.status_code == 201, response.body
+    (topic, data), = [e for e in sent if e[0] == "session:attachments"]
+    return data
 
 
 def _diff_events(sim, local, remote, location=frozenset()):

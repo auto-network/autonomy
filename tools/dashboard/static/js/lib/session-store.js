@@ -989,6 +989,24 @@ window.advanceCommittedSpan = function(store, span) {
   return 'file_switch';
 };
 
+// One stored upload row (dashboard.session.upload payload) as the viewer
+// tile it renders. ``address`` is how this viewer reaches the session
+// (name@machine for a session elsewhere), so the file comes from there.
+window.sessionAttachmentEntry = function(p, address) {
+  return {
+    type: 'viewer_attachment',
+    role: 'tool',
+    timestamp: p.timestamp || '',
+    rel_path: p.rel_path,
+    filename: p.filename,
+    mime: p.mime,
+    size: p.size,
+    session: address || p.target_session,
+    alt: p.alt || '',
+    caption: p.caption || '',
+  };
+};
+
 // Client-local tiles (upload attachments) never enter the server-truth
 // buffer — they carry no entry_ref, so they live in store.localEntries
 // and the display layer interleaves them by timestamp at build time.
@@ -1140,6 +1158,21 @@ window.ensureSessionMessages = function() {
     if (!window.applyTurnCorrection(store, data && data.correction)) return;
     store._lastRenderTs = Date.now();
     _emitSessionStoreChanged('turn_correction');
+  });
+
+  // A share or attachment tile, live: {session_id, key, upload}, the stored
+  // row itself. A session on another machine arrives addressed name@machine,
+  // as its turns and turn corrections do, and its file is read from there.
+  // Unopened viewers have no store; they read GET .../uploads when opened.
+  window.registerHandler('session:attachments', function(data) {
+    var id = data && data.session_id;
+    var p = data && data.upload;
+    if (!id || !p || !p.rel_path) return;
+    var store = Alpine.store('sessions')[id];
+    if (!store) return;
+    store._pendingAttachments = store._pendingAttachments || [];
+    store._pendingAttachments.push(window.sessionAttachmentEntry(p, id));
+    window.flushPendingSessionAttachments(store, 'sse');
   });
 
   window.registerHandler('agent-test:progress', function(data) {

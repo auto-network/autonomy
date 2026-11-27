@@ -14,6 +14,11 @@ def test_share_registers_existing_upload_record(monkeypatch):
     monkeypatch.setattr(server.auth_db, "resolve_token", lambda _: ("auto-share", "autonomy"))
     add = Mock(return_value="attachment-id")
     monkeypatch.setattr(server.graph_ops, "add_setting", add)
+    sent = []
+
+    async def broadcast(topic, data, dedup=True):
+        sent.append((topic, data, dedup))
+    monkeypatch.setattr(server.event_bus, "broadcast", broadcast)
     body = dict(rel_path=".attachments/test/image.png", filename="image.png",
                 mime="image/png", size=7, alt="Screen", caption="A caption")
     async def receive():
@@ -28,6 +33,11 @@ def test_share_registers_existing_upload_record(monkeypatch):
     assert args[3] == {**body, "target_session": "auto-share",
                        "timestamp": args[3]["timestamp"]}
     assert args[3]["timestamp"]
+    # The live event carries the stored row, keyed by its session, so a viewer
+    # on another machine draws the tile from the event alone.
+    assert sent == [("session:attachments",
+                     {"session_id": "auto-share", "key": args[2], "upload": args[3]},
+                     False)]
 
 
 def test_cli_posts_with_stdout_discarded(tmp_path, monkeypatch):

@@ -179,3 +179,31 @@ describe('a microVM session in the store', () => {
     assert.equal(s.machinePub, undefined);
   });
 });
+
+describe('share and attachment tiles from another machine', () => {
+  it('draws a session:attachments event addressed name@machine_pub from the event alone', () => {
+    // Operator, 2026-11-27: shares from an SJC session never reached the
+    // viewer on Home. The tile now crosses as the row itself, keyed by its
+    // session like a turn correction, and the viewer reads its file from the
+    // session's machine.
+    const h = makeStore();
+    const store = h.win.getSessionStore(KEY);
+    const upload = { rel_path: '.attachments/t/a.png', filename: 'a.png', mime: 'image/png',
+      size: 7, target_session: 'auto-9', timestamp: '2026-11-27T23:41:00+00:00',
+      alt: 'Alt', caption: 'Cap' };
+    h.handlers['session:attachments']({ session_id: KEY, key: 'k1', upload });
+    assert.equal(store.localEntries.length, 1);
+    const tile = store.localEntries[0];
+    assert.equal(tile.type, 'viewer_attachment');
+    assert.equal(tile.session, KEY, 'the file is read from the session\'s machine');
+    assert.equal(tile.rel_path, '.attachments/t/a.png');
+    assert.equal(tile.caption, 'Cap');
+    assert.equal(store._structureRev, store._mergeRev, 'the display rebuilds');
+    // The same row again (an event and the reopen fetch) is one tile.
+    h.handlers['session:attachments']({ session_id: KEY, key: 'k1', upload });
+    assert.equal(store.localEntries.length, 1);
+    // A session nobody has open has no store and gets none.
+    h.handlers['session:attachments']({ session_id: 'auto-x@' + PUB, key: 'k2', upload });
+    assert.equal(h.sessions()['auto-x@' + PUB], undefined);
+  });
+});

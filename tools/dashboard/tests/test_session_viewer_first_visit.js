@@ -448,11 +448,7 @@ describe('session viewer first-visit head/tail inversion (auto-cq7yd)', () => {
     store.loaded = true;
 
     h.window.Schema = {
-      of: async (setId) => {
-        assert.equal(setId, 'dashboard.session.upload');
-        return { all: async () => { throw new Error('tiles must not be read from the set'); },
-                 onChange: () => () => {} };
-      },
+      of: async () => { throw new Error('tiles are neither read from nor subscribed to the set'); },
     };
 
     const viewer = h.makeViewer();
@@ -504,9 +500,6 @@ describe('session viewer first-visit head/tail inversion (auto-cq7yd)', () => {
         ok: true, json: () => Promise.resolve({ uploads }),
       }),
     });
-    h.window.Schema = {
-      of: async () => ({ onChange: () => () => {} }),
-    };
     const store = h.window.getSessionStore('auto-test');
     const viewer = h.makeViewer();
     viewer.sessionKey = 'auto-test';
