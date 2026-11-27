@@ -483,6 +483,56 @@ describe('session viewer first-visit head/tail inversion (auto-cq7yd)', () => {
     viewer.destroy();
   });
 
+  it('keeps share tiles whose uploads resolve before the timeline loads', async () => {
+    // A cold open starts _initUploads in the background, ahead of the backlog
+    // fetch. When the uploads answer first, the tiles must still render once
+    // the timeline arrives. They used to wait in _pendingAttachments for a
+    // later upload event that might never come, so the viewer showed none.
+    const uploads = ['one', 'two'].map((name, i) => ({
+      key: 'share-' + name,
+      payload: {
+        target_session: 'auto-test',
+        rel_path: '.attachments/t-' + name + '/' + name + '.md',
+        filename: name + '.md',
+        mime: 'text/markdown',
+        size: 10,
+        timestamp: '2026-01-01T09:30:0' + i + '.000000+00:00',
+      },
+    }));
+    const h = makeHarness({
+      '/api/session/auto-test/uploads': () => ({
+        ok: true, json: () => Promise.resolve({ uploads }),
+      }),
+    });
+    h.window.Schema = {
+      of: async () => ({ onChange: () => () => {} }),
+    };
+    const store = h.window.getSessionStore('auto-test');
+    const viewer = h.makeViewer();
+    viewer.sessionKey = 'auto-test';
+    viewer._tmuxSession = 'auto-test';
+
+    await viewer._initUploads();
+    assert.equal(store.loaded, false, 'the timeline has not loaded yet');
+
+    h.window.mergeSessionEntries(store, {
+      seq: 10,
+      entries: [
+        entryAt('2026-01-01T09:00:00Z', 'older-turn'),
+        entryAt('2026-01-01T10:00:00Z', 'newer-turn'),
+      ],
+    }, 'fetch');
+    store.loaded = true;
+
+    assert.equal((store._pendingAttachments || []).length, 0, 'no tile left pending');
+    const display = h.window.SessionDisplay.buildAll(store.entries, store.localEntries);
+    const order = Array.from(display, (d) =>
+      d.local !== undefined ? store.localEntries[d.local].filename : store.entries[d.idx].content);
+    assert.deepEqual(order, ['older-turn', 'one.md', 'two.md', 'newer-turn']);
+
+    viewer.destroy();
+  });
+
   it('hydrates corrections with no-store and retries after a new correction event', async () => {
     const h = makeHarness({
       '/api/session/auto-test/turn-corrections': (url, options) => ({

@@ -33,12 +33,9 @@ EOF
 ```
 
 **Constraints (same as `graph share`)**:
-- One share per Bash tool result. The harness up-converts a single JSON
-  object whose `type` is `viewer_attachment`; chaining (`mermaid-share
-  ... && mermaid-share ...`) concatenates two JSON blobs and *neither*
-  renders. Use one Bash invocation per share.
-- Don't print other stdout in the same Bash call — extra output breaks
-  the parser.
+- Delivery is an authenticated API call, not command-output parsing:
+  several shares in one Bash call each make a tile, and discarding
+  stdout does not affect delivery. A failed share exits non-zero.
 
 ## Render-only: `mermaid-render`
 

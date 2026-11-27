@@ -26,8 +26,8 @@ perfectly. The dashboard tile renderer displays it inline.
 | `:::fall` | fallback / degraded (orange) |
 
 **Rules**:
-- One share per Bash tool result. Don't print other stdout in the same
-  call (chained `&&` with anything else breaks the parser).
+- Shares register through the dashboard API, like `graph share`: several
+  in one Bash call each make a tile, and stdout is only a receipt.
 - More than 4 input edges converging on one node? Mermaid's auto-layout
   tangles. Switch to the hand-laid HTML escape hatch in SKILL.md.
 - `mermaid-render` is the render-only sibling (writes SVG to file/stdout

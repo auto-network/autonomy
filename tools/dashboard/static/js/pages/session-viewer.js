@@ -2315,7 +2315,12 @@
         store._pendingAttachments.sort(function(a, b) {
           return (a.timestamp || '').localeCompare(b.timestamp || '');
         });
-        if ((store.loaded || store.entries.length > 0) && window.flushPendingSessionAttachments) {
+        // Flush whether or not the timeline has loaded: tiles live in
+        // localEntries and the display interleaves them by timestamp at
+        // build time, so arriving first cannot misplace them. Waiting for the
+        // timeline left them pending until some later upload event, and a
+        // viewer opened after the shares showed none of them.
+        if (window.flushPendingSessionAttachments) {
           window.flushPendingSessionAttachments(store, 'fetch');
         }
         // Live: a new row announces itself as setting.changed on the bus.

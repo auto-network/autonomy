@@ -55,7 +55,7 @@ Flags:
   --probe            Render a trivial diagram + exit 0 if successful.
   -h, --help         Show this help.
 
-One share per Bash tool result. Don't print other stdout in the same call.
+Each share registers its tile through the dashboard API; several per call are fine.
 EOF
   exit 0
 fi
