@@ -286,15 +286,31 @@ def test_otherwise_the_bundle_ships_as_today(workspace, clone, mirror, host_fold
     assert "repos/autonomy.bundle" in names
 
 
-def test_a_read_only_repository_keeps_its_bundle(workspace, clone, mirror, monkeypatch):
+def test_a_read_only_repository_launches_from_the_mirror_too(workspace, clone, mirror,
+                                                            monkeypatch):
+    """§6.7 has no writable-only condition (Home's Pass B): a read-only
+    repository with a held mirror is cloned from it, detached."""
     from agents import workspace_settings
 
     ro = SimpleNamespace(repos=(SimpleNamespace(url="git@github-autonomy:auto-network/autonomy.git",
                                                 mount="/workspace/repo", writable=False),),
                          graph_project="autonomy")
     monkeypatch.setattr(workspace_settings, "get_workspace", lambda wid, org=None: ro)
-    manifest, _names = _tar_with({FID: {"generation": 4, "manifest_sha256": MANIFEST}})
-    assert "mirror" not in manifest["repos"][0]
+    manifest, names = _tar_with({FID: {"generation": 4, "manifest_sha256": MANIFEST}})
+    [repo] = manifest["repos"]
+    assert repo["mirror"] == "/shared/autonomy-mirror/autonomy.git"
+    assert (repo["writable"], repo["session_branch"]) == (False, None) and "git" not in repo
+    assert not any(n.startswith("repos/") for n in names)
+
+
+def test_a_mirror_backed_launch_does_not_fetch_the_origin(workspace, clone, mirror):
+    """§6.7: a repository launched from the host's mirror skips the managed
+    clone's refresh (ensure_managed_clone fetches and prunes the origin);
+    one that ships its bundle refreshes it as before."""
+    _tar_with({FID: {"generation": 4, "manifest_sha256": MANIFEST}})
+    assert workspace.fetched == []
+    _tar_with({})
+    assert workspace.fetched == [("git@github-autonomy:auto-network/autonomy.git", "autonomy")]
 
 
 def test_the_mirror_shares_are_the_workspaces_git_mirror_mounts(monkeypatch):

@@ -220,8 +220,7 @@ def folder_plan(proj) -> list[dict]:
     drive and mounts it at *path* before the bundle is applied; the
     working path is where a lease holder's writable copy appears, as in a
     container (shared_folders.paths.working_container_path). Empty when the
-    workspace declares none, or when this dashboard knows no genesis for
-    the organization (the session then starts without its folders)."""
+    workspace declares none."""
     from tools.dashboard import member_message_client
     from tools.network.shared_folders.paths import working_container_path
 
@@ -231,9 +230,8 @@ def folder_plan(proj) -> list[dict]:
         return []
     genesis = member_message_client.genesis_of(proj.graph_project)
     if not genesis:
-        logger.warning("microvm launch: no genesis known for %s; its shared folders are not "
-                       "mounted", proj.graph_project)
-        return []
+        raise RuntimeError(f"no genesis known for {proj.graph_project}: its shared folders "
+                           "cannot be named")
     return [{"org": genesis, "folder_id": folder, "path": path,
              "working_path": working_container_path(path)} for path, folder in mounts]
 

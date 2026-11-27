@@ -306,12 +306,9 @@ class SessionService:
         """``{folder_id: {generation, manifest_sha256}}`` of *org*'s folders
         whose current-version image this host holds (vmlife.folder_image,
         the fleet runtime's)."""
-        image_of = getattr(self.life, "folder_image", None)
-        if image_of is None:
-            return {}
         held = {}
         for _org, folder_id in sorted(_org_folders(org)):
-            image = image_of(org, folder_id)
+            image = self.life.folder_image(org, folder_id)
             if image:
                 held[folder_id] = {"generation": image["generation"],
                                    "manifest_sha256": image["manifest_sha256"]}

@@ -84,6 +84,10 @@ class FakeLife:
     def status(self):
         return [{**v, "running": v["session"] not in self.down} for v in self.vms.values()]
 
+    def folder_image(self, org, folder_id):
+        """vmlife's folder_image: no image of any folder held here."""
+        return None
+
     def exit_detail(self, session):
         return "exit status 137 (signal); console: Kernel panic"
 

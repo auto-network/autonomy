@@ -166,7 +166,9 @@ class StartSequence:
         """``[{device, path}]``: the read-only folder drives the VM was
         started with that carry the folder's image (vmlife's drive list, one
         per declared folder), each at the path the dashboard's plan named."""
-        vm = next((v for v in self.service.life.status() if v["session"] == session), {})
+        vm = next((v for v in self.service.life.status() if v["session"] == session), None)
+        if vm is None:
+            raise ValueError(f"no VM record for {session}")
         # A placeholder (no image held yet) stays attached and unmounted
         # (§8.2): an empty zvol is not a squashfs.
         # vmlife names a drive by the guest's bare device name (guest_device:

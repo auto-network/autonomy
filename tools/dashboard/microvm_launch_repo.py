@@ -113,8 +113,6 @@ def mirror_entry(org: str, folder_id: str, container_path: str, repo: str,
     if local is None or local.manifest_sha256 != held.get("manifest_sha256"):
         return None
     mirror = fdir.current / f"{repo}.git"
-    if not (mirror / "HEAD").is_file():
-        return None
     ref = _git(mirror, "symbolic-ref", "HEAD")
     return {"mirror": f"{container_path.rstrip('/')}/{repo}.git", "ref": ref,
             "base_commit": _git(mirror, "rev-parse", "--verify", f"{ref}^{{commit}}")}
@@ -132,12 +130,13 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
     invalidation hooks, workspace_manager.session_commit_setup), which the
     guest applies (auto-5xjcf).
 
-    A writable repository whose workspace declares a git_mirror share for it
-    (mount#4) ships no bundle when the host holds the share's version
-    (*host_folders*, its status) and this dashboard's own copy is that
-    version: its entry is ``{mirror, ref, base_commit, ...}`` and the guest
-    clones from the share mounted at its container path (auto-ge2s4,
-    graph://5c028ad6-074 §6.7). Otherwise the bundle, as before (D5)."""
+    A repository whose workspace declares a git_mirror share for it (mount#4)
+    ships no bundle when the host holds the share's version (*host_folders*,
+    its status) and this dashboard's own copy is that version: its entry is
+    ``{mirror, ref, base_commit, ...}``, the guest clones from the share
+    mounted at its container path, and its managed clone is not refreshed
+    from its origin (auto-ge2s4, graph://5c028ad6-074 §6.7). Otherwise the
+    managed clone is refreshed and its bundle ships, as before (D5)."""
     from agents.workspace_manager import (
         _worktree_basename, commit_repo_slug, ensure_managed_clone, session_commit_setup,
     )
@@ -148,16 +147,17 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
     shares = mirror_shares(project, org) if host_folders else {}
     repos = []
     for repo in workspace.repos:
-        clone = ensure_managed_clone(repo.url, org=org_slug)
         name = _worktree_basename(repo.url)
-        share = shares.get(name.removesuffix(".git")) if repo.writable else None
+        share = shares.get(name.removesuffix(".git"))
         entry = mirror_entry(org_slug, share[0], share[1], name.removesuffix(".git"),
                              host_folders) if share and org_slug else None
         if entry is not None:
-            # The host holds the mirror's version: no bundle (auto-ge2s4).
+            # The host holds the mirror's version: no bundle, and no fetch
+            # from the origin (auto-ge2s4, §6.7).
             logger.info("microvm launch %s: %s cloned from the host's mirror %s at %s; "
                         "no bundle", session, name, entry["mirror"], entry["base_commit"][:12])
         else:
+            clone = ensure_managed_clone(repo.url, org=org_slug)
             entry = bundle_repo(clone, tar, f"{TAR_DIR}/{name}.bundle")
         entry.update(mount=repo.mount, writable=bool(repo.writable),
                      session_branch=f"session/{session}" if repo.writable else None)
