@@ -5144,13 +5144,10 @@ def sync_managed_clone_base(clone: Path, repo_name: str, *, org: str | None = No
     local = _local_workspace_target_for_clone(clone)
     if local is not None:
         target_branch = _repo_default_branch(local)
-        if target_branch is None:
-            raise WorkspaceError(
-                f"could not determine integration branch for local workspace repo {repo_name!r}")
         _sync_managed_clone_branch_ref(clone, local, target_branch)
         return target_branch
 
-    from agents.capabilities.github.service import GithubCredentialError, github_token_for_owner
+    from agents.capabilities.github.service import github_token_for_owner
 
     url = _run_git(["config", "--get", "remote.origin.url"], cwd=clone).strip()
     host, slug = parse_repo_url(url)
@@ -5158,17 +5155,11 @@ def sync_managed_clone_base(clone: Path, repo_name: str, *, org: str | None = No
         raise WorkspaceError(f"{repo_name!r}: origin is on {host!r}, not a GitHub repository")
     if not org:
         raise WorkspaceError(f"{repo_name!r}: the session's organization is not known")
-    try:
-        token = github_token_for_owner(slug.split("/", 1)[0], org=org)
-    except GithubCredentialError as exc:
-        raise WorkspaceError(str(exc)) from exc
+    token = github_token_for_owner(slug.split("/", 1)[0], org=org)
     with _clone_lock(clone):
         _ensure_managed_clone_locked(url, clone, git_timeout=300,
                                      auth=_token_git_auth(host, token))
-    target_branch = _repo_default_branch(clone)
-    if target_branch is None:
-        raise WorkspaceError(f"could not determine the default branch of {repo_name!r}")
-    return target_branch
+    return _repo_default_branch(clone)
 
 
 def get_session_worktree_commit_detail(

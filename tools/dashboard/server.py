@@ -15959,6 +15959,8 @@ async def _vm_worktree_sync_base(request, host: str) -> JSONResponse:
 
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
+    if _other_sessions_request(request, session_name):
+        return JSONResponse({"error": "a session may sync only itself"}, status_code=403)
     try:
         await microvm_worktrees.sync_base(session_name, repo_name, host)
     except microvm_worktrees.VmWorktreeError as exc:
@@ -16852,6 +16854,11 @@ async def api_worktree_watch_set(request):
 async def api_worktree_sync_base(request):
     session_name = request.path_params["session"]
     repo_name = request.path_params["repo"]
+    if _other_sessions_request(request, session_name):
+        # The sync uses the session's organization's GitHub token and
+        # rewrites its managed clone: only its own (auto-fe1rl, as
+        # fetch-origin).
+        return JSONResponse({"error": "a session may sync only itself"}, status_code=403)
 
     try:
         await asyncio.to_thread(

@@ -175,3 +175,25 @@ def test_a_vm_sessions_sync_base_refreshes_the_clone_and_sends_the_guest_what_it
     heads = _g(clone, "bundle", "list-heads", str(tmp_path / "base.bundle"))
     assert heads.split()[0] == head
     assert tokens == ([("acme", "acme-org")] if repo == "app" else [])
+
+
+@pytest.mark.parametrize("vm", [False, True])
+def test_another_sessions_sync_base_is_refused_and_fetches_nothing(kinds, route, monkeypatch, vm):
+    """Security review (auto-fe1rl): a session's own bearer naming another
+    session is refused, as fetch-origin refuses it: the sync would use that
+    session's organization's GitHub token and rewrite its managed clone."""
+    from tools.dashboard import api_auth, microvm_worktrees, tmux_route
+
+    out, _worktrees, tokens = kinds
+    clone, _worktree, advance = out["app"]
+    before = _g(clone, "rev-parse", "refs/heads/master")
+    advance()
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda request: api_auth.ApiPrincipal(
+        api_auth.ApiPrincipalKind.ORG_SESSION, subject="auto-other-session", org="other-org"))
+    if vm:
+        monkeypatch.setattr(tmux_route, "runtime_host", lambda session: "b4" * 32)
+        monkeypatch.setattr(microvm_worktrees, "_host_call",
+                            lambda *a, **k: pytest.fail("the host was called"))
+    resp = route("app")
+    assert resp.status_code == 403, resp.text
+    assert tokens == [] and _g(clone, "rev-parse", "refs/heads/master") == before
