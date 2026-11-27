@@ -53,6 +53,7 @@ def workspace(monkeypatch, clone):
     from agents import workspace_manager, workspace_settings
 
     repos = (SimpleNamespace(url="git@github-autonomy:auto-network/autonomy.git",
+                             host="github-autonomy", repo="auto-network/autonomy",
                              mount="/workspace/repo", writable=True),)
     ws = SimpleNamespace(repos=repos, graph_project="autonomy")
     asked = []
@@ -302,6 +303,7 @@ def test_a_read_only_repository_launches_from_the_mirror_too(workspace, clone, m
     from agents import workspace_settings
 
     ro = SimpleNamespace(repos=(SimpleNamespace(url="git@github-autonomy:auto-network/autonomy.git",
+                             host="github-autonomy", repo="auto-network/autonomy",
                                                 mount="/workspace/repo", writable=False),),
                          graph_project="autonomy")
     monkeypatch.setattr(workspace_settings, "get_workspace", lambda wid, org=None: ro)
