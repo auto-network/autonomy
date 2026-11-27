@@ -1518,8 +1518,12 @@ def test_a_microvm_sessions_where_section_names_its_dashboard_and_one_placement_
     assert "runs on **home**" in out and "launched on this machine" in out
     assert out.count("Firecracker microVM") == 1
     assert "It runs in a Firecracker microVM on the host Rack-7" in out
-    assert "microVM" not in render_workspace_primer(_cfg(), where={
+    # A container's machine context has no placement line (the primer's
+    # session-launch section documents starting a microVM for any session).
+    container = render_workspace_primer(_cfg(), where={
         **_WHERE_REMOTE, "remote": False, "launched_by": "local"})
+    where = container.split("## Where this session runs", 1)[1].split("\n## ", 1)[0]
+    assert "microVM" not in where and "It runs in" not in container
 
 
 def test_the_primer_names_each_vault_link_by_path_never_a_value(monkeypatch):

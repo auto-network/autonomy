@@ -62,9 +62,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(session_launcher, "open_launch_signins", open_launch_signins)
     monkeypatch.setattr(microvm_launch, "_SECRETS", {})
     held = microvm_launch._SECRETS
-    monkeypatch.setattr(microvm_launch, "_where", lambda host, org=None: {
+    monkeypatch.setattr(microvm_launch, "_where", lambda host, org=None, launched_by="local": {
         "machine": "Home", "machine_pub": "b0" * 32, "home_machine": "Home",
-        "home_machine_pub": "b0" * 32, "launched_by": "local", "remote": False,
+        "home_machine_pub": "b0" * 32, "launched_by": launched_by, "remote": False,
         "placement": "a Firecracker microVM on the host SJC-3"})
     built = {}
 
@@ -647,3 +647,13 @@ def test_a_github_alias_repository_gets_the_containers_redirect_in_a_vm(tmp_path
     redirected = {env[k] for k in env if k.startswith("GIT_CONFIG_VALUE_")}
     assert "git@github-autonomy:auto-network/autonomy" in redirected
     assert env["AUTONOMY_FETCH_ORIGIN_REPOS"] == "auto-network/autonomy"
+
+
+def test_a_sessions_microvm_child_is_recorded_as_launched_by_it(env):
+    """auto-ugz4x: as a container child of a session, a microVM child records
+    launched_by session:<parent> (the machine context and the row)."""
+    env.replies.append((202, {"session": SESSION, "vm_state": "ALLOCATED"}, {"ok": True}))
+    status, _data, _record = _launch(launched_by="session:auto-parent")
+    assert status == 202
+    assert env.db.get_session(SESSION)["launched_by"] == "session:auto-parent"
+    assert env.built["where"]["launched_by"] == "session:auto-parent"

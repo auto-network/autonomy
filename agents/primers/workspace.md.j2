@@ -443,6 +443,13 @@ To start a session you can send messages to:
 - `project` — workspace id, from `graph set members autonomy.workspace`; sets harness and model
 - `primer` — `graph://<id>` of any note; becomes the session's first message
 - `type` — `container` or `host`
+- `backend: "microvm"` with `size` — the session in a microVM instead of a
+  container, at a machine type: `{"vcpu": 16, "mem_mib": 16384}` or
+  `{"vcpu": 32, "mem_mib": 32768}`; it is placed on a host of the workspace's organization
+
+"You can always start a new session." (the operator, 2026-11-25): a session starts a
+container or a microVM session of its own organization's workspace, on its own credential,
+with no operator approval.
 
 ### CrossTalk — Session Messaging
 Other sessions (including the dispatcher and coordinators) may send you

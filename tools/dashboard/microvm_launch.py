@@ -71,7 +71,7 @@ def _refused(status: int, code: str, detail: str) -> tuple[int, dict, dict]:
     return status, {"error": detail, "refusal": code, "at": "local"}, {"v": 1, "ok": True}
 
 
-def _where(host_machine_pub: str, org: str | None = None) -> dict:
+def _where(host_machine_pub: str, org: str | None = None, launched_by: str = "local") -> dict:
     """The session's machine context (server._session_machine_context's
     shape): this dashboard's machine, which launched it (operator,
     2026-11-24: "The machine context of a micro VM is the home dashboard";
@@ -87,7 +87,7 @@ def _where(host_machine_pub: str, org: str | None = None) -> dict:
         "machine_pub": pub,
         "home_machine": label,
         "home_machine_pub": pub,
-        "launched_by": "local",
+        "launched_by": launched_by,
         "remote": False,
     }
     host = host_name(host_machine_pub, org)
@@ -358,7 +358,7 @@ async def _record(name: str, proj, harness: str, choice: dict, where: dict,
     await server.session_monitor.register_pending(
         name, session_type="container", project=proj.id, harness=harness)
     await asyncio.to_thread(
-        dashboard_db.set_launch_provenance, name, launched_by="local",
+        dashboard_db.set_launch_provenance, name, launched_by=where["launched_by"],
         home_machine=where["home_machine_pub"], launch_op_id=operation_id)
     # The selection also names the credential env bindings that resolved at
     # preparation: exactly the env.<NAME> files the VM waits for, which D4
@@ -399,7 +399,8 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict,
     host_machine_pub = host["machine_pub"]
     operation_id = launch.get("operation_id") or secrets.token_hex(16)
     try:
-        proj = await asyncio.to_thread(workspace_settings.get_workspace, launch["project"])
+        proj = await asyncio.to_thread(lambda: workspace_settings.get_workspace(
+            launch["project"], **({"org": launch["org"]} if launch.get("org") else {})))
     except KeyError:
         return _refused(400, UNKNOWN_PROJECT, f"unknown project {launch['project']!r}")
     harness = launch.get("harness") or proj.harness or "claude"
@@ -432,7 +433,8 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict,
         if isinstance(opened, str):
             return _refused(409, SIGNIN_UNAVAILABLE, opened)
         payloads = opened
-    where = await asyncio.to_thread(_where, host_machine_pub, proj.graph_project)
+    where = await asyncio.to_thread(_where, host_machine_pub, proj.graph_project,
+                                    launch.get("launched_by") or "local")
     bundle = None
     try:
         bundle, sha, prep = await asyncio.to_thread(build_bundle, proj, launch, choice, where,

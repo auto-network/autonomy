@@ -66,7 +66,7 @@ def host(monkeypatch):
     monkeypatch.setattr(session_launcher, "choose_launch_signins",
                         lambda harness, account=None, account_org=None: (None, [], {}))
     monkeypatch.setattr(session_launcher, "secret_file_refusals", lambda caps, where: [])
-    monkeypatch.setattr(microvm_launch, "_where", lambda pub, org=None: {
+    monkeypatch.setattr(microvm_launch, "_where", lambda pub, org=None, launched_by="local": {
         "machine": "Home", "machine_pub": HOME_PUB, "home_machine": "Home",
         "home_machine_pub": HOME_PUB, "launched_by": "local", "remote": False,
         "placement": "a Firecracker microVM on the host SJC-3"})

@@ -12168,6 +12168,12 @@ async def _session_caller_create(request, body: dict, principal) -> JSONResponse
     except workspace_settings.WorkspaceSettingsError as exc:
         return refuse(scc.WORKSPACE_CONFIG_ERROR, str(exc), 500)
 
+    microvm = body.get("backend") == dashboard_db.BACKEND_MICROVM
+    if microvm and body.get("machine"):
+        # As _create_microvm_session: a machine type, never a fleet machine.
+        return refuse("request-malformed",
+                      "a microvm launch names a machine type, never a host", 400)
+
     # Where: here, or a runner of the caller's own organization. A fleet
     # machine, another organization's runner, or an unknown name needs
     # global authority (the authorize_forward rule).
@@ -12210,6 +12216,10 @@ async def _session_caller_create(request, body: dict, principal) -> JSONResponse
             launch[name] = body[name]
     op = operation_id or _secrets.token_hex(16)
 
+    if microvm:
+        return await _session_caller_microvm(request, body, parent, launch, harness,
+                                             primer_text, refuse, principal.org)
+
     if parent.get("owner_persona"):
         # Carried in by a member: no vault here holds the parent's credential.
         if runner is not None:
@@ -12241,6 +12251,45 @@ async def _session_caller_create(request, body: dict, principal) -> JSONResponse
                     "home_machine": local_pub, "launch_op_id": op,
                     "owner_persona": None},
         workspace_org=principal.org, primer_text=primer_text)
+
+
+async def _session_caller_microvm(request, body: dict, parent: dict, launch: dict,
+                                  harness: str, primer_text, refuse,
+                                  proj_org: str) -> JSONResponse:
+    """The ``backend: "microvm"`` branch of :func:`_session_caller_create`
+    (auto-ugz4x): the same rules as its container branch (a workspace of the
+    caller's organization, already resolved; the parent's own vault account,
+    worked out here, never from the body), then the operator's placement
+    (microvm_placement.place, as _create_microvm_session places). A parent
+    carried in by a member launches children only on the runner it runs on,
+    as for a container; a VM is not that runner."""
+    from tools.dashboard import microvm_placement
+
+    if parent.get("owner_persona"):
+        return refuse("carried-session-launches-here-only",
+                      "a session started with a member's carried credentials launches "
+                      "children only on the runner it runs on", 409)
+    size = body.get("size")
+    if not isinstance(size, dict) or not all(
+            isinstance(size.get(k), int) and not isinstance(size.get(k), bool)
+            for k in ("vcpu", "mem_mib")):
+        return refuse("request-malformed", "a microvm launch needs size {vcpu, mem_mib}", 400)
+    pinned = _pinned_vault_account(parent, harness)
+    if isinstance(pinned, JSONResponse):
+        return pinned
+    account, account_org = pinned
+    vm_launch = {**{k: v for k, v in launch.items() if k in ("project", "harness", "model")},
+                 "org": proj_org, "launched_by": f"session:{parent['tmux_name']}"}
+    if account:
+        vm_launch["account"] = account
+    if account_org:
+        vm_launch["account_org"] = account_org
+    if primer_text is not None:
+        vm_launch["primer_text"] = primer_text
+    status, payload = await microvm_placement.place(
+        request, vm_launch, {"vcpu": size["vcpu"], "mem_mib": size["mem_mib"]},
+        host=body.get("host"))
+    return JSONResponse(payload, status_code=status)
 
 
 def _parent_selection(parent: dict) -> dict:

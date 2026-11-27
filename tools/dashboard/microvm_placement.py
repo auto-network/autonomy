@@ -134,7 +134,10 @@ async def place(request, launch: dict, size: dict, host: str | None = None) -> t
     from tools.dashboard import fleet_machines
 
     try:
-        proj = await asyncio.to_thread(workspace_settings.get_workspace, launch["project"])
+        # In the launch's organization when it names one (a session's launch,
+        # auto-ugz4x: its own organization's workspace, never another's).
+        proj = await asyncio.to_thread(lambda: workspace_settings.get_workspace(
+            launch["project"], **({"org": launch["org"]} if launch.get("org") else {})))
     except KeyError:
         return 400, {"error": f"unknown project {launch['project']!r}",
                      "refusal": "unknown-project", "size": size, "refusals": []}

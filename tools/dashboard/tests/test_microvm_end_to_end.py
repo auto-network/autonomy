@@ -117,7 +117,7 @@ def world(test_app, keys, monkeypatch, tmp_path):  # noqa: F811
         return add
 
     monkeypatch.setattr(microvm_launch, "_add_repository", add_repository)
-    monkeypatch.setattr(microvm_launch, "_where", lambda host, org=None: {
+    monkeypatch.setattr(microvm_launch, "_where", lambda host, org=None, launched_by="local": {
         "machine": "Home", "machine_pub": mh.HOME_PUB, "home_machine": "Home",
         "home_machine_pub": mh.HOME_PUB, "launched_by": "local", "remote": False,
         "placement": "a Firecracker microVM on the host SJC-3"})

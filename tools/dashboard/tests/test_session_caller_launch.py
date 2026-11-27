@@ -506,3 +506,94 @@ def test_operator_callers_are_unchanged(env, monkeypatch):
                        api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.OPERATOR_COOKIE))
     response = asyncio.run(env.srv.api_session_create(request))
     assert response.status_code == 202 and env.jobs[0].config["account"] == "B"
+
+
+# ── a microVM child, under the container branch's rules (auto-ugz4x) ───────
+
+VM_SIZE = {"vcpu": 16, "mem_mib": 16384}
+
+
+@pytest.fixture
+def placed(monkeypatch):
+    """microvm_placement.place, as the session-caller branch calls it: what it
+    was given, answering as a placement that a host took."""
+    from tools.dashboard import microvm_placement
+
+    calls = []
+
+    async def place(request, launch, size, host=None):
+        calls.append({"launch": launch, "size": size, "host": host})
+        return 202, {"tmux_name": "auto-vm-child", "backend": "microvm", "pending": True}
+
+    monkeypatch.setattr(microvm_placement, "place", place)
+    return calls
+
+
+def test_a_session_launches_a_microvm_session_of_its_own_org_on_its_own_account(
+        env, monkeypatch, placed):
+    """Operator, 2026-11-25: 'You can always start a new session.' A session's
+    own bearer places a microVM session as it starts a container one: its
+    organization's workspace, the parent's vault account (worked out here),
+    no operator authority, and the child recorded as the parent's."""
+    def forbidden(_request):
+        raise AssertionError("operator authority was required")
+
+    monkeypatch.setattr(api_auth, "require_global_api_authority", forbidden)
+    _parent(selection={**VAULT, "source": "alpha"})
+    status, data = _post(env, {"project": "dev", "backend": "microvm", "size": VM_SIZE})
+    assert (status, data["backend"]) == (202, "microvm") and env.jobs == []
+    (call,) = placed
+    assert call["size"] == VM_SIZE and call["host"] is None
+    assert call["launch"] == {"project": "dev", "org": "alpha", "account": "A1",
+                              "account_org": "alpha", "launched_by": f"session:{PARENT}"}
+
+
+def test_a_microvm_child_of_another_orgs_workspace_is_unavailable(env, placed):
+    _parent(selection=VAULT)
+    status, data = _post(env, {"project": "bonly", "backend": "microvm", "size": VM_SIZE})
+    assert (status, data["refusal"]) == (404, scc.WORKSPACE_UNAVAILABLE) and placed == []
+
+
+@pytest.mark.parametrize("extra", [{"account": "B"}, {"account_org": "alpha"}])
+def test_a_microvm_childs_body_never_selects_a_credential(env, placed, extra):
+    _parent(selection=VAULT)
+    status, data = _post(env, {"project": "dev", "backend": "microvm", "size": VM_SIZE, **extra})
+    assert (status, data["refusal"]) == (403, "credential-not-selectable") and placed == []
+
+
+def test_a_microvm_child_carries_the_primer_read_in_the_sessions_org(env, placed, monkeypatch):
+    monkeypatch.setattr(env.srv, "_resolve_primer_sync",
+                        lambda ref, org=None: f"primer of {ref} in {org}")
+    _parent(selection=VAULT)
+    status, _ = _post(env, {"project": "dev", "backend": "microvm", "size": VM_SIZE,
+                            "primer": "graph://abc"})
+    assert status == 202 and placed[0]["launch"]["primer_text"] == "primer of graph://abc in alpha"
+
+
+def test_a_microvm_child_names_a_machine_type_never_a_machine(env, placed):
+    _parent(selection=VAULT)
+    status, _ = _post(env, {"project": "dev", "backend": "microvm", "size": VM_SIZE,
+                            "machine": "here"})
+    assert status == 400 and placed == []
+
+
+def test_placement_reads_the_launchs_workspace_in_its_own_organization(monkeypatch):
+    """A session's launch names its organization; placement and the launch
+    read the workspace there, never by searching every organization."""
+    from agents import workspace_settings
+    from tools.dashboard import microvm_launch, microvm_placement
+
+    asked = []
+
+    def get_workspace(project, *, org=None):
+        asked.append((project, org))
+        raise KeyError(project)
+
+    monkeypatch.setattr(workspace_settings, "get_workspace", get_workspace)
+    status, data = asyncio.run(microvm_placement.place(
+        None, {"project": "dev", "org": "alpha"}, VM_SIZE))
+    assert (status, data["refusal"]) == (400, "unknown-project")
+    status, data, _ = asyncio.run(microvm_launch.launch_on_host(
+        None, {"project": "dev", "org": "alpha", "session": "auto-x"},
+        {"org": "alpha", "machine_pub": "f3" * 32}, VM_SIZE))
+    assert asked == [("dev", "alpha"), ("dev", "alpha")]
