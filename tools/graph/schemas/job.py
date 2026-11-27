@@ -31,6 +31,7 @@ from tools.graph.schemas.registry import (
     field,
     home,
     keyed_per_entity,
+    publication_band,
     signer,
 )
 
@@ -76,6 +77,7 @@ def _split_definition_key(key: str) -> tuple[str, str]:
 
 
 @home("organization")
+@publication_band(max="raw")
 @keyed_per_entity(key_strategy="workspace_id:name",
                   key_references={"workspace_id": "autonomy.workspace"})
 @signer("persona")
@@ -137,6 +139,7 @@ class JobDefinitionV1(SettingSchema):
 
 
 @home("organization")
+@publication_band(max="raw")
 @keyed_per_entity(key_strategy="definition_key:started_at")
 @signer("delegate")
 class JobRunV1(SettingSchema):

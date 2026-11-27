@@ -2724,7 +2724,7 @@ def test_host_terminal_token_is_a_local_operator_token(
     import sys
     import types
     minted = []
-    fake = types.SimpleNamespace(insert_token=lambda *a: minted.append(a))
+    fake = types.SimpleNamespace(insert_token=lambda *a, **k: minted.append(a))
     monkeypatch.setitem(sys.modules, "tools.dashboard.dao",
                         types.SimpleNamespace(auth_db=fake))
     _run_host_terminal(tmp_path)
@@ -2737,7 +2737,7 @@ def test_host_terminal_without_socket_raises_before_minting(
     import sys
     import types
     minted = []
-    fake = types.SimpleNamespace(insert_token=lambda *a: minted.append(a))
+    fake = types.SimpleNamespace(insert_token=lambda *a, **k: minted.append(a))
     monkeypatch.setitem(sys.modules, "tools.dashboard.dao",
                         types.SimpleNamespace(auth_db=fake))
     containerized_node.unlink()
