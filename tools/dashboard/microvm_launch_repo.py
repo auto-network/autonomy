@@ -149,9 +149,10 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
             # targets the branch Home's sync-base sends (auto-ojwpp ruling b);
             # the ref is the managed clone's default branch, read, not fetched.
             branch = _repo_default_branch(managed_clone_path(repo.url))
-            entry["path"] = f"{TAR_DIR}/{name}.bundle"
-            if branch:
-                entry["ref"] = f"refs/heads/{branch}"
+            if not branch:
+                raise RepoBundleError(f"{name}: Home has no managed clone with a default "
+                                      f"branch to sync the VM's clone onto")
+            entry.update(path=f"{TAR_DIR}/{name}.bundle", ref=f"refs/heads/{branch}")
             logger.info("microvm launch %s: %s cloned from the host's mirror %s at its "
                         "HEAD; no bundle", session, name, entry["mirror"])
         else:
