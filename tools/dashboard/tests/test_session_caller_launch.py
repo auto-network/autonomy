@@ -597,3 +597,13 @@ def test_placement_reads_the_launchs_workspace_in_its_own_organization(monkeypat
         None, {"project": "dev", "org": "alpha", "session": "auto-x"},
         {"org": "alpha", "machine_pub": "f3" * 32}, VM_SIZE))
     assert asked == [("dev", "alpha"), ("dev", "alpha")]
+
+
+def test_a_session_does_not_choose_its_microvm_childs_host(env, placed):
+    """Home's ruling on auto-ugz4x: a container child cannot choose where it
+    runs beyond the caller's own rules, and neither can a microVM child; a
+    host in the body never reaches placement."""
+    _parent(selection=VAULT)
+    status, _ = _post(env, {"project": "dev", "backend": "microvm", "size": VM_SIZE,
+                            "host": "f3" * 32})
+    assert status == 202 and placed[0]["host"] is None

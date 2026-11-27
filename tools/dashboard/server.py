@@ -12287,8 +12287,7 @@ async def _session_caller_microvm(request, body: dict, parent: dict, launch: dic
     if primer_text is not None:
         vm_launch["primer_text"] = primer_text
     status, payload = await microvm_placement.place(
-        request, vm_launch, {"vcpu": size["vcpu"], "mem_mib": size["mem_mib"]},
-        host=body.get("host"))
+        request, vm_launch, {"vcpu": size["vcpu"], "mem_mib": size["mem_mib"]})
     return JSONResponse(payload, status_code=status)
 
 
