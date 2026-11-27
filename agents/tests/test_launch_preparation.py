@@ -500,14 +500,14 @@ def test_a_repository_cloned_from_the_hosts_mirror_is_synced_before_the_harness(
                "session_branch": "session/auto-1106-sync", "base_commit": "c" * 40}
     argv = launch_bundle.launch_json(prep, session_type="container", name="auto-1106-sync",
                                      repos=[mirrored, bundled])["harness"]["argv"]
-    assert argv[:4] == ["sh", "-c", '(cd /workspace/repo && graph worktree sync) && exec "$@"',
+    assert argv[:4] == ["sh", "-c", '(cd /workspace/repo && graph worktree sync); exec "$@"',
                         "worktree-sync"]
     assert argv[4:] == launch_bundle.launch_json(
         prep, session_type="container", name="auto-1106-sync", repos=[bundled])["harness"]["argv"]
-    # Run as the guest runs it: the sync, then the harness.
+    # Run as the guest runs it: a refused sync still starts the harness.
     fake = tmp / "bin"
     fake.mkdir()
-    (fake / "graph").write_text("#!/bin/sh\necho \"sync in $(pwd)\"\n")
+    (fake / "graph").write_text("#!/bin/sh\necho \"sync in $(pwd)\"; exit 1\n")
     (fake / "graph").chmod(0o755)
     mount = tmp / "workspace-repo"
     mount.mkdir()

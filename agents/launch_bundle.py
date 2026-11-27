@@ -132,15 +132,16 @@ def startup_sync_prefix(repos) -> list[str]:
     repository cloned from the host's copy of its mirror (``mirror``), as
     the session, before the harness starts (auto-ojwpp; the operator,
     2026-11-27: "doing the equivalent of a work tree sync at startup").
-    Empty when no repository is cloned so."""
+    The sync's own refusal (a repository it does not sync) leaves the
+    harness to start as it would. Empty when no repository is cloned so."""
     import shlex
 
     mounts = [r["mount"] for r in repos or []
               if isinstance(r, dict) and r.get("mirror") and r.get("session_branch")]
     if not mounts:
         return []
-    sync = " && ".join(f"(cd {shlex.quote(m)} && graph worktree sync)" for m in mounts)
-    return ["sh", "-c", f'{sync} && exec "$@"', "worktree-sync"]
+    sync = "; ".join(f"(cd {shlex.quote(m)} && graph worktree sync)" for m in mounts)
+    return ["sh", "-c", f'{sync}; exec "$@"', "worktree-sync"]
 
 
 def launch_json(prep, *, session_type: str, name: str, graph_tags=None,
