@@ -337,3 +337,22 @@ def test_the_mirror_shares_are_the_workspaces_git_mirror_mounts(monkeypatch):
     monkeypatch.setattr(workspace_settings, "load_mounts", lambda project, org=None: rows)
     assert microvm_launch_repo.mirror_shares("ws", "autonomy") == {
         "autonomy": (FID, "/shared/m")}
+
+
+def test_a_github_repository_carries_its_url_as_the_guests_origin(workspace, clone, mirror,
+                                                                monkeypatch):
+    """auto-8yrrt (e): a GitHub repository's entry names its URL as the
+    guest clone's origin, from a bundle or from the host's mirror; a local
+    repository's does not."""
+    from agents import workspace_settings
+
+    url = "git@github-autonomy:auto-network/autonomy.git"
+    [bundled] = _tar_with({})[0]["repos"]
+    [mirrored] = _tar_with({FID: {"generation": 4, "manifest_sha256": MANIFEST}})[0]["repos"]
+    assert "path" in bundled and "mirror" in mirrored
+    assert bundled["origin_url"] == mirrored["origin_url"] == url
+    local = SimpleNamespace(repos=(SimpleNamespace(url=str(clone), mount="/workspace/repo",
+                                                   writable=True),), graph_project="autonomy")
+    monkeypatch.setattr(workspace_settings, "get_workspace", lambda wid, org=None: local)
+    [entry] = _tar_with({})[0]["repos"]
+    assert "origin_url" not in entry

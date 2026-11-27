@@ -80,6 +80,18 @@ def bundle_repo(clone: Path, tar: tarfile.TarFile, arcname: str) -> dict:
     return entry
 
 
+def _github_url(url: str) -> bool:
+    """Whether *url* is a GitHub repository's (wm.github_host), not a local path."""
+    from agents.workspace_manager import WorkspaceError, _is_local_url, github_host, parse_repo_url
+
+    if _is_local_url(url):
+        return False
+    try:
+        return bool(github_host(parse_repo_url(url)[0]))
+    except WorkspaceError:
+        return False
+
+
 def mirror_shares(project: str, org: str | None) -> dict[str, tuple[str, str]]:
     """``{repo name: (folder id, container path)}`` of workspace *project*'s
     git_mirror mounts (autonomy.workspace.mount#4, auto-7hn16)."""
@@ -160,6 +172,11 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
             entry = bundle_repo(clone, tar, f"{TAR_DIR}/{name}.bundle")
         entry.update(mount=repo.mount, writable=bool(repo.writable),
                      session_branch=f"session/{session}" if repo.writable else None)
+        if _github_url(repo.url):
+            # The guest's origin is the repository's GitHub URL, as a
+            # container clone's is, so the session's redirect env refuses a
+            # plain git fetch naming fetch-origin there too (auto-8yrrt (e)).
+            entry["origin_url"] = repo.url
         if repo.writable:
             entry["git"] = session_commit_setup(
                 repo_slug=commit_repo_slug(repo.url), repo_name=name,

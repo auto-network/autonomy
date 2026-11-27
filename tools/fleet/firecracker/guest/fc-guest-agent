@@ -710,6 +710,13 @@ class Agent:
                  ("checkout", git + ["-C", mount, "checkout", "-q"]
                   + (["-b", branch, commit or "HEAD"] if branch
                      else ["--detach", commit or "HEAD"]))]
+        if isinstance(repo.get("origin_url"), str):
+            # origin is the repository's GitHub URL, as a container clone's
+            # is (auto-8yrrt (e)): the session's redirect env then refuses a
+            # plain git fetch naming fetch-origin. Its tracking refs stay the
+            # bundle's (or mirror's) until fetch-origin replaces them.
+            steps.append(("remote", git + ["-C", mount, "remote", "set-url", "origin",
+                                           repo["origin_url"]]))
         for step, argv in steps:
             p = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL)
             if p.returncode != 0:

@@ -959,7 +959,8 @@ def clone(tmp_path):
     return repo
 
 
-def _launch_with_repo(clone, mount, *, writable=True, owner=None, sha_wrong=False):
+def _launch_with_repo(clone, mount, *, writable=True, owner=None, sha_wrong=False,
+                      origin_url=None):
     """A launch bundle as Home builds one: launch.json naming the repo, and
     the git bundle Home's own microvm_launch_repo.bundle_repo writes."""
     from tools.dashboard import microvm_launch_repo
@@ -971,6 +972,8 @@ def _launch_with_repo(clone, mount, *, writable=True, owner=None, sha_wrong=Fals
                      session_branch="session/auto-vm-1" if writable else None)
         if sha_wrong:
             entry["sha256"] = "0" * 64
+        if origin_url:
+            entry["origin_url"] = origin_url
         doc = json.dumps({"v": 1, "repos": [entry]}).encode()
         info = tarfile.TarInfo(".autonomy/launch.json")
         info.size, info.mode = len(doc), 0o644
@@ -1079,6 +1082,30 @@ def _launch_with_mirror(clone, mirror, mount, *, writable, base_commit=True):
         tar.addfile(info, io.BytesIO(doc))
         assert [m.name for m in tar.getmembers()] == [".autonomy/launch.json"]
     return buf.getvalue(), entry
+
+
+def test_the_clones_origin_is_its_github_url_and_a_plain_fetch_is_refused_as_in_a_container(
+        guest, clone):
+    """auto-8yrrt (e): launch.json's origin_url becomes the clone's origin,
+    as a container clone's is; its tracking refs stay the bundle's. With the
+    session's redirect env (session_launcher.github_redirect_env) and the
+    GitHub capability's helper on PATH, a plain git fetch origin is refused
+    naming fetch-origin, the container's own message."""
+    from agents.session_launcher import github_redirect_env
+
+    url = "git@github.com:auto-network/autonomy.git"
+    mount = guest.worktree / "docs"
+    tar, entry = _launch_with_repo(clone, mount, writable=False, origin_url=url)
+    assert _apply(guest, tar)["ok"]
+    assert _git(mount, "config", "remote.origin.url") == url
+    assert _git(mount, "rev-parse", "refs/remotes/origin/master") == entry["base_commit"]
+    helper = REPO / "agents" / "capabilities" / "github" / "bin"
+    env = {**os.environ, **github_redirect_env(["auto-network/autonomy"]),
+           "PATH": f"{helper}:{os.environ['PATH']}"}
+    done = subprocess.run(["git", "-c", f"safe.directory={mount}", "-C", str(mount), "fetch", "origin"],
+                          env=env, capture_output=True, text=True)
+    assert done.returncode != 0
+    assert "fetch-origin" in done.stderr and "holds no GitHub credential" in done.stderr
 
 
 def test_a_repository_is_cloned_from_the_hosts_mirror_when_no_bundle_is_shipped(guest, clone):
