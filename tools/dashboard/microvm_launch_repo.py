@@ -127,7 +127,8 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
     auto-ojwpp). Otherwise the managed clone is refreshed and its bundle
     ships, as before (D5)."""
     from agents.workspace_manager import (
-        _worktree_basename, commit_repo_slug, ensure_managed_clone, session_commit_setup,
+        _repo_default_branch, _worktree_basename, commit_repo_slug, ensure_managed_clone,
+        managed_clone_path, session_commit_setup,
     )
     from agents.workspace_settings import get_workspace
 
@@ -142,7 +143,15 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
                              host_folders) if share else None
         if entry is not None:
             # The host holds a version of the mirror: no bundle, and no
-            # fetch from the origin (auto-ge2s4, auto-ojwpp).
+            # fetch from the origin (auto-ge2s4, auto-ojwpp). The entry still
+            # carries a bundle entry's path and ref, so the host's worktree
+            # routes find it (repo_name, git_refs) and the startup sync
+            # targets the branch Home's sync-base sends (auto-ojwpp ruling b);
+            # the ref is the managed clone's default branch, read, not fetched.
+            branch = _repo_default_branch(managed_clone_path(repo.url))
+            entry["path"] = f"{TAR_DIR}/{name}.bundle"
+            if branch:
+                entry["ref"] = f"refs/heads/{branch}"
             logger.info("microvm launch %s: %s cloned from the host's mirror %s at its "
                         "HEAD; no bundle", session, name, entry["mirror"])
         else:
@@ -156,7 +165,7 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
                 org=getattr(workspace, "graph_project", None),
                 workspace_id=getattr(workspace, "workspace_id", None)
                 or getattr(workspace, "id", None))
-        if "path" in entry:
+        if "size" in entry:
             logger.info("microvm launch %s: %s bundled at %s (%d bytes)",
                         session, name, entry["base_commit"][:12], entry["size"])
         repos.append(entry)

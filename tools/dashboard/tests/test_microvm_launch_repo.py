@@ -61,6 +61,7 @@ def workspace(monkeypatch, clone):
     fetched = []
     monkeypatch.setattr(workspace_manager, "ensure_managed_clone",
                         lambda url, org=None, **kw: fetched.append((url, org)) or clone)
+    monkeypatch.setattr(workspace_manager, "managed_clone_path", lambda url, **kw: clone)
     return SimpleNamespace(asked=asked, fetched=fetched)
 
 
@@ -273,11 +274,29 @@ def test_any_version_the_host_holds_is_cloned_from_with_no_bundle(workspace, clo
     manifest, names = _tar_with({FID: held})
     [repo] = manifest["repos"]
     assert repo["mirror"] == "/shared/autonomy-mirror/autonomy.git"
-    assert "base_commit" not in repo and "ref" not in repo
+    assert "base_commit" not in repo and "sha256" not in repo and "size" not in repo
+    # A bundle entry's path and ref (ruling b): the host's worktree routes
+    # name the repository by the path's stem and sync onto origin/<ref>.
+    assert (repo["path"], repo["ref"]) == ("repos/autonomy.bundle", "refs/heads/master")
     assert (repo["mount"], repo["writable"], repo["session_branch"]) == (
         "/workspace/repo", True, "session/auto-vm-1")
-    assert "git" in repo and "path" not in repo
+    assert "git" in repo
     assert not any(n.startswith("repos/") for n in names)          # no bundle shipped
+
+
+def test_with_no_managed_clone_on_home_a_mirror_entry_names_no_ref(workspace, mirror,
+                                                                  monkeypatch, tmp_path):
+    """No clone to read the default branch from (none fetched, none
+    fetched now): the launch still clones from the mirror; the entry names
+    no ref."""
+    from agents import workspace_manager
+
+    monkeypatch.setattr(workspace_manager, "managed_clone_path",
+                        lambda url, **kw: tmp_path / "absent")
+    manifest, names = _tar_with({FID: {"generation": 3, "manifest_sha256": "e" * 64}})
+    [repo] = manifest["repos"]
+    assert repo["mirror"] and repo["path"] == "repos/autonomy.bundle" and "ref" not in repo
+    assert workspace.fetched == [] and not any(n.startswith("repos/") for n in names)
 
 
 @pytest.mark.parametrize("host_folders", [
