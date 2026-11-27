@@ -197,3 +197,85 @@ def test_another_sessions_sync_base_is_refused_and_fetches_nothing(kinds, route,
     resp = route("app")
     assert resp.status_code == 403, resp.text
     assert tokens == [] and _g(clone, "rev-parse", "refs/heads/master") == before
+
+
+def test_a_vm_sessions_fetch_origin_brings_in_the_base_branch_from_github(
+        kinds, route, test_client, monkeypatch, tmp_path):
+    """auto-8yrrt: fetch-origin for a microVM session (the route's runtime
+    forward) refreshes the managed clone from GitHub with the session's
+    organization's token, as for a container, then sends the guest the base
+    branch's commits its clone lacks through its host's sync-base."""
+    import json
+
+    from tools.dashboard import microvm_worktrees, tmux_route
+
+    out, _worktrees, tokens = kinds
+    clone, _worktree, advance = out["app"]
+    guest_base = _g(clone, "rev-parse", "refs/heads/master")
+    head = advance()
+    sent = []
+
+    async def host_call(session, host, method, path, *, body=None, headers=None):
+        if path.endswith("/status"):
+            return 200, json.dumps({"base_head": guest_base}).encode()
+        sent.append((method, path, body))
+        return 200, b"{}"
+
+    monkeypatch.setattr(tmux_route, "runtime_host", lambda session: "b4" * 32)
+    monkeypatch.setattr(microvm_worktrees, "_host_call", host_call)
+    monkeypatch.setattr(microvm_worktrees, "_clone_for", lambda session, name: clone)
+    resp = test_client.post(f"/api/worktrees/{SESSION}/app/fetch-origin")
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"fetched": True, "repo": "app",
+                           "remote": "git@github.com:acme/app.git", "branches": 1}
+    assert tokens == [("acme", "acme-org")]
+    assert _g(clone, "rev-parse", "refs/heads/master") == head
+    [(method, path, bundle)] = sent
+    assert (method, path) == ("POST", f"/api/worktrees/{SESSION}/app/sync-base")
+    (tmp_path / "base.bundle").write_bytes(bundle)
+    assert _g(clone, "bundle", "list-heads", str(tmp_path / "base.bundle")).split()[0] == head
+
+
+def test_the_fetch_origin_command_names_the_clones_repo_and_sends_no_token_in_a_vm(tmp_path):
+    """auto-8yrrt: in a VM clone the origin is the launch bundle, so the
+    command takes the repository's name from the clone's
+    autonomy.worktree.repo (its commit setup writes it); with no session
+    token it sends no Authorization header (the relay names the session)."""
+    import http.server
+    import json
+    import os
+    import sys
+    import threading
+
+    seen = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen["path"], seen["auth"] = self.path, self.headers.get("Authorization")
+            body = json.dumps({"fetched": True, "remote": "git@github.com:acme/app.git",
+                               "branches": 1}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    repo = tmp_path / "clone"
+    repo.mkdir()
+    _g(repo, "init", "-q")
+    _g(repo, "remote", "add", "origin", "/workspace/.autonomy-bundle/repos/app.bundle")
+    _g(repo, "config", "autonomy.worktree.repo", "app")
+    env = {k: v for k, v in os.environ.items() if k != "CROSSTALK_TOKEN"}
+    env.update(AUTONOMY_SESSION=SESSION, GRAPH_API=f"http://127.0.0.1:{server.server_port}")
+    env.pop("AUTONOMY_DASHBOARD", None)
+    tool = Path(__file__).resolve().parents[3] / "agents/capabilities/github/bin/fetch-origin"
+    done = subprocess.run([sys.executable, str(tool)], cwd=repo, env=env, capture_output=True,
+                          text=True, timeout=30)
+    server.shutdown()
+    assert done.returncode == 0, done.stderr
+    assert seen == {"path": f"/api/worktrees/{SESSION}/app/fetch-origin", "auth": None}

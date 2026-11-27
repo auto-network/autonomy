@@ -570,9 +570,9 @@ def render_host_terminal_primer() -> str:
     return render_workspace_primer(host_terminal_workspace(), host_terminal=True)
 
 
-#: The capability contract whose fetch-origin a VM session lacks: gh and
-#: push-signed serve a VM session through its host (auto-elc3o), fetch-origin
-#: does not yet.
+#: The capability contract whose fetch-origin serves a VM session only in part:
+#: gh and push-signed serve it through its host (auto-elc3o); fetch-origin
+#: brings in the base branch's new commits (auto-8yrrt), not other branches.
 VM_FETCH_ORIGIN_CONTRACTS = ("source_control",)
 
 
@@ -589,7 +589,9 @@ def _vm_unavailable(capability_blocks: list[dict], org_mounts: list) -> tuple[li
     for block in capability_blocks:
         if block["contract"] in VM_FETCH_ORIGIN_CONTRACTS:
             kept.append(block)
-            missing.append({"what": f"`fetch-origin` ({block['implementation']})",
+            missing.append({"what": f"`fetch-origin` ({block['implementation']}) in full: in a VM "
+                                    "it brings in the base branch's new commits from GitHub, "
+                                    "not other branches",
                             "milestone": None})
         elif block["implementation"] in host_installed:
             missing.append({"what": f"{block['implementation']} — its host-installed "

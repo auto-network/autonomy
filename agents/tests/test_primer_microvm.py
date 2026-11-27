@@ -44,7 +44,8 @@ def test_a_microvm_primer_lists_what_is_not_available_instead_of_describing_it(c
     assert "## Not available in a VM session yet" in out
     section = out.split("## Not available in a VM session yet", 1)[1].split("\n## ", 1)[0]
     for line in ("Organization shared folders (`/opt/widgets-data`) (milestone 4)",
-                 "`fetch-origin` (autonomy/github)",
+                 "`fetch-origin` (autonomy/github) in full: in a VM it brings in the base "
+                 "branch's new commits from GitHub, not other branches",
                  "autonomy/mermaid — its host-installed runtime is not in a VM session"):
         assert line in section, line
     # The replaced sections are gone.
