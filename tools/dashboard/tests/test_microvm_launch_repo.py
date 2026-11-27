@@ -262,12 +262,18 @@ def _tar_with(host_folders):
     return manifest, names
 
 
-def test_a_mirror_the_host_holds_is_cloned_from_with_no_bundle(workspace, clone, mirror):
-    manifest, names = _tar_with({FID: {"generation": 4, "manifest_sha256": MANIFEST}})
+@pytest.mark.parametrize("held", [
+    {"generation": 4, "manifest_sha256": MANIFEST},                # the version Home has
+    {"generation": 3, "manifest_sha256": "e" * 64},                # an older one: still no bundle
+])
+def test_any_version_the_host_holds_is_cloned_from_with_no_bundle(workspace, clone, mirror, held):
+    """auto-ojwpp: whatever version the host's copy is, the guest clones from
+    it and checks out its HEAD (no base_commit); the startup sync brings it
+    up to Home's base."""
+    manifest, names = _tar_with({FID: held})
     [repo] = manifest["repos"]
     assert repo["mirror"] == "/shared/autonomy-mirror/autonomy.git"
-    assert repo["ref"] == "refs/heads/master"
-    assert repo["base_commit"] == _git(mirror, "rev-parse", "refs/heads/master")
+    assert "base_commit" not in repo and "ref" not in repo
     assert (repo["mount"], repo["writable"], repo["session_branch"]) == (
         "/workspace/repo", True, "session/auto-vm-1")
     assert "git" in repo and "path" not in repo
@@ -277,7 +283,6 @@ def test_a_mirror_the_host_holds_is_cloned_from_with_no_bundle(workspace, clone,
 @pytest.mark.parametrize("host_folders", [
     None,                                                          # no host status
     {},                                                            # the host holds no version
-    {FID: {"generation": 3, "manifest_sha256": "e" * 64}},         # another version than ours
 ])
 def test_otherwise_the_bundle_ships_as_today(workspace, clone, mirror, host_folders):
     manifest, names = _tar_with(host_folders)

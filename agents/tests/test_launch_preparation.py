@@ -479,3 +479,48 @@ def test_a_command_override_replaces_only_the_harness_command(pinned, captured_r
     harness = golden[-4:]
     assert harness[:3] == ["claude", "--dangerously-skip-permissions", "--model"]
     assert got == golden[:-4] + argv
+
+
+def test_a_repository_cloned_from_the_hosts_mirror_is_synced_before_the_harness(pinned):
+    """auto-ojwpp: a writable repository the guest clones from the host's
+    copy of its mirror (any version) runs `graph worktree sync` in its mount,
+    as the session, before the harness execs; a bundled one does not."""
+    import subprocess
+
+    from agents import launch_bundle
+
+    tmp, primer, startup = pinned
+    prep = session_launcher.prepare_launch(
+        session_type="container", name="auto-1106-sync", prompt=None, detach=True,
+        image="autonomy/autonomy-developer", metadata={"org": "autonomy"},
+        output_dir=str(tmp / "vm-sync"), global_claude_md=primer, harness="claude")
+    mirrored = {"mirror": "/shared/m/repo.git", "mount": "/workspace/repo", "writable": True,
+                "session_branch": "session/auto-1106-sync"}
+    bundled = {"path": "repos/other.bundle", "mount": "/workspace/other", "writable": True,
+               "session_branch": "session/auto-1106-sync", "base_commit": "c" * 40}
+    argv = launch_bundle.launch_json(prep, session_type="container", name="auto-1106-sync",
+                                     repos=[mirrored, bundled])["harness"]["argv"]
+    assert argv[:4] == ["sh", "-c", '(cd /workspace/repo && graph worktree sync); exec "$@"',
+                        "worktree-sync"]
+    assert argv[4:] == launch_bundle.launch_json(
+        prep, session_type="container", name="auto-1106-sync", repos=[bundled])["harness"]["argv"]
+    # Run as the guest runs it: a refused sync still starts the harness.
+    fake = tmp / "bin"
+    fake.mkdir()
+    (fake / "graph").write_text("#!/bin/sh\necho \"sync in $(pwd)\"; exit 1\n")
+    (fake / "graph").chmod(0o755)
+    mount = tmp / "workspace-repo"
+    mount.mkdir()
+    script = argv[2].replace("/workspace/repo", str(mount))
+    out = subprocess.run(["sh", "-c", script, "worktree-sync", "echo", "harness started"],
+                         capture_output=True, text=True,
+                         env={"PATH": f"{fake}:/usr/bin:/bin"}).stdout
+    assert out.splitlines() == [f"sync in {mount}", "harness started"]
+
+
+def test_no_repository_from_a_mirror_means_no_startup_sync():
+    from agents import launch_bundle
+
+    assert launch_bundle.startup_sync_prefix(None) == []
+    assert launch_bundle.startup_sync_prefix([{"mirror": "/m.git", "mount": "/r",
+                                               "session_branch": None}]) == []   # read-only

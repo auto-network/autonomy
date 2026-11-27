@@ -1062,13 +1062,15 @@ def test_a_repository_bundle_that_is_not_the_one_named_or_mounted_outside_is_ref
     assert not (tmp_path / "elsewhere").exists()
 
 
-def _launch_with_mirror(clone, mirror, mount, *, writable):
+def _launch_with_mirror(clone, mirror, mount, *, writable, base_commit=True):
     """launch.json naming the repo by the host's copy of its bare mirror
-    (auto-ge2s4): no git bundle in the tar at all."""
+    (auto-ge2s4): no git bundle in the tar at all. Without *base_commit*,
+    the entry names none (auto-ojwpp: the mirror's HEAD)."""
     _git(clone.parent, "clone", "-q", "--bare", str(clone), str(mirror))
-    entry = {"mirror": str(mirror), "ref": "refs/heads/master",
-             "base_commit": _git(clone, "rev-parse", "master"), "mount": str(mount),
-             "writable": writable, "session_branch": "session/auto-vm-1" if writable else None}
+    entry = {"mirror": str(mirror), "mount": str(mount), "writable": writable,
+             "session_branch": "session/auto-vm-1" if writable else None}
+    if base_commit:
+        entry.update(ref="refs/heads/master", base_commit=_git(clone, "rev-parse", "master"))
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         doc = json.dumps({"v": 1, "repos": [entry]}).encode()
@@ -1095,6 +1097,23 @@ def test_a_repository_is_cloned_from_the_hosts_mirror_when_no_bundle_is_shipped(
     assert _git(mount, "config", "remote.origin.url") == str(mirror)
     assert _git(mount, "rev-parse", "refs/remotes/origin/master") == entry["base_commit"]
     assert (mount / "file.txt").read_text() == "v2\n"
+
+
+def test_a_mirror_entry_without_a_base_commit_checks_out_the_mirrors_head(guest, clone):
+    """auto-ojwpp: the host's copy may be any version; with no base_commit
+    the clone checks out the mirror's HEAD (the startup sync then brings it
+    up to Home's base)."""
+    mirror = guest.root / "workspace" / "mirrors" / "autonomy.git"
+    mirror.parent.mkdir(parents=True)
+    mount = guest.worktree / "docs"
+    tar, entry = _launch_with_mirror(clone, mirror, mount, writable=False, base_commit=False)
+    assert "base_commit" not in entry
+    r = _apply(guest, tar)
+    assert r["ok"], r
+    head = _git(mirror, "rev-parse", "HEAD")
+    assert _git(mount, "rev-parse", "HEAD") == head == _git(clone, "rev-parse", "master")
+    assert _git(mount, "config", "remote.origin.url") == str(mirror)
+    assert _git(mount, "rev-parse", "refs/remotes/origin/master") == head
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="a writable checkout is bound from the session disk: root")

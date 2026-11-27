@@ -669,8 +669,12 @@ class Agent:
         rel, mount = repo.get("path"), repo.get("mount")
         mirror = repo.get("mirror")
         commit, branch = repo.get("base_commit"), repo.get("session_branch")
-        if not (isinstance(rel, str) or isinstance(mirror, str)) or not isinstance(commit, str) \
-                or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        # A mirror's entry may name no base_commit: the clone then checks
+        # out the mirror's HEAD, whatever version the host's copy is
+        # (auto-ojwpp).
+        if not (isinstance(rel, str) or isinstance(mirror, str)) \
+                or not (commit is None and isinstance(mirror, str)
+                        or isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit)):
             raise Refusal("bundle-invalid",
                           "a repos entry needs path (or mirror) and a base_commit")
         if branch is not None and (not isinstance(branch, str)
@@ -704,7 +708,8 @@ class Agent:
         git = ["git", "-c", f"safe.directory={mount}"]
         steps = [("clone", git + ["clone", "-q", "--no-checkout", source, mount]),
                  ("checkout", git + ["-C", mount, "checkout", "-q"]
-                  + (["-b", branch, commit] if branch else ["--detach", commit]))]
+                  + (["-b", branch, commit or "HEAD"] if branch
+                     else ["--detach", commit or "HEAD"]))]
         for step, argv in steps:
             p = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL)
             if p.returncode != 0:
@@ -716,7 +721,7 @@ class Agent:
         os.lchown(mount, uid, gid)
         if setup is not None:
             apply_commit_setup(mount, setup, uid, gid)
-        return {"mount": mount, "cloned": True, "head": branch or commit}
+        return {"mount": mount, "cloned": True, "head": branch or commit or "HEAD"}
 
     def _keep_on_session_disk(self, mount, uid, gid):
         """Every writable checkout lives on the session disk (auto-9wc9v,

@@ -127,6 +127,23 @@ def launch_env(prep, *, session_type: str, name: str, graph_tags=None) -> dict[s
     return env
 
 
+def startup_sync_prefix(repos) -> list[str]:
+    """argv before the harness: ``graph worktree sync`` in each writable
+    repository cloned from the host's copy of its mirror (``mirror``), as
+    the session, before the harness starts (auto-ojwpp; the operator,
+    2026-11-27: "doing the equivalent of a work tree sync at startup").
+    The sync's own refusal (a repository it does not sync) leaves the
+    harness to start as it would. Empty when no repository is cloned so."""
+    import shlex
+
+    mounts = [r["mount"] for r in repos or []
+              if isinstance(r, dict) and r.get("mirror") and r.get("session_branch")]
+    if not mounts:
+        return []
+    sync = "; ".join(f"(cd {shlex.quote(m)} && graph worktree sync)" for m in mounts)
+    return ["sh", "-c", f'{sync}; exec "$@"', "worktree-sync"]
+
+
 def launch_json(prep, *, session_type: str, name: str, graph_tags=None,
                 repos=None) -> dict:
     """``/.autonomy/launch.json``: ``{v, harness: {name, argv, env}, setup:
@@ -144,6 +161,7 @@ def launch_json(prep, *, session_type: str, name: str, graph_tags=None,
     awaited = [*prep.signins, *(prep.from_dashboard or {}).get("signins", ()),
                *(f"{ENV_FILE_PREFIX}{k}" for k in prep.credential_env)]
     argv = [*signin_argv_prefix(awaited, prep.vault_dests), *prep.command]
+    argv = [*startup_sync_prefix(repos), *argv]
     setup = ({"argv": ["/startup.sh"], "env": env} if prep.startup_script is not None
              else {"argv": [], "env": env})
     # The harness's name: the guest follows that harness's transcript
