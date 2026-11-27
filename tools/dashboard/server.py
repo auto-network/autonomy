@@ -10786,9 +10786,8 @@ async def api_jobs_note(request):
     except Exception:
         body = None
     note = body.get("note") if isinstance(body, dict) else None
-    if not isinstance(note, str) or not note.strip() or len(note) > 2000:
-        return JSONResponse({"error": "the body is {note: '<at most 2000 characters>'}"},
-                            status_code=400)
+    if not isinstance(note, str) or not note.strip():
+        return JSONResponse({"error": "the body is {note: '<text>'}"}, status_code=400)
     if not await asyncio.to_thread(jobs.append_note, holder, note, principal.org):
         return JSONResponse({"error": f"no run for {holder}"}, status_code=404)
     return JSONResponse({"ok": True})

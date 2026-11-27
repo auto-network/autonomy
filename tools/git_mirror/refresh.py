@@ -158,24 +158,8 @@ class Dashboard:
                                                        "wait_seconds": 60})[1]
         return body
 
-    def release(self, folder: str, discard: bool) -> None:
-        folder_cmd._post(folder, "lease", {"action": "release",
-                                           "discard_uncommitted": bool(discard)})
-
     def note(self, text: str) -> None:
         folder_cmd._request("/api/jobs/note", {"note": text})
-
-
-def _give_up(dash, folder: str, failure: BaseException | None) -> None:
-    """Discard what the job left uncommitted and give up the lease (the
-    release verb with discard_uncommitted), so the next mirror and the next
-    run can take it. A release that fails fails the refresh."""
-    try:
-        dash.release(folder, discard=True)
-    except folder_cmd.FolderCommandError as exc:
-        if failure is None:
-            raise RuntimeError(f"{folder}: the lease was not released: {exc}") from None
-        raise RuntimeError(f"{failure}; and the lease was not released: {exc}") from failure
 
 
 def refresh(folder: str, repo: str, url: str, dash, clock=time.monotonic) -> str:
@@ -183,26 +167,17 @@ def refresh(folder: str, repo: str, url: str, dash, clock=time.monotonic) -> str
     started = clock()
     dash.fetch_origin(repo)
     lease = dash.acquire(folder)
-    try:
-        if lease.get("state") != "held" or not lease.get("working_path"):
-            raise RuntimeError(f"{folder}: no lease ({lease.get('state')}: {lease.get('reason')})")
-        clone = managed_clone(url)
-        source, base = base_ref(clone)
-        fetch_started = clock()
-        fetch_into_mirror(Path(lease["working_path"]) / f"{repo}.git", clone, base, source)
-        fetched = clock()
-        committed = dash.commit(folder)
-        done = clock()
-        if committed.get("state") not in ("committed", "no_changes"):
-            raise RuntimeError(f"{folder}: commit {committed.get('state')}: "
-                               f"{committed.get('reason')}")
-    except BaseException as exc:
-        _give_up(dash, folder, exc)
-        raise
-    if committed.get("state") != "committed":
-        # An unchanged mirror: prepare keeps the lease (a committed version
-        # released it with the commit).
-        _give_up(dash, folder, None)
+    if lease.get("state") != "held" or not lease.get("working_path"):
+        raise RuntimeError(f"{folder}: no lease ({lease.get('state')}: {lease.get('reason')})")
+    clone = managed_clone(url)
+    source, base = base_ref(clone)
+    fetch_started = clock()
+    fetch_into_mirror(Path(lease["working_path"]) / f"{repo}.git", clone, base, source)
+    fetched = clock()
+    committed = dash.commit(folder)
+    done = clock()
+    if committed.get("state") not in ("committed", "no_changes"):
+        raise RuntimeError(f"{folder}: commit {committed.get('state')}: {committed.get('reason')}")
     note = (f"git-mirror {repo} ({base}) -> {folder}: fetch {fetched - fetch_started:.1f}s, "
             f"commit {int(committed.get('commit_bytes') or 0)} bytes in {done - fetched:.1f}s, "
             f"{committed.get('state')}"
@@ -219,20 +194,11 @@ def main(argv=None) -> int:
     session = os.environ.get("AUTONOMY_SESSION", "")
     dash = Dashboard(session)
     urls = workspace_repos(args.workspace)
-    failed = 0
     for folder, repo in mirror_mounts(args.workspace):
-        try:
-            if repo not in urls:
-                raise RuntimeError(f"{args.workspace} has no repository {repo}")
-            print(refresh(folder, repo, urls[repo], dash), flush=True)
-        except (RuntimeError, subprocess.CalledProcessError, folder_cmd.FolderCommandError) as exc:
-            failed += 1
-            print(f"git-mirror {repo} -> {folder}: failed: {exc}", file=sys.stderr, flush=True)
-            try:
-                dash.note(f"git-mirror {repo} -> {folder}: failed: {str(exc)[:300]}")
-            except folder_cmd.FolderCommandError:
-                pass
-    return 1 if failed else 0
+        if repo not in urls:
+            raise RuntimeError(f"{args.workspace} has no repository {repo}")
+        print(refresh(folder, repo, urls[repo], dash), flush=True)
+    return 0
 
 
 if __name__ == "__main__":

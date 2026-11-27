@@ -428,3 +428,52 @@ def test_the_leases_note_lands_on_the_jobs_run_row(org, tmp_path):
     shared_folder_host._job_note(ORG, holder, "pre-approved commit f-mirror 1")
     run = next(r for r in _runs() if r["holder"] == holder)
     assert run["notes"] == ["pre-approved commit f-mirror 1"]
+
+
+# ── the job's own routes, on the real run rows (auto-7hn16) ─────────────────
+
+
+def _as_job(monkeypatch, holder, org=ORG):
+    """The caller a job's minted token authenticates as: its own session."""
+    from tools.dashboard import api_auth
+
+    principal = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject=holder,
+                                      org=org)
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda request: principal)
+
+
+def test_a_jobs_note_lands_on_its_run_row(org, monkeypatch):
+    """POST /api/jobs/note: the timings refresh.py reports reach the job's
+    own run row (jobs.append_note), and a session's note is refused."""
+    import asyncio
+
+    from tools.dashboard import server
+
+    _sign_definition(org)
+    holder = _running_run()
+
+    class Request:
+        def __init__(self, body):
+            self.body = body
+
+        async def json(self):
+            return self.body
+
+    _as_job(monkeypatch, holder)
+    note = "git-mirror enterprise (main) -> f-mirror: fetch 1.2s, commit 3300000 bytes in 2.0s"
+    assert asyncio.run(server.api_jobs_note(Request({"note": note}))).status_code == 200
+    assert next(r for r in _runs() if r["holder"] == holder)["notes"] == [note]
+    _as_job(monkeypatch, "auto-1126-000000")
+    assert asyncio.run(server.api_jobs_note(Request({"note": "x"}))).status_code == 403
+
+
+def test_a_jobs_org_is_its_run_rows(org, monkeypatch):
+    """fetch-origin for a job: its organization is the one whose store holds
+    its run row (jobs.run_for_holder)."""
+    from tools.dashboard import server
+
+    _sign_definition(org)
+    holder = _running_run()
+    _as_job(monkeypatch, holder)
+    assert server._job_org(object(), holder) == ORG
+    assert server._job_org(object(), "job-widgets-ng-git-mirror-20000101T000000Z") is None
