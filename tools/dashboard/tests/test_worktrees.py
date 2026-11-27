@@ -6056,7 +6056,7 @@ def test_only_the_two_signing_bars_add_the_safe_area_insets():
 
 def test_a_vm_sessions_rows_join_the_sweep_and_survive_a_one_session_refresh(monkeypatch):
     """auto-smc8m: the Worktrees list includes microVM sessions, whose clones
-    are read through their hosts (microvm_worktrees.rows), beside the local
+    are read through their hosts (microvm_worktrees.host_rows), beside the local
     scan; a one-session refresh reads that session's again instead of
     dropping it, and only local rows get a source-control fetch."""
     from tools.dashboard import microvm_worktrees

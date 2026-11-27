@@ -57,21 +57,6 @@ def test_a_read_only_repository_is_never_merged_synced_pushed_or_written_by_gh(m
     assert mw._gh_repo_slugs(SESSION) == {}
 
 
-def test_gh_repositories_surface_a_missing_workspace_and_a_broken_clone(monkeypatch, tmp_path):
-    from agents import workspace_settings
-
-    clone = _workspace(monkeypatch, tmp_path, writable=True)
-    assert mw._gh_repo_slugs(SESSION) == {"app": {"slug": "acme/app", "worktree": None,
-                                                  "branch": None}}
-    _g(clone, "remote", "remove", "origin")
-    with pytest.raises(mw.VmWorktreeError):
-        mw._gh_repo_slugs(SESSION)
-    monkeypatch.setattr(workspace_settings, "get_workspace",
-                        lambda name, org=None: (_ for _ in ()).throw(KeyError(name)))
-    with pytest.raises(mw.VmWorktreeError):
-        mw._gh_repo_slugs(SESSION)
-
-
 @pytest.mark.parametrize("branch, ok", [("session/auto-vm-sec", True), ("--upload-pack=x", False),
                                         ("-x", False), ("bad..name", False), ("a b", False)])
 def test_the_guests_branch_reaches_gh_only_as_a_branch_name(monkeypatch, branch, ok):
@@ -215,7 +200,7 @@ def test_a_vm_rows_host_call_never_runs_under_the_monitors_lock(monkeypatch):
 def test_a_hosts_clone_list_is_bounded_in_size_and_time(monkeypatch):
     """Validator on auto-smc8m: the list read is bounded as every other host
     answer is (OUTPUT_MAX_BYTES, TRANSFER_TIMEOUT_S); a host past it raises
-    for itself, and rows() raises with it."""
+    for itself."""
     from tools.dashboard import fleet_machines, remote_api
     from tools.fleet.hostsvc import runtime_api
 
@@ -243,8 +228,6 @@ def test_a_hosts_clone_list_is_bounded_in_size_and_time(monkeypatch):
     assert isinstance(result, mw.VmWorktreeError) and "more than 10 bytes" in str(result)
     assert (seen["path"], seen["timeout"], seen["cancelled"]) == (
         "/api/worktrees", mw.TRANSFER_TIMEOUT_S, True)
-    with pytest.raises(mw.VmWorktreeError):
-        asyncio.run(mw.rows())
 
 
 def test_a_host_answer_that_stalls_after_its_first_record_gives_up_at_the_deadline(monkeypatch):

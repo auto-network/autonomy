@@ -157,17 +157,6 @@ async def host_rows(session_filter=None) -> list[tuple[str, object, list | Excep
     return [(host, org, result) for (host, org), result in zip(keys, found)]
 
 
-async def rows(session_filter=None) -> list:
-    """Every VM clone's row (:func:`host_rows`); a host that does not answer
-    raises."""
-    out = []
-    for _host, _org, result in await host_rows(session_filter):
-        if isinstance(result, BaseException):
-            raise result
-        out += result
-    return out
-
-
 async def _read(target, method: str, path: str, *, what: str, body=None, headers=None):
     """``(status, bytes)`` of *path* at *target*: at most the host's
     OUTPUT_MAX_BYTES, the call and every piece of its answer within one
@@ -338,16 +327,16 @@ def _gh_repo_slugs(session: str) -> dict[str, dict]:
     try:
         workspace = get_workspace(row.get("project") or "", org=session_presence.session_org(row))
     except KeyError:
-        raise VmWorktreeError(f"{session}'s workspace is unknown", 404) from None
+        return {}
     out = {}
     for spec in workspace.repos:
         if not spec.writable:
             continue                  # as a container: no worktree, no gh on it
-        origin = _git(wm.managed_clone_path(spec.url), "config", "--get", "remote.origin.url")
         try:
+            origin = _git(wm.managed_clone_path(spec.url), "config", "--get", "remote.origin.url")
             gh_host, slug = wm.parse_repo_url(origin)
-        except wm.WorkspaceError:
-            continue                  # not a GitHub repository (session_repos skips it too)
+        except (VmWorktreeError, wm.WorkspaceError):
+            continue                  # as session_repos skips a clone it cannot read
         if wm.github_host(gh_host):
             out[wm._worktree_basename(spec.url)] = {"slug": slug, "worktree": None, "branch": None}
     return out

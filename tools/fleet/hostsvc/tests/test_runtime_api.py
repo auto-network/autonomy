@@ -1512,7 +1512,7 @@ def test_merge_imports_the_guests_commits_as_the_session_branch_then_merges(thro
 
 @pytest.fixture
 def vm_rows(through_host, monkeypatch):
-    """The real row code (microvm_worktrees.rows) on this host's list, the
+    """The real row code (microvm_worktrees.host_rows) on this host's list, the
     merge target being the source repository's master."""
     from tools.dashboard import fleet_machines
 
@@ -1530,7 +1530,7 @@ def vm_rows(through_host, monkeypatch):
     monkeypatch.setattr(mw, "_target", lambda clone: ("master", _g(clone, "rev-parse", "master")))
 
     def one():
-        (row,) = asyncio.run(mw.rows())
+        (row,) = [r for _h, _o, rows in asyncio.run(mw.host_rows()) for r in rows]
         return row
 
     return one, mw, source, mount, lists
@@ -1611,7 +1611,7 @@ def test_the_worktrees_list_shows_a_vm_sessions_clone_from_one_host_call(through
     monkeypatch.setattr(mw, "_hosts", lambda session_filter=None: {(HOST, "autonomy"): [SESSION]})
     monkeypatch.setattr(mw, "_target", lambda clone: ("master", _g(clone, "rev-parse", "master")))
     _commit(mount)
-    (row,) = asyncio.run(mw.rows())
+    (row,) = [r for _h, _o, rows in asyncio.run(mw.host_rows()) for r in rows]
     assert lists == [(("org", HOST), "GET", "/api/worktrees")]
     assert (row.session_name, row.repo_name, row.branch, row.target_branch) == (
         SESSION, "autonomy", f"session/{SESSION}", "master")
@@ -1620,7 +1620,7 @@ def test_the_worktrees_list_shows_a_vm_sessions_clone_from_one_host_call(through
         1, True, False, False)
     (source / "file.txt").write_text("v2\n")
     _g(source, "commit", "-q", "-am", "the target moves")
-    (row,) = asyncio.run(mw.rows())
+    (row,) = [r for _h, _o, rows in asyncio.run(mw.host_rows()) for r in rows]
     assert (row.clone_stale, row.ff_eligible) == (True, False)
 
 
