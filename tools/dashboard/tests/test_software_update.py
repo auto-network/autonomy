@@ -56,7 +56,10 @@ def fleet(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(su, "_REPO_ROOT", checkout)
     # The applied-update record lives under DATA_ROOT; keep it in the test tree.
     monkeypatch.setattr(su, "_last_update_path", lambda: tmp_path / "last-update.json")
-    return {"origin": origin, "checkout": checkout, "tmp": tmp_path}
+    # The branch followed comes from the preference; the tests set it here.
+    branch = {"name": "master"}
+    monkeypatch.setattr(su, "_track_branch", lambda: branch["name"])
+    return {"origin": origin, "checkout": checkout, "tmp": tmp_path, "seed": seed, "branch": branch}
 
 
 def test_follower_fast_forwards(fleet):
@@ -161,7 +164,9 @@ def test_an_applied_update_is_recorded_with_how_it_happened(fleet):
 
 
 def test_preference_defaults_and_bounds():
-    assert prefs.resolve(None) == {"auto_check": True, "auto_install": False, "interval_minutes": 360}
+    assert prefs.resolve(None) == {
+        "auto_check": True, "auto_install": False, "interval_minutes": 360, "branch": "master",
+    }
     # Install without check is not an operator choice.
     assert prefs.resolve({"auto_check": False, "auto_install": True})["auto_install"] is False
     prefs.SoftwareUpdatePreferenceV1.validate({"auto_check": True, "auto_install": True, "interval_minutes": 30})
@@ -344,10 +349,14 @@ def test_read_preference_uses_the_stored_row(monkeypatch):
 
     def fake_read_set_key(set_id, key, *, org, peers=None):
         assert (set_id, key, org) == (prefs.SOFTWARE_UPDATE_PREFERENCE_SET_ID, "__default__", "personal")
-        return {"key": key, "payload": {"auto_check": True, "auto_install": True, "interval_minutes": 30}}
+        return {"key": key, "payload": {
+            "auto_check": True, "auto_install": True, "interval_minutes": 30, "branch": "dev",
+        }}
 
     monkeypatch.setattr(settings_ops, "read_set_key", fake_read_set_key)
-    assert prefs.read_preference() == {"auto_check": True, "auto_install": True, "interval_minutes": 30}
+    assert prefs.read_preference() == {
+        "auto_check": True, "auto_install": True, "interval_minutes": 30, "branch": "dev",
+    }
 
 
 def test_a_saved_preference_reads_back(tmp_path, monkeypatch):
@@ -362,9 +371,87 @@ def test_a_saved_preference_reads_back(tmp_path, monkeypatch):
         GraphDB.create_org_db("personal").close()
         saved = prefs.write_preference({"interval_minutes": 30})
         assert saved["interval_minutes"] == 30
-        assert prefs.read_preference() == {"auto_check": True, "auto_install": False, "interval_minutes": 30}
+        assert prefs.read_preference() == {
+            "auto_check": True, "auto_install": False, "interval_minutes": 30, "branch": "master",
+        }
         prefs.write_preference({"auto_install": True})
         assert prefs.read_preference()["auto_install"] is True
         assert prefs.read_preference()["interval_minutes"] == 30
+        prefs.write_preference({"branch": "dev"})
+        assert prefs.read_preference()["branch"] == "dev"
+        assert prefs.read_preference()["auto_install"] is True
     finally:
         GraphDB.close_all_pooled()
+
+
+# ── The branch a machine follows, and the move on dev (auto-0ibmn) ─────────
+# graph://2018893a-478 §3.2 and §3.3 step 1.
+
+def test_the_branch_field_defaults_to_master_and_must_name_a_branch():
+    assert prefs.resolve({})["branch"] == "master"
+    assert prefs.resolve({"branch": "dev"})["branch"] == "dev"
+    prefs.SoftwareUpdatePreferenceV1.validate({"branch": "dev"})
+    for bad in ("", 3, None):
+        with pytest.raises(SchemaValidationError):
+            prefs.SoftwareUpdatePreferenceV1.validate({"branch": bad})
+
+
+def test_track_branch_reads_the_preference(monkeypatch):
+    monkeypatch.setattr(prefs, "read_preference", lambda: prefs.resolve({"branch": "dev"}))
+    assert su._track_branch() == "dev"
+
+
+def _publish_dev(fleet, *, base: str, name: str) -> str:
+    """Point origin's ``dev`` at a new commit on top of *base* (force)."""
+    seed = fleet["seed"]
+    _git(seed, "checkout", "-q", "-B", "dev", base)
+    _commit(seed, name, name)
+    _git(seed, "push", "-q", "-f", str(fleet["origin"]), "dev")
+    return _git(seed, "rev-parse", "HEAD").strip()
+
+
+def test_a_machine_follows_the_branch_its_preference_names(fleet):
+    tip = _publish_dev(fleet, base="master", name="d1.txt")
+    fleet["branch"]["name"] = "dev"
+
+    status = su.update_status(fetch=True)
+    assert status["track_branch"] == "dev" and status["origin_ref"] == "origin/dev"
+    assert status["behind"] == 1 and status["can_update"] is True
+
+    result = su.perform_update()
+    assert result["updated"] is True
+    assert _git(fleet["checkout"], "rev-parse", "HEAD").strip() == tip
+    assert su.perform_update()["updated"] is False  # at the tip
+
+
+def test_on_dev_the_machine_moves_to_a_tip_that_is_not_a_descendant(fleet):
+    fleet["branch"]["name"] = "dev"
+    _publish_dev(fleet, base="master", name="agent-a.txt")
+    su.perform_update()
+
+    # Another agent publishes from master~1: dev no longer contains HEAD.
+    tip = _publish_dev(fleet, base="master~1", name="agent-b.txt")
+    status = su.update_status(fetch=True)
+    assert status["ahead"] > 0 and status["behind"] > 0
+    assert status["mode"] == "follower" and status["can_update"] is True
+
+    result = su.perform_update()
+    assert result["updated"] is True
+    assert _git(fleet["checkout"], "rev-parse", "HEAD").strip() == tip
+    assert su.update_status(fetch=False)["at_tip"] is True
+
+
+def test_on_dev_a_dirty_tree_is_still_refused(fleet):
+    fleet["branch"]["name"] = "dev"
+    _publish_dev(fleet, base="master~1", name="d1.txt")
+    (fleet["checkout"] / "f0.txt").write_text("edited but uncommitted")
+
+    assert su.update_status(fetch=True)["can_update"] is False
+    with pytest.raises(su.SoftwareUpdateError):
+        su.perform_update()
+
+
+def test_the_update_route_is_callable_over_the_fleet_connection():
+    from tools.dashboard import remote_api, server
+
+    assert server.api_software_update.__remote__.kinds == (remote_api.FLEET,)

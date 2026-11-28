@@ -16,6 +16,12 @@ machine ever satisfies. A follower node is never ahead, only behind, so it only
 ever fast-forwards. The "which machines follow origin" question answers itself
 from commit history; there is nothing to configure on a node (the zero-config
 deploy goal), and a machine cannot reset away work it has not shipped.
+
+The branch followed is the machine's channel, ``branch`` in
+``software_update.preference`` (graph://2018893a-478 §3.2). On ``dev`` the
+machine moves to the branch tip even when it is not a descendant of the
+current commit: successive publishes from different agents need not share a
+line (§3.3 step 1). The refusal of a dirty tree applies on every branch.
 """
 
 from __future__ import annotations
@@ -45,14 +51,18 @@ RECREATE_COMMAND = (
     "/app/deploy/recreate.sh"
 )
 
-# The remote we follow, and the branch on it. A follower tracks the branch the
-# author PUSHES (origin/master) regardless of what it named its own local
-# checkout — a node may check its release branch out as "shipped", and deriving
-# the ref from the local branch name fetches an origin ref that does not exist.
-# The origin is the PUBLIC repo over HTTPS, so a follower pulls with no key and
-# no credentials (the SSH remote is only the author machine's push path).
+# The remote we follow, and the branch on it. A follower tracks the branch
+# named in its preference (origin/<branch>) regardless of what it named its own
+# local checkout — a node may check its release branch out as "shipped", and
+# deriving the ref from the local branch name fetches an origin ref that does
+# not exist. The origin is the PUBLIC repo over HTTPS, so a follower pulls with
+# no key and no credentials (the SSH remote is only the author machine's push
+# path).
 _ORIGIN = "origin"
-_TRACK_BRANCH = "master"
+
+#: Branches whose tip may move to a commit that does not descend from the
+#: previous one, so a machine following them moves to the tip regardless.
+_MOVING_BRANCHES = frozenset({"dev"})
 _PUBLIC_ORIGIN_URL = "https://github.com/auto-network/autonomy.git"
 
 # git commands are bounded so a network or lock hiccup can never wedge the
@@ -138,6 +148,13 @@ def _record_update(record: dict[str, Any]) -> None:
         logger.warning("software_update: could not record the applied update", exc_info=True)
 
 
+def _track_branch() -> str:
+    """The origin branch this machine follows: its preference's ``branch``."""
+    from tools.dashboard.software_update_settings import read_preference
+
+    return read_preference()["branch"]
+
+
 def _short(sha: str) -> str:
     return sha[:10]
 
@@ -164,9 +181,10 @@ def update_status(*, fetch: bool = True) -> dict[str, Any]:
     failure degrades to a status carrying ``error`` rather than raising, so the
     profile dropdown can always render *something*.
     """
-    origin_ref = f"{_ORIGIN}/{_TRACK_BRANCH}"
+    branch = _track_branch()
+    origin_ref = f"{_ORIGIN}/{branch}"
     status: dict[str, Any] = {
-        "track_branch": _TRACK_BRANCH,
+        "track_branch": branch,
         "origin_ref": origin_ref,
         "fetched": False,
         "error": None,
@@ -174,7 +192,10 @@ def update_status(*, fetch: bool = True) -> dict[str, Any]:
     if fetch:
         try:
             _ensure_origin()
-            _git("fetch", _ORIGIN, _TRACK_BRANCH, timeout=_FETCH_TIMEOUT_S)
+            # A full refspec: the forced update (+) lets the tracking ref
+            # follow a branch moved to an unrelated commit.
+            _git("fetch", _ORIGIN, f"+refs/heads/{branch}:refs/remotes/{origin_ref}",
+                 timeout=_FETCH_TIMEOUT_S)
             status["fetched"] = True
         except (SoftwareUpdateError, subprocess.SubprocessError, OSError) as exc:
             # Fall through to a cached read: a stale behind-count still beats a
@@ -219,6 +240,8 @@ def update_status(*, fetch: bool = True) -> dict[str, Any]:
         check=False,
     ).strip())
 
+    moving = branch in _MOVING_BRANCHES
+    at_tip = current == origin_present
     status.update(
         origin_commit=_short(origin_present),
         origin_subject=(_commit_list(f"HEAD..{origin_ref}", limit=1)[:1] or
@@ -227,8 +250,10 @@ def update_status(*, fetch: bool = True) -> dict[str, Any]:
         behind=behind,
         # A pure fast-forward: behind, not ahead, clean tree. An author machine
         # (ahead > 0) never qualifies — the guardrail is git history itself.
-        can_update=bool(behind > 0 and ahead == 0 and not dirty),
-        mode="author" if ahead > 0 else "follower",
+        # On a moving branch: any tip other than this commit, clean tree.
+        can_update=bool((not at_tip if moving else behind > 0 and ahead == 0) and not dirty),
+        mode="author" if ahead > 0 and not moving else "follower",
+        at_tip=at_tip,
         incoming=_commit_list(f"HEAD..{origin_ref}"),
         deploy_changed=deploy_changed,
     )
@@ -238,7 +263,8 @@ def update_status(*, fetch: bool = True) -> dict[str, Any]:
 def perform_update(*, automatic: bool = False) -> dict[str, Any]:
     """Fast-forward this checkout onto origin. Re-verifies the guards under a
     fresh fetch, then ``reset --hard``. Refuses anything that is not a clean
-    fast-forward so it can never destroy unshipped local work.
+    fast-forward so it can never destroy unshipped local work. On a moving
+    branch (``dev``) it moves to the tip from any clean checkout.
 
     Returns the applied range for the UI. The dashboard hot-reloads the new
     code on its own; ``deploy_changed`` tells the caller a container recreate is
@@ -251,11 +277,12 @@ def perform_update(*, automatic: bool = False) -> dict[str, Any]:
     if status.get("dirty"):
         raise SoftwareUpdateError(
             "working tree has uncommitted changes; refusing to reset")
-    if status.get("mode") == "author" or status.get("ahead", 0) > 0:
+    moving = status["track_branch"] in _MOVING_BRANCHES
+    if not moving and (status.get("mode") == "author" or status.get("ahead", 0) > 0):
         raise SoftwareUpdateError(
             f"this machine is {status.get('ahead', 0)} commit(s) ahead of "
             f"{status['origin_ref']} (an author machine); refusing hard reset")
-    if status.get("behind", 0) == 0:
+    if status.get("at_tip", True):
         return {
             "updated": False,
             "reason": "already up to date",

@@ -15210,12 +15210,17 @@ async def api_software_preference(request):
     return JSONResponse(saved)
 
 
+@remote_api.remote(remote_api.FLEET)
 async def api_software_update(request):
     """One-click fast-forward onto origin, then let the code hot-reload.
 
+    Callable over the fleet connection, so another of the operator's machines
+    can tell this one to update now (graph://2018893a-478 §3.3).
+
     Refuses anything that is not a clean fast-forward (dirty tree, or a machine
     ahead of origin) so it can never destroy local work — the guard is git
-    history itself, not a trusted flag. Returns the applied commit range;
+    history itself, not a trusted flag. On ``dev`` it moves to the tip even
+    when that is not a descendant; a dirty tree is still refused. Returns the applied commit range;
     ``deploy_changed`` warns when the update touched deploy/ and a container
     recreate (not just a hot-reload) is needed to fully apply it.
     """

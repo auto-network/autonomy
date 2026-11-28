@@ -12,6 +12,9 @@ Two choices, set once at onboarding and changeable later (operator decision
   next check (pull latest code; the dashboard hot-reloads and sessions keep
   running). It never applies where ``software_update.perform_update`` refuses
   (a dirty tree, or an author machine ahead of origin).
+- ``branch`` — the origin branch this dashboard follows, its channel
+  (graph://2018893a-478 §3.2): ``master`` unless set; ``dev`` on the
+  operator's machines.
 
 One personal row, key ``__default__``. With no row the defaults below apply.
 """
@@ -37,7 +40,9 @@ SCHEMA_REVISION = 1
 PREFERENCE_KEY = "__default__"
 PREFERENCE_ORG = "personal"
 
-DEFAULTS: dict[str, Any] = {"auto_check": True, "auto_install": False, "interval_minutes": 360}
+DEFAULTS: dict[str, Any] = {
+    "auto_check": True, "auto_install": False, "interval_minutes": 360, "branch": "master",
+}
 MIN_INTERVAL_MINUTES = 30
 
 
@@ -53,6 +58,7 @@ class SoftwareUpdatePreferenceV1(SettingSchema):
     auto_check: bool = field(default=True, description="Check origin on a schedule and notify when an update exists.")
     auto_install: bool = field(default=False, description="Apply an available fast-forward on the next check (only while auto_check).")
     interval_minutes: int = field(default=360, description=f"Minutes between checks; at least {MIN_INTERVAL_MINUTES}.")
+    branch: str = field(default="master", description="The origin branch this dashboard follows (its channel).")
 
     @classmethod
     def validate(cls, payload: Any) -> None:
@@ -68,6 +74,8 @@ class SoftwareUpdatePreferenceV1(SettingSchema):
                 raise SchemaValidationError(
                     f"{cls.__name__}: 'interval_minutes' must be an integer >= {MIN_INTERVAL_MINUTES}"
                 )
+        if "branch" in payload and not (isinstance(payload["branch"], str) and payload["branch"]):
+            raise SchemaValidationError(f"{cls.__name__}: 'branch' must be a non-empty string")
 
 
 def resolve(payload: Any) -> dict[str, Any]:
