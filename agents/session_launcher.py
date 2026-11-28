@@ -158,7 +158,7 @@ def capability_package_sources(capabilities) -> tuple[str, ...]:
 
 #: Session tools copied from the GitHub capability into every session's cap-bin.
 GITHUB_SESSION_TOOLS = ("push-signed", "fetch-origin", "git-remote-autonomy-dashboard",
-                        "git-read-config")
+                        "git-read-config", "worktree_repo.py")
 #: Added when the session's gh goes through the dashboard's broker (auto-l3j2q):
 #: the gh shim, its forwarder, and the binding helper the shim names.
 GITHUB_BROKER_TOOLS = ("gh", "gh-broker", "declare-review-binding.sh")

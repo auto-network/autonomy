@@ -214,10 +214,10 @@ class CommitPolicyV1(SettingSchema):
         required=False, enum=list(PUSH_REQUIREMENTS),
         description="Whether pushing is forbidden, optional and manual, or required",
     )
-    deploy_branches: list = field(
+    deploy_refs: list = field(
         required=False, default_factory=list,
-        description="Origin branches a running system builds from that any session may push to "
-                    "through graph software publish, whatever push_requirement says",
+        description="Refs a running system builds from ({repo_slug, ref}) that a push may update "
+                    "although push_requirement is forbidden",
     )
     review_integration: str = field(
         required=False, enum=list(REVIEW_INTEGRATIONS),
@@ -279,7 +279,12 @@ class CommitPolicyV1(SettingSchema):
         _validate_enum(payload, "applies_to", ("org", "workspace", "repo"), cls.__name__)
         _validate_list_of_strings(payload, "repo_aliases", cls.__name__)
         _validate_list_of_strings(payload, "reviewer_audience", cls.__name__)
-        _validate_list_of_strings(payload, "deploy_branches", cls.__name__)
+        refs = payload.get("deploy_refs")
+        if refs is not None and (not isinstance(refs, list) or not all(
+                isinstance(e, dict) and set(e) == {"repo_slug", "ref"}
+                and all(isinstance(v, str) and v for v in e.values()) for e in refs)):
+            raise SchemaValidationError(
+                f"{cls.__name__}: 'deploy_refs' must be a list of {{repo_slug, ref}} strings")
         for key in (
             "author_policy",
             "watch_policy",

@@ -121,15 +121,15 @@ BUILTIN_PROFILES: dict[str, dict] = {
         "issue_linkage": {"required": False},
         "operation_overrides": {},
         "override_mode": "none",
-        # Deploy branches: origin branches a running system builds from, which
-        # any session may push a commit to through `graph software publish`
-        # (auto-fz19l), whatever push_requirement says. dev is the channel
-        # SJC-2 and SJC-3 follow (graph://2018893a-478 §3.2); the operator's
-        # direction is R15: "Any agent can publish development build ... it
-        # doesn't even require human approval". Every other push stays
-        # forbidden (prior art graph://750d68d0-66d: deploying needs explicit
-        # direction).
-        "deploy_branches": ["dev"],
+        # Deploy refs: refs a running system builds from, which a push may
+        # update although push_requirement is forbidden (_validate_ref_update,
+        # auto-fz19l). dev on auto-network/autonomy is the channel SJC-2 and
+        # SJC-3 follow (graph://2018893a-478 §3.2), published by `graph
+        # software publish`; the operator's direction is R15: "Any agent can
+        # publish development build ... it doesn't even require human
+        # approval". Every other push stays forbidden (prior art
+        # graph://750d68d0-66d: deploying needs explicit direction).
+        "deploy_refs": [{"repo_slug": "auto-network/autonomy", "ref": "refs/heads/dev"}],
     },
     ENTERPRISE_PROFILE: {
         "profile": ENTERPRISE_PROFILE,
@@ -251,7 +251,7 @@ _METADATA_KEYS = {
 }
 
 _STRUCTURED_PROTECTED_KEYS = {
-    "deploy_branches",
+    "deploy_refs",
     "issue_linkage",
     "author_policy",
     "watch_policy",
@@ -490,6 +490,12 @@ def _fresh_evidence(
     return evidence
 
 
+def is_deploy_ref(payload: dict, repo_slug: str, ref: str) -> bool:
+    """Whether *payload*'s ``deploy_refs`` lists *ref* of *repo_slug*."""
+    return any(isinstance(entry, dict) and entry.get("repo_slug") == repo_slug
+               and entry.get("ref") == ref for entry in payload.get("deploy_refs") or [])
+
+
 def _validate_ref_update(
     payload: dict,
     context: WorkspaceCapabilityContext,
@@ -499,9 +505,16 @@ def _validate_ref_update(
     # That is not a full proxy-write approval. Runtime commit@1 push handlers
     # must call this validator again with the actual RefUpdateIntent before
     # touching provider state.
+    intent = context.ref_update_intent
+    if (intent is not None and payload.get("push_requirement") == "forbidden"
+            and not is_deploy_ref(payload, intent.repo_slug, intent.ref)):
+        # A forbidden push stays forbidden, but for a ref a running system
+        # builds from that the policy lists (auto-fz19l).
+        errors.append(f"the commit policy ({payload.get('profile')}) forbids pushing "
+                      f"{intent.ref} on {intent.repo_slug}")
+        return
     if payload.get("provider_credential_boundary") != "proxy_allowed":
         return
-    intent = context.ref_update_intent
     if intent is None:
         return
     execution_class = _push_execution_class(payload)

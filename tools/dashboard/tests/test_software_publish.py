@@ -7,138 +7,148 @@ from __future__ import annotations
 
 import asyncio
 import json
-import subprocess
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from tools.dashboard import push_signed, remote_api, software_publish
+from tools.dashboard.tests.test_push_signed import SESSION, World, commit, git
 from tools.graph.commit_policy import AUTONOMY_PROFILE, expand_commit_policy_payload
 
 SLUG = "auto-network/autonomy"
 
 
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
-
-
-def _commit(cwd: Path, name: str) -> str:
-    (cwd / name).write_text(name)
-    _git(cwd, "add", name)
-    _git(cwd, "commit", "-q", "-m", name)
-    return _git(cwd, "rev-parse", "HEAD")
-
-
 @pytest.fixture
-def github(tmp_path, monkeypatch):
-    """A bare 'GitHub' with master, and a managed clone of it whose origin
-    reads as github.com (push_signed.remote_url points at the bare repo)."""
-    bare = tmp_path / "github.git"
-    seed = tmp_path / "seed"
-    _git(tmp_path, "init", "-q", "-b", "master", str(seed))
-    for cwd in (seed,):
-        _git(cwd, "config", "user.email", "t@t")
-        _git(cwd, "config", "user.name", "t")
-        _git(cwd, "config", "commit.gpgsign", "false")
-    _commit(seed, "base.txt")
-    _git(tmp_path, "clone", "-q", "--bare", str(seed), str(bare))
-    clone = tmp_path / "clone"
-    _git(tmp_path, "clone", "-q", str(bare), str(clone))
-    for key, value in (("user.email", "t@t"), ("user.name", "t"), ("commit.gpgsign", "false"),
-                       ("remote.origin.url", f"https://github.com/{SLUG}.git")):
-        _git(clone, "config", key, value)
-    _git(clone, "checkout", "-q", "-b", "session/auto-x")   # the session's own branch
-    monkeypatch.setattr(push_signed, "remote_url", lambda slug: str(bare))
-    return SimpleNamespace(bare=bare, clone=clone)
+def w(tmp_path, monkeypatch):
+    """test_push_signed's World (a bare 'GitHub', a managed clone and the
+    session's worktree), its origin auto-network/autonomy, under the
+    autonomy.direct-master policy."""
+    world = World(tmp_path, monkeypatch)
+    git(world.clone, "remote", "set-url", "origin", f"https://github.com/{SLUG}.git")
+    world.policy = expand_commit_policy_payload({"profile": AUTONOMY_PROFILE})
+    git(world.wt, "checkout", "-q", f"session/{SESSION}")
+    return world
 
 
-def _publish(github, commit, *, profile=AUTONOMY_PROFILE):
-    policy = expand_commit_policy_payload({"profile": profile})
-    return push_signed.publish(
-        "auto-x", "autonomy", commit, clone=github.clone,
-        org_for=lambda s: "autonomy", token_for=lambda owner, org: "tok",
-        policy_for=lambda s, slug, org: policy)
+def _publish(w, sha, **kw):
+    kw.setdefault("org_for", lambda s: "autonomy")
+    kw.setdefault("token_for", w.token_for)
+    kw.setdefault("policy_for", w.policy_for)
+    return push_signed.publish(SESSION, "app", sha, worktrees_dir=w.worktrees, **kw)
 
 
-def _dev(github):
-    return _git(github.bare, "rev-parse", "--verify", "--quiet", "refs/heads/dev")
+def _ours(w, msg):
+    return commit(w.wt, msg)
 
 
 # ── The push ────────────────────────────────────────────────────────────────
 
-def test_publish_pushes_the_commit_to_dev(github):
-    sha = _commit(github.clone, "a.txt")
-    result = _publish(github, sha)
-    assert result == {"pushed": True, "branch": "dev", "remote_sha_before": None,
-                      "remote_sha_after": sha, "new_commits": 1}
-    assert _dev(github) == sha
-    assert _git(github.bare, "rev-parse", "refs/heads/master") != sha  # master untouched
+def test_publish_pushes_the_commit_to_dev(w):
+    sha = _ours(w, "a")
+    result = _publish(w, sha)
+    assert (result["pushed"], result["branch"], result["remote_sha_before"], result["remote_sha_after"]) == (
+        True, "dev", None, sha)
+    assert [c["sha"] for c in result["commits"]] == [sha]
+    assert w.remote_sha("dev") == sha and w.remote_sha("main") == w.main0
 
 
-def test_two_publishes_of_unrelated_commits_both_apply(github):
-    first = _commit(github.clone, "a.txt")
-    _publish(github, first)
-    _git(github.clone, "checkout", "-q", "-B", "session/auto-x", "origin/master")  # rebased
-    second = _commit(github.clone, "b.txt")       # does not descend from first
-    result = _publish(github, second)
-    assert result["remote_sha_before"] == first and _dev(github) == second
+def test_two_publishes_of_unrelated_commits_both_apply(w):
+    first = _ours(w, "a")
+    _publish(w, first)
+    git(w.wt, "reset", "-q", "--hard", w.main0)          # the session rebased
+    second = _ours(w, "b")                               # does not descend from first
+    result = _publish(w, second)
+    assert result["remote_sha_before"] == first and w.remote_sha("dev") == second
 
 
-def test_a_publish_seen_late_is_leased_against_github_not_the_clone(github, tmp_path):
+def test_a_publish_seen_late_is_leased_against_github_not_the_clone(w, tmp_path):
     """Another machine published since this clone last saw dev: the lease is
     GitHub's tip, read just before the push, so this publish still applies."""
     other = tmp_path / "other"
-    _git(tmp_path, "clone", "-q", str(github.bare), str(other))
-    _git(other, "config", "user.email", "t@t")
-    _git(other, "config", "user.name", "t")
-    _git(other, "config", "commit.gpgsign", "false")
-    elsewhere = _commit(other, "elsewhere.txt")
-    _git(other, "push", "-q", "origin", f"{elsewhere}:refs/heads/dev")
-
-    sha = _commit(github.clone, "a.txt")
-    assert _publish(github, sha)["remote_sha_before"] == elsewhere
-    assert _dev(github) == sha
+    git(tmp_path, "clone", "-q", str(w.remote), str(other))
+    elsewhere = commit(other, "elsewhere")
+    git(other, "push", "-q", "origin", f"{elsewhere}:refs/heads/dev")
+    sha = _ours(w, "a")
+    assert _publish(w, sha)["remote_sha_before"] == elsewhere
+    assert w.remote_sha("dev") == sha
 
 
-def test_a_policy_without_dev_refuses_and_pushes_nothing(github):
-    sha = _commit(github.clone, "a.txt")
-    with pytest.raises(push_signed.Refused, match="does not permit publishing to 'dev'"):
-        _publish(github, sha, profile="local-review-branch")
-    assert _git(github.bare, "branch", "--list", "dev") == ""
+def test_a_policy_without_the_deploy_ref_refuses_and_pushes_nothing(w):
+    w.policy = expand_commit_policy_payload({"profile": "local-review-branch"})
+    sha = _ours(w, "a")
+    with pytest.raises(push_signed.Refused, match="forbids pushing refs/heads/dev on auto-network/autonomy"):
+        _publish(w, sha)
+    assert w.remote_sha("dev") is None
 
 
-def test_an_unknown_commit_is_refused(github):
+def test_an_unknown_commit_is_refused(w):
     with pytest.raises(push_signed.Refused, match="no commit"):
-        _publish(github, "0" * 40)
+        _publish(w, "0" * 40)
     with pytest.raises(push_signed.Refused):
-        _publish(github, "--upload-pack=x")
+        _publish(w, "--upload-pack=x")
 
 
-def test_only_a_full_sha_on_the_sessions_own_branch_is_published(github):
+def test_only_a_full_sha_on_the_sessions_own_branch_is_published(w):
     """Security review: rev-parse expressions and other sessions' work are refused."""
-    _git(github.clone, "checkout", "-q", "-b", "session/auto-other", "origin/master")
-    theirs = _commit(github.clone, "theirs.txt")
-    _git(github.clone, "checkout", "-q", "session/auto-x")
-    ours = _commit(github.clone, "ours.txt")
+    git(w.wt, "checkout", "-q", "-b", "session/auto-other", w.main0)
+    theirs = commit(w.wt, "theirs")
+    git(w.wt, "checkout", "-q", f"session/{SESSION}")
+    ours = _ours(w, "ours")
     for expression in ("refs/heads/session/auto-other", "session/auto-other", "HEAD", ours[:12]):
         with pytest.raises(push_signed.Refused, match="full 40-hex"):
-            _publish(github, expression)
-    with pytest.raises(push_signed.Refused, match="not on this session's branch"):
-        _publish(github, theirs)
-    assert _git(github.bare, "branch", "--list", "dev") == ""
-    assert _publish(github, ours)["remote_sha_after"] == ours
+            _publish(w, expression)
+    with pytest.raises(push_signed.Refused, match=f"not on session/{SESSION}"):
+        _publish(w, theirs)
+    assert w.remote_sha("dev") is None
+    assert _publish(w, ours)["remote_sha_after"] == ours
 
 
-def test_only_auto_network_autonomy_is_published_to(github):
+def test_only_auto_network_autonomy_is_published_to(w):
     """Security review: the destination is pinned, whatever the clone's origin names."""
-    _git(github.clone, "config", "remote.origin.url", "https://github.com/someone/fork.git")
-    sha = _commit(github.clone, "a.txt")
+    git(w.clone, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+    sha = _ours(w, "a")
     with pytest.raises(push_signed.Refused, match="auto-network/autonomy only"):
-        _publish(github, sha)
+        _publish(w, sha)
     with pytest.raises(push_signed.Refused, match="auto-network/autonomy only"):
-        push_signed.publish_origin("auto-x", "autonomy", clone=github.clone)
-    assert _git(github.bare, "branch", "--list", "dev") == ""
+        push_signed.publish_origin(SESSION, "app", clone=w.clone)
+    assert w.remote_sha("dev") is None and w.network_calls() == []
+
+
+# ── Every other push-signed outcome is unchanged under direct-master ───────
+
+def test_direct_master_still_refuses_a_branch_push_before_any_credential(w):
+    w.branch("feat", "one")
+    with pytest.raises(push_signed.Refused, match="forbids pushing refs/heads/feat"):
+        w.push("feat")
+    assert w.network_calls() == [] and w.tokens_asked == [] and w.remote_sha("feat") is None
+
+
+def test_direct_master_refuses_dev_by_push_signed_on_another_repository(w):
+    git(w.clone, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+    w.branch("dev", "one")
+    with pytest.raises(push_signed.Refused, match="forbids pushing refs/heads/dev on acme/app"):
+        w.push("dev")
+    assert w.remote_sha("dev") is None
+
+
+def test_the_intent_validated_is_the_concrete_ref_update(w, monkeypatch):
+    seen = []
+    real = push_signed._intent_errors
+
+    def spy(policy, slug, ref, operation):
+        seen.append((slug, ref, operation))
+        return real(policy, slug, ref, operation)
+
+    monkeypatch.setattr(push_signed, "_intent_errors", spy)
+    first = _ours(w, "a")
+    _publish(w, first)
+    second = _ours(w, "b")
+    _publish(w, second)
+    git(w.wt, "reset", "-q", "--hard", w.main0)
+    _publish(w, _ours(w, "c"))
+    assert seen == [(SLUG, "refs/heads/dev", "create_new_ref"),
+                    (SLUG, "refs/heads/dev", "fast_forward_existing_ref"),
+                    (SLUG, "refs/heads/dev", "force_update_existing_ref")]
 
 
 # ── The fan-out and --machine ───────────────────────────────────────────────
@@ -235,7 +245,7 @@ def _route(monkeypatch, *, publish=None, targets=None, origin=None):
     monkeypatch.setattr(software_publish, "targets",
                         targets or (lambda org, slug, machine: [{"machine": "SJC-2"}]))
 
-    def fake_publish(session, repo, commit, clone=None):
+    def fake_publish(session, repo, commit, clone=None, head=None):
         pushed.append((session, repo, commit))
         return {"pushed": True, "branch": "dev", "remote_sha_after": commit}
 
@@ -293,24 +303,23 @@ def test_the_route_is_reachable_for_a_vm_session_and_over_the_fleet():
 
 # ── The CLI ────────────────────────────────────────────────────────────────
 
-def test_the_cli_publishes_head_by_default_and_passes_machine(github, monkeypatch, capsys):
+def test_the_cli_publishes_head_by_default_and_passes_machine(w, monkeypatch, capsys):
     from tools.graph import cli, software_cmd
 
-    sha = _commit(github.clone, "a.txt")
-    monkeypatch.chdir(github.clone)
-    monkeypatch.setenv("AUTONOMY_SESSION", "auto-x")
-    monkeypatch.delenv("AUTONOMY_SESSION_BACKEND", raising=False)
+    sha = _ours(w, "a")
+    monkeypatch.chdir(w.wt)
+    monkeypatch.setenv("AUTONOMY_SESSION", SESSION)
     sent = []
 
     def fake_json(method, path, payload=None, *, timeout=15):
         sent.append((method, path, payload))
-        return {"pushed": True, "branch": "dev", "new_commits": 1, "remote_sha_before": None,
+        return {"pushed": True, "branch": "dev", "commits": [{"sha": sha}], "remote_sha_before": None,
                 "notified": [{"machine": "SJC-2", "kind": "dashboard", "ok": True, "reply": {"started": True}},
                              {"machine": "SJC-3", "kind": "host", "ok": True, "reply": {"queued": True}}]}
 
     monkeypatch.setattr(cli, "_dashboard_json", fake_json)
     software_cmd.cmd_publish(SimpleNamespace(commit="HEAD", machine="SJC-2"))
-    assert sent == [("POST", "/api/worktrees/auto-x/autonomy/publish", {"commit": sha, "machine": "SJC-2"})]
+    assert sent == [("POST", f"/api/worktrees/{SESSION}/autonomy/publish", {"commit": sha, "machine": "SJC-2"})]
     out = capsys.readouterr().out
-    assert f"published {sha[:12]} to dev" in out
+    assert f"published {sha[:12]} to dev (1 new commit(s)" in out
     assert "dashboard SJC-2: started" in out and "host SJC-3: queued" in out

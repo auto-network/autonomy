@@ -1119,7 +1119,8 @@ def test_tool_target_without_expose_commands_skips_shim_dir(
     shim_dir = run_dir / "cap-bin"
     # The shim dir carries the gate and the GitHub session tools alone: no capability commands leak in.
     assert sorted(p.name for p in shim_dir.iterdir()) == [
-        "bd", "fetch-origin", "git-read-config", "git-remote-autonomy-dashboard", "push-signed"]
+        "bd", "fetch-origin", "git-read-config", "git-remote-autonomy-dashboard", "push-signed",
+        "worktree_repo.py"]
 
 
 # ── env_bindings source resolver ────────────────────────────────────────

@@ -779,36 +779,68 @@ def test_fast_forward_only_push_instructions_say_replacement_is_refused():
     assert "also replaces" not in text
 
 
-# ── Deploy branches: dev is the one push direct-master allows (auto-fz19l) ──
+# ── Deploy refs: dev on auto-network/autonomy is the one push direct-master allows ──
+# (auto-fz19l; the forbidden rule lives in the landed ref-update validator).
 
-def test_direct_master_permits_publishing_to_dev_only():
+DEV = {"repo_slug": "auto-network/autonomy", "ref": "refs/heads/dev"}
+
+
+def _intent(slug, ref, operation="force_update_existing_ref"):
+    return WorkspaceCapabilityContext(ref_update_intent=RefUpdateIntent(
+        provider="github", repo_slug=slug, ref=ref, operation=operation))
+
+
+def test_direct_master_lists_dev_on_auto_network_autonomy_only():
     from tools.graph.commit_policy import BUILTIN_PROFILES
 
     autonomy = expand_commit_policy_payload({"profile": AUTONOMY_PROFILE})
     assert autonomy["push_requirement"] == "forbidden"
-    assert autonomy["deploy_branches"] == ["dev"]
+    assert autonomy["deploy_refs"] == [DEV]
     for name, profile in BUILTIN_PROFILES.items():
         if name != AUTONOMY_PROFILE:
-            assert not profile.get("deploy_branches"), name
+            assert not profile.get("deploy_refs"), name
 
 
-def test_deploy_branches_cannot_be_widened_by_a_row():
-    with pytest.raises(CommitPolicyError, match="deploy_branches"):
-        expand_commit_policy_payload({"profile": AUTONOMY_PROFILE, "deploy_branches": ["dev", "master"]})
-    with pytest.raises(CommitPolicyError, match="deploy_branches"):
+def test_a_forbidden_push_is_refused_unless_its_ref_is_a_deploy_ref():
+    autonomy = expand_commit_policy_payload({"profile": AUTONOMY_PROFILE})
+    for operation in ("create_new_ref", "fast_forward_existing_ref", "force_update_existing_ref"):
+        assert validate_commit_policy(autonomy, context=_intent(DEV["repo_slug"], DEV["ref"], operation),
+                                      raise_on_error=False) == []
+    for slug, ref in ((DEV["repo_slug"], "refs/heads/master"), (DEV["repo_slug"], "refs/heads/feat"),
+                      ("acme/app", "refs/heads/dev")):
+        errors = validate_commit_policy(autonomy, context=_intent(slug, ref), raise_on_error=False)
+        assert errors == [f"the commit policy ({AUTONOMY_PROFILE}) forbids pushing {ref} on {slug}"]
+    # Without an intent (static resolution) nothing changes.
+    assert validate_commit_policy(autonomy, raise_on_error=False) == []
+
+
+def test_a_profile_that_permits_pushing_is_not_restricted_by_deploy_refs():
+    enterprise = expand_commit_policy_payload({"profile": "enterprise.signed-pr-no-issue"})
+    context = _intent("acme/app", "refs/heads/feat", "fast_forward_existing_ref")
+    assert validate_commit_policy(enterprise, context=context, raise_on_error=False) == \
+        validate_commit_policy(enterprise, raise_on_error=False)
+
+
+def test_deploy_refs_cannot_be_widened_by_a_row():
+    wider = [DEV, {"repo_slug": "auto-network/autonomy", "ref": "refs/heads/master"}]
+    with pytest.raises(CommitPolicyError, match="deploy_refs"):
+        expand_commit_policy_payload({"profile": AUTONOMY_PROFILE, "deploy_refs": wider})
+    with pytest.raises(CommitPolicyError, match="deploy_refs"):
         expand_commit_policy_payload({"profile": AUTONOMY_PROFILE, "override_mode": "narrow",
-                                      "deploy_branches": ["dev", "master"]})
-    with pytest.raises(CommitPolicyError, match="deploy_branches"):
-        expand_commit_policy_payload({"profile": "local-review-branch", "deploy_branches": ["dev"]})
+                                      "deploy_refs": wider})
+    with pytest.raises(CommitPolicyError, match="deploy_refs"):
+        expand_commit_policy_payload({"profile": "local-review-branch", "deploy_refs": [DEV]})
 
 
-def test_the_schema_takes_deploy_branches_as_a_list_of_strings():
+def test_the_schema_takes_deploy_refs_as_slug_and_ref_pairs():
     from tools.graph.schemas.registry import SchemaValidationError
 
     schema = get_schema(COMMIT_POLICY_SET_ID, COMMIT_POLICY_REVISION)
-    schema.validate({"profile": AUTONOMY_PROFILE, "deploy_branches": ["dev"]})
-    with pytest.raises(SchemaValidationError):
-        schema.validate({"profile": AUTONOMY_PROFILE, "deploy_branches": "dev"})
+    schema.validate({"profile": AUTONOMY_PROFILE, "deploy_refs": [DEV]})
+    for bad in ("refs/heads/dev", ["refs/heads/dev"], [{"ref": "refs/heads/dev"}],
+                [{**DEV, "extra": "x"}], [{"repo_slug": "", "ref": "refs/heads/dev"}]):
+        with pytest.raises(SchemaValidationError):
+            schema.validate({"profile": AUTONOMY_PROFILE, "deploy_refs": bad})
 
 
 def test_describe_autonomy_policy_names_the_dev_publish(graph_db_env):

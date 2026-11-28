@@ -136,26 +136,52 @@ def _github_origin(clone: Path, branch: str) -> str:
     return slug
 
 
+def _intent_errors(policy: dict, slug: str, ref: str, operation: str) -> list[str]:
+    """What validate_commit_policy refuses for this concrete ref update
+    (graph://79214feb-c28: every push validates its RefUpdateIntent
+    immediately before touching the provider): the errors the intent adds to
+    the policy's static ones, which push-signed has never acted on."""
+    from tools.graph.commit_policy import (RefUpdateIntent, WorkspaceCapabilityContext,
+                                           validate_commit_policy)
+
+    static = validate_commit_policy(policy, raise_on_error=False)
+    intent = RefUpdateIntent(provider="github", repo_slug=slug, ref=ref, operation=operation)
+    found = validate_commit_policy(
+        policy, context=WorkspaceCapabilityContext(ref_update_intent=intent), raise_on_error=False)
+    return [e for e in found if e not in static]
+
+
 def push_signed(session: str, repo: str, branch: str, *,
                 org_for=None, token_for=None, policy_for=_workspace_policy,
                 worktrees_dir: Path = wm.WORKTREES_DIR, clone: Path | None = None,
-                head: str | None = None) -> dict:
+                head: str | None = None, target: str | None = None,
+                commit: str | None = None) -> dict:
     """Push *branch* of *session*'s *repo* worktree; raises Refused or PushError.
     *clone* is the managed clone to push from when the session has no
     worktree here: a microVM session's, its commits imported into it
     (microvm_worktrees.import_session_branch, auto-elc3o), and *head* the
-    commit that import wrote, which the branch must still be at."""
+    commit that import wrote, which the branch must still be at.
+
+    *target* is the remote branch to update (default: *branch*), and *commit*
+    the commit to push there (default: *branch*'s tip), a full id contained in
+    *branch* (``graph software publish``, auto-fz19l). A target the commit
+    policy lists in ``deploy_refs`` is leased on the tip the remote reports
+    just before the push, and may move to a commit that does not descend from
+    it, whatever ref_update_permissions says: successive publishes from
+    different machines need not share a line (R15)."""
     if org_for is None:
         from tools.dashboard.worktree_monitor import org_for_session as org_for
     if token_for is None:
         from agents.capabilities.github.service import github_token_for_owner as token_for
     from agents.capabilities.github.service import GithubCredentialError
-    from tools.graph.commit_policy import _requires_gpg
+    from tools.graph.commit_policy import _requires_gpg, is_deploy_ref
 
+    target = branch if target is None else target
     if clone is None:
         clone = _managed_clone(session, repo, worktrees_dir)
-    if branch.startswith("-") or _git(clone, "check-ref-format", "--branch", branch)[0]:
-        raise Refused(f"{branch!r} is not a valid branch name")
+    for name in {branch, target}:
+        if name.startswith("-") or _git(clone, "check-ref-format", "--branch", name)[0]:
+            raise Refused(f"{name!r} is not a valid branch name")
     rc, head_ref, _ = _git(clone, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")
     if rc:
         raise Refused(f"no local branch {branch!r} in {repo}")
@@ -163,45 +189,76 @@ def push_signed(session: str, repo: str, branch: str, *,
         raise Refused(f"{branch!r} moved since the session's commits were imported "
                       f"({head_ref[:12]}, not {head[:12]}); push again")
     head = head_ref
-    slug = _github_origin(clone, branch)
+    if commit is not None:
+        # A full id only (no ref expression), contained in *branch*.
+        if not _FULL_SHA.fullmatch(commit):
+            raise Refused(f"{commit!r} is not a full 40-hex commit id")
+        if _git(clone, "cat-file", "-e", f"{commit}^{{commit}}")[0]:
+            raise Refused(f"no commit {commit} in {repo}")
+        if _git(clone, "merge-base", "--is-ancestor", commit, head)[0]:
+            raise Refused(f"{commit[:12]} is not on {branch}")
+        head = commit
+    slug = _github_origin(clone, target)
     org = org_for(session)
     if not org:
         raise Refused(f"the organization of session {session!r} could not be determined")
     policy = policy_for(session, slug, org)
     profile = policy["profile"]
-    if policy["push_requirement"] == "forbidden":
-        raise Refused(f"the workspace's commit policy ({profile}) forbids pushing")
+    ref = f"refs/heads/{target}"
+    deploy = is_deploy_ref(policy, slug, ref)
+    url = remote_url(slug)
+    env = secrets = None
+
+    def credential():
+        try:
+            token = token_for(slug.split("/", 1)[0], org=org)
+        except GithubCredentialError as exc:
+            raise Refused(str(exc)) from exc
+        return _auth(token)
+
+    if deploy:
+        # The remote's own tip: another machine may have published since this
+        # clone last saw the branch.
+        env, secrets = credential()
+        rc, out, err = _git(clone, "ls-remote", url, ref, env=env, timeout=_NET_TIMEOUT_S,
+                            secrets=secrets)
+        if rc:
+            raise PushError(f"could not read {target!r} on the remote: {err or out}")
+        before = out.split()[0] if out else None
+    else:
+        rc, before, _ = _git(clone, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{target}")
+        before = before if rc == 0 else None
+    fast_forward = before is None or _git(clone, "merge-base", "--is-ancestor", before, head)[0] == 0
+    # The concrete ref update, validated before anything is written: a
+    # forbidden push is refused here, before any signature check or credential.
+    operation = ("create_new_ref" if before is None else
+                 "fast_forward_existing_ref" if fast_forward else "force_update_existing_ref")
+    refused = _intent_errors(policy, slug, ref, operation)
+    if refused:
+        raise Refused(*refused)
     shas = _new_commits(clone, head)
     verified = []
     if _requires_gpg(policy["signature_requirement"]):
         verified = _verify(clone, shas, org)
-
-    rc, before, _ = _git(clone, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}")
-    before = before if rc == 0 else None
-    fast_forward = before is None or _git(clone, "merge-base", "--is-ancestor", before, head)[0] == 0
-    if not fast_forward and policy["ref_update_permissions"] == "fast_forward_only":
+    if not fast_forward and not deploy and policy["ref_update_permissions"] == "fast_forward_only":
         raise Refused(f"non-fast-forward: the remote branch is at {before}, which {head[:12]} does not "
                       f"contain; the workspace's commit policy ({profile}) allows fast-forward "
                       f"updates only")
-    try:
-        token = token_for(slug.split("/", 1)[0], org=org)
-    except GithubCredentialError as exc:
-        raise Refused(str(exc)) from exc
+    if env is None:
+        env, secrets = credential()
 
-    # The one network call: the push.
-    env, secrets = _auth(token)
+    # The one write: the push.
     args = ["push", "--porcelain"]
-    if not fast_forward:
-        args.append(f"--force-with-lease=refs/heads/{branch}:{before}")
-    rc, out, err = _git(clone, *args, remote_url(slug), f"{head}:refs/heads/{branch}",
-                        env=env, timeout=None, secrets=secrets)
+    if not fast_forward or deploy:
+        args.append(f"--force-with-lease={ref}:{before or ''}")
+    rc, out, err = _git(clone, *args, url, f"{head}:{ref}", env=env, timeout=None, secrets=secrets)
     if rc:
         raise PushError(f"git push failed: {err or out}")
-    _git(clone, "update-ref", f"refs/remotes/origin/{branch}", head)
+    _git(clone, "update-ref", f"refs/remotes/origin/{target}", head)
     logger.info("push-signed: %s/%s %s %s -> %s (%d commit(s), %d verified, org %s)",
-                session, repo, branch, (before or "new")[:12], head[:12], len(shas),
+                session, repo, target, (before or "new")[:12], head[:12], len(shas),
                 len(verified), org)
-    return {"pushed": True, "branch": branch, "remote_sha_before": before,
+    return {"pushed": True, "branch": target, "remote_sha_before": before,
             "remote_sha_after": head, "commits": verified or [{"sha": s} for s in shas]}
 
 
@@ -225,72 +282,15 @@ def publish_origin(session: str, repo: str, *, worktrees_dir: Path = wm.WORKTREE
     return slug
 
 
-def publish(session: str, repo: str, commit: str, *,
-            org_for=None, token_for=None, policy_for=_workspace_policy,
-            worktrees_dir: Path = wm.WORKTREES_DIR, clone: Path | None = None) -> dict:
-    """Push *commit* of *session*'s *repo* to ``refs/heads/dev`` on GitHub
-    (``graph software publish``, auto-fz19l); raises Refused or PushError.
-
-    Allowed only to :data:`PUBLISH_REPO`, for a full commit id on the
-    session's own branch, and when the workspace's commit policy lists dev
-    in ``deploy_branches`` (R15), whatever its push_requirement. dev moves to
-    *commit* even when it does not descend from dev's tip (R15: successive
-    publishes from different agents need not share a line): the push leases
-    the tip GitHub reports just before it, so a publish that lands in between
-    is refused, not overwritten unseen. The commits pushed are *commit*'s
-    not on origin's tracking refs; a signature policy is checked as for
-    push_signed. *clone* as for push_signed (a microVM session's)."""
-    if org_for is None:
-        from tools.dashboard.worktree_monitor import org_for_session as org_for
-    if token_for is None:
-        from agents.capabilities.github.service import github_token_for_owner as token_for
-    from agents.capabilities.github.service import GithubCredentialError
-    from tools.graph.commit_policy import _requires_gpg
-
-    branch = PUBLISH_BRANCH
+def publish(session: str, repo: str, commit: str, *, clone: Path | None = None,
+            head: str | None = None, **kw) -> dict:
+    """``graph software publish`` (auto-fz19l): push *commit*, a full id on
+    the session's own branch, to dev on :data:`PUBLISH_REPO`, through
+    push_signed's one push transaction; the commit policy permits it by
+    listing that ref in ``deploy_refs`` (R15). Raises Refused or PushError."""
+    worktrees_dir = kw.get("worktrees_dir", wm.WORKTREES_DIR)
     if clone is None:
         clone = _managed_clone(session, repo, worktrees_dir)
-    slug = publish_origin(session, repo, clone=clone)
-    # The session's own work only: a full sha (no ref expression), contained
-    # in its own session branch.
-    if not _FULL_SHA.fullmatch(commit or ""):
-        raise Refused(f"{commit!r} is not a full 40-hex commit id")
-    if _git(clone, "cat-file", "-e", f"{commit}^{{commit}}")[0]:
-        raise Refused(f"no commit {commit} in {repo}")
-    own = f"refs/heads/session/{session}"
-    if _git(clone, "merge-base", "--is-ancestor", commit, own)[0]:
-        raise Refused(f"{commit[:12]} is not on this session's branch (session/{session})")
-    sha = commit
-    org = org_for(session)
-    if not org:
-        raise Refused(f"the organization of session {session!r} could not be determined")
-    policy = policy_for(session, slug, org)
-    if branch not in (policy.get("deploy_branches") or []):
-        raise Refused(f"the workspace's commit policy ({policy['profile']}) does not permit "
-                      f"publishing to {branch!r}")
-    shas = _new_commits(clone, sha)
-    if _requires_gpg(policy["signature_requirement"]):
-        _verify(clone, shas, org)
-    try:
-        token = token_for(slug.split("/", 1)[0], org=org)
-    except GithubCredentialError as exc:
-        raise Refused(str(exc)) from exc
-
-    env, secrets = _auth(token)
-    url = remote_url(slug)
-    rc, out, err = _git(clone, "ls-remote", url, f"refs/heads/{branch}",
-                        env=env, timeout=_NET_TIMEOUT_S, secrets=secrets)
-    if rc:
-        raise PushError(f"could not read {branch!r} on the remote: {err or out}")
-    before = out.split()[0] if out else None
-    rc, out, err = _git(clone, "push", "--porcelain",
-                        f"--force-with-lease=refs/heads/{branch}:{before or ''}",
-                        url, f"{sha}:refs/heads/{branch}",
-                        env=env, timeout=None, secrets=secrets)
-    if rc:
-        raise PushError(f"git push failed: {err or out}")
-    _git(clone, "update-ref", f"refs/remotes/origin/{branch}", sha)
-    logger.info("publish: %s/%s %s %s -> %s (%d new commit(s), org %s)",
-                session, repo, branch, (before or "new")[:12], sha[:12], len(shas), org)
-    return {"pushed": True, "branch": branch, "remote_sha_before": before,
-            "remote_sha_after": sha, "new_commits": len(shas)}
+    publish_origin(session, repo, clone=clone)
+    return push_signed(session, repo, f"session/{session}", clone=clone, head=head,
+                       target=PUBLISH_BRANCH, commit=commit, **kw)

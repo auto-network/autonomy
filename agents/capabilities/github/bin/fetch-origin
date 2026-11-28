@@ -20,18 +20,9 @@ import urllib.error
 import urllib.request
 
 
-def repo_name() -> str:
-    # The clone's own name for its repository, written by the session's
-    # commit setup in a container worktree and a VM clone alike: a VM clone's
-    # origin is its launch bundle or mirror, not the repository's URL.
-    named = subprocess.run(["git", "config", "--get", "autonomy.worktree.repo"],
-                           capture_output=True, text=True).stdout.strip()
-    if named:
-        return named
-    url = subprocess.run(["git", "config", "--get", "remote.origin.url"], capture_output=True,
-                         text=True, check=True).stdout.strip().rstrip("/")
-    name = url.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
-    return name[:-4] if name.endswith(".git") else name
+# The shared resolver sits beside this script (cap-bin, or the source tree).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from worktree_repo import repo_name  # noqa: E402
 
 
 def main() -> int:

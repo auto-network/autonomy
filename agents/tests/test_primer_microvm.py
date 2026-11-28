@@ -121,7 +121,17 @@ def test_in_a_vm_session_the_github_clients_name_the_repository_from_its_config(
     loader.exec_module(module)
     name = (lambda: module.repo_name()) if script == "push-signed" else (lambda: module.repo_name([]))
     monkeypatch.delenv("AUTONOMY_SESSION_BACKEND", raising=False)
-    assert name() == "autonomy.bundle"               # a container reads origin's name
+    if script == "push-signed":
+        # The shared resolver (worktree_repo, auto-fz19l): the config names the
+        # repository wherever it is set; a container without it reads origin.
+        assert name() == "autonomy"
+        subprocess.run(["git", "-C", str(tmp_path), "config", "--unset", "autonomy.worktree.repo"],
+                       check=True)
+        assert name() == "autonomy.bundle"
+        subprocess.run(["git", "-C", str(tmp_path), "config", "autonomy.worktree.repo", "autonomy"],
+                       check=True)
+    else:
+        assert name() == "autonomy.bundle"           # a container reads origin's name
     monkeypatch.setenv("AUTONOMY_SESSION_BACKEND", "microvm")
     assert name() == "autonomy"
     # Without it a VM session's clone names no repository: refused, never the

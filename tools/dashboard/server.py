@@ -16697,7 +16697,7 @@ async def _publish_body(request) -> tuple[dict | None, JSONResponse | None]:
 
 
 async def _publish_and_notify(session_name: str, repo_name: str, body: dict,
-                              clone=None) -> JSONResponse:
+                              clone=None, head=None) -> JSONResponse:
     """Push the commit to dev, then notify the machines (auto-fz19l)."""
     from tools.dashboard import push_signed, software_publish
     from tools.dashboard.worktree_monitor import org_for_session
@@ -16715,7 +16715,7 @@ async def _publish_and_notify(session_name: str, repo_name: str, body: dict,
         return JSONResponse({"refused": True, "reasons": [str(exc)]}, status_code=404)
     try:
         result = await asyncio.to_thread(push_signed.publish, session_name, repo_name,
-                                         body["commit"], clone=clone)
+                                         body["commit"], clone=clone, head=head)
     except push_signed.Refused as exc:
         return JSONResponse({"refused": True, "reasons": exc.reasons}, status_code=409)
     except push_signed.PushError as exc:
@@ -16741,9 +16741,9 @@ async def _vm_publish(request, host: str) -> JSONResponse:
     except microvm_worktrees.VmWorktreeError as exc:
         return JSONResponse({"refused": True, "reasons": [
             f"the session's commits could not be imported from its VM: {exc}"]}, status_code=409)
-    clone = imported[0] if imported is not None else await asyncio.to_thread(
-        microvm_worktrees._clone_for, session_name, repo_name)
-    return await _publish_and_notify(session_name, repo_name, body, clone=clone)
+    clone, head = imported if imported is not None else (await asyncio.to_thread(
+        microvm_worktrees._clone_for, session_name, repo_name), None)
+    return await _publish_and_notify(session_name, repo_name, body, clone=clone, head=head)
 
 
 @remote_api.remote("fleet", session_field="session", runtime=True,

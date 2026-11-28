@@ -19,15 +19,9 @@ def _git(*args: str) -> str:
     return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def _repo_name() -> str:
-    """The worktree's repository name, as push-signed reads it."""
-    if os.environ.get("AUTONOMY_SESSION_BACKEND") == "microvm":
-        return _git("config", "--get", "autonomy.worktree.repo")
-    name = _git("remote", "get-url", "origin").rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
-    return name[:-4] if name.endswith(".git") else name
-
-
 def cmd_publish(args) -> None:
+    from agents.capabilities.github.bin.worktree_repo import repo_name
+
     from .cli import _dashboard_json
 
     session = os.environ.get("AUTONOMY_SESSION")
@@ -35,7 +29,7 @@ def cmd_publish(args) -> None:
         print("  ✗ AUTONOMY_SESSION is not set: run it in a session", file=sys.stderr)
         sys.exit(1)
     try:
-        repo = _repo_name()
+        repo = repo_name()
         commit = _git("rev-parse", "--verify", f"{args.commit}^{{commit}}")
     except subprocess.CalledProcessError as exc:
         print(f"  ✗ {(exc.stderr or '').strip() or exc}", file=sys.stderr)
@@ -47,7 +41,7 @@ def cmd_publish(args) -> None:
             print(f"  ✗ {reason}", file=sys.stderr)
         sys.exit(1)
     print(f"  published {commit[:12]} to {out['branch']} "
-          f"({out.get('new_commits', 0)} new commit(s); was {(out.get('remote_sha_before') or 'absent')[:12]})")
+          f"({len(out.get('commits') or [])} new commit(s); was {(out.get('remote_sha_before') or 'absent')[:12]})")
     for receipt in out.get("notified") or []:
         reply = receipt.get("reply") or {}
         said = ("queued" if reply.get("queued") else "started") if receipt.get("ok") else receipt.get("detail")
