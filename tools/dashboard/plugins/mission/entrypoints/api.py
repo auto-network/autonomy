@@ -27,7 +27,7 @@ from tools.dashboard.api_auth import (
     organization_scope_from_request,
     principal_from_request,
 )
-from tools.dashboard.plugins.mission import compose, writes
+from tools.dashboard.plugins.mission import bridge, compose, writes
 from tools.dashboard.plugins.mission.entrypoints.schemas import (
     MISSION_SET_ID,
     PILLAR_SET_ID,
@@ -175,8 +175,11 @@ async def list_tasks(request: Request) -> JSONResponse:
     mission_id = request.path_params["mission_id"]
     org = _owning_org(request, mission_id)
     pillars = compose.load_pillars(org, mission_id) if org else []
+    # Off the loop: the bridge may run bd on the machine holding the
+    # tracker, which waits on this loop (bridge._bd).
+    bridge.bind_loop(asyncio.get_running_loop())
     return JSONResponse(
-        {"tasks": compose.load_beads(org, mission_id, pillars)})
+        {"tasks": await asyncio.to_thread(compose.load_beads, org, mission_id, pillars)})
 
 
 async def ops_data(request: Request) -> JSONResponse:
@@ -185,6 +188,7 @@ async def ops_data(request: Request) -> JSONResponse:
     org = await asyncio.to_thread(_owning_org, request, mission_id)
     if org is None:
         return JSONResponse({"error": "unknown mission"}, status_code=404)
+    bridge.bind_loop(asyncio.get_running_loop())
     return JSONResponse(await asyncio.to_thread(load_ops, org, mission_id),
                         headers={"Cache-Control": "no-store"})
 
@@ -216,7 +220,7 @@ async def task_detail(request: Request) -> JSONResponse:
     if not org:
         return JSONResponse({"tasks": {}})
     from starlette.concurrency import run_in_threadpool
-    from tools.dashboard.plugins.mission import bridge
+    bridge.bind_loop(asyncio.get_running_loop())
     detail = await run_in_threadpool(
         bridge.load_task_detail, mission_id, ids, org)
     return JSONResponse({"tasks": detail})
@@ -240,6 +244,7 @@ async def mission_screen(request: Request):
     mission_id = request.path_params["mission_id"]
     org = _owning_org(request, mission_id)
     focus = request.query_params.get("pillar")
+    bridge.bind_loop(asyncio.get_running_loop())
     if org and request.query_params.get("progress"):
         if compose.load_mission(org, mission_id) is None:
             return JSONResponse({"error": "unknown mission"},
@@ -253,7 +258,8 @@ async def mission_screen(request: Request):
             compose.render_stages(org, mission_id, focus),
             media_type="text/html",
             headers={"Content-Encoding": "identity"})
-    doc = compose.render_screen(org, mission_id, focus) if org else None
+    doc = (await asyncio.to_thread(compose.render_screen, org, mission_id, focus)
+           if org else None)
     if doc is None:
         return JSONResponse({"error": "unknown mission"}, status_code=404)
     return HTMLResponse(doc)
@@ -314,11 +320,62 @@ async def post_state(request: Request) -> JSONResponse:
                                            pp["item_id"])})
 
 
+def _local_machine_label() -> str:
+    """This machine's name as session addresses carry it (``name@machine``,
+    as ``graph sessions --status`` prints them), or "" before enrollment."""
+    try:
+        from tools.dashboard import fleet_machines, session_presence
+
+        local = session_presence.local_machine()
+        return fleet_machines.label_for(local.machine_pub) if local else ""
+    except Exception:                             # noqa: BLE001
+        return ""
+
+
+def _address_here(seat: str) -> str:
+    """A seat names a session as ``name@machine`` (or a bare ``name``, read
+    as this machine's). On the machine it names, the address is the bare
+    name, which this dashboard's own session records and tmux use; a
+    session on another machine keeps its ``name@machine``."""
+    seat = str(seat or "")
+    name, at, machine = seat.rpartition("@")
+    if at and name and machine == _local_machine_label():
+        return name
+    return seat
+
+
+def _session_index() -> dict[str, dict]:
+    """``{address: {label, live}}`` for the sessions a seat can name: this
+    machine's by bare name, other machines' by ``name@machine`` from the
+    synced presence rows (live while their machine is reachable)."""
+    index: dict[str, dict] = {}
+    try:
+        from tools.dashboard.dao import dashboard_db
+
+        live = {r.get("tmux_name") for r in dashboard_db.get_live_sessions()}
+        for row in dashboard_db.get_all_sessions():
+            name = row.get("tmux_name") or ""
+            if name:
+                index[name] = {"label": row.get("label") or "",
+                               "live": name in live}
+    except Exception:                             # noqa: BLE001
+        pass
+    try:
+        from tools.dashboard import session_presence
+
+        for row in session_presence.remote_status_rows():
+            index[row["tmux_name"]] = {"label": row.get("label") or "",
+                                       "live": bool(row.get("reachable"))}
+    except Exception:                             # noqa: BLE001
+        pass
+    return index
+
+
 def _coordinator_of(org: str | None, mission_id: str,
                     pillar_id: str) -> str:
     pillars = compose.load_pillars(org, mission_id)
     me = next((x for x in pillars if x["pillar_id"] == pillar_id), None)
-    return (me or {}).get("coordinator_session") or ""
+    return _address_here((me or {}).get("coordinator_session") or "")
 
 
 async def _relay_to_coordinator(org: str | None, mission_id: str,
@@ -352,13 +409,14 @@ async def _relay_to_asker(org: str | None, mission_id: str,
     try:
         if (item or {}).get("kind") != "question":
             return False
-        asker = (item or {}).get("asked_by") or ""
+        asker = _address_here((item or {}).get("asked_by") or "")
         if not asker or asker == by:
             return False
         if asker == _coordinator_of(org, mission_id, pillar_id):
             return False
         from tools.dashboard.dao import dashboard_db
-        if not await asyncio.to_thread(dashboard_db.session_exists, asker):
+        if "@" not in asker and not await asyncio.to_thread(
+                dashboard_db.session_exists, asker):
             return False
         from tools.dashboard.crosstalk_delivery import deliver_from_chat
         out = await deliver_from_chat(by, asker, note)
@@ -427,30 +485,14 @@ async def post_chat(request: Request) -> JSONResponse:
 
 async def allocation(request: Request) -> JSONResponse:
     """Sessions by pillar across every visible mission — who holds what.
-
-    Joins each pillar's coordinator_session with the dashboard's live
-    session records (label + liveness), so the screen can show the
-    pillar's name beside the session's own title.
+    Joins each pillar's coordinator_session with the sessions this
+    dashboard knows, its own and other machines' (:func:`_session_index`:
+    label + liveness), so the screen can show the pillar's name beside the
+    session's own title.
     """
-    labels: dict[str, dict] = {}
-    try:
-        from tools.dashboard.dao import dashboard_db
-        # dashboard.db reads (get_all_sessions is a SELECT * over every row)
-        # off the loop thread so a busy DB can't stall the request (auto-gwdqq).
-        all_rows, live_rows = await asyncio.gather(
-            asyncio.to_thread(dashboard_db.get_all_sessions),
-            asyncio.to_thread(dashboard_db.get_live_sessions),
-        )
-        for row in all_rows:
-            name = row.get("tmux_name") or ""
-            if name:
-                labels[name] = {"label": row.get("label") or "",
-                                "live": bool(row.get("is_live"))}
-        live = {r.get("tmux_name") for r in live_rows}
-        for name in labels:
-            labels[name]["live"] = name in live
-    except Exception:
-        pass
+    # dashboard.db reads (get_all_sessions is a SELECT * over every row)
+    # off the loop thread so a busy DB can't stall the request (auto-gwdqq).
+    labels = await asyncio.to_thread(_session_index)
     out = []
     from tools.graph import ops as graph_ops
     for org in _org_scopes(request):
@@ -465,7 +507,7 @@ async def allocation(request: Request) -> JSONResponse:
                        "pillars": []}
             for pl in compose.load_pillars(org, m.key):
                 sid = pl.get("coordinator_session") or ""
-                info = labels.get(sid) or {}
+                info = labels.get(_address_here(sid)) or {}
                 mission["pillars"].append({
                     "pillar_id": pl["pillar_id"],
                     "name": pl.get("name") or "",
@@ -511,7 +553,7 @@ def session_contributions(session_ids: list[str],
         badged: set[tuple[str, str]] = set()   # (session, mission_id)
         for m in pillars:
             payload = dict(m.payload or {})
-            coord = str(payload.get("coordinator_session") or "")
+            coord = _address_here(payload.get("coordinator_session") or "")
             if coord not in wanted:
                 continue
             mission_id, _, pillar_id = m.key.partition(":")
@@ -542,7 +584,7 @@ def session_contributions(session_ids: list[str],
         # coordinators did. Deduped: a session already badged for this
         # mission via a pillar keeps its pillar-accented entry.
         for mission_id, mission in missions.items():
-            coord = str((mission or {}).get("coordinator_session") or "")
+            coord = _address_here((mission or {}).get("coordinator_session") or "")
             if (coord not in wanted
                     or (mission.get("status") or "active") == "complete"
                     or (coord, mission_id) in badged):

@@ -426,14 +426,16 @@ class _BodyProgress:
 
 async def call_json(target: tuple[str, object], method: str, path: str,
                     body: dict | None = None, *, query: str = "",
-                    timeout: float = DISPATCH_TIMEOUT_S + 5):
+                    timeout: float = DISPATCH_TIMEOUT_S + 5,
+                    acting_org: str | None = None):
     """:func:`call` for a JSON route whose reply this machine reads whole:
     ``(status, data, record)``; *status* is None when the call was refused,
     and *record* then names why."""
     raw = json.dumps(body).encode() if body is not None else b""
     record, pieces = await call(
         target, method, path, query=query, body=raw, timeout=timeout,
-        headers={"content-type": "application/json"} if body is not None else None)
+        headers={"content-type": "application/json"} if body is not None else None,
+        acting_org=acting_org)
     if not record.get("ok") or pieces is None:
         if pieces is not None:
             await pieces.cancel()

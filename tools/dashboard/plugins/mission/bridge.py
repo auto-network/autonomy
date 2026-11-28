@@ -28,6 +28,7 @@ into the document for a 158-bead mission, almost none of it ever read.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -53,7 +54,74 @@ def _beads_env(org: str | None) -> dict:
     return {**os.environ, **beads_client_env(org_beads_dir(org))}
 
 
+#: The dashboard's event loop, which the fleet connection runs on. The
+#: routes that read beads bind it and call the bridge off the loop, so
+#: :func:`_bd_elsewhere` can wait on a fleet call from a worker thread.
+_loop: asyncio.AbstractEventLoop | None = None
+
+
+def bind_loop(loop: asyncio.AbstractEventLoop) -> None:
+    global _loop
+    _loop = loop
+
+
+def _tracker_elsewhere(org: str | None) -> str | None:
+    """The machine holding *org*'s tracker when it is not this one
+    (``autonomy.beads.tracker-home``), else None: bd then runs here."""
+    try:
+        from tools.dashboard import beads_home
+
+        return beads_home.elsewhere(org or beads_home._default_org())
+    except Exception:                             # noqa: BLE001
+        _log.warning("Mission bridge: tracker home unreadable", exc_info=True)
+        return None
+
+
+def _bd_elsewhere(pub: str, args: list[str], org: str | None) -> list | dict | None:
+    """Run ``bd <args> --json`` on machine *pub*, which holds the tracker,
+    through its ``POST /api/beads/bd`` (the route a session's bd uses on a
+    machine without a tracker), limited to *org*."""
+    loop = _loop
+    if loop is None or not loop.is_running():
+        _log.warning("Mission bridge: no event loop bound; cannot reach the tracker")
+        return None
+    try:
+        if asyncio.get_running_loop() is loop:
+            _log.warning("Mission bridge: called on the event loop; cannot wait on it")
+            return None
+    except RuntimeError:
+        pass
+    from tools.dashboard import remote_api
+
+    future = asyncio.run_coroutine_threadsafe(remote_api.call_json(
+        (remote_api.FLEET, pub), "POST", "/api/beads/bd",
+        {"args": [*args, "--json"]}, timeout=_TIMEOUT_S + 5, acting_org=org), loop)
+    try:
+        status, data, record = future.result(timeout=_TIMEOUT_S + 10)
+    except Exception:                             # noqa: BLE001
+        future.cancel()
+        _log.warning("Mission bridge: bd on the tracker's machine failed", exc_info=True)
+        return None
+    if status != 200 or not isinstance(data, dict):
+        _log.warning("Mission bridge: bd on the tracker's machine answered %s %s",
+                     status, (record or {}).get("refusal") or (data or {}).get("error"))
+        return None
+    if data.get("rc") or data.get("truncated"):
+        _log.warning("Mission bridge: bd %s on the tracker's machine: rc=%s truncated=%s %s",
+                     args[0], data.get("rc"), data.get("truncated"),
+                     (data.get("stderr") or "")[-300:])
+        return None
+    raw = data.get("stdout") or ""
+    try:
+        return json.loads(raw) if raw.strip() else None
+    except ValueError:
+        return None
+
+
 def _bd(args: list[str], org: str | None = None) -> list | dict | None:
+    elsewhere = _tracker_elsewhere(org)
+    if elsewhere is not None:
+        return _bd_elsewhere(elsewhere, args, org)
     try:
         result = subprocess.run(
             ["bd", *args, "--json"], capture_output=True, text=True,
