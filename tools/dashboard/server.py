@@ -15220,9 +15220,9 @@ async def api_software_update(request):
     Refuses anything that is not a clean fast-forward (dirty tree, or a machine
     ahead of origin) so it can never destroy local work — the guard is git
     history itself, not a trusted flag. On ``dev`` it moves to the tip even
-    when that is not a descendant; a dirty tree is still refused. Returns the applied commit range;
-    ``deploy_changed`` warns when the update touched deploy/ and a container
-    recreate (not just a hot-reload) is needed to fully apply it.
+    when that is not a descendant; a dirty tree is still refused. The update
+    runs in the update helper, one at a time (software_update.perform_update);
+    this returns once it has started, and update-status shows its phase.
     """
     auth_error = api_auth.require_authenticated_api_caller(request)
     if auth_error is not None:
@@ -15234,11 +15234,7 @@ async def api_software_update(request):
     except software_update.SoftwareUpdateError as exc:
         # A refused fast-forward is a precondition failure, not a server error.
         return JSONResponse({"error": str(exc)}, status_code=409)
-    logger.info(
-        "software_update: applied updated=%s from=%s to=%s count=%s deploy_changed=%s",
-        result.get("updated"), result.get("from"), result.get("to"),
-        result.get("count"), result.get("deploy_changed"),
-    )
+    logger.info("software_update: update started")
     return JSONResponse(result)
 
 

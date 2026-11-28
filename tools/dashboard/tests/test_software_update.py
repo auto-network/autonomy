@@ -1,6 +1,6 @@
 """Guards for the one-click software update (follow-origin fast-forward).
 
-The point of these tests is the safety property: ``perform_update`` must NEVER
+The point of these tests is the safety property: ``apply_update`` must NEVER
 ``reset --hard`` away work that origin does not have. The guard is git history
 itself — an author machine is always ahead of origin — so the tests build real
 tiny git repos and assert the follower fast-forwards while the author and a
@@ -71,7 +71,7 @@ def test_follower_fast_forwards(fleet):
     assert status["behind"] == 2 and status["ahead"] == 0
     assert status["can_update"] is True
 
-    result = su.perform_update()
+    result = su.apply_update()
     assert result["updated"] is True
     assert result["count"] == 2
     assert su.update_status(fetch=False)["behind"] == 0
@@ -85,14 +85,14 @@ def test_an_update_that_changes_deploy_names_the_recreate_command(fleet):
     _commit(seed, "deploy/recreate.sh", "docker compose up -d --no-build\n")
     _git(seed, "push", "-q", str(fleet["origin"]), "master")
 
-    result = su.perform_update()
+    result = su.apply_update()
     assert result["deploy_changed"] is True
     assert "/app/deploy/recreate.sh" in result["recreate_command"]
     assert "-v autonomy-code:/app" in result["recreate_command"]
 
     _commit(seed, "f9.txt", "9")
     _git(seed, "push", "-q", str(fleet["origin"]), "master")
-    result = su.perform_update()
+    result = su.apply_update()
     assert result["deploy_changed"] is False
     assert result["recreate_command"] is None
 
@@ -107,7 +107,7 @@ def test_author_is_refused(fleet):
     assert status["can_update"] is False
 
     with pytest.raises(su.SoftwareUpdateError):
-        su.perform_update()
+        su.apply_update()
 
 
 def test_dirty_tree_is_refused(fleet):
@@ -119,13 +119,13 @@ def test_dirty_tree_is_refused(fleet):
     assert status["dirty"] is True
     assert status["can_update"] is False
     with pytest.raises(su.SoftwareUpdateError):
-        su.perform_update()
+        su.apply_update()
 
 
 def test_up_to_date_is_a_noop(fleet):
     status = su.update_status(fetch=True)
     assert status["behind"] == 0
-    result = su.perform_update()
+    result = su.apply_update()
     assert result["updated"] is False
 
 
@@ -156,7 +156,7 @@ def test_a_checkout_without_origin_gets_the_public_remote(fleet, monkeypatch):
 
 def test_an_applied_update_is_recorded_with_how_it_happened(fleet):
     _git(fleet["checkout"], "reset", "--hard", "-q", "HEAD~2")
-    result = su.perform_update(automatic=True)
+    result = su.apply_update(automatic=True)
     record = su.last_update()
     assert record["automatic"] is True
     assert (record["from"], record["to"], record["count"]) == (result["from"], result["to"], 2)
@@ -460,16 +460,16 @@ def test_a_machine_follows_the_branch_its_preference_names(fleet):
     assert status["track_branch"] == "dev" and status["origin_ref"] == "origin/dev"
     assert status["behind"] == 1 and status["can_update"] is True
 
-    result = su.perform_update()
+    result = su.apply_update()
     assert result["updated"] is True
     assert _git(fleet["checkout"], "rev-parse", "HEAD").strip() == tip
-    assert su.perform_update()["updated"] is False  # at the tip
+    assert su.apply_update()["updated"] is False  # at the tip
 
 
 def test_on_dev_the_machine_moves_to_a_tip_that_is_not_a_descendant(fleet):
     fleet["branch"]["name"] = "dev"
     _publish_dev(fleet, base="master", name="agent-a.txt")
-    su.perform_update()
+    su.apply_update()
 
     # Another agent publishes from master~1: dev no longer contains HEAD.
     tip = _publish_dev(fleet, base="master~1", name="agent-b.txt")
@@ -477,7 +477,7 @@ def test_on_dev_the_machine_moves_to_a_tip_that_is_not_a_descendant(fleet):
     assert status["ahead"] > 0 and status["behind"] > 0
     assert status["mode"] == "follower" and status["can_update"] is True
 
-    result = su.perform_update()
+    result = su.apply_update()
     assert result["updated"] is True
     assert _git(fleet["checkout"], "rev-parse", "HEAD").strip() == tip
     assert su.update_status(fetch=False)["at_tip"] is True
@@ -490,7 +490,7 @@ def test_on_dev_a_dirty_tree_is_still_refused(fleet):
 
     assert su.update_status(fetch=True)["can_update"] is False
     with pytest.raises(su.SoftwareUpdateError):
-        su.perform_update()
+        su.apply_update()
 
 
 def test_the_update_route_is_callable_over_the_fleet_connection():
@@ -561,25 +561,9 @@ def test_a_recreate_skips_the_restarts_after_it():
     assert su.actions_for(["docker-compose.yml", "agents/x.py", "deploy/serve.sh"]) == [su.RECREATE]
 
 
-# ── The phase is recorded and update-status returns it (auto-ytkfd) ────────
+# ── The phase, the helper and one update at a time (auto-ytkfd) ───────────
 
-def test_an_update_with_no_actions_records_done_and_starts_nothing(fleet, monkeypatch):
-    monkeypatch.setattr(su, "start_apply", lambda *a: pytest.fail("no helper for an empty action list"))
-    _git(fleet["checkout"], "reset", "--hard", "-q", "HEAD~1")
-    result = su.perform_update()
-    assert result["actions"] == []
-    phase = su.update_status(fetch=False)["phase"]
-    assert phase["phase"] == "done" and (phase["from"], phase["to"]) == (result["from"], result["to"])
-
-
-def test_a_refused_update_records_failed_at_fetching(fleet):
-    _git(fleet["checkout"], "reset", "--hard", "-q", "HEAD~1")
-    (fleet["checkout"] / "f0.txt").write_text("edited but uncommitted")
-    with pytest.raises(su.SoftwareUpdateError):
-        su.perform_update()
-    phase = su.phase()
-    assert phase["phase"] == "failed" and phase["step"] == "fetching"
-    assert "uncommitted" in phase["error"]
+from tools.dashboard import software_update_apply as apply_mod  # noqa: E402
 
 
 class _Proc:
@@ -587,61 +571,61 @@ class _Proc:
         self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
 
 
-def test_an_agents_change_starts_the_helper_with_its_actions(fleet, monkeypatch):
+def _ok(cmd, **kw):
+    return _Proc()
+
+
+def _push(fleet, name, text="# changed\n"):
     seed = fleet["seed"]
-    (seed / "agents").mkdir()
-    _commit(seed, "agents/dispatcher.py", "# changed\n")
+    (seed / name).parent.mkdir(parents=True, exist_ok=True)
+    _commit(seed, name, text)
     _git(seed, "push", "-q", str(fleet["origin"]), "master")
-    calls = []
-    real_run = subprocess.run
-
-    def fake_run(cmd, **kw):
-        if cmd[0] == "git":
-            return real_run(cmd, **kw)
-        calls.append(cmd)
-        return _Proc(stdout="autonomy-node:local\n" if cmd[1] == "inspect" else "cid\n")
-
-    monkeypatch.setattr(su.subprocess, "run", fake_run)
-    result = su.perform_update()
-
-    assert result["actions"] == [su.RESTART_DISPATCHER]
-    inspect, run = calls
-    assert inspect == ["docker", "inspect", "-f", "{{.Config.Image}}", "autonomy-dashboard-1"]
-    assert run[:4] == ["docker", "run", "-d", "--rm"]
-    for mount in ("/var/run/docker.sock:/var/run/docker.sock", "autonomy-code:/app", "autonomy-data:/app/data"):
-        assert mount in run
-    assert run[run.index("--entrypoint") + 1:] == [
-        "python3", "autonomy-node:local", "-m", "tools.dashboard.software_update_apply",
-        result["from"], result["to"], su.RESTART_DISPATCHER,
-    ]
-    assert su.phase()["phase"] == su.RESTART_DISPATCHER
 
 
-def test_a_helper_that_cannot_start_records_failed_at_its_first_action(fleet, monkeypatch):
-    monkeypatch.setattr(su.subprocess, "run", lambda cmd, **kw: _Proc(1, stderr="no such container"))
-    su.start_apply([su.RECREATE], {"from": "a", "to": "b", "actions": [su.RECREATE]})
+def test_an_update_with_no_actions_records_done(fleet):
+    _push(fleet, "README.md")
+    ran = []
+    assert apply_mod.update(runner=lambda cmd, **kw: ran.append(cmd) or _Proc()) is True
+    assert ran == []
+    phase = su.update_status(fetch=False)["phase"]
+    assert phase["phase"] == "done" and phase["actions"] == []
+    assert _git(fleet["checkout"], "rev-parse", "--short=10", "HEAD").strip() == phase["to"]
+
+
+def test_a_refused_update_records_failed_at_fetching(fleet):
+    _push(fleet, "f9.txt")
+    (fleet["checkout"] / "f0.txt").write_text("edited but uncommitted")
+    assert apply_mod.update(runner=_ok) is False
     phase = su.phase()
-    assert (phase["phase"], phase["step"], phase["error"]) == ("failed", su.RECREATE, "no such container")
+    assert phase["phase"] == "failed" and phase["step"] == "fetching"
+    assert "uncommitted" in phase["error"]
 
 
-# ── The helper runs the actions from /app and records each phase ───────────
-
-from tools.dashboard import software_update_apply as apply_mod  # noqa: E402
-
-
-def test_the_helper_runs_each_action_from_the_code_volume_and_records_its_phase(fleet):
+def test_an_agents_change_restarts_the_dispatcher_from_the_code_volume(fleet):
+    _push(fleet, "agents/dispatcher.py")
     seen = []
 
     def runner(cmd, *, cwd, **kw):
         seen.append((cmd, cwd, su.phase()["phase"]))
         return _Proc()
 
+    assert apply_mod.update(runner=runner) is True
+    assert seen == [(["docker", "compose", "restart", "dispatcher"], str(fleet["checkout"]),
+                     su.RESTART_DISPATCHER)]
+    assert su.phase()["phase"] == "done" and su.phase()["actions"] == [su.RESTART_DISPATCHER]
+
+
+def test_the_helper_runs_each_action_in_order_and_records_its_phase(fleet):
+    seen = []
+
+    def runner(cmd, *, cwd, **kw):
+        seen.append((cmd, su.phase()["phase"]))
+        return _Proc()
+
     actions = [su.REBUILD_NODE_IMAGE, su.RECREATE]
     assert apply_mod.run(actions, {"from": "a", "to": "b", "actions": actions}, runner=runner)
-    assert seen == [
-        (["docker", "compose", "build", "dashboard"], str(fleet["checkout"]), su.REBUILD_NODE_IMAGE),
-        (["sh", "deploy/recreate.sh"], str(fleet["checkout"]), su.RECREATE),
-    ]
+    assert seen == [(["docker", "compose", "build", "dashboard"], su.REBUILD_NODE_IMAGE),
+                    (["sh", "deploy/recreate.sh"], su.RECREATE)]
     assert su.phase()["phase"] == "done"
     assert apply_mod.COMMANDS[su.RESTART_DISPATCHER] == ["docker", "compose", "restart", "dispatcher"]
     assert apply_mod.COMMANDS[su.RESTART_DASHBOARD] == ["docker", "compose", "restart", "dashboard"]
@@ -659,3 +643,86 @@ def test_the_helper_stops_at_a_failed_action_and_records_the_step(fleet):
     assert len(ran) == 1
     phase = su.phase()
     assert (phase["phase"], phase["step"], phase["error"]) == ("failed", su.REBUILD_NODE_IMAGE, "build failed")
+
+
+def test_a_notify_during_a_running_update_is_applied_after_it(fleet):
+    """A second update waits on the lock while the first runs its actions: no
+    reset under them, nothing written to the phase, then it moves to the new tip."""
+    import threading
+
+    _push(fleet, "agents/dispatcher.py")
+    first_tip = _git(fleet["seed"], "rev-parse", "HEAD").strip()
+    in_action, release = threading.Event(), threading.Event()
+    seen = {}
+
+    def first_runner(cmd, **kw):
+        in_action.set()
+        release.wait(10)
+        seen["head_during_actions"] = _git(fleet["checkout"], "rev-parse", "HEAD").strip()
+        seen["phase_during_actions"] = su.phase()["phase"]
+        return _Proc()
+
+    first = threading.Thread(target=lambda: apply_mod.update(runner=first_runner))
+    first.start()
+    assert in_action.wait(10)
+
+    _push(fleet, "agents/x.py")          # published while the first update runs
+    second_tip = _git(fleet["seed"], "rev-parse", "HEAD").strip()
+    second_done = threading.Event()
+    second = threading.Thread(target=lambda: (apply_mod.update(runner=_ok), second_done.set()))
+    second.start()
+    assert not second_done.wait(0.5)     # waiting on the lock, not alongside
+    release.set()
+    first.join(10)
+    second.join(10)
+
+    assert seen["head_during_actions"] == first_tip
+    assert seen["phase_during_actions"] == su.RESTART_DISPATCHER
+    assert _git(fleet["checkout"], "rev-parse", "HEAD").strip() == second_tip
+    phase = su.phase()
+    assert phase["phase"] == "done" and phase["actions"] == [su.RESTART_DISPATCHER]
+
+
+# ── The route starts the helper; it refuses what the guards refuse ─────────
+
+def test_perform_update_starts_the_helper_as_the_code_volumes_owner(fleet, monkeypatch):
+    _git(fleet["checkout"], "reset", "--hard", "-q", "HEAD~1")
+    calls = []
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kw):
+        if cmd[0] == "git":
+            return real_run(cmd, **kw)
+        calls.append(cmd)
+        return _Proc(stdout="autonomy-node:local\n" if cmd[1] == "inspect" else "cid\n")
+
+    monkeypatch.setattr(su.subprocess, "run", fake_run)
+    monkeypatch.setattr(su, "_socket_gid", lambda: 991)
+    result = su.perform_update(automatic=True)
+
+    assert result["started"] is True and result["updated"] is False
+    inspect, run = calls
+    assert inspect == ["docker", "inspect", "-f", "{{.Config.Image}}", "autonomy-dashboard-1"]
+    assert run[:4] == ["docker", "run", "-d", "--rm"]
+    assert run[run.index("--user") + 1] == "autonomy" and run[run.index("--group-add") + 1] == "991"
+    for mount in ("/var/run/docker.sock:/var/run/docker.sock", "autonomy-code:/app", "autonomy-data:/app/data"):
+        assert mount in run
+    assert run[run.index("--entrypoint") + 1:] == [
+        "python3", "autonomy-node:local", "-m", "tools.dashboard.software_update_apply", "--automatic",
+    ]
+    # Nothing moved and no phase written: that is the helper's, under the lock.
+    assert su.update_status(fetch=False)["behind"] == 1
+    assert su.phase() is None
+
+
+def test_perform_update_refuses_a_dirty_tree_without_starting_the_helper(fleet, monkeypatch):
+    monkeypatch.setattr(su, "start_apply", lambda **kw: pytest.fail("no helper for a refused update"))
+    (fleet["checkout"] / "f0.txt").write_text("edited but uncommitted")
+    with pytest.raises(su.SoftwareUpdateError):
+        su.perform_update()
+
+
+def test_a_helper_that_cannot_start_is_an_error(fleet, monkeypatch):
+    monkeypatch.setattr(su.subprocess, "run", lambda cmd, **kw: _Proc(1, stderr="no such container"))
+    with pytest.raises(su.SoftwareUpdateError, match="no such container"):
+        su.start_apply()

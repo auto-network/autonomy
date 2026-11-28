@@ -1,17 +1,26 @@
-"""Run an applied update's actions and record each phase (auto-ytkfd).
+"""The update helper: one update at a time, then its actions (auto-ytkfd).
 
 Started by ``software_update.start_apply`` in a container of its own, on the
-dashboard's image, with the Docker socket, the code volume at ``/app`` and the
-data volume (graph://2018893a-478 §3.3 steps 2-3). Every Compose command runs
-from ``/app``, the node's only Compose project directory, with its ``.env``
-and ``docker-compose.override.yml``; the recreate is ``deploy/recreate.sh``,
-as ``software_update.RECREATE_COMMAND`` runs it.
+dashboard's image, as ``autonomy``, with the Docker socket, the code volume at
+``/app`` and the data volume (graph://2018893a-478 §3.3 steps 1-3).
 
-    python3 -m tools.dashboard.software_update_apply FROM TO ACTION...
+It takes the update lock (``software_update.lock_path``, an ``flock``),
+waiting while another update holds it, so a notify that arrives mid-update is
+applied after it: never lost, never run alongside, and no reset happens while
+another update's actions run. Holding the lock it fetches the branch tip,
+moves to it (``software_update.apply_update``) and runs the change set's
+actions. Only the holder writes the phase.
+
+Every Compose command runs from ``/app``, the node's only Compose project
+directory, with its ``.env`` and ``docker-compose.override.yml``; the recreate
+is ``deploy/recreate.sh``, as ``software_update.RECREATE_COMMAND`` runs it.
+
+    python3 -m tools.dashboard.software_update_apply [--automatic]
 """
 
 from __future__ import annotations
 
+import fcntl
 import subprocess
 import sys
 
@@ -35,13 +44,30 @@ def run(actions: list[str], span: dict, *, runner=subprocess.run) -> bool:
             su.record_phase("failed", step=action,
                             error=(result.stderr or result.stdout).strip()[-2000:], **span)
             return False
+    # auto-eamj8's staleness check runs here, after the actions, every time
+    # (graph://2018893a-478 §3.3 step 2, last row), once it lands.
     su.record_phase("done", **span)
     return True
 
 
+def update(*, automatic: bool = False, runner=subprocess.run) -> bool:
+    """One update under the lock: fetch, move to the tip, run the actions."""
+    path = su.lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            result = su.apply_update(automatic=automatic)
+        except su.SoftwareUpdateError:
+            return False
+        if not result["updated"]:
+            return True
+        span = {"from": result["from"], "to": result["to"], "actions": result["actions"]}
+        return run(result["actions"], span, runner=runner)
+
+
 def main(argv: list[str]) -> int:
-    old, new, *actions = argv
-    return 0 if run(actions, {"from": old, "to": new, "actions": actions}) else 1
+    return 0 if update(automatic="--automatic" in argv) else 1
 
 
 if __name__ == "__main__":

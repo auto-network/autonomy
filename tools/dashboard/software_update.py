@@ -159,6 +159,11 @@ def _phase_path() -> Path:
     return _last_update_path().with_name("phase.json")
 
 
+def lock_path() -> Path:
+    """The update lock: one update at a time on this machine (auto-ytkfd)."""
+    return _last_update_path().with_name("update.lock")
+
+
 def phase() -> dict[str, Any] | None:
     """Where the latest update on this machine stands, or None: ``phase`` is
     ``fetching``, an action name, ``done`` or ``failed`` (with ``step`` and
@@ -286,22 +291,38 @@ def update_status(*, fetch: bool = True) -> dict[str, Any]:
 
 
 def perform_update(*, automatic: bool = False) -> dict[str, Any]:
-    """Fast-forward this checkout onto origin. Re-verifies the guards under a
-    fresh fetch, then ``reset --hard``. Refuses anything that is not a clean
-    fast-forward so it can never destroy unshipped local work. On a moving
-    branch (``dev``) it moves to the tip from any clean checkout.
+    """Start an update of this checkout onto its branch's tip.
 
-    Returns the applied range for the UI. The dashboard hot-reloads the new
-    code on its own; ``deploy_changed`` tells the caller a container recreate is
-    still needed for entrypoint/compose changes, and ``recreate_command`` is the
-    command that does it.
+    Refuses, at once, what the guards refuse on the cached origin ref (a dirty
+    tree; on master, an author machine ahead of origin). Otherwise starts the
+    update helper (:func:`start_apply`) and returns: the fetch, the reset and
+    the change set's actions run there, one update at a time
+    (:func:`apply_update`), and each phase is recorded (:func:`phase`).
+    """
+    _guard(update_status(fetch=False))
+    start_apply(automatic=automatic)
+    return {"updated": False, "started": True,
+            "reason": "Update started; its progress shows as the update phase."}
 
-    The change set's ``actions`` (:func:`actions_for`) run in a helper
-    container (:func:`start_apply`); each phase is recorded (:func:`phase`).
+
+def apply_update(*, automatic: bool = False) -> dict[str, Any]:
+    """Move this checkout onto its branch's tip, under the update lock (run by
+    the update helper, tools/dashboard/software_update_apply). Re-verifies the
+    guards under a fresh fetch, then ``reset --hard``. Refuses anything that is
+    not a clean fast-forward so it can never destroy unshipped local work. On a
+    moving branch (``dev``) it moves to the tip from any clean checkout.
+
+    Returns the applied range and the change set's ``actions``
+    (:func:`actions_for`); ``deploy_changed`` and ``recreate_command`` as
+    before. Records ``fetching``, ``failed`` at ``fetching`` on a refusal, and
+    ``done`` when already at the tip.
     """
     record_phase("fetching")
     try:
-        status = _verified_status()
+        status = update_status(fetch=True)
+        if status.get("error") and not status.get("fetched"):
+            raise SoftwareUpdateError(status["error"])
+        _guard(status)
     except SoftwareUpdateError as exc:
         record_phase("failed", step="fetching", error=str(exc))
         raise
@@ -315,6 +336,7 @@ def perform_update(*, automatic: bool = False) -> dict[str, Any]:
             "count": 0,
             "commits": [],
             "deploy_changed": False,
+            "actions": [],
         }
 
     before = _git("rev-parse", "HEAD").strip()
@@ -322,14 +344,6 @@ def perform_update(*, automatic: bool = False) -> dict[str, Any]:
     deploy_changed = status.get("deploy_changed", False)
     _git("reset", "--hard", status["origin_ref"])
     after = _git("rev-parse", "HEAD").strip()
-    actions = actions_for(change_set(before, after))
-    span = {"from": _short(before), "to": _short(after), "actions": actions}
-    # auto-eamj8's staleness check runs after the actions, every time
-    # (graph://2018893a-478 §3.3 step 2, last row): started here once it lands.
-    if actions:
-        start_apply(actions, span)
-    else:
-        record_phase("done", **span)
     _record_update({
         "automatic": automatic,
         "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -345,15 +359,12 @@ def perform_update(*, automatic: bool = False) -> dict[str, Any]:
         "commits": incoming,
         "deploy_changed": deploy_changed,
         "recreate_command": RECREATE_COMMAND if deploy_changed else None,
-        "actions": actions,
+        "actions": actions_for(change_set(before, after)),
     }
 
 
-def _verified_status() -> dict[str, Any]:
-    """A fresh status that passes the update's guards, or SoftwareUpdateError."""
-    status = update_status(fetch=True)
-    if status.get("error") and not status.get("fetched"):
-        raise SoftwareUpdateError(status["error"])
+def _guard(status: dict[str, Any]) -> None:
+    """Raise SoftwareUpdateError where *status* must not be reset."""
     if status.get("dirty"):
         raise SoftwareUpdateError(
             "working tree has uncommitted changes; refusing to reset")
@@ -362,45 +373,53 @@ def _verified_status() -> dict[str, Any]:
         raise SoftwareUpdateError(
             f"this machine is {status.get('ahead', 0)} commit(s) ahead of "
             f"{status['origin_ref']} (an author machine); refusing hard reset")
-    return status
 
 
-#: The helper that runs an update's actions (auto-ytkfd). They outlive the
-#: dashboard worker: a reset touching the reload directories replaces the
-#: worker within 15-180 s, a node image build takes minutes, and two actions
-#: stop the dashboard container itself. So they run in a container of their
-#: own, the RECREATE_COMMAND pattern: the dashboard's image, the Docker socket,
-#: the code volume at /app (the node's only Compose project directory) and the
-#: data volume, where the phase is recorded.
+#: The update helper (auto-ytkfd). An update outlives the dashboard worker: a
+#: reset touching the reload directories replaces the worker within 15-180 s,
+#: a node image build takes minutes, and two actions stop the dashboard
+#: container itself. So it runs in a container of its own, the
+#: RECREATE_COMMAND pattern: the dashboard's image, the Docker socket, the
+#: code volume at /app (the node's only Compose project directory) and the
+#: data volume, where the lock and the phase live. It runs as ``autonomy``,
+#: the code volume's owner (a root git rewrites the tree as root), in the
+#: socket's group.
 _DASHBOARD_CONTAINER = "autonomy-dashboard-1"
+_DOCKER_SOCKET = "/var/run/docker.sock"
 
 
-def apply_command(image: str, actions: list[str], span: dict[str, Any]) -> list[str]:
+def apply_command(image: str, socket_gid: int, *, automatic: bool) -> list[str]:
     return [
         "docker", "run", "-d", "--rm",
-        "-v", "/var/run/docker.sock:/var/run/docker.sock",
+        "--user", "autonomy", "--group-add", str(socket_gid),
+        "-v", f"{_DOCKER_SOCKET}:{_DOCKER_SOCKET}",
         "-v", "autonomy-code:/app", "-v", "autonomy-data:/app/data",
         "-e", "AUTONOMY_DATA_ROOT=/app/data", "-w", "/app",
         "--entrypoint", "python3", image,
         "-m", "tools.dashboard.software_update_apply",
-        span["from"], span["to"], *actions,
+        *(["--automatic"] if automatic else []),
     ]
 
 
-def start_apply(actions: list[str], span: dict[str, Any]) -> None:
-    """Start the helper container that runs *actions* and records each phase."""
-    record_phase(actions[0], **span)
+def _socket_gid() -> int:
+    return os.stat(_DOCKER_SOCKET).st_gid
+
+
+def start_apply(*, automatic: bool = False) -> None:
+    """Start the update helper; SoftwareUpdateError when it cannot start."""
     inspect = subprocess.run(
         ["docker", "inspect", "-f", "{{.Config.Image}}", _DASHBOARD_CONTAINER],
         capture_output=True, text=True,
     )
     started = inspect
     if inspect.returncode == 0:
-        started = subprocess.run(apply_command(inspect.stdout.strip(), actions, span),
-                                 capture_output=True, text=True)
+        started = subprocess.run(
+            apply_command(inspect.stdout.strip(), _socket_gid(), automatic=automatic),
+            capture_output=True, text=True,
+        )
     if started.returncode != 0:
-        record_phase("failed", step=actions[0],
-                     error=(started.stderr or started.stdout).strip()[-2000:], **span)
+        raise SoftwareUpdateError(
+            f"could not start the update: {(started.stderr or started.stdout).strip()}")
 
 
 # ── The change set and what it requires (graph://2018893a-478 §3.3 step 2) ──
@@ -503,10 +522,7 @@ async def run_poller(
                     except SoftwareUpdateError as exc:
                         logger.warning("software_update: automatic install refused: %s", exc)
                     else:
-                        logger.info(
-                            "software_update: installed automatically %s -> %s (%s commits)",
-                            result.get("from"), result.get("to"), result.get("count"),
-                        )
+                        logger.info("software_update: automatic update started")
                         status = await asyncio.to_thread(status_fn, fetch=False)
                         last_behind = status.get("behind")
                         await publish({
