@@ -14,8 +14,19 @@ the host, and starts
 so everything below ``# ---- on the host`` is standard library only and runs
 on the host's python3 (Ubuntu 22.04: 3.10).
 
-The update, under one lock so updates run one after another, each moving to
-the branch's tip at the time it runs:
+At most one update runs, and at most one more is queued (bead review,
+2026-11-28). The running unit holds ``software.lock`` for its whole life; the
+kernel releases it when the unit's process ends, however it ends. A start
+while it is held starts no unit: it leaves the ``software.pending`` marker, and
+before the running unit exits it finds the marker, clears it and runs once
+more from the then-current tip. ``software.state.lock``, held only briefly,
+makes the check and the marker atomic with the unit's decision to exit: the
+unit releases ``software.lock`` while holding it. A unit started anyway (two
+starts before the first unit took the lock) finds the lock held, leaves the
+marker and exits. Unit names are unique, so a start never collides with a
+unit that is still exiting.
+
+Each update moves to the branch's tip at the time it runs:
 
 1. ``fetch``: fetch the branch named by ``channel`` in host.json from GitHub
    into one checkout and move to its tip, descendant or not (R15);
@@ -23,8 +34,9 @@ the branch's tip at the time it runs:
    the commit of the last update that finished; with none, every action runs;
 3. ``build``: when the change set touches what tools/fleet/hostsvc/Dockerfile
    copies, build ``autonomy-hostsvc:COMMIT``;
-4. ``install``: when it touches tools/fleet/firecracker/ or deploy/releases/,
-   run install.sh;
+4. ``install``: when it touches what install.sh installs from
+   (tools/fleet/firecracker/, deploy/releases/, tools/network/idkit/), run
+   install.sh;
 5. ``replace``: when ``build`` ran, run-container with the new image.
 
 The first failing step ends the update; nothing after it runs, so a failed
@@ -47,7 +59,12 @@ STATE_DIR = "/var/lib/autonomy-hostsvc"
 #: writes it when absent; editing it changes the channel.
 HOST_JSON = "host.json"
 SOFTWARE_JSON = "software.json"
+#: Held by the running update unit for its whole life.
 LOCK = "software.lock"
+#: Held briefly: the pending marker, and the running unit's decision to exit.
+STATE_LOCK = "software.state.lock"
+#: A start that arrived while an update ran: the running unit runs once more.
+PENDING = "software.pending"
 SCRIPT = "software-update.py"
 CHECKOUT = "/opt/firecracker/checkout"
 ORIGIN = "https://github.com/auto-network/autonomy.git"
@@ -55,10 +72,20 @@ IMAGE = "autonomy-hostsvc"
 #: What tools/fleet/hostsvc/Dockerfile copies (its COPY lines).
 HOSTSVC_INPUTS = ("tools/fleet/", "tools/dashboard/", "tools/network/", "tools/init/",
                   "tools/graph/", "tools/data_paths.py", "deploy/requirements.txt")
-#: What install.sh installs from.
-INSTALL_INPUTS = ("tools/fleet/firecracker/", "deploy/releases/")
+#: What install.sh installs from (its guest agent's idkit modules included).
+INSTALL_INPUTS = ("tools/fleet/firecracker/", "deploy/releases/", "tools/network/idkit/")
 #: The environment variable run-container sets to the image it runs.
 RUNNING_ENV = "AUTONOMY_HOSTSVC_IMAGE"
+
+
+def _held(lock) -> bool:
+    """Whether another open file holds *lock* (an open file of software.lock)."""
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    fcntl.flock(lock, fcntl.LOCK_UN)
+    return False
 
 
 def _read_json(path):
@@ -85,19 +112,26 @@ class HostSoftware:
         self.token = token or (lambda: os.urandom(3).hex())
 
     def start(self) -> dict:
-        """Start one update in a new host systemd unit, named uniquely
-        (systemd-run refuses a name that is still active): ``{ok, unit}``,
-        and ``detail`` when systemd-run refused."""
+        """Start an update: ``{ok, queued: True}`` while one runs (it runs
+        once more when it finishes); else ``{ok, unit}``, a new host systemd
+        unit, and ``detail`` when systemd-run refused. The script is copied
+        under the state lock, so two starts never write it at once."""
         from tools.fleet.hostsvc.vmlife import HOST
 
-        unit = f"autonomy-hostsvc-update-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(self.clock()))}" \
-               f"-{self.token()}"
-        script = os.path.join(self.state_dir, SCRIPT)
-        with open(__file__, "rb") as src, open(script + ".tmp", "wb") as dst:
-            dst.write(src.read())
-        os.replace(script + ".tmp", script)
-        r = self.run(HOST + ["systemd-run", "--quiet", "--unit", unit, "--collect",
-                             "python3", script, unit], check=False)
+        path = lambda name: os.path.join(self.state_dir, name)  # noqa: E731
+        with open(path(STATE_LOCK), "a") as state, open(path(LOCK), "a") as lock:
+            fcntl.flock(state, fcntl.LOCK_EX)
+            if _held(lock):
+                open(path(PENDING), "w").close()
+                return {"ok": True, "queued": True}
+            unit = f"autonomy-hostsvc-update-" \
+                   f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(self.clock()))}-{self.token()}"
+            script = path(SCRIPT)
+            with open(__file__, "rb") as src, open(script + ".tmp", "wb") as dst:
+                dst.write(src.read())
+            os.replace(script + ".tmp", script)
+            r = self.run(HOST + ["systemd-run", "--quiet", "--unit", unit, "--collect",
+                                 "python3", script, unit], check=False)
         if r.returncode != 0:
             return {"ok": False, "unit": unit, "detail": (r.stderr or "").strip()}
         return {"ok": True, "unit": unit}
@@ -170,12 +204,30 @@ class Update:
         if r.returncode != 0:
             raise Failed(f"{path} rc={r.returncode}")
 
-    def run(self) -> dict:
-        with open(self._path(LOCK), "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            return self._locked()
+    def run(self) -> "dict | None":
+        """Run updates until none is pending: the last one's result, or None
+        when another unit was running (the pending marker left for it)."""
+        pending = self._path(PENDING)
+        with open(self._path(STATE_LOCK), "a") as state, open(self._path(LOCK), "a") as lock:
+            fcntl.flock(state, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                open(pending, "w").close()
+                return None
+            while True:
+                if os.path.exists(pending):
+                    os.unlink(pending)
+                fcntl.flock(state, fcntl.LOCK_UN)
+                last = self._once()
+                fcntl.flock(state, fcntl.LOCK_EX)
+                if not os.path.exists(pending):
+                    # Released under the state lock: a start from here on
+                    # starts a new unit.
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    return last
 
-    def _locked(self) -> dict:
+    def _once(self) -> dict:
         state = _read_json(self._path(SOFTWARE_JSON)) or {}
         applied = state.get("applied")
         update = {"unit": self.unit, "started_at": self._now(), "from": applied, "to": None,
@@ -252,6 +304,10 @@ def _pipe(producer, consumer) -> int:
 
 def main(argv) -> int:
     last = Update(argv[0]).run()
+    if last is None:
+        print(f"software update {argv[0]}: another update is running; it runs once more",
+              flush=True)
+        return 0
     print(f"software update {argv[0]}: {json.dumps(last, sort_keys=True)}", flush=True)
     return 0 if last["result"] == "done" else 1
 

@@ -31,6 +31,9 @@ from tools.fleet.hostsvc.tests.test_session_api import FakeMeasures
     # The Dockerfile copies all of tools/fleet, firecracker included.
     (["tools/fleet/firecracker/bin/fc-vm"], ["build", "install", "replace"]),
     (["deploy/releases/session-base.env"], ["install"]),
+    # install.sh installs the guest agent's idkit modules (and tools/network is
+    # also the host service's).
+    (["tools/network/idkit/keys.py"], ["build", "install", "replace"]),
     (["musings/README.md", "agents/dispatcher.py", "tools/vault/x.py"], []),
     ([], []),
 ])
@@ -76,12 +79,17 @@ class Host:
         self.checkout = tmp_path / "checkout"
         self.origin = origin
         self.calls, self.fail, self.seen = [], {}, []
+        #: Called once, in the first step, as if from another process.
+        self.during = None
         self.clock = Clock(1_764_300_000.0)
 
     def _record(self, name, argv):
         self.calls.append((name, argv))
         # What status reads while the step runs.
         self.seen.append(json.loads((self.state / "software.json").read_text()))
+        if self.during is not None:
+            during, self.during = self.during, None
+            during()
         return self.fail.get(name, 0)
 
     def call(self, argv, **kw):
@@ -317,3 +325,64 @@ def test_the_route_reports_a_unit_that_did_not_start(tmp_path):
     status, body = _call(_app(tmp_path, FakeSoftware(ok=False)), "POST", "/api/software/update",
                          json_body={})
     assert (status, body["refusal"], body["error"]) == (500, "update-not-started", "refused")
+
+
+# ── at most one update, at most one queued ────────────────────────────────
+
+def test_starts_during_an_update_start_no_unit_and_it_runs_once_more(host):
+    host.origin.commit("tools/fleet/hostsvc/x.py")
+    run = Run()
+    sw = software.HostSoftware(run=run, state_dir=str(host.state))
+    answers = []
+
+    def publishes():
+        # Another publisher's commit, then many notifications while the
+        # update builds the first one.
+        host.origin.commit("tools/fleet/hostsvc/y.py", msg="2")
+        answers.extend(sw.start() for _ in range(50))
+
+    host.during = publishes
+    last = host.update()
+    assert run.argv == [] and answers == [{"ok": True, "queued": True}] * 50
+    # One more run, from the tip at the time: its change set is y.py only.
+    tip = _git(host.origin.path, "rev-parse", "HEAD")
+    assert last["to"] == tip and last["result"] == "done"
+    assert host.names() == ["docker build", "install.sh", "run-container",
+                            "docker build", "run-container"]
+    assert not (host.state / "software.pending").exists()
+    # Finished: the next start starts a unit.
+    assert sw.start()["ok"] and len(run.argv) == 1
+
+
+def test_a_unit_that_finds_an_update_running_leaves_it_pending_and_exits(host):
+    import fcntl
+
+    host.origin.commit("tools/fleet/hostsvc/x.py")
+    with open(host.state / "software.lock", "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)            # the running unit
+        assert host.update("u2") is None
+    assert host.calls == [] and (host.state / "software.pending").exists()
+    assert host.status()["update"] is None
+
+
+def test_concurrent_starts_write_one_whole_script(tmp_path):
+    import threading
+
+    sw = software.HostSoftware(run=Run(), state_dir=str(tmp_path))
+    threads = [threading.Thread(target=sw.start) for _ in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    with open(software.__file__, "rb") as f:
+        assert (tmp_path / "software-update.py").read_bytes() == f.read()
+    assert not (tmp_path / "software-update.py.tmp").exists()
+
+
+def test_the_route_answers_queued_while_an_update_runs(tmp_path):
+    class Queued(FakeSoftware):
+        def start(self):
+            return {"ok": True, "queued": True}
+
+    assert _call(_app(tmp_path, Queued()), "POST", "/api/software/update", json_body={}) == (
+        202, {"queued": True})

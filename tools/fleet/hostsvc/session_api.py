@@ -1321,11 +1321,14 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
     async def software_update(request: Request):
         """``POST /api/software/update`` (auto-6ldbb): start an update of this
         host to the tip of its channel and return; the body is ignored, the
-        branch is host.json's. 202 ``{unit}``; 500 when systemd-run refused."""
+        branch is host.json's. 202 ``{unit}``, or ``{queued: true}`` while an
+        update runs (it runs once more); 500 when systemd-run refused."""
         started = await asyncio.to_thread(service.software.start)
         if not started["ok"]:
             return JSONResponse({"error": started["detail"], "unit": started["unit"],
                                  "refusal": "update-not-started"}, status_code=500)
+        if started.get("queued"):
+            return JSONResponse({"queued": True}, status_code=202)
         return JSONResponse({"unit": started["unit"]}, status_code=202)
 
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
