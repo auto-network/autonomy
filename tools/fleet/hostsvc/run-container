@@ -8,12 +8,13 @@
 #   /dev                         zvols created after the container starts
 #   /srv/jailer                  the jails, and each VM's vsock socket
 #   /opt/firecracker (ro)        jailer, firecracker, kernels
-#   /var/lib/autonomy-hostsvc    which VM is in which slot (machine-local)
+#   /var/lib/autonomy-hostsvc    which VM is in which slot (machine-local); host.json, software.json
+#   AUTONOMY_HOSTSVC_IMAGE       the image it runs: software.running in GET /api/machine/status
 set -euo pipefail
 IMAGE=${1:?usage: run-container <image>}; NAME=autonomy-hostsvc
 mkdir -p /srv/jailer /var/lib/autonomy-hostsvc
 docker rm -f "$NAME" >/dev/null 2>&1 || true
-docker run -d --name "$NAME" \
+docker run -d --name "$NAME" -e AUTONOMY_HOSTSVC_IMAGE="$IMAGE" \
   --privileged --network host --pid host --cgroupns host \
   -v /dev:/dev -v /srv/jailer:/srv/jailer -v /opt/firecracker:/opt/firecracker:ro \
   -v /var/lib/autonomy-hostsvc:/var/lib/autonomy-hostsvc \

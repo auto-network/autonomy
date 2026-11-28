@@ -32,6 +32,9 @@ This module is the route layer only: VM start and stop are the skeleton's
   setup}``.
 * ``/api/session/{s}/folder/{genesis}/{folder_id}/{verb}``: the host's
   shared-folder steps for its VM sessions (folder_routes, auto-z766l).
+* ``POST /api/software/update``: start this host's software update to the
+  tip of its channel (software.py, auto-6ldbb); ``GET /api/machine/status``
+  carries its state as ``software``.
 * ``GET /api/machine/resources``: ``{sampled_at, vms: {<session>: {vmid,
   cpu_ns, mem_bytes, disk: {components: {run_dir, nested_docker,
   container_fs}, total}, disk_sampled_at}}}`` for the running VMs of the
@@ -198,8 +201,11 @@ class SessionService:
 
     def __init__(self, life, *, host_machine_pub, state_dir: str = STATE_DIR,
                  capacity, golden_for=golden_for_image, clock=time.time, sleep=time.sleep,
-                 host_key_for=None):
+                 host_key_for=None, software=None):
         self.life = life
+        #: The host's software update (software.HostSoftware): ``software``
+        #: in the status, and POST /api/software/update.
+        self.software = software
         #: The capacity rule (capacity.Capacity), always: admission (§6.3).
         self.capacity = capacity
         #: The key a grant names this host by: one key, or a callable giving
@@ -300,6 +306,8 @@ class SessionService:
             # host holds, by version (auto-ge2s4; graph://5c028ad6-074 §6.7):
             # a launch ships no repository bundle for a mirror it holds.
             out["folders"] = self.held_folders(org)
+        if self.software is not None:
+            out["software"] = self.software.status()
         return out
 
     def held_folders(self, org: str) -> dict:
@@ -956,7 +964,7 @@ class CreateBody(MultipartStream):
 
 def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
           guest_bundle: str | None = None, forward=None, measures=None,
-          host_key_for=None, guest_output: str | None = None) -> Starlette:
+          host_key_for=None, guest_output: str | None = None, software=None) -> Starlette:
     """The host service's whole session app, wired: the routes, the guest
     links (*connector*: ``guest_link.VsockConnector(life)`` on a host), the
     event hub, the start sequence on each guest's hello, and the session
@@ -974,8 +982,11 @@ def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
     capacity = host_capacity.Capacity(
         measures or host_capacity.Measures(life.run, cgroup_parent=life.cgroup_parent),
         state_dir=os.path.join(state_dir, "capacity"))
+    from tools.fleet.hostsvc import software as host_software
+
     service = SessionService(life, host_machine_pub=host_machine_pub, state_dir=state_dir,
-                             capacity=capacity, host_key_for=host_key_for)
+                             capacity=capacity, host_key_for=host_key_for,
+                             software=software or host_software.HostSoftware())
     hub = host_events.EventHub(service)
     handlers: list = []
 
@@ -1307,6 +1318,17 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
             return JSONResponse({"error": str(exc), "refusal": "ledger-refused"}, status_code=400)
 
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
+    async def software_update(request: Request):
+        """``POST /api/software/update`` (auto-6ldbb): start an update of this
+        host to the tip of its channel and return; the body is ignored, the
+        branch is host.json's. 202 ``{unit}``; 500 when systemd-run refused."""
+        started = await asyncio.to_thread(service.software.start)
+        if not started["ok"]:
+            return JSONResponse({"error": started["detail"], "unit": started["unit"],
+                                 "refusal": "update-not-started"}, status_code=500)
+        return JSONResponse({"unit": started["unit"]}, status_code=202)
+
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
     async def machine_resources(request: Request):
         caller = _caller(request)
         org = caller.org if caller is not None and caller.kind == remote_api.ORG else None
@@ -1320,6 +1342,7 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
     return Starlette(lifespan=lifespan, routes=[
         Route("/api/machine/status", machine_status, methods=["GET"]),
         Route("/api/machine/resources", machine_resources, methods=["GET"]),
+        Route("/api/software/update", software_update, methods=["POST"]),
         Route("/api/host/ledger", host_ledger, methods=["GET", "POST"]),
         Route("/api/session/create", create, methods=["POST"]),
         Route("/api/terminal/{session}/kill", kill, methods=["POST"]),

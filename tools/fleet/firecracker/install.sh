@@ -59,5 +59,9 @@ if ! cmp -s "$SRC/systemd/fc-net.service" /etc/systemd/system/fc-net.service; th
   systemctl daemon-reload
 fi
 systemctl enable --now fc-net.service >/dev/null 2>&1
+# The channel the host service's software update follows (tools/fleet/hostsvc/software.py):
+# written once; editing it changes the channel.
+mkdir -p /var/lib/autonomy-hostsvc
+[ -e /var/lib/autonomy-hostsvc/host.json ] || echo '{"channel": "dev"}' > /var/lib/autonomy-hostsvc/host.json
 echo "${1:-unknown} $(date -u +%FT%TZ)" > "$FC/SOURCE"
 echo "installed into $FC from ${1:-an unnamed source} (scripts: $(ls "$SRC/bin" | tr '\n' ' '))"
