@@ -77,6 +77,18 @@ def _hermetic_local_stores(request, monkeypatch):
     orgs.mkdir(exist_ok=True)
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs))
 
+@pytest.fixture(autouse=True)
+def _generic_write_marker_is_per_test():
+    """The CLI's host-direct mode (client.py, --force-host) marks its whole
+    process as a generic Settings write, which is right for a one-shot CLI
+    process. A test that drives it in-process would leave the mark on for
+    every later test in the worker, so @written_by("dashboard") sets refuse
+    the engine's own writes there. Clear it after each test."""
+    yield
+    from tools.graph import settings_ops
+    settings_ops._generic_write.set(False)
+
+
 _CHECKOUT_DATA = Path(__file__).resolve().parent / "data"
 _data_before: set[str] | None = None
 
