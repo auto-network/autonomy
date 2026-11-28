@@ -157,9 +157,9 @@ class SoftwareUpdateBranchV1(SettingSchema):
 
 
 def _this_machine_id() -> str | None:
-    from tools.dashboard import service_publication
+    from tools.network import machine_boot
 
-    return service_publication._read_local_machine_id()
+    return machine_boot.machine_id()
 
 
 def read_branch() -> str:

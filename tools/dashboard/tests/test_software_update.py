@@ -391,6 +391,13 @@ def test_the_branch_row_is_keyed_by_machine_id_and_names_a_branch():
     assert "branch" not in prefs.DEFAULTS  # not in the singleton preference
 
 
+def test_this_machine_id_is_machine_boots(monkeypatch):
+    from tools.network import machine_boot
+
+    monkeypatch.setattr(machine_boot, "machine_id", lambda **kw: SJC2_ID)
+    assert prefs._this_machine_id() == SJC2_ID
+
+
 def test_a_machine_with_no_row_follows_master(monkeypatch):
     import tools.graph.settings_ops as settings_ops
 
