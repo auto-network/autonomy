@@ -551,3 +551,35 @@ def test_a_partly_failed_destroy_is_reported_not_called_destroyed(host, caplog):
     text = caplog.text
     assert "1 step(s) undone" in text and "dataset is busy" in text
     assert "is destroyed" not in text
+
+
+def test_an_arriving_workspace_recipe_starts_a_golden_refresh_for_its_organization(host, monkeypatch):
+    """auto-ioidh, §6.7: a provision row a sync round applies rebuilds that
+    organization's goldens, through the hook the runtime installs; a row
+    of another set does not."""
+    import threading
+
+    from tools.fleet.hostsvc import golden_refresh
+    from tools.network import fleet_sync_scheduler
+    from tools.network.fleet_sync_scheduler import MaterializedSettingsAddress as Address
+
+    fleet, _serving, genesis = host
+    fleet.life = SimpleNamespace(run=None)
+    _insert(fleet.ensure_store(genesis), golden_refresh.PROVISION_SET_ID, "dev",
+            {"dockerfile": "FROM autonomy-session-platform\n"})
+    refreshed, done = [], threading.Event()
+    monkeypatch.setattr(golden_refresh.GoldenRefresh, "refresh",
+                        lambda self, orgs: (refreshed.append(orgs), done.set()))
+
+    async def scenario():
+        await fleet.start()
+        try:
+            hook = fleet_sync_scheduler._settings_materialization_hook
+            hook(addresses=(Address("autonomy.machine.shared-folder-disabled", 1, "x"),), gap=False)
+            hook(addresses=(Address(golden_refresh.PROVISION_SET_ID, 1, "dev"),), gap=False)
+            assert done.wait(5)
+        finally:
+            await fleet.stop()
+
+    asyncio.run(scenario())
+    assert refreshed == [[genesis]]

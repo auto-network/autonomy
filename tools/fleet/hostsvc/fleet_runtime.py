@@ -251,9 +251,20 @@ class HostFleetRuntime:
             self.ensure_store(genesis)
         fleet_transfer.transfer = fleet_transfer.FleetTransfer(root=self.transfer_root)
         fleet_transfer.install_holder(self)
-        # Rows a sync round applied wake the folder service, as on a dashboard.
-        fleet_sync_scheduler.set_settings_materialization_hook(
-            lambda addresses, gap=False: arrival.on_settings_materialized(addresses, gap))
+        # Rows a sync round applied wake the folder service, as on a dashboard,
+        # and an arriving workspace recipe rebuilds its golden (auto-ioidh).
+        golden = None
+        if self.life is not None:
+            from tools.fleet.hostsvc.golden_refresh import GoldenRefresh, OnArrival
+
+            golden = OnArrival(GoldenRefresh(self.life), lambda: list(self.serving.served))
+
+        def materialized(addresses, gap=False):
+            arrival.on_settings_materialized(addresses, gap)
+            if golden is not None:
+                golden(addresses, gap)
+
+        fleet_sync_scheduler.set_settings_materialization_hook(materialized)
         self.scheduler = fleet_sync_scheduler.FleetSyncScheduler(self.config())
         await self.scheduler.start()
         self.folders = FolderService(

@@ -25,6 +25,11 @@ the dashboard's image_builder.refresh:
 3. ``collect``: every older version whose @base no root clone depends on is
    destroyed.
 
+A refresh starts when a workspace recipe row reaches this host
+(:class:`OnArrival`, the fleet sync's materialization hook in
+fleet_runtime.py, as the folder service wakes: on arrival, not a timer),
+for the organizations whose store holds the arriving row.
+
 The phases and results are ``golden.json`` in the state directory, which
 ``GET /api/machine/status`` returns under ``software`` (HostSoftware.status).
 The entry point after a software update (auto-a2msx) is
@@ -39,6 +44,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
 
@@ -196,6 +202,58 @@ class GoldenRefresh:
         except (IndexError, ValueError):
             return {"ok": False, "error": f"golden-base.py ended {p.returncode}",
                     "log_tail": ((p.stderr or "") + (p.stdout or ""))[-3000:]}
+
+
+class OnArrival:
+    """The materialization hook's golden step: a refresh for each served
+    organization whose store holds an arriving autonomy.workspace.provision
+    row (every served organization on a ``gap``, which may hide one), run
+    off the sync worker's thread, one at a time; organizations arriving
+    while one runs are refreshed together after it."""
+
+    def __init__(self, refresh: GoldenRefresh, served, *, holds=None, spawn=None):
+        self.refresh = refresh
+        self.served = served                      # () -> genesis ids served now
+        self.holds = holds or _holds_recipe
+        self.spawn = spawn or (lambda fn: threading.Thread(
+            target=fn, name="golden-refresh", daemon=True).start())
+        self._lock = threading.Lock()
+        self._pending: set[str] = set()
+        self._running = False
+
+    def __call__(self, addresses=(), gap: bool = False) -> None:
+        keys = {a.key for a in addresses or () if getattr(a, "set_id", None) == PROVISION_SET_ID}
+        if not keys and not gap:
+            return
+        orgs = {g for g in self.served()
+                if gap or any(self.holds(g, key) for key in keys)}
+        if not orgs:
+            return
+        with self._lock:
+            self._pending |= orgs
+            if self._running:
+                return
+            self._running = True
+        self.spawn(self._drain)
+
+    def _drain(self) -> None:
+        while True:
+            with self._lock:
+                orgs = sorted(self._pending)
+                self._pending.clear()
+                if not orgs:
+                    self._running = False
+                    return
+            try:
+                self.refresh.refresh(orgs)
+            except Exception:
+                logger.warning("golden refresh failed", exc_info=True)
+
+
+def _holds_recipe(genesis: str, key: str) -> bool:
+    from tools.graph import ops
+
+    return ops.read_set_key(PROVISION_SET_ID, key, org=genesis, peers=[]) is not None
 
 
 def _org_recipes(genesis: str) -> list[tuple[str, str]]:

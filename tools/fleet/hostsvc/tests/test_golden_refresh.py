@@ -177,3 +177,30 @@ def test_a_start_clones_the_newest_version_else_the_image_named_golden(tmp_path)
     pool.make(f"{GOLDEN_ROOT}/{ORG_A}/dev-{'2' * 12}")
     pool.make(f"{GOLDEN_ROOT}/{ORG_B}/dev-{'3' * 12}")
     assert service.golden(grant) == f"{ORG_A}/dev-{'2' * 12}"
+
+
+def test_arrivals_refresh_the_organizations_holding_the_row_one_pass_at_a_time():
+    """OnArrival: only provision rows (or a gap) start a pass, for the served
+    organizations holding the key; arrivals during a pass join the next."""
+    from types import SimpleNamespace as Address
+
+    passes, spawned = [], []
+
+    class Refresh:
+        def refresh(self, orgs):
+            passes.append(orgs)
+
+    on = golden_refresh.OnArrival(Refresh(), lambda: [ORG_A, ORG_B],
+                                  holds=lambda g, key: (g, key) == (ORG_B, "dev"),
+                                  spawn=spawned.append)
+    row = Address(set_id=golden_refresh.PROVISION_SET_ID, key="dev")
+    on([Address(set_id="autonomy.other", key="dev")])
+    on([Address(set_id=golden_refresh.PROVISION_SET_ID, key="gone")])   # a removed row
+    assert spawned == []
+    on([row])
+    on([], gap=True)                                                    # while the first pass waits
+    assert len(spawned) == 1
+    spawned[0]()
+    assert passes == [[ORG_A, ORG_B]]
+    on([row])
+    assert len(spawned) == 2
