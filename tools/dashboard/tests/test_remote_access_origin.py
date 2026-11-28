@@ -107,14 +107,14 @@ def test_seed_does_nothing_without_a_tailnet_name_or_when_a_row_exists(tmp_path,
     assert written == []
 
 
-def test_mission_item_links_use_the_recorded_origin(monkeypatch):
+def test_mission_item_links_are_relative_whatever_the_recorded_origin(monkeypatch):
+    """A mission item link opens on whichever dashboard the operator uses
+    (auto-js4fs): it is relative even when this machine records an origin."""
     from tools.dashboard.plugins.mission.entrypoints import api as mission_api
 
     monkeypatch.setattr(ra, "current", lambda: {"mode": "tailscale", "origin": "https://desktop.tail1234.ts.net:8080"})
     link = mission_api._item_link("11111111-1111-4111-8111-111111111111", "core", "q-1")
-    assert link.startswith("https://desktop.tail1234.ts.net:8080/mission/")
-    monkeypatch.setattr(ra, "current", lambda: None)
-    assert mission_api._item_link("11111111-1111-4111-8111-111111111111", "core", "q-1").startswith("/mission/")
+    assert link == "/mission/11111111-1111-4111-8111-111111111111#item=core:q-1"
 
 
 def test_renew_script_names_no_machine():

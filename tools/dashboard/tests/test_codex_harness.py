@@ -1021,6 +1021,7 @@ def test_parse_codex_inbound_crosstalk_user_message():
         "turn": "1774",
         "kind": "",
         "href": "/session/host-0422-201533",
+        "sender_linkable": True,
         "timestamp": TS,
     }
 
@@ -1052,6 +1053,7 @@ def test_parse_codex_inbound_crosstalk_allows_angle_bracket_code():
         "turn": "1774",
         "kind": "",
         "href": "/session/host-0422-201533",
+        "sender_linkable": True,
         "timestamp": TS,
     }
 
