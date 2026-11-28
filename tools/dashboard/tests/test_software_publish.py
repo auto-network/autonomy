@@ -131,6 +131,43 @@ def test_direct_master_refuses_dev_by_push_signed_on_another_repository(w):
     assert w.remote_sha("dev") is None
 
 
+def test_push_signed_cannot_reach_a_deploy_ref(w):
+    """Security re-review: push-signed {branch: dev} (even after `git branch -f
+    dev <any sha>`) is refused before any credential or network call."""
+    w.branch("dev", "anything")
+    with pytest.raises(push_signed.Refused, match="publish to it with `graph software publish`"):
+        w.push("dev")
+    with pytest.raises(push_signed.Refused, match="graph software publish"):
+        w.push(f"session/{SESSION}", target="dev", commit=git(w.wt, "rev-parse", f"session/{SESSION}"))
+    assert w.remote_sha("dev") is None and w.network_calls() == [] and w.tokens_asked == []
+
+
+def test_the_push_signed_route_refuses_dev_with_nothing_pushed(w, monkeypatch):
+    import json as _json
+
+    from tools.dashboard import server
+    from tools.dashboard.server import api_auth
+
+    w.branch("dev", "anything")
+    monkeypatch.setattr(push_signed.wm, "WORKTREES_DIR", w.worktrees)
+    monkeypatch.setattr(push_signed, "_workspace_policy", w.policy_for)
+    real = push_signed.push_signed
+    monkeypatch.setattr(push_signed, "push_signed", lambda *a, **kw: real(
+        *a, org_for=lambda s: "autonomy", token_for=w.token_for, policy_for=w.policy_for,
+        worktrees_dir=w.worktrees, **kw))
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda r: SimpleNamespace(kind=None))
+
+    class Req:
+        path_params = {"session": SESSION, "repo": "app"}
+
+        async def body(self):
+            return _json.dumps({"branch": "dev"}).encode()
+
+    resp = asyncio.run(server.api_worktree_push_signed(Req()))
+    assert resp.status_code == 409 and "graph software publish" in resp.body.decode()
+    assert w.remote_sha("dev") is None and w.tokens_asked == []
+
+
 def test_the_intent_validated_is_the_concrete_ref_update(w, monkeypatch):
     seen = []
     real = push_signed._intent_errors

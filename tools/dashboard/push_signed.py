@@ -155,7 +155,7 @@ def push_signed(session: str, repo: str, branch: str, *,
                 org_for=None, token_for=None, policy_for=_workspace_policy,
                 worktrees_dir: Path = wm.WORKTREES_DIR, clone: Path | None = None,
                 head: str | None = None, target: str | None = None,
-                commit: str | None = None) -> dict:
+                commit: str | None = None, _publishing: bool = False) -> dict:
     """Push *branch* of *session*'s *repo* worktree; raises Refused or PushError.
     *clone* is the managed clone to push from when the session has no
     worktree here: a microVM session's, its commits imported into it
@@ -206,6 +206,12 @@ def push_signed(session: str, repo: str, branch: str, *,
     profile = policy["profile"]
     ref = f"refs/heads/{target}"
     deploy = is_deploy_ref(policy, slug, ref)
+    if deploy and not (_publishing and commit is not None):
+        # A deploy ref is reachable only through publish(), with its checks
+        # (the slug pin, a full sha on the session's own branch): never by
+        # naming it as a branch (security re-review, auto-fz19l).
+        raise Refused(f"{target!r} is a branch machines build from; publish to it with "
+                      f"`graph software publish`, not push-signed")
     url = remote_url(slug)
     env = secrets = None
 
@@ -293,4 +299,4 @@ def publish(session: str, repo: str, commit: str, *, clone: Path | None = None,
         clone = _managed_clone(session, repo, worktrees_dir)
     publish_origin(session, repo, clone=clone)
     return push_signed(session, repo, f"session/{session}", clone=clone, head=head,
-                       target=PUBLISH_BRANCH, commit=commit, **kw)
+                       target=PUBLISH_BRANCH, commit=commit, _publishing=True, **kw)
