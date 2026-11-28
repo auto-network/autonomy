@@ -164,9 +164,7 @@ def test_an_applied_update_is_recorded_with_how_it_happened(fleet):
 
 
 def test_preference_defaults_and_bounds():
-    assert prefs.resolve(None) == {
-        "auto_check": True, "auto_install": False, "interval_minutes": 360, "branch": "master",
-    }
+    assert prefs.resolve(None) == {"auto_check": True, "auto_install": False, "interval_minutes": 360}
     # Install without check is not an operator choice.
     assert prefs.resolve({"auto_check": False, "auto_install": True})["auto_install"] is False
     prefs.SoftwareUpdatePreferenceV1.validate({"auto_check": True, "auto_install": True, "interval_minutes": 30})
@@ -349,14 +347,10 @@ def test_read_preference_uses_the_stored_row(monkeypatch):
 
     def fake_read_set_key(set_id, key, *, org, peers=None):
         assert (set_id, key, org) == (prefs.SOFTWARE_UPDATE_PREFERENCE_SET_ID, "__default__", "personal")
-        return {"key": key, "payload": {
-            "auto_check": True, "auto_install": True, "interval_minutes": 30, "branch": "dev",
-        }}
+        return {"key": key, "payload": {"auto_check": True, "auto_install": True, "interval_minutes": 30}}
 
     monkeypatch.setattr(settings_ops, "read_set_key", fake_read_set_key)
-    assert prefs.read_preference() == {
-        "auto_check": True, "auto_install": True, "interval_minutes": 30, "branch": "dev",
-    }
+    assert prefs.read_preference() == {"auto_check": True, "auto_install": True, "interval_minutes": 30}
 
 
 def test_a_saved_preference_reads_back(tmp_path, monkeypatch):
@@ -371,15 +365,10 @@ def test_a_saved_preference_reads_back(tmp_path, monkeypatch):
         GraphDB.create_org_db("personal").close()
         saved = prefs.write_preference({"interval_minutes": 30})
         assert saved["interval_minutes"] == 30
-        assert prefs.read_preference() == {
-            "auto_check": True, "auto_install": False, "interval_minutes": 30, "branch": "master",
-        }
+        assert prefs.read_preference() == {"auto_check": True, "auto_install": False, "interval_minutes": 30}
         prefs.write_preference({"auto_install": True})
         assert prefs.read_preference()["auto_install"] is True
         assert prefs.read_preference()["interval_minutes"] == 30
-        prefs.write_preference({"branch": "dev"})
-        assert prefs.read_preference()["branch"] == "dev"
-        assert prefs.read_preference()["auto_install"] is True
     finally:
         GraphDB.close_all_pooled()
 
@@ -387,18 +376,64 @@ def test_a_saved_preference_reads_back(tmp_path, monkeypatch):
 # ── The branch a machine follows, and the move on dev (auto-0ibmn) ─────────
 # graph://2018893a-478 §3.2 and §3.3 step 1.
 
-def test_the_branch_field_defaults_to_master_and_must_name_a_branch():
-    assert prefs.resolve({})["branch"] == "master"
-    assert prefs.resolve({"branch": "dev"})["branch"] == "dev"
-    prefs.SoftwareUpdatePreferenceV1.validate({"branch": "dev"})
-    for bad in ("", 3, None):
+HOME_ID, SJC2_ID = "a" * 64, "b" * 64
+
+
+def test_the_branch_row_is_keyed_by_machine_id_and_names_a_branch():
+    prefs.SoftwareUpdateBranchV1.validate({"branch": "dev"})
+    prefs.SoftwareUpdateBranchV1.validate_member_key(SJC2_ID)
+    for bad in ({"branch": ""}, {"branch": 3}, {}):
         with pytest.raises(SchemaValidationError):
-            prefs.SoftwareUpdatePreferenceV1.validate({"branch": bad})
+            prefs.SoftwareUpdateBranchV1.validate(bad)
+    for bad_key in ("__default__", "SJC-2", "A" * 64):
+        with pytest.raises(SchemaValidationError):
+            prefs.SoftwareUpdateBranchV1.validate_member_key(bad_key)
+    assert "branch" not in prefs.DEFAULTS  # not in the singleton preference
 
 
-def test_track_branch_reads_the_preference(monkeypatch):
-    monkeypatch.setattr(prefs, "read_preference", lambda: prefs.resolve({"branch": "dev"}))
+def test_a_machine_with_no_row_follows_master(monkeypatch):
+    import tools.graph.settings_ops as settings_ops
+
+    monkeypatch.setattr(prefs, "_this_machine_id", lambda: HOME_ID)
+    monkeypatch.setattr(settings_ops, "read_set_key", lambda *a, **k: None)
+    assert prefs.read_branch() == "master"
+    monkeypatch.setattr(prefs, "_this_machine_id", lambda: None)
+    assert prefs.read_branch() == "master"
+
+
+def test_a_machine_reads_its_own_row(monkeypatch):
+    import tools.graph.settings_ops as settings_ops
+
+    def fake_read_set_key(set_id, key, *, org, peers=None):
+        assert (set_id, org) == ("software_update.branch", "personal")
+        return {"key": key, "payload": {"branch": "dev"}} if key == SJC2_ID else None
+
+    monkeypatch.setattr(settings_ops, "read_set_key", fake_read_set_key)
+    monkeypatch.setattr(prefs, "_this_machine_id", lambda: SJC2_ID)
+    assert prefs.read_branch() == "dev"
     assert su._track_branch() == "dev"
+
+
+def test_sjc2s_row_leaves_home_on_master(tmp_path, monkeypatch):
+    """Round trip through the real personal Settings store: a row written for
+    SJC-2 (from Home) moves SJC-2 to dev; Home, with no row, stays on master."""
+    from tools.graph import settings_ops
+    from tools.graph.db import GraphDB
+
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    monkeypatch.delenv("GRAPH_DB", raising=False)
+    monkeypatch.delenv("GRAPH_API", raising=False)
+    GraphDB.close_all_pooled()
+    try:
+        GraphDB.create_org_db("personal").close()
+        settings_ops.write_by_key(prefs.SOFTWARE_UPDATE_BRANCH_SET_ID, prefs.BRANCH_SCHEMA_REVISION,
+                                  SJC2_ID, {"branch": "dev"}, org="personal")
+        monkeypatch.setattr(prefs, "_this_machine_id", lambda: SJC2_ID)
+        assert prefs.read_branch() == "dev"
+        monkeypatch.setattr(prefs, "_this_machine_id", lambda: HOME_ID)
+        assert prefs.read_branch() == "master"
+    finally:
+        GraphDB.close_all_pooled()
 
 
 def _publish_dev(fleet, *, base: str, name: str) -> str:

@@ -12,16 +12,19 @@ Two choices, set once at onboarding and changeable later (operator decision
   next check (pull latest code; the dashboard hot-reloads and sessions keep
   running). It never applies where ``software_update.perform_update`` refuses
   (a dirty tree, or an author machine ahead of origin).
-- ``branch`` — the origin branch this dashboard follows, its channel
-  (graph://2018893a-478 §3.2): ``master`` unless set; ``dev`` on the
-  operator's machines.
 
 One personal row, key ``__default__``. With no row the defaults below apply.
+
+The branch a dashboard follows, its channel (graph://2018893a-478 §3.2), is a
+fact about one machine, so it is its own set, ``software_update.branch``: one
+personal row per machine, keyed by its fleet ``machine_id`` and settable from
+any machine of the fleet. A machine with no row follows ``master``.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from tools.graph.schemas.registry import (
@@ -29,6 +32,7 @@ from tools.graph.schemas.registry import (
     SettingSchema,
     field,
     home,
+    keyed_per_entity,
     publication_band,
     singleton,
 )
@@ -40,9 +44,7 @@ SCHEMA_REVISION = 1
 PREFERENCE_KEY = "__default__"
 PREFERENCE_ORG = "personal"
 
-DEFAULTS: dict[str, Any] = {
-    "auto_check": True, "auto_install": False, "interval_minutes": 360, "branch": "master",
-}
+DEFAULTS: dict[str, Any] = {"auto_check": True, "auto_install": False, "interval_minutes": 360}
 MIN_INTERVAL_MINUTES = 30
 
 
@@ -58,7 +60,6 @@ class SoftwareUpdatePreferenceV1(SettingSchema):
     auto_check: bool = field(default=True, description="Check origin on a schedule and notify when an update exists.")
     auto_install: bool = field(default=False, description="Apply an available fast-forward on the next check (only while auto_check).")
     interval_minutes: int = field(default=360, description=f"Minutes between checks; at least {MIN_INTERVAL_MINUTES}.")
-    branch: str = field(default="master", description="The origin branch this dashboard follows (its channel).")
 
     @classmethod
     def validate(cls, payload: Any) -> None:
@@ -74,8 +75,6 @@ class SoftwareUpdatePreferenceV1(SettingSchema):
                 raise SchemaValidationError(
                     f"{cls.__name__}: 'interval_minutes' must be an integer >= {MIN_INTERVAL_MINUTES}"
                 )
-        if "branch" in payload and not (isinstance(payload["branch"], str) and payload["branch"]):
-            raise SchemaValidationError(f"{cls.__name__}: 'branch' must be a non-empty string")
 
 
 def resolve(payload: Any) -> dict[str, Any]:
@@ -122,3 +121,53 @@ def write_preference(changes: dict[str, Any]) -> dict[str, Any]:
         org=PREFERENCE_ORG,
     )
     return merged
+
+
+SOFTWARE_UPDATE_BRANCH_SET_ID = "software_update.branch"
+BRANCH_SCHEMA_REVISION = 1
+BRANCH_ORG = "personal"
+DEFAULT_BRANCH = "master"
+_MACHINE_ID_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+@home("personal")
+@publication_band(max="raw")
+@keyed_per_entity(key_strategy="machine_id")
+class SoftwareUpdateBranchV1(SettingSchema):
+    """The origin branch one machine's dashboard follows (its channel)."""
+
+    set_id = SOFTWARE_UPDATE_BRANCH_SET_ID
+    schema_revision = BRANCH_SCHEMA_REVISION
+
+    branch: str = field(required=True, description="The origin branch this machine follows, e.g. dev.")
+
+    @classmethod
+    def validate_member_key(cls, key: str) -> None:
+        if not _MACHINE_ID_RE.fullmatch(key or ""):
+            raise SchemaValidationError(
+                f"{cls.__name__}: key is the machine's 64-hex fleet machine_id, got {key!r}")
+
+    @classmethod
+    def validate(cls, payload: Any) -> None:
+        super().validate(payload)
+        if not isinstance(payload, dict):
+            raise SchemaValidationError(f"{cls.__name__}: payload must be a dict")
+        if not (isinstance(payload.get("branch"), str) and payload["branch"]):
+            raise SchemaValidationError(f"{cls.__name__}: 'branch' must be a non-empty string")
+
+
+def _this_machine_id() -> str | None:
+    from tools.dashboard import service_publication
+
+    return service_publication._read_local_machine_id()
+
+
+def read_branch() -> str:
+    """The branch this machine follows: its row's ``branch``, else master."""
+    from tools.graph.settings_ops import read_set_key
+
+    machine_id = _this_machine_id()
+    if machine_id is None:
+        return DEFAULT_BRANCH
+    row = read_set_key(SOFTWARE_UPDATE_BRANCH_SET_ID, machine_id, org=BRANCH_ORG, peers=[])
+    return row["payload"]["branch"] if row is not None else DEFAULT_BRANCH

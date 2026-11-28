@@ -17,8 +17,8 @@ ever fast-forwards. The "which machines follow origin" question answers itself
 from commit history; there is nothing to configure on a node (the zero-config
 deploy goal), and a machine cannot reset away work it has not shipped.
 
-The branch followed is the machine's channel, ``branch`` in
-``software_update.preference`` (graph://2018893a-478 §3.2). On ``dev`` the
+The branch followed is the machine's channel, its row in
+``software_update.branch`` (graph://2018893a-478 §3.2; master without one). On ``dev`` the
 machine moves to the branch tip even when it is not a descendant of the
 current commit: successive publishes from different agents need not share a
 line (§3.3 step 1). The refusal of a dirty tree applies on every branch.
@@ -52,7 +52,7 @@ RECREATE_COMMAND = (
 )
 
 # The remote we follow, and the branch on it. A follower tracks the branch
-# named in its preference (origin/<branch>) regardless of what it named its own
+# named in its software_update.branch row (origin/<branch>) regardless of what it named its own
 # local checkout — a node may check its release branch out as "shipped", and
 # deriving the ref from the local branch name fetches an origin ref that does
 # not exist. The origin is the PUBLIC repo over HTTPS, so a follower pulls with
@@ -149,10 +149,10 @@ def _record_update(record: dict[str, Any]) -> None:
 
 
 def _track_branch() -> str:
-    """The origin branch this machine follows: its preference's ``branch``."""
-    from tools.dashboard.software_update_settings import read_preference
+    """The origin branch this machine follows (``software_update.branch``)."""
+    from tools.dashboard.software_update_settings import read_branch
 
-    return read_preference()["branch"]
+    return read_branch()
 
 
 def _short(sha: str) -> str:
