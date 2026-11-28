@@ -331,10 +331,7 @@ def _address_here(seat: str) -> str:
         return seat
     from tools.dashboard import session_control_client
 
-    try:
-        return session_control_client.canonical_address(seat) or seat
-    except Exception:                             # noqa: BLE001
-        return seat
+    return session_control_client.canonical_address(seat) or seat
 
 
 def _session_index() -> dict[str, dict]:
@@ -342,27 +339,19 @@ def _session_index() -> dict[str, dict]:
     as :func:`_address_here` returns them: this machine's by bare name,
     other machines' by ``name@<machine_pub>`` from the synced presence rows
     (live while their machine is reachable)."""
+    from tools.dashboard import session_presence
+    from tools.dashboard.dao import dashboard_db
+
+    live = {r.get("tmux_name") for r in dashboard_db.get_live_sessions()}
     index: dict[str, dict] = {}
-    try:
-        from tools.dashboard.dao import dashboard_db
-
-        live = {r.get("tmux_name") for r in dashboard_db.get_live_sessions()}
-        for row in dashboard_db.get_all_sessions():
-            name = row.get("tmux_name") or ""
-            if name:
-                index[name] = {"label": row.get("label") or "",
-                               "live": name in live}
-    except Exception:                             # noqa: BLE001
-        pass
-    try:
-        from tools.dashboard import session_presence
-
-        for row in session_presence.remote_status_rows():
-            name = row["tmux_name"].rpartition("@")[0]
-            index[f"{name}@{row['machine_pub']}"] = {
-                "label": row.get("label") or "", "live": bool(row.get("reachable"))}
-    except Exception:                             # noqa: BLE001
-        pass
+    for row in dashboard_db.get_all_sessions():
+        name = row.get("tmux_name") or ""
+        if name:
+            index[name] = {"label": row.get("label") or "", "live": name in live}
+    for row in session_presence.remote_status_rows():
+        name = row["tmux_name"].rpartition("@")[0]
+        index[f"{name}@{row['machine_pub']}"] = {
+            "label": row.get("label") or "", "live": bool(row.get("reachable"))}
     return index
 
 

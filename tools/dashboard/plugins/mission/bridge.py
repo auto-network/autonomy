@@ -56,7 +56,7 @@ def _beads_env(org: str | None) -> dict:
 
 #: The dashboard's event loop, which the fleet connection runs on. The
 #: routes that read beads bind it and call the bridge off the loop, so
-#: :func:`_bd_elsewhere` can wait on a fleet call from a worker thread.
+#: :func:`_bd_elsewhere` waits on a fleet call from a worker thread.
 _loop: asyncio.AbstractEventLoop | None = None
 
 
@@ -65,39 +65,17 @@ def bind_loop(loop: asyncio.AbstractEventLoop) -> None:
     _loop = loop
 
 
-def _tracker_elsewhere(org: str | None) -> str | None:
-    """The machine holding *org*'s tracker when it is not this one
-    (``autonomy.beads.tracker-home``), else None: bd then runs here."""
-    try:
-        from tools.dashboard import beads_home
-
-        return beads_home.elsewhere(org or beads_home._default_org())
-    except Exception:                             # noqa: BLE001
-        _log.warning("Mission bridge: tracker home unreadable", exc_info=True)
-        return None
-
-
 def _bd_elsewhere(pub: str, args: list[str], org: str | None) -> list | dict | None:
     """Run ``bd <args> --json`` on machine *pub*, which holds the tracker,
     through its ``POST /api/beads/bd`` (the route a session's bd uses on a
     machine without a tracker), limited to *org*."""
-    loop = _loop
-    if loop is None or not loop.is_running():
-        _log.warning("Mission bridge: no event loop bound; cannot reach the tracker")
-        return None
-    try:
-        if asyncio.get_running_loop() is loop:
-            _log.warning("Mission bridge: called on the event loop; cannot wait on it")
-            return None
-    except RuntimeError:
-        pass
     from tools.dashboard import remote_api
 
     future = asyncio.run_coroutine_threadsafe(remote_api.call_json(
         (remote_api.FLEET, pub), "POST", "/api/beads/bd",
-        {"args": [*args, "--json"]}, timeout=_TIMEOUT_S + 5, acting_org=org), loop)
+        {"args": [*args, "--json"]}, timeout=_TIMEOUT_S, acting_org=org), _loop)
     try:
-        status, data, record = future.result(timeout=_TIMEOUT_S + 10)
+        status, data, record = future.result(timeout=_TIMEOUT_S + 5)
     except Exception:                             # noqa: BLE001
         future.cancel()
         _log.warning("Mission bridge: bd on the tracker's machine failed", exc_info=True)
@@ -119,7 +97,11 @@ def _bd_elsewhere(pub: str, args: list[str], org: str | None) -> list | dict | N
 
 
 def _bd(args: list[str], org: str | None = None) -> list | dict | None:
-    elsewhere = _tracker_elsewhere(org)
+    from tools.dashboard import beads_home
+
+    # The machine holding org's tracker when it is not this one
+    # (autonomy.beads.tracker-home); bd runs here only when it is.
+    elsewhere = beads_home.elsewhere(org or beads_home._default_org())
     if elsewhere is not None:
         return _bd_elsewhere(elsewhere, args, org)
     try:

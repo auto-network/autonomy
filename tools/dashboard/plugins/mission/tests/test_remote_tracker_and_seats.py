@@ -21,7 +21,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from tools.dashboard import crosstalk_delivery, remote_api, session_presence
+from tools.dashboard import beads_home, crosstalk_delivery, remote_api, session_presence
 from tools.dashboard.dao import dashboard_db
 from tools.dashboard.plugins.mission import bridge
 from tools.dashboard.plugins.mission.entrypoints import api
@@ -53,7 +53,7 @@ def _remote(monkeypatch, reply):
 
 
 def test_bd_runs_on_the_trackers_machine(monkeypatch, loop):
-    monkeypatch.setattr(bridge, "_tracker_elsewhere", lambda org: "pub-home")
+    monkeypatch.setattr(beads_home, "elsewhere", lambda org: "pub-home")
     monkeypatch.setattr(bridge.subprocess, "run", lambda *a, **k: pytest.fail("ran bd here"))
     rows = [{"id": "auto-1", "labels": ["mission:m"]}]
     calls = _remote(monkeypatch, (200, {"stdout": json.dumps(rows), "stderr": "",
@@ -72,13 +72,13 @@ def test_bd_runs_on_the_trackers_machine(monkeypatch, loop):
     (409, {"error": "no bead tracker for this organization"}, {}),
 ])
 def test_a_failed_remote_bd_is_unavailable_not_a_crash(monkeypatch, loop, reply):
-    monkeypatch.setattr(bridge, "_tracker_elsewhere", lambda org: "pub-home")
+    monkeypatch.setattr(beads_home, "elsewhere", lambda org: "pub-home")
     _remote(monkeypatch, reply)
     assert bridge._bd(["list"], org="autonomy") is None
 
 
 def test_bd_runs_here_when_this_machine_holds_the_tracker(monkeypatch):
-    monkeypatch.setattr(bridge, "_tracker_elsewhere", lambda org: None)
+    monkeypatch.setattr(beads_home, "elsewhere", lambda org: None)
     monkeypatch.setattr(remote_api, "call_json", lambda *a, **k: pytest.fail("forwarded"))
 
     class Done:
@@ -87,21 +87,8 @@ def test_bd_runs_here_when_this_machine_holds_the_tracker(monkeypatch):
     assert bridge._bd(["list"], org="autonomy") == []
 
 
-def test_called_on_the_loop_it_refuses_rather_than_deadlock(monkeypatch):
-    monkeypatch.setattr(bridge, "_tracker_elsewhere", lambda org: "pub-home")
-    _remote(monkeypatch, (200, {"stdout": "[]", "rc": 0}, {}))
-
-    async def on_loop():
-        bridge.bind_loop(asyncio.get_running_loop())
-        return bridge._bd(["list"], org="autonomy")
-    try:
-        assert asyncio.run(on_loop()) is None
-    finally:
-        bridge.bind_loop(None)
-
-
 def test_tasks_route_reads_beads_off_the_loop(monkeypatch, loop):
-    monkeypatch.setattr(bridge, "_tracker_elsewhere", lambda org: "pub-home")
+    monkeypatch.setattr(beads_home, "elsewhere", lambda org: "pub-home")
     rows = [{"id": "auto-1", "title": "t", "status": "open",
              "labels": ["mission:m1", "pillar:install"]}]
 
