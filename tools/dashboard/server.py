@@ -16684,6 +16684,83 @@ async def api_worktree_push_signed(request):
     return JSONResponse(result)
 
 
+async def _publish_body(request) -> tuple[dict | None, JSONResponse | None]:
+    """The publish request's ``{commit, machine?}``, or the 400 to return."""
+    try:
+        body = json.loads(await request.body() or b"{}")
+    except ValueError:
+        body = None
+    if (not isinstance(body, dict) or not isinstance(body.get("commit"), str) or not body["commit"]
+            or not isinstance(body.get("machine"), (str, type(None)))):
+        return None, JSONResponse({"error": "body must be {commit, machine?}"}, status_code=400)
+    return body, None
+
+
+async def _publish_and_notify(session_name: str, repo_name: str, body: dict,
+                              clone=None) -> JSONResponse:
+    """Push the commit to dev, then notify the machines (auto-fz19l)."""
+    from tools.dashboard import push_signed, software_publish
+    from tools.dashboard.worktree_monitor import org_for_session
+
+    org = await asyncio.to_thread(org_for_session, session_name)
+    try:
+        # Resolved first: an unknown --machine refuses before anything is pushed.
+        chosen = await asyncio.to_thread(software_publish.targets, org, body.get("machine"))
+    except software_publish.UnknownMachine as exc:
+        return JSONResponse({"refused": True, "reasons": [str(exc)]}, status_code=404)
+    try:
+        result = await asyncio.to_thread(push_signed.publish, session_name, repo_name,
+                                         body["commit"], clone=clone)
+    except push_signed.Refused as exc:
+        return JSONResponse({"refused": True, "reasons": exc.reasons}, status_code=409)
+    except push_signed.PushError as exc:
+        return JSONResponse({"pushed": False, "error": str(exc)}, status_code=502)
+    return JSONResponse({**result, "notified": await software_publish.notify(chosen)})
+
+
+async def _vm_publish(request, host: str) -> JSONResponse:
+    """api_worktree_publish for a microVM session: the guest's session branch
+    is imported into the managed clone (as push-signed does), then published
+    from that clone."""
+    from tools.dashboard import microvm_worktrees
+
+    session_name = request.path_params["session"]
+    repo_name = request.path_params["repo"]
+    if _other_sessions_request(request, session_name):
+        return JSONResponse({"error": "a session may publish only its own commits"}, status_code=403)
+    body, error = await _publish_body(request)
+    if error is not None:
+        return error
+    try:
+        imported = await microvm_worktrees.import_session_branch(session_name, repo_name, host)
+    except microvm_worktrees.VmWorktreeError as exc:
+        return JSONResponse({"refused": True, "reasons": [
+            f"the session's commits could not be imported from its VM: {exc}"]}, status_code=409)
+    clone = imported[0] if imported is not None else await asyncio.to_thread(
+        microvm_worktrees._clone_for, session_name, repo_name)
+    return await _publish_and_notify(session_name, repo_name, body, clone=clone)
+
+
+@remote_api.remote("fleet", session_field="session", runtime=True,
+                   runtime_forward=_vm_publish)
+async def api_worktree_publish(request):
+    """POST /api/worktrees/{session}/{repo}/publish ``{commit, machine?}`` --
+    ``graph software publish`` (auto-fz19l, graph://2018893a-478 §3.1): push
+    *commit* of the session's repository to dev on GitHub, as the commit
+    policy's ``deploy_branches`` allows with no approval (R15), then notify
+    every dashboard of the fleet roster and every host of the session's
+    organization to update now, or only *machine*. Returns the push and each
+    machine's receipt; it does not wait for the updates (R14). A session's own
+    bearer may publish only its own session's commits."""
+    session_name = request.path_params["session"]
+    if _other_sessions_request(request, session_name):
+        return JSONResponse({"error": "a session may publish only its own commits"}, status_code=403)
+    body, error = await _publish_body(request)
+    if error is not None:
+        return error
+    return await _publish_and_notify(session_name, request.path_params["repo"], body)
+
+
 async def _vm_worktree_fetch_origin(request, host: str) -> JSONResponse:
     """api_worktree_fetch_origin for a microVM session (auto-8yrrt): the
     managed clone is refreshed from GitHub as for a container session
@@ -25563,6 +25640,7 @@ routes = [
     Route("/api/worktrees/{session}/{repo}/watch", api_worktree_watch_set, methods=["PUT"]),
     Route("/api/worktrees/{session}/{repo}/merge", api_worktree_merge, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/push-signed", api_worktree_push_signed, methods=["POST"]),
+    Route("/api/worktrees/{session}/{repo}/publish", api_worktree_publish, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/fetch-origin", api_worktree_fetch_origin, methods=["POST"]),
     Route("/api/git/github.com/{owner}/{repo}/{service:path}", api_git_github, methods=["GET", "POST"]),
     Route("/api/worktrees/{session}/{repo}/gh", api_worktree_gh, methods=["POST"]),

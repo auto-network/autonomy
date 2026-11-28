@@ -105,6 +105,36 @@ def _verify(clone: Path, shas: list[str], org: str) -> list[dict]:
     return results
 
 
+def _managed_clone(session: str, repo: str, worktrees_dir: Path) -> Path:
+    """The managed clone *session*'s *repo* worktree shares."""
+    try:
+        worktree = wm._session_worktree_path(session, repo, worktrees_dir=worktrees_dir)
+    except wm.WorkspaceError as exc:
+        raise Refused(str(exc)) from exc
+    clone = wm._find_managed_clone_for_worktree(worktree)
+    if clone is None:
+        raise Refused(f"managed clone not found for worktree {worktree}")
+    return clone
+
+
+def _github_origin(clone: Path, branch: str) -> str:
+    """The GitHub slug of *clone*'s origin; refuses an origin off github.com
+    and *branch* when it is the remote's default branch."""
+    try:
+        host, slug = wm.parse_repo_url(_git(clone, "config", "--get", "remote.origin.url")[1])
+    except wm.WorkspaceError as exc:
+        raise Refused(f"origin is not a GitHub repository: {exc}") from exc
+    if not wm.github_host(host):
+        raise Refused(f"origin is on {host!r}; push-signed pushes to github.com only")
+    default = _git(clone, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")[1]
+    if not default:
+        raise Refused("the clone has no refs/remotes/origin/HEAD, so the remote's default branch "
+                      "is unknown; pushes are refused until it is set")
+    if branch == default.removeprefix("origin/"):
+        raise Refused(f"{branch!r} is the remote's default branch; pushes to it are refused")
+    return slug
+
+
 def push_signed(session: str, repo: str, branch: str, *,
                 org_for=None, token_for=None, policy_for=_workspace_policy,
                 worktrees_dir: Path = wm.WORKTREES_DIR, clone: Path | None = None,
@@ -122,13 +152,7 @@ def push_signed(session: str, repo: str, branch: str, *,
     from tools.graph.commit_policy import _requires_gpg
 
     if clone is None:
-        try:
-            worktree = wm._session_worktree_path(session, repo, worktrees_dir=worktrees_dir)
-        except wm.WorkspaceError as exc:
-            raise Refused(str(exc)) from exc
-        clone = wm._find_managed_clone_for_worktree(worktree)
-        if clone is None:
-            raise Refused(f"managed clone not found for worktree {worktree}")
+        clone = _managed_clone(session, repo, worktrees_dir)
     if branch.startswith("-") or _git(clone, "check-ref-format", "--branch", branch)[0]:
         raise Refused(f"{branch!r} is not a valid branch name")
     rc, head_ref, _ = _git(clone, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")
@@ -138,18 +162,7 @@ def push_signed(session: str, repo: str, branch: str, *,
         raise Refused(f"{branch!r} moved since the session's commits were imported "
                       f"({head_ref[:12]}, not {head[:12]}); push again")
     head = head_ref
-    try:
-        host, slug = wm.parse_repo_url(_git(clone, "config", "--get", "remote.origin.url")[1])
-    except wm.WorkspaceError as exc:
-        raise Refused(f"origin is not a GitHub repository: {exc}") from exc
-    if not wm.github_host(host):
-        raise Refused(f"origin is on {host!r}; push-signed pushes to github.com only")
-    default = _git(clone, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")[1]
-    if not default:
-        raise Refused("the clone has no refs/remotes/origin/HEAD, so the remote's default branch "
-                      "is unknown; pushes are refused until it is set")
-    if branch == default.removeprefix("origin/"):
-        raise Refused(f"{branch!r} is the remote's default branch; pushes to it are refused")
+    slug = _github_origin(clone, branch)
     org = org_for(session)
     if not org:
         raise Refused(f"the organization of session {session!r} could not be determined")
@@ -189,3 +202,73 @@ def push_signed(session: str, repo: str, branch: str, *,
                 len(verified), org)
     return {"pushed": True, "branch": branch, "remote_sha_before": before,
             "remote_sha_after": head, "commits": verified or [{"sha": s} for s in shas]}
+
+
+#: The branch a development build is published to: the channel the
+#: operator's dev machines follow (graph://2018893a-478 §3.1-3.2).
+PUBLISH_BRANCH = "dev"
+
+
+def publish(session: str, repo: str, commit: str, *,
+            org_for=None, token_for=None, policy_for=_workspace_policy,
+            worktrees_dir: Path = wm.WORKTREES_DIR, clone: Path | None = None) -> dict:
+    """Push *commit* of *session*'s *repo* to ``refs/heads/dev`` on GitHub
+    (``graph software publish``, auto-fz19l); raises Refused or PushError.
+
+    Allowed only when the workspace's commit policy lists dev in
+    ``deploy_branches`` (R15), whatever its push_requirement. dev moves to
+    *commit* even when it does not descend from dev's tip (R15: successive
+    publishes from different agents need not share a line): the push leases
+    the tip GitHub reports just before it, so a publish that lands in between
+    is refused, not overwritten unseen. The commits pushed are *commit*'s
+    not on origin's tracking refs; a signature policy is checked as for
+    push_signed. *clone* as for push_signed (a microVM session's)."""
+    if org_for is None:
+        from tools.dashboard.worktree_monitor import org_for_session as org_for
+    if token_for is None:
+        from agents.capabilities.github.service import github_token_for_owner as token_for
+    from agents.capabilities.github.service import GithubCredentialError
+    from tools.graph.commit_policy import _requires_gpg
+
+    branch = PUBLISH_BRANCH
+    if clone is None:
+        clone = _managed_clone(session, repo, worktrees_dir)
+    if commit.startswith("-"):
+        raise Refused(f"{commit!r} is not a commit")
+    rc, sha, _ = _git(clone, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}")
+    if rc:
+        raise Refused(f"no commit {commit!r} in {repo}")
+    slug = _github_origin(clone, branch)
+    org = org_for(session)
+    if not org:
+        raise Refused(f"the organization of session {session!r} could not be determined")
+    policy = policy_for(session, slug, org)
+    if branch not in (policy.get("deploy_branches") or []):
+        raise Refused(f"the workspace's commit policy ({policy['profile']}) does not permit "
+                      f"publishing to {branch!r}")
+    shas = _new_commits(clone, sha)
+    if _requires_gpg(policy["signature_requirement"]):
+        _verify(clone, shas, org)
+    try:
+        token = token_for(slug.split("/", 1)[0], org=org)
+    except GithubCredentialError as exc:
+        raise Refused(str(exc)) from exc
+
+    env, secrets = _auth(token)
+    url = remote_url(slug)
+    rc, out, err = _git(clone, "ls-remote", url, f"refs/heads/{branch}",
+                        env=env, timeout=_NET_TIMEOUT_S, secrets=secrets)
+    if rc:
+        raise PushError(f"could not read {branch!r} on the remote: {err or out}")
+    before = out.split()[0] if out else None
+    rc, out, err = _git(clone, "push", "--porcelain",
+                        f"--force-with-lease=refs/heads/{branch}:{before or ''}",
+                        url, f"{sha}:refs/heads/{branch}",
+                        env=env, timeout=None, secrets=secrets)
+    if rc:
+        raise PushError(f"git push failed: {err or out}")
+    _git(clone, "update-ref", f"refs/remotes/origin/{branch}", sha)
+    logger.info("publish: %s/%s %s %s -> %s (%d new commit(s), org %s)",
+                session, repo, branch, (before or "new")[:12], sha[:12], len(shas), org)
+    return {"pushed": True, "branch": branch, "remote_sha_before": before,
+            "remote_sha_after": sha, "new_commits": len(shas)}

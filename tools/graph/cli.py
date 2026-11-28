@@ -7246,6 +7246,10 @@ def main():
     from .dropbox_cmd import register as _register_dropbox
     _register_dropbox(sub, resolve_token=_resolve_crosstalk_token)
 
+    # software publish — development builds to dev (auto-fz19l)
+    from .software_cmd import register as _register_software
+    _register_software(sub)
+
     # set — Settings primitive (graph://0d3f750f-f9c)
     from .set_cmd import attach_set_subparser
     attach_set_subparser(sub)

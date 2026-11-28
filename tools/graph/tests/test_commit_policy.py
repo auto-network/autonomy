@@ -777,3 +777,42 @@ def test_fast_forward_only_push_instructions_say_replacement_is_refused():
     assert "Push with `push-signed <branch>`" in text
     assert "Replacing a pushed branch is refused" in text
     assert "also replaces" not in text
+
+
+# ── Deploy branches: dev is the one push direct-master allows (auto-fz19l) ──
+
+def test_direct_master_permits_publishing_to_dev_only():
+    from tools.graph.commit_policy import BUILTIN_PROFILES
+
+    autonomy = expand_commit_policy_payload({"profile": AUTONOMY_PROFILE})
+    assert autonomy["push_requirement"] == "forbidden"
+    assert autonomy["deploy_branches"] == ["dev"]
+    for name, profile in BUILTIN_PROFILES.items():
+        if name != AUTONOMY_PROFILE:
+            assert not profile.get("deploy_branches"), name
+
+
+def test_deploy_branches_cannot_be_widened_by_a_row():
+    with pytest.raises(CommitPolicyError, match="deploy_branches"):
+        expand_commit_policy_payload({"profile": AUTONOMY_PROFILE, "deploy_branches": ["dev", "master"]})
+    with pytest.raises(CommitPolicyError, match="deploy_branches"):
+        expand_commit_policy_payload({"profile": AUTONOMY_PROFILE, "override_mode": "narrow",
+                                      "deploy_branches": ["dev", "master"]})
+    with pytest.raises(CommitPolicyError, match="deploy_branches"):
+        expand_commit_policy_payload({"profile": "local-review-branch", "deploy_branches": ["dev"]})
+
+
+def test_the_schema_takes_deploy_branches_as_a_list_of_strings():
+    from tools.graph.schemas.registry import SchemaValidationError
+
+    schema = get_schema(COMMIT_POLICY_SET_ID, COMMIT_POLICY_REVISION)
+    schema.validate({"profile": AUTONOMY_PROFILE, "deploy_branches": ["dev"]})
+    with pytest.raises(SchemaValidationError):
+        schema.validate({"profile": AUTONOMY_PROFILE, "deploy_branches": "dev"})
+
+
+def test_describe_autonomy_policy_names_the_dev_publish(graph_db_env):
+    seed_workspace_policy(workspace_id="autonomy", org=ops.CALLER_ORG, profile=AUTONOMY_PROFILE)
+    text = describe_commit_policy(resolve_commit_policy(workspace_id="autonomy", org=ops.CALLER_ORG))
+    assert "Do not push to origin" in text
+    assert "`graph software publish [commit]`" in text and "to dev" in text

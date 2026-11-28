@@ -121,6 +121,15 @@ BUILTIN_PROFILES: dict[str, dict] = {
         "issue_linkage": {"required": False},
         "operation_overrides": {},
         "override_mode": "none",
+        # Deploy branches: origin branches a running system builds from, which
+        # any session may push a commit to through `graph software publish`
+        # (auto-fz19l), whatever push_requirement says. dev is the channel
+        # SJC-2 and SJC-3 follow (graph://2018893a-478 §3.2); the operator's
+        # direction is R15: "Any agent can publish development build ... it
+        # doesn't even require human approval". Every other push stays
+        # forbidden (prior art graph://750d68d0-66d: deploying needs explicit
+        # direction).
+        "deploy_branches": ["dev"],
     },
     ENTERPRISE_PROFILE: {
         "profile": ENTERPRISE_PROFILE,
@@ -242,6 +251,7 @@ _METADATA_KEYS = {
 }
 
 _STRUCTURED_PROTECTED_KEYS = {
+    "deploy_branches",
     "issue_linkage",
     "author_policy",
     "watch_policy",
@@ -612,6 +622,9 @@ def describe_commit_policy(resolved: ResolvedCommitPolicy) -> str:
             "Keep the branch linear. Never merge master into your session branch.",
             "If master advances, rebase onto master.",
             "Do not push to origin. Do not create a PR.",
+            "The one push allowed is a development build: `graph software "
+            "publish [commit]` pushes the commit (default: your HEAD) to dev, "
+            "which the operator's dev machines follow, with no approval.",
             "Do not GPG-sign or add sign-off trailers unless the user asks separately.",
             "",
             "When the change is ready and Worktrees shows the branch is "
