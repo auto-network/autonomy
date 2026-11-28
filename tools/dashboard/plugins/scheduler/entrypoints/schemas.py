@@ -25,8 +25,11 @@ control schedules"). ``scheduler.enable`` is ``@signer("persona")``: only a
 member's own persona, signing in their browser inside a root unlock, can
 write it (plan §13: arming is the approval), as ``autonomy.job.definition``
 is. ``scheduler.run`` and ``scheduler.fire-state`` are signed by the delegate
-of the dashboard that ran them, as ``autonomy.job.run`` is. Readers act only
-on rows whose signature resolves to this dashboard's operator (store.py).
+of the dashboard that ran them and declared ``@written_by("dashboard")``, as
+``autonomy.job.run`` is: that delegate also signs the generic Settings
+writes of every session the dashboard hosts, so the substrate refuses the
+generic write path for these sets and only the engine writes them. Readers
+act only on rows whose signature resolves to this dashboard's operator.
 """
 from __future__ import annotations
 
@@ -43,6 +46,7 @@ from tools.graph.schemas.registry import (
     keyed_per_entity,
     publication_band,
     signer,
+    written_by,
 )
 
 TASK_SET_ID = "scheduler.task"
@@ -185,6 +189,7 @@ class SchedulerEnableV1(SettingSchema):
 @home("machine")
 @keyed_per_entity(key_strategy="org:task_id")
 @signer("delegate")
+@written_by("dashboard")
 class SchedulerFireStateV1(SettingSchema):
     """What this host has fired for one task: the last slot (written
     BEFORE the run is created: a lost run self-heals at the next slot, a
@@ -212,6 +217,7 @@ _RUN_STEP = {
 @indexed_payload("status")
 @keyed_per_entity(key_strategy="task_id:started_at")
 @signer("delegate")
+@written_by("dashboard")
 class SchedulerRunV1(SettingSchema):
     """One run of a task: the audit record. Written when it starts and
     when it ends; at most a few writes per run (plan §7 rule 1)."""

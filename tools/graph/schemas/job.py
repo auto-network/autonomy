@@ -33,6 +33,7 @@ from tools.graph.schemas.registry import (
     keyed_per_entity,
     publication_band,
     signer,
+    written_by,
 )
 
 JOB_DEFINITION_SET_ID = "autonomy.job.definition"
@@ -141,6 +142,7 @@ class JobDefinitionV1(SettingSchema):
 @home("organization")
 @publication_band(max="raw")
 @keyed_per_entity(key_strategy="definition_key:started_at")
+@written_by("dashboard")
 @signer("delegate")
 class JobRunV1(SettingSchema):
     """One run of a job definition, written by the dashboard that started it."""

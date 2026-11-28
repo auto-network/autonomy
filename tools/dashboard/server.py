@@ -21773,6 +21773,17 @@ async def api_graph_setting_get(request):
     return JSONResponse(got.to_dict())
 
 
+def _generic_settings_write(handler):
+    """The generic Settings write routes (``graph set`` from any caller):
+    run *handler* inside ``settings_ops.generic_write()``, so a set whose
+    schema declares ``@written_by("dashboard")`` refuses the write (403)."""
+    @functools.wraps(handler)
+    async def wrapped(request):
+        with settings_ops.generic_write():
+            return await handler(request)
+    return wrapped
+
+
 async def api_graph_setting_create(request):
     """POST /api/graph/setting — body: {set_id, schema_revision, key, payload, state}."""
     from tools.graph.schemas.registry import SchemaValidationError
@@ -25497,18 +25508,18 @@ routes = [
     # Before {set_id}/{key}, or "contested" would be captured as a key.
     Route("/api/graph/settings/{set_id}/contested", vaulted_reads.guard_read(api_graph_settings_contested), methods=["GET"]),
     Route("/api/graph/settings/{set_id}/{key:path}", vaulted_reads.guard_read(api_graph_settings_get_by_key), methods=["GET"]),
-    Route("/api/graph/settings/{set_id}/migrate", api_graph_settings_migrate, methods=["POST"]),
+    Route("/api/graph/settings/{set_id}/migrate", _generic_settings_write(api_graph_settings_migrate), methods=["POST"]),
     Route("/api/graph/settings/{set_id}", vaulted_reads.guard_read(api_graph_settings_list), methods=["GET"]),
-    Route("/api/graph/setting", api_graph_setting_create, methods=["POST"]),
-    Route("/api/graph/setting/{id}/override", api_graph_setting_override, methods=["POST"]),
-    Route("/api/graph/setting/{id}/exclude", api_graph_setting_exclude, methods=["POST"]),
-    Route("/api/graph/setting/{id}/promote", api_graph_setting_promote, methods=["POST"]),
+    Route("/api/graph/setting", _generic_settings_write(api_graph_setting_create), methods=["POST"]),
+    Route("/api/graph/setting/{id}/override", _generic_settings_write(api_graph_setting_override), methods=["POST"]),
+    Route("/api/graph/setting/{id}/exclude", _generic_settings_write(api_graph_setting_exclude), methods=["POST"]),
+    Route("/api/graph/setting/{id}/promote", _generic_settings_write(api_graph_setting_promote), methods=["POST"]),
     Route("/api/graph/source/{id}/move", api_graph_source_move, methods=["POST"]),
     Route("/api/graph/source/{id}/promote", api_graph_source_promote, methods=["POST"]),
-    Route("/api/graph/setting/{id}/deprecate", api_graph_setting_deprecate, methods=["POST"]),
-    Route("/api/graph/setting/{id}/undeprecate", api_graph_setting_undeprecate, methods=["POST"]),
+    Route("/api/graph/setting/{id}/deprecate", _generic_settings_write(api_graph_setting_deprecate), methods=["POST"]),
+    Route("/api/graph/setting/{id}/undeprecate", _generic_settings_write(api_graph_setting_undeprecate), methods=["POST"]),
     Route("/api/graph/setting/{id}", vaulted_reads.guard_read(api_graph_setting_get), methods=["GET"]),
-    Route("/api/graph/setting/{id}", api_graph_setting_delete, methods=["DELETE"]),
+    Route("/api/graph/setting/{id}", _generic_settings_write(api_graph_setting_delete), methods=["DELETE"]),
     Route("/api/agent-actions/dispatch", api_agent_action_dispatch, methods=["POST"]),
     Route("/api/graph/{id}", api_graph_resolve),
     Route("/api/source/{id}", api_source_read),

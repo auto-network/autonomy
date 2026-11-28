@@ -477,3 +477,36 @@ def test_a_jobs_org_is_its_run_rows(org, monkeypatch):
     _as_job(monkeypatch, holder)
     assert server._job_org(object(), holder) == ORG
     assert server._job_org(object(), "job-widgets-ng-git-mirror-20000101T000000Z") is None
+
+
+# ── who writes run rows ───────────────────────────────────────────────────
+
+
+def test_a_generic_settings_write_of_a_run_row_is_refused(org):
+    """Security re-review (2026-11-28): the generic Settings write path
+    (``graph set add`` from any session) signs with this dashboard's
+    delegate, which resolves to the operator, so a forged run row would read
+    as one of this dashboard's runs. The schema declares
+    ``@written_by("dashboard")``; the generic path refuses it, every verb."""
+    key = f"{KEY}:20261128T000000Z"
+    row = {"definition": KEY, "holder": "job-widgets-ng-git-mirror-20261128T000000Z",
+           "state": "succeeded", "notes": []}
+    with settings_ops.generic_write():
+        for write in (lambda: settings_ops.upsert_by_key(JOB_RUN_SET_ID, 1, key, row, org=ORG),
+                      lambda: settings_ops.add_setting(JOB_RUN_SET_ID, 1, key, row, org=ORG)):
+            with pytest.raises(settings_ops.ProtectedSettingError,
+                               match="written only by the dashboard"):
+                write()
+    assert _runs() == []
+
+
+def test_the_dashboards_own_run_rows_are_still_written(org):
+    """In process (jobs.py), outside the generic path, the same set writes."""
+    _sign_definition(org)
+    started, _cleaned = _start(lambda d, h, o: "container-1", lambda h: 0)
+    assert _ended(started["run"])["state"] == "succeeded"
+    with settings_ops.generic_write():
+        run_id = next(r["id"] for r in _sql(
+            "SELECT id FROM settings WHERE set_id=? AND key=?", JOB_RUN_SET_ID, started["run"]))
+        with pytest.raises(settings_ops.ProtectedSettingError):
+            settings_ops.remove_setting(run_id, org=ORG)

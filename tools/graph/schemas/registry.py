@@ -1264,6 +1264,46 @@ def signer(tier: str) -> Any:
     return _wrap
 
 
+#: Who may write a set's rows, beyond which key signs them (:func:`signer`).
+#: ``dashboard``: only the dashboard process's own code (an engine, a
+#: background task); a generic Settings write (the ``/api/graph/setting``
+#: routes, ``graph set``) is refused for every caller, session, agent or
+#: operator, because that path signs with this dashboard's delegate and the
+#: signature alone cannot tell the dashboard's engine from a session it hosts.
+VALID_WRITERS = ("dashboard",)
+
+
+def written_by(writer: str) -> Any:
+    """Schema decorator: rows of this set are written only by *writer*.
+
+    ``@written_by("dashboard")`` — the set is an engine's record (a job's
+    run rows, a scheduler's fire state): the substrate refuses every generic
+    write path for it (settings_ops.generic_write), and the dashboard's own
+    code writes it in process. The schema declares; the substrate enforces;
+    no write path names a set id.
+    """
+    if writer not in VALID_WRITERS:
+        raise SchemaValidationError(
+            f"written_by must be one of {list(VALID_WRITERS)}, got {writer!r}")
+
+    def _wrap(target: type) -> type:
+        target._written_by = writer
+        return target
+
+    return _wrap
+
+
+def declared_writer(set_id: str) -> str | None:
+    """The ``@written_by`` declaration of any registered revision of
+    *set_id* (the strictest wins: one declaring revision binds the set), or
+    None when no revision declares one."""
+    for cls in registered_schemas(set_id):
+        writer = getattr(cls, "_written_by", None)
+        if writer:
+            return writer
+    return None
+
+
 def host_readable(target: type) -> type:
     """Schema decorator: a Host-role machine of the organization receives
     this set's rows.

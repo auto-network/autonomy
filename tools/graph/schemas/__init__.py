@@ -75,6 +75,8 @@ from .registry import (
     declared_union,
     payload_schema,
     declared_signer,
+    declared_writer,
+    written_by,
     declared_vault_tier,
     VALID_VAULT_TIERS,
     # Mediator-action marker decorators: declare a default action or a
@@ -210,6 +212,8 @@ __all__ = [
     "declared_union",
     "payload_schema",
     "declared_signer",
+    "declared_writer",
+    "written_by",
     "declared_vault_tier",
     "VALID_VAULT_TIERS",
     "SettingSchema",

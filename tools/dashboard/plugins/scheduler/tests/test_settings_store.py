@@ -67,3 +67,82 @@ def test_an_unverifiable_store_trusts_nothing(store, monkeypatch):
 
     monkeypatch.setattr(jobs, "_read_rows", no_ledger)
     assert store.enables(ORG) == {} and store.running(ORG) == {}
+
+
+def test_a_sessions_generic_write_to_each_engine_set_is_refused(store):
+    """Security re-review: ``graph set add scheduler.run#1 ...`` from any
+    session (the generic path, signed by the dashboard's delegate, which
+    resolves to the operator) could fill the hourly limit, block slots or
+    forge lineage. Both engine sets declare @written_by("dashboard"), so
+    the substrate refuses the generic path; tasks stay writable by anyone."""
+    from tools.graph import settings_ops
+    from tools.graph.schemas import declared_writer
+
+    assert declared_writer(S.RUN_SET_ID) == "dashboard"
+    assert declared_writer(S.FIRE_STATE_SET_ID) == "dashboard"
+    assert declared_writer(S.TASK_SET_ID) is None
+    run = {"run_id": "s-forged", "status": "succeeded", "trigger": "slot x"}
+    with settings_ops.generic_write():
+        with pytest.raises(settings_ops.ProtectedSettingError):
+            settings_ops.upsert_by_key(S.RUN_SET_ID, 1, "release-manager-weekly:20261128T000000Z",
+                                       run, org=ORG)
+        with pytest.raises(settings_ops.ProtectedSettingError):
+            settings_ops.add_setting(S.FIRE_STATE_SET_ID, 1, f"{ORG}:release-manager-weekly",
+                                     {"last_slot": "20991231T0000Z"}, org="machine")
+        settings_ops.upsert_by_key(S.TASK_SET_ID, 1, "release-manager-weekly",
+                                   dict(h.RELEASE_MANAGER), org=ORG)
+    # The engine's own write, outside the generic path, goes through.
+    store.put_run(ORG, "release-manager-weekly:20261128T000000Z", run)
+
+
+def test_the_generic_settings_routes_enter_the_generic_write_context():
+    """Every generic Settings write route runs inside generic_write()."""
+    from tools.dashboard import server
+
+    wrapped = {(r.path, tuple(sorted(r.methods or ()))): r.endpoint
+               for r in server.app.routes if getattr(r, "path", "").startswith("/api/graph/setting")}
+    for path, method in [("/api/graph/setting", "POST"),
+                         ("/api/graph/setting/{id}/override", "POST"),
+                         ("/api/graph/setting/{id}/exclude", "POST"),
+                         ("/api/graph/setting/{id}/promote", "POST"),
+                         ("/api/graph/setting/{id}/deprecate", "POST"),
+                         ("/api/graph/setting/{id}/undeprecate", "POST"),
+                         ("/api/graph/setting/{id}", "DELETE"),
+                         ("/api/graph/settings/{set_id}/migrate", "POST")]:
+        endpoint = next(e for (p, m), e in wrapped.items() if p == path and method in m)
+        assert _reaches_generic_wrapper(endpoint), path
+
+
+def _reaches_generic_wrapper(endpoint, depth=4) -> bool:
+    """Whether *endpoint*, under the route policy's own wrapper, is the
+    function _generic_settings_write returned (it keeps ``__wrapped__``)."""
+    if hasattr(endpoint, "__wrapped__"):
+        return True
+    if depth == 0:
+        return False
+    for cell in getattr(endpoint, "__closure__", None) or ():
+        inner = cell.cell_contents
+        if callable(inner) and _reaches_generic_wrapper(inner, depth - 1):
+            return True
+    return False
+
+
+@pytest.mark.asyncio
+async def test_the_wrapper_refuses_a_declared_set():
+    from tools.dashboard import server
+    from tools.graph import settings_ops
+
+    async def handler(request):
+        settings_ops._guard_protected_set(S.RUN_SET_ID)
+
+    with pytest.raises(settings_ops.ProtectedSettingError):
+        await server._generic_settings_write(handler)(None)
+    settings_ops._guard_protected_set(S.RUN_SET_ID)        # outside: allowed
+
+
+def test_written_by_names_a_known_writer():
+    from tools.graph.schemas import written_by
+    from tools.graph.schemas.registry import SchemaValidationError
+
+    with pytest.raises(SchemaValidationError):
+        written_by("anyone")

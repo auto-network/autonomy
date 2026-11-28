@@ -1720,7 +1720,10 @@ def get_client():
     Settings-write contract: graph://90e6fe6d-89c.
     """
     if _FORCE_HOST_DIRECT:
-        from . import ops
+        from . import ops, settings_ops
+        # The host-direct path is a generic Settings write like the routes:
+        # sets declared @written_by("dashboard") refuse it.
+        settings_ops._generic_write.set(True)
         return ops
     api = os.environ.get("GRAPH_API") or "https://localhost:8080"
     return HttpClient(api)

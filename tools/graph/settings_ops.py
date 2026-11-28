@@ -552,9 +552,40 @@ def identity_write_context() -> _IdentityWriteContext:
     return _IdentityWriteContext()
 
 
+#: Set while a GENERIC Settings write runs: the ``/api/graph/setting``
+#: routes (``graph set`` from any session, agent or browser) and the CLI's
+#: host-direct path. A set whose schema declares ``@written_by("dashboard")``
+#: refuses every mutation in this context: the generic path signs with this
+#: dashboard's delegate, so its signature cannot tell the dashboard's own
+#: engine from a session the dashboard hosts.
+_generic_write: _contextvars.ContextVar[bool] = _contextvars.ContextVar(
+    "_generic_write", default=False)
+
+
+class _GenericWriteContext:
+    def __enter__(self):
+        self._token = _generic_write.set(True)
+        return self
+
+    def __exit__(self, *exc):
+        _generic_write.reset(self._token)
+        return False
+
+
+def generic_write() -> _GenericWriteContext:
+    """Mark the current context as a generic Settings write (the routes
+    behind ``graph set`` enter it; nothing else does)."""
+    return _GenericWriteContext()
+
+
 def _guard_protected_set(set_id: str | None) -> None:
     """Refuse a mutation of a protected identity set unless the caller
-    carries the identity-route capability."""
+    carries the identity-route capability, and a generic write to a set
+    whose schema declares it is written only by the dashboard itself."""
+    if set_id and _generic_write.get() and schemas.declared_writer(set_id) == "dashboard":
+        raise ProtectedSettingError(
+            f"{set_id!r} is written only by the dashboard itself (its schema declares "
+            "@written_by('dashboard')); a generic Settings write is refused")
     if set_id in PROTECTED_IDENTITY_SET_IDS and not _identity_write_allowed.get():
         raise ProtectedSettingError(
             f"{set_id!r} is a protected dashboard-identity set; it can only "

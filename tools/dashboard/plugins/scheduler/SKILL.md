@@ -78,7 +78,9 @@ account chosen and why, and how it ended: `succeeded`, `failed`, `missed`
   version.
 - **Who writes what is declared by the schemas.** Tasks: anyone, signed by
   their delegate. Enable rows: a member's persona. Run and fire-state rows:
-  the delegate of the dashboard that ran them. Every reader verifies the
+  the scheduler engine only. They are signed by its dashboard's delegate and
+  declared `@written_by("dashboard")`, so `graph set add` on them is refused
+  for every caller. Every reader verifies the
   signature: a dashboard acts on, counts and shows only the enable and run
   rows signed for its own operator, never a replicated row another member
   wrote.
