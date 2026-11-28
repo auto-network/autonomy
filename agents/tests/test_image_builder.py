@@ -15,19 +15,22 @@ import pytest
 from agents import image_builder, workspace_settings
 
 SHA_OF = lambda text: __import__("hashlib").sha256(text.encode()).hexdigest()
-#: base_identity of FakeDocker's base images.
-BASE_FEED = SHA_OF("sha256:feed\n")
+#: The id FakeDocker gives an image it was told nothing about.
+BASE_FEED = "sha256:feed"
 
 
 class FakeDocker:
-    """Records docker invocations; scripted to fail builds on demand."""
+    """Records docker invocations; scripted to fail builds on demand. Each
+    image reference has an id (``ids``, default ``sha256:feed``); a base
+    build gives the four base images new ids, as a changed build does."""
 
     def __init__(self, fail_build: bool = False, image_missing: bool = False):
         self.calls: list[list[str]] = []
         self.fail_build = fail_build
+        #: Workspace images (``<org>/<id>``) absent.
         self.image_missing = image_missing
-        #: What ``docker image inspect`` of the base images answers.
-        self.base_ids = "sha256:feed\n"
+        self.ids: dict[str, str] = {}
+        self.missing: set[str] = set()
         self.fail_base = False
         self.base_builds = 0
 
@@ -36,22 +39,21 @@ class FakeDocker:
         if cmd == image_builder.BASE_BUILD_COMMAND:
             if self.fail_base:
                 return SimpleNamespace(returncode=1, stdout="", stderr="apt failed")
-            self.base_builds += 1                        # a changed build: new ids
-            self.base_ids = f"sha256:new{self.base_builds}\n"
+            self.base_builds += 1
+            for name in image_builder.BASE_IMAGES:
+                self.ids[name] = f"sha256:{name}-{self.base_builds}"
+                self.missing.discard(name)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
-        if cmd[1:4] == ["image", "inspect", "--format"] and cmd[5:] == list(image_builder.BASE_IMAGES):
-            if self.base_ids is None:
-                return SimpleNamespace(returncode=1, stdout="", stderr="No such image")
-            return SimpleNamespace(returncode=0, stdout=self.base_ids, stderr="")
         if cmd[1] == "build" and self.fail_build:
             return SimpleNamespace(returncode=1, stdout="",
                                    stderr="pull access denied")
         if cmd[1] == "image":
-            if self.image_missing:
+            refs = cmd[5:]
+            if any(r in self.missing or (self.image_missing and "/" in r) for r in refs):
                 return SimpleNamespace(returncode=1, stdout="",
                                        stderr="No such image")
-            return SimpleNamespace(returncode=0, stdout="sha256:feed\n",
-                                   stderr="")
+            out = "".join(self.ids.get(r, "sha256:feed") + "\n" for r in refs)
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
 
@@ -220,10 +222,9 @@ def test_staleness_reports_absent_image(stores):
     stores.provision[("anchore", "ng")] = {"dockerfile": "FROM a"}
     stores.status["anchore:ng"] = {
         "content_hash": SHA_OF("FROM a"), "digest": "sha256:feed",
-        "built_at": "x",
+        "built_at": "x", "base": BASE_FEED,
     }
     docker = FakeDocker(image_missing=True)
-    docker.base_ids = None
     assert "absent" in image_builder.image_staleness("anchore", "ng", runner=docker)
 
 
@@ -277,7 +278,7 @@ def test_a_machine_never_built_here_builds_its_base_with_build_sh(stores, repo):
     assert image_builder.BASE_BUILD_COMMAND in docker.calls
     row = stores.base["default"]
     assert row["content_hash"] == image_builder.base_inputs_hash(repo)
-    assert row["digest"] == SHA_OF("sha256:new1\n") and "error" not in row
+    assert row["digest"] == image_builder.base_identity(runner=docker) and "error" not in row
 
 
 def test_unchanged_base_inputs_rebuild_nothing(stores, repo):
@@ -299,20 +300,29 @@ def test_a_pin_change_rebuilds_the_base(stores, repo):
 
 
 def test_an_absent_base_image_rebuilds_the_base(stores, repo):
+    """A new machine has none."""
     docker = FakeDocker()
     image_builder.build_base(repo, runner=docker)
-    docker.base_ids = None
+    docker.missing.add("autonomy-session-dind")
     assert "absent" in image_builder.base_staleness(repo, runner=docker)
+    assert image_builder.build_base(repo, runner=docker).action == "built"
 
 
-def test_a_failed_base_build_records_the_error_and_is_retried(stores, repo):
+def test_a_failed_base_build_is_not_retried_until_its_inputs_change(stores, repo):
     docker = FakeDocker()
     docker.fail_base = True
     result = image_builder.build_base(repo, runner=docker)
     assert result.action == "failed" and "apt failed" in result.detail
     assert "apt failed" in stores.base["default"]["error"]
     assert "digest" not in stores.base["default"]
+    # Every later refresh of the same inputs: failed, and no build.
     docker.fail_base = False
+    docker.calls.clear()
+    again = image_builder.build_base(repo, runner=docker)
+    assert again.action == "failed" and "not retried" in again.detail
+    assert image_builder.BASE_BUILD_COMMAND not in docker.calls
+    # A change of its inputs (the fix) is built.
+    (repo / "agents/Dockerfile").write_text("fixed\n")
     assert image_builder.build_base(repo, runner=docker).action == "built"
 
 
@@ -328,26 +338,63 @@ def test_the_base_row_schema_accepts_what_build_base_writes(stores, repo):
     SessionBaseImageBuildV1.validate(stores.base["default"])
 
 
-# ── a workspace image on its base ─────────────────────────────────────────
+# ── a workspace image on its FROM image (auto-mun9m) ──────────────────────
 
-def test_a_workspace_build_records_its_base(stores, tmp_path):
-    stores.provision[("anchore", "ng")] = {"dockerfile": "FROM autonomy-session"}
-    image_builder.build_workspace("anchore", "ng", repo_root=tmp_path, runner=FakeDocker())
-    assert stores.status["anchore:ng"]["base"] == BASE_FEED
+@pytest.mark.parametrize("dockerfile, ref", [
+    ("FROM autonomy-session-platform\nRUN pip install Pillow\n", "autonomy-session-platform"),
+    ("# x\nFROM --platform=linux/amd64 ubuntu:24.04 AS build\nRUN make\n"
+     "FROM autonomy-session-dind\nCOPY --from=build /x /x\n", "autonomy-session-dind"),
+    ("FROM autonomy-session AS base\nFROM base\nRUN true\n", "autonomy-session"),
+    ("from autonomy-session\n", "autonomy-session"),
+    ("ARG BASE=autonomy-session\nFROM ${BASE}\n", None),
+    ("FROM scratch\n", None),
+    ("RUN true\n", None),
+])
+def test_the_from_image_is_the_final_stages(dockerfile, ref):
+    assert image_builder.from_image(dockerfile) == ref
 
 
-def test_a_workspace_image_on_an_older_base_is_stale_and_rebuilt(stores, tmp_path):
+def test_a_workspace_build_records_its_from_images_id(stores, tmp_path):
     stores.provision[("anchore", "ng")] = {"dockerfile": "FROM autonomy-session"}
     docker = FakeDocker()
+    docker.ids["autonomy-session"] = "sha256:s1"
     image_builder.build_workspace("anchore", "ng", repo_root=tmp_path, runner=docker)
-    assert image_builder.image_staleness("anchore", "ng", runner=docker) is None
-    docker.base_ids = "sha256:new\n"                 # the base was rebuilt
-    assert "base images changed" in image_builder.image_staleness(
-        "anchore", "ng", runner=docker)
+    assert stores.status["anchore:ng"]["base"] == "sha256:s1"
+
+
+def test_an_unchanged_dockerfile_on_a_changed_base_is_stale_and_rebuilt(stores, tmp_path):
+    """auto-mun9m's acceptance: SJC-2's autonomy/autonomy-codex, FROM the
+    platform image, rebuilt by the next sweep after the base was, without
+    --force; skipped while both are unchanged."""
+    stores.provision[("autonomy", "autonomy-codex")] = {
+        "dockerfile": "FROM autonomy-session-platform\nRUN pip install Pillow\n"}
+    docker = FakeDocker()
+    docker.ids["autonomy-session-platform"] = "sha256:codex-0.147.0"
+    image_builder.build_workspace("autonomy", "autonomy-codex", repo_root=tmp_path, runner=docker)
     docker.calls.clear()
-    result = image_builder.build_workspace("anchore", "ng", repo_root=tmp_path, runner=docker)
+    assert image_builder.build_workspace(
+        "autonomy", "autonomy-codex", repo_root=tmp_path, runner=docker).action == "skipped"
+    assert not any(c[1] == "build" for c in docker.calls)
+    assert image_builder.image_staleness("autonomy", "autonomy-codex", runner=docker) is None
+
+    docker.ids["autonomy-session-platform"] = "sha256:codex-0.155.1"   # build.sh rebuilt it
+    assert "base image changed" in image_builder.image_staleness(
+        "autonomy", "autonomy-codex", runner=docker)
+    result = image_builder.build_workspace(
+        "autonomy", "autonomy-codex", repo_root=tmp_path, runner=docker)
     assert result.action == "built" and any(c[1] == "build" for c in docker.calls)
-    assert stores.status["anchore:ng"]["base"] == SHA_OF("sha256:new\n")
+    assert stores.status["autonomy:autonomy-codex"]["base"] == "sha256:codex-0.155.1"
+
+
+def test_only_the_workspaces_on_a_changed_base_rebuild(orgs, tmp_path):
+    orgs.provision[("autonomy", "plat")] = {"dockerfile": "FROM autonomy-session-platform"}
+    orgs.provision[("autonomy", "dind")] = {"dockerfile": "FROM autonomy-session-dind"}
+    docker = FakeDocker()
+    image_builder.sweep(repo_root=tmp_path, runner=docker)
+    docker.ids["autonomy-session-dind"] = "sha256:dind-2"
+    results = {r.workspace_id: r.action for r in image_builder.sweep(repo_root=tmp_path,
+                                                                     runner=docker)}
+    assert results == {"plat": "skipped", "dind": "built"}
 
 
 def test_a_workspace_row_built_before_this_change_is_stale(stores):
@@ -355,8 +402,19 @@ def test_a_workspace_row_built_before_this_change_is_stale(stores):
     stores.provision[("anchore", "ng")] = {"dockerfile": "FROM a"}
     stores.status["anchore:ng"] = {"content_hash": SHA_OF("FROM a"),
                                    "digest": "sha256:feed", "built_at": "x"}
-    assert "base images changed" in image_builder.image_staleness(
+    assert "base image changed" in image_builder.image_staleness(
         "anchore", "ng", runner=FakeDocker())
+
+
+@pytest.mark.parametrize("dockerfile", ["ARG B=x\nFROM ${B}\n", "FROM gone\n"])
+def test_a_build_whose_from_image_id_cannot_be_read_fails(stores, tmp_path, dockerfile):
+    stores.provision[("anchore", "ng")] = {"dockerfile": dockerfile}
+    docker = FakeDocker()
+    docker.missing.add("gone")
+    result = image_builder.build_workspace("anchore", "ng", repo_root=tmp_path, runner=docker)
+    assert result.action == "failed" and "could not be read" in result.detail
+    row = stores.status["anchore:ng"]
+    assert "could not be read" in row["error"] and "digest" not in row and "base" not in row
 
 
 def test_the_workspace_row_schema_accepts_base(stores, tmp_path):
@@ -424,3 +482,26 @@ def test_refreshes_run_one_at_a_time(orgs, repo, tmp_path):
         assert not done.wait(0.3)
     assert done.wait(5)
     t.join()
+
+
+@pytest.mark.parametrize("actions, rc", [
+    (["built", "built", "skipped"], 0),
+    (["skipped"], 0),
+    (["built", "failed"], 2),
+    (["skipped", "collision"], 2),
+    (["failed", "skipped"], 1),
+])
+def test_the_refresh_command_exits_by_what_failed(monkeypatch, capsys, actions, rc):
+    """agents/auto-update-image.sh commits its pin bump on 0 and 2."""
+    results = [image_builder.BuildResult("", "base", "base", actions[0])] + [
+        image_builder.BuildResult("autonomy", f"w{i}", f"autonomy/w{i}", a)
+        for i, a in enumerate(actions[1:])]
+    monkeypatch.setattr(image_builder, "refresh", lambda *, repo_root: results)
+    assert image_builder.main(["--refresh"]) == rc
+
+
+def test_the_nightly_updater_builds_only_through_refresh():
+    script = (REPO / "agents" / "auto-update-image.sh").read_text()
+    code = "\n".join(l for l in script.splitlines() if not l.lstrip().startswith("#"))
+    assert "python3 -m agents.image_builder --refresh" in code
+    assert "build.sh" not in code and "--force" not in code

@@ -9,7 +9,10 @@
 #     official installer in agents/Dockerfile installs the pinned version.
 #
 # Action: if any drifts from what is pinned, rewrite the Dockerfile
-# CODEX_VERSION / GROK_VERSION / CLAUDE_VERSION args, run agents/build.sh, and on a successful
+# CODEX_VERSION / GROK_VERSION / CLAUDE_VERSION args, run the session images'
+# refresh (agents.image_builder --refresh: the base images through build.sh,
+# then every workspace image built on a changed base, under the refresh lock
+# the dashboard's own refresh takes, auto-eamj8), and on a successful base
 # build commit the Dockerfile bump. Log to ~/.cache/autonomy/.
 # Notify via graph crosstalk broadcast on actual rebuilds and failures.
 
@@ -134,9 +137,19 @@ if [[ "$CLAUDE_NEW" != "$CLAUDE_CUR" ]] \
     sed -i "s/^ARG CLAUDE_VERSION=.*/ARG CLAUDE_VERSION=$CLAUDE_NEW/" "$SCRIPT_DIR/Dockerfile" || fail "sed bump failed"
 fi
 
-log "Running agents/build.sh"
-if ! "$SCRIPT_DIR/build.sh" >>"$LOG_FILE" 2>&1; then
-    fail "agents/build.sh failed — see $LOG_FILE"
+# The refresh runs in the dashboard container: the per-org Settings DBs it
+# reads and records in are there. Its /app is this checkout (on Home the
+# autonomy-code volume binds it), so it sees the bump. Exit 1: the base build
+# failed; 2: the base built and a workspace image did not, which does not fail
+# the run (the harness update is in the base; the workspace image stays stale
+# until a later refresh rebuilds it).
+DASH_CONTAINER="${DASH_CONTAINER:-autonomy-dashboard-1}"
+log "Refreshing the session images via $DASH_CONTAINER"
+REFRESH_RC=0
+docker exec -u autonomy -w /app "$DASH_CONTAINER" \
+    python3 -m agents.image_builder --refresh >>"$LOG_FILE" 2>&1 || REFRESH_RC=$?
+if [[ $REFRESH_RC -ne 0 && $REFRESH_RC -ne 2 ]]; then
+    fail "the base image build failed (refresh exit $REFRESH_RC) — see $LOG_FILE"
 fi
 
 # Commit the pin bump so it does not sit uncommitted in the shared checkout,
@@ -162,23 +175,7 @@ EOF
 
 log "Rebuilt successfully: ${REASONS[*]}"
 graph note "autonomy-session image rebuilt: ${REASONS[*]}" --tags ops,image-update 2>/dev/null || true
-
-# ── Rebuild every per-workspace image in series ──
-# The base images just changed, so every <org>/<workspace-id> image built FROM
-# them is now stale (this is why Widgets NG sat 32 Claude releases behind).
-# image_builder keys its skip-hash on the provision Dockerfile (unchanged here),
-# so --force is required to re-inherit the fresh base. The per-org Settings DBs
-# and the docker socket live in the dashboard container, not this host checkout,
-# so the sweep runs there. A sweep failure does NOT fail the run: the base — the
-# actual harness update — already rebuilt; the workspace images just stay stale
-# until the next successful sweep.
-DASH_CONTAINER="${DASH_CONTAINER:-autonomy-dashboard-1}"
-log "Rebuilding all workspace images in series (--force) via $DASH_CONTAINER"
-if docker exec -u autonomy -w /app "$DASH_CONTAINER" \
-        python3 -m agents.image_builder --force >>"$LOG_FILE" 2>&1; then
-    log "Workspace image sweep complete"
-    graph note "workspace images rebuilt after base update: ${REASONS[*]}" --tags ops,image-update 2>/dev/null || true
-else
-    log "WARN: workspace image sweep failed — base rebuilt, project images may be stale"
-    graph note "auto-update-image: base rebuilt but workspace sweep FAILED" --tags ops,image-update,failure 2>/dev/null || true
+if [[ $REFRESH_RC -eq 2 ]]; then
+    log "WARN: a workspace image failed to rebuild on the new base — see $LOG_FILE"
+    graph note "auto-update-image: base rebuilt but a workspace image FAILED: ${REASONS[*]}" --tags ops,image-update,failure 2>/dev/null || true
 fi

@@ -89,10 +89,10 @@ class WorkspaceImageBuildV1(SettingSchema):
         "base": {
             "type": "string",
             "description": (
-                "The base identity this image was built on "
-                "(agents.image_builder.base_identity); the image is stale "
-                "when the machine's base images differ (auto-eamj8). Absent "
-                "when the base images were absent at the build"
+                "The image id the Dockerfile's FROM image resolved to at "
+                "this build (agents.image_builder.from_image_id); the image "
+                "is stale when that image's id here differs (auto-mun9m, "
+                "auto-eamj8). Present on every success since then"
             ),
         },
     }

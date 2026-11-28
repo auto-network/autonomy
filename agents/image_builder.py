@@ -24,10 +24,11 @@ The base images (auto-eamj8, graph://11b8d0f1-4b0 §6.7): the four
 ``agents/build.sh --core-only`` builds are rebuilt, by build.sh itself, when
 the files it builds them from (:data:`BASE_INPUTS`) at the commit this
 machine runs hash differently from the machine-homed
-``autonomy.session.base-image-build#1`` row, or one is absent. Each
-workspace build records the base identity it was built on
-(:func:`base_identity`), and a workspace image built on another is stale, so
-a new base rebuilds every workspace image here.
+``autonomy.session.base-image-build#1`` row, or one is absent. A failed base
+build is not retried until its inputs change. Each workspace build records
+the image id its Dockerfile's FROM image resolved to (:func:`from_image_id`,
+auto-mun9m), and a workspace image whose FROM image has another id now is
+stale, so a rebuilt base rebuilds every workspace image built on it.
 
 :func:`refresh` is the one entry point: the base, then every workspace, one
 refresh at a time on this machine. The dashboard's worker runs it, and the
@@ -132,6 +133,36 @@ def base_identity(*, runner=subprocess.run) -> str | None:
     return hashlib.sha256((inspect.stdout or "").encode()).hexdigest()
 
 
+def from_image(dockerfile: str) -> str | None:
+    """The image a Dockerfile's final stage is built FROM, following stage
+    names (``FROM x AS build`` ... ``FROM build``); None when it names none
+    that can be inspected: ``scratch``, or a reference built from an ARG."""
+    stages: dict[str, str] = {}
+    ref = None
+    for line in dockerfile.splitlines():
+        words = [w for w in line.split() if not w.startswith("--")]
+        if len(words) < 2 or words[0].upper() != "FROM":
+            continue
+        ref = stages.get(words[1].lower(), words[1])
+        if len(words) >= 4 and words[2].upper() == "AS":
+            stages[words[3].lower()] = ref
+    if ref is None or "$" in ref or ref == "scratch":
+        return None
+    return ref
+
+
+def from_image_id(dockerfile: str, *, runner=subprocess.run) -> str | None:
+    """The id of :func:`from_image` on this machine, or None."""
+    ref = from_image(dockerfile)
+    if ref is None:
+        return None
+    inspect = _docker(["image", "inspect", "--format", "{{.Id}}", ref],
+                      runner=runner, timeout=60)
+    if inspect.returncode != 0:
+        return None
+    return (inspect.stdout or "").strip() or None
+
+
 def base_staleness(repo_root: Path, *, runner=subprocess.run) -> str | None:
     """Why the base images must be rebuilt here, or None."""
     last = _base_row()
@@ -144,8 +175,13 @@ def base_staleness(repo_root: Path, *, runner=subprocess.run) -> str | None:
 
 def build_base(repo_root: Path, *, runner=subprocess.run) -> BuildResult:
     """Rebuild the base images with build.sh when :func:`base_staleness`
-    says so, and record the result."""
+    says so, and record the result. A failed build of the same inputs is
+    not retried: it stays failed until they change."""
     image = ",".join(BASE_IMAGES)
+    last = _base_row()
+    if last.get("error") and last.get("content_hash") == base_inputs_hash(repo_root):
+        return BuildResult("", "base", image, "failed",
+                           f"not retried until its inputs change: {last['error']}")
     reason = base_staleness(repo_root, runner=runner)
     if reason is None:
         return BuildResult("", "base", image, "skipped", "unchanged")
@@ -201,8 +237,8 @@ def image_staleness(
     content_hash = hashlib.sha256(dockerfile.encode()).hexdigest()
     if last.get("content_hash") != content_hash or not last.get("digest"):
         return "dockerfile changed since the last successful build here"
-    if last.get("base") != base_identity(runner=runner):
-        return "base images changed since the last successful build here"
+    if last.get("base") != from_image_id(dockerfile, runner=runner):
+        return "base image changed since the last successful build here"
     image = derive_image_name(org, workspace_id)
     inspect = _docker(
         ["image", "inspect", "--format", "{{.Id}}", image],
@@ -263,7 +299,7 @@ def _build_locked(
     last = _status_row(org, workspace_id)
     if not force and last.get("content_hash") == content_hash \
             and last.get("digest") \
-            and last.get("base") == base_identity(runner=runner):
+            and last.get("base") == from_image_id(dockerfile, runner=runner):
         return BuildResult(org, workspace_id, image, "skipped", "unchanged")
 
     with tempfile.TemporaryDirectory(prefix="wsimg-") as ctx:
@@ -286,12 +322,22 @@ def _build_locked(
         runner=runner, timeout=60,
     )
     digest = (inspect.stdout or "").strip() or "unknown"
-    base = base_identity(runner=runner)
+    base = from_image_id(dockerfile, runner=runner)
+    if base is None:
+        detail = (f"the id of the image it is built FROM "
+                  f"({from_image(dockerfile) or 'none named'}) could not be read, "
+                  f"so a change of its base could not be seen")
+        _write_status(org, workspace_id, {
+            "content_hash": content_hash,
+            "built_at": _now(),
+            "error": detail,
+        })
+        return BuildResult(org, workspace_id, image, "failed", detail)
     _write_status(org, workspace_id, {
         "content_hash": content_hash,
         "built_at": _now(),
         "digest": digest,
-        **({"base": base} if base else {}),
+        "base": base,
     })
     return BuildResult(
         org, workspace_id, image, "built",
@@ -383,9 +429,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workspace", help="build one workspace (needs --org)")
     parser.add_argument("--force", action="store_true",
                         help="rebuild even when the content hash is unchanged")
+    parser.add_argument("--refresh", action="store_true",
+                        help="refresh(): the base images, then every workspace image, "
+                             "each only when stale; exit 1 when the base failed, 2 when "
+                             "only a workspace image did")
     args = parser.parse_args(argv)
 
     repo_root = Path(__file__).resolve().parent.parent
+    if args.refresh:
+        results = refresh(repo_root=repo_root)
+        for r in results:
+            print(f"{r.action:9s} {r.image}  {r.detail[:100]}")
+        if results[0].action == "failed":
+            return 1
+        return 2 if any(r.action in ("failed", "collision") for r in results[1:]) else 0
     if args.workspace:
         if not args.org:
             parser.error("--workspace requires --org")
