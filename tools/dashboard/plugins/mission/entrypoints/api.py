@@ -320,34 +320,28 @@ async def post_state(request: Request) -> JSONResponse:
                                            pp["item_id"])})
 
 
-def _local_machine_label() -> str:
-    """This machine's name as session addresses carry it (``name@machine``,
-    as ``graph sessions --status`` prints them), or "" before enrollment."""
-    try:
-        from tools.dashboard import fleet_machines, session_presence
-
-        local = session_presence.local_machine()
-        return fleet_machines.label_for(local.machine_pub) if local else ""
-    except Exception:                             # noqa: BLE001
-        return ""
-
-
 def _address_here(seat: str) -> str:
-    """A seat names a session as ``name@machine`` (or a bare ``name``, read
-    as this machine's). On the machine it names, the address is the bare
-    name, which this dashboard's own session records and tmux use; a
-    session on another machine keeps its ``name@machine``."""
+    """The stored form of the session a seat names: its bare name when it
+    runs on this machine, ``name@<machine_pub>`` when it runs on another
+    (session_control_client.canonical_address: a machine typed by key, key
+    prefix or display name resolves through the roster). A bare seat is
+    this machine's session; a machine nothing resolves is kept as given."""
     seat = str(seat or "")
-    name, at, machine = seat.rpartition("@")
-    if at and name and machine == _local_machine_label():
-        return name
-    return seat
+    if "@" not in seat:
+        return seat
+    from tools.dashboard import session_control_client
+
+    try:
+        return session_control_client.canonical_address(seat) or seat
+    except Exception:                             # noqa: BLE001
+        return seat
 
 
 def _session_index() -> dict[str, dict]:
-    """``{address: {label, live}}`` for the sessions a seat can name: this
-    machine's by bare name, other machines' by ``name@machine`` from the
-    synced presence rows (live while their machine is reachable)."""
+    """``{address: {label, live}}`` for the sessions a seat can name, keyed
+    as :func:`_address_here` returns them: this machine's by bare name,
+    other machines' by ``name@<machine_pub>`` from the synced presence rows
+    (live while their machine is reachable)."""
     index: dict[str, dict] = {}
     try:
         from tools.dashboard.dao import dashboard_db
@@ -364,8 +358,9 @@ def _session_index() -> dict[str, dict]:
         from tools.dashboard import session_presence
 
         for row in session_presence.remote_status_rows():
-            index[row["tmux_name"]] = {"label": row.get("label") or "",
-                                       "live": bool(row.get("reachable"))}
+            name = row["tmux_name"].rpartition("@")[0]
+            index[f"{name}@{row['machine_pub']}"] = {
+                "label": row.get("label") or "", "live": bool(row.get("reachable"))}
     except Exception:                             # noqa: BLE001
         pass
     return index

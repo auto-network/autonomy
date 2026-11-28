@@ -8,7 +8,7 @@ machine.
   mission showed no tasks.
 * A seat names its session as ``name@machine``. On the machine it names
   it is the bare local name; elsewhere it resolves through the synced
-  presence rows and relays to ``name@machine``.
+  presence rows and relays to ``name@<machine_pub>``.
 """
 from __future__ import annotations
 
@@ -119,14 +119,31 @@ def test_tasks_route_reads_beads_off_the_loop(monkeypatch, loop):
     assert [t["id"] for t in r.json()["tasks"]["install"]] == ["auto-1"]
 
 
+SJC, HOME = "5" * 64, "3" * 64
+
+
+@pytest.fixture
+def fleet(monkeypatch):
+    """This machine is SJC; Home is the other roster machine."""
+    from tools.dashboard import session_control_client
+
+    monkeypatch.setattr(session_presence, "local_machine",
+                        lambda: session_presence.LocalMachine(SJC, "m-sjc"))
+    monkeypatch.setattr(session_control_client, "resolve_machine",
+                        lambda name, **kw: {"SJC": SJC, "Home": HOME, SJC: SJC,
+                                            HOME: HOME, "33333333": HOME}.get(name))
+
+
 @pytest.mark.parametrize("seat, here", [
     ("auto-1106-230404@SJC", "auto-1106-230404"),
+    ("auto-1106-230404@" + SJC, "auto-1106-230404"),
     ("auto-1106-230404", "auto-1106-230404"),
-    ("host-1020-220308@Home", "host-1020-220308@Home"),
+    ("host-1020-220308@Home", "host-1020-220308@" + HOME),
+    ("host-1020-220308@33333333", "host-1020-220308@" + HOME),
+    ("host-1020-220308@Nowhere", "host-1020-220308@Nowhere"),
     ("", ""),
 ])
-def test_a_seat_is_its_bare_name_only_on_its_own_machine(monkeypatch, seat, here):
-    monkeypatch.setattr(api, "_local_machine_label", lambda: "SJC")
+def test_a_seat_resolves_through_the_roster(fleet, seat, here):
     assert api._address_here(seat) == here
 
 
@@ -136,23 +153,24 @@ def test_session_index_includes_other_machines_sessions(monkeypatch):
         {"tmux_name": "auto-dead", "label": "Old"}])
     monkeypatch.setattr(dashboard_db, "get_live_sessions", lambda: [{"tmux_name": "auto-local"}])
     monkeypatch.setattr(session_presence, "remote_status_rows", lambda: [
-        {"tmux_name": "host-1020-220308@Home", "label": "Installer", "reachable": True},
-        {"tmux_name": "auto-gone@Home", "label": "", "reachable": False}])
+        {"tmux_name": "host-1020-220308@Home", "label": "Installer", "reachable": True,
+         "machine_pub": HOME},
+        {"tmux_name": "auto-gone@Home", "label": "", "reachable": False,
+         "machine_pub": HOME}])
     assert api._session_index() == {
         "auto-local": {"label": "Local work", "live": True},
         "auto-dead": {"label": "Old", "live": False},
-        "host-1020-220308@Home": {"label": "Installer", "live": True},
-        "auto-gone@Home": {"label": "", "live": False},
+        "host-1020-220308@" + HOME: {"label": "Installer", "live": True},
+        "auto-gone@" + HOME: {"label": "", "live": False},
     }
 
 
-def test_relays_reach_a_seat_on_this_and_on_another_machine(monkeypatch):
+def test_relays_reach_a_seat_on_this_and_on_another_machine(monkeypatch, fleet):
     sent = []
 
     async def deliver(handle, to, message):
         sent.append(to)
         return {"delivered": True}
-    monkeypatch.setattr(api, "_local_machine_label", lambda: "SJC")
     monkeypatch.setattr(api, "_owning_org", lambda request, mid: "autonomy")
     monkeypatch.setattr(api, "_identity", lambda request, org=None: "persona-key")
     monkeypatch.setattr(api.compose, "load_pillars", lambda org, mid: [
@@ -167,4 +185,4 @@ def test_relays_reach_a_seat_on_this_and_on_another_machine(monkeypatch):
     r = TestClient(app).post("/api/mission/item/m1/install/q1/reply", json={"text": "yes"})
     assert r.status_code == 200, r.text
     assert r.json()["relayed"] is True and r.json()["asker_notified"] is True
-    assert sent == ["auto-coord", "auto-builder@Home"]
+    assert sent == ["auto-coord", "auto-builder@" + HOME]
