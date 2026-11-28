@@ -13,27 +13,35 @@ gives a new inputs hash.
 :meth:`GoldenRefresh.refresh`, one at a time on this host (an flock), mirrors
 the dashboard's image_builder.refresh:
 
-1. ``rebuild_base_images``: on the host, through its own Docker
-   (golden_base.py): the base images rebuilt when stale, then the builder;
+1. ``rebuild_base_images``: the dashboard's own
+   ``image_builder.build_base`` over the host's checkout, its commands run on
+   the host through its systemd (the container has no Docker), its record the
+   machine store's ``autonomy.session.base-image-build`` row; then the
+   session builder made current with fc-golden-builder;
 2. ``rebuild_goldens``: for each workspace recipe of each organization this
    host serves, a golden whose recorded inputs differ is built anew in a VM
    from that builder (golden_build.build: the recipe never runs on the host's
    Docker) as a NEW version beside the old one. New starts and resumes clone
    the newest (:func:`current_golden`); running VMs keep the snapshot their
    root clone came from. A failed build leaves the old golden in use, records
-   the build's last lines, and is not retried until the inputs change;
+   the build's last lines, and is not retried until the inputs change. Each
+   organization gets at most one build per pass, so one organization's
+   changing recipes cannot keep another's stale; its other stale workspaces
+   are carried (``carried``) to the next pass. One organization's failure is
+   recorded under ``orgs`` and does not stop the others;
 3. ``collect``: every older version whose @base no root clone depends on is
-   destroyed.
+   destroyed (folder_volumes.collect_plan, the folder versions' planner).
 
 A refresh starts when a workspace recipe row reaches this host
 (:class:`OnArrival`, the fleet sync's materialization hook in
 fleet_runtime.py, as the folder service wakes: on arrival, not a timer),
-for the organizations whose store holds the arriving row.
+for the organizations whose store holds the arriving row, and again for
+those with carried work.
 
 The phases and results are ``golden.json`` in the state directory, which
-``GET /api/machine/status`` returns under ``software`` (HostSoftware.status).
-The entry point after a software update (auto-a2msx) is
-``python3 -m tools.fleet.hostsvc golden-refresh``.
+names every organization's workspaces and so is not served to any caller
+(a per-organization view is auto-a2msx). The entry point after a software
+update (auto-a2msx) is ``python3 -m tools.fleet.hostsvc golden-refresh``.
 """
 from __future__ import annotations
 
@@ -43,12 +51,13 @@ import json
 import logging
 import os
 import re
-import shutil
+import subprocess
 import threading
 import time
 import uuid
+from pathlib import Path
 
-from tools.fleet.hostsvc import golden_build
+from tools.fleet.hostsvc import folder_volumes, golden_build
 from tools.fleet.hostsvc.vmlife import GOLDEN_ROOT, HOST
 
 logger = logging.getLogger(__name__)
@@ -56,7 +65,11 @@ logger = logging.getLogger(__name__)
 STATE_DIR = "/var/lib/autonomy-hostsvc"
 STATE = "golden.json"
 LOCK = "golden.lock"
-BASE_SCRIPT = "golden-base.py"
+#: The host's checkout of the deployed commit (software.py), mounted
+#: read-only at the same path in the container.
+CHECKOUT = "/opt/firecracker/checkout"
+BUILDER = "/opt/firecracker/bin/fc-golden-builder"
+TAIL = 3000
 PROVISION_SET_ID = "autonomy.workspace.provision"
 INPUTS_PROPERTY = "autonomy:inputs"
 PHASES = ("rebuild_base_images", "rebuild_goldens", "collect")
@@ -83,6 +96,24 @@ def _versions(run, genesis: str, workspace: str) -> list[str]:
     return [f"{genesis}/{m.group(1)}" for m in map(shape.fullmatch, p.stdout.split()) if m]
 
 
+def builder_name(output: str) -> "str | None":
+    """The builder golden fc-golden-builder made or found."""
+    found = re.findall(r"(?:exists|golden): data/fc/golden/([^@\s]+)@base", output)
+    return found[-1] if found else None
+
+
+def on_host(argv, *, cwd=None, capture_output=True, text=True, timeout=None):
+    """*argv* as root on the host, through its systemd and outside this
+    container's cgroup (as software.py runs the update); image_builder's
+    runner."""
+    unit = ["systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+            "--unit", f"golden-base-{uuid.uuid4().hex[:12]}"]
+    if cwd:
+        unit += ["--working-directory", cwd]
+    return subprocess.run(HOST + unit + list(argv), capture_output=capture_output, text=text,
+                          timeout=timeout)
+
+
 def current_golden(run, genesis: str, workspace: str) -> "str | None":
     """The newest golden version of *workspace* in organization *genesis*,
     the one new starts and resumes clone, or None when it has none."""
@@ -92,7 +123,8 @@ def current_golden(run, genesis: str, workspace: str) -> "str | None":
 
 class GoldenRefresh:
     def __init__(self, life, *, state_dir: str = STATE_DIR, recipes=None, run_base=None,
-                 build=golden_build.build, clock=time.time, say=logger.info):
+                 build=golden_build.build, clock=time.time, say=logger.info,
+                 host=on_host, checkout: str = CHECKOUT):
         self.life = life
         self.run = life.run
         self.state_dir = state_dir
@@ -101,6 +133,8 @@ class GoldenRefresh:
         self.build = build
         self.clock = clock
         self.say = say
+        self.host = host
+        self.checkout = checkout
 
     def status(self) -> dict:
         try:
@@ -124,7 +158,11 @@ class GoldenRefresh:
             state = {**self.status(), "phase": PHASES[0], "started_at": self.clock()}
             state.setdefault("workspaces", {})
             self._save(state)
-            base = self.run_base()
+            try:
+                base = self.run_base()
+            except Exception as exc:
+                logger.warning("golden refresh: the base phase raised", exc_info=True)
+                base = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             state["base"] = base
             if not base.get("ok"):
                 state["phase"] = "failed"
@@ -132,32 +170,68 @@ class GoldenRefresh:
                 return state
             builder = base["builder"]
             state["phase"] = PHASES[1]
+            state["carried"] = []
+            orgs_state = state.setdefault("orgs", {})
             self._save(state)
-            seen = []
+            seen: dict[str, list[str]] = {}
             for genesis in orgs:
-                for workspace, recipe in self.recipes(genesis):
-                    seen.append((genesis, workspace))
-                    key = f"{genesis}/{workspace}"
-                    state["workspaces"][key] = self._one(
-                        genesis, workspace, recipe, builder, state["workspaces"].get(key) or {})
-                    self._save(state)
+                # One organization's failure is its own: recorded, and the
+                # others go on.
+                try:
+                    seen[genesis], carried = self._org(genesis, builder, state)
+                    orgs_state[genesis] = {"at": self.clock(), "carried": carried}
+                    if carried:
+                        state["carried"].append(genesis)
+                except Exception as exc:
+                    logger.warning("golden refresh of %s failed", genesis, exc_info=True)
+                    orgs_state[genesis] = {"at": self.clock(),
+                                           "error": f"{type(exc).__name__}: {exc}"}
+                self._save(state)
             state["phase"] = PHASES[2]
             self._save(state)
-            for genesis, workspace in seen:
-                for name in self.collect(genesis, workspace):
-                    self.say(f"golden refresh: destroyed {name}, superseded and unused")
+            for genesis, workspaces in seen.items():
+                try:
+                    for workspace in workspaces:
+                        for name in self.collect(genesis, workspace):
+                            self.say(f"golden refresh: destroyed {name}, superseded and unused")
+                except Exception as exc:
+                    logger.warning("golden collect of %s failed", genesis, exc_info=True)
+                    orgs_state[genesis]["error"] = f"collect: {type(exc).__name__}: {exc}"
             state["phase"] = "done"
             state["finished_at"] = self.clock()
             self._save(state)
             return state
 
-    def _one(self, genesis: str, workspace: str, recipe: str, builder: str, last: dict) -> dict:
-        inputs = inputs_of(recipe, builder)
+    def _org(self, genesis: str, builder: str, state: dict) -> tuple[list[str], list[str]]:
+        """One organization's workspaces, at most one built: (every
+        workspace, the stale ones carried to the next pass)."""
+        workspaces, carried, built = [], [], False
+        for workspace, recipe in self.recipes(genesis):
+            workspaces.append(workspace)
+            key = f"{genesis}/{workspace}"
+            last = state["workspaces"].get(key) or {}
+            inputs = inputs_of(recipe, builder)
+            row = self._unchanged(genesis, workspace, inputs, last)
+            if row is None:
+                if built:
+                    carried.append(workspace)
+                    continue
+                row, built = self._build(genesis, workspace, recipe, builder, inputs), True
+            state["workspaces"][key] = row
+            self._save(state)
+        return workspaces, carried
+
+    def _unchanged(self, genesis: str, workspace: str, inputs: str, last: dict) -> "dict | None":
+        """The workspace's row when it needs no build, else None."""
         current = current_golden(self.run, genesis, workspace)
         if current is not None and self._inputs(current) == inputs:
             return {"golden": current, "inputs": inputs}
         if last.get("error") and last.get("inputs") == inputs:
             return last                                  # not retried until the inputs change
+        return None
+
+    def _build(self, genesis: str, workspace: str, recipe: str, builder: str, inputs: str) -> dict:
+        current = current_golden(self.run, genesis, workspace)
         name = version_name(genesis, workspace, inputs)
         self.run(["zfs", "create", "-p", "-o", "mountpoint=none", "-o", "canmount=off",
                   f"{GOLDEN_ROOT}/{genesis}"], check=False)
@@ -178,30 +252,33 @@ class GoldenRefresh:
     def collect(self, genesis: str, workspace: str) -> list[str]:
         """Destroy every version but the newest whose @base no clone
         depends on; the names destroyed."""
+        versions = _versions(self.run, genesis, workspace)
+        if not versions:
+            return []
+        cloned = {name for name in versions[:-1]
+                  if self.run(["zfs", "get", "-H", "-o", "value", "clones",
+                               f"{GOLDEN_ROOT}/{name}@base"]).stdout.strip() not in ("", "-")}
         destroyed = []
-        for name in _versions(self.run, genesis, workspace)[:-1]:
-            clones = self.run(["zfs", "get", "-H", "-o", "value", "clones",
-                               f"{GOLDEN_ROOT}/{name}@base"]).stdout.strip()
-            if clones in ("", "-"):
-                self.run(["zfs", "destroy", "-r", f"{GOLDEN_ROOT}/{name}"])
-                destroyed.append(name)
+        for _kind, name in folder_volumes.collect_plan(versions, versions[-1], set(), set(), cloned):
+            self.run(["zfs", "destroy", "-r", f"{GOLDEN_ROOT}/{name}"])
+            destroyed.append(name)
         return destroyed
 
     def _run_base(self) -> dict:
-        """golden_base.py on the host, as root, through its systemd (the
-        container has no Docker): its last line of output."""
-        script = os.path.join(self.state_dir, BASE_SCRIPT)
-        shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "golden_base.py"),
-                        script)
-        p = self.run(HOST + ["systemd-run", "--quiet", "--wait", "--pipe", "--collect",
-                             "--unit", f"golden-base-{uuid.uuid4().hex[:12]}",
-                             "python3", script], check=False)
-        lines = (p.stdout or "").strip().splitlines()
-        try:
-            return json.loads(lines[-1])
-        except (IndexError, ValueError):
-            return {"ok": False, "error": f"golden-base.py ended {p.returncode}",
-                    "log_tail": ((p.stderr or "") + (p.stdout or ""))[-3000:]}
+        """The base images through image_builder.build_base (its staleness,
+        its not-retried rule, its record), then the session builder."""
+        from agents import image_builder
+
+        result = image_builder.build_base(Path(self.checkout), runner=self.host)
+        if result.action == "failed":
+            return {"ok": False, "error": "the base images did not build",
+                    "log_tail": result.detail[-TAIL:]}
+        p = self.host([BUILDER])
+        name = builder_name(p.stdout or "") if p.returncode == 0 else None
+        if name is None:
+            return {"ok": False, "error": "the session builder did not build",
+                    "log_tail": ((p.stderr or "") + (p.stdout or "")).strip()[-TAIL:]}
+        return {"ok": True, "builder": name}
 
 
 class OnArrival:
@@ -245,9 +322,12 @@ class OnArrival:
                     self._running = False
                     return
             try:
-                self.refresh.refresh(orgs)
+                state = self.refresh.refresh(orgs)
             except Exception:
                 logger.warning("golden refresh failed", exc_info=True)
+                continue
+            with self._lock:
+                self._pending |= set(state.get("carried") or ())
 
 
 def _holds_recipe(genesis: str, key: str) -> bool:

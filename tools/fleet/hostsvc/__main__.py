@@ -181,9 +181,11 @@ def main(argv=None) -> int:
             from tools.fleet.hostsvc import golden_refresh
             from tools.fleet.hostsvc.fleet_runtime import FLEET_ORGS_DIR
 
-            state = golden_refresh.GoldenRefresh(
-                life, say=lambda m: print(f"hostsvc: {m}", file=sys.stderr, flush=True)
-            ).refresh(golden_refresh.served_orgs(FLEET_ORGS_DIR))
+            refresh = golden_refresh.GoldenRefresh(
+                life, say=lambda m: print(f"hostsvc: {m}", file=sys.stderr, flush=True))
+            state = refresh.refresh(golden_refresh.served_orgs(FLEET_ORGS_DIR))
+            while state.get("phase") == "done" and state.get("carried"):
+                state = refresh.refresh(state["carried"])     # one build per org per pass
             _print({"ok": state.get("phase") == "done", **state})
             return 0 if state.get("phase") == "done" else 1
         elif a.cmd == "golden":

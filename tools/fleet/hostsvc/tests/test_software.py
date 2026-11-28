@@ -28,6 +28,8 @@ from tools.fleet.hostsvc.tests.test_session_api import FakeMeasures
     (["tools/dashboard/server.py"], ["build", "replace"]),
     (["tools/data_paths.py"], ["build", "replace"]),
     (["deploy/requirements.txt"], ["build", "replace"]),
+    # The golden refresh's base phase imports image_builder (auto-ioidh).
+    (["agents/image_builder.py"], ["build", "replace"]),
     # The Dockerfile copies all of tools/fleet, firecracker included.
     (["tools/fleet/firecracker/bin/fc-vm"], ["build", "install", "replace"]),
     (["deploy/releases/session-base.env"], ["install"]),
@@ -274,17 +276,7 @@ def test_start_reports_a_refusal(tmp_path):
 
 def test_the_status_of_a_host_never_updated(tmp_path):
     assert software.HostSoftware(run=None, state_dir=str(tmp_path), environ={}).status() == {
-        "running": None, "channel": None, "applied": None, "update": None, "last": None,
-        "golden": None}
-
-
-def test_the_status_carries_the_golden_refreshs_record(tmp_path):
-    """auto-ioidh: the golden refresh's phase and results, golden.json."""
-    import json
-
-    (tmp_path / "golden.json").write_text(json.dumps({"phase": "rebuild_goldens"}))
-    status = software.HostSoftware(run=None, state_dir=str(tmp_path), environ={}).status()
-    assert status["golden"] == {"phase": "rebuild_goldens"}
+        "running": None, "channel": None, "applied": None, "update": None, "last": None}
 
 
 def test_the_host_side_imports_only_the_standard_library():

@@ -69,9 +69,13 @@ SCRIPT = "software-update.py"
 CHECKOUT = "/opt/firecracker/checkout"
 ORIGIN = "https://github.com/auto-network/autonomy.git"
 IMAGE = "autonomy-hostsvc"
+#: The dashboard modules the golden refresh's base phase imports
+#: (image_builder.build_base, auto-ioidh), copied into the image.
+AGENTS_INPUTS = ("agents/__init__.py", "agents/image_builder.py", "agents/workspace_settings.py")
 #: What tools/fleet/hostsvc/Dockerfile copies (its COPY lines).
 HOSTSVC_INPUTS = ("tools/fleet/", "tools/dashboard/", "tools/network/", "tools/init/",
-                  "tools/graph/", "tools/data_paths.py", "deploy/requirements.txt")
+                  "tools/graph/", "tools/data_paths.py", "deploy/requirements.txt",
+                  *AGENTS_INPUTS)
 #: What install.sh installs from (its guest agent's idkit modules included).
 INSTALL_INPUTS = ("tools/fleet/firecracker/", "deploy/releases/", "tools/network/idkit/")
 #: The environment variable run-container sets to the image it runs.
@@ -143,9 +147,7 @@ class HostSoftware:
         state = _read_json(os.path.join(self.state_dir, SOFTWARE_JSON)) or {}
         return {"running": self.environ.get(RUNNING_ENV), "channel": host.get("channel"),
                 "applied": state.get("applied"), "update": state.get("update"),
-                "last": state.get("last"),
-                # The golden refresh's phase and results (auto-ioidh).
-                "golden": _read_json(os.path.join(self.state_dir, "golden.json"))}
+                "last": state.get("last")}
 
 
 # ---- on the host ----------------------------------------------------------
@@ -266,7 +268,7 @@ class Update:
 
         def build():
             r = self.pipe(["git", "-C", self.checkout, "archive", commit["full"], "tools",
-                           "deploy/requirements.txt"],
+                           "deploy/requirements.txt", *AGENTS_INPUTS],
                           ["docker", "build", "-f", "tools/fleet/hostsvc/Dockerfile",
                            "-t", f"{IMAGE}:{commit['short']}", "-"])
             if r != 0:

@@ -189,6 +189,7 @@ def test_arrivals_refresh_the_organizations_holding_the_row_one_pass_at_a_time()
     class Refresh:
         def refresh(self, orgs):
             passes.append(orgs)
+            return {"phase": "done", "carried": []}
 
     on = golden_refresh.OnArrival(Refresh(), lambda: [ORG_A, ORG_B],
                                   holds=lambda g, key: (g, key) == (ORG_B, "dev"),
@@ -204,3 +205,122 @@ def test_arrivals_refresh_the_organizations_holding_the_row_one_pass_at_a_time()
     assert passes == [[ORG_A, ORG_B]]
     on([row])
     assert len(spawned) == 2
+
+
+def test_carried_organizations_get_another_pass_without_a_new_arrival():
+    from types import SimpleNamespace as Address
+
+    passes, answers = [], [{"carried": [ORG_A]}, {"carried": []}]
+
+    class Refresh:
+        def refresh(self, orgs):
+            passes.append(orgs)
+            return answers.pop(0)
+
+    on = golden_refresh.OnArrival(Refresh(), lambda: [ORG_A, ORG_B], holds=lambda g, k: True,
+                                  spawn=lambda fn: fn())
+    on([Address(set_id=golden_refresh.PROVISION_SET_ID, key="dev")])
+    assert passes == [[ORG_A, ORG_B], [ORG_A]]
+
+
+def test_each_organization_gets_one_build_per_pass_and_the_rest_is_carried(host):
+    """One organization's changing recipes cannot keep another's stale."""
+    refresh, pool, recipes, builds, _base = host
+    recipes[ORG_A] = [("api", RECIPE + "# api\n"), ("dev", RECIPE)]
+    recipes[ORG_B] = [("dev", RECIPE + "# org b\n")]
+    first = refresh.refresh([ORG_A, ORG_B])
+    assert [b[0].split("-")[0] for b in builds] == [f"{ORG_A}/api", f"{ORG_B}/dev"]
+    assert first["carried"] == [ORG_A] and first["orgs"][ORG_A]["carried"] == ["dev"]
+    assert current_golden(pool, ORG_A, "dev") is None
+    second = refresh.refresh(first["carried"])
+    assert second["carried"] == [] and current_golden(pool, ORG_A, "dev") is not None
+    assert len(builds) == 3
+
+
+def test_one_organizations_failure_is_recorded_and_the_others_build(host):
+    refresh, pool, recipes, _builds, _base = host
+    recipes[ORG_B] = [("dev", RECIPE + "# org b\n")]
+    real = refresh.recipes
+
+    def recipes_of(genesis):
+        if genesis == ORG_A:
+            raise OSError("the organization's store is unreadable")
+        return real(genesis)
+
+    refresh.recipes = recipes_of
+    state = refresh.refresh([ORG_A, ORG_B])
+    assert state["phase"] == "done"
+    assert state["orgs"][ORG_A]["error"] == "OSError: the organization's store is unreadable"
+    assert current_golden(pool, ORG_B, "dev") is not None and "error" not in state["orgs"][ORG_B]
+
+
+class HostCommands:
+    """The host as image_builder's runner sees it: docker and build.sh, then
+    fc-golden-builder."""
+
+    def __init__(self):
+        self.calls, self.built, self.fail = [], False, False
+
+    def __call__(self, argv, *, cwd=None, capture_output=True, text=True, timeout=None):
+        from agents import image_builder
+
+        self.calls.append((list(argv), cwd))
+        if argv[:3] == ["docker", "image", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0 if self.built else 1,
+                                               "sha256:" + "1" * 64, "")
+        if list(argv) == image_builder.BASE_BUILD_COMMAND:
+            self.built = not self.fail
+            return subprocess.CompletedProcess(argv, 1 if self.fail else 0, "",
+                                               "apt failed" if self.fail else "")
+        if list(argv) == [golden_refresh.BUILDER]:
+            return subprocess.CompletedProcess(
+                argv, 0, "golden: data/fc/golden/session-builder-abc123abc123@base\n", "")
+        raise AssertionError(argv)
+
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch):
+    """A host checkout holding the base inputs, and a machine store of its own."""
+    from agents import image_builder
+
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "fleet" / "orgs"))
+    root = tmp_path / "checkout"
+    for rel in image_builder.BASE_INPUTS:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(f"{rel} v1\n")
+    return root
+
+
+def test_the_base_phase_is_image_builders_on_the_host_then_the_builder(checkout, tmp_path):
+    from agents import image_builder
+
+    host = HostCommands()
+    refresh = GoldenRefresh(Life(Pool()), state_dir=str(tmp_path / "state"), host=host,
+                            checkout=str(checkout))
+    assert refresh._run_base() == {"ok": True, "builder": "session-builder-abc123abc123"}
+    assert (image_builder.BASE_BUILD_COMMAND, str(checkout)) in host.calls  # in the checkout
+    record = image_builder._base_row()                                     # the machine store's
+    assert record["content_hash"] == image_builder.base_inputs_hash(checkout) and record["digest"]
+    host.calls.clear()
+    refresh._run_base()
+    assert (image_builder.BASE_BUILD_COMMAND, str(checkout)) not in host.calls
+
+
+def test_a_failed_base_build_is_reported_and_not_retried(checkout, tmp_path):
+    from agents import image_builder
+
+    host = HostCommands()
+    host.fail = True
+    refresh = GoldenRefresh(Life(Pool()), state_dir=str(tmp_path / "state"), host=host,
+                            checkout=str(checkout))
+    out = refresh._run_base()
+    assert out["ok"] is False and "apt failed" in out["log_tail"]
+    host.calls.clear()
+    assert refresh._run_base()["ok"] is False
+    assert [c for c, _ in host.calls] == []                             # not retried
+
+
+def test_the_builders_name_is_read_whether_it_was_built_or_found():
+    assert golden_refresh.builder_name("exists: data/fc/golden/session-builder-0123456789ab@base\n") \
+        == "session-builder-0123456789ab"
+    assert golden_refresh.builder_name("no golden here") is None

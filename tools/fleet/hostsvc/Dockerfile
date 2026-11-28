@@ -1,6 +1,8 @@
 # The host service as a root container on an SJC Firecracker host.
-# Build from a tree holding tools/ and deploy/requirements.txt:
-#   git archive <commit> tools deploy/requirements.txt \
+# Build from a tree holding tools/, deploy/requirements.txt and the agents/
+# modules software.py's AGENTS_INPUTS names:
+#   git archive <commit> tools deploy/requirements.txt agents/__init__.py \
+#     agents/image_builder.py agents/workspace_settings.py \
 #     | docker build -f tools/fleet/hostsvc/Dockerfile -t autonomy-hostsvc:<commit> -
 # Run with tools/fleet/hostsvc/run-container.
 # Ubuntu 22.04 to match the hosts: its zfsutils (2.1.5) talks to the host's zfs
@@ -53,6 +55,10 @@ COPY tools/network /app/tools/network
 COPY tools/init /app/tools/init
 COPY tools/graph /app/tools/graph
 COPY tools/data_paths.py /app/tools/data_paths.py
+# The golden refresh's base phase is the dashboard's own base-image decision
+# and record (agents/image_builder.build_base, auto-ioidh): software.py
+# AGENTS_INPUTS.
+COPY agents/__init__.py agents/image_builder.py agents/workspace_settings.py /app/agents/
 COPY tools/fleet/firecracker/bin/fc-net-up /usr/local/sbin/fc-net-up
 COPY tools/fleet/firecracker/lib/private-ranges /usr/local/lib/private-ranges
 WORKDIR /app
@@ -60,6 +66,7 @@ ENV PYTHONPATH=/app PYTHONUNBUFFERED=1
 # The build fails if the session app does not import and answer on this
 # Python (3.10): shared tools/ code must not need a newer one here.
 RUN python3 -m tools.fleet.hostsvc.smoke
+RUN python3 -c "import agents.image_builder"
 # And it fails if the folder tools do not load: raptorq (installed above at
 # deploy/requirements.txt's exact pin) imports, and desync answers at
 # folderkit's VERSION.
