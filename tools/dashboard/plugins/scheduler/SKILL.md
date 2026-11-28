@@ -6,7 +6,7 @@ at `GET /api/plugins/scheduler/skill`.
 One sentence explains the product: **everything that recurs, in one
 place: scheduled tasks run on a schedule, pipelines run on an event, each
 exactly once, on the host and account it was given, and only after the
-operator enabled it.** The decision note is `graph://<decision-note>`;
+operator enabled it.** The decision note is `graph://6a917eab-4d3`;
 the plan of record it narrows is `graph://8ecaf8ed-131`.
 
 ## The model
