@@ -30,7 +30,7 @@ def machine(tmp_path, monkeypatch):
     ("ws://8.8.8.8:9410", "public"),
     ("ws://127.0.0.1:9410", "loopback"),
     ("wss://relay.auto.network/l/abc", "named"),
-    ("100.89.80.126", "tailnet"),
+    ("100.101.102.104", "tailnet"),
     ("", None), (None, None), ("ws://[not-a-host", None),
 ])
 def test_path_class(addr, expected):

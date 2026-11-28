@@ -153,7 +153,7 @@ def test_the_workspaces_git_mirror_mounts_and_checkouts_are_found():
     workspace = SimpleNamespace(repos=[SimpleNamespace(url=URL),
                                        SimpleNamespace(url="https://github.com/anchore/sbom-tool.git")])
     assert refresh.workspace_repos("ws", get_workspace=lambda ws: workspace) == {
-        "enterprise": URL, "sbom-tool": "https://github.com/anchore/sbom-tool.git"}
+        "widgets": URL, "sbom-tool": "https://github.com/anchore/sbom-tool.git"}
 
 
 def test_the_script_documents_its_cron_line():
