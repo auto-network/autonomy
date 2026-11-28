@@ -8862,6 +8862,17 @@ async def api_session_output(request):
 
     candidate = _resolve_session_output(tmux_name, rel_path)
     if candidate is None:
+        # A bare name that is not a session here but is live on exactly one
+        # other fleet machine names that machine's session (its own peers
+        # call it that): send the link there, as /session/<name> does.
+        remote = await asyncio.to_thread(_remote_session_address, tmux_name)
+        if remote is not None:
+            _project, address = remote
+            target = (f"/api/session/{url_quote(address, safe='@')}/output/"
+                      f"{url_quote(rel_path)}")
+            if request.url.query:
+                target += "?" + request.url.query
+            return RedirectResponse(url=target, status_code=302)
         return JSONResponse({"error": "file not found"}, status_code=404)
     mime, _ = mimetypes.guess_type(candidate.name)
     return FileResponse(
@@ -14638,6 +14649,10 @@ async def page_session_view_by_name(request):
             # The key form, however the machine was typed.
             return RedirectResponse(
                 url=f"/session/{row['project']}/{name}@{machine_pub}", status_code=302)
+        # Not live there (ended, or the machine is this one): the name alone
+        # still finds it below -- live elsewhere, live here, or an ended
+        # session in the replicated graph.
+        session_id = name
 
     # Tier 0b: a bare name that is not this machine's but is live on exactly
     # one other fleet machine (a CrossTalk sender's own-machine name).

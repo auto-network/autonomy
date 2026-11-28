@@ -277,19 +277,19 @@
                      own deep link (a mission question lands on its exact
                      conversation), else the session-by-name resolver (which
                      handles archived sessions too). Never the source viewer. #}
-                  <template x-if="resolveEntry(dEntry).direction !== 'sent' && (resolveEntry(dEntry).href || resolveEntry(dEntry).sender)">
+                  <template x-if="resolveEntry(dEntry).direction !== 'sent' && crosstalkSenderHref(resolveEntry(dEntry))">
                     <a class="sc-ct-sender"
-                       :href="resolveEntry(dEntry).href || crosstalkSenderHref(resolveEntry(dEntry))"
+                       :href="crosstalkSenderHref(resolveEntry(dEntry))"
                        x-text="resolveEntry(dEntry).sender_label || resolveEntry(dEntry).sender"></a>
                   </template>
-                  <template x-if="resolveEntry(dEntry).direction !== 'sent' && !resolveEntry(dEntry).href && !resolveEntry(dEntry).sender">
+                  <template x-if="resolveEntry(dEntry).direction !== 'sent' && !crosstalkSenderHref(resolveEntry(dEntry))">
                     <span class="sc-ct-sender"
                           x-text="resolveEntry(dEntry).sender_label || resolveEntry(dEntry).sender"></span>
                   </template>
                   <span class="sc-timestamp" x-text="formatTime(resolveEntry(dEntry).timestamp)"></span>
                 </div>
-                <div class="sc-ct-content" x-text="resolveEntry(dEntry).content || ''"></div>
-                <div class="sc-ct-provenance" x-show="resolveEntry(dEntry).sender && resolveEntry(dEntry).turn">
+                <div class="sc-ct-content" x-markdown="resolveEntry(dEntry).content || ''"></div>
+                <div class="sc-ct-provenance" x-show="crosstalkSenderHref(resolveEntry(dEntry)) && resolveEntry(dEntry).turn">
                   <a :href="crosstalkSenderHref(resolveEntry(dEntry))">
                     <span x-text="'turn ' + resolveEntry(dEntry).turn"></span>
                   </a>

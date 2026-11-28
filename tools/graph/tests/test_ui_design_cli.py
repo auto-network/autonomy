@@ -89,6 +89,16 @@ def test_once_publishes_with_timeout_and_skips_watch(tmp_path, monkeypatch, caps
     assert captured.err == ""
 
 
+def test_it_prints_a_relative_operator_link_naming_the_machine(tmp_path, monkeypatch, capsys):
+    """The URL line is the session's own dashboard address; the link the
+    operator can open on any of their dashboards names the machine."""
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda req, *, context, timeout: _Response({"id": "revision-1"}))
+    monkeypatch.setenv("AUTONOMY_MACHINE", "SJC")
+    cli.cmd_ui_design(_args(tmp_path))
+    assert "Operator link: /design/revision-1?machine=SJC" in capsys.readouterr().out
+
+
 def test_watch_remains_the_default(tmp_path, monkeypatch, capsys):
     def stop_watch(_seconds):
         raise KeyboardInterrupt

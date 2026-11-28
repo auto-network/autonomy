@@ -269,19 +269,14 @@ def _item_link(mission_id: str, pillar_id: str, item_id: str) -> str:
     """The operator-facing deep link to one item.
 
     ``/mission/<uuid>#item=<pillar>:<item-id>`` opens that item (a
-    question or decision on its own page). The Tailnet base comes from the
-    same resolver the session primer uses, so an agent never has to build
-    the link itself; without a resolvable base the path alone is returned.
+    question or decision on its own page). Relative, so it opens on
+    whichever dashboard the operator uses: missions are replicated
+    Settings, and an absolute link to this machine's origin did not open
+    from the operator's other machines (2026-11-27).
     """
     from urllib.parse import quote
-    path = (f"/mission/{quote(mission_id)}#item="
+    return (f"/mission/{quote(mission_id)}#item="
             f"{quote(pillar_id + ':' + item_id, safe=':')}")
-    try:
-        from agents.primer_renderer import _operator_dashboard_url
-        base = _operator_dashboard_url() or ""
-    except Exception:                             # noqa: BLE001
-        base = ""
-    return base + path
 
 
 async def put_item(request: Request) -> JSONResponse:
@@ -430,14 +425,14 @@ def _entry_route(fn, what: str = "entry", **fixed):
             org, pp["mission_id"], pp["pillar_id"], by,
             f"[mission {what} \u00b7 {pp['pillar_id']}] "
             f"on item {pp['item_id']}: {text}\n"
-            f"View: {link}")
+            f"View: [{link}]({link})")
         asker_notified = await _relay_to_asker(
             org, pp["mission_id"], pp["pillar_id"], item, by,
             f"[mission {what} \u00b7 {pp['pillar_id']}] "
             f"on your question {pp['item_id']}: {text}\n"
             f"Reply with: graph mission reply {pp['mission_id']} "
             f"{pp['pillar_id']} {pp['item_id']} \"...\"\n"
-            f"View: {link}")
+            f"View: [{link}]({link})")
         return JSONResponse({"ok": True, "relayed": relayed,
                              "asker_notified": asker_notified, "url": link})
     return handler

@@ -794,6 +794,31 @@ class TestCrosstalkParsing:
         assert session_harness._sender_href({"from": "host-old"}) == "/session/host-old"
         assert session_harness._sender_href({"from": "host/a b"}) == "/session/host%2Fa%20b"
 
+    def test_a_sender_that_is_not_a_session_gets_no_link(self, monkeypatch):
+        """A co-member's session (from="name@<member>") and the dashboard's
+        own components have no viewer to open (2026-11-27)."""
+        import time
+        from tools.dashboard import session_harness
+        monkeypatch.setattr(session_harness, "_SENDER_HREF_CACHE", {
+            "at": time.monotonic(), "map": {},
+        })
+        member = {"from": "auto-x@Alice", "member": "Alice"}
+        assert session_harness._sender_href(member) == ""
+        assert session_harness._sender_linkable(member) is False
+        for component in ("dashboard", "dashboard-ui", "dispatcher"):
+            assert session_harness._sender_linkable({"from": component}) is False
+        assert session_harness._sender_linkable({"from": "host-old"}) is True
+        assert session_harness._sender_linkable(
+            {"from": "dashboard", "href": "/mission/m#item=p:q"}) is True
+
+    def test_a_member_envelope_parses_as_not_linkable(self):
+        from tools.dashboard import session_harness
+        ct = session_harness._classify_crosstalk(
+            '<crosstalk from="auto-x@Alice"\n label="L"\n org="o" member="Alice" machine="abc"\n'
+            ' timestamp="2026-11-27T00:00:00Z">\nhi\n</crosstalk>')
+        assert ct is not None and ct["member"] == "Alice"
+        assert session_harness._sender_linkable(ct) is False
+
     def test_inbound_crosstalk_detected(self):
         result = _parse_jsonl_entry(_line(FIXTURE_CROSSTALK_INBOUND))
         assert result["type"] == "crosstalk"

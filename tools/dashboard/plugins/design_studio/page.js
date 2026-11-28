@@ -7,7 +7,7 @@
   function _linkedSessionFromQuery() {
     var value = new URLSearchParams(window.location.search || '').get('from_session') || '';
     value = value.trim();
-    return /^[A-Za-z0-9._-]{1,160}$/.test(value) ? value : '';
+    return /^[A-Za-z0-9._@-]{1,230}$/.test(value) ? value : '';
   }
 
   // A design lives in the database of the machine whose session made it.

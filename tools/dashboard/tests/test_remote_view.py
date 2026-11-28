@@ -221,3 +221,51 @@ def test_a_local_or_ambiguous_bare_name_is_not_redirected(monkeypatch):
         response = asyncio.run(server.page_session_view(
             _Req({"project": "p", "session_id": "auto-9"})))
         assert response.status_code == 200, (rows, live)
+
+
+def test_an_ended_remote_address_falls_back_to_the_name(monkeypatch):
+    """/session/<name>@<machine> for a session no longer live there still
+    opens it from the replicated graph, as the bare name does (2026-11-27)."""
+    from tools.graph import ops as graph_ops
+
+    _presence(monkeypatch, [])
+    monkeypatch.setattr(scc, "resolve_machine", lambda name: PEER)
+    monkeypatch.setattr(server.dashboard_db, "get_session", lambda name: None)
+    seen = []
+
+    def get_session(name, org=None):
+        seen.append(name)
+        return {"metadata": {"project": "autonomy-developer"}} if name == "auto-old" else None
+
+    monkeypatch.setattr(graph_ops, "get_session", get_session)
+    response = asyncio.run(server.page_session_view_by_name(
+        _Req({"session_id": "auto-old@sjc-2"})))
+    assert response.status_code == 302
+    assert response.headers["location"] == "/session/autonomy-developer/auto-old"
+    assert seen == ["auto-old"]
+
+
+class _OutputReq(_Req):
+    def __init__(self, path_params, query=""):
+        super().__init__(path_params)
+        self.url = type("U", (), {"query": query})()
+
+
+def test_a_bare_output_link_for_a_session_elsewhere_redirects_there(monkeypatch):
+    """/api/session/<name>/output/<path> opened on Home for a session live
+    only on SJC reaches SJC's file, as /session/<name> does (2026-11-27)."""
+    handler = server.api_session_output.__wrapped__
+    monkeypatch.setattr(server, "_session_hidden_cross_org", lambda request, row: False)
+    monkeypatch.setattr(server.dashboard_db, "get_session", lambda name: None)
+    monkeypatch.setattr(server, "_resolve_session_output", lambda name, rel: None)
+    _presence(monkeypatch, [_row("auto-9", PEER)])
+    response = asyncio.run(handler(_OutputReq(
+        {"tmux_name": "auto-9", "path": "plan/My report.md"}, "v=1")))
+    assert response.status_code == 302
+    assert response.headers["location"] == (
+        f"/api/session/auto-9@{PEER}/output/plan/My%20report.md?v=1")
+    # Live here, or nowhere else: the plain 404 stands.
+    for rows in ([_row("auto-9", PEER, local=True)], []):
+        _presence(monkeypatch, rows)
+        response = asyncio.run(handler(_OutputReq({"tmux_name": "auto-9", "path": "a.md"})))
+        assert response.status_code == 404

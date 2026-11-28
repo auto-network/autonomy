@@ -41,9 +41,36 @@ function _artifactHref(href, session, baseUrl) {
     || /^[a-z0-9-]+\.tail[a-z0-9]+\.ts\.net$/i.test(url.hostname);
   if (url.origin === window.location.origin ||
       (artifactPath && dashboardAlias && /^https?:$/.test(url.protocol) && (!url.port || url.port === '8080'))) {
-    return url.pathname + url.search + url.hash;
+    return _onSessionMachine(url, session);
   }
   return href;
+}
+
+// A path rebased onto this dashboard keeps the machine it names. In a
+// transcript of a session on another machine (session key name@machine), a
+// bare session name and an unqualified design or deck name things on THAT
+// machine, as a bare CrossTalk sender does (crosstalkSenderHref). Dropping
+// the machine made Home look for an SJC session's files and designs on Home.
+function _onSessionMachine(url, session) {
+  const key = String(session || '');
+  const at = key.lastIndexOf('@');
+  const machine = at > 0 ? key.slice(at + 1) : '';
+  let path = url.pathname;
+  let query = url.search;
+  if (machine) {
+    const qualify = seg => {
+      let name;
+      try { name = decodeURIComponent(seg); } catch (_) { return seg; }
+      return name.indexOf('@') === -1 ? encodeURIComponent(name + '@' + machine) : seg;
+    };
+    let m = /^\/api\/session\/([^/]+)(\/output\/.*)$/.exec(path);
+    if (m) path = '/api/session/' + qualify(m[1]) + m[2];
+    else if ((m = /^\/session\/([^/]+)\/?$/.exec(path))) path = '/session/' + qualify(m[1]);
+    else if (/^\/(?:design|present)\/[^/]+/.test(path) && !url.searchParams.has('machine')) {
+      query = (query ? query + '&' : '?') + 'machine=' + encodeURIComponent(machine);
+    }
+  }
+  return path + query + url.hash;
 }
 
 function _bindMarkdownLinks(el, scope, baseUrl) {
@@ -55,7 +82,7 @@ function _bindMarkdownLinks(el, scope, baseUrl) {
     // linked entry supplies the originating session and Studio already keeps
     // it across revisions and exposes its Back to session control.
     if (/^\/design\/[^/?#]+(?:[?#]|$)/.test(href) &&
-        /^[A-Za-z0-9._-]{1,160}$/.test(scope._tmuxSession || '')) {
+        /^[A-Za-z0-9._@-]{1,230}$/.test(scope._tmuxSession || '')) {
       const designUrl = new URL(href, window.location.origin);
       designUrl.searchParams.set('from_session', scope._tmuxSession);
       href = designUrl.pathname + designUrl.search + designUrl.hash;

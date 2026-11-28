@@ -489,13 +489,9 @@ concluding anything about dashboard health.
 
 Tools that take a dashboard URL should be given `$GRAPH_API` too — for example
 `graph ui-design ... --api "$GRAPH_API"`, whose own default is `localhost`.
-{% if operator_dashboard_url %}
+{% set link_machine = where.machine if where else "<machine>" %}
 
-**OPERATOR-FACING LINKS MUST USE `{{ operator_dashboard_url }}` — NEVER `localhost` OR `host.docker.internal`.** Those internal names are for agent tool calls only. Build every clickable dashboard, Design Studio, Present, session, or artifact URL by appending its path to this Tailnet base URL.
-{% else %}
-
-**OPERATOR-FACING LINKS MUST NEVER USE `localhost` OR `host.docker.internal`.** Resolve this node's Tailnet MagicDNS name before giving the operator a clickable dashboard URL; configure `DASHBOARD_DOMAIN` when automatic discovery is unavailable.
-{% endif %}
+**OPERATOR-FACING LINKS ARE RELATIVE PATHS THAT NAME THE MACHINE — NEVER AN ABSOLUTE URL, `localhost` OR `host.docker.internal`.** They then open on whichever dashboard the operator is using: `/session/<name>@{{ link_machine }}`, `/api/session/<name>@{{ link_machine }}/output/<path>`, `/design/<id>?machine={{ link_machine }}`, `/present/<id>?machine={{ link_machine }}`. Graph notes, beads and missions need no machine: `/graph/<id>`, `/bead/<id>`, `/mission/<uuid>`.
 
 ### Publishing a port at serve.auto.network
 

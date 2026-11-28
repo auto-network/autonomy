@@ -703,6 +703,20 @@ def _sender_href_rows() -> list[dict]:
     ]
 
 
+# Senders that are dashboard components, not sessions: no viewer to open.
+_NON_SESSION_SENDERS = frozenset({"dashboard", "dashboard-ui", "dispatcher", "unknown"})
+
+
+def _sender_linkable(ct: dict) -> bool:
+    """Whether a crosstalk card's sender names a session a viewer can open:
+    not a dashboard component, and not a co-member's session (its ``from`` is
+    name@<member>, and no route opens another member's session)."""
+    if ct.get("href"):
+        return True
+    sender = ct.get("from") or ""
+    return bool(sender) and not ct.get("member") and sender not in _NON_SESSION_SENDERS
+
+
 def _sender_href(ct: dict) -> str:
     """Where a crosstalk card's sender name should take the reader.
 
@@ -722,7 +736,7 @@ def _sender_href(ct: dict) -> str:
         # link map at once (load test 2026-10-01).
         return ""
     tmux = ct.get("from") or ""
-    if not tmux or ":" in tmux:
+    if not tmux or ":" in tmux or not _sender_linkable(ct):
         return ""
     from urllib.parse import quote as _q
     return _sender_href_map().get(tmux) or f"/session/{_q(tmux, safe='')}"
@@ -809,6 +823,8 @@ def _classify_crosstalk(text: str) -> dict | None:
         # deep-links to the exact conversation it opened. Data, not trust:
         # the renderer treats it as an ordinary same-origin path.
         "href": attrs.get("href", ""),
+        # A co-member's message: ``from`` is name@<member>, not a machine.
+        "member": attrs.get("member", ""),
         "message": body,
     }
 
@@ -1237,6 +1253,7 @@ def parse_claude_log_line(line: str) -> dict | list[dict] | None:
                     "turn": ct["turn"],
                     "kind": ct.get("kind", ""),
                     "href": _sender_href(ct),
+                    "sender_linkable": _sender_linkable(ct),
                     "timestamp": timestamp,
                     "queued": True,
                 }
@@ -1318,6 +1335,7 @@ def parse_claude_log_line(line: str) -> dict | list[dict] | None:
                     "turn": ct["turn"],
                     "kind": ct.get("kind", ""),
                     "href": _sender_href(ct),
+                    "sender_linkable": _sender_linkable(ct),
                     "timestamp": timestamp,
                 })
             elif (sys_info := _classify_system_message(text)):
@@ -2834,6 +2852,7 @@ def _codex_response_item_chat_entry(
             "turn": ct["turn"],
             "kind": ct.get("kind", ""),
             "href": _sender_href(ct),
+            "sender_linkable": _sender_linkable(ct),
             "timestamp": timestamp,
         }
     sys_info = _classify_system_message(text)
@@ -3691,6 +3710,7 @@ def parse_grok_log_line(line: str, ctx: dict | None = None) -> dict | list[dict]
                 "turn": ct["turn"],
                 "kind": ct.get("kind", ""),
                 "href": _sender_href(ct),
+                "sender_linkable": _sender_linkable(ct),
                 "timestamp": timestamp,
             }
         sys_info = _classify_system_message(text)

@@ -87,10 +87,13 @@
 .sc-entry-crosstalk .sc-ct-sender:hover { text-decoration: underline; }
 .sc-entry-crosstalk .sc-ct-content {
   color: #e5e7eb;
-  white-space: pre-wrap;
   font-style: italic;
   font-size: 0.8125rem;
 }
+/* The body renders as markdown (its links open); a plain message's single
+   line breaks still show, as they did when it rendered as text. */
+.sc-entry-crosstalk .sc-ct-content p,
+.sc-entry-crosstalk .sc-ct-content li { white-space: pre-line; }
 .sc-entry-crosstalk .sc-ct-provenance {
   color: #6b7280;
   font-size: 0.65rem;

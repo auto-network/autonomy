@@ -225,19 +225,19 @@ def test_the_primer_never_hardcodes_a_dashboard_address():
         assert "agent-browser open https://localhost:8080" not in out
 
 
-def test_operator_links_use_the_origin_onboarding_recorded(monkeypatch):
-    """Every operator-facing link is built on the remote-access row's origin
-    (auto-w622e), whichever reach mode recorded it."""
+def test_operator_links_are_relative_paths_that_name_the_machine(monkeypatch):
+    """Operator-facing links are relative and machine-qualified, whatever
+    origin onboarding recorded: an absolute link to this machine's own
+    origin does not open on the operator's other dashboards (2026-11-27)."""
     from tools.dashboard import remote_access
 
-    for origin in ("https://dash.tail1234.ts.net:8080",
-                   "https://dashboard.jeremy-0123456789abcdef0123.serve.auto.network",
-                   "http://localhost:80"):
-        monkeypatch.setattr(remote_access, "current",
-                            lambda origin=origin: {"mode": "x", "origin": origin})
-        out = render_workspace_primer(_cfg(network_host=True))
-        assert f"OPERATOR-FACING LINKS MUST USE `{origin}`" in out
-        assert "NEVER `localhost` OR `host.docker.internal`" in out
+    monkeypatch.setattr(remote_access, "current",
+                        lambda: {"mode": "x", "origin": "https://dash.tail1234.ts.net"})
+    out = render_workspace_primer(_cfg(network_host=True))
+    assert "OPERATOR-FACING LINKS ARE RELATIVE PATHS THAT NAME THE MACHINE" in out
+    assert "/api/session/<name>@" in out and "/design/<id>?machine=" in out
+    assert "https://dash.tail1234.ts.net" not in out
+    assert "OPERATOR-FACING LINKS MUST USE" not in out
 
 
 def test_operator_links_stay_paths_until_onboarding_records_an_origin(monkeypatch):
@@ -251,6 +251,7 @@ def test_operator_links_stay_paths_until_onboarding_records_an_origin(monkeypatc
     assert primer_renderer._operator_dashboard_url() is None
     out = render_workspace_primer(_cfg(network_host=True))
     assert "OPERATOR-FACING LINKS MUST USE" not in out
+    assert "OPERATOR-FACING LINKS ARE RELATIVE PATHS" in out
     assert not hasattr(primer_renderer, "_DOCKER_ID_HOSTNAME_RE")
 
 
@@ -649,7 +650,7 @@ def test_graph_api_guidance_and_operator_link_rule_render_on_separate_lines(monk
                              mount="/workspace/foo", writable=True),),
             network_host=network_host,
         ))
-        assert "\n\n**OPERATOR-FACING LINKS MUST USE" in out
+        assert "\n\n**OPERATOR-FACING LINKS ARE RELATIVE PATHS" in out
         assert "`**OPERATOR" not in out
 
 

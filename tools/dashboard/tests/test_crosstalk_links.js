@@ -30,7 +30,35 @@ test('CrossTalk sender and provenance open session viewer without a live href', 
 
 test('CrossTalk retains resolved session links and escapes fallback names', () => {
   assert.deepEqual(destinations({sender: 'host/a b', href: '/session/core/host-live'}),
-    ['/session/core/host-live', '/session/host%2Fa%20b']);
+    ['/session/core/host-live', '/session/core/host-live']);
+  assert.deepEqual(destinations({sender: 'host/a b'}),
+    ['/session/host%2Fa%20b', '/session/host%2Fa%20b']);
+});
+
+test('A link the reading machine built is rebuilt with the machine when viewed elsewhere', () => {
+  // SJC parsed the transcript and linked its own live session by bare name;
+  // Home opened it as "session not found" (2026-11-27).
+  const entry = {sender: 'auto-peer', href: '/session/autonomy/auto-peer?tmux=auto-peer', turn: '3'};
+  assert.deepEqual(destinations(entry, 'auto-1@sjc-2'),
+    ['/session/auto-peer%40sjc-2', '/session/auto-peer%40sjc-2']);
+});
+
+test("An envelope's own deep link is kept wherever it is viewed", () => {
+  const entry = {sender: 'auto-peer', href: '/mission/m-1#item=p:q'};
+  assert.deepEqual(destinations(entry, 'auto-1@sjc-2'),
+    ['/mission/m-1#item=p:q', '/mission/m-1#item=p:q']);
+});
+
+test('A sender that is not a session gets no link', () => {
+  // A co-member's session (from="name@<member>") or a dashboard component.
+  assert.deepEqual(destinations({sender: 'auto-x@Alice', sender_linkable: false}, 'auto-1@sjc-2'),
+    [null, null]);
+  assert.match(tile, /x-if="[^"]*!crosstalkSenderHref\(resolveEntry\(dEntry\)\)"/,
+    'an unlinked sender still shows its name');
+});
+
+test('The CrossTalk body renders as markdown, so its links open', () => {
+  assert.match(tile, /class="sc-ct-content" x-markdown=/);
 });
 
 test('A bare CrossTalk sender viewed from another machine links to that machine', () => {

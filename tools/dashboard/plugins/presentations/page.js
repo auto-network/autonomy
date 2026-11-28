@@ -303,7 +303,8 @@
     var base = window.location.pathname.indexOf('/presentations/') === 0 ? '/presentations/' : '/present/';
     var path = base + encodeURIComponent(designId) + '/' + (Number(index || 0) + 1);
     if (window.location.pathname !== path) {
-      history.replaceState(history.state || {}, '', path);
+      // The query (?machine=) is kept: a reload still reads the deck there.
+      history.replaceState(history.state || {}, '', path + window.location.search);
     }
   }
 
@@ -465,7 +466,11 @@
           this.error = '';
           this.activeSlide = Math.max(0, Number(initialIndex) || 0);
           try {
-            var response = await window.Autonomy.fetch('/api/presentations/deck/' + encodeURIComponent(designId));
+            // A deck made on another machine: ?machine=<machine> reads it there.
+            var machine = (new URLSearchParams(window.location.search || '').get('machine') || '').trim();
+            var deckUrl = '/api/presentations/deck/' + encodeURIComponent(designId);
+            if (/^[A-Za-z0-9._-]{1,128}$/.test(machine)) deckUrl += '?_machine=' + encodeURIComponent(machine);
+            var response = await window.Autonomy.fetch(deckUrl);
             var data = await response.json();
             if (!response.ok) throw new Error(data.error || 'Deck not found');
             this.deck = data.deck || {};

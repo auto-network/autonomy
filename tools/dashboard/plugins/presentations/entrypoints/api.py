@@ -11,7 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from tools.dashboard import api_auth
+from tools.dashboard import api_auth, remote_api
 from tools.dashboard.plugins.presentations.entrypoints.schemas import (
     PRESENTATION_DECK_SET_ID,
     SCHEMA_REVISION,
@@ -277,6 +277,11 @@ async def list_decks(request: Request) -> JSONResponse:
     return JSONResponse({"decks": decks, "org": org})
 
 
+# A deck is a design, which lives on the machine whose session made it:
+# readable from the operator's other machines and organization members'
+# dashboards (?_machine=, as Design Studio's routes), limited to the
+# caller's organization by the handler's own check.
+@remote_api.remote("fleet", "org", org_scoped=True)
 async def get_deck(request: Request) -> JSONResponse:
     raw_id = request.path_params["design_id"]
     design = _get_design_by_revision_or_design_id(raw_id)

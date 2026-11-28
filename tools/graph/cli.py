@@ -4872,6 +4872,13 @@ def cmd_ui_design(args):
     print(f"  Design: {design_id}")
     print(f"  Variants: {', '.join(variants.keys())}")
     print(f"  URL: {api_base}/design/{exp_id}")
+    # The link to give the operator: relative and naming this machine, so it
+    # opens on whichever dashboard they use (the URL above is this session's
+    # own address for the dashboard, which the operator cannot open).
+    machine = os.environ.get("AUTONOMY_MACHINE", "")
+    operator_link = f"/design/{exp_id}" + (
+        f"?machine={urllib.parse.quote(machine, safe='')}" if machine else "")
+    print(f"  Operator link: {operator_link}")
     print(f"  Screenshot: {dir_path}/screenshot.png (auto-updated from browser)")
 
     # Design Studio vs Present are TWO surfaces: creating a design lands it in the

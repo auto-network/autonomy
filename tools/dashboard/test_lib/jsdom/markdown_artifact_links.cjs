@@ -115,6 +115,24 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
   assert.match(template, /x-teleport="body"/);
   assert.match(template, /x-markdown="lightboxMarkdown"/);
   assert.match(template, /sandbox="allow-scripts"/);
+
+  // A session on another machine, viewed here (key name@machine): every
+  // rebased link keeps that machine, so Home does not look for an SJC
+  // session's files, designs or decks on Home (2026-11-27).
+  scope.sessionKey = 'auto-sjc@SJC';
+  const remote = md => render(md).querySelector('a').getAttribute('href');
+  const out = '/api/session/auto-sjc%40SJC/output/a.md';
+  assert.equal(remote('[T](https://sjc-2.tail1234.ts.net/api/session/auto-sjc/output/a.md)'), out, 'Tailnet file link keeps the machine');
+  assert.equal(remote('[B](/api/session/auto-sjc/output/a.md)'), out, 'bare file link gets the machine');
+  assert.equal(remote('[W](/workspace/output/a.md)'), out);
+  assert.equal(remote('[Q](/api/session/auto-sjc@Home/output/a.md)'), '/api/session/auto-sjc@Home/output/a.md', 'a named machine is kept');
+  assert.equal(remote('[S](https://sjc-2.tail1234.ts.net/session/auto-peer)'), '/session/auto-peer%40SJC');
+  assert.equal(remote('[P](/session/autonomy/auto-peer)'), '/session/autonomy/auto-peer', 'the project form is left alone');
+  assert.equal(remote('[D](https://sjc-2.tail1234.ts.net/design/abc12345?x=1#r)'), '/design/abc12345?x=1&machine=SJC&from_session=auto-sjc%40SJC#r');
+  assert.equal(remote('[D2](/design/abc12345?machine=Home)'), '/design/abc12345?machine=Home&from_session=auto-sjc%40SJC', 'a named design machine is kept');
+  assert.equal(remote('[K](/present/abc12345/3)'), '/present/abc12345/3?machine=SJC');
+  assert.equal(remote('[G](https://sjc-2.tail1234.ts.net/graph/12345678-abc)'), '/graph/12345678-abc', 'replicated records need no machine');
+  assert.equal(remote('[M](/mission/m-1#item=p:q)'), '/mission/m-1#item=p:q');
   dom.window.close();
   console.log('markdown artifact links -> PASS');
 })().catch(err => { console.error(err); process.exitCode = 1; dom.window.close(); });

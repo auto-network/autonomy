@@ -614,11 +614,21 @@
     // a session on the machine this transcript runs on, so a transcript
     // viewed from another machine (sessionKey name@machine) gives it that
     // @machine; an address that already names its machine is kept.
+    //
+    // The parser's own link (entry.href) is built on the machine that read
+    // the transcript, with a bare local name; viewed from another machine a
+    // /session/ link is therefore rebuilt here with the machine. An
+    // envelope's deep link (a mission question) is kept as it is. A sender
+    // the parser marked not linkable (a dashboard component, a co-member's
+    // session) gets no link.
     crosstalkSenderHref(entry) {
-      const sender = String((entry && entry.sender) || '');
-      if (!sender) return null;
+      if (!entry || entry.sender_linkable === false) return null;
+      const href = String(entry.href || '');
+      const sender = String(entry.sender || '');
       const key = String(this.sessionKey || '');
       const at = key.lastIndexOf('@');
+      if (href && !(sender && at > 0 && href.indexOf('/session/') === 0)) return href;
+      if (!sender) return null;
       const address = (at > 0 && sender.indexOf('@') === -1) ? sender + key.slice(at) : sender;
       return '/session/' + encodeURIComponent(address);
     },
