@@ -16704,8 +16704,13 @@ async def _publish_and_notify(session_name: str, repo_name: str, body: dict,
 
     org = await asyncio.to_thread(org_for_session, session_name)
     try:
+        slug = await asyncio.to_thread(push_signed.publish_origin, session_name, repo_name,
+                                       clone=clone)
+    except push_signed.Refused as exc:
+        return JSONResponse({"refused": True, "reasons": exc.reasons}, status_code=409)
+    try:
         # Resolved first: an unknown --machine refuses before anything is pushed.
-        chosen = await asyncio.to_thread(software_publish.targets, org, body.get("machine"))
+        chosen = await asyncio.to_thread(software_publish.targets, org, slug, body.get("machine"))
     except software_publish.UnknownMachine as exc:
         return JSONResponse({"refused": True, "reasons": [str(exc)]}, status_code=404)
     try:

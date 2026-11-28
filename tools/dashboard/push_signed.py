@@ -30,6 +30,7 @@ from __future__ import annotations
 import base64
 import logging
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -205,8 +206,23 @@ def push_signed(session: str, repo: str, branch: str, *,
 
 
 #: The branch a development build is published to: the channel the
-#: operator's dev machines follow (graph://2018893a-478 §3.1-3.2).
+#: operator's dev machines follow (graph://2018893a-478 §3.1-3.2), and the
+#: one repository it is published to, the one they build from.
 PUBLISH_BRANCH = "dev"
+PUBLISH_REPO = "auto-network/autonomy"
+_FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def publish_origin(session: str, repo: str, *, worktrees_dir: Path = wm.WORKTREES_DIR,
+                   clone: Path | None = None) -> str:
+    """The GitHub slug *session*'s *repo* would publish to; Refused unless it
+    is :data:`PUBLISH_REPO` (security review, auto-fz19l)."""
+    if clone is None:
+        clone = _managed_clone(session, repo, worktrees_dir)
+    slug = _github_origin(clone, PUBLISH_BRANCH)
+    if slug != PUBLISH_REPO:
+        raise Refused(f"development builds are published to {PUBLISH_REPO} only, not {slug}")
+    return slug
 
 
 def publish(session: str, repo: str, commit: str, *,
@@ -215,8 +231,9 @@ def publish(session: str, repo: str, commit: str, *,
     """Push *commit* of *session*'s *repo* to ``refs/heads/dev`` on GitHub
     (``graph software publish``, auto-fz19l); raises Refused or PushError.
 
-    Allowed only when the workspace's commit policy lists dev in
-    ``deploy_branches`` (R15), whatever its push_requirement. dev moves to
+    Allowed only to :data:`PUBLISH_REPO`, for a full commit id on the
+    session's own branch, and when the workspace's commit policy lists dev
+    in ``deploy_branches`` (R15), whatever its push_requirement. dev moves to
     *commit* even when it does not descend from dev's tip (R15: successive
     publishes from different agents need not share a line): the push leases
     the tip GitHub reports just before it, so a publish that lands in between
@@ -233,12 +250,17 @@ def publish(session: str, repo: str, commit: str, *,
     branch = PUBLISH_BRANCH
     if clone is None:
         clone = _managed_clone(session, repo, worktrees_dir)
-    if commit.startswith("-"):
-        raise Refused(f"{commit!r} is not a commit")
-    rc, sha, _ = _git(clone, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}")
-    if rc:
-        raise Refused(f"no commit {commit!r} in {repo}")
-    slug = _github_origin(clone, branch)
+    slug = publish_origin(session, repo, clone=clone)
+    # The session's own work only: a full sha (no ref expression), contained
+    # in its own session branch.
+    if not _FULL_SHA.fullmatch(commit or ""):
+        raise Refused(f"{commit!r} is not a full 40-hex commit id")
+    if _git(clone, "cat-file", "-e", f"{commit}^{{commit}}")[0]:
+        raise Refused(f"no commit {commit} in {repo}")
+    own = f"refs/heads/session/{session}"
+    if _git(clone, "merge-base", "--is-ancestor", commit, own)[0]:
+        raise Refused(f"{commit[:12]} is not on this session's branch (session/{session})")
+    sha = commit
     org = org_for(session)
     if not org:
         raise Refused(f"the organization of session {session!r} could not be determined")

@@ -23,11 +23,19 @@ class UnknownMachine(LookupError):
     """``--machine`` names no dashboard of the roster and no host of the org."""
 
 
-def targets(org: str, machine: str | None = None) -> list[dict[str, Any]]:
-    """The machines to notify: ``{machine, kind, target}``, *kind*
-    ``dashboard`` or ``host``, *target* the remote-API call target (None for
-    this dashboard). With *machine*, the one of that name, else UnknownMachine."""
-    from tools.dashboard import fleet_machines, remote_api, session_control_client, session_presence
+def targets(org: str, slug: str, machine: str | None = None) -> list[dict[str, Any]]:
+    """The machines to notify of a publish to *slug*: ``{machine, kind,
+    target}``, *kind* ``dashboard`` or ``host``, *target* the remote-API call
+    target (None for this dashboard). None unless *slug* is the repository the
+    machines build from (push_signed.PUBLISH_REPO), so the fan-out never
+    outruns the push. With *machine*, the one of that name, else UnknownMachine."""
+    from tools.dashboard import (fleet_machines, push_signed, remote_api, session_control_client,
+                                 session_presence)
+
+    if slug != push_signed.PUBLISH_REPO:
+        if machine is not None:
+            raise UnknownMachine(f"nothing builds from {slug}: no machine to notify")
+        return []
 
     roster = session_presence._active_roster() or {}
     names = session_presence._machine_names()

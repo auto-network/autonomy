@@ -48,6 +48,7 @@ def github(tmp_path, monkeypatch):
     for key, value in (("user.email", "t@t"), ("user.name", "t"), ("commit.gpgsign", "false"),
                        ("remote.origin.url", f"https://github.com/{SLUG}.git")):
         _git(clone, "config", key, value)
+    _git(clone, "checkout", "-q", "-b", "session/auto-x")   # the session's own branch
     monkeypatch.setattr(push_signed, "remote_url", lambda slug: str(bare))
     return SimpleNamespace(bare=bare, clone=clone)
 
@@ -78,7 +79,7 @@ def test_publish_pushes_the_commit_to_dev(github):
 def test_two_publishes_of_unrelated_commits_both_apply(github):
     first = _commit(github.clone, "a.txt")
     _publish(github, first)
-    _git(github.clone, "checkout", "-q", "-b", "other", "origin/master")
+    _git(github.clone, "checkout", "-q", "-B", "session/auto-x", "origin/master")  # rebased
     second = _commit(github.clone, "b.txt")       # does not descend from first
     result = _publish(github, second)
     assert result["remote_sha_before"] == first and _dev(github) == second
@@ -114,6 +115,32 @@ def test_an_unknown_commit_is_refused(github):
         _publish(github, "--upload-pack=x")
 
 
+def test_only_a_full_sha_on_the_sessions_own_branch_is_published(github):
+    """Security review: rev-parse expressions and other sessions' work are refused."""
+    _git(github.clone, "checkout", "-q", "-b", "session/auto-other", "origin/master")
+    theirs = _commit(github.clone, "theirs.txt")
+    _git(github.clone, "checkout", "-q", "session/auto-x")
+    ours = _commit(github.clone, "ours.txt")
+    for expression in ("refs/heads/session/auto-other", "session/auto-other", "HEAD", ours[:12]):
+        with pytest.raises(push_signed.Refused, match="full 40-hex"):
+            _publish(github, expression)
+    with pytest.raises(push_signed.Refused, match="not on this session's branch"):
+        _publish(github, theirs)
+    assert _git(github.bare, "branch", "--list", "dev") == ""
+    assert _publish(github, ours)["remote_sha_after"] == ours
+
+
+def test_only_auto_network_autonomy_is_published_to(github):
+    """Security review: the destination is pinned, whatever the clone's origin names."""
+    _git(github.clone, "config", "remote.origin.url", "https://github.com/someone/fork.git")
+    sha = _commit(github.clone, "a.txt")
+    with pytest.raises(push_signed.Refused, match="auto-network/autonomy only"):
+        _publish(github, sha)
+    with pytest.raises(push_signed.Refused, match="auto-network/autonomy only"):
+        push_signed.publish_origin("auto-x", "autonomy", clone=github.clone)
+    assert _git(github.bare, "branch", "--list", "dev") == ""
+
+
 # ── The fan-out and --machine ───────────────────────────────────────────────
 
 HOME, SJC2 = "a" * 64, "b" * 64
@@ -134,7 +161,7 @@ def fleet(monkeypatch):
 
 
 def test_the_fan_out_is_every_roster_dashboard_and_every_org_host(fleet):
-    chosen = software_publish.targets("autonomy")
+    chosen = software_publish.targets("autonomy", SLUG)
     assert [(t["machine"], t["kind"], t["target"]) for t in chosen] == [
         ("Home", "dashboard", None),
         ("SJC-2", "dashboard", (remote_api.FLEET, SJC2)),
@@ -144,11 +171,17 @@ def test_the_fan_out_is_every_roster_dashboard_and_every_org_host(fleet):
 
 
 def test_machine_selects_one_dashboard_or_host(fleet):
-    assert [t["machine"] for t in software_publish.targets("autonomy", "sjc-2")] == ["SJC-2"]
-    assert [t["machine"] for t in software_publish.targets("autonomy", SJC2[:12])] == ["SJC-2"]
-    assert [t["machine"] for t in software_publish.targets("autonomy", "SJC-3")] == ["SJC-3"]
+    assert [t["machine"] for t in software_publish.targets("autonomy", SLUG, "sjc-2")] == ["SJC-2"]
+    assert [t["machine"] for t in software_publish.targets("autonomy", SLUG, SJC2[:12])] == ["SJC-2"]
+    assert [t["machine"] for t in software_publish.targets("autonomy", SLUG, "SJC-3")] == ["SJC-3"]
     with pytest.raises(software_publish.UnknownMachine):
-        software_publish.targets("autonomy", "nowhere")
+        software_publish.targets("autonomy", SLUG, "nowhere")
+
+
+def test_no_machine_is_notified_for_another_repository(fleet):
+    assert software_publish.targets("autonomy", "someone/fork") == []
+    with pytest.raises(software_publish.UnknownMachine):
+        software_publish.targets("autonomy", "someone/fork", "SJC-2")
 
 
 def test_notify_calls_each_machines_update_route_and_returns_receipts(fleet, monkeypatch):
@@ -165,7 +198,7 @@ def test_notify_calls_each_machines_update_route_and_returns_receipts(fleet, mon
     monkeypatch.setattr(remote_api, "call_json", call_json)
     monkeypatch.setattr(software_update, "perform_update",
                         lambda **kw: {"started": True, "id": "u1", "updated": False})
-    receipts = asyncio.run(software_publish.notify(software_publish.targets("autonomy")))
+    receipts = asyncio.run(software_publish.notify(software_publish.targets("autonomy", SLUG)))
 
     assert {(c[0][0], c[1], c[2], json.dumps(c[3])) for c in calls} == {
         (remote_api.FLEET, "POST", "/api/software/update", "{}"),
@@ -186,19 +219,21 @@ def test_a_local_refusal_is_a_receipt(fleet, monkeypatch):
         raise software_update.SoftwareUpdateError("this machine is 3 commit(s) ahead")
 
     monkeypatch.setattr(software_update, "perform_update", refuse)
-    receipts = asyncio.run(software_publish.notify(software_publish.targets("autonomy", "Home")))
+    receipts = asyncio.run(software_publish.notify(software_publish.targets("autonomy", SLUG, "Home")))
     assert receipts == [{"machine": "Home", "kind": "dashboard", "ok": False,
                          "detail": "this machine is 3 commit(s) ahead"}]
 
 
 # ── The route: resolve --machine first, push, then notify ─────────────────
 
-def _route(monkeypatch, *, publish=None, targets=None):
+def _route(monkeypatch, *, publish=None, targets=None, origin=None):
     from tools.dashboard import server, worktree_monitor
 
     pushed, notified = [], []
     monkeypatch.setattr(worktree_monitor, "org_for_session", lambda s: "autonomy")
-    monkeypatch.setattr(software_publish, "targets", targets or (lambda org, machine: [{"machine": "SJC-2"}]))
+    monkeypatch.setattr(push_signed, "publish_origin", origin or (lambda session, repo, clone=None: SLUG))
+    monkeypatch.setattr(software_publish, "targets",
+                        targets or (lambda org, slug, machine: [{"machine": "SJC-2"}]))
 
     def fake_publish(session, repo, commit, clone=None):
         pushed.append((session, repo, commit))
@@ -223,12 +258,21 @@ def test_the_route_pushes_then_notifies(monkeypatch):
 
 
 def test_an_unknown_machine_refuses_before_anything_is_pushed(monkeypatch):
-    def unknown(org, machine):
+    def unknown(org, slug, machine):
         raise software_publish.UnknownMachine("'nowhere' names no single dashboard")
 
     server, pushed, notified = _route(monkeypatch, targets=unknown)
     resp = asyncio.run(server._publish_and_notify("auto-x", "autonomy", {"commit": "abc", "machine": "nowhere"}))
     assert resp.status_code == 404 and pushed == [] and notified == []
+
+
+def test_another_repository_refuses_before_anything_is_pushed(monkeypatch):
+    def refuse(session, repo, clone=None):
+        raise push_signed.Refused("development builds are published to auto-network/autonomy only")
+
+    server, pushed, notified = _route(monkeypatch, origin=refuse)
+    resp = asyncio.run(server._publish_and_notify("auto-x", "autonomy", {"commit": "abc", "machine": None}))
+    assert resp.status_code == 409 and pushed == [] and notified == []
 
 
 def test_a_refused_push_notifies_nobody(monkeypatch):
