@@ -155,6 +155,30 @@ def _track_branch() -> str:
     return read_branch()
 
 
+def _phase_path() -> Path:
+    return _last_update_path().with_name("phase.json")
+
+
+def phase() -> dict[str, Any] | None:
+    """Where the latest update on this machine stands, or None: ``phase`` is
+    ``fetching``, an action name, ``done`` or ``failed`` (with ``step`` and
+    ``error``) (graph://2018893a-478 §3.3 step 3)."""
+    try:
+        return json.loads(_phase_path().read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def record_phase(name: str, **fields: Any) -> None:
+    """Record the update's phase beside the last-update record."""
+    path = _phase_path()
+    record = {"phase": name, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), **fields}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(record))
+    tmp.replace(path)
+
+
 def _short(sha: str) -> str:
     return sha[:10]
 
@@ -204,6 +228,7 @@ def update_status(*, fetch: bool = True) -> dict[str, Any]:
 
     status["checked_at"] = _checked_at()
     status["last_update"] = last_update()
+    status["phase"] = phase()
     try:
         current = _git("rev-parse", "HEAD").strip()
         current_subject = _git("log", "-1", "--format=%s").strip()
@@ -270,19 +295,18 @@ def perform_update(*, automatic: bool = False) -> dict[str, Any]:
     code on its own; ``deploy_changed`` tells the caller a container recreate is
     still needed for entrypoint/compose changes, and ``recreate_command`` is the
     command that does it.
+
+    The change set's ``actions`` (:func:`actions_for`) run in a helper
+    container (:func:`start_apply`); each phase is recorded (:func:`phase`).
     """
-    status = update_status(fetch=True)
-    if status.get("error") and not status.get("fetched"):
-        raise SoftwareUpdateError(status["error"])
-    if status.get("dirty"):
-        raise SoftwareUpdateError(
-            "working tree has uncommitted changes; refusing to reset")
-    moving = status["track_branch"] in _MOVING_BRANCHES
-    if not moving and (status.get("mode") == "author" or status.get("ahead", 0) > 0):
-        raise SoftwareUpdateError(
-            f"this machine is {status.get('ahead', 0)} commit(s) ahead of "
-            f"{status['origin_ref']} (an author machine); refusing hard reset")
+    record_phase("fetching")
+    try:
+        status = _verified_status()
+    except SoftwareUpdateError as exc:
+        record_phase("failed", step="fetching", error=str(exc))
+        raise
     if status.get("at_tip", True):
+        record_phase("done", **{"from": status.get("current"), "to": status.get("current"), "actions": []})
         return {
             "updated": False,
             "reason": "already up to date",
@@ -298,6 +322,14 @@ def perform_update(*, automatic: bool = False) -> dict[str, Any]:
     deploy_changed = status.get("deploy_changed", False)
     _git("reset", "--hard", status["origin_ref"])
     after = _git("rev-parse", "HEAD").strip()
+    actions = actions_for(change_set(before, after))
+    span = {"from": _short(before), "to": _short(after), "actions": actions}
+    # auto-eamj8's staleness check runs after the actions, every time
+    # (graph://2018893a-478 §3.3 step 2, last row): started here once it lands.
+    if actions:
+        start_apply(actions, span)
+    else:
+        record_phase("done", **span)
     _record_update({
         "automatic": automatic,
         "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -313,7 +345,120 @@ def perform_update(*, automatic: bool = False) -> dict[str, Any]:
         "commits": incoming,
         "deploy_changed": deploy_changed,
         "recreate_command": RECREATE_COMMAND if deploy_changed else None,
+        "actions": actions,
     }
+
+
+def _verified_status() -> dict[str, Any]:
+    """A fresh status that passes the update's guards, or SoftwareUpdateError."""
+    status = update_status(fetch=True)
+    if status.get("error") and not status.get("fetched"):
+        raise SoftwareUpdateError(status["error"])
+    if status.get("dirty"):
+        raise SoftwareUpdateError(
+            "working tree has uncommitted changes; refusing to reset")
+    moving = status["track_branch"] in _MOVING_BRANCHES
+    if not moving and (status.get("mode") == "author" or status.get("ahead", 0) > 0):
+        raise SoftwareUpdateError(
+            f"this machine is {status.get('ahead', 0)} commit(s) ahead of "
+            f"{status['origin_ref']} (an author machine); refusing hard reset")
+    return status
+
+
+#: The helper that runs an update's actions (auto-ytkfd). They outlive the
+#: dashboard worker: a reset touching the reload directories replaces the
+#: worker within 15-180 s, a node image build takes minutes, and two actions
+#: stop the dashboard container itself. So they run in a container of their
+#: own, the RECREATE_COMMAND pattern: the dashboard's image, the Docker socket,
+#: the code volume at /app (the node's only Compose project directory) and the
+#: data volume, where the phase is recorded.
+_DASHBOARD_CONTAINER = "autonomy-dashboard-1"
+
+
+def apply_command(image: str, actions: list[str], span: dict[str, Any]) -> list[str]:
+    return [
+        "docker", "run", "-d", "--rm",
+        "-v", "/var/run/docker.sock:/var/run/docker.sock",
+        "-v", "autonomy-code:/app", "-v", "autonomy-data:/app/data",
+        "-e", "AUTONOMY_DATA_ROOT=/app/data", "-w", "/app",
+        "--entrypoint", "python3", image,
+        "-m", "tools.dashboard.software_update_apply",
+        span["from"], span["to"], *actions,
+    ]
+
+
+def start_apply(actions: list[str], span: dict[str, Any]) -> None:
+    """Start the helper container that runs *actions* and records each phase."""
+    record_phase(actions[0], **span)
+    inspect = subprocess.run(
+        ["docker", "inspect", "-f", "{{.Config.Image}}", _DASHBOARD_CONTAINER],
+        capture_output=True, text=True,
+    )
+    started = inspect
+    if inspect.returncode == 0:
+        started = subprocess.run(apply_command(inspect.stdout.strip(), actions, span),
+                                 capture_output=True, text=True)
+    if started.returncode != 0:
+        record_phase("failed", step=actions[0],
+                     error=(started.stderr or started.stdout).strip()[-2000:], **span)
+
+
+# ── The change set and what it requires (graph://2018893a-478 §3.3 step 2) ──
+# A fixed table, no judgement (R11, R12). Each action is one of these names,
+# returned in the order they run.
+
+REBUILD_NODE_IMAGE = "rebuild_node_image"
+RECREATE = "recreate"
+RESTART_DISPATCHER = "restart_dispatcher"
+RESTART_DASHBOARD = "restart_dashboard"
+ACTION_ORDER = (REBUILD_NODE_IMAGE, RECREATE, RESTART_DISPATCHER, RESTART_DASHBOARD)
+
+#: The directories the dashboard hot-reloads (deploy/serve.sh --reload-dir).
+_RELOAD_DIRS = ("tools/dashboard/", "tools/graph/", "tools/network/", "tools/vault/", "agents/")
+_NODE_IMAGE_FILES = frozenset({
+    "deploy/Dockerfile", "deploy/requirements.txt", "deploy/requirements.webrtc.txt",
+})
+_DASHBOARD_RESTART_FILES = frozenset({"deploy/serve.sh", "deploy/entrypoint.sh"})
+
+
+def actions_for(paths: list[str]) -> list[str]:
+    """The actions a change set of repository *paths* requires, in run order.
+
+    - under the reload directories (and ``tools/dashboard/static/``): none,
+      the dashboard hot-reloads;
+    - any ``.py`` under ``agents/`` but its tests: restart the dispatcher,
+      which runs ``python3 -m agents.dispatcher`` with no reload;
+    - any ``.py`` under ``tools/`` outside the reload directories,
+      ``deploy/serve.sh``, ``deploy/entrypoint.sh``: restart the dashboard;
+    - ``docker-compose.yml``: ``deploy/recreate.sh``;
+    - ``deploy/Dockerfile``, ``deploy/requirements.txt``,
+      ``deploy/requirements.webrtc.txt``: rebuild the node image, then
+      ``deploy/recreate.sh``;
+    - anything else: none.
+
+    ``deploy/recreate.sh`` restarts every service, so a change set that
+    recreates restarts neither the dispatcher nor the dashboard after it.
+    """
+    needed: set[str] = set()
+    for path in paths:
+        if path.endswith(".py") and path.startswith("agents/") and not path.startswith("agents/tests/"):
+            needed.add(RESTART_DISPATCHER)
+        elif path.endswith(".py") and path.startswith("tools/") and not path.startswith(_RELOAD_DIRS):
+            needed.add(RESTART_DASHBOARD)
+        elif path in _DASHBOARD_RESTART_FILES:
+            needed.add(RESTART_DASHBOARD)
+        elif path == "docker-compose.yml":
+            needed.add(RECREATE)
+        elif path in _NODE_IMAGE_FILES:
+            needed.update((REBUILD_NODE_IMAGE, RECREATE))
+    if RECREATE in needed:
+        needed -= {RESTART_DISPATCHER, RESTART_DASHBOARD}
+    return [action for action in ACTION_ORDER if action in needed]
+
+
+def change_set(old: str, new: str) -> list[str]:
+    """The repository paths that differ between commits *old* and *new*."""
+    return [line for line in _git("diff", "--name-only", old, new).splitlines() if line]
 
 
 #: How often the poller re-reads the preference. Checks themselves run every

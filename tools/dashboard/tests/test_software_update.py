@@ -497,3 +497,165 @@ def test_the_update_route_is_callable_over_the_fleet_connection():
     from tools.dashboard import remote_api, server
 
     assert server.api_software_update.__remote__.kinds == (remote_api.FLEET,)
+
+
+# ── The change set maps to actions through a fixed table (auto-ytkfd) ──────
+# graph://2018893a-478 §3.3 step 2: one test per table row.
+
+@pytest.mark.parametrize("path", [
+    "tools/dashboard/server.py", "tools/graph/settings_ops.py", "tools/network/relaykit/x.py",
+    "tools/vault/store.py", "tools/dashboard/tests/test_x.py", "tools/graph/cli.py",
+])
+def test_reload_directories_need_no_action(path):
+    assert su.actions_for([path]) == []
+
+
+def test_static_files_need_no_action():
+    assert su.actions_for(["tools/dashboard/static/app.js", "tools/dashboard/static/x.css"]) == []
+
+
+def test_python_under_agents_restarts_the_dispatcher():
+    assert su.actions_for(["agents/dispatcher.py"]) == [su.RESTART_DISPATCHER]
+    assert su.actions_for(["agents/shared/launch_plan.py"]) == [su.RESTART_DISPATCHER]
+    assert su.actions_for(["agents/tests/test_dispatcher.py"]) == []
+    assert su.actions_for(["agents/Dockerfile"]) == []
+
+
+@pytest.mark.parametrize("path", [
+    "tools/portability/export.py", "tools/data_paths.py", "deploy/serve.sh", "deploy/entrypoint.sh",
+])
+def test_unreloaded_code_restarts_the_dashboard(path):
+    assert su.actions_for([path]) == [su.RESTART_DASHBOARD]
+
+
+def test_the_compose_file_recreates():
+    assert su.actions_for(["docker-compose.yml"]) == [su.RECREATE]
+
+
+@pytest.mark.parametrize("path", [
+    "deploy/Dockerfile", "deploy/requirements.txt", "deploy/requirements.webrtc.txt",
+])
+def test_node_image_inputs_rebuild_then_recreate(path):
+    assert su.actions_for([path]) == [su.REBUILD_NODE_IMAGE, su.RECREATE]
+
+
+def test_anything_else_needs_no_action():
+    assert su.actions_for(["README.md", "musings/x.md", "deploy/recreate.sh"]) == []
+
+
+def test_a_change_set_runs_each_action_once_in_order():
+    paths = ["agents/dispatcher.py", "agents/x.py", "tools/data_paths.py", "deploy/serve.sh"]
+    assert su.actions_for(paths) == [su.RESTART_DISPATCHER, su.RESTART_DASHBOARD]
+    paths = ["docker-compose.yml", "deploy/Dockerfile", "deploy/requirements.txt"]
+    assert su.actions_for(paths) == [su.REBUILD_NODE_IMAGE, su.RECREATE]
+
+
+def test_the_change_set_is_git_diff_name_only(fleet):
+    checkout = fleet["checkout"]
+    old = _git(checkout, "rev-parse", "HEAD~2").strip()
+    new = _git(checkout, "rev-parse", "HEAD").strip()
+    assert su.change_set(old, new) == ["f1.txt", "f2.txt"]
+
+
+def test_a_recreate_skips_the_restarts_after_it():
+    assert su.actions_for(["docker-compose.yml", "agents/x.py", "deploy/serve.sh"]) == [su.RECREATE]
+
+
+# ── The phase is recorded and update-status returns it (auto-ytkfd) ────────
+
+def test_an_update_with_no_actions_records_done_and_starts_nothing(fleet, monkeypatch):
+    monkeypatch.setattr(su, "start_apply", lambda *a: pytest.fail("no helper for an empty action list"))
+    _git(fleet["checkout"], "reset", "--hard", "-q", "HEAD~1")
+    result = su.perform_update()
+    assert result["actions"] == []
+    phase = su.update_status(fetch=False)["phase"]
+    assert phase["phase"] == "done" and (phase["from"], phase["to"]) == (result["from"], result["to"])
+
+
+def test_a_refused_update_records_failed_at_fetching(fleet):
+    _git(fleet["checkout"], "reset", "--hard", "-q", "HEAD~1")
+    (fleet["checkout"] / "f0.txt").write_text("edited but uncommitted")
+    with pytest.raises(su.SoftwareUpdateError):
+        su.perform_update()
+    phase = su.phase()
+    assert phase["phase"] == "failed" and phase["step"] == "fetching"
+    assert "uncommitted" in phase["error"]
+
+
+class _Proc:
+    def __init__(self, returncode=0, stdout="", stderr=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+def test_an_agents_change_starts_the_helper_with_its_actions(fleet, monkeypatch):
+    seed = fleet["seed"]
+    (seed / "agents").mkdir()
+    _commit(seed, "agents/dispatcher.py", "# changed\n")
+    _git(seed, "push", "-q", str(fleet["origin"]), "master")
+    calls = []
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kw):
+        if cmd[0] == "git":
+            return real_run(cmd, **kw)
+        calls.append(cmd)
+        return _Proc(stdout="autonomy-node:local\n" if cmd[1] == "inspect" else "cid\n")
+
+    monkeypatch.setattr(su.subprocess, "run", fake_run)
+    result = su.perform_update()
+
+    assert result["actions"] == [su.RESTART_DISPATCHER]
+    inspect, run = calls
+    assert inspect == ["docker", "inspect", "-f", "{{.Config.Image}}", "autonomy-dashboard-1"]
+    assert run[:4] == ["docker", "run", "-d", "--rm"]
+    for mount in ("/var/run/docker.sock:/var/run/docker.sock", "autonomy-code:/app", "autonomy-data:/app/data"):
+        assert mount in run
+    assert run[run.index("--entrypoint") + 1:] == [
+        "python3", "autonomy-node:local", "-m", "tools.dashboard.software_update_apply",
+        result["from"], result["to"], su.RESTART_DISPATCHER,
+    ]
+    assert su.phase()["phase"] == su.RESTART_DISPATCHER
+
+
+def test_a_helper_that_cannot_start_records_failed_at_its_first_action(fleet, monkeypatch):
+    monkeypatch.setattr(su.subprocess, "run", lambda cmd, **kw: _Proc(1, stderr="no such container"))
+    su.start_apply([su.RECREATE], {"from": "a", "to": "b", "actions": [su.RECREATE]})
+    phase = su.phase()
+    assert (phase["phase"], phase["step"], phase["error"]) == ("failed", su.RECREATE, "no such container")
+
+
+# ── The helper runs the actions from /app and records each phase ───────────
+
+from tools.dashboard import software_update_apply as apply_mod  # noqa: E402
+
+
+def test_the_helper_runs_each_action_from_the_code_volume_and_records_its_phase(fleet):
+    seen = []
+
+    def runner(cmd, *, cwd, **kw):
+        seen.append((cmd, cwd, su.phase()["phase"]))
+        return _Proc()
+
+    actions = [su.REBUILD_NODE_IMAGE, su.RECREATE]
+    assert apply_mod.run(actions, {"from": "a", "to": "b", "actions": actions}, runner=runner)
+    assert seen == [
+        (["docker", "compose", "build", "dashboard"], str(fleet["checkout"]), su.REBUILD_NODE_IMAGE),
+        (["sh", "deploy/recreate.sh"], str(fleet["checkout"]), su.RECREATE),
+    ]
+    assert su.phase()["phase"] == "done"
+    assert apply_mod.COMMANDS[su.RESTART_DISPATCHER] == ["docker", "compose", "restart", "dispatcher"]
+    assert apply_mod.COMMANDS[su.RESTART_DASHBOARD] == ["docker", "compose", "restart", "dashboard"]
+
+
+def test_the_helper_stops_at_a_failed_action_and_records_the_step(fleet):
+    ran = []
+
+    def runner(cmd, **kw):
+        ran.append(cmd)
+        return _Proc(1, stderr="build failed") if cmd[2] == "build" else _Proc()
+
+    actions = [su.REBUILD_NODE_IMAGE, su.RECREATE]
+    assert apply_mod.run(actions, {"from": "a", "to": "b", "actions": actions}, runner=runner) is False
+    assert len(ran) == 1
+    phase = su.phase()
+    assert (phase["phase"], phase["step"], phase["error"]) == ("failed", su.REBUILD_NODE_IMAGE, "build failed")
