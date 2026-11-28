@@ -109,6 +109,10 @@
           <template x-if="openId === t.id && openOrg === t.org && detail && detail.id === t.id && detail.org === t.org">
             <div class="sch-detail" @click.stop :data-testid="'sch-detail-' + t.id">
                 <p class="text-sm" x-text="detail.summary"></p>
+                <p class="sch-meta" data-testid="sch-limit">
+                  At most <span x-text="(detail.definition || detail.pinned || {}).max_runs_per_hour || 12"></span>
+                  runs an hour; more are recorded as missed.
+                </p>
                 <p class="sch-meta">
                   Written by <span x-text="who(detail.updated_by)"></span>
                   <span x-show="detail.updated_at"> <span x-text="age(detail.updated_at)"></span></span>
@@ -141,11 +145,33 @@
                               x-text="detail.pending_change ? 'Enable this version' : (detail.enabled ? 'Move' : 'Enable')"></button>
                     </div>
                   </template>
-                  <p x-show="!data.can_enable" class="sch-meta">Only the operator enables tasks, from their browser.</p>
-                  <button class="sch-btn sch-btn-quiet" data-testid="sch-disable" x-show="detail.enabled"
+                  <p x-show="!data.can_enable" class="sch-meta">Only the operator enables or disables tasks, signing in their browser.</p>
+                  <button class="sch-btn sch-btn-quiet" data-testid="sch-disable" x-show="detail.enabled && data.can_enable"
                           :disabled="busy" @click="act('disable')">Disable</button>
                 </div>
                 <p x-show="message" class="sch-meta mt-1" data-testid="sch-message" x-text="message"></p>
+
+                <template x-if="detail.action_now">
+                  <div data-testid="sch-action">
+                    <h2>The agent action it runs</h2>
+                    <p class="sch-sub">
+                      Enable pins exactly this (<span class="sch-mono" x-text="shortSha(detail.action_sha256)"></span>).
+                      Editing the action later changes nothing until you enable again.
+                    </p>
+                    <p x-show="detail.action_changed" class="sch-meta sch-warn" data-testid="sch-action-changed">
+                      The action changed after you enabled this task. The pinned version
+                      (<span class="sch-mono" x-text="shortSha(detail.action_enabled_sha256)"></span>) still runs.
+                    </p>
+                    <table>
+                      <tbody>
+                        <tr><td class="sch-meta">Model</td><td class="sch-mono" x-text="detail.action_now.model || '—'"></td></tr>
+                        <tr><td class="sch-meta">Workspace</td><td class="sch-mono" x-text="detail.action_now.workspace || '(the organization\'s default)'"></td></tr>
+                        <tr><td class="sch-meta">Input it requires</td><td x-text="detail.action_now.input_prompt || 'none'"></td></tr>
+                      </tbody>
+                    </table>
+                    <pre class="sch-mono" data-testid="sch-action-prompt" x-text="detail.action_now.prompt_template"></pre>
+                  </div>
+                </template>
 
                 <h2>Definition</h2>
                 <pre class="sch-mono" data-testid="sch-definition" x-text="json(detail.definition || detail.pinned)"></pre>

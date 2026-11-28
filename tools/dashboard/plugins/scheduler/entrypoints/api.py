@@ -31,7 +31,7 @@ from tools.dashboard.api_auth import (
     principal_from_request,
 )
 from tools.dashboard.plugins.scheduler import builtins, machines, model
-from tools.dashboard.plugins.scheduler.store import SettingsStore
+from tools.dashboard.plugins.scheduler.store import EnableRefused, SettingsStore
 from tools.graph.schemas.registry import SchemaValidationError
 
 RUNS_SHOWN = 50
@@ -190,7 +190,27 @@ def task_view(org: str, task: str, payload: dict | None, enable: dict | None,
         "next_run": _iso(nxt) if nxt else None,
         "last_run": {"key": last[0], **last[1]} if last else None,
         "problems": check(org, payload) if payload else [],
+        **_action_view(org, payload, enable),
     }
+
+
+def _action_view(org: str, payload: dict | None, enable: dict) -> dict:
+    """agent_action tasks: the action as Enable would pin it now (shown to
+    the operator, its sha256 sent back with Enable), the one pinned when it
+    was enabled, and whether they differ."""
+    target = (payload or {}).get("target") or {}
+    if target.get("type") != "agent_action":
+        return {}
+    try:
+        pin = action_pin(org, target.get("action", ""))
+    except Exception:
+        pin = None
+    sha = model.canonical_sha(pin) if pin is not None else ""
+    enabled_sha = enable.get("action_sha256", "") if enable.get("enabled") else ""
+    return {"action_now": pin, "action_sha256": sha,
+            "action_enabled": enable.get("action_pin") if enable.get("enabled") else None,
+            "action_enabled_sha256": enabled_sha,
+            "action_changed": bool(enabled_sha and sha and enabled_sha != sha)}
 
 
 def _labels() -> dict:
@@ -316,12 +336,56 @@ async def delete_task(request: Request) -> JSONResponse:
     return await asyncio.to_thread(remove)
 
 
+#: Enable and disable rows prepared and waiting for the operator's persona
+#: signature, by (org, task): ``(pending write, expires at)``.
+_PENDING: dict[tuple[str, str], tuple[object, float]] = {}
+PENDING_TTL_S = 300
+
+
+def _operator_only(request: Request, verb: str) -> JSONResponse | None:
+    if principal_from_request(request).kind is not ApiPrincipalKind.OPERATOR_COOKIE:
+        return _error(f"{verb} a task is the operator's act, signed in their browser: open "
+                      "/scheduler (an agent or session may write the task, not "
+                      f"{verb.lower()} it)", 403)
+    return None
+
+
+def _sign_or_commit(org: str, task: str, build, body: dict) -> JSONResponse:
+    """The persona-signed write of a task's enable row (``scheduler.enable``
+    is ``@signer("persona")``). Without ``signature``: *build()* makes the
+    row (or returns a refusal), it is prepared, and the record the
+    operator's persona must sign is returned (202 ``{sign}``). With it: the
+    prepared row is committed under that signature, which the substrate
+    verifies (a missing, invalid or non-persona signature writes nothing)."""
+    import time
+
+    if body.get("signature") is None:
+        built = build()
+        if isinstance(built, JSONResponse):
+            return built
+        pending = store().prepare_enable(org, task, built)
+        _PENDING[(org, task)] = (pending, time.monotonic() + PENDING_TTL_S)
+        return JSONResponse({"sign": pending.record}, status_code=202)
+    waiting = _PENDING.pop((org, task), None)
+    if waiting is None or waiting[1] < time.monotonic():
+        return _error("nothing is waiting for a signature on this task; press the button "
+                      "again", 409)
+    if not isinstance(body["signature"], str):
+        return _error("signature must be hex", 400)
+    try:
+        store().commit_enable(waiting[0], body["signature"])
+    except EnableRefused as refused:
+        return JSONResponse({"error": f"the signature was refused ({refused.reason})",
+                             "reason": refused.reason}, status_code=403)
+    row = waiting[0].record.get("payload") or {}
+    return JSONResponse({"ok": True, "org": org, "id": task, "enabled": row.get("enabled"),
+                         "host": row.get("host"), "task_sha256": row.get("task_sha256")})
+
+
 async def enable_task(request: Request) -> JSONResponse:
     task = request.path_params["task"]
-    principal = principal_from_request(request)
-    if principal.kind is not ApiPrincipalKind.OPERATOR_COOKIE:
-        return _error("enabling a task is the operator's act: open /scheduler and press "
-                      "Enable (an agent or session may write the task, not enable it)", 403)
+    if (refused := _operator_only(request, "Enabling")) is not None:
+        return refused
     body = await _body(request) or {}
 
     def enable():
@@ -329,41 +393,52 @@ async def enable_task(request: Request) -> JSONResponse:
         payload = store().task(org, task) if org else None
         if payload is None:
             return _error(f"no task {task}", 404)
-        sha = model.task_sha(payload)
-        if body.get("task_sha256") and body["task_sha256"] != sha:
-            return _error("the task changed since you looked at it; review it again", 409)
-        found = problems(org, payload)
-        if found:
-            return _error("cannot enable: " + "; ".join(found), 409)
-        fleet = {m["pub"]: m for m in machines.fleet()}
-        host = str(body.get("host") or payload.get("host") or machines.local_pub() or "")
-        if host not in fleet:
-            return _error("the host must be one of your own machines", 400)
-        who = identity(request, org)
-        at = _now()
-        now = _iso(at)
-        row = store().enable(org, task) or {}
-        moved = bool(row.get("enabled") and row.get("host") and row["host"] != host)
-        history = list(row.get("history") or [])
-        history.append({"act": "enabled", "by": who, "at": now, "task_sha256": sha, "host": host})
-        enable_row = {
-            "enabled": True, "host": host, "task_sha256": sha,
-            "pinned": model.definition(payload), "enabled_at": now,
-            "fire_after": _iso(at + MOVE_DELAY) if moved else now, "history": history}
-        if (payload.get("target") or {}).get("type") == "agent_action":
-            pin = action_pin(org, payload["target"]["action"])
-            if pin is None:
-                return _error(f"no agent action {payload['target']['action']!r} in {org}", 409)
-            enable_row["action_pin"] = pin
-        store().put_enable(org, task, enable_row)
-        return JSONResponse({"ok": True, "org": org, "id": task, "host": host,
-                             "task_sha256": sha})
+
+        def build():
+            sha = model.task_sha(payload)
+            if body.get("task_sha256") != sha:
+                return _error("the task changed since you looked at it; review it again", 409)
+            found = problems(org, payload)
+            if found:
+                return _error("cannot enable: " + "; ".join(found), 409)
+            fleet = {m["pub"]: m for m in machines.fleet()}
+            host = str(body.get("host") or payload.get("host") or machines.local_pub() or "")
+            if host not in fleet:
+                return _error("the host must be one of your own machines", 400)
+            at = _now()
+            now = _iso(at)
+            row = store().enable(org, task) or {}
+            moved = bool(row.get("enabled") and row.get("host") and row["host"] != host)
+            history = list(row.get("history") or [])
+            history.append({"act": "enabled", "by": identity(request, org), "at": now,
+                            "task_sha256": sha, "host": host})
+            enable_row = {
+                "enabled": True, "host": host, "task_sha256": sha,
+                "pinned": model.definition(payload), "enabled_at": now,
+                "fire_after": _iso(at + MOVE_DELAY) if moved else now, "history": history}
+            if (payload.get("target") or {}).get("type") == "agent_action":
+                pin = action_pin(org, payload["target"]["action"])
+                if pin is None:
+                    return _error(f"no agent action {payload['target']['action']!r} in {org}",
+                                  409)
+                # The operator enables the action they were shown, or nothing.
+                if body.get("action_sha256") != model.canonical_sha(pin):
+                    return _error("the agent action changed since you looked at it (or was "
+                                  "not shown); review it again", 409)
+                enable_row["action_pin"] = pin
+                enable_row["action_sha256"] = model.canonical_sha(pin)
+            return enable_row
+
+        return _sign_or_commit(org, task, build, body)
 
     return await asyncio.to_thread(enable)
 
 
 async def disable_task(request: Request) -> JSONResponse:
     task = request.path_params["task"]
+    if (refused := _operator_only(request, "Disabling")) is not None:
+        return refused
+    body = await _body(request) or {}
 
     def disable():
         org = owning_org(request, task)
@@ -372,11 +447,15 @@ async def disable_task(request: Request) -> JSONResponse:
         row = store().enable(org, task) or {}
         if not row.get("enabled"):
             return JSONResponse({"ok": True, "org": org, "id": task, "already": True})
-        history = list(row.get("history") or [])
-        history.append({"act": "disabled", "by": identity(request, org), "at": _iso(_now()),
-                        "task_sha256": row.get("task_sha256", ""), "host": row.get("host", "")})
-        store().put_enable(org, task, {**row, "enabled": False, "history": history})
-        return JSONResponse({"ok": True, "org": org, "id": task})
+
+        def build():
+            history = list(row.get("history") or [])
+            history.append({"act": "disabled", "by": identity(request, org), "at": _iso(_now()),
+                            "task_sha256": row.get("task_sha256", ""),
+                            "host": row.get("host", "")})
+            return {**row, "enabled": False, "history": history}
+
+        return _sign_or_commit(org, task, build, body)
 
     return await asyncio.to_thread(disable)
 

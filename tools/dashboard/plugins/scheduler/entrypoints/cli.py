@@ -3,8 +3,9 @@
 Mounted by the substrate while the plugin is enabled. Every verb is one
 authenticated call to the plugin's routes. Kept import-light.
 
-``enable`` is the operator's act in the browser; from a session it prints
-where the operator does it instead (plan of record §12: "arm from a
+``enable`` and ``disable`` are the operator's acts in the browser (the
+enable row is persona-signed); from a session they print where the
+operator does it instead (plan of record §12: "arm from a
 session prints the approval link instead of arming").
 """
 from __future__ import annotations
@@ -122,8 +123,8 @@ def cmd_enable(args) -> None:
 
 
 def cmd_disable(args) -> None:
-    out = _api()("POST", f"/api/scheduler/tasks/{args.task}/disable{_q(args)}", {})
-    print(f"{out['id']}: {'already disabled' if out.get('already') else 'disabled'}")
+    print("Disabling a task is the operator's act too: the enable row is signed by their "
+          f"persona. Ask them to open /scheduler#task={args.task} and press Disable.")
 
 
 def cmd_runs(args) -> None:
@@ -167,7 +168,7 @@ def register(sub) -> None:
     q.add_argument("--org", help="the task's organization, when its id exists in more than one")
     q.set_defaults(func=cmd_enable)
 
-    q = s.add_parser("disable", help="Disable a task (anyone may)")
+    q = s.add_parser("disable", help="Print where the operator disables a task")
     q.add_argument("task")
     q.add_argument("--org", help="the task's organization, when its id exists in more than one")
     q.set_defaults(func=cmd_disable)

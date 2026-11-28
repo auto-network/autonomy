@@ -31,6 +31,9 @@ from tools.dashboard.plugins.scheduler import model
 logger = logging.getLogger(__name__)
 
 SEEN_EVENTS_KEPT = 200
+#: ``dispatched_by_session`` of every dispatch the scheduler makes.
+SCHEDULER_ORIGIN = "scheduler:"
+DEFAULT_MAX_RUNS_PER_HOUR = model.DEFAULT_MAX_RUNS_PER_HOUR
 #: A run with no started target yet is left alone this long (its start
 #: may still be in flight on another thread).
 STARTING_GRACE = timedelta(minutes=10)
@@ -53,16 +56,16 @@ class Store(Protocol):
 
     def orgs(self) -> list[str]: ...
     def tasks(self, org: str) -> dict[str, dict]: ...
-    def enables(self, org: str) -> dict[str, dict]: ...
-    def trusted_enables(self, org: str) -> dict[str, dict]:
-        """Only the enable rows THIS dashboard's operator wrote: a row is
-        org-homed and replicates from every member, so a row another
-        member wrote naming this machine must never run here."""
+    def enables(self, org: str) -> dict[str, dict]:
+        """Only the enable rows whose signature verifies to THIS dashboard's
+        operator: the set is org-homed and replicates from every member, so
+        a row another member wrote naming this machine never runs here."""
         ...
     def fire_state(self, org: str, task: str) -> dict: ...
     def put_fire_state(self, org: str, task: str, payload: dict) -> None: ...
     def runs(self, org: str, task: str) -> dict[str, dict]: ...
     def running(self, org: str) -> dict[str, dict]: ...
+    def all_runs(self, org: str) -> dict[str, dict]: ...
     def put_run(self, org: str, key: str, payload: dict) -> None: ...
 
 
@@ -73,6 +76,7 @@ class Started:
     reason: str = ""
     dispatch_run_id: str = ""
     job_run: str = ""
+    job_holder: str = ""
     account: dict = field(default_factory=dict)
 
 
@@ -114,7 +118,7 @@ class Engine:
     def _mine(self, org: str) -> list[tuple[str, dict]]:
         """``[(task id, enable row)]`` enabled on this host in *org*."""
         out = []
-        for task, row in sorted(self.store.trusted_enables(org).items()):
+        for task, row in sorted(self.store.enables(org).items()):
             if row.get("enabled") and row.get("host") == self.machine and row.get("pinned"):
                 out.append((task, row))
         return out
@@ -175,11 +179,6 @@ class Engine:
         its own organization's events."""
         if not org or event not in model.EVENTS:
             return []
-        if fields.get("by_scheduler"):
-            # A run or session the scheduler itself started never starts a
-            # pipeline: "review every finished run" must not review its own
-            # reviews forever.
-            return []
         ident = model.event_id(event, fields)
         if ident is None:
             return []
@@ -189,9 +188,17 @@ class Engine:
     def _on_event(self, event: str, fields: dict, org: str, ident: str,
                   now: datetime) -> list[str]:
         written = []
+        chain = None
         for task, row in self._mine(org):
             trigger = row["pinned"].get("trigger") or {}
             if not model.event_matches(trigger, event, fields):
+                continue
+            if chain is None:
+                chain = self._chain_tasks(org, fields.get("lineage") or [])
+            if task in chain:
+                # The event was caused by this task's own work (a run it
+                # dispatched, or anything launched from one, however deep):
+                # it never triggers the task again.
                 continue
             state = dict(self.store.fire_state(org, task) or {})
             seen = list(state.get("seen_events") or [])
@@ -204,8 +211,31 @@ class Engine:
             written.append(self._fire(org, task, row, now,
                                       run_id=model.run_id_for_event(task, event, ident),
                                       trigger=f"event {event} {ident}", event=dict(fields),
-                                      state=state))
+                                      state=state, caused_by=sorted(chain)))
         return written
+
+    def _chain_tasks(self, org: str, lineage: list) -> set[str]:
+        """The tasks whose runs caused an event, given its *lineage*: the
+        run, session or job holder it came from, then whoever launched that,
+        and so on (background.lineage). A ``scheduler:<task>`` origin names a
+        task; a dispatch run or job holder one of our runs started names its
+        task, and that run's own ``caused_by`` carries the chain further."""
+        index: dict[str, tuple[str, list]] = {}
+        for key, run in self.store.all_runs(org).items():
+            task = key.split(":", 1)[0]
+            for ref in (run.get("dispatch_run_id"), run.get("job_holder")):
+                if ref:
+                    index[ref] = (task, list(run.get("caused_by") or []))
+        found: set[str] = set()
+        for ref in lineage:
+            ref = str(ref)
+            if ref.startswith(SCHEDULER_ORIGIN):
+                found.add(ref[len(SCHEDULER_ORIGIN):].split(":", 1)[0])
+            elif ref in index:
+                task, caused = index[ref]
+                found.add(task)
+                found.update(caused)
+        return found
 
     # ── firing ─────────────────────────────────────────────────────────
 
@@ -227,6 +257,18 @@ class Engine:
         self.store.put_run(org, key, payload)
         return key
 
+    def _started_in_last_hour(self, org: str, task: str, now: datetime) -> int:
+        """Runs of *task* that actually started (not missed or refused) in
+        the hour before *now*."""
+        count = 0
+        for run in self.store.runs(org, task).values():
+            if run.get("status") in ("missed", "refused"):
+                continue
+            at = parse_iso(((run.get("log") or [{}])[0]).get("at"))
+            if at is not None and now - at < timedelta(hours=1):
+                count += 1
+        return count
+
     def _free_key(self, org: str, task: str, now: datetime) -> str:
         """A run key not yet used (two runs in one second get +1s)."""
         existing = self.store.runs(org, task)
@@ -236,8 +278,16 @@ class Engine:
         return model.run_key(task, at)
 
     def _fire(self, org: str, task: str, row: dict, now: datetime, *, run_id: str,
-              trigger: str, event: dict | None, state: dict) -> str:
+              trigger: str, event: dict | None, state: dict,
+              caused_by: list | None = None) -> str:
         pinned = row["pinned"]
+        limit = int(pinned.get("max_runs_per_hour") or DEFAULT_MAX_RUNS_PER_HOUR)
+        started = self._started_in_last_hour(org, task, now)
+        if started >= limit:
+            return self._record(org, task, row, now, run_id=run_id, trigger=trigger,
+                                status="missed", caused_by=list(caused_by or []),
+                                reason=f"rate limit: {started} runs started in the last hour "
+                                       f"(the task allows {limit})")
         # A slot whose previous run is still going is skipped (plan §1 row
         # 12: overlap is fixed at skip). An event is never skipped: each
         # event is its own piece of work (a finished run to review).
@@ -248,7 +298,7 @@ class Engine:
                                 status="missed",
                                 reason=f"overlap: the previous run {running[-1]} is still running")
         key = self._record(org, task, row, now, run_id=run_id, trigger=trigger,
-                           status="running", reason="started")
+                           status="running", reason="started", caused_by=list(caused_by or []))
         context = {"custom_input": _render_input(pinned, task, run_id, trigger, event),
                    "run_key": key, "action_pin": row.get("action_pin") or {}}
         try:
@@ -262,7 +312,7 @@ class Engine:
             what = started.dispatch_run_id or started.job_run
             log.append({"at": iso(now), "text": f"target started: {what}"})
             run.update(dispatch_run_id=started.dispatch_run_id, job_run=started.job_run,
-                       account=started.account, log=log)
+                       job_holder=started.job_holder, account=started.account, log=log)
         else:
             log.append({"at": iso(now), "text": f"refused: {started.reason}"})
             run.update(status="refused", reason=started.reason, ended_at=iso(now),

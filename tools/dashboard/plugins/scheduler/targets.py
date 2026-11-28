@@ -17,14 +17,11 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from tools.dashboard.plugins.scheduler.engine import Started
+from tools.dashboard.plugins.scheduler.engine import SCHEDULER_ORIGIN, Started
 
 logger = logging.getLogger(__name__)
 
 DISPATCH_TIMEOUT_S = 120
-#: ``dispatched_by_session`` of every dispatch the scheduler makes: how a
-#: finished run is recognised as the scheduler's own (no pipeline loops).
-SCHEDULER_ORIGIN = "scheduler:"
 #: dispatch_runs statuses that are still in flight.
 IN_FLIGHT = frozenset({"QUEUED", "PREPARING", "RUNNING", "CANCELLING"})
 
@@ -78,7 +75,8 @@ class DashboardLauncher:
                                      cleanup=server._cleanup_job, alive=jobs.docker_alive)
         except jobs.JobRefused as exc:
             return Started(ok=False, reason=str(exc))
-        return Started(ok=True, job_run=str(started.get("run") or ""))
+        return Started(ok=True, job_run=str(started.get("run") or ""),
+                       job_holder=str(started.get("holder") or ""))
 
     def outcome(self, org: str, run: dict) -> tuple[str, str] | None:
         if run.get("dispatch_run_id"):

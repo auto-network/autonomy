@@ -1,6 +1,6 @@
 # Scheduler (the `scheduler` plugin)
 
-Skill revision: **2026-11-28.1** — first release. The live copy is always
+Skill revision: **2026-11-28.2**: persona-signed enable/disable, verified reads, loop guard, hourly limit. Prior: 2026-11-28.1, first release. The live copy is always
 at `GET /api/plugins/scheduler/skill`.
 
 One sentence explains the product: **everything that recurs, in one
@@ -40,10 +40,17 @@ A **task** (`scheduler.task`, org-homed, keyed by a slug like
 - a **host**, set when the task is enabled: one of the operator's own
   machines. Only that machine fires it.
 - a free-text **category**, which the page groups by.
+- **max_runs_per_hour** (default 12). Runs beyond it in any hour are
+  recorded as `missed: rate limit`, so a flood of events never becomes a
+  flood of paid runs.
 
-**Enabling** (`scheduler.enable`) is the operator's act in the browser. It
-pins exactly the definition they saw. Anyone may disable. Both acts are
-kept in the task's history, with who did them.
+**Enabling and disabling** write `scheduler.enable`, which is
+`@signer("persona")`: the operator signs it in their browser inside a root
+unlock. No session or agent can write it, and its history records who
+acted. Enabling pins exactly what the operator was shown: the definition's
+sha256, and for an agent action the action itself (prompt, model,
+workspace, input) with its sha256. If either changed since the page
+loaded, Enable is refused with 409.
 
 A **run** (`scheduler.run`, kept seven days) is the audit record. It holds
 the slot or event that started it, the host, the pinned definition's hash,
@@ -58,14 +65,23 @@ account chosen and why, and how it ended: `succeeded`, `failed`, `missed`
   A restart never fires a slot twice. A slot missed while the host was down
   is recorded as missed, and only the newest slot inside the grace period
   runs.
-- **Pipelines never skip events.** Every matching event gets its own run.
-  A pipeline sees only its own organization's events.
+- **Pipelines never skip events,** within the hourly limit. Every
+  matching event gets its own run. A pipeline sees only its own
+  organization's events.
+- **A pipeline is never triggered by its own work.** Each event carries its
+  lineage: the run or session it came from, then whoever dispatched that,
+  and so on. An event whose lineage reaches this task's own runs, directly
+  or through another task that this task triggered, is skipped.
 - **Edits do not change what runs.** After you edit an enabled task, the
   enabled version keeps running. The page shows "Change waiting for
   review" with the fields that changed, until the operator enables the new
   version.
-- `scheduler.enable`, `scheduler.run` and `scheduler.fire-state` are
-  route-owned. `graph set add` on them is refused.
+- **Who writes what is declared by the schemas.** Tasks: anyone, signed by
+  their delegate. Enable rows: a member's persona. Run and fire-state rows:
+  the delegate of the dashboard that ran them. Every reader verifies the
+  signature: a dashboard acts on, counts and shows only the enable and run
+  rows signed for its own operator, never a replicated row another member
+  wrote.
 
 ## Playbook: an agent adding or changing a task
 
@@ -73,9 +89,9 @@ account chosen and why, and how it ended: `succeeded`, `failed`, `missed`
    `graph scheduler put <id> task.json` (or `-` for stdin). The reply says
    whether it is enabled, whether your change is waiting, and any
    **problems**: a missing action, or an unsigned job.
-2. Tell the operator in chat what you wrote and why. They enable it at
-   `/scheduler#task=<id>`. `graph scheduler enable <id>` prints that link;
-   it does not enable.
+2. Tell the operator in chat what you wrote and why. They enable (or
+   disable) it at `/scheduler#task=<id>`. `graph scheduler enable|disable
+   <id>` prints that link and does nothing else.
 3. For a job target, the job definition must exist and be signed by the
    operator (`graph set add autonomy.job.definition#1 --key <ws>:<name>`
    from the host terminal). The task shows the problem until it is.
@@ -104,7 +120,7 @@ graph scheduler show <id> [--json]
 graph scheduler put <id> <file|->
 graph scheduler rm <id>              # disabled tasks only
 graph scheduler enable <id>          # prints where the operator enables it
-graph scheduler disable <id>
+graph scheduler disable <id>         # prints where the operator disables it
 graph scheduler runs <id> [--limit N]
 ```
 
@@ -116,7 +132,9 @@ GET    /api/scheduler/builtins
 GET    /api/scheduler/tasks/{id}            view, history, newest 50 runs
 PUT    /api/scheduler/tasks/{id}            the definition (route stamps the writer)
 DELETE /api/scheduler/tasks/{id}            refused while enabled
-POST   /api/scheduler/tasks/{id}/enable     {host?, task_sha256?}; operator's browser only
-POST   /api/scheduler/tasks/{id}/disable
+POST   /api/scheduler/tasks/{id}/enable     {host, task_sha256, action_sha256?} → 202 {sign};
+                                            then {signature} (operator's persona, in the browser)
+POST   /api/scheduler/tasks/{id}/disable    the same two steps
+(every task route takes ?org= when the id exists in more than one org)
 GET    /api/scheduler/tasks/{id}/runs
 ```

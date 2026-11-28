@@ -75,6 +75,10 @@ RUN_STATUSES = ("running", "succeeded", "failed", "missed", "refused")
 TERMINAL = frozenset({"succeeded", "failed", "missed", "refused"})
 
 DEFAULT_GRACE_MIN = 60
+#: A task's runs per hour unless it says otherwise: twelve is a run every
+#: five minutes, more than any task on record needs, and caps an event flood
+#: at a small, bounded spend.
+DEFAULT_MAX_RUNS_PER_HOUR = 12
 MAX_MISSED_RECORDED = 20
 
 
@@ -117,13 +121,9 @@ def validate_trigger(trigger) -> None:
         if not isinstance(at, list) or not at or not all(
                 isinstance(t, str) and AT_RE.match(t) for t in at):
             raise TaskInvalid("schedule.at must be a non-empty list of \"HH:MM\" times")
-        if len(set(at)) != len(at):
-            raise TaskInvalid("schedule.at lists a time twice")
         days = trigger.get("days", [])
         if not isinstance(days, list) or not all(d in DAYS for d in days):
             raise TaskInvalid(f"schedule.days must be a list of {list(DAYS)} (empty: every day)")
-        if len(set(days)) != len(days):
-            raise TaskInvalid("schedule.days lists a day twice")
         if not isinstance(trigger.get("tz"), str):
             raise TaskInvalid("schedule.tz is required with days/at (an IANA zone)")
         _tz(trigger["tz"])
@@ -180,6 +180,14 @@ def validate_task(payload: dict) -> None:
     """Every cross-field rule of a task definition."""
     validate_trigger(payload.get("trigger"))
     validate_target(payload.get("target"), payload.get("account"))
+    limit = payload.get("max_runs_per_hour", DEFAULT_MAX_RUNS_PER_HOUR)
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 600:
+        raise TaskInvalid("max_runs_per_hour is 1..600")
+
+
+def canonical_sha(value) -> str:
+    body = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
 # ── identity of a definition ───────────────────────────────────────────────
@@ -292,7 +300,7 @@ def slots_between(trigger: dict, after: datetime, until: datetime) -> list[datet
     while day.date() <= last.date():
         out.extend(s for s in _daily_candidates(trigger, day) if after < s <= until)
         day = (day + timedelta(days=1)).replace(hour=0, minute=0)
-    return sorted(out)
+    return sorted(set(out))         # a time listed twice is still one slot
 
 
 def next_slot(trigger: dict, now: datetime) -> datetime | None:

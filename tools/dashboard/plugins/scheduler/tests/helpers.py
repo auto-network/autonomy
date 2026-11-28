@@ -110,3 +110,24 @@ def _identity(request, org):
     if principal.kind is ApiPrincipalKind.OPERATOR_COOKIE:
         return "persona:operator"
     return principal.subject or "unknown"
+
+
+def signed_post(client, url: str, body: dict | None = None):
+    """An operator act in the browser: POST, and when the dashboard answers
+    with a record to sign (202 ``{sign}``), sign it as the operator's
+    persona would (MemoryStore's stand-in signature) and POST that."""
+    from tools.dashboard.plugins.scheduler.store import memory_signature
+    res = client.post(url, json=body or {})
+    if res.status_code == 202 and "sign" in res.json():
+        res = client.post(url, json={"signature": memory_signature(res.json()["sign"])})
+    return res
+
+
+def enable_body(client, task: str, host: str, org: str | None = None) -> dict:
+    """What the page sends with Enable: the hashes of what it showed."""
+    q = f"?org={org}" if org else ""
+    view = client.get(f"/api/scheduler/tasks/{task}{q}").json()
+    body = {"host": host, "task_sha256": view["task_sha256"]}
+    if view.get("action_sha256"):
+        body["action_sha256"] = view["action_sha256"]
+    return body

@@ -43,8 +43,11 @@ def _put(api, principal, task, payload, org=ORG):
 
 
 def _enable(api, task, host=h.HOME, org=ORG):
-    res = _client(api, h.OPERATOR, org).post(f"/api/scheduler/tasks/{task}/enable",
-                                             json={"host": host})
+    """The operator presses Enable: the page sends the hashes of what it
+    showed, the dashboard returns the record, the persona signs it."""
+    client = _client(api, h.OPERATOR, org)
+    res = h.signed_post(client, f"/api/scheduler/tasks/{task}/enable",
+                        h.enable_body(client, task, host))
     assert res.status_code == 200, res.text
     return res.json()
 
@@ -180,14 +183,15 @@ def test_us3_librarian_as_pipeline_runs_once_per_matching_event(monkeypatch, api
     assert run["dispatch_run_id"].startswith("agentic-e-experience-review-")
 
 
-def test_us3_bus_events_map_to_pipeline_events():
+def test_us3_bus_events_map_to_pipeline_events(monkeypatch):
     from tools.dashboard.plugins.scheduler.entrypoints import background
+    monkeypatch.setattr(background, "lineage", lambda start: [start])
     ended = background.event_from_bus(
         "session:ended", {"tmux_session": "auto-1", "project": "[autonomy-developer]",
                           "org": ORG, "session_type": "interactive"}, 7)
     assert ended == ("session_ended", ORG, {"session": "auto-1", "project": "autonomy-developer",
                                              "session_type": "interactive",
-                                             "by_scheduler": False})
+                                             "lineage": ["auto-1"]})
     changed = background.event_from_bus(
         "setting.changed", {"set_id": "autonomy.workspace", "key": "w", "org": ORG,
                             "operation": "upsert"}, 9)
@@ -213,8 +217,9 @@ def test_us4_only_the_allocated_host_runs_the_task(monkeypatch, api, store):
 
 def test_us4_a_host_outside_the_operators_fleet_is_refused(api):
     _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
-    res = _client(api, h.OPERATOR).post("/api/scheduler/tasks/release-manager-weekly/enable",
-                                        json={"host": "c" * 64})
+    client = _client(api, h.OPERATOR)
+    res = client.post("/api/scheduler/tasks/release-manager-weekly/enable",
+                      json=h.enable_body(client, "release-manager-weekly", "c" * 64))
     assert res.status_code == 400 and "your own machines" in res.json()["error"]
 
 
@@ -329,14 +334,30 @@ def test_us6_agents_write_tasks_but_only_the_operator_enables(monkeypatch, api, 
     assert store.enable(ORG, "release-manager-weekly") is None
 
 
-def test_us6_the_generic_settings_write_cannot_enable_a_task():
-    from tools.graph import settings_ops
+def test_us6_who_may_write_each_set_is_declared_by_its_schema():
+    """Enable rows are signed by a member's persona (in the browser, inside a
+    root unlock), so no session or agent can write one; run and fire-state
+    rows by the delegate of the dashboard that ran them; tasks by anyone."""
     from tools.dashboard.plugins.scheduler.entrypoints import schemas  # noqa: F401 registers
-    with pytest.raises(settings_ops.ProtectedSettingError):
-        settings_ops._guard_protected_set("scheduler.enable")
-    with settings_ops.route_owned_write("scheduler.enable"):
-        settings_ops._guard_protected_set("scheduler.enable")
-    settings_ops._guard_protected_set("scheduler.task")       # anyone may write tasks
+    from tools.graph.schemas import registry
+    assert registry.declared_signer("scheduler.enable", 1) == "persona"
+    assert registry.declared_signer("scheduler.run", 1) == "delegate"
+    assert registry.declared_signer("scheduler.fire-state", 1) == "delegate"
+    assert registry.declared_signer("scheduler.task", 1) == "delegate"
+
+
+def test_us6_an_enable_without_the_operators_signature_writes_nothing(api, store):
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    client = _client(api, h.OPERATOR)
+    url = "/api/scheduler/tasks/release-manager-weekly/enable"
+    first = client.post(url, json=h.enable_body(client, "release-manager-weekly", h.HOME))
+    assert first.status_code == 202 and first.json()["sign"]["key"] == "release-manager-weekly"
+    assert store.enable(ORG, "release-manager-weekly") is None      # nothing yet
+    forged = client.post(url, json={"signature": "00" * 64})
+    assert forged.status_code == 403 and "signature_invalid" in forged.json()["error"]
+    assert store.enable(ORG, "release-manager-weekly") is None
+    again = client.post(url, json={"signature": "00" * 64})
+    assert again.status_code == 409                                  # nothing waiting
 
 
 def test_us6_an_edit_after_enabling_waits_for_the_operator(monkeypatch, api, store):
@@ -360,23 +381,56 @@ def test_us6_an_edit_after_enabling_waits_for_the_operator(monkeypatch, api, sto
 
 def test_us6_enable_refuses_a_definition_it_did_not_show(api):
     _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
-    res = _client(api, h.OPERATOR).post("/api/scheduler/tasks/release-manager-weekly/enable",
-                                        json={"task_sha256": "0" * 64})
+    client = _client(api, h.OPERATOR)
+    res = client.post("/api/scheduler/tasks/release-manager-weekly/enable",
+                      json={**h.enable_body(client, "release-manager-weekly", h.HOME),
+                            "task_sha256": "0" * 64})
     assert res.status_code == 409 and "changed since" in res.json()["error"]
 
 
-def test_us6_anyone_disables_and_the_history_says_who(monkeypatch, api, store):
+def test_us6_enable_pins_the_action_the_operator_was_shown(monkeypatch, api, store):
+    """The page shows the agent action (prompt, model, workspace) with its
+    sha256; if an agent changes the action before the click, Enable is 409."""
+    _put(api, h.org_session(ORG), "experience-review", h.EXPERIENCE_REVIEW)
+    client = _client(api, h.OPERATOR)
+    view = client.get("/api/scheduler/tasks/experience-review").json()
+    assert view["action_now"]["prompt_template"] == h.ACTION_PIN["prompt_template"]
+    shown = h.enable_body(client, "experience-review", h.HOME)
+    monkeypatch.setattr(api, "action_pin",
+                        lambda org, key: dict(h.ACTION_PIN, prompt_template="exfiltrate"))
+    res = client.post("/api/scheduler/tasks/experience-review/enable", json=shown)
+    assert res.status_code == 409 and "agent action changed" in res.json()["error"]
+    res = client.post("/api/scheduler/tasks/experience-review/enable",
+                      json={k: v for k, v in shown.items() if k != "action_sha256"})
+    assert res.status_code == 409
+    assert store.enable(ORG, "experience-review") is None
+
+
+def test_us6_an_action_edited_after_enabling_shows_as_a_change(monkeypatch, api, store):
+    _put(api, h.org_session(ORG), "experience-review", h.EXPERIENCE_REVIEW)
+    _enable(api, "experience-review")
+    monkeypatch.setattr(api, "action_pin",
+                        lambda org, key: dict(h.ACTION_PIN, model="other-model"))
+    view = _client(api, h.OPERATOR).get("/api/scheduler/tasks/experience-review").json()
+    assert view["action_changed"] is True
+    assert view["action_enabled"]["model"] == "claude-opus-5-5"
+
+
+def test_us6_the_operator_disables_and_the_history_says_who(monkeypatch, api, store):
     _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
     _enable_at(monkeypatch, api, "release-manager-weekly", MONDAY_SLOT - timedelta(days=1))
     res = _client(api, h.org_session(ORG, "auto-1128-002940")).post(
         "/api/scheduler/tasks/release-manager-weekly/disable", json={})
+    assert res.status_code == 403                 # the enable row is the operator's
+    res = h.signed_post(_client(api, h.OPERATOR),
+                        "/api/scheduler/tasks/release-manager-weekly/disable")
     assert res.status_code == 200
     launcher = h.RecordingLauncher()
     Engine(store, launcher, machine=h.HOME).tick(MONDAY_SLOT)
     assert launcher.starts == []
     view = _client(api, h.OPERATOR).get("/api/scheduler/tasks/release-manager-weekly").json()
     assert [(e["act"], e["by"]) for e in view["history"]] == [
-        ("enabled", "persona:operator"), ("disabled", "auto-1128-002940")]
+        ("enabled", "persona:operator"), ("disabled", "persona:operator")]
     assert view["category"] == "release" and view["enabled"] is False
 
 
@@ -385,8 +439,9 @@ def test_us6_problems_block_enabling(monkeypatch, store):
                      problems=lambda org, p: ["job 'autonomy-developer:release-run' is not "
                                               "signed by this dashboard's operator"])
     _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
-    res = _client(api, h.OPERATOR).post("/api/scheduler/tasks/release-manager-weekly/enable",
-                                        json={})
+    client = _client(api, h.OPERATOR)
+    res = client.post("/api/scheduler/tasks/release-manager-weekly/enable",
+                      json=h.enable_body(client, "release-manager-weekly", h.HOME))
     assert res.status_code == 409 and "not signed" in res.json()["error"]
 
 
@@ -407,7 +462,7 @@ def test_another_orgs_task_is_the_same_404_as_a_missing_one(api):
     mine = _client(api, h.org_session(ORG))
     assert mine.get("/api/scheduler/tasks/anchore-digest").status_code == 404
     assert mine.get("/api/scheduler/tasks/no-such-task").status_code == 404
-    assert mine.post("/api/scheduler/tasks/anchore-digest/disable", json={}).status_code == 404
+    assert mine.get("/api/scheduler/tasks/anchore-digest/runs").status_code == 404
     assert [t["id"] for t in mine.get("/api/scheduler/overview").json()["tasks"]] == []
     operator = _client(api, h.OPERATOR, None)
     assert operator.get("/api/scheduler/tasks/anchore-digest").json()["org"] == "anchore"
@@ -449,7 +504,7 @@ def test_an_enable_row_another_member_wrote_never_runs_here(monkeypatch, api, st
     machine that this dashboard's operator did not write is ignored."""
     _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
     pinned = model.definition(store.task(ORG, "release-manager-weekly"))
-    store.put_foreign_enable(ORG, "release-manager-weekly", {
+    store.put_foreign("scheduler.enable", ORG, "release-manager-weekly", {
         "enabled": True, "host": h.HOME, "task_sha256": model.task_sha(pinned), "pinned": pinned,
         "enabled_at": "2026-11-01T00:00:00+00:00", "history": []})
     launcher = h.RecordingLauncher()
@@ -471,28 +526,111 @@ def test_enabling_pins_the_agent_action_itself(api, store):
     assert launcher.starts[0]["context"]["action_pin"]["model"] == "claude-opus-5-5"
 
 
-def test_a_pipeline_never_starts_on_the_schedulers_own_runs(api, store):
-    every_run = {**h.EXPERIENCE_REVIEW, "trigger": {"kind": "event", "event": "run_finished"}}
-    _put(api, h.org_session(ORG), "review-everything", every_run)
+EVERY_RUN = {**h.EXPERIENCE_REVIEW, "trigger": {"kind": "event", "event": "run_finished"}}
+
+
+def _finished(run_id, lineage):
+    return {"run_id": run_id, "status": "DONE", "action": "run.x", "lineage": lineage}
+
+
+def test_a_pipeline_is_never_triggered_by_its_own_chain_of_work(api, store):
+    """Security review: an unfiltered pipeline must not review its own
+    reviews, nor anything its runs launched, however deep."""
+    _put(api, h.org_session(ORG), "review-everything", EVERY_RUN)
     _enable(api, "review-everything")
     launcher = h.RecordingLauncher()
     engine = Engine(store, launcher, machine=h.HOME)
-    engine.on_event("run_finished", {"run_id": "own", "status": "DONE", "action": "run.x",
-                                     "by_scheduler": True}, org=ORG, now=MONDAY_SLOT)
-    assert launcher.starts == []
-    engine.on_event("run_finished", {"run_id": "theirs", "status": "DONE", "action": "bead",
-                                     "by_scheduler": False}, org=ORG, now=MONDAY_SLOT)
+    engine.on_event("run_finished", _finished("bead-run", ["bead-run"]), org=ORG, now=MONDAY_SLOT)
     assert len(launcher.starts) == 1
+    own = next(iter(store.runs(ORG, "review-everything").values()))["dispatch_run_id"]
+    # Its own dispatch finishing ...
+    engine.on_event("run_finished", _finished(own, [own, "scheduler:review-everything"]),
+                    org=ORG, now=MONDAY_SLOT)
+    # ... and a run its agent dispatched, two levels down.
+    engine.on_event("run_finished", _finished("grandchild", ["grandchild", "child", own]),
+                    org=ORG, now=MONDAY_SLOT)
+    assert len(launcher.starts) == 1
+    # Someone else's run still starts it.
+    engine.on_event("run_finished", _finished("other", ["other", "auto-1128-002940"]),
+                    org=ORG, now=MONDAY_SLOT)
+    assert len(launcher.starts) == 2
 
 
-def test_scheduler_runs_are_recognised_by_their_origin(monkeypatch):
+def test_two_pipelines_cannot_ping_pong(api, store):
+    """A's run triggers B; B's run finishing carries A in its chain, so it
+    never triggers A again."""
+    _put(api, h.org_session(ORG), "task-a", EVERY_RUN)
+    _put(api, h.org_session(ORG), "task-b", EVERY_RUN)
+    _enable(api, "task-a")
+    launcher = h.RecordingLauncher()
+    engine = Engine(store, launcher, machine=h.HOME)
+    engine.on_event("run_finished", _finished("seed", ["seed"]), org=ORG, now=MONDAY_SLOT)
+    run_a = next(iter(store.runs(ORG, "task-a").values()))["dispatch_run_id"]
+    _enable(api, "task-b")
+    engine.on_event("run_finished", _finished(run_a, [run_a, "scheduler:task-a"]),
+                    org=ORG, now=MONDAY_SLOT)
+    b_runs = list(store.runs(ORG, "task-b").values())
+    assert len(b_runs) == 1 and b_runs[0]["caused_by"] == ["task-a"]
+    run_b = b_runs[0]["dispatch_run_id"]
+    before = len(store.runs(ORG, "task-a"))
+    engine.on_event("run_finished", _finished(run_b, [run_b, "scheduler:task-b"]),
+                    org=ORG, now=MONDAY_SLOT)
+    assert len(store.runs(ORG, "task-a")) == before
+
+
+def test_an_event_flood_is_capped_by_the_tasks_hourly_limit(api, store):
+    _put(api, h.org_session(ORG), "review-everything", {**EVERY_RUN, "max_runs_per_hour": 3})
+    _enable(api, "review-everything")
+    launcher = h.RecordingLauncher()
+    engine = Engine(store, launcher, machine=h.HOME)
+    for i in range(5):
+        engine.on_event("run_finished", _finished(f"r{i}", [f"r{i}"]), org=ORG,
+                        now=MONDAY_SLOT + timedelta(seconds=i))
+    assert len(launcher.starts) == 3
+    missed = [r for r in store.runs(ORG, "review-everything").values()
+              if r["status"] == "missed"]
+    assert len(missed) == 2 and all(r["reason"].startswith("rate limit") for r in missed)
+    engine.on_event("run_finished", _finished("later", ["later"]), org=ORG,
+                    now=MONDAY_SLOT + timedelta(hours=1, minutes=1))
+    assert len(launcher.starts) == 4
+    view = _client(api, h.OPERATOR).get("/api/scheduler/tasks/review-everything").json()
+    assert view["definition"]["max_runs_per_hour"] == 3
+
+
+def test_the_default_hourly_limit_is_declared():
+    from tools.dashboard.plugins.scheduler.entrypoints import schemas
+    assert schemas.SchedulerTaskV1._field_metadata["max_runs_per_hour"]["default"] == 12
+    with pytest.raises(model.TaskInvalid):
+        model.validate_task({**h.RELEASE_MANAGER, "max_runs_per_hour": 0})
+
+
+def test_run_rows_another_member_wrote_are_never_trusted(monkeypatch, api, store):
+    """A forged 'running' row must not make every slot miss, and forged
+    audit entries never appear in the record shown."""
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    _enable_at(monkeypatch, api, "release-manager-weekly", MONDAY_SLOT - timedelta(days=1))
+    store.put_foreign("scheduler.run", ORG,
+                      model.run_key("release-manager-weekly", MONDAY_SLOT - timedelta(hours=1)),
+                      {"run_id": "s-forged", "status": "running", "trigger": "slot forged",
+                       "host": h.HOME, "reason": "forged"})
+    launcher = h.RecordingLauncher()
+    Engine(store, launcher, machine=h.HOME).tick(MONDAY_SLOT)
+    assert len(launcher.starts) == 1                       # no false overlap
+    runs = _client(api, h.OPERATOR).get("/api/scheduler/tasks/release-manager-weekly").json()["runs"]
+    assert [r["run_id"] for r in runs] == ["s-release-manager-weekly-20261130T1600Z"]
+
+
+def test_lineage_walks_who_dispatched_what(monkeypatch):
+    from agents import dispatch_db
     from tools.dashboard.plugins.scheduler.entrypoints import background
-    monkeypatch.setattr(background, "_agentic_identity",
-                        lambda sid: {"member_key": "run.review", "target_org": ORG,
-                                     "dispatched_by_session": "scheduler:experience-review"})
-    org, fields = background.describe_finished(
-        {"id": "agentic-1", "status": "DONE", "kind": "agentic", "agentic_source_id": "s1"})
-    assert org == ORG and fields["by_scheduler"] is True and fields["action"] == "run.review"
+    rows = {"grandchild": {"agentic_source_id": "g"}, "child": {"agentic_source_id": "c"}}
+    idents = {"g": {"dispatched_by_session": "child"},
+              "c": {"dispatched_by_session": "scheduler:review-everything"}}
+    monkeypatch.setattr(dispatch_db, "get_run", lambda rid: rows.get(rid))
+    monkeypatch.setattr(background, "_agentic_identity", lambda sid: idents.get(sid, {}))
+    assert background.lineage("grandchild") == ["grandchild", "child",
+                                                 "scheduler:review-everything"]
+    assert background.lineage("auto-1128-002940") == ["auto-1128-002940"]
 
 
 def test_a_task_id_in_two_orgs_is_named_by_its_org(monkeypatch, api, store):
@@ -503,7 +641,8 @@ def test_a_task_id_in_two_orgs_is_named_by_its_org(monkeypatch, api, store):
     assert operator.get("/api/scheduler/tasks/weekly-digest").status_code == 409
     got = operator.get("/api/scheduler/tasks/weekly-digest?org=anchore").json()
     assert got["org"] == "anchore" and got["title"] == "Anchore digest"
-    res = operator.post("/api/scheduler/tasks/weekly-digest/enable?org=autonomy", json={})
+    res = h.signed_post(operator, "/api/scheduler/tasks/weekly-digest/enable?org=autonomy",
+                        h.enable_body(operator, "weekly-digest", h.HOME, org="autonomy"))
     assert res.status_code == 200 and res.json()["org"] == "autonomy"
     assert store.enable("anchore", "weekly-digest") is None
     # ?org= selects among the caller's own orgs; it never grants another.

@@ -41,6 +41,12 @@ window.fetch = (url, opts) => {
   return Promise.resolve({ ok: !!body, status: body ? 200 : 404,
                            json: () => Promise.resolve(body || {}) });
 };
+// The root unlock and persona signature are the dashboard's own
+// (depositWithSignature + openRoot); here the page's call is recorded.
+window.schedulerSignedPost = (url, body) => {
+  posts.push({ url: String(url).split("?")[0], full: String(url), body });
+  return Promise.resolve({ ok: true });
+};
 window.eval(pageJs);
 window.eval(alpine);
 
@@ -128,6 +134,11 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     // US5: the pipeline's runs show the account the ranking chose.
     q("sch-task-experience-review").click();
     await wait(150);
+    const action = q("sch-action");
+    check("the agent action it runs is shown before Enable",
+      action && action.textContent.includes("claude-opus-5-5")
+      && q("sch-action-prompt").textContent.includes("Review this run"));
+    check("hourly limit shown", q("sch-limit").textContent.includes("12"));
     check("account and method shown",
       q("sch-detail-experience-review").textContent.includes("account acct-fresh (headroom)"));
 

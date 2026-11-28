@@ -20,7 +20,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from tools.dashboard.plugins.scheduler import machines
-from tools.dashboard.plugins.scheduler.engine import Engine
+from tools.dashboard.plugins.scheduler.engine import SCHEDULER_ORIGIN, Engine
 from tools.dashboard.plugins.scheduler.store import SettingsStore
 from tools.dashboard.plugins.scheduler.targets import DashboardLauncher
 
@@ -79,22 +79,22 @@ class FinishedRuns:
 
 def describe_finished(row: dict) -> tuple[str | None, dict]:
     """``(org, fields)`` of one finished dispatch run. *action* is the
-    agent action's member key, ``librarian:<type>``, or ``bead``."""
+    agent action's member key, ``librarian:<type>``, or ``bead``;
+    *lineage* is where the run came from (:func:`lineage`)."""
     org = None
     action = "bead"
-    by_scheduler = False
     if row.get("kind") == "agentic" and row.get("agentic_source_id"):
         ident = _agentic_identity(row["agentic_source_id"])
         action = str(ident.get("member_key") or "agentic")
         org = ident.get("target_org") or ident.get("org")
-        by_scheduler = _is_scheduler(ident)
     elif row.get("librarian_type"):
         action = f"librarian:{row['librarian_type']}"
     if org is None and row.get("bead_id"):
         org = _bead_org(str(row["bead_id"]))
-    return org, {"run_id": str(row["id"]), "status": str(row.get("status") or ""),
+    run_id = str(row["id"])
+    return org, {"run_id": run_id, "status": str(row.get("status") or ""),
                  "action": action, "org": org or "", "bead_id": str(row.get("bead_id") or ""),
-                 "by_scheduler": by_scheduler}
+                 "lineage": lineage(run_id)}
 
 
 def _agentic_identity(source_id: str) -> dict:
@@ -105,21 +105,35 @@ def _agentic_identity(source_id: str) -> dict:
         return {}
 
 
-def _is_scheduler(ident: dict) -> bool:
-    from tools.dashboard.plugins.scheduler.targets import SCHEDULER_ORIGIN
-    return str(ident.get("dispatched_by_session") or "").startswith(SCHEDULER_ORIGIN)
+LINEAGE_DEPTH = 8
 
 
-def session_by_scheduler(session: str) -> bool:
-    """Whether *session* is an agent run the scheduler dispatched (its
-    container name is its dispatch run id)."""
-    try:
-        from agents import dispatch_db
-        row = dispatch_db.get_run(session) or {}
-    except Exception:
-        return False
-    source = row.get("agentic_source_id")
-    return bool(source) and _is_scheduler(_agentic_identity(source))
+def lineage(start: str) -> list[str]:
+    """Where *start* (a dispatch run, a session, a job holder) came from:
+    itself, then the session that dispatched it, then the one that
+    dispatched that, ... ending at a ``scheduler:<task>`` origin, a human
+    (``dashboard``) or a name with no dispatch row. The engine reads this
+    to keep a task's own chain of work from triggering it again (security
+    review, 2026-11-28)."""
+    from agents import dispatch_db
+
+    chain: list[str] = []
+    current = str(start or "")
+    for _ in range(LINEAGE_DEPTH):
+        if not current or current in chain:
+            break
+        chain.append(current)
+        if current.startswith(SCHEDULER_ORIGIN) or current == "dashboard":
+            break
+        try:
+            row = dispatch_db.get_run(current) or {}
+        except Exception:
+            break
+        source = row.get("agentic_source_id")
+        if not source:
+            break
+        current = str(_agentic_identity(source).get("dispatched_by_session") or "")
+    return chain
 
 
 def _bead_org(bead_id: str) -> str | None:
@@ -154,8 +168,7 @@ def event_from_bus(topic: str, data, sequence) -> tuple[str, str | None, dict] |
         return "session_ended", data.get("org"), {
             "session": session, "project": project,
             "session_type": str(data.get("session_type") or ""),
-            "by_scheduler": data.get("session_type") == "agentic"
-            and session_by_scheduler(session)}
+            "lineage": lineage(session)}
     if topic == "setting.changed":
         set_id = str(data.get("set_id") or "")
         if set_id.startswith("scheduler."):

@@ -1,6 +1,6 @@
-"""The live store against a real (temporary) org database: the engine's
-writes pass the route-owned guard only through the store, and the bounded
-reads (key prefix, indexed status) return what the engine wrote."""
+"""The live store against a real (temporary) org database for tasks, and
+its verified reads: enable and run rows count only when their signature
+resolves to this dashboard's operator (jobs._read_rows' verdict)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -11,7 +11,6 @@ from tools.dashboard.plugins.scheduler import model
 from tools.dashboard.plugins.scheduler.entrypoints import schemas as S
 from tools.dashboard.plugins.scheduler.store import SettingsStore
 from tools.dashboard.plugins.scheduler.tests import helpers as h
-from tools.graph import settings_ops
 from tools.graph.db import GraphDB
 
 ORG = "acme"
@@ -27,30 +26,44 @@ def store(tmp_path, monkeypatch):
     GraphDB.close_all_pooled()
 
 
-def test_tasks_enables_and_runs_round_trip(store):
+def test_tasks_round_trip_through_real_settings(store):
     store.put_task(ORG, "release-manager-weekly", dict(h.RELEASE_MANAGER))
     assert store.task(ORG, "release-manager-weekly")["title"] == "Weekly release manager"
-    pinned = model.definition(h.RELEASE_MANAGER)
-    store.put_enable(ORG, "release-manager-weekly", {
-        "enabled": True, "host": h.HOME, "task_sha256": model.task_sha(pinned), "pinned": pinned,
-        "enabled_at": "2026-11-28T00:00:00+00:00",
-        "history": [{"act": "enabled", "by": "persona:operator", "at": "2026-11-28T00:00:00+00:00"}]})
-    assert store.enables(ORG)["release-manager-weekly"]["host"] == h.HOME
-    now = datetime.now(timezone.utc)
-    key = model.run_key("release-manager-weekly", now)
-    store.put_run(ORG, key, {"run_id": "s-x", "status": "running", "trigger": "slot x"})
-    store.put_run(ORG, model.run_key("other-task", now), {"run_id": "s-y", "status": "succeeded",
-                                                          "trigger": "slot y"})
-    assert list(store.runs(ORG, "release-manager-weekly")) == [key]
-    assert list(store.running(ORG)) == [key]
+    assert list(store.tasks(ORG)) == ["release-manager-weekly"]
     store.remove_task(ORG, "release-manager-weekly")
     assert store.task(ORG, "release-manager-weekly") is None
 
 
-def test_the_generic_write_path_is_refused_for_route_owned_sets(store):
-    with pytest.raises(settings_ops.ProtectedSettingError):
-        settings_ops.upsert_by_key(S.RUN_SET_ID, 1, "release-manager-weekly:20261128T000000Z",
-                                   {"run_id": "s", "status": "running", "trigger": "t"}, org=ORG)
-    with pytest.raises(settings_ops.ProtectedSettingError):
-        settings_ops.upsert_by_key(S.ENABLE_SET_ID, 1, "release-manager-weekly",
-                                   {"enabled": False}, org=ORG)
+def test_verified_reads_keep_only_this_operators_rows(store, monkeypatch):
+    from tools.dashboard import jobs
+
+    now = datetime.now(timezone.utc)
+    mine = model.run_key("release-manager-weekly", now)
+    theirs = model.run_key("release-manager-weekly", now.replace(microsecond=0)) + "x"
+    seen = {}
+
+    def read_rows(org, set_id, clause, params):
+        seen[set_id] = (clause, params)
+        return "genesis", [
+            ({"key": mine, "payload": '{"run_id": "s-1", "status": "running"}'}, "op", False),
+            ({"key": theirs, "payload": '{"run_id": "s-2", "status": "running"}'}, "other", True),
+            ({"key": "unsigned", "payload": '{"status": "running"}'}, None, False),
+        ]
+
+    monkeypatch.setattr(jobs, "_read_rows", read_rows)
+    monkeypatch.setattr(jobs, "operator_persona", lambda genesis: "op")
+    assert list(store.runs(ORG, "release-manager-weekly")) == [mine]
+    assert 'LIKE' in seen[S.RUN_SET_ID][0] and seen[S.RUN_SET_ID][1] == ("release-manager-weekly:%",)
+    assert list(store.running(ORG)) == [mine]
+    assert "status" in seen[S.RUN_SET_ID][0]
+    assert list(store.enables(ORG)) == [mine]
+
+
+def test_an_unverifiable_store_trusts_nothing(store, monkeypatch):
+    from tools.dashboard import jobs
+
+    def no_ledger(*a, **k):
+        raise jobs.JobRefused("no organization ledger")
+
+    monkeypatch.setattr(jobs, "_read_rows", no_ledger)
+    assert store.enables(ORG) == {} and store.running(ORG) == {}

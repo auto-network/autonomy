@@ -68,7 +68,6 @@ def test_descriptions_read_as_sentences():
     ({"kind": "schedule", "at": ["9am"], "tz": "UTC"}, "HH:MM"),
     ({"kind": "schedule", "at": ["09:00"], "tz": "Mars/Base"}, "time zone"),
     ({"kind": "schedule", "at": ["09:00"]}, "tz is required"),
-    ({"kind": "schedule", "at": ["09:00", "09:00"], "tz": "UTC"}, "twice"),
     ({"kind": "event", "event": "deploy"}, "trigger.event"),
     ({"kind": "event", "event": "run_finished", "filter": {"colour": "red"}}, "does not filter"),
     ({"kind": "event", "event": "setting_changed"}, "set_id"),

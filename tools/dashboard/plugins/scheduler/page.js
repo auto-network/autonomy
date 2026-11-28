@@ -119,7 +119,7 @@ function schedulerPage() {
     state(t) {
       if (t.problems && t.problems.length && !t.enabled) return { text: 'Cannot run', cls: 'sch-bad' };
       if (!t.enabled) return { text: 'Disabled', cls: 'sch-off' };
-      if (t.pending_change) return { text: 'Change waiting for review', cls: 'sch-warn' };
+      if (t.pending_change || t.action_changed) return { text: 'Change waiting for review', cls: 'sch-warn' };
       return { text: 'Enabled', cls: 'sch-ok' };
     },
     lastRun(t) {
@@ -182,21 +182,32 @@ function schedulerPage() {
       this.hostChoice = '';
       history.replaceState(null, '', window.location.pathname);
     },
+    // Enabling and disabling write a persona-signed row: the dashboard
+    // prepares it, your root unlock signs it here (the key never leaves the
+    // browser), and the signature is sent back. The same flow the vault uses.
+    async signedPost(url, body, title) {
+      if (window.schedulerSignedPost) return window.schedulerSignedPost(url, body);
+      const { depositWithSignature } = await import('/static/js/components/vault-seal-approval.js');
+      const openRoot = async () => {
+        const { openRoot: open } = await import('/static/js/ceremony/open-root.js');
+        return open({ title, detail: 'Your signature records that you approved this.' });
+      };
+      return depositWithSignature(url, body, openRoot);
+    },
     async act(verb) {
       if (!this.detail || this.busy) return;
       this.busy = true;
       this.message = '';
       const body = verb === 'enable'
-        ? { task_sha256: this.detail.task_sha256, host: this.hostChoice }
+        ? { task_sha256: this.detail.task_sha256, host: this.hostChoice,
+            action_sha256: this.detail.action_sha256 || undefined }
         : {};
+      const url = `/api/scheduler/tasks/${this.detail.id}/${verb}?org=${encodeURIComponent(this.detail.org)}`;
       try {
-        const res = await fetch(`/api/scheduler/tasks/${this.detail.id}/${verb}?org=${encodeURIComponent(this.detail.org)}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        const out = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
-        this.message = verb === 'enable' ? 'Enabled. It runs on its schedule from now on.'
+        const out = await this.signedPost(url, body,
+          `${verb === 'enable' ? 'Enable' : 'Disable'} ${this.detail.title}`);
+        if (out && out.already) { this.message = 'It was already disabled.'; }
+        else this.message = verb === 'enable' ? 'Enabled. It runs on its schedule from now on.'
                                          : 'Disabled. Nothing more will start.';
         await this.refresh();
         await this.open(this.detail.id, true, this.detail.org);

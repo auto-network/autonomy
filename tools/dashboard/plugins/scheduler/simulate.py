@@ -116,12 +116,15 @@ def _stories(api, store, clock) -> dict:
                   res.status_code)
     res = _client(api, agent).post("/api/scheduler/tasks/release-manager-weekly/enable", json={})
     us6.check("the session's enable is refused (403)", res.status_code == 403, res.status_code)
-    res = operator.post("/api/scheduler/tasks/git-mirror-refresh/enable", json={})
+    res = operator.post("/api/scheduler/tasks/git-mirror-refresh/enable",
+                        json=h.enable_body(operator, "git-mirror-refresh", h.HOME))
     us6.check("enabling an unsigned job is refused, with the reason",
               res.status_code == 409 and "not signed" in res.json()["error"], res.json())
     for task, host in (("release-manager-weekly", h.HOME), ("experience-review", h.HOME)):
-        res = operator.post(f"/api/scheduler/tasks/{task}/enable", json={"host": host})
-        us6.check(f"the operator enables {task}", res.status_code == 200, res.json())
+        res = h.signed_post(operator, f"/api/scheduler/tasks/{task}/enable",
+                            h.enable_body(operator, task, host))
+        us6.check(f"the operator enables {task}, signing with their persona",
+                  res.status_code == 200, res.json())
 
     # US2: the weekly release manager runs once at Monday 16:00 UTC.
     us2 = Story("US2", "A scheduled task runs on its schedule, exactly once",
@@ -154,11 +157,19 @@ def _stories(api, store, clock) -> dict:
     for i, (run_id, status) in enumerate(finished):
         clock.at = MONDAY_SLOT + timedelta(minutes=20 + 5 * i)
         engines[0].on_event("run_finished", {"run_id": run_id, "status": status,
-                                             "action": "bead", "org": ORG},
+                                             "action": "bead", "org": ORG,
+                                             "lineage": [run_id]},
                             org=ORG, now=clock.at)
     reviews = [s for s in home.starts if s["task"] == "experience-review"]
     us3.check("two DONE runs gave two reviews; the replay and the FAILED run gave none",
               len(reviews) == 2, [s["run_id"] for s in reviews])
+    own = f"agentic-{reviews[0]['run_id']}"
+    engines[0].on_event("run_finished", {"run_id": own, "status": "DONE", "action": "bead",
+                                         "lineage": [own, "scheduler:experience-review"]},
+                        org=ORG, now=clock.at)
+    us3.check("its own review finishing does not start another (no loops)",
+              len([s for s in home.starts if s["task"] == "experience-review"]) == 2,
+              len(home.starts))
     for s in reviews:
         home.outcomes[f"agentic-{s['run_id']}"] = ("succeeded", "DONE")
     clock.at = MONDAY_SLOT + timedelta(minutes=50)
@@ -178,12 +189,12 @@ def _stories(api, store, clock) -> dict:
     us4 = Story("US4", "A task is allocated to a specific host",
                 "those tasks can be allocated to run on specific hosts",
                 "test_user_stories.py::test_us4_*")
-    res = operator.post("/api/scheduler/tasks/release-manager-weekly/enable",
-                        json={"host": h.SJC})
+    res = h.signed_post(operator, "/api/scheduler/tasks/release-manager-weekly/enable",
+                        h.enable_body(operator, "release-manager-weekly", h.SJC))
     us4.check("the operator moves the weekly release manager to SJC", res.status_code == 200,
               res.json())
-    res = operator.post("/api/scheduler/tasks/release-manager-weekly/enable",
-                        json={"host": h.HOME})
+    res = h.signed_post(operator, "/api/scheduler/tasks/release-manager-weekly/enable",
+                        h.enable_body(operator, "release-manager-weekly", h.HOME))
     us4.check("and back to Home (a host outside the fleet is refused: tested)",
               res.status_code == 200, res.json())
 

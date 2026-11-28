@@ -18,12 +18,15 @@ KEY — the task id the operator and agents hold; runs are
 newest last. Key segments are not repeated in payloads.
 PUBLICATION — raw..curated, read ``peers=[]`` (plan §2: nothing federates).
 
-Authority: ``scheduler.task`` is written by anyone with the org (members,
-sessions, agents — "agents definitely can control schedules"). Only
-``scheduler.enable`` makes a task run, and only the enable route writes it,
-for a human principal (plan §13: arming is the approval). The enable and
-run sets are route-owned: a generic Settings write to them is refused
-(tools/graph/settings_ops.register_route_owned_set).
+Authority is declared here and enforced by the substrate's signatures,
+never by an allowlist: ``scheduler.task`` is delegate-signed, written by
+anyone with the org (members, sessions, agents — "agents definitely can
+control schedules"). ``scheduler.enable`` is ``@signer("persona")``: only a
+member's own persona, signing in their browser inside a root unlock, can
+write it (plan §13: arming is the approval), as ``autonomy.job.definition``
+is. ``scheduler.run`` and ``scheduler.fire-state`` are signed by the delegate
+of the dashboard that ran them, as ``autonomy.job.run`` is. Readers act only
+on rows whose signature resolves to this dashboard's operator (store.py).
 """
 from __future__ import annotations
 
@@ -39,6 +42,7 @@ from tools.graph.schemas.registry import (
     indexed_payload,
     keyed_per_entity,
     publication_band,
+    signer,
 )
 
 TASK_SET_ID = "scheduler.task"
@@ -47,8 +51,7 @@ FIRE_STATE_SET_ID = "scheduler.fire-state"
 RUN_SET_ID = "scheduler.run"
 SCHEMA_REVISION = 1
 
-#: The sets only this plugin's routes and engine may write.
-ROUTE_OWNED_SET_IDS = (ENABLE_SET_ID, FIRE_STATE_SET_ID, RUN_SET_ID)
+DEFAULT_MAX_RUNS_PER_HOUR = model.DEFAULT_MAX_RUNS_PER_HOUR
 
 
 def _check_task_key(cls, key: str) -> None:
@@ -85,6 +88,11 @@ class SchedulerTaskV1(SettingSchema):
         default="",
         description="The machine (pub) that fires and runs it; empty means the "
                     "machine of the member who enables it")
+    max_runs_per_hour: int = field(
+        default=DEFAULT_MAX_RUNS_PER_HOUR,
+        description="At most this many runs start in any hour; more are recorded "
+                    "'missed: rate limit' (a flood of events never becomes a flood of "
+                    "paid runs). 1..600")
     account: str = field(
         default="pool",
         description="agent_action only: 'pool' (the launcher's headroom "
@@ -120,6 +128,7 @@ _HISTORY_ELEMENT = {
 @publication_band(min="raw", max="curated")
 @home("organization")
 @keyed_per_entity(key_strategy="task_id")
+@signer("persona")
 class SchedulerEnableV1(SettingSchema):
     """Whether a task runs, and exactly which definition: written only by
     the enable and disable routes. Enabling pins a copy of the definition,
@@ -140,6 +149,7 @@ class SchedulerEnableV1(SettingSchema):
         description="No slot at or before this time fires (ISO): enabled_at, plus two "
                     "minutes when the task moved host, so the old host stops before "
                     "the new one starts (a missed slot over a duplicate run)")
+    action_sha256: str = field(default="", description="sha256 of action_pin")
     action_pin: dict = field(
         default_factory=dict,
         description="agent_action targets: the agent action as it was when enabled "
@@ -174,6 +184,7 @@ class SchedulerEnableV1(SettingSchema):
 @publication_band(min="raw", max="raw")
 @home("machine")
 @keyed_per_entity(key_strategy="org:task_id")
+@signer("delegate")
 class SchedulerFireStateV1(SettingSchema):
     """What this host has fired for one task: the last slot (written
     BEFORE the run is created: a lost run self-heals at the next slot, a
@@ -200,6 +211,7 @@ _RUN_STEP = {
 @cache(ttl=timedelta(days=7))
 @indexed_payload("status")
 @keyed_per_entity(key_strategy="task_id:started_at")
+@signer("delegate")
 class SchedulerRunV1(SettingSchema):
     """One run of a task: the audit record. Written when it starts and
     when it ends; at most a few writes per run (plan §7 rule 1)."""
@@ -218,6 +230,11 @@ class SchedulerRunV1(SettingSchema):
     enabled_by: str = field(default="", description="Who enabled the definition it ran")
     dispatch_run_id: str = field(default="", description="agent_action: the dispatch run")
     job_run: str = field(default="", description="job: the autonomy.job.run key")
+    job_holder: str = field(default="", description="job: its container and token name")
+    caused_by: list = field(
+        default_factory=list, element=str,
+        description="The tasks whose runs led to the event that started this run "
+                    "(a pipeline is never triggered by its own chain)")
     account: dict = field(default_factory=dict,
                           description="agent_action: the account chosen and why "
                                       "(the launcher's selection record)")
@@ -234,11 +251,3 @@ class SchedulerRunV1(SettingSchema):
             raise SchemaValidationError(
                 f"SchedulerRunV1: a run is keyed <task>:<YYYYmmddTHHMMSSZ>; got {key!r}")
 
-
-def _register_route_owned() -> None:
-    from tools.graph import settings_ops
-    for set_id in ROUTE_OWNED_SET_IDS:
-        settings_ops.register_route_owned_set(set_id)
-
-
-_register_route_owned()
