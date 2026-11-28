@@ -26,6 +26,7 @@ from .registry import (
     SchemaValidationError,
     SettingSchema,
     home,
+    host_readable,
     keyed_per_entity,
     publication_band,
 )
@@ -68,6 +69,10 @@ SYNOPSIS = {
     key_strategy="workspace_id",
     key_references={"workspace_id": "autonomy.workspace"},
 )
+# A Firecracker host reads a workspace's recipe to build its golden (design
+# graph://11b8d0f1-4b0 §6.7; the host role, graph://d8214670-eb6 Q7/T4):
+# its Host-role admission is served these rows (auto-ioidh).
+@host_readable
 class WorkspaceProvisionV1(SettingSchema):
     """Shape of an ``autonomy.workspace.provision#1`` payload."""
 

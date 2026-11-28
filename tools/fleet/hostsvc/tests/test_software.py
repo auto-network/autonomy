@@ -274,7 +274,17 @@ def test_start_reports_a_refusal(tmp_path):
 
 def test_the_status_of_a_host_never_updated(tmp_path):
     assert software.HostSoftware(run=None, state_dir=str(tmp_path), environ={}).status() == {
-        "running": None, "channel": None, "applied": None, "update": None, "last": None}
+        "running": None, "channel": None, "applied": None, "update": None, "last": None,
+        "golden": None}
+
+
+def test_the_status_carries_the_golden_refreshs_record(tmp_path):
+    """auto-ioidh: the golden refresh's phase and results, golden.json."""
+    import json
+
+    (tmp_path / "golden.json").write_text(json.dumps({"phase": "rebuild_goldens"}))
+    status = software.HostSoftware(run=None, state_dir=str(tmp_path), environ={}).status()
+    assert status["golden"] == {"phase": "rebuild_goldens"}
 
 
 def test_the_host_side_imports_only_the_standard_library():

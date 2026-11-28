@@ -25,12 +25,15 @@ LEDGER_SET = "autonomy.org.ledger-event"
 FOLDER_SET = "autonomy.org.shared-folder"
 HEAD_SET = "autonomy.org.shared-folder-head"
 LEASE_SET = "autonomy.org.shared-folder-lease"
-HOST_SETS = {LEDGER_SET, CHECKPOINT_SET, FOLDER_SET, HEAD_SET}
+#: A workspace's recipe: a Firecracker host builds its golden from it
+#: (design graph://11b8d0f1-4b0 §6.7, auto-ioidh).
+PROVISION_SET = "autonomy.workspace.provision"
+HOST_SETS = {LEDGER_SET, CHECKPOINT_SET, FOLDER_SET, HEAD_SET, PROVISION_SET}
 
 
 def test_the_host_surface_is_what_the_schemas_declare_and_no_list_in_code():
     """Who may read a set is declared by its schema (graph://d72e25ec-a41):
-    exactly these four declare ``@host_readable``; the lease set, which a
+    exactly these five declare ``@host_readable``; the lease set, which a
     host has no use for, does not."""
     from tools.graph.schemas import get_schema, host_readable_set_ids
     from tools.network.fleet_sync import projection
@@ -57,6 +60,8 @@ def _seed(catalog):
                         key="developer-storage", state="raw")
         _insert_setting(catalog.conn, identity="set_lease", set_id=LEASE_SET,
                         key="developer-storage", state="raw")
+        _insert_setting(catalog.conn, identity="set_provision", set_id=PROVISION_SET,
+                        key="autonomy-developer", state="raw")
 
 
 def test_every_serve_path_under_host_emits_only_the_host_readable_sets(tmp_path: Path):

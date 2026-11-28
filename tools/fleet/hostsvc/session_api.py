@@ -230,6 +230,16 @@ class SessionService:
         #: upload of it is refused, and a kill aborts it.
         self._inflight: dict[tuple[str, str], _Upload] = {}
 
+    def golden(self, grant: dict) -> "str | None":
+        """The golden a start under *grant* clones: the newest version of its
+        workspace in its organization (golden_refresh.current_golden, auto-ioidh),
+        else the golden named by its image alone (built before versions)."""
+        from tools.fleet.hostsvc.golden_refresh import current_golden
+
+        name = self.golden_for(grant["image"])
+        if not name:
+            return None
+        return current_golden(self.life.run, grant["org"], name) or name
     def host_pubs(self) -> set[str]:
         hp = self.host_machine_pub
         return set(hp()) if callable(hp) else {hp}
@@ -551,7 +561,7 @@ class SessionService:
         if refusal is None and live and existing["grant"]["grant_id"] != grant["grant_id"]:
             refusal = 409, {"refusal": "session-exists",
                             "error": f"{name} runs here under another grant"}
-        if refusal is None and not self.golden_for(grant["image"]):
+        if refusal is None and not self.golden(grant):
             refusal = 409, {"refusal": IMAGE_UNAVAILABLE,
                             "error": f"no golden disk for {grant['image']}"}
         # A second create under the same grant while its VM starts or runs is
@@ -666,7 +676,7 @@ class SessionService:
         self.save_session(name, record)
         try:
             vm = self.life.start(
-                session=name, golden=self.golden_for(grant["image"]), vcpu=grant["size"]["vcpu"],
+                session=name, golden=self.golden(grant), vcpu=grant["size"]["vcpu"],
                 mem_mib=grant["size"]["mem_mib"], session_gib=grant["disk"]["session_gib"],
                 session_disk_id=grant["disk"]["session_disk_id"],
                 scratch_gib=grant["disk"]["scratch_gib"], folders=launch.get("folders"),

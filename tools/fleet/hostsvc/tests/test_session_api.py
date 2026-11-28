@@ -84,6 +84,13 @@ class FakeLife:
     def status(self):
         return [{**v, "running": v["session"] not in self.down} for v in self.vms.values()]
 
+    def run(self, argv, check=True):
+        """vmlife's host command runner: no dataset here (zfs answers 1),
+        so a golden is named by its image alone."""
+        import subprocess
+
+        return subprocess.CompletedProcess(argv, 1, "", "dataset does not exist")
+
     def folder_image(self, org, folder_id):
         """vmlife's folder_image: no image of any folder held here."""
         return None

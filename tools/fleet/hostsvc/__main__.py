@@ -141,6 +141,8 @@ def main(argv=None) -> int:
     g.add_argument("--image-ref", required=True, help="the workspace's image reference, e.g. autonomy/autonomy-developer")
     g.add_argument("--name", help="the golden's name (default: the reference's last path component)")
     g.add_argument("--builder", help="the session builder golden (default: the newest)")
+    sub.add_parser("golden-refresh",
+                   help="rebuild every served workspace's golden whose inputs changed (auto-ioidh)")
     i = sub.add_parser("identity")
     i.add_argument("--org", required=True, help="the organization's 64-hex genesis id")
     j = sub.add_parser("join")
@@ -175,6 +177,15 @@ def main(argv=None) -> int:
             _print({"ok": True, **life.stop(a.session)})
         elif a.cmd == "list":
             _print({"ok": True, "vms": life.status()})
+        elif a.cmd == "golden-refresh":
+            from tools.fleet.hostsvc import golden_refresh
+            from tools.fleet.hostsvc.fleet_runtime import FLEET_ORGS_DIR
+
+            state = golden_refresh.GoldenRefresh(
+                life, say=lambda m: print(f"hostsvc: {m}", file=sys.stderr, flush=True)
+            ).refresh(golden_refresh.served_orgs(FLEET_ORGS_DIR))
+            _print({"ok": state.get("phase") == "done", **state})
+            return 0 if state.get("phase") == "done" else 1
         elif a.cmd == "golden":
             from tools.fleet.hostsvc import golden_build
             recipe = sys.stdin.buffer.read()

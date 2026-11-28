@@ -1,0 +1,179 @@
+"""Hosts rebuild a workspace's golden beside the old one when its inputs
+change (auto-ioidh; design graph://11b8d0f1-4b0 §6.7).
+
+The pool is a fake zfs holding datasets, their snapshots in creation order,
+their properties and each @base's clones; the build inside a builder VM
+(golden_build.build) is the test's, writing the built golden as _install
+does, since the real one needs a VM (the SJC-3 check builds for real).
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+
+import pytest
+
+from tools.fleet.hostsvc import golden_build, golden_refresh
+from tools.fleet.hostsvc.golden_refresh import GOLDEN_ROOT, GoldenRefresh, current_golden
+
+ORG_A, ORG_B = "a1" * 32, "b2" * 32
+RECIPE = "FROM autonomy-session-platform\nRUN echo v1\n"
+
+
+class Pool:
+    """zfs over a dict: list (snapshots by creation), get, set, create,
+    destroy -r; clones of a snapshot are set by the test."""
+
+    def __init__(self):
+        self.order: list[str] = []          # snapshots, in creation order
+        self.datasets: set[str] = set()
+        self.props: dict[tuple[str, str], str] = {}
+        self.clones: dict[str, str] = {}
+
+    def make(self, name: str, inputs: str | None = None):
+        self.datasets.add(name)
+        self.order.append(f"{name}@base")
+        if inputs:
+            self.props[(name, golden_refresh.INPUTS_PROPERTY)] = inputs
+
+    def __call__(self, argv, check=True):
+        def done(rc=0, out=""):
+            if check and rc:
+                raise subprocess.CalledProcessError(rc, argv)
+            return subprocess.CompletedProcess(argv, rc, out, "")
+
+        if argv[0] != "zfs":
+            return done()
+        verb = argv[1]
+        if verb == "list":
+            root = argv[-1]
+            snaps = [s for s in self.order if s.startswith(root + "/")]
+            return done(0 if snaps or root in self.datasets else 1, "\n".join(snaps))
+        if verb == "get":
+            prop, target = argv[-2], argv[-1]
+            if prop == "clones":
+                return done(0, self.clones.get(target, ""))
+            return done(0, self.props.get((target, prop), "-"))
+        if verb == "set":
+            key, value = argv[2].split("=", 1)
+            self.props[(argv[3], key)] = value
+        elif verb == "create":
+            self.datasets.add(argv[-1])
+        elif verb == "destroy":
+            target = argv[-1]
+            self.datasets.discard(target)
+            self.order = [s for s in self.order if not s.startswith(target + "@")]
+        return done()
+
+
+class Life:
+    def __init__(self, pool):
+        self.run = pool
+
+
+@pytest.fixture
+def host(tmp_path):
+    pool = Pool()
+    recipes = {ORG_A: [("dev", RECIPE)], ORG_B: []}
+    builds, base = [], {"answer": {"ok": True, "builder": "session-builder-aaaaaaaaaaaa"}}
+
+    def build(life, recipe, image_ref, *, name, builder, say):
+        builds.append((name, builder, recipe.decode()))
+        if base.get("fail_build"):
+            raise golden_build.BuildFailed("the build exited 1", "ERROR: step 3/5 failed")
+        pool.make(f"{GOLDEN_ROOT}/{name}")
+        return {"golden": f"{GOLDEN_ROOT}/{name}", "image_id": "sha256:" + "0" * 64}
+
+    refresh = GoldenRefresh(Life(pool), state_dir=str(tmp_path), recipes=lambda g: recipes[g],
+                            run_base=lambda: base["answer"], build=build, clock=lambda: 1.0,
+                            say=lambda m: None)
+    return refresh, pool, recipes, builds, base
+
+
+def test_a_recipe_change_builds_a_new_golden_beside_the_old_one_and_starts_take_the_newest(host):
+    refresh, pool, recipes, builds, _base = host
+    first = refresh.refresh([ORG_A])
+    old = first["workspaces"][f"{ORG_A}/dev"]["golden"]
+    assert first["phase"] == "done" and current_golden(pool, ORG_A, "dev") == old
+    pool.clones[f"{GOLDEN_ROOT}/{old}@base"] = "data/fc/session/run/fcs-7/root"  # a running VM
+    recipes[ORG_A] = [("dev", RECIPE + "RUN echo v2\n")]
+    second = refresh.refresh([ORG_A])
+    new = second["workspaces"][f"{ORG_A}/dev"]["golden"]
+    assert new != old and second["workspaces"][f"{ORG_A}/dev"]["replaced"] == old
+    assert current_golden(pool, ORG_A, "dev") == new                  # new starts clone it
+    assert f"{GOLDEN_ROOT}/{old}@base" in pool.order                    # the running VM's stays
+    assert len(builds) == 2 and builds[1][2].endswith("RUN echo v2\n")
+
+
+def test_a_guest_agent_change_alone_rebuilds_and_unchanged_inputs_do_not(host):
+    """The builder's name covers the base images and the guest agent, its
+    libraries and init (fc-golden-builder): a new builder is new inputs."""
+    refresh, pool, _recipes, builds, base = host
+    refresh.refresh([ORG_A])
+    refresh.refresh([ORG_A])
+    assert len(builds) == 1                                             # nothing changed
+    base["answer"] = {"ok": True, "builder": "session-builder-bbbbbbbbbbbb"}
+    refresh.refresh([ORG_A])
+    assert len(builds) == 2 and builds[1][1] == "session-builder-bbbbbbbbbbbb"
+
+
+def test_an_old_golden_goes_once_no_clone_depends_on_it(host):
+    refresh, pool, recipes, _builds, _base = host
+    old = refresh.refresh([ORG_A])["workspaces"][f"{ORG_A}/dev"]["golden"]
+    pool.clones[f"{GOLDEN_ROOT}/{old}@base"] = "data/fc/session/run/fcs-7/root"
+    recipes[ORG_A] = [("dev", RECIPE + "RUN echo v2\n")]
+    refresh.refresh([ORG_A])
+    assert f"{GOLDEN_ROOT}/{old}@base" in pool.order
+    pool.clones.pop(f"{GOLDEN_ROOT}/{old}@base")                        # the VM stopped
+    refresh.refresh([ORG_A])
+    assert f"{GOLDEN_ROOT}/{old}@base" not in pool.order
+    assert len([s for s in pool.order if f"/{ORG_A}/dev-" in s]) == 1
+
+
+def test_a_failed_build_leaves_the_old_golden_in_use_and_is_not_retried(host):
+    refresh, pool, recipes, builds, base = host
+    old = refresh.refresh([ORG_A])["workspaces"][f"{ORG_A}/dev"]["golden"]
+    recipes[ORG_A] = [("dev", RECIPE + "RUN false\n")]
+    base["fail_build"] = True
+    state = refresh.refresh([ORG_A])
+    row = state["workspaces"][f"{ORG_A}/dev"]
+    assert row["golden"] == old and row["log_tail"] == "ERROR: step 3/5 failed"
+    assert current_golden(pool, ORG_A, "dev") == old
+    refresh.refresh([ORG_A])
+    assert len(builds) == 2                                             # not retried
+    assert json.loads((refresh.state_dir and open(f"{refresh.state_dir}/golden.json").read())
+                      )["workspaces"][f"{ORG_A}/dev"]["error"] == "the build exited 1"
+
+
+def test_two_organizations_same_named_workspaces_coexist(host):
+    refresh, pool, recipes, _builds, _base = host
+    recipes[ORG_B] = [("dev", RECIPE + "# org b\n")]
+    state = refresh.refresh([ORG_A, ORG_B])
+    a, b = (state["workspaces"][f"{g}/dev"]["golden"] for g in (ORG_A, ORG_B))
+    assert a.startswith(f"{ORG_A}/dev-") and b.startswith(f"{ORG_B}/dev-")
+    assert current_golden(pool, ORG_A, "dev") == a and current_golden(pool, ORG_B, "dev") == b
+
+
+def test_a_failed_base_build_builds_no_golden_and_is_reported(host):
+    refresh, _pool, _recipes, builds, base = host
+    base["answer"] = {"ok": False, "error": "the base images did not build", "log_tail": "boom"}
+    state = refresh.refresh([ORG_A])
+    assert state["phase"] == "failed" and state["base"]["log_tail"] == "boom" and builds == []
+
+
+def test_a_start_clones_the_newest_version_else_the_image_named_golden(tmp_path):
+    from tools.fleet.hostsvc import session_api
+    from tools.fleet.hostsvc.tests.test_session_api import FakeLife, capacity_for
+
+    pool = Pool()
+    life = FakeLife()
+    life.run = pool
+    service = session_api.SessionService(life, host_machine_pub="ab" * 32, state_dir=str(tmp_path),
+                                         capacity=capacity_for(tmp_path))
+    grant = {"org": ORG_A, "image": "acme/dev"}
+    assert service.golden(grant) == "dev"                               # no version yet
+    pool.make(f"{GOLDEN_ROOT}/{ORG_A}/dev-{'1' * 12}")
+    pool.make(f"{GOLDEN_ROOT}/{ORG_A}/dev-{'2' * 12}")
+    pool.make(f"{GOLDEN_ROOT}/{ORG_B}/dev-{'3' * 12}")
+    assert service.golden(grant) == f"{ORG_A}/dev-{'2' * 12}"

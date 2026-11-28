@@ -143,7 +143,9 @@ class HostSoftware:
         state = _read_json(os.path.join(self.state_dir, SOFTWARE_JSON)) or {}
         return {"running": self.environ.get(RUNNING_ENV), "channel": host.get("channel"),
                 "applied": state.get("applied"), "update": state.get("update"),
-                "last": state.get("last")}
+                "last": state.get("last"),
+                # The golden refresh's phase and results (auto-ioidh).
+                "golden": _read_json(os.path.join(self.state_dir, "golden.json"))}
 
 
 # ---- on the host ----------------------------------------------------------

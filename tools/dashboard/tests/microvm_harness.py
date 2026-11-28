@@ -146,6 +146,10 @@ def guest_life(base: Path, connector, extra_env: dict | None = None, namespace: 
         def run(self, argv, check=True):
             import subprocess
 
+            if argv[:2] == ["zfs", "list"]:
+                # No versioned golden here (golden_refresh.current_golden,
+                # auto-ioidh): a start clones the golden its image names.
+                return subprocess.CompletedProcess(argv, 1, "", "dataset does not exist")
             assert argv[:6] == ["zfs", "get", "-Hp", "-o", "name,value", "used"], argv
             return subprocess.CompletedProcess(
                 argv, 0, "".join(f"{ds}\t{1 << 20}\n" for ds in argv[6:]), "")
