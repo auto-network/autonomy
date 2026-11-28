@@ -23736,6 +23736,7 @@ async def _queue_agent_action(
     custom_input: str,
     dispatched_by_session: str,
     account_id: str | None = None,
+    account_org: str | None = None,
 ) -> JSONResponse:
     """Queue one resolved agent action (steps 4b-6 of
     :func:`api_agent_action_dispatch`): find its workspace, render its
@@ -23930,6 +23931,8 @@ async def _queue_agent_action(
         # A caller that chose the account (the scheduler, from a task's
         # named account or the pool's headroom ranking) pins it here.
         launch_kwargs["account_id"] = account_id
+        if account_org:
+            launch_kwargs["account_org"] = account_org
 
     # ── Accept: the run row is born QUEUED and IS the status surface ──
     # (operator directive, 2026-08-28: never hold the POST open across
@@ -24011,6 +24014,7 @@ async def dispatch_scheduled_agent_action(
     custom_input: str,
     dispatched_by_session: str,
     account: str = "pool",
+    action: dict | None = None,
 ) -> tuple[int, dict]:
     """Dispatch an asset-less agent action for a server-side caller (the
     scheduler plugin): the same member lookup, ``input_prompt`` contract and
@@ -24020,11 +24024,16 @@ async def dispatch_scheduled_agent_action(
 
     *account* is ``"pool"`` (the launcher's own headroom ranking,
     ``session_launcher.choose``, picks among this machine's accounts) or
-    one account id, which must be usable here or the dispatch is refused."""
+    one account id, which must be usable here (this machine's or the
+    organization's shared account) or the dispatch is refused.
+
+    *action* is the action's payload as the caller pinned it (the
+    scheduler pins it when a task is enabled, so editing the action does
+    not change what an enabled task runs); None reads the current member."""
     set_id = "dashboard.agent-actions"
     if len(custom_input.encode("utf-8")) > _AGENT_ACTION_INPUT_MAX_BYTES:
         return 400, {"error": f"custom_input exceeds {_AGENT_ACTION_INPUT_MAX_BYTES} bytes"}
-    payload = await asyncio.to_thread(
+    payload = action if action is not None else await asyncio.to_thread(
         _resolve_agent_action_member,
         set_id=set_id, member_key=member_key, target_org=target_org,
     )
@@ -24047,15 +24056,22 @@ async def dispatch_scheduled_agent_action(
     wanted = None if account in (None, "", "pool") else account
     chosen, selection = await asyncio.to_thread(
         session_launcher.choose, workspace.harness, account_id=wanted)
+    account_org = None
+    if wanted and chosen is None:
+        # An organization's shared account is chosen by id only.
+        chosen, selection = await asyncio.to_thread(
+            session_launcher.choose, workspace.harness, account_id=wanted, org=target_org)
+        account_org = target_org if chosen is not None else None
     if wanted and chosen is None:
         return 409, {"error": f"account {wanted} is not a usable {workspace.harness} "
-                              "account on this machine"}
+                              f"account on this machine or of {target_org}"}
     account_id = getattr(chosen, "id", None)
     queued = await _queue_agent_action(
         payload, request=None, set_id=set_id, member_key=member_key,
         target_org=target_org, target_kind="inline", asset_id="", target_source_id="",
         source=None, bead=None, design=None, custom_input=custom_input,
         dispatched_by_session=dispatched_by_session, account_id=account_id,
+        account_org=account_org,
     )
     body = json.loads(queued.body)
     body["account"] = selection or {"method": "launcher-default", "harness": workspace.harness}

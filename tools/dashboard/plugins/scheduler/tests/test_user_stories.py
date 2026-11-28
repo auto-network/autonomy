@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from tools.dashboard.plugins.scheduler import builtins
+from tools.dashboard.plugins.scheduler import builtins, model
 from tools.dashboard.plugins.scheduler.engine import Engine
 from tools.dashboard.plugins.scheduler.store import MemoryStore
 from tools.dashboard.plugins.scheduler.tests import helpers as h
@@ -186,7 +186,8 @@ def test_us3_bus_events_map_to_pipeline_events():
         "session:ended", {"tmux_session": "auto-1", "project": "[autonomy-developer]",
                           "org": ORG, "session_type": "interactive"}, 7)
     assert ended == ("session_ended", ORG, {"session": "auto-1", "project": "autonomy-developer",
-                                             "session_type": "interactive"})
+                                             "session_type": "interactive",
+                                             "by_scheduler": False})
     changed = background.event_from_bus(
         "setting.changed", {"set_id": "autonomy.workspace", "key": "w", "org": ORG,
                             "operation": "upsert"}, 9)
@@ -289,7 +290,9 @@ async def test_us5_scheduled_dispatch_pins_the_ranked_account(monkeypatch):
                         lambda **kw: {"prompt_template": "{custom_input}", "model": "m"})
     monkeypatch.setattr(server, "_resolve_workspace_for_org", lambda org: WS())
 
-    def choose(harness, account_id=None):
+    def choose(harness, account_id=None, org=None):
+        if org is not None:                    # the org's shared accounts: none here
+            return None, None
         seen["choose"] = (harness, account_id)
         if account_id == "acct-gone":
             return None, None
@@ -437,3 +440,165 @@ def test_the_simulator_plays_every_story():
     assert all(step["ok"] for s in result["stories"] for step in s["steps"])
     assert set(result["details"]) == {"release-manager-weekly", "experience-review",
                                       "git-mirror-refresh"}
+
+
+# ── review fixes (independent review, 2026-11-28) ──────────────────────────
+
+def test_an_enable_row_another_member_wrote_never_runs_here(monkeypatch, api, store):
+    """The enable set is org-homed and replicates: a row naming this
+    machine that this dashboard's operator did not write is ignored."""
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    pinned = model.definition(store.task(ORG, "release-manager-weekly"))
+    store.put_foreign_enable(ORG, "release-manager-weekly", {
+        "enabled": True, "host": h.HOME, "task_sha256": model.task_sha(pinned), "pinned": pinned,
+        "enabled_at": "2026-11-01T00:00:00+00:00", "history": []})
+    launcher = h.RecordingLauncher()
+    Engine(store, launcher, machine=h.HOME).tick(MONDAY_SLOT)
+    assert launcher.starts == []
+
+
+def test_enabling_pins_the_agent_action_itself(api, store):
+    """Editing the agent action after enabling changes nothing: the run
+    carries the action as it was when the operator enabled the task."""
+    _put(api, h.org_session(ORG), "experience-review", h.EXPERIENCE_REVIEW)
+    _enable(api, "experience-review")
+    assert store.enable(ORG, "experience-review")["action_pin"]["prompt_template"] == \
+        h.ACTION_PIN["prompt_template"]
+    launcher = h.RecordingLauncher()
+    Engine(store, launcher, machine=h.HOME).on_event(
+        "run_finished", {"run_id": "r1", "status": "DONE", "action": "bead"}, org=ORG,
+        now=MONDAY_SLOT)
+    assert launcher.starts[0]["context"]["action_pin"]["model"] == "claude-opus-5-5"
+
+
+def test_a_pipeline_never_starts_on_the_schedulers_own_runs(api, store):
+    every_run = {**h.EXPERIENCE_REVIEW, "trigger": {"kind": "event", "event": "run_finished"}}
+    _put(api, h.org_session(ORG), "review-everything", every_run)
+    _enable(api, "review-everything")
+    launcher = h.RecordingLauncher()
+    engine = Engine(store, launcher, machine=h.HOME)
+    engine.on_event("run_finished", {"run_id": "own", "status": "DONE", "action": "run.x",
+                                     "by_scheduler": True}, org=ORG, now=MONDAY_SLOT)
+    assert launcher.starts == []
+    engine.on_event("run_finished", {"run_id": "theirs", "status": "DONE", "action": "bead",
+                                     "by_scheduler": False}, org=ORG, now=MONDAY_SLOT)
+    assert len(launcher.starts) == 1
+
+
+def test_scheduler_runs_are_recognised_by_their_origin(monkeypatch):
+    from tools.dashboard.plugins.scheduler.entrypoints import background
+    monkeypatch.setattr(background, "_agentic_identity",
+                        lambda sid: {"member_key": "run.review", "target_org": ORG,
+                                     "dispatched_by_session": "scheduler:experience-review"})
+    org, fields = background.describe_finished(
+        {"id": "agentic-1", "status": "DONE", "kind": "agentic", "agentic_source_id": "s1"})
+    assert org == ORG and fields["by_scheduler"] is True and fields["action"] == "run.review"
+
+
+def test_a_task_id_in_two_orgs_is_named_by_its_org(monkeypatch, api, store):
+    _put(api, h.org_session(ORG), "weekly-digest", h.RELEASE_MANAGER)
+    _put(api, h.org_session("anchore"), "weekly-digest",
+         {**h.RELEASE_MANAGER, "title": "Anchore digest"}, org="anchore")
+    operator = _client(api, h.OPERATOR, None)
+    assert operator.get("/api/scheduler/tasks/weekly-digest").status_code == 409
+    got = operator.get("/api/scheduler/tasks/weekly-digest?org=anchore").json()
+    assert got["org"] == "anchore" and got["title"] == "Anchore digest"
+    res = operator.post("/api/scheduler/tasks/weekly-digest/enable?org=autonomy", json={})
+    assert res.status_code == 200 and res.json()["org"] == "autonomy"
+    assert store.enable("anchore", "weekly-digest") is None
+    # ?org= selects among the caller's own orgs; it never grants another.
+    session = _client(api, h.org_session(ORG))
+    assert session.get("/api/scheduler/tasks/weekly-digest?org=anchore").status_code == 404
+
+
+def test_settling_leaves_a_run_alone_while_its_start_is_in_flight(monkeypatch, api, store):
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    key = model.run_key("release-manager-weekly", MONDAY_SLOT)
+    store.put_run(ORG, key, {"run_id": "s-x", "status": "running", "trigger": "slot x",
+                             "host": h.HOME,
+                             "log": [{"at": MONDAY_SLOT.isoformat(), "text": "started"}]})
+    engine = Engine(store, h.RecordingLauncher(), machine=h.HOME)
+    assert engine.settle(MONDAY_SLOT + timedelta(minutes=1)) == []
+    assert engine.settle(MONDAY_SLOT + timedelta(minutes=11)) == [key]
+    assert store.runs(ORG, "release-manager-weekly")[key]["reason"] == "its target never started"
+
+
+def test_moving_a_task_never_doubles_a_slot(monkeypatch, api, store):
+    """The old host fires until the replicated row reaches it; the new one
+    starts two minutes after the move, so a slot in between is not run twice."""
+    hourly = {**h.RELEASE_MANAGER, "trigger": {"kind": "schedule", "every_min": 60}}
+    _put(api, h.org_session(ORG), "hourly-thing", hourly)
+    _enable_at(monkeypatch, api, "hourly-thing", MONDAY_SLOT - timedelta(hours=2))
+    _enable_at(monkeypatch, api, "hourly-thing", MONDAY_SLOT - timedelta(seconds=30), host=h.SJC)
+    sjc = h.RecordingLauncher(machine=h.SJC)
+    Engine(store, sjc, machine=h.SJC).tick(MONDAY_SLOT + timedelta(seconds=30))
+    assert sjc.starts == []                                  # inside the move delay
+    Engine(store, sjc, machine=h.SJC).tick(MONDAY_SLOT + timedelta(hours=1, seconds=5))
+    assert len(sjc.starts) == 1
+
+
+def test_bus_replay_and_live_events(monkeypatch):
+    from tools.dashboard.plugins.scheduler.entrypoints import background
+    ended = {"tmux_session": "auto-1", "project": "[autonomy-developer]", "org": ORG,
+             "session_type": "interactive"}
+    assert background.event_from_bus("session:ended", ended, 0) is None   # cached replay
+    assert background.event_from_bus("session:ended", ended, 3)[0] == "session_ended"
+
+
+def test_finished_runs_in_the_cursors_second_are_not_lost(monkeypatch, tmp_path):
+    import sqlite3
+
+    from agents import dispatch_db
+    from tools.dashboard.plugins.scheduler.entrypoints import background
+    db = tmp_path / "d.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE dispatch_runs (id TEXT, status TEXT, kind TEXT, librarian_type "
+                 "TEXT, agentic_source_id TEXT, bead_id TEXT, completed_at TEXT)")
+    conn.commit()
+    monkeypatch.setattr(dispatch_db, "_get_conn", lambda *a: sqlite3.connect(db))
+    monkeypatch.setattr(background, "_bead_org", lambda b: ORG)
+    poller = background.FinishedRuns()
+    poller.cursor = "2026-11-30 16:00:00"
+
+    def finish(ident):
+        c = sqlite3.connect(db)
+        c.execute("INSERT INTO dispatch_runs VALUES (?, 'DONE', 'bead', NULL, NULL, 'b', "
+                  "'2026-11-30 16:00:05')", (ident,))
+        c.commit()
+
+    finish("r1")
+    assert [f["run_id"] for _o, f in poller.poll()] == ["r1"]
+    finish("r2")                                   # same second, after the poll
+    assert [f["run_id"] for _o, f in poller.poll()] == ["r2"]
+    assert poller.poll() == []
+
+
+@pytest.mark.asyncio
+async def test_an_organizations_shared_account_can_be_named(monkeypatch):
+    from agents import session_launcher
+    from tools.dashboard import server
+
+    class WS:
+        harness = "claude"
+
+    class Chosen:
+        id = "acct-team"
+
+    seen = {}
+    monkeypatch.setattr(server, "_resolve_workspace_for_org", lambda org: WS())
+
+    def choose(harness, account_id=None, org=None):
+        return (Chosen(), {"method": "explicit"}) if org == ORG else (None, None)
+
+    async def queue(payload, **kw):
+        seen.update(kw)
+        from starlette.responses import JSONResponse
+        return JSONResponse({"queued": True, "run_id": "agentic-1"}, status_code=202)
+
+    monkeypatch.setattr(session_launcher, "choose", choose)
+    monkeypatch.setattr(server, "_queue_agent_action", queue)
+    status, _body = await server.dispatch_scheduled_agent_action(
+        target_org=ORG, member_key="run.review", custom_input="x",
+        dispatched_by_session="scheduler:t", account="acct-team",
+        action={"prompt_template": "{custom_input}", "model": "m"})
+    assert status == 202 and seen["account_id"] == "acct-team" and seen["account_org"] == ORG

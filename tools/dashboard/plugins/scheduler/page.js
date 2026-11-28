@@ -47,6 +47,7 @@ function schedulerPage() {
     view: 'all',            // all | scheduled | pipeline | elsewhere
     category: '',
     openId: '',
+    openOrg: '',
     detail: null,
     hostChoice: '',
     message: '',
@@ -57,9 +58,12 @@ function schedulerPage() {
       document.title = 'Scheduler — Autonomy';
       const header = document.querySelector('header');
       if (header) header.classList.add('app-topbar-active');
-      const m = /task=([a-z0-9-]+)/.exec(window.location.hash || '');
+      const m = /task=([a-z0-9-]+)(?:&org=([a-z0-9_.-]+))?/.exec(window.location.hash || '');
       await this.refresh();
-      if (m) await this.open(m[1]);
+      if (m) {
+        const hit = this.data.tasks.find((t) => t.id === m[1] && (!m[2] || t.org === m[2]));
+        if (hit) await this.open(hit.id, false, hit.org);
+      }
       const events = window.dashboardEvents;
       if (events && events.onSettingChanged) {
         this._unsubscribe = ['scheduler.task', 'scheduler.enable', 'scheduler.run']
@@ -77,7 +81,7 @@ function schedulerPage() {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         this.data = await res.json();
         this.error = '';
-        if (keepOpen && this.openId) await this.open(this.openId, true);
+        if (keepOpen && this.openId) await this.open(this.openId, true, this.openOrg);
       } catch (err) {
         this.error = `Could not load the scheduler: ${err.message || err}`;
       } finally {
@@ -152,13 +156,15 @@ function schedulerPage() {
     shortSha(s) { return (s || '').slice(0, 12); },
 
     // ── detail ──
-    async open(id, quiet) {
-      if (!quiet && this.openId === id) { this.close(); return; }
+    // A task is named by its org and id: the same id may exist in two orgs.
+    async open(id, quiet, org) {
+      if (!quiet && this.openId === id && this.openOrg === org) { this.close(); return; }
       this.openId = id;
+      this.openOrg = org || '';
       if (!quiet) { this.message = ''; this.detail = null; }
-      history.replaceState(null, '', `${window.location.pathname}#task=${id}`);
+      history.replaceState(null, '', `${window.location.pathname}#task=${id}&org=${this.openOrg}`);
       try {
-        const res = await fetch(`/api/scheduler/tasks/${id}`);
+        const res = await fetch(`/api/scheduler/tasks/${id}?org=${encodeURIComponent(this.openOrg)}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         this.detail = await res.json();
         if (!this.hostChoice) {
@@ -171,6 +177,7 @@ function schedulerPage() {
     },
     close() {
       this.openId = '';
+      this.openOrg = '';
       this.detail = null;
       this.hostChoice = '';
       history.replaceState(null, '', window.location.pathname);
@@ -183,7 +190,7 @@ function schedulerPage() {
         ? { task_sha256: this.detail.task_sha256, host: this.hostChoice }
         : {};
       try {
-        const res = await fetch(`/api/scheduler/tasks/${this.detail.id}/${verb}`, {
+        const res = await fetch(`/api/scheduler/tasks/${this.detail.id}/${verb}?org=${encodeURIComponent(this.detail.org)}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         });
@@ -192,7 +199,7 @@ function schedulerPage() {
         this.message = verb === 'enable' ? 'Enabled. It runs on its schedule from now on.'
                                          : 'Disabled. Nothing more will start.';
         await this.refresh();
-        await this.open(this.detail.id, true);
+        await this.open(this.detail.id, true, this.detail.org);
       } catch (err) {
         this.message = err.message || String(err);
       } finally {

@@ -86,7 +86,7 @@
         No tasks here yet. An agent adds one with <span class="sch-mono">graph scheduler put</span>.
       </p>
       <template x-for="t in tasks" :key="t.org + ':' + t.id">
-        <div class="sch-row" :data-testid="'sch-task-' + t.id" @click="open(t.id)">
+        <div class="sch-row" :data-testid="'sch-task-' + t.id" @click="open(t.id, false, t.org)">
           <div class="flex flex-wrap items-center gap-2">
             <span class="sch-title" x-text="t.title"></span>
             <span class="sch-kind" x-text="t.kind === 'pipeline' ? 'pipeline' : 'scheduled'"></span>
@@ -106,7 +106,7 @@
           </template>
 
           <!-- detail -->
-          <template x-if="openId === t.id && detail && detail.id === t.id">
+          <template x-if="openId === t.id && openOrg === t.org && detail && detail.id === t.id && detail.org === t.org">
             <div class="sch-detail" @click.stop :data-testid="'sch-detail-' + t.id">
                 <p class="text-sm" x-text="detail.summary"></p>
                 <p class="sch-meta">

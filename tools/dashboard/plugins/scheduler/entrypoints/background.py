@@ -27,6 +27,7 @@ from tools.dashboard.plugins.scheduler.targets import DashboardLauncher
 logger = logging.getLogger(__name__)
 
 SETTLE_S = 30.0
+IDENTITY_RETRY_S = 60.0
 MIN_SLEEP_S = 1.0
 
 
@@ -39,13 +40,17 @@ class FinishedRuns:
     status since the cursor (which starts at the task's start, so a
     restart never replays old runs as new)."""
 
+    # >= with the ids already seen at the cursor's second: completed_at has
+    # one-second resolution, so a run committed after a poll in the same
+    # second as the cursor would otherwise never be seen.
     TERMINAL_SQL = ("SELECT id, status, kind, librarian_type, agentic_source_id, bead_id, "
                     "completed_at FROM dispatch_runs WHERE completed_at IS NOT NULL "
-                    "AND completed_at > ? AND status NOT IN "
+                    "AND completed_at >= ? AND status NOT IN "
                     "('QUEUED','PREPARING','RUNNING','CANCELLING') ORDER BY completed_at")
 
     def __init__(self) -> None:
         self.cursor = _now().strftime("%Y-%m-%d %H:%M:%S")
+        self._at_cursor: set[str] = set()
 
     def poll(self) -> list[tuple[str | None, dict]]:
         from agents import dispatch_db
@@ -62,7 +67,12 @@ class FinishedRuns:
             conn.close()
         out = []
         for row in rows:
-            self.cursor = max(self.cursor, str(row["completed_at"]))
+            at, ident = str(row["completed_at"]), str(row["id"])
+            if at == self.cursor and ident in self._at_cursor:
+                continue
+            if at > self.cursor:
+                self.cursor, self._at_cursor = at, set()
+            self._at_cursor.add(ident)
             out.append(describe_finished(row))
         return out
 
@@ -72,20 +82,44 @@ def describe_finished(row: dict) -> tuple[str | None, dict]:
     agent action's member key, ``librarian:<type>``, or ``bead``."""
     org = None
     action = "bead"
+    by_scheduler = False
     if row.get("kind") == "agentic" and row.get("agentic_source_id"):
-        try:
-            from tools.dashboard.server import _resolve_agentic_identity
-            ident = _resolve_agentic_identity(row["agentic_source_id"]) or {}
-        except Exception:
-            ident = {}
+        ident = _agentic_identity(row["agentic_source_id"])
         action = str(ident.get("member_key") or "agentic")
         org = ident.get("target_org") or ident.get("org")
+        by_scheduler = _is_scheduler(ident)
     elif row.get("librarian_type"):
         action = f"librarian:{row['librarian_type']}"
     if org is None and row.get("bead_id"):
         org = _bead_org(str(row["bead_id"]))
     return org, {"run_id": str(row["id"]), "status": str(row.get("status") or ""),
-                 "action": action, "org": org or "", "bead_id": str(row.get("bead_id") or "")}
+                 "action": action, "org": org or "", "bead_id": str(row.get("bead_id") or ""),
+                 "by_scheduler": by_scheduler}
+
+
+def _agentic_identity(source_id: str) -> dict:
+    try:
+        from tools.dashboard.server import _resolve_agentic_identity
+        return _resolve_agentic_identity(source_id) or {}
+    except Exception:
+        return {}
+
+
+def _is_scheduler(ident: dict) -> bool:
+    from tools.dashboard.plugins.scheduler.targets import SCHEDULER_ORIGIN
+    return str(ident.get("dispatched_by_session") or "").startswith(SCHEDULER_ORIGIN)
+
+
+def session_by_scheduler(session: str) -> bool:
+    """Whether *session* is an agent run the scheduler dispatched (its
+    container name is its dispatch run id)."""
+    try:
+        from agents import dispatch_db
+        row = dispatch_db.get_run(session) or {}
+    except Exception:
+        return False
+    source = row.get("agentic_source_id")
+    return bool(source) and _is_scheduler(_agentic_identity(source))
 
 
 def _bead_org(bead_id: str) -> str | None:
@@ -100,15 +134,28 @@ def _bead_org(bead_id: str) -> str | None:
     return None
 
 
+def _epoch() -> int:
+    try:
+        from tools.dashboard.event_bus import current_server_epoch
+        return current_server_epoch()
+    except Exception:
+        return 0
+
+
 def event_from_bus(topic: str, data, sequence) -> tuple[str, str | None, dict] | None:
-    """``(event, org, fields)`` for a bus message a pipeline can start on."""
-    if not isinstance(data, dict):
+    """``(event, org, fields)`` for a bus message a pipeline can start on.
+    Sequence 0 is the bus replaying its cached state to a new subscriber,
+    not a live event: it starts nothing."""
+    if not isinstance(data, dict) or not sequence:
         return None
     if topic == "session:ended":
         project = str(data.get("project") or "").strip("[]")
+        session = str(data.get("tmux_session") or "")
         return "session_ended", data.get("org"), {
-            "session": str(data.get("tmux_session") or ""), "project": project,
-            "session_type": str(data.get("session_type") or "")}
+            "session": session, "project": project,
+            "session_type": str(data.get("session_type") or ""),
+            "by_scheduler": data.get("session_type") == "agentic"
+            and session_by_scheduler(session)}
     if topic == "setting.changed":
         set_id = str(data.get("set_id") or "")
         if set_id.startswith("scheduler."):
@@ -116,7 +163,8 @@ def event_from_bus(topic: str, data, sequence) -> tuple[str, str | None, dict] |
         return "setting_changed", data.get("org"), {
             "set_id": set_id, "key": str(data.get("key") or ""),
             "operation": str(data.get("operation") or ""),
-            "change_id": f"{set_id}:{data.get('key')}:{data.get('operation')}:{sequence}"}
+            "change_id": f"{set_id}:{data.get('key')}:{data.get('operation')}:"
+                         f"{_epoch()}:{sequence}"}
     return None
 
 
@@ -124,9 +172,11 @@ async def run_scheduler() -> None:
     from tools.dashboard.event_bus import event_bus
 
     machine = await asyncio.to_thread(machines.local_pub)
-    if not machine:
-        logger.warning("scheduler: this machine has no fleet identity; nothing fires here")
-        await asyncio.Event().wait()
+    while not machine:
+        logger.warning("scheduler: this machine has no fleet identity yet; nothing fires "
+                       "here (checking again in %ds)", int(IDENTITY_RETRY_S))
+        await asyncio.sleep(IDENTITY_RETRY_S)
+        machine = await asyncio.to_thread(machines.local_pub)
     engine = Engine(SettingsStore(), DashboardLauncher(asyncio.get_running_loop()),
                     machine=machine)
     finished = FinishedRuns()
@@ -140,7 +190,11 @@ async def run_scheduler() -> None:
                     and str(data.get("set_id") or "").startswith("scheduler."):
                 wake.set()
                 continue
-            found = event_from_bus(topic, data, sequence)
+            if topic not in ("session:ended", "setting.changed"):
+                continue
+            # Off the event loop: recognising the scheduler's own sessions
+            # reads the dispatch database.
+            found = await asyncio.to_thread(event_from_bus, topic, data, sequence)
             if found is None:
                 continue
             event, org, fields = found

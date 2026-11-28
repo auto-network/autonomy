@@ -21,8 +21,9 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Protocol
 
 from tools.dashboard.plugins.scheduler import model
@@ -30,6 +31,9 @@ from tools.dashboard.plugins.scheduler import model
 logger = logging.getLogger(__name__)
 
 SEEN_EVENTS_KEPT = 200
+#: A run with no started target yet is left alone this long (its start
+#: may still be in flight on another thread).
+STARTING_GRACE = timedelta(minutes=10)
 
 
 def iso(at: datetime) -> str:
@@ -50,6 +54,11 @@ class Store(Protocol):
     def orgs(self) -> list[str]: ...
     def tasks(self, org: str) -> dict[str, dict]: ...
     def enables(self, org: str) -> dict[str, dict]: ...
+    def trusted_enables(self, org: str) -> dict[str, dict]:
+        """Only the enable rows THIS dashboard's operator wrote: a row is
+        org-homed and replicates from every member, so a row another
+        member wrote naming this machine must never run here."""
+        ...
     def fire_state(self, org: str, task: str) -> dict: ...
     def put_fire_state(self, org: str, task: str, payload: dict) -> None: ...
     def runs(self, org: str, task: str) -> dict[str, dict]: ...
@@ -96,13 +105,16 @@ class Engine:
         self.store = store
         self.launcher = launcher
         self.machine = machine
+        # One act at a time: events, slots and settling run on different
+        # worker threads, and a run row is read-modified-written.
+        self._lock = threading.RLock()
 
     # ── what is mine ───────────────────────────────────────────────────
 
     def _mine(self, org: str) -> list[tuple[str, dict]]:
         """``[(task id, enable row)]`` enabled on this host in *org*."""
         out = []
-        for task, row in sorted(self.store.enables(org).items()):
+        for task, row in sorted(self.store.trusted_enables(org).items()):
             if row.get("enabled") and row.get("host") == self.machine and row.get("pinned"):
                 out.append((task, row))
         return out
@@ -112,6 +124,10 @@ class Engine:
     def tick(self, now: datetime) -> list[str]:
         """Fire every due slot of this host's scheduled tasks. Returns the
         run keys written (fired or missed)."""
+        with self._lock:
+            return self._tick(now)
+
+    def _tick(self, now: datetime) -> list[str]:
         written: list[str] = []
         for org in self.store.orgs():
             for task, row in self._mine(org):
@@ -128,7 +144,7 @@ class Engine:
     def _tick_task(self, org: str, task: str, row: dict, trigger: dict,
                    now: datetime) -> list[str]:
         state = dict(self.store.fire_state(org, task) or {})
-        enabled_at = parse_iso(row.get("enabled_at")) or now
+        enabled_at = parse_iso(row.get("fire_after") or row.get("enabled_at")) or now
         slot, missed = model.due(trigger, now, last_slot=state.get("last_slot") or None,
                                  enabled_at=enabled_at)
         if slot is None and not missed:
@@ -159,9 +175,19 @@ class Engine:
         its own organization's events."""
         if not org or event not in model.EVENTS:
             return []
+        if fields.get("by_scheduler"):
+            # A run or session the scheduler itself started never starts a
+            # pipeline: "review every finished run" must not review its own
+            # reviews forever.
+            return []
         ident = model.event_id(event, fields)
         if ident is None:
             return []
+        with self._lock:
+            return self._on_event(event, fields, org, ident, now)
+
+    def _on_event(self, event: str, fields: dict, org: str, ident: str,
+                  now: datetime) -> list[str]:
         written = []
         for task, row in self._mine(org):
             trigger = row["pinned"].get("trigger") or {}
@@ -205,7 +231,6 @@ class Engine:
         """A run key not yet used (two runs in one second get +1s)."""
         existing = self.store.runs(org, task)
         at = now
-        from datetime import timedelta
         while model.run_key(task, at) in existing:
             at = at + timedelta(seconds=1)
         return model.run_key(task, at)
@@ -225,7 +250,7 @@ class Engine:
         key = self._record(org, task, row, now, run_id=run_id, trigger=trigger,
                            status="running", reason="started")
         context = {"custom_input": _render_input(pinned, task, run_id, trigger, event),
-                   "run_key": key}
+                   "run_key": key, "action_pin": row.get("action_pin") or {}}
         try:
             started = self.launcher.start(org, task, pinned, run_id, context)
         except Exception as exc:
@@ -251,13 +276,24 @@ class Engine:
 
     def settle(self, now: datetime) -> list[str]:
         """Close every running run this host started whose target ended."""
+        with self._lock:
+            return self._settle(now)
+
+    def _settle(self, now: datetime) -> list[str]:
         closed = []
         for org in self.store.orgs():
             for key, run in sorted(self.store.running(org).items()):
                 if run.get("host") != self.machine or run.get("status") != "running":
                     continue
+                if not run.get("dispatch_run_id") and not run.get("job_run"):
+                    started = parse_iso(((run.get("log") or [{}])[0]).get("at"))
+                    if started is not None and now - started < STARTING_GRACE:
+                        continue          # still being started
+                    outcome = ("failed", "its target never started")
+                else:
+                    outcome = None
                 try:
-                    outcome = self.launcher.outcome(org, run)
+                    outcome = outcome or self.launcher.outcome(org, run)
                 except Exception:
                     logger.exception("scheduler: outcome of %s/%s failed", org, key)
                     continue

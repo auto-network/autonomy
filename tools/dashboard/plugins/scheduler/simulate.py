@@ -79,6 +79,8 @@ def run() -> dict:
                                               lambda: [dict(m) for m in h.FLEET]))
         stack.enter_context(mock.patch.object(machines, "local_pub", lambda: h.HOME))
         stack.enter_context(mock.patch.object(api, "identity", h._identity))
+        stack.enter_context(mock.patch.object(api, "action_pin",
+                                              lambda org, key: dict(h.ACTION_PIN, label=key)))
         stack.enter_context(mock.patch.object(builtins, "read_crontab",
                                               lambda: (HOME_CRONTAB, "as the coordinator reported "
                                                        "Home's crontab (simulated)")))

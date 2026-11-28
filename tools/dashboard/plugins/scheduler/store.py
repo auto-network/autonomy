@@ -69,6 +69,25 @@ class SettingsStore:
     def enable(self, org: str, task: str) -> dict | None:
         return self._members(ENABLE_SET_ID, org, key_equals=task).get(task)
 
+    def trusted_enables(self, org: str) -> dict[str, dict]:
+        """The enable rows whose signature verifies to THIS dashboard's
+        operator (as jobs.py trusts its run rows): the only ones the engine
+        may act on. A row another member wrote is never run here."""
+        from tools.dashboard import jobs
+        try:
+            genesis, rows = jobs._read_rows(
+                org, ENABLE_SET_ID, "supersedes IS NULL AND excludes IS NULL", ())
+        except Exception:
+            logger.warning("scheduler: enable rows of %s unverifiable; none run",
+                           org, exc_info=True)
+            return {}
+        operator = jobs.operator_persona(genesis)
+        out: dict[str, dict] = {}
+        for row, persona, _by_persona in rows:      # oldest first: newest wins
+            if operator is not None and persona == operator:
+                out[row["key"]] = jobs._payload(row)
+        return out
+
     def fire_state(self, org: str, task: str) -> dict:
         key = f"{org}:{task}"
         return self._members(FIRE_STATE_SET_ID, MACHINE, key_equals=key).get(key) or {}
@@ -161,6 +180,16 @@ class MemoryStore:
 
     def enable(self, org, task):
         return _copy(self._bucket(ENABLE_SET_ID, org).get(task))
+
+    #: Keys of enable rows "another member" wrote (tests): not trusted.
+    foreign: set = set()
+
+    def trusted_enables(self, org):
+        return {k: v for k, v in self.enables(org).items() if (org, k) not in self.foreign}
+
+    def put_foreign_enable(self, org, task, payload):
+        self.foreign = set(self.foreign) | {(org, task)}
+        self._put(ENABLE_SET_ID, org, task, payload)
 
     def fire_state(self, org, task):
         return _copy(self._bucket(FIRE_STATE_SET_ID, MACHINE).get(f"{org}:{task}") or {})

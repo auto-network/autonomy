@@ -47,6 +47,11 @@ def _api():
     return call
 
 
+def _q(args) -> str:
+    org = getattr(args, "org", None)
+    return f"?org={org}" if org else ""
+
+
 def _state(task: dict) -> str:
     if not task.get("enabled"):
         return "disabled"
@@ -75,7 +80,7 @@ def cmd_list(args) -> None:
 
 
 def cmd_show(args) -> None:
-    data = _api()("GET", f"/api/scheduler/tasks/{args.task}")
+    data = _api()("GET", f"/api/scheduler/tasks/{args.task}{_q(args)}")
     if args.json_output:
         print(json.dumps(data, indent=2))
         return
@@ -96,7 +101,7 @@ def cmd_show(args) -> None:
 
 def cmd_put(args) -> None:
     text = sys.stdin.read() if args.file == "-" else open(args.file).read()
-    out = _api()("PUT", f"/api/scheduler/tasks/{args.task}", json.loads(text))
+    out = _api()("PUT", f"/api/scheduler/tasks/{args.task}{_q(args)}", json.loads(text))
     print(f"saved {out['id']} in {out['org']} ({out['task_sha256'][:12]})")
     if out.get("pending_change"):
         print("  the enabled definition keeps running until the operator enables this one")
@@ -107,7 +112,7 @@ def cmd_put(args) -> None:
 
 
 def cmd_rm(args) -> None:
-    out = _api()("DELETE", f"/api/scheduler/tasks/{args.task}")
+    out = _api()("DELETE", f"/api/scheduler/tasks/{args.task}{_q(args)}")
     print(f"removed {out['id']} from {out['org']}")
 
 
@@ -117,12 +122,12 @@ def cmd_enable(args) -> None:
 
 
 def cmd_disable(args) -> None:
-    out = _api()("POST", f"/api/scheduler/tasks/{args.task}/disable", {})
+    out = _api()("POST", f"/api/scheduler/tasks/{args.task}/disable{_q(args)}", {})
     print(f"{out['id']}: {'already disabled' if out.get('already') else 'disabled'}")
 
 
 def cmd_runs(args) -> None:
-    data = _api()("GET", f"/api/scheduler/tasks/{args.task}/runs")
+    data = _api()("GET", f"/api/scheduler/tasks/{args.task}/runs{_q(args)}")
     for r in (data.get("runs") or [])[: args.limit]:
         print(f"{MARKS.get(r['status'], ' ')} {r['key']}  {r['status']:<9} {r['trigger']}"
               f"  {r.get('dispatch_run_id') or r.get('job_run') or ''}  {r.get('reason', '')}")
@@ -142,27 +147,33 @@ def register(sub) -> None:
 
     q = s.add_parser("show", help="One task: definition, enable history, runs")
     q.add_argument("task")
+    q.add_argument("--org", help="the task's organization, when its id exists in more than one")
     q.add_argument("--json", dest="json_output", action="store_true")
     q.set_defaults(func=cmd_show)
 
     q = s.add_parser("put", help="Create or update a task from a JSON file (- for stdin)")
     q.add_argument("task")
+    q.add_argument("--org", help="the task's organization, when its id exists in more than one")
     q.add_argument("file")
     q.set_defaults(func=cmd_put)
 
     q = s.add_parser("rm", help="Delete a disabled task")
     q.add_argument("task")
+    q.add_argument("--org", help="the task's organization, when its id exists in more than one")
     q.set_defaults(func=cmd_rm)
 
     q = s.add_parser("enable", help="Print where the operator enables a task")
     q.add_argument("task")
+    q.add_argument("--org", help="the task's organization, when its id exists in more than one")
     q.set_defaults(func=cmd_enable)
 
     q = s.add_parser("disable", help="Disable a task (anyone may)")
     q.add_argument("task")
+    q.add_argument("--org", help="the task's organization, when its id exists in more than one")
     q.set_defaults(func=cmd_disable)
 
     q = s.add_parser("runs", help="A task's runs, newest first (seven days kept)")
     q.add_argument("task")
+    q.add_argument("--org", help="the task's organization, when its id exists in more than one")
     q.add_argument("--limit", type=int, default=20)
     q.set_defaults(func=cmd_runs)

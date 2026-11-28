@@ -19,7 +19,7 @@ selected one, or the task's owning one; anything else sees nothing.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -35,6 +35,24 @@ from tools.dashboard.plugins.scheduler.store import SettingsStore
 from tools.graph.schemas.registry import SchemaValidationError
 
 RUNS_SHOWN = 50
+#: A task moved to another host starts there only after this, so the old
+#: host, which stops when the replicated row reaches it, never doubles a slot.
+MOVE_DELAY = timedelta(minutes=2)
+
+#: The agent-action fields that decide what runs; enabling pins them.
+ACTION_PIN_FIELDS = ("prompt_template", "model", "workspace", "input_prompt", "label",
+                     "set_revision", "universal")
+
+
+def action_pin(org: str, member_key: str) -> dict | None:
+    """The agent action *member_key* of *org* as it is now: what enabling
+    pins, so a later edit of the action changes nothing until re-enabled."""
+    from tools.dashboard import server
+    payload = server._resolve_agent_action_member(
+        set_id="dashboard.agent-actions", member_key=member_key, target_org=org)
+    if payload is None:
+        return None
+    return {k: payload[k] for k in ACTION_PIN_FIELDS if k in payload}
 
 _store = SettingsStore()
 
@@ -66,12 +84,27 @@ def read_scopes(request: Request) -> list[str]:
     return []
 
 
+class Ambiguous(Exception):
+    """A bare task id held by more than one of the caller's orgs."""
+
+
 def owning_org(request: Request, task: str) -> str | None:
-    """The org holding *task* among the caller's scopes (404 otherwise)."""
-    for org in read_scopes(request):
-        if store().task(org, task) is not None or store().enable(org, task) is not None:
-            return org
-    return None
+    """The org holding *task* among the caller's scopes (None: 404).
+
+    ``?org=`` narrows the search to one of the caller's own scopes (it
+    selects, it never grants: an org outside them finds nothing). A bare id
+    held by two of the caller's orgs raises :class:`Ambiguous` rather than
+    picking one, so the operator never acts on another org's same-named
+    task."""
+    scopes = read_scopes(request)
+    wanted = request.query_params.get("org")
+    if wanted:
+        scopes = [o for o in scopes if o == wanted]
+    found = [org for org in scopes
+             if store().task(org, task) is not None or store().enable(org, task) is not None]
+    if len(found) > 1:
+        raise Ambiguous(f"{task} exists in {', '.join(found)}; name one with ?org=")
+    return found[0] if found else None
 
 
 def write_org(request: Request, task: str) -> str | None:
@@ -307,13 +340,22 @@ async def enable_task(request: Request) -> JSONResponse:
         if host not in fleet:
             return _error("the host must be one of your own machines", 400)
         who = identity(request, org)
-        now = _iso(_now())
+        at = _now()
+        now = _iso(at)
         row = store().enable(org, task) or {}
+        moved = bool(row.get("enabled") and row.get("host") and row["host"] != host)
         history = list(row.get("history") or [])
         history.append({"act": "enabled", "by": who, "at": now, "task_sha256": sha, "host": host})
-        store().put_enable(org, task, {
+        enable_row = {
             "enabled": True, "host": host, "task_sha256": sha,
-            "pinned": model.definition(payload), "enabled_at": now, "history": history})
+            "pinned": model.definition(payload), "enabled_at": now,
+            "fire_after": _iso(at + MOVE_DELAY) if moved else now, "history": history}
+        if (payload.get("target") or {}).get("type") == "agent_action":
+            pin = action_pin(org, payload["target"]["action"])
+            if pin is None:
+                return _error(f"no agent action {payload['target']['action']!r} in {org}", 409)
+            enable_row["action_pin"] = pin
+        store().put_enable(org, task, enable_row)
         return JSONResponse({"ok": True, "org": org, "id": task, "host": host,
                              "task_sha256": sha})
 
@@ -358,6 +400,20 @@ async def get_builtins(request: Request) -> JSONResponse:
     principal = principal_from_request(request)
     return JSONResponse(await asyncio.to_thread(_inventory, principal))
 
+
+def _ambiguity_is_409(handler):
+    async def wrapped(request: Request) -> JSONResponse:
+        try:
+            return await handler(request)
+        except Ambiguous as exc:
+            return _error(str(exc), 409)
+    wrapped.__name__ = handler.__name__
+    return wrapped
+
+
+get_task, put_task, delete_task, enable_task, disable_task, get_runs = (
+    _ambiguity_is_409(h) for h in (get_task, put_task, delete_task, enable_task,
+                                    disable_task, get_runs))
 
 routes = [
     Route("/api/scheduler/overview", get_overview, methods=["GET"]),

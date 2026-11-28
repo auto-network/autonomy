@@ -95,7 +95,14 @@ def wire_api(monkeypatch, store, *, problems=None):
     monkeypatch.setattr(machines, "local_pub", lambda: HOME)
     monkeypatch.setattr(api, "problems", problems or (lambda org, payload: []))
     monkeypatch.setattr(api, "identity", _identity)
+    monkeypatch.setattr(api, "action_pin", lambda org, key: dict(ACTION_PIN, label=key))
     return api
+
+
+#: What enabling pins for an agent action in the tests: the action's
+#: prompt and model as they were at that moment.
+ACTION_PIN = {"prompt_template": "Review this run: {custom_input}", "model": "claude-opus-5-5",
+              "workspace": "autonomy-developer"}
 
 
 def _identity(request, org):

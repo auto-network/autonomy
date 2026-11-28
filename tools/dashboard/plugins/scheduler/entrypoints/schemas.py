@@ -135,6 +135,16 @@ class SchedulerEnableV1(SettingSchema):
     pinned: dict = field(default_factory=dict,
                          description="The definition that runs, as enabled")
     enabled_at: str = field(default="", description="When it was last enabled (ISO)")
+    fire_after: str = field(
+        default="",
+        description="No slot at or before this time fires (ISO): enabled_at, plus two "
+                    "minutes when the task moved host, so the old host stops before "
+                    "the new one starts (a missed slot over a duplicate run)")
+    action_pin: dict = field(
+        default_factory=dict,
+        description="agent_action targets: the agent action as it was when enabled "
+                    "(prompt_template, model, workspace, ...). The scheduler runs this "
+                    "copy, so editing the action does not change what an enabled task runs")
     history: list = field(default_factory=list, element=_HISTORY_ELEMENT,
                           description="Every enable and disable, oldest first")
 

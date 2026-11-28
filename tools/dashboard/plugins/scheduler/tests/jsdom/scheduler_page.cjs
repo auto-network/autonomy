@@ -30,7 +30,7 @@ window.fetch = (url, opts) => {
   const p = String(url).split("?")[0];
   let body = null;
   if (opts && opts.method === "POST") {
-    posts.push({ url: p, body: JSON.parse(opts.body || "{}") });
+    posts.push({ url: p, full: String(url), body: JSON.parse(opts.body || "{}") });
     body = { ok: true };
   } else if (p === "/api/scheduler/overview") {
     body = sim.overview;
@@ -95,7 +95,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     // US6: open the release manager: pending banner, history, runs.
     q("sch-task-release-manager-weekly").click();
     await wait(150);
-    check("url names the task", window.location.hash === "#task=release-manager-weekly");
+    check("url names the task and its org",
+      window.location.hash === "#task=release-manager-weekly&org=autonomy");
     const det = q("sch-detail-release-manager-weekly");
     check("detail open", !!det);
     check("pending banner", q("sch-pending") && q("sch-pending").style.display !== "none");
@@ -122,6 +123,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     check("enable posted the shown definition's hash",
       sent && sent.body.task_sha256 === sim.details["release-manager-weekly"].task_sha256);
     check("enable posted a host", sent && /^[0-9a-f]{64}$/.test(sent.body.host));
+    check("enable named the task's org", sent && sent.full.includes("?org=autonomy"));
 
     // US5: the pipeline's runs show the account the ranking chose.
     q("sch-task-experience-review").click();

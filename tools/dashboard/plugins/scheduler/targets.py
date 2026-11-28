@@ -21,7 +21,10 @@ from tools.dashboard.plugins.scheduler.engine import Started
 
 logger = logging.getLogger(__name__)
 
-DISPATCH_TIMEOUT_S = 60
+DISPATCH_TIMEOUT_S = 120
+#: ``dispatched_by_session`` of every dispatch the scheduler makes: how a
+#: finished run is recognised as the scheduler's own (no pipeline loops).
+SCHEDULER_ORIGIN = "scheduler:"
 #: dispatch_runs statuses that are still in flight.
 IN_FLIGHT = frozenset({"QUEUED", "PREPARING", "RUNNING", "CANCELLING"})
 
@@ -41,15 +44,26 @@ class DashboardLauncher:
     def _start_action(self, org: str, task: str, pinned: dict, context: dict) -> Started:
         from tools.dashboard import server
 
+        pin = context.get("action_pin")
+        if not pin:
+            return Started(ok=False, reason="the enabled definition carries no pinned agent "
+                                            "action; enable the task again")
         coro = server.dispatch_scheduled_agent_action(
             target_org=org,
             member_key=pinned["target"]["action"],
             custom_input=context["custom_input"],
-            dispatched_by_session="dashboard",
+            dispatched_by_session=f"{SCHEDULER_ORIGIN}{task}",
             account=pinned.get("account") or "pool",
+            action=pin,
         )
-        status, body = asyncio.run_coroutine_threadsafe(coro, self._loop).result(
-            timeout=DISPATCH_TIMEOUT_S)
+        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        try:
+            status, body = future.result(timeout=DISPATCH_TIMEOUT_S)
+        except TimeoutError:
+            # Cancelled, so no dispatch can appear later unlinked from this run.
+            future.cancel()
+            return Started(ok=False, reason=f"the dispatch did not answer in "
+                                            f"{DISPATCH_TIMEOUT_S}s and was cancelled")
         account = body.get("account") if isinstance(body.get("account"), dict) else {}
         if status != 202:
             return Started(ok=False, reason=str(body.get("error") or f"HTTP {status}"),

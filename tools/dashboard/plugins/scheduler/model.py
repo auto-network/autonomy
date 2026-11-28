@@ -117,9 +117,13 @@ def validate_trigger(trigger) -> None:
         if not isinstance(at, list) or not at or not all(
                 isinstance(t, str) and AT_RE.match(t) for t in at):
             raise TaskInvalid("schedule.at must be a non-empty list of \"HH:MM\" times")
+        if len(set(at)) != len(at):
+            raise TaskInvalid("schedule.at lists a time twice")
         days = trigger.get("days", [])
         if not isinstance(days, list) or not all(d in DAYS for d in days):
             raise TaskInvalid(f"schedule.days must be a list of {list(DAYS)} (empty: every day)")
+        if len(set(days)) != len(days):
+            raise TaskInvalid("schedule.days lists a day twice")
         if not isinstance(trigger.get("tz"), str):
             raise TaskInvalid("schedule.tz is required with days/at (an IANA zone)")
         _tz(trigger["tz"])
