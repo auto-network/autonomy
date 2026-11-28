@@ -552,9 +552,49 @@ def identity_write_context() -> _IdentityWriteContext:
     return _IdentityWriteContext()
 
 
+#: Plugin-declared sets only their owner's routes and engine may write
+#: (plan of record graph://8ecaf8ed-131 §2, P-9: the identity guard,
+#: generalised). Registered at import by the owning plugin.
+_ROUTE_OWNED_SET_IDS: set[str] = set()
+_route_owned_write_allowed: _contextvars.ContextVar[frozenset] = _contextvars.ContextVar(
+    "_route_owned_write_allowed", default=frozenset())
+
+
+def register_route_owned_set(set_id: str) -> None:
+    """Declare *set_id* route-owned: a generic Settings mutation of it
+    (``graph set add``, the generic settings API) is refused; only code
+    inside :func:`route_owned_write` for that set may write it."""
+    _ROUTE_OWNED_SET_IDS.add(str(set_id))
+
+
+class _RouteOwnedWriteContext:
+    def __init__(self, set_ids: frozenset):
+        self._set_ids = set_ids
+
+    def __enter__(self):
+        self._token = _route_owned_write_allowed.set(
+            _route_owned_write_allowed.get() | self._set_ids)
+        return self
+
+    def __exit__(self, *exc):
+        _route_owned_write_allowed.reset(self._token)
+        return False
+
+
+def route_owned_write(*set_ids: str) -> _RouteOwnedWriteContext:
+    """Grant the current context permission to write the named
+    route-owned sets. Only their owning plugin uses it."""
+    return _RouteOwnedWriteContext(frozenset(set_ids))
+
+
 def _guard_protected_set(set_id: str | None) -> None:
     """Refuse a mutation of a protected identity set unless the caller
-    carries the identity-route capability."""
+    carries the identity-route capability, and of a route-owned set
+    unless the caller is its owner's write path."""
+    if set_id in _ROUTE_OWNED_SET_IDS and set_id not in _route_owned_write_allowed.get():
+        raise ProtectedSettingError(
+            f"{set_id!r} is written only by its plugin's own routes, not the "
+            "generic settings API")
     if set_id in PROTECTED_IDENTITY_SET_IDS and not _identity_write_allowed.get():
         raise ProtectedSettingError(
             f"{set_id!r} is a protected dashboard-identity set; it can only "

@@ -1,0 +1,229 @@
+<div x-data="schedulerPage()"
+     data-testid="scheduler-root"
+     class="sch-page max-w-4xl mx-auto px-3 md:px-6 pb-12">
+
+<template x-teleport="#app-topbar-slot">
+  <div class="text-sm font-semibold text-slate-200">Scheduler</div>
+</template>
+
+<style>
+  .sch-page { color: rgb(226 232 240); }
+  .sch-page .sch-card { background: rgb(15 23 42 / 0.6); border: 1px solid rgb(51 65 85);
+    border-radius: 14px; padding: 12px 14px; }
+  .sch-page .sch-ok { color: rgb(74 222 128); }
+  .sch-page .sch-warn { color: rgb(250 204 21); }
+  .sch-page .sch-bad { color: rgb(248 113 113); }
+  .sch-page .sch-run { color: rgb(96 165 250); }
+  .sch-page .sch-off, .sch-page .sch-muted { color: rgb(148 163 184); }
+  .sch-page .sch-mono { font-family: ui-monospace, monospace; font-size: 12px; }
+  .sch-page h2 { font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase;
+    color: rgb(148 163 184); margin: 22px 0 2px; }
+  .sch-page .sch-sub { font-size: 12px; color: rgb(100 116 139); margin: 0 0 8px; }
+  .sch-page .sch-chip { padding: 3px 11px; border-radius: 999px; font-size: 12px;
+    border: 1px solid rgb(51 65 85); color: rgb(203 213 225); background: transparent; cursor: pointer; }
+  .sch-page .sch-chip[aria-pressed="true"] { border-color: rgb(129 140 248); color: rgb(199 210 254);
+    background: rgb(49 46 129 / 0.45); }
+  .sch-page .sch-row { display: block; width: 100%; text-align: left; cursor: pointer;
+    border-bottom: 1px solid rgb(30 41 59); padding: 10px 2px; }
+  .sch-page .sch-row:last-child { border-bottom: none; }
+  .sch-page .sch-row:hover .sch-title { color: rgb(199 210 254); }
+  .sch-page .sch-title { font-weight: 600; font-size: 14px; }
+  .sch-page .sch-kind { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em;
+    padding: 1px 7px; border-radius: 6px; border: 1px solid rgb(71 85 105); color: rgb(148 163 184); }
+  .sch-page .sch-line { font-size: 12.5px; color: rgb(203 213 225); margin-top: 2px; }
+  .sch-page .sch-meta { font-size: 12px; color: rgb(148 163 184); margin-top: 2px; }
+  .sch-page table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .sch-page td, .sch-page th { padding: 5px 6px; text-align: left; vertical-align: top;
+    border-bottom: 1px solid rgb(30 41 59); }
+  .sch-page th { color: rgb(148 163 184); font-weight: 500; font-size: 11px;
+    text-transform: uppercase; letter-spacing: 0.06em; }
+  .sch-page tr:last-child td { border-bottom: none; }
+  .sch-page .sch-btn { padding: 4px 14px; border-radius: 8px; font-size: 13px;
+    border: 1px solid rgb(99 102 241); color: rgb(165 180 252); background: rgb(49 46 129 / 0.3); cursor: pointer; }
+  .sch-page .sch-btn:disabled { border-color: rgb(51 65 85); color: rgb(100 116 139); cursor: default; background: transparent; }
+  .sch-page .sch-btn-quiet { border-color: rgb(71 85 105); color: rgb(203 213 225); background: transparent; }
+  .sch-page pre { white-space: pre-wrap; word-break: break-word; background: rgb(2 6 23 / 0.6);
+    border: 1px solid rgb(30 41 59); border-radius: 8px; padding: 8px; max-height: 320px; overflow: auto; }
+  .sch-page .sch-count { margin-left: 4px; opacity: 0.75; }
+  .sch-page select { background: rgb(15 23 42); border: 1px solid rgb(51 65 85); border-radius: 8px;
+    color: rgb(226 232 240); font-size: 12px; padding: 3px 6px; }
+  .sch-page .sch-detail { border-top: 1px dashed rgb(51 65 85); margin-top: 8px; padding-top: 8px; cursor: default; }
+  @media (max-width: 640px) { .sch-page .sch-hide-sm { display: none; } }
+</style>
+
+<div x-show="loading" class="sch-muted text-sm mt-6">Loading…</div>
+<div x-show="error" class="sch-card sch-bad text-sm mt-4" x-text="error"></div>
+
+<div x-show="!loading && !error" x-cloak>
+  <p class="sch-sub mt-4" data-testid="sch-intro">
+    A <strong>scheduled task</strong> runs on a recurring schedule; a <strong>pipeline</strong>
+    runs when an event happens. Each runs once, on the host it is enabled on. Agents may
+    write them; only you enable them.
+  </p>
+
+  <div class="flex flex-wrap gap-2 items-center mt-2" data-testid="sch-filters">
+    <button class="sch-chip" :aria-pressed="view === 'all'" @click="setView('all')">All</button>
+    <button class="sch-chip" :aria-pressed="view === 'scheduled'" @click="setView('scheduled')"
+            data-testid="sch-filter-scheduled">Scheduled <span class="sch-count" x-text="count('scheduled')"></span></button>
+    <button class="sch-chip" :aria-pressed="view === 'pipeline'" @click="setView('pipeline')"
+            data-testid="sch-filter-pipeline">Pipelines <span class="sch-count" x-text="count('pipeline')"></span></button>
+    <button class="sch-chip" :aria-pressed="view === 'elsewhere'" @click="setView('elsewhere')"
+            data-testid="sch-filter-elsewhere">Running elsewhere <span class="sch-count" x-text="count('elsewhere')"></span></button>
+    <select x-model="category" data-testid="sch-category" aria-label="Category">
+      <option value="">Every category</option>
+      <template x-for="c in categories" :key="c"><option :value="c" x-text="c"></option></template>
+    </select>
+  </div>
+
+  <!-- the scheduler's own tasks -->
+  <section x-show="showTasks" data-testid="sch-tasks">
+    <h2>Scheduler tasks</h2>
+    <p class="sch-sub">
+      <span x-text="data.tasks.length"></span> defined, <span x-text="count('enabled')"></span> enabled.
+    </p>
+    <div class="sch-card">
+      <p x-show="!tasks.length" class="sch-muted text-sm" data-testid="sch-empty">
+        No tasks here yet. An agent adds one with <span class="sch-mono">graph scheduler put</span>.
+      </p>
+      <template x-for="t in tasks" :key="t.org + ':' + t.id">
+        <div class="sch-row" :data-testid="'sch-task-' + t.id" @click="open(t.id)">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="sch-title" x-text="t.title"></span>
+            <span class="sch-kind" x-text="t.kind === 'pipeline' ? 'pipeline' : 'scheduled'"></span>
+            <span class="sch-kind" x-text="t.category"></span>
+            <span class="text-xs ml-auto" :class="state(t).cls" x-text="state(t).text"
+                  data-testid="sch-state"></span>
+          </div>
+          <div class="sch-line"><span x-text="t.when"></span> → <span x-text="t.what"></span></div>
+          <div class="sch-meta">
+            <span x-text="t.enabled ? 'on ' + t.host_label : 'not enabled'"></span>
+            <span x-show="next(t)"> · <span x-text="next(t)"></span></span>
+            · last: <span :class="lastRun(t).cls" x-text="lastRun(t).text"></span>
+            <span class="sch-hide-sm"> · <span x-text="t.org"></span></span>
+          </div>
+          <template x-for="p in t.problems" :key="p">
+            <div class="sch-meta sch-bad" x-text="'⚠ ' + p"></div>
+          </template>
+
+          <!-- detail -->
+          <template x-if="openId === t.id && detail && detail.id === t.id">
+            <div class="sch-detail" @click.stop :data-testid="'sch-detail-' + t.id">
+                <p class="text-sm" x-text="detail.summary"></p>
+                <p class="sch-meta">
+                  Written by <span x-text="who(detail.updated_by)"></span>
+                  <span x-show="detail.updated_at"> <span x-text="age(detail.updated_at)"></span></span>
+                  · definition <span class="sch-mono" x-text="shortSha(detail.task_sha256)"></span>
+                </p>
+
+                <div x-show="detail.pending_change" class="sch-card mt-2 sch-warn text-sm" data-testid="sch-pending">
+                  This task was changed after it was enabled. The enabled version
+                  (<span class="sch-mono" x-text="shortSha(detail.enabled_sha256)"></span>) keeps
+                  running until you enable the new one.
+                  <ul class="sch-meta mt-1" data-testid="sch-changes">
+                    <template x-for="c in changes(detail)" :key="c.field">
+                      <li><span class="sch-mono" x-text="c.field"></span>:
+                          <span x-text="c.from"></span> → <span x-text="c.to"></span></li>
+                    </template>
+                  </ul>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2 mt-3" data-testid="sch-actions">
+                  <template x-if="data.can_enable">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <label class="sch-meta" for="sch-host">Run on</label>
+                      <select id="sch-host" x-model="hostChoice" data-testid="sch-host">
+                        <template x-for="m in data.machines" :key="m.pub">
+                          <option :value="m.pub" x-text="m.label + (m.local ? ' (this machine)' : '')"></option>
+                        </template>
+                      </select>
+                      <button class="sch-btn" data-testid="sch-enable" @click="act('enable')"
+                              :disabled="busy || (detail.enabled && !detail.pending_change && detail.host === hostChoice) || detail.deleted || detail.problems.length > 0"
+                              x-text="detail.pending_change ? 'Enable this version' : (detail.enabled ? 'Move' : 'Enable')"></button>
+                    </div>
+                  </template>
+                  <p x-show="!data.can_enable" class="sch-meta">Only the operator enables tasks, from their browser.</p>
+                  <button class="sch-btn sch-btn-quiet" data-testid="sch-disable" x-show="detail.enabled"
+                          :disabled="busy" @click="act('disable')">Disable</button>
+                </div>
+                <p x-show="message" class="sch-meta mt-1" data-testid="sch-message" x-text="message"></p>
+
+                <h2>Definition</h2>
+                <pre class="sch-mono" data-testid="sch-definition" x-text="json(detail.definition || detail.pinned)"></pre>
+
+                <h2>Enabled and disabled</h2>
+                <p x-show="!detail.history.length" class="sch-meta">Never enabled.</p>
+                <table x-show="detail.history.length" data-testid="sch-history">
+                  <thead><tr><th>When</th><th>What</th><th>Who</th><th class="sch-hide-sm">Definition</th></tr></thead>
+                  <tbody>
+                    <template x-for="(e, i) in detail.history.slice().reverse()" :key="i">
+                      <tr><td x-text="when(e.at)"></td>
+                          <td x-text="e.act + (e.act === 'enabled' && e.host ? ' on ' + hostLabel(e.host) : '')"></td>
+                          <td x-text="who(e.by)"></td>
+                          <td class="sch-mono sch-hide-sm" x-text="shortSha(e.task_sha256)"></td></tr>
+                    </template>
+                  </tbody>
+                </table>
+
+                <h2>Runs</h2>
+                <p class="sch-sub">The last seven days.</p>
+                <p x-show="!detail.runs.length" class="sch-meta">No runs yet.</p>
+                <table x-show="detail.runs.length" data-testid="sch-runs">
+                  <thead><tr><th>Started</th><th>Result</th><th class="sch-hide-sm">Because</th><th>Ran</th></tr></thead>
+                  <tbody>
+                    <template x-for="r in detail.runs" :key="r.key">
+                      <tr>
+                        <td x-text="when(r.log && r.log[0] && r.log[0].at)"></td>
+                        <td><span :class="{succeeded:'sch-ok', running:'sch-run', missed:'sch-warn'}[r.status] || 'sch-bad'"
+                                  x-text="r.status"></span>
+                            <div class="sch-meta" x-show="r.reason && r.status !== 'running'" x-text="r.reason"></div></td>
+                        <td class="sch-mono sch-hide-sm" x-text="r.trigger"></td>
+                        <td class="sch-mono">
+                          <div x-text="r.dispatch_run_id || r.job_run || '—'"></div>
+                          <div class="sch-meta" x-show="r.account && r.account.account_id"
+                               x-text="'account ' + (r.account && r.account.account_id) + ' (' + (r.account && r.account.method) + ')'"></div>
+                        </td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+            </div>
+          </template>
+        </div>
+      </template>
+    </div>
+  </section>
+
+  <!-- recurring work outside the scheduler -->
+  <section x-show="builtins.length" data-testid="sch-builtins">
+    <h2>Already running elsewhere</h2>
+    <p class="sch-sub">
+      Read-only. Each moves into the scheduler in its own change.
+      Host crontab: <span x-text="data.crontab"></span>.
+    </p>
+    <div class="sch-card">
+      <table>
+        <thead><tr><th>What</th><th>When</th><th class="sch-hide-sm">Where it runs</th></tr></thead>
+        <tbody>
+          <template x-for="b in builtins" :key="b.id">
+            <tr :data-testid="'sch-builtin-' + b.id">
+              <td>
+                <div class="font-medium" x-text="b.title"></div>
+                <div class="sch-meta" x-text="b.what"></div>
+                <div class="sch-meta sch-mono" x-text="b.defined_at"></div>
+              </td>
+              <td>
+                <div x-text="b.when"></div>
+                <div class="sch-meta sch-ok" x-show="b.installed" x-text="'installed: ' + (b.installed && b.installed.cron)"></div>
+                <div class="sch-meta sch-warn" x-show="b.installed === null">not in this machine's crontab</div>
+                <div class="sch-meta" x-show="b.moves_by" x-text="'moves here: ' + b.moves_by"></div>
+              </td>
+              <td class="sch-hide-sm"><span x-text="b.runs_on"></span>
+                <div class="sch-meta"><span class="sch-kind" x-text="b.category"></span></div></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+</div>

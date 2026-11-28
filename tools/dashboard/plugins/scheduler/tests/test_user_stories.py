@@ -1,0 +1,439 @@
+"""The six user stories, each proven end to end through the real routes,
+the real engine and a validating in-memory store, on a fake clock.
+
+The stories and the operator's words they come from are in the skill
+(SKILL.md, "User stories") and the decision note.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from tools.dashboard.plugins.scheduler import builtins
+from tools.dashboard.plugins.scheduler.engine import Engine
+from tools.dashboard.plugins.scheduler.store import MemoryStore
+from tools.dashboard.plugins.scheduler.tests import helpers as h
+
+UTC = timezone.utc
+ORG = "autonomy"
+# Monday 2026-11-30, 16:00 UTC: the release planner's declared default slot
+# (graph://e16796cf-d15).
+MONDAY_SLOT = datetime(2026, 11, 30, 16, 0, tzinfo=UTC)
+
+
+@pytest.fixture()
+def store():
+    return MemoryStore(orgs=[ORG, "anchore"])
+
+
+@pytest.fixture()
+def api(monkeypatch, store):
+    return h.wire_api(monkeypatch, store)
+
+
+def _client(api, principal, org=ORG):
+    return h.principal_app(api.routes, principal, org)
+
+
+def _put(api, principal, task, payload, org=ORG):
+    res = _client(api, principal, org).put(f"/api/scheduler/tasks/{task}", json=payload)
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def _enable(api, task, host=h.HOME, org=ORG):
+    res = _client(api, h.OPERATOR, org).post(f"/api/scheduler/tasks/{task}/enable",
+                                             json={"host": host})
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def _enable_at(monkeypatch, api, task, at, host=h.HOME):
+    monkeypatch.setattr(api, "_now", lambda: at)
+    return _enable(api, task, host)
+
+
+# ── US1: everything that recurs, in one place ──────────────────────────────
+
+CRONTAB = """\
+# m h dom mon dow command
+MAILTO=""
+0 * * * * /opt/autonomy/tools/graph/backup-all.sh hourly >> /var/log/backup.log 2>&1
+0 3 * * * /opt/autonomy/tools/graph/backup-all.sh daily >> /var/log/backup.log 2>&1
+*/10 * * * * cd /opt/autonomy && graph sessions --all >/dev/null 2>&1
+30 4 * * * /opt/autonomy/agents/auto-update-image.sh
+0 9 * * 1 /opt/autonomy/tools/dashboard/renew-tls-cert.sh
+15 2 * * * /usr/local/bin/something-else.sh
+"""
+
+
+def test_us1_every_recurring_thing_is_listed_in_one_place(monkeypatch, api, store):
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    monkeypatch.setattr(builtins, "read_crontab", lambda: (CRONTAB, "read live"))
+    res = _client(api, h.OPERATOR, None).get("/api/scheduler/overview")
+    assert res.status_code == 200
+    data = res.json()
+    assert [t["id"] for t in data["tasks"]] == ["release-manager-weekly"]
+    by_id = {b["id"]: b for b in data["builtins"]}
+    # Host crontab lines, matched to what the repository documents, in words.
+    assert by_id["backup-hourly"]["installed"]["cron"] == "0 * * * *"
+    assert by_id["backup-hourly"]["when"] == "Every hour, on the hour"
+    assert by_id["graph-sessions-ingest"]["when"] == "Every 10 minutes"
+    assert by_id["image-auto-update"]["when"] == "Every day at 04:30"
+    assert by_id["tls-renew"]["when"] == "Mondays at 09:00"
+    # A crontab line nobody documented still shows.
+    assert any(b["what"].startswith("/usr/local/bin/something-else.sh")
+               for b in data["builtins"])
+    # A documented line that is not installed says so.
+    assert by_id["git-mirror-refresh"]["installed"] is None
+    # The dashboard's own loops and the librarians, as read-only entries.
+    assert by_id["harness-usage-poll"]["read_only"] is True
+    assert by_id["librarian-review-report"]["kind"] == "pipeline"
+    assert all(b["read_only"] for b in data["builtins"])
+
+
+def test_us1_an_org_session_never_sees_the_hosts_crontab(monkeypatch, api):
+    monkeypatch.setattr(builtins, "read_crontab", lambda: (CRONTAB, "read live"))
+    data = _client(api, h.org_session(ORG)).get("/api/scheduler/overview").json()
+    assert not any(b["source"] == "crontab" for b in data["builtins"])
+    assert "operator only" in data["crontab"]
+
+
+# ── US2: a scheduled task runs on its schedule, exactly once ───────────────
+
+def test_us2_weekly_task_fires_once_per_slot_across_restarts_and_machines(
+        monkeypatch, api, store):
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    _enable_at(monkeypatch, api, "release-manager-weekly", MONDAY_SLOT - timedelta(days=2))
+
+    home = h.RecordingLauncher(machine=h.HOME)
+    sjc = h.RecordingLauncher(machine=h.SJC)
+    engines = [Engine(store, home, machine=h.HOME), Engine(store, sjc, machine=h.SJC)]
+    for minute in range(-5, 30, 1):          # every minute from 08:55 to 09:29
+        now = MONDAY_SLOT + timedelta(minutes=minute)
+        for engine in engines:
+            engine.tick(now)
+        if minute == 10:                      # the dashboard restarts
+            engines[0] = Engine(store, home, machine=h.HOME)
+    assert len(home.starts) == 1 and sjc.starts == []
+    assert home.starts[0]["run_id"] == "s-release-manager-weekly-20261130T1600Z"
+    assert home.starts[0]["pinned"]["target"] == {"type": "job",
+                                                  "job": "autonomy-developer:release-run"}
+    runs = store.runs(ORG, "release-manager-weekly")
+    assert [r["status"] for r in runs.values()] == ["running"]
+
+    # It ends; a week later it runs again.
+    home.outcomes["autonomy-developer:release-run:s-release-manager-weekly-20261130T1600Z"] = \
+        ("succeeded", "exit 0")
+    engines[0].settle(MONDAY_SLOT + timedelta(hours=1))
+    engines[0].tick(MONDAY_SLOT + timedelta(days=7, minutes=1))
+    assert len(home.starts) == 2
+    statuses = [r["status"] for _k, r in sorted(store.runs(ORG, "release-manager-weekly").items())]
+    assert statuses == ["succeeded", "running"]
+
+
+def test_us2_a_slot_missed_while_the_host_was_down_is_recorded_not_run(monkeypatch, api, store):
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    _enable_at(monkeypatch, api, "release-manager-weekly", MONDAY_SLOT - timedelta(days=1))
+    launcher = h.RecordingLauncher()
+    Engine(store, launcher, machine=h.HOME).tick(MONDAY_SLOT + timedelta(hours=3))
+    assert launcher.starts == []
+    (run,) = store.runs(ORG, "release-manager-weekly").values()
+    assert run["status"] == "missed" and "grace" in run["reason"]
+
+
+def test_us2_a_run_still_going_makes_the_next_slot_an_overlap(monkeypatch, api, store):
+    hourly = {**h.RELEASE_MANAGER, "trigger": {"kind": "schedule", "every_min": 60}}
+    _put(api, h.org_session(ORG), "hourly-thing", hourly)
+    _enable_at(monkeypatch, api, "hourly-thing", MONDAY_SLOT - timedelta(minutes=30))
+    launcher = h.RecordingLauncher()
+    engine = Engine(store, launcher, machine=h.HOME)
+    engine.tick(MONDAY_SLOT)
+    engine.tick(MONDAY_SLOT + timedelta(hours=1))
+    assert len(launcher.starts) == 1
+    second = sorted(store.runs(ORG, "hourly-thing").values(), key=lambda r: r["run_id"])[-1]
+    assert second["status"] == "missed" and second["reason"].startswith("overlap")
+
+
+# ── US3: a pipeline runs in response to an event; librarians are pipelines ─
+
+def test_us3_librarian_as_pipeline_runs_once_per_matching_event(monkeypatch, api, store):
+    _put(api, h.org_session(ORG), "experience-review", h.EXPERIENCE_REVIEW)
+    _enable(api, "experience-review")
+    launcher = h.RecordingLauncher()
+    engine = Engine(store, launcher, machine=h.HOME)
+    now = MONDAY_SLOT
+    done = {"run_id": "auto-1128-0101", "status": "DONE", "action": "bead", "org": ORG}
+    engine.on_event("run_finished", done, org=ORG, now=now)
+    engine.on_event("run_finished", done, org=ORG, now=now)               # replayed
+    engine.on_event("run_finished", {**done, "run_id": "r2", "status": "FAILED"},
+                    org=ORG, now=now)                                       # filtered out
+    engine.on_event("run_finished", {**done, "run_id": "r3"}, org="anchore", now=now)
+    engine.on_event("run_finished", {**done, "run_id": "r4"}, org=None, now=now)
+    assert [s["task"] for s in launcher.starts] == ["experience-review"]
+    custom = launcher.starts[0]["context"]["custom_input"]
+    assert custom.startswith("Review the finished run named below.")
+    assert '"untrusted_event"' in custom and "auto-1128-0101" in custom
+    (run,) = store.runs(ORG, "experience-review").values()
+    assert run["trigger"] == "event run_finished auto-1128-0101"
+    assert run["dispatch_run_id"].startswith("agentic-e-experience-review-")
+
+
+def test_us3_bus_events_map_to_pipeline_events():
+    from tools.dashboard.plugins.scheduler.entrypoints import background
+    ended = background.event_from_bus(
+        "session:ended", {"tmux_session": "auto-1", "project": "[autonomy-developer]",
+                          "org": ORG, "session_type": "interactive"}, 7)
+    assert ended == ("session_ended", ORG, {"session": "auto-1", "project": "autonomy-developer",
+                                             "session_type": "interactive"})
+    changed = background.event_from_bus(
+        "setting.changed", {"set_id": "autonomy.workspace", "key": "w", "org": ORG,
+                            "operation": "upsert"}, 9)
+    assert changed[0] == "setting_changed" and changed[2]["change_id"].endswith(":9")
+    assert background.event_from_bus("setting.changed", {"set_id": "scheduler.run"}, 1) is None
+
+
+# ── US4: a task is allocated to a specific host ────────────────────────────
+
+def test_us4_only_the_allocated_host_runs_the_task(monkeypatch, api, store):
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    _enable_at(monkeypatch, api, "release-manager-weekly", MONDAY_SLOT - timedelta(days=1),
+               host=h.SJC)
+    home, sjc = h.RecordingLauncher(machine=h.HOME), h.RecordingLauncher(machine=h.SJC)
+    Engine(store, home, machine=h.HOME).tick(MONDAY_SLOT)
+    Engine(store, sjc, machine=h.SJC).tick(MONDAY_SLOT)
+    assert home.starts == [] and len(sjc.starts) == 1
+    (run,) = store.runs(ORG, "release-manager-weekly").values()
+    assert run["host"] == h.SJC
+    view = _client(api, h.OPERATOR).get("/api/scheduler/tasks/release-manager-weekly").json()
+    assert view["host_label"] == "SJC"
+
+
+def test_us4_a_host_outside_the_operators_fleet_is_refused(api):
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    res = _client(api, h.OPERATOR).post("/api/scheduler/tasks/release-manager-weekly/enable",
+                                        json={"host": "c" * 64})
+    assert res.status_code == 400 and "your own machines" in res.json()["error"]
+
+
+# ── US5: specific tokens, or the best-ranked token of the pool ─────────────
+
+def test_us5_the_run_records_which_account_ran_it_and_why(api, store):
+    _put(api, h.org_session(ORG), "experience-review", h.EXPERIENCE_REVIEW)
+    _put(api, h.org_session(ORG), "pinned-review",
+         {**h.EXPERIENCE_REVIEW, "account": "acct-team"})
+    _enable(api, "experience-review")
+    _enable(api, "pinned-review")
+    launcher = h.RecordingLauncher()
+    Engine(store, launcher, machine=h.HOME).on_event(
+        "run_finished", {"run_id": "x1", "status": "DONE", "action": "bead"}, org=ORG,
+        now=MONDAY_SLOT)
+    pooled = next(iter(store.runs(ORG, "experience-review").values()))
+    pinned = next(iter(store.runs(ORG, "pinned-review").values()))
+    assert pooled["account"] == {"method": "headroom", "account_id": "acct-fresh",
+                                 "candidates": ["acct-spent", "acct-fresh"]}
+    assert pinned["account"]["method"] == "explicit"
+    assert pinned["account"]["account_id"] == "acct-team"
+
+
+def test_us5_the_pool_ranking_spends_the_account_closest_to_its_reset():
+    """The ranking the pool uses is the launcher's own (_decide /
+    _token_headroom_score): an account whose week resets in 6 hours with
+    16% left is spent before one with 30% left for three more days."""
+    from agents import session_launcher
+
+    now = datetime.now(UTC)
+
+    class Acct:
+        def __init__(self, ident):
+            self.id = ident
+
+        def get(self, _key, default=None):
+            return default
+
+    readings = {
+        "acct-resets-soon": {"account_id": "acct-resets-soon", "status": "ok",
+                             "updated_at": now.isoformat(),
+                             "windows": {"long": {"used_percent": 84,
+                                                  "resets_at": int(now.timestamp()) + 6 * 3600}}},
+        "acct-resets-later": {"account_id": "acct-resets-later", "status": "ok",
+                              "updated_at": now.isoformat(),
+                              "windows": {"long": {"used_percent": 70,
+                                                   "resets_at": int(now.timestamp()) + 3 * 86400}}},
+    }
+    original = session_launcher._usage_rows
+    session_launcher._usage_rows = lambda harness: list(readings.values())
+    try:
+        chosen, selection = session_launcher._decide(
+            "claude", [Acct("acct-resets-later"), Acct("acct-resets-soon")],
+            prefer_alias=None, account_id=None, rng=None)
+    finally:
+        session_launcher._usage_rows = original
+    assert chosen.id == "acct-resets-soon" and selection["method"] == "headroom"
+
+
+@pytest.mark.asyncio
+async def test_us5_scheduled_dispatch_pins_the_ranked_account(monkeypatch):
+    from agents import session_launcher
+    from tools.dashboard import server
+
+    class WS:
+        harness = "claude"
+
+    class Chosen:
+        id = "acct-fresh"
+
+    seen = {}
+    monkeypatch.setattr(server, "_resolve_agent_action_member",
+                        lambda **kw: {"prompt_template": "{custom_input}", "model": "m"})
+    monkeypatch.setattr(server, "_resolve_workspace_for_org", lambda org: WS())
+
+    def choose(harness, account_id=None):
+        seen["choose"] = (harness, account_id)
+        if account_id == "acct-gone":
+            return None, None
+        return Chosen(), {"method": "headroom", "account_id": "acct-fresh"}
+
+    async def queue(payload, **kw):
+        seen["account_id"] = kw["account_id"]
+        from starlette.responses import JSONResponse
+        return JSONResponse({"queued": True, "run_id": "agentic-1"}, status_code=202)
+
+    monkeypatch.setattr(session_launcher, "choose", choose)
+    monkeypatch.setattr(server, "_queue_agent_action", queue)
+    status, body = await server.dispatch_scheduled_agent_action(
+        target_org=ORG, member_key="run.review", custom_input="x",
+        dispatched_by_session="dashboard", account="pool")
+    assert status == 202 and seen == {"choose": ("claude", None), "account_id": "acct-fresh"}
+    assert body["account"]["method"] == "headroom"
+    status, body = await server.dispatch_scheduled_agent_action(
+        target_org=ORG, member_key="run.review", custom_input="x",
+        dispatched_by_session="dashboard", account="acct-gone")
+    assert status == 409 and "not a usable" in body["error"]
+
+
+# ── US6: manage, review and audit, with a human enabling ───────────────────
+
+def test_us6_agents_write_tasks_but_only_the_operator_enables(monkeypatch, api, store):
+    agent = h.org_session(ORG, "auto-1128-000556")
+    saved = _put(api, agent, "release-manager-weekly", h.RELEASE_MANAGER)
+    assert saved["enabled"] is False
+    for principal in (agent, h.HOST_AGENT):
+        res = _client(api, principal).post("/api/scheduler/tasks/release-manager-weekly/enable",
+                                           json={})
+        assert res.status_code == 403 and "operator" in res.json()["error"]
+    assert store.enable(ORG, "release-manager-weekly") is None
+
+
+def test_us6_the_generic_settings_write_cannot_enable_a_task():
+    from tools.graph import settings_ops
+    from tools.dashboard.plugins.scheduler.entrypoints import schemas  # noqa: F401 registers
+    with pytest.raises(settings_ops.ProtectedSettingError):
+        settings_ops._guard_protected_set("scheduler.enable")
+    with settings_ops.route_owned_write("scheduler.enable"):
+        settings_ops._guard_protected_set("scheduler.enable")
+    settings_ops._guard_protected_set("scheduler.task")       # anyone may write tasks
+
+
+def test_us6_an_edit_after_enabling_waits_for_the_operator(monkeypatch, api, store):
+    agent = h.org_session(ORG)
+    _put(api, agent, "release-manager-weekly", h.RELEASE_MANAGER)
+    _enable_at(monkeypatch, api, "release-manager-weekly", MONDAY_SLOT - timedelta(days=1))
+    edited = {**h.RELEASE_MANAGER, "target": {"type": "job", "job": "autonomy-developer:other"}}
+    saved = _put(api, agent, "release-manager-weekly", edited)
+    assert saved["pending_change"] is True
+    view = _client(api, h.OPERATOR).get("/api/scheduler/tasks/release-manager-weekly").json()
+    assert view["pending_change"] and view["pinned"]["target"]["job"] == \
+        "autonomy-developer:release-run"
+    launcher = h.RecordingLauncher()
+    Engine(store, launcher, machine=h.HOME).tick(MONDAY_SLOT)
+    assert launcher.starts[0]["pinned"]["target"]["job"] == "autonomy-developer:release-run"
+    # The operator reviews it and enables the new definition.
+    _enable_at(monkeypatch, api, "release-manager-weekly", MONDAY_SLOT + timedelta(hours=1))
+    assert store.enable(ORG, "release-manager-weekly")["pinned"]["target"]["job"] == \
+        "autonomy-developer:other"
+
+
+def test_us6_enable_refuses_a_definition_it_did_not_show(api):
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    res = _client(api, h.OPERATOR).post("/api/scheduler/tasks/release-manager-weekly/enable",
+                                        json={"task_sha256": "0" * 64})
+    assert res.status_code == 409 and "changed since" in res.json()["error"]
+
+
+def test_us6_anyone_disables_and_the_history_says_who(monkeypatch, api, store):
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    _enable_at(monkeypatch, api, "release-manager-weekly", MONDAY_SLOT - timedelta(days=1))
+    res = _client(api, h.org_session(ORG, "auto-1128-002940")).post(
+        "/api/scheduler/tasks/release-manager-weekly/disable", json={})
+    assert res.status_code == 200
+    launcher = h.RecordingLauncher()
+    Engine(store, launcher, machine=h.HOME).tick(MONDAY_SLOT)
+    assert launcher.starts == []
+    view = _client(api, h.OPERATOR).get("/api/scheduler/tasks/release-manager-weekly").json()
+    assert [(e["act"], e["by"]) for e in view["history"]] == [
+        ("enabled", "persona:operator"), ("disabled", "auto-1128-002940")]
+    assert view["category"] == "release" and view["enabled"] is False
+
+
+def test_us6_problems_block_enabling(monkeypatch, store):
+    api = h.wire_api(monkeypatch, store,
+                     problems=lambda org, p: ["job 'autonomy-developer:release-run' is not "
+                                              "signed by this dashboard's operator"])
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    res = _client(api, h.OPERATOR).post("/api/scheduler/tasks/release-manager-weekly/enable",
+                                        json={})
+    assert res.status_code == 409 and "not signed" in res.json()["error"]
+
+
+def test_us6_a_refused_start_is_recorded_with_its_reason(monkeypatch, api, store):
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    _enable_at(monkeypatch, api, "release-manager-weekly", MONDAY_SLOT - timedelta(days=1))
+    launcher = h.RecordingLauncher(refuse="job 'x' is already running")
+    Engine(store, launcher, machine=h.HOME).tick(MONDAY_SLOT)
+    (run,) = store.runs(ORG, "release-manager-weekly").values()
+    assert run["status"] == "refused" and run["reason"] == "job 'x' is already running"
+    assert run["enabled_by"] == "persona:operator"
+
+
+# ── org isolation (the three legs) ─────────────────────────────────────────
+
+def test_another_orgs_task_is_the_same_404_as_a_missing_one(api):
+    _put(api, h.org_session("anchore"), "anchore-digest", h.RELEASE_MANAGER, org="anchore")
+    mine = _client(api, h.org_session(ORG))
+    assert mine.get("/api/scheduler/tasks/anchore-digest").status_code == 404
+    assert mine.get("/api/scheduler/tasks/no-such-task").status_code == 404
+    assert mine.post("/api/scheduler/tasks/anchore-digest/disable", json={}).status_code == 404
+    assert [t["id"] for t in mine.get("/api/scheduler/overview").json()["tasks"]] == []
+    operator = _client(api, h.OPERATOR, None)
+    assert operator.get("/api/scheduler/tasks/anchore-digest").json()["org"] == "anchore"
+
+
+def test_an_unauthenticated_caller_sees_nothing(api):
+    from tools.dashboard.api_auth import COMPATIBILITY_PRINCIPAL
+    _put(api, h.org_session(ORG), "release-manager-weekly", h.RELEASE_MANAGER)
+    anon = _client(api, COMPATIBILITY_PRINCIPAL, None)
+    assert anon.get("/api/scheduler/overview").json()["tasks"] == []
+    assert anon.get("/api/scheduler/tasks/release-manager-weekly").status_code == 404
+
+
+def test_us3_a_pipeline_never_skips_an_event_while_its_last_run_is_going(api, store):
+    _put(api, h.org_session(ORG), "experience-review", h.EXPERIENCE_REVIEW)
+    _enable(api, "experience-review")
+    launcher = h.RecordingLauncher()
+    engine = Engine(store, launcher, machine=h.HOME)
+    for run_id in ("r1", "r2", "r3"):
+        engine.on_event("run_finished", {"run_id": run_id, "status": "DONE", "action": "bead"},
+                        org=ORG, now=MONDAY_SLOT)
+    assert len(launcher.starts) == 3
+    assert {r["status"] for r in store.runs(ORG, "experience-review").values()} == {"running"}
+
+
+def test_the_simulator_plays_every_story():
+    from tools.dashboard.plugins.scheduler import simulate
+    result = simulate.run()
+    assert [s["code"] for s in result["stories"]] == ["US1", "US2", "US3", "US4", "US5", "US6"]
+    assert all(step["ok"] for s in result["stories"] for step in s["steps"])
+    assert set(result["details"]) == {"release-manager-weekly", "experience-review",
+                                      "git-mirror-refresh"}

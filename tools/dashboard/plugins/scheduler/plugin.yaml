@@ -1,0 +1,34 @@
+id: scheduler
+api_version: 1
+org: personal
+
+# Ships dormant: the merge coordinator enables it on Home when it lands
+# (the dashboard.plugin row), so nothing fires before the operator asks.
+default_enabled: false
+
+paths:
+  - /scheduler
+
+assets:
+  template: page.html
+  script: page.js
+
+nav:
+  label: Scheduler
+
+frontend:
+  alpine_root: schedulerPage
+
+# Agent-facing doctrine and verbs; embedded into session primers while
+# enabled and served at GET /api/plugins/scheduler/skill.
+skill: SKILL.md
+
+entrypoints:
+  api: tools.dashboard.plugins.scheduler.entrypoints.api:routes
+  cli: tools.dashboard.plugins.scheduler.entrypoints.cli:register
+  background: tools.dashboard.plugins.scheduler.entrypoints.background:tasks
+  schemas:
+    - tools.dashboard.plugins.scheduler.entrypoints.schemas:SchedulerTaskV1
+    - tools.dashboard.plugins.scheduler.entrypoints.schemas:SchedulerEnableV1
+    - tools.dashboard.plugins.scheduler.entrypoints.schemas:SchedulerFireStateV1
+    - tools.dashboard.plugins.scheduler.entrypoints.schemas:SchedulerRunV1

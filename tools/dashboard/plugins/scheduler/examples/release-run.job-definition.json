@@ -1,0 +1,4 @@
+{
+  "workspace": "autonomy-developer",
+  "argv": ["graph", "release", "run"]
+}

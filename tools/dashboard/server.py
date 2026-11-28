@@ -22800,7 +22800,10 @@ def _build_agent_action_template_context(
 
 
 def _agent_action_asset_url(*, asset_kind: str, asset_id: str, request) -> str:
-    """Return the canonical dashboard URL for the dispatched asset."""
+    """Return the canonical dashboard URL for the dispatched asset (empty
+    for a server-side caller with no request)."""
+    if request is None:
+        return ""
     base = f"{request.url.scheme}://{request.url.netloc}"
     if asset_kind == "bead":
         return f"{base}/bead/{asset_id}"
@@ -23697,6 +23700,50 @@ async def api_agent_action_dispatch(request):
         _agent_action_idempotency_remember(idem_key, response)
         return JSONResponse(response)
 
+    queued = await _queue_agent_action(
+        payload,
+        request=request,
+        set_id=set_id,
+        member_key=member_key,
+        target_org=target_org,
+        target_kind=target_kind,
+        asset_id=asset_id,
+        target_source_id=target_source_id,
+        source=source,
+        bead=bead,
+        design=design,
+        custom_input=custom_input,
+        dispatched_by_session=dispatched_by_session,
+    )
+    if queued.status_code == 202:
+        _agent_action_idempotency_remember(idem_key, json.loads(queued.body))
+    return queued
+
+
+async def _queue_agent_action(
+    payload: dict,
+    *,
+    request,
+    set_id: str,
+    member_key: str,
+    target_org: str,
+    target_kind: str,
+    asset_id: str,
+    target_source_id: str,
+    source: dict | None,
+    bead: dict | None,
+    design: dict | None,
+    custom_input: str,
+    dispatched_by_session: str,
+    account_id: str | None = None,
+) -> JSONResponse:
+    """Queue one resolved agent action (steps 4b-6 of
+    :func:`api_agent_action_dispatch`): find its workspace, render its
+    prompt, create its agentic source and its QUEUED ``dispatch_runs`` row,
+    and wake the drainer. The plan of record's dispatch helper (P-2,
+    graph://8ecaf8ed-131 §6), shared by the route and the scheduler plugin;
+    *request* may be None for a server-side caller (the asset URL is then
+    empty). 202 with ``{queued, run_id, ...}``, or the refusal."""
     # ── Step 4b: non-universal action — workspace lookup ─────────
     explicit_workspace = str(payload.get("workspace") or "").strip()
     if explicit_workspace:
@@ -23879,6 +23926,10 @@ async def api_agent_action_dispatch(request):
         "output_dir": output_dir,
         "model": model,
     }
+    if account_id:
+        # A caller that chose the account (the scheduler, from a task's
+        # named account or the pool's headroom ranking) pins it here.
+        launch_kwargs["account_id"] = account_id
 
     # ── Accept: the run row is born QUEUED and IS the status surface ──
     # (operator directive, 2026-08-28: never hold the POST open across
@@ -23950,8 +24001,65 @@ async def api_agent_action_dispatch(request):
         "target_org": target_org,
         "slug": src["slug"],
     }
-    _agent_action_idempotency_remember(idem_key, response)
     return JSONResponse(response, status_code=202)
+
+
+async def dispatch_scheduled_agent_action(
+    *,
+    target_org: str,
+    member_key: str,
+    custom_input: str,
+    dispatched_by_session: str,
+    account: str = "pool",
+) -> tuple[int, dict]:
+    """Dispatch an asset-less agent action for a server-side caller (the
+    scheduler plugin): the same member lookup, ``input_prompt`` contract and
+    queue path as ``POST /api/agent-actions/dispatch`` with ``custom_input``
+    and no asset. ``(status, body)``; 202 carries ``run_id`` and
+    ``account``, the launcher's selection record.
+
+    *account* is ``"pool"`` (the launcher's own headroom ranking,
+    ``session_launcher.choose``, picks among this machine's accounts) or
+    one account id, which must be usable here or the dispatch is refused."""
+    set_id = "dashboard.agent-actions"
+    if len(custom_input.encode("utf-8")) > _AGENT_ACTION_INPUT_MAX_BYTES:
+        return 400, {"error": f"custom_input exceeds {_AGENT_ACTION_INPUT_MAX_BYTES} bytes"}
+    payload = await asyncio.to_thread(
+        _resolve_agent_action_member,
+        set_id=set_id, member_key=member_key, target_org=target_org,
+    )
+    if payload is None:
+        return 404, {"error": "agent-action member not found", "member_key": member_key,
+                     "target_org": target_org}
+    if str(payload.get("input_prompt") or "").strip() and not custom_input.strip():
+        return 400, {"error": "this action requires input but none was provided"}
+    if bool(payload.get("universal")):
+        return 400, {"error": "a universal action (Send To) cannot be scheduled"}
+    explicit = str(payload.get("workspace") or "").strip()
+    try:
+        workspace = (workspace_settings.get_workspace(explicit, org=target_org) if explicit
+                     else _resolve_workspace_for_org(target_org))
+    except Exception:
+        workspace = None
+    if workspace is None:
+        return 409, {"error": "no workspace for the action", "org": target_org}
+    from agents import session_launcher
+    wanted = None if account in (None, "", "pool") else account
+    chosen, selection = await asyncio.to_thread(
+        session_launcher.choose, workspace.harness, account_id=wanted)
+    if wanted and chosen is None:
+        return 409, {"error": f"account {wanted} is not a usable {workspace.harness} "
+                              "account on this machine"}
+    account_id = getattr(chosen, "id", None)
+    queued = await _queue_agent_action(
+        payload, request=None, set_id=set_id, member_key=member_key,
+        target_org=target_org, target_kind="inline", asset_id="", target_source_id="",
+        source=None, bead=None, design=None, custom_input=custom_input,
+        dispatched_by_session=dispatched_by_session, account_id=account_id,
+    )
+    body = json.loads(queued.body)
+    body["account"] = selection or {"method": "launcher-default", "harness": workspace.harness}
+    return queued.status_code, body
 
 
 # ── Org registry (graph://d970d946-f95) ──────────────────────
