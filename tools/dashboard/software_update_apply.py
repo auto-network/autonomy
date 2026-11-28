@@ -15,7 +15,7 @@ Every Compose command runs from ``/app``, the node's only Compose project
 directory, with its ``.env`` and ``docker-compose.override.yml``; the recreate
 is ``deploy/recreate.sh``, as ``software_update.RECREATE_COMMAND`` runs it.
 
-    python3 -m tools.dashboard.software_update_apply [--automatic]
+    python3 -m tools.dashboard.software_update_apply UPDATE_ID [--automatic]
 """
 
 from __future__ import annotations
@@ -50,24 +50,25 @@ def run(actions: list[str], span: dict, *, runner=subprocess.run) -> bool:
     return True
 
 
-def update(*, automatic: bool = False, runner=subprocess.run) -> bool:
+def update(update_id: str, *, automatic: bool = False, runner=subprocess.run) -> bool:
     """One update under the lock: fetch, move to the tip, run the actions."""
     path = su.lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            result = su.apply_update(automatic=automatic)
+            result = su.apply_update(update_id, automatic=automatic)
         except su.SoftwareUpdateError:
             return False
         if not result["updated"]:
             return True
-        span = {"from": result["from"], "to": result["to"], "actions": result["actions"]}
+        span = {"id": update_id, "from": result["from"], "to": result["to"], "actions": result["actions"]}
         return run(result["actions"], span, runner=runner)
 
 
 def main(argv: list[str]) -> int:
-    return 0 if update(automatic="--automatic" in argv) else 1
+    update_id, *flags = argv
+    return 0 if update(update_id, automatic="--automatic" in flags) else 1
 
 
 if __name__ == "__main__":

@@ -71,7 +71,7 @@ def test_follower_fast_forwards(fleet):
     assert status["behind"] == 2 and status["ahead"] == 0
     assert status["can_update"] is True
 
-    result = su.apply_update()
+    result = su.apply_update("t")
     assert result["updated"] is True
     assert result["count"] == 2
     assert su.update_status(fetch=False)["behind"] == 0
@@ -85,14 +85,14 @@ def test_an_update_that_changes_deploy_names_the_recreate_command(fleet):
     _commit(seed, "deploy/recreate.sh", "docker compose up -d --no-build\n")
     _git(seed, "push", "-q", str(fleet["origin"]), "master")
 
-    result = su.apply_update()
+    result = su.apply_update("t")
     assert result["deploy_changed"] is True
     assert "/app/deploy/recreate.sh" in result["recreate_command"]
     assert "-v autonomy-code:/app" in result["recreate_command"]
 
     _commit(seed, "f9.txt", "9")
     _git(seed, "push", "-q", str(fleet["origin"]), "master")
-    result = su.apply_update()
+    result = su.apply_update("t")
     assert result["deploy_changed"] is False
     assert result["recreate_command"] is None
 
@@ -107,7 +107,7 @@ def test_author_is_refused(fleet):
     assert status["can_update"] is False
 
     with pytest.raises(su.SoftwareUpdateError):
-        su.apply_update()
+        su.apply_update("t")
 
 
 def test_dirty_tree_is_refused(fleet):
@@ -119,13 +119,13 @@ def test_dirty_tree_is_refused(fleet):
     assert status["dirty"] is True
     assert status["can_update"] is False
     with pytest.raises(su.SoftwareUpdateError):
-        su.apply_update()
+        su.apply_update("t")
 
 
 def test_up_to_date_is_a_noop(fleet):
     status = su.update_status(fetch=True)
     assert status["behind"] == 0
-    result = su.apply_update()
+    result = su.apply_update("t")
     assert result["updated"] is False
 
 
@@ -156,7 +156,7 @@ def test_a_checkout_without_origin_gets_the_public_remote(fleet, monkeypatch):
 
 def test_an_applied_update_is_recorded_with_how_it_happened(fleet):
     _git(fleet["checkout"], "reset", "--hard", "-q", "HEAD~2")
-    result = su.apply_update(automatic=True)
+    result = su.apply_update("t", automatic=True)
     record = su.last_update()
     assert record["automatic"] is True
     assert (record["from"], record["to"], record["count"]) == (result["from"], result["to"], 2)
@@ -243,42 +243,65 @@ def test_the_event_fires_only_when_behind_changes():
     assert installs == []
 
 
-def test_auto_install_applies_an_available_update_and_announces_it():
-    state = {"installed": False}
-
-    def statuses(n, fetch):
-        if state["installed"] or not fetch and n >= 1:
-            return {"behind": 0, "can_update": False}
-        return {"behind": 3, "can_update": True}
-
-    def update(**kw):
-        state["installed"] = True
-        return {"updated": True, "from": "a", "to": "b", "count": 3}
-
-    sim_pref = {"auto_check": True, "auto_install": True, "interval_minutes": 360}
-    fetches, published, installs = [], [], []
-    sim = _Sim(3600)
+def _run_install(phases, *, seconds=3600):
+    """The poller with auto-install on, one update available, and *phases*
+    (one phase record per tick, the last repeating) as phase.json reads."""
+    sim = _Sim(seconds)
+    published, installs, reads = [], [], []
 
     def status_fn(*, fetch):
-        if fetch:
-            fetches.append(sim.now)
-        return statuses(len(fetches), fetch)
+        return {"behind": 0 if installs else 3, "can_update": not installs}
 
     def update_fn(*, automatic):
         installs.append(automatic)
-        return update()
+        return {"updated": False, "started": True, "id": "u1"}
+
+    def phase_fn():
+        reads.append(sim.now)
+        return phases[min(len(reads) - 1, len(phases) - 1)]
 
     async def publish(payload):
-        published.append(payload)
+        published.append((sim.now, payload))
 
     try:
-        asyncio.run(su.run_poller(publish, read_preference=lambda: sim_pref, status_fn=status_fn,
-                                  update_fn=update_fn, sleep=sim.sleep, clock=sim.clock))
+        asyncio.run(su.run_poller(
+            publish, read_preference=lambda: {"auto_check": True, "auto_install": True, "interval_minutes": 30},
+            status_fn=status_fn, update_fn=update_fn, phase_fn=phase_fn, sleep=sim.sleep, clock=sim.clock,
+        ))
     except asyncio.CancelledError:
         pass
+    return published, installs
+
+
+def test_the_install_notice_waits_for_done():
+    earlier = {"id": "u0", "phase": "done"}
+    published, installs = _run_install([
+        earlier,                                   # another update's record: not ours
+        {"id": "u1", "phase": "fetching"},
+        {"id": "u1", "phase": su.RESTART_DISPATCHER},
+        {"id": "u1", "phase": "done", "to": "b"},
+    ])
     assert installs == [True]
-    assert published and published[0]["installed"]["count"] == 3
-    assert published[0]["behind"] == 0
+    notices = [(t, p) for t, p in published if "installed" in p or "failed" in p]
+    assert len(notices) == 1
+    at, notice = notices[0]
+    assert notice["installed"] == {"id": "u1", "phase": "done", "to": "b"}
+    assert at >= 3 * su.POLL_TICK_S             # not before the phase reached done
+    assert not any("installed" in p for t, p in published if t < at)
+
+
+def test_a_failed_automatic_update_reports_failed_with_its_step():
+    failed = {"id": "u1", "phase": "failed", "step": su.REBUILD_NODE_IMAGE, "error": "build failed"}
+    published, _ = _run_install([{"id": "u1", "phase": su.REBUILD_NODE_IMAGE}, failed])
+    notices = [p for _, p in published if "installed" in p or "failed" in p]
+    assert notices == [{"behind": 0, "can_update": False, "failed": failed}]
+
+
+def test_a_malformed_phase_record_surfaces(fleet):
+    path = fleet["tmp"] / "phase.json"
+    path.write_text("{not json")
+    with pytest.raises(ValueError):
+        su.phase()
 
 
 # ── Routes: the preference and the preference-carrying update status ────────
@@ -460,16 +483,16 @@ def test_a_machine_follows_the_branch_its_preference_names(fleet):
     assert status["track_branch"] == "dev" and status["origin_ref"] == "origin/dev"
     assert status["behind"] == 1 and status["can_update"] is True
 
-    result = su.apply_update()
+    result = su.apply_update("t")
     assert result["updated"] is True
     assert _git(fleet["checkout"], "rev-parse", "HEAD").strip() == tip
-    assert su.apply_update()["updated"] is False  # at the tip
+    assert su.apply_update("t")["updated"] is False  # at the tip
 
 
 def test_on_dev_the_machine_moves_to_a_tip_that_is_not_a_descendant(fleet):
     fleet["branch"]["name"] = "dev"
     _publish_dev(fleet, base="master", name="agent-a.txt")
-    su.apply_update()
+    su.apply_update("t")
 
     # Another agent publishes from master~1: dev no longer contains HEAD.
     tip = _publish_dev(fleet, base="master~1", name="agent-b.txt")
@@ -477,7 +500,7 @@ def test_on_dev_the_machine_moves_to_a_tip_that_is_not_a_descendant(fleet):
     assert status["ahead"] > 0 and status["behind"] > 0
     assert status["mode"] == "follower" and status["can_update"] is True
 
-    result = su.apply_update()
+    result = su.apply_update("t")
     assert result["updated"] is True
     assert _git(fleet["checkout"], "rev-parse", "HEAD").strip() == tip
     assert su.update_status(fetch=False)["at_tip"] is True
@@ -490,7 +513,7 @@ def test_on_dev_a_dirty_tree_is_still_refused(fleet):
 
     assert su.update_status(fetch=True)["can_update"] is False
     with pytest.raises(su.SoftwareUpdateError):
-        su.apply_update()
+        su.apply_update("t")
 
 
 def test_the_update_route_is_callable_over_the_fleet_connection():
@@ -585,7 +608,7 @@ def _push(fleet, name, text="# changed\n"):
 def test_an_update_with_no_actions_records_done(fleet):
     _push(fleet, "README.md")
     ran = []
-    assert apply_mod.update(runner=lambda cmd, **kw: ran.append(cmd) or _Proc()) is True
+    assert apply_mod.update("t", runner=lambda cmd, **kw: ran.append(cmd) or _Proc()) is True
     assert ran == []
     phase = su.update_status(fetch=False)["phase"]
     assert phase["phase"] == "done" and phase["actions"] == []
@@ -595,7 +618,7 @@ def test_an_update_with_no_actions_records_done(fleet):
 def test_a_refused_update_records_failed_at_fetching(fleet):
     _push(fleet, "f9.txt")
     (fleet["checkout"] / "f0.txt").write_text("edited but uncommitted")
-    assert apply_mod.update(runner=_ok) is False
+    assert apply_mod.update("t", runner=_ok) is False
     phase = su.phase()
     assert phase["phase"] == "failed" and phase["step"] == "fetching"
     assert "uncommitted" in phase["error"]
@@ -609,7 +632,7 @@ def test_an_agents_change_restarts_the_dispatcher_from_the_code_volume(fleet):
         seen.append((cmd, cwd, su.phase()["phase"]))
         return _Proc()
 
-    assert apply_mod.update(runner=runner) is True
+    assert apply_mod.update("t", runner=runner) is True
     assert seen == [(["docker", "compose", "restart", "dispatcher"], str(fleet["checkout"]),
                      su.RESTART_DISPATCHER)]
     assert su.phase()["phase"] == "done" and su.phase()["actions"] == [su.RESTART_DISPATCHER]
@@ -662,14 +685,14 @@ def test_a_notify_during_a_running_update_is_applied_after_it(fleet):
         seen["phase_during_actions"] = su.phase()["phase"]
         return _Proc()
 
-    first = threading.Thread(target=lambda: apply_mod.update(runner=first_runner))
+    first = threading.Thread(target=lambda: apply_mod.update("t", runner=first_runner))
     first.start()
     assert in_action.wait(10)
 
     _push(fleet, "agents/x.py")          # published while the first update runs
     second_tip = _git(fleet["seed"], "rev-parse", "HEAD").strip()
     second_done = threading.Event()
-    second = threading.Thread(target=lambda: (apply_mod.update(runner=_ok), second_done.set()))
+    second = threading.Thread(target=lambda: (apply_mod.update("t", runner=_ok), second_done.set()))
     second.start()
     assert not second_done.wait(0.5)     # waiting on the lock, not alongside
     release.set()
@@ -700,7 +723,7 @@ def test_perform_update_starts_the_helper_as_the_code_volumes_owner(fleet, monke
     monkeypatch.setattr(su, "_socket_gid", lambda: 991)
     result = su.perform_update(automatic=True)
 
-    assert result["started"] is True and result["updated"] is False
+    assert result["started"] is True and result["updated"] is False and result["id"]
     inspect, run = calls
     assert inspect == ["docker", "inspect", "-f", "{{.Config.Image}}", "autonomy-dashboard-1"]
     assert run[:4] == ["docker", "run", "-d", "--rm"]
@@ -708,7 +731,8 @@ def test_perform_update_starts_the_helper_as_the_code_volumes_owner(fleet, monke
     for mount in ("/var/run/docker.sock:/var/run/docker.sock", "autonomy-code:/app", "autonomy-data:/app/data"):
         assert mount in run
     assert run[run.index("--entrypoint") + 1:] == [
-        "python3", "autonomy-node:local", "-m", "tools.dashboard.software_update_apply", "--automatic",
+        "python3", "autonomy-node:local", "-m", "tools.dashboard.software_update_apply",
+        result["id"], "--automatic",
     ]
     # Nothing moved and no phase written: that is the helper's, under the lock.
     assert su.update_status(fetch=False)["behind"] == 1
@@ -725,4 +749,4 @@ def test_perform_update_refuses_a_dirty_tree_without_starting_the_helper(fleet, 
 def test_a_helper_that_cannot_start_is_an_error(fleet, monkeypatch):
     monkeypatch.setattr(su.subprocess, "run", lambda cmd, **kw: _Proc(1, stderr="no such container"))
     with pytest.raises(su.SoftwareUpdateError, match="no such container"):
-        su.start_apply()
+        su.start_apply("t")

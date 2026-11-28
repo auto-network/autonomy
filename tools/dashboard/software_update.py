@@ -32,6 +32,7 @@ import logging
 import os
 import subprocess
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -167,11 +168,13 @@ def lock_path() -> Path:
 def phase() -> dict[str, Any] | None:
     """Where the latest update on this machine stands, or None: ``phase`` is
     ``fetching``, an action name, ``done`` or ``failed`` (with ``step`` and
-    ``error``) (graph://2018893a-478 §3.3 step 3)."""
+    ``error``) (graph://2018893a-478 §3.3 step 3). Every record carries the
+    ``id`` of the update that wrote it."""
     try:
-        return json.loads(_phase_path().read_text())
-    except (OSError, ValueError):
+        text = _phase_path().read_text()
+    except FileNotFoundError:
         return None
+    return json.loads(text)
 
 
 def record_phase(name: str, **fields: Any) -> None:
@@ -300,12 +303,13 @@ def perform_update(*, automatic: bool = False) -> dict[str, Any]:
     (:func:`apply_update`), and each phase is recorded (:func:`phase`).
     """
     _guard(update_status(fetch=False))
-    start_apply(automatic=automatic)
-    return {"updated": False, "started": True,
+    update_id = uuid.uuid4().hex
+    start_apply(update_id, automatic=automatic)
+    return {"updated": False, "started": True, "id": update_id,
             "reason": "Update started; its progress shows as the update phase."}
 
 
-def apply_update(*, automatic: bool = False) -> dict[str, Any]:
+def apply_update(update_id: str, *, automatic: bool = False) -> dict[str, Any]:
     """Move this checkout onto its branch's tip, under the update lock (run by
     the update helper, tools/dashboard/software_update_apply). Re-verifies the
     guards under a fresh fetch, then ``reset --hard``. Refuses anything that is
@@ -315,19 +319,20 @@ def apply_update(*, automatic: bool = False) -> dict[str, Any]:
     Returns the applied range and the change set's ``actions``
     (:func:`actions_for`); ``deploy_changed`` and ``recreate_command`` as
     before. Records ``fetching``, ``failed`` at ``fetching`` on a refusal, and
-    ``done`` when already at the tip.
+    ``done`` when already at the tip, each with *update_id*.
     """
-    record_phase("fetching")
+    record_phase("fetching", id=update_id)
     try:
         status = update_status(fetch=True)
         if status.get("error") and not status.get("fetched"):
             raise SoftwareUpdateError(status["error"])
         _guard(status)
     except SoftwareUpdateError as exc:
-        record_phase("failed", step="fetching", error=str(exc))
+        record_phase("failed", id=update_id, step="fetching", error=str(exc))
         raise
     if status.get("at_tip", True):
-        record_phase("done", **{"from": status.get("current"), "to": status.get("current"), "actions": []})
+        record_phase("done", id=update_id,
+                     **{"from": status.get("current"), "to": status.get("current"), "actions": []})
         return {
             "updated": False,
             "reason": "already up to date",
@@ -388,7 +393,7 @@ _DASHBOARD_CONTAINER = "autonomy-dashboard-1"
 _DOCKER_SOCKET = "/var/run/docker.sock"
 
 
-def apply_command(image: str, socket_gid: int, *, automatic: bool) -> list[str]:
+def apply_command(image: str, socket_gid: int, update_id: str, *, automatic: bool) -> list[str]:
     return [
         "docker", "run", "-d", "--rm",
         "--user", "autonomy", "--group-add", str(socket_gid),
@@ -396,7 +401,7 @@ def apply_command(image: str, socket_gid: int, *, automatic: bool) -> list[str]:
         "-v", "autonomy-code:/app", "-v", "autonomy-data:/app/data",
         "-e", "AUTONOMY_DATA_ROOT=/app/data", "-w", "/app",
         "--entrypoint", "python3", image,
-        "-m", "tools.dashboard.software_update_apply",
+        "-m", "tools.dashboard.software_update_apply", update_id,
         *(["--automatic"] if automatic else []),
     ]
 
@@ -405,7 +410,7 @@ def _socket_gid() -> int:
     return os.stat(_DOCKER_SOCKET).st_gid
 
 
-def start_apply(*, automatic: bool = False) -> None:
+def start_apply(update_id: str, *, automatic: bool = False) -> None:
     """Start the update helper; SoftwareUpdateError when it cannot start."""
     inspect = subprocess.run(
         ["docker", "inspect", "-f", "{{.Config.Image}}", _DASHBOARD_CONTAINER],
@@ -414,7 +419,7 @@ def start_apply(*, automatic: bool = False) -> None:
     started = inspect
     if inspect.returncode == 0:
         started = subprocess.run(
-            apply_command(inspect.stdout.strip(), _socket_gid(), automatic=automatic),
+            apply_command(inspect.stdout.strip(), _socket_gid(), update_id, automatic=automatic),
             capture_output=True, text=True,
         )
     if started.returncode != 0:
@@ -491,6 +496,7 @@ async def run_poller(
     read_preference: Callable[[], dict[str, Any]] | None = None,
     status_fn: Callable[..., dict[str, Any]] = update_status,
     update_fn: Callable[..., dict[str, Any]] = perform_update,
+    phase_fn: Callable[[], dict[str, Any] | None] = phase,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
     tick_s: float = POLL_TICK_S,
@@ -500,8 +506,10 @@ async def run_poller(
     While ``auto_check`` is on, fetch origin once per ``interval_minutes``;
     with ``auto_install`` also on, apply an available fast-forward right away
     (no idle check: the dashboard hot-reloads and sessions keep running).
-    ``publish`` receives ``{behind, can_update, ...}`` when ``behind`` changes
-    and after an automatic install. With ``auto_check`` off nothing is fetched.
+    ``publish`` receives ``{behind, can_update, ...}`` when ``behind`` changes,
+    and, for an automatic install, ``installed`` once its phase reaches
+    ``done`` or ``failed`` (with its step) once it fails (R13: the result is
+    reported when the work is done). With ``auto_check`` off nothing is fetched.
     """
     if read_preference is None:
         from tools.dashboard.software_update_settings import read_preference as _read
@@ -509,26 +517,32 @@ async def run_poller(
         read_preference = _read
     last_fetch: float | None = None
     last_behind: int | None = None
+    awaiting: str | None = None     # the id of the automatic update under way
     while True:
         try:
+            if awaiting is not None:
+                current = await asyncio.to_thread(phase_fn)
+                if current and current.get("id") == awaiting and current.get("phase") in ("done", "failed"):
+                    awaiting = None
+                    status = await asyncio.to_thread(status_fn, fetch=False)
+                    last_behind = status.get("behind")
+                    outcome = "installed" if current["phase"] == "done" else "failed"
+                    logger.info("software_update: automatic update %s: %s", outcome, current)
+                    await publish({"behind": status.get("behind"), "can_update": status.get("can_update"),
+                                   outcome: current})
             pref = await asyncio.to_thread(read_preference)
             interval_s = max(int(pref.get("interval_minutes") or 360), 30) * 60
             if pref.get("auto_check") and (last_fetch is None or clock() - last_fetch >= interval_s):
                 last_fetch = clock()
                 status = await asyncio.to_thread(status_fn, fetch=True)
-                if pref.get("auto_install") and status.get("can_update"):
+                if pref.get("auto_install") and status.get("can_update") and awaiting is None:
                     try:
                         result = await asyncio.to_thread(update_fn, automatic=True)
                     except SoftwareUpdateError as exc:
                         logger.warning("software_update: automatic install refused: %s", exc)
                     else:
-                        logger.info("software_update: automatic update started")
-                        status = await asyncio.to_thread(status_fn, fetch=False)
-                        last_behind = status.get("behind")
-                        await publish({
-                            "behind": status.get("behind"), "can_update": status.get("can_update"),
-                            "installed": result,
-                        })
+                        logger.info("software_update: automatic update %s started", result["id"])
+                        awaiting = result["id"]
                         await sleep(tick_s)
                         continue
                 behind = status.get("behind")
