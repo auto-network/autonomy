@@ -17,7 +17,7 @@ const PERSONA = 'persona-66687aadf862bd776c8f';
 const DATA = {
   services: [
     { reservation_id: 'r-persona', origin: `https://docs.${PERSONA}.serve.auto.network`, persona_label: PERSONA, app_label: 'docs', state: 'active', target: { session_id: 's1', port: 8000 }, session_title: 'S1', publisher: { persona_pub: 'ab'.repeat(32), display_name: 'Jeremy' }, session_local: true },
-    { reservation_id: 'r-zone', origin: `https://themes.${ZONE}`, persona_label: null, zone: ZONE, app_label: 'themes', state: 'active', target: { session_id: 's2', port: 8790 }, session_title: 's2', publisher: { persona_pub: 'cd'.repeat(32), display_name: 'Dean' }, session_local: false },
+    { reservation_id: 'r-zone', origin: `https://themes.${ZONE}`, persona_label: null, zone: ZONE, app_label: 'themes', state: 'active', target: { session_id: 's2', port: 8790 }, session_title: 's2', publisher: { persona_pub: 'cd'.repeat(32), display_name: 'Rowan' }, session_local: false },
   ],
   shares: [],
   service_warning: '',

@@ -30,12 +30,12 @@ function baseView() {
     ],
     role_defs: [{ name: 'owner', claim_requires: 'self', approver_threshold: 1, scope_set: ['*'] }],
     invites: [
-      { invite_id: INVITE_LIVE, status: 'live', granted_role: 'owner', expiry: Date.now() + 3 * 86400000, sponsor: PERSONA_ME, binding: 'bearer', uses: { max_uses: 5, used: 1, remaining: 4 }, join_url: 'https://auto.network/l/' + '9f'.repeat(16), bearer: LIVE_BEARER, channel_pub: CHANNEL_PUB, label: "Dean's invite" },
+      { invite_id: INVITE_LIVE, status: 'live', granted_role: 'owner', expiry: Date.now() + 3 * 86400000, sponsor: PERSONA_ME, binding: 'bearer', uses: { max_uses: 5, used: 1, remaining: 4 }, join_url: 'https://auto.network/l/' + '9f'.repeat(16), bearer: LIVE_BEARER, channel_pub: CHANNEL_PUB, label: "Rowan's invite" },
       { invite_id: 'd6'.repeat(32), status: 'claimed', granted_role: 'owner', expiry: Date.now() - 86400000, sponsor: PERSONA_ME, binding: 'key', uses: { max_uses: 1, used: 1, remaining: 0 }, join_url: null, label: null },
       { invite_id: 'e7'.repeat(32), status: 'expired', granted_role: 'owner', expiry: Date.now() - 2 * 86400000, sponsor: PERSONA_ME, binding: 'bearer', uses: { max_uses: 1, used: 0, remaining: 1 }, join_url: null, label: null },
     ],
     pending_claims: [
-      { claim_key: 'f8'.repeat(32), persona_pub: '1c'.repeat(32), invite_ref: INVITE_LIVE, submitted_at: Date.now() - 540000, granted_role: 'owner', introduction: { display_name: 'Priya N.' }, invite_label: "Dean's invite", invite_binding: 'bearer', have: 0, need: 1, ready: false, body: { invite_ref: INVITE_LIVE, persona_pub: '1c'.repeat(32), profile: {}, approvals: [], token: BEARER } },
+      { claim_key: 'f8'.repeat(32), persona_pub: '1c'.repeat(32), invite_ref: INVITE_LIVE, submitted_at: Date.now() - 540000, granted_role: 'owner', introduction: { display_name: 'Priya N.' }, invite_label: "Rowan's invite", invite_binding: 'bearer', have: 0, need: 1, ready: false, body: { invite_ref: INVITE_LIVE, persona_pub: '1c'.repeat(32), profile: {}, approvals: [], token: BEARER } },
     ],
     viewer_persona: PERSONA_ME,
   };
@@ -92,7 +92,7 @@ async function main() {
 
   // The dossier row: introduction name, provenance, no key material.
   assert.match(text(), /Priya N\./);
-  assert.match(text(), /Via Dean's invite/);
+  assert.match(text(), /Via Rowan's invite/);
   assert.ok(!/[0-9a-f]{12}/.test(text()), 'key material leaked into the pane');
   assert.ok(!text().includes(BEARER), 'bearer leaked into the pane');
   assert.equal(pane().querySelector('[data-action="approve"]').textContent, 'Approve');
@@ -101,7 +101,7 @@ async function main() {
   // Live-only invitations: claimed and expired rows do not render; the live
   // row shows its name, role, expiry, and capacity, with icon actions.
   assert.equal(pane().querySelectorAll('[data-invite]').length, 1);
-  assert.match(text(), /Dean's invite/);
+  assert.match(text(), /Rowan's invite/);
   assert.match(text(), /Owner · Expires in 3 days · 1 of 5 used/);
   // Share and copy are offered ONLY when BOTH fragment values are present —
   // the channel key and the retained bearer (graph://4f9e881c-a9 §3,

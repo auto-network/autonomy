@@ -29,7 +29,5 @@ One flat directory containing:
 - Smoke test: `--cpu --quick-test-for-ci` under `--network none --read-only --cap-drop ALL --security-opt no-new-privileges`. It exits 0, and the only `IMPORT FAILED` is `nodes_glsl.py`.
 - GPU proof on the RTX 5080, under the same containment, with the workflows in `../workflows/`, 1024×1024, seed 20261102:
   - The int8 convrot weights load (comfy-kitchen 0.2.39, DynamicVRAM off).
-  - 0 "lora key not loaded" lines.
-  - LoRA run 53.7 s (cold) and control run 9.9 s.
+  - First run 53.7 s (cold), warm run 9.9 s.
   - Peak GPU memory use 10,507 MiB in total, including about 2.5 GB used by the Windows host.
-  - The LoRA output differs from the same-seed control by a mean of 34.7/25.4/15.9 per channel.

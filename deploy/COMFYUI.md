@@ -36,10 +36,8 @@ Download only the files named in the ledger, at the pinned revisions.
 DATA=/opt/autonomy/data
 NAS=/mnt/datapool/autonomy/bulk-data/models/huggingface
 MOSS_REV=530a4c94f92c35ef6818b1b035a983fe9dcf5f54
-LORA_REV=5f24e258ebb2a7d8aa77ee4940504dd57b54d5b9
 
-mkdir -p "$NAS/Comfy-Org/MOSS-Image/$MOSS_REV" \
-         "$NAS/example-org/style-lora/$LORA_REV"
+mkdir -p "$NAS/Comfy-Org/MOSS-Image/$MOSS_REV"
 cd "$NAS/Comfy-Org/MOSS-Image/$MOSS_REV"
 for f in diffusion_models/moss_image_sft_int8_convrot.safetensors \
          text_encoders/qwen3.5_9b_int8_convrot.safetensors \
@@ -47,9 +45,6 @@ for f in diffusion_models/moss_image_sft_int8_convrot.safetensors \
   mkdir -p "$(dirname "$f")"
   curl -fL -o "$f" "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/$MOSS_REV/$f"
 done
-cd "$NAS/example-org/style-lora/$LORA_REV"
-curl -fL -o Style-LoRA-ComfyUI.safetensors \
-  "https://huggingface.co/example-org/style-lora/resolve/$LORA_REV/Style-LoRA-ComfyUI.safetensors"
 ```
 
 Copy into the working tree, then verify against the committed hashes. Do not
@@ -60,7 +55,6 @@ mkdir -p "$DATA/models/comfyui"/{diffusion_models,text_encoders,vae,loras} "$DAT
 cp "$NAS/Comfy-Org/MOSS-Image/$MOSS_REV/diffusion_models/"* "$DATA/models/comfyui/diffusion_models/"
 cp "$NAS/Comfy-Org/MOSS-Image/$MOSS_REV/text_encoders/"*    "$DATA/models/comfyui/text_encoders/"
 cp "$NAS/Comfy-Org/MOSS-Image/$MOSS_REV/vae/"*              "$DATA/models/comfyui/vae/"
-cp "$NAS/example-org/style-lora/$LORA_REV/"*.safetensors "$DATA/models/comfyui/loras/"
 docker exec autonomy-dashboard-1 cat /app/deploy/comfyui/SHA256SUMS >/tmp/comfyui.SHA256SUMS
 (cd "$DATA/models/comfyui" && sha256sum -c /tmp/comfyui.SHA256SUMS)
 ```
@@ -130,8 +124,8 @@ instead, and record that change and its reason in the ledger.
   from on Home, and how its build context was assembled.
 - `deploy/comfyui/evidence/`: the grype table, syft package list and pip freeze
   for that image.
-- `deploy/comfyui/workflows/`: the reviewed API workflows (LoRA run and a
-  no-LoRA control on the same seed). Built-in nodes only.
+- `deploy/comfyui/workflows/`: the reviewed API workflow (the base model at a
+  fixed seed). Built-in nodes only.
 
 After any rebuild, compare the image's `/opt/pip-freeze.txt` with
 `deploy/comfyui/evidence/image-pip-freeze.txt`; they must be identical. Any pin
@@ -152,7 +146,6 @@ uid 1000, read-only models, and tmpfs scratch. None of this affected CUDA.
 | Warm job | 9.9 s |
 | GPU memory | peak 10,507 MiB against an idle floor of 2,520 MiB (the Windows desktop's share), Whisper stopped; back to the floor after `/free` |
 | Host memory | about 7.4 GB above baseline at peak; swap grew about 0.1 GB |
-| LoRA | no "lora key not loaded" lines; same-seed output differs from the no-LoRA control on 57.3% of pixels by more than 16/255 |
 | Whisper afterwards | restarted, transcribed a reference clip on the GPU (11 s of audio in 0.67 s) |
 
 Running alongside a loaded Whisper (about 2.3 GB) should fit on paper, but

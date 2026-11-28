@@ -45,7 +45,6 @@ values are in `SHA256SUMS`, relative to the service's models directory.
 | `diffusion_models/moss_image_sft_int8_convrot.safetensors` | `Comfy-Org/MOSS-Image` @ `530a4c94f92c35ef6818b1b035a983fe9dcf5f54` | 5,413,698,958 | `b4d1475bc7eeffd7b809e82ea13a1fba1fb85c4e18365af3813722faa5c0fe4f` | 2026-10-16 / 2026-10-26 | Apache-2.0 |
 | `text_encoders/qwen3.5_9b_int8_convrot.safetensors` | same | 9,748,121,532 | `32e3787472f708fa5f83624acbf5ef23f7fc89c439e05065ea57cfe5a97f025a` | same | Apache-2.0 |
 | `vae/flux2-vae_small.safetensors` | same | 249,521,340 | `d8d52ba036475f5fb07c8b435e176d3d97ebfa82f0d1a1c317f9cc1e25bd013b` | same | Apache-2.0 |
-| `loras/Style-LoRA-ComfyUI.safetensors` | `example-org/style-lora` @ `5f24e258ebb2a7d8aa77ee4940504dd57b54d5b9` | 74,379,592 | `4480e3154fd663d5ee6daa86ac59d0fd211ce495b9dfeedfb914c38f777f3a0b` | 2026-10-18 / 2026-10-25 | Apache-2.0 (declared) |
 
 The int8 weights are `int8_tensorwise` with ConvRot rotation (group size 256),
 loaded by ComfyUI's `TensorWiseINT8Layout`. Upstream is `OpenMOSS-Team/MOSS-Image-SFT`
@@ -53,11 +52,6 @@ loaded by ComfyUI's `TensorWiseINT8Layout`. Upstream is `OpenMOSS-Team/MOSS-Imag
 `pipeline_moss_image.py` is remote code for Diffusers and is **not used and
 not fetched**.
 
-The LoRA repository at `5f24e258` also contains code and a second model that
-are **not used and not fetched**: `merged-model/` (a full Diffusers merged
-model with two copies of `pipeline_moss_image.py`), `scripts/convert_moss_lora_for_comfyui.py`,
-`scripts/merge_moss_lora.py`, and `original-checkpoint-2000/`. Only the one
-`.safetensors` file in the table is downloaded, by exact filename.
 
 Fallback if int8 does not run on the card (not downloaded unless needed):
 
@@ -66,8 +60,6 @@ Fallback if int8 does not run on the card (not downloaded unless needed):
 | `diffusion_models/moss_image_sft_bf16.safetensors` | 10,164,655,808 | `f96738d8116d78b7316b57c663d8c98591ddafab7488f48e3099b7655e34ab6f` |
 | `text_encoders/qwen3.5_9b_bf16.safetensors` | 19,306,312,328 | `7e6e9f08d598f829cb940e60ac0c698e1f1c27a47daffd7e598cd78c78b4cc53` |
 
-The LoRA repository also carries `pytorch_lora_weights.safetensors`
-(Diffusers format). Only the ComfyUI-format file above is used.
 
 ## Executable code and network exposure
 
@@ -122,13 +114,11 @@ This repository had no SBOM or scan tooling before this service.
 
 This stack is not mature, and this ledger does not claim it is:
 
-- the MOSS model, its ComfyUI repackaging, the LoRA and ComfyUI's MOSS code
+- the MOSS model, its ComfyUI repackaging and ComfyUI's MOSS code
   are all between one and three weeks old;
 - comfy-aimdo and comfy-kitchen are young, single-vendor native libraries;
 - ComfyUI ships weekly, so the pin will age quickly; bump deliberately, with a
   new ledger row, never by tag;
-- the LoRA comes from an individual uploader; its content is data, but its
-  provenance is weaker than the upstream model's;
 - one High finding with no fix (FFmpeg RTSP, bundled in `av`), unreachable as
   deployed;
 - the lock is x86_64 / CPython 3.12 only (one wheel hash per package).
