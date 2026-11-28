@@ -40,6 +40,9 @@ def _commit(cwd: Path, name: str, text: str) -> None:
 @pytest.fixture
 def fleet(tmp_path: Path, monkeypatch):
     """A bare 'origin' with 3 commits, plus a checkout the tests reposition."""
+    # The session images' refresh after the actions (auto-eamj8) is its own
+    # tests' subject (test_session_image_refresh below).
+    monkeypatch.setattr(apply_mod.image_builder, "refresh", lambda **kw: [])
     origin = tmp_path / "origin.git"
     seed = tmp_path / "seed"
     _git(tmp_path, "init", "-q", "-b", "master", str(seed))
@@ -750,3 +753,44 @@ def test_a_helper_that_cannot_start_is_an_error(fleet, monkeypatch):
     monkeypatch.setattr(su.subprocess, "run", lambda cmd, **kw: _Proc(1, stderr="no such container"))
     with pytest.raises(su.SoftwareUpdateError, match="no such container"):
         su.start_apply("t")
+
+
+# ── the session images' refresh after every update (auto-eamj8) ──────────
+
+def _refresh(monkeypatch, results, seen):
+    from agents.image_builder import REFRESH_PHASES
+
+    def refresh(*, repo_root, on_phase):
+        for name in REFRESH_PHASES:
+            on_phase(name)
+            seen.append(su.phase()["phase"])
+        return results
+
+    monkeypatch.setattr(apply_mod.image_builder, "refresh", refresh)
+
+
+def test_session_image_refresh_runs_after_the_actions_and_records_its_phases(fleet, monkeypatch):
+    from agents.image_builder import BuildResult
+
+    seen = []
+    _refresh(monkeypatch, [BuildResult("", "base", "autonomy-session,…", "built"),
+                           BuildResult("autonomy", "dev", "autonomy/dev", "skipped")], seen)
+    actions = [su.RESTART_DISPATCHER]
+    assert apply_mod.run(actions, {"id": "t", "from": "a", "to": "b", "actions": actions},
+                         runner=_ok) is True
+    assert seen == ["rebuild_base_images", "rebuild_workspace_images"]
+    assert su.phase()["phase"] == "done"
+
+
+@pytest.mark.parametrize("failed, step", [
+    (("", "base", "autonomy-session,…", "failed", "apt failed"), "rebuild_base_images"),
+    (("autonomy", "dev", "autonomy/dev", "failed", "pull access denied"), "rebuild_workspace_images"),
+])
+def test_session_image_refresh_failure_is_the_updates_failed_step(fleet, monkeypatch, failed, step):
+    from agents.image_builder import BuildResult
+
+    _refresh(monkeypatch, [BuildResult(*failed)], [])
+    assert apply_mod.run([], {"id": "t", "from": "a", "to": "b", "actions": []}, runner=_ok) is False
+    phase = su.phase()
+    assert (phase["phase"], phase["step"]) == ("failed", step)
+    assert failed[2] in phase["error"] and failed[4] in phase["error"]

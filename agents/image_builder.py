@@ -20,13 +20,27 @@ A disk Dockerfile at ``agents/projects/<workspace>/Dockerfile`` and a
 provision row for the same workspace is a hard error, never a silent
 precedence: the migration is move-then-delete.
 
-Runs host-side only (the dashboard worker, or
+The base images (auto-eamj8, graph://11b8d0f1-4b0 §6.7): the four
+``agents/build.sh --core-only`` builds are rebuilt, by build.sh itself, when
+the files it builds them from (:data:`BASE_INPUTS`) at the commit this
+machine runs hash differently from the machine-homed
+``autonomy.session.base-image-build#1`` row, or one is absent. Each
+workspace build records the base identity it was built on
+(:func:`base_identity`), and a workspace image built on another is stale, so
+a new base rebuilds every workspace image here.
+
+:func:`refresh` is the one entry point: the base, then every workspace, one
+refresh at a time on this machine. The dashboard's worker runs it, and the
+software update runs it after every update (graph://2018893a-478 §3.3).
+
+Runs host-side only (the dashboard worker, the update helper, or
 ``agents/build.sh --from-settings`` → ``python -m agents.image_builder``).
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import subprocess
 import sys
@@ -43,6 +57,22 @@ from agents.workspace_settings import PROVISION_SET_ID, resolve_provision
 IMAGE_BUILD_SET_ID = "autonomy.workspace.image-build"
 IMAGE_BUILD_REVISION = 1
 BUILD_TIMEOUT_S = 1800
+
+BASE_BUILD_SET_ID = "autonomy.session.base-image-build"
+BASE_BUILD_REVISION = 1
+BASE_BUILD_KEY = "default"
+#: What ``agents/build.sh --core-only`` builds.
+BASE_IMAGES = ("autonomy-session", "autonomy-session-platform",
+               "autonomy-host-terminal", "autonomy-session-dind")
+#: What it builds them from: the files it copies into its context and the
+#: Dockerfiles it builds (a test holds this to build.sh).
+BASE_INPUTS = (
+    "agents/Dockerfile", "agents/Dockerfile.platform",
+    "agents/Dockerfile.host-terminal", "agents/Dockerfile.dind",
+    "agents/session-entrypoint.sh", "agents/commit_sign_shim.sh",
+    "agents/grok_auth_shim.sh", "agents/agent_browser_shim.sh",
+)
+BASE_BUILD_COMMAND = ["bash", "agents/build.sh", "--core-only"]
 
 
 def derive_image_name(org: str, workspace_id: str) -> str:
@@ -72,6 +102,63 @@ def _write_status(org: str, workspace_id: str, payload: dict) -> None:
         IMAGE_BUILD_SET_ID, IMAGE_BUILD_REVISION,
         f"{org}:{workspace_id}", payload, org="machine",
     )
+
+
+def _base_row() -> dict:
+    row = ops.read_set_key(BASE_BUILD_SET_ID, BASE_BUILD_KEY, org="machine", peers=[])
+    return (row or {}).get("payload") or {}
+
+
+def _write_base(payload: dict) -> None:
+    ops.upsert_by_key(BASE_BUILD_SET_ID, BASE_BUILD_REVISION, BASE_BUILD_KEY, payload,
+                      org="machine")
+
+
+def base_inputs_hash(repo_root: Path) -> str:
+    """sha256 over :data:`BASE_INPUTS` (each path and its bytes) at *repo_root*."""
+    h = hashlib.sha256()
+    for rel in BASE_INPUTS:
+        h.update(rel.encode() + b"\0" + (repo_root / rel).read_bytes() + b"\0")
+    return h.hexdigest()
+
+
+def base_identity(*, runner=subprocess.run) -> str | None:
+    """The base images on this machine as one value: sha256 hex over their
+    image ids, or None when one is absent."""
+    inspect = _docker(["image", "inspect", "--format", "{{.Id}}", *BASE_IMAGES],
+                      runner=runner, timeout=60)
+    if inspect.returncode != 0:
+        return None
+    return hashlib.sha256((inspect.stdout or "").encode()).hexdigest()
+
+
+def base_staleness(repo_root: Path, *, runner=subprocess.run) -> str | None:
+    """Why the base images must be rebuilt here, or None."""
+    last = _base_row()
+    if last.get("content_hash") != base_inputs_hash(repo_root) or not last.get("digest"):
+        return "base Dockerfiles changed since the last successful base build here"
+    if base_identity(runner=runner) is None:
+        return "a base image is absent on this machine"
+    return None
+
+
+def build_base(repo_root: Path, *, runner=subprocess.run) -> BuildResult:
+    """Rebuild the base images with build.sh when :func:`base_staleness`
+    says so, and record the result."""
+    image = ",".join(BASE_IMAGES)
+    reason = base_staleness(repo_root, runner=runner)
+    if reason is None:
+        return BuildResult("", "base", image, "skipped", "unchanged")
+    content_hash = base_inputs_hash(repo_root)
+    proc = runner(BASE_BUILD_COMMAND, cwd=str(repo_root), capture_output=True, text=True)
+    identity = base_identity(runner=runner) if proc.returncode == 0 else None
+    if identity is None:
+        detail = (proc.stderr or proc.stdout or "").strip()[-2000:]
+        _write_base({"content_hash": content_hash, "built_at": _now(),
+                     "error": detail or "agents/build.sh --core-only failed"})
+        return BuildResult("", "base", image, "failed", detail)
+    _write_base({"content_hash": content_hash, "built_at": _now(), "digest": identity})
+    return BuildResult("", "base", image, "built", f"{reason}: {identity}")
 
 
 def _docker(args: list[str], *, runner, timeout: int = BUILD_TIMEOUT_S):
@@ -114,6 +201,8 @@ def image_staleness(
     content_hash = hashlib.sha256(dockerfile.encode()).hexdigest()
     if last.get("content_hash") != content_hash or not last.get("digest"):
         return "dockerfile changed since the last successful build here"
+    if last.get("base") != base_identity(runner=runner):
+        return "base images changed since the last successful build here"
     image = derive_image_name(org, workspace_id)
     inspect = _docker(
         ["image", "inspect", "--format", "{{.Id}}", image],
@@ -173,7 +262,8 @@ def _build_locked(
     content_hash = hashlib.sha256(dockerfile.encode()).hexdigest()
     last = _status_row(org, workspace_id)
     if not force and last.get("content_hash") == content_hash \
-            and last.get("digest"):
+            and last.get("digest") \
+            and last.get("base") == base_identity(runner=runner):
         return BuildResult(org, workspace_id, image, "skipped", "unchanged")
 
     with tempfile.TemporaryDirectory(prefix="wsimg-") as ctx:
@@ -196,10 +286,12 @@ def _build_locked(
         runner=runner, timeout=60,
     )
     digest = (inspect.stdout or "").strip() or "unknown"
+    base = base_identity(runner=runner)
     _write_status(org, workspace_id, {
         "content_hash": content_hash,
         "built_at": _now(),
         "digest": digest,
+        **({"base": base} if base else {}),
     })
     return BuildResult(
         org, workspace_id, image, "built",
@@ -246,6 +338,36 @@ def sweep(
             if result is not None:
                 results.append(result)
     return results
+
+
+REFRESH_PHASES = ("rebuild_base_images", "rebuild_workspace_images")
+
+
+def _refresh_lock_path() -> Path:
+    from tools.data_paths import DATA_ROOT
+
+    return Path(DATA_ROOT) / "image-build" / "refresh.lock"
+
+
+def refresh(
+    *,
+    repo_root: Path,
+    runner=subprocess.run,
+    on_phase=lambda name: None,
+    lock_path: Path | None = None,
+) -> list[BuildResult]:
+    """The base images, then every workspace image, each rebuilt only when
+    stale: the base result first, then the sweep's. One refresh at a time on
+    this machine (an flock: the dashboard's worker and the update helper are
+    two processes). *on_phase* is told each of :data:`REFRESH_PHASES`."""
+    path = lock_path or _refresh_lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        on_phase(REFRESH_PHASES[0])
+        base = build_base(repo_root, runner=runner)
+        on_phase(REFRESH_PHASES[1])
+        return [base, *sweep(repo_root=repo_root, runner=runner)]
 
 
 def _now() -> str:

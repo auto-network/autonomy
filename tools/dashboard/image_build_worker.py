@@ -2,10 +2,12 @@
 
 Watches ``autonomy.workspace.provision`` writes on the process EventBus
 (``setting.changed``, emitted post-commit by the settings hook) and runs
-:func:`agents.image_builder.sweep` — a fallback sweep also runs every
-15 minutes so a build missed while the process was down still happens.
-Builds are content-hash gated inside the sweep, so a quiet pass costs a
-few settings reads and no docker calls.
+:func:`agents.image_builder.refresh` (the base images, then the workspace
+sweep, auto-eamj8) — a fallback pass also runs every 15 minutes so a build
+missed while the process was down, or a base Dockerfile deployed without a
+software update, still builds. Builds are gated by content hash and base
+identity, so a quiet pass costs a few settings reads, a hash of the base
+Dockerfiles and docker inspects.
 
 The docker work runs in a thread; one sweep at a time — a change
 arriving mid-sweep sets the wake flag again and triggers a fresh pass,
@@ -39,17 +41,17 @@ async def _run() -> None:
                 wake = False
                 try:
                     results = await asyncio.to_thread(
-                        image_builder.sweep, repo_root=_REPO_ROOT,
+                        image_builder.refresh, repo_root=_REPO_ROOT,
                     )
                     for r in results:
                         if r.action == "skipped":
                             continue
                         log = logger.info if r.action == "built" \
                             else logger.warning
-                        log("workspace image %s: %s %s",
+                        log("session image %s: %s %s",
                             r.action, r.image, r.detail[:200])
                 except Exception:
-                    logger.warning("workspace image sweep failed",
+                    logger.warning("session image refresh failed",
                                    exc_info=True)
             try:
                 topic, data, _seq = await asyncio.wait_for(

@@ -104,6 +104,7 @@ from . import note_similarity  # noqa: F401 — autonomy.graph.note-similarity#1
 from . import vault_audit  # noqa: F401 — autonomy.vault.audit#1
 from . import workspace_provision  # noqa: F401 — autonomy.workspace.provision#1
 from . import workspace_image_build  # noqa: F401 — autonomy.workspace.image-build#1
+from . import session_base_image_build  # noqa: F401 — autonomy.session.base-image-build#1
 from . import artifact_path  # noqa: F401 — autonomy.artifact-path#1
 from . import org_peer_subscription  # noqa: F401 — autonomy.org.peer-subscription#1
 from . import org_follow  # noqa: F401 — autonomy.org.follow#1

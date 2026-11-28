@@ -86,6 +86,15 @@ class WorkspaceImageBuildV1(SettingSchema):
                 "Failure message on a failed build; absent on success"
             ),
         },
+        "base": {
+            "type": "string",
+            "description": (
+                "The base identity this image was built on "
+                "(agents.image_builder.base_identity); the image is stale "
+                "when the machine's base images differ (auto-eamj8). Absent "
+                "when the base images were absent at the build"
+            ),
+        },
     }
 
     @classmethod

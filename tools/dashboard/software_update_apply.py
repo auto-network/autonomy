@@ -24,6 +24,7 @@ import fcntl
 import subprocess
 import sys
 
+from agents import image_builder
 from tools.dashboard import software_update as su
 
 COMMANDS: dict[str, list[str]] = {
@@ -36,7 +37,10 @@ COMMANDS: dict[str, list[str]] = {
 
 def run(actions: list[str], span: dict, *, runner=subprocess.run) -> bool:
     """Run *actions* in order from /app, recording each phase; stop at the
-    first that fails, recording ``failed`` with its step. True when all ran."""
+    first that fails, recording ``failed`` with its step. Then, every time,
+    the session images' refresh (auto-eamj8), its two phases recorded; a
+    failed base or workspace build is ``failed`` at its phase. True when all
+    ran."""
     for action in actions:
         su.record_phase(action, **span)
         result = runner(COMMANDS[action], cwd=str(su._REPO_ROOT), capture_output=True, text=True)
@@ -44,8 +48,16 @@ def run(actions: list[str], span: dict, *, runner=subprocess.run) -> bool:
             su.record_phase("failed", step=action,
                             error=(result.stderr or result.stdout).strip()[-2000:], **span)
             return False
-    # auto-eamj8's staleness check runs here, after the actions, every time
-    # (graph://2018893a-478 §3.3 step 2, last row), once it lands.
+    # auto-eamj8's staleness check, after the actions, every time
+    # (graph://2018893a-478 §3.3 step 2, last row).
+    results = image_builder.refresh(repo_root=su._REPO_ROOT,
+                                    on_phase=lambda name: su.record_phase(name, **span))
+    failed = [r for r in results if r.action in ("failed", "collision")]
+    if failed:
+        step = image_builder.REFRESH_PHASES[0 if failed[0].workspace_id == "base" else 1]
+        su.record_phase("failed", step=step,
+                        error="; ".join(f"{r.image}: {r.detail}" for r in failed)[-2000:], **span)
+        return False
     su.record_phase("done", **span)
     return True
 

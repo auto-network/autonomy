@@ -14,11 +14,11 @@ from tools.dashboard.event_bus import event_bus
 async def test_provision_write_triggers_sweep(monkeypatch):
     sweeps = []
 
-    def sweep(*, repo_root):
+    def refresh(*, repo_root):
         sweeps.append(repo_root)
         return []
 
-    monkeypatch.setattr(image_build_worker.image_builder, "sweep", sweep)
+    monkeypatch.setattr(image_build_worker.image_builder, "refresh", refresh)
     await image_build_worker.start_worker()
     try:
         for _ in range(50):        # startup reconcile sweep
