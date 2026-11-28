@@ -83,10 +83,10 @@ def test_a_sessions_generic_write_to_each_engine_set_is_refused(store):
     assert declared_writer(S.TASK_SET_ID) is None
     run = {"run_id": "s-forged", "status": "succeeded", "trigger": "slot x"}
     with settings_ops.generic_write():
-        with pytest.raises(settings_ops.ProtectedSettingError):
+        with pytest.raises(Exception, match=r"written only by the dashboard itself"):
             settings_ops.upsert_by_key(S.RUN_SET_ID, 1, "release-manager-weekly:20261128T000000Z",
                                        run, org=ORG)
-        with pytest.raises(settings_ops.ProtectedSettingError):
+        with pytest.raises(Exception, match=r"written only by the dashboard itself"):
             settings_ops.add_setting(S.FIRE_STATE_SET_ID, 1, f"{ORG}:release-manager-weekly",
                                      {"last_slot": "20991231T0000Z"}, org="machine")
         settings_ops.upsert_by_key(S.TASK_SET_ID, 1, "release-manager-weekly",
@@ -135,7 +135,7 @@ async def test_the_wrapper_refuses_a_declared_set():
     async def handler(request):
         settings_ops._guard_protected_set(S.RUN_SET_ID)
 
-    with pytest.raises(settings_ops.ProtectedSettingError):
+    with pytest.raises(Exception, match=r"written only by the dashboard itself"):
         await server._generic_settings_write(handler)(None)
     settings_ops._guard_protected_set(S.RUN_SET_ID)        # outside: allowed
 
