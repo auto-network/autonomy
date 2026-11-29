@@ -62,6 +62,8 @@ The operator holds the organization `{{ onboarding.org }}`; whether they founded
 - `{{ m.path }}` — {{ m.kind }}, {{ '**read/write**' if m.writable else 'read-only' }}{{ ' — ' ~ m.description if m.description else '' }}
 {% endfor %}
 
+A mount backed by a shared folder is read-only; `graph folder acquire` gives a writable copy, and a running session sees new versions only after a restart. How to use them: `graph://a160c17c-178`
+
 Where these live depends on the machine: on some they are shared network
 storage (NFSv4.2 with `local_lock=none`), on others plain local disk. Check
 with `findmnt -T <path>` before relying on either. On NFS, locking is
@@ -447,7 +449,9 @@ To start a session you can send messages to:
 - `type` — `container` or `host`
 - `backend: "microvm"` with `size` — the session in a microVM instead of a
   container, at a machine type: `{"vcpu": 16, "mem_mib": 16384}` or
-  `{"vcpu": 32, "mem_mib": 32768}`; it is placed on a host of the workspace's organization
+  `{"vcpu": 32, "mem_mib": 32768}`; it is placed on a host of the workspace's organization.
+  Session microVMs and shared folders (hosts, launching, folders, what is proven):
+  `graph://a160c17c-178`
 
 "You can always start a new session." (the operator, 2026-11-25): a session starts a
 container or a microVM session of its own organization's workspace, on its own credential,
