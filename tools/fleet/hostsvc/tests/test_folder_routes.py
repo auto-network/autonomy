@@ -774,8 +774,9 @@ def test_create_clones_with_headroom_swaps_the_slot_and_mounts_it(fc):
     assert cmd == ["zfs", "clone", "-o", f"volsize={(3 + 14) * folder_writer.GIB}",
                    "-o", f"autonomy:base={'a' * 64}", snap, clone]
     assert log == [("patch", "fcs-4", "slot", "/w-docs", clone, 30004),
-                   # rootfs, session, scratch, two folders: the slot is /dev/vdf
-                   ("slot.mount", {"device": "/dev/vdf",
+                   # rootfs, session, scratch, the guest drive, two folders:
+                   # the slot is /dev/vdg
+                   ("slot.mount", {"device": "/dev/vdg",
                                    "path": "/home/agent/shared/docs-work",
                                    "commit_dir": "/home/agent/shared/docs-work-commit"})]
     assert w.base(ORG, FID, SESSION) == (True, "a" * 64)

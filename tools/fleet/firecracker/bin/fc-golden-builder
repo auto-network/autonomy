@@ -25,6 +25,9 @@ done
 IDS=$(for i in $BASES; do docker image inspect --format "$i {{.Id}}" "$i"; done
       echo "guest $(cd "$FCDIR/guest" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-64)")
 ID=$(printf '%s\n' "$IDS" | sha256sum | cut -c1-12)
+# The base images alone, which a workspace golden's inputs name (the host
+# service's golden refresh): the guest files are not in a session golden.
+echo "bases: $(for i in $BASES; do docker image inspect --format "$i {{.Id}}" "$i"; done | sha256sum | cut -c1-64)"
 NAME=${1:-session-builder-$ID}; VOL=data/fc/golden/$NAME
 golden_bake_ready "$VOL"
 IMG=autonomy-fc-builder:$ID

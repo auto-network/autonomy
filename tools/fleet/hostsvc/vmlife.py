@@ -9,8 +9,12 @@ module adds what a session VM has beyond that:
 - a session disk: a sparse zvol keyed by the grant's session_disk_id, created
   on first start and kept across stops (/dev/vdb);
 - a scratch disk: a sparse zvol created empty at every start (/dev/vdc);
+- the guest drive (/dev/vdd), read-only: the host's installed guest agent,
+  idkit and session init (/opt/firecracker/guest) as squashfs, named by their
+  content hash and made once; the golden's fc-init-stub mounts it and runs the
+  session init from it, so a guest change rebuilds no golden;
 - one read-only drive per shared folder the create request declares
-  (graph://e76eed17-f80 §8.2), in declared order from /dev/vdd: the folder's
+  (graph://e76eed17-f80 §8.2), in declared order from /dev/vde: the folder's
   current version image when the host holds one (`folder_image`), else an
   empty read-only placeholder zvol made at this start (a session always
   starts);
@@ -37,6 +41,7 @@ STATE_DIR. It is a fact about processes on this box, never replicated.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import ipaddress
 import json
 import logging
@@ -68,6 +73,24 @@ VOLBLOCKSIZE_ARG = "16K"
 MEM_OVERHEAD_MIB = microvm.MEM_OVERHEAD_MIB
 SLOT_SIZE = "64M"          # the empty writable slot (R2)
 PLACEHOLDER_SIZE = "1M"    # an empty read-only folder drive: no image held yet
+GUEST_DIR = "/opt/firecracker/guest"   # what install.sh installs: agent, idkit, inits
+GUEST_ROOT = "data/fc/guest"           # the guest drives, data/fc/guest/g-<hash16>
+GUEST_SIZE = "64M"
+
+
+def guest_tree_hash(root: str) -> str:
+    """sha256 of the guest tree's files: each relative path and its bytes,
+    in path order (compiled caches left out)."""
+    h = hashlib.sha256()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+        for name in sorted(filenames):
+            path = os.path.join(dirpath, name)
+            h.update(os.path.relpath(path, root).encode() + b"\0")
+            with open(path, "rb") as f:
+                h.update(f.read())
+            h.update(b"\0")
+    return h.hexdigest()
 
 
 def guest_device(index: int) -> str:
@@ -119,12 +142,15 @@ class Slot:
         scratch disk, which is new at every start, and for the read-only
         folder drives, which take no writes; Writeback for the slot, which
         backs a writer's copy), a routed /30 tap, its own CID. Order:
-        root, session, scratch, one read-only drive per folder, the slot."""
+        root, session, scratch, the guest drive, one read-only drive per
+        folder, the slot."""
         rec = rec or {}
         disks = rec.get("disks", {})
         drives = [microvm.Drive("rootfs", disks.get("root", ""), "Writeback", root=True),
                   microvm.Drive("session", disks.get("session", ""), "Writeback"),
                   microvm.Drive("scratch", disks.get("scratch", ""), "Unsafe")]
+        if disks.get("guest"):
+            drives.append(microvm.Drive("guest", disks["guest"], "Unsafe", read_only=True))
         drives += [microvm.Drive(f["drive_id"], f["dataset"], "Unsafe", read_only=True)
                    for f in rec.get("folders", [])]
         if disks.get("slot"):
@@ -294,6 +320,7 @@ class Lifecycle:
             if vbs != str(VOLBLOCKSIZE):
                 raise HostError("image-unavailable", f"{golden_ds} volblocksize {vbs}, need {VOLBLOCKSIZE}")
             self.check_network()
+            guest = self.guest_drive()
             slot = self._free_slot()
             rec = {
                 "session": session, "vmid": slot.vmid, "slot": slot.n, "cid": slot.cid, "uid": slot.uid,
@@ -303,6 +330,7 @@ class Lifecycle:
                 "disks": {"root": f"{RUN_ROOT}/{slot.vmid}/root",
                           "session": f"{DISK_ROOT}/{session_disk_id}",
                           "scratch": f"{RUN_ROOT}/{slot.vmid}/scratch",
+                          "guest": guest,
                           "slot": f"{RUN_ROOT}/{slot.vmid}/slot"},
                 "folders": self._folder_drives(slot, folders),
                 "vsock": self.fc.vsock_path(slot.vmid),
@@ -322,7 +350,7 @@ class Lifecycle:
             return rec
 
     def _folder_drives(self, slot: Slot, folders) -> list[dict]:
-        """One read-only drive per declared folder, from /dev/vdd in order:
+        """One read-only drive per declared folder, from /dev/vde in order:
         the image `folder_image` names when it exists, with the generation and
         manifest it holds, else a placeholder zvol in the VM's run dataset
         (made by _create_disks)."""
@@ -333,7 +361,7 @@ class Lifecycle:
                 logger.warning("hostsvc: folder image %s for %s/%s is absent; a placeholder is attached",
                                image["dataset"], f["org"], f["folder_id"])
                 image = None
-            drive = {**f, "drive_id": f"folder{i}", "device": guest_device(3 + i),
+            drive = {**f, "drive_id": f"folder{i}", "device": guest_device(4 + i),
                      "image": image is not None,
                      "dataset": image["dataset"] if image else f"{RUN_ROOT}/{slot.vmid}/folder{i}"}
             if image is not None:
@@ -341,6 +369,27 @@ class Lifecycle:
                 drive["manifest_sha256"] = image["manifest_sha256"]
             out.append(drive)
         return out
+
+    def guest_drive(self) -> str:
+        """The guest drive of the installed guest tree: data/fc/guest/g-<16 hex
+        of its content>, made once (squashfs on a sparse zvol, written under
+        a temporary name and renamed when finished, as folder images are)."""
+        ds = f"{GUEST_ROOT}/g-{guest_tree_hash(GUEST_DIR)[:16]}"
+        if self._exists(ds):
+            return ds
+        building = f"{ds}.building"
+        z = self.run
+        if not self._exists(GUEST_ROOT):
+            z(["zfs", "create", "-p", "-o", "mountpoint=none", "-o", "canmount=off", GUEST_ROOT])
+        if self._exists(building):
+            z(HOST + ["udevadm", "settle"])
+            z(["zfs", "destroy", building])
+        z(["zfs", "create", "-s", "-o", f"volblocksize={VOLBLOCKSIZE_ARG}", "-V", GUEST_SIZE, building])
+        z(HOST + ["udevadm", "settle"])
+        z(["mksquashfs", GUEST_DIR, f"/dev/zvol/{building}", "-noappend", "-quiet",
+           "-e", "__pycache__"])
+        z(["zfs", "rename", building, ds])
+        return ds
 
     def _create_disks(self, slot: Slot, rec, golden_ds, *, resume: bool = False):
         """Root clone, kept session disk, fresh scratch disk: zvols at 16K

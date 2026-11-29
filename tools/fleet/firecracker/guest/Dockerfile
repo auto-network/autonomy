@@ -4,8 +4,10 @@
 #            lock's digest or a commit build) plus the static Docker engine, so
 #            the guest runs the node's Compose stack. Built by bin/fc-golden-docker.
 #   session  a session VM (BASE_IMAGE: a workspace's session image, e.g.
-#            autonomy/autonomy-developer), whose init mounts the session and
-#            scratch disks. Built inside a builder VM (fc-build-golden).
+#            autonomy/autonomy-developer). It carries only fc-init-stub: the
+#            guest agent, idkit and the session init come on the read-only
+#            guest drive the host attaches at every start, so changing them
+#            rebuilds no golden. Built inside a builder VM (fc-build-golden).
 #   builder  the VM that builds a session golden from a workspace's recipe
 #            (BASE_IMAGE: autonomy-session-platform). Built by bin/fc-golden-builder.
 # The session target comes right after guest: a builder without buildx (the
@@ -14,34 +16,39 @@ ARG BASE_IMAGE
 
 FROM ${BASE_IMAGE} AS guest
 USER root
-# The guest agent and its idkit modules (sealing, canonical, errors, keys) flat
-# in the directory it loads them from; it needs tmux and python3 with
-# cryptography >= 44 (idkit's HPKE sealing). The init library both inits source.
-# The guest's Docker needs iptables; the guest kernel (kernel/) has the raw
-# table and nftables, so the image's default backend serves.
+# What the guest agent needs to run: tmux and python3 with cryptography >= 44
+# (idkit's HPKE sealing). The guest's Docker needs iptables; the guest kernel
+# (kernel/) has the raw table and nftables, so the image's default backend
+# serves.
 RUN command -v iptables >/dev/null || { apt-get update \
       && apt-get install -y --no-install-recommends iptables && rm -rf /var/lib/apt/lists/*; } \
  && command -v tmux >/dev/null \
  && python3 -c 'import cryptography, sys; v = tuple(map(int, cryptography.__version__.split(".")[:2])); sys.exit(v < (44, 0))'
-COPY fc-guest-agent /usr/local/sbin/fc-guest-agent
-COPY idkit /usr/local/lib/fc-guest-agent/idkit
-COPY fc-init-common /usr/local/lib/fc-init/common.sh
-RUN chmod 0755 /usr/local/sbin/fc-guest-agent
 
 FROM guest AS session
 # e2fsprogs formats the disks at boot. Docker, when the workspace has it,
 # comes from the workspace image.
 RUN command -v mkfs.ext4 >/dev/null || { apt-get update \
       && apt-get install -y --no-install-recommends e2fsprogs && rm -rf /var/lib/apt/lists/*; }
-COPY fc-init-session /sbin/fc-init
+COPY fc-init-stub /sbin/fc-init
 # No identity in the golden (design §11 P12): the hostname and the machine id
 # are made at boot, and no host keys or session keys are carried over.
+# /usr/local/lib/fc-guest is where fc-init-stub mounts the guest drive.
 RUN chmod 0755 /sbin/fc-init \
  && rm -f /etc/ssh/ssh_host_* /var/lib/dbus/machine-id \
  && : > /etc/machine-id && : > /etc/hostname \
- && mkdir -p /workspace/output /workspace/repo /scratch /session
+ && mkdir -p /workspace/output /workspace/repo /scratch /session /usr/local/lib/fc-guest
 
-FROM guest AS engine
+FROM guest AS agent
+# The node and builder VMs carry the guest agent, its idkit modules (sealing,
+# canonical, errors, keys) flat in the directory it loads them from, and the
+# init library their inits source. Session VMs get these from the guest drive.
+COPY fc-guest-agent /usr/local/sbin/fc-guest-agent
+COPY idkit /usr/local/lib/fc-guest-agent/idkit
+COPY fc-init-common /usr/local/lib/fc-init/common.sh
+RUN chmod 0755 /usr/local/sbin/fc-guest-agent
+
+FROM agent AS engine
 # Static Docker engine (dockerd, containerd, runc), checksum-pinned, for the
 # guests whose base image has none: node and builder; and its docker CLI when
 # the base image has none (the node image ships its own, with Compose).
@@ -74,7 +81,6 @@ RUN command -v mkfs.ext4 >/dev/null || { apt-get update \
  && command -v docker >/dev/null
 COPY fc-init-builder /sbin/fc-init
 COPY fc-build-golden /usr/local/sbin/fc-build-golden
-COPY Dockerfile fc-guest-agent fc-init-common fc-init-session /usr/local/share/fc-guest/
-COPY idkit /usr/local/share/fc-guest/idkit
+COPY Dockerfile fc-init-stub /usr/local/share/fc-guest/
 RUN chmod 0755 /sbin/fc-init /usr/local/sbin/fc-build-golden \
  && mkdir -p /etc/autonomy-fc /build

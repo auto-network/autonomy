@@ -177,7 +177,7 @@ class FirecrackerWriterCopies:
         self._request(session, "slot.mount", {
             # The guest agent mounts the device path as given (fc-guest-agent
             # _device): the slot is the drive after the folders' (vmlife).
-            "device": "/dev/" + vmlife.guest_device(3 + len(rec.get("folders", []))),
+            "device": "/dev/" + vmlife.guest_device(4 + len(rec.get("folders", []))),
             "path": f["working_path"], "commit_dir": commit_path(f["working_path"])})
         return f["working_path"]
 

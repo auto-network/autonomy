@@ -58,7 +58,7 @@ import uuid
 from pathlib import Path
 
 from tools.fleet.hostsvc import folder_volumes, golden_build
-from tools.fleet.hostsvc.vmlife import GOLDEN_ROOT, HOST
+from tools.fleet.hostsvc.vmlife import GOLDEN_ROOT, GUEST_DIR, HOST
 
 logger = logging.getLogger(__name__)
 
@@ -75,8 +75,33 @@ INPUTS_PROPERTY = "autonomy:inputs"
 PHASES = ("rebuild_base_images", "rebuild_goldens", "collect")
 
 
-def inputs_of(recipe: str, builder: str) -> str:
-    return hashlib.sha256(recipe.encode() + b"\0" + builder.encode()).hexdigest()
+#: The guest files a session golden carries (guest/Dockerfile's session
+#: target): the agent, idkit and session init are on the guest drive instead
+#: (vmlife), so they are not a golden's input.
+SESSION_LAYER_FILES = ("Dockerfile", "fc-init-stub")
+
+
+def inputs_of(recipe: str, layer: str) -> str:
+    """A workspace golden's inputs: its recipe and *layer*, the base images it
+    builds on and the session layer added to it (:func:`session_layer`)."""
+    return hashlib.sha256(recipe.encode() + b"\0" + layer.encode()).hexdigest()
+
+
+def session_layer(bases: str, guest_dir: "str | None" = None) -> str:
+    """The base images' hash (fc-golden-builder's "bases:") and the session
+    target's own files: what a golden is made of besides its recipe."""
+    guest_dir = guest_dir or GUEST_DIR
+    h = hashlib.sha256(bases.encode())
+    for name in SESSION_LAYER_FILES:
+        with open(f"{guest_dir}/{name}", "rb") as f:
+            h.update(b"\0" + name.encode() + b"\0" + f.read())
+    return h.hexdigest()
+
+
+def bases_of(output: str) -> "str | None":
+    """The base images' hash fc-golden-builder prints, built or found."""
+    found = re.findall(r"^bases: ([0-9a-f]{64})$", output, re.M)
+    return found[-1] if found else None
 
 
 def version_name(genesis: str, workspace: str, inputs: str) -> str:
@@ -168,7 +193,7 @@ class GoldenRefresh:
                 state["phase"] = "failed"
                 self._save(state)
                 return state
-            builder = base["builder"]
+            builder, layer = base["builder"], base["layer"]
             state["phase"] = PHASES[1]
             state["carried"] = []
             orgs_state = state.setdefault("orgs", {})
@@ -178,7 +203,7 @@ class GoldenRefresh:
                 # One organization's failure is its own: recorded, and the
                 # others go on.
                 try:
-                    seen[genesis], carried = self._org(genesis, builder, state)
+                    seen[genesis], carried = self._org(genesis, builder, layer, state)
                     orgs_state[genesis] = {"at": self.clock(), "carried": carried}
                     if carried:
                         state["carried"].append(genesis)
@@ -202,7 +227,8 @@ class GoldenRefresh:
             self._save(state)
             return state
 
-    def _org(self, genesis: str, builder: str, state: dict) -> tuple[list[str], list[str]]:
+    def _org(self, genesis: str, builder: str, layer: str,
+             state: dict) -> tuple[list[str], list[str]]:
         """One organization's workspaces, at most one built: (every
         workspace, the stale ones carried to the next pass)."""
         workspaces, carried, built = [], [], False
@@ -210,7 +236,7 @@ class GoldenRefresh:
             workspaces.append(workspace)
             key = f"{genesis}/{workspace}"
             last = state["workspaces"].get(key) or {}
-            inputs = inputs_of(recipe, builder)
+            inputs = inputs_of(recipe, layer)
             row = self._unchanged(genesis, workspace, inputs, last)
             if row is None:
                 if built:
@@ -275,10 +301,11 @@ class GoldenRefresh:
                     "log_tail": result.detail[-TAIL:]}
         p = self.host([BUILDER])
         name = builder_name(p.stdout or "") if p.returncode == 0 else None
-        if name is None:
+        bases = bases_of(p.stdout or "") if p.returncode == 0 else None
+        if name is None or bases is None:
             return {"ok": False, "error": "the session builder did not build",
                     "log_tail": ((p.stderr or "") + (p.stdout or "")).strip()[-TAIL:]}
-        return {"ok": True, "builder": name}
+        return {"ok": True, "builder": name, "layer": session_layer(bases)}
 
 
 class OnArrival:

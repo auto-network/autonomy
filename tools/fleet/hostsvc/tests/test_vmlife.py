@@ -69,6 +69,10 @@ class FakeHost:
                 self.datasets.add(a[-1])
                 self.props[a[-1]] = a[2:-2]
                 return 0, ""
+            if a[1] == "rename":
+                self.datasets.discard(a[2])
+                self.datasets.add(a[3])
+                return 0, ""
             if a[1] == "destroy":
                 root = a[-1]
                 self.datasets = {d for d in self.datasets if d != root and not d.startswith(root + "/")}
@@ -129,7 +133,12 @@ def host():
 
 
 @pytest.fixture
-def life(host, tmp_path):
+def life(host, tmp_path, monkeypatch):
+    guest = tmp_path / "guest"                       # the installed guest tree
+    (guest / "idkit").mkdir(parents=True)
+    for name in ("fc-guest-agent", "fc-init-session", "fc-init-common", "idkit/keys.py"):
+        (guest / name).write_text(f"{name} v1\n")
+    monkeypatch.setattr(vmlife, "GUEST_DIR", str(guest))
     return FakeLifecycle(host, tmp_path)
 
 
@@ -152,7 +161,7 @@ def test_start_creates_three_disks_tap_jail_and_unit(life, host):
     assert rec["disks"]["session"] == f"data/fc/session/disk/{DISK_A}"
     assert "fcs0" in host.taps and "fcs-0" in host.units
     jail = os.path.join(life.jail_base, "firecracker", "fcs-0", "root")
-    assert sorted(os.listdir(jail)) == ["rootfs", "scratch", "session", "slot", "vm.json", "vmlinux"]
+    assert sorted(os.listdir(jail)) == ["guest", "rootfs", "scratch", "session", "slot", "vm.json", "vmlinux"]
     assert all(uid == rec["uid"] for _, _, uid in life.nodes.values())
 
 
@@ -185,7 +194,29 @@ def test_drive_cache_modes_and_layout(life):
     assert drives == [("rootfs", "/rootfs", "Writeback", True, False),
                       ("session", "/session", "Writeback", False, False),
                       ("scratch", "/scratch", "Unsafe", False, False),
+                      ("guest", "/guest", "Unsafe", False, True),
                       ("slot", "/slot", "Writeback", False, False)]
+
+
+def test_the_guest_drive_is_the_installed_guest_tree_made_once_per_content(life, host):
+    """The agent, idkit and session init reach every VM on a read-only drive
+    named by their content (fc-init-stub mounts it as /dev/vdd): a changed
+    tree is a new drive, the same tree the drive already made."""
+    rec = start(life)
+    ds = rec["disks"]["guest"]
+    assert ds == "data/fc/guest/g-" + vmlife.guest_tree_hash(vmlife.GUEST_DIR)[:16]
+    assert ds in host.datasets and f"{ds}.building" not in host.datasets
+    squash = [c for c in host.calls if c[0] == "mksquashfs"]
+    assert squash == [["mksquashfs", vmlife.GUEST_DIR, f"/dev/zvol/{ds}.building", "-noappend",
+                       "-quiet", "-e", "__pycache__"]]
+    life.stop("s-a")
+    assert ds in host.datasets                            # shared: a stop keeps it
+    start(life)
+    assert len([c for c in host.calls if c[0] == "mksquashfs"]) == 1      # made once
+    with open(os.path.join(vmlife.GUEST_DIR, "fc-guest-agent"), "w") as f:
+        f.write("fc-guest-agent v2\n")
+    life.stop("s-a")
+    assert start(life)["disks"]["guest"] != ds
 
 
 FOLDERS = [{"org": "autonomy", "folder_id": "f-docs", "path": "/shared/docs",
@@ -203,12 +234,13 @@ def test_folder_drives_follow_scratch_read_only_in_declared_order_then_the_slot(
     cfg = config_of(life, rec)
     drives = [(d["drive_id"], d["cache_type"], d["is_read_only"]) for d in cfg["drives"]]
     assert drives == [("rootfs", "Writeback", False), ("session", "Writeback", False),
-                      ("scratch", "Unsafe", False),
+                      ("scratch", "Unsafe", False), ("guest", "Unsafe", True),
                       ("folder0", "Unsafe", True), ("folder1", "Unsafe", True),
                       ("slot", "Writeback", False)]
     f0, f1 = rec["folders"]
-    # The guest's device names, in Firecracker's attach order: vda root ... vdf slot.
-    assert (f0["device"], f1["device"]) == ("vdd", "vde")
+    # The guest's device names, in Firecracker's attach order: vda root, vdd
+    # the guest drive, ... vdg slot.
+    assert (f0["device"], f1["device"]) == ("vde", "vdf")
     assert f0["dataset"] == IMAGE and f0["image"] is True
     assert f1["dataset"] == "data/fc/session/run/fcs-0/folder1" and f1["image"] is False
     # auto-rwlxn: the image drive records the version it was attached with.
@@ -283,7 +315,9 @@ def test_firecracker_runs_in_a_host_systemd_unit_outside_the_container(life, hos
 
 def test_device_nodes_follow_udevadm_settle_on_the_host(life, host):
     start(life)
-    settle = host.calls.index(HOST + ["udevadm", "settle"])
+    # The last settle: making the guest drive (once, before the VM's disks)
+    # settles too.
+    settle = max(i for i, c in enumerate(host.calls) if c == HOST + ["udevadm", "settle"])
     assert settle > max(i for i, c in enumerate(host.calls) if c[:2] in (["zfs", "clone"], ["zfs", "create"]))
     assert settle < next(i for i, c in enumerate(host.calls) if "systemd-run" in c)
 

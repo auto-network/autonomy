@@ -13,8 +13,10 @@
 # and the guest's own Docker. The golden holds no identity: the hostname comes
 # from fc_name= on the kernel command line, the machine id is made at boot,
 # and the agent's sealing key exists only in its memory.
-# The shared bootstrap is fc-init-common.
-. /usr/local/lib/fc-init/common.sh
+# The shared bootstrap is fc-init-common. This file, it, the agent and idkit
+# are on the read-only guest drive fc-init-stub (the golden's PID 1) mounted.
+G=/usr/local/lib/fc-guest
+. "$G/fc-init-common"
 fc_boot
 hostname > /etc/hostname
 systemd-machine-id-setup >/dev/null 2>&1 || cat /proc/sys/kernel/random/uuid | tr -d - > /etc/machine-id
@@ -50,7 +52,8 @@ grok-sessions /home/agent/.grok/sessions
 EOF
 log session-mounted
 
-fc_start_agent
+FC_AGENT=$G/fc-guest-agent
+fc_start_agent FC_IDKIT_DIR=$G/idkit
 # The guest's own Docker, when the workspace image has one (as a container
 # session has Docker only when its workspace does).
 if command -v dockerd >/dev/null; then fc_start_dockerd; fi

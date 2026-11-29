@@ -76,7 +76,8 @@ class Life:
 def host(tmp_path):
     pool = Pool()
     recipes = {ORG_A: [("dev", RECIPE)], ORG_B: []}
-    builds, base = [], {"answer": {"ok": True, "builder": "session-builder-aaaaaaaaaaaa"}}
+    builds, base = [], {"answer": {"ok": True, "builder": "session-builder-aaaaaaaaaaaa",
+                                   "layer": "a" * 64}}
 
     def build(life, recipe, image_ref, *, name, builder, say):
         builds.append((name, builder, recipe.decode()))
@@ -106,16 +107,37 @@ def test_a_recipe_change_builds_a_new_golden_beside_the_old_one_and_starts_take_
     assert len(builds) == 2 and builds[1][2].endswith("RUN echo v2\n")
 
 
-def test_a_guest_agent_change_alone_rebuilds_and_unchanged_inputs_do_not(host):
-    """The builder's name covers the base images and the guest agent, its
-    libraries and init (fc-golden-builder): a new builder is new inputs."""
+def test_a_guest_agent_change_alone_rebuilds_nothing(host):
+    """The guest agent, idkit and session init are on the guest drive, not in
+    a golden: a new builder (whose name covers them) is not new inputs."""
     refresh, pool, _recipes, builds, base = host
     refresh.refresh([ORG_A])
     refresh.refresh([ORG_A])
     assert len(builds) == 1                                             # nothing changed
-    base["answer"] = {"ok": True, "builder": "session-builder-bbbbbbbbbbbb"}
+    base["answer"] = {**base["answer"], "builder": "session-builder-bbbbbbbbbbbb"}
+    refresh.refresh([ORG_A])
+    assert len(builds) == 1
+
+
+def test_a_new_base_image_or_session_layer_rebuilds_with_the_newest_builder(host):
+    refresh, pool, _recipes, builds, base = host
+    refresh.refresh([ORG_A])
+    base["answer"] = {"ok": True, "builder": "session-builder-bbbbbbbbbbbb", "layer": "b" * 64}
     refresh.refresh([ORG_A])
     assert len(builds) == 2 and builds[1][1] == "session-builder-bbbbbbbbbbbb"
+
+
+def test_the_session_layer_is_the_base_images_and_the_session_targets_files(tmp_path):
+    guest = tmp_path / "guest"
+    guest.mkdir()
+    for name in ("Dockerfile", "fc-init-stub", "fc-guest-agent"):
+        (guest / name).write_text(f"{name} v1\n")
+    one = golden_refresh.session_layer("1" * 64, str(guest))
+    (guest / "fc-guest-agent").write_text("fc-guest-agent v2\n")          # on the drive
+    assert golden_refresh.session_layer("1" * 64, str(guest)) == one
+    assert golden_refresh.session_layer("2" * 64, str(guest)) != one     # new base images
+    (guest / "fc-init-stub").write_text("fc-init-stub v2\n")
+    assert golden_refresh.session_layer("1" * 64, str(guest)) != one
 
 
 def test_an_old_golden_goes_once_no_clone_depends_on_it(host):
@@ -274,7 +296,8 @@ class HostCommands:
                                                "apt failed" if self.fail else "")
         if list(argv) == [golden_refresh.BUILDER]:
             return subprocess.CompletedProcess(
-                argv, 0, "golden: data/fc/golden/session-builder-abc123abc123@base\n", "")
+                argv, 0, "bases: " + "5" * 64 + "\n"
+                "golden: data/fc/golden/session-builder-abc123abc123@base\n", "")
         raise AssertionError(argv)
 
 
@@ -288,6 +311,11 @@ def checkout(tmp_path, monkeypatch):
     for rel in image_builder.BASE_INPUTS:
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(f"{rel} v1\n")
+    guest = tmp_path / "guest"                                # the installed guest tree
+    guest.mkdir()
+    for name in golden_refresh.SESSION_LAYER_FILES:
+        (guest / name).write_text(f"{name} v1\n")
+    monkeypatch.setattr(golden_refresh, "GUEST_DIR", str(guest))
     return root
 
 
@@ -297,7 +325,8 @@ def test_the_base_phase_is_image_builders_on_the_host_then_the_builder(checkout,
     host = HostCommands()
     refresh = GoldenRefresh(Life(Pool()), state_dir=str(tmp_path / "state"), host=host,
                             checkout=str(checkout))
-    assert refresh._run_base() == {"ok": True, "builder": "session-builder-abc123abc123"}
+    assert refresh._run_base() == {"ok": True, "builder": "session-builder-abc123abc123",
+                                   "layer": golden_refresh.session_layer("5" * 64)}
     assert (image_builder.BASE_BUILD_COMMAND, str(checkout)) in host.calls  # in the checkout
     record = image_builder._base_row()                                     # the machine store's
     assert record["content_hash"] == image_builder.base_inputs_hash(checkout) and record["digest"]

@@ -42,7 +42,9 @@ fc_boot() {
 log() { echo "FCINIT $* uptime=$(cut -d' ' -f1 /proc/uptime)" | tee -a /var/log/fc-init.log > /dev/console; }
 
 fc_start_agent() {
-  env "$@" python3 /usr/local/sbin/fc-guest-agent > /var/log/fc-guest-agent.log 2>&1 &
+  # FC_AGENT: the agent's path, on the guest drive in a session VM
+  # (fc-init-session); the builder runs the copy baked in its image.
+  env "$@" python3 "${FC_AGENT:-/usr/local/sbin/fc-guest-agent}" > /var/log/fc-guest-agent.log 2>&1 &
   log agent-started
 }
 
