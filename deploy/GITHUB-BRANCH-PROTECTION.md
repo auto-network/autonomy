@@ -22,6 +22,22 @@ Settings → Developer settings → Fine-grained tokens → the token:
 - Metadata: read (the default).
 - Every other permission, Administration in particular: no access.
 
+The token and the deploy key are separate credentials. The deploy key is
+an SSH key: it pushed `master` (f1dacf43c..b5122a733) on 2026-11-28, and
+it cannot call the REST API. The checks below used the token
+(`autonomy:github.token`), not the deploy key.
+
+What kind of token it is: the operator states it is a fine-grained token.
+The checks below agree with that, though I did not inspect its prefix:
+
+- GitHub answered with "Resource not accessible by personal access token"
+  and an `x-accepted-github-permissions` header. GitHub sends that header
+  for fine-grained tokens.
+- A classic `repo`-scope token from this repository's admin owner would
+  have been allowed to create the ruleset.
+
+Its expiry is 2027-11-01.
+
 Checked 2026-11-29 by the host terminal:
 
 - `POST /repos/auto-network/autonomy/rulesets` with the token returned
