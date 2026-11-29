@@ -21,6 +21,8 @@ clone of the folder version's snapshot behind the VM's writable slot drive:
   does not unmount keeps the clone attached until the VM stops, and vmlife
   destroys it with the run dataset (T3): a VM is never stopped here.
 * **dirty**: the guest's ``slot.dirty`` (release's uncommitted check).
+* **mark**: the guest's ``slot.mark`` once a commit landed: the copy is clean
+  as of that commit's freeze, so dirty no longer counts what it carried.
 * **take**: ``files.get`` of the guest's ``candidate.delta`` into a host file,
   bounded by the clone's size (no honest candidate is larger; not a quota,
   decision 10); the guest's file is read, never parsed here. Every stream
@@ -187,6 +189,20 @@ class FirecrackerWriterCopies:
 
     def dirty(self, org: str, folder_id: str, session: str) -> bool:
         return bool(self._request(session, "slot.dirty", {}).get("dirty"))
+
+    def mark(self, org: str, folder_id: str, session: str) -> bool:
+        """The commit landed: dirty counts only changes after its freeze.
+        False from a guest agent older than slot.mark (its image not yet
+        rebuilt): the copy keeps its old mark, as before."""
+        from tools.fleet.hostsvc.guest_link import GuestRefused
+
+        try:
+            self.guests.request(session, "slot.mark", {})
+        except GuestRefused as exc:
+            if exc.code != "unknown-op":
+                raise WriterCopyError(f"slot.mark: {exc}") from None
+            return False
+        return True
 
     def destroy(self, org: str, folder_id: str, session: str) -> bool:
         """Unmount in the guest, swap the slot back to its empty zvol, destroy

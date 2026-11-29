@@ -86,6 +86,12 @@ class GuestCopy:
     def dirty(self, *a):
         return self.is_dirty
 
+    def mark(self, *a):
+        # The guest's slot.mark: what the commit carried is clean.
+        self.calls.append("mark")
+        self.is_dirty = False
+        return True
+
     def destroy(self, *a):
         self.calls.append("destroy")
         if not self.unmounts:
@@ -590,6 +596,20 @@ def test_release_refuses_a_dirty_copy_unless_the_discard_is_asked(host):
     assert not h["copy"].guest.exists() and (SESSION, ORG, FID) not in h["folders"]._holdings
 
 
+def test_a_published_commit_marks_the_copy_clean_so_release_needs_no_discard(host):
+    """SJC-3, 2026-11-29: after a commit, release was always refused as
+    uncommitted (the guest's dirty mark never moved). Published without
+    --release, the commit marks the copy clean; a change after it is dirty
+    again."""
+    h = host
+    _g, prepared, _p = commit_through(h)
+    h["copy"].is_dirty = True                                 # what the commit carried
+    assert refused(h, "release", {"discard_uncommitted": False}).code == "uncommitted_changes"
+    call(h, "published", {"commit_id": prepared["commit_id"], "generation": 2, "release": False})
+    assert "mark" in h["copy"].calls
+    assert call(h, "release", {"discard_uncommitted": False}) == {}
+
+
 def test_release_when_the_guest_keeps_the_copy_mounted_still_releases(host):
     h = host
     call(h, "grant", {"head": h["manifest"]})
@@ -804,8 +824,15 @@ def test_freeze_thaw_and_dirty_are_the_guests_slot_ops(fc):
     w.freeze(ORG, FID, SESSION)
     w.thaw(ORG, FID, SESSION)
     assert w.dirty(ORG, FID, SESSION) is True
+    assert w.mark(ORG, FID, SESSION) is True
     assert log == [("slot.remount", {"mode": "ro"}), ("slot.remount", {"mode": "rw"}),
-                   ("slot.dirty", {})]
+                   ("slot.dirty", {}), ("slot.mark", {})]
+
+
+def test_a_guest_older_than_slot_mark_keeps_its_mark_and_the_commit_stands(fc):
+    w, _l, guest, _log = fc
+    guest.refuse["slot.mark"] = GuestRefused("unknown-op", "'slot.mark' is not served on port 5000")
+    assert w.mark(ORG, FID, SESSION) is False
 
 
 def test_place_base_puts_the_bundle_and_base_json_in_the_clones_commit_directory(fc, tmp_path):

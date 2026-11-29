@@ -299,6 +299,9 @@ class HostFolders:
             await asyncio.to_thread(self.writers.place_base, org, folder_id, session,
                                     self._fdir(org, folder_id).indexes(), holding.base,
                                     commit.generation)
+            # What the commit carried is no longer "uncommitted": a release
+            # after it is refused only for changes made since.
+            await asyncio.to_thread(self.writers.mark, org, folder_id, session)
         return {}
 
     async def abandon(self, session: str, org: str, folder_id: str, body: dict) -> dict:

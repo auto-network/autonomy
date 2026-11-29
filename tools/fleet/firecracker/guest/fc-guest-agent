@@ -914,6 +914,10 @@ class Agent:
             raise Refusal("bad-request", "mode must be ro or rw")
         st = self._require_slot()
         _run(["mount", "-o", f"remount,bind,{mode}", st["path"]], "busy")
+        if mode == "ro":
+            # Everything the commit can carry was written before this
+            # instant: slot.mark moves the dirty mark here once it lands.
+            st["frozen_ns"] = time.time_ns()
         return {"path": st["path"], "mode": mode}
 
     def op_slot_unmount(self, body):
@@ -931,6 +935,17 @@ class Agent:
         if self.slot is None:
             raise Refusal("slot-not-mounted", "the slot is not mounted")
         return self.slot
+
+    def op_slot_mark(self, body):
+        """A commit landed (the host's published): the working copy is clean
+        as of its freeze, so slot.dirty compares against that instant from
+        now on. Without it every file written since the mount stayed
+        "uncommitted" and release after a commit was always refused."""
+        st = self._require_slot()
+        frozen = st.get("frozen_ns")
+        if frozen is not None and frozen > st["mark_ns"]:
+            st["mark_ns"] = frozen
+        return {"mark_ns": st["mark_ns"]}
 
     def op_slot_dirty(self, body):
         """Whether anything under the working path changed since the mount
@@ -1051,6 +1066,7 @@ class Agent:
         "slot.remount": op_slot_remount,
         "slot.unmount": op_slot_unmount,
         "slot.dirty": op_slot_dirty,
+        "slot.mark": op_slot_mark,
         "shutdown": op_shutdown,
         "bundle.apply": op_bundle_apply,
         "harness.start": op_harness_start,
