@@ -1,58 +1,69 @@
-# GitHub branch protection: who can push what
+# GitHub credentials and branch protection for `auto-network/autonomy`
 
-The public repository `auto-network/autonomy` takes pushes from two
-credentials, and a repository ruleset decides which one may move `master`.
+`auto-network` is a personal GitHub account (not an organization) that
+owns the public repository `auto-network/autonomy` and the container
+images under `ghcr.io/auto-network`.
 
-| Credential | Vault entry | Released by | May push |
-|---|---|---|---|
-| Deploy key (SSH) | `github.autonomy-deploy-key` (secured) | the operator's signature in Central | `master` (ruleset bypass) |
-| Fine-grained push token | `autonomy:github.dev-publish` (audited, dashboard-only) | an audited release | `dev` and any other unprotected branch |
-| Fine-grained read token | `autonomy:github.token` (audited, dashboard-only) | an audited release | nothing: Contents read, for fetches and gh reads |
+## The credentials (checked 2026-11-29)
 
-Neither credential can loosen the rule. A deploy key only does git
-operations. The token has no Administration permission, and GitHub
-requires Administration: write to create, edit or delete a ruleset.
-Only the operator's own GitHub login can change the ruleset.
+**Audited** entries are released by the dashboard's delegate key with no
+prompt. Any session can get one, and the release is recorded. **Secured**
+entries are released only after the operator approves in Central with
+their passkey.
 
-## The token's permissions
+| Vault entry | Tier | What it is | Can do | Used for |
+|---|---|---|---|---|
+| `github.autonomy-deploy-key` (operator's personal vault) | secured | SSH deploy key on `auto-network/autonomy`, write enabled, set up by the operator 2026-07-31 | push and pull this one repository over SSH. No REST API, so it cannot change settings or rulesets | the coordinator's `master` push (landing runbook graph://5ccd1c66-075) |
+| `autonomy:github.token` | audited, dashboard-only | fine-grained token owned by `auto-network`, created 2026-11-01 from its vault definition's link. Expires 2027-11-01 | Contents, Pull requests, Actions and Commit statuses: read. Cannot push. Cannot create rulesets (403, checked) | the dashboard's fetches for sessions and the gh broker's reads. Never delivered into a session |
+| `autonomy:ghcr-token` | audited | classic token (`ghp_`) on `auto-network`, scope `write:packages` only, deposited 2026-11-29 | push images to `ghcr.io/auto-network`. No repository access (write probe 404, checked) | `deploy/release.sh` image push |
+| `autonomy:github.token.autonomy-sandbox` | audited | fine-grained token owned by the throwaway `autonomy-sandbox` organization (runbook graph://9ac6473d-09f) | Contents, Pull requests, Administration write on sandbox repositories only | tests |
+| `autonomy:cosign-release-key` | secured | cosign key | signs release images (DEPLOY.md) | release signing |
+| `autonomy:auto-network.signing-key` | audited | OpenPGP key registered on `auto-network` | signs commits as `auto-network` | sandbox runbook |
 
-A fine-grained token cannot be edited after creation, so each change is a
-new token, deposited through the vault.
+No credential that pushes `dev` exists yet. The `github.dev-publish`
+entry in `autonomy.vault.definition` was added without the operator's
+approval (session auto-1127-221726, 2026-11-29 00:11Z), its deposit was
+declined, and no token stands behind it.
 
-Two tokens, two vault definitions (`autonomy.vault.definition`):
+Publish (`tools/dashboard/push_signed.py:175`) takes its token from
+`autonomy.github.credential`, which maps `auto-network` to the read token.
+That is why the first dev publish was refused with 403.
 
-- `github.token`: the read token. Contents, Pull requests, Actions and
-  Commit statuses read. It fetches and answers gh reads, and it cannot push.
-- `github.dev-publish`: the push token, specified below.
+### The ghcr token, replaced 2026-11-29
 
-Do not replace `github.token` with a push token: everything that fetches
-would then carry push rights. On 2026-11-29 a request to do exactly that
-was raised by mistake (Central approval
-central-FaavH4Zc0s7uqrIPNg0jpeIHv3mJI3Ti); it is to be declined.
+Until 2026-11-29, `autonomy:ghcr-token` (and a copy as `ghcr-token` in the
+operator's personal vault) held the GitHub CLI login of `auto-network`
+(`gho_`, scopes `gist, read:org, repo, write:packages`). It came from a
+`gh` device sign-in on 2026-09-26, when the dashboard had no way to enter
+a secret (session auto-0925-231713, turns 194-205). The narrower option,
+a packages-only classic token, needed copying through chat.
 
-Not yet wired: publish (`tools/dashboard/push_signed.py`) takes its token
-from `autonomy.github.credential`, which maps `auto-network` to the read
-token. No code reads `github.dev-publish` yet, which is why the first dev
-publish was refused with 403.
+Because the entry is audited, any session could get it, and its `repo`
+scope from the repository's owner could push `master` (write probe 422,
+checked) and change rulesets. That bypassed the deploy key.
 
-Create it from this link, which pre-fills the form (graph://9451355b-790):
+Fix, 2026-11-29:
 
-```
-https://github.com/settings/personal-access-tokens/new?name=autonomy-dev-publish&target_name=auto-network&expires_in=365&contents=write&workflows=write
-```
+1. A classic `write:packages` token was deposited through Central
+   (`graph vault request ghcr-token --org autonomy --tier audited --replace`).
+   It was created from
+   https://github.com/settings/tokens/new?scopes=write:packages&description=autonomy-image-publishing
+2. The operator revoked GitHub CLI under `auto-network`'s Authorized OAuth
+   Apps. The old token now returns 401.
+3. The personal-vault copy was removed.
 
-- Resource owner: `auto-network`. Expiry: 365 days.
-- Repository access: Only select repositories → `auto-network/autonomy`.
-  The link cannot set this, so set it on the form.
-- Contents: read and write.
-- Workflows: read and write. `dev` carries `.github/workflows/`, and
-  GitHub refuses to create a branch with workflow files without this.
-- Metadata: read (added automatically).
-- Every other permission, Administration in particular: no access.
+The registry accepts only classic tokens, so this must stay classic, and
+`write:packages` must remain its only scope.
 
-Test a deposited token's write access without changing anything: ask
-GitHub to create a ref at a commit that does not exist. `422 Object does
-not exist` means it can write; `403` means it cannot.
+## Testing a token without changing anything
+
+Scopes of a classic or OAuth token: `curl -sI -H "Authorization: Bearer $T"
+https://api.github.com/user | grep -i x-oauth-scopes`. Fine-grained tokens
+report no scopes.
+
+Write access to the repository: ask GitHub to create a ref at a commit
+that does not exist. `422` means the token can write; `403` or `404`
+means it cannot. No ref is created either way.
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $T" \
@@ -60,39 +71,14 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $T" \
   -d '{"ref":"refs/heads/token-probe","sha":"0000000000000000000000000000000000000001"}'
 ```
 
-The token and the deploy key are separate credentials. The deploy key is
-an SSH key: it pushed `master` (f1dacf43c..b5122a733) on 2026-11-28, and
-it cannot call the REST API. The checks below used the read token
-(`autonomy:github.token`), not the deploy key.
-
-What kind of token it is: the operator states it is a fine-grained token.
-The checks below agree with that, though I did not inspect its prefix:
-
-- GitHub answered with "Resource not accessible by personal access token"
-  and an `x-accepted-github-permissions` header. GitHub sends that header
-  for fine-grained tokens.
-- A classic `repo`-scope token from this repository's admin owner would
-  have been allowed to create the ruleset.
-
-Its expiry is 2027-11-01.
-
-Checked 2026-11-29 by the host terminal, with the read token
-(`autonomy:github.token`):
-
-- `POST /repos/auto-network/autonomy/rulesets` with the token returned
-  `403 Resource not accessible by personal access token`, so the token
-  has no Administration permission.
-- `git push --dry-run … master:refs/heads/dev` returned
-  `403 Permission … denied`, as expected for a read token.
-
 A repository response's `permissions` field shows the owning user's role
-(admin), not what the token was granted. Do not read it as the token's
-reach.
+(admin), not what the token was granted.
 
 ## The ruleset on `master`
 
-Created by the operator in the GitHub UI, because the session-held token
-cannot create it (and must not be able to):
+Not yet created. Creating or editing a ruleset needs Administration:
+write, which no vault credential has, so the operator creates it from
+their own GitHub login:
 
 Repository → Settings → Rules → Rulesets → New ruleset → New branch ruleset
 
@@ -100,14 +86,9 @@ Repository → Settings → Rules → Rulesets → New ruleset → New branch ru
 - Enforcement status: Active
 - Bypass list: Add bypass → Deploy keys → Always allow
 - Target branches: Add target → Include by pattern → `master`
-- Rules:
-  - Restrict updates
-  - Restrict deletions
-  - Block force pushes
+- Rules: Restrict updates, Restrict deletions, Block force pushes
 
-The same ruleset as API JSON, for re-creation through
-`POST /repos/auto-network/autonomy/rulesets` with a credential that has
-Administration: write (the operator's own):
+The same ruleset as API JSON (`POST /repos/auto-network/autonomy/rulesets`):
 
 ```json
 {
@@ -120,22 +101,7 @@ Administration: write (the operator's own):
 }
 ```
 
-## Verifying it
-
-With the push token released (`graph vault read github.dev-publish`), and
-the secret deleted afterwards:
-
-```bash
-T=$(cat /run/secrets/github.dev-publish)
-H=(-H "Authorization: Bearer $T" -H "Accept: application/vnd.github+json")
-curl -s "${H[@]}" https://api.github.com/repos/auto-network/autonomy/rules/branches/master
-# expect: update, deletion, non_fast_forward
-B=$(printf 'x-access-token:%s' "$T" | base64 -w0)
-git -c credential.helper= -c "http.extraHeader=Authorization: Basic $B" \
-  push --dry-run https://github.com/auto-network/autonomy.git master:refs/heads/dev
-# expect: accepted (Contents: write; a dry run does not evaluate rulesets)
-rm -f /run/secrets/github.dev-publish
-```
-
-The test that the rule holds is a real push of `master` with the token.
-GitHub should refuse it. A dry run does not evaluate rulesets.
+Check it with any token: `GET /repos/auto-network/autonomy/rules/branches/master`
+lists `update`, `deletion` and `non_fast_forward`. The proof that it holds is
+a real push of `master` with a token that can write, which GitHub must refuse.
+A dry run does not evaluate rulesets.
