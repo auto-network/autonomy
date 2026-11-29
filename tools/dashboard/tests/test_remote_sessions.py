@@ -273,6 +273,11 @@ def test_a_microvm_hosts_stream_is_held_in_its_organization(monkeypatch):
                         lambda pub: ["auto-vm"] if pub == OTHER else [])
     monkeypatch.setattr(dashboard_db, "get_session", lambda name: (
         {"tmux_name": name, "project": "autonomy"} if name == "auto-vm" else None))
+    # Its placement, as the launch recorded it: the host's persona key, by
+    # which the host is found (fleet_machines.session_host_target).
+    monkeypatch.setattr(dashboard_db, "get_session_placement", lambda name: (
+        {"backend": "microvm", "host_machine_pub": OTHER, "host_persona_pub": host["persona_pub"]}
+        if name == "auto-vm" else None))
     monkeypatch.setattr(session_presence, "read_presence",
                         lambda: [{"machine_pub": SJC, "local": False}])
     calls = []
