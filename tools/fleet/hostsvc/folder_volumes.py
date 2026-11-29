@@ -180,7 +180,19 @@ class FolderVolumes:
         grown = grown_volsize(int(self._zget("volsize", ds)), stat.f_bavail * stat.f_frsize,
                               folder_bytes)
         if grown is not None:
-            self.run(["zfs", "set", f"volsize={grown}", ds])
+            # A zvol's volsize change invalidates its block device, and the
+            # mounted ext4 loses every dirty inode: files written and not yet
+            # flushed read back 0 bytes (SJC-3, 2026-11-29: a VM's first
+            # commit to a new shared folder lost its delta, manifest and
+            # indexes this way, reproduced on a throwaway zvol). Frozen, the
+            # filesystem has flushed everything and takes no write until the
+            # size has changed; resize2fs then grows it online, thawed.
+            mount = str(self.mountpoint(genesis, folder_id))
+            self.run(["fsfreeze", "-f", mount])
+            try:
+                self.run(["zfs", "set", f"volsize={grown}", ds])
+            finally:
+                self.run(["fsfreeze", "-u", mount])
             self.run(["resize2fs", self._device(ds)])
         return grown
 

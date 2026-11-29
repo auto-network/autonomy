@@ -216,3 +216,42 @@ def test_every_destroy_step_is_tried_and_the_failed_ones_returned(tmp_path):
     assert [(kind, target) for kind, target, _err in failed] == [
         ("destroy", f"data/fc/folders-img/{g}"), ("rmtree", str(tmp_path / g))]
     assert not any(d.startswith(f"data/fc/folders/{g}") for d in zfs.datasets)
+
+
+def test_a_mounted_volume_grows_frozen_so_its_unflushed_files_survive(tmp_path, monkeypatch):
+    """SJC-3, 2026-11-29: ``zfs set volsize`` on a mounted folder volume
+    dropped the ext4's dirty inodes, and the commit written just before read
+    back 0 bytes. The volume is frozen (flushed, no writes) across the size
+    change, thawed even when it fails, and only then grown online."""
+    import os
+    import subprocess
+
+    import pytest
+    from types import SimpleNamespace
+
+    from tools.fleet.hostsvc.folder_volumes import FolderVolumes
+
+    g = "0d8c" * 4 + "ab" * 24
+    calls = []
+
+    def run(cmd, check=True):
+        if cmd[:2] == ["zfs", "get"]:
+            return SimpleNamespace(returncode=0, stdout=f"{GIB}\n", stderr="")
+        if "udevadm" not in cmd:
+            calls.append(" ".join(cmd))
+        if cmd[:3] == ["zfs", "set", "volsize=3221225472"]:
+            raise subprocess.CalledProcessError(1, cmd, "", "out of space")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    volumes = FolderVolumes(tmp_path, run=run)
+    monkeypatch.setattr(os, "statvfs", lambda _p: SimpleNamespace(f_bavail=0, f_frsize=4096))
+    mount, ds = volumes.mountpoint(g, "docs"), volumes.dataset(g, "docs")
+    assert volumes.grow_if_needed(g, "docs", 0) == 2 * GIB
+    assert calls == [f"fsfreeze -f {mount}", f"zfs set volsize=2147483648 {ds}",
+                     f"fsfreeze -u {mount}", f"resize2fs /dev/zvol/{ds}"]
+
+    calls.clear()
+    with pytest.raises(subprocess.CalledProcessError):
+        volumes.grow_if_needed(g, "docs", 2 * GIB)
+    assert calls == [f"fsfreeze -f {mount}", f"zfs set volsize=3221225472 {ds}",
+                     f"fsfreeze -u {mount}"]
