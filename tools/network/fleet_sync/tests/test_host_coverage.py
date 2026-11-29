@@ -141,3 +141,62 @@ def test_a_server_that_names_no_sets_never_starts_a_sweep(tmp_path):
     assert store.host_resweep_pending()
     store.clear_host_resweep()
     assert not store.host_resweep_pending()
+
+
+def test_a_new_host_answered_with_a_delta_from_zero_settles(tmp_path, monkeypatch):
+    """A newly joined organization's first pull asks from no position; a small
+    store is answered with a delta from zero, not a sweep. That delta carries
+    every row of the sets it serves, so it covers them: no re-sweep is asked
+    and later pulls carry watermarks. Before, counting only sweeps asked for a
+    re-sweep on every pull and the rows never settled (a newly joined organization on SJC-3,
+    2026-11-29)."""
+    readable = {ALWAYS, WIDENED}
+    monkeypatch.setattr(projection, "host_set_ids", lambda: frozenset(readable))
+    monkeypatch.setattr(scheduler_mod, "host_set_ids", lambda: frozenset(readable))
+    monkeypatch.setattr(FleetSyncScheduler, "_projection_for",
+                        lambda self, follow, org, peer: Projection.HOST)
+    monkeypatch.setattr(scheduler_mod, "serve_bootstrap_decision", lambda position, requested: False)
+    root, server_key, host_key = KeyPair.generate(), KeyPair.generate(), KeyPair.generate()
+    server_db, host_db = tmp_path / "server.db", tmp_path / "host.db"
+    _prepare(server_db, server_key)
+    _prepare(host_db, host_key)
+    _setting(server_db, WIDENED, "dev", {"dockerfile": "FROM autonomy-session-platform\n"})
+    _setting(server_db, ALWAYS, "dev", {"name": "dev"})
+    entries = [enroll(root, machine_pub=server_key.public_hex),
+               enroll(root, machine_pub=host_key.public_hex)]
+    asked = []
+    real_resweep = scheduler_mod.SQLiteFleetSyncStore.host_resweep_pending
+
+    def watching(self):
+        pending = real_resweep(self)
+        if Path(self.path) == host_db:
+            asked.append(pending)
+        return pending
+
+    monkeypatch.setattr(scheduler_mod.SQLiteFleetSyncStore, "host_resweep_pending", watching)
+
+    async def run():
+        server = FleetSyncScheduler(FleetSyncRuntimeConfig(
+            machine_key=server_key, personal_root_pub=root.public_hex, roster_entries=lambda: entries,
+            peer_addresses=lambda: {}, personal_db_path=server_db, poll_interval=0.05,
+            min_backoff=0.01, max_backoff=0.05, listen_host="127.0.0.1", listen_port=0))
+        await server.start()
+        host = FleetSyncScheduler(FleetSyncRuntimeConfig(
+            machine_key=host_key, personal_root_pub=root.public_hex, roster_entries=lambda: entries,
+            peer_addresses=lambda: {server_key.public_hex: [f"ws://127.0.0.1:{server.port}"]},
+            personal_db_path=host_db, poll_interval=0.05, min_backoff=0.01, max_backoff=0.05))
+        await host.start()
+        try:
+            assert await asyncio.to_thread(_wait, lambda: _keys(host_db, WIDENED) == {"dev"})
+            _setting(server_db, ALWAYS, "later", {"name": "later"})
+            assert await asyncio.to_thread(_wait, lambda: "later" in _keys(host_db, ALWAYS))
+            await asyncio.sleep(0.5)
+        finally:
+            await host.stop()
+            await server.stop()
+        with sqlite3.connect(host_db) as conn:
+            assert host_coverage.covered(conn) == {ALWAYS, WIDENED}
+            assert not host_coverage.resweep_pending(conn)
+        assert len(asked) >= 3 and not any(asked)      # never asked to re-sweep
+
+    asyncio.run(run())

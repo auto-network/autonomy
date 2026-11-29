@@ -5599,6 +5599,10 @@ class FleetSyncScheduler:
             )
             if resweep:
                 watermarks, resume_trail = {}, ()
+            # A pull from no position at all: whatever the server answers
+            # with, a sweep or a delta from zero, carries every row of the
+            # sets it serves, so it covers them (host_coverage below).
+            from_zero = not watermarks
             known_personas = (
                 await asyncio.to_thread(store.persona_frontiers)
                 if scope != "personal" else {}
@@ -6023,9 +6027,17 @@ class FleetSyncScheduler:
             if served_host_sets is not None:
                 # A set this host's sweeps never covered (one made
                 # host-readable after its watermark passed the set's rows)
-                # asks for a sweep on the next pull (host_coverage).
+                # asks for a sweep on the next pull (host_coverage). A pull
+                # from zero covers what it was served: a small store is
+                # answered with a delta from zero rather than a sweep, and
+                # counting only sweeps re-asked for one on every pull, so a
+                # newly joined organization never settled (a newly joined organization on
+                # SJC-3, 2026-11-29).
+                if from_zero:
+                    await asyncio.to_thread(store.clear_host_resweep)
                 missing = await asyncio.to_thread(
-                    store.settle_host_coverage, served_host_sets, swept=swept,
+                    store.settle_host_coverage, served_host_sets,
+                    swept=swept or from_zero,
                 )
                 if missing:
                     logger.warning(
