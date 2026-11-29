@@ -15,12 +15,37 @@ Only the operator's own GitHub login can change the ruleset.
 
 ## The token's permissions
 
-Settings → Developer settings → Fine-grained tokens → the token:
+A fine-grained token cannot be edited after creation, so each change is a
+new token, requested through the vault with the exact spec (2026-11-29:
+`graph vault request github.token --org autonomy --tier audited --replace`).
+`autonomy.github.credential` key `auto-network` names
+`autonomy:github.token`, so a replacement under the same name is picked up
+without other changes.
 
-- Repository access: only `auto-network/autonomy`.
+Create it from this link, which pre-fills the form (graph://9451355b-790):
+
+```
+https://github.com/settings/personal-access-tokens/new?name=autonomy-dev-push&target_name=auto-network&expires_in=365&contents=write&workflows=write
+```
+
+- Resource owner: `auto-network`. Expiry: 365 days.
+- Repository access: Only select repositories → `auto-network/autonomy`.
+  The link cannot set this, so set it on the form.
 - Contents: read and write.
-- Metadata: read (the default).
+- Workflows: read and write. `dev` carries `.github/workflows/`, and
+  GitHub refuses to create a branch with workflow files without this.
+- Metadata: read (added automatically).
 - Every other permission, Administration in particular: no access.
+
+Test a deposited token's write access without changing anything: ask
+GitHub to create a ref at a commit that does not exist. `422 Object does
+not exist` means it can write; `403` means it cannot.
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $T" \
+  https://api.github.com/repos/auto-network/autonomy/git/refs \
+  -d '{"ref":"refs/heads/token-probe","sha":"0000000000000000000000000000000000000001"}'
+```
 
 The token and the deploy key are separate credentials. The deploy key is
 an SSH key: it pushed `master` (f1dacf43c..b5122a733) on 2026-11-28, and
