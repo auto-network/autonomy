@@ -37,13 +37,24 @@ Each update moves to the branch's tip at the time it runs:
 4. ``install``: when it touches what install.sh installs from
    (tools/fleet/firecracker/, deploy/releases/, tools/network/idkit/), run
    install.sh;
-5. ``replace``: when ``build`` ran, run-container with the new image.
+5. ``replace``: when ``build`` ran, run-container with the new image;
+6. ``golden``: always, once the actions above are done: auto-ioidh's golden
+   refresh through its entry point, in the host service's container
+   (``docker exec autonomy-hostsvc python3 -m tools.fleet.hostsvc
+   golden-refresh``, auto-a2msx). The refresh decides what is stale: the base
+   images (whose Dockerfiles are no input above), the session builder (the
+   guest files install.sh installs) and each workspace's golden. The unit
+   waits for it, so a later update's ``replace`` never stops a build. The
+   commit is applied before it runs: a failed refresh is the failed step and
+   the result, and the next update does not redo the actions.
 
 The first failing step ends the update; nothing after it runs, so a failed
 build never replaces the running service. Each command's output goes to the
 unit's journal. The phase is kept in software.json in the state directory,
 which survives a container replacement (run-container mounts it), and
-``GET /api/machine/status`` returns it as ``software`` (:meth:`HostSoftware.status`).
+``GET /api/machine/status`` returns it as ``software`` (:meth:`HostSoftware.status`),
+with the golden refresh's phase (only its phase: its record names every
+organization's workspaces) while ``golden`` runs.
 """
 from __future__ import annotations
 
@@ -69,6 +80,10 @@ SCRIPT = "software-update.py"
 CHECKOUT = "/opt/firecracker/checkout"
 ORIGIN = "https://github.com/auto-network/autonomy.git"
 IMAGE = "autonomy-hostsvc"
+#: run-container's container name.
+CONTAINER = "autonomy-hostsvc"
+#: The golden refresh's record (golden_refresh.STATE), in the same directory.
+GOLDEN_JSON = "golden.json"
 #: The dashboard modules the golden refresh's base phase imports
 #: (image_builder.build_base, auto-ioidh), copied into the image.
 AGENTS_INPUTS = ("agents/__init__.py", "agents/image_builder.py", "agents/workspace_settings.py")
@@ -145,8 +160,12 @@ class HostSoftware:
         channel, the update in progress (with its phase) and the last result."""
         host = _read_json(os.path.join(self.state_dir, HOST_JSON)) or {}
         state = _read_json(os.path.join(self.state_dir, SOFTWARE_JSON)) or {}
+        update = state.get("update")
+        if update and update.get("phase") == "golden":
+            golden = _read_json(os.path.join(self.state_dir, GOLDEN_JSON)) or {}
+            update = {**update, "golden_phase": golden.get("phase")}
         return {"running": self.environ.get(RUNNING_ENV), "channel": host.get("channel"),
-                "applied": state.get("applied"), "update": state.get("update"),
+                "applied": state.get("applied"), "update": update,
                 "last": state.get("last")}
 
 
@@ -274,6 +293,12 @@ class Update:
             if r != 0:
                 raise Failed(f"docker build rc={r}")
 
+        def golden():
+            r = self.call(["docker", "exec", CONTAINER, "python3", "-m", "tools.fleet.hostsvc",
+                           "golden-refresh"])
+            if r.returncode != 0:
+                raise Failed(f"golden-refresh rc={r.returncode}")
+
         try:
             step("fetch", fetch)
             todo = actions(commit["changed"])
@@ -284,8 +309,9 @@ class Update:
                                                      f"{IMAGE}:{commit['short']}")}
             for name in todo:
                 step(name, steps[name])
-            result = {"result": "done"}
             state["applied"] = commit["full"]
+            step("golden", golden)
+            result = {"result": "done"}
         except Failed as e:
             result = {"result": "failed", "failed_step": update["phase"], "detail": str(e)}
             print(f"software update {self.unit}: {update['phase']} failed: {e}", flush=True)

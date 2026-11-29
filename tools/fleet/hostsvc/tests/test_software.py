@@ -83,6 +83,8 @@ class Host:
         self.calls, self.fail, self.seen = [], {}, []
         #: Called once, in the first step, as if from another process.
         self.during = None
+        #: Called when the named command runs (its name: the argv's basename).
+        self.on = {}
         self.clock = Clock(1_764_300_000.0)
 
     def _record(self, name, argv):
@@ -92,6 +94,8 @@ class Host:
         if self.during is not None:
             during, self.during = self.during, None
             during()
+        if name in self.on:
+            self.on[name]()
         return self.fail.get(name, 0)
 
     def call(self, argv, **kw):
@@ -128,13 +132,15 @@ def test_the_first_update_fetches_the_channel_and_runs_every_step(host):
     last = host.update()
     short = tip[:9]
     assert last["result"] == "done" and (last["from"], last["to"]) == (None, tip)
-    assert [s["step"] for s in last["steps"]] == ["fetch", "build", "install", "replace"]
+    assert [s["step"] for s in last["steps"]] == ["fetch", "build", "install", "replace", "golden"]
     assert host.calls == [
         ("docker build", ["docker", "build", "-f", "tools/fleet/hostsvc/Dockerfile",
                           "-t", f"autonomy-hostsvc:{short}", "-"]),
         ("install.sh", [str(host.checkout / "tools/fleet/firecracker/install.sh"), short]),
         ("run-container", [str(host.checkout / "tools/fleet/hostsvc/run-container"),
-                           f"autonomy-hostsvc:{short}"])]
+                           f"autonomy-hostsvc:{short}"]),
+        # auto-a2msx: auto-ioidh's golden refresh, in the replaced service.
+        ("docker", ["docker", "exec", "autonomy-hostsvc", "python3", "-m", "tools.fleet.hostsvc", "golden-refresh"])]
     assert _git(host.checkout, "rev-parse", "HEAD") == tip
     status = host.status({"AUTONOMY_HOSTSVC_IMAGE": f"autonomy-hostsvc:{short}"})
     assert status["running"] == f"autonomy-hostsvc:{short}" and status["channel"] == "dev"
@@ -145,9 +151,10 @@ def test_the_first_update_fetches_the_channel_and_runs_every_step(host):
 def test_the_phase_is_in_the_status_while_each_step_runs(host):
     host.origin.commit("tools/fleet/hostsvc/x.py")
     host.update()
-    assert [s["update"]["phase"] for s in host.seen] == ["build", "install", "replace"]
+    assert [s["update"]["phase"] for s in host.seen] == ["build", "install", "replace", "golden"]
     assert [[x["step"] for x in s["update"]["steps"]] for s in host.seen] == [
-        ["fetch"], ["fetch", "build"], ["fetch", "build", "install"]]
+        ["fetch"], ["fetch", "build"], ["fetch", "build", "install"],
+        ["fetch", "build", "install", "replace"]]
 
 
 def test_a_host_service_change_rebuilds_and_replaces_without_install(host):
@@ -156,7 +163,7 @@ def test_a_host_service_change_rebuilds_and_replaces_without_install(host):
     host.calls.clear()
     tip = host.origin.commit("tools/fleet/hostsvc/session_api.py", msg="2")
     last = host.update("u2")
-    assert host.names() == ["docker build", "run-container"]
+    assert host.names() == ["docker build", "run-container", "docker"]
     assert last["from"] != tip and last["to"] == tip and last["result"] == "done"
 
 
@@ -166,22 +173,58 @@ def test_a_firecracker_change_runs_install(host):
     host.calls.clear()
     host.origin.commit("tools/fleet/firecracker/bin/fc-vm", msg="2")
     assert [s["step"] for s in host.update("u2")["steps"]] == ["fetch", "build", "install",
-                                                               "replace"]
+                                                               "replace", "golden"]
     host.calls.clear()
     host.origin.commit("deploy/releases/session-base.env", msg="3")
     host.update("u3")
-    assert host.names() == ["install.sh"]
+    assert host.names() == ["install.sh", "docker"]
 
 
-def test_a_change_outside_every_input_only_moves_the_checkout(host):
+def test_a_change_outside_every_input_moves_the_checkout_and_checks_the_goldens(host):
+    """The golden refresh decides staleness itself (a base Dockerfile is no
+    input of build or install), so it runs after every update."""
     host.origin.commit("tools/fleet/hostsvc/x.py")
     host.update()
     host.calls.clear()
-    tip = host.origin.commit("musings/note.md", msg="2")
+    tip = host.origin.commit("agents/Dockerfile", msg="2")
     last = host.update("u2")
-    assert host.calls == [] and last["result"] == "done"
-    assert [s["step"] for s in last["steps"]] == ["fetch"]
+    assert host.calls == [("docker", ["docker", "exec", "autonomy-hostsvc", "python3", "-m", "tools.fleet.hostsvc", "golden-refresh"])] and last["result"] == "done"
+    assert [s["step"] for s in last["steps"]] == ["fetch", "golden"]
     assert host.status()["applied"] == tip
+
+
+def test_a_failed_golden_refresh_is_the_failed_step_and_the_commit_stays_applied(host):
+    host.origin.commit("tools/fleet/hostsvc/x.py")
+    host.update()
+    host.calls.clear()
+    tip = host.origin.commit("tools/fleet/hostsvc/session_api.py", msg="2")
+    host.fail["docker"] = 1
+    last = host.update("u2")
+    assert (last["result"], last["failed_step"]) == ("failed", "golden")
+    assert last["steps"][-1] == {"step": "golden", "result": "failed"}
+    assert host.status()["applied"] == tip                 # the next update redoes nothing
+    host.calls.clear()
+    del host.fail["docker"]
+    host.origin.commit("musings/note.md", msg="3")
+    host.update("u3")
+    assert host.names() == ["docker"]
+
+
+def test_the_golden_refreshs_phase_alone_is_in_the_status_while_it_runs(host):
+    host.origin.commit("tools/fleet/hostsvc/x.py")
+    seen = []
+
+    def refreshing():
+        (host.state / "golden.json").write_text(json.dumps({
+            "phase": "rebuild_goldens", "workspaces": {"a1" * 32 + "/dev": {"golden": "x"}}}))
+        seen.append(host.status())
+
+    host.on["docker"] = refreshing
+    host.update()
+    update = seen[0]["update"]
+    assert update["phase"] == "golden" and update["golden_phase"] == "rebuild_goldens"
+    assert "a1" * 32 not in json.dumps(seen[0])            # no organization's workspaces
+    assert "golden_phase" not in json.dumps(host.status())  # only while it runs
 
 
 def test_a_failed_build_keeps_the_running_service_and_names_the_step(host):
@@ -201,7 +244,7 @@ def test_a_failed_build_keeps_the_running_service_and_names_the_step(host):
     host.fail.clear()
     host.origin.commit("tools/fleet/hostsvc/x.py", msg="3")
     host.update("u3")
-    assert host.names() == ["docker build", "install.sh", "run-container"]
+    assert host.names() == ["docker build", "install.sh", "run-container", "docker"]
 
 
 def test_a_failed_install_does_not_replace(host):
@@ -349,8 +392,8 @@ def test_starts_during_an_update_start_no_unit_and_it_runs_once_more(host):
     # One more run, from the tip at the time: its change set is y.py only.
     tip = _git(host.origin.path, "rev-parse", "HEAD")
     assert last["to"] == tip and last["result"] == "done"
-    assert host.names() == ["docker build", "install.sh", "run-container",
-                            "docker build", "run-container"]
+    assert host.names() == ["docker build", "install.sh", "run-container", "docker",
+                            "docker build", "run-container", "docker"]
     assert not (host.state / "software.pending").exists()
     # Finished: the next start starts a unit.
     assert sw.start()["ok"] and len(run.argv) == 1
