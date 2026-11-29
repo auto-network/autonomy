@@ -794,3 +794,102 @@ def test_session_image_refresh_failure_is_the_updates_failed_step(fleet, monkeyp
     phase = su.phase()
     assert (phase["phase"], phase["step"]) == ("failed", step)
     assert failed[2] in phase["error"] and failed[4] in phase["error"]
+
+
+# ── The platform's managed clones follow the deployed commit (auto-7hfrn check 4) ──
+
+@pytest.fixture
+def platform(tmp_path, monkeypatch):
+    """A platform checkout (detached at a commit no branch names) and a
+    repos dir holding a managed clone of it and one of another repository."""
+    from agents import workspace_manager as wm
+
+    upstream = tmp_path / "upstream.git"
+    seed = tmp_path / "pseed"
+    _git(tmp_path, "init", "-q", "-b", "master", str(seed))
+    _identity(seed)
+    _commit(seed, "a.txt", "a")
+    _git(tmp_path, "clone", "-q", "--bare", str(seed), str(upstream))
+    url = "https://github.com/auto-network/autonomy.git"
+
+    checkout = tmp_path / "app"
+    _git(tmp_path, "clone", "-q", str(upstream), str(checkout))
+    _identity(checkout)
+    _git(checkout, "remote", "set-url", "origin", url)
+    _git(checkout, "checkout", "-q", "--detach")
+    _commit(checkout, "deployed.txt", "dev")                 # HEAD: on no branch
+    deployed = _git(checkout, "rev-parse", "HEAD").strip()
+
+    repos = tmp_path / "repos"
+    clone = repos / "github-autonomy" / "auto-network" / "autonomy.git"
+    other = repos / "github-autonomy" / "acme" / "app.git"
+    # SJC-2's shapes (2026-11-29): the checkout follows the https URL, the
+    # clone's origin is the SSH alias.
+    for path, origin in ((clone, "git@github-autonomy:auto-network/autonomy.git"),
+                         (other, "git@github-autonomy:acme/app.git")):
+        _git(tmp_path, "clone", "-q", "--bare", str(upstream), str(path))
+        _git(path, "remote", "set-url", "origin", origin)
+    monkeypatch.setattr(wm, "REPO_ROOT", checkout)
+    wm._platform_identity_memo.clear()
+    wm._clone_target_repo_memo.clear()
+    yield {"wm": wm, "repos": repos, "clone": clone, "other": other, "deployed": deployed}
+    wm._platform_identity_memo.clear()
+    wm._clone_target_repo_memo.clear()
+
+
+def test_the_platform_clone_moves_to_the_deployed_commit_with_its_marker(platform):
+    wm, clone, other = platform["wm"], platform["clone"], platform["other"]
+    before_other = _git(other, "rev-parse", "master").strip()
+    moved = wm.sync_platform_clones_to_checkout(repos_dir=platform["repos"])
+    assert moved == [(clone, "master", platform["deployed"])]
+    assert _git(clone, "rev-parse", "master").strip() == platform["deployed"]
+    assert _git(clone, "rev-parse", "refs/dashboard/synced-source/master").strip() == platform["deployed"]
+    assert _git(other, "rev-parse", "master").strip() == before_other   # not the platform's
+
+
+def test_a_launch_keeps_the_synced_clone_on_the_deployed_commit(platform):
+    """The launch-time refresh preserves a branch that carries its synced-source marker."""
+    wm, clone = platform["wm"], platform["clone"]
+    wm.sync_platform_clones_to_checkout(repos_dir=platform["repos"])
+    _git(clone, "update-ref", "refs/remotes/origin/master", _git(clone, "rev-parse", "master~1").strip())
+    wm._refresh_local_branch_from_remote(clone, "master")
+    assert _git(clone, "rev-parse", "master").strip() == platform["deployed"]
+
+
+def test_the_update_moves_the_clones_before_its_actions_and_records_the_phase(fleet):
+    seed = fleet["seed"]
+    (seed / "agents").mkdir()
+    _commit(seed, "agents/dispatcher.py", "# changed\n")
+    _git(seed, "push", "-q", str(fleet["origin"]), "master")
+    order = []
+
+    def sync_clones():
+        order.append(("sync", su.phase()["phase"]))
+
+    def runner(cmd, **kw):
+        order.append(("action", su.phase()["phase"]))
+        return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    from tools.dashboard import software_update_apply as apply_mod
+
+    assert apply_mod.update("t", runner=runner, sync_clones=sync_clones) is True
+    assert order == [("sync", "managed_clone"), ("action", su.RESTART_DISPATCHER)]
+    assert su.phase()["phase"] == "done"
+
+
+def test_a_clone_that_cannot_move_fails_the_update_at_that_step(fleet):
+    from agents import workspace_manager as wm
+    from tools.dashboard import software_update_apply as apply_mod
+
+    seed = fleet["seed"]
+    (seed / "agents").mkdir()
+    _commit(seed, "agents/dispatcher.py", "# changed\n")
+    _git(seed, "push", "-q", str(fleet["origin"]), "master")
+    ran = []
+
+    def broken():
+        raise wm.WorkspaceError("git fetch /app HEAD:refs/tmp_sync failed")
+
+    assert apply_mod.update("t", runner=lambda cmd, **kw: ran.append(cmd), sync_clones=broken) is False
+    phase = su.phase()
+    assert (phase["phase"], phase["step"]) == ("failed", "managed_clone") and ran == []

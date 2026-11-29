@@ -2720,16 +2720,19 @@ def _sync_managed_clone_branch_ref(
     branch: str,
     *,
     timeout: int = 600,
+    source_ref: str | None = None,
 ) -> None:
     """Sync ``clone``'s local branch ref from ``source_repo`` using a temp ref.
 
     The managed clone can have the destination branch checked out, so fetch into
     a temporary ref first and then advance the local branch with ``update-ref``.
+    *source_ref* is the ref read in ``source_repo`` (default: the same branch).
     """
     temp_ref = "refs/tmp_sync"
+    source_ref = source_ref or f"refs/heads/{branch}"
     try:
         _run_git(
-            ["fetch", str(source_repo), f"refs/heads/{branch}:{temp_ref}"],
+            ["fetch", str(source_repo), f"{source_ref}:{temp_ref}"],
             cwd=clone,
             timeout=timeout,
         )
@@ -2772,6 +2775,57 @@ def _sync_managed_clone_from_platform_checkout(clone: Path, *, git_timeout: int 
             "workspace: managed clone %s %s moved to the live checkout's: %s -> %s",
             clone, branch, before, after,
         )
+
+
+def _github_folded_identity(url: str):
+    """:func:`_repo_identity` with a GitHub SSH alias host (``github-autonomy``,
+    :func:`github_host`) read as ``github.com``: SJC-2's checkout follows
+    https://github.com/auto-network/autonomy.git while its managed clone's
+    origin is git@github-autonomy:auto-network/autonomy.git, one repository."""
+    if not url:
+        return None
+    identity = _repo_identity(url)
+    if isinstance(identity, tuple) and github_host(identity[0]):
+        return ("github.com", identity[1])
+    return identity
+
+
+def sync_platform_clones_to_checkout(*, repos_dir: Path | None = None,
+                                     git_timeout: int = 600) -> list[tuple[Path, str, str]]:
+    """Set every managed clone of the platform repository to the commit the
+    live checkout runs: its integration branch moves to ``REPO_ROOT``'s HEAD,
+    with the synced-source marker, as :func:`_sync_managed_clone_branch_ref`
+    writes it, so a launch keeps it (:func:`_refresh_local_branch_from_remote`).
+
+    A platform clone is one whose origin names the checkout's repository,
+    GitHub SSH aliases read as github.com (:func:`_github_folded_identity`).
+    Called by a software update right after it moved the checkout
+    (tools/dashboard/software_update_apply), so sessions launched afterwards
+    start from the deployed code (graph://2018893a-478 §2; auto-7hfrn check
+    4). HEAD, not a branch: a dev machine's checkout may be detached, where
+    the launch-time sync (:func:`_sync_managed_clone_from_platform_checkout`)
+    has nothing to read. Returns ``(clone, branch, commit)`` for each moved.
+    """
+    repos_dir = REPOS_DIR if repos_dir is None else repos_dir
+    head = _git_output(["rev-parse", "--verify", "HEAD"], REPO_ROOT, timeout=15)[1].strip()
+    # The stored origin, not ``remote get-url``: that applies url.insteadOf
+    # rewrites, which a session's git environment carries.
+    platform = _github_folded_identity(
+        _git_output(["config", "--get", "remote.origin.url"], REPO_ROOT, timeout=15)[1].strip())
+    moved = []
+    for clone in sorted(repos_dir.glob("*/*/*.git")):
+        origin = _git_output(["config", "--get", "remote.origin.url"], clone, timeout=15)[1].strip()
+        if platform is None or not origin or _github_folded_identity(origin) != platform:
+            continue
+        branch = _repo_default_branch(clone)
+        if branch is None:
+            continue
+        _sync_managed_clone_branch_ref(clone, REPO_ROOT, branch, timeout=git_timeout,
+                                       source_ref="HEAD")
+        moved.append((clone, branch, head))
+        logger.info("workspace: managed clone %s %s set to the deployed commit %s",
+                    clone, branch, head)
+    return moved
 
 
 _TARGET_BRANCH_UNSET = object()
