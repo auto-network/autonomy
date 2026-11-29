@@ -2121,9 +2121,7 @@ def _notify_agentic_dispatch_nag(
 
         identity = _resolve_agentic_identity(agentic_source_id)
         origin = identity.get("dispatched_by_session") or ""
-        # "scheduler:<task>" is the scheduler plugin, not a session to tell.
-        if origin and origin != "dashboard" and not origin.startswith("scheduler:") \
-                and origin not in targets:
+        if origin and origin != "dashboard" and origin not in targets:
             targets.append(origin)
         if not targets:
             print(

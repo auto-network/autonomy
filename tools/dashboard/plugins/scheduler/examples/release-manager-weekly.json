@@ -1,7 +1,0 @@
-{
-  "title": "Weekly release manager",
-  "summary": "Starts the release-manager session (graph release run), which prepares the next signed release; the operator's only act is approving the signing key (epic auto-ndvx0, graph://e16796cf-d15).",
-  "category": "release",
-  "trigger": {"kind": "schedule", "days": ["mon"], "at": ["16:00"], "tz": "UTC"},
-  "target": {"type": "job", "job": "autonomy-developer:release-run"}
-}
