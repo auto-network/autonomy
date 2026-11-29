@@ -33,6 +33,7 @@ def w(tmp_path, monkeypatch):
 def _publish(w, sha, **kw):
     kw.setdefault("org_for", lambda s: "autonomy")
     kw.setdefault("token_for", w.token_for)
+    kw.setdefault("deploy_token_for", w.deploy_token_for)
     kw.setdefault("policy_for", w.policy_for)
     return push_signed.publish(SESSION, "app", sha, worktrees_dir=w.worktrees, **kw)
 
@@ -50,6 +51,23 @@ def test_publish_pushes_the_commit_to_dev(w):
         True, "dev", None, sha)
     assert [c["sha"] for c in result["commits"]] == [sha]
     assert w.remote_sha("dev") == sha and w.remote_sha("main") == w.main0
+
+
+def test_publish_pushes_with_the_dev_publish_token_not_the_owners(w):
+    """The owner's mapped token is the read token; dev is pushed with the
+    organization's github.dev-publish entry (deploy/GITHUB-BRANCH-PROTECTION.md)."""
+    _publish(w, _ours(w, "a"))
+    assert w.tokens_asked and all(t[0] == "deploy" for t in w.tokens_asked)
+    assert ("deploy", "auto-network", "autonomy") in w.tokens_asked
+
+
+def test_the_deploy_token_is_the_organizations_dev_publish_entry(monkeypatch):
+    from agents.capabilities.github import service
+    seen = []
+    monkeypatch.setattr(service, "github_token_from_entry",
+                        lambda credential, *, owner, org: seen.append((credential, owner, org)) or "t")
+    assert push_signed._deploy_token("auto-network", org="autonomy") == "t"
+    assert seen == [("autonomy:github.dev-publish", "auto-network", "autonomy")]
 
 
 def test_two_publishes_of_unrelated_commits_both_apply(w):
@@ -153,7 +171,8 @@ def test_the_push_signed_route_refuses_dev_with_nothing_pushed(w, monkeypatch):
     monkeypatch.setattr(push_signed, "_workspace_policy", w.policy_for)
     real = push_signed.push_signed
     monkeypatch.setattr(push_signed, "push_signed", lambda *a, **kw: real(
-        *a, org_for=lambda s: "autonomy", token_for=w.token_for, policy_for=w.policy_for,
+        *a, org_for=lambda s: "autonomy", token_for=w.token_for,
+        deploy_token_for=w.deploy_token_for, policy_for=w.policy_for,
         worktrees_dir=w.worktrees, **kw))
     monkeypatch.setattr(api_auth, "principal_from_request", lambda r: SimpleNamespace(kind=None))
 

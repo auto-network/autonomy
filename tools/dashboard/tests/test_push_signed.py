@@ -82,6 +82,10 @@ class World:
         self.tokens_asked.append((owner, org))
         return TOKEN
 
+    def deploy_token_for(self, owner, *, org):
+        self.tokens_asked.append(("deploy", owner, org))
+        return TOKEN
+
     def policy_for(self, session, slug, org):
         self.policies_asked.append((session, slug, org))
         return self.policy

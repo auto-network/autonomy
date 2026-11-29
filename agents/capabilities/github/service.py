@@ -778,10 +778,16 @@ def github_token_for_owner(owner: str, *, org: str | None) -> str:
     the owner and the entry when there is no mapping, the entry is not in
     the vault, or the vault did not open it.
     """
+    return github_token_from_entry(github_credential_entry(owner, org=org),
+                                   owner=owner, org=org)
+
+
+def github_token_from_entry(credential: str, *, owner: str, org: str | None) -> str:
+    """The token in audited vault entry *credential* (``<org>:<name>``).
+    Raises :class:`GithubCredentialError` as :func:`github_token_for_owner`."""
     from tools.graph import settings_ops
     from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID
 
-    credential = github_credential_entry(owner, org=org)
     try:
         row = settings_ops.read_set_key(
             VAULT_AUDITED_SET_ID, credential, org=org, peers=[],

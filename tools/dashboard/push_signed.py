@@ -151,8 +151,20 @@ def _intent_errors(policy: dict, slug: str, ref: str, operation: str) -> list[st
     return [e for e in found if e not in static]
 
 
+#: The audited vault entry, in the session's organization, whose token pushes
+#: a deploy ref (``dev``): Contents and Workflows write on that one
+#: repository. Every other push and fetch keeps the owner's mapped token.
+DEPLOY_CREDENTIAL = "github.dev-publish"
+
+
+def _deploy_token(owner: str, *, org: str) -> str:
+    from agents.capabilities.github.service import github_token_from_entry
+    return github_token_from_entry(f"{org}:{DEPLOY_CREDENTIAL}", owner=owner, org=org)
+
+
 def push_signed(session: str, repo: str, branch: str, *,
-                org_for=None, token_for=None, policy_for=_workspace_policy,
+                org_for=None, token_for=None, deploy_token_for=_deploy_token,
+                policy_for=_workspace_policy,
                 worktrees_dir: Path = wm.WORKTREES_DIR, clone: Path | None = None,
                 head: str | None = None, target: str | None = None,
                 commit: str | None = None, _publishing: bool = False) -> dict:
@@ -217,7 +229,7 @@ def push_signed(session: str, repo: str, branch: str, *,
 
     def credential():
         try:
-            token = token_for(slug.split("/", 1)[0], org=org)
+            token = (deploy_token_for if deploy else token_for)(slug.split("/", 1)[0], org=org)
         except GithubCredentialError as exc:
             raise Refused(str(exc)) from exc
         return _auth(token)
