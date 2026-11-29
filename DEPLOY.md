@@ -283,6 +283,27 @@ refuses environment-backed keys and a preset `COSIGN_PASSWORD`, signs only
 every published signature immediately against `deploy/cosign.pub`. Thus Fulcio, Rekor, GitHub
 OIDC, and a hot CI signing secret are not part of the trust path.
 
+#### The order of a release: one key request per key
+
+Each secured key is requested exactly once per release, and only by the step
+that uses it. Everything that can fail without the key is done first.
+
+1. Build and push the images (`deploy/publish-images.sh`). Registry login uses
+   the audited `autonomy:ghcr-token`; nothing is asked of the operator.
+2. Check the lock before any key is asked for: every digest resolves, and for
+   a free-threaded release the node prints `sys._is_gil_enabled()` False.
+   Check that `cosign` (the installer's pinned version, checksum-verified) is
+   on `PATH`.
+3. Run `AUTONOMY_COSIGN_VAULT_KEY=cosign-release-key deploy/sign-image-lock.sh
+   <lock>`. The script requests the key itself; never request it beforehand,
+   or the operator is asked twice.
+4. Commit the signed lock and its notes as `deploy/releases/<TAG>.env` and
+   `deploy/releases/<TAG>.md`, together with everything else meant for
+   `master`, and disclosure-scan the whole range against GitHub `master`.
+5. Request `github.autonomy-deploy-key` once and push `master` once, then
+   delete the key. A `master` push made earlier the same day for other commits
+   is a separate request; fold it into this one when a release is due.
+
 Before installing or swapping an image, verify the exact lock entry:
 
 ```bash
