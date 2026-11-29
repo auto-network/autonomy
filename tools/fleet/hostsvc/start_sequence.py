@@ -174,8 +174,14 @@ class StartSequence:
         # vmlife names a drive by the guest's bare device name (guest_device:
         # "vdd"); the guest mounts what it is given, so the path is /dev/<name>
         # (as folder_writer gives the slot's).
-        return [{"device": "/dev/" + f["device"], "path": f["path"]}
-                for f in vm.get("folders", []) if f["image"]]
+        mounts = [{"device": "/dev/" + f["device"], "path": f["path"]}
+                  for f in vm.get("folders", []) if f["image"]]
+        # The platform's files, when the launch asked for them (vmlife's
+        # platform drive, read-only at its mount, as a container's snapshot).
+        if vm.get("platform"):
+            mounts.insert(0, {"device": "/dev/" + vm["platform"]["device"],
+                              "path": vm["platform"]["path"]})
+        return mounts
 
     def _once(self, session: str, op: str, already: str, body: dict) -> None:
         """*op*, where the guest's *already* refusal means it is done."""

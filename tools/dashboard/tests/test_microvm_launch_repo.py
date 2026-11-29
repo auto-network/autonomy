@@ -134,66 +134,29 @@ def test_an_unreadable_clone_is_a_bundle_error(workspace, monkeypatch, tmp_path)
         _launch_tar()
 
 
-def test_a_workspace_without_the_platform_gets_it_read_only_and_one_with_it_gets_none(
-        workspace, clone, tmp_path, monkeypatch):
-    """auto-lb9wv (the demo, 2026-11-20 ~20:00Z: a widgets-ng VM had an
-    empty /workspace/repo, so graph and every platform CLI failed). A
-    container session gets the platform snapshot read-only at
-    /workspace/repo when no workspace repository claims it; a VM now gets
-    that snapshot's files there, read-only, with .platform-commit naming its
-    commit, and python3 -m tools.graph runs from them. autonomy-developer,
-    whose own repository is /workspace/repo, is unchanged: no archive."""
-    import os
-    import sys
-
-    from agents import session_launcher, workspace_settings
-
-    # The snapshot: a git repository whose tip carries a tools.graph that
-    # runs (built here, so no .git of this checkout is needed).
-    platform = tmp_path / "platform"
-    (platform / "tools" / "graph").mkdir(parents=True)
-    (platform / "tools" / "graph" / "__init__.py").write_text("")
-    (platform / "tools" / "graph" / "cli.py").write_text(
-        "def main():\n    print('usage: graph <command>')\n")
-    (platform / "tools" / "graph" / "__main__.py").write_text(
-        "from .cli import main\nmain()\n")
-    _git(platform, "init", "-q", "-b", "master")
-    _git(platform, "config", "user.email", "t@example.com")
-    _git(platform, "config", "user.name", "t")
-    _git(platform, "add", "-A")
-    _git(platform, "commit", "-q", "-m", "platform tip")
-    tip = _git(platform, "rev-parse", "HEAD")
-    asked = []
-    monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot",
-                        lambda: asked.append(1) or str(platform))
+def test_the_platform_is_the_hosts_drive_never_files_in_the_launch_bundle(
+        workspace, clone, monkeypatch):
+    """auto-lb9wv gave a VM without a /workspace/repo repository the
+    platform's files there, read-only, as a container's snapshot. They came
+    in every launch bundle: 52 MiB at the relay's 1.7 MiB/s, 30 s of each
+    start (SJC-3, 2026-11-29). The host now mounts its platform drive there
+    (vmlife.platform_drive) when the create request asks: wants_platform is
+    the rule, and no bundle carries the files."""
+    from agents import workspace_settings
 
     # autonomy-developer: its repository claims /workspace/repo.
     _, buf = _launch_tar()
-    assert asked == []
     assert not any(n.startswith("workspace/repo/") for n in tarfile.open(fileobj=buf).getnames())
+    assert microvm_launch_repo.wants_platform(workspace_settings.get_workspace("autonomy-developer")) is False
 
     # widgets-ng: its repositories sit elsewhere.
     elsewhere = SimpleNamespace(repos=(SimpleNamespace(
-        url="git@github-autonomy:anchore/widgets.git", mount="/workspace/widgets",
-        writable=True),), graph_project="anchore")
+        url="git@github-autonomy:acme/widgets.git", mount="/workspace/widgets",
+        writable=True),), graph_project="acme")
     monkeypatch.setattr(workspace_settings, "get_workspace", lambda wid, org=None: elsewhere)
     _, buf = _launch_tar(project="widgets-ng")
-    assert asked == [1]
-
-    root = tmp_path / "guest"                                  # the guest's untar at '/'
-    with tarfile.open(fileobj=buf) as tar:
-        tar.extractall(root, filter="tar", numeric_owner=True)
-    mounted = root / "workspace" / "repo"
-    assert (mounted / ".platform-commit").read_text().strip() == tip
-    assert not os.stat(mounted / "tools" / "graph" / "cli.py").st_mode & 0o222
-    done = subprocess.run([sys.executable, "-m", "tools.graph", "--help"], cwd=mounted,
-                          capture_output=True, text=True, timeout=120,
-                          env={**os.environ, "PYTHONPATH": str(mounted)})
-    assert done.returncode == 0 and "usage: graph" in done.stdout, done.stderr[-1500:]
-    where = subprocess.run([sys.executable, "-c", "import tools.graph; print(tools.graph.__file__)"],
-                           cwd=mounted, capture_output=True, text=True, timeout=60,
-                           env={**os.environ, "PYTHONPATH": str(mounted)})
-    assert where.stdout.strip().startswith(str(mounted)), where.stdout
+    assert not any(n.startswith("workspace/repo/") for n in tarfile.open(fileobj=buf).getnames())
+    assert microvm_launch_repo.wants_platform(elsewhere) is True
 
 
 def test_a_writable_repository_carries_the_containers_commit_setup(workspace, monkeypatch, clone):

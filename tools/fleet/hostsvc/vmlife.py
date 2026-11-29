@@ -13,8 +13,13 @@ module adds what a session VM has beyond that:
   idkit and session init (/opt/firecracker/guest) as squashfs, named by their
   content hash and made once; the golden's fc-init-stub mounts it and runs the
   session init from it, so a guest change rebuilds no golden;
+- the platform drive (/dev/vde), read-only: the platform's files at the commit
+  this host runs (its checkout), as squashfs, made once per commit; mounted at
+  /workspace/repo when the launch asks for the platform (start_sequence), as a
+  container gets the platform snapshot there, instead of shipping the files in
+  every launch bundle;
 - one read-only drive per shared folder the create request declares
-  (graph://e76eed17-f80 §8.2), in declared order from /dev/vde: the folder's
+  (graph://e76eed17-f80 §8.2), in declared order from /dev/vdf: the folder's
   current version image when the host holds one (`folder_image`), else an
   empty read-only placeholder zvol made at this start (a session always
   starts);
@@ -76,6 +81,10 @@ PLACEHOLDER_SIZE = "1M"    # an empty read-only folder drive: no image held yet
 GUEST_DIR = "/opt/firecracker/guest"   # what install.sh installs: agent, idkit, inits
 GUEST_ROOT = "data/fc/guest"           # the guest drives, data/fc/guest/g-<hash16>
 GUEST_SIZE = "64M"
+PLATFORM_CHECKOUT = "/opt/firecracker/checkout"   # the platform at the commit this host runs
+PLATFORM_ROOT = "data/fc/platform"                 # the platform drives, data/fc/platform/p-<commit12>
+PLATFORM_SIZE = "512M"
+PLATFORM_MARKER = ".platform-commit"
 
 
 def guest_tree_hash(root: str) -> str:
@@ -142,8 +151,8 @@ class Slot:
         scratch disk, which is new at every start, and for the read-only
         folder drives, which take no writes; Writeback for the slot, which
         backs a writer's copy), a routed /30 tap, its own CID. Order:
-        root, session, scratch, the guest drive, one read-only drive per
-        folder, the slot."""
+        root, session, scratch, the guest drive, the platform drive, one
+        read-only drive per folder, the slot."""
         rec = rec or {}
         disks = rec.get("disks", {})
         drives = [microvm.Drive("rootfs", disks.get("root", ""), "Writeback", root=True),
@@ -151,6 +160,8 @@ class Slot:
                   microvm.Drive("scratch", disks.get("scratch", ""), "Unsafe")]
         if disks.get("guest"):
             drives.append(microvm.Drive("guest", disks["guest"], "Unsafe", read_only=True))
+        if disks.get("platform"):
+            drives.append(microvm.Drive("platform", disks["platform"], "Unsafe", read_only=True))
         drives += [microvm.Drive(f["drive_id"], f["dataset"], "Unsafe", read_only=True)
                    for f in rec.get("folders", [])]
         if disks.get("slot"):
@@ -295,12 +306,14 @@ class Lifecycle:
 
     # ---- start -------------------------------------------------------------
     def start(self, *, session, golden, vcpu, mem_mib, session_gib, session_disk_id, scratch_gib,
-              folders=None, resume: bool = False) -> dict:
+              folders=None, platform: "str | None" = None, resume: bool = False) -> dict:
         """Values come from a verified launch grant (session_grant checks the
         session name, disk id and image formats, and the machine type); each
         reaches a command only as one argv element, never through a shell.
         *folders* is the create request's mount plan, ``[{org, folder_id,
-        path, working_path}]``: one read-only drive each, after scratch."""
+        path, working_path}]``: one read-only drive each, after scratch.
+        *platform* is where the launch wants the platform drive mounted
+        (launch.json ``platform.mount``), or None."""
         folders = list(folders or [])
         with self.locked():
             existing = self.find(session)
@@ -321,6 +334,7 @@ class Lifecycle:
                 raise HostError("image-unavailable", f"{golden_ds} volblocksize {vbs}, need {VOLBLOCKSIZE}")
             self.check_network()
             guest = self.guest_drive()
+            platform_ds = self.platform_drive()
             slot = self._free_slot()
             rec = {
                 "session": session, "vmid": slot.vmid, "slot": slot.n, "cid": slot.cid, "uid": slot.uid,
@@ -331,8 +345,10 @@ class Lifecycle:
                           "session": f"{DISK_ROOT}/{session_disk_id}",
                           "scratch": f"{RUN_ROOT}/{slot.vmid}/scratch",
                           "guest": guest,
+                          "platform": platform_ds,
                           "slot": f"{RUN_ROOT}/{slot.vmid}/slot"},
                 "folders": self._folder_drives(slot, folders),
+                **({"platform": {"device": guest_device(4), "path": platform}} if platform else {}),
                 "vsock": self.fc.vsock_path(slot.vmid),
                 "unit": f"{slot.vmid}.service",
             }
@@ -350,7 +366,7 @@ class Lifecycle:
             return rec
 
     def _folder_drives(self, slot: Slot, folders) -> list[dict]:
-        """One read-only drive per declared folder, from /dev/vde in order:
+        """One read-only drive per declared folder, from /dev/vdf in order:
         the image `folder_image` names when it exists, with the generation and
         manifest it holds, else a placeholder zvol in the VM's run dataset
         (made by _create_disks)."""
@@ -361,7 +377,7 @@ class Lifecycle:
                 logger.warning("hostsvc: folder image %s for %s/%s is absent; a placeholder is attached",
                                image["dataset"], f["org"], f["folder_id"])
                 image = None
-            drive = {**f, "drive_id": f"folder{i}", "device": guest_device(4 + i),
+            drive = {**f, "drive_id": f"folder{i}", "device": guest_device(5 + i),
                      "image": image is not None,
                      "dataset": image["dataset"] if image else f"{RUN_ROOT}/{slot.vmid}/folder{i}"}
             if image is not None:
@@ -388,6 +404,43 @@ class Lifecycle:
         z(HOST + ["udevadm", "settle"])
         z(["mksquashfs", GUEST_DIR, f"/dev/zvol/{building}", "-noappend", "-quiet",
            "-e", "__pycache__"])
+        z(["zfs", "rename", building, ds])
+        return ds
+
+    def platform_drive(self) -> str:
+        """The platform drive of the commit this host runs: data/fc/platform/
+        p-<12 hex of the commit>, made once (git archive of the checkout and
+        its .platform-commit marker, squashfs on a sparse zvol, written under
+        a temporary name and renamed when finished)."""
+        import shutil
+        import tempfile
+
+        z = self.run
+        commit = z(["git", "-C", PLATFORM_CHECKOUT, "rev-parse", "HEAD"]).stdout.strip()
+        ds = f"{PLATFORM_ROOT}/p-{commit[:12]}"
+        if self._exists(ds):
+            return ds
+        building = f"{ds}.building"
+        if not self._exists(PLATFORM_ROOT):
+            z(["zfs", "create", "-p", "-o", "mountpoint=none", "-o", "canmount=off", PLATFORM_ROOT])
+        if self._exists(building):
+            z(HOST + ["udevadm", "settle"])
+            z(["zfs", "destroy", building])
+        tree = tempfile.mkdtemp(prefix="platform-")
+        try:
+            archive = os.path.join(tree, ".archive.tar")
+            z(["git", "-C", PLATFORM_CHECKOUT, "archive", "--format=tar", "-o", archive, commit])
+            z(["tar", "-xf", archive, "-C", tree])
+            os.unlink(archive)
+            with open(os.path.join(tree, PLATFORM_MARKER), "w") as f:
+                f.write(commit + "\n")
+            z(["zfs", "create", "-s", "-o", f"volblocksize={VOLBLOCKSIZE_ARG}", "-V", PLATFORM_SIZE,
+               building])
+            z(HOST + ["udevadm", "settle"])
+            z(["mksquashfs", tree, f"/dev/zvol/{building}", "-noappend", "-quiet",
+               "-all-root", "-comp", "zstd"])
+        finally:
+            shutil.rmtree(tree, ignore_errors=True)
         z(["zfs", "rename", building, ds])
         return ds
 

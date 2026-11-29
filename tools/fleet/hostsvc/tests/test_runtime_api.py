@@ -1768,10 +1768,12 @@ def test_the_folders_are_mounted_before_the_bundle_is_applied_once_per_boot(tmp_
                "folder_id": "f2", "working_path": "/workspace/mirror-work", "image": False}]
     assert drives[0]["device"] == "vdd"
     records = {SESSION: {"bundle": str(bundle), "bundle_sha256": sha}}
+    # The launch asked for the platform: vmlife's platform drive.
+    vm = {"session": SESSION, "folders": drives,
+          "platform": {"device": "vdx", "path": "/workspace/repo"}}
 
     class Service:
-        life = SimpleNamespace(status=lambda: [{"session": SESSION, "folders": drives},
-                                               {"session": "other", "folders": []}])
+        life = SimpleNamespace(status=lambda: [vm, {"session": "other", "folders": []}])
 
         def session(self, name):
             return records.get(name)
@@ -1784,7 +1786,8 @@ def test_the_folders_are_mounted_before_the_bundle_is_applied_once_per_boot(tmp_
     names = [op for op, _ in ops]
     assert names[:3] == ["folders.mount", "files.put", "bundle.apply"], names
     # vde is a placeholder (the host held no image yet): attached, not mounted.
-    assert ops[0][1] == {"folders": [{"device": "/dev/vdd", "path": "/workspace/docs"}]}
+    assert ops[0][1] == {"folders": [{"device": "/dev/vdx", "path": "/workspace/repo"},
+                                     {"device": "/dev/vdd", "path": "/workspace/docs"}]}
     assert names.index("folders.mount") < names.index("harness.start")
     ops.clear()
     records[SESSION].pop("started_boot_id")
@@ -1792,6 +1795,7 @@ def test_the_folders_are_mounted_before_the_bundle_is_applied_once_per_boot(tmp_
     assert "folders.mount" not in [op for op, _ in ops]
     assert seq._folder_mounts("other") == []
     drives[0]["image"] = False                     # only placeholders: nothing to mount
+    vm.pop("platform")
     ops.clear()
     records[SESSION] = {"bundle": str(bundle), "bundle_sha256": sha}
     seq.run(SESSION, "boot-2")

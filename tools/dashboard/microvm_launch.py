@@ -468,6 +468,11 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict,
         folders = await asyncio.to_thread(folder_plan, proj)
         if folders:
             body["folders"] = folders
+        from tools.dashboard import microvm_launch_repo
+
+        if microvm_launch_repo.wants_platform(proj):
+            # The host mounts its platform drive there (vmlife.platform_drive).
+            body["platform"] = {"mount": microvm_launch_repo.PLATFORM_MOUNT}
         # The opened sign-ins, the workspace's vault links (vault.<entry>,
         # opened by the preparation), and each resolved credential env value
         # as its env.<NAME> file go to D4's guest.ready delivery in memory:

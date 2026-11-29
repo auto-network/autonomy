@@ -28,6 +28,7 @@ class FakeHost:
         self.missing_tables = set()   # iptables tables whose fc-net-up rules are absent
         self.missing_ranges = set()   # (table, cidr) whose fc-net-up drop is absent
         self.fail_on = None
+        self.platform_commit = "c0ffee" + "0" * 34
 
     def __call__(self, argv, check=True):
         self.calls.append(list(argv))
@@ -77,6 +78,13 @@ class FakeHost:
                 root = a[-1]
                 self.datasets = {d for d in self.datasets if d != root and not d.startswith(root + "/")}
                 return 0, ""
+        if a[0] == "git" and "rev-parse" in a:
+            return 0, self.platform_commit + "\n"
+        if a[0] == "git" and "archive" in a:
+            import tarfile
+            with tarfile.open(a[a.index("-o") + 1], "w") as tar:
+                pass
+            return 0, ""
         if a[0] == "ip":
             if a[1:3] == ["tuntap", "add"]:
                 self.taps.add(a[4])
@@ -161,7 +169,8 @@ def test_start_creates_three_disks_tap_jail_and_unit(life, host):
     assert rec["disks"]["session"] == f"data/fc/session/disk/{DISK_A}"
     assert "fcs0" in host.taps and "fcs-0" in host.units
     jail = os.path.join(life.jail_base, "firecracker", "fcs-0", "root")
-    assert sorted(os.listdir(jail)) == ["guest", "rootfs", "scratch", "session", "slot", "vm.json", "vmlinux"]
+    assert sorted(os.listdir(jail)) == ["guest", "platform", "rootfs", "scratch", "session", "slot",
+                                        "vm.json", "vmlinux"]
     assert all(uid == rec["uid"] for _, _, uid in life.nodes.values())
 
 
@@ -195,7 +204,27 @@ def test_drive_cache_modes_and_layout(life):
                       ("session", "/session", "Writeback", False, False),
                       ("scratch", "/scratch", "Unsafe", False, False),
                       ("guest", "/guest", "Unsafe", False, True),
+                      ("platform", "/platform", "Unsafe", False, True),
                       ("slot", "/slot", "Writeback", False, False)]
+
+
+def test_the_platform_drive_is_this_hosts_checkout_made_once_per_commit(life, host):
+    """A launch that wants the platform at /workspace/repo gets this host's
+    platform drive mounted there (start_sequence), not 52 MiB of files in
+    its bundle: data/fc/platform/p-<commit12>, a squashfs of git archive of
+    the checkout at HEAD, made once per commit."""
+    rec = start(life, platform="/workspace/repo")
+    ds = rec["disks"]["platform"]
+    assert ds == "data/fc/platform/p-c0ffee000000" and ds in host.datasets
+    assert rec["platform"] == {"device": "vde", "path": "/workspace/repo"}
+    squash = [c for c in host.calls if c[0] == "mksquashfs" and c[2].endswith(f"{ds}.building")]
+    assert len(squash) == 1 and "-all-root" in squash[0]
+    life.stop("s-a")
+    assert "platform" not in start(life)                      # attached, not asked for
+    assert len([c for c in host.calls if c[0] == "mksquashfs" and "platform" in c[2]]) == 1
+    life.stop("s-a")
+    host.platform_commit = "beef" + "1" * 36                  # the host moved on
+    assert start(life)["disks"]["platform"] == "data/fc/platform/p-beef11111111"
 
 
 def test_the_guest_drive_is_the_installed_guest_tree_made_once_per_content(life, host):
@@ -206,13 +235,13 @@ def test_the_guest_drive_is_the_installed_guest_tree_made_once_per_content(life,
     ds = rec["disks"]["guest"]
     assert ds == "data/fc/guest/g-" + vmlife.guest_tree_hash(vmlife.GUEST_DIR)[:16]
     assert ds in host.datasets and f"{ds}.building" not in host.datasets
-    squash = [c for c in host.calls if c[0] == "mksquashfs"]
+    squash = [c for c in host.calls if c[0] == "mksquashfs" and c[1] == vmlife.GUEST_DIR]
     assert squash == [["mksquashfs", vmlife.GUEST_DIR, f"/dev/zvol/{ds}.building", "-noappend",
                        "-quiet", "-e", "__pycache__"]]
     life.stop("s-a")
     assert ds in host.datasets                            # shared: a stop keeps it
     start(life)
-    assert len([c for c in host.calls if c[0] == "mksquashfs"]) == 1      # made once
+    assert len([c for c in host.calls if c[0] == "mksquashfs" and c[1] == vmlife.GUEST_DIR]) == 1
     with open(os.path.join(vmlife.GUEST_DIR, "fc-guest-agent"), "w") as f:
         f.write("fc-guest-agent v2\n")
     life.stop("s-a")
@@ -235,12 +264,13 @@ def test_folder_drives_follow_scratch_read_only_in_declared_order_then_the_slot(
     drives = [(d["drive_id"], d["cache_type"], d["is_read_only"]) for d in cfg["drives"]]
     assert drives == [("rootfs", "Writeback", False), ("session", "Writeback", False),
                       ("scratch", "Unsafe", False), ("guest", "Unsafe", True),
+                      ("platform", "Unsafe", True),
                       ("folder0", "Unsafe", True), ("folder1", "Unsafe", True),
                       ("slot", "Writeback", False)]
     f0, f1 = rec["folders"]
     # The guest's device names, in Firecracker's attach order: vda root, vdd
-    # the guest drive, ... vdg slot.
-    assert (f0["device"], f1["device"]) == ("vde", "vdf")
+    # the guest drive, vde the platform drive, ... vdh slot.
+    assert (f0["device"], f1["device"]) == ("vdf", "vdg")
     assert f0["dataset"] == IMAGE and f0["image"] is True
     assert f1["dataset"] == "data/fc/session/run/fcs-0/folder1" and f1["image"] is False
     # auto-rwlxn: the image drive records the version it was attached with.

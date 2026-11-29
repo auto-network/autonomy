@@ -680,6 +680,7 @@ class SessionService:
                 mem_mib=grant["size"]["mem_mib"], session_gib=grant["disk"]["session_gib"],
                 session_disk_id=grant["disk"]["session_disk_id"],
                 scratch_gib=grant["disk"]["scratch_gib"], folders=launch.get("folders"),
+                platform=(launch.get("platform") or {}).get("mount"),
                 resume=grant.get("resume_of") is not None)
         except HostError as exc:
             if record["phase"] == "preparing":
