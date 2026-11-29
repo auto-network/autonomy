@@ -204,7 +204,7 @@ def test_a_valid_grant_starts_the_vm_and_its_state_is_reported(keys, svc):
     assert start == {"session": SESSION, "golden": "autonomy-developer", "vcpu": 16,
                      "mem_mib": 16384, "session_gib": 16,
                      "session_disk_id": DISK["session_disk_id"], "scratch_gib": 64,
-                     "folders": None, "resume": False}
+                     "folders": None, "platform": None, "resume": False}
     # The bundle is kept for the guest, byte for byte.
     with open(service.session(SESSION)["bundle"], "rb") as f:
         assert f.read() == BUNDLE
