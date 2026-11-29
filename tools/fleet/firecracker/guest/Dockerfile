@@ -4,7 +4,8 @@
 #            lock's digest or a commit build) plus the static Docker engine, so
 #            the guest runs the node's Compose stack. Built by bin/fc-golden-docker.
 #   session  a session VM (BASE_IMAGE: a workspace's session image, e.g.
-#            autonomy/autonomy-developer). It carries only fc-init-stub: the
+#            autonomy/autonomy-developer). It carries only fc-init-stub (as the
+#            builder does): the
 #            guest agent, idkit and the session init come on the read-only
 #            guest drive the host attaches at every start, so changing them
 #            rebuilds no golden. Built inside a builder VM (fc-build-golden).
@@ -39,16 +40,7 @@ RUN chmod 0755 /sbin/fc-init \
  && : > /etc/machine-id && : > /etc/hostname \
  && mkdir -p /workspace/output /workspace/repo /scratch /session /usr/local/lib/fc-guest
 
-FROM guest AS agent
-# The node and builder VMs carry the guest agent, its idkit modules (sealing,
-# canonical, errors, keys) flat in the directory it loads them from, and the
-# init library their inits source. Session VMs get these from the guest drive.
-COPY fc-guest-agent /usr/local/sbin/fc-guest-agent
-COPY idkit /usr/local/lib/fc-guest-agent/idkit
-COPY fc-init-common /usr/local/lib/fc-init/common.sh
-RUN chmod 0755 /usr/local/sbin/fc-guest-agent
-
-FROM agent AS engine
+FROM guest AS engine
 # Static Docker engine (dockerd, containerd, runc), checksum-pinned, for the
 # guests whose base image has none: node and builder; and its docker CLI when
 # the base image has none (the node image ships its own, with Compose).
@@ -66,7 +58,13 @@ RUN apt-get update \
  && rm -rf /tmp/docker /tmp/docker.tgz
 
 FROM engine AS node
-# The node image already ships the docker CLI and the Compose plugin.
+# The node image already ships the docker CLI and the Compose plugin. A node VM
+# carries the guest agent, its idkit modules (sealing, canonical, errors,
+# keys) flat in the directory it loads them from, and the init library its
+# init sources; session and builder VMs get these from the guest drive.
+COPY fc-guest-agent /usr/local/sbin/fc-guest-agent
+COPY idkit /usr/local/lib/fc-guest-agent/idkit
+COPY fc-init-common /usr/local/lib/fc-init/common.sh
 COPY fc-init-docker /sbin/fc-init
 RUN chmod 0755 /sbin/fc-init \
  && mkdir -p /app/data /app/orgs /app/attachments /etc/autonomy-fc /opt/autonomy
@@ -79,8 +77,13 @@ FROM engine AS builder
 RUN command -v mkfs.ext4 >/dev/null || { apt-get update \
       && apt-get install -y --no-install-recommends e2fsprogs && rm -rf /var/lib/apt/lists/*; } \
  && command -v docker >/dev/null
-COPY fc-init-builder /sbin/fc-init
-COPY fc-build-golden /usr/local/sbin/fc-build-golden
+# Its init is fc-init-stub, as a session's: the agent, fc-init-builder and
+# fc-build-golden come on the guest drive. Only the bake boot, which runs
+# without the drive (fc-golden-builder's stage VM), uses the baked
+# fc-init-builder and fc-init-common.
+COPY fc-init-stub /sbin/fc-init
+COPY fc-init-builder fc-init-common /usr/local/lib/fc-init/
 COPY Dockerfile fc-init-stub /usr/local/share/fc-guest/
-RUN chmod 0755 /sbin/fc-init /usr/local/sbin/fc-build-golden \
- && mkdir -p /etc/autonomy-fc /build
+RUN chmod 0755 /sbin/fc-init /usr/local/lib/fc-init/fc-init-builder \
+ && mkdir -p /etc/autonomy-fc /build /usr/local/lib/fc-guest \
+ && echo builder > /etc/autonomy-fc/kind

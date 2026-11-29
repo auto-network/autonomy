@@ -1,11 +1,13 @@
 #!/bin/sh
-# PID 1 of a session VM, the only init the session golden carries. The guest
+# PID 1 of a session or builder VM, the only init their images carry. The guest
 # agent, its idkit modules and the session init arrive on the read-only guest
 # drive the host attaches as /dev/vdd (vmlife, the host's installed
 # /opt/firecracker/guest as squashfs), so a change to them reaches the next VM
 # without rebuilding any golden. This file changes only with the drive's
 # layout; a change to it rebuilds every session golden.
 G=/usr/local/lib/fc-guest
+# The builder's bake boot runs without the drive, from what it bakes.
+[ -e /etc/autonomy-fc/bake ] && exec /usr/local/lib/fc-init/fc-init-builder
 mount -t proc proc /proc 2>/dev/null
 mount -t devtmpfs dev /dev 2>/dev/null
 if ! mount -t squashfs -o ro /dev/vdd "$G"; then
@@ -15,4 +17,5 @@ if ! mount -t squashfs -o ro /dev/vdd "$G"; then
   python3 -c 'import ctypes; ctypes.CDLL(None).reboot(0x01234567)'
   while true; do sleep 3600; done
 fi
-exec "$G/fc-init-session"
+# The image's kind: builder (its Dockerfile target says so) or session.
+exec "$G/fc-init-$(cat /etc/autonomy-fc/kind 2>/dev/null || echo session)"

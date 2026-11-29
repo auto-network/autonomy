@@ -33,6 +33,12 @@ from tools.fleet.hostsvc.tests.test_session_api import FakeMeasures
     # The Dockerfile copies all of tools/fleet, firecracker included.
     (["tools/fleet/firecracker/bin/fc-vm"], ["build", "install", "replace"]),
     (["deploy/releases/session-base.env"], ["install"]),
+    # The guest files are read from /opt/firecracker/guest (the guest drive,
+    # the builder), never from the host service's image: installed, nothing
+    # rebuilt or restarted.
+    (["tools/fleet/firecracker/guest/fc-guest-agent"], ["install"]),
+    (["tools/fleet/firecracker/guest/fc-guest-agent", "tools/fleet/hostsvc/vmlife.py"],
+     ["build", "install", "replace"]),
     # install.sh installs the guest agent's idkit modules (and tools/network is
     # also the host service's).
     (["tools/network/idkit/keys.py"], ["build", "install", "replace"]),

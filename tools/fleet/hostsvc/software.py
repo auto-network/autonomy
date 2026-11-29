@@ -91,6 +91,10 @@ AGENTS_INPUTS = ("agents/__init__.py", "agents/image_builder.py", "agents/worksp
 HOSTSVC_INPUTS = ("tools/fleet/", "tools/dashboard/", "tools/network/", "tools/init/",
                   "tools/graph/", "tools/data_paths.py", "deploy/requirements.txt",
                   *AGENTS_INPUTS)
+#: The guest files: installed to /opt/firecracker/guest and read from there
+#: (the guest drive, the builder), never from the host service's image, so a
+#: change to them alone rebuilds and restarts nothing.
+GUEST_INPUTS = ("tools/fleet/firecracker/guest/",)
 #: What install.sh installs from (its guest agent's idkit modules included).
 INSTALL_INPUTS = ("tools/fleet/firecracker/", "deploy/releases/", "tools/network/idkit/")
 #: The environment variable run-container sets to the image it runs.
@@ -174,11 +178,12 @@ class HostSoftware:
 def actions(changed) -> list[str]:
     """The steps after ``fetch`` for a change set (*changed*: the changed
     paths, or None when no update has finished here: every step)."""
-    def touches(prefixes):
-        return changed is None or any(p.startswith(prefixes) for p in changed)
+    def touches(prefixes, unless=()):
+        return changed is None or any(p.startswith(prefixes) and not p.startswith(unless)
+                                      for p in changed)
 
     out = []
-    if touches(HOSTSVC_INPUTS):
+    if touches(HOSTSVC_INPUTS, unless=GUEST_INPUTS):
         out.append("build")
     if touches(INSTALL_INPUTS):
         out.append("install")

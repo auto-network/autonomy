@@ -38,7 +38,7 @@ def run(tmp_path, up_at):
     common = tmp_path / "common.sh"
     common.write_text(COMMON.read_text().replace("[ $_i -gt 60 ]", "[ $_i -gt 6 ]"))
     script = (SCRIPT.read_text().replace("/build/", f"{build}/")
-              .replace("/usr/local/lib/fc-init/common.sh", str(common)))
+              .replace('"$(dirname "$(readlink -f "$0")")/fc-init-common"', str(common)))
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "STATE": str(state),
            "UP_AT": str(up_at)}
     r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=env, timeout=60)

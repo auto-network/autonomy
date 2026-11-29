@@ -111,7 +111,8 @@ def build(life, recipe: bytes, image_ref: str, *, name: str | None = None, build
         except guest_link.GuestRefused as exc:
             raise BuildFailed(f"the builder's guest agent refused an input: {exc}") from None
         seen = control.order.get("setup.exited", 0)
-        links.request(session, "setup.run", {"argv": ["/usr/local/sbin/fc-build-golden"]})
+        # On the guest drive (vmlife.guest_drive), as the builder's agent.
+        links.request(session, "setup.run", {"argv": ["/usr/local/lib/fc-guest/fc-build-golden"]})
         deadline = clock() + BUILD_TIMEOUT_S
         while control.order.get("setup.exited", 0) <= seen:
             if control.closed.is_set():

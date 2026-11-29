@@ -11,7 +11,8 @@
 # {"image_id"}. The recipe is built with itself alone as the context, as a
 # dashboard builds it (agents/image_builder.py).
 set -eu
-. /usr/local/lib/fc-init/common.sh
+# On the guest drive, beside fc-init-common.
+. "$(dirname "$(readlink -f "$0")")/fc-init-common"
 REF=$(cat /build/image)
 # The host starts this on the guest agent's hello, which fc-init-builder
 # sends before the VM's dockerd answers.
