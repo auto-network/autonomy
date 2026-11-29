@@ -620,15 +620,19 @@ def status_rows(personal: list[dict], org: list[dict],
     A session of the operator's own on another machine is in the personal
     presence AND, when it belongs to an organization, in that organization's
     roster; it is listed once, from the personal row, carrying the ``org``.
+    The two are matched by the ``name@machine`` address, not the machine key:
+    the roster keys a machine by its per-organization serving key
+    (idkit.persona.derive_serving_machine_key), the personal presence by its
+    fleet key, so the same machine never has the same key in both.
     Only co-members' sessions are added from the rosters. *live* is
     ``name@machine_pub`` -> the newest detail that machine's forwarded events
     carried (remote_sessions.RemoteEvents.latest); a row it names gains its
     activity, context tokens, last activity, graph source and topics.
     """
     rows = [dict(row) for row in personal]
-    index = {(row["tmux_name"], row.get("machine_pub")): row for row in rows}
+    index = {row["tmux_name"]: row for row in rows}
     for row in org:
-        mine = index.get((row["tmux_name"], row.get("machine_pub")))
+        mine = index.get(row["tmux_name"])
         if mine is not None:
             if not mine.get("org"):
                 mine["org"] = row.get("org")

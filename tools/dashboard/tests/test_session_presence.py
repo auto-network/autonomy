@@ -324,10 +324,13 @@ def _status_row(name, pub, **extra):
 
 def test_status_rows_list_an_own_session_in_an_organization_once_carrying_the_org():
     personal = [_status_row("auto-1", HOME.machine_pub), _status_row("host-2", HOME.machine_pub)]
-    org = [_status_row("auto-1", HOME.machine_pub, org="acme"),
+    # The roster names the same machine by its per-organization serving key,
+    # never the fleet key the personal presence uses.
+    org = [_status_row("auto-1", ORG_MACHINE.machine_pub, org="acme"),
            _status_row("auto-7", "cc" * 32, org="acme", tmux_name="auto-7@peer")]
-    rows = {r["tmux_name"]: r for r in sp.status_rows(personal, org)}
-    assert set(rows) == {"auto-1@home", "host-2@home", "auto-7@peer"}
+    listed = sp.status_rows(personal, org)
+    assert sorted(r["tmux_name"] for r in listed) == ["auto-1@home", "auto-7@peer", "host-2@home"]
+    rows = {r["tmux_name"]: r for r in listed}
     assert rows["auto-1@home"]["org"] == "acme"
     assert "org" not in rows["host-2@home"]                 # personal: no organization
     assert rows["auto-7@peer"]["org"] == "acme"             # a co-member's session
