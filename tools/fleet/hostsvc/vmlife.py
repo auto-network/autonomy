@@ -85,6 +85,7 @@ PLATFORM_CHECKOUT = "/opt/firecracker/checkout"   # the platform at the commit t
 PLATFORM_ROOT = "data/fc/platform"                 # the platform drives, data/fc/platform/p-<commit12>
 PLATFORM_SIZE = "512M"
 PLATFORM_MARKER = ".platform-commit"
+ZVOL_DEV = "/dev/zvol"                             # a zvol's device, ZVOL_DEV/<dataset>
 
 
 def guest_tree_hash(root: str) -> str:
@@ -409,14 +410,21 @@ class Lifecycle:
 
     def platform_drive(self) -> str:
         """The platform drive of the commit this host runs: data/fc/platform/
-        p-<12 hex of the commit>, made once (git archive of the checkout and
-        its .platform-commit marker, squashfs on a sparse zvol, written under
-        a temporary name and renamed when finished)."""
+        p-<12 hex of the commit>, made once. The software update keeps the
+        checkout at that commit (checkout --force --detach), so its working
+        tree is the platform; the host service has no git, so the commit is
+        read from .git/HEAD and .git is left out. The squashfs is made in a
+        file (the tree, then .platform-commit appended at its root) and
+        copied onto a sparse zvol, written under a temporary name and renamed
+        when finished."""
         import shutil
         import tempfile
 
         z = self.run
-        commit = z(["git", "-C", PLATFORM_CHECKOUT, "rev-parse", "HEAD"]).stdout.strip()
+        with open(os.path.join(PLATFORM_CHECKOUT, ".git", "HEAD")) as f:
+            commit = f.read().strip()
+        if not (len(commit) == 40 and all(c in "0123456789abcdef" for c in commit)):
+            raise HostError("start-failed", f"{PLATFORM_CHECKOUT} is not at a commit: {commit[:60]}")
         ds = f"{PLATFORM_ROOT}/p-{commit[:12]}"
         if self._exists(ds):
             return ds
@@ -426,21 +434,24 @@ class Lifecycle:
         if self._exists(building):
             z(HOST + ["udevadm", "settle"])
             z(["zfs", "destroy", building])
-        tree = tempfile.mkdtemp(prefix="platform-")
+        work = tempfile.mkdtemp(prefix="platform-")
         try:
-            archive = os.path.join(tree, ".archive.tar")
-            z(["git", "-C", PLATFORM_CHECKOUT, "archive", "--format=tar", "-o", archive, commit])
-            z(["tar", "-xf", archive, "-C", tree])
-            os.unlink(archive)
-            with open(os.path.join(tree, PLATFORM_MARKER), "w") as f:
+            image, marker = os.path.join(work, "platform.sqfs"), os.path.join(work, "marker")
+            os.mkdir(marker)
+            with open(os.path.join(marker, PLATFORM_MARKER), "w") as f:
                 f.write(commit + "\n")
+            z(["mksquashfs", PLATFORM_CHECKOUT, image, "-noappend", "-quiet", "-all-root",
+               "-comp", "zstd", "-e", ".git"])
+            z(["mksquashfs", marker, image, "-quiet", "-all-root"])
             z(["zfs", "create", "-s", "-o", f"volblocksize={VOLBLOCKSIZE_ARG}", "-V", PLATFORM_SIZE,
                building])
             z(HOST + ["udevadm", "settle"])
-            z(["mksquashfs", tree, f"/dev/zvol/{building}", "-noappend", "-quiet",
-               "-all-root", "-comp", "zstd"])
+            with open(image, "rb") as src, open(f"{ZVOL_DEV}/{building}", "r+b") as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+                dst.flush()
+                os.fsync(dst.fileno())
         finally:
-            shutil.rmtree(tree, ignore_errors=True)
+            shutil.rmtree(work, ignore_errors=True)
         z(["zfs", "rename", building, ds])
         return ds
 

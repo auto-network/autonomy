@@ -28,7 +28,6 @@ class FakeHost:
         self.missing_tables = set()   # iptables tables whose fc-net-up rules are absent
         self.missing_ranges = set()   # (table, cidr) whose fc-net-up drop is absent
         self.fail_on = None
-        self.platform_commit = "c0ffee" + "0" * 34
 
     def __call__(self, argv, check=True):
         self.calls.append(list(argv))
@@ -78,12 +77,9 @@ class FakeHost:
                 root = a[-1]
                 self.datasets = {d for d in self.datasets if d != root and not d.startswith(root + "/")}
                 return 0, ""
-        if a[0] == "git" and "rev-parse" in a:
-            return 0, self.platform_commit + "\n"
-        if a[0] == "git" and "archive" in a:
-            import tarfile
-            with tarfile.open(a[a.index("-o") + 1], "w") as tar:
-                pass
+        if a[0] == "mksquashfs" and not a[2].startswith("/dev/"):
+            with open(a[2], "ab") as f:            # the image file the build writes
+                f.write(b"squashfs\n")
             return 0, ""
         if a[0] == "ip":
             if a[1:3] == ["tuntap", "add"]:
@@ -147,6 +143,21 @@ def life(host, tmp_path, monkeypatch):
     for name in ("fc-guest-agent", "fc-init-session", "fc-init-common", "idkit/keys.py"):
         (guest / name).write_text(f"{name} v1\n")
     monkeypatch.setattr(vmlife, "GUEST_DIR", str(guest))
+    checkout = tmp_path / "checkout"                 # the host's checkout, at a commit
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / ".git" / "HEAD").write_text("c0ffee" + "0" * 34 + "\n")
+    monkeypatch.setattr(vmlife, "PLATFORM_CHECKOUT", str(checkout))
+    zvols = tmp_path / "zvol"                        # zvol devices, as plain files
+
+    def opener(real_open=open):
+        def fake(path, mode="r", *a, **kw):
+            if isinstance(path, str) and path.startswith(str(zvols)) and "+" in mode:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                return real_open(path, "w+b")
+            return real_open(path, mode, *a, **kw)
+        return fake
+    monkeypatch.setattr(vmlife, "ZVOL_DEV", str(zvols))
+    monkeypatch.setattr("builtins.open", opener())
     return FakeLifecycle(host, tmp_path)
 
 
@@ -211,19 +222,25 @@ def test_drive_cache_modes_and_layout(life):
 def test_the_platform_drive_is_this_hosts_checkout_made_once_per_commit(life, host):
     """A launch that wants the platform at /workspace/repo gets this host's
     platform drive mounted there (start_sequence), not 52 MiB of files in
-    its bundle: data/fc/platform/p-<commit12>, a squashfs of git archive of
-    the checkout at HEAD, made once per commit."""
+    its bundle: data/fc/platform/p-<commit12>, made once per commit from the
+    checkout's working tree (the host service has no git: the commit is
+    .git/HEAD, .git is left out), with .platform-commit appended at its
+    root, copied onto the zvol."""
     rec = start(life, platform="/workspace/repo")
     ds = rec["disks"]["platform"]
     assert ds == "data/fc/platform/p-c0ffee000000" and ds in host.datasets
     assert rec["platform"] == {"device": "vde", "path": "/workspace/repo"}
-    squash = [c for c in host.calls if c[0] == "mksquashfs" and c[2].endswith(f"{ds}.building")]
-    assert len(squash) == 1 and "-all-root" in squash[0]
+    tree, marker = [c for c in host.calls if c[0] == "mksquashfs" and c[1] != vmlife.GUEST_DIR]
+    assert tree[1] == vmlife.PLATFORM_CHECKOUT and tree[-2:] == ["-e", ".git"]
+    assert "-noappend" not in marker and marker[2] == tree[2]              # appended
+    with open(os.path.join(vmlife.ZVOL_DEV, f"{ds}.building"), "rb") as f:
+        assert f.read() == b"squashfs\nsquashfs\n"                     # the image, copied
     life.stop("s-a")
     assert "platform" not in start(life)                      # attached, not asked for
-    assert len([c for c in host.calls if c[0] == "mksquashfs" and "platform" in c[2]]) == 1
+    assert len([c for c in host.calls if c[0] == "mksquashfs" and c[1] == vmlife.PLATFORM_CHECKOUT]) == 1
     life.stop("s-a")
-    host.platform_commit = "beef" + "1" * 36                  # the host moved on
+    with open(os.path.join(vmlife.PLATFORM_CHECKOUT, ".git", "HEAD"), "w") as f:
+        f.write("beef" + "1" * 36 + "\n")                     # the host moved on
     assert start(life)["disks"]["platform"] == "data/fc/platform/p-beef11111111"
 
 
