@@ -62,8 +62,12 @@ def _vm(name: str, *, state: str = "ACTIVE", phase: str | None = None,
                                 state="LAUNCHING" if phase else state)
     if phase:
         STATE_AUTHORITY.transition(name, "LAUNCHING", phase=phase, cause="test")
+    # As a launch records it (microvm_launch._record): the host's persona
+    # key in the session's organization, which finds the host later.
     dashboard_db.set_session_placement(name, backend="microvm", host="SJC-3",
-                                       host_machine_pub=host, grant_id=f"g-{name}")
+                                       host_machine_pub=host, grant_id=f"g-{name}",
+                                       host_persona_pub=ORG_HOST["persona_pub"]
+                                       if host == HOST else "d4" * 32)
 
 
 def _container(name: str) -> None:

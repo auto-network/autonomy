@@ -120,7 +120,8 @@ def vm(test_app, monkeypatch, tmp_path):
     run_dir = server.AGENT_RUNS_DIR / f"{VM}-20261120-035000"
     run_dir.mkdir(parents=True, exist_ok=True)
     dashboard_db.set_session_placement(VM, backend="microvm", host="SJC-3",
-                                       host_machine_pub=HOST_PUB, grant_id="grant-1")
+                                       host_machine_pub=HOST_PUB, grant_id="grant-1",
+        host_persona_pub=ORG_HOST["persona_pub"])
     host = Host(monkeypatch)
     host.run_dir = run_dir
     return host

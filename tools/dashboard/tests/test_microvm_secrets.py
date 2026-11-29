@@ -92,7 +92,8 @@ def db(tmp_path, monkeypatch):
                                 harness="claude", state="LAUNCHING")
     STATE_AUTHORITY.transition(VM, "LAUNCHING", phase="launching_container", cause="t")
     dashboard_db.set_session_placement(VM, backend="microvm", host="SJC-3",
-                                       host_machine_pub=HOST, grant_id="g-1")
+                                       host_machine_pub=HOST, grant_id="g-1",
+        host_persona_pub=ORG_HOST["persona_pub"])
     dashboard_db.set_account_selection(VM, {"harness": "claude", "account_id": "acct-1",
                                             "credential_env": ["OPENROUTER_API_KEY"]})
     yield

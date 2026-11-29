@@ -85,7 +85,8 @@ def db(tmp_path, monkeypatch):
                                 harness="claude", state="LAUNCHING")
     STATE_AUTHORITY.transition(VM, "LAUNCHING", phase="harness_starting", cause="t")
     dashboard_db.set_session_placement(VM, backend="microvm", host_machine_pub=HOST,
-                                       grant_id="g")
+                                       grant_id="g",
+        host_persona_pub=ORG_HOST["persona_pub"])
     yield
     if dashboard_db._conn is not None:
         dashboard_db._conn.close()

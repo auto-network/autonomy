@@ -188,12 +188,23 @@ def host_target(org: str | None, machine_pub: str) -> tuple:
 
 def session_host_target(session: str, machine_pub: str) -> tuple:
     """:func:`host_target` for the microvm session *session* (a tmux name or
-    target) on the host *machine_pub*: in the session's organization."""
-    from tools.dashboard import session_presence, tmux_route
+    target) on the host *machine_pub*: in the organization whose host it
+    runs on, found by the host's persona key its placement recorded at
+    launch (a persona key is a host's in one organization). Never from the
+    session's workspace, looked up at call time: a workspace removed or
+    renamed since made its sessions unreachable, so they could not even be
+    closed (SJC-3, 2026-11-29: "unknown-machine" for its own key). Read at
+    each call: a revoked host is not called."""
+    from tools.dashboard import remote_api, tmux_route
     from tools.dashboard.dao import dashboard_db
 
-    row = dashboard_db.get_session(tmux_route._session_name(session))
-    return host_target(session_presence.session_org(row) if row else None, machine_pub)
+    placement = dashboard_db.get_session_placement(tmux_route._session_name(session)) or {}
+    persona = placement.get("host_persona_pub")
+    if persona:
+        for host in org_hosts():
+            if host["persona_pub"] == persona and host["machine_pub"] == machine_pub:
+                return remote_api.ORG, {k: host[k] for k in ("org", "persona_pub", "machine_pub")}
+    return "unknown", machine_pub
 
 
 def host_label(org: str | None, machine_pub: str) -> str | None:

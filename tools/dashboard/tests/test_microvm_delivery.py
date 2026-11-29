@@ -119,7 +119,8 @@ def vm(test_app, monkeypatch):
     monkeypatch.setattr(server, "_tmux_session_exists", lambda name: False)
     pending_outbound.clear_session(VM)
     dashboard_db.set_session_placement(VM, backend="microvm", host="SJC-3",
-                                       host_machine_pub=HOST_PUB, grant_id="grant-1")
+                                       host_machine_pub=HOST_PUB, grant_id="grant-1",
+        host_persona_pub=ORG_HOST["persona_pub"])
     # The host's event stream is up (RemoteEvents.connected), unless a test
     # takes it down.
     reachable = {HOST_PUB}

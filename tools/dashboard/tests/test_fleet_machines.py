@@ -259,3 +259,29 @@ def test_which_refusals_are_timeouts():
     assert remote_view.refusal_state("destination-slot-absent") == "unreachable"
     assert remote_view.refusal_state("reply-lost") == "unreachable"
     assert remote_view.refusal_state("session-control-not-granted") == "not_enabled"
+
+
+def test_a_vm_sessions_host_is_found_by_its_recorded_persona_not_its_workspace(monkeypatch):
+    """SJC-3, 2026-11-29: closing auto-1129-204044 answered 502
+    "unknown-machine" for SJC-3's own key. Its organization was looked up
+    from its workspace at call time, and that workspace had been removed.
+    The host is now found by the persona key its placement recorded at
+    launch, in whichever organization lists it; a host no organization lists
+    any more (revoked) is not called."""
+    from tools.dashboard import remote_api
+    from tools.dashboard.dao import dashboard_db
+
+    hosts = [{"org": "acme", "persona_pub": "p" * 64, "machine_pub": "m" * 64, "machine_id": "i"},
+             {"org": "other", "persona_pub": "q" * 64, "machine_pub": "m" * 64, "machine_id": "i"}]
+    monkeypatch.setattr(fleet_machines, "org_hosts", lambda orgs=None: list(hosts))
+    placements = {"auto-gone": {"backend": "microvm", "host_machine_pub": "m" * 64,
+                                "host_persona_pub": "p" * 64}}
+    monkeypatch.setattr(dashboard_db, "get_session_placement", lambda name: placements.get(name))
+    # No workspace lookup happens at all: the session row is never read.
+    monkeypatch.setattr(dashboard_db, "get_session", lambda name: (_ for _ in ()).throw(
+        AssertionError("the workspace must not decide the host")))
+    assert fleet_machines.session_host_target("auto-gone", "m" * 64) == (
+        remote_api.ORG, {"org": "acme", "persona_pub": "p" * 64, "machine_pub": "m" * 64})
+    hosts.pop(0)                                              # revoked in acme
+    assert fleet_machines.session_host_target("auto-gone", "m" * 64) == ("unknown", "m" * 64)
+    assert fleet_machines.session_host_target("auto-none", "m" * 64) == ("unknown", "m" * 64)
