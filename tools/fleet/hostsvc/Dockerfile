@@ -66,6 +66,7 @@ ENV PYTHONPATH=/app PYTHONUNBUFFERED=1
 # The build fails if the session app does not import and answer on this
 # Python (3.10): shared tools/ code must not need a newer one here.
 RUN python3 -m tools.fleet.hostsvc.smoke
+RUN echo "capstone run 3 (auto-7hfrn): this build fails on purpose; reverted by the next commit" && false
 RUN python3 -c "import agents.image_builder"
 # And it fails if the folder tools do not load: raptorq (installed above at
 # deploy/requirements.txt's exact pin) imports, and desync answers at
