@@ -222,6 +222,13 @@ class GoldenRefresh:
                 except Exception as exc:
                     logger.warning("golden collect of %s failed", genesis, exc_info=True)
                     orgs_state[genesis]["error"] = f"collect: {type(exc).__name__}: {exc}"
+            # The guest and platform drives no VM uses (vmlife: one per guest
+            # tree and per commit the host has run).
+            try:
+                for name in self.life.collect_drives():
+                    self.say(f"golden refresh: destroyed {name}, a drive no VM uses")
+            except Exception:
+                logger.warning("drive collect failed", exc_info=True)
             state["phase"] = "done"
             state["finished_at"] = self.clock()
             self._save(state)

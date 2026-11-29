@@ -689,3 +689,24 @@ def test_stop_hands_the_vms_folder_drives_to_folders_released_once_its_record_is
     life.folders_released = released
     assert life.stop("s-a")["stopped"] is True
     assert seen == [(rec["folders"], [])]
+
+
+def test_drives_no_vm_uses_are_collected_and_the_current_and_used_ones_stay(life, host):
+    """Every guest change and every commit the host runs makes a drive; the
+    golden refresh's collect destroys those no running VM's record names and
+    that are not the current ones. One being made (.building) stays."""
+    a = start(life, session="s-a", disk=DISK_A)
+    old_guest = a["disks"]["guest"]
+    with open(os.path.join(vmlife.GUEST_DIR, "fc-guest-agent"), "w") as f:
+        f.write("fc-guest-agent v2\n")
+    b = start(life, session="s-b", disk="0" * 8 + "-0000-4000-8000-" + "0" * 12)
+    assert b["disks"]["guest"] != old_guest
+    host.datasets.add(f"{vmlife.GUEST_ROOT}/g-0123456789abcdef.building")
+    assert life.collect_drives() == []                       # s-a still uses the old one
+    life.stop("s-a")
+    assert life.collect_drives() == [old_guest]
+    assert old_guest not in host.datasets
+    assert {b["disks"]["guest"], b["disks"]["platform"],
+            f"{vmlife.GUEST_ROOT}/g-0123456789abcdef.building"} <= host.datasets
+    life.stop("s-b")
+    assert life.collect_drives() == []                       # the current ones stay

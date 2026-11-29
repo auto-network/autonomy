@@ -387,11 +387,47 @@ class Lifecycle:
             out.append(drive)
         return out
 
+    def collect_drives(self) -> list[str]:
+        """Destroy every guest and platform drive no VM uses: not named by a
+        running VM's record, and not the current one (the installed guest
+        tree's, the commit this host runs). A ``.building`` one is a VM
+        start's in progress and is left. Returns what it destroyed; a drive
+        that will not go (busy) is left for the next pass."""
+        z = self.run
+        keep = {self.guest_drive_name(), self.platform_drive_name()}
+        for rec in self.records():
+            disks = rec.get("disks") or {}
+            keep |= {disks.get("guest"), disks.get("platform")}
+        destroyed = []
+        for root in (GUEST_ROOT, PLATFORM_ROOT):
+            if not self._exists(root):
+                continue
+            listed = z(["zfs", "list", "-H", "-o", "name", "-d", "1", root]).stdout.split()
+            for ds in listed:
+                if ds == root or ds in keep or ds.endswith(".building"):
+                    continue
+                if z(["zfs", "destroy", ds], check=False).returncode == 0:
+                    destroyed.append(ds)
+        return destroyed
+
+    def guest_drive_name(self) -> str:
+        return f"{GUEST_ROOT}/g-{guest_tree_hash(GUEST_DIR)[:16]}"
+
+    def platform_drive_name(self) -> str:
+        return f"{PLATFORM_ROOT}/p-{self._platform_commit()[:12]}"
+
+    def _platform_commit(self) -> str:
+        with open(os.path.join(PLATFORM_CHECKOUT, ".git", "HEAD")) as f:
+            commit = f.read().strip()
+        if not (len(commit) == 40 and all(c in "0123456789abcdef" for c in commit)):
+            raise HostError("start-failed", f"{PLATFORM_CHECKOUT} is not at a commit: {commit[:60]}")
+        return commit
+
     def guest_drive(self) -> str:
         """The guest drive of the installed guest tree: data/fc/guest/g-<16 hex
         of its content>, made once (squashfs on a sparse zvol, written under
         a temporary name and renamed when finished, as folder images are)."""
-        ds = f"{GUEST_ROOT}/g-{guest_tree_hash(GUEST_DIR)[:16]}"
+        ds = self.guest_drive_name()
         if self._exists(ds):
             return ds
         building = f"{ds}.building"
@@ -421,10 +457,7 @@ class Lifecycle:
         import tempfile
 
         z = self.run
-        with open(os.path.join(PLATFORM_CHECKOUT, ".git", "HEAD")) as f:
-            commit = f.read().strip()
-        if not (len(commit) == 40 and all(c in "0123456789abcdef" for c in commit)):
-            raise HostError("start-failed", f"{PLATFORM_CHECKOUT} is not at a commit: {commit[:60]}")
+        commit = self._platform_commit()
         ds = f"{PLATFORM_ROOT}/p-{commit[:12]}"
         if self._exists(ds):
             return ds
