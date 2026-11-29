@@ -170,6 +170,7 @@ def _org_mount_rows(config: WorkspaceV1) -> list[dict]:
             "kind": str(_get("kind")),
             "mode": str(_get("mode", "ro")),
             "writable": str(_get("mode", "ro")) == "rw",
+            "shared_folder": str(_get("shared_folder")),
         })
     rows.sort(key=lambda r: r["path"])
     return rows
@@ -574,7 +575,9 @@ def _vm_unavailable(capability_blocks: list[dict], org_mounts: list) -> tuple[li
     """``(kept capability blocks, not-yet-available rows)`` for a microvm
     launch (auto-2uxol.8): each capability whose host_install output
     (Mermaid's node_modules) the launch bundle does not carry is listed as
-    not available instead of described."""
+    not available instead of described. Of the organization's mounts, a VM
+    launch mounts the shared folders (microvm_launch._folder_mounts, E5) and
+    no plain directory, so only directory mounts are listed here."""
     from tools.graph.capability_host_install import discover_impls
 
     host_installed = {impl["name"] for impl in discover_impls(REPO_ROOT)}
@@ -585,10 +588,13 @@ def _vm_unavailable(capability_blocks: list[dict], org_mounts: list) -> tuple[li
                                     "runtime is not in a VM session", "milestone": None})
         else:
             kept.append(block)
-    rows = [{"what": "Organization shared folders"
-                     + (" (" + ", ".join(f"`{m['path']}`" for m in org_mounts) + ")"
-                        if org_mounts else ""), "milestone": 4},
-            *missing]
+    dirs = [m for m in org_mounts if not m.get("shared_folder")]
+    rows = []
+    if dirs:
+        rows.append({"what": "Organization directory mounts ("
+                             + ", ".join(f"`{m['path']}`" for m in dirs) + ")",
+                     "milestone": None})
+    rows.extend(missing)
     return kept, rows
 
 
@@ -665,7 +671,7 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
     vm_unavailable: list = []
     if microvm:
         capability_blocks, vm_unavailable = _vm_unavailable(capability_blocks, org_mounts)
-        org_mounts = []
+        org_mounts = [m for m in org_mounts if m.get("shared_folder")]
     plugin_blocks = _plugin_skill_blocks(config)
     agent_page_blocks = _agent_page_blocks(config)
     turn_correction = _turn_correction_block(config)

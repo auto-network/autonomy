@@ -1,5 +1,6 @@
 """A VM session's primer and commands say which container features it does
-not have yet (auto-2uxol.8): shared folders, the worktree commands, the
+not have yet (auto-2uxol.8): directory mounts (its shared folders are
+described, E5), the worktree commands, the
 GitHub tools, and each capability whose host-installed runtime the launch
 bundle does not carry. bd is a VM session's as a container's (auto-2l9hx).
 A container session is unchanged."""
@@ -19,7 +20,10 @@ from agents.tests.test_primer_renderer import _cfg, _github_cap, _jira_cap
 from agents.workspace_settings import CAPABILITIES_MOUNT_DIR, MaterializedCapability, RepoMount
 
 REPO = Path(__file__).resolve().parents[2]
-MOUNT = {"path": "/opt/widgets-data", "kind": "dir", "writable": True, "description": "fixtures"}
+MOUNT = {"path": "/opt/widgets-data", "kind": "dir", "writable": True, "description": "fixtures",
+         "shared_folder": ""}
+SHARED = {"path": "/opt/shared/widgets-storage", "kind": "dir", "writable": False,
+          "description": "team storage", "shared_folder": "widgets-storage"}
 
 
 def _mermaid_cap() -> MaterializedCapability:
@@ -33,7 +37,8 @@ def _mermaid_cap() -> MaterializedCapability:
 
 @pytest.fixture
 def config(monkeypatch):
-    monkeypatch.setattr(primer_renderer, "_org_mount_rows", lambda config: [dict(MOUNT)])
+    monkeypatch.setattr(primer_renderer, "_org_mount_rows",
+                        lambda config: [dict(MOUNT), dict(SHARED)])
     return _cfg(repos=(RepoMount(host="github.com", repo="auto-network/autonomy",
                                  mount="/workspace/repo", writable=True),),
                 capabilities=(_github_cap(), _jira_cap(), _mermaid_cap()))
@@ -43,11 +48,14 @@ def test_a_microvm_primer_lists_what_is_not_available_instead_of_describing_it(c
     out = render_workspace_primer(config, microvm=True)
     assert "## Not available in a VM session yet" in out
     section = out.split("## Not available in a VM session yet", 1)[1].split("\n## ", 1)[0]
-    for line in ("Organization shared folders (`/opt/widgets-data`) (milestone 4)",
+    for line in ("Organization directory mounts (`/opt/widgets-data`)",
                  "autonomy/mermaid — its host-installed runtime is not in a VM session"):
         assert line in section, line
-    # The replaced sections are gone.
-    assert "## Organizational Mounts" not in out
+    assert "milestone 4" not in section
+    # A VM launch mounts the shared folders (E5): described as in a container;
+    # the directory mount is not.
+    mounts = out.split("## Organizational Mounts", 1)[1].split("\n## ", 1)[0]
+    assert "`/opt/shared/widgets-storage`" in mounts and "/opt/widgets-data" not in mounts
     # bd works in a VM session as in a container (auto-2l9hx): described, not listed.
     assert "### bd — Beads Issue Tracker" in out and "`bd`" not in section
     # auto-smc8m: graph worktree serves a VM session through its host.
