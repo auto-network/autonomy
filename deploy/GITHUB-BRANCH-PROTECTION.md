@@ -16,6 +16,7 @@ their passkey.
 | `github.autonomy-deploy-key` (operator's personal vault) | secured | SSH deploy key on `auto-network/autonomy`, write enabled, set up by the operator 2026-07-31 | push and pull this one repository over SSH. No REST API, so it cannot change settings or rulesets | the coordinator's `master` push (landing runbook graph://5ccd1c66-075) |
 | `autonomy:github.token` | audited, dashboard-only | fine-grained token owned by `auto-network`, created 2026-11-01 from its vault definition's link. Expires 2027-11-01 | Contents, Pull requests, Actions and Commit statuses: read. Cannot push. Cannot create rulesets (403, checked) | the dashboard's fetches for sessions and the gh broker's reads. Never delivered into a session |
 | `autonomy:ghcr-token` | audited | classic token (`ghp_`) on `auto-network`, scope `write:packages` only, deposited 2026-11-29 | push images to `ghcr.io/auto-network`. No repository access (write probe 404, checked) | `deploy/release.sh` image push |
+| `github.autonomy-admin` (operator's personal vault) | secured | fine-grained token (`github_pat_`) owned by `auto-network`, only `auto-network/autonomy`, deposited 2026-11-29 through Central. Expires 2027-11-29 | Administration read and write (rulesets, repository settings). Cannot push (write probe 403, checked) | creating and changing the repository's rulesets |
 | `autonomy:github.token.autonomy-sandbox` | audited | fine-grained token owned by the throwaway `autonomy-sandbox` organization (runbook graph://9ac6473d-09f) | Contents, Pull requests, Administration write on sandbox repositories only | tests |
 | `autonomy:cosign-release-key` | secured | cosign key | signs release images (DEPLOY.md) | release signing |
 | `autonomy:auto-network.signing-key` | audited | OpenPGP key registered on `auto-network` | signs commits as `auto-network` | sandbox runbook |
@@ -76,19 +77,17 @@ A repository response's `permissions` field shows the owning user's role
 
 ## The ruleset on `master`
 
-Not yet created. Creating or editing a ruleset needs Administration:
-write, which no vault credential has, so the operator creates it from
-their own GitHub login:
+Created 2026-11-29 22:02 (UTC-5) by host-1016-223939, through the API, with
+`github.autonomy-admin` released by the operator's passkey. Ruleset id
+**28319069**, `https://github.com/auto-network/autonomy/rules/28319069`.
 
-Repository → Settings → Rules → Rulesets → New ruleset → New branch ruleset
+- Name: `master: deploy key only`, enforcement: active.
+- Target: `refs/heads/master`.
+- Rules: `update` (restrict updates), `deletion`, `non_fast_forward`.
+- Bypass: deploy keys, always. The only deploy key with write access is
+  `github.autonomy-deploy-key`.
 
-- Ruleset name: `master: deploy key only`
-- Enforcement status: Active
-- Bypass list: Add bypass → Deploy keys → Always allow
-- Target branches: Add target → Include by pattern → `master`
-- Rules: Restrict updates, Restrict deletions, Block force pushes
-
-The same ruleset as API JSON (`POST /repos/auto-network/autonomy/rulesets`):
+The request, as sent (`POST /repos/auto-network/autonomy/rulesets`):
 
 ```json
 {
@@ -101,7 +100,16 @@ The same ruleset as API JSON (`POST /repos/auto-network/autonomy/rulesets`):
 }
 ```
 
-Check it with any token: `GET /repos/auto-network/autonomy/rules/branches/master`
-lists `update`, `deletion` and `non_fast_forward`. The proof that it holds is
-a real push of `master` with a token that can write, which GitHub must refuse.
-A dry run does not evaluate rulesets.
+GitHub answered `201`. `GET /repos/auto-network/autonomy/rules/branches/master`
+then listed `update`, `deletion` and `non_fast_forward`, all from 28319069.
+The request and response are kept in host-1016-223939's output,
+`github/ruleset-master-request.json` and `github/ruleset-28319069-created.json`.
+
+To change it: `graph vault read github.autonomy-admin` (the operator
+approves with their passkey), then `PUT` or `DELETE
+/repos/auto-network/autonomy/rulesets/28319069`, then
+`rm -f /run/secrets/github.autonomy-admin`.
+
+Not yet shown: that GitHub refuses a `master` push from a credential that
+can write. Today, apart from the deploy key, no credential in the vault can
+write to the repository. The first `dev` push token gets that test.
