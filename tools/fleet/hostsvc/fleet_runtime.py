@@ -332,10 +332,18 @@ class HostFleetRuntime:
         volume: made at the folder's first arrival (sized from the head row's
         folder_bytes, 0 before a head exists), mounted at its FolderDir root
         before the folder service writes there (§8.1.3)."""
+        from tools.network.shared_folders.state import FolderDir
+
         folders = _org_folders(list(self.serving.served))
         for genesis, folder_id in folders:
             head = self._head(genesis, folder_id)
-            self.volumes.ensure(genesis, folder_id, (head or {}).get("folder_bytes", 0))
+            mount = self.volumes.ensure(genesis, folder_id, (head or {}).get("folder_bytes", 0))
+            if head is None:
+                # A folder nothing has been committed to: its copy here is its
+                # empty current/, as a dashboard's writer copy makes it, so the
+                # lease's copy check (shared_folder_host._has_copy) finds it
+                # and a VM session can make the first commit.
+                FolderDir(Path(mount)).current.mkdir(parents=True, exist_ok=True)
         return folders
 
     def _head(self, genesis: str, folder_id: str) -> dict | None:
