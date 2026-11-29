@@ -1712,10 +1712,27 @@ def _remote_session_address(value: str) -> tuple[str, str] | None:
     return name, machine
 
 
+def _remote_session_rows() -> list[dict]:
+    """The sessions on other machines that this caller may see, keyed
+    ``session_id`` = ``name@machine_pub``: the remote rows of the session
+    status route ``graph sessions --status`` reads (organization-scoped for a
+    session, everything for the operator), not the Sessions page's
+    global-authority presence route."""
+    rows = _dashboard_json("GET", "/api/dao/session_status?remote=1") or []
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not row.get("remote") or not row.get("machine_pub"):
+            continue
+        name = str(row.get("tmux_name") or "").rpartition("@")[0]
+        if name:
+            out.append({**row, "session_id": f"{name}@{row['machine_pub']}"})
+    return out
+
+
 def _remote_presence_row(name: str, machine: str) -> dict | None:
-    """The presence row for *name* on *machine* (display name, any case; the
-    machine key; or a key prefix of 8+ hex)."""
-    rows = (_dashboard_json("GET", "/api/sessions/presence") or {}).get("sessions") or []
+    """The remote session row for *name* on *machine* (display name, any
+    case; the machine key; or a key prefix of 8+ hex)."""
+    rows = _remote_session_rows()
     wanted = machine.lower()
     hits = []
     for row in rows:
@@ -1736,7 +1753,7 @@ def _qualify_bare_session_name(value: str) -> str:
         return value
     if _resolve_tmux_name_to_source_id(value):
         return value
-    rows = (_dashboard_json("GET", "/api/sessions/presence") or {}).get("sessions") or []
+    rows = _remote_session_rows()
     hits = [row for row in rows
             if str(row.get("session_id") or "").rpartition("@")[0] == value]
     if len(hits) == 1:

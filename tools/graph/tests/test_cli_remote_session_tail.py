@@ -13,6 +13,15 @@ from tools.graph import cli
 PUB = "b1" * 32
 ROW = {"session_id": f"auto-0930-202034@{PUB}", "project": "autonomy-developer-opus",
        "machine": "SJC", "machine_pub": PUB}
+#: The same session as the session status route lists it (remote=1): the
+#: route graph sessions --status reads, open to a session in its organization.
+STATUS = "/api/dao/session_status?remote=1"
+
+
+def _status(row):
+    return {"tmux_name": f"{row['session_id'].rpartition('@')[0]}@{row['machine']}",
+            "machine": row["machine"], "machine_pub": row["session_id"].rpartition("@")[2],
+            "remote": True, "project": row.get("project")}
 ENTRIES = [
     {"type": "user", "content": "first question", "timestamp": "t1"},
     {"type": "tool_use", "content": "ls"},
@@ -44,8 +53,8 @@ def dashboard(monkeypatch):
 
     def fake(method, path, payload=None):
         calls.append(path)
-        if path == "/api/sessions/presence":
-            return {"sessions": [ROW, {**ROW, "session_id": f"auto-1@{PUB}"}]}
+        if path == STATUS:
+            return [_status(ROW), _status({**ROW, "session_id": f"auto-1@{PUB}"})]
         return tail
 
     monkeypatch.setattr(cli, "_dashboard_json",
@@ -154,8 +163,8 @@ def test_the_remote_tail_call_carries_the_longer_timeout(monkeypatch, capsys):
 
     def fake(method, path, payload=None, **kw):
         seen.append((path, kw.get("timeout")))
-        if path == "/api/sessions/presence":
-            return {"sessions": [ROW]}
+        if path == STATUS:
+            return [_status(ROW)]
         return {"entries": ENTRIES}
 
     monkeypatch.setattr(cli, "_dashboard_json", fake)
@@ -185,8 +194,19 @@ def test_a_bare_name_that_is_a_session_here_stays_local(dashboard, monkeypatch):
 def test_a_bare_name_on_two_machines_names_both(monkeypatch, capsys):
     other = "c2" * 32
     monkeypatch.setattr(cli, "_resolve_tmux_name_to_source_id", lambda name: None)
-    monkeypatch.setattr(cli, "_dashboard_json", lambda *a, **kw: {"sessions": [
-        ROW, {**ROW, "session_id": f"auto-0930-202034@{other}", "machine": "SJC-3"}]})
+    monkeypatch.setattr(cli, "_dashboard_json", lambda *a, **kw: [
+        _status(ROW), _status({**ROW, "session_id": f"auto-0930-202034@{other}",
+                               "machine": "SJC-3"})])
     with pytest.raises(SystemExit):
         cli._qualify_bare_session_name("auto-0930-202034")
     assert "auto-0930-202034@SJC, auto-0930-202034@SJC-3" in capsys.readouterr().err
+
+
+def test_the_lookup_uses_the_route_a_session_may_read(dashboard):
+    """A session is organization-bound: the Sessions page's presence route is
+    the operator's, so the remote lookup reads the session status route
+    graph sessions --status reads (parity with a session on that machine)."""
+    calls, _ = dashboard
+    cli.cmd_tail(argparse.Namespace(source="auto-0930-202034@SJC", n=1, max_chars=0,
+                                    turn=None, window=0))
+    assert STATUS in calls and "/api/sessions/presence" not in calls
