@@ -41,6 +41,7 @@ def _sender_app():
         Route("/api/session/create", server.api_session_create, methods=["POST"]),
         Route("/api/design/{id}/full", server.api_design_get),
         Route("/api/session/{tmux_name}/output/{path:path}", server.api_session_output),
+        Route("/api/session/{tmux_name}", server.api_session_get),
     ], middleware=[Middleware(Principal), Middleware(remote_api.RemoteTargetGuard)])
 
 
@@ -72,7 +73,8 @@ def _send(method, path, principal):
 
 
 @pytest.mark.parametrize("path", ["/api/design/d-1/full",
-                                  "/api/session/auto-1/output/plan/PLAN.md"])
+                                  "/api/session/auto-1/output/plan/PLAN.md",
+                                  "/api/session/auto-1"])
 def test_an_org_session_is_forwarded_limited_to_its_organization(sent, path):
     response = _send("GET", path, _org("alpha"))
     assert response.status_code == 200
@@ -270,3 +272,15 @@ def test_a_scoped_forward_gets_no_terminal_even_if_it_reached_one():
     operator = request(FLEET, api_auth.ApiPrincipal(
         api_auth.ApiPrincipalKind.REMOTE_MACHINE, subject="ca" * 32))
     assert server._terminal_refused(operator) is None
+
+
+def test_session_detail_admits_a_scoped_forward():
+    """`graph tail <name>@<machine>` resolves a session through
+    GET /api/session/{name}: a session reads a same-organization session on
+    another machine by name as it does on its own (parity); the far machine's
+    _session_hidden_cross_org still hides another organization's."""
+    from tools.dashboard import server
+
+    rule = remote_api.rule_of(server.api_session_get)
+    assert remote_api.scoped_fleet_allowed(rule)
+    assert rule.session_field == "tmux_name"

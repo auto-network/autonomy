@@ -8467,7 +8467,11 @@ async def api_session_background(request):
     return JSONResponse({"ok": True})
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name")
+# org_scoped: a session on another machine reads a same-organization session
+# by name@machine, the far machine running it limited to the caller's
+# organization (decision graph://ed11c7dc-c52), where _session_hidden_cross_org
+# applies as it does locally.
+@remote_api.remote("fleet", "org", session_field="tmux_name", org_scoped=True)
 async def api_session_get(request):
     """GET /api/session/{tmux_name} — return session details."""
     tmux_name = request.path_params["tmux_name"]
