@@ -45,14 +45,17 @@ def _post(folder: str, which: str, body: dict) -> tuple[int, dict]:
 def _request(path: str, body: dict) -> tuple[int, dict]:
     base = os.environ.get("GRAPH_API", "https://localhost:8080").rstrip("/")
     token = os.environ.get("CROSSTALK_TOKEN", "").strip()
-    if not token:
+    # A microVM session holds no token by design: its dashboard calls go
+    # through the guest's relay, where the channel is the identity (the CLI's
+    # _resolve_crosstalk_token rule). It sends no Authorization header.
+    in_vm = os.environ.get("AUTONOMY_SESSION_BACKEND") == "microvm"
+    if not token and not in_vm:
         raise FolderCommandError("graph folder needs this session's CROSSTALK_TOKEN")
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(
-        f"{base}{path}",
-        data=json.dumps(body).encode(),
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        method="POST",
-    )
+        f"{base}{path}", data=json.dumps(body).encode(), headers=headers, method="POST")
     context = ssl.create_default_context()
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE

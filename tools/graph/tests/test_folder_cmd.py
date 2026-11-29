@@ -130,3 +130,38 @@ def test_a_failed_build_still_hands_over_so_the_host_thaws(server, monkeypatch, 
     with pytest.raises(folder_cmd.FolderCommandError, match="desync missing"):
         folder_cmd._build_and_hand_over("librarian-db", False)
     assert calls == [("commit", "begin"), ("commit", "prepare")]
+
+
+def test_a_vm_session_runs_with_no_token_and_sends_no_bearer(monkeypatch):
+    """A microVM session holds no CROSSTALK_TOKEN: its calls go through the
+    guest's relay, where the channel is the identity (the CLI's
+    _resolve_crosstalk_token rule). graph folder refused to run there
+    (a newly joined organization on SJC-3, 2026-11-29)."""
+    import io
+    import urllib.request
+
+    from tools.graph import folder_cmd
+
+    seen = []
+
+    class _Reply(io.BytesIO):
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(request, timeout=None, context=None):
+        seen.append(dict(request.header_items()))
+        return _Reply(b'{"state": "none"}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.delenv("CROSSTALK_TOKEN", raising=False)
+    monkeypatch.setenv("AUTONOMY_SESSION_BACKEND", "microvm")
+    assert folder_cmd._request("/api/shared-folders/f/lease", {})[1] == {"state": "none"}
+    assert not any(k.lower() == "authorization" for k in seen[0])
+    monkeypatch.delenv("AUTONOMY_SESSION_BACKEND")
+    with pytest.raises(folder_cmd.FolderCommandError, match="CROSSTALK_TOKEN"):
+        folder_cmd._request("/api/shared-folders/f/lease", {})
