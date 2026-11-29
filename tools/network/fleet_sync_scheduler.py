@@ -56,7 +56,8 @@ from tools.network.fleet_sync.codec import (
     decode_mutation_frame,
     encode_mutation_frame,
 )
-from tools.network.fleet_sync.projection import Projection
+from tools.network.fleet_sync.host_coverage import parse_host_sets
+from tools.network.fleet_sync.projection import Projection, host_set_ids
 from tools.network.idkit import KeyPair, canonical_json
 from tools.network.idkit import DelegationCert
 from tools.network.relaykit.channel import MAX_MESSAGE_SIZE
@@ -1819,6 +1820,48 @@ class SQLiteFleetSyncStore:
             except BootstrapError:
                 return False
             return True
+        finally:
+            conn.close()
+
+    def host_resweep_pending(self) -> bool:
+        """A host's store asked for a sweep (host_coverage)."""
+        from tools.network.fleet_sync import host_coverage
+
+        conn, _ = self._open()
+        try:
+            return host_coverage.resweep_pending(conn)
+        finally:
+            conn.close()
+
+    def clear_host_resweep(self) -> None:
+        from tools.network.fleet_sync import host_coverage
+
+        conn, _ = self._open()
+        try:
+            host_coverage.clear_resweep(conn)
+        finally:
+            conn.close()
+
+    def settle_host_coverage(self, served: frozenset, *, swept: bool) -> frozenset:
+        """After a pull a server answered under Projection.HOST, naming the
+        sets it serves (*served*): a completed sweep (*swept*) covered them;
+        otherwise a set no sweep covered asks for one on the next pull. The
+        sets that asked (empty when none did)."""
+        from tools.network.fleet_sync import host_coverage
+        from tools.network.fleet_sync.sweep_receive import Phase, read_bootstrap
+
+        conn, _ = self._open()
+        try:
+            if swept:
+                host_coverage.record_covered(conn, served)
+                return frozenset()
+            state = read_bootstrap(conn)
+            if state is not None and state.phase is not Phase.COMPLETE:
+                return frozenset()               # a sweep is already under way
+            missing = frozenset(served) - host_coverage.covered(conn)
+            if missing:
+                host_coverage.request_resweep(conn)
+            return missing
         finally:
             conn.close()
 
@@ -3652,6 +3695,10 @@ class FleetSyncScheduler:
                             else self.authenticator.machine_pub),
                         "frontier": sweep_frontier,
                     }
+                    if host_admission:
+                        # The sets this sweep carries: a host records them as
+                        # covered once it completes (host_coverage).
+                        begin_body["host_sets"] = sorted(host_set_ids())
                     if follow_admission:
                         # The follow reply's opening marker; absent under FULL,
                         # so a fleet member's sweep does not change by a byte.
@@ -3766,6 +3813,20 @@ class FleetSyncScheduler:
                         "scope": scope,
                         "projection": "public",
                         "frontier": {admitted_org: int(follow_frontier)},
+                    })
+                    stats["bytes_sent"] += len(pull_begin)
+                    yield pull_begin
+                elif host_admission:
+                    # A HOST delta opens naming the sets this server serves a
+                    # host, so a host that was never swept for one (made
+                    # host-readable after its watermark passed the set's rows)
+                    # asks for a sweep (host_coverage). Outside the digest.
+                    pull_begin = canonical_json({
+                        "v": protocol_version,
+                        "kind": PULL_BEGIN_KIND,
+                        "scope": scope,
+                        "projection": "host",
+                        "host_sets": sorted(host_set_ids()),
                     })
                     stats["bytes_sent"] += len(pull_begin)
                     yield pull_begin
@@ -5524,7 +5585,11 @@ class FleetSyncScheduler:
             # permanently false: the machine held every row and could never
             # serve one. Found by test_flap_during_bootstrap, which kills a
             # joiner twice mid-sweep (2026-09-09).
-            bootstrap = resuming_sweep or not await asyncio.to_thread(
+            # A host that asked for a re-sweep (host_coverage) asks as a
+            # store with nothing: a server sweeps only a puller whose
+            # position resolves to nothing (serve_bootstrap_decision).
+            resweep = await asyncio.to_thread(store.host_resweep_pending)
+            bootstrap = resuming_sweep or resweep or not await asyncio.to_thread(
                 store.has_state
             )
             # Gated: an incomplete bootstrap publishes nothing. One shared
@@ -5532,6 +5597,8 @@ class FleetSyncScheduler:
             watermarks = await asyncio.to_thread(
                 store.advertisable_origin_watermarks
             )
+            if resweep:
+                watermarks, resume_trail = {}, ()
             known_personas = (
                 await asyncio.to_thread(store.persona_frontiers)
                 if scope != "personal" else {}
@@ -5577,6 +5644,9 @@ class FleetSyncScheduler:
             saw_done = False
             through_transaction_ref = 0
             through_breadcrumb: tuple[str, str, int] | None = None
+            # The host-readable sets a server answering under Projection.HOST
+            # names (host_coverage); None from any other reply.
+            served_host_sets: frozenset | None = None
 
             # Complete transactions are queued and applied in bounded batches
             # on one connection (auto-t43kz); see SQLiteFleetSyncStore.apply_many.
@@ -5835,6 +5905,14 @@ class FleetSyncScheduler:
                             store.record_sweep_begin, control, scope, machine_pub,
                         )
                         sweeping = True
+                        served_host_sets = parse_host_sets(control)
+                        # A re-sweep a host asked for is now carried by this
+                        # sweep's own bootstrap row (host_coverage).
+                        await asyncio.to_thread(store.clear_host_resweep)
+                        continue
+                    if kind == PULL_BEGIN_KIND and control.get("projection") == "host":
+                        # A HOST delta's opening: the sets that server serves.
+                        served_host_sets = parse_host_sets(control)
                         continue
                     if kind in (MACHINE_WRITE_FLOOR_KIND, PERSONA_WRITE_FLOOR_KIND):
                         # A write floor moves an origin's watermark past rows this
@@ -5939,8 +6017,22 @@ class FleetSyncScheduler:
             # took a claimed write floor back to the last row and moved a
             # cursor past an unresolved transaction (found 2026-09-20 by the
             # corrected write floor rules, whose watermark is the cursor).
-            if await asyncio.to_thread(store.record_bootstrap_complete):
+            swept = await asyncio.to_thread(store.record_bootstrap_complete)
+            if swept:
                 await asyncio.to_thread(store.seed_cursors_from_newest)
+            if served_host_sets is not None:
+                # A set this host's sweeps never covered (one made
+                # host-readable after its watermark passed the set's rows)
+                # asks for a sweep on the next pull (host_coverage).
+                missing = await asyncio.to_thread(
+                    store.settle_host_coverage, served_host_sets, swept=swept,
+                )
+                if missing:
+                    logger.warning(
+                        "fleet sync pull %s scope %r: the server serves host-readable "
+                        "set(s) no sweep here covered (%s); the next pull sweeps",
+                        machine_pub[:12], scope, ", ".join(sorted(missing)),
+                    )
 
             logger.warning(
                 "fleet sync pull %s scope %r: got %d transaction(s), %d "
