@@ -74,7 +74,8 @@ def _send(method, path, principal):
 
 @pytest.mark.parametrize("path", ["/api/design/d-1/full",
                                   "/api/session/auto-1/output/plan/PLAN.md",
-                                  "/api/session/auto-1"])
+                                  "/api/session/auto-1",
+                                  "/api/session/p/auto-1/tail"])
 def test_an_org_session_is_forwarded_limited_to_its_organization(sent, path):
     response = _send("GET", path, _org("alpha"))
     assert response.status_code == 200
@@ -82,11 +83,10 @@ def test_an_org_session_is_forwarded_limited_to_its_organization(sent, path):
 
 
 @pytest.mark.parametrize("method, path", [("GET", "/api/dispatch/limits"),
-                                          ("POST", "/api/session/create"),
-                                          ("GET", "/api/session/p/auto-1/tail")])
+                                          ("POST", "/api/session/create")])
 def test_routes_that_admit_no_scoped_forward_are_refused_before_forwarding(sent, method, path):
-    """Admission is opt-in (``org_scoped``): a session route that did not
-    declare it -- tail here -- stays the operator's."""
+    """Admission is opt-in (``org_scoped``): a route that did not declare it
+    -- the dispatch limits, a launch -- stays the operator's."""
     response = _send(method, path, _org("alpha"))
     assert response.status_code == 403 and sent == []
 
@@ -234,7 +234,7 @@ def test_operator_routes_admit_no_scoped_forward():
 
     for endpoint in (server.api_session_create, server.api_crosstalk_send,
                      server.api_dispatch_limits_get, server.api_terminal_stream,
-                     server.api_terminal_input, server.api_session_tail,
+                     server.api_terminal_input,
                      server.api_session_send, server.api_terminal_kill):
         assert not remote_api.scoped_fleet_allowed(remote_api.rule_of(endpoint)), endpoint
 
@@ -284,3 +284,14 @@ def test_session_detail_admits_a_scoped_forward():
     rule = remote_api.rule_of(server.api_session_get)
     assert remote_api.scoped_fleet_allowed(rule)
     assert rule.session_field == "tmux_name"
+
+
+def test_session_tail_admits_a_scoped_forward():
+    """`graph tail <name>@<machine>` reads through the tail route: a
+    same-organization session's transcript on another machine, as locally;
+    enforce checks the named session's organization."""
+    from tools.dashboard import server
+
+    rule = remote_api.rule_of(server.api_session_tail)
+    assert remote_api.scoped_fleet_allowed(rule)
+    assert rule.session_field == "session_id"

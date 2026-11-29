@@ -7760,7 +7760,11 @@ async def _present_remote_tail(request, address: str, target, record: dict, piec
     return JSONResponse(data)
 
 
-@remote_api.remote("fleet", "org", session_field="session_id", present=_present_remote_tail)
+# org_scoped: `graph tail <name>@<machine>` reads a same-organization session's
+# transcript on another machine as a session reads it locally (parity);
+# enforce still checks the named session's organization.
+@remote_api.remote("fleet", "org", session_field="session_id", present=_present_remote_tail,
+                   org_scoped=True)
 async def api_session_tail(request):
     """Tail JSONL entries for any session by project/session_id.
 

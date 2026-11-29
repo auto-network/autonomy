@@ -53,8 +53,7 @@ def _app():
 
 
 ROUTES = [("GET", "/api/dispatch/limits"), ("POST", "/api/terminal/auto-1/kill"),
-          ("GET", "/api/session/p/auto-1/tail"), ("POST", "/api/session/send"),
-          ("POST", "/api/session/create")]
+          ("POST", "/api/session/send"), ("POST", "/api/session/create")]
 REPLY = {"ok": True, "result": {"status": 200, "headers": {"content-type": "application/json"}}}
 
 
