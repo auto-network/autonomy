@@ -434,9 +434,13 @@ body.zoom-expanded .sc-meta2 {
   white-space: nowrap;
 }
 .sc-resource-tip b { color: #eef4fb; font-weight: 700; }
-.sc-resource-tip.open,
-.sc-disk-item:hover .sc-resource-tip,
-.sc-disk-item:focus-within .sc-resource-tip { display: block; }
+/* Open while tapped open (toggleResourceTip; an outside tap or Escape closes
+   it), and while hovered on a device that hovers. Not on focus-within: the
+   tapped button keeps focus, so the tip could not be closed on a phone. */
+.sc-resource-tip.open { display: block; }
+@media (hover: hover) {
+  .sc-disk-item:hover .sc-resource-tip { display: block; }
+}
 .sc-disk-refresh {
   display: block;
   margin-left: auto;

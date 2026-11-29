@@ -376,7 +376,8 @@
            live meta2 row's Disk tile. Helpers are sessions-page scope;
            other surfaces including this partial skip it. -->
       <template x-if="!s.is_live && typeof diskStr === 'function'">
-        <div class="sc-footer-item sc-disk-item" data-testid="sc-disk-ended">
+        <div class="sc-footer-item sc-disk-item" data-testid="sc-disk-ended"
+             @click.outside="if (_resourceTipOpen === resourceTipKey(s)) _resourceTipOpen = null" @keydown.escape.window="if (_resourceTipOpen === resourceTipKey(s)) _resourceTipOpen = null">
           <span class="sc-footer-label">disk</span>
           <template x-if="diskDetail(s).length > 0">
             <div style="display: contents">
@@ -471,7 +472,8 @@
           <span class="sc-footer-label sc-meta2-ram">ram</span>
           <span class="sc-footer-value" x-text="ramStr(s)"></span>
         </div>
-        <div class="sc-footer-item sc-disk-item" data-testid="sc-disk-live">
+        <div class="sc-footer-item sc-disk-item" data-testid="sc-disk-live"
+             @click.outside="if (_resourceTipOpen === resourceTipKey(s)) _resourceTipOpen = null" @keydown.escape.window="if (_resourceTipOpen === resourceTipKey(s)) _resourceTipOpen = null">
           <span class="sc-footer-label">disk</span>
           <button type="button" class="sc-footer-value sc-resource-trigger"
                   @click.prevent.stop="toggleResourceTip(s)"
