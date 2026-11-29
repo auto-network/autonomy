@@ -4,7 +4,8 @@
 #
 #   fc_boot                  kernel filesystems, cgroup v2 controllers, the
 #                            hostname from fc_name= on the kernel command line,
-#                            DNS, PATH, and log()
+#                            DNS, PATH, and log(); its first line names the
+#                            kernel the VM booted ("FCINIT start kernel=...")
 #   fc_start_agent [VAR=v..] fc-guest-agent in the background, with those
 #                            variables set (e.g. FC_RELAY_BIND=)
 #   fc_start_dockerd         the guest's dockerd in the background ($DOCKERD is
@@ -33,7 +34,9 @@ fc_boot() {
   for a in $(cat /proc/cmdline); do case "$a" in fc_name=*) hostname "${a#fc_name=}";; esac; done
   echo "nameserver 1.1.1.1" > /etc/resolv.conf
   export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 HOME=/root
-  log start
+  # The kernel this boot runs, first in the log: goldens and the host's
+  # kernel are updated separately, so a VM's log says which it booted.
+  log start kernel="$(uname -r)"
 }
 
 log() { echo "FCINIT $* uptime=$(cut -d' ' -f1 /proc/uptime)" | tee -a /var/log/fc-init.log > /dev/console; }
