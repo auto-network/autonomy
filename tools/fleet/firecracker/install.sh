@@ -43,7 +43,7 @@ ln -sfn "$FC/current/firecracker" /usr/local/bin/firecracker; ln -sfn "$FC/curre
 install -m 0755 "$SRC"/bin/* "$FC/bin/"
 install -m 0644 "$SRC"/lib/*.py "$SRC"/lib/*.sh "$SRC/lib/private-ranges" "$FC/lib/"   # microvm.py (fc-vm), golden.sh (fc-golden*), private-ranges (fc-net-up), read from ../lib
 install -m 0644 "$SRC/guest/Dockerfile" "$SRC/guest/fc-init-common" "$FC/guest/"
-install -m 0755 "$SRC/guest/fc-init-docker" "$SRC/guest/fc-init-session" "$SRC/guest/fc-init-builder" \
+install -m 0755 "$SRC/guest/fc-init-docker" "$SRC/guest/fc-init-session" "$SRC/guest/fc-init-builder" "$SRC/guest/fc-init-stub" \
   "$SRC/guest/fc-build-golden" "$SRC/guest/fc-guest-agent" "$FC/guest/"
 rm -f "$FC/guest/Dockerfile.session"   # merged into guest/Dockerfile's session target
 # The idkit modules fc-guest-agent loads from /usr/local/lib/fc-guest-agent/idkit.
