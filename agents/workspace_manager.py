@@ -2673,8 +2673,15 @@ def _resolve_worktree_target_repo(clone: Path) -> Path | None:
     # A clone that tracks the SAME upstream as the platform checkout has
     # the checkout as its merge target — identity compares origins, so
     # both URL-shaped and path-shaped remotes resolve.
+    # A GitHub SSH alias (git@github-autonomy:...) is the same repository as
+    # github.com (_github_folded_identity): SJC-2's managed clone has the
+    # alias while its checkout follows https://github.com/..., and without the
+    # fold the clone had no target, so a VM session's row was never stale.
     platform_identity = _platform_checkout_identity()
-    if platform_identity is not None and _repo_identity(origin) == platform_identity:
+    if platform_identity is not None and _github_folded_identity(origin) == (
+            ("github.com", platform_identity[1])
+            if isinstance(platform_identity, tuple) and github_host(platform_identity[0])
+            else platform_identity):
         return REPO_ROOT
     return None
 
