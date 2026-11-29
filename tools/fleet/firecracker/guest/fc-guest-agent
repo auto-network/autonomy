@@ -4,7 +4,8 @@
 Delivered on the read-only guest drive the host attaches at every start
 (vmlife.guest_drive, mounted by fc-init-stub at /usr/local/lib/fc-guest), not
 baked into a session golden: a change to this file reaches the next VM with no
-golden rebuilt, and the running VMs keep the agent they booted with.
+golden rebuilt, and the running VMs keep the agent they booted with (a resume
+or restart boots the new one).
 
 Contract V of the design of record (graph://11b8d0f1-4b0 §3.2, §10.3). Ports,
 all reached over the VM's vsock (the host end is <jail>/v.sock):
