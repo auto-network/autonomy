@@ -1,0 +1,87 @@
+# GitHub branch protection: who can push what
+
+The public repository `auto-network/autonomy` takes pushes from two
+credentials, and a repository ruleset decides which one may move `master`.
+
+| Credential | Vault entry | Released by | May push |
+|---|---|---|---|
+| Deploy key (SSH) | `github.autonomy-deploy-key` (secured) | the operator's signature in Central | `master` (ruleset bypass) |
+| Fine-grained token | `autonomy:github.token` (audited) | an audited release | `dev` and any other unprotected branch |
+
+Neither credential can loosen the rule. A deploy key only does git
+operations. The token has no Administration permission, and GitHub
+requires Administration: write to create, edit or delete a ruleset.
+Only the operator's own GitHub login can change the ruleset.
+
+## The token's permissions
+
+Settings → Developer settings → Fine-grained tokens → the token:
+
+- Repository access: only `auto-network/autonomy`.
+- Contents: read and write.
+- Metadata: read (the default).
+- Every other permission, Administration in particular: no access.
+
+Checked 2026-11-29 by the host terminal:
+
+- `POST /repos/auto-network/autonomy/rulesets` with the token returned
+  `403 Resource not accessible by personal access token`, so the token
+  has no Administration permission.
+- `git push --dry-run … master:refs/heads/dev` returned
+  `403 Permission … denied`, so Contents was not yet read and write.
+  The first dev publish needs it.
+
+A repository response's `permissions` field shows the owning user's role
+(admin), not what the token was granted. Do not read it as the token's
+reach.
+
+## The ruleset on `master`
+
+Created by the operator in the GitHub UI, because the session-held token
+cannot create it (and must not be able to):
+
+Repository → Settings → Rules → Rulesets → New ruleset → New branch ruleset
+
+- Ruleset name: `master: deploy key only`
+- Enforcement status: Active
+- Bypass list: Add bypass → Deploy keys → Always allow
+- Target branches: Add target → Include by pattern → `master`
+- Rules:
+  - Restrict updates
+  - Restrict deletions
+  - Block force pushes
+
+The same ruleset as API JSON, for re-creation through
+`POST /repos/auto-network/autonomy/rulesets` with a credential that has
+Administration: write (the operator's own):
+
+```json
+{
+  "name": "master: deploy key only",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["refs/heads/master"], "exclude": []}},
+  "bypass_actors": [{"actor_type": "DeployKey", "bypass_mode": "always"}],
+  "rules": [{"type": "update"}, {"type": "deletion"}, {"type": "non_fast_forward"}]
+}
+```
+
+## Verifying it
+
+With the token released (`graph vault read autonomy:github.token`), and
+the secret deleted afterwards:
+
+```bash
+T=$(cat /run/secrets/github.token)
+H=(-H "Authorization: Bearer $T" -H "Accept: application/vnd.github+json")
+curl -s "${H[@]}" https://api.github.com/repos/auto-network/autonomy/rules/branches/master
+# expect: update, deletion, non_fast_forward
+B=$(printf 'x-access-token:%s' "$T" | base64 -w0)
+git -c credential.helper= -c "http.extraHeader=Authorization: Basic $B" \
+  push --dry-run https://github.com/auto-network/autonomy.git master:refs/heads/dev
+# expect: accepted (Contents: write)
+rm -f /run/secrets/github.token
+```
+
+The test that the rule holds is a real push of `master` with the token.
+GitHub should refuse it. A dry run does not evaluate rulesets.
