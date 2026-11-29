@@ -500,8 +500,9 @@ def test_a_repository_cloned_from_the_hosts_mirror_is_synced_before_the_harness(
                "session_branch": "session/auto-1106-sync", "base_commit": "c" * 40}
     argv = launch_bundle.launch_json(prep, session_type="container", name="auto-1106-sync",
                                      repos=[mirrored, bundled])["harness"]["argv"]
-    assert argv[:4] == ["sh", "-c", '(cd /workspace/repo && graph worktree sync); exec "$@"',
-                        "worktree-sync"]
+    assert argv[0:2] == ["sh", "-c"] and argv[3] == "worktree-sync"
+    assert "(cd /workspace/repo && " in argv[2] and "graph worktree sync" in argv[2]
+    assert f">>{launch_bundle.STARTUP_SYNC_LOG} 2>&1" in argv[2]
     assert argv[4:] == launch_bundle.launch_json(
         prep, session_type="container", name="auto-1106-sync", repos=[bundled])["harness"]["argv"]
     # Run as the guest runs it: a refused sync still starts the harness.
@@ -511,11 +512,17 @@ def test_a_repository_cloned_from_the_hosts_mirror_is_synced_before_the_harness(
     (fake / "graph").chmod(0o755)
     mount = tmp / "workspace-repo"
     mount.mkdir()
-    script = argv[2].replace("/workspace/repo", str(mount))
+    log = tmp / "startup-sync.log"
+    script = (argv[2].replace("/workspace/repo", str(mount))
+              .replace(launch_bundle.STARTUP_SYNC_LOG, str(log)))
     out = subprocess.run(["sh", "-c", script, "worktree-sync", "echo", "harness started"],
                          capture_output=True, text=True,
                          env={"PATH": f"{fake}:/usr/bin:/bin"}).stdout
-    assert out.splitlines() == [f"sync in {mount}", "harness started"]
+    assert out.splitlines() == ["harness started"]
+    # The sync's output and exit status are kept, not lost in the harness's terminal.
+    kept = log.read_text().splitlines()
+    assert kept[0].startswith("== ") and kept[0].endswith(f"graph worktree sync {mount}")
+    assert kept[1:] == [f"sync in {mount}", "exit=1"]
 
 
 def test_no_repository_from_a_mirror_means_no_startup_sync():

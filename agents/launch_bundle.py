@@ -133,15 +133,27 @@ def startup_sync_prefix(repos) -> list[str]:
     the session, before the harness starts (auto-ojwpp; the operator,
     2026-11-27: "doing the equivalent of a work tree sync at startup").
     The sync's own refusal (a repository it does not sync) leaves the
-    harness to start as it would. Empty when no repository is cloned so."""
+    harness to start as it would. Its output, with the time and exit status
+    of each sync, is kept in the session's output folder
+    (``STARTUP_SYNC_LOG``): it runs in the harness's terminal before the
+    harness draws, where nothing else would keep it. Empty when no
+    repository is cloned so."""
     import shlex
 
     mounts = [r["mount"] for r in repos or []
               if isinstance(r, dict) and r.get("mirror") and r.get("session_branch")]
     if not mounts:
         return []
-    sync = "; ".join(f"(cd {shlex.quote(m)} && graph worktree sync)" for m in mounts)
+    log = shlex.quote(STARTUP_SYNC_LOG)
+    sync = "; ".join(
+        f"(cd {shlex.quote(m)} && echo \"== $(date -u +%FT%TZ) graph worktree sync {m}\" "
+        f"&& graph worktree sync; echo \"exit=$?\") >>{log} 2>&1" for m in mounts)
     return ["sh", "-c", f'{sync}; exec "$@"', "worktree-sync"]
+
+
+#: Where the startup sync's output is kept: the session's output folder, which
+#: the operator and other sessions read (GET /api/session/<name>/output/...).
+STARTUP_SYNC_LOG = "/workspace/output/.startup-sync.log"
 
 
 def launch_json(prep, *, session_type: str, name: str, graph_tags=None,
