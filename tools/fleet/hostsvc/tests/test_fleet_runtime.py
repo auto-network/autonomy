@@ -583,3 +583,48 @@ def test_an_arriving_workspace_recipe_starts_a_golden_refresh_for_its_organizati
 
     asyncio.run(scenario())
     assert refreshed == [[genesis]]
+
+
+class _DirZfs:
+    """zfs and mount over directories, for the real FolderVolumes: a created
+    volume is a dataset name; mounting it makes its mountpoint hold what a
+    fresh ext4 holds (lost+found), as on the host."""
+
+    def __init__(self):
+        self.datasets, self.mounted = set(), set()
+
+    def __call__(self, argv, check=True):
+        ok = SimpleNamespace(returncode=0, stdout="", stderr="")
+        no = SimpleNamespace(returncode=1, stdout="", stderr="")
+        if argv[:3] == ["zfs", "list", "-H"]:
+            return ok if argv[-1] in self.datasets else no
+        if argv[:2] == ["zfs", "create"]:
+            self.datasets.add(argv[-1])
+            return ok
+        if argv[:2] == ["mountpoint", "-q"]:
+            return ok if argv[-1] in self.mounted else no
+        if argv[0] == "mount":
+            (Path(argv[-1]) / "lost+found").mkdir(parents=True, exist_ok=True)
+            self.mounted.add(argv[-1])
+        return ok                                   # mkfs.ext4, udevadm settle
+
+
+def test_a_kept_folder_nothing_was_committed_to_is_a_copy_through_the_copy_route(host):
+    """SJC-3, 2026-11-29: a folder row arrived with no head; the host's
+    volume for it held only lost+found, so the copy route answered
+    has_copy false and a VM session's first acquire was refused
+    no_local_copy: no VM could make a folder's first commit. Through the
+    real store, FolderVolumes, kept() and the copy route (only zfs and mount
+    are directories here), a kept folder with no head is a copy."""
+    from tools.fleet.hostsvc import folder_routes
+    from tools.fleet.hostsvc.folder_volumes import FolderVolumes
+    from tools.graph.schemas.shared_folder import SHARED_FOLDER_SET_ID
+
+    fleet, _serving, genesis = host
+    folder = "f" + "2" * 15
+    _insert(fleet.ensure_store(genesis), SHARED_FOLDER_SET_ID, folder, {"name": "workbench"})
+    fleet.volumes = FolderVolumes(fleet.folders_root, run=_DirZfs())
+    assert (genesis, folder) in fleet.kept()
+    assert (fleet.folders_root / genesis / folder / "lost+found").is_dir()  # mounted
+    routes = folder_routes.HostFolders(volumes=fleet.volumes, root=fleet.folders_root)
+    assert routes.copy("auto-vm-1", genesis, folder, {}) == {"has_copy": True, "manifest": None}
