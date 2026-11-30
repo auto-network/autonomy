@@ -1800,3 +1800,29 @@ def test_the_folders_are_mounted_before_the_bundle_is_applied_once_per_boot(tmp_
     records[SESSION] = {"bundle": str(bundle), "bundle_sha256": sha}
     seq.run(SESSION, "boot-2")
     assert "folders.mount" not in [op for op, _ in ops] and "bundle.apply" in [op for op, _ in ops]
+
+
+def test_a_harness_exit_of_a_replaced_vm_does_not_stop_its_successor(monkeypatch):
+    """auto-b3fke (SJC-3 2026-11-30 08:50-08:51Z): a restart killed the old
+    VM, whose guest reported harness.exited; while the supervisor waited for
+    the transcript to drain, the restart started the new VM under the same
+    name and a new grant, and the supervisor then stopped the new VM. The
+    exit is the VM its grant names: a successor under another grant runs on."""
+    from types import SimpleNamespace
+
+    from tools.fleet.hostsvc import session_api as sa, supervise
+
+    records = iter([{"grant": {"grant_id": "g-1"}},                 # at the exit
+                    {"grant": {"grant_id": "g-2"}, "phase": "started"}])   # after the drain
+    service = SimpleNamespace(session=lambda name: next(records))
+    stops = []
+    monkeypatch.setattr(sa, "stop_session", lambda *a, **kw: stops.append(a) or (200, {}))
+    sup = supervise.Supervisor(service, SimpleNamespace(), None)
+    monkeypatch.setattr(sup, "drain", lambda session: "quiet")
+    sup.harness_exited(SESSION, None)
+    assert stops == []
+    # The same grant after the drain: its own VM, stopped as before.
+    records = iter([{"grant": {"grant_id": "g-3"}}, {"grant": {"grant_id": "g-3"}}])
+    service.session = lambda name: next(records)
+    sup.harness_exited(SESSION, 4)
+    assert len(stops) == 1

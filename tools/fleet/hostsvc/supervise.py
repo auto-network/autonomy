@@ -75,10 +75,18 @@ class Supervisor:
             return
         if record is None or record.get("stopped"):
             return
+        grant_id = (record.get("grant") or {}).get("grant_id")
         self.drain(session)
         record = self.service.session(session)
         if record is None or record.get("stopped"):
             return                      # stopped meanwhile (a kill)
+        if (record.get("grant") or {}).get("grant_id") != grant_id:
+            # The session was restarted or resumed while its transcript
+            # drained: a new VM runs under its name and a new grant, and the
+            # exit was the old VM's (auto-b3fke: SJC-3 2026-11-30 08:51:02, a
+            # restart's old harness exit stopped the new VM).
+            logger.info("hostsvc %s: harness exit of the VM it replaced; not stopped", session)
+            return
         reason = f"harness exited with {code}"
         # The host's one whole stop (session_api.stop_session); the harness
         # has exited, so the guest is not asked to shut down first.
