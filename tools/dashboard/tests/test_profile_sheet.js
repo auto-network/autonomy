@@ -16,6 +16,7 @@ function freshWindow(routes) {
   const win = {
     calls,
     location: { assign() {}, pathname: '/', search: '', hash: '' },
+    history: { entries: [], pushState(state) { this.entries.push(state); }, go(n) { this.went = n; }, back() { this.went = -1; } },
     addEventListener() {},
     dispatchEvent() {},
     sessionStorage: { getItem: () => null },
@@ -156,5 +157,31 @@ describe('profile sheet model', () => {
   it('the Personal editor keeps its own route and fields', async () => {
     const e = win.personalProfile();
     assert.equal(e.editTarget, 'personal');
+  });
+
+  it('a swipe back steps out of a page, then closes the sheet; the router never sees it', () => {
+    const s = sheet(win);
+    s.loadAll = () => {};
+    s.openProfile();
+    assert.deepEqual(win.history.entries, [{ profileSheet: 1 }]);
+    s.profGo({ kind: 'credentials' });
+    assert.deepEqual(win.history.entries.at(-1), { profileSheet: 2 });
+    assert.equal(s.onPopstate({ state: { profileSheet: 1 } }), true);
+    assert.equal(s.profPage, null);
+    assert.equal(s.menuOpen, true, 'one step back returns to the sheet');
+    assert.equal(s.onPopstate({ state: null }), true);
+    assert.equal(s.menuOpen, false, 'the next closes it');
+    assert.equal(s.onPopstate({ state: null }), false, 'a closed sheet leaves popstate to the router');
+  });
+
+  it('the sheet\'s own back and X go through history', () => {
+    const s = sheet(win);
+    s.loadAll = () => {};
+    s.openProfile();
+    s.profGo({ kind: 'credentials' });
+    s.profBack();
+    assert.equal(win.history.went, -1);
+    s.closeProfile();
+    assert.equal(win.history.went, -2);
   });
 });

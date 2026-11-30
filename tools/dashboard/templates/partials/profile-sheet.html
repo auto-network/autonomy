@@ -9,7 +9,8 @@
     <!-- Profile sheet (auto-334wu rev 28): full screen on phone, X top-right, body scrolls; md: a left panel. -->
     <div x-show="menuOpen" x-cloak @keydown.escape.window="profEscape()"
          class="fixed inset-0 z-50 flex" role="dialog" aria-label="Profile" data-testid="identity-panel">
-      <section class="order-1 flex flex-col w-full h-full md:w-[26rem] bg-gray-900 md:border-r md:border-gray-700 md:shadow-2xl">
+      <section class="order-1 flex flex-col w-full h-full md:w-[26rem] bg-gray-900 md:border-r md:border-gray-700 md:shadow-2xl"
+               style="padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px)">
 
         <div class="shrink-0 h-14 flex items-center gap-1 px-1.5 border-b border-gray-800">
           <button type="button" x-show="profPage" @click="profBack()" data-testid="identity-panel-back" aria-label="Back"

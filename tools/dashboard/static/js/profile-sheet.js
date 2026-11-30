@@ -75,7 +75,8 @@
 
       init: function () {
         var self = this;
-        root.AutonomyProfileSheet = { open: function () { self.openProfile(); }, close: function () { self.closeProfile(); } };
+        root.AutonomyProfileSheet = { open: function () { self.openProfile(); }, close: function () { self.closeProfile(); },
+          handlePopstate: function (e) { return self.onPopstate(e); } };
         var api = root.AutonomyOrgSettings;
         if (api) {
           // A shipped screen asking for its own sub-view drives the sheet's title and ‹.
@@ -89,8 +90,25 @@
         });
       },
 
-      // ---- open / close ----
+      // ---- open / close, with the browser's history ----
+      // The sheet is one history entry and a page inside it a second, so a
+      // swipe or the back button steps back through the sheet before it
+      // leaves the page (app.js hands popstate here first). The sheet's own
+      // ‹ and X go through history too, so the two never disagree.
+      histDepth: 0,
+      pushHistory: function (depth) {
+        try { root.history.pushState({ profileSheet: depth }, ''); this.histDepth = depth; } catch (e) { this.histDepth = 0; }
+      },
+      onPopstate: function (e) {
+        if (!this.menuOpen) return false;
+        var depth = (e && e.state && e.state.profileSheet) || 0;
+        this.histDepth = depth;
+        if (depth < 2 && (this.profPage || this.profSub)) this.backToMain();
+        if (depth < 1) this.closeNow();
+        return true;
+      },
       openProfile: function () {
+        this.pushHistory(1);
         this.profPage = null; this.profSub = null; this.profTile = null; this.profConfirm = null;
         this.profResult = ''; this.profError = ''; this.profRowErr = {};
         this.menuOpen = true;
@@ -99,7 +117,12 @@
         this.loadAll();
       },
       closeProfile: function () {
+        if (this.histDepth > 0) { root.history.go(-this.histDepth); return; }   // popstate closes it
+        this.closeNow();
+      },
+      closeNow: function () {
         this.profLeaveEditor();
+        this.histDepth = 0;
         this.menuOpen = false; this.profPage = null; this.profSub = null; this.profTile = null; this.profConfirm = null;
       },
       profEscape: function () {
@@ -203,7 +226,7 @@
       get profLineAmber() { return ['setup', 'gate-off', 'open'].indexOf(this.state) >= 0; },
       get profSetup() { return this.state === 'setup'; },
       profAddPasskey: function () {
-        this.closeProfile();
+        this.closeNow();
         if (root.AutonomyOnboarding && typeof root.AutonomyOnboarding.open === 'function') root.AutonomyOnboarding.open({ step: 2 });
       },
 
@@ -341,7 +364,8 @@
       // ---- pages inside the sheet ----
       profGo: function (page) {
         var self = this;
-        if (page.link) { this.closeProfile(); root.location.assign(page.link); return; }
+        if (page.link) { this.closeNow(); root.location.assign(page.link); return; }
+        if (!this.profPage) this.pushHistory(2);
         this.profTile = null; this.profConfirm = null; this.profSub = null; this.profPage = page;
         if (page.kind === 'profile') { this.profEditing = this.profOrg; this.loadTarget(this.profOrg); }
         this.$nextTick(function () {
@@ -351,8 +375,15 @@
         });
       },
       profBack: function () {
-        var self = this;
+        // A shipped screen's own sub-view steps back inside it; leaving the
+        // page goes through history (popstate returns to the main view).
         if (this.profSub) { var b = this.profSub.back; this.profSub = null; if (b) b(); return; }
+        if (this.histDepth >= 2) { root.history.back(); return; }
+        this.backToMain();
+      },
+      backToMain: function () {
+        var self = this;
+        this.profSub = null;
         this.profLeaveEditor();
         this.profPage = null;
         this.$nextTick(function () { if (self.$refs.profBody) self.$refs.profBody.scrollTop = 0; });
@@ -391,7 +422,7 @@
       },
       get profSubtitle() { var p = this.profPage; return p && (p.kind === 'org' || p.kind === 'profile') ? this.profOrgSel.name : ''; },
       profCreateOrg: function () { this.closeProfile(); if (root.AutonomyCreateOrg) root.AutonomyCreateOrg.open({ entry: 'standalone' }); },
-      profJoin: function () { this.closeProfile(); root.location.assign('/network/join'); },
+      profJoin: function () { this.closeNow(); root.location.assign('/network/join'); },
 
       // ---- security / this dashboard ----
       get profCredsDetail() {

@@ -2446,6 +2446,8 @@ document.addEventListener('click', (e) => {
 });
 
 window.addEventListener('popstate', (e) => {
+  // The profile sheet's own history entries step back through the sheet.
+  if (window.AutonomyProfileSheet && window.AutonomyProfileSheet.handlePopstate(e)) return;
   if (_handleSessionOverlayPopstate(e)) return;
   route();
   if (e.state && e.state.scrollY !== undefined) {
