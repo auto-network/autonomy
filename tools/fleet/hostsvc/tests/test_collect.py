@@ -283,3 +283,14 @@ def test_a_file_gone_since_the_plan_is_not_an_error(host, monkeypatch):
     monkeypatch.setattr(collectors, "plan", lambda tiers: [op.unlink(), plan(tiers)][1])
     record = collectors.run()
     assert record["errors"] == [] and "dead_records" not in record["freed"]
+
+
+def test_the_golden_lock_is_taken_read_only(host):
+    """SJC-4: the host service container mounts /opt/firecracker read-only;
+    opening the lock to append failed and read as a build holding it."""
+    collectors, life, tmp, _now = host
+    lock = tmp / "golden.lock"
+    lock.touch()
+    lock.chmod(0o444)
+    record = collectors.run()
+    assert record["skipped"] == [] and "session-builder-0ld000000001" not in life.goldens

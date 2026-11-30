@@ -169,7 +169,7 @@ class Collectors:
     def _run(self, tiers, trigger: str) -> dict:
         record = {"at": self.clock(), "trigger": trigger, "tiers": list(tiers), "freed": {},
                   "items": [], "skipped": [], "errors": []}
-        with self._golden_lock() as golden_held:
+        with self._golden_lock() as (golden_held, golden_why):
             for item in self.plan(tiers):
                 rule = item["rule"]
                 if item.get("error"):
@@ -178,7 +178,7 @@ class Collectors:
                 if item["kind"] in ("builder_images", "workspace_images", "node_images") \
                         and not golden_held:
                     record["skipped"].append({"rule": rule, "target": item["target"],
-                                              "why": "a build holds the golden lock"})
+                                              "why": golden_why})
                     continue
                 try:
                     freed = self._apply(item)
@@ -415,17 +415,25 @@ class Collectors:
         return None
 
     def _golden_lock(self):
+        """Hold the golden lock without waiting, as ``(held, why not)``. It is
+        opened read-only: the host service container mounts /opt/firecracker
+        read-only, and a shared lock file needs no write to be locked."""
         collectors = self
 
         class Held:
             def __enter__(self):
                 self.f = None
                 try:
-                    self.f = open(collectors.golden_lock, "a")
+                    self.f = open(collectors.golden_lock)
+                except FileNotFoundError:
+                    return True, None        # nothing has ever built here
+                except OSError as exc:
+                    return False, f"the golden lock cannot be opened: {exc}"
+                try:
                     fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    return True
-                except (BlockingIOError, OSError):
-                    return False
+                except BlockingIOError:
+                    return False, "a build holds the golden lock"
+                return True, None
 
             def __exit__(self, *exc):
                 if self.f is not None:
