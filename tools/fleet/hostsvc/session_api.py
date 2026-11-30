@@ -64,6 +64,7 @@ import secrets
 import subprocess
 import threading
 import time
+from pathlib import PurePosixPath
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -81,6 +82,8 @@ logger = logging.getLogger(__name__)
 STATE_DIR = "/var/lib/autonomy-hostsvc/sessions"
 #: How long a repeated operation id returns its first answer (§3.1).
 OP_TTL_S = 24 * 3600
+#: How long a kill waits for a guest's worktree status before its shutdown.
+WORKTREE_AT_STOP_S = 10.0
 #: The one deadline for kill's guest shutdown, the guest's answer and the
 #: VM's exit together (harness stopped, disks synced, VM off), before the
 #: forced stop.
@@ -141,6 +144,7 @@ _SESSION_RE = session_grant.SESSION_RE
 #: cutover: no route accepts a ``fleet`` caller).
 HOST_CALLERS = ("org",)
 WRONG_ORG = "grant-other-organization"
+SESSION_NOT_STOPPED = "session-not-stopped"
 _OP_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -779,7 +783,9 @@ class SessionService:
             # was recorded vm-exited, and the restart never relaunched).
             record = {**record, "stopping": reason}
             self.save_session(name, record)
+        worktrees = None
         if guests is not None and self.life.running(name):
+            worktrees = self._worktrees_at_stop(name, record or {}, guests)
             self._shutdown_guest(name, guests)
         try:
             out = self.life.stop(name)
@@ -796,9 +802,75 @@ class SessionService:
         if record is not None:
             _unlink(record.get("bundle") or "")
             record.pop("stopping", None)
-            self.save_session(name, {**record, "bundle": None, "stopped": answer,
+            stopped = {**answer, **({"worktrees": worktrees} if worktrees is not None else {})}
+            self.save_session(name, {**record, "bundle": None, "stopped": stopped,
                                      "stopped_reason": reason})
         return 200, answer
+
+    def discard(self, name: str, caller) -> tuple[int, dict]:
+        """``POST /api/session/{s}/discard`` (auto-gpenb): destroy a STOPPED
+        session's kept disk and forget its record, so it can never resume.
+        Only the caller who may act on the session (:meth:`authorize`: its
+        stored grant, creator's machine, persona and organization), so a
+        member reclaims only their own sessions' disks; never a running one
+        or one whose resume is arriving."""
+        from tools.fleet.hostsvc.vmlife import DISK_ROOT
+
+        record, refused = self.authorize(name, caller)
+        if refused is not None:
+            return refused.status_code, json.loads(refused.body)
+        if not record.get("stopped") or self.life.running(name):
+            return 409, {"refusal": SESSION_NOT_STOPPED, "error": f"{name} is not stopped"}
+        with self._lock:
+            arriving = any(u.session == name for u in self._inflight.values())
+        if arriving:
+            return 409, {"refusal": OPERATION_IN_FLIGHT, "error": f"a resume of {name} is arriving"}
+        kept = record["stopped"].get("kept")
+        freed = 0
+        if kept:
+            if not kept.startswith(DISK_ROOT + "/") or kept.count("/") != DISK_ROOT.count("/") + 1:
+                return 500, {"refusal": RECORD_UNREADABLE, "error": f"{name}'s kept disk is {kept!r}"}
+            used = self.life.run(["zfs", "get", "-Hp", "-o", "value", "used", kept], check=False)
+            if used.returncode == 0:
+                freed = int(used.stdout.strip() or 0)
+                r = self.life.run(["zfs", "destroy", "-r", kept], check=False)
+                if r.returncode != 0:
+                    return 500, {"refusal": "discard-failed", "error": (r.stderr or "").strip()}
+        _unlink(self._path("session", f"{name}.json"))
+        logger.info("hostsvc discard %s: its kept disk %s destroyed (%d bytes)", name, kept, freed)
+        return 200, {"discarded": name, "disk": kept, "freed": freed}
+
+    def _worktrees_at_stop(self, name: str, record: dict, guests) -> list[dict] | None:
+        """Each writable clone's worktree status as the guest reports it
+        before it shuts down (auto-gpenb): what a reclaim's preview shows of a
+        stopped disk (unlanded commits, uncommitted changes) without booting
+        it. None when the guest does not answer; then the preview says
+        unknown."""
+        import tarfile
+
+        from tools.fleet.hostsvc.start_sequence import launch_doc
+
+        try:
+            repos = launch_doc(record.get("bundle") or "").get("repos") or []
+        except (OSError, ValueError, KeyError, tarfile.TarError):
+            return None
+        out = []
+        for entry in repos:
+            if not isinstance(entry, dict) or not entry.get("session_branch"):
+                continue
+            branch = str(entry["ref"]).removeprefix("refs/heads/")
+            refs = {"path": entry["mount"], "base": f"refs/remotes/origin/{branch}",
+                    "branch": entry["session_branch"]}       # as runtime_api's git_refs
+            try:
+                status = guests.request(name, "worktree.status", refs, timeout=WORKTREE_AT_STOP_S)
+            except (GuestRefused, OSError) as exc:
+                logger.info("hostsvc kill %s: no worktree status before the stop (%s)", name, exc)
+                return None
+            out.append({"repo": PurePosixPath(str(entry.get("path") or "")).stem,
+                        "ahead": status.get("ahead"), "pending": status.get("pending"),
+                        "dirty": status.get("dirty"), "dirty_files": status.get("dirty_files"),
+                        "at": self.clock()})
+        return out
 
     def revoke(self, caller, *, grant_ids=None, persona_pub=None, reason=None) -> None:
         """``POST /api/host/grants/revoke`` (§10.2, §6.5: "a dashboard revokes
@@ -1303,6 +1375,12 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
                                                guests=guests, relay=relay, hub=hub)
         return JSONResponse(body, status_code=status)
 
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
+    async def discard(request: Request):
+        status, body = await asyncio.to_thread(service.discard, request.path_params["session"],
+                                               _caller(request))
+        return JSONResponse(body, status_code=status)
+
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
     async def vm(request: Request):
         name = request.path_params["session"]
@@ -1449,6 +1527,7 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         Route("/api/host/ledger", host_ledger, methods=["GET", "POST"]),
         Route("/api/session/create", create, methods=["POST"]),
         Route("/api/terminal/{session}/kill", kill, methods=["POST"]),
+        Route("/api/session/{session}/discard", discard, methods=["POST"]),
         Route("/api/session/{session}/vm", vm, methods=["GET"]),
         Route("/api/host/grants/revoke", revoke, methods=["POST"]),
         *runtime,

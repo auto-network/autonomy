@@ -1656,3 +1656,69 @@ def test_a_create_naming_another_organizations_folder_is_refused(keys, svc):
     status, _body = _create(app, _launch(_grant(keys), op="1b" * 16,
                                          folders=[{**plan, "org": ORG}]))
     assert status == 202 and life.starts[-1]["folders"] == [{**plan, "org": ORG}]
+
+
+class DiskLife(FakeLife):
+    """FakeLife whose stop keeps the session disk where vmlife keeps it, and
+    whose zfs knows that disk until it is destroyed."""
+
+    def __init__(self):
+        super().__init__()
+        self.disks = {}
+        self.zfs = []
+
+    def stop(self, session):
+        out = super().stop(session)
+        kept = f"data/fc/session/disk/{DISK['session_disk_id']}"
+        self.disks[kept] = 5 * 1024 ** 3
+        return {**out, "kept": kept}
+
+    def run(self, argv, check=True):
+        import subprocess
+
+        if argv[:2] == ["zfs", "get"] and argv[-1] in self.disks:
+            return subprocess.CompletedProcess(argv, 0, f"{self.disks[argv[-1]]}\n", "")
+        if argv[:2] == ["zfs", "destroy"] and argv[-1] in self.disks:
+            self.zfs.append(argv)
+            self.disks.pop(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return super().run(argv, check)
+
+
+@pytest.fixture
+def disks(tmp_path):
+    life = DiskLife()
+    service = session_api.SessionService(life, host_machine_pub=HOST, state_dir=str(tmp_path),
+                                         capacity=capacity_for(tmp_path))
+    return service, life, session_api.make_app(service)
+
+
+def test_a_member_discards_their_own_stopped_sessions_disk_and_record(keys, disks):
+    """auto-gpenb: reclaim destroys a stopped session's kept disk; it can
+    never resume after."""
+    service, life, app = disks
+    _create(app, _launch(_grant(keys)))
+    status, body = _call(app, "POST", f"/api/session/{SESSION}/discard")
+    assert status == 409 and body["refusal"] == session_api.SESSION_NOT_STOPPED   # still running
+    _call(app, "POST", f"/api/terminal/{SESSION}/kill")
+    kept = f"data/fc/session/disk/{DISK['session_disk_id']}"
+    status, body = _call(app, "POST", f"/api/session/{SESSION}/discard")
+    assert (status, body) == (200, {"discarded": SESSION, "disk": kept, "freed": 5 * 1024 ** 3})
+    assert life.zfs == [["zfs", "destroy", "-r", kept]] and service.session(SESSION) is None
+
+
+def test_another_members_discard_is_refused_and_the_disk_stays(keys, disks, caplog):
+    service, life, app = disks
+    _create(app, _launch(_grant(keys)))
+    _call(app, "POST", f"/api/terminal/{SESSION}/kill")
+
+    async def other():
+        reply = await remote_api.dispatch(app, {
+            "method": "POST", "path": f"/api/session/{SESSION}/discard", "query": "", "headers": {}},
+            _caller(persona="c8" * 32), None)
+        messages = [m async for m in reply]
+        return json.loads(messages[0])["result"]["status"]
+
+    assert asyncio.run(other()) == 403
+    assert life.zfs == [] and service.session(SESSION)["stopped"]["kept"] in life.disks
+    assert [r for r in caplog.records if f"{SESSION} refused" in r.getMessage()]

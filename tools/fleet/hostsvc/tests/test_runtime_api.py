@@ -1847,6 +1847,19 @@ def test_a_harness_exit_of_a_replaced_vm_does_not_stop_its_successor(monkeypatch
     assert len(stops) == 1
 
 
+def test_a_kill_keeps_each_clones_worktree_status_in_the_stopped_record(repo_host, tmp_path):
+    """auto-gpenb: a reclaim's preview shows a stopped disk's unlanded
+    commits and uncommitted changes without booting it, from what the guest
+    said just before its shutdown."""
+    app, _source, mount = repo_host
+    _commit(mount)
+    (mount / "loose.txt").write_text("not committed\n")
+    status, body = _call(app, "POST", f"/api/terminal/{SESSION}/kill")
+    assert status == 200 and body["status"] == "killed"
+    record = json.loads((tmp_path / "state" / "session" / f"{SESSION}.json").read_text())
+    [row] = record["stopped"]["worktrees"]                  # the read-only clone is not one
+    assert (row["repo"], row["ahead"], row["dirty"], row["dirty_files"]) == ("autonomy", 1, True, 1)
+
 def test_a_vm_gone_while_its_kill_stops_it_is_not_a_failure(keys, guest, tmp_path):
     """auto-b3fke follow-up (SJC-3 2026-11-30 19:47): a restart's kill forced
     the stop of an unresponsive guest; the supervisor's tick saw the VM gone
