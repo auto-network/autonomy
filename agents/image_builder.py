@@ -197,6 +197,12 @@ def build_base(repo_root: Path, *, runner=subprocess.run) -> BuildResult:
     return BuildResult("", "base", image, "built", f"{reason}: {identity}")
 
 
+#: Open files for a workspace build's steps. Docker's default limit failed a
+#: recipe whose ``lake exe cache get`` unpacks ~8,700 files at once
+#: (SJC-2, 2026-11-30: "No file descriptors available (os error 24)").
+BUILD_NOFILE = "nofile=1048576:1048576"
+
+
 def _docker(args: list[str], *, runner, timeout: int = BUILD_TIMEOUT_S):
     return runner(
         ["docker", *args],
@@ -302,12 +308,12 @@ def _build_locked(
             and last.get("base") == base_before:
         if last.get("digest"):
             return BuildResult(org, workspace_id, image, "skipped", "unchanged")
-        if last.get("error"):
+        if last.get("error") and last.get("build_flags") == BUILD_NOFILE:
             # A failed build of the same recipe on the same base is not
             # retried: every attempt rebuilt the whole recipe and failed
             # the same way (SJC-2, 2026-11-29: 14 attempts of a 13 GB
-            # recipe). It is retried when the recipe or its base changes,
-            # or when forced.
+            # recipe). It is retried when the recipe, its base or the build
+            # flags change, or when forced.
             return BuildResult(org, workspace_id, image, "skipped",
                                "failed before with these inputs")
 
@@ -317,7 +323,8 @@ def _build_locked(
         # builder keeps it otherwise, and each kept a recipe's whole layer
         # (12.5 GB each on SJC-2, which filled its disk).
         proc = _docker(
-            ["build", "--force-rm", "-t", image, "-f", str(Path(ctx) / "Dockerfile"), ctx],
+            ["build", "--force-rm", "--ulimit", BUILD_NOFILE,
+             "-t", image, "-f", str(Path(ctx) / "Dockerfile"), ctx],
             runner=runner,
         )
     if proc.returncode != 0:
@@ -328,6 +335,8 @@ def _build_locked(
         _write_status(org, workspace_id, {
             "content_hash": content_hash,
             "base": base_before,
+            # How it was built: a change to the build itself retries it.
+            "build_flags": BUILD_NOFILE,
             "built_at": _now(),
             "error": detail or "docker build failed",
         })

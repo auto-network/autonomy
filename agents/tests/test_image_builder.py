@@ -161,6 +161,7 @@ def test_a_failed_build_removes_its_containers_and_records_the_steps_output(stor
     image_builder.build_workspace("anchore", "ng", repo_root=tmp_path, runner=docker)
     build = [c for c in docker.calls if c[1] == "build"][0]
     assert "--force-rm" in build
+    assert build[build.index("--ulimit") + 1] == image_builder.BUILD_NOFILE
     error = stores.status["anchore:ng"]["error"]
     assert "fatal: unable to access x" in error and "pull access denied" in error
 
@@ -182,6 +183,18 @@ def test_a_failed_build_is_not_retried_until_its_recipe_or_base_changes(stores, 
     assert image_builder.build_workspace(
         "anchore", "ng", repo_root=tmp_path, force=True, runner=docker).action == "failed"
     assert len([c for c in docker.calls if c[1] == "build"]) == 4
+
+
+def test_a_failed_build_is_retried_once_when_the_build_flags_change(stores, tmp_path, monkeypatch):
+    stores.provision[("anchore", "ng")] = {"dockerfile": "FROM nope"}
+    docker = FakeDocker(fail_build=True)
+    image_builder.build_workspace("anchore", "ng", repo_root=tmp_path, runner=docker)
+    monkeypatch.setattr(image_builder, "BUILD_NOFILE", "nofile=2:2")
+    assert image_builder.build_workspace(
+        "anchore", "ng", repo_root=tmp_path, runner=docker).action == "failed"
+    assert image_builder.build_workspace(
+        "anchore", "ng", repo_root=tmp_path, runner=docker).action == "skipped"
+    assert len([c for c in docker.calls if c[1] == "build"]) == 2
 
 
 def test_disk_collision_fails_loudly_without_building(stores, tmp_path):
