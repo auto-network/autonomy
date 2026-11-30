@@ -2134,6 +2134,8 @@ def test_files_tar_streams_the_output_directory_as_one_tar(guest, tmp_path):
         if rec.get("end"):
             break
         data += base64.b64decode(rec["data_b64"])
+    # Its end counts every byte sent, so the host can prove the archive whole.
+    assert (rec["size"], rec["sha256"]) == (len(data), hashlib.sha256(data).hexdigest())
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         members = {m.name: m for m in tar.getmembers()}
         assert tar.extractfile("reports/RESULTS.md").read() == b"# results\n"
@@ -2186,3 +2188,23 @@ def test_an_archive_boot_skips_a_repository_the_kept_disk_does_not_hold(guest):
     r = _apply(guest, tar_of({"v": 1, "archive": True, "repos": [entry]}))
     assert r["ok"], r
     assert r["result"]["repos"] == [{"mount": str(mount), "cloned": False, "absent": True}]
+
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_files_tar_that_cannot_be_written_sends_an_error_and_no_end(guest):
+    """Security review of auto-gpenb (C): a tar that failed part way ended
+    like a whole one. Now it ends with an error record and no end."""
+    secret = guest.output / "unreadable.bin"
+    secret.write_bytes(b"x" * 1000)
+    secret.chmod(0)
+    try:
+        g, start = guest.stream("files.tar", {})
+        assert start["ok"]
+        while True:
+            rec = recv(g)
+            if rec is None or "data_b64" not in rec:
+                break
+        assert rec is not None and "error" in rec and not rec.get("end")
+    finally:
+        secret.chmod(0o644)

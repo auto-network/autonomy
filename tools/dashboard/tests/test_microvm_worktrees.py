@@ -157,6 +157,32 @@ def test_only_the_session_branch_of_a_guests_bundle_reaches_the_clone(monkeypatc
                           capture_output=True).returncode != 0
 
 
+@pytest.mark.parametrize("status, body", [
+    (409, b'{"error": "git bundle failed", "refusal": "git-failed"}'),   # an old host's mapping
+    (502, b'{"error": "git bundle failed", "refusal": "git-failed"}'),
+    (409, b'{"error": "boom", "refusal": "internal"}'),
+    (504, b'{"error": "guest-timeout", "refusal": "guest-timeout"}'),
+    (409, b"not json")])
+def test_a_failed_commit_export_is_an_error_not_nothing_ahead(monkeypatch, tmp_path, status, body):
+    """Security review of auto-gpenb (A): a guest's failed git bundle reached
+    the dashboard as a 409 and read as "nothing ahead", so a reclaim archived
+    no branch and discarded the disk. Only the guest's own nothing-ahead is
+    none."""
+    monkeypatch.setattr(mw, "_clone_for", lambda s, r: tmp_path)
+
+    async def host_call(session, host, method, path, **kw):
+        return status, body
+
+    monkeypatch.setattr(mw, "_host_call", host_call)
+    with pytest.raises(mw.VmWorktreeError):
+        asyncio.run(mw.import_session_branch(SESSION, "app", "h"))
+
+    async def nothing(session, host, method, path, **kw):
+        return 409, b'{"error": "no commits", "ahead": 0, "refusal": "nothing-ahead"}'
+
+    monkeypatch.setattr(mw, "_host_call", nothing)
+    assert asyncio.run(mw.import_session_branch(SESSION, "app", "h")) is None
+
 def test_the_guests_base_must_be_an_ancestor_of_the_target(tmp_path):
     """sync-base checks the guest's account of its base: an ancestor of the
     target in the managed clone, else refused; never a whole-history bundle."""

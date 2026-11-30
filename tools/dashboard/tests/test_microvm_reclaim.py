@@ -106,6 +106,15 @@ def _tar(files: dict, links: dict = (), truncate: int = 0) -> bytes:
     return data[:-truncate] if truncate else data
 
 
+def _whole(data: bytes) -> bytes:
+    """output.tar as a host sends an archive proven whole: the trailer last."""
+    import hashlib
+
+    from tools.fleet.hostsvc.runtime_api import archive_trailer
+
+    return data + archive_trailer(len(data), hashlib.sha256(data).hexdigest())
+
+
 class Pieces:
     def __init__(self, data):
         self.data = data
@@ -142,19 +151,55 @@ def output(monkeypatch, tmp_path):
 
 def test_the_output_and_transcripts_land_in_the_run_folder_and_nothing_outside(output):
     run_dir, sent = output
-    sent["tar"] = _tar({"RESULTS.md": b"# done\n", "shots/a.png": b"png" * 5000,
-                        "transcripts/claude/-workspace-repo/3f2a.jsonl": b"{}\n"},
-                       links={"repo": "/workspace/repo", "escape": "../../etc"})
+    tar = _tar({"RESULTS.md": b"# done\n", "shots/a.png": b"png" * 5000,
+                "transcripts/claude/-workspace-repo/3f2a.jsonl": b"{}\n"},
+               links={"repo": "/workspace/repo", "escape": "../../etc"})
+    sent["tar"] = _whole(tar)
     files, size = asyncio.run(microvm_reclaim._output("auto-a", HOST))
-    assert files == 3 and size == len(sent["tar"])
+    assert files == 3 and size == len(tar)
     assert (run_dir / "RESULTS.md").read_bytes() == b"# done\n"
     assert (run_dir / "transcripts/claude/-workspace-repo/3f2a.jsonl").exists()
     assert not (run_dir / "repo").exists() and not (run_dir / "escape").exists()
 
 
-def test_a_short_archive_raises_and_extracts_nothing(output):
+def _member_boundary_cut() -> bytes:
+    """A tar cut right after its first member: it reads as a valid, shorter
+    archive (security review of auto-gpenb, C)."""
+    first = _tar({"a.txt": b"a" * 512})
+    whole = _tar({"a.txt": b"a" * 512, "b.txt": b"b" * 512})
+    return whole[:len(first) - 1024]       # a's header and data, no end blocks, no b
+
+
+@pytest.mark.parametrize("make", [
+    lambda: _tar({"RESULTS.md": b"x" * 20000}, truncate=11000),     # cut, no trailer
+    _member_boundary_cut,                                            # cut on a member: no trailer
+    lambda: _tar({"RESULTS.md": b"x"}) + b"\nAUTONOMY-ARCHIVE-END " + b"0" * 20 + b" "
+            + b"0" * 64 + b"\n",                                     # an end that does not match
+    lambda: _whole(_tar({"RESULTS.md": b"x" * 2000}))[:-1]])         # the trailer itself cut
+def test_an_archive_not_proven_whole_raises_and_extracts_nothing(output, make):
     run_dir, sent = output
-    sent["tar"] = _tar({"RESULTS.md": b"x" * 20000}, truncate=11000)
+    sent["tar"] = make()
     with pytest.raises(microvm_reclaim.ReclaimError):
         asyncio.run(microvm_reclaim._output("auto-a", HOST))
-    assert not (run_dir / "RESULTS.md").exists()
+    assert not (run_dir / "RESULTS.md").exists() and not (run_dir / "a.txt").exists()
+
+
+def test_a_clone_whose_status_failed_keeps_the_disk_and_an_absent_one_is_skipped(monkeypatch):
+    """Security review of auto-gpenb (B)."""
+    from tools.dashboard import microvm_worktrees
+
+    rows = {"value": []}
+
+    async def host_call(session, host, method, path, **kw):
+        import json
+        return 200, json.dumps(rows["value"]).encode()
+
+    monkeypatch.setattr(microvm_worktrees, "_host_call", host_call)
+    rows["value"] = [{"session": "auto-a", "repo": "app", "error": "guest-timeout"},
+                     {"session": "auto-a", "repo": "lib", "ahead": 1}]
+    with pytest.raises(microvm_reclaim.ReclaimError, match="guest-timeout"):
+        asyncio.run(microvm_reclaim._repos("auto-a", HOST))
+    rows["value"] = [{"session": "auto-a", "repo": "app", "absent": True},
+                     {"session": "auto-a", "repo": "lib", "ahead": 1},
+                     {"session": "auto-b", "repo": "other", "error": "guest-timeout"}]
+    assert asyncio.run(microvm_reclaim._repos("auto-a", HOST)) == ["lib"]

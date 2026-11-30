@@ -1300,7 +1300,9 @@ class Agent:
         devices are left out, as is .uploads (the dashboard's own copies).
         With *transcripts*, every harness's transcript directory too, under
         ``transcripts/<harness>/``: the archive then holds the whole
-        transcript, whatever the dashboard copied while the session ran."""
+        transcript, whatever the dashboard copied while the session ran.
+        It ends ``{end, size, sha256}`` over every byte sent, or with an
+        ``error`` record and no end when the archive could not be written."""
         import tarfile
 
         root = os.path.realpath(OUTPUT_DIR)
@@ -1308,11 +1310,17 @@ class Agent:
         class Out:
             def __init__(self):
                 self.buf = bytearray()
+                self.size, self.sha = 0, hashlib.sha256()
+
+            def send(self, data):
+                self.size += len(data)
+                self.sha.update(data)
+                conn.send({"data_b64": b64(data)})
 
             def write(self, data):
                 self.buf += data
                 while len(self.buf) >= CHUNK:
-                    conn.send({"data_b64": b64(bytes(self.buf[:CHUNK]))})
+                    self.send(bytes(self.buf[:CHUNK]))
                     del self.buf[:CHUNK]
                 return len(data)
 
@@ -1329,18 +1337,27 @@ class Agent:
 
         out = Out()
         conn.send(reply_ok(rid, {}, end=False))
-        with tarfile.open(fileobj=out, mode="w|", format=tarfile.PAX_FORMAT) as tar:
-            if os.path.isdir(root):
-                for name in sorted(os.listdir(root)):
-                    tar.add(os.path.join(root, name), arcname=name, recursive=True, filter=keep)
-            if body.get("transcripts"):
-                for harness, tdir in sorted(TRANSCRIPT_ROOTS.items()):
-                    if os.path.isdir(tdir):
-                        tar.add(tdir, arcname=f"transcripts/{harness}", recursive=True,
-                                filter=keep_any)
-        if out.buf:
-            conn.send({"data_b64": b64(bytes(out.buf))})
-        conn.send({"end": True})
+        try:
+            with tarfile.open(fileobj=out, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+                if os.path.isdir(root):
+                    for name in sorted(os.listdir(root)):
+                        tar.add(os.path.join(root, name), arcname=name, recursive=True,
+                                filter=keep)
+                if body.get("transcripts"):
+                    for harness, tdir in sorted(TRANSCRIPT_ROOTS.items()):
+                        if os.path.isdir(tdir):
+                            tar.add(tdir, arcname=f"transcripts/{harness}", recursive=True,
+                                    filter=keep_any)
+            if out.buf:
+                out.send(bytes(out.buf))
+        except Exception as e:
+            # No end: the archive is not whole, and the reader must know
+            # (security review, auto-gpenb).
+            conn.send({"error": f"{type(e).__name__}: {e}"})
+            return
+        # The size and sha256 of every byte sent: the host checks them, and
+        # only then marks the archive whole.
+        conn.send({"end": True, "size": out.size, "sha256": out.sha.hexdigest()})
 
     def st_files_put(self, conn, rid, body):
         """Write a file under the writable roots, never into the secrets

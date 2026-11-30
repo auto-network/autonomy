@@ -92,8 +92,30 @@ GUEST_OUTPUT = "/workspace/output"
 #: The output route's limit (§10.1: share tiles, decision.json; 64 MiB).
 logger = logging.getLogger(__name__)
 OUTPUT_MAX_BYTES = 64 * 1024 * 1024
+#: The bundle route's one answer for a session branch with no commits ahead.
+NOTHING_AHEAD = "nothing-ahead"
 #: The most a stopped session's output archive may hold (auto-gpenb).
 ARCHIVE_MAX_BYTES = 8 * 1024 ** 3
+#: The fixed-length line output.tar ends with once the guest's archive arrived
+#: whole: its size and sha256 as the guest counted them and the host checked.
+#: A stream cut short (the guest failed, the host's limit, a lost link) ends
+#: without it, so the reader never takes a shorter tar for the archive
+#: (security review, auto-gpenb).
+_TRAILER = b"\nAUTONOMY-ARCHIVE-END %020d %s\n"
+ARCHIVE_TRAILER_LEN = len(_TRAILER % (0, b"0" * 64))
+
+
+def archive_trailer(size: int, sha256: str) -> bytes:
+    return _TRAILER % (size, sha256.encode())
+
+
+def parse_archive_trailer(tail: bytes) -> tuple[int, str] | None:
+    """``(size, sha256)`` of an output.tar's last ARCHIVE_TRAILER_LEN bytes, or
+    None when they are not the trailer."""
+    import re
+
+    m = re.fullmatch(rb"\nAUTONOMY-ARCHIVE-END (\d{20}) ([0-9a-f]{64})\n", tail)
+    return (int(m.group(1)), m.group(2).decode()) if m else None
 TOO_LARGE = "too-large"
 #: A guest stream record whose bytes are not base64.
 GUEST_BAD_REPLY = "guest-bad-reply"
@@ -583,9 +605,10 @@ def routes(service, runtime: Runtime) -> list[Route]:
         """``GET /api/session/{s}/output.tar`` (auto-gpenb): the guest's whole
         output directory and its transcripts as one tar (files.tar), for the
         reclaim's archive of
-        a stopped session booted only for it. At most ARCHIVE_MAX_BYTES: past
-        that the stream ends short, so the reader's tar is incomplete and the
-        reclaim does not discard the disk."""
+        a stopped session booted only for it, ended by the archive trailer
+        once the guest's size and sha256 match what arrived. At most
+        ARCHIVE_MAX_BYTES; past that, or when the guest fails, the stream
+        ends without the trailer and the reclaim keeps the disk."""
         name = request.path_params["session"]
         _record, refused = await authorized(request, name)
         if refused is not None:
@@ -597,11 +620,23 @@ def routes(service, runtime: Runtime) -> list[Route]:
             return _guest_refusal(exc)
 
         async def body():
-            sent = 0
+            import hashlib
+
+            sent, digest = 0, hashlib.sha256()
             try:
                 while True:
                     rec = await asyncio.to_thread(stream.recv)
-                    if rec is None or rec.get("end"):
+                    if rec is None or rec.get("error"):
+                        logger.warning("hostsvc %s: the output archive ended short: %s", name,
+                                       (rec or {}).get("error") or "the guest's stream closed")
+                        return
+                    if rec.get("end"):
+                        if rec.get("size") == sent and rec.get("sha256") == digest.hexdigest():
+                            yield archive_trailer(sent, digest.hexdigest())
+                        else:
+                            logger.warning("hostsvc %s: the output archive does not match the "
+                                           "guest's count (%s bytes, %s)", name, sent,
+                                           digest.hexdigest()[:12])
                         return
                     if isinstance(rec.get("data_b64"), str):
                         data = base64.b64decode(rec["data_b64"])
@@ -610,6 +645,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
                             logger.warning("hostsvc %s: output archive over %d bytes; cut short",
                                            name, ARCHIVE_MAX_BYTES)
                             return
+                        digest.update(data)
                         yield data
             finally:
                 await asyncio.to_thread(stream.close)
@@ -755,8 +791,12 @@ def routes(service, runtime: Runtime) -> list[Route]:
                                              refs, _record_wait(deadline))
         except GuestRefused as exc:
             if exc.code == "nothing-ahead":
-                return JSONResponse({"error": exc.detail, "ahead": 0}, status_code=409)
-            return _guest_refusal(exc)
+                return JSONResponse({"error": exc.detail, "ahead": 0, "refusal": NOTHING_AHEAD},
+                                    status_code=409)
+            # Any other refusal is a failed export, never "nothing ahead": a
+            # reclaim would discard the disk on it (security review, auto-gpenb).
+            return JSONResponse({"error": exc.detail or exc.code, "refusal": exc.code},
+                                status_code=502)
         try:
             size = int(stream.result.get("size") or 0)
         except (TypeError, ValueError):
@@ -885,8 +925,9 @@ def routes(service, runtime: Runtime) -> list[Route]:
         status of every session clone the caller may act on here, so its
         dashboard's Worktrees list costs one call per host. One entry per
         writable repository of each session not stopped: ``{session, repo,
-        base, mount, ...worktree.status}``, or ``{session, repo, error}`` when its
-        guest did not answer."""
+        base, mount, ...worktree.status}``, ``{session, repo, error}`` when its
+        guest did not answer, or ``{..., absent: true}`` for an archive boot's
+        clone its kept disk does not hold."""
         from tools.fleet.hostsvc.start_sequence import launch_doc
 
         out = []
@@ -904,6 +945,12 @@ def routes(service, runtime: Runtime) -> list[Route]:
                 refs = git_refs(entry)
                 row = {"session": name, "repo": PurePosixPath(str(entry.get("path") or "")).stem,
                        "base": refs["base"], "mount": refs["path"]}
+                if refs["path"] in (record.get("archive_absent") or ()):
+                    # An archive boot's clone the kept disk never held: absent,
+                    # confirmed by the guest's apply, not a status that failed.
+                    row["absent"] = True
+                    out.append(row)
+                    continue
                 try:
                     row.update(await asyncio.to_thread(runtime.call, name, "worktree.status", refs))
                 except GuestRefused as exc:

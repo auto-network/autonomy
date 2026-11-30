@@ -209,23 +209,28 @@ async def _wait_ready(name: str, host: str) -> None:
 
 
 async def _repos(name: str, host: str) -> list[str]:
-    """The session's writable clones, as its host lists them."""
+    """The session's writable clones its kept disk holds, as its host lists
+    them. Raises ReclaimError for a clone whose status failed."""
     from tools.dashboard import microvm_worktrees
 
     status, raw = await microvm_worktrees._host_call(name, host, "GET", "/api/worktrees")
     if status != 200:
         raise ReclaimError(f"the host did not list the session's clones: {status}")
-    # A row with an error is a clone the guest could not read: one the kept
-    # disk does not hold (the workspace gained it since) has nothing to import.
-    return sorted({r["repo"] for r in json.loads(raw)
-                   if isinstance(r, dict) and r.get("session") == name and r.get("repo")
-                   and not r.get("error")})
+    rows = [r for r in json.loads(raw)
+            if isinstance(r, dict) and r.get("session") == name and r.get("repo")]
+    # Only a clone the guest confirmed absent (its kept disk never held it)
+    # has nothing to archive; any other error keeps the disk (security
+    # review, auto-gpenb: a status that timed out is not an absent clone).
+    failed = [f"{r['repo']}: {r['error']}" for r in rows if r.get("error") and not r.get("absent")]
+    if failed:
+        raise ReclaimError(f"a clone's status could not be read: {'; '.join(failed)}")
+    return sorted({r["repo"] for r in rows if not r.get("absent")})
 
 
 async def _output(name: str, host: str) -> tuple[int, int]:
     """Read the session's output and transcripts as one tar into its run
-    folder: ``(files, bytes)``. The tar is read whole and checked before
-    anything is extracted; an incomplete one raises."""
+    folder: ``(files, bytes)``. Nothing is extracted until the archive's end
+    proves it whole (size and sha256); one cut short raises."""
     from tools.dashboard import microvm_launch, remote_api
 
     target = await remote_api.host_target(host, name)
@@ -256,13 +261,45 @@ async def _output(name: str, host: str) -> tuple[int, int]:
                 skipped.append(member.name)
                 return None
 
+        def verify() -> int:
+            """The tar's size, once the trailer proves it whole: the guest's
+            size and sha256 over every byte, as the host checked them. A
+            stream cut short anywhere has no trailer (security review)."""
+            import hashlib
+
+            from tools.fleet.hostsvc.runtime_api import ARCHIVE_TRAILER_LEN, parse_archive_trailer
+
+            if size < ARCHIVE_TRAILER_LEN:
+                raise ReclaimError(f"the output archive ended short ({size} bytes, no end)")
+            spool.seek(size - ARCHIVE_TRAILER_LEN)
+            trailer = parse_archive_trailer(spool.read(ARCHIVE_TRAILER_LEN))
+            if trailer is None:
+                raise ReclaimError(f"the output archive ended short ({size} bytes, no end)")
+            tar_size, sha256 = trailer
+            if tar_size != size - ARCHIVE_TRAILER_LEN:
+                raise ReclaimError(f"the output archive is {size - ARCHIVE_TRAILER_LEN} bytes, "
+                                   f"its end says {tar_size}")
+            spool.seek(0)
+            digest, left = hashlib.sha256(), tar_size
+            while left:
+                chunk = spool.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                digest.update(chunk)
+                left -= len(chunk)
+            if digest.hexdigest() != sha256:
+                raise ReclaimError("the output archive's sha256 does not match its end")
+            spool.truncate(tar_size)
+            return tar_size
+
         def extract() -> int:
             spool.seek(0)
             with tarfile.open(fileobj=spool) as tar:
-                members = tar.getmembers()        # reads it whole: a short tar raises here
+                members = tar.getmembers()
                 tar.extractall(run_dir, members=members, filter=safe)
             return sum(1 for m in members if m.isreg())
 
+        size = await asyncio.to_thread(verify)
         try:
             files = await asyncio.to_thread(extract)
         except (tarfile.TarError, OSError) as exc:

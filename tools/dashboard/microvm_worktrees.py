@@ -339,6 +339,14 @@ async def sync_base(session: str, repo: str, host: str) -> None:
         raise VmWorktreeError(f"{session}'s clone did not take the base: {raw[:300]!r}", status)
 
 
+def _refusal(raw: bytes) -> str | None:
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body.get("refusal") if isinstance(body, dict) else None
+
+
 async def import_session_branch(session: str, repo: str, host: str) -> tuple[Path, str] | None:
     """Import the guest's commits (the host's bundle of base..its session
     branch) into the managed clone as ``session/<name>``: ``(clone, the
@@ -349,9 +357,11 @@ async def import_session_branch(session: str, repo: str, host: str) -> tuple[Pat
     clone = await asyncio.to_thread(_clone_for, session, repo)
     status, raw = await _host_call(
         session, host, "GET", f"/api/worktrees/{quote(session, safe='')}/{quote(repo, safe='')}/bundle")
-    if status == 409:
+    if status == 409 and _refusal(raw) == "nothing-ahead":
         return None
     if status != 200:
+        # Only the guest's own "nothing ahead" means no commits: any other
+        # answer is a failed export (a reclaim must keep the disk on it).
         raise VmWorktreeError(f"{session}'s commits could not be read: {raw[:300]!r}", status)
 
     branch = f"refs/heads/session/{session}"

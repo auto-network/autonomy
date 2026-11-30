@@ -222,6 +222,14 @@ class StartSequence:
         if not done or not done.get("ok"):
             raise GuestRefused(str((done or {}).get("refusal") or "bundle-put-failed"),
                                str((done or {}).get("detail") or ""))
-        self.guests.request(session, "bundle.apply",
-                            {"path": self.guest_bundle, "sha256": record["bundle_sha256"]},
-                            timeout=APPLY_TIMEOUT_S)
+        applied = self.guests.request(session, "bundle.apply",
+                                      {"path": self.guest_bundle, "sha256": record["bundle_sha256"]},
+                                      timeout=APPLY_TIMEOUT_S)
+        # An archive boot's clones the kept disk does not hold (the guest
+        # skipped them): the one confirmed "nothing to archive" for a clone,
+        # which the host's worktree list reports as such (auto-gpenb).
+        absent = sorted(r["mount"] for r in (applied or {}).get("repos") or []
+                        if isinstance(r, dict) and r.get("absent") and isinstance(r.get("mount"), str))
+        current = self.service.session(session)
+        if current is not None and (absent or current.get("archive_absent")):
+            self.service.save_session(session, {**current, "archive_absent": absent})

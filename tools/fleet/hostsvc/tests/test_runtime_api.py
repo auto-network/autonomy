@@ -546,11 +546,17 @@ def test_an_archive_boot_applies_its_bundle_and_starts_no_harness(keys, guest, t
     commits and output: no setup, no harness, ready once its bundle is
     applied."""
     output = Path(guest["transcripts"]).parent / "output"
+    absent = str(Path(guest["transcripts"]).parent / "root" / "never-cloned")
     app = _built(keys, guest, tmp_path, {
         "v": 1, "archive": True, "working_dir": str(output),
+        "repos": [{"path": "repos/autonomy.bundle", "ref": "refs/heads/master",
+                   "base_commit": "0" * 40, "mount": absent, "session_branch": None}],
         "setup": {"argv": ["sh", "-c", "echo setup-ran > setup-ran"], "env": {}},
         "harness": {"argv": ["sh", "-c", "echo harness-up; exec sh"], "env": {}}})
     vm = _wait_vm(app, lambda v: v["archive_ready"])
+    # The clone its kept disk never held is recorded absent (auto-gpenb B).
+    record = json.loads((tmp_path / "state" / "session" / f"{SESSION}.json").read_text())
+    assert record["archive_absent"] == [absent]
     assert vm["vm_state"] == "GUEST_READY" and vm["setup"] is None
     time.sleep(0.5)
     assert not (output / "setup-ran").exists()
@@ -1033,13 +1039,50 @@ def test_the_whole_output_comes_as_one_tar_for_its_owner_only(files_host):
     (output / "run" / "RESULTS.md").write_text("# done\n")
     data = os.urandom(300_000)
     (output / "shot.png").write_bytes(data)
+    from tools.fleet.hostsvc import runtime_api
+
     status, headers, body = _raw(app, "GET", f"/api/session/{SESSION}/output.tar")
     assert status == 200
+    tail = body[-runtime_api.ARCHIVE_TRAILER_LEN:]
+    body = body[:-runtime_api.ARCHIVE_TRAILER_LEN]
+    assert runtime_api.parse_archive_trailer(tail) == (len(body), hashlib.sha256(body).hexdigest())
     with tarfile.open(fileobj=io.BytesIO(body)) as tar:
         assert tar.extractfile("run/RESULTS.md").read() == b"# done\n"
         assert tar.extractfile("shot.png").read() == data
     status, _h, body = _raw(app, "GET", f"/api/session/{SESSION}/output.tar", caller="c0" * 32)
     assert (status, json.loads(body)["refusal"]) == (403, session_api.NOT_OWNER)
+
+@pytest.mark.parametrize("end", [
+    None,                                                  # the guest's stream closed
+    {"error": "OSError: disk read failed"},                # the guest's tar failed
+    {"end": True},                                         # an end that counts nothing
+    {"end": True, "size": 1200, "sha256": "0" * 64}])      # an end that does not match
+def test_an_output_archive_not_proven_whole_has_no_end(files_host, monkeypatch, end):
+    """Security review of auto-gpenb (C): a stream that ended short passed for
+    the archive. Only a guest end matching what arrived earns the trailer."""
+    from tools.fleet.hostsvc import runtime_api
+
+    app, _output = files_host
+    records = [{"data_b64": base64.b64encode(b"x" * 600).decode()}] * 2 + [end]
+
+    class Stream:
+        result = {}
+
+        def recv(self, timeout=None):
+            return records.pop(0)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(guest_link.GuestLinks, "stream", lambda self, *a, **kw: Stream())
+    status, _h, body = _raw(app, "GET", f"/api/session/{SESSION}/output.tar")
+    assert status == 200 and body == b"x" * 1200          # no trailer
+    good = [{"data_b64": base64.b64encode(b"x" * 600).decode()}] * 2 + [
+        {"end": True, "size": 1200, "sha256": hashlib.sha256(b"x" * 1200).hexdigest()}]
+    records[:] = good
+    status, _h, body = _raw(app, "GET", f"/api/session/{SESSION}/output.tar")
+    assert runtime_api.parse_archive_trailer(body[-runtime_api.ARCHIVE_TRAILER_LEN:]) == (
+        1200, hashlib.sha256(b"x" * 1200).hexdigest())
 
 def test_a_shared_file_opens_from_the_guests_output(files_host):
     app, output = files_host
@@ -1189,7 +1232,8 @@ def test_the_vm_sessions_commit_comes_back_as_a_bundle_that_fetches_cleanly(repo
     app, source, mount = repo_host
     status, _h, body = _raw(app, "GET", f"{WT}/bundle")
     assert status == 409 and json.loads(body) == {
-        "error": f"no commits of session/{SESSION} ahead of refs/remotes/origin/master", "ahead": 0}
+        "error": f"no commits of session/{SESSION} ahead of refs/remotes/origin/master", "ahead": 0,
+        "refusal": "nothing-ahead"}
     _commit(mount)
     status, headers, data = _raw(app, "GET", f"{WT}/bundle")
     assert status == 200 and len(data) > 0
@@ -1264,6 +1308,30 @@ def test_an_unknown_repository_or_another_dashboard_is_refused(repo_host):
     status, body = _call(app, "GET", f"{WT}/status", caller="b7" * 32)
     assert status == 403
 
+
+def test_a_failed_commit_export_is_not_nothing_ahead(repo_host, monkeypatch):
+    """Security review of auto-gpenb (A): a guest's failed git bundle was a
+    409, the answer for nothing ahead."""
+    app, _source, _mount = repo_host
+
+    def failing(self, session, op, body, timeout=None):
+        raise guest_link.GuestRefused("git-failed", "fatal: bad object")
+
+    monkeypatch.setattr(guest_link.GuestLinks, "stream", failing)
+    status, body = _call(app, "GET", f"{WT}/bundle")
+    assert (status, body["refusal"]) == (502, "git-failed")
+
+
+def test_an_archive_boots_absent_clone_is_listed_absent_not_failed(repo_host, tmp_path):
+    """auto-gpenb (B): only a clone the archive boot's apply confirmed absent
+    is "nothing to archive"; the list says so instead of asking the guest."""
+    app, _source, mount = repo_host
+    path = tmp_path / "state" / "session" / f"{SESSION}.json"
+    record = json.loads(path.read_text())
+    path.write_text(json.dumps({**record, "archive_absent": [str(mount)]}))
+    status, rows = _call(app, "GET", "/api/worktrees")
+    assert status == 200 and [(r["repo"], r.get("absent"), r.get("error")) for r in rows] == [
+        ("autonomy", True, None)]
 
 def test_locate_tree_names_the_vm_sessions_repository_and_the_trees_change(repo_host):
     """The commit-sign planner's worktree_for_tree and diff for a VM session
