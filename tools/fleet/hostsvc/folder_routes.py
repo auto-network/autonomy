@@ -124,6 +124,18 @@ class HostFolders:
     def _held(self, session: str, org: str, folder_id: str) -> Holding:
         holding = self._holdings.get((session, org, folder_id))
         if holding is None:
+            # The holdings live in memory, and the host service restarts on
+            # every update while its VMs (and their writers' copies) keep
+            # running: a copy that exists is adopted with the base its clone
+            # records, as a grant adopts one (SJC-3, 2026-11-29: a lease held
+            # across two restarts answered not_holder to every commit).
+            try:
+                exists, base = self.writers.base(org, folder_id, session)
+            except Exception:
+                exists, base = False, None
+            if exists:
+                holding = self._holdings.setdefault((session, org, folder_id), Holding(base))
+        if holding is None:
             raise FolderRefused("not_holder", "this session holds no writer's copy of the folder here")
         return holding
 

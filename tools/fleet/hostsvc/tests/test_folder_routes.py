@@ -1119,3 +1119,22 @@ def test_a_guest_dribbling_one_record_is_refused_at_the_records_deadline():
         stop.set()
         t.join()
         guest_end.close()
+
+
+def test_a_writer_copy_held_across_a_host_service_restart_still_commits(host):
+    """SJC-3, 2026-11-29: the holdings are in memory and the host service
+    restarts on every update while VMs keep running; a lease held across it
+    answered not_holder to every commit. The copy that exists is adopted
+    with the base its clone records, and the commit goes through."""
+    h = host
+    call(h, "grant", {"head": h["manifest"]})
+    h["folders"]._holdings.clear()                            # the restart
+    # The session's next commit starts with begin, never another grant.
+    begun = call(h, "begin")
+    assert begun["commit_dir"].endswith("-commit")
+    assert h["folders"]._holdings[(SESSION, ORG, FID)].base == h["manifest"]
+
+
+def test_no_writer_copy_is_still_not_a_holder(host):
+    h = host
+    assert refused(h, "begin").code == "not_holder"
