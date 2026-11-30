@@ -384,18 +384,20 @@ def test_existing_certificate_flag_includes_missing_service_tls(client, monkeypa
 
 
 @pytest.mark.parametrize(
-    ("state", "value", "reason"),
+    ("state", "value", "code"),
     [
-        ("issuing", "Issuing", "Certificate issuance or renewal is in progress."),
-        ("current", "Current", "The persona Service TLS certificate is current."),
-        ("renewal_due", "Renewal due", "The certificate is inside its renewal window."),
-        ("expired", "Expired", "The persona Service TLS certificate has expired."),
-        ("issuance_failed", "Issuance failed", "ACME authorization was refused."),
+        ("issuing", "Issuing", "certificates.service.issuing"),
+        ("current", "Current", "certificates.service.current"),
+        ("renewal_due", "Renewal due", "certificates.service.renewal_due"),
+        ("expired", "Expired", "certificates.service.expired"),
+        ("issuance_failed", "Issuance failed", "certificates.service.failed"),
     ],
 )
 def test_certificate_flag_projects_each_manager_state(
-    client, monkeypatch, state, value, reason
+    client, monkeypatch, state, value, code
 ):
+    """Each manager state is one catalog entry. The manager's own reason
+    text, certbot's error included, never reaches the tile."""
     _stub_serving(monkeypatch, scopes=[], cert_status={}, replies={})
     from tools.dashboard import service_certificate_manager
     monkeypatch.setattr(
@@ -405,7 +407,8 @@ def test_certificate_flag_projects_each_manager_state(
             "org": "anchore",
             "persona_label": "persona-state",
             "state": state,
-            "reason": reason,
+            "reason": "certbot: ACME authorization was refused.",
+            "next_attempt_at": None,
         }],
     )
 
@@ -413,8 +416,24 @@ def test_certificate_flag_projects_each_manager_state(
 
     assert cert["value"] == value
     assert cert["state"] == state
-    assert reason in cert["detail"]
+    assert cert["messages"] == [{"code": code,
+                                 "params": {"scope": "anchore / persona-state"}}]
+    assert "certbot" not in cert["detail"]
     assert cert["needs"] is (state != "current")
+
+
+def test_certificate_flag_names_the_next_issuance_attempt(client, monkeypatch):
+    _stub_serving(monkeypatch, scopes=[], cert_status={}, replies={})
+    from tools.dashboard import service_certificate_manager
+    monkeypatch.setattr(
+        service_certificate_manager,
+        "certificate_states",
+        lambda: [{"org": "anchore", "persona_label": "p", "state": "issuance_failed",
+                  "reason": "x", "next_attempt_at": 1_800_000_000}],
+    )
+    cert = client.get("/api/identity/unlock-state").json()["certificates"]
+    assert cert["messages"][0]["code"] == "certificates.service.failed_retrying"
+    assert "next attempt at 08:00:00 UTC" in cert["detail"]
 
 
 def test_tunnel_lights_down_when_a_serving_machine_is_not_serving(
@@ -471,3 +490,30 @@ def test_tunnel_quiet_on_a_machine_not_permitted_to_serve(client, monkeypatch):
     assert tunnel["needs"] is False
     assert tunnel["value"] == ""
     assert "not permitted to serve" in tunnel["detail"]
+
+
+def test_every_tile_detail_is_its_catalog_messages(client, monkeypatch):
+    """Each tile sends {code, params} messages and a detail rendered from
+    them alone (operator_messages): with a connector down, sync locked and a
+    serving certificate expired, no tile carries a sentence the catalog does
+    not hold."""
+    from tools.dashboard import operator_messages
+
+    _stub_serving(
+        monkeypatch,
+        scopes=["personal", "anchore", "autonomy"],
+        cert_status={"personal": "ok", "anchore": "expired", "autonomy": "ok"},
+        replies={"personal": {"fleet_runtime_configured": False, "process_commit": "c0ffee",
+                              "locked_refusals": 2}},
+        tunnel_serving={"personal": True, "anchore": False, "autonomy": True},
+    )
+    flags = client.get("/api/identity/unlock-state").json()
+    assert set(flags) >= {"domain", "ttl", "agent", "certificates", "tunnel", "sync", "approvals"}
+    for name, flag in flags.items():
+        assert flag["messages"], name
+        assert flag["detail"] == operator_messages.render_all(flag["messages"]), name
+    assert [m["code"] for m in flags["tunnel"]["messages"]] == ["tunnel.orgs_down.one"]
+    assert [m["code"] for m in flags["sync"]["messages"]] == [
+        "sync.cannot_sync", "sync.refused.many", "sync.no_credential"]
+    assert [m["code"] for m in flags["certificates"]["messages"]] == [
+        "certificates.serving.expired"]

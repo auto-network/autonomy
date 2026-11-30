@@ -1,0 +1,55 @@
+{
+  "$comment": "Every sentence the profile surfaces show about a status or a failure, keyed by a typed code. Servers and scripts send {code, params}; the text is only ever this catalog's. Placeholders are {name}; a caller supplies exactly the placeholders its entry names (tools/dashboard/operator_messages.py). tools/dashboard/tests/test_operator_messages.py proves every code a source file uses has an entry here, and every entry is used.",
+  "messages": {
+    "domain.anchored": {"text": "Your personal identity is anchored to this dashboard."},
+    "domain.missing": {"text": "No personal identity is set up yet."},
+
+    "ttl.signed_out": {"text": "Signed out — unlock again to open a session."},
+    "ttl.remaining": {"text": "About {hours} hour(s) left; it renews while you are signed in."},
+    "ttl.low": {"text": "Running low — unlock again to extend it."},
+
+    "agent.signed_out": {"text": "Sign in to check your vault and organization delegate keys."},
+    "agent.unreadable": {"text": "Organization delegate status could not be read. Try again."},
+    "agent.vault_warm": {"text": "Personal vault is warm."},
+    "agent.vault_locked": {"text": "Personal vault is locked."},
+    "agent.org_ready": {"text": "{org}: {days} days remaining."},
+    "agent.org_key_missing": {"text": "{org}: key missing."},
+    "agent.org_key_expired": {"text": "{org}: key expired."},
+    "agent.org_renewal_due": {"text": "{org}: renewal due."},
+    "agent.recover": {"text": "Unlock with your root to recover or renew the keys."},
+
+    "certificates.unavailable": {"text": "Certificate state is unavailable."},
+    "certificates.all_current": {"text": "Your dashboard's certificates are current."},
+    "certificates.not_serving.one": {"text": "{orgs} isn't set up to serve — that's expected, not a problem."},
+    "certificates.not_serving.many": {"text": "{orgs} aren't set up to serve — that's expected, not a problem."},
+    "certificates.serving.current": {"text": "{scope}: The serving delegation certificate is current."},
+    "certificates.serving.expired": {"text": "{scope}: The serving delegation certificate has expired."},
+    "certificates.serving.legacy": {"text": "{scope}: This organization's serving certificate is the retired root-signed kind. Sign in again to replace it."},
+    "certificates.serving.invalid": {"text": "{scope}: The serving delegation certificate is invalid or unavailable."},
+    "certificates.service.failed": {"text": "{scope}: Certificate issuance failed."},
+    "certificates.service.failed_retrying": {"text": "{scope}: Certificate issuance failed · next attempt at {at}."},
+    "certificates.service.issuing": {"text": "{scope}: Certificate issuance or renewal is in progress."},
+    "certificates.service.missing": {"text": "{scope}: No persona Service TLS certificate has been issued yet."},
+    "certificates.service.expired": {"text": "{scope}: The persona Service TLS certificate has expired."},
+    "certificates.service.renewal_due": {"text": "{scope}: The persona Service TLS certificate is inside its renewal window."},
+    "certificates.service.current": {"text": "{scope}: The persona Service TLS certificate is current."},
+
+    "tunnel.not_permitted": {"text": "This machine is not permitted to serve — it is mid-join, holds no personal root, or is not in the active roster — so it runs no tunnel of its own."},
+    "tunnel.unavailable": {"text": "Tunnel state is unavailable."},
+    "tunnel.up": {"text": "The connection your other devices use to reach this dashboard."},
+    "tunnel.personal_down": {"text": "Your other devices can't reach this dashboard from outside. Bringing the tunnel back needs your root key."},
+    "tunnel.orgs_down.one": {"text": "1 organisation connector ({orgs}) is not serving, so this dashboard is not reachable for it. Personal sync is unaffected."},
+    "tunnel.orgs_down.many": {"text": "{count} organisation connectors ({orgs}) are not serving, so this dashboard is not reachable for them. Personal sync is unaffected."},
+
+    "sync.not_permitted": {"text": "This machine is not permitted to serve, so it holds no serving credential — that's expected, not a problem."},
+    "sync.cannot_sync": {"text": "Your other machines can't sync with this one."},
+    "sync.refused.one": {"text": "1 request has been refused."},
+    "sync.refused.one_since": {"text": "1 request has been refused since {since}."},
+    "sync.refused.many": {"text": "{count} requests have been refused."},
+    "sync.refused.many_since": {"text": "{count} requests have been refused since {since}."},
+    "sync.no_credential": {"text": "This dashboard's fleet connection has no serving credential — unlock with your root to restore it."},
+    "sync.idle": {"text": "Whether your other machines can sync with this one."},
+
+    "approvals.none": {"text": "Nothing is waiting on you."}
+  }
+}

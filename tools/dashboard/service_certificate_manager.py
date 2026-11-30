@@ -235,6 +235,7 @@ class ServiceCertificateManager:
             identity = (org, persona)
             metadata = service_certificate.certificate_metadata(org, persona)
             error = self.errors.get(identity)
+            next_attempt_at = None
             if error:
                 state = "issuance_failed"
                 # Certbot states the CAUSE last (the hook's stderr, the ACME
@@ -244,6 +245,7 @@ class ServiceCertificateManager:
                 summary = " · ".join(lines[-3:])[-600:] if lines else error[:600]
                 reason = f"Certificate issuance failed: {summary}"
                 held = self.hold_until.get(identity, 0.0)
+                next_attempt_at = held if held > now else None
                 if held > now:
                     at = _dt.datetime.fromtimestamp(held, _dt.timezone.utc).strftime("%H:%M:%S UTC")
                     reason += f" · next attempt at {at}"
@@ -272,6 +274,7 @@ class ServiceCertificateManager:
                     "apex": service_certificate.apex_for_identity(persona),
                     "state": state,
                     "reason": reason,
+                    "next_attempt_at": next_attempt_at,
                 }
             )
         return states

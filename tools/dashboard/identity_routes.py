@@ -1879,15 +1879,36 @@ def _oxford(items: list) -> str:
 
 
 def _refused_since(since: object) -> str:
-    """" since 8pm" — a short local-clock stamp for the first refusal, or ''
-    when it isn't known. The count matters; when it started makes it legible."""
+    """"8pm" — a short local-clock stamp for the first refusal, or '' when
+    it isn't known. The count matters; when it started makes it legible."""
     if not isinstance(since, (int, float)):
         return ""
     try:
-        stamp = time.strftime("%-I%p", time.localtime(since)).lower()
-        return f" since {stamp}"
+        return time.strftime("%-I%p", time.localtime(since)).lower()
     except Exception:
         return ""
+
+
+def _service_certificate_message(item: dict, scope: str, message) -> dict:
+    """The catalog message for one persona Service TLS pair. Certbot's own
+    error text stays in the Published Links banner and the attempt log; the
+    tile names the state only."""
+    state = item.get("state")
+    if state == "issuance_failed":
+        held = item.get("next_attempt_at")
+        if held:
+            at = time.strftime("%H:%M:%S UTC", time.gmtime(held))
+            return message("certificates.service.failed_retrying", scope=scope, at=at)
+        return message("certificates.service.failed", scope=scope)
+    if state == "issuing":
+        return message("certificates.service.issuing", scope=scope)
+    if state == "missing":
+        return message("certificates.service.missing", scope=scope)
+    if state == "expired":
+        return message("certificates.service.expired", scope=scope)
+    if state == "renewal_due":
+        return message("certificates.service.renewal_due", scope=scope)
+    return message("certificates.service.current", scope=scope)
 
 
 async def get_unlock_state(request: Request) -> JSONResponse:
@@ -1905,9 +1926,14 @@ async def get_unlock_state(request: Request) -> JSONResponse:
     armed (holds its memory-only credential) and current (running the installed
     code); a scope never set up to serve is a quiet note, never a lit tile.
     """
+    from tools.dashboard.operator_messages import message, render_all
     from tools.dashboard.unlock_routes import _VAULT_CACHE, session_from_request
 
     flags: dict = {}
+
+    def tile(messages: list, **fields) -> dict:
+        """One flag: its catalog messages and the detail they render."""
+        return {**fields, "detail": render_all(messages), "messages": messages}
 
     # domain — the personal identity is anchored to this dashboard.
     try:
@@ -1916,11 +1942,9 @@ async def get_unlock_state(request: Request) -> JSONResponse:
                         and personal.payload.get("armored_private_key"))
     except Exception:
         anchored = False
-    flags["domain"] = {
-        "needs": not anchored,
-        "detail": ("Your personal identity is anchored to this dashboard."
-                   if anchored else "No personal identity is set up yet."),
-    }
+    flags["domain"] = tile(
+        [message("domain.anchored") if anchored else message("domain.missing")],
+        needs=not anchored)
 
     # Personal unattended reads need the audited decryption recipient, not
     # membership authority or a signing delegate.
@@ -1935,17 +1959,14 @@ async def get_unlock_state(request: Request) -> JSONResponse:
     except Exception:
         session = None
     if not session:
-        flags["ttl"] = {"needs": True,
-                        "detail": "Signed out — unlock again to open a session."}
+        flags["ttl"] = tile([message("ttl.signed_out")], needs=True)
     else:
         remaining = int(session.get("exp") or 0) - int(_now())
         low = remaining < 3600
         hours = max(0, remaining // 3600)
-        flags["ttl"] = {
-            "needs": low,
-            "detail": (f"About {hours} hour(s) left; it renews while you are signed in."
-                       if not low else "Running low — unlock again to extend it."),
-        }
+        flags["ttl"] = tile(
+            [message("ttl.low") if low else message("ttl.remaining", hours=hours)],
+            needs=low)
 
     # The same tile covers personal warmth and organization signing-key health.
     if session:
@@ -1955,12 +1976,12 @@ async def get_unlock_state(request: Request) -> JSONResponse:
                 org_storage_delegate.status,
                 warm=delegate is not None, now_ms=int(_now() * 1000))
         except Exception:
-            flags["agent"] = {"needs": True, "value": "Unknown",
-                              "detail": "Organization delegate status could not be read. Try again."}
+            flags["agent"] = tile([message("agent.unreadable")],
+                                  needs=True, value="Unknown")
     else:
         # This endpoint is available before authentication: do not disclose orgs.
-        flags["agent"] = {"needs": True, "value": "Sign in",
-                          "detail": "Sign in to check your vault and organization delegate keys."}
+        flags["agent"] = tile([message("agent.signed_out")],
+                              needs=True, value="Sign in")
 
     # certificates + sync are two questions about the SAME set of serving
     # connectors, so one pass over the serving scopes computes both. A scope
@@ -2000,22 +2021,19 @@ async def get_unlock_state(request: Request) -> JSONResponse:
             serving_setup.append(label)
             provisioned.append((scope, label))
             if cert_status == "ok":
-                cert_states.append({"scope": label, "state": "current",
-                                    "reason": "The serving delegation certificate is current."})
+                cert_states.append({"scope": label, "state": "current", "message":
+                                    message("certificates.serving.current", scope=label)})
             elif cert_status == "expired":
-                cert_states.append({"scope": label, "state": "expired",
-                                    "reason": "The serving delegation certificate has expired."})
+                cert_states.append({"scope": label, "state": "expired", "message":
+                                    message("certificates.serving.expired", scope=label)})
             elif cert_status == "legacy-root-signed":
                 # Not broken — superseded. Say what the operator must DO,
                 # since a sign-in is the entire repair.
-                cert_states.append({"scope": label, "state": "renewal_due",
-                                    "reason": ("This organization's serving "
-                                               "certificate is the retired "
-                                               "root-signed kind. Sign in "
-                                               "again to replace it.")})
+                cert_states.append({"scope": label, "state": "renewal_due", "message":
+                                    message("certificates.serving.legacy", scope=label)})
             else:
-                cert_states.append({"scope": label, "state": "issuance_failed",
-                                    "reason": "The serving delegation certificate is invalid or unavailable."})
+                cert_states.append({"scope": label, "state": "issuance_failed", "message":
+                                    message("certificates.serving.invalid", scope=label)})
             # Fleet sync is anchored on the PERSONAL root: activate_local_runtime
             # publishes the fleet-runtime credential with org=None, so ONLY the
             # personal connector is ever armed for Fleet sync. A shared org's
@@ -2059,18 +2077,19 @@ async def get_unlock_state(request: Request) -> JSONResponse:
         # identity flag or a second key-unlock concept.
         from tools.dashboard import service_certificate_manager as _service_tls
         for item in _service_tls.certificate_states():
+            scope = f"{item['org']} / {item['persona_label']}"
             cert_states.append({
-                "scope": f"{item['org']} / {item['persona_label']}",
+                "scope": scope,
                 "state": item["state"],
-                "reason": item["reason"],
+                "message": _service_certificate_message(item, scope, message),
             })
         cert_available = True
     except Exception:
         cert_available = False
 
     if not cert_available:
-        flags["certificates"] = {"needs": False, "value": "",
-                                 "detail": "Certificate state is unavailable."}
+        flags["certificates"] = tile([message("certificates.unavailable")],
+                                     needs=False, value="")
     else:
         labels = {
             "missing": "Missing",
@@ -2094,29 +2113,21 @@ async def get_unlock_state(request: Request) -> JSONResponse:
             default={"state": "current"},
         )["state"]
         problems = [item for item in cert_states if item["state"] != "current"]
-        cert = {
-            "needs": bool(problems),
-            "scopes": sorted(item["scope"] for item in problems),
-            "value": labels[headline],
-            "state": headline,
-        }
-        if problems:
-            cert["detail"] = " ".join(
-                f"{item['scope']}: {item['reason']}" for item in problems
-            )
-        else:
-            cert["detail"] = (
-                " ".join(
-                    f"{item['scope']}: {item['reason']}" for item in cert_states
-                )
-                or "Your dashboard's certificates are current."
-            )
+        shown = [item["message"] for item in (problems or cert_states)]
+        cert = tile(
+            shown or [message("certificates.all_current")],
+            needs=bool(problems),
+            scopes=sorted(item["scope"] for item in problems),
+            value=labels[headline],
+            state=headline,
+        )
         if cert_never:
-            cert["note"] = (
-                _oxford(sorted(cert_never))
-                + (" isn't" if len(cert_never) == 1 else " aren't")
-                + " set up to serve — that's expected, not a problem."
-            )
+            note = message(
+                "certificates.not_serving.one" if len(cert_never) == 1
+                else "certificates.not_serving.many",
+                orgs=_oxford(sorted(cert_never)))
+            cert["note"] = render_all([note])
+            cert["note_messages"] = [note]
         flags["certificates"] = cert
 
     # Only the fleet's DESIGNATED tunnel server ever holds a serving credential:
@@ -2154,12 +2165,8 @@ async def get_unlock_state(request: Request) -> JSONResponse:
     # time and the except below silently degraded the tile to "unavailable",
     # so it could never show Down — the false-green root cause.)
     if not tunnel_permitted:
-        flags["tunnel"] = {
-            "needs": False, "value": "",
-            "detail": ("This machine is not permitted to serve — it is "
-                       "mid-join, holds no personal root, or is not in the "
-                       "active roster — so it runs no tunnel of its own."),
-        }
+        flags["tunnel"] = tile([message("tunnel.not_permitted")],
+                               needs=False, value="")
     else:
         try:
             from tools.dashboard.link_serving_supervisor import get_supervisor
@@ -2167,8 +2174,8 @@ async def get_unlock_state(request: Request) -> JSONResponse:
         except Exception:
             supervisor = None
         if supervisor is None:
-            flags["tunnel"] = {"needs": False, "value": "",
-                               "detail": "Tunnel state is unavailable."}
+            flags["tunnel"] = tile([message("tunnel.unavailable")],
+                                   needs=False, value="")
         else:
             # serving() is contractually non-raising, so it is called OUTSIDE a
             # blanket except. Wrapping it was how the missing-method bug read as
@@ -2200,12 +2207,9 @@ async def get_unlock_state(request: Request) -> JSONResponse:
             )
             serving = not down
             if serving:
-                detail = ("The connection your other devices use to reach "
-                          "this dashboard.")
+                tunnel_message = message("tunnel.up")
             elif personal_down:
-                detail = ("Your other devices can't reach this dashboard from "
-                          "outside. Bringing the tunnel back needs your root "
-                          "key.")
+                tunnel_message = message("tunnel.personal_down")
             else:
                 # State the observation, name no cause, prescribe no remedy.
                 # This probe knows one thing: the connector did not answer its
@@ -2220,21 +2224,17 @@ async def get_unlock_state(request: Request) -> JSONResponse:
                 # happened. A tile that invents a cause is worse than a tile
                 # that reports a fault, because it spends the reader's time on
                 # the wrong repair.
-                plural = "s" if len(down) != 1 else ""
-                detail = (
-                    f"{len(down)} organisation connector{plural} "
-                    f"({', '.join(down)}) {'are' if len(down) != 1 else 'is'} "
-                    "not serving, so this dashboard is not reachable for "
-                    f"{'them' if len(down) != 1 else 'it'}. Personal sync is "
-                    "unaffected."
-                )
-            flags["tunnel"] = {
-                "needs": bool(down),
-                "value": "Up" if serving else ("Down" if personal_down
-                                               else "Degraded"),
-                "scopes": down,
-                "detail": detail,
-            }
+                if len(down) == 1:
+                    tunnel_message = message("tunnel.orgs_down.one", orgs=down[0])
+                else:
+                    tunnel_message = message("tunnel.orgs_down.many",
+                                             count=len(down), orgs=", ".join(down))
+            flags["tunnel"] = tile(
+                [tunnel_message],
+                needs=bool(down),
+                value="Up" if serving else ("Down" if personal_down else "Degraded"),
+                scopes=down,
+            )
 
     # sync — can the fleet's other machines sync WITH this one. Lit ONLY when a
     # serving connector is unarmed (holds no credential — the memory-only one
@@ -2254,54 +2254,40 @@ async def get_unlock_state(request: Request) -> JSONResponse:
     if not tunnel_permitted:
         # This machine may not serve at all, so holding no serving credential
         # is expected, not a fault. Report it quietly and never light.
-        flags["sync"] = {
-            "needs": False,
-            "value": "",
-            "detail": ("This machine is not permitted to serve, so it holds "
-                       "no serving credential — that's expected, not a "
-                       "problem."),
-            "unarmed": [],
-            "stale": [],
-            "scopes": [],
-            "count": 0,
-            "since": None,
-        }
+        flags["sync"] = tile(
+            [message("sync.not_permitted")],
+            needs=False, value="", unarmed=[], stale=[], scopes=[],
+            count=0, since=None)
     else:
         sync_needs = bool(unarmed_scopes)
         if sync_needs:
-            parts = ["Your other machines can't sync with this one."]
+            sync_messages = [message("sync.cannot_sync")]
             if sync_refusals:
-                plural = "s" if sync_refusals != 1 else ""
-                parts.append(
-                    f"{sync_refusals} request{plural} have been refused"
-                    + _refused_since(sync_since) + "."
-                )
+                since = _refused_since(sync_since)
+                if sync_refusals == 1:
+                    sync_messages.append(
+                        message("sync.refused.one_since", since=since) if since
+                        else message("sync.refused.one"))
+                else:
+                    sync_messages.append(
+                        message("sync.refused.many_since", count=sync_refusals, since=since)
+                        if since else message("sync.refused.many", count=sync_refusals))
             # Only the personal fleet connector serves sync, so name it in plain
             # words — never the internal scope label ("personal"), which is
             # jargon to the operator.
-            parts.append(
-                "This dashboard's fleet connection has no serving credential — "
-                "unlock with your root to restore it."
-            )
-            sync_detail = " ".join(parts)
+            sync_messages.append(message("sync.no_credential"))
             sync_value = "Locked"
         else:
-            sync_detail = "Whether your other machines can sync with this one."
+            sync_messages = [message("sync.idle")]
             sync_value = "Serving" if serving_setup else ""
-        flags["sync"] = {
-            "needs": sync_needs,
-            "value": sync_value,
-            "detail": sync_detail,
-            "unarmed": unarmed_scopes,
-            "stale": [],
-            "scopes": unarmed_scopes,
-            "count": sync_refusals,
-            "since": sync_since,
-        }
+        flags["sync"] = tile(
+            sync_messages,
+            needs=sync_needs, value=sync_value, unarmed=unarmed_scopes,
+            stale=[], scopes=unarmed_scopes, count=sync_refusals, since=sync_since)
 
     # approvals — requests waiting on you. Not yet wired to a live pending count
     # (there is no clean count accessor); honest no-alert default until it is.
-    flags["approvals"] = {"needs": False, "detail": "Nothing is waiting on you."}
+    flags["approvals"] = tile([message("approvals.none")], needs=False)
 
     return JSONResponse(flags)
 

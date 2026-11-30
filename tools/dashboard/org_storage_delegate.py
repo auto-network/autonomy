@@ -101,21 +101,28 @@ def status(*, warm: bool, now_ms: int) -> dict:
         organizations.append({"org": org, "status": state,
                               "expires_at": metadata.get("expires_at"),
                               "days_remaining": max(0, remaining // 86400000)})
+    from tools.dashboard.operator_messages import message, render_all
+
     problems = [row for row in organizations if row["status"] != "ready"]
-    detail = "Personal vault is warm." if warm else "Personal vault is locked."
-    labels = {"missing": "key missing", "expired": "key expired", "renew": "renewal due"}
-    if organizations:
-        detail += " " + "; ".join(
-            f'{row["org"]}: {row["days_remaining"]} days remaining'
-            if row["status"] == "ready" else f'{row["org"]}: {labels[row["status"]]}'
-            for row in organizations) + "."
+    messages = [message("agent.vault_warm") if warm else message("agent.vault_locked")]
+    for row in organizations:
+        org = row["org"]
+        if row["status"] == "ready":
+            messages.append(message("agent.org_ready", org=org, days=row["days_remaining"]))
+        elif row["status"] == "missing":
+            messages.append(message("agent.org_key_missing", org=org))
+        elif row["status"] == "expired":
+            messages.append(message("agent.org_key_expired", org=org))
+        else:
+            messages.append(message("agent.org_renewal_due", org=org))
     if problems or not warm:
-        detail += " Unlock with your root to recover or renew the keys."
+        messages.append(message("agent.recover"))
     states = {row["status"] for row in problems}
     value = ("Locked" if not warm else "Missing" if "missing" in states else
              "Expired" if "expired" in states else "Renew" if problems else "Running")
     return {"needs": bool(problems) or not warm, "value": value,
-            "detail": detail, "organizations": organizations}
+            "detail": render_all(messages), "messages": messages,
+            "organizations": organizations}
 
 
 def _genesis_of(org: str):
