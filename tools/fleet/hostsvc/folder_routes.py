@@ -181,6 +181,10 @@ class HostFolders:
         service = self._service()
         exists, base = await asyncio.to_thread(self.writers.base, org, folder_id, session)
         if exists:
+            if (session, org, folder_id) not in self._holdings:
+                # The copy outlived the service that granted it (an update's
+                # restart; the dashboard grants again): recover as _held does.
+                await asyncio.to_thread(self._after_restart, session, org, folder_id)
             working = await asyncio.to_thread(self.writers.create, org, folder_id, session,
                                               None, base, 0)
             # A grant answers only with the base placed (C1): an earlier

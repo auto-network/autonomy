@@ -228,7 +228,8 @@ def test_a_repeated_grant_answers_with_the_existing_copys_base_not_the_named_hea
     h["folders"]._holdings.clear()                    # a host-service restart
     out = call(h, "grant", {"head": "f" * 64})        # the dashboard names another head
     assert out["base"] == h["manifest"]               # the clone's recorded base
-    assert h["copy"].calls == [f"create {h['volumes'].snapshots[0]}", "create None"]
+    # Adopted after the restart: thawed (auto-zpbpr), then answered as it is.
+    assert h["copy"].calls == [f"create {h['volumes'].snapshots[0]}", "thaw", "create None"]
     assert len(h["volumes"].snapshots) == 1           # no second clone or snapshot
 
 
@@ -1156,6 +1157,27 @@ def test_a_commit_lost_to_a_restart_leaves_no_frozen_copy_or_candidate(host):
     assert not stale.exists() and not (root / "commit-staging").exists()
     begun = call(h, "begin")                                  # the command starts again
     assert begun["commit_dir"].endswith("-commit")
+
+
+def test_a_grant_after_a_restart_recovers_the_copy_too(host):
+    """The dashboard grants again after the host service restarts (SJC-4
+    2026-11-30 09:09:35): that adoption also thaws the copy and removes the
+    lost commit's candidate. A repeated grant with the holding in memory
+    does neither."""
+    h = host
+    call(h, "grant", {"head": h["manifest"]})
+    call(h, "begin")
+    root = h["folders"]._fdir(ORG, FID).root
+    (root / "commits").mkdir(exist_ok=True)
+    stale = root / "commits" / "c-00000000000000aa.candidate"
+    stale.write_bytes(b"lost")
+    calls = len(h["copy"].calls)
+    call(h, "grant", {"head": h["manifest"]})                 # holding in memory
+    assert "thaw" not in h["copy"].calls[calls:] and stale.exists()
+    h["folders"]._holdings.clear()                            # the restart
+    calls = len(h["copy"].calls)
+    call(h, "grant", {"head": h["manifest"]})
+    assert "thaw" in h["copy"].calls[calls:] and not stale.exists()
 
 
 def test_no_writer_copy_is_still_not_a_holder(host):
