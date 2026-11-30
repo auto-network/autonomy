@@ -1043,6 +1043,24 @@ def test_a_writers_copy_failure_is_a_json_refusal(started, host, monkeypatch):
     assert status == 500 and body["error"] == "working_copy_failed" and "patch-drive-failed" in body["detail"]
 
 
+def test_an_unexpected_failure_is_named_and_logged(started, host, monkeypatch, caplog):
+    """auto-cfbfg (SJC-4 2026-11-30 09:07Z): a 1.5 GB prepare failed with a
+    bare 500 and nothing in the log, so the session saw host_status_500. An
+    unexpected exception is logged with its traceback and answered as the
+    host's reason."""
+    app, tsa = started
+
+    def boom(*a):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(host["copy"], "create", boom)
+    status, body = _dispatch(app, "POST", f"/api/session/{tsa.SESSION}/folder/{ORG}/{FID}/grant",
+                             {"head": host["manifest"]})
+    assert (status, body["error"]) == (500, "host_error")
+    assert body["detail"].startswith("OSError: [Errno 28] No space left on device")
+    assert any("shared folder grant" in r.getMessage() and r.exc_info for r in caplog.records)
+
+
 def test_another_organizations_folder_or_another_dashboard_is_refused(started, host):
     app, tsa = started
     other = "genesis-" + "cd" * 28

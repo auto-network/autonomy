@@ -503,6 +503,14 @@ def routes(service, folders: HostFolders, callers: tuple, wrong_org: str) -> lis
             return JSONResponse({"error": "working_copy_failed", "detail": str(exc)}, status_code=500)
         except ValueError as exc:
             return JSONResponse({"error": "bad_request", "detail": str(exc)}, status_code=400)
+        except Exception as exc:
+            # Named, logged with its traceback, and answered as the host's
+            # reason: an unexpected failure reached the session as a bare 500
+            # with nothing logged (auto-cfbfg: a 1.5 GB prepare, SJC-4
+            # 2026-11-30 09:07Z).
+            logger.exception("shared folder %s %s/%s %s failed", verb, org[:12], folder_id, name)
+            return JSONResponse({"error": "host_error", "detail": f"{type(exc).__name__}: {exc}"[:500]},
+                                status_code=500)
 
     return [Route("/api/session/{session}/folder/{genesis}/{folder_id}/{verb}", handle,
                   methods=["GET", "POST"])]
