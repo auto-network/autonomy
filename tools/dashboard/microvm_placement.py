@@ -158,12 +158,9 @@ async def place(request, launch: dict, size: dict, host: str | None = None) -> t
                                   f"{_type_text(size)}",
                          "refusal": UNKNOWN_MACHINE_TYPE, "size": size, "refusals": [],
                          "machine_pub": host}
-        admit = _admit(chosen, size)
-        if not (admit and admit.get("ok")):
-            return 409, {"error": f"{chosen.get('label') or 'that host'} has no room for "
-                                  f"{_type_text(size)} now",
-                         "refusal": HOST_AT_CAPACITY, "check": (admit or {}).get("check"),
-                         "size": size, "refusals": [], "machine_pub": host}
+        # The status's admits are the auto-placement rule's: a named host
+        # decides on its own live figures (capacity's named rule, operator
+        # ruling 2026-11-30), and its refusal comes back as its answer.
         targets = [chosen]
     if not targets:
         return 409, {"error": "no Firecracker host is reachable",
@@ -176,7 +173,7 @@ async def place(request, launch: dict, size: dict, host: str | None = None) -> t
     admitting = []
     for t in targets:
         admit = _admit(t, size)
-        if admit is not None and admit.get("ok"):
+        if host is not None or (admit is not None and admit.get("ok")):
             admitting.append(t)
         else:
             # Its live status already says no: refused without an attempt.
@@ -200,7 +197,8 @@ async def place(request, launch: dict, size: dict, host: str | None = None) -> t
     if order:
         from tools.dashboard import microvm_launch     # lane 2, auto-is2mz
     for target in order:
-        attempt = {**launch, "session": name, "operation_id": secrets.token_hex(16)}
+        attempt = {**launch, "session": name, "operation_id": secrets.token_hex(16),
+                   **({"named": True} if host is not None else {})}
         status, data, record = await microvm_launch.launch_on_host(
             request, attempt, target["host"], size, host_folders=target.get("folders"))
         if status is not None and 200 <= status < 300:

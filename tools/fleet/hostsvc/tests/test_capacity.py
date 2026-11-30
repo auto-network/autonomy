@@ -153,6 +153,51 @@ def test_live_measures_read_the_vm_cgroup_as_the_resource_monitor_does(tmp_path,
         measures.mem_available_mib()
 
 
+def test_available_memory_counts_what_the_zfs_arc_would_give_back(tmp_path, monkeypatch):
+    """SJC-3/SJC-4, 2026-11-30: the kernel counts the ARC as used, and the
+    hosts held ~20 GB of it above its floor that the rule could not see. The
+    ARC's size above c_min is available; a host without ZFS adds nothing."""
+    from tools.dashboard import machine_resources
+
+    arc = tmp_path / "arcstats"
+    arc.write_text("12 1 0x01 123 33456 1 2\nname type data\n"
+                   f"hits 4 99\nsize 4 {24 * 1024 ** 3}\nc_min 4 {4 * 1024 ** 3}\n")
+    monkeypatch.setattr(machine_resources, "_meminfo", lambda: {"MemAvailable": 13 * 1024 ** 3})
+    assert cap.Measures(arcstats=str(arc)).mem_available_mib() == (13 + 20) * 1024
+    arc.write_text("x\nname type data\nsize 4 1\nc_min 4 5\n")      # below its floor
+    assert cap.Measures(arcstats=str(arc)).mem_available_mib() == 13 * 1024
+    assert cap.Measures(arcstats=str(tmp_path / "none")).mem_available_mib() == 13 * 1024
+
+
+def test_a_named_launch_runs_when_it_physically_fits(rule):
+    """Operator ruling, 2026-11-30: a launch pinned to this host is not held
+    to auto-placement's 15-minute window, 16 GB reserve or load check. It
+    needs the available memory now, minus a 4 GB floor, to cover its
+    expected memory, and a pool that is not full."""
+    capacity, measures, clock = rule
+    measures.mem = 14 * GIB                     # SJC-3 at 03:00: under the reserve
+    capacity.sample([])
+    measures.load = 40.0
+    assert capacity.check("w")["check"] == "memory"
+    assert capacity.check("w", named=True) is None
+    measures.mem = 4 * GIB + 512                # the floor and 1 GiB do not fit
+    full = capacity.check("w", named=True)
+    assert (full["refusal"], full["check"]) == ("host-at-capacity", "memory")
+    assert full["measured"] == {"mem_available_mib": 4 * GIB + 512, "floor_mib": 4 * GIB,
+                                "expected_mib": 1024}
+    measures.mem, measures.pool_free = 40 * GIB, 5.0
+    assert capacity.check("w", named=True)["check"] == "disk"
+
+
+def test_create_marked_named_is_admitted_where_auto_placement_would_refuse(keys, host):
+    _service, life, measures, app = host
+    measures.mem = 14 * GIB
+    launch = _launch(_grant(keys))
+    status, body = _create(app, launch)
+    assert (status, body["check"]) == (409, "memory")
+    assert _create(app, {**launch, "named": True})[0] == 202
+
+
 def test_the_history_survives_a_restart(rule, tmp_path):
     capacity, measures, clock = rule
     measures.vm_mem["fcs-0"] = 5000

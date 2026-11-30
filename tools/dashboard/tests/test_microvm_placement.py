@@ -555,11 +555,39 @@ def test_a_host_chosen_in_the_picker_is_the_host_launched_on(test_app, operator,
             ("e5" * 32, SMALL, 409, "host-not-serving"),          # not this org's serving host
             ("", SMALL, 409, "host-not-serving"),                 # not a key at all
             (7, SMALL, 409, "host-not-serving"),
-            (H4, {"vcpu": 8, "mem_mib": 8192}, 400, "unknown-machine-type"),
-            (H4, LARGE, 409, "host-at-capacity")):                # SJC-4 does not admit LARGE now
+            (H4, {"vcpu": 8, "mem_mib": 8192}, 400, "unknown-machine-type")):
         status, body = _create(test_app, {**launch, "size": size, "host": host})
         assert (status, body["refusal"]) == (code, refusal), body
     assert [a["host"] for a in hosts.attempts] == [H4]            # no fallback, ever
+
+
+def test_a_named_host_decides_on_its_own_figures_not_the_auto_placement_status(
+        test_app, operator, db, monkeypatch):
+    """Operator ruling, 2026-11-30: auto-placement may decline a host, but a
+    launch pinned to a host runs when that host physically fits it. The
+    status's admits are the auto rule's (SJC-4 does not admit LARGE there),
+    so a named launch is not refused on them: it goes to the host marked
+    named, and the host's own refusal, when it has one, is the answer. An
+    auto-placed launch is never marked named."""
+    monkeypatch.setattr(microvm_placement, "_next", {})
+    _status(monkeypatch, _targets())
+    hosts = Hosts(monkeypatch)
+    launch = {"project": "autonomy-developer", "backend": "microvm"}
+    status, body = _create(test_app, {**launch, "size": LARGE, "host": H4})
+    assert status == 202, body
+    assert [(a["host"], a.get("named")) for a in hosts.attempts] == [(H4, True)]
+
+    hosts.answers[H4] = _at_capacity("memory", mem_available_mib=3000, floor_mib=4096,
+                                     expected_mib=1024)
+    status, body = _create(test_app, {**launch, "size": LARGE, "host": H4})
+    assert status == 409, body
+    assert [r["machine_pub"] for r in body["refusals"]] == [H4]
+    assert body["refusals"][0]["check"] == "memory"
+    assert [a["host"] for a in hosts.attempts] == [H4, H4]        # no other host tried
+
+    status, body = _create(test_app, {**launch, "size": SMALL})
+    assert status == 202, body
+    assert "named" not in hosts.attempts[-1]
 
 
 def test_the_session_api_names_a_vm_sessions_host_on_the_vm_seam(test_app, operator, db,

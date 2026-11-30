@@ -465,6 +465,9 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict,
         body = {"session": name, "project": proj.id, "harness": harness,
                 "model": launch.get("model"), "operation_id": operation_id, "size": size,
                 "grant": grant, "bundle_sha256": sha}
+        if launch.get("named"):
+            # The operator pinned this host: it admits by the named rule.
+            body["named"] = True
         folders = await asyncio.to_thread(folder_plan, proj)
         if folders:
             body["folders"] = folders

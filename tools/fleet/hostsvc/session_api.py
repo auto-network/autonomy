@@ -570,7 +570,9 @@ class SessionService:
         same_vm = live and existing["grant"]["grant_id"] == grant["grant_id"] \
             and existing.get("phase", "started") in ("preparing", "started")
         if refusal is None and not same_vm:
-            full = self.capacity.check(grant["workspace"])
+            # A launch the operator pinned to this host is admitted when it
+            # physically fits (capacity's named rule, ruling 2026-11-30).
+            full = self.capacity.check(grant["workspace"], named=launch.get("named") is True)
             if full is not None:
                 refusal = (409 if full["refusal"] == "host-at-capacity" else 500), full
         if refusal is not None:
