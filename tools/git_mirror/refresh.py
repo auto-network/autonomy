@@ -6,8 +6,9 @@ workspace gets, never by hand:
 
     python3 /workspace/repo/tools/git_mirror/refresh.py --workspace <workspace>
 
-For each ``git_mirror: {repo}`` mount (autonomy.workspace.mount#4) of the
-workspace:
+For each repository mirror of the organization (a shared folder whose row
+says ``git_mirror: {repo}``, autonomy.org.shared-folder#2) that the
+workspace mounts, so the job can write it:
 
 1. the dashboard fetches the managed clone from GitHub with its own
    credentials (POST /api/worktrees/<this job>/<repo>/fetch-origin, the
@@ -48,7 +49,9 @@ if str(REPO_ROOT) not in sys.path:
 from tools.graph import folder_cmd  # noqa: E402
 
 MOUNT_SET_ID = "autonomy.workspace.mount"
-MOUNT_REVISION = 4
+MOUNT_REVISION = 5
+FOLDER_SET_ID = "autonomy.org.shared-folder"
+FOLDER_REVISION = 2
 WORKSPACE_SET_ID = "autonomy.workspace"
 #: The mirror's settings: each fetch keeps its pack, nothing collects it.
 MIRROR_CONFIG = (("transfer.unpackLimit", "1"), ("gc.auto", "0"))
@@ -62,18 +65,26 @@ def git(*args: str, cwd=None) -> str:
 # ---- what the workspace declares ---------------------------------------------
 
 def mirror_mounts(workspace: str, read_set=None) -> list[tuple[str, str]]:
-    """``(folder id, repo)`` of each git_mirror mount of *workspace*."""
+    """``(folder id, repo)`` of each repository mirror *workspace* mounts: a
+    shared folder its organization says mirrors a repository (the folder
+    row's ``git_mirror``), mounted by one of the workspace's mount rows.
+    *read_set(set_id, revision)* returns a set's members."""
     if read_set is None:
         from tools.graph.client import get_client
-        read_set = lambda: get_client().read_set(MOUNT_SET_ID, org=None,
-                                                 target_revision=MOUNT_REVISION).members
+        read_set = lambda set_id, revision: get_client().read_set(
+            set_id, org=None, target_revision=revision).members
+
+    def payload_of(member):
+        p = member.payload
+        return p if isinstance(p, dict) else p.model_dump()
+
+    mounted = {payload_of(m).get("shared_folder") for m in read_set(MOUNT_SET_ID, MOUNT_REVISION)
+               if str(m.key).split(":", 1)[0] == workspace}
     out = []
-    for member in read_set():
-        payload = member.payload if isinstance(member.payload, dict) else \
-            member.payload.model_dump()
-        mirror = payload.get("git_mirror") or None
-        if str(member.key).split(":", 1)[0] == workspace and mirror and payload.get("shared_folder"):
-            out.append((payload["shared_folder"], mirror["repo"]))
+    for member in sorted(read_set(FOLDER_SET_ID, FOLDER_REVISION), key=lambda m: str(m.key)):
+        mirror = payload_of(member).get("git_mirror") or None
+        if mirror and member.key in mounted:
+            out.append((member.key, mirror["repo"]))
     return out
 
 

@@ -127,8 +127,9 @@ def test_an_organization_session_does_not_see_another_organization(org, monkeypa
 
 
 def test_a_git_mirror_mount_row_reads_and_names_its_workspace(org):
-    """mount#4 (auto-7hn16): a row carrying git_mirror is read at revision 4
-    like any other shared-folder row."""
+    """A stored mount#4 row carrying git_mirror (auto-7hn16) reads at
+    revision 5, without the field (a mirror is the folder's fact), like any
+    other shared-folder row."""
     settings_ops.add_setting("autonomy.workspace.mount", 4, "mirror:new",
                              {**_mount("new-folder", "/workspace/mirror"),
                               "git_mirror": {"repo": "enterprise"}},

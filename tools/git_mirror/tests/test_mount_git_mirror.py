@@ -1,39 +1,49 @@
-"""autonomy.workspace.mount#4 (auto-7hn16; graph://5c028ad6-074 §6.5): an
-optional git_mirror {repo} on a shared_folder row, migrated from #3."""
+"""Which repository a shared folder mirrors is the folder's fact
+(autonomy.org.shared-folder#2 ``git_mirror``; operator, 2026-11-30). A mount
+row says only where a folder appears: autonomy.workspace.mount#5 has no
+``git_mirror``, and a rev-4 row reads as rev 5 without it."""
 
 from __future__ import annotations
 
 import pytest
 
 from tools.graph.schemas import SchemaValidationError, get_schema
+from tools.graph.schemas.mount import (MOUNT_SCHEMA_REVISION_4, MOUNT_SCHEMA_REVISION_5, SET_ID,
+                                       WorkspaceMountV5)
 from tools.graph.schemas.registry import upconvert_payload
-from tools.graph.schemas.mount import (MOUNT_SCHEMA_REVISION_3, MOUNT_SCHEMA_REVISION_4, SET_ID,
-                                       WorkspaceMountV4)
+from tools.graph.schemas.shared_folder import (SHARED_FOLDER_REVISION, SHARED_FOLDER_SET_ID,
+                                               git_mirror_repo)
 
-SHARED = {"container_path": "/shared/enterprise", "kind": "dir", "mode": "ro",
-          "visibility": "organization", "shared_folder": "enterprise-git"}
-
-
-def test_revision_4_is_registered_with_its_own_model():
-    adapter = get_schema(SET_ID, MOUNT_SCHEMA_REVISION_4)
-    assert adapter is not None and adapter.model is WorkspaceMountV4
-    adapter.validate({**SHARED, "git_mirror": {"repo": "enterprise"}})
+SHARED = {"container_path": "/shared/widgets", "kind": "dir", "mode": "ro",
+          "visibility": "organization", "shared_folder": "widgets-git"}
+FOLDER = {"name": "Widgets repository cache"}
 
 
-def test_a_revision_3_row_reads_as_revision_4_unchanged():
-    assert upconvert_payload(SET_ID, MOUNT_SCHEMA_REVISION_3, MOUNT_SCHEMA_REVISION_4,
-                             dict(SHARED)) == SHARED
-    assert WorkspaceMountV4.model_validate(SHARED).git_mirror is None
+def test_a_folder_says_which_repository_it_mirrors():
+    assert SHARED_FOLDER_REVISION == 2
+    schema = get_schema(SHARED_FOLDER_SET_ID, 2)
+    schema.validate({**FOLDER, "git_mirror": {"repo": "widgets"}})
+    schema.validate(FOLDER)                                     # most folders mirror nothing
+    assert git_mirror_repo({**FOLDER, "git_mirror": {"repo": "widgets"}}) == "widgets"
+    assert git_mirror_repo(FOLDER) is None
+    assert upconvert_payload(SHARED_FOLDER_SET_ID, 1, 2, dict(FOLDER)) == FOLDER
 
 
-@pytest.mark.parametrize("payload", [
-    {"container_path": "/opt/x", "kind": "dir", "subpath": "x",
-     "git_mirror": {"repo": "enterprise"}},                      # not a shared folder
-    {**SHARED, "git_mirror": {"repo": "anchore/widgets"}},     # a path, not a name
-    {**SHARED, "git_mirror": {"repo": "enterprise.git"}},
-    {**SHARED, "git_mirror": {"repo": "enterprise", "branch": "main"}},  # unknown field
-    {**SHARED, "git_mirror": {}},
+@pytest.mark.parametrize("mirror", [
+    {"repo": "acme/widgets"},                                # a path, not a name
+    {"repo": "widgets.git"},
+    {"repo": "widgets", "branch": "main"},                   # unknown field
+    {}, {"repo": ""}, "widgets",
 ])
-def test_git_mirror_is_a_repository_name_on_a_shared_folder_row(payload):
+def test_git_mirror_is_a_repository_name(mirror):
     with pytest.raises(SchemaValidationError):
-        get_schema(SET_ID, MOUNT_SCHEMA_REVISION_4).validate(payload)
+        get_schema(SHARED_FOLDER_SET_ID, 2).validate({**FOLDER, "git_mirror": mirror})
+
+
+def test_a_mount_row_no_longer_carries_a_mirror():
+    adapter = get_schema(SET_ID, MOUNT_SCHEMA_REVISION_5)
+    assert adapter is not None and adapter.model is WorkspaceMountV5
+    adapter.validate(SHARED)
+    rev4 = {**SHARED, "git_mirror": {"repo": "widgets"}}
+    assert upconvert_payload(SET_ID, MOUNT_SCHEMA_REVISION_4, MOUNT_SCHEMA_REVISION_5,
+                             dict(rev4)) == SHARED

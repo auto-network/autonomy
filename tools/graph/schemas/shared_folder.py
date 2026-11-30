@@ -7,7 +7,11 @@ session at a time. Two rows describe it, both homed in the organization so
 the existing sync loop replicates them to every member machine like any
 other Setting, and both keyed by folder id:
 
-- ``autonomy.org.shared-folder`` — the folder: its name and description.
+- ``autonomy.org.shared-folder`` — the folder: its name and description,
+  and (rev 2) the repository whose bare base-branch mirror it holds, if any.
+  Which repository a folder mirrors is a fact about the folder, so it is
+  stated here once: every workspace whose repositories include it gets the
+  mirror, with no row of its own (operator, 2026-11-30).
 - ``autonomy.org.shared-folder-head`` — its current generation: number,
   manifest hash, when it was committed, the commit delta's name (the
   SHA-256 of its bytes) and size, and the folder's size.
@@ -27,6 +31,7 @@ from typing import Any
 
 from tools.graph.schemas.registry import (
     SchemaValidationError,
+    register_upconverter,
     SettingSchema,
     field,
     home,
@@ -36,7 +41,7 @@ from tools.graph.schemas.registry import (
 )
 
 SHARED_FOLDER_SET_ID = "autonomy.org.shared-folder"
-SHARED_FOLDER_REVISION = 1
+SHARED_FOLDER_REVISION = 2
 SHARED_FOLDER_HEAD_SET_ID = "autonomy.org.shared-folder-head"
 SHARED_FOLDER_HEAD_REVISION = 1
 
@@ -90,7 +95,7 @@ class SharedFolderV1(SettingSchema):
     """One organization-shared folder. The key is the folder id."""
 
     set_id = SHARED_FOLDER_SET_ID
-    schema_revision = SHARED_FOLDER_REVISION
+    schema_revision = 1
 
     name: str = field(
         required=True,
@@ -110,6 +115,51 @@ class SharedFolderV1(SettingSchema):
             raise SchemaValidationError(
                 f"{cls.__name__}: 'name' must be 1 to 60 characters"
             )
+
+
+def git_mirror_repo(payload: Any) -> str | None:
+    """The repository name a shared-folder row says it mirrors, or None."""
+    mirror = payload.get("git_mirror") if isinstance(payload, dict) else None
+    return mirror.get("repo") if isinstance(mirror, dict) else None
+
+
+@host_readable
+@home("organization")
+@publication_band(max="raw")
+@keyed_per_entity(key_strategy="folder_id")
+class SharedFolderV2(SharedFolderV1):
+    """Rev 1 plus ``git_mirror``: the repository whose bare base-branch
+    mirror (``<repo>.git`` at the folder's top) the folder holds. The key is
+    the folder id."""
+
+    # Declared here, not inherited: registration reads this class's own
+    # attributes.
+    set_id = SHARED_FOLDER_SET_ID
+    schema_revision = SHARED_FOLDER_REVISION
+
+    git_mirror: dict = field(
+        required=False,
+        description="{repo: <managed repository name>}: the repository whose bare "
+                    "base-branch mirror (<repo>.git) this folder holds",
+    )
+
+    @classmethod
+    def validate(cls, payload: Any) -> None:
+        super().validate(payload)
+        if not isinstance(payload, dict) or payload.get("git_mirror") is None:
+            return
+        mirror = payload["git_mirror"]
+        repo = mirror.get("repo") if isinstance(mirror, dict) else None
+        if not isinstance(mirror, dict) or set(mirror) != {"repo"} or not isinstance(repo, str) \
+                or not repo or len(repo) > 200 or "/" in repo or repo in (".", "..") \
+                or repo.endswith(".git") or repo.strip() != repo:
+            raise SchemaValidationError(
+                f"{cls.__name__}: 'git_mirror' must be {{repo: <repository name>}}, "
+                f"a name, not a path: {mirror!r}")
+
+
+# Rev 1 rows mirror nothing: the field is absent.
+register_upconverter(SHARED_FOLDER_SET_ID, 1, 2, lambda payload: dict(payload))
 
 
 @host_readable

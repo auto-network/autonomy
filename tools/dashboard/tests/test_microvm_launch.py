@@ -591,6 +591,34 @@ def test_the_create_carries_the_workspaces_shared_folders(env, monkeypatch):
                                         "working_path": "/workspace/docs-work"}]
 
 
+def test_the_create_attaches_its_repositorys_mirror_with_no_mount_row(env, monkeypatch):
+    """Operator, 2026-11-30: a mirror is the organization's folder's fact
+    (autonomy.org.shared-folder#2 git_mirror), so a workspace whose
+    repositories include the mirrored one gets the folder attached at the
+    mirror path with no mount row of its own; a workspace that mounts the
+    folder itself gets it once, at its own path."""
+    from agents import workspace_settings
+    from tools.dashboard import member_message_client, microvm_launch_repo
+    from tools.graph.schemas.mount import WorkspaceMountV5
+
+    proj = workspace_settings.get_workspace("autonomy-developer")
+    proj.mounts = {}
+    proj.repos = [SimpleNamespace(url="git@github-autonomy:auto-network/autonomy.git")]
+    proj.graph_project = "autonomy"
+    monkeypatch.setattr(member_message_client, "genesis_of",
+                        lambda slug: ORG if slug == "autonomy" else None)
+    monkeypatch.setattr(microvm_launch_repo, "mirror_shares",
+                        lambda org: {"autonomy": ("autonomy-git", "/opt/shared/autonomy-git")})
+    assert microvm_launch.folder_plan(proj) == [
+        {"org": ORG, "folder_id": "autonomy-git", "path": "/opt/shared/autonomy-git",
+         "working_path": "/opt/shared/autonomy-git-work"}]
+    proj.mounts = {"autonomy-developer:git": SimpleNamespace(payload=WorkspaceMountV5(
+        container_path="/srv/git", kind="dir", mode="ro", visibility="organization",
+        shared_folder="autonomy-git"))}
+    assert [(f["folder_id"], f["path"]) for f in microvm_launch.folder_plan(proj)] == [
+        ("autonomy-git", "/srv/git")]
+
+
 def test_a_workspace_without_shared_folders_creates_with_none(env):
     env.replies.append((202, {"session": SESSION, "vm_state": "ALLOCATED"}, {"ok": True}))
     assert _launch()[0] == 202

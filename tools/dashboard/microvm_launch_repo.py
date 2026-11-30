@@ -78,18 +78,56 @@ def bundle_repo(clone: Path, tar: tarfile.TarFile, arcname: str) -> dict:
     return entry
 
 
-def mirror_shares(project: str, org: str | None) -> dict[str, tuple[str, str]]:
-    """``{repo name: (folder id, container path)}`` of workspace *project*'s
-    git_mirror mounts (autonomy.workspace.mount#4, auto-7hn16)."""
-    from agents.workspace_settings import load_mounts
+#: Where a repository mirror appears in a session that uses its repository
+#: (read-only): the organization's folder, at the same path in every
+#: workspace.
+MIRROR_ROOT = "/opt/shared"
+
+
+def mirror_path(folder_id: str) -> str:
+    return f"{MIRROR_ROOT}/{folder_id}"
+
+
+def mirror_shares(org: str | None) -> dict[str, tuple[str, str]]:
+    """``{repo name: (folder id, container path)}`` of organization *org*'s
+    repository mirrors: its shared folders that say which repository they
+    mirror (autonomy.org.shared-folder#2 ``git_mirror``). A mirror is the
+    folder's fact, so every workspace of *org* whose repositories include
+    the repository gets it, with no row of its own (operator, 2026-11-30)."""
+    from tools.graph import ops
+    from tools.graph.schemas.shared_folder import (
+        SHARED_FOLDER_REVISION, SHARED_FOLDER_SET_ID, git_mirror_repo,
+    )
 
     out = {}
-    for member in load_mounts(project, org=org).values():
-        payload = member.payload
-        mirror = getattr(payload, "git_mirror", None)
-        if mirror is not None and payload.shared_folder:
-            out[mirror.repo] = (payload.shared_folder, payload.container_path)
+    members = ops.read_set(SHARED_FOLDER_SET_ID, org=org, peers=[],
+                           target_revision=SHARED_FOLDER_REVISION)
+    for member in sorted(getattr(members, "members", []) or [], key=lambda m: m.key):
+        repo = git_mirror_repo(getattr(member, "payload", None))
+        if repo and repo not in out:
+            out[repo] = (member.key, mirror_path(member.key))
     return out
+
+
+def workspace_mirrors(workspace) -> dict[str, tuple[str, str]]:
+    """The mirrors of *workspace*'s repositories: ``{repo name: (folder id,
+    container path)}``, from its organization's mirror folders; the path is
+    the workspace's own mount of the folder when it has one, else the
+    mirror path."""
+    from agents.workspace_manager import _worktree_basename
+
+    names = {_worktree_basename(r.url).removesuffix(".git")
+             for r in getattr(workspace, "repos", None) or ()}
+    if not names:
+        return {}
+    shares = mirror_shares(getattr(workspace, "graph_project", None))
+    # A workspace that mounts the folder itself (the refresh job's, which
+    # writes it) sees it at its own path.
+    own = {m.payload.shared_folder: m.payload.container_path
+           for m in (getattr(workspace, "mounts", None) or {}).values()
+           if getattr(m.payload, "shared_folder", None)}
+    return {name: (shares[name][0], own.get(shares[name][0], shares[name][1]))
+            for name in sorted(names) if name in shares}
 
 
 def mirror_entry(folder_id: str, container_path: str, repo: str,
@@ -117,8 +155,8 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
     invalidation hooks, workspace_manager.session_commit_setup), which the
     guest applies (auto-5xjcf).
 
-    A repository whose workspace declares a git_mirror share for it (mount#4)
-    ships no bundle when the host holds any version of the share
+    A repository its organization mirrors (a shared folder with
+    ``git_mirror``, autonomy.org.shared-folder#2) ships no bundle when the host holds any version of the share
     (*host_folders*, its status): its entry is ``{mirror, ...}``, the guest
     clones from the share mounted at its container path and checks out its
     HEAD, and its managed clone is not refreshed from its origin (auto-ge2s4,
@@ -132,7 +170,7 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
 
     workspace = get_workspace(project, org=org)
     org_slug = getattr(workspace, "graph_project", None)
-    shares = mirror_shares(project, org) if host_folders else {}
+    shares = workspace_mirrors(workspace) if host_folders else {}
     repos = []
     for repo in workspace.repos:
         name = _worktree_basename(repo.url)

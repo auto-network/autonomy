@@ -841,3 +841,44 @@ _register_upconverter(
     SET_ID, MOUNT_SCHEMA_REVISION_3, MOUNT_SCHEMA_REVISION_4,
     lambda payload: dict(payload),
 )
+
+
+# ── Revision 5: a mirror is the folder's fact, not the mount's ───────────────
+#
+# Which repository a shared folder mirrors is stated once, on the folder
+# (autonomy.org.shared-folder#2 ``git_mirror``), and every workspace whose
+# repositories include it gets the mirror with no row of its own (operator,
+# 2026-11-30: only the one workspace someone had configured got the mirror;
+# every other launch uploaded the whole repository). Rev 5 is rev 3's
+# fields; the 4->5 upconverter drops ``git_mirror``.
+
+MOUNT_SCHEMA_REVISION_5 = 5
+
+
+class WorkspaceMountV5(WorkspaceMountV3):
+    """Rev 3's fields: a mount declares where a folder appears, nothing about
+    what the folder holds."""
+
+
+@keyed_per_entity(
+    key_strategy="workspace_id:mount_name",
+    key_references={"workspace_id": "autonomy.workspace"},
+)
+@publication_band(min="raw", max="raw")
+@home("organization")
+@readiness_gated_by("required")
+class _WorkspaceMountV5SchemaAdapter(_WorkspaceMountV3SchemaAdapter):
+    """Registers ``autonomy.workspace.mount#5``."""
+
+    # Declared here, not inherited: registration reads this class's own
+    # attributes.
+    set_id = SET_ID
+    schema_revision = MOUNT_SCHEMA_REVISION_5
+    model = WorkspaceMountV5
+    _field_metadata: dict[str, dict] = dict(_WorkspaceMountV3SchemaAdapter._field_metadata)
+
+
+_register_upconverter(
+    SET_ID, MOUNT_SCHEMA_REVISION_4, MOUNT_SCHEMA_REVISION_5,
+    lambda payload: {k: v for k, v in payload.items() if k != "git_mirror"},
+)

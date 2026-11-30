@@ -211,7 +211,7 @@ def mirror(tmp_path, monkeypatch, clone):
     _git(bare, "symbolic-ref", "HEAD", "refs/heads/master")
     fdir.write_state(folder_state.LocalState(4, MANIFEST, 0))
     monkeypatch.setattr(microvm_launch_repo, "mirror_shares",
-                        lambda project, org: {"autonomy": (FID, "/shared/autonomy-mirror")})
+                        lambda org: {"autonomy": (FID, "/shared/autonomy-mirror")})
     return bare
 
 
@@ -287,21 +287,33 @@ def test_a_mirror_backed_launch_does_not_fetch_the_origin(workspace, clone, mirr
     assert workspace.fetched == [("git@github-autonomy:auto-network/autonomy.git", "autonomy")]
 
 
-def test_the_mirror_shares_are_the_workspaces_git_mirror_mounts(monkeypatch):
-    from agents import workspace_settings
-    from tools.graph.schemas.mount import WorkspaceMountV4
+def test_the_mirrors_are_the_organizations_mirror_folders(monkeypatch):
+    """Operator, 2026-11-30: which repository a folder mirrors is the
+    folder's fact (autonomy.org.shared-folder#2 git_mirror), so every
+    workspace whose repositories include it gets the mirror, with no mount
+    row of its own, at the mirror path; a workspace that mounts the folder
+    itself sees it at its own path."""
+    from tools.graph import ops
 
-    rows = {
-        "ws:mirror": SimpleNamespace(payload=WorkspaceMountV4(
-            container_path="/shared/m", kind="dir", mode="ro", visibility="organization",
-            shared_folder=FID, git_mirror={"repo": "autonomy"})),
-        "ws:plain": SimpleNamespace(payload=WorkspaceMountV4(
-            container_path="/shared/p", kind="dir", mode="ro", visibility="organization",
-            shared_folder="plain-folder")),
-    }
-    monkeypatch.setattr(workspace_settings, "load_mounts", lambda project, org=None: rows)
-    assert microvm_launch_repo.mirror_shares("ws", "autonomy") == {
-        "autonomy": (FID, "/shared/m")}
+    folders = SimpleNamespace(members=[
+        SimpleNamespace(key=FID, payload={"name": "cache", "git_mirror": {"repo": "autonomy"}}),
+        SimpleNamespace(key="plain-folder", payload={"name": "plain"}),
+        SimpleNamespace(key="w-git", payload={"name": "w", "git_mirror": {"repo": "widgets"}}),
+    ])
+    asked = []
+    monkeypatch.setattr(ops, "read_set", lambda set_id, **kw: asked.append((set_id, kw)) or folders)
+    assert microvm_launch_repo.mirror_shares("autonomy") == {
+        "autonomy": (FID, f"/opt/shared/{FID}"), "widgets": ("w-git", "/opt/shared/w-git")}
+    assert asked[0][0] == "autonomy.org.shared-folder" and asked[0][1]["org"] == "autonomy"
+
+    repo = SimpleNamespace(url="git@github-autonomy:auto-network/autonomy.git")
+    ws = SimpleNamespace(repos=[repo], graph_project="autonomy", mounts={})
+    assert microvm_launch_repo.workspace_mirrors(ws) == {"autonomy": (FID, f"/opt/shared/{FID}")}
+    own = SimpleNamespace(payload=SimpleNamespace(shared_folder=FID, container_path="/shared/m"))
+    ws.mounts = {"ws:mirror": own}
+    assert microvm_launch_repo.workspace_mirrors(ws) == {"autonomy": (FID, "/shared/m")}
+    assert microvm_launch_repo.workspace_mirrors(
+        SimpleNamespace(repos=[], graph_project="autonomy", mounts={})) == {}
 
 
 def test_a_github_repository_carries_its_url_as_the_guests_origin(workspace, clone, mirror,

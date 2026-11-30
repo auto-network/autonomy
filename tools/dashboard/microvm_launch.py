@@ -222,13 +222,20 @@ def folder_plan(proj) -> list[dict]:
     each folder's current image (or an empty placeholder) as a read-only
     drive and mounts it at *path* before the bundle is applied; the
     working path is where a lease holder's writable copy appears, as in a
-    container (shared_folders.paths.working_container_path). Empty when the
-    workspace declares none."""
+    container (shared_folders.paths.working_container_path). The mirror of
+    each of the workspace's repositories its organization keeps (a shared
+    folder with ``git_mirror``) is attached too, read-only at its mirror path,
+    with no mount row of the workspace's (operator, 2026-11-30). Empty when
+    there are none."""
     from tools.dashboard import member_message_client
+    from tools.dashboard.microvm_launch_repo import workspace_mirrors
     from tools.network.shared_folders.paths import working_container_path
 
     mounts = sorted((m.payload.container_path, m.payload.shared_folder)
                     for m in proj.mounts.values() if m.payload.shared_folder)
+    mounted = {folder for _path, folder in mounts}
+    mounts = sorted(mounts + [(path, folder) for folder, path in workspace_mirrors(proj).values()
+                              if folder not in mounted])
     if not mounts:
         return []
     genesis = member_message_client.genesis_of(proj.graph_project)
