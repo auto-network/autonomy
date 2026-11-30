@@ -19658,6 +19658,23 @@ async def _tokens_rollup_poller() -> None:
         await asyncio.sleep(_TOKEN_LEDGER_SWEEP_INTERVAL)
 
 
+async def _host_usage_history_poller() -> None:
+    """Sample each organization host's usage and settle closed hours and days
+    into Settings (auto-c6byu; host_usage_history). Every dashboard samples
+    the hosts of the organizations it serves; its machine id is in each key,
+    so no two writers meet."""
+    from tools.dashboard import host_usage_history
+    history = host_usage_history.History()
+    while True:
+        try:
+            await history.sample()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("host usage history tick failed")
+        await asyncio.sleep(host_usage_history.SAMPLE_S)
+
+
 async def _harness_usage_poller() -> None:
     while True:
         try:
@@ -25917,6 +25934,7 @@ async def _software_update_poller() -> None:
 
     await software_update.run_poller(_publish)
 _tokens_rollup_poller_task: asyncio.Task | None = None
+_host_usage_history_task: asyncio.Task | None = None
 _serving_bootstrap_task: asyncio.Task | None = None
 _event_proxy_task: asyncio.Task | None = None
 _codex_credentials_refresh_task: asyncio.Task | None = None
@@ -26156,7 +26174,7 @@ _fleet_pause_watch_task: asyncio.Task | None = None
 
 async def _on_startup():
     global _dispatch_watcher_task, _mock_event_watcher_task, _harness_usage_poller_task
-    global _tokens_rollup_poller_task
+    global _tokens_rollup_poller_task, _host_usage_history_task
     global _codex_credentials_refresh_task
     global _event_loop_watchdog_task
     global _serving_bootstrap_task
@@ -26773,6 +26791,7 @@ async def _on_startup():
     if _should_run_harness_usage_poller():
         _harness_usage_poller_task = asyncio.create_task(_harness_usage_poller())
         _tokens_rollup_poller_task = asyncio.create_task(_tokens_rollup_poller())
+        _host_usage_history_task = asyncio.create_task(_host_usage_history_poller())
     if os.environ.get("DASHBOARD_MOCK_EVENTS"):
         from tools.dashboard.dao.mock import mock_event_watcher
         _mock_event_watcher_task = asyncio.create_task(mock_event_watcher())
@@ -26905,7 +26924,7 @@ async def _on_startup():
 async def _on_shutdown():
     global _dispatch_watcher_task, _mock_event_watcher_task
     global _harness_usage_poller_task
-    global _tokens_rollup_poller_task
+    global _tokens_rollup_poller_task, _host_usage_history_task
     global _codex_credentials_refresh_task
     global _settings_mediator_started, _serving_bootstrap_task
     global _event_proxy_task
@@ -27051,6 +27070,7 @@ async def _on_shutdown():
             _harness_usage_poller_task,
             _software_update_poller_task,
             _tokens_rollup_poller_task,
+            _host_usage_history_task,
             _codex_credentials_refresh_task,
             _event_loop_watchdog_task,
             _vault_release_sweeper_task,
@@ -27069,6 +27089,7 @@ async def _on_shutdown():
     _mock_event_watcher_task = None
     _harness_usage_poller_task = None
     _tokens_rollup_poller_task = None
+    _host_usage_history_task = None
     _codex_credentials_refresh_task = None
     _vault_release_sweeper_task = None
     _fleet_pause_watch_task = None

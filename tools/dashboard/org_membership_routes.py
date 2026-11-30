@@ -489,6 +489,32 @@ async def host_reclaim(request: Request) -> JSONResponse:
                                               archive=body.get("archive", True) is not False),
                         status_code=202)
 
+
+async def host_history(request: Request) -> JSONResponse:
+    """GET /api/orgs/{slug}/hosts/{machine_pub}/history?range=24h|14d: the
+    host's settled usage, hourly for 24h, daily for 14d (auto-c6byu;
+    host_usage_history)."""
+    refusal = api_auth.require_global_api_authority(request)
+    if refusal is not None:
+        return refusal
+    from datetime import datetime, timedelta, timezone
+
+    from tools.dashboard import host_usage_history
+
+    slug = request.path_params.get("slug") or ""
+    machine_pub = request.path_params.get("machine_pub") or ""
+    span = request.query_params.get("range") or "24h"
+    now = datetime.now(timezone.utc)
+    if span == "24h":
+        kind, since = "h", (now - timedelta(hours=24)).strftime("%Y-%m-%dT%H")
+    elif span == "14d":
+        kind, since = "d", (now - timedelta(days=14)).strftime("%Y-%m-%d")
+    else:
+        return JSONResponse({"error": "range is 24h or 14d"}, status_code=400)
+    rows = await asyncio.to_thread(host_usage_history.read, slug, machine_pub, kind=kind,
+                                   since=since)
+    return JSONResponse({"range": span, "kind": kind, "buckets": rows})
+
 def _current_identity_payload(slug: str) -> dict:
     """The org's current resolved ``autonomy.org`` payload, or ``{}``.
 
@@ -794,6 +820,7 @@ ROUTES = [
     Route("/api/orgs/{slug}/membership", get_membership, methods=["GET"]),
     Route("/api/orgs/{slug}/hosts", get_hosts, methods=["GET"]),
     Route("/api/orgs/{slug}/hosts/{machine_pub}/usage", get_host_usage, methods=["GET"]),
+    Route("/api/orgs/{slug}/hosts/{machine_pub}/history", host_history, methods=["GET"]),
     Route("/api/orgs/{slug}/hosts/{machine_pub}/reclaim", host_reclaim, methods=["GET", "POST"]),
     Route("/api/orgs/{slug}/hosts/{machine_pub}/reclaim/{job}", host_reclaim, methods=["GET"]),
     Route(

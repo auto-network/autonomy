@@ -1776,3 +1776,26 @@ def test_the_reclaim_preview_lists_the_callers_stopped_disks_and_shared_items_fo
     status, body = _call(app, "POST", "/api/machine/reclaim", json_body={"tier": "aggressive"})
     assert (status, body["refusal"]) == (403, session_api.NOT_HOST_OWNER) and len(ran) == 1
     assert _call(app, "GET", "/api/machine/reclaim")[1]["owner"] is False
+
+
+def test_the_usage_report_carries_the_collector_runs_the_organization_may_see(tmp_path):
+    """auto-c6byu: the host's own runs and the caller's organization's
+    reclaims, as totals per rule; another organization's reclaim is not
+    shown."""
+    from types import SimpleNamespace
+
+    service = session_api.SessionService(FakeLife(), host_machine_pub=HOST, state_dir=str(tmp_path),
+                                         capacity=capacity_for(tmp_path))
+    service._usage = SimpleNamespace(report=lambda org: {"sessions": []})
+    runs = [{"at": 1.0, "trigger": "schedule", "tiers": ["safe"], "org": None,
+             "freed": {"expired_builders": 9}, "items": [{"target": "x"}]},
+            {"at": 2.0, "trigger": "reclaim", "tiers": ["safe", "standard"], "org": ORG,
+             "freed": {"unused_node_images": 7}},
+            {"at": 3.0, "trigger": "reclaim", "tiers": ["safe", "standard"], "org": "other",
+             "freed": {"unused_workspace_images": 5}}]
+    service.collectors = SimpleNamespace(status=lambda: {"runs": runs})
+    assert service.usage(ORG)["collections"] == [
+        {"at": 1.0, "finished_at": None, "trigger": "schedule", "tiers": ["safe"],
+         "freed": {"expired_builders": 9}},
+        {"at": 2.0, "finished_at": None, "trigger": "reclaim", "tiers": ["safe", "standard"],
+         "freed": {"unused_node_images": 7}}]

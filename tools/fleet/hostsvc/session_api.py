@@ -311,7 +311,15 @@ class SessionService:
 
         if self._usage is None:
             self._usage = host_usage.Usage(self.life, self.records, self.capacity.measures)
-        return self._usage.report(org)
+        report = self._usage.report(org)
+        # The collector runs this organization may see (the history's, auto-c6byu):
+        # the host's own and its own reclaims, as totals per rule (no item names).
+        runs = self.collectors.status()["runs"] if self.collectors is not None else []
+        report["collections"] = [
+            {"at": r.get("at"), "finished_at": r.get("finished_at"), "trigger": r.get("trigger"),
+             "tiers": r.get("tiers"), "freed": r.get("freed") or {}}
+            for r in runs if r.get("org") in (None, org)]
+        return report
 
     def running_vms(self) -> list[dict]:
         """``{session, vmid, workspace}`` of each VM the skeleton reports up."""
