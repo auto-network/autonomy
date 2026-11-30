@@ -40,6 +40,9 @@ logger = logging.getLogger(__name__)
 TIERS = ("safe", "standard", "aggressive")
 STATE_DIR = "/var/lib/autonomy-hostsvc"
 STATE = "collect.json"
+#: One run at a time on a host: the service's, a refresh's and an update's
+#: runs are separate processes, and each rewrites collect.json.
+RUN_LOCK = "collect.lock"
 RUNS_KEPT = 50
 GOLDEN_LOCK = "/opt/firecracker/golden.lock"
 GOLDEN_STATE = "golden.json"
@@ -158,6 +161,12 @@ class Collectors:
     def run(self, tiers=("safe",), *, trigger: str = "schedule") -> dict:
         """Collect *tiers*; the run's record, also appended to collect.json:
         ``{at, trigger, tiers, freed: {rule: bytes}, items, skipped, errors}``."""
+        os.makedirs(self.state_dir, exist_ok=True)
+        with open(os.path.join(self.state_dir, RUN_LOCK), "a") as run_lock:
+            fcntl.flock(run_lock, fcntl.LOCK_EX)
+            return self._run(tiers, trigger)
+
+    def _run(self, tiers, trigger: str) -> dict:
         record = {"at": self.clock(), "trigger": trigger, "tiers": list(tiers), "freed": {},
                   "items": [], "skipped": [], "errors": []}
         with self._golden_lock() as golden_held:
@@ -356,7 +365,10 @@ class Collectors:
                 raise RuntimeError((r.stderr or "").strip() or f"rm rc={r.returncode}")
             return item["bytes"] or 0
         if action[0] == "unlink":
-            os.unlink(action[1])
+            try:
+                os.unlink(action[1])
+            except FileNotFoundError:
+                return None                  # gone since the plan: nothing freed here
             return item["bytes"] or 0
         if action[0] == "reap":
             if self.reap is None:
@@ -429,7 +441,7 @@ class Collectors:
         state = self._read()
         state["runs"] = (state.get("runs", []) + [record])[-RUNS_KEPT:]
         path = os.path.join(self.state_dir, STATE)
-        tmp = f"{path}.tmp"
+        tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w") as f:
             json.dump(state, f)
         os.replace(tmp, path)

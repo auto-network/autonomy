@@ -253,3 +253,33 @@ def test_aggressive_keeps_the_builders_base_images_and_images_a_container_uses(h
     plan = collectors.plan(("aggressive",))
     assert [(i["target"], i["bytes"]) for i in plan] == [
         ("docker image ccc", 1_100_000_000), ("docker image ddd", 2_500_000_000)]
+
+
+def test_runs_take_turns_and_keep_every_record(host):
+    """SJC-4, 2026-11-30: the service's start run and a refresh's run
+    overlapped, one record was lost and the other met files the first had
+    removed. Runs now hold collect.lock in turn."""
+    import threading
+
+    collectors, _life, tmp, _now = host
+    with open(tmp / "state" / collect.RUN_LOCK, "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        t = threading.Thread(target=collectors.run, kwargs={"trigger": "golden-refresh"})
+        t.start()
+        t.join(0.3)
+        assert t.is_alive()                     # waits for the run holding the lock
+    t.join(5)
+    collectors.run(trigger="start")
+    runs = json.loads((tmp / "state" / "collect.json").read_text())["runs"]
+    assert [r["trigger"] for r in runs] == ["golden-refresh", "start"]
+    assert all(r["errors"] == [] for r in runs)
+
+
+def test_a_file_gone_since_the_plan_is_not_an_error(host, monkeypatch):
+    collectors, _life, tmp, now = host
+    op = tmp / "state" / "sessions" / "ops" / "old.json"
+    op.write_text(json.dumps({"at": now[0] - 25 * 3600}))
+    plan = collectors.plan
+    monkeypatch.setattr(collectors, "plan", lambda tiers: [op.unlink(), plan(tiers)][1])
+    record = collectors.run()
+    assert record["errors"] == [] and "dead_records" not in record["freed"]
