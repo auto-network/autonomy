@@ -169,6 +169,18 @@ verbatim refusal text and the `functional_check.sh` pipeline path.
 
 56. Every new or changed route states who may call it, and is compared with its nearest sibling that writes the same store or kind of secret. A route storing the founder's sealed org recovery key passed a Codex gate that had "audited the Settings notes", and the coordinator's review found it took an org-bound session bearer and upserted the operator's personal store keyed by public genesis fields: any member could destroy the only recovery factor (2026-11-22 00:26). The sibling that stores the sealed org root began with require_global_api_authority. The validator's report names the authority check of each route touched and its sibling's; less authority than the sibling for the same kind of write is a FAIL; a write of a sealed key refuses to replace an existing row unless byte-identical.
 
+57. Build the fast loop first. Every fix needs a deploy, and in Session microVMs M2 one agent change cost over an hour of image rebuilds until the loop was cut to 31 s on the second day (2026-11-29). The first deliverable of any runtime work is a one-command deploy plus a real acceptance run, measured, under five minutes; until it exists, each defect costs a full rebuild.
+
+58. Keep the task's goal and acceptance criteria written down (a task file in /workspace/output) and check every action against them. In M2 the coordinator drifted from "optimize the image rebuild" into queue management and side requests, and accepted the waste it was there to remove (2026-11-29 21:40). A new request gets a short answer and a return to the task, or a question to the operator about which comes first; never a silent switch.
+
+59. Never act on another workstream's builds, sessions, folders or leases without its owner's go-ahead (reading is fine), and never publish a change that restarts a service while you have been told work is running on it. In M2 the coordinator stopped another lane's image build against its owner's written word (21:42), stopped a refresh mid-bake and broke the next builder build (21:59), and restarted a host service that orphaned a retriggered build it had been told about (01:14). Before any publish that restarts a host service, `hostsvc list` for golden-build VMs and hold if any run.
+
+60. Say how long a step will take before running it, from a measured basis, and when it runs over, say why. The operator should never have to ask what the swarm is waiting on.
+
+61. Every identifier in a message comes from its source at the moment of writing: commit ids from `git rev-parse`, session names from `graph sessions --status`, times from the log line. A typed placeholder commit id reached the coordinator twice in one evening (2026-11-29 22:14, 21:50).
+
+62. Before calling a fake-backed suite green, name the real-system fact each fake stands in for and check it once on the real host. In M2 tests passed against a fake host that answered git (the host service has none), against ZFS that never invalidated a resized volume (it emptied a commit's files), and against fixtures missing a field every real launch records; each was found only by the first real run.
+
 ## Proof this works
 
 First live run, both beads cross-model validated (Opus built → Codex validated):

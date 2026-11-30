@@ -104,6 +104,15 @@ bd ready -n 0 | grep <epic-id>    # the no-dependency foundation beads must appe
 
 Rules that make the wiring correct: every child names its blockers with `bd dep` (an edge, never a sentence); the foundation beads (no blockers) are the entry points and must show ready; the capstone (end-to-end validation) depends transitively on all the rest; and `bd dep <blocker> --blocks <blocked>` puts the blocker first — reversing it inverts the build order silently.
 
+## Four questions the decision note answers before the design is accepted
+
+Learned from Session microVMs M2 (2026-11-30), where every one of these missing cost hours:
+
+1. **Numbers:** deploy, launch, build and recovery each get a response measure; score the artifact pipeline against them.
+2. **Restarts:** list every piece of state each process holds, where it lives, and how it survives that process restarting or updating mid-operation.
+3. **Fakes:** for every layer a test fakes, name the real-system check that proves the fake true (tools present, versions, defaults).
+4. **Loop first:** the first deliverable is a one-command deploy plus a real acceptance run, under five minutes; nothing is "done" until it passes there.
+
 ## Enforcement — so the rule isn't a slogan
 
 - **Structural:** the note's drivers physically precede its options. A reviewer rejects any option-vs-option comparison that doesn't reference a written driver.
