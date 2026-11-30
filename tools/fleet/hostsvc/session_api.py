@@ -312,6 +312,8 @@ class SessionService:
         if self._usage is None:
             self._usage = host_usage.Usage(self.life, self.records, self.capacity.measures)
         report = self._usage.report(org)
+        running = (self.software.status().get("running") if self.software is not None else None) or ""
+        report["version"] = running.rsplit(":", 1)[-1] or None     # autonomy-hostsvc:<commit>
         # The collector runs this organization may see (the history's, auto-c6byu):
         # the host's own and its own reclaims, as totals per rule (no item names).
         runs = self.collectors.status()["runs"] if self.collectors is not None else []

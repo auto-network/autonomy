@@ -63,15 +63,16 @@ class HostUsageV1(SettingSchema):
     memory: dict = field(default_factory=dict, description=(
         "Hour: average bytes by consumer {sessions, other_orgs, arc, host}, and total."))
     members: dict = field(default_factory=dict, description=(
-        "Hour: {persona_pub: {vcpu_hours, mem_gib_hours, sessions}} of this organization's "
+        "Hour: {persona_pub: {vm_hours, vcpu_hours, mem_gib_hours, sessions}} of this organization's "
         "running sessions; day: {persona_pub: {held_bytes}} of its sessions' disks."))
     workspaces: dict = field(default_factory=dict, description=(
-        "Hour: {workspace: {vcpu_hours, mem_gib_hours}} of this organization's sessions."))
+        "Hour: {workspace: {vm_hours, vcpu_hours, mem_gib_hours}} of this organization's sessions."))
     other_orgs: dict = field(default_factory=dict, description=(
-        "Every other organization's sessions as one aggregate: hour {vcpu_hours, "
+        "Every other organization's sessions as one aggregate: hour {vm_hours, vcpu_hours, "
         "mem_gib_hours}; day {held_bytes}."))
     disk: dict = field(default_factory=dict, description=(
-        "Day: bytes by kind (usage.py's kinds) at the bucket's last sample, and the pool."))
+        "Hour: {pool_alloc}, the pool's average allocation; day: bytes by kind (usage.py's "
+        "kinds) at the bucket's last sample, and the pool."))
     collections: list = field(default_factory=list, description=(
         "Day: the collector runs this organization may see that ended in the bucket: "
         "{at, trigger, tiers, freed: {rule: bytes}}."))

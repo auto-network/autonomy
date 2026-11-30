@@ -53,11 +53,15 @@ def test_an_hour_settles_once_when_it_closes_with_averages_and_vcpu_hours():
     assert row["samples"] == 3 and row["cpu"]["sessions"] == 4.0
     assert row["memory"]["sessions"] == 4 * GIB and row["memory"]["total"] == 128 * GIB
     # 16 vCPU for two 5-minute intervals: 2 * 16 * 5/60
-    assert row["members"] == {P1: {"vcpu_hours": round(2 * 16 * 5 / 60, 3),
+    assert row["members"] == {P1: {"vm_hours": round(2 * 5 / 60, 3),
+                                   "vcpu_hours": round(2 * 16 * 5 / 60, 3),
                                    "mem_gib_hours": round(2 * 4 * 5 / 60, 3), "sessions": 1}}
-    assert row["workspaces"] == {"widgets": {"vcpu_hours": round(2 * 16 * 5 / 60, 3),
+    assert row["workspaces"] == {"widgets": {"vm_hours": round(2 * 5 / 60, 3),
+                                             "vcpu_hours": round(2 * 16 * 5 / 60, 3),
                                              "mem_gib_hours": round(2 * 4 * 5 / 60, 3)}}
     assert row["other_orgs"]["vcpu_hours"] == round(2 * 32 * 5 / 60, 3)
+    assert row["other_orgs"]["vm_hours"] == round(2 * 1 * 5 / 60, 3)
+    assert row["disk"] == {"pool_alloc": 90 * GIB}
     host_usage.HostUsageV1.validate(row)
 
 

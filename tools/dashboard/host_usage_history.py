@@ -69,8 +69,9 @@ class Bucket:
         self.last_at = at
         if self.hour is None:
             self.hour = {"bucket": hour_of(at), "samples": 0, "cpu": dict.fromkeys(_CPU, 0.0),
-                         "memory": dict.fromkeys(_MEM, 0), "total": 0, "members": {},
-                         "workspaces": {}, "other": {"vcpu_hours": 0.0, "mem_gib_hours": 0.0}}
+                         "memory": dict.fromkeys(_MEM, 0), "total": 0, "pool_alloc": 0,
+                         "members": {}, "workspaces": {},
+                         "other": {"vcpu_hours": 0.0, "mem_gib_hours": 0.0, "vm_hours": 0.0}}
         if self.day is None:
             self.day = {"bucket": day_of(at), "samples": 0}
         h = self.hour
@@ -82,22 +83,26 @@ class Bucket:
         for k in _MEM:
             h["memory"][k] += int((mem.get("consumers") or {}).get(k) or 0)
         h["total"] = int(mem.get("total_bytes") or 0)
+        h["pool_alloc"] += int(((report.get("disk") or {}).get("pool") or {}).get("alloc") or 0)
         hours = dt / 3600.0
         for s in report.get("sessions") or []:
             if s.get("state") != "running" or not s.get("persona_pub"):
                 continue
             vcpu_h = (s.get("vcpu") or 0) * hours
             mem_h = (s.get("mem_bytes") or 0) / GIB * hours
-            m = h["members"].setdefault(s["persona_pub"], {"vcpu_hours": 0.0, "mem_gib_hours": 0.0,
-                                                           "sessions": set()})
+            m = h["members"].setdefault(s["persona_pub"], {"vm_hours": 0.0, "vcpu_hours": 0.0,
+                                                           "mem_gib_hours": 0.0, "sessions": set()})
+            m["vm_hours"] += hours
             m["vcpu_hours"] += vcpu_h
             m["mem_gib_hours"] += mem_h
             m["sessions"].add(s["session"])
-            w = h["workspaces"].setdefault(s.get("workspace") or "", {"vcpu_hours": 0.0,
+            w = h["workspaces"].setdefault(s.get("workspace") or "", {"vm_hours": 0.0, "vcpu_hours": 0.0,
                                                                        "mem_gib_hours": 0.0})
+            w["vm_hours"] += hours
             w["vcpu_hours"] += vcpu_h
             w["mem_gib_hours"] += mem_h
         other = report.get("other_orgs") or {}
+        h["other"]["vm_hours"] += (other.get("running") or 0) * hours
         h["other"]["vcpu_hours"] += (other.get("vcpu") or 0) * hours
         h["other"]["mem_gib_hours"] += (other.get("mem_bytes") or 0) / GIB * hours
         d = self.day
@@ -111,7 +116,9 @@ class Bucket:
         return {"settled_at": _iso(at), "samples": n,
                 "cpu": {k: round(v / n, 2) for k, v in h["cpu"].items()},
                 "memory": {**{k: v // n for k, v in h["memory"].items()}, "total": h["total"]},
-                "members": {p: {"vcpu_hours": round(m["vcpu_hours"], 3),
+                "disk": {"pool_alloc": h["pool_alloc"] // n},
+                "members": {p: {"vm_hours": round(m["vm_hours"], 3),
+                                "vcpu_hours": round(m["vcpu_hours"], 3),
                                 "mem_gib_hours": round(m["mem_gib_hours"], 3),
                                 "sessions": len(m["sessions"])} for p, m in h["members"].items()},
                 "workspaces": {w: {k: round(v, 3) for k, v in x.items()}
