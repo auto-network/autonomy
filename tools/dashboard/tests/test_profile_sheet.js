@@ -1,0 +1,160 @@
+// The profile sheet's model (static/js/profile-sheet.js, auto-334wu): the
+// real-API replacement for design dce5f427 rev 30's fixture. Exercised without
+// a DOM: the tiles from unlock-state, failures and their catalog lines, the
+// organization rows from the shipped screens, Leave (Forget) and its refusal,
+// and the editor writing an organization's member profile.
+const { describe, it, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+
+const STATIC = path.join(__dirname, '..', 'static');
+const CATALOG = JSON.parse(fs.readFileSync(path.join(STATIC, 'operator-messages.json'), 'utf8')).messages;
+
+function freshWindow(routes) {
+  const calls = [];
+  const win = {
+    calls,
+    location: { assign() {}, pathname: '/', search: '', hash: '' },
+    addEventListener() {},
+    dispatchEvent() {},
+    sessionStorage: { getItem: () => null },
+    fetch: async (url, options = {}) => {
+      const method = (options.method || 'GET').toUpperCase();
+      calls.push([method, String(url), options.body ? JSON.parse(options.body) : null]);
+      const key = method + ' ' + String(url).split('?')[0];
+      const hit = routes[key];
+      const [status, body] = typeof hit === 'function' ? hit(url, options) : (hit || [404, { error: 'not found' }]);
+      return { ok: status < 300, status, json: async () => body };
+    },
+  };
+  global.window = win;
+  global.fetch = win.fetch;   // the editor calls bare fetch(), which is window.fetch in a page
+  for (const file of ['js/operator-messages.js', 'js/pages/personal-profile.js', 'js/profile-sheet.js']) {
+    delete require.cache[require.resolve(path.join(STATIC, file))];
+  }
+  // operator-messages.js exports through module.exports in node; the sheet
+  // reads window.AutonomyOperatorMessages.
+  win.AutonomyOperatorMessages = require(path.join(STATIC, 'js/operator-messages.js'));
+  win.AutonomyOperatorMessages._set(CATALOG);
+  require(path.join(STATIC, 'js/pages/personal-profile.js'));
+  require(path.join(STATIC, 'js/profile-sheet.js'));
+  win.AutonomyIdentityIndicator = {
+    FLAGS: [{ id: 'cert', key: 'certificates', title: 'Certificate', body: 'Your certificate.', shapes: [] },
+      { id: 'tunnel', key: 'tunnel', title: 'Tunnel', body: 'The tunnel.', shapes: [] }],
+  };
+  return win;
+}
+
+function sheet(win) {
+  const s = win.profileSheet();
+  s.$nextTick = (fn) => fn();
+  s.$refs = {};
+  return s;
+}
+
+const m = (code, params = {}) => ({ code, params });
+
+describe('profile sheet model', () => {
+  let win;
+  beforeEach(() => {
+    win = freshWindow({
+      'GET /api/identity/unlock-state': [200, {
+        certificates: { needs: false, value: 'Current', messages: [m('certificates.all_current')] },
+        tunnel: { needs: true, value: 'Degraded', messages: [m('tunnel.orgs_down.one', { orgs: 'boatlore' })] },
+      }],
+      'GET /api/orgs': [200, { orgs: [
+        { org: { slug: 'personal' } }, { org: { slug: 'machine' } },
+        { org: { slug: 'boatlore', id: 'o3' }, identity_resolved: { name: 'Boatlore', color: '#10b981', initial: 'B' } },
+      ] }],
+      'GET /api/network/binding': [404, { error: 'not registered' }],
+      'GET /api/orgs/boatlore/member-profile': [200, { ok: true, profile: { display_name: 'Alex', byline: 'b', avatar_url: '', persisted: false } }],
+      'DELETE /api/orgs/boatlore': [409, { error: 'referenced', messages: [m('leave.referenced', { org: 'boatlore' })] }],
+      'PUT /api/orgs/boatlore/member-profile': [200, { ok: true, profile: { display_name: 'Alex at Boatlore', byline: 'b', avatar_url: '', persisted: true } }],
+    });
+  });
+
+  it('lights tiles from unlock-state and words them from the catalog', async () => {
+    const s = sheet(win);
+    await s.loadFlags();
+    const tunnel = s.profFlags.find(f => f.id === 'tunnel');
+    assert.equal(tunnel.needs, true);
+    assert.equal(s.profMsgs(tunnel.messages),
+      '1 organisation connector (boatlore) is not serving, so this dashboard is not reachable for it. Personal sync is unaffected.');
+    assert.equal(s.profTileValue(tunnel), 'Degraded');
+  });
+
+  it('a tile with stored failures counts problems instead of its status value', async () => {
+    const s = sheet(win);
+    await s.loadFlags();
+    s.profFailures = [{ cause: null, step: 'serve-cert', org: 'boatlore', reason: 'x',
+      messages: [m('step.serve-cert'), m('reason.unrecognized'), m('consequence.serve-cert')] }];
+    const cert = s.profFlags.find(f => f.id === 'cert');
+    assert.equal(s.profTileLit(cert), true);
+    assert.equal(s.profTileValue(cert), '1 problem');
+    assert.equal(s.profFailureLine(s.profFailures[0]),
+      'The serving certificate was not renewed. The cause was not recognized. Serving keeps running on the existing certificate until it expires.');
+  });
+
+  it('a grouped cause names organizations by name and reads its copy from the catalog', async () => {
+    const s = sheet(win);
+    await s.loadOrgs();
+    const notice = { cause: 'registry-binding-expired', title: 'cause.registry-binding-expired.title',
+      effects: 'cause.registry-binding-expired.effects', remedy: 'cause.registry-binding-expired.remedy',
+      tag: 'serve-cert/registry-binding-expired', orgs: [{ slug: 'boatlore', name: 'boatlore', remedies: ['leave'] }] };
+    assert.equal(s.profFailureTile(notice), 'cert');
+    assert.ok(s.profFailureLine(notice).startsWith('Registration expired: Boatlore — '));
+  });
+
+  it('lists Personal first, never the local stores, and rows from the shipped screens', async () => {
+    win.AutonomyOrgSettings = { screens: () => [
+      { id: 'membership', label: 'Membership', order: 30, count: () => ({ text: '2 members' }) },
+      { id: 'charter', label: 'Charter', order: 10 },
+    ] };
+    const s = sheet(win);
+    await s.loadOrgs();
+    assert.deepEqual(s.profOrgs.map(o => o.slug), ['personal', 'boatlore']);
+    const rows = s.profScreens(s.profOrgs[1]);
+    assert.deepEqual(rows.map(r => r.id), ['profile', 'charter', 'membership']);
+    assert.equal(rows[2].detail, '2 members');
+    assert.deepEqual(s.profScreens(s.profOrgs[0]).map(r => r.id), ['profile', 'published-links', 'machines']);
+  });
+
+  it('an organization with no registry binding is private', async () => {
+    const s = sheet(win);
+    await s.loadOrgs();
+    s.profSelectOrg('boatlore');
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(s.profRegLine(s.profOrgSel), 'Private — not on auto.network');
+  });
+
+  it('Leave forgets the organization everywhere and shows a refusal from the catalog', async () => {
+    const s = sheet(win);
+    await s.loadOrgs();
+    s.profSelectOrg('boatlore');
+    s.profLeave();
+    await new Promise(r => setTimeout(r, 0));
+    await new Promise(r => setTimeout(r, 0));
+    const call = win.calls.find(c => c[0] === 'DELETE');
+    assert.equal(call[1], '/api/orgs/boatlore?everywhere=1');
+    assert.equal(s.profRowErr.leave, "boatlore can't be removed yet: settings in other organizations still refer to it.");
+    assert.ok(s.profOrgs.some(o => o.slug === 'boatlore'), 'a refused Leave keeps the organization');
+  });
+
+  it('the editor saves an organization profile to its member-profile route', async () => {
+    const s = sheet(win);
+    await s.loadTarget('boatlore');
+    assert.equal(s.name, 'Alex');
+    s.name = 'Alex at Boatlore';
+    await s.save();
+    const put = win.calls.find(c => c[0] === 'PUT');
+    assert.equal(put[1], '/api/orgs/boatlore/member-profile');
+    assert.deepEqual(put[2], { display_name: 'Alex at Boatlore', byline: 'b' });
+    assert.equal(s.saveState, 'saved');
+  });
+
+  it('the Personal editor keeps its own route and fields', async () => {
+    const e = win.personalProfile();
+    assert.equal(e.editTarget, 'personal');
+  });
+});

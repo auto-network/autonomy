@@ -1,14 +1,49 @@
 // Approved identity design 8492c7d3: production IO for its existing editor state.
+// One editor, two targets (auto-334wu): your Personal profile, or your member
+// profile in one organization (/api/orgs/<slug>/member-profile). The profile
+// sheet points it at whichever row it opened; /account/profile uses Personal.
 (function () {
   'use strict';
+  function refusal(body) {
+    const catalog = window.AutonomyOperatorMessages;
+    const said = body && body.messages && catalog ? catalog.renderAll(body.messages) : '';
+    return said || (body && body.error) || 'The profile could not be saved.';
+  }
   async function request(url, options) {
     const response = await fetch(url, options);
     const body = await response.json();
-    if (!response.ok || body.ok === false) throw new Error(body.error || 'The profile could not be saved.');
+    if (!response.ok || body.ok === false) throw new Error(refusal(body));
     return body;
   }
-  window.personalProfile = function () {
+  function endpoints(target) {
+    if (!target || target === 'personal') {
+      return {read: '/api/identity/profile', write: '/api/identity/profile', method: 'PATCH',
+        avatar: '/api/identity/profile/avatar',
+        body: editor => ({display_name: editor.trimmedName, biography: editor.bio, initials: editor.initialsOverride.trim()})};
+    }
+    const base = '/api/orgs/' + encodeURIComponent(target) + '/member-profile';
+    return {read: base, write: base, method: 'PUT', avatar: base + '/avatar',
+      body: editor => ({display_name: editor.trimmedName, byline: editor.bio})};
+  }
+  // An organization row reads {display_name, byline, avatar_url, persisted};
+  // the editor's state is Personal-shaped.
+  function editorShape(target, profile) {
+    if (!target || target === 'personal') return profile;
+    return {display_name: profile.display_name, biography: profile.byline, initials_override: '',
+      avatar_url: profile.avatar_url || null, persisted: profile.persisted};
+  }
+  window.profileEditor = function (initialTarget) {
     return {
+      editTarget: initialTarget || 'personal',
+      async loadTarget(target) {
+        this.editTarget = target || 'personal';
+        this.cancelPhoto(); this.nameError = ''; this.saveState = 'idle';
+        try {
+          const {profile} = await request(endpoints(this.editTarget).read);
+          if (!profile) throw new Error('Create your personal identity before setting up your profile.');
+          this.restore(editorShape(this.editTarget, profile));
+        } catch (error) { this.nameError = error.message; }
+      },
       view: 'settings', pTab: 'personal', organizations: [], hasProfile: false,
       name: '', bio: '', initialsOverride: '', photo: null, userName: '', userInitial: '',
       dirty: false, saveState: 'idle', nameError: '', saved: null,
@@ -123,13 +158,13 @@
           form.append('crop', JSON.stringify({x: 0, y: 0, size: 1}));
           const result = await new Promise((resolve, reject) => {
             const xhr = new XMLHttpRequest();
-            xhr.open('POST', '/api/identity/profile/avatar');
+            xhr.open('POST', endpoints(this.editTarget).avatar);
             xhr.upload.onprogress = event => { if (event.lengthComputable) this.uploadPct = Math.round(event.loaded / event.total * 100); };
             xhr.onload = () => {
               try {
                 const body = JSON.parse(xhr.responseText);
-                if (xhr.status < 200 || xhr.status >= 300 || !body.ok) throw new Error(body.error || 'The photo could not be stored.');
-                resolve(body);
+                if (xhr.status < 200 || xhr.status >= 300 || !body.ok) throw new Error(refusal(body));
+                resolve(body.profile ? {avatar_url: body.profile.avatar_url} : body);
               } catch (error) { reject(error); }
             };
             xhr.onerror = () => reject(new Error('The photo could not be uploaded. Check your connection and try again.'));
@@ -148,24 +183,27 @@
       async confirmRemove() {
         this.photoStage = 'uploading'; this.uploadPct = 0;
         try {
-          await request('/api/identity/profile/avatar', {method: 'DELETE'});
+          await request(endpoints(this.editTarget).avatar, {method: 'DELETE'});
           this.photo = null;
           if (this.saved) Object.assign(this.saved, {avatar_url: null, avatar_attachment_id: null});
           this.cancelPhoto(); this.changed();
         } catch (error) { this.photoError = error.message; this.photoStage = 'error'; }
       },
-      changed() { window.dispatchEvent(new CustomEvent('autonomy:identity-changed')); },
+      changed() { window.dispatchEvent(new CustomEvent('autonomy:identity-changed', {detail: {target: this.editTarget}})); },
       onEdit() { this.dirty = true; this.saveState = 'idle'; this.nameError = ''; },
       async save() {
         if (!this.trimmedName) { this.nameError = 'Add a display name so people can recognize you.'; return; }
         this.nameError = ''; this.saveState = 'saving';
         try {
-          const {profile} = await request('/api/identity/profile', {method: 'PATCH', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({display_name: this.trimmedName, biography: this.bio, initials: this.initialsOverride.trim()})});
-          this.restore(profile); this.saveState = 'saved'; this.changed();
+          const target = endpoints(this.editTarget);
+          const {profile} = await request(target.write, {method: target.method, headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(target.body(this))});
+          this.restore(editorShape(this.editTarget, profile)); this.saveState = 'saved'; this.changed();
         } catch (error) { this.nameError = error.message; this.saveState = 'idle'; }
       },
       discard() { if (this.saved) this.restore(this.saved); this.nameError = ''; this.saveState = 'idle'; }
     };
   };
+  // The /account/profile page: the Personal editor, as it shipped.
+  window.personalProfile = function () { return window.profileEditor('personal'); };
 })();

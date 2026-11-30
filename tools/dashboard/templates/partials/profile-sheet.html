@@ -1,0 +1,452 @@
+{#- The profile sheet (auto-334wu): approved design dce5f427 rev 30, verbatim.
+    Its fixture is replaced by the real API in static/js/profile-sheet.js;
+    the design's stand-in unlock sheet is not here (open-root.js renders the
+    real one). -#}
+<div id="profile-sheet" x-data="profileSheet()" data-testid="profile-sheet">
+    <!-- hidden file input backing the photo picker (production-shaped: real file selection) -->
+    <input x-ref="file" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" @change="onFile($event)">
+
+    <!-- Profile sheet (auto-334wu rev 28): full screen on phone, X top-right, body scrolls; md: a left panel. -->
+    <div x-show="menuOpen" x-cloak @keydown.escape.window="profEscape()"
+         class="fixed inset-0 z-50 flex" role="dialog" aria-label="Profile" data-testid="identity-panel">
+      <section class="order-1 flex flex-col w-full h-full md:w-[26rem] bg-gray-900 md:border-r md:border-gray-700 md:shadow-2xl">
+
+        <div class="shrink-0 h-14 flex items-center gap-1 px-1.5 border-b border-gray-800">
+          <button type="button" x-show="profPage" @click="profBack()" data-testid="identity-panel-back" aria-label="Back"
+                  class="w-11 h-11 flex items-center justify-center rounded-full text-gray-300 hover:bg-gray-800 active:bg-gray-800">
+            <svg viewBox="0 0 24 24" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
+          </button>
+          <div class="flex-1 min-w-0" :class="profPage ? '' : 'pl-3'">
+            <div class="text-base font-semibold text-gray-100 truncate" x-text="profTitle"></div>
+            <div x-show="profSubtitle" class="text-[11px] text-gray-400 truncate" x-text="profSubtitle"></div>
+          </div>
+          <button type="button" @click="closeProfile()" data-testid="identity-panel-close" aria-label="Close"
+                  class="w-11 h-11 flex items-center justify-center rounded-full text-gray-300 hover:bg-gray-800 active:bg-gray-800">
+            <svg viewBox="0 0 24 24" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+
+        <div x-ref="profBody" class="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+
+          <!-- ===== main ===== -->
+          <div x-show="!profPage" class="px-4 pt-4 pb-10 space-y-6">
+
+            <div class="space-y-3">
+              <div class="flex items-center gap-3" data-testid="identity-panel-person">
+                <span class="shrink-0 w-14 h-14 rounded-full overflow-hidden bg-teal-600 text-white text-lg font-bold flex items-center justify-center">
+                  <img x-show="indicatorPhoto" x-cloak :src="indicatorPhoto" :alt="altText" class="w-full h-full object-cover">
+                  <span x-show="!indicatorPhoto" x-text="indicatorInitials"></span>
+                </span>
+                <span class="flex-1 min-w-0">
+                  <span class="block text-[17px] font-semibold text-gray-50 truncate" x-text="avatarName"></span>
+                  <span class="flex items-center gap-1.5 text-xs mt-0.5" :class="profLineAmber ? 'text-amber-400' : 'text-emerald-400'">
+                    <span class="w-1.5 h-1.5 rounded-full" :class="profLineAmber ? 'bg-amber-400' : 'bg-emerald-400'"></span>
+                    <span x-text="profMethodLine"></span>
+                  </span>
+                </span>
+              </div>
+              <div x-show="profSetup" data-testid="identity-action-add-passkey"
+                   class="flex items-center gap-3 rounded-xl border border-amber-700/50 bg-amber-950/40 px-3 py-2.5">
+                <span class="flex-1 text-sm text-amber-200">Finish setup</span>
+                <button type="button" @click="profAddPasskey()" :disabled="profBusy === 'passkey'"
+                        class="h-9 px-3 rounded-lg bg-amber-500 text-gray-950 text-sm font-semibold disabled:opacity-60"
+                        x-text="profBusy === 'passkey' ? 'Adding…' : 'Add a passkey'"></button>
+              </div>
+            </div>
+
+            <!-- status tiles; every failure lives in its tile's balloon -->
+            <div class="space-y-2" data-testid="identity-flagtray">
+              <div class="flex items-center justify-between h-7">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-gray-500">Status</span>
+                <button type="button" x-show="profAnyServerLit || profBusy === 'restore'" @click="profRestore()" :disabled="profBusy === 'restore'"
+                        data-testid="identity-flag-restart" aria-label="Restore fleet services"
+                        class="h-7 px-2.5 flex items-center gap-1.5 rounded-lg border border-amber-800/70 bg-amber-950/50 text-amber-400 text-xs font-medium disabled:opacity-70">
+                  <svg viewBox="0 0 24 24" class="w-3.5 h-3.5" :class="profBusy === 'restore' ? 'animate-spin' : ''" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 0 1 14.4-6.2"/><path d="M18.5 3.2v3.3h-3.3"/><path d="M20.5 12a8.5 8.5 0 0 1-14.4 6.2"/><path d="M5.5 20.8v-3.3h3.3"/></svg>
+                  <span x-text="profBusy === 'restore' ? 'Restoring…' : 'Restore services'"></span>
+                </button>
+              </div>
+              <div class="grid grid-cols-7 gap-1.5">
+                <template x-for="f in profFlags" :key="f.id">
+                  <button type="button" @click="profToggleTile(f.id)" :aria-label="f.title" :data-testid="'identity-fl-' + f.id"
+                          class="min-w-0 flex flex-col items-center gap-1">
+                    <span class="w-full aspect-square rounded-xl border flex items-center justify-center"
+                          :class="[profTileLit(f) ? 'bg-amber-950/60 border-amber-800/70 text-amber-400' : 'bg-gray-800/50 border-gray-700/60 text-gray-500',
+                                   profTile === f.id ? 'ring-2 ring-gray-400/40' : '']">
+                      <svg viewBox="0 0 24 24" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" x-html="profFlagSvg(f.id)"></svg>
+                    </span>
+                    <span class="max-w-full truncate text-[10px] leading-none tracking-tighter"
+                          :class="profTileLit(f) ? 'text-amber-400' : 'text-gray-500'" x-text="PROF_LABELS[f.id]"></span>
+                  </button>
+                </template>
+              </div>
+
+              <div x-show="profCurrentFlag" data-testid="identity-flagpop" class="rounded-xl border border-gray-700 bg-gray-800/70 overflow-hidden">
+                <template x-if="profCurrentFlag">
+                  <div>
+                    <div class="px-3 py-2.5">
+                      <div class="flex items-baseline justify-between gap-3">
+                        <span class="text-sm font-semibold text-gray-100" x-text="profCurrentFlag.title"></span>
+                        <span class="text-xs text-right" :class="profTileLit(profCurrentFlag) ? 'text-amber-400' : 'text-gray-400'" x-text="profTileValue(profCurrentFlag)"></span>
+                      </div>
+                      <p class="mt-1 text-xs leading-relaxed text-gray-400" x-text="profCurrentFlag.needs ? profMsgs(profCurrentFlag.messages) : profCurrentFlag.body"></p>
+                      <p x-show="profCurrentFlag.note" class="mt-1 text-[11px] text-gray-500" x-text="profCurrentFlag.note"></p>
+                    </div>
+
+                    <template x-for="f in profTileFailures(profCurrentFlag.id)" :key="profFailureKey(f)">
+                      <div class="border-t border-gray-700/80" :data-testid="'identity-failure-' + profFailureKey(f)">
+                        <button type="button" x-show="profTileFailures(profCurrentFlag.id).length > 1" @click="profToggleError(f)"
+                                class="w-full min-h-[44px] flex items-center gap-2 px-3 py-2 text-left">
+                          <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="f.severity === 'warning' ? 'bg-amber-400' : 'bg-red-400'"></span>
+                          <span class="flex-1 min-w-0 text-[13px] leading-snug text-gray-200" x-text="profShortTitle(f)"></span>
+                          <svg viewBox="0 0 24 24" class="w-4 h-4 text-gray-500 transition-transform" :class="profExpanded(f) ? 'rotate-90' : ''" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+                        </button>
+                        <div x-show="profExpanded(f)" class="bg-gray-900/40">
+                          <div class="flex gap-2.5 px-3 pt-2.5 pb-2.5">
+                            <svg viewBox="0 0 24 24" class="w-4 h-4 mt-0.5 shrink-0 text-red-400" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l9.5 16.5h-19z"/><path d="M12 10v4.5M12 17.5h.01"/></svg>
+                            <span class="min-w-0">
+                              <span class="block text-sm leading-snug text-red-100" x-text="profFailureLine(f)"></span>
+                              <span x-show="f.remedy" class="block mt-1 text-xs leading-snug text-gray-300" x-text="profMsg(f.remedy)"></span>
+                            </span>
+                          </div>
+                          <template x-for="o in (f.cause ? f.orgs : [{ slug: f.org || 'personal', name: f.org ? profOrgBySlug(f.org).name || f.org : 'Personal', remedies: ['sign-on'] }])" :key="o.slug">
+                            <div class="flex items-center gap-2.5 px-3 py-2 border-t border-gray-800">
+                              <span class="shrink-0 w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold text-white"
+                                    :style="'background:' + (profOrgBySlug(o.slug).color || '#4b5563')" x-text="profOrgBySlug(o.slug).initial"></span>
+                              <span class="flex-1 min-w-0 text-sm text-gray-200 truncate" x-text="profOrgName(o.slug)"></span>
+                              <template x-if="o.remedies.indexOf('sign-on') >= 0">
+                                <button type="button" @click="profSignOn(f, 'sign-on')" :disabled="!!profBusy"
+                                        class="h-8 px-2.5 rounded-lg border border-gray-600 text-gray-200 text-xs font-medium disabled:opacity-60"
+                                        x-text="profBusy === 'sign-on:' + profFailureKey(f) ? 'Signing on…' : 'Sign on'"></button>
+                              </template>
+                              <template x-if="o.remedies.indexOf('leave') >= 0">
+                                <button type="button" @click="profLeaveFrom(o.slug)" :disabled="!!profBusy"
+                                        class="h-8 px-2.5 rounded-lg border border-red-800 text-red-300 text-xs font-medium disabled:opacity-60">Leave</button>
+                              </template>
+                              <template x-if="o.remedies.indexOf('publish-seed') >= 0">
+                                <button type="button" @click="profSignOn(f, 'publish-seed')" :disabled="!!profBusy"
+                                        class="h-8 px-2.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-60"
+                                        x-text="profBusy === 'publish-seed:' + profFailureKey(f) ? 'Publishing…' : 'Publish seed'"></button>
+                              </template>
+                            </div>
+                          </template>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <p x-show="profError" x-cloak class="-mt-3 text-xs leading-snug text-red-300" data-testid="identity-sheet-error" x-text="profError"></p>
+
+            <!-- organizations -->
+            <div class="space-y-2" data-testid="identity-orgs">
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-gray-500">Organizations</span>
+              <div x-ref="orgRow" class="-mx-4 px-4 scroll-px-4 pt-1.5 flex gap-3 overflow-x-auto snap-x pb-1" style="scrollbar-width:none">
+                <template x-for="o in profOrgs" :key="o.slug">
+                  <button type="button" @click="profSelectOrg(o.slug)" :data-testid="'identity-org-' + o.slug" :aria-label="o.name"
+                          class="snap-start shrink-0 w-16 flex flex-col items-center gap-1.5">
+                    <span class="w-14 h-14 rounded-2xl flex items-center justify-center overflow-hidden"
+                          :class="profOrg === o.slug ? 'ring-2 ring-indigo-400 ring-offset-2 ring-offset-gray-900' : ''"
+                          :style="profFavicon(o) ? 'background:#1f2937' : 'background:' + (o.color || '#4b5563')">
+                      <template x-if="o.personal">
+                        <svg viewBox="0 0 24 24" class="w-7 h-7 text-white" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1.2-3.8 4-5.6 7.5-5.6s6.3 1.8 7.5 5.6"/></svg>
+                      </template>
+                      <template x-if="!o.personal && !profFavicon(o)"><span class="text-xl font-bold text-white" x-text="o.initial"></span></template>
+                      <template x-if="!o.personal && o.favicon">
+                        <img :src="o.favicon" alt="" class="w-9 h-9 object-contain" x-show="profFavicon(o)" @error="profIconFailed[o.slug] = true">
+                      </template>
+                    </span>
+                    <span class="w-full text-center text-[11px] leading-tight line-clamp-2 [overflow-wrap:anywhere]"
+                          :class="profOrg === o.slug ? 'text-gray-100 font-medium' : 'text-gray-400'" x-text="o.name"></span>
+                  </button>
+                </template>
+                <button type="button" @click="profGo({ kind: 'add' })" data-testid="identity-org-add" aria-label="Add an organization"
+                        class="snap-start shrink-0 w-16 flex flex-col items-center gap-1.5">
+                  <span class="w-14 h-14 rounded-2xl border-2 border-dashed border-gray-600 text-gray-400 flex items-center justify-center">
+                    <svg viewBox="0 0 24 24" class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                  </span>
+                  <span class="text-[11px] leading-tight text-gray-400">Add</span>
+                </button>
+              </div>
+
+              <div class="rounded-2xl border border-gray-800 bg-gray-800/40 overflow-hidden" data-testid="identity-org-card">
+                <div class="px-3.5 pt-3 pb-2">
+                  <div class="text-sm font-semibold text-gray-100 truncate" x-text="profOrgSel.name"></div>
+                  <div x-show="profOrgSel.byline" class="text-xs text-gray-400 truncate" x-text="profOrgSel.byline"></div>
+                </div>
+                <template x-for="s in profScreens(profOrgSel)" :key="profOrgSel.slug + s.id">
+                  <button type="button" @click="s.id === 'profile' ? profGo({ kind: 'profile' }) : profGo({ kind: 'org', screen: s.id, link: s.link })"
+                          :data-testid="'identity-org-screen-' + s.id"
+                          class="w-full min-h-[52px] flex items-center gap-3 px-3.5 py-2.5 border-t border-gray-800 text-left hover:bg-gray-800/70 active:bg-gray-800/70">
+                    <span class="flex-1 text-[15px] text-gray-200" x-text="s.label"></span>
+                    <span class="text-xs text-gray-500" x-text="s.id === 'profile' ? profProfileName(profOrgSel.slug) : (s.detail || '')"></span>
+                    <svg viewBox="0 0 24 24" class="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+                  </button>
+                </template>
+                <template x-if="!profOrgSel.personal && (profOrgSel.registration || {}).state === 'private'">
+                  <div class="min-h-[52px] flex items-center gap-3 px-3.5 py-2.5 border-t border-gray-800" data-testid="identity-org-registration">
+                    <span class="flex-1 min-w-0 text-[13px]"
+                          :class="(profOrgSel.registration || {}).state === 'expired' ? 'text-amber-400' : 'text-gray-400'" x-text="profRegLine(profOrgSel)"></span>
+                    <template x-if="(profOrgSel.registration || {}).state === 'private'">
+                      <button type="button" @click="profPublishOrg(profOrgSel)" :disabled="profBusy === 'publish-org'"
+                              class="shrink-0 h-8 px-2.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-60"
+                              x-text="profBusy === 'publish-org' ? 'Publishing…' : 'Publish on auto.network'"></button>
+                    </template>
+                  </div>
+                </template>
+                <p x-show="profRowErr.publish" x-cloak class="px-3.5 pb-2.5 text-xs text-red-300" x-text="profRowErr.publish"></p>
+                <template x-if="!profOrgSel.personal">
+                  <div class="border-t border-gray-800 p-3" data-testid="identity-org-leave">
+                    <template x-if="profConfirm !== 'leave'">
+                      <button type="button" @click="profConfirm = 'leave'; profRowErr = {}"
+                              class="w-full h-11 rounded-xl bg-red-600 hover:bg-red-500 text-white text-[15px] font-semibold">Leave organization</button>
+                    </template>
+                    <template x-if="profConfirm === 'leave'">
+                      <div class="space-y-2.5">
+                        <div class="text-[15px] font-semibold text-gray-100" x-text="'Leave ' + profOrgSel.name + '?'"></div>
+                        <div class="flex gap-2">
+                          <button type="button" @click="profConfirm = null" :disabled="profBusy === 'leave'"
+                                  class="flex-1 h-11 rounded-xl border border-gray-600 text-gray-200 text-[15px] disabled:opacity-60">Cancel</button>
+                          <button type="button" @click="profLeave()" :disabled="profBusy === 'leave'"
+                                  class="flex-1 h-11 rounded-xl bg-red-600 text-white text-[15px] font-semibold disabled:opacity-60"
+                                  x-text="profBusy === 'leave' ? 'Leaving…' : 'Leave'"></button>
+                        </div>
+                      </div>
+                    </template>
+                    <p x-show="profRowErr.leave" class="mt-2 text-xs text-red-300" x-text="profRowErr.leave"></p>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-gray-500">Security</span>
+              <div class="rounded-2xl border border-gray-800 bg-gray-800/40 overflow-hidden">
+                <button type="button" @click="profGo({ kind: 'credentials' })" data-testid="identity-action-manage-factors"
+                        class="w-full min-h-[52px] flex items-center gap-3 px-3.5 py-2.5 text-left hover:bg-gray-800/70 active:bg-gray-800/70">
+                  <span class="flex-1 text-[15px] text-gray-200">Credentials</span>
+                  <span class="text-xs text-gray-500" x-text="profCredsDetail"></span>
+                  <svg viewBox="0 0 24 24" class="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+                </button>
+                <button type="button" @click="profLock()" :disabled="profBusy === 'lock'" data-testid="identity-action-lock"
+                        class="w-full min-h-[52px] flex items-center gap-3 px-3.5 py-2.5 border-t border-gray-800 text-left hover:bg-gray-800/70 active:bg-gray-800/70 disabled:opacity-70">
+                  <span class="flex-1 text-[15px] text-gray-200" x-text="profBusy === 'lock' ? 'Locking…' : 'Lock dashboard'"></span>
+                  <span class="text-xs text-gray-500">This session</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-gray-500">This dashboard</span>
+              <div class="rounded-2xl border border-gray-800 bg-gray-800/40 overflow-hidden">
+                <button type="button" @click="profRunUpdate()" :disabled="profBusy === 'update' || profBusy === 'check'" data-testid="identity-software"
+                        class="w-full min-h-[52px] flex items-center gap-3 px-3.5 py-2.5 text-left hover:bg-gray-800/70 active:bg-gray-800/70 disabled:opacity-80">
+                  <span class="flex-1 min-w-0">
+                    <span class="block text-[15px]" :class="profUpdate.role === 'update' ? 'text-indigo-300' : 'text-gray-200'" x-text="profUpdateLabel"></span>
+                    <span class="block text-xs text-gray-500" x-text="profUpdateDetail"></span>
+                  </span>
+                  <span x-show="profUpdate.role === 'update' && !profBusy" class="h-8 px-3 flex items-center rounded-lg bg-indigo-600 text-white text-xs font-semibold">Update</span>
+                </button>
+                <div x-show="profResult" class="px-3.5 py-2 border-t border-gray-800 text-xs text-emerald-400" x-text="profResult"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ===== add an organization ===== -->
+          <div x-show="profPage && profPage.kind === 'add'" class="px-4 pt-3 pb-10">
+            <div class="rounded-2xl border border-gray-800 bg-gray-800/40 overflow-hidden">
+              <button type="button" @click="profJoin()" data-testid="identity-action-accept-invite"
+                      class="w-full min-h-[52px] flex items-center gap-3 px-3.5 py-2.5 text-left hover:bg-gray-800/70 active:bg-gray-800/70">
+                <span class="flex-1 text-[15px] text-gray-200">Join with an invitation link</span>
+                <svg viewBox="0 0 24 24" class="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+              </button>
+              <button type="button" @click="profCreateOrg()" data-testid="identity-action-create-org"
+                      class="w-full min-h-[52px] flex items-center gap-3 px-3.5 py-2.5 border-t border-gray-800 text-left hover:bg-gray-800/70 active:bg-gray-800/70">
+                <span class="flex-1 text-[15px] text-gray-200">Create an organization</span>
+                <svg viewBox="0 0 24 24" class="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- ===== an organization's shipped screen, mounted as it ships ===== -->
+          <div x-show="profPage && profPage.kind === 'org'" class="px-3 pt-3 pb-10">
+            <div x-ref="screenMount" class="orgset-pane"></div>
+          </div>
+
+          <!-- ===== credentials: the shipped manager, mounted ===== -->
+          <div x-show="profPage && profPage.kind === 'credentials'" class="pb-10">
+            <div x-ref="credMount"></div>
+          </div>
+
+          <!-- ===== Personal → Profile: the shipped personal editor ===== -->
+          <div x-show="profPage && profPage.kind === 'profile'" class="px-4 pt-4 pb-10">
+            <div>
+              <div class="flex items-baseline gap-3 flex-wrap">
+                <span x-show="dirty" x-cloak class="text-xs text-amber-300 bg-amber-400/10 border border-amber-400/30 rounded-full px-2 py-0.5">Unsaved changes</span>
+                <span x-show="saveState==='saved' && !dirty" x-cloak class="flex items-center gap-1 text-xs text-emerald-300"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>Saved</span>
+              </div>
+
+              <div class="max-w-lg mt-6">
+                <!-- ---- form column ---- -->
+                <div class="space-y-5">
+                  <!-- photo -->
+                  <div>
+                    <label class="block text-sm text-gray-400 mb-2">Photo</label>
+                    <div class="flex items-center gap-4">
+                      <div class="w-20 h-20 rounded-full overflow-hidden flex items-center justify-center bg-teal-600 flex-shrink-0 ring-1 ring-gray-700">
+                        <img x-show="hasPhoto" x-cloak :src="photoSrc" :alt="altText" class="w-full h-full object-cover">
+                        <template x-if="!hasPhoto && profileInitials"><span class="text-2xl font-bold" x-text="profileInitials"></span></template>
+                        <template x-if="!hasPhoto && !profileInitials">
+                          <svg class="w-9 h-9 text-teal-200" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path stroke-linecap="round" d="M4 20a8 8 0 0 1 16 0"/></svg>
+                        </template>
+                      </div>
+                      <div class="flex flex-wrap gap-2">
+                        <button x-show="!hasPhoto" x-cloak @click="addPhoto()" class="bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold rounded-lg px-3.5 py-2">Add photo</button>
+                        <button x-show="hasPhoto" x-cloak @click="addPhoto()" class="border border-gray-600 text-gray-200 text-sm font-semibold rounded-lg px-3.5 py-2 hover:bg-gray-800">Replace</button>
+                        <button x-show="hasPhoto" x-cloak @click="askRemove()" class="text-red-300 text-sm font-semibold rounded-lg px-3.5 py-2 hover:bg-red-500/10">Remove</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- display name -->
+                  <div>
+                    <label class="block text-sm text-gray-400 mb-1.5">Display name</label>
+                    <input x-model="name" @input="onEdit()" placeholder="e.g. Alex Rivera"
+                           class="w-full bg-gray-800 md:bg-gray-900 border rounded-lg px-3 py-2.5 text-base focus:outline-none focus:ring-2"
+                           :class="nameError ? 'border-red-500 focus:ring-red-500' : 'border-gray-700 focus:ring-indigo-500'">
+                    <p x-show="nameError" x-cloak class="text-xs text-red-400 mt-1.5 flex items-center gap-1.5">
+                      <svg class="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path stroke-linecap="round" d="M12 8v4M12 16h.01"/></svg>
+                      <span x-text="nameError"></span></p>
+                  </div>
+
+                  <!-- biography -->
+                  <div>
+                    <label class="block text-sm text-gray-400 mb-1.5">Biography <span class="text-gray-600">(optional)</span></label>
+                    <textarea x-model="bio" @input="onEdit()" rows="3" placeholder="A short line about you."
+                              class="w-full bg-gray-800 md:bg-gray-900 border border-gray-700 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none"></textarea>
+                  </div>
+
+                  <!-- initials override: Personal only -->
+                  <div x-show="!profEditing || profEditing === 'personal'">
+                    <label class="block text-sm text-gray-400 mb-1.5">Initials <span class="text-gray-600">(optional)</span></label>
+                    <input x-model="initialsOverride" @input="onEdit()" maxlength="4" :placeholder="derivedInitials || '—'"
+                           class="w-24 bg-gray-800 md:bg-gray-900 border border-gray-700 rounded-lg px-3 py-2.5 text-base uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                  </div>
+
+                  <!-- actions -->
+                  <div class="flex items-center gap-3 pt-1">
+                    <button @click="save()" :disabled="saveState==='saving'"
+                            class="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-sm font-semibold rounded-lg px-5 py-2.5 flex items-center gap-2">
+                      <svg x-show="saveState==='saving'" x-cloak class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 0 1 8-8V0C5.4 0 0 5.4 0 12h4z"/></svg>
+                      <span x-text="saveState==='saving' ? 'Saving…' : (creating ? 'Create profile' : 'Save changes')"></span>
+                    </button>
+                    <button x-show="dirty && saveState!=='saving'" x-cloak @click="discard()" class="text-sm text-gray-400 hover:text-gray-200">Discard</button>
+                  </div>
+                </div>
+
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </section>
+      <button type="button" class="order-2 hidden md:block flex-1 bg-black/50" aria-label="Close profile" @click="closeProfile()"></button>
+    </div>
+
+
+    <!-- ============================================================ PHOTO WORKFLOW OVERLAYS
+         Modal on desktop, full-screen sheet on phone. Driven by photoStage. -->
+    <template x-if="photoStage!=='none'">
+      <div class="fixed inset-0 z-[60] flex md:items-center md:justify-center">
+        <div class="absolute inset-0 bg-black/70" @click="photoStage==='cropping' || photoStage==='uploading' ? null : cancelPhoto()"></div>
+        <div class="relative w-full md:w-auto md:max-w-md md:rounded-2xl bg-gray-800 border-t md:border border-gray-700 md:shadow-2xl
+                    mt-auto md:mt-0 rounded-t-2xl p-5 pb-8 md:pb-5 max-h-[92vh] overflow-y-auto">
+
+          <!-- CROPPING: square crop with pan + zoom, live circular & rounded-tile masks -->
+          <template x-if="photoStage==='cropping'">
+            <div>
+              <div class="flex items-center justify-between mb-4">
+                <h2 class="text-base font-semibold">Position your photo</h2>
+                <button @click="cancelPhoto()" class="text-gray-400 hover:text-gray-200 p-1"><svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg></button>
+              </div>
+              <div class="flex flex-col items-center">
+                <div class="crop-vp relative overflow-hidden rounded-lg bg-gray-900 border border-gray-700 mx-auto touch-none"
+                     @pointermove="onDrag($event)" @pointerup="endDrag()" @pointerleave="endDrag()">
+                  <img class="crop-img" :src="pendingSrc" :style="cropStyle" alt=""
+                       @pointerdown="startDrag($event)">
+                  <!-- circular guide over the square -->
+                  <div class="absolute inset-0 pointer-events-none">
+                    <div class="absolute inset-0 rounded-full ring-2 ring-white/80 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]"></div>
+                  </div>
+                </div>
+                <div class="flex items-center gap-3 w-full mt-4">
+                  <svg class="w-4 h-4 text-gray-400 flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="M11 8v6M8 11h6M20 20l-3-3"/></svg>
+                  <input type="range" min="1" max="3" step="0.01" x-model.number="zoom" @input="onZoom()" class="flex-1 accent-indigo-500">
+                </div>
+              </div>
+              <div class="flex gap-2.5 mt-5">
+                <button @click="cancelPhoto()" class="flex-1 border border-gray-600 text-gray-200 text-sm font-semibold rounded-lg py-2.5">Cancel</button>
+                <button @click="applyCrop()" class="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold rounded-lg py-2.5">Use photo</button>
+              </div>
+            </div>
+          </template>
+
+          <!-- UPLOADING: normalize + upload progress -->
+          <template x-if="photoStage==='uploading'">
+            <div class="text-center py-2">
+              <h2 class="text-base font-semibold mb-1">Saving your photo</h2>
+              <div class="w-16 h-16 mx-auto rounded-full bg-teal-600/30 flex items-center justify-center mb-5">
+                <svg class="w-7 h-7 text-teal-300 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 0 1 8-8V0C5.4 0 0 5.4 0 12h4z"/></svg>
+              </div>
+              <div class="h-2 rounded-full bg-gray-700 overflow-hidden">
+                <div class="h-full bg-indigo-500 transition-all duration-100" :style="'width:'+uploadPct+'%'"></div>
+              </div>
+              <div class="text-xs text-gray-400 mt-2" x-text="uploadPct+'%'"></div>
+            </div>
+          </template>
+
+          <!-- ERROR: actionable, recoverable -->
+          <template x-if="photoStage==='error'">
+            <div>
+              <div class="flex items-center gap-2.5 mb-3">
+                <span class="w-9 h-9 rounded-full bg-red-500/15 text-red-300 flex items-center justify-center flex-shrink-0">
+                  <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path stroke-linecap="round" d="M12 7v6M12 17h.01"/></svg></span>
+                <h2 class="text-base font-semibold">Couldn't use that photo</h2>
+              </div>
+              <p class="text-sm text-gray-300 leading-relaxed" x-text="photoError"></p>
+              <div class="flex gap-2.5 mt-5">
+                <button @click="cancelPhoto()" class="flex-1 border border-gray-600 text-gray-200 text-sm font-semibold rounded-lg py-2.5">Cancel</button>
+                <button @click="pickFile()" class="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold rounded-lg py-2.5">Choose another</button>
+              </div>
+            </div>
+          </template>
+
+          <!-- REMOVE CONFIRM: show the resulting initials fallback before confirming -->
+          <template x-if="photoStage==='removeConfirm'">
+            <div>
+              <h2 class="text-base font-semibold mb-1">Remove photo?</h2>
+              <div class="flex items-center justify-center gap-4 mb-6">
+                <div class="w-20 h-20 rounded-full overflow-hidden bg-teal-600 flex items-center justify-center opacity-50">
+                  <img x-show="hasPhoto" x-cloak :src="photoSrc" :alt="altText" class="w-full h-full object-cover">
+                </div>
+                <svg class="w-6 h-6 text-gray-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M13 6l6 6-6 6"/></svg>
+                <div class="w-20 h-20 rounded-full bg-teal-600 flex items-center justify-center text-2xl font-bold">
+                  <template x-if="profileInitials"><span x-text="profileInitials"></span></template>
+                  <template x-if="!profileInitials">
+                    <svg class="w-9 h-9 text-teal-200" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path stroke-linecap="round" d="M4 20a8 8 0 0 1 16 0"/></svg>
+                  </template>
+                </div>
+              </div>
+              <div class="flex gap-2.5">
+                <button @click="cancelPhoto()" class="flex-1 border border-gray-600 text-gray-200 text-sm font-semibold rounded-lg py-2.5">Keep photo</button>
+                <button @click="confirmRemove()" class="flex-1 bg-red-600 hover:bg-red-500 text-white text-sm font-semibold rounded-lg py-2.5">Remove</button>
+              </div>
+            </div>
+          </template>
+
+        </div>
+      </div>
+    </template>
+
+</div>

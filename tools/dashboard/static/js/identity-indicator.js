@@ -227,6 +227,14 @@
   }
 
   function togglePanel() {
+    // The profile sheet (templates/partials/profile-sheet.html, auto-334wu)
+    // is the identity button's surface wherever the shell includes it; the
+    // drawer below remains for a page without it and for the enrollment
+    // greeting, which opens credentials directly.
+    if (!panelOpen && root.AutonomyProfileSheet && typeof root.AutonomyProfileSheet.open === 'function') {
+      root.AutonomyProfileSheet.open();
+      return;
+    }
     panelOpen = !panelOpen;
     // The flag tray reports volatile process state.  A value retained from a
     // previous opening can be actively misleading after a reload or lock, so
@@ -1268,6 +1276,8 @@
     statusLabel: statusLabel,
     identityMenuPlugins: identityMenuPlugins,
     stepFailureMessages: stepFailureMessages,
+    // The tray's tile definitions, shared with the profile sheet.
+    FLAGS: FLAGS,
     _state: function () {
       return { status: status, error: loadError, panelOpen: panelOpen, lockBusy: lockBusy };
     },

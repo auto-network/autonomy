@@ -1,0 +1,461 @@
+/* The profile sheet (auto-334wu; approved design dce5f427 rev 30).
+ *
+ * Opened from the shell's identity button: full screen with X on a phone, a
+ * left panel on desktop. The markup is templates/partials/profile-sheet.html,
+ * the design's own; this file replaces the design's fixture with the real API:
+ *
+ *   status tiles      GET /api/identity/unlock-state (catalog messages)
+ *   failures          the sign-in step report (ceremony/step-report.js)
+ *   organizations     GET /api/orgs; registration from GET /api/network/binding
+ *   rows              the shipped organization screens (AutonomyOrgSettings)
+ *   profiles          the Personal editor and /api/orgs/<slug>/member-profile
+ *   leave             DELETE /api/orgs/<slug> (Forget)
+ *
+ * Every status and failure sentence is an operator-message catalog entry.
+ */
+(function (root) {
+  'use strict';
+
+  var STEP_FAILURES_STORAGE_KEY = 'autonomy.unlock.step-failures';
+  var STEP_TILE = { 'vault-wake': 'key', 'organization-preparation': 'key', 'organization-delegate': 'key',
+    'organization-recovery': 'key', 'secured-layer': 'key', 'serve-cert': 'cert', 'binding': 'identity',
+    'checkpoint': 'identity', 'rekey': 'identity', 'personal-persona': 'identity', 'fleet': 'sync', 'tunnel': 'tunnel' };
+  var LABELS = { key: 'Keys', session: 'Session', tunnel: 'Tunnel', cert: 'Cert', identity: 'Identity',
+    approvals: 'Approvals', sync: 'Sync' };
+
+  function json(url, options) {
+    return root.fetch(url, Object.assign({ credentials: 'same-origin', headers: { Accept: 'application/json' } }, options || {}))
+      .then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (body) { return { ok: res.ok, status: res.status, body: body }; });
+      });
+  }
+
+  function catalog() { return root.AutonomyOperatorMessages; }
+
+  // /api/orgs entry -> the sheet's organization (Personal is added first).
+  function orgFromEntry(entry) {
+    var bootstrap = (entry && entry.org) || {};
+    var identity = (entry && entry.identity_resolved) || ((entry && entry.identity) || {}).payload || {};
+    var slug = bootstrap.slug || identity.slug || '';
+    var name = identity.name || slug;
+    return { slug: slug, id: bootstrap.id || '', name: name, byline: identity.byline || '',
+      color: identity.color || '#4b5563', favicon: identity.icon_data_uri || identity.favicon || null,
+      initial: String(identity.initial || name.charAt(0) || '?').toUpperCase(), registration: null };
+  }
+
+  // The tray's tiles: the shell's flag definitions, lit and worded by the
+  // unlock-state payload.
+  function flagsFrom(definitions, state) {
+    return (definitions || []).map(function (f) {
+      var s = (state && state[f.key]) || {};
+      return { id: f.id, title: f.title, body: f.body, needs: !!s.needs,
+        value: typeof s.value === 'string' ? s.value : '', messages: s.messages || [],
+        note: s.note_messages || [] };
+    });
+  }
+
+  function storedFailures() {
+    try {
+      var raw = root.sessionStorage && root.sessionStorage.getItem(STEP_FAILURES_STORAGE_KEY);
+      var parsed = raw ? JSON.parse(raw) : null;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (e) { return {}; }
+  }
+
+  root.profileSheet = function () {
+    var editor = root.profileEditor ? root.profileEditor('personal') : {};
+    var sheet = {
+      menuOpen: false,
+      profPage: null, profSub: null, profTile: null, profErr: null, profConfirm: null,
+      profBusy: null, profRowErr: {}, profResult: '', profError: '',
+      status: null, profFlags: [], profFailures: [], profOrgs: [], profOrg: 'personal',
+      profIconFailed: {}, profProfiles: {}, profUpdate: { role: 'check', behind: 0, checked: '', status: null },
+      profEditing: null, userName: '', userInitial: '',
+      PROF_LABELS: LABELS,
+
+      init: function () {
+        var self = this;
+        root.AutonomyProfileSheet = { open: function () { self.openProfile(); }, close: function () { self.closeProfile(); } };
+        var api = root.AutonomyOrgSettings;
+        if (api) {
+          // A shipped screen asking for its own sub-view drives the sheet's title and ‹.
+          api.subscreen = function (o) { if (self.menuOpen) self.profSub = { title: o.title, back: o.onBack }; };
+          api.endSubscreen = function () { self.profSub = null; };
+        }
+        root.addEventListener('autonomy:identity-changed', function (e) {
+          var target = (e && e.detail && e.detail.target) || 'personal';
+          self.refreshProfile(target);
+          if (target === 'personal') self.loadStatus();
+        });
+      },
+
+      // ---- open / close ----
+      openProfile: function () {
+        this.profPage = null; this.profSub = null; this.profTile = null; this.profConfirm = null;
+        this.profResult = ''; this.profError = ''; this.profRowErr = {};
+        this.menuOpen = true;
+        var self = this;
+        this.$nextTick(function () { if (self.$refs.profBody) self.$refs.profBody.scrollTop = 0; });
+        this.loadAll();
+      },
+      closeProfile: function () {
+        this.profLeaveEditor();
+        this.menuOpen = false; this.profPage = null; this.profSub = null; this.profTile = null; this.profConfirm = null;
+      },
+      profEscape: function () {
+        if (!this.menuOpen) return;
+        if (this.profSub || this.profPage) this.profBack(); else this.closeProfile();
+      },
+
+      // ---- loading ----
+      loadAll: function () {
+        var self = this;
+        var ready = catalog() ? catalog().load().catch(function () {}) : Promise.resolve();
+        ready.then(function () {
+          self.loadStatus(); self.loadFlags(); self.loadFailures(); self.loadOrgs(); self.loadUpdate();
+        });
+      },
+      loadStatus: function () {
+        var self = this;
+        return json('/api/identity/status', { cache: 'no-store' }).then(function (r) {
+          if (!r.ok) return;
+          self.status = r.body;
+          var profile = r.body.profile || {};
+          self.profProfiles = Object.assign({}, self.profProfiles, { personal: {
+            name: profile.display_name || '', bio: profile.biography || '', photo: profile.avatar_url || null } });
+        });
+      },
+      loadFlags: function () {
+        var self = this;
+        var definitions = (root.AutonomyIdentityIndicator && root.AutonomyIdentityIndicator.FLAGS) || [];
+        return json('/api/identity/unlock-state', { cache: 'no-store' }).then(function (r) {
+          self.profFlags = flagsFrom(definitions, r.ok ? r.body : null);
+        });
+      },
+      loadFailures: function () {
+        var self = this;
+        return import('/static/js/ceremony/step-report.js').then(function (m) {
+          self.profFailures = m.groupStepFailures(storedFailures());
+        }).catch(function () { self.profFailures = []; });
+      },
+      loadOrgs: function () {
+        var self = this;
+        return json('/api/orgs').then(function (r) {
+          var listed = ((r.ok && r.body.orgs) || []).map(orgFromEntry).filter(function (o) {
+            return o.slug && o.slug !== 'personal' && o.slug !== 'machine';
+          });
+          self.profOrgs = [{ slug: 'personal', name: 'Personal', personal: true, color: '#9ca3af', initial: 'P' }].concat(listed);
+          if (!self.profOrgs.some(function (o) { return o.slug === self.profOrg; })) self.profOrg = 'personal';
+          // Scroll-snap keeps the Add tile (the only item before the list
+          // arrived) snapped, which scrolls Personal out of view: start over.
+          self.$nextTick(function () { if (self.$refs.orgRow) self.$refs.orgRow.scrollLeft = 0; });
+          self.loadSelected();
+        });
+      },
+      loadSelected: function () {
+        var o = this.profOrgSel;
+        if (!o || o.personal) return;
+        this.loadRegistration(o);
+        this.refreshProfile(o.slug);
+      },
+      loadRegistration: function (o) {
+        json('/api/network/binding?org=' + encodeURIComponent(o.slug), { headers: { Accept: 'application/json', 'X-Graph-Org': o.slug } })
+          .then(function (r) { o.registration = { state: r.ok ? 'live' : (r.status === 404 ? 'private' : 'unknown') }; });
+      },
+      refreshProfile: function (slug) {
+        var self = this;
+        if (slug === 'personal') return;
+        json('/api/orgs/' + encodeURIComponent(slug) + '/member-profile').then(function (r) {
+          var p = r.ok && r.body.profile;
+          var next = Object.assign({}, self.profProfiles);
+          next[slug] = p ? { name: p.display_name || '', bio: p.byline || '', photo: p.avatar_url || null, persisted: !!p.persisted } : {};
+          self.profProfiles = next;
+        });
+      },
+      loadUpdate: function () {
+        var self = this;
+        return json('/api/software/update-status?fetch=0').then(function (r) {
+          if (!r.ok) return;
+          var s = r.body;
+          self.profUpdate = { status: s, behind: s.behind || 0, checked: s.checked_at || '',
+            role: s.can_update ? 'update' : 'check', fetched: !!s.fetched };
+        });
+      },
+
+      // ---- identity header ----
+      get state() {
+        var indicator = root.AutonomyIdentityIndicator;
+        return indicator && this.status ? indicator.deriveIdentityState(this.status) : 'loading';
+      },
+      get avatarName() {
+        var indicator = root.AutonomyIdentityIndicator;
+        return indicator && this.status ? indicator.identityName(this.status) : '';
+      },
+      get indicatorPhoto() { var p = this.status && this.status.profile; return (p && p.avatar_url) || null; },
+      get indicatorInitials() {
+        var indicator = root.AutonomyIdentityIndicator;
+        return indicator && this.status ? indicator.identityInitial(this.status) : '';
+      },
+      get profMethodLine() {
+        var indicator = root.AutonomyIdentityIndicator;
+        return indicator && this.status ? indicator.statusLabel(this.status) : '';
+      },
+      get profLineAmber() { return ['setup', 'gate-off', 'open'].indexOf(this.state) >= 0; },
+      get profSetup() { return this.state === 'setup'; },
+      profAddPasskey: function () {
+        this.closeProfile();
+        if (root.AutonomyOnboarding && typeof root.AutonomyOnboarding.open === 'function') root.AutonomyOnboarding.open({ step: 2 });
+      },
+
+      // ---- catalog ----
+      profMsg: function (item) { return catalog() ? catalog().render(item) : ''; },
+      profMsgs: function (list) { return catalog() ? catalog().renderAll(list) : ''; },
+
+      // ---- status tiles ----
+      profFlagSvg: function (id) {
+        var definitions = (root.AutonomyIdentityIndicator && root.AutonomyIdentityIndicator.FLAGS) || [];
+        var f = definitions.filter(function (x) { return x.id === id; })[0];
+        return ((f && f.shapes) || []).map(function (s) {
+          return '<' + s[0] + ' ' + Object.keys(s[1]).map(function (k) { return k + '="' + s[1][k] + '"'; }).join(' ') + '/>';
+        }).join('');
+      },
+      profFailureTile: function (f) { return STEP_TILE[f.step || (f.tag || '').split('/')[0]] || 'identity'; },
+      profTileFailures: function (id) { var self = this; return this.profFailures.filter(function (f) { return self.profFailureTile(f) === id; }); },
+      profTileLit: function (f) { return f.needs || this.profTileFailures(f.id).length > 0; },
+      profTileValue: function (f) {
+        var n = this.profTileFailures(f.id).length;
+        return n ? (n === 1 ? '1 problem' : n + ' problems') : f.value;
+      },
+      get profAnyServerLit() { return this.profFlags.some(function (f) { return f.needs; }); },
+      get profCurrentFlag() { var id = this.profTile; return this.profFlags.filter(function (f) { return f.id === id; })[0] || null; },
+      profToggleTile: function (id) { this.profTile = this.profTile === id ? null : id; this.profErr = null; },
+      profFailureKey: function (f) { return f.cause ? 'c:' + f.cause : 's:' + f.step + '@' + (f.org || ''); },
+      profExpanded: function (f) { return this.profTileFailures(this.profTile).length === 1 || this.profErr === this.profFailureKey(f); },
+      profToggleError: function (f) { var k = this.profFailureKey(f); this.profErr = this.profErr === k ? null : k; },
+      profOrgName: function (slug) { var o = this.profOrgBySlug(slug); return o.name || slug; },
+      profShortTitle: function (f) {
+        var self = this;
+        if (f.cause) return this.profMsg(f.title) + ' · ' + f.orgs.map(function (o) { return self.profOrgName(o.slug); }).join(', ');
+        return this.profMsg(f.messages[0]) + (f.org ? ' · ' + this.profOrgName(f.org) : '');
+      },
+      profFailureLine: function (f) {
+        var self = this;
+        if (!f.cause) return this.profMsgs(f.messages);
+        return this.profMsg(f.title) + ': ' + f.orgs.map(function (o) { return self.profOrgName(o.slug); }).join(', ') + ' — '
+          + this.profMsg(f.orgs.length === 1 && f.effectsOne ? f.effectsOne : f.effects);
+      },
+      profOrgBySlug: function (slug) {
+        return this.profOrgs.filter(function (o) { return o.slug === slug; })[0] || { color: '#4b5563', initial: (slug || '?').charAt(0).toUpperCase(), name: slug };
+      },
+      profLeaveFrom: function (slug) { this.profTile = null; this.profErr = null; this.profSelectOrg(slug); this.profConfirm = 'leave'; },
+
+      // Sign on / Publish seed / Restore: the root sign-on ceremony the shell's
+      // tray runs (identity-indicator runRestart); each step's stored outcome
+      // is rewritten by that step, so the sheet re-reads afterwards.
+      runCeremony: function (title, busy, restore) {
+        var self = this;
+        self.profError = '';
+        return Promise.all([import('/static/js/ceremony/open-root.js'), import('/static/js/ceremony/signon-phases.js')])
+          .then(function (mods) {
+            var openRootMod = mods[0], phases = mods[1];
+            return phases.fetchPreparation(function (u, o) { return root.fetch(u, o); }).then(function (encrypted) {
+              return openRootMod.openRoot({ title: title }).then(function (opened) {
+                if (!opened) return;
+                self.profBusy = busy;
+                var seed = opened.seed; opened.seed = null;
+                return phases.prepareSignon(seed, encrypted, root.AutonomyNetworkSession)
+                  .finally(function () { seed.fill(0); opened.signingKey = null; })
+                  .then(function (prepared) {
+                    var restart = restore ? root.fetch('/api/fleet/restore', { method: 'POST', credentials: 'same-origin',
+                      headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(function () {}) : Promise.resolve();
+                    return restart.then(function () { return phases.submitSignon(prepared, function (u, o) { return root.fetch(u, o); }); });
+                  });
+              });
+            });
+          })
+          .catch(function (e) { self.profError = (e && e.message) || String(e); })
+          .finally(function () {
+            self.profBusy = null;
+            self.loadFlags(); self.loadFailures();
+          });
+      },
+      profSignOn: function (f, kind) { return this.runCeremony('Sign on', kind + ':' + this.profFailureKey(f), false); },
+      profRestore: function () { this.profTile = null; return this.runCeremony('Restore fleet services', 'restore', true); },
+
+      // ---- organizations ----
+      get profOrgSel() { var s = this.profOrg; return this.profOrgs.filter(function (o) { return o.slug === s; })[0] || this.profOrgs[0] || { slug: 'personal', personal: true, name: 'Personal' }; },
+      profScreens: function (o) {
+        if (o.personal) {
+          return [{ id: 'profile', label: 'Profile' }, { id: 'published-links', label: 'Published links' },
+            { id: 'machines', label: 'Machines', link: '/fleet' }];
+        }
+        var shipped = ((root.AutonomyOrgSettings && root.AutonomyOrgSettings.screens()) || []).slice()
+          .sort(function (a, b) { return (a.order || 0) - (b.order || 0); })
+          .map(function (s) {
+            var count = null;
+            try { count = typeof s.count === 'function' ? s.count(o.slug) : null; } catch (e) { count = null; }
+            return { id: s.id, label: s.label, detail: (count && count.text) || '' };
+          });
+        return [{ id: 'profile', label: 'Profile' }].concat(shipped);
+      },
+      profProfileName: function (slug) {
+        var p = this.profProfiles[slug] || {}, me = this.profProfiles.personal || {};
+        if (!p.name) return '';
+        if (slug !== 'personal' && p.name === me.name && p.bio === me.bio) return 'Same as Personal';
+        return p.name;
+      },
+      profFavicon: function (o) { return !!o.favicon && !this.profIconFailed[o.slug]; },
+      profSelectOrg: function (slug) { this.profOrg = slug; this.profConfirm = null; this.profRowErr = {}; this.loadSelected(); },
+      profRegLine: function (o) { return (o.registration || {}).state === 'private' ? 'Private — not on auto.network' : ''; },
+      profPublishOrg: function (o) {
+        var self = this;
+        self.profRowErr = {};
+        Promise.all([import('/static/js/ceremony/founding.js'), import('/static/js/ceremony/open-root.js')]).then(function (m) {
+          self.profBusy = 'publish-org';
+          return m[0].registerFoundedOrganizationLater({
+            org: o.slug, orgId: o.id, openRoot: m[1].openRoot,
+            transport: { fetch: function (route, options) { return root.fetch(route, options); } },
+          });
+        }).then(function () { self.loadRegistration(o); })
+          .catch(function (e) { self.profRowErr = { publish: (e && e.message) || String(e) }; })
+          .finally(function () { self.profBusy = null; });
+      },
+      // Leave = Forget this organization on this dashboard and the operator's
+      // other machines (org_ops.remove_org, auto-epr2e).
+      profLeave: function () {
+        var self = this, o = this.profOrgSel;
+        self.profBusy = 'leave';
+        json('/api/orgs/' + encodeURIComponent(o.slug) + '?everywhere=1', { method: 'DELETE' }).then(function (r) {
+          if (!r.ok) {
+            self.profConfirm = null;
+            self.profRowErr = { leave: self.profMsgs(r.body.messages) || r.body.error || 'The organization could not be removed.' };
+            return;
+          }
+          self.profConfirm = null;
+          self.profOrgs = self.profOrgs.filter(function (x) { return x.slug !== o.slug; });
+          self.profOrg = 'personal';
+          self.loadFailures();
+        }).finally(function () { self.profBusy = null; });
+      },
+
+      // ---- pages inside the sheet ----
+      profGo: function (page) {
+        var self = this;
+        if (page.link) { this.closeProfile(); root.location.assign(page.link); return; }
+        this.profTile = null; this.profConfirm = null; this.profSub = null; this.profPage = page;
+        if (page.kind === 'profile') { this.profEditing = this.profOrg; this.loadTarget(this.profOrg); }
+        this.$nextTick(function () {
+          if (self.$refs.profBody) self.$refs.profBody.scrollTop = 0;
+          if (page.kind === 'org') self.profMount(page.screen);
+          if (page.kind === 'credentials') self.profMountCredentials();
+        });
+      },
+      profBack: function () {
+        var self = this;
+        if (this.profSub) { var b = this.profSub.back; this.profSub = null; if (b) b(); return; }
+        this.profLeaveEditor();
+        this.profPage = null;
+        this.$nextTick(function () { if (self.$refs.profBody) self.$refs.profBody.scrollTop = 0; });
+      },
+      profLeaveEditor: function () { if (this.profEditing) { this.profEditing = null; if (this.cancelPhoto) this.cancelPhoto(); } },
+      profMount: function (screenId) {
+        var host = this.$refs.screenMount, slug = this.profOrg;
+        if (!host || !root.AutonomyOrgSettings) return;
+        var s = root.AutonomyOrgSettings.screens().filter(function (x) { return x.id === screenId; })[0];
+        host.innerHTML = '<div class="orgset-loading">Loading…</div>';
+        if (!s) return;
+        Promise.resolve(s.render(slug, {})).then(function (node) { host.innerHTML = ''; host.appendChild(node); })
+          .catch(function (e) {
+            host.innerHTML = '';
+            var d = root.document.createElement('div'); d.className = 'orgset-error'; d.textContent = (e && e.message) || String(e);
+            host.appendChild(d);
+          });
+      },
+      profMountCredentials: function () {
+        var host = this.$refs.credMount, self = this;
+        if (!host) return;
+        host.innerHTML = '';
+        import('/static/js/factor-management.js').then(function (m) {
+          m.open({ mount: host, onBack: function () { self.profBack(); }, onClose: function () { self.closeProfile(); } });
+        });
+      },
+      get profTitle() {
+        if (this.profSub) return this.profSub.title;
+        var p = this.profPage;
+        if (!p) return 'Profile';
+        if (p.kind === 'credentials') return 'Credentials';
+        if (p.kind === 'profile') return 'Profile';
+        if (p.kind === 'add') return 'Add an organization';
+        var s = this.profScreens(this.profOrgSel).filter(function (x) { return x.id === p.screen; })[0];
+        return s ? s.label : '';
+      },
+      get profSubtitle() { var p = this.profPage; return p && (p.kind === 'org' || p.kind === 'profile') ? this.profOrgSel.name : ''; },
+      profCreateOrg: function () { this.closeProfile(); if (root.AutonomyCreateOrg) root.AutonomyCreateOrg.open({ entry: 'standalone' }); },
+      profJoin: function () { this.closeProfile(); root.location.assign('/network/join'); },
+
+      // ---- security / this dashboard ----
+      get profCredsDetail() {
+        var keys = (this.status && this.status.passkeys) || [];
+        var n = keys.length;
+        return 'Password · ' + (n ? n + ' passkey' + (n === 1 ? '' : 's') : 'no passkey');
+      },
+      profLock: function () {
+        var self = this;
+        self.profBusy = 'lock';
+        var signer = root.AutonomyNetworkSession;
+        Promise.resolve(signer && typeof signer.signOut === 'function' ? signer.signOut() : null)
+          .then(function () { return json('/api/identity/lock', { method: 'POST' }); })
+          .then(function (r) {
+            if (!r.ok) throw new Error(r.body.error || 'Could not lock this dashboard session');
+            var here = (root.location.pathname || '/') + (root.location.search || '');
+            root.location.assign('/unlock?next=' + encodeURIComponent(here) + (root.location.hash || ''));
+          })
+          .catch(function (e) { self.profBusy = null; self.profError = (e && e.message) || String(e); });
+      },
+      get profUpdateLabel() {
+        if (this.profBusy === 'update') return 'Updating…';
+        if (this.profBusy === 'check') return 'Checking for updates…';
+        return this.profUpdate.role === 'update' ? 'Software update available' : 'Check for updates';
+      },
+      get profUpdateDetail() {
+        var u = this.profUpdate;
+        if (this.profBusy === 'update') return 'Pulling the latest code';
+        if (this.profBusy === 'check') return 'Asking GitHub';
+        if (u.role === 'update') return u.behind + ' commit' + (u.behind === 1 ? '' : 's') + ' behind';
+        if (u.checkError) return 'Could not reach GitHub — tap to try again';
+        if (!u.checked) return 'Not checked yet';
+        var d = new Date(u.checked);
+        var when = isNaN(d.getTime()) ? u.checked : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+        return (u.fetched ? 'Up to date as of ' : 'Last checked ') + when;
+      },
+      profRunUpdate: function () {
+        var self = this;
+        if (this.profBusy) return;
+        if (this.profUpdate.role === 'update') {
+          this.profBusy = 'update'; this.profResult = '';
+          json('/api/software/update', { method: 'POST' }).then(function (r) {
+            var b = r.body || {};
+            if (!r.ok) throw new Error(b.error || ('Update failed (HTTP ' + r.status + ')'));
+            self.profResult = b.updated ? 'Updated ' + b.count + ' commit' + (b.count === 1 ? '' : 's') + '. Reloading…'
+              : (b.reason || 'Already up to date.');
+          }).catch(function (e) { self.profResult = (e && e.message) || String(e); })
+            .finally(function () { self.profBusy = null; self.loadUpdate(); });
+          return;
+        }
+        this.profBusy = 'check';
+        json('/api/software/update-status').then(function (r) {
+          var b = r.body || {};
+          if (!r.ok || (b.error && !b.fetched)) { self.profUpdate = Object.assign({}, self.profUpdate, { checkError: true }); return; }
+          self.profUpdate = { status: b, behind: b.behind || 0, checked: b.checked_at || '', role: b.can_update ? 'update' : 'check', fetched: !!b.fetched };
+        }).finally(function () { self.profBusy = null; });
+      },
+    };
+    // The editor's getters (trimmedName, hasPhoto, …) must stay getters.
+    var merged = {};
+    Object.defineProperties(merged, Object.getOwnPropertyDescriptors(editor));
+    Object.defineProperties(merged, Object.getOwnPropertyDescriptors(sheet));
+    return merged;
+  };
+
+  root.AutonomyProfileSheetModel = { flagsFrom: flagsFrom, orgFromEntry: orgFromEntry, STEP_TILE: STEP_TILE };
+})(typeof window !== 'undefined' ? window : this);

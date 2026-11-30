@@ -252,3 +252,20 @@ describe('identity flag tray', () => {
     assert.equal(initial.style.display, 'none', 'the initial hides so the logo stands alone');
   });
 });
+
+describe('identity button with the profile sheet', () => {
+  afterEach(() => { delete global.window; delete global.document; delete global.fetch; });
+
+  it('opens the profile sheet, not the drawer, when the shell includes it (auto-334wu)', async () => {
+    const { dom, w, ind } = boot();
+    let opened = 0;
+    w.AutonomyProfileSheet = { open: () => { opened += 1; } };
+    ind.init();
+    await tick();
+    dom.window.document.querySelector('#identity-indicator button').click();
+    await tick();
+    assert.equal(opened, 1);
+    assert.equal(dom.window.document.querySelector('[data-testid="identity-panel"]'), null, 'the drawer stays closed');
+    assert.ok(ind.FLAGS.length >= 7, 'the tile definitions are shared with the sheet');
+  });
+});
