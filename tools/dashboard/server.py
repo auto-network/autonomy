@@ -24646,21 +24646,27 @@ async def api_orgs_delete(request):
     slug = request.path_params["slug"]
     force = request.query_params.get("force", "").lower() in ("1", "true", "yes")
     everywhere = request.query_params.get("everywhere", "").lower() in ("1", "true", "yes")
+    from tools.dashboard.operator_messages import message
     org_sync_channels.disarm(slug)
+    # A refusal carries the profile's Leave-organization notice as catalog
+    # messages; ``error`` stays the developer's text.
     try:
         report = org_ops.remove_org(slug, force=force, everywhere=everywhere)
     except org_ops.OrgNotFoundError as e:
-        return JSONResponse({"error": str(e)}, status_code=404)
+        return JSONResponse({"error": str(e), "messages": [
+            message("leave.not_found", org=slug)]}, status_code=404)
     except org_ops.OrgReferencedError as e:
         return JSONResponse(
             {
                 "error": str(e),
                 "references": [r.to_dict() for r in e.references],
+                "messages": [message("leave.referenced", org=slug)],
             },
             status_code=409,
         )
     except org_ops.OrgError as e:
-        return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"error": str(e), "messages": [
+            message("leave.refused", org=slug)]}, status_code=400)
     return JSONResponse(report.to_dict())
 
 

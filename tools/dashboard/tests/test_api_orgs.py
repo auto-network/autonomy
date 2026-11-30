@@ -230,6 +230,7 @@ def test_orgs_delete(orgs_root, stub_org_schema, client):
 def test_orgs_delete_missing(orgs_root, client):
     r = client.delete("/api/orgs/ghost")
     assert r.status_code == 404
+    assert r.json()["messages"] == [{"code": "leave.not_found", "params": {"org": "ghost"}}]
 
 
 def _create_personal_store(orgs_root):
@@ -262,7 +263,16 @@ def test_orgs_delete_refuses_with_references(
     body = r.json()
     assert "references" in body
     assert any(ref["key"] == "anchore" for ref in body["references"])
+    assert body["messages"] == [{"code": "leave.referenced", "params": {"org": "anchore"}}]
     assert (orgs_root / "anchore.db").exists()
+
+
+def test_orgs_delete_refuses_the_personal_store(orgs_root, client):
+    _create_personal_store(orgs_root)
+    r = client.delete("/api/orgs/personal")
+    assert r.status_code == 400
+    assert r.json()["messages"] == [{"code": "leave.refused", "params": {"org": "personal"}}]
+    assert (orgs_root / "personal.db").exists()
 
 
 def test_orgs_delete_force(orgs_root, stub_org_schema, client):

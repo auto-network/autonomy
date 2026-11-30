@@ -10,6 +10,7 @@ reviewed catalog entry, never text a producer composed.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -57,8 +58,24 @@ def _calls() -> list[tuple[str, int, list[str] | None]]:
     return found
 
 
+#: A catalog code written in a script. Scripts name codes as quoted
+#: literals in tables (ceremony/step-report.js) and never assemble them.
+_SCRIPT_CODE = re.compile(r"""['"]((?:step|consequence|reason|cause)\.[a-z0-9_.-]+)['"]""")
+
+
+def _script_codes() -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for path in sorted((DASHBOARD / "static" / "js").rglob("*")):
+        if path.suffix not in (".js", ".mjs") or "tests" in path.parts or "vendor" in path.parts:
+            continue
+        for code in _SCRIPT_CODE.findall(path.read_text(encoding="utf-8")):
+            found.setdefault(code, []).append(str(path.relative_to(DASHBOARD)))
+    return found
+
+
 def test_the_catalog_finds_its_producers():
     assert len(_calls()) >= 40, "the source scan stopped seeing message() calls"
+    assert len(_script_codes()) >= 50, "the script scan stopped seeing catalog codes"
 
 
 def test_every_code_is_a_literal():
@@ -71,11 +88,14 @@ def test_every_code_used_has_an_entry():
     missing = sorted({f"{code} ({path}:{line})"
                       for path, line, codes in _calls() if codes
                       for code in codes if code not in entries})
+    missing += sorted(f"{code} ({paths[0]})" for code, paths in _script_codes().items()
+                      if code not in entries)
     assert not missing, f"codes with no catalog entry: {missing}"
 
 
 def test_every_entry_is_used():
     used = {code for _, _, codes in _calls() if codes for code in codes}
+    used |= set(_script_codes())
     unused = sorted(set(operator_messages.catalog()) - used)
     assert not unused, f"catalog entries no source produces: {unused}"
 

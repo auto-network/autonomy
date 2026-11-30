@@ -1,55 +1,296 @@
 {
   "$comment": "Every sentence the profile surfaces show about a status or a failure, keyed by a typed code. Servers and scripts send {code, params}; the text is only ever this catalog's. Placeholders are {name}; a caller supplies exactly the placeholders its entry names (tools/dashboard/operator_messages.py). tools/dashboard/tests/test_operator_messages.py proves every code a source file uses has an entry here, and every entry is used.",
   "messages": {
-    "domain.anchored": {"text": "Your personal identity is anchored to this dashboard."},
-    "domain.missing": {"text": "No personal identity is set up yet."},
-
-    "ttl.signed_out": {"text": "Signed out — unlock again to open a session."},
-    "ttl.remaining": {"text": "About {hours} hour(s) left; it renews while you are signed in."},
-    "ttl.low": {"text": "Running low — unlock again to extend it."},
-
-    "agent.signed_out": {"text": "Sign in to check your vault and organization delegate keys."},
-    "agent.unreadable": {"text": "Organization delegate status could not be read. Try again."},
-    "agent.vault_warm": {"text": "Personal vault is warm."},
-    "agent.vault_locked": {"text": "Personal vault is locked."},
-    "agent.org_ready": {"text": "{org}: {days} days remaining."},
-    "agent.org_key_missing": {"text": "{org}: key missing."},
-    "agent.org_key_expired": {"text": "{org}: key expired."},
-    "agent.org_renewal_due": {"text": "{org}: renewal due."},
-    "agent.recover": {"text": "Unlock with your root to recover or renew the keys."},
-
-    "certificates.unavailable": {"text": "Certificate state is unavailable."},
-    "certificates.all_current": {"text": "Your dashboard's certificates are current."},
-    "certificates.not_serving.one": {"text": "{orgs} isn't set up to serve — that's expected, not a problem."},
-    "certificates.not_serving.many": {"text": "{orgs} aren't set up to serve — that's expected, not a problem."},
-    "certificates.serving.current": {"text": "{scope}: The serving delegation certificate is current."},
-    "certificates.serving.expired": {"text": "{scope}: The serving delegation certificate has expired."},
-    "certificates.serving.legacy": {"text": "{scope}: This organization's serving certificate is the retired root-signed kind. Sign in again to replace it."},
-    "certificates.serving.invalid": {"text": "{scope}: The serving delegation certificate is invalid or unavailable."},
-    "certificates.service.failed": {"text": "{scope}: Certificate issuance failed."},
-    "certificates.service.failed_retrying": {"text": "{scope}: Certificate issuance failed · next attempt at {at}."},
-    "certificates.service.issuing": {"text": "{scope}: Certificate issuance or renewal is in progress."},
-    "certificates.service.missing": {"text": "{scope}: No persona Service TLS certificate has been issued yet."},
-    "certificates.service.expired": {"text": "{scope}: The persona Service TLS certificate has expired."},
-    "certificates.service.renewal_due": {"text": "{scope}: The persona Service TLS certificate is inside its renewal window."},
-    "certificates.service.current": {"text": "{scope}: The persona Service TLS certificate is current."},
-
-    "tunnel.not_permitted": {"text": "This machine is not permitted to serve — it is mid-join, holds no personal root, or is not in the active roster — so it runs no tunnel of its own."},
-    "tunnel.unavailable": {"text": "Tunnel state is unavailable."},
-    "tunnel.up": {"text": "The connection your other devices use to reach this dashboard."},
-    "tunnel.personal_down": {"text": "Your other devices can't reach this dashboard from outside. Bringing the tunnel back needs your root key."},
-    "tunnel.orgs_down.one": {"text": "1 organisation connector ({orgs}) is not serving, so this dashboard is not reachable for it. Personal sync is unaffected."},
-    "tunnel.orgs_down.many": {"text": "{count} organisation connectors ({orgs}) are not serving, so this dashboard is not reachable for them. Personal sync is unaffected."},
-
-    "sync.not_permitted": {"text": "This machine is not permitted to serve, so it holds no serving credential — that's expected, not a problem."},
-    "sync.cannot_sync": {"text": "Your other machines can't sync with this one."},
-    "sync.refused.one": {"text": "1 request has been refused."},
-    "sync.refused.one_since": {"text": "1 request has been refused since {since}."},
-    "sync.refused.many": {"text": "{count} requests have been refused."},
-    "sync.refused.many_since": {"text": "{count} requests have been refused since {since}."},
-    "sync.no_credential": {"text": "This dashboard's fleet connection has no serving credential — unlock with your root to restore it."},
-    "sync.idle": {"text": "Whether your other machines can sync with this one."},
-
-    "approvals.none": {"text": "Nothing is waiting on you."}
+    "domain.anchored": {
+      "text": "Your personal identity is anchored to this dashboard."
+    },
+    "domain.missing": {
+      "text": "No personal identity is set up yet."
+    },
+    "ttl.signed_out": {
+      "text": "Signed out — unlock again to open a session."
+    },
+    "ttl.remaining": {
+      "text": "About {hours} hour(s) left; it renews while you are signed in."
+    },
+    "ttl.low": {
+      "text": "Running low — unlock again to extend it."
+    },
+    "agent.signed_out": {
+      "text": "Sign in to check your vault and organization delegate keys."
+    },
+    "agent.unreadable": {
+      "text": "Organization delegate status could not be read. Try again."
+    },
+    "agent.vault_warm": {
+      "text": "Personal vault is warm."
+    },
+    "agent.vault_locked": {
+      "text": "Personal vault is locked."
+    },
+    "agent.org_ready": {
+      "text": "{org}: {days} days remaining."
+    },
+    "agent.org_key_missing": {
+      "text": "{org}: key missing."
+    },
+    "agent.org_key_expired": {
+      "text": "{org}: key expired."
+    },
+    "agent.org_renewal_due": {
+      "text": "{org}: renewal due."
+    },
+    "agent.recover": {
+      "text": "Unlock with your root to recover or renew the keys."
+    },
+    "certificates.unavailable": {
+      "text": "Certificate state is unavailable."
+    },
+    "certificates.all_current": {
+      "text": "Your dashboard's certificates are current."
+    },
+    "certificates.not_serving.one": {
+      "text": "{orgs} isn't set up to serve — that's expected, not a problem."
+    },
+    "certificates.not_serving.many": {
+      "text": "{orgs} aren't set up to serve — that's expected, not a problem."
+    },
+    "certificates.serving.current": {
+      "text": "{scope}: The serving delegation certificate is current."
+    },
+    "certificates.serving.expired": {
+      "text": "{scope}: The serving delegation certificate has expired."
+    },
+    "certificates.serving.legacy": {
+      "text": "{scope}: This organization's serving certificate is the retired root-signed kind. Sign in again to replace it."
+    },
+    "certificates.serving.invalid": {
+      "text": "{scope}: The serving delegation certificate is invalid or unavailable."
+    },
+    "certificates.service.failed": {
+      "text": "{scope}: Certificate issuance failed."
+    },
+    "certificates.service.failed_retrying": {
+      "text": "{scope}: Certificate issuance failed · next attempt at {at}."
+    },
+    "certificates.service.issuing": {
+      "text": "{scope}: Certificate issuance or renewal is in progress."
+    },
+    "certificates.service.missing": {
+      "text": "{scope}: No persona Service TLS certificate has been issued yet."
+    },
+    "certificates.service.expired": {
+      "text": "{scope}: The persona Service TLS certificate has expired."
+    },
+    "certificates.service.renewal_due": {
+      "text": "{scope}: The persona Service TLS certificate is inside its renewal window."
+    },
+    "certificates.service.current": {
+      "text": "{scope}: The persona Service TLS certificate is current."
+    },
+    "tunnel.not_permitted": {
+      "text": "This machine is not permitted to serve — it is mid-join, holds no personal root, or is not in the active roster — so it runs no tunnel of its own."
+    },
+    "tunnel.unavailable": {
+      "text": "Tunnel state is unavailable."
+    },
+    "tunnel.up": {
+      "text": "The connection your other devices use to reach this dashboard."
+    },
+    "tunnel.personal_down": {
+      "text": "Your other devices can't reach this dashboard from outside. Bringing the tunnel back needs your root key."
+    },
+    "tunnel.orgs_down.one": {
+      "text": "1 organisation connector ({orgs}) is not serving, so this dashboard is not reachable for it. Personal sync is unaffected."
+    },
+    "tunnel.orgs_down.many": {
+      "text": "{count} organisation connectors ({orgs}) are not serving, so this dashboard is not reachable for them. Personal sync is unaffected."
+    },
+    "sync.not_permitted": {
+      "text": "This machine is not permitted to serve, so it holds no serving credential — that's expected, not a problem."
+    },
+    "sync.cannot_sync": {
+      "text": "Your other machines can't sync with this one."
+    },
+    "sync.refused.one": {
+      "text": "1 request has been refused."
+    },
+    "sync.refused.one_since": {
+      "text": "1 request has been refused since {since}."
+    },
+    "sync.refused.many": {
+      "text": "{count} requests have been refused."
+    },
+    "sync.refused.many_since": {
+      "text": "{count} requests have been refused since {since}."
+    },
+    "sync.no_credential": {
+      "text": "This dashboard's fleet connection has no serving credential — unlock with your root to restore it."
+    },
+    "sync.idle": {
+      "text": "Whether your other machines can sync with this one."
+    },
+    "approvals.none": {
+      "text": "Nothing is waiting on you."
+    },
+    "step.vault-wake": {
+      "text": "The vault did not come up."
+    },
+    "step.checkpoint": {
+      "text": "The membership checkpoint was not recorded."
+    },
+    "step.serve-cert": {
+      "text": "The serving certificate was not renewed."
+    },
+    "step.binding": {
+      "text": "The registry binding was not renewed."
+    },
+    "step.rekey": {
+      "text": "The organization key was not rotated."
+    },
+    "step.organization-preparation": {
+      "text": "The organization could not be prepared for unlock."
+    },
+    "step.organization-delegate": {
+      "text": "The organization’s storage key could not be activated."
+    },
+    "step.organization-recovery": {
+      "text": "The organization’s decryption key could not be activated."
+    },
+    "step.fleet": {
+      "text": "Fleet sign-in work did not complete."
+    },
+    "step.unknown": {
+      "text": "A sign-in step did not complete."
+    },
+    "consequence.vault-wake": {
+      "text": "Stored secrets stay locked until an unlock completes this step."
+    },
+    "consequence.checkpoint": {
+      "text": "This organization stays invisible to the registry until this succeeds."
+    },
+    "consequence.serve-cert": {
+      "text": "Serving keeps running on the existing certificate until it expires."
+    },
+    "consequence.binding": {
+      "text": "The registry binding keeps counting down to expiry."
+    },
+    "consequence.rekey": {
+      "text": "The organization key stays on its current generation."
+    },
+    "consequence.organization-preparation": {
+      "text": "This organization’s storage key and sign-in maintenance were not prepared."
+    },
+    "consequence.organization-delegate": {
+      "text": "This organization’s vaulted secrets may remain unavailable; other organizations and the personal vault are unaffected."
+    },
+    "consequence.organization-recovery": {
+      "text": "This organization’s received secrets may remain locked; personal and other organization keys are unaffected."
+    },
+    "consequence.fleet": {
+      "text": "Fleet access was not renewed by this sign-in."
+    },
+    "consequence.unknown": {
+      "text": "Sign in again once the cause is fixed."
+    },
+    "reason.membership-seed-missing": {
+      "text": "No membership checkpoint has been published for the organization."
+    },
+    "reason.registry-binding-expired": {
+      "text": "The organization’s registration has expired."
+    },
+    "reason.registry-checkpoint-behind": {
+      "text": "The registry holds an older membership checkpoint than this dashboard."
+    },
+    "reason.organization-preparation": {
+      "text": "The organization’s sign-in inputs could not be read."
+    },
+    "reason.org-not-founded": {
+      "text": "This dashboard holds no founded ledger for the organization."
+    },
+    "reason.org-not-registered": {
+      "text": "This dashboard holds no network registration for the organization."
+    },
+    "reason.org-persona-missing": {
+      "text": "This dashboard has no recorded identity for you in the organization."
+    },
+    "reason.vault-wake-failed": {
+      "text": "Your stored secrets did not come up at this sign-in, so this step could not complete or be confirmed."
+    },
+    "reason.runtime-status": {
+      "text": "The fleet runtime context could not be read."
+    },
+    "reason.fleet-completion": {
+      "text": "The fleet enrollment context could not be read."
+    },
+    "reason.serving-status": {
+      "text": "The serving credential status could not be read."
+    },
+    "reason.anchor-inventory": {
+      "text": "The vault anchor inventory could not be read."
+    },
+    "reason.personal-root-public-key": {
+      "text": "The personal identity record has no root public key."
+    },
+    "reason.personal-root": {
+      "text": "The personal identity record could not be read."
+    },
+    "reason.anchor-race": {
+      "text": "The vault anchor inventory changed mid-ceremony."
+    },
+    "reason.anchor-enroll": {
+      "text": "The root anchor could not be enrolled."
+    },
+    "reason.root-class": {
+      "text": "The root policy class could not be created."
+    },
+    "reason.heads": {
+      "text": "The ledger heads could not be read."
+    },
+    "reason.vault-keys": {
+      "text": "The dashboard refused the vault key material."
+    },
+    "reason.unrecognized": {
+      "text": "The cause was not recognized."
+    },
+    "cause.membership-seed-missing.title": {
+      "text": "No published membership (seed checkpoint)"
+    },
+    "cause.membership-seed-missing.effects": {
+      "text": "serving certificates can’t renew; links stop when they expire."
+    },
+    "cause.membership-seed-missing.effects_one": {
+      "text": "serving certificate can’t renew; links stop when it expires."
+    },
+    "cause.membership-seed-missing.remedy": {
+      "text": "Publish the seed as founder, or Forget the organization."
+    },
+    "cause.registry-binding-expired.title": {
+      "text": "Registration expired"
+    },
+    "cause.registry-binding-expired.effects": {
+      "text": "only the founder can renew it; links stop when the certificate expires."
+    },
+    "cause.registry-binding-expired.remedy": {
+      "text": "Ask the founder to renew, or leave the organization."
+    },
+    "cause.registry-checkpoint-behind.title": {
+      "text": "Organization link down"
+    },
+    "cause.registry-checkpoint-behind.effects": {
+      "text": "the relay refused this node’s membership proof (registry checkpoint behind)."
+    },
+    "cause.registry-checkpoint-behind.remedy": {
+      "text": "Sign on to publish the checkpoint."
+    },
+    "leave.not_found": {
+      "text": "{org} is no longer on this dashboard."
+    },
+    "leave.referenced": {
+      "text": "{org} can't be removed yet: settings in other organizations still refer to it."
+    },
+    "leave.refused": {
+      "text": "{org} can't be removed from this dashboard."
+    }
   }
 }

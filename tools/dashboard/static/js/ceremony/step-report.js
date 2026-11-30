@@ -22,120 +22,142 @@
  *                              is the one an operator actually sees without
  *                              opening DevTools.
  *
- * Storage holds a JSON object of {step, org, reason, message}, keyed by
+ * Storage holds a JSON object of {step, org, reason, messages}, keyed by
  * step (and org, when the step is per-org), so several failures coexist and
  * each clears on its own next success. Reporting is best-effort throughout: diagnostics must never be
  * the reason a ceremony fails.
  */
 
-//: sessionStorage key holding {entry: {step, org, reason, message}}: one
+//: sessionStorage key holding {entry: {step, org, reason, messages}}: one
 //: entry per failed step (and org), each cleared by that step's next
-//: success. groupStepFailures reads it to report one notice per CAUSE
-//: (auto-2msul). A value stored before auto-2msul is the message string
-//: alone; it stays readable. The shell reads this key literally (it loads as
-//: a classic script and cannot import) — keep the two in step if it changes.
+//: success; messages are catalog {code, params} (failureMessages).
+//: groupStepFailures reads it to report one notice per CAUSE (auto-2msul).
+//: An older value (a {message} sentence, or the sentence string alone) stays
+//: readable: its step and reason are recovered and its messages rebuilt.
+//: The shell reads this key literally (it loads as a classic script and
+//: cannot import) — keep the two in step if it changes.
 export const STEP_FAILURES_STORAGE_KEY = 'autonomy.unlock.step-failures';
+
+//: Every sentence this module's failures put on screen is an entry of the
+//: operator-message catalog (static/operator-messages.json), named here by a
+//: literal code: a failure is stored as {code, params} messages and the shell
+//: renders the catalog's text. No reason text, a server's refusal words or an
+//: exception included, reaches the screen; it goes to the client-error log.
+//: tools/dashboard/tests/test_operator_messages.py proves every code below
+//: has an entry. Keep codes literal: the test reads them from this file.
 
 //: One notice per cause (auto-2msul; operator, 2026-11-20: one common error
 //: across organizations must be reported once, properly). Keyed by the typed
-//: reason a step reports. Copy approved by the coordinator; the shape is the
-//: profile mock's (auto-334wu rev 27): the line renders
-//: "title: org, org — effects" (effectsOne for a single organization).
+//: reason a step reports. The line renders "title: org, org — effects"
+//: (effectsOne for a single organization); the shape is the profile mock's
+//: (auto-334wu rev 27).
 export const CAUSES = {
   'membership-seed-missing': {
     severity: 'error',
-    title: 'No published membership (seed checkpoint)',
-    effects: 'serving certificates can’t renew; links stop when they expire.',
-    effectsOne: 'serving certificate can’t renew; links stop when it expires.',
-    remedy: 'Publish the seed as founder, or Forget the organization.',
+    title: 'cause.membership-seed-missing.title',
+    effects: 'cause.membership-seed-missing.effects',
+    effectsOne: 'cause.membership-seed-missing.effects_one',
+    remedy: 'cause.membership-seed-missing.remedy',
     tag: 'serve-cert/membership-seed-missing',
     remedies: ['publish-seed', 'forget'],
   },
-  // auto-ddlex: the registry answers 410 for an expired binding, which only
-  // the founder's root renews. Each organization carries its own expiry
-  // (orgs[].expired_at); the line renders
-  // "Registration expired on <date>: <orgs> — effects".
+  // auto-ddlex: the registry answers 410 for an expired binding. Each
+  // organization carries its own expiry (orgs[].expired_at).
   'registry-binding-expired': {
     severity: 'error',
-    title: 'Registration expired',
-    effects: 'only the founder can renew it; links stop when the certificate expires.',
-    remedy: 'Ask the founder to renew, or leave the organization.',
+    title: 'cause.registry-binding-expired.title',
+    effects: 'cause.registry-binding-expired.effects',
+    remedy: 'cause.registry-binding-expired.remedy',
     tag: 'serve-cert/registry-binding-expired',
     remedies: ['leave'],
   },
   'registry-checkpoint-behind': {
     severity: 'error',
-    title: 'Organization link down',
-    effects: 'the relay refused this node’s membership proof (registry checkpoint behind).',
-    remedy: 'Sign on to publish the checkpoint.',
+    title: 'cause.registry-checkpoint-behind.title',
+    effects: 'cause.registry-checkpoint-behind.effects',
+    remedy: 'cause.registry-checkpoint-behind.remedy',
     tag: 'tunnel/registry-checkpoint-behind',
     remedies: ['sign-on'],
   },
 };
 
 //: What each step was trying to do, in the operator's terms.
-const STEP_LABELS = {
-  'vault-wake': 'the vault did not come up',
-  'checkpoint': 'the membership checkpoint was not recorded',
-  'serve-cert': 'the serving certificate was not renewed',
-  'binding': 'the registry binding was not renewed',
-  'rekey': 'the organization key was not rotated',
-  'organization-preparation': 'the organization could not be prepared for unlock',
-  'organization-delegate': 'the organization’s storage key could not be activated',
-  'organization-recovery': 'the organization’s decryption key could not be activated',
-  'fleet': 'fleet sign-in work did not complete',
+const STEP_CODES = {
+  'vault-wake': 'step.vault-wake',
+  'checkpoint': 'step.checkpoint',
+  'serve-cert': 'step.serve-cert',
+  'binding': 'step.binding',
+  'rekey': 'step.rekey',
+  'organization-preparation': 'step.organization-preparation',
+  'organization-delegate': 'step.organization-delegate',
+  'organization-recovery': 'step.organization-recovery',
+  'fleet': 'step.fleet',
 };
 
 //: What it costs the operator until the step succeeds.
-const STEP_CONSEQUENCES = {
-  'vault-wake': 'Stored secrets stay locked until an unlock completes this step.',
-  'checkpoint': 'This organization stays invisible to the registry until this succeeds.',
-  'serve-cert': 'Serving keeps running on the existing certificate until it expires.',
-  'binding': 'The registry binding keeps counting down to expiry.',
-  'rekey': 'The organization key stays on its current generation.',
-  'organization-preparation': 'This organization’s storage key and sign-in maintenance were not prepared.',
-  'organization-delegate': 'This organization’s vaulted secrets may remain unavailable; other organizations and the personal vault are unaffected.',
-  'organization-recovery': 'This organization’s received secrets may remain locked; personal and other organization keys are unaffected.',
-  'fleet': 'Fleet access was not renewed by this sign-in.',
+const CONSEQUENCE_CODES = {
+  'vault-wake': 'consequence.vault-wake',
+  'checkpoint': 'consequence.checkpoint',
+  'serve-cert': 'consequence.serve-cert',
+  'binding': 'consequence.binding',
+  'rekey': 'consequence.rekey',
+  'organization-preparation': 'consequence.organization-preparation',
+  'organization-delegate': 'consequence.organization-delegate',
+  'organization-recovery': 'consequence.organization-recovery',
+  'fleet': 'consequence.fleet',
 };
 
-//: Reason-slug prefix -> phrase. Longest-meaningful first: 'personal-root-public-key'
-//: must win over 'personal-root'.
-const REASON_PHRASES = [
-  ['organization-preparation', 'the organization’s sign-in inputs could not be read'],
+//: Reason slug -> its cause sentence: an exact typed cause first, then the
+//: slug prefixes, longest-meaningful first ('personal-root-public-key' must
+//: win over 'personal-root').
+const CAUSE_REASON_CODES = {
+  'membership-seed-missing': 'reason.membership-seed-missing',
+  'registry-binding-expired': 'reason.registry-binding-expired',
+  'registry-checkpoint-behind': 'reason.registry-checkpoint-behind',
+};
+const REASON_CODES = [
+  ['organization-preparation', 'reason.organization-preparation'],
   // An organization sign-in cannot prepare, named by what is missing
   // (signon_preparation.organization_plans, auto-7nsl8).
-  ['org-not-founded', 'this dashboard holds no founded ledger for the organization'],
-  ['org-not-registered', 'this dashboard holds no network registration for the organization'],
-  ['org-persona-missing', 'this dashboard has no recorded identity for you in the organization'],
+  ['org-not-founded', 'reason.org-not-founded'],
+  ['org-not-registered', 'reason.org-not-registered'],
+  ['org-persona-missing', 'reason.org-persona-missing'],
   // An organization step that depends on the vault handoff, which failed
   // (signon-phases.js submitSignon, auto-2cs2b).
-  ['vault-wake-failed', 'your stored secrets did not come up at this sign-in, so this step could not complete or be confirmed'],
-  ['runtime-status', 'the fleet runtime context could not be read'],
-  ['fleet-completion', 'the fleet enrollment context could not be read'],
-  ['serving-status', 'the serving credential status could not be read'],
-  ['anchor-inventory', 'the vault anchor inventory could not be read'],
-  ['personal-root-public-key', 'the personal identity record has no root public key'],
-  ['personal-root', 'the personal identity record could not be read'],
-  ['anchor-race', 'the vault anchor inventory changed mid-ceremony'],
-  ['anchor-enroll', 'the root anchor could not be enrolled'],
-  ['root-class', 'the root policy class could not be created'],
-  ['heads', 'the ledger heads could not be read'],
-  ['vault-keys', 'the dashboard refused the vault key material'],
+  ['vault-wake-failed', 'reason.vault-wake-failed'],
+  ['runtime-status', 'reason.runtime-status'],
+  ['fleet-completion', 'reason.fleet-completion'],
+  ['serving-status', 'reason.serving-status'],
+  ['anchor-inventory', 'reason.anchor-inventory'],
+  ['personal-root-public-key', 'reason.personal-root-public-key'],
+  ['personal-root', 'reason.personal-root'],
+  ['anchor-race', 'reason.anchor-race'],
+  ['anchor-enroll', 'reason.anchor-enroll'],
+  ['root-class', 'reason.root-class'],
+  ['heads', 'reason.heads'],
+  ['vault-keys', 'reason.vault-keys'],
 ];
 
-//: A slug (`heads-409`, `organization-preparation-unavailable`), as opposed
-//: to the free text a server refusal or an exception carries.
-const SLUG = /^[a-z0-9][a-z0-9.-]*$/;
+/** The cause-sentence code for a reason: a typed cause, a known slug
+ *  prefix, else the one "not recognized" entry — never the reason's words. */
+export function reasonCode(reason) {
+  const slug = String(reason || '');
+  if (CAUSE_REASON_CODES[slug]) return CAUSE_REASON_CODES[slug];
+  const match = REASON_CODES.find(([prefix]) => slug.startsWith(prefix));
+  return match ? match[1] : 'reason.unrecognized';
+}
 
-function reasonPhrase(slug) {
-  const match = REASON_PHRASES.find(([prefix]) => slug.startsWith(prefix));
-  if (match) return match[1];
-  // Most reasons are the refusal's own words, not a slug (auto-bl6el): say
-  // them rather than "an unexpected step failed", which every such failure
-  // read before.
-  if (!SLUG.test(slug)) return slug.trim().replace(/[.\s]+$/, '');
-  return 'an unexpected step failed';
+/**
+ * The catalog messages for one failed step: what failed, why, and what it
+ * costs until it succeeds. The organization is not in the sentence; a
+ * surface names it beside the messages.
+ */
+export function failureMessages(step, reason) {
+  return [
+    { code: STEP_CODES[step] || 'step.unknown', params: {} },
+    { code: reasonCode(reason), params: {} },
+    { code: CONSEQUENCE_CODES[step] || 'consequence.unknown', params: {} },
+  ];
 }
 
 /** The entry key a step's message is stored under. Per-org steps get one each. */
@@ -144,22 +166,13 @@ export function stepEntryKey(step, org) {
 }
 
 /**
- * One operator-legible sentence for a failed step.
- *
- * Ends with a bracketed `[step/reason]` so the machine-readable slug is
- * always recoverable from a screenshot — the operator reports the sentence,
- * and whoever debugs it gets the exact gate for free.
+ * The client-error log's line for a failed step: the step, the org and the
+ * reason exactly as reported, for whoever debugs it. Never shown to the
+ * operator, who sees failureMessages().
  */
 export function describeStepFailure(step, reason, org) {
   const slug = String(reason || 'unknown');
-  const label = STEP_LABELS[step] || `the ${step} step did not complete`;
-  const scope = org ? ` (${org})` : '';
-  const status = /-(\d{3})$/.exec(slug);
-  const consequence = STEP_CONSEQUENCES[step]
-    || 'Sign in again once the cause is fixed.';
-  return label.charAt(0).toUpperCase() + label.slice(1) + scope + ': '
-    + reasonPhrase(slug) + (status ? ` (HTTP ${status[1]})` : '') + '. '
-    + consequence + ' [' + step + '/' + slug + ']';
+  return `${step}${org ? `@${org}` : ''}: ${slug}`;
 }
 
 function loadFailures(storage) {
@@ -172,28 +185,34 @@ function loadFailures(storage) {
   }
 }
 
-//: The `[step/reason]` tag every message ends with (describeStepFailure).
+//: The `[step/reason]` tag an older stored sentence ends with.
 const MESSAGE_TAG = /\[([^/\]]+)\/([^\]]+)\]\s*$/;
 
 /**
- * One stored value as {step, org, reason, message}. A legacy value is the
- * message string alone: its step and reason come from the message's
- * `[step/reason]` tag and its org from the entry key (`step@org`).
+ * One stored value as {step, org, reason, messages}. An older value carries
+ * a sentence instead of messages (an object's `message`, or the string
+ * alone): its step and reason come from the sentence's `[step/reason]` tag
+ * and its org from the entry key (`step@org`), and its messages are rebuilt
+ * from those; the sentence itself is never shown.
  */
-function storedFailure(entry, value) {
+export function storedFailure(entry, value) {
+  const at = entry.indexOf('@');
+  const keyStep = at < 0 ? entry : entry.slice(0, at);
+  const keyOrg = at < 0 ? null : entry.slice(at + 1);
   if (value && typeof value === 'object') {
-    return { step: value.step, org: value.org || null, reason: value.reason,
-      message: value.message, ...(value.expired_at ? { expired_at: value.expired_at } : {}) };
+    const tag = !value.reason && typeof value.message === 'string'
+      ? MESSAGE_TAG.exec(value.message) : null;
+    const step = value.step || (tag ? tag[1] : keyStep);
+    const reason = value.reason || (tag ? tag[2] : null);
+    return { step, org: value.org || null, reason,
+      messages: Array.isArray(value.messages) ? value.messages : failureMessages(step, reason),
+      ...(value.expired_at ? { expired_at: value.expired_at } : {}) };
   }
   if (typeof value !== 'string' || !value) return null;
-  const at = entry.indexOf('@');
   const tag = MESSAGE_TAG.exec(value);
-  return {
-    step: tag ? tag[1] : (at < 0 ? entry : entry.slice(0, at)),
-    org: at < 0 ? null : entry.slice(at + 1),
-    reason: tag ? tag[2] : null,
-    message: value,
-  };
+  const step = tag ? tag[1] : keyStep;
+  const reason = tag ? tag[2] : null;
+  return { step, org: keyOrg, reason, messages: failureMessages(step, reason) };
 }
 
 /**
@@ -201,7 +220,8 @@ function storedFailure(entry, value) {
  * entry whose reason is a known cause (CAUSES) joins that cause's one
  * notice, which lists each organization once. An entry with an unknown
  * reason stays its own notice, as today:
- * `{cause: null, step, org, reason, message}`.
+ * `{cause: null, step, org, reason, messages}`. A notice's title, effects
+ * and remedy are catalog codes.
  *
  * @param {object} failures the STEP_FAILURES_STORAGE_KEY map, structured or
  *   legacy string values.
@@ -294,7 +314,8 @@ export function reportStepOutcome(step, result, options = {}) {
     }
     if (storage) {
       const failures = loadFailures(storage);
-      failures[entry] = { step, org: org || null, reason: String(reason), message,
+      failures[entry] = { step, org: org || null, reason: String(reason),
+        messages: failureMessages(step, reason),
         ...(result && result.expired_at ? { expired_at: String(result.expired_at) } : {}) };
       saveFailures(storage, failures);
     }

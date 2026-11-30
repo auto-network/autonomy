@@ -88,21 +88,33 @@ describe('identity indicator state matrix', () => {
   });
 });
 
-// auto-2msul: a step failure is stored as {step, org, reason, message}; one
-// stored before it is the message string. The panel renders each message,
-// one line per entry, whichever shape it was stored in.
+// A step failure is stored with catalog messages ({code, params}); one
+// stored before them carries a sentence. The panel renders catalog text
+// only: a stored sentence or reason is never shown (auto-334wu).
 describe('identity panel step failures', () => {
-  it('renders the message of a structured entry and of a legacy string', () => {
+  const catalog = {
+    'step.serve-cert': { text: 'The serving certificate was not renewed.' },
+    'reason.membership-seed-missing': { text: 'No checkpoint.' },
+    'consequence.serve-cert': { text: 'Serving keeps running.' },
+    'step.unknown': { text: 'A sign-in step did not complete.' },
+    'consequence.unknown': { text: 'Sign in again once the cause is fixed.' },
+  };
+  it('renders catalog messages, never a stored sentence', () => {
     const raw = JSON.stringify({
       'serve-cert@boatlore': { step: 'serve-cert', org: 'boatlore',
-        reason: 'membership-seed-missing', message: 'Structured line. [serve-cert/membership-seed-missing]' },
+        reason: 'membership-seed-missing', messages: [
+          { code: 'step.serve-cert', params: {} },
+          { code: 'reason.membership-seed-missing', params: {} },
+          { code: 'consequence.serve-cert', params: {} }] },
       'checkpoint@anchore': 'Legacy line. [checkpoint/heads-409]',
-      'vault-wake': { step: 'vault-wake', org: null, reason: 'x' },
+      'vault-wake': { step: 'vault-wake', org: null, reason: 'x', message: 'raw words' },
     });
-    assert.deepEqual(indicator.stepFailureMessages(raw), [
-      'Legacy line. [checkpoint/heads-409]',
-      'Structured line. [serve-cert/membership-seed-missing]',
+    assert.deepEqual(indicator.stepFailureMessages(raw, catalog), [
+      'anchore: A sign-in step did not complete. Sign in again once the cause is fixed.',
+      'boatlore: The serving certificate was not renewed. No checkpoint. Serving keeps running.',
+      'A sign-in step did not complete. Sign in again once the cause is fixed.',
     ]);
-    assert.deepEqual(indicator.stepFailureMessages(null), []);
+    assert.deepEqual(indicator.stepFailureMessages(null, catalog), []);
+    assert.deepEqual(indicator.stepFailureMessages(raw, null), [], 'nothing before the catalog loads');
   });
 });

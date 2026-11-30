@@ -15,6 +15,8 @@ import {
   classifyStepResult,
   groupStepFailures,
   describeStepFailure,
+  failureMessages,
+  reasonCode,
   reportStepOutcome,
   stepEntryKey,
 } from '../step-report.js';
@@ -113,19 +115,20 @@ test('a failure reports to the capped client-error log with its step and org', (
     assert.equal(body.ceremony, 'checkpoint');
     assert.equal(body.action, 'seq0-403');
     assert.deepEqual(body.context, { org: 'autonomy' });
-    assert.ok(body.message.includes('[checkpoint/seq0-403]'), body.message);
+    assert.equal(body.message, 'checkpoint@autonomy: seq0-403');
   });
 });
 
-test('every step gets a sentence naming what failed, the cost, and the slug', () => {
-  for (const step of ['vault-wake', 'checkpoint', 'serve-cert', 'binding', 'rekey',
-    'a-step-nobody-has-written-yet']) {
-    const message = describeStepFailure(step, 'heads-500', 'autonomy');
-    assert.ok(/^[A-Z]/.test(message), message);
-    assert.ok(message.includes('(autonomy)'), message);
-    assert.ok(message.includes('(HTTP 500)'), message);
-    assert.ok(message.includes(`[${step}/heads-500]`), message);
-    assert.ok(message.length > 40, message);
+test('every step says what failed, why and the cost, as three catalog codes', () => {
+  assert.deepEqual(failureMessages('checkpoint', 'heads-500').map(m => m.code),
+    ['step.checkpoint', 'reason.heads', 'consequence.checkpoint']);
+  assert.deepEqual(failureMessages('a-step-nobody-has-written-yet', 'heads-500').map(m => m.code),
+    ['step.unknown', 'reason.heads', 'consequence.unknown']);
+  for (const step of ['vault-wake', 'checkpoint', 'serve-cert', 'binding', 'rekey', 'fleet',
+    'organization-preparation', 'organization-delegate', 'organization-recovery']) {
+    const [what, , cost] = failureMessages(step, 'x').map(m => m.code);
+    assert.equal(what, `step.${step}`);
+    assert.equal(cost, `consequence.${step}`);
   }
 });
 
@@ -167,7 +170,7 @@ test('a failure is one structured entry in the one store', () => {
     assert.deepEqual(writes, [STEP_FAILURES_STORAGE_KEY]);
     assert.deepEqual(stored(storage)['serve-cert@boatlore'], {
       step: 'serve-cert', org: 'boatlore', reason: 'membership-seed-missing',
-      message: describeStepFailure('serve-cert', 'membership-seed-missing', 'boatlore'),
+      messages: failureMessages('serve-cert', 'membership-seed-missing'),
     });
     reportStepOutcome('serve-cert', { status: 'ran' }, { fetchImpl, org: 'boatlore' });
     assert.equal(storage.getItem(STEP_FAILURES_STORAGE_KEY), null);
@@ -203,7 +206,7 @@ test('different causes are separate notices; an unknown reason stays its own; a 
     assert.deepEqual(notices.map(n => n.cause),
       ['membership-seed-missing', 'registry-checkpoint-behind', null]);
     assert.deepEqual(notices[2], { cause: null, step: 'checkpoint', org: 'anchore',
-      reason: 'heads-409', message: describeStepFailure('checkpoint', 'heads-409', 'anchore') });
+      reason: 'heads-409', messages: failureMessages('checkpoint', 'heads-409') });
 
     reportStepOutcome('serve-cert', { status: 'ran' }, { fetchImpl, org: 'boatlore' });
     notices = groupStepFailures(stored(storage));
@@ -211,12 +214,13 @@ test('different causes are separate notices; an unknown reason stays its own; a 
   });
 });
 
-test('a legacy message string groups by its [step/reason] tag', () => {
-  // Stored before auto-2msul: the sentence alone, under step@org.
+test('an older stored sentence groups by its [step/reason] tag and is never kept', () => {
+  // Stored before auto-2msul: the sentence alone, under step@org; between
+  // auto-2msul and the catalog: {step, org, reason, message}.
   const legacy = {
-    'serve-cert@boatlore': describeStepFailure('serve-cert', 'membership-seed-missing', 'boatlore'),
-    'checkpoint@anchore': describeStepFailure('checkpoint', 'heads-409', 'anchore'),
-    'vault-wake': describeStepFailure('vault-wake', 'vault-keys-503'),
+    'serve-cert@boatlore': 'The serving certificate was not renewed (boatlore): x. [serve-cert/membership-seed-missing]',
+    'checkpoint@anchore': 'The membership checkpoint was not recorded (anchore): y. [checkpoint/heads-409]',
+    'vault-wake': 'The vault did not come up: z. [vault-wake/vault-keys-503]',
   };
   const structured = { 'serve-cert@acme-peer': { step: 'serve-cert',
     org: 'acme-peer', reason: 'membership-seed-missing', message: 'm' } };
@@ -224,9 +228,9 @@ test('a legacy message string groups by its [step/reason] tag', () => {
   assert.deepEqual(notices.map(n => n.cause), ['membership-seed-missing', null, null]);
   assert.deepEqual(notices[0].orgs.map(org => org.slug), ['acme-peer', 'boatlore']);
   assert.deepEqual(notices[1], { cause: null, step: 'checkpoint', org: 'anchore',
-    reason: 'heads-409', message: legacy['checkpoint@anchore'] });
+    reason: 'heads-409', messages: failureMessages('checkpoint', 'heads-409') });
   assert.deepEqual(notices[2], { cause: null, step: 'vault-wake', org: null,
-    reason: 'vault-keys-503', message: legacy['vault-wake'] });
+    reason: 'vault-keys-503', messages: failureMessages('vault-wake', 'vault-keys-503') });
 });
 
 // auto-ddlex: boatlore's and acme-peer's registry bindings expired
@@ -255,29 +259,24 @@ test('an expired registration is one notice, each organization with its own expi
   });
 });
 
-// auto-bl6el: the post loop reports a refusal's own words as the reason, but
-// the phrases match slug prefixes, so nearly every failure read "an
-// unexpected step failed". Free text is said as it is; a slug still maps to
-// its phrase, and an unknown slug stays generic.
-test('a refusal in words is said in those words, and a slug still maps to its phrase', () => {
-  const words = describeStepFailure('binding', 'org binding has expired.', 'boatlore');
-  assert.ok(words.includes(': org binding has expired. '), words);
-  assert.ok(!words.includes('an unexpected step failed'), words);
-  assert.ok(words.endsWith('[binding/org binding has expired.]'), words);
-  assert.ok(describeStepFailure('checkpoint', 'heads-409', 'acme').includes('the ledger heads could not be read (HTTP 409)'));
-  assert.ok(describeStepFailure('checkpoint', 'never-seen-slug', 'acme').includes('an unexpected step failed'));
+// A refusal's own words (auto-bl6el) are not catalog text: on screen they
+// are the one "not recognized" entry, and the words go to the client-error
+// log, where the debugger reads them. A slug still maps to its sentence.
+test('a refusal in words never reaches the screen; a slug still maps to its cause', () => {
+  assert.equal(reasonCode('org binding has expired.'), 'reason.unrecognized');
+  assert.equal(reasonCode('never-seen-slug'), 'reason.unrecognized');
+  assert.equal(reasonCode('heads-409'), 'reason.heads');
+  assert.equal(reasonCode('registry-binding-expired'), 'reason.registry-binding-expired');
+  assert.equal(describeStepFailure('binding', 'org binding has expired.', 'boatlore'),
+    'binding@boatlore: org binding has expired.');
 });
 
 // auto-7nsl8: an organization sign-in cannot prepare is reported with what is
 // missing; the profile says that, not "an unexpected step failed" or the
 // read-failure phrase every organization-preparation reason shared.
 test('an organization sign-in cannot prepare names what is missing', () => {
-  const said = reason => describeStepFailure('organization-preparation', reason, 'acme');
-  assert.equal(said('org-not-founded'), 'The organization could not be prepared for unlock (acme): '
-    + 'this dashboard holds no founded ledger for the organization. '
-    + 'This organization’s storage key and sign-in maintenance were not prepared. '
-    + '[organization-preparation/org-not-founded]');
-  assert.match(said('org-not-registered'), /: this dashboard holds no network registration for the organization\. /);
-  assert.match(said('org-persona-missing'), /: this dashboard has no recorded identity for you in the organization\. /);
-  assert.match(said('organization-preparation-unavailable'), /: the organization’s sign-in inputs could not be read\. /);
+  assert.equal(reasonCode('org-not-founded'), 'reason.org-not-founded');
+  assert.equal(reasonCode('org-not-registered'), 'reason.org-not-registered');
+  assert.equal(reasonCode('org-persona-missing'), 'reason.org-persona-missing');
+  assert.equal(reasonCode('organization-preparation-unavailable'), 'reason.organization-preparation');
 });

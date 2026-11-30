@@ -36,6 +36,10 @@
   var unlockState = null;
   var unlockStateError = false;
   var unlockStateLoading = false;
+  // The operator-message catalog (static/operator-messages.json): every
+  // sentence a stored step failure shows is one of its entries.
+  var messageCatalog = null;
+  var messageCatalogLoading = false;
   var openFlagId = null;
   // The restart button's in-flight guard: true from the moment the root
   // ceremony succeeds until the restore finishes and the flags are re-read.
@@ -775,6 +779,16 @@
       .finally(function () { unlockStateLoading = false; });
   }
 
+  function loadMessageCatalog() {
+    if (messageCatalog || messageCatalogLoading) return;
+    messageCatalogLoading = true;
+    fetch('/static/operator-messages.json', { credentials: 'same-origin' })
+      .then(function (res) { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
+      .then(function (body) { messageCatalog = (body && body.messages) || {}; if (panelOpen) render(); })
+      .catch(function () { /* failures stay unrendered; the tray still works */ })
+      .finally(function () { messageCatalogLoading = false; });
+  }
+
   function _escHtml(s) {
     return String(s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;',
@@ -917,7 +931,9 @@
       // This file loads as a classic script and cannot import, so the key is
       // literal — keep it in step with STEP_FAILURES_STORAGE_KEY.
       try {
-        stepFailureMessages(sessionStorage.getItem('autonomy.unlock.step-failures'))
+        var storedFailures = sessionStorage.getItem('autonomy.unlock.step-failures');
+        if (storedFailures && !messageCatalog) loadMessageCatalog();
+        stepFailureMessages(storedFailures, messageCatalog)
           .forEach(function (message) {
             panel.appendChild(el('div', 'identity-panel-error', message));
           });
@@ -1207,15 +1223,30 @@
   // The stored step failures' messages, one per entry in key order. A value
   // is {step, org, reason, message} (ceremony/step-report.js, auto-2msul) or,
   // stored before it, the message string alone.
-  function stepFailureMessages(raw) {
+  // One line per stored failure, rendered from its catalog messages only:
+  // "org: what failed. Why. What it costs." A value stored before messages
+  // existed (a sentence) says only that a step did not complete; its words
+  // are never shown. Nothing renders until the catalog has loaded.
+  function stepFailureMessages(raw, catalog) {
     var failures = raw ? JSON.parse(raw) : null;
-    if (!failures || typeof failures !== 'object') return [];
+    if (!failures || typeof failures !== 'object' || !catalog) return [];
+    function text(item) {
+      var entry = item && catalog[item.code];
+      if (!entry) return '';
+      var params = item.params || {};
+      return String(entry.text).replace(/\{(\w+)\}/g, function (_, name) {
+        return Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : '';
+      });
+    }
     return Object.keys(failures).sort().map(function (entry) {
       var value = failures[entry];
-      return (value && typeof value === 'object') ? value.message : value;
-    }).filter(function (message) {
-      return typeof message === 'string' && message;
-    });
+      var messages = (value && typeof value === 'object' && Array.isArray(value.messages))
+        ? value.messages
+        : [{ code: 'step.unknown' }, { code: 'consequence.unknown' }];
+      var org = (value && typeof value === 'object' && value.org) || (entry.indexOf('@') > 0 ? entry.slice(entry.indexOf('@') + 1) : '');
+      var line = messages.map(text).filter(Boolean).join(' ');
+      return line ? (org ? org + ': ' : '') + line : '';
+    }).filter(Boolean);
   }
 
   if (root && root.document) {

@@ -11,15 +11,16 @@ import { wakeVault } from '../vault-unlock.js';
 import { signedPersonalInventory } from './signed-inventory.mjs';
 import {
   STEP_FAILURES_STORAGE_KEY,
-  describeStepFailure,
+  failureMessages,
 } from '../step-report.js';
 
 // Each entry is {step, org, reason, message} (auto-2msul): the message is
 // what the shell renders.
-function storedMessages(storage) {
+function storedCodes(storage) {
   const raw = storage.getItem(STEP_FAILURES_STORAGE_KEY);
   const failures = raw ? JSON.parse(raw) : {};
-  return Object.fromEntries(Object.entries(failures).map(([entry, value]) => [entry, value.message]));
+  return Object.fromEntries(Object.entries(failures).map(
+    ([entry, value]) => [entry, value.messages.map(m => m.code)]));
 }
 
 const ROOT_SEED = Uint8Array.from(Buffer.from(
@@ -80,8 +81,8 @@ test('a refused key hand-off surfaces in all three channels', async () => {
     assert.equal(result.reason, 'vault-keys-409');
 
     // 1. The shell notice names the refused key hand-off.
-    const stored = storedMessages(storage)['vault-wake'];
-    assert.ok(stored && stored.includes('refused the vault key material'), stored);
+    assert.deepEqual(storedCodes(storage)['vault-wake'],
+      ['step.vault-wake', 'reason.vault-keys', 'consequence.vault-wake']);
     // 2. The console.
     assert.ok(errors.some((line) => line.includes('vault-keys-409')));
     // 3. The capped client-error log.
@@ -122,14 +123,18 @@ test('reporting failures never break the wake result', async () => {
   }
 });
 
-test('describeStepFailure yields an operator sentence for every known gate', () => {
-  for (const reason of [
-    'anchor-inventory-503', 'personal-root-500', 'personal-root-public-key',
-    'anchor-race-409', 'anchor-enroll-400', 'root-class-500',
-    'vault-keys-400', 'something-unmapped',
+test('every vault-wake gate maps to its cause sentence', () => {
+  for (const [reason, code] of [
+    ['anchor-inventory-503', 'reason.anchor-inventory'],
+    ['personal-root-500', 'reason.personal-root'],
+    ['personal-root-public-key', 'reason.personal-root-public-key'],
+    ['anchor-race-409', 'reason.anchor-race'],
+    ['anchor-enroll-400', 'reason.anchor-enroll'],
+    ['root-class-500', 'reason.root-class'],
+    ['vault-keys-400', 'reason.vault-keys'],
+    ['something-unmapped', 'reason.unrecognized'],
   ]) {
-    const message = describeStepFailure('vault-wake', reason);
-    assert.ok(message.startsWith('The vault did not come up:'), message);
-    assert.ok(message.includes(`[vault-wake/${reason}]`), message);
+    assert.deepEqual(failureMessages('vault-wake', reason).map(m => m.code),
+      ['step.vault-wake', code, 'consequence.vault-wake']);
   }
 });
