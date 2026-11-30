@@ -39,7 +39,9 @@ lap "builder image built"
 fill() {
   printf 'AUTONOMY_SESSION_IMAGE=autonomy-session\n' > "$1/etc/autonomy-fc/images.env"
   mkdir -p "$1/var/lib/autonomy-fc"
-  docker save -o "$1/var/lib/autonomy-fc/images.tar" $BASES
+  # :latest, the images inspected above: a bare repository name saves every
+  # tag (SJC-4, 2026-11-30: fourteen old tags filled the bake disk).
+  docker save -o "$1/var/lib/autonomy-fc/images.tar" $(printf '%s:latest ' $BASES)
   printf '%s\n' "$IDS" > "$1/etc/autonomy-golden-image"
   touch "$1/etc/autonomy-fc/bake"
 }
