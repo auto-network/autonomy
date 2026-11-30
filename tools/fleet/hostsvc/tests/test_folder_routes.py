@@ -1135,6 +1135,29 @@ def test_a_writer_copy_held_across_a_host_service_restart_still_commits(host):
     assert h["folders"]._holdings[(SESSION, ORG, FID)].base == h["manifest"]
 
 
+def test_a_commit_lost_to_a_restart_leaves_no_frozen_copy_or_candidate(host):
+    """auto-zpbpr: a restart between begin and prepare lost the thaw timer,
+    so the session's copy stayed read-only and prepare answered not_begun;
+    after prepare, the prepared commit was lost and its candidate stayed on
+    the host. The adopted holding thaws the copy and removes the leftovers,
+    and the session's command starts the commit again (folder_cmd)."""
+    h = host
+    call(h, "grant", {"head": h["manifest"]})
+    call(h, "begin")                                          # frozen
+    root = h["folders"]._fdir(ORG, FID).root
+    (root / "commits").mkdir(exist_ok=True)
+    stale = root / "commits" / "c-0123456789abcdef.candidate"
+    stale.write_bytes(b"lost")
+    (root / "commit-staging").mkdir(exist_ok=True)
+    h["folders"]._holdings.clear()                            # the restart
+    before = list(h["copy"].calls)
+    assert refused(h, "prepare").code == "not_begun"          # what the command sees
+    assert h["copy"].calls[len(before):] == ["thaw"]          # thawed on adoption
+    assert not stale.exists() and not (root / "commit-staging").exists()
+    begun = call(h, "begin")                                  # the command starts again
+    assert begun["commit_dir"].endswith("-commit")
+
+
 def test_no_writer_copy_is_still_not_a_holder(host):
     h = host
     assert refused(h, "begin").code == "not_holder"

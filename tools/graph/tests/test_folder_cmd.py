@@ -165,3 +165,39 @@ def test_a_vm_session_runs_with_no_token_and_sends_no_bearer(monkeypatch):
     monkeypatch.delenv("AUTONOMY_SESSION_BACKEND")
     with pytest.raises(folder_cmd.FolderCommandError, match="CROSSTALK_TOKEN"):
         folder_cmd._request("/api/shared-folders/f/lease", {})
+
+
+def test_a_commit_the_host_lost_to_a_restart_is_started_again(monkeypatch, capsys):
+    """auto-zpbpr: an update restarts the host service between the command's
+    steps and the host forgets the prepared commit (unknown_commit); the
+    command builds, hands over and confirms again, and commits."""
+    handed, confirms = [], []
+    monkeypatch.setattr(folder_cmd, "_build_and_hand_over",
+                        lambda folder, release: handed.append(folder) or dict(PREPARED))
+
+    def post(folder, which, body):
+        confirms.append(body["action"])
+        if len(confirms) == 1:
+            raise folder_cmd.FolderCommandError("no such prepared commit; prepare again",
+                                                {"error": "unknown_commit"})
+        return 200, {"ok": True, "state": "committed", "commit_bytes": 5_000, "generation": 4}
+
+    monkeypatch.setattr(folder_cmd, "_post", post)
+    args = _args()
+    args.max_bytes = 5_000
+    folder_cmd.cmd_folder_commit(args)
+    out = capsys.readouterr().out
+    assert handed == ["librarian-db", "librarian-db"] and confirms == ["confirm", "confirm"]
+    assert "restarted during the commit" in out and "generation 4" in out
+
+
+def test_a_lost_commit_named_with_confirm_says_to_run_the_commit_again(monkeypatch, capsys):
+    def post(folder, which, body):
+        raise folder_cmd.FolderCommandError("no such prepared commit", {"error": "unknown_commit"})
+
+    monkeypatch.setattr(folder_cmd, "_post", post)
+    args = _args()
+    args.confirm = "c-1"
+    with pytest.raises(SystemExit):
+        folder_cmd.cmd_folder_commit(args)
+    assert "run graph folder commit librarian-db again" in capsys.readouterr().err

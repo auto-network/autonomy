@@ -51,6 +51,7 @@ import asyncio
 import json
 import logging
 import secrets
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -135,9 +136,28 @@ class HostFolders:
                 exists, base = False, None
             if exists:
                 holding = self._holdings.setdefault((session, org, folder_id), Holding(base))
+                self._after_restart(session, org, folder_id)
         if holding is None:
             raise FolderRefused("not_holder", "this session holds no writer's copy of the folder here")
         return holding
+
+    def _after_restart(self, session: str, org: str, folder_id: str) -> None:
+        """A holding adopted after a restart lost whatever commit was in
+        flight (auto-zpbpr): its copy may still be frozen by a begin whose
+        thaw timer died with the old service, so it is thawed (harmless when
+        it was not frozen), and that commit's candidate and staging are
+        removed (the lease makes this session the folder's only writer, so
+        they can only be the lost commit's). The session's command then
+        starts the commit again."""
+        try:
+            self.writers.thaw(org, folder_id, session)
+        except Exception:
+            logger.warning("shared folder %s/%s: thawing %s's copy after a restart failed",
+                           org[:12], folder_id, session, exc_info=True)
+        root = self._fdir(org, folder_id).root
+        for leftover in (root / "commits").glob("*.candidate"):
+            leftover.unlink(missing_ok=True)
+        shutil.rmtree(root / "commit-staging", ignore_errors=True)
 
     def _check_base(self, holding: Holding, org: str, folder_id: str) -> None:
         head = self._service().read_head(org, folder_id)

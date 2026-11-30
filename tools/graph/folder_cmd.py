@@ -192,30 +192,49 @@ def _build_and_hand_over(folder: str, release: bool) -> dict:
     return body
 
 
+#: The host's answers when it lost a commit in flight: its service restarted
+#: (an update) between this command's steps (auto-zpbpr).
+LOST_COMMIT = ("unknown_commit", "not_begun")
+#: How many times a commit lost that way is started again.
+RESTARTS = 2
+
+
 def cmd_folder_commit(args):
-    try:
-        if args.confirm:
-            commit_id = args.confirm
-        else:
-            body = _build_and_hand_over(args.folder, bool(args.release))
-            _print_commit(body)
-            if body.get("state") != "prepared":
-                return
-            commit_id = body["commit_id"]
-            if args.max_bytes is None or int(body["commit_bytes"]) > args.max_bytes:
-                print(f"confirm with: graph folder commit {args.folder} --confirm {commit_id}")
-                return
-        _status, body = _post(args.folder, "commit", {"action": "confirm",
+    for attempt in range(RESTARTS + 1):
+        try:
+            return _commit_once(args)
+        except FolderCommandError as exc:
+            if exc.body.get("error") not in LOST_COMMIT or args.confirm or attempt == RESTARTS:
+                if exc.body.get("error") in LOST_COMMIT and args.confirm:
+                    print(f"the host lost commit {args.confirm} (its service restarted): run "
+                          f"graph folder commit {args.folder} again", file=sys.stderr)
+                _fail(exc)
+            print("the host service restarted during the commit; starting it again", flush=True)
+
+
+def _commit_once(args):
+    """One commit: build and hand over (or confirm *--confirm*), confirm, and
+    wait for an approval. Raises FolderCommandError."""
+    if args.confirm:
+        commit_id = args.confirm
+    else:
+        body = _build_and_hand_over(args.folder, bool(args.release))
+        _print_commit(body)
+        if body.get("state") != "prepared":
+            return
+        commit_id = body["commit_id"]
+        if args.max_bytes is None or int(body["commit_bytes"]) > args.max_bytes:
+            print(f"confirm with: graph folder commit {args.folder} --confirm {commit_id}")
+            return
+    _status, body = _post(args.folder, "commit", {"action": "confirm",
+                                                  "commit_id": commit_id, "wait_seconds": 60})
+    if body.get("state") == "awaiting_approval":
+        # Flushed: with stdout a file or a pipe the line otherwise stays in
+        # the buffer for as long as the approval takes.
+        print(f"waiting for the operator's approval ({body.get('approval_id')})", flush=True)
+    while body.get("state") == "awaiting_approval":
+        _status, body = _post(args.folder, "commit", {"action": "status",
                                                       "commit_id": commit_id, "wait_seconds": 60})
-        if body.get("state") == "awaiting_approval":
-            # Flushed: with stdout a file or a pipe the line otherwise stays in
-            # the buffer for as long as the approval takes.
-            print(f"waiting for the operator's approval ({body.get('approval_id')})", flush=True)
-        while body.get("state") == "awaiting_approval":
-            _status, body = _post(args.folder, "commit", {"action": "status",
-                                                          "commit_id": commit_id, "wait_seconds": 60})
-    except FolderCommandError as exc:
-        _fail(exc)
     _print_commit(body)
     if body.get("state") != "committed":
         sys.exit(1)
