@@ -27,6 +27,8 @@
 #   4. copy the baked disk to data/fc/golden/<name> and snapshot @base.
 # Idempotent: an existing @base is kept. Builds are serialized by a lock (they
 # share the host's local autonomy-session* tags).
+# The stage disk is FC_GOLDEN_SIZE when set, else 32G for a release golden and,
+# for a commit golden, three times its saved images' size when that is larger.
 # Needs root, docker, git, zfs, and fc-net up (the bake may pull over the guest network).
 set -euo pipefail
 FCDIR=/opt/firecracker; export PATH=$FCDIR/bin:$PATH; REPO=$FCDIR/repo.git
@@ -91,5 +93,17 @@ E
   fi
   touch "$M/etc/autonomy-fc/bake"
 }
-golden_bake "$VOL" "$IMG" fill
+# The stage disk holds the guest's root filesystem, images.tar and the images
+# the bake boot loads from it: three times the saved images' size, at least
+# 32 GiB (a commit's images outgrew a fixed 32 GiB on SJC-4, auto-nseru). The
+# zvol is sparse, so the room costs nothing unused. FC_GOLDEN_SIZE overrides.
+SIZE=${FC_GOLDEN_SIZE:-32G}
+if [ -z "${FC_GOLDEN_SIZE:-}" ] && [ -n "$SHA" ]; then
+  BYTES=$(docker image inspect --format '{{.Size}}' "$NODE" autonomy-session autonomy-session-platform \
+          | awk '{s += $1} END {printf "%d", s}')
+  GIB=$(( (3 * BYTES + (1 << 30) - 1) >> 30 ))
+  [ "$GIB" -gt 32 ] && SIZE=${GIB}G
+fi
+echo "stage disk: $SIZE"
+golden_bake "$VOL" "$IMG" fill "$SIZE"
 echo "golden: $VOL@base from $TAG (node $NODE, session $SESSION)${SHA:+ commit $SHA}"
