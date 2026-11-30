@@ -132,9 +132,13 @@ class Measures:
     def threads(self) -> int:
         return os.cpu_count() or 1
 
-    def pool_free_pct(self) -> float:
+    def pool_bytes(self) -> tuple[int, int]:
+        """The pool's ``(size, free)`` in bytes."""
         out = self.run(["zpool", "list", "-Hp", "-o", "size,free", self.pool]).stdout.split()
-        size, free = int(out[0]), int(out[1])
+        return int(out[0]), int(out[1])
+
+    def pool_free_pct(self) -> float:
+        size, free = self.pool_bytes()
         return 100.0 * free / size if size else 0.0
 
     def vm_memory_mib(self, vmid: str) -> int:

@@ -94,3 +94,26 @@ def test_a_host_names_its_own_claim_the_revoke_that_removes_it_targets(monkeypat
     assert fleet_machines.org_hosts(["boatlore"]) == [{
         "org": "boatlore", "persona_pub": "d3" * 32, "machine_pub": "c3" * 32,
         "machine_id": "a3" * 32, "invite_id": "i3", "claim_id": "e3" * 32}]
+
+
+def test_a_hosts_usage_is_asked_in_the_organization_that_lists_it(monkeypatch):
+    """auto-6ojyn: the host answers its usage for the calling organization;
+    a host that organization's fold does not list is not called."""
+    from tools.dashboard import remote_api
+
+    host = {"org": "boatlore", "persona_pub": "d3" * 32, "machine_pub": "c3" * 32,
+            "machine_id": "a3" * 32, "invite_id": "i3", "claim_id": "e3" * 32}
+    called = []
+
+    async def call_json(target, method, path, body=None, **kw):
+        called.append((target, method, path))
+        return 200, {"sessions": [], "other_orgs": {"sessions": 2}}, {"ok": True}
+
+    monkeypatch.setattr(fleet_machines, "org_hosts", lambda orgs=None: [host] if orgs == ["boatlore"] else [])
+    monkeypatch.setattr(remote_api, "call_json", call_json)
+    assert asyncio.run(fleet_machines.org_host_usage("boatlore", "c3" * 32)) == (
+        200, {"sessions": [], "other_orgs": {"sessions": 2}})
+    assert called == [(("org", {"org": "boatlore", "persona_pub": "d3" * 32, "machine_pub": "c3" * 32}),
+                       "GET", "/api/machine/usage")]
+    assert asyncio.run(fleet_machines.org_host_usage("other", "c3" * 32))[0] == 404
+    assert len(called) == 1

@@ -61,6 +61,7 @@ import logging
 import os
 import re
 import secrets
+import subprocess
 import threading
 import time
 
@@ -225,6 +226,7 @@ class SessionService:
         self._revoked: dict | None = None
         #: (session, vmid) -> (sampled_at, disk): each VM's last zfs reading.
         self._disk: dict[tuple[str, str], tuple[float, dict]] = {}
+        self._usage = None          # usage.Usage, made on the first GET /api/machine/usage
         #: (grant_id, operation_id) -> _Upload: the creates whose bundle is
         #: still arriving (auto-q3p11), so a repeat waits on one, a second
         #: upload of it is refused, and a kill aborts it.
@@ -279,6 +281,27 @@ class SessionService:
         return self._read_json(self._path("session", f"{name}.json")) \
             if _SESSION_RE.fullmatch(name or "") else None
 
+    def records(self) -> list[tuple[str, dict]]:
+        """``[(session, record)]`` of every readable session record here."""
+        out = []
+        for name in self.sessions():
+            try:
+                record = self.session(name)
+            except RecordUnreadable as exc:
+                logger.warning("hostsvc: %s", exc)
+                continue
+            if record is not None:
+                out.append((name, record))
+        return out
+
+    def usage(self, org: str | None) -> dict:
+        """``GET /api/machine/usage`` (auto-6ojyn, usage.py)."""
+        from tools.fleet.hostsvc import usage as host_usage
+
+        if self._usage is None:
+            self._usage = host_usage.Usage(self.life, self.records, self.capacity.measures)
+        return self._usage.report(org)
+
     def running_vms(self) -> list[dict]:
         """``{session, vmid, workspace}`` of each VM the skeleton reports up."""
         out = []
@@ -309,7 +332,7 @@ class SessionService:
             machine_pub = self.host_machine_pub if isinstance(self.host_machine_pub, str) else None
         out = {"machine_pub": machine_pub,
                "active": len(vms),
-               "live_sessions": len(vms), "resources": machine_resources.sample("/"),
+               "live_sessions": len(vms), "resources": self._resources(machine_resources.sample("/")),
                "firecracker": self.capacity.firecracker_status(len(vms), workspace)}
         if org is not None:
             # The organization's folders whose current version's image this
@@ -319,6 +342,16 @@ class SessionService:
         if self.software is not None:
             out["software"] = self.software.status()
         return out
+
+    def _resources(self, sampled: dict) -> dict:
+        """The machine resources with the disk meter on the pool (where the
+        VMs' disks are), not the host service container's / (auto-6ojyn)."""
+        try:
+            size, free = self.capacity.measures.pool_bytes()
+        except (OSError, ValueError, AttributeError, IndexError, subprocess.CalledProcessError):
+            return sampled
+        gib = 1024 ** 3
+        return {**sampled, "disk_free_gb": round(free / gib, 1), "disk_total_gb": round(size / gib, 1)}
 
     def held_folders(self, org: str) -> dict:
         """``{folder_id: {generation, manifest_sha256}}`` of *org*'s folders
@@ -1318,6 +1351,12 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         return JSONResponse({})
 
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
+    async def machine_usage(request: Request):
+        caller = _caller(request)
+        org = caller.org if caller is not None and caller.kind == remote_api.ORG else None
+        return JSONResponse(await asyncio.to_thread(service.usage, org))
+
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
     async def machine_status(request: Request):
         workspace = request.query_params.get("workspace") or None
         caller = _caller(request)
@@ -1383,6 +1422,7 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
     return Starlette(lifespan=lifespan, routes=[
         Route("/api/machine/status", machine_status, methods=["GET"]),
         Route("/api/machine/resources", machine_resources, methods=["GET"]),
+        Route("/api/machine/usage", machine_usage, methods=["GET"]),
         Route("/api/software/update", software_update, methods=["POST"]),
         Route("/api/host/ledger", host_ledger, methods=["GET", "POST"]),
         Route("/api/session/create", create, methods=["POST"]),

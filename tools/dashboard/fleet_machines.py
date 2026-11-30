@@ -350,6 +350,28 @@ async def org_host_rows(org: str) -> list[dict]:
     return list(await asyncio.gather(*(row(h) for h in hosts)))
 
 
+#: A host's usage report samples CPU over a second and lists its datasets.
+USAGE_TIMEOUT_S = 30.0
+
+
+async def org_host_usage(org: str, machine_pub: str) -> tuple[int, dict]:
+    """``(status, body)``: organization *org*'s host *machine_pub*'s
+    ``GET /api/machine/usage`` (auto-6ojyn), asked in that organization, so
+    it details only *org*'s sessions and folds every other organization into
+    one aggregate. 404 when *org*'s fold does not list the host."""
+    from tools.dashboard import remote_api
+
+    target = await asyncio.to_thread(host_target, org, machine_pub)
+    if target[0] != remote_api.ORG:
+        return 404, {"error": "no such host in this organization"}
+    status, data, record = await remote_api.call_json(
+        target, "GET", "/api/machine/usage", timeout=USAGE_TIMEOUT_S)
+    if status is None:
+        return 502, {"error": f"the host did not answer: {record.get('refusal') or 'no reply'}"}
+    if status != 200 or not isinstance(data, dict):
+        return 502, {"error": f"the host answered {status}"}
+    return 200, data
+
 def label_for(pub: str) -> str:
     """The display name of roster machine *pub* (its key is *pub*)."""
     _local, roster, names, _last = _context()

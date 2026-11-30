@@ -118,6 +118,10 @@ class FakeMeasures:
     def pool_free_pct(self):
         return self.pool_free
 
+    def pool_bytes(self):
+        size = 2000 * 1024 ** 3
+        return size, int(size * self.pool_free / 100)
+
     def vm_memory_mib(self, vmid):
         value = self.vm_mem.get(vmid)
         if isinstance(value, Exception):
