@@ -84,6 +84,8 @@ APPROVAL_POLL_S = 2.0
 FREEZE_S = 600
 #: How long a microVM session's commit may take to process on its host.
 PROCESS_DEADLINE_S = 30 * 60
+#: The pause before asking the host again after an unanswered process call.
+PROCESS_RETRY_S = 2.0
 
 STATUS_TOPIC = "shared-folder.lease"
 
@@ -1153,12 +1155,23 @@ class LeaseHost:
                 # until it is done; each call waits ~20 s there, under the
                 # forward bound a long process outlasted (auto-cfbfg).
                 deadline = time.monotonic() + PROCESS_DEADLINE_S
-                result = await self._host(holding, "process", {"commit_id": commit.commit_id})
+                result = {"state": "processing"}
                 while result.get("state") == "processing":
                     if time.monotonic() > deadline:
                         raise FolderLeaseError("process_timeout",
                                                "the host did not finish processing the commit", 504)
-                    result = await self._host(holding, "process", {"commit_id": commit.commit_id})
+                    try:
+                        result = await self._host(holding, "process", {"commit_id": commit.commit_id})
+                    except FolderLeaseError as exc:
+                        if exc.code != "host_unreachable":
+                            raise
+                        # Asking again joins the same task on the host, so a
+                        # connection that dropped mid-call costs a retry, not
+                        # the commit (SJC-4 2026-11-30 20:30:56: the commit was
+                        # dropped while the host went on processing it).
+                        logger.warning("shared folder %s/%s %s: process of %s not answered (%s); "
+                                       "asking again", org, folder_id, session, commit.commit_id, exc)
+                        await asyncio.sleep(PROCESS_RETRY_S)
                 try:
                     manifest, delta_sha256 = str(result["manifest_sha256"]), str(result["delta_sha256"])
                     delta_bytes, folder_bytes = int(result["delta_bytes"]), int(result["folder_bytes"])

@@ -440,7 +440,8 @@ def test_a_commit_being_processed_joins_a_second_process_and_refuses_a_begin(hos
         # verb on the commit is refused while it runs.
         joined = await folders.process(SESSION, ORG, FID, body)
         codes = []
-        for verb, b in (("begin", {}), ("abandon", body), ("release", {"discard_uncommitted": True})):
+        # (abandon cancels a processing commit: its own test)
+        for verb, b in (("begin", {}), ("release", {"discard_uncommitted": True})):
             try:
                 await getattr(folders, verb)(SESSION, ORG, FID, b)
             except folder_routes.FolderRefused as exc:
@@ -453,7 +454,7 @@ def test_a_commit_being_processed_joins_a_second_process_and_refuses_a_begin(hos
 
     (first, joined), result, codes = asyncio.run(go())
     assert first == joined == {"state": "processing"}
-    assert codes == ["commit_in_progress"] * 3
+    assert codes == ["commit_in_progress"] * 2
     assert result["delta_sha256"] == prepared["candidate_sha256"]   # the one process completed
     # Nothing was dropped or destroyed under it: the delta is adopted, the copy stands.
     assert h["fdir"].delta(h["manifest"], result["manifest_sha256"]).is_file()
@@ -1260,3 +1261,48 @@ def test_a_failed_processing_is_answered_to_the_next_ask(host, monkeypatch):
     first, exc = run(go())
     assert first == {"state": "processing"}
     assert exc is not None and (exc.code, exc.status) == ("candidate_mismatch", 422)
+
+
+def test_an_abandon_during_processing_cancels_it_and_restores_the_base(host, monkeypatch):
+    """SJC-4 2026-11-30 20:30-20:35: the dashboard dropped a commit the host
+    was still processing; the host's task finished anyway and moved the
+    copy's base to a version never published, so every later commit was
+    refused head_changed. An abandon while processing cancels the task, the
+    base stays the head's, and a new commit can begin."""
+    import threading
+    from tools.fleet.hostsvc import folder_routes as fr
+
+    h = host
+    call(h, "grant", {"head": h["manifest"]})
+    call(h, "begin")
+    edit(h["copy"])
+    h["copy"].build()
+    prepared = call(h, "prepare", {})
+    entered, real = threading.Event(), fr.candidate_mod.process
+
+    def slow(*a, **kw):
+        entered.set()
+        import time as _time
+        _time.sleep(0.5)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(fr.candidate_mod, "process", slow)
+    monkeypatch.setattr(fr, "PROCESS_WAIT_S", 2.0)
+    body = {"commit_id": prepared["commit_id"]}
+
+    async def go():
+        task = asyncio.create_task(h["folders"].process(SESSION, ORG, FID, body))
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+        out = await h["folders"].abandon(SESSION, ORG, FID, body)
+        try:
+            await task
+        except fr.FolderRefused:
+            pass
+        return out
+
+    assert run(go()) == {}
+    holding = h["folders"]._holdings[(SESSION, ORG, FID)]
+    assert holding.base == h["manifest"] and holding.commit.state == "dropped"
+    assert h["copy"].base_prop in (None, h["manifest"])        # never moved, or moved back
+    assert call(h, "begin")["commit_dir"]                     # a new commit can begin

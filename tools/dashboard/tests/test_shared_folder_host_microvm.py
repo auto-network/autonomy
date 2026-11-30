@@ -62,6 +62,9 @@ class FakeHost:
             return {"commit_id": "c-1", "base": self.manifest, "manifest": self.next_manifest,
                     "candidate_sha256": DELTA, "candidate_bytes": self.candidate_bytes,
                     "changed": ["a.txt"], "deleted": []}
+        if verb == "process" and getattr(self, "drop_once", False):
+            self.drop_once = False                     # the connection dropped mid-call
+            raise HostRefused("host_unreachable", "the session's host did not answer", 503)
         if verb == "process" and getattr(self, "processing", 0) > 0:
             self.processing -= 1                       # the host's task not done yet
             await asyncio.sleep(0.05)
@@ -506,3 +509,22 @@ async def test_a_long_processing_answers_publishing_and_the_status_reaches_commi
     verbs = env.fake.verbs()
     assert verbs.count("prepare") == 1 and verbs.count("process") == 5   # four answered processing
     assert verbs[-1] == "published"
+
+
+
+@pytest.mark.asyncio
+async def test_an_unanswered_process_is_asked_again_not_dropped(env, monkeypatch):
+    """SJC-4 2026-11-30 20:30:56: the dashboard's connection to the host
+    dropped mid-process and the commit was dropped while the host went on
+    processing it. Asking again joins the host's task, so the commit lands."""
+    import tools.dashboard.shared_folder_host as sfh
+    monkeypatch.setattr(sfh, "PROCESS_RETRY_S", 0.01)
+    await _held(env)
+    await env.host.begin(ORG, FID, VM)
+    await env.host.prepare(ORG, FID, VM, release=False)
+    env.fake.drop_once, env.fake.processing = True, 1
+    await env.host.confirm(ORG, FID, VM, "c-1", wait_s=0.05)
+    done = await env.host.commit_status(ORG, FID, VM, "c-1", wait_s=5)
+    assert done["state"] == "committed"
+    verbs = env.fake.verbs()
+    assert "abandon" not in verbs and verbs.count("process") == 3 and verbs[-1] == "published"

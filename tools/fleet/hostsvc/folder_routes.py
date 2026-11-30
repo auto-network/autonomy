@@ -393,7 +393,17 @@ class HostFolders:
         commit = holding.commit if holding is not None else None
         if commit is not None and commit.commit_id == body.get("commit_id"):
             if commit.state == "processing":
-                raise FolderRefused("commit_in_progress", "the commit is being processed; ask again")
+                task = self._processing.get(commit.commit_id)
+                if task is None:
+                    raise FolderRefused("commit_in_progress", "the commit is being processed; ask again")
+                # The dashboard gave the commit up while this host processed it
+                # (SJC-4 2026-11-30 20:30-20:35: the task finished anyway and
+                # moved the copy's base to a version never published, so every
+                # later commit was refused head_changed). The task is cancelled;
+                # its rollback restores the base and drops what it adopted.
+                task.cancel()
+                await asyncio.wait({task}, timeout=PROCESS_WAIT_S)
+                return {}
             if commit.state == "processed":
                 # Its head row was not written: as if it never happened (C7),
                 # the copy's base is again the one it had before process.
