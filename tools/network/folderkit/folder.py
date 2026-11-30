@@ -56,9 +56,10 @@ _OBJECT_NAME = re.compile(
     r"^(delta\.json|manifest\.json|index/[0-9a-f]{64}\.caibx)$"
 )
 _TMP_PREFIX = ".folderkit-"
-#: Concurrent desync processes when indexing: each file is one desync run, and
-#: a small file is dominated by its start-up, so more runs than CPUs pay (1000
-#: x 1 KB files: 8 workers 5.1 s, 16 2.8 s, 32 1.9 s, 64 1.7 s; auto-cfbfg).
+#: Concurrent desync processes when indexing, chopping or extracting: each
+#: file is one desync run, and a small file is dominated by its start-up, so
+#: more runs than CPUs pay (1000 x 1 KB files: 8 workers 5.1 s, 16 2.8 s, 32
+#: 1.9 s, 64 1.7 s; auto-cfbfg).
 _INDEX_WORKERS = min(32, 2 * (os.cpu_count() or 1))
 
 
@@ -428,12 +429,16 @@ def build_delta(folder: Path, head: str, base: Optional[str], indexes: IndexStor
         ignore = scratch_dir / "ignore.txt"
         ignore.write_text("".join(f"{i}\n" for i in sorted(base_ids)))
         needed: Dict[str, int] = {}
+        chops = []
         for entry in _files(head_manifest):
             index = indexes.blob_index(entry["index"])
             missing = {cid: size for cid, size in index.chunks if cid not in base_ids and cid not in needed}
             if not missing:
                 continue
             needed.update(missing)
+            chops.append(entry)
+
+        def chop(entry):
             args = ["chop", "-s", str(store)]
             if base_ids:
                 args += ["--ignore-chunks", str(ignore)]
@@ -442,6 +447,11 @@ def build_delta(folder: Path, head: str, base: Optional[str], indexes: IndexStor
                 desync.run(args)
             except desync.DesyncError as exc:
                 raise LocalDamage(f"cannot chop {entry['path']}: {exc}") from exc
+
+        # One desync process per file, as in indexing; desync writes each chunk
+        # to a temporary file and renames it, so concurrent chops share the store.
+        with ThreadPoolExecutor(max_workers=_INDEX_WORKERS) as pool:
+            list(pool.map(chop, chops))
         stored = 0
         for cid in needed:
             chunk = store / cid[:4] / f"{cid}.cacnk"
@@ -615,6 +625,7 @@ def extract(
 
     files: Dict[str, Path] = {}
     kept: List[str] = []
+    rebuilds = []
     for entry in head_manifest["entries"]:
         rel = entry["path"]
         old = old_entries.get(rel)
@@ -639,6 +650,10 @@ def extract(
             args += ["--seed", f"{indexes.file_index_path(old_entries[seed]['index'])}:{folder / seed}"]
         args += [str(indexes.file_index_path(entry["index"])), str(tmp)]
         files[rel] = tmp
+        rebuilds.append((rel, entry, tmp, args))
+
+    def rebuild(job):
+        rel, entry, tmp, args = job
         try:
             desync.run(args)
         except desync.DesyncError as exc:
@@ -650,6 +665,11 @@ def extract(
         os.chmod(tmp, 0o755 if entry["exec"] else 0o644)
         with open(tmp, "rb") as handle:
             os.fsync(handle.fileno())
+
+    # One desync process per file, as in indexing; each writes only its own
+    # staging file and reads the folder's current files as seeds.
+    with ThreadPoolExecutor(max_workers=_INDEX_WORKERS) as pool:
+        list(pool.map(rebuild, rebuilds))
     return Staged(head, current, files, tuple(kept))
 
 
