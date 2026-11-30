@@ -15,6 +15,16 @@
 G=$(dirname "$(readlink -f "$0")")
 . "$G/fc-init-common"
 fc_boot
+# The builder's Docker uses the classic overlay2 driver, not containerd's
+# image store (Docker 29's default): the store compressed every recipe
+# layer into a gzip blob on commit, single-threaded, which fc-build-golden
+# never reads (it exports the final container). SJC-3, 2026-11-30: a 13 GB
+# Lean layer committed at 2.4-4 MB/s, minutes per gigabyte. Both modes:
+# the bake loads the base images into the same store the builds use.
+# Session and node VMs keep their Docker's default (fc-init-common).
+mkdir -p /etc/docker
+printf '{"features": {"containerd-snapshotter": false}, "storage-driver": "overlay2"}\n' \
+  > /etc/docker/daemon.json
 if [ -e /etc/autonomy-fc/bake ]; then
   mount -t tmpfs tmpfs /tmp
   fc_start_dockerd
