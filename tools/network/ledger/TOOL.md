@@ -128,24 +128,25 @@ invite expiry / delegation TTLs, omit it for a time-independent state.
 
 `store.py` — **LedgerStore**, the SQLite replica co-located inside the
 org's own database (`data/orgs/<slug>.db`, `org_ledger_db_path()`
-respects `AUTONOMY_ORGS_DIR`): the ledger tables live under a `ledger_`
-name prefix beside the graph tables, on the store's own WAL-mode
-connection, so one organization is one database file. The ledger keeps
-its own `ledger_meta` schema-version row; the graph schema keeps
-`PRAGMA user_version`. Legacy separate `<slug>.ledger.db` files migrate
-via `relocate_ledger_to_org_db(slug)` — every event re-verified, fold
-fingerprint and projections asserted byte-identical, the legacy file
-renamed `.migrated`. Every open hydrates the full event set through the
-anti-malleable parser and verifies each row's content address
-(sha256(wire) == event_id) plus the heads table — silent DB tampering
+respects `AUTONOMY_ORGS_DIR`), on the store's own WAL-mode connection, so
+one organization is one database file. The events themselves are Settings
+rows in the set `autonomy.org.ledger-event` (`settings_bridge.py`), one row
+per event keyed by its event id, so replication carries them like any other
+row. The `ledger_` tables beside the graph tables hold only the
+`ledger_meta` schema-version row, projections and pending claims; the graph
+schema keeps `PRAGMA user_version`. The pre-Settings `ledger_events` and
+`ledger_parents` tables are no longer created, and an open drops them when
+they are empty. To count a store's events, count its
+`autonomy.org.ledger-event` rows, never a `ledger_*` table. Every open
+hydrates the full event set through the anti-malleable parser and verifies
+each row's content address (sha256(wire) == event_id) — silent DB tampering
 raises `TamperError` at open. Every append runs full F1 structural
 verification before the row persists.
 
-**L8 is enforced three times**: the event parser (unknown types cannot be
-minted or parsed), an independent whitelist check in `LedgerStore.append`
-(catches hand-constructed Event objects), and a SQL
-`CHECK (event_type IN (...))` on the `ledger_events` table (catches raw
-INSERTs).
+**L8 is enforced twice**: the event parser (unknown types cannot be minted
+or parsed, and every hydrate re-parses each stored wire), and an
+independent whitelist check in `LedgerStore.append` (catches
+hand-constructed Event objects).
 
 `projections.py` — fold-derived read models: `roster` (member rows with
 sponsor provenance), `roles` (role matrix with holders), `live-keys`

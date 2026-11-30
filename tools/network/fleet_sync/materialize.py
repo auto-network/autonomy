@@ -717,19 +717,10 @@ PERSONAL_IDENTITY_SET_ID = "autonomy.identity.personal"
 def store_genesis_id(conn: sqlite3.Connection) -> str | None:
     """The organization genesis id this store knows, or None.
 
-    A founded store has it in its own ledger tables; any member store that
-    has received the org's replicated ledger events (autonomy.org.ledger-event,
-    auto-dqemk) has it as a settings row whose wire is the genesis event and
-    whose key is that event's id.
+    Founder and member stores alike hold it as an ``autonomy.org.ledger-event``
+    settings row whose wire is the genesis event and whose key is that
+    event's id: events are Settings rows, the only place a ledger stores them.
     """
-    try:
-        row = conn.execute(
-            "SELECT event_id FROM ledger_events WHERE event_type='genesis' LIMIT 1"
-        ).fetchone()
-        if row is not None and row[0]:
-            return str(row[0])
-    except sqlite3.Error:
-        pass
     try:
         rows = conn.execute(
             'SELECT "key",payload FROM settings WHERE set_id=?',

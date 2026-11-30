@@ -11,20 +11,20 @@ in-memory :class:`~.ledger.Ledger`: every open hydrates the full event
 set (content-address-verified, anti-malleable parse) and every append
 runs the complete structural verification before the row is persisted —
 the disk never holds an event the in-memory ledger would reject.
-Pre-co-location ``<slug>.ledger.db`` files migrate through
-:func:`relocate_ledger_to_org_db`.
+The events themselves are Settings rows (``autonomy.org.ledger-event``,
+:mod:`.settings_bridge`); the ``ledger_*`` tables hold only metadata,
+projections and pending claims.
 
-**Content addressing.** ``ledger_events.event_id`` must equal the
+**Content addressing.** An event row's key (its event id) must equal the
 SHA-256 of the stored wire bytes; verified on every hydrate, so silent
 DB tampering is detected at open (``TamperError``).
 
 **L8, layer two.** Layer one is the event schema
 (:func:`~.events.validate_payload` — unknown types cannot be parsed or
 minted). The store re-checks the type whitelist *independently* in
-:meth:`append` (catching hand-constructed Event objects that bypassed the
-parser) and pins it a third time in SQL: the ``ledger_events`` table
-carries a ``CHECK (event_type IN (...))`` constraint, so even raw
-INSERTs cannot smuggle a content-access row into the replica.
+:meth:`append`, catching hand-constructed Event objects that bypassed the
+parser, and every hydrate re-parses each stored wire, so a raw row of an
+unknown type cannot load.
 
 **Projections** are cache rows (``ledger_projections``), never the source
 of truth: :meth:`rebuild_projections` drops and refolds them from the
@@ -65,7 +65,6 @@ from .ledger import Ledger
 from .projections import build_projections, projection_bytes
 
 LEDGER_SCHEMA_VERSION = 1
-LEDGER_DB_SUFFIX = ".ledger.db"
 
 #: How long a staged claim stays finalizable, measured from STAGING
 #: (auto-cz4fb). Pinned-position finalize means the invite's own expiry
@@ -104,8 +103,7 @@ def org_ledger_db_path(slug: str, root=None) -> Path:
 
     Mirrors ``tools/graph/db.py`` resolution (``AUTONOMY_ORGS_DIR`` env
     override, default ``data/orgs/``) without importing tools.graph — the
-    network library stays dependency-light. The legacy separate file is
-    ``<slug>{LEDGER_DB_SUFFIX}``; see :func:`relocate_ledger_to_org_db`.
+    network library stays dependency-light.
 
     The two LOCAL stores are not organizations and live beside the orgs
     directory (auto-35kmy); this resolver must agree with the graph's
@@ -153,28 +151,11 @@ def open_org_ledger(slug: str, root=None) -> "LedgerStore":
     return LedgerStore(path)
 
 
-_TYPE_LIST = ", ".join(f"'{t}'" for t in sorted(EVENT_TYPES))
-
-_SCHEMA = f"""
+_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ledger_meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS ledger_events (
-    event_id   TEXT PRIMARY KEY,
-    event_type TEXT NOT NULL CHECK (event_type IN ({_TYPE_LIST})),
-    author_key TEXT NOT NULL,
-    hlc_ts     INTEGER NOT NULL,
-    hlc_count  INTEGER NOT NULL,
-    wire       BLOB NOT NULL
-);
-CREATE TABLE IF NOT EXISTS ledger_parents (
-    event_id  TEXT NOT NULL REFERENCES ledger_events(event_id),
-    parent_id TEXT NOT NULL REFERENCES ledger_events(event_id),
-    PRIMARY KEY (event_id, parent_id)
-);
-CREATE INDEX IF NOT EXISTS idx_ledger_parents_parent ON ledger_parents(parent_id);
-
 CREATE TABLE IF NOT EXISTS ledger_projections (
     name        TEXT PRIMARY KEY,
     fingerprint TEXT NOT NULL,
@@ -255,6 +236,7 @@ class LedgerStore:
             self.db.executescript(_SCHEMA)
             # Retired 2026-09-22: heads are computed from the events.
             self.db.execute("DROP TABLE IF EXISTS ledger_heads")
+            self._drop_retired_event_tables()
             # Opening an initialized store must take no write lock: the org DB
             # is shared with sync apply, which holds BEGIN IMMEDIATE, and an
             # unconditional INSERT here waited out the busy timeout and failed
@@ -281,6 +263,36 @@ class LedgerStore:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+    def _drop_retired_event_tables(self) -> None:
+        """Drop the pre-Settings event tables when they are empty.
+
+        Events moved to Settings rows (``autonomy.org.ledger-event``) and the
+        last migration of ``ledger_events`` rows ran before 2026-09-20, but the
+        schema kept creating the two tables empty on every open, and readers
+        that counted them reported every founded org as eventless. Absent
+        tables cost one schema read and no write lock (auto-kd6tl). A table
+        that still holds rows is left in place and logged, never dropped:
+        nothing reads it, and deleting data is not this open path's call.
+        ``ledger_parents`` goes first because it references ``ledger_events``.
+        """
+        present = {
+            row[0] for row in self.db.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name IN ('ledger_events', 'ledger_parents')"
+            )
+        }
+        for table in ("ledger_parents", "ledger_events"):
+            if table not in present:
+                continue
+            if self.db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
+                logger.warning(
+                    "ledger %s: retired table %s still holds rows; left in place",
+                    self.path, table,
+                )
+                # A kept ledger_parents still references ledger_events.
+                return
+            self.db.execute(f"DROP TABLE {table}")
 
     def _migrate_pending_claim_position(self) -> None:
         """Add the fixed-position columns to a pre-cz4fb staging table.
@@ -768,79 +780,3 @@ def checkpoint_state_hash(ledger: Ledger, parents: Iterable[str]) -> str:
     own hash in the state it signs.
     """
     return fold(ledger, heads=list(parents)).fingerprint()
-
-
-def relocate_ledger_to_org_db(slug: str, *, root=None) -> bool:
-    """Move a legacy ``<slug>.ledger.db`` into the co-located org DB.
-
-    Every relocated event is read from a legacy connection, re-passes
-    content-address verification here and full structural verification
-    in :meth:`LedgerStore.append`, and the migrated store's fold
-    fingerprint and every rendered projection must equal the legacy
-    store's byte-for-byte before the legacy file is renamed to
-    ``<slug>.ledger.db.migrated``. Idempotent: an absent or empty legacy
-    file returns ``False`` and changes nothing.
-    """
-    legacy_path = _orgs_dir(root) / f"{slug}{LEDGER_DB_SUFFIX}"
-    if not legacy_path.is_file():
-        return False
-    legacy_db = sqlite3.connect(legacy_path)
-    try:
-        # A legacy file may hold its events in any of the three shapes this
-        # store has had: the original `events` table, the interim
-        # `ledger_events` table, or -- for a file written after the
-        # conversion -- the Settings rows that are now the only storage.
-        rows: list = []
-        for statement in (
-            "SELECT event_id, wire FROM events",
-            "SELECT event_id, wire FROM ledger_events",
-        ):
-            try:
-                rows = legacy_db.execute(statement).fetchall()
-            except sqlite3.OperationalError:
-                continue
-            if rows:
-                break
-        if not rows:
-            from .settings_bridge import read_event_wires
-
-            rows = [
-                (event_id, wire.encode("utf-8"))
-                for event_id, wire in read_event_wires(legacy_db).items()
-            ]
-    finally:
-        legacy_db.close()
-    if not rows:
-        return False
-
-    events = []
-    for event_id, wire in rows:
-        if hashlib.sha256(wire).hexdigest() != event_id:
-            raise TamperError(
-                f"legacy event {event_id[:12]} does not match its content address"
-            )
-        events.append(Event.from_json(bytes(wire)))
-    legacy_ledger = Ledger()
-    legacy_ledger.ingest(events)
-    legacy_state = fold(legacy_ledger)
-    legacy_rendered = {
-        name: projection_bytes(p)
-        for name, p in build_projections(legacy_state).items()
-    }
-
-    store = LedgerStore(org_ledger_db_path(slug, root))
-    try:
-        store.append_bundle(events)  # full re-verification per event
-        rendered = store.refresh_projections()
-        if store.fold().fingerprint() != legacy_state.fingerprint():
-            raise StoreError(
-                f"relocated fold fingerprint diverges for {slug!r}; migration aborted"
-            )
-        if rendered != legacy_rendered:
-            raise StoreError(
-                f"relocated projections diverge for {slug!r}; migration aborted"
-            )
-    finally:
-        store.close()
-    legacy_path.rename(Path(str(legacy_path) + ".migrated"))
-    return True

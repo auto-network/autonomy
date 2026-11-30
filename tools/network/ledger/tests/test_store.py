@@ -223,17 +223,27 @@ class TestL8TwoLayer:
             store.append(rogue)
         assert rogue.event_id not in store
 
-    def test_layer_two_sql_check_rejects_raw_insert(self, sim):
-        """Even raw SQL cannot smuggle a content-access row into the
-        replica: the events table CHECK-constrains the type column."""
-        store = store_from(sim)
-        with pytest.raises(sqlite3.IntegrityError):
-            with store.db:
-                store.db.execute(
-                    "INSERT INTO ledger_events(event_id, event_type, author_key, hlc_ts,"
-                    " hlc_count, wire) VALUES (?, 'content.view', ?, 1, 0, X'00')",
-                    ("ff" * 32, sim.root.public_hex),
-                )
+    def test_a_stored_row_of_an_unknown_type_refuses_to_load(self, sim, tmp_path):
+        """Even a raw row written straight into the event set, correctly
+        content-addressed, cannot smuggle a content-access event into the
+        replica: every hydrate re-parses each stored wire."""
+        import hashlib
+
+        from tools.network.idkit import canonical_json
+        from tools.network.ledger.settings_bridge import _insert
+
+        db = tmp_path / "org.ledger.db"
+        store_from(sim, db).close()
+        forged = sim.ledger.events()[0].to_dict()
+        forged["payload"] = {**forged["payload"], "type": "content.view"}
+        wire = canonical_json(forged)
+        wire = wire.decode("utf-8") if isinstance(wire, bytes) else wire
+        conn = sqlite3.connect(db)
+        with conn:
+            _insert(conn, hashlib.sha256(wire.encode("utf-8")).hexdigest(), wire)
+        conn.close()
+        with pytest.raises(SchemaError):
+            LedgerStore(db)
 
 
 class TestTamperDetection:

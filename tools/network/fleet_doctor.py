@@ -1528,8 +1528,10 @@ def check_org_sync(report: dict) -> None:
     Per scope it collects, and puts in ``report["org_sync"]``:
 
     * ``ledger_events`` / ``published`` / ``captured`` — the authority events
-      this store holds, how many exist as replicated rows, and how many of
-      those rows the catalog covers. Rows without catalog coverage can never
+      this store holds (its live ``autonomy.org.ledger-event`` rows; the
+      field keeps its pre-Settings name for older reports), how many rows of
+      that set exist including superseded ones, and how many of those rows
+      the catalog covers. Rows without catalog coverage can never
       cross no matter how many pulls run.
     * ``row_ids`` — the row uuid per event key. A settings row's frame carries
       every column including ``id``, and materialization matches on the
@@ -1552,7 +1554,7 @@ def check_org_sync(report: dict) -> None:
         import sqlite3
 
         from tools.graph.db import _org_db_path, _orgs_dir
-        from tools.network.ledger.settings_bridge import SET_ID
+        from tools.network.ledger.settings_bridge import SET_ID, read_event_wires
 
         candidates = [("personal", Path(_org_db_path("personal")))]
         orgs_dir = _orgs_dir()
@@ -1572,9 +1574,10 @@ def check_org_sync(report: dict) -> None:
                         "SELECT name FROM sqlite_master WHERE type='table'"
                     )
                 }
+                # Events ARE these Settings rows; the pre-Settings
+                # ledger_events table is retired and always counted 0.
                 entry["ledger_events"] = (
-                    int(conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0])
-                    if "ledger_events" in tables else None
+                    len(read_event_wires(conn)) if "settings" in tables else None
                 )
                 rows = conn.execute(
                     'SELECT "key", id FROM settings WHERE set_id=?', (SET_ID,)

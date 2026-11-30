@@ -12,8 +12,8 @@ but are not ledger events, so they never enter ``EVENT_TYPES``.
 org's OWN ``data/orgs/<slug>.db`` (``org_ledger_db_path``), under a
 ``keycontrol_`` table prefix, beside the ``ledger_`` tables and the graph
 tables. A separate ``keycontrol.db`` is NOT created — a separate ledger
-file of exactly this kind was built, judged wrong, and migrated away from
-(``relocate_ledger_to_org_db``). The store opens its own WAL-mode
+file of exactly this kind was built, judged wrong, and migrated away from.
+The store opens its own WAL-mode
 connection so it coexists with the ledger and graph connections.
 
 **This module.** ``StorageStateDescriptor`` records, keyed by

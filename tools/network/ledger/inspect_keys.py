@@ -91,24 +91,19 @@ def inspect(slug: str) -> dict:
     # Existence probe first. An org row in the registry does NOT imply a
     # founded ledger — `graph org retrofit-ledgers` exists precisely because
     # orgs predate ledgers. "Never founded" is a real answer, not a failure.
+    # Events are Settings rows (autonomy.org.ledger-event); the pre-Settings
+    # ledger_events table is retired and was always empty, so counting it
+    # called every founded org eventless.
+    from tools.network.ledger.settings_bridge import read_event_wires
+
     conn = _ro(path)
     try:
-        tables = {
-            r[0] for r in conn.execute(
-                "select name from sqlite_master "
-                "where type='table' and name like 'ledger_%'"
-            )
-        }
-        if "ledger_events" not in tables:
-            out["result"] = "never founded — no ledger_* tables"
-            out["events"] = 0
-            return out
-        out["events"] = conn.execute("select count(*) from ledger_events").fetchone()[0]
+        out["events"] = len(read_event_wires(conn))
     finally:
         conn.close()
 
     if not out["events"]:
-        out["result"] = "ledger tables exist but hold no events"
+        out["result"] = "never founded — no ledger events"
         return out
 
     with tempfile.TemporaryDirectory() as tmp:

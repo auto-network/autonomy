@@ -65,7 +65,6 @@ from .projections import (
     projection_bytes,
 )
 from .store import (
-    LEDGER_DB_SUFFIX,
     LEDGER_SCHEMA_VERSION,
     LedgerStore,
     StoreError,
@@ -116,7 +115,6 @@ __all__ = [
     "TamperError",
     "checkpoint_state_hash",
     "org_ledger_db_path",
-    "LEDGER_DB_SUFFIX",
     "LEDGER_SCHEMA_VERSION",
     # projections
     "PROJECTION_NAMES",

@@ -1,4 +1,4 @@
-"""Ledger co-location: org-DB targeting, coexistence, migration, tamper."""
+"""Ledger co-location: org-DB targeting, coexistence, retired tables, tamper."""
 
 from __future__ import annotations
 
@@ -9,12 +9,7 @@ import pytest
 from tools.network.idkit import KeyPair
 from tools.network.ledger import LedgerStore, org_ledger_db_path
 from tools.network.ledger.errors import SchemaError
-from tools.network.ledger.projections import projection_bytes, build_projections
-from tools.network.ledger.store import (
-    LEDGER_DB_SUFFIX,
-    TamperError,
-    relocate_ledger_to_org_db,
-)
+from tools.network.ledger.store import TamperError
 
 from .conftest import Sim
 
@@ -51,17 +46,13 @@ def test_store_targets_org_db(orgs_dir):
                 "SELECT name FROM sqlite_master WHERE type='table'"
             )
         }
-        assert {
-            "ledger_meta",
-            "ledger_events",
-            "ledger_parents",
-            "ledger_projections",
-        } <= tables
+        assert {"ledger_meta", "ledger_projections", "settings"} <= tables
+        # Events are Settings rows; the retired event tables are never created.
+        assert not {"ledger_events", "ledger_parents"} & tables
         store.refresh_projections()
         assert store.load_projections()  # written into the co-located file
     finally:
         store.close()
-    assert not (orgs_dir / f"acme{LEDGER_DB_SUFFIX}").exists()
 
 
 def test_graph_and_ledger_coexist(orgs_dir):
@@ -101,50 +92,60 @@ def test_graph_and_ledger_coexist(orgs_dir):
         assert len(again) > 0
 
 
-def test_migration_relocates_and_matches_fold(orgs_dir):
-    legacy_path = orgs_dir / f"acme{LEDGER_DB_SUFFIX}"
-    # Build the legacy store with the PRE-co-location table names.
-    legacy = LedgerStore(legacy_path)
-    _populate(legacy)
-    legacy_count = len(legacy)
-    legacy_fp = legacy.fold().fingerprint()
-    legacy_rendered = {
-        name: projection_bytes(p)
-        for name, p in build_projections(legacy.fold()).items()
-    }
-    legacy.close()
-    raw = sqlite3.connect(legacy_path)
+def _create_retired_tables(path) -> None:
+    """The two pre-Settings event tables, as stores before the cleanup made them."""
+    raw = sqlite3.connect(path)
     with raw:
-        for old, new in (
-            ("ledger_events", "events"),
-            ("ledger_parents", "parents"),
-            ("ledger_projections", "projections"),
-            ("ledger_meta", "meta"),
-        ):
-            raw.execute(f"ALTER TABLE {old} RENAME TO {new}")
+        raw.execute(
+            "CREATE TABLE ledger_events (event_id TEXT PRIMARY KEY, event_type TEXT NOT NULL,"
+            " author_key TEXT NOT NULL, hlc_ts INTEGER NOT NULL, hlc_count INTEGER NOT NULL,"
+            " wire BLOB NOT NULL)"
+        )
+        raw.execute(
+            "CREATE TABLE ledger_parents (event_id TEXT NOT NULL REFERENCES ledger_events(event_id),"
+            " parent_id TEXT NOT NULL REFERENCES ledger_events(event_id),"
+            " PRIMARY KEY (event_id, parent_id))"
+        )
     raw.close()
 
-    assert relocate_ledger_to_org_db("acme") is True
-    assert not legacy_path.exists()
-    assert (orgs_dir / f"acme{LEDGER_DB_SUFFIX}.migrated").exists()
 
-    with LedgerStore(org_ledger_db_path("acme")) as store:
-        assert len(store) == legacy_count
-        assert store.fold().fingerprint() == legacy_fp
-        assert store.load_projections() == legacy_rendered
-
-    # Idempotent: no legacy file left, nothing appended.
-    assert relocate_ledger_to_org_db("acme") is False
-    with LedgerStore(org_ledger_db_path("acme")) as store:
-        assert len(store) == legacy_count
+def _tables(path) -> set:
+    raw = sqlite3.connect(path)
+    try:
+        return {r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    finally:
+        raw.close()
 
 
-def test_migration_absent_or_empty_is_false(orgs_dir):
-    assert relocate_ledger_to_org_db("ghost") is False
-    empty = orgs_dir / f"blank{LEDGER_DB_SUFFIX}"
-    sqlite3.connect(empty).close()  # zero-table file
-    assert relocate_ledger_to_org_db("blank") is False
-    assert empty.exists()  # left untouched
+def test_open_drops_empty_retired_event_tables(orgs_dir):
+    path = org_ledger_db_path("acme")
+    with LedgerStore(path) as store:
+        _populate(store)
+        count = len(store)
+    _create_retired_tables(path)
+
+    with LedgerStore(path) as store:
+        assert len(store) == count  # events load from Settings, untouched
+    assert not {"ledger_events", "ledger_parents"} & _tables(path)
+
+
+def test_open_keeps_a_retired_table_that_holds_rows(orgs_dir, caplog):
+    path = org_ledger_db_path("acme")
+    LedgerStore(path).close()
+    _create_retired_tables(path)
+    raw = sqlite3.connect(path)
+    with raw:
+        raw.execute(
+            "INSERT INTO ledger_events VALUES ('e1', 'genesis', 'k', 0, 0, x'00')"
+        )
+    raw.close()
+
+    with caplog.at_level("WARNING", logger="tools.network.ledger.store"):
+        LedgerStore(path).close()
+    # The empty child goes; the table holding rows stays, and is named.
+    assert "ledger_events" in _tables(path)
+    assert "ledger_parents" not in _tables(path)
+    assert "ledger_events still holds rows" in caplog.text
 
 
 def test_tamper_survives_relocation(orgs_dir):
@@ -173,15 +174,10 @@ def test_tamper_survives_relocation(orgs_dir):
         LedgerStore(org_ledger_db_path("acme"))
 
 
-def test_sql_check_pins_l8_in_the_org_db(orgs_dir):
+def test_append_refuses_an_unknown_event_type(orgs_dir):
     store = LedgerStore(org_ledger_db_path("acme"))
     try:
         _populate(store)
-        with pytest.raises(sqlite3.IntegrityError):
-            store.db.execute(
-                "INSERT INTO ledger_events(event_id, event_type, author_key,"
-                " hlc_ts, hlc_count, wire) VALUES ('x', 'content.view', 'k', 0, 0, x'00')"
-            )
         fake = type("NotEvent", (), {"payload": {"type": "content.view"}})()
         with pytest.raises(SchemaError):
             store.append(fake)

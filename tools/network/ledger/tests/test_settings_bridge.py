@@ -79,12 +79,11 @@ def test_the_store_reloads_its_events_from_the_rows(machine1):
 
 
 def test_there_is_no_second_copy_to_diverge(machine1):
-    """Nothing writes ledger_events any more, so nothing can drift from it."""
+    """The retired ledger_events table no longer exists, so nothing can drift
+    from it, and nothing can count it by mistake."""
     with sqlite3.connect(org_ledger_db_path(SLUG)) as conn:
-        legacy = conn.execute(
-            "SELECT COUNT(*) FROM ledger_events"
-        ).fetchone()[0]
-    assert legacy == 0
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert not {"ledger_events", "ledger_parents"} & tables
     assert len(_rows()) >= 4
 
 
