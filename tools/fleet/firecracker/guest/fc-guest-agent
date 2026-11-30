@@ -902,11 +902,22 @@ class Agent:
         if os.path.islink(COMMIT_ROOT):
             raise Refusal("slot-invalid", "the slot's commit/ is a symlink")
         os.makedirs(COMMIT_ROOT, exist_ok=True)
+        # The whole copy is the session user's: the host applied the version
+        # as root, so every file and directory under current/ was root:root
+        # and the session could create files only at its top (SJC-3,
+        # 2026-11-30: "Permission denied" editing tooling/lts and creating
+        # workers/.t). The clone is this session's alone.
+        for top in (current, COMMIT_ROOT):
+            for root, dirs, files in os.walk(top):
+                for name in [*dirs, *files]:
+                    os.lchown(os.path.join(root, name), self.user.uid, self.user.gid)
+            os.lchown(top, self.user.uid, self.user.gid)
         for src, dst in ((current, path), (COMMIT_ROOT, commit_dir)):
             os.makedirs(dst, exist_ok=True)
             _run(["mount", "--bind", src, dst], "mount-failed")
             os.chown(dst, self.user.uid, self.user.gid)
-        # Changes after this ctime are the session's (slot.dirty).
+        # Changes after this ctime are the session's (slot.dirty): set after
+        # the ownership above, so handing the copy over is not a change.
         self.slot = {"device": device, "path": path, "commit_dir": commit_dir,
                      "mark_ns": os.lstat(path).st_ctime_ns}
         return {**self.slot, "mounted": True}
