@@ -172,6 +172,9 @@ def _assert_resumed_on_the_kept_disk(host):
     assert grant["resume_of"] == "g-1"                       # the previous grant
     assert grant["disk"]["session_disk_id"] == DISK          # the kept disk
     assert grant["size"] == SIZE                             # the member's machine type
+    # Pinned to its disk's host, so it is admitted by the named (fits now)
+    # rule there, not the auto rule's window (SJC-3, 2026-11-30).
+    assert create["body"].get("named") is True
     assert create["target"] == ("org", {"org": "autonomy", "persona_pub": HOST_PERSONA,
                                         "machine_pub": HOST_PUB})    # the same host
     # Entered through the FSM, from the terminal state.

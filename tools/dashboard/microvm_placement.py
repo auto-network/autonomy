@@ -286,9 +286,13 @@ async def _relaunch(name: str) -> None:
     proj = await asyncio.to_thread(workspace_settings.get_workspace, row.get("project") or "")
     host = {"org": proj.graph_project, "persona_pub": placement["host_persona_pub"],
             "machine_pub": placement["host_machine_pub"]}
+    # A resume can only run where its disk is, so it is pinned to that host
+    # as a launch the operator names there is: admitted when it physically
+    # fits, not by the auto rule's window and reserve (SJC-3, 2026-11-30: a
+    # resume refused on readings from before the host counted its cache).
     launch = {"session": name, "project": proj.id, "harness": row.get("harness"),
               "model": row.get("model"), "operation_id": secrets.token_hex(16),
-              "resume_uuid": row.get("session_uuid") or None}
+              "resume_uuid": row.get("session_uuid") or None, "named": True}
     # Row-prep for a relaunch, as a container retry does: the previous
     # process's tail offset and screen state are not this one's; this launch
     # gets its own start job.
