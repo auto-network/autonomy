@@ -182,9 +182,11 @@ function welcomeApp() {
           var response = await fetch('/api/network/remote-access/label/check?label=' + encodeURIComponent(label), { cache: 'no-store' });
           var body = await response.json().catch(function () { return {}; });
           if ((self.reachLabel || '').trim() !== label) return;   // superseded
-          self.reachLabelCheck = (body && body.label) || { ok: false, reason: 'The label could not be checked.' };
+          self.reachLabelCheck = (body && body.label) || { ok: false, reason: response.status === 503
+            ? 'This dashboard cannot check names right now. Try again in a moment.'
+            : 'This name could not be checked. Try again, or choose another name.' };
         } catch (e) {
-          self.reachLabelCheck = { ok: false, reason: 'The label could not be checked right now.' };
+          self.reachLabelCheck = { ok: false, reason: 'This dashboard cannot check names right now. Try again in a moment.' };
         }
       }, 250);
     },

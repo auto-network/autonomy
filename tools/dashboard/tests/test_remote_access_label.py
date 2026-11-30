@@ -114,7 +114,7 @@ def test_the_route_without_a_label_answers_the_binding_only(monkeypatch):
     from starlette.requests import Request
     from tools.dashboard import network_routes
 
-    monkeypatch.setattr(network_routes, "_service_publication_org", lambda request: ("personal", None))
+    monkeypatch.setattr(network_routes, "_remote_access_org", lambda request: ("personal", None))
     monkeypatch.setattr(ra, "bound_slug", lambda org: "jeremy")
 
     def request(query: str) -> Request:
@@ -128,3 +128,31 @@ def test_the_route_without_a_label_answers_the_binding_only(monkeypatch):
     assert json.loads(unbound.body) == {"ok": True, "bound": False, "bound_label": None}
     checked = asyncio.run(network_routes.get_remote_access_label_check(request("label=boat-lore")))
     assert json.loads(checked.body)["label"]["ok"] is True
+
+
+def test_the_check_needs_no_organization_selection(monkeypatch):
+    """auto-0ix6p: onboarding checks a name before any organization exists.
+    With operator authority and no X-Graph-Org header the check answers for the
+    personal scope, the same publisher the publish call falls back to, instead
+    of refusing with organization_required."""
+    import asyncio
+    import json
+
+    from starlette.requests import Request
+    from tools.dashboard import network_routes
+
+    monkeypatch.setattr(network_routes, "require_global_api_authority", lambda request: None)
+    monkeypatch.setattr(network_routes, "organization_scope_from_request", lambda request: None)
+    scopes = []
+    monkeypatch.setattr(ra, "check_label", lambda org, label: scopes.append(org) or ra.LabelCheck(True, label))
+    monkeypatch.setattr(ra, "bound_slug", lambda org: scopes.append(org) or None)
+
+    def request(query: str) -> Request:
+        return Request({"type": "http", "method": "GET", "path": "/api/network/remote-access/label/check",
+                        "query_string": query.encode(), "headers": []})
+    checked = asyncio.run(network_routes.get_remote_access_label_check(request("label=example")))
+    assert checked.status_code == 200
+    assert json.loads(checked.body)["label"]["ok"] is True
+    bound = asyncio.run(network_routes.get_remote_access_label_check(request("")))
+    assert json.loads(bound.body) == {"ok": True, "bound": False, "bound_label": None}
+    assert scopes == [ra.DEFAULT_PUBLISHER, ra.DEFAULT_PUBLISHER] == ["personal", "personal"]

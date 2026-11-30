@@ -4478,8 +4478,10 @@ async def post_service_target_refresh(request: Request) -> JSONResponse:
 async def get_remote_access_label_check(request: Request) -> JSONResponse:
     """The onboarding label question's live check (F6): well-formed, not a
     look-alike of the platform, a reserved name or the operator's own labels.
-    Local only; the persona digest suffix makes labels unique per persona."""
-    org, refused = _service_publication_org(request)
+    Local only; the persona digest suffix makes labels unique per persona.
+    Scoped like the publish call it validates (_remote_access_org): onboarding
+    asks before any organization exists, so no selection means personal."""
+    org, refused = _remote_access_org(request)
     if refused is not None:
         return refused
     from tools.dashboard import remote_access
