@@ -194,6 +194,17 @@ function welcomeApp() {
       if (this.reachBusy || !this.reachCanSubmit()) return;
       this.reachBusy = true;
       this.reachError = '';
+      // The Autonomy Network needs this dashboard registered with
+      // auto.network: the one opt-in for that is offered here, explained,
+      // and declining keeps the dashboard on this machine with no error.
+      if (this.reachChoice === 'autonomy' && window.AutonomyRegistry) {
+        var choice = await window.AutonomyRegistry.offer({ reason: 'reach' });
+        if (choice !== 'chosen') {
+          this.reachChoice = 'local';
+          this.reachBusy = false;
+          return;
+        }
+      }
       var body = { mode: this.reachChoice };
       if (this.reachChoice === 'autonomy' && (this.reachLabel || '').trim()) body.label = this.reachLabel.trim().toLowerCase();
       if (this.reachChoice === 'tailscale') body.origin = this.reachOrigin.trim();

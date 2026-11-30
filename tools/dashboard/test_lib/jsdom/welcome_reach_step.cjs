@@ -110,6 +110,23 @@ async function main(){
   await app3.init();app3.reachChoice='local';await app3.submitReach();
   assert.deepEqual(calls[calls.length-1].body,{mode:'local'});
   assert.equal(app3.reachTitle(),'This machine only');
-  console.log('PASS: welcome reach step: choices, label check, publish, status-driven landing, errors');
+  // 8. The Autonomy Network is the registration opt-in (auto-4xz33): its one
+  //    entry point is offered first; declining publishes nothing and leaves
+  //    the step on Local only with no error, choosing goes on to publish.
+  const offers=[];let answer='declined';
+  sandbox.window.AutonomyRegistry={offer:async(opts)=>{offers.push(opts);return answer;}};
+  const app4=factory();app4.$root={dataset:{}};state.status=unrecorded();
+  await app4.init();
+  const before=calls.length;
+  app4.reachChoice='autonomy';await app4.submitReach();
+  assert.deepEqual(offers,[{reason:'reach'}]);
+  assert.equal(calls.slice(before).filter(c=>c.url==='/api/network/remote-access/publish').length,0);
+  assert.equal(app4.reachChoice,'local');assert.equal(app4.reachError,'');assert.equal(app4.reachBusy,false);
+  answer='chosen';app4.reachChoice='autonomy';await app4.submitReach();
+  const published=calls.filter(c=>c.url==='/api/network/remote-access/publish');
+  assert.deepEqual(published[published.length-1].body,{mode:'autonomy'});
+  if(app4.reachTimer){clearInterval(app4.reachTimer);app4.reachTimer=null;}
+  delete sandbox.window.AutonomyRegistry;
+  console.log('PASS: welcome reach step: choices, label check, publish, status-driven landing, errors, registration opt-in');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});

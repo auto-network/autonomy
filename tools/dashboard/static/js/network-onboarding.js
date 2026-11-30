@@ -111,6 +111,9 @@
     catch (e) { /* ignore */ }
   }
 
+  // Every ceremony module comes through here, so a test can substitute them.
+  var _deps = { load: function (path) { return import(path); } };
+
   function _identityChanged() {
     window.dispatchEvent(new Event('autonomy:identity-changed'));
   }
@@ -130,9 +133,9 @@
     var armor, auditedPublic, localRosterEntry;
     try {
       armor = await I.armorSeed(pair.seed, pair.pubHex, password);
-      var vault = await import('./ceremony/vault-unlock.js');
+      var vault = await _deps.load('./ceremony/vault-unlock.js');
       auditedPublic = (await vault.deriveAuditedRecipient(pair.seed)).publicKeyHex;
-      var fleet = await import('./ceremony/fleet-enrollment.js');
+      var fleet = await _deps.load('./ceremony/fleet-enrollment.js');
       localRosterEntry = await fleet.mintLocalFleetRosterEntry({
         personalRootSeed: new Uint8Array(pair.seed), rootPub: pair.pubHex,
         machineId: _signI().bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
@@ -155,26 +158,36 @@
       delegate_audited_public_key: auditedPublic,
       local_roster_entry: localRosterEntry,
     });
-    // Founding must initialize the personal domain just as sign-in does:
-    // register its root, prepare serving, and arm synchronization. Fetch the
-    // persisted identity's preparation before reopening the local armor, and
-    // clear the root before submitting the same sign-in handoff messages.
-    var phases = await import('./ceremony/signon-phases.js');
-    var encrypted = await phases.fetchPreparation(window.fetch.bind(window));
-    var policy = await import('./ceremony/root-factor-policy.js');
-    var opened = await policy.openArmorWithPassword(armor, password);
-    var prepared;
+    // The identity exists from here on: nothing below may send the person
+    // back to step 1, where Continue would only meet "already exists".
+    return _finishSetup(armor, password);
+  }
+
+  // Finish the personal domain locally, as a sign-in does but without the
+  // registry (auto-4xz33): arm this machine's vault and synchronization and
+  // prepare no registration, serving credential or binding. Registering is
+  // offered where it is explained (registry-offer.js), never here. Returns the
+  // setup steps that did not finish; it never throws, because the identity is
+  // already stored and the next unlock runs the same steps again.
+  async function _finishSetup(armor, password) {
     try {
-      prepared = await phases.prepareSignon(opened.seed, encrypted, window.AutonomyNetworkSession);
-    } finally {
-      opened.seed.fill(0);
-      opened.seed = null;
-      opened.signingKey = null;
-    }
-    var report = await phases.submitSignon(prepared, window.fetch.bind(window));
-    if (report.failed.length) {
-      throw new Error('Your identity was created, but setup did not finish: '
-        + report.failed.map(function (failure) { return failure.error; }).join('; '));
+      var phases = await _deps.load('./ceremony/signon-phases.js');
+      var encrypted = await phases.fetchPreparation(window.fetch.bind(window));
+      var policy = await _deps.load('./ceremony/root-factor-policy.js');
+      var opened = await policy.openArmorWithPassword(armor, password);
+      var prepared;
+      try {
+        prepared = await phases.prepareSignon(opened.seed, encrypted, window.AutonomyNetworkSession,
+          { registry: false });
+      } finally {
+        opened.seed.fill(0);
+        opened.seed = null;
+        opened.signingKey = null;
+      }
+      var report = await phases.submitSignon(prepared, window.fetch.bind(window));
+      return report.failed.slice();
+    } catch (e) {
+      return [{ step: 'setup', error: (e && e.message) || String(e) }];
     }
   }
 
@@ -241,7 +254,7 @@
     opts = opts || {};
     O = {
       step: opts.step || 1, busy: false,
-      hasIdentity: false, userName: '', orgs: [],
+      hasIdentity: false, userName: '', orgs: [], setupFailures: [],
     };
     try {
       var status = await _fetchJson('/api/identity/status');
@@ -269,6 +282,7 @@
 
   function close() {
     O = null;
+    _ceremonyRoot = null;  // a closed ceremony keeps no signing key
     _secretsDone = null;
     var el = document.getElementById('network-onboarding');
     if (el) el.remove();
@@ -317,6 +331,14 @@
   window.addEventListener('onboarding-secrets:done', function () {
     if (_secretsDone) _secretsDone();
   });
+
+  // No passkey (unsupported browser, or the person chose not to): the
+  // password already unlocks the dashboard, so onboarding carries on to the
+  // organization step instead of stopping (auto-4xz33).
+  function _skipPasskey() {
+    _ceremonyRoot = null;
+    _goto(3);
+  }
 
   function _notNow() {
     _snooze();
@@ -420,7 +442,24 @@
       '<input type="password" id="onboarding-addkey-password" data-testid="onboarding-addkey-password" class="' + _INPUT_CLS + '">' +
       '<p class="text-xs text-gray-500 mt-2">Confirms it is you and unlocks your key to add this device.</p>' +
       '</div>';
-    return '<div class="text-center" data-testid="onboarding-step-device">' +
+    var canEnroll = !!(window.PublicKeyCredential && navigator.credentials);
+    var failures = (O && O.setupFailures) || [];
+    var notice = failures.length ?
+      '<div class="' + _BOX_CLS + ' p-3 mt-6 text-sm text-gray-400 leading-relaxed text-left" data-testid="onboarding-setup-notice">' +
+      'Your identity is ready. A few setup steps on this computer did not finish; they run again the next ' +
+      'time you unlock, and nothing here depends on them.' +
+      '<details class="mt-2"><summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>' +
+      '<ul class="mt-2 text-xs text-gray-400" data-testid="onboarding-setup-detail">' +
+      failures.map(function (f) {
+        return '<li>' + _esc((f.step || 'setup') + (f.org ? ' (' + f.org + ')' : '') + ': ' + (f.error || 'unknown')) + '</li>';
+      }).join('') + '</ul></details></div>' : '';
+    var noPasskey = canEnroll ? '' :
+      '<p class="text-sm text-gray-300 mt-6" data-testid="onboarding-no-passkey">This browser cannot create a ' +
+      'passkey. Your password unlocks this dashboard, and you can add a passkey from another device later.</p>';
+    var skip = '<button id="onboarding-skip-passkey" data-testid="onboarding-skip-passkey" ' +
+      'class="block mx-auto mt-4 text-xs text-gray-400 hover:text-gray-200 underline">' +
+      'Continue without a passkey &mdash; your password unlocks this dashboard</button>';
+    return '<div class="text-center" data-testid="onboarding-step-device">' + notice + noPasskey +
       '<svg class="w-20 h-20 mx-auto mt-8" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
       '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/>' +
       '<path d="M8 10v1"/><path d="M16 10v1"/><path d="M12 10v3a1 1 0 0 1-1 1"/><path d="M9 16.5a5 5 0 0 0 6 0"/></svg>' +
@@ -436,7 +475,7 @@
       'This registers a WebAuthn passkey bound to this device and this dashboard. The server refuses ' +
       'every request &mdash; API and UI &mdash; until a valid passkey assertion is presented. The passkey cannot ' +
       'decrypt your signing key.</div>' +
-      '</details></div>';
+      '</details>' + (canEnroll ? skip : '') + '</div>';
   }
 
   function _step3Html(orgs) {
@@ -468,8 +507,9 @@
     } else {
       back = '<button id="onboarding-back" data-testid="onboarding-back" class="border border-gray-600 text-gray-300 rounded-lg px-4 py-3 md:py-2 text-sm font-semibold">Back</button>';
     }
+    var canEnroll = !!(window.PublicKeyCredential && navigator.credentials);
     var primaryLabel = step === 1 ? 'Continue'
-      : step === 2 ? 'Enroll Face&nbsp;ID' : 'Finish';
+      : step === 2 ? (canEnroll ? 'Enroll Face&nbsp;ID' : 'Continue') : 'Finish';
     return '<div class="mt-auto md:mt-7 pt-6 md:pt-0">' +
       '<div class="flex items-center gap-2.5">' +
       '<span class="text-xs text-gray-500 mr-auto hidden md:inline">Step ' + step + ' of 3</span>' +
@@ -540,6 +580,7 @@
     }
     on('onboarding-notnow', _notNow);
     on('onboarding-back', function () { _goto(O.step - 1); });
+    on('onboarding-skip-passkey', _skipPasskey);
     on('onboarding-skip-orgs', close);
     on('onboarding-create-org', function () {
       // The dedicated create-org screen (auto-yn5yn) — NOT the C1 org-key
@@ -556,15 +597,17 @@
         var p2 = overlay.querySelector('#onboarding-password2').value;
         _busySet(true);
         _createIdentity(name, p1, p2)
-          .then(function () {
+          .then(function (failures) {
             if (!O) return;
             O.hasIdentity = true;
             O.userName = name;
+            O.setupFailures = failures || [];
             _identityChanged();
             _goto(2);
           })
           .catch(_fail);
       } else if (O.step === 2) {
+        if (!(window.PublicKeyCredential && navigator.credentials)) { _skipPasskey(); return; }
         _busySet(true);
         _enrollPasskey()
           .then(function () { _identityChanged(); _goto(3); })
@@ -594,6 +637,8 @@
     // real ceremony paths above.
     _internals: {
       createIdentity: _createIdentity,
+      finishSetup: _finishSetup,
+      deps: _deps,
       enrollPasskey: _enrollPasskey,
       b64uToBytes: b64uToBytes,
       bytesToB64u: bytesToB64u,

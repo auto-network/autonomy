@@ -11,6 +11,14 @@ const PURPOSE = 'autonomy/identity/sign-in-preparation/v1';
 //: The reason an organization step is reported when the vault handoff it
 //: depends on failed (auto-2cs2b); step-report.js phrases it.
 const VAULT_WAKE_FAILED = 'vault-wake-failed';
+//: The steps that reach auto.network's registry. First-run onboarding
+//: prepares none of them (auto-4xz33): registering is the person's choice,
+//: made where it is explained (registry-offer.js), never a step of creating
+//: an identity.
+export const REGISTRY_STEPS = new Set(['binding', 'serve-cert', 'checkpoint']);
+//: An organization the installer created but has not founded yet: nothing
+//: to maintain, which a local sign-on reports as not attempted.
+const ORG_NOT_FOUNDED = 'org-not-founded';
 
 // `org` scopes the organization maintenance to one slug (the join page
 // finishing the organization it just installed); personal inputs are unchanged.
@@ -36,13 +44,18 @@ export async function openPreparation(rootSeed, encrypted) {
   return { audited, inputs };
 }
 
-export async function prepareSignon(rootSeed, encrypted, signon) {
+// `registry: false` prepares a local sign-on: no registry step is prepared
+// (no personal registration, no serving credential, no binding renewal or
+// checkpoint), and an organization the installer has not founded yet is not
+// attempted rather than failed. First-run onboarding uses it (auto-4xz33).
+export async function prepareSignon(rootSeed, encrypted, signon, { registry = true } = {}) {
   const { audited, inputs } = await openPreparation(rootSeed, encrypted);
   // These failures describe unavailable maintenance inputs, not failed
   // authentication. Keep them local until phase 3 can report them safely.
   const failures = [];
   const organizations = inputs.organizations.filter(org => {
     if (!org.error) return true;
+    if (!registry && org.error === ORG_NOT_FOUNDED) return false;
     failures.push({ step: 'organization-preparation', org: org.slug, error: org.error });
     return false;
   });
@@ -105,7 +118,7 @@ export async function prepareSignon(rootSeed, encrypted, signon) {
     fleetError = (error && error.message) || String(error);
     failures.push({ step: 'fleet', error: fleetError });
   };
-  const personalServeError = inputs.personal_serve?.error;
+  const personalServeError = registry ? inputs.personal_serve?.error : null;
   if (personalServeError) failures.push({ step: 'serve-cert', error: personalServeError });
   const posts = [];
   let runtime = inputs.runtime;
@@ -132,8 +145,9 @@ export async function prepareSignon(rootSeed, encrypted, signon) {
       serving_orgs: [], sync_orgs: [],
     };
   }
-  const maintenance = await signon._internals.prepareRootMaintenance(rootSeed,
-    organizations, fleetError || personalServeError ? null : runtime, inputs.personal_serve);
+  const maintenance = (await signon._internals.prepareRootMaintenance(rootSeed,
+    organizations, fleetError || personalServeError || !registry ? null : runtime, inputs.personal_serve))
+    .filter(post => registry || !REGISTRY_STEPS.has(post.step));
   posts.push(...maintenance);
   if (securedLayer.length) {
     const { reconcileAudiencesWithKeys } = await import('./secured-layer.js');
