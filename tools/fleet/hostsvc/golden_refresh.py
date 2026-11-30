@@ -149,7 +149,7 @@ def current_golden(run, genesis: str, workspace: str) -> "str | None":
 class GoldenRefresh:
     def __init__(self, life, *, state_dir: str = STATE_DIR, recipes=None, run_base=None,
                  build=golden_build.build, clock=time.time, say=logger.info,
-                 host=on_host, checkout: str = CHECKOUT):
+                 host=on_host, checkout: str = CHECKOUT, after=None):
         self.life = life
         self.run = life.run
         self.state_dir = state_dir
@@ -160,6 +160,9 @@ class GoldenRefresh:
         self.say = say
         self.host = host
         self.checkout = checkout
+        #: Run after every pass, whatever its outcome (the safe collectors,
+        #: collect.py: a failed refresh still collects, auto-tvqio).
+        self.after = after
 
     def status(self) -> dict:
         try:
@@ -176,7 +179,18 @@ class GoldenRefresh:
         os.replace(tmp, path)
 
     def refresh(self, orgs) -> dict:
-        """One pass over every organization in *orgs* (genesis ids); the state."""
+        """One pass over every organization in *orgs* (genesis ids); the
+        state. *after* runs once the pass ends, however it ends."""
+        try:
+            return self._refresh(orgs)
+        finally:
+            if self.after is not None:
+                try:
+                    self.after()
+                except Exception:
+                    logger.warning("golden refresh: the after-pass step raised", exc_info=True)
+
+    def _refresh(self, orgs) -> dict:
         os.makedirs(self.state_dir, exist_ok=True)
         with open(os.path.join(self.state_dir, LOCK), "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -200,6 +214,9 @@ class GoldenRefresh:
                 self._save(state)
                 return state
             builder, layer = base["builder"], base["layer"]
+            # The current builder, kept through a later failed pass: the one
+            # collect.py's expired_builders keeps.
+            state["builder"] = builder
             state["phase"] = PHASES[1]
             state["carried"] = []
             orgs_state = state.setdefault("orgs", {})

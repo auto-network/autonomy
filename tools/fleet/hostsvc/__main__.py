@@ -23,6 +23,7 @@ and exits 1. The session API (work breakdown C1) calls the same Lifecycle.
 import argparse
 import asyncio
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -88,9 +89,15 @@ async def serve_organizations(life: Lifecycle, host, *, orgs_dir=None, connector
         # organization's channel (auto-yhsbs.5).
         return await serving.forward(grant, payload, request_body)
 
+    from tools.fleet.hostsvc import collect, golden_build
+
+    sessions_dir = state_dir or session_api.STATE_DIR
+    collectors = collect.Collectors(
+        life, state_dir=os.path.dirname(sessions_dir), sessions_dir=sessions_dir,
+        reap=lambda: golden_build.reap_orphans(life, say=lambda m: print(f"hostsvc: {m}", flush=True)))
     app = session_api.build(life, host_machine_pub=host_pubs, host_key_for=host_key_for,
                             connector=guest_link.VsockConnector(life), measures=measures,
-                            forward=forward,
+                            forward=forward, collectors=collectors,
                             **({"state_dir": state_dir} if state_dir else {}))
     serving = org_serving.HostOrgServing(app, host, orgs_dir=orgs_dir,
                                          connector_factory=connector_factory)
@@ -143,6 +150,11 @@ def main(argv=None) -> int:
     g.add_argument("--builder", help="the session builder golden (default: the newest)")
     sub.add_parser("golden-refresh",
                    help="rebuild every served workspace's golden whose inputs changed (auto-ioidh)")
+    c = sub.add_parser("collect", help="collect the host's cruft by tier, or preview it (auto-tvqio)")
+    c.add_argument("--tier", choices=("safe", "standard", "aggressive"), default="safe",
+                   help="collect this tier and the ones below it (default safe)")
+    c.add_argument("--plan", action="store_true", help="only print what would be collected")
+    c.add_argument("--trigger", default="command", help="recorded with the run (update, ...)")
     i = sub.add_parser("identity")
     i.add_argument("--org", required=True, help="the organization's 64-hex genesis id")
     j = sub.add_parser("join")
@@ -177,12 +189,29 @@ def main(argv=None) -> int:
             _print({"ok": True, **life.stop(a.session)})
         elif a.cmd == "list":
             _print({"ok": True, "vms": life.status()})
+        elif a.cmd == "collect":
+            from tools.fleet.hostsvc import collect, golden_build
+
+            tiers = collect.TIERS[:collect.TIERS.index(a.tier) + 1]
+            collectors = collect.Collectors(
+                life, reap=lambda: golden_build.reap_orphans(
+                    life, say=lambda m: print(f"hostsvc: {m}", file=sys.stderr, flush=True)))
+            if a.plan:
+                _print({"plan": collectors.plan(tiers)})
+                return 0
+            record = collectors.run(tiers, trigger=a.trigger)
+            _print(record)
+            return 0 if not record["errors"] else 1
         elif a.cmd == "golden-refresh":
             from tools.fleet.hostsvc import golden_refresh
             from tools.fleet.hostsvc.fleet_runtime import FLEET_ORGS_DIR
 
+            from tools.fleet.hostsvc import collect, golden_build
+
+            say = lambda m: print(f"hostsvc: {m}", file=sys.stderr, flush=True)  # noqa: E731
+            collectors = collect.Collectors(life, reap=lambda: golden_build.reap_orphans(life, say=say))
             refresh = golden_refresh.GoldenRefresh(
-                life, say=lambda m: print(f"hostsvc: {m}", file=sys.stderr, flush=True))
+                life, say=say, after=lambda: collectors.run(("safe",), trigger="golden-refresh"))
             state = refresh.refresh(golden_refresh.served_orgs(FLEET_ORGS_DIR))
             while state.get("phase") == "done" and state.get("carried"):
                 state = refresh.refresh(state["carried"])     # one build per org per pass

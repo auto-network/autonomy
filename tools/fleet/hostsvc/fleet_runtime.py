@@ -255,9 +255,14 @@ class HostFleetRuntime:
         # and an arriving workspace recipe rebuilds its golden (auto-ioidh).
         golden = None
         if self.life is not None:
+            from tools.fleet.hostsvc import collect, golden_build
             from tools.fleet.hostsvc.golden_refresh import GoldenRefresh, OnArrival
 
-            golden = OnArrival(GoldenRefresh(self.life), lambda: list(self.serving.served))
+            collectors = collect.Collectors(
+                self.life, reap=lambda: golden_build.reap_orphans(self.life, say=logger.info))
+            refresh = GoldenRefresh(
+                self.life, after=lambda: collectors.run(("safe",), trigger="golden-refresh"))
+            golden = OnArrival(refresh, lambda: list(self.serving.served))
 
         def materialized(addresses, gap=False):
             arrival.on_settings_materialized(addresses, gap)

@@ -86,7 +86,7 @@ class Host:
         (self.state / "host.json").write_text('{"channel": "dev"}')
         self.checkout = tmp_path / "checkout"
         self.origin = origin
-        self.calls, self.fail, self.seen = [], {}, []
+        self.calls, self.fail, self.seen, self.collected = [], {}, [], []
         #: Called once, in the first step, as if from another process.
         self.during = None
         #: Called when the named command runs (its name: the argv's basename).
@@ -107,6 +107,11 @@ class Host:
     def call(self, argv, **kw):
         if argv[0] == "git":
             return subprocess.run(argv, **kw)
+        if argv[-3:-2] == ["collect"]:
+            # The safe collectors at the end of every update: kept apart
+            # from the steps (test_every_update_ends_with_the_safe_collectors).
+            self.collected.append(argv)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         name = os.path.basename(argv[0])
         return SimpleNamespace(returncode=self._record(name, argv), stdout="", stderr="")
 
@@ -437,3 +442,16 @@ def test_the_route_answers_queued_while_an_update_runs(tmp_path):
 
     assert _call(_app(tmp_path, Queued()), "POST", "/api/software/update", json_body={}) == (
         202, {"queued": True})
+
+
+def test_every_update_ends_with_the_safe_collectors(host):
+    """auto-tvqio: done or failed, an update collects what a build, an
+    install or a replaced service left behind."""
+    collect = ["docker", "exec", "autonomy-hostsvc", "python3", "-m", "tools.fleet.hostsvc",
+               "collect", "--trigger", "update"]
+    host.origin.commit("tools/fleet/hostsvc/x.py")
+    assert host.update()["result"] == "done"
+    host.origin.commit("tools/fleet/hostsvc/y.py", msg="2")
+    host.fail["docker build"] = 1
+    assert host.update("u2")["result"] == "failed"
+    assert host.collected == [collect, collect]

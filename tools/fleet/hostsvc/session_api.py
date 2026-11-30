@@ -1026,7 +1026,8 @@ class CreateBody(MultipartStream):
 
 def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
           guest_bundle: str | None = None, forward=None, measures=None,
-          host_key_for=None, guest_output: str | None = None, software=None) -> Starlette:
+          host_key_for=None, guest_output: str | None = None, software=None,
+          collectors=None) -> Starlette:
     """The host service's whole session app, wired: the routes, the guest
     links (*connector*: ``guest_link.VsockConnector(life)`` on a host), the
     event hub, the start sequence on each guest's hello, and the session
@@ -1034,7 +1035,8 @@ def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
     unless given), and admission (``capacity.Capacity`` over *measures*:
     the live ``capacity.Measures`` unless given). When the app is served, its
     lifespan reopens every running session's relay and guest watch
-    (:func:`reopen_sessions`) and samples the host for the capacity rule."""
+    (:func:`reopen_sessions`), samples the host for the capacity rule, and
+    runs *collectors* (collect.Collectors) at start and on their schedule."""
     from tools.fleet.hostsvc import events as host_events
     from tools.fleet.hostsvc import guest_link, relay as host_relay, runtime_api, start_sequence
     from tools.fleet.hostsvc import supervise
@@ -1069,7 +1071,7 @@ def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
     # Bound to the fleet runtime once it runs (serve_organizations).
     folders = folder_routes.HostFolders(life, guests)
     app = make_app(service, guests, hub, relay, supervisor, flow, guest_output=guest_output,
-                   folders=folders)
+                   folders=folders, collectors=collectors)
     app.state.service, app.state.guests, app.state.hub = service, guests, hub
     app.state.folders = folders
     app.state.relay, app.state.supervisor = relay, supervisor
@@ -1077,6 +1079,24 @@ def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
     #: the host service once it is built (it is built from this app).
     app.state.serving = None
     return app
+
+
+async def _collect_forever(collectors) -> None:
+    """The safe collectors (collect.py) while the app is served: once at
+    start, so after every software update that replaced this service, then
+    every COLLECT_INTERVAL_S."""
+    import asyncio
+
+    from tools.fleet.hostsvc import collect
+
+    trigger = "start"
+    while True:
+        try:
+            await asyncio.to_thread(collectors.run, ("safe",), trigger=trigger)
+        except Exception:
+            logger.warning("hostsvc: safe collection failed", exc_info=True)
+        trigger = "schedule"
+        await asyncio.sleep(collect.COLLECT_INTERVAL_S)
 
 
 async def _supervise_forever(supervisor) -> None:
@@ -1182,7 +1202,7 @@ def stop_revoked(service: SessionService, *, guests=None, relay=None, hub=None) 
 
 def make_app(service: SessionService, guests=None, hub=None, relay=None,
              supervisor=None, flow=None, guest_output: str | None = None,
-             folders=None) -> Starlette:
+             folders=None, collectors=None) -> Starlette:
     """The host service's session app: create, kill and vm (C1); with
     *guests* (``guest_link.GuestLinks``), the runtime routes that call the
     guest agent (C2, C3: ``runtime_api``); with *hub* (``events.EventHub``,
@@ -1320,6 +1340,8 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         tasks = [loop.create_task(_sample_forever(service))]
         if supervisor is not None:
             tasks.append(loop.create_task(_supervise_forever(supervisor)))
+        if collectors is not None:
+            tasks.append(loop.create_task(_collect_forever(collectors)))
         try:
             yield
         finally:

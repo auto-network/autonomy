@@ -320,6 +320,12 @@ class Update:
         except Failed as e:
             result = {"result": "failed", "failed_step": update["phase"], "detail": str(e)}
             print(f"software update {self.unit}: {update['phase']} failed: {e}", flush=True)
+        # The safe collectors after every update, done or failed (auto-tvqio):
+        # a failed build or install leaves its images and trees behind.
+        collected = self.call(["docker", "exec", CONTAINER, "python3", "-m", "tools.fleet.hostsvc",
+                               "collect", "--trigger", "update"])
+        if collected.returncode != 0:
+            print(f"software update {self.unit}: collect rc={collected.returncode}", flush=True)
         state["update"] = None
         update.pop("phase")
         state["last"] = {**update, **result, "finished_at": self._now()}
