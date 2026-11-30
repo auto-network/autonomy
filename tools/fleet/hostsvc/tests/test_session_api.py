@@ -1745,7 +1745,14 @@ def test_the_reclaim_preview_lists_the_callers_stopped_disks_and_shared_items_fo
 
         def run(self, tiers, *, trigger, org=None):
             ran.append((tuple(tiers), trigger, org))
-            return {"freed": {"unused_node_images": 9}}
+            runs.append({"trigger": trigger, "org": org, "at": 1.0,
+                         "freed": {"unused_node_images": 9}})
+            return runs[-1]
+
+        def status(self):
+            return {"runs": list(runs)}
+
+    runs = []
 
     service.collectors = Collectors()
     service.host_owner = lambda org: PERSONA if org == ORG else None
@@ -1757,7 +1764,14 @@ def test_the_reclaim_preview_lists_the_callers_stopped_disks_and_shared_items_fo
     [row] = plan["sessions"]
     assert (row["session"], row["bytes"]) == (SESSION, 5 * 1024 ** 3)
     status, body = _call(app, "POST", "/api/machine/reclaim", json_body={"tier": "standard"})
-    assert status == 200 and ran == [(collect.TIERS[:2], "reclaim", ORG)]
+    assert (status, body) == (202, {"started": True, "tiers": list(collect.TIERS[:2])})
+    deadline = time.time() + 5
+    while _call(app, "GET", "/api/machine/reclaim")[1]["reclaim"]["running"]:
+        assert time.time() < deadline
+        time.sleep(0.05)
+    assert ran == [(collect.TIERS[:2], "reclaim", ORG)]
+    assert _call(app, "GET", "/api/machine/reclaim")[1]["reclaim"]["last"]["freed"] == {
+        "unused_node_images": 9}
     service.host_owner = lambda org: "c8" * 32               # someone else added the host
     status, body = _call(app, "POST", "/api/machine/reclaim", json_body={"tier": "aggressive"})
     assert (status, body["refusal"]) == (403, session_api.NOT_HOST_OWNER) and len(ran) == 1

@@ -650,8 +650,9 @@ class Agent:
         session disk (:meth:`_keep_on_session_disk`), a read-only one
         detached there (§10.3: before setup.run).
         A mount that already holds a repository (the same boot's restarted
-        start sequence, or a kept session disk) is left as it is. The clone
-        is owned as the bundle's files are, by the session user (§10.3)."""
+        start sequence, or a kept session disk) is left as it is; on an
+        archive boot one that holds none is skipped. The clone is owned as
+        the bundle's files are, by the session user (§10.3)."""
         doc_path = os.path.join(BUNDLE_ROOT, ".autonomy", "launch.json")
         try:
             with open(doc_path) as f:
@@ -664,8 +665,16 @@ class Agent:
         if not isinstance(repos, list):
             raise Refusal("bundle-invalid", "launch.json repos is not a list")
         owner = os.stat(doc_path)
+        archive = isinstance(doc, dict) and doc.get("archive") is True
         cloned = []
         for repo in repos:
+            if archive and isinstance(repo, dict) and isinstance(repo.get("mount"), str) \
+                    and not os.path.exists(os.path.join(_abs_path(repo["mount"]), ".git")):
+                # An archive boot exports what the kept disk holds (auto-gpenb):
+                # a repository the workspace gained since the session ran is
+                # not on it, and there is nothing of it to archive.
+                cloned.append({"mount": repo["mount"], "cloned": False, "absent": True})
+                continue
             cloned.append(self._clone_repo(repo, owner.st_uid, owner.st_gid))
         return cloned
 

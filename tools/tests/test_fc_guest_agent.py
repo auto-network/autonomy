@@ -2160,3 +2160,29 @@ def test_files_tar_carries_the_transcripts_when_asked(guest):
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         assert tar.extractfile("transcripts/claude/-workspace-repo/3f2a.jsonl").read() == \
             b'{"type":"user"}\n'
+
+
+def test_an_archive_boot_skips_a_repository_the_kept_disk_does_not_hold(guest):
+    """auto-gpenb (SJC-4 2026-11-30 23:03): a workspace that gained a
+    repository after its sessions ran; their archive boots failed cloning a
+    resume entry whose bundle is not sent. An archive boot exports what the
+    disk holds, so the absent repository is skipped; a normal boot still
+    refuses."""
+    mount = guest.worktree / "repo"
+
+    def tar_of(doc):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            data = json.dumps(doc).encode()
+            info = tarfile.TarInfo(".autonomy/launch.json")
+            info.size, info.mode = len(data), 0o644
+            tar.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
+
+    entry = {"path": "repos/autonomy.bundle", "ref": "refs/heads/master",
+             "base_commit": "0" * 40, "mount": str(mount), "session_branch": None}
+    r = _apply(guest, tar_of({"v": 1, "repos": [entry]}))
+    assert r["ok"] is False and r["refusal"] == "bundle-invalid"
+    r = _apply(guest, tar_of({"v": 1, "archive": True, "repos": [entry]}))
+    assert r["ok"], r
+    assert r["result"]["repos"] == [{"mount": str(mount), "cloned": False, "absent": True}]

@@ -146,6 +146,7 @@ HOST_CALLERS = ("org",)
 WRONG_ORG = "grant-other-organization"
 SESSION_NOT_STOPPED = "session-not-stopped"
 NOT_HOST_OWNER = "not-host-owner"
+RECLAIM_RUNNING = "reclaim-running"
 _OP_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -236,6 +237,7 @@ class SessionService:
         #: in an organization (org_serving.owner), set once the app is built.
         self.collectors = None
         self.host_owner = None
+        self._reclaiming: set[str] = set()      # organizations whose reclaim runs
         #: (grant_id, operation_id) -> _Upload: the creates whose bundle is
         #: still arriving (auto-q3p11), so a repeat waits on one, a second
         #: upload of it is refused, and a kill aborts it.
@@ -841,8 +843,13 @@ class SessionService:
                              "disk": kept, "bytes": int(used.stdout.strip() or 0)
                              if used.returncode == 0 else None,
                              "worktrees": record["stopped"].get("worktrees")})
+        org = getattr(caller, "org", None)
+        runs = self.collectors.status()["runs"] if self.collectors is not None else []
+        last = next((r for r in reversed(runs) if r.get("trigger") == "reclaim"
+                     and r.get("org") == org), None)
         return 200, {"tier": tier, "owner": self._owns(caller), "shared": shared,
-                     "sessions": sessions}
+                     "sessions": sessions,
+                     "reclaim": {"running": org in self._reclaiming, "last": last}}
 
     def reclaim(self, caller, tier: str) -> tuple[int, dict]:
         """``POST /api/machine/reclaim {tier}``: collect the shared items of
@@ -859,8 +866,27 @@ class SessionService:
                          "error": "only the operator who added this host reclaims its shared space"}
         if self.collectors is None:
             return 503, {"error": "this host has no collectors"}
-        return 200, self.collectors.run(collect.TIERS[:collect.TIERS.index(tier) + 1],
-                                        trigger="reclaim", org=caller.org)
+        org = caller.org
+        with self._lock:
+            if org in self._reclaiming:
+                return 409, {"refusal": RECLAIM_RUNNING, "error": "a reclaim is running"}
+            self._reclaiming.add(org)
+        tiers = collect.TIERS[:collect.TIERS.index(tier) + 1]
+
+        def run():
+            # Destroying hundreds of GiB outlasts any one call: the answer is
+            # 202, and GET /api/machine/reclaim reports it running, then its
+            # record (collect.json).
+            try:
+                self.collectors.run(tiers, trigger="reclaim", org=org)
+            except Exception:
+                logger.warning("hostsvc reclaim failed", exc_info=True)
+            finally:
+                with self._lock:
+                    self._reclaiming.discard(org)
+
+        threading.Thread(target=run, name=f"reclaim-{org[:12]}", daemon=True).start()
+        return 202, {"started": True, "tiers": list(tiers)}
 
     def _owns(self, caller) -> bool:
         if caller is None or self.host_owner is None or not getattr(caller, "persona", None):

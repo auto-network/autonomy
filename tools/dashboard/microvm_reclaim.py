@@ -42,6 +42,9 @@ ARCHIVE_READY_S = 300.0
 ARCHIVE_POLL_S = 2.0
 #: A host's output archive is read in pieces, each within this.
 ARCHIVE_TIMEOUT_S = 1800.0
+#: How long a host's shared reclaim may run, and how often it is asked.
+SHARED_WAIT_S = 3600.0
+SHARED_POLL_S = 10.0
 #: The jobs this dashboard ran since it started, newest last.
 JOBS: dict[str, dict] = {}
 JOBS_KEPT = 20
@@ -114,15 +117,33 @@ async def _run(record: dict) -> None:
                 logger.warning("microvm reclaim %s: %s", name, exc, exc_info=True)
                 entry.update(state="kept", error=f"{type(exc).__name__}: {exc}")
         if plan.get("owner") and plan.get("shared"):
-            status, data, rec = await remote_api.call_json(
-                target, "POST", "/api/machine/reclaim", {"tier": record["tier"]}, timeout=1800.0)
-            record["shared"] = data if status == 200 else {
-                "error": (data or {}).get("error") or rec.get("refusal") or f"answered {status}"}
+            record["shared"] = await _shared(record, target)
         record["state"] = "done"
     except Exception as exc:
         logger.warning("microvm reclaim on %s failed", record["host"][:12], exc_info=True)
         record.update(state="failed", error=f"{type(exc).__name__}: {exc}")
     record["finished_at"] = time.time()
+
+
+async def _shared(record: dict, target) -> dict:
+    """Ask the host to collect the shared items of the tier (it answers 202
+    and collects in the background), then wait for its record."""
+    from tools.dashboard import remote_api
+
+    started = time.time()
+    status, data, rec = await remote_api.call_json(
+        target, "POST", "/api/machine/reclaim", {"tier": record["tier"]}, timeout=60.0)
+    if status != 202:
+        return {"error": (data or {}).get("error") or rec.get("refusal") or f"answered {status}"}
+    deadline = time.monotonic() + SHARED_WAIT_S
+    while time.monotonic() < deadline:
+        await asyncio.sleep(SHARED_POLL_S)
+        status, plan = await preview(record["org"], record["host"], record["tier"])
+        state = (plan or {}).get("reclaim") or {} if status == 200 else {}
+        last = state.get("last") or {}
+        if status == 200 and not state.get("running") and last.get("at", 0) >= started - 5:
+            return last
+    return {"error": f"the host's reclaim had not finished in {int(SHARED_WAIT_S)} s"}
 
 
 async def archive(name: str, host_machine_pub: str) -> dict:
@@ -194,8 +215,11 @@ async def _repos(name: str, host: str) -> list[str]:
     status, raw = await microvm_worktrees._host_call(name, host, "GET", "/api/worktrees")
     if status != 200:
         raise ReclaimError(f"the host did not list the session's clones: {status}")
+    # A row with an error is a clone the guest could not read: one the kept
+    # disk does not hold (the workspace gained it since) has nothing to import.
     return sorted({r["repo"] for r in json.loads(raw)
-                   if isinstance(r, dict) and r.get("session") == name and r.get("repo")})
+                   if isinstance(r, dict) and r.get("session") == name and r.get("repo")
+                   and not r.get("error")})
 
 
 async def _output(name: str, host: str) -> tuple[int, int]:

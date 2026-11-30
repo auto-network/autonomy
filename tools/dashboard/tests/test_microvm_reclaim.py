@@ -34,10 +34,13 @@ def host(monkeypatch):
             return 200, plan["value"], {"ok": True}
         if path.endswith("/discard"):
             return 200, {"discarded": path.split("/")[3], "freed": 5}, {"ok": True}
-        return 200, {"freed": {"unused_node_images": 9}}, {"ok": True}
+        plan["value"] = {**plan["value"], "reclaim": {"running": False, "last": {
+            "trigger": "reclaim", "at": 9e12, "freed": {"unused_node_images": 9}}}}
+        return 202, {"started": True}, {"ok": True}
 
     monkeypatch.setattr(fleet_machines, "host_target", lambda org, pub: TARGET)
     monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(microvm_reclaim, "SHARED_POLL_S", 0.01)
     return calls, plan
 
 
@@ -72,7 +75,7 @@ def test_each_session_is_archived_then_discarded_and_a_failed_archive_keeps_its_
     discards = [c[1] for c in calls if c[1].endswith("/discard")]
     assert discards == ["/api/session/auto-a/discard"]           # auto-b's disk stays
     assert ("POST", "/api/machine/reclaim", "", {"tier": "standard"}) in calls
-    assert record["shared"] == {"freed": {"unused_node_images": 9}}
+    assert record["shared"]["freed"] == {"unused_node_images": 9}
 
 
 def test_a_member_who_is_not_the_hosts_owner_reclaims_only_their_sessions(host, monkeypatch):
