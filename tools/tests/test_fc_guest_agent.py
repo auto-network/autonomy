@@ -2140,3 +2140,23 @@ def test_files_tar_streams_the_output_directory_as_one_tar(guest, tmp_path):
         assert tar.extractfile("big.bin").read() == (guest.output / "big.bin").read_bytes()
     assert members["link"].issym() and members["link"].linkname == str(outside)
     assert "pipe" not in members and not [n for n in members if n.startswith(".uploads")]
+
+
+def test_files_tar_carries_the_transcripts_when_asked(guest):
+    import io
+    import tarfile
+
+    project = Path(guest.transcripts) / "-workspace-repo"
+    project.mkdir(parents=True, exist_ok=True)
+    (project / "3f2a.jsonl").write_text('{"type":"user"}\n')
+    g, start = guest.stream("files.tar", {"transcripts": True})
+    assert start["ok"]
+    data = b""
+    while True:
+        rec = recv(g)
+        if rec.get("end"):
+            break
+        data += base64.b64decode(rec["data_b64"])
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        assert tar.extractfile("transcripts/claude/-workspace-repo/3f2a.jsonl").read() == \
+            b'{"type":"user"}\n'

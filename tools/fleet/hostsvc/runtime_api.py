@@ -581,7 +581,8 @@ def routes(service, runtime: Runtime) -> list[Route]:
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
     async def output_tar(request: Request):
         """``GET /api/session/{s}/output.tar`` (auto-gpenb): the guest's whole
-        output directory as one tar (files.tar), for the reclaim's archive of
+        output directory and its transcripts as one tar (files.tar), for the
+        reclaim's archive of
         a stopped session booted only for it. At most ARCHIVE_MAX_BYTES: past
         that the stream ends short, so the reader's tar is incomplete and the
         reclaim does not discard the disk."""
@@ -590,7 +591,8 @@ def routes(service, runtime: Runtime) -> list[Route]:
         if refused is not None:
             return refused
         try:
-            stream = await asyncio.to_thread(runtime.guests.stream, name, "files.tar", {})
+            stream = await asyncio.to_thread(runtime.guests.stream, name, "files.tar",
+                                             {"transcripts": True})
         except GuestRefused as exc:
             return _guest_refusal(exc)
 

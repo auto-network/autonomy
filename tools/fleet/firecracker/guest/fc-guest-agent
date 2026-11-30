@@ -1288,7 +1288,10 @@ class Agent:
         (auto-gpenb: a reclaim archives a stopped session's output to its
         run folder before its disk goes). Nothing outside it and no symlink
         is followed; symlinks are archived as links, and FIFOs, sockets and
-        devices are left out, as is .uploads (the dashboard's own copies)."""
+        devices are left out, as is .uploads (the dashboard's own copies).
+        With *transcripts*, every harness's transcript directory too, under
+        ``transcripts/<harness>/``: the archive then holds the whole
+        transcript, whatever the dashboard copied while the session ran."""
         import tarfile
 
         root = os.path.realpath(OUTPUT_DIR)
@@ -1312,12 +1315,20 @@ class Agent:
                 return None
             return info if (info.isreg() or info.isdir() or info.issym()) else None
 
+        def keep_any(info):
+            return info if (info.isreg() or info.isdir() or info.issym()) else None
+
         out = Out()
         conn.send(reply_ok(rid, {}, end=False))
-        if os.path.isdir(root):
-            with tarfile.open(fileobj=out, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+        with tarfile.open(fileobj=out, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+            if os.path.isdir(root):
                 for name in sorted(os.listdir(root)):
                     tar.add(os.path.join(root, name), arcname=name, recursive=True, filter=keep)
+            if body.get("transcripts"):
+                for harness, tdir in sorted(TRANSCRIPT_ROOTS.items()):
+                    if os.path.isdir(tdir):
+                        tar.add(tdir, arcname=f"transcripts/{harness}", recursive=True,
+                                filter=keep_any)
         if out.buf:
             conn.send({"data_b64": b64(bytes(out.buf))})
         conn.send({"end": True})
