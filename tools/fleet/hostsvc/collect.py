@@ -361,7 +361,8 @@ class Collectors:
             r = self.life.run(HOST + ["docker", *action[1]], check=False)
             if r.returncode != 0:
                 raise RuntimeError((r.stderr or "").strip() or f"docker rc={r.returncode}")
-            m = re.search(r"Total reclaimed space:\s*(\S+)", r.stdout or "")
+            # image/volume prune say "Total reclaimed space: X", builder prune "Total: X".
+            m = re.search(r"Total(?: reclaimed space)?:\s*(\S+)", r.stdout or "")
             return docker_bytes(m.group(1)) if m else (item["bytes"] or 0)
         if action[0] == "rm":
             r = self.life.run(HOST + ["rm", "-rf", "--one-file-system", action[1]], check=False)

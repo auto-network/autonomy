@@ -56,7 +56,8 @@ class CollectLife:
             self.goldens.pop(name, None)
             self.other.pop(argv[-1], None)
         elif "docker" in argv:
-            out = "Total reclaimed space: 1.5GB\n" if "prune" in argv else ""
+            out = ("Total:\t2GB\n" if "builder" in argv else "Total reclaimed space: 1.5GB\n") \
+                if "prune" in argv else ""
         elif "du" in argv:
             out = f"{100 << 20}\t{argv[-1]}\n"
         return subprocess.CompletedProcess(argv, rc, out, "")
@@ -153,7 +154,7 @@ def test_a_safe_run_collects_and_records_what_it_freed_per_rule(host):
     assert record["errors"] == [] and record["skipped"] == []
     assert record["freed"]["expired_builders"] == 26 * GIB
     assert record["freed"]["expired_workspace_images"] == 3 * GIB
-    assert record["freed"]["docker_dangling"] == 3 * 1_500_000_000
+    assert record["freed"]["docker_dangling"] == 2 * 1_500_000_000 + 2_000_000_000
     assert "session-builder-0ld000000001" not in life.goldens and BUILDER in life.goldens
     assert ["zfs", "destroy", "-r", "data/fc/golden/session-builder-0ld000000002"] not in life.calls
     assert not dead.exists() and kept.exists() and live.exists()
