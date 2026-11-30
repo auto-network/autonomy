@@ -13,12 +13,26 @@ On success the host reads the size-capped result.json (files.get, json.loads),
 shuts the VM down, keeps the zvol (vmlife's stop keeps the session disk) and
 renames it to the golden with an @base snapshot. It never mounts the disk the
 VM wrote. On failure it prints the build's last lines and keeps no golden.
+
+A build is driven by a process (``hostsvc golden`` or the golden refresh, each a
+``docker exec`` in the host service's container) that dies with the container
+when an update replaces it, leaving its VM and disk with no owner (auto-pu3b6,
+SJC-3 2026-11-29). So every build holds two locks for its whole life: the
+host's build lock (one build at a time: a hand-run build and the refresh take
+turns) and its own lock file, ``<session>.lock`` naming its VM and disk. The
+kernel releases a lock when its process dies, however it dies, so a build
+whose lock nobody holds has no driver: :func:`reap_orphans`, run when the
+service starts and before every refresh, stops its VM and destroys its disk,
+and the next refresh builds it again.
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import json
+import os
 import time
 import uuid
 
@@ -31,6 +45,11 @@ RESULT_MAX = 64 * 1024        # bytes of result.json the host reads
 BUILD_TIMEOUT_S = 3600
 GOLDEN_GIB, SCRATCH_GIB = 32, 16
 BUILD_SIZE = {"vcpu": 4, "mem_mib": 8192}
+#: Where the build locks live: beside vmlife's VM records in the host
+#: service's state directory, which the container and every ``docker exec``
+#: in it share.
+LOCK_SUBDIR = "builds"
+SESSION_PREFIX = "golden-build-"
 
 
 class BuildFailed(Exception):
@@ -47,6 +66,75 @@ def newest_builder(run) -> str:
     if not names:
         raise BuildFailed("no session builder golden on this host (run fc-golden-builder)")
     return names[-1]
+
+
+@contextlib.contextmanager
+def _locked(path: str, *, wait: bool, say=print):
+    """Hold an exclusive lock on *path* for the block; *wait* False raises
+    BlockingIOError when another process holds it."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if not wait:
+                raise
+            say("waiting for another image build on this host to finish")
+            fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield f
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def lock_dir_of(life) -> str:
+    """The build locks' directory: ``builds/`` beside the VM records."""
+    return os.path.join(os.path.dirname(os.path.normpath(life.state_dir)), LOCK_SUBDIR)
+
+
+def reap_orphans(life, *, lock_dir: str | None = None, say=print) -> list[str]:
+    """Stop every build VM no process drives and destroy its disk; the
+    sessions reaped. A build's lock file names its VM and disk; one whose
+    lock is free has no driver. A build VM with no lock file at all (one
+    started before builds held locks) has none either."""
+    lock_dir = lock_dir or lock_dir_of(life)
+    reaped, known = [], set()
+    try:
+        names = sorted(n for n in os.listdir(lock_dir) if n.startswith(SESSION_PREFIX) and n.endswith(".lock"))
+    except FileNotFoundError:
+        names = []
+    for name in names:
+        path = os.path.join(lock_dir, name)
+        session = name[:-len(".lock")]
+        known.add(session)
+        try:
+            with _locked(path, wait=False) as f:
+                f.seek(0)
+                try:
+                    disk_id = json.loads(f.read() or "{}").get("disk_id")
+                except ValueError:
+                    disk_id = None
+                _reap(life, session, disk_id, say)
+                os.unlink(path)
+                reaped.append(session)
+        except BlockingIOError:
+            continue                                   # its driver is alive
+    for rec in life.records():
+        if rec.get("session", "").startswith(SESSION_PREFIX) and rec["session"] not in known:
+            _reap(life, rec["session"], rec.get("session_disk_id"), say)
+            reaped.append(rec["session"])
+    return reaped
+
+
+def _reap(life, session: str, disk_id: str | None, say) -> None:
+    if life.find(session):
+        try:
+            life.stop(session)
+        except HostError as exc:
+            say(f"reaping {session}: {exc}")
+    if disk_id:
+        life.run(["zfs", "destroy", f"{DISK_ROOT}/{disk_id}"], check=False)
+    say(f"reaped {session}: no process drove it (its driver died with an update or a restart)")
 
 
 def _put(links, session: str, path: str, data: bytes) -> None:
@@ -80,16 +168,30 @@ def _get(links, session: str, path: str, limit: int) -> bytes:
 
 
 def build(life, recipe: bytes, image_ref: str, *, name: str | None = None, builder: str | None = None,
-          links=None, clock=time.monotonic, sleep=time.sleep, say=print) -> dict:
+          links=None, clock=time.monotonic, sleep=time.sleep, say=print, lock_dir: str | None = None) -> dict:
     """Build the golden for *image_ref* from *recipe* (the workspace's
-    Dockerfile) in a builder VM. Returns ``{golden, image_id}``; raises
-    BuildFailed with the build's last lines."""
+    Dockerfile) in a builder VM, one build at a time on this host. Returns
+    ``{golden, image_id}``; raises BuildFailed with the build's last lines."""
     name = name or golden_for_image(image_ref)
     if not name:
         raise BuildFailed(f"no golden name in image reference {image_ref!r}")
+    lock_dir = lock_dir or lock_dir_of(life)
+    with _locked(os.path.join(lock_dir, "build.lock"), wait=True, say=say):
+        session, disk_id = f"{SESSION_PREFIX}{uuid.uuid4().hex[:12]}", str(uuid.uuid4())
+        own = os.path.join(lock_dir, f"{session}.lock")
+        with _locked(own, wait=False) as f:
+            f.write(json.dumps({"session": session, "disk_id": disk_id}))
+            f.flush()
+            try:
+                return _build(life, recipe, image_ref, name, builder, session, disk_id,
+                              links, clock, sleep, say)
+            finally:
+                os.unlink(own)
+
+
+def _build(life, recipe, image_ref, name, builder, session, disk_id, links, clock, sleep, say) -> dict:
     vol = f"{GOLDEN_ROOT}/{name}"
     builder = builder or newest_builder(life.run)
-    session, disk_id = f"golden-build-{uuid.uuid4().hex[:12]}", str(uuid.uuid4())
     links = links or guest_link.GuestLinks(guest_link.VsockConnector(life))
     say(f"building {vol} from {image_ref} in a VM from {builder} ({session})")
     life.start(session=session, golden=builder, vcpu=BUILD_SIZE["vcpu"], mem_mib=BUILD_SIZE["mem_mib"],

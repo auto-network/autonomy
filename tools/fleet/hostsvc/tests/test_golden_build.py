@@ -5,6 +5,13 @@ import json
 import subprocess
 import threading
 
+import fcntl
+import json
+import os
+import tempfile
+import threading
+import time
+
 import pytest
 
 from tools.fleet.hostsvc import golden_build
@@ -49,16 +56,26 @@ class FakeLife:
     def __init__(self):
         self.run = FakeRun()
         self.log: list[str] = []
+        self.state_dir = os.path.join(tempfile.mkdtemp(), "vms")
+        self.vms: dict = {}
 
     def start(self, **kw):
         self.log.append(f"start {kw['golden']}")
         self.run.datasets.add(f"{DISK_ROOT}/{kw['session_disk_id']}")
         self.disk = f"{DISK_ROOT}/{kw['session_disk_id']}"
+        self.vms[kw["session"]] = {"session": kw["session"], "session_disk_id": kw["session_disk_id"]}
         return {"vmid": "fcs-0"}
 
     def stop(self, session):
         self.log.append("stop")
-        return {"stopped": True, "kept": self.disk}
+        self.vms.pop(session, None)
+        return {"stopped": True, "kept": getattr(self, "disk", None)}
+
+    def records(self):
+        return list(self.vms.values())
+
+    def find(self, session):
+        return self.vms.get(session)
 
 
 class FakeControl:
@@ -190,3 +207,83 @@ def test_no_builder_golden_is_a_typed_failure():
     life.run.datasets = set()
     with pytest.raises(golden_build.BuildFailed, match="fc-golden-builder"):
         build(life, FakeLinks(life))
+
+
+# ---- builds hold locks; orphans are reaped (auto-pu3b6) -----------------------
+
+def _locks(life):
+    d = golden_build.lock_dir_of(life)
+    return sorted(n for n in os.listdir(d) if n != "build.lock") if os.path.isdir(d) else []
+
+
+def test_a_build_holds_its_own_lock_and_leaves_none_behind():
+    """A build's lock file names its VM and disk while it runs, and is gone
+    when it ends, whether the build succeeds or fails."""
+    life = FakeLife()
+    links = FakeLinks(life)
+    seen = {}
+    real_put = golden_build._put
+
+    def spying_put(links_, session, path, data):
+        (name,) = _locks(life)
+        seen.update(json.load(open(os.path.join(golden_build.lock_dir_of(life), name))))
+        return real_put(links_, session, path, data)
+
+    golden_build._put = spying_put
+    try:
+        golden_build.build(life, b"FROM autonomy-session\n", "autonomy/dev", links=links, say=lambda m: None)
+    finally:
+        golden_build._put = real_put
+    assert seen["session"].startswith("golden-build-") and seen["disk_id"]
+    assert _locks(life) == []
+    life2 = FakeLife()
+    with pytest.raises(golden_build.BuildFailed):
+        golden_build.build(life2, b"x", "autonomy/dev", links=FakeLinks(life2, code=1), say=lambda m: None)
+    assert _locks(life2) == []
+
+
+def test_a_build_whose_driver_died_is_reaped_and_a_live_one_is_not():
+    """SJC-3, 2026-11-29: an update replaced the host service mid-build and
+    the build VMs ran on with no owner. A lock nobody holds means no driver:
+    its VM is stopped and its disk destroyed. A held lock is left alone, and
+    a build VM from before builds held locks is reaped too."""
+    life = FakeLife()
+    d = golden_build.lock_dir_of(life)
+    os.makedirs(d)
+    for session, disk in (("golden-build-dead00000000", "d-dead"), ("golden-build-live00000000", "d-live")):
+        life.vms[session] = {"session": session, "session_disk_id": disk}
+        life.run.datasets.add(f"{DISK_ROOT}/{disk}")
+        with open(os.path.join(d, f"{session}.lock"), "w") as f:
+            json.dump({"session": session, "disk_id": disk}, f)
+    life.vms["golden-build-old000000000"] = {"session": "golden-build-old000000000", "session_disk_id": "d-old"}
+    life.run.datasets.add(f"{DISK_ROOT}/d-old")
+    life.vms["auto-1130-000000"] = {"session": "auto-1130-000000", "session_disk_id": "d-user"}
+    held = open(os.path.join(d, "golden-build-live00000000.lock"))
+    fcntl.flock(held, fcntl.LOCK_EX)                  # its driver is alive
+    try:
+        reaped = golden_build.reap_orphans(life, say=lambda m: None)
+    finally:
+        held.close()
+    assert sorted(reaped) == ["golden-build-dead00000000", "golden-build-old000000000"]
+    assert sorted(life.vms) == ["auto-1130-000000", "golden-build-live00000000"]   # a session VM is never touched
+    assert f"{DISK_ROOT}/d-dead" not in life.run.datasets and f"{DISK_ROOT}/d-old" not in life.run.datasets
+    assert f"{DISK_ROOT}/d-live" in life.run.datasets
+    assert sorted(os.listdir(d)) == ["golden-build-live00000000.lock"]
+
+
+def test_a_second_build_waits_for_the_first():
+    """A hand-run build and the refresh take turns instead of colliding."""
+    life = FakeLife()
+    d = golden_build.lock_dir_of(life)
+    os.makedirs(d)
+    said = []
+    held = open(os.path.join(d, "build.lock"), "a")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    t = threading.Thread(target=golden_build.build, args=(life, b"FROM autonomy-session\n", "autonomy/dev"),
+                         kwargs={"links": FakeLinks(life), "say": said.append})
+    t.start()
+    time.sleep(0.3)
+    assert life.log == [] and any("waiting for another image build" in m for m in said)
+    held.close()                                       # the first build ends
+    t.join(5)
+    assert not t.is_alive() and life.log[-1] == "stop"

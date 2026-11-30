@@ -1258,6 +1258,15 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
     async def lifespan(app):
         if relay is not None and guests is not None:
             await reopen_sessions(app)
+        if service is not None and getattr(service, "life", None) is not None:
+            # A build whose driver died with the container this one replaced
+            # (auto-pu3b6): no process will ever finish it.
+            from tools.fleet.hostsvc import golden_build
+            try:
+                await asyncio.to_thread(golden_build.reap_orphans, service.life,
+                                        say=lambda m: logger.warning("hostsvc: %s", m))
+            except Exception:
+                logger.warning("hostsvc: reaping orphaned builds raised", exc_info=True)
         loop = asyncio.get_running_loop()
         tasks = [loop.create_task(_sample_forever(service))]
         if supervisor is not None:

@@ -183,6 +183,12 @@ class GoldenRefresh:
             state = {**self.status(), "phase": PHASES[0], "started_at": self.clock()}
             state.setdefault("workspaces", {})
             self._save(state)
+            # Builds whose driver died with an update or a restart (auto-pu3b6):
+            # their VMs and disks go, and this pass builds them again.
+            try:
+                golden_build.reap_orphans(self.life, say=self.say)
+            except Exception:
+                logger.warning("golden refresh: reaping orphaned builds raised", exc_info=True)
             try:
                 base = self.run_base()
             except Exception as exc:
