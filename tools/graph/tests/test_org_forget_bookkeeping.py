@@ -134,3 +134,44 @@ def test_a_genuine_reference_still_refuses_and_deletes_nothing(stores):
     rows = sqlite3.connect(str(root.parent / "machine.db")).execute(
         "SELECT key FROM settings WHERE key LIKE '%boatlore%'").fetchall()
     assert len(rows) == 5          # install seed, best-known, peer scope, traffic, telemetry
+
+
+def test_forget_removes_the_shell_default_that_names_the_org(stores):
+    """First run seeds dashboard.shell.default-org from the installer's first
+    org. It carries no authority and its resolver falls back when absent, so
+    it is bookkeeping: Leave on the installer's org removes it instead of
+    refusing (Grok Bot's install, 2026-11-30: a 409 on exactly this row)."""
+    from tools.graph.schemas.dashboard_shell import SHELL_DEFAULT_ORG_SET_ID
+
+    root = stores
+    _installed(root, "boatlore")
+    _installed(root, "ember")
+    _raw(root.parent / "machine.db", SHELL_DEFAULT_ORG_SET_ID, "default", {"org": "boatlore"})
+
+    org_ops.remove_org("ember")                              # names another org: untouched
+    assert _keys("machine", SHELL_DEFAULT_ORG_SET_ID) == ["default"]
+
+    report = org_ops.remove_org("boatlore")                 # no force
+    assert report.references == []
+    assert not (root / "boatlore.db").exists()
+    shell = [r for r in report.leftovers if r.set_id == SHELL_DEFAULT_ORG_SET_ID]
+    assert [(r.key, r.removed) for r in shell] == [("default", True)]
+    assert _keys("machine", SHELL_DEFAULT_ORG_SET_ID) == []
+
+
+def test_a_same_name_org_created_after_forget_is_read_from_its_new_file(stores):
+    """auto-bsc9l: remove_org unlinked the file while the connection pool still
+    held handles on it, so a pooled read of the same slug kept answering from
+    the deleted inode after the org was created again."""
+    root = stores
+    _installed(root, "boatlore")
+    before = GraphDB.for_org("boatlore", mode="ro")
+    old_id = before.conn.execute("SELECT id FROM orgs").fetchone()[0]
+
+    org_ops.remove_org("boatlore")
+    assert ("boatlore", "ro") not in GraphDB.pooled_slots()
+
+    GraphDB.create_org_db("boatlore").close()
+    after = GraphDB.for_org("boatlore", mode="ro")
+    new_id = after.conn.execute("SELECT id FROM orgs").fetchone()[0]
+    assert new_id != old_id

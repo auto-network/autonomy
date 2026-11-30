@@ -1479,10 +1479,21 @@ def _org_leftovers(genesis: str | None, org_uuids: list[str]) -> list[Leftover]:
 #: (keyed ``<slug>:<kind>:<row>``) and fleet sync's per-scope best-known
 #: cursors (keyed ``<slug>``). Forget deletes them in the same request.
 def _bookkeeping_set_ids() -> frozenset[str]:
+    """Rows that name an org only as bookkeeping about it: removed WITH the
+    org, never a reason to refuse removing it.
+
+    The shell's default org (``dashboard.shell.default-org``) is one: first
+    run seeds it from the installer's first org, it carries no authority, and
+    its resolver falls back to the first listed shared org when the row is
+    absent. Counting it as a reference made the installer's org impossible to
+    remove through Leave without hand-deleting the row first.
+    """
+    from .schemas.dashboard_shell import SHELL_DEFAULT_ORG_SET_ID
     from .schemas.fleet_sync_best_known import FLEET_SYNC_BEST_KNOWN_SET_ID
     from .schemas.org_install_seed import ORG_INSTALL_SEED_SET_ID
 
-    return frozenset({ORG_INSTALL_SEED_SET_ID, FLEET_SYNC_BEST_KNOWN_SET_ID})
+    return frozenset({ORG_INSTALL_SEED_SET_ID, FLEET_SYNC_BEST_KNOWN_SET_ID,
+                      SHELL_DEFAULT_ORG_SET_ID})
 
 
 def _peer_scope_rows(slug: str) -> list[Leftover]:
@@ -1582,6 +1593,11 @@ def remove_org(
     bookkept += _peer_scope_rows(slug)
     leftovers += [Leftover(r.org, r.set_id, r.key, r.setting_id, note=_tracker_note(slug))
                   for r in tracker]
+    # Pooled handles must go before the file does (auto-bsc9l): a handle kept
+    # open on the unlinked inode keeps answering for this slug, so an org
+    # created again under the same name read the OLD database (its sealed key
+    # was invisible to registration, which refused the founding).
+    GraphDB.close_pooled_path(path)
     for suffix in ("", "-wal", "-shm"):
         sibling = path.parent / f"{path.name}{suffix}"
         if sibling.exists():
@@ -1646,6 +1662,9 @@ def rename_org(
 
     old_path = Path(org.db_path)
     new_path = _slug_db_path(new_slug, root)
+    # Same rule as remove_org (auto-bsc9l): no pooled handle may outlive the
+    # path it was opened on.
+    GraphDB.close_pooled_path(old_path)
     old_path.rename(new_path)
     for suffix in ("-wal", "-shm"):
         side_old = old_path.parent / f"{old_path.name}{suffix}"
