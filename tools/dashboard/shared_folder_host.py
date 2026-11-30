@@ -280,8 +280,11 @@ def _declared_mount(org: str, folder_id: str, workspace: str | None) -> dict | N
     if not workspace:
         return None
     from tools.graph import ops
-    from tools.graph.schemas.mount import MOUNT_SCHEMA_REVISION_4, SET_ID
-    members = ops.read_set(SET_ID, org=org, peers=[], target_revision=MOUNT_SCHEMA_REVISION_4)
+    from tools.graph.schemas.mount import MOUNT_SCHEMA_REVISION_5, SET_ID
+    # The current revision: a row written at it is not readable at an older
+    # one, and rev-4 rows upconvert (890ab1fbf left this reader at 4, so a
+    # mount saved at 5 declared nothing and its folder could not be leased).
+    members = ops.read_set(SET_ID, org=org, peers=[], target_revision=MOUNT_SCHEMA_REVISION_5)
     for member in getattr(members, "members", []) or []:
         key = str(getattr(member, "key", ""))
         payload = getattr(member, "payload", None)

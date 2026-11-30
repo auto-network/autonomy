@@ -136,3 +136,21 @@ def test_a_git_mirror_mount_row_reads_and_names_its_workspace(org):
                              org="acme", state="raw")
     new = {f["id"]: f for f in _view()["folders"]}["new-folder"]
     assert new["workspaces"] == ["mirror"]
+
+
+def test_a_mount_saved_at_the_current_revision_declares_its_folder_for_a_lease(org):
+    """The lease check reads mounts at revision 5 (890ab1fbf had left it at 4,
+    so a mount saved at 5 declared nothing: SJC-4 2026-11-30, 'this session's
+    workspace does not declare own2-workbench'). A stored rev-4 row still
+    declares its folder."""
+    from tools.dashboard import shared_folder_host
+    from tools.graph.schemas.mount import MOUNT_SCHEMA_REVISION_5
+
+    settings_ops.add_setting("autonomy.workspace.mount", MOUNT_SCHEMA_REVISION_5, "ws5:bench",
+                             _mount("bench-5", "/opt/bench"), org="acme", state="raw")
+    settings_ops.add_setting("autonomy.workspace.mount", 4, "ws4:bench",
+                             {**_mount("bench-4", "/opt/bench"), "git_mirror": {"repo": "widgets"}},
+                             org="acme", state="raw")
+    assert shared_folder_host._declared_mount("acme", "bench-5", "ws5")["container_path"] == "/opt/bench"
+    assert shared_folder_host._declared_mount("acme", "bench-4", "ws4")["shared_folder"] == "bench-4"
+    assert shared_folder_host._declared_mount("acme", "bench-5", "ws4") is None
