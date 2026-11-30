@@ -291,6 +291,15 @@
     },
     "leave.refused": {
       "text": "{org} can't be removed from this dashboard."
+    },
+    "member_profile.no_persona": {
+      "text": "This dashboard has no identity for you in {org}, so there is no profile to edit here."
+    },
+    "member_profile.signer_unavailable": {
+      "text": "Unlock first: your profile in {org} is signed with a key that is only available after you unlock."
+    },
+    "member_profile.name_required": {
+      "text": "A display name is required."
     }
   }
 }

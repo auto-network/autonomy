@@ -187,6 +187,7 @@ from tools.dashboard import org_storage_delegate as _org_storage_delegate  # noq
 _org_storage_delegate.install_settings_signer()
 from tools.dashboard import network_routes
 from tools.dashboard import org_membership_routes
+from tools.dashboard import member_profile_routes
 from tools.dashboard import org_runners
 from tools.dashboard import remote_api
 from tools.dashboard import beads_home  # noqa: E402
@@ -25845,6 +25846,7 @@ routes = [
     # Personal identity + passkey enrollment (Get started onboarding)
     *identity_routes.ROUTES,
     *org_membership_routes.ROUTES,
+    *member_profile_routes.ROUTES,
     *org_runners.ROUTES,
     *fleet_enrollment_routes.ROUTES,
     *vault_routes.ROUTES,
