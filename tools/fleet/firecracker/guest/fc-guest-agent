@@ -1781,14 +1781,35 @@ def _splice(a, b):
         b.close()
 
 
+#: How long a guest's call waits for the host service to come back before it
+#: is refused: an update replaces the host service in 10-30 s while its VMs
+#: run on, and a call made meanwhile should land, not fail (auto-2j2lf).
+RELAY_HOLD_S = float(ENV.get("FC_RELAY_HOLD_S", "60"))
+
+
+def _connect_relay():
+    """The host's relay, retried while the host service is away: nothing of
+    the guest's request has been sent yet, so waiting duplicates nothing."""
+    deadline, pause = time.monotonic() + RELAY_HOLD_S, 0.25
+    while True:
+        try:
+            return connect_host(PORT_RELAY, timeout=1.0)
+        except OSError:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise
+            time.sleep(min(pause, left))
+            pause = min(pause * 2, 2.0)
+
+
 def handle_relay(client):
     try:
-        upstream = connect_host(PORT_RELAY, timeout=1.0)
+        upstream = _connect_relay()
     except OSError:
         # The host service answers 503 itself when the dashboard is down; this
-        # is the same answer when the host service is not there at all (P8).
+        # is the same answer when the host service stayed away (P8).
         body = json.dumps({"refusal": "dashboard-unreachable",
-                           "detail": "the host service is not answering"}).encode()
+                           "detail": f"the host service did not answer in {RELAY_HOLD_S:g} s"}).encode()
         try:
             client.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
                            b"Content-Type: application/json\r\nConnection: close\r\n"

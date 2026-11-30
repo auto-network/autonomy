@@ -95,7 +95,7 @@ class Guest:
 
     def __init__(self, tmp: Path, *, wrap_tmux_log: Path | None = None,
                  session_user: dict | None = None, tmux_dir: Path | None = None,
-                 fake_mounts: bool = False):
+                 fake_mounts: bool = False, env_extra: dict | None = None):
         self.tmp = tmp
         self.vsock = tmp / "vsock"
         self.vsock.mkdir()
@@ -125,10 +125,12 @@ class Guest:
             "FC_RELAY_BIND": "127.0.0.1",
             "FC_IDKIT_DIR": str(REPO / "tools/network/idkit"),
             "FC_RELAY_PORT": str(self.relay_port),
+            "FC_RELAY_HOLD_S": "0.5",
             "FC_HEARTBEAT_S": "0.3",
             "FC_MEMINFO": str(tmp / "meminfo"),
             "FC_BUNDLE_ROOT": str(tmp / "root"),
             "FC_FOLDER_W": str(tmp / "folder-w"),
+            **(env_extra or {}),
         }
         (tmp / "meminfo").write_text(MEMINFO)
         if session_user is not None:
@@ -1368,14 +1370,51 @@ def test_relay_forwards_bytes_unread_over_6000(guest):
     host.close()
 
 
-def test_relay_answers_503_within_a_second_without_a_host(guest):
+def test_relay_answers_503_when_the_host_stays_away(guest):
+    """Held for FC_RELAY_HOLD_S (0.5 s here; 60 s in a VM), then refused."""
     t0 = time.time()
     with socket.create_connection(("127.0.0.1", guest.relay_port), timeout=5) as c:
         c.sendall(b"GET /api/x HTTP/1.1\r\nHost: x\r\n\r\n")
         reply = c.recv(65536)
-    assert time.time() - t0 < 1.0
+    assert 0.4 < time.time() - t0 < 2.0
     assert reply.startswith(b"HTTP/1.1 503 ")
     assert json.loads(reply.split(b"\r\n\r\n", 1)[1])["refusal"] == "dashboard-unreachable"
+
+
+def test_a_call_made_while_the_host_service_restarts_lands_when_it_is_back(tmp_path):
+    """auto-2j2lf: an update replaces the host service in 10-30 s while the VM
+    runs on. A call made meanwhile waits for the host's relay and lands; it is
+    not refused at once."""
+    g = Guest(tmp_path, env_extra={"FC_RELAY_HOLD_S": "5"})
+    try:
+        reply = []
+
+        def call():
+            with socket.create_connection(("127.0.0.1", g.relay_port), timeout=10) as c:
+                c.sendall(b"GET /api/x HTTP/1.1\r\nHost: x\r\n\r\n")
+                buf = b""
+                while True:
+                    b = c.recv(65536)
+                    if not b:
+                        break
+                    buf += b
+                reply.append(buf)
+
+        t = threading.Thread(target=call, daemon=True)
+        t.start()
+        time.sleep(1.0)                                  # the host service is away
+        host = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        host.bind(str(g.vsock / "host_6000.sock"))       # and back
+        host.listen(1)
+        c, _ = host.accept()
+        c.recv(65536)
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        c.close()
+        t.join(10)
+        assert reply and reply[0].startswith(b"HTTP/1.1 200 ") and reply[0].endswith(b"ok")
+        host.close()
+    finally:
+        g.close()
 
 
 # ── B4: secrets ─────────────────────────────────────────────────────────────
