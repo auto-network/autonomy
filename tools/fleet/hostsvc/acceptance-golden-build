@@ -26,11 +26,14 @@ echo "== auto-2uxol.11 acceptance on $(hostname) $(date -u +%FT%TZ): $REF from $
 echo "builder: $(zfs list -H -o name -t snapshot -s creation -r data/fc/golden | grep session-builder- | tail -1)"
 docker images -q --no-trunc | sort -u > "$T/images.before"
 docker ps -aq --no-trunc | sort -u > "$T/ps.before"
-( while :; do docker ps -aq --no-trunc; docker images -q --no-trunc; sleep 1; done | sort -u > "$T/seen" ) &
+# One process runs the loop, so killing $WATCH ends it: a pipeline inside the
+# subshell outlived the kill and polled Docker every second for ten days (SJC-3).
+( while :; do docker ps -aq --no-trunc; docker images -q --no-trunc; sleep 1; done ) > "$T/seen.raw" &
 WATCH=$!
 echo "== 1. the golden builds in a VM"
 fc-golden-session "$RECIPE" "$REF" > "$T/build.json" 2> "$T/build.log"; rc=$?
 kill $WATCH 2>/dev/null; wait $WATCH 2>/dev/null
+sort -u "$T/seen.raw" > "$T/seen"
 sed 's/^/  /' "$T/build.log" | tail -8; cat "$T/build.json"
 [ $rc = 0 ] && ok "fc-golden-session built data/fc/golden/$NAME" || bad "fc-golden-session rc=$rc"
 NEW=$(sort -u "$T/images.before" "$T/ps.before" | comm -13 - "$T/seen")
