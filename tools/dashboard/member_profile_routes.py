@@ -94,9 +94,23 @@ def _serialize(slug: str, persona: str, payload: dict | None, *, persisted: bool
     }
 
 
-def _write(slug: str, persona: str, payload: dict) -> None:
+def _base(slug: str, persona: str) -> dict:
+    """What an edit starts from: your row, or with none yet the Personal
+    presentation the organization would first receive (member_directory,
+    photo copied into the organization) — the values GET showed."""
+    current = _current(slug, persona)
+    if current is not None:
+        return current
+    return member_directory.presentation_from_personal_profile(slug) or {}
+
+
+def _require_name(payload: dict) -> None:
     if not member_directory._clean(payload.get("display_name"), member_directory.NAME_MAX):
         raise _Refused(400, "name-required", message("member_profile.name_required"))
+
+
+def _write(slug: str, persona: str, payload: dict) -> None:
+    _require_name(payload)
     member_directory.write_row(slug, persona, payload)
 
 
@@ -116,10 +130,15 @@ async def get_member_profile(request: Request) -> JSONResponse:
         from tools.dashboard import personal_profile
 
         profile = personal_profile.get_effective_profile() or {}
-        return _serialize(slug, persona, {
+        shown = _serialize(slug, persona, {
             "display_name": profile.get("display_name") or "",
             "byline": profile.get("biography") or "",
         }, persisted=False)
+        photo = member_directory.avatar_ref(profile.get("avatar_attachment_id"))
+        if photo:
+            # Not copied until the first write; shown from Personal meanwhile.
+            shown["avatar_url"] = f"/api/attachment/{photo}?org=personal"
+        return shown
 
     try:
         return JSONResponse({"ok": True, "profile": await asyncio.to_thread(_read)})
@@ -147,7 +166,7 @@ async def put_member_profile(request: Request) -> JSONResponse:
     def _update() -> dict:
         persona = _persona(slug)
         _require_signer(slug)
-        payload = _current(slug, persona) or {}
+        payload = _base(slug, persona)
         for field in ("display_name", "byline"):
             if field in body:
                 payload[field] = body[field] if isinstance(body[field], str) else ""
@@ -195,6 +214,8 @@ async def post_member_avatar(request: Request) -> JSONResponse:
 
         persona = _persona(slug)
         _require_signer(slug)
+        payload = _base(slug, persona)
+        _require_name(payload)  # refuse before an attachment exists
         # Normalize first: a bad image or crop never creates an attachment.
         processed = profile_image.process_profile_image(avatar_bytes, crop)
         tmp_path = None
@@ -206,7 +227,6 @@ async def post_member_avatar(request: Request) -> JSONResponse:
                                         original_filename="profile-avatar.webp")
         finally:
             identity_routes._safe_unlink(tmp_path)
-        payload = _current(slug, persona) or _personal_default()
         payload["avatar"] = att["id"]
         _write(slug, persona, payload)
         return _serialize(slug, persona, _current(slug, persona), persisted=True)
@@ -234,7 +254,7 @@ async def delete_member_avatar(request: Request) -> JSONResponse:
     def _clear() -> dict:
         persona = _persona(slug)
         _require_signer(slug)
-        payload = _current(slug, persona) or _personal_default()
+        payload = _base(slug, persona)
         payload["avatar"] = ""
         _write(slug, persona, payload)
         return _serialize(slug, persona, _current(slug, persona), persisted=True)
@@ -243,16 +263,6 @@ async def delete_member_avatar(request: Request) -> JSONResponse:
         return JSONResponse({"ok": True, "profile": await asyncio.to_thread(_clear)})
     except _Refused as refused:
         return refused.response()
-
-
-def _personal_default() -> dict:
-    """A first row's text when the operator changes only the photo: their
-    Personal name and biography."""
-    from tools.dashboard import personal_profile
-
-    profile = personal_profile.get_effective_profile() or {}
-    return {"display_name": profile.get("display_name") or "",
-            "byline": profile.get("biography") or ""}
 
 
 ROUTES = [
