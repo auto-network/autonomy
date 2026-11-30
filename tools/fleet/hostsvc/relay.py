@@ -56,6 +56,10 @@ from tools.fleet.hostsvc.session_api import GRANT_REVOKED, RecordUnreadable
 logger = logging.getLogger(__name__)
 
 UNREACHABLE = "dashboard-unreachable"
+#: The transport's refusal while this host's own tunnel is not up, and how
+#: long a call waits for it (no byte of the call sent meanwhile).
+TUNNEL_DOWN = "own-tunnel-down"
+TUNNEL_WAIT_S = 30.0
 NO_GRANT = "relay-no-grant"
 STOPPED = "relay-session-stopped"
 
@@ -246,8 +250,21 @@ class Relay:
             "relayed_session": {"grant_id": grant["grant_id"]},
         }
         started = time.monotonic()
-        body = await _body(conn, reader)
-        reply, rest = await self.forward(grant, payload, body)
+        body = _Tracked(await _body(conn, reader))
+        reply, rest = await self.forward(grant, payload, body.iterator())
+        pause = 0.25
+        # This host's own tunnel not up yet (it just started, as after an
+        # update's replace): a local, passing state, and nothing of the call
+        # was sent, so the call waits for the tunnel rather than being
+        # refused (auto-2j2lf; SJC-4 2026-11-30 08:45:20, up 0.13 s later).
+        # A dashboard that does not answer is still refused at once (P8).
+        while (not reply.get("ok") and reply.get("refusal") == TUNNEL_DOWN and not body.started
+               and time.monotonic() - started + pause <= TUNNEL_WAIT_S):
+            if rest is not None:
+                await rest.cancel()
+            await asyncio.sleep(pause)
+            pause = min(pause * 2, 2.0)
+            reply, rest = await self.forward(grant, payload, body.iterator())
         if not reply.get("ok") or rest is None:
             if rest is not None:
                 await rest.cancel()
@@ -288,6 +305,24 @@ class Relay:
         await _write_json(conn, writer, 503, {
             "refusal": UNREACHABLE, "error": "the session's dashboard is not answering",
             "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))})
+
+
+class _Tracked:
+    """A request body that says whether any of it was taken: a call is
+    retried only while none was."""
+
+    def __init__(self, body):
+        self.body, self.started = body, False
+
+    def iterator(self):
+        if self.body is None:
+            return None
+
+        async def pieces():
+            self.started = True
+            async for piece in self.body:
+                yield piece
+        return pieces()
 
 
 async def _next_event(conn, reader):

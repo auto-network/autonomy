@@ -107,6 +107,9 @@ def stack(keys, guest, tmp_path, monkeypatch):
         state["calls"].append((grant["dashboard_machine_pub"], payload))
         if state["down"]:
             return {"v": 1, "ok": False, "refusal": "connector-call-failed", "at": "local"}, None
+        if state.get("tunnel_down", 0) > 0:          # this host's tunnel coming up
+            state["tunnel_down"] -= 1
+            return {"v": 1, "ok": False, "refusal": host_relay.TUNNEL_DOWN, "at": "local"}, None
         # The grant's member, at its dashboard's serving key, in its org.
         assert (grant["org"], grant["persona_pub"], grant["dashboard_machine_pub"]) == (
             ORG, PERSONA, HOME)
@@ -229,6 +232,25 @@ def test_with_the_dashboard_unreachable_the_vm_gets_503_within_a_second(stack, k
     assert back[0] == 200
 
 
+def test_a_call_waits_for_this_hosts_own_tunnel_to_come_up(stack, keys):
+    """auto-2j2lf (SJC-4 2026-11-30 08:45:20): just after the host service
+    starts, its own tunnel is not up for a moment; a call then waits for it
+    (nothing of it was sent) instead of being refused 503. A dashboard that
+    does not answer is still refused at once (the test above)."""
+    port = stack[3]["relay_port"]
+    state = stack[2]
+
+    def steps():
+        assert _from_vm(port, "GET", "/api/whoami")[0] == 200
+        state["tunnel_down"] = 2                   # refused twice, then up
+        before = len(state["calls"])
+        got = _from_vm(port, "POST", "/api/whoami", b'{"x": 1}')
+        return got, len(state["calls"]) - before
+
+    (status, _body, took), tries = _run(stack, keys, steps)
+    assert status == 200 and tries == 3 and took < 5.0
+
+
 def test_a_stopped_session_or_a_missing_grant_is_refused(stack, keys):
     port = stack[3]["relay_port"]
     service = stack[1]
@@ -291,21 +313,24 @@ def test_a_restarted_host_service_reopens_a_running_sessions_relay(stack, keys, 
         await app.state.relay.close(SESSION)
         for ctl in list(app.state.guests.controls.values()):
             ctl.sock.close()
-        gone = await loop.run_in_executor(None, _from_vm, port, "GET", "/api/whoami")
-        # A new one over the same records and VM, as serve() builds it.
+        # A call made while no host service is there waits for it (auto-2j2lf)…
+        held = loop.run_in_executor(None, _from_vm, port, "GET", "/api/whoami")
+        await asyncio.sleep(1.0)
+        # …while a new one comes up over the same records and VM, as serve() builds it.
         again = session_api.build(service.life, host_machine_pub=HOST, measures=FakeMeasures(),
                                   connector=app.state.relay.connector,
                                   state_dir=service.state_dir,
                                   forward=app.state.relay.forward)
         reopened = await session_api.reopen_sessions(again)
+        gone = await held
         back = await loop.run_in_executor(None, _from_vm, port, "GET", "/api/whoami")
         for ctl in list(again.state.guests.controls.values()):
             ctl.sock.close()
         return gone, reopened, back
 
     gone, reopened, back = asyncio.run(main())
-    # With no host service the guest answers 503 itself (P8).
-    assert (gone[0], gone[1]["refusal"]) == (503, host_relay.UNREACHABLE)
+    # The call made during the restart landed once the new service was there.
+    assert (gone[0], gone[1]["identity"]) == (200, [SESSION, "autonomy"]) and gone[2] >= 0.9
     assert reopened == [SESSION]
     assert (back[0], back[1]["identity"]) == (200, [SESSION, "autonomy"])
 
