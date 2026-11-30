@@ -140,9 +140,11 @@ class Collectors:
         self.reap = reap
 
     # ---- the preview -----------------------------------------------------
-    def plan(self, tiers=("safe",)) -> list[dict]:
+    def plan(self, tiers=("safe",), org: str | None = None) -> list[dict]:
         """What collecting *tiers* would take: ``[{rule, tier, kind, target,
-        bytes, why}]`` (*bytes* None where only the run can tell)."""
+        bytes, why}]`` (*bytes* None where only the run can tell). With *org*
+        (a genesis id), only the host's own items and that organization's:
+        another organization's workspace images are neither shown nor taken."""
         snaps = self._snapshots()
         used = self._used()
         out = []
@@ -155,22 +157,24 @@ class Collectors:
                 logger.warning("collect: planning %s failed: %s", rule.name, exc)
                 items = [{"target": None, "bytes": None, "why": f"plan failed: {exc}", "error": True}]
             out += [{"rule": rule.name, "tier": rule.tier, "kind": rule.kind, **i} for i in items]
+        if org is not None:
+            out = [i for i in out if _owner_org(i.get("target")) in (None, org)]
         return out
 
     # ---- collecting ------------------------------------------------------
-    def run(self, tiers=("safe",), *, trigger: str = "schedule") -> dict:
+    def run(self, tiers=("safe",), *, trigger: str = "schedule", org: str | None = None) -> dict:
         """Collect *tiers*; the run's record, also appended to collect.json:
         ``{at, trigger, tiers, freed: {rule: bytes}, items, skipped, errors}``."""
         os.makedirs(self.state_dir, exist_ok=True)
         with open(os.path.join(self.state_dir, RUN_LOCK), "a") as run_lock:
             fcntl.flock(run_lock, fcntl.LOCK_EX)
-            return self._run(tiers, trigger)
+            return self._run(tiers, trigger, org)
 
-    def _run(self, tiers, trigger: str) -> dict:
-        record = {"at": self.clock(), "trigger": trigger, "tiers": list(tiers), "freed": {},
+    def _run(self, tiers, trigger: str, org: str | None) -> dict:
+        record = {"at": self.clock(), "trigger": trigger, "tiers": list(tiers), "org": org, "freed": {},
                   "items": [], "skipped": [], "errors": []}
         with self._golden_lock() as (golden_held, golden_why):
-            for item in self.plan(tiers):
+            for item in self.plan(tiers, org):
                 rule = item["rule"]
                 if item.get("error"):
                     record["errors"].append({"rule": rule, "detail": item["why"]})
@@ -461,6 +465,15 @@ class Collectors:
                 return json.load(f)
         except (FileNotFoundError, ValueError):
             return None
+
+
+def _owner_org(target) -> str | None:
+    """The organization an item belongs to (a per-organization workspace
+    image's genesis), None for the host's own."""
+    parts = str(target or "").split("/")
+    if len(parts) >= 5 and "/".join(parts[:3]) == GOLDEN and _GENESIS.match(parts[3]):
+        return parts[3]
+    return None
 
 
 def _workspace_of(name: str) -> tuple[str, str] | None:

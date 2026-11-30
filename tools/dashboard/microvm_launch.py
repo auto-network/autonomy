@@ -153,7 +153,8 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict,
     (the bundle in an anonymous temporary file, which the caller closes),
     from the workspace inputs the lifecycle worker's start passes to
     launch_session (server._run_project_session_start), less what a VM
-    gets otherwise (the worktree: E1's bundle). Blocking."""
+    gets otherwise (the worktree: E1's bundle). ``launch["archive"]``: a
+    resume booted only to be archived (auto-gpenb). Blocking."""
     from agents import launch_bundle, session_launcher, workspace_settings
     from agents.primer_renderer import render_workspace_primer
     from tools.dashboard import server
@@ -207,7 +208,8 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict,
                                   graph_tags=meta.get("graph_tags"),
                                   add_repository=_add_repository(
                                       proj.id, session=name, org=proj.graph_project,
-                                      host_folders=host_folders, resume=resume))
+                                      host_folders=host_folders, resume=resume),
+                                  archive=launch.get("archive") is True)
     except BaseException:
         bundle.close()
         raise

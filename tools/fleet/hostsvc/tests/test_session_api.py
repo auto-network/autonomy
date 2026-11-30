@@ -1723,3 +1723,42 @@ def test_another_members_discard_is_refused_and_the_disk_stays(keys, disks, capl
     assert asyncio.run(other()) == 403
     assert life.zfs == [] and service.session(SESSION)["stopped"]["kept"] in life.disks
     assert [r for r in caplog.records if f"{SESSION} refused" in r.getMessage()]
+
+
+def test_the_reclaim_preview_lists_the_callers_stopped_disks_and_shared_items_for_the_owner(
+        keys, disks):
+    """auto-gpenb: a member sees their own stopped sessions' disks with
+    their worktree status at the stop; the shared items beyond safe are the
+    host owner's to reclaim (who added the host to the organization)."""
+    from tools.fleet.hostsvc import collect
+
+    service, life, app = disks
+    _create(app, _launch(_grant(keys)))
+    _call(app, "POST", f"/api/terminal/{SESSION}/kill")
+    ran = []
+
+    class Collectors:
+        def plan(self, tiers, org=None):
+            return [{"rule": "unused_node_images", "tier": "standard", "kind": "node_images",
+                     "target": "data/fc/golden/node-docker-c1", "bytes": 9, "why": "x",
+                     "action": ("zfs-r", "data/fc/golden/node-docker-c1")}]
+
+        def run(self, tiers, *, trigger, org=None):
+            ran.append((tuple(tiers), trigger, org))
+            return {"freed": {"unused_node_images": 9}}
+
+    service.collectors = Collectors()
+    service.host_owner = lambda org: PERSONA if org == ORG else None
+    status, plan = _call(app, "GET", "/api/machine/reclaim")
+    assert status == 200 and plan["owner"] is True and plan["tier"] == "standard"
+    assert plan["shared"] == [{"rule": "unused_node_images", "tier": "standard",
+                               "kind": "node_images", "target": "data/fc/golden/node-docker-c1",
+                               "bytes": 9, "why": "x"}]
+    [row] = plan["sessions"]
+    assert (row["session"], row["bytes"]) == (SESSION, 5 * 1024 ** 3)
+    status, body = _call(app, "POST", "/api/machine/reclaim", json_body={"tier": "standard"})
+    assert status == 200 and ran == [(collect.TIERS[:2], "reclaim", ORG)]
+    service.host_owner = lambda org: "c8" * 32               # someone else added the host
+    status, body = _call(app, "POST", "/api/machine/reclaim", json_body={"tier": "aggressive"})
+    assert (status, body["refusal"]) == (403, session_api.NOT_HOST_OWNER) and len(ran) == 1
+    assert _call(app, "GET", "/api/machine/reclaim")[1]["owner"] is False

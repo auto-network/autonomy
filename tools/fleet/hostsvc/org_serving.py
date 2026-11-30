@@ -441,6 +441,23 @@ class HostOrgServing:
             raise LookupError("this host does not serve that organization")
         return org
 
+    def owner(self, genesis_id: str) -> str | None:
+        """The persona that invited this host into the organization (its
+        claim's sponsor in that organization's ledger): the host's owning
+        operator there, who alone reclaims its shared space beyond the safe
+        tier (auto-gpenb). None when the host does not serve it or holds no
+        claim in its fold."""
+        org = self.served.get(genesis_id)
+        if org is None:
+            return None
+        store = org.source.open_ledger()
+        try:
+            state = store.fold()
+        finally:
+            store.close()
+        view = state.members.get(str(org.fleet_sync.subject.id))
+        return view.sponsor if view is not None else None
+
     async def ledger_heads(self, genesis_id: str) -> list:
         """This host's ledger heads in the organization (GET /api/host/ledger,
         auto-lndht): the removing dashboard sends only what these do not

@@ -145,6 +145,7 @@ _SESSION_RE = session_grant.SESSION_RE
 HOST_CALLERS = ("org",)
 WRONG_ORG = "grant-other-organization"
 SESSION_NOT_STOPPED = "session-not-stopped"
+NOT_HOST_OWNER = "not-host-owner"
 _OP_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -231,6 +232,10 @@ class SessionService:
         #: (session, vmid) -> (sampled_at, disk): each VM's last zfs reading.
         self._disk: dict[tuple[str, str], tuple[float, dict]] = {}
         self._usage = None          # usage.Usage, made on the first GET /api/machine/usage
+        #: collect.Collectors (the reclaim's shared items) and the host's owner
+        #: in an organization (org_serving.owner), set once the app is built.
+        self.collectors = None
+        self.host_owner = None
         #: (grant_id, operation_id) -> _Upload: the creates whose bundle is
         #: still arriving (auto-q3p11), so a repeat waits on one, a second
         #: upload of it is refused, and a kill aborts it.
@@ -807,6 +812,65 @@ class SessionService:
                                      "stopped_reason": reason})
         return 200, answer
 
+    def reclaim_plan(self, caller, tier: str) -> tuple[int, dict]:
+        """``GET /api/machine/reclaim?tier=`` (auto-gpenb): what reclaiming
+        *tier* on this host would take, as *caller* sees it: the shared items
+        beyond the safe tier (collect.py's plan; the safe tier collects on its
+        own), whether the caller may reclaim them (the host's owner in the
+        caller's organization), and the caller's own stopped sessions holding
+        a disk, each with its worktree status at the stop."""
+        from tools.fleet.hostsvc import collect
+
+        if tier not in collect.TIERS[1:]:
+            return 400, {"error": f"tier is one of {', '.join(collect.TIERS[1:])}"}
+        tiers = collect.TIERS[1:collect.TIERS.index(tier) + 1]
+        shared = []
+        if self.collectors is not None:
+            shared = [{k: v for k, v in item.items() if k != "action"}
+                      for item in self.collectors.plan(tiers, getattr(caller, "org", None) or "-")]
+        sessions = []
+        for name, record in self.records():
+            if not record.get("stopped") or not record["stopped"].get("kept"):
+                continue
+            mine, refused = self.authorize(name, caller, quiet=True)
+            if refused is not None:
+                continue
+            kept = record["stopped"]["kept"]
+            used = self.life.run(["zfs", "get", "-Hp", "-o", "value", "used", kept], check=False)
+            sessions.append({"session": name, "workspace": record["grant"].get("workspace"),
+                             "disk": kept, "bytes": int(used.stdout.strip() or 0)
+                             if used.returncode == 0 else None,
+                             "worktrees": record["stopped"].get("worktrees")})
+        return 200, {"tier": tier, "owner": self._owns(caller), "shared": shared,
+                     "sessions": sessions}
+
+    def reclaim(self, caller, tier: str) -> tuple[int, dict]:
+        """``POST /api/machine/reclaim {tier}``: collect the shared items of
+        *tier* and those below it; the host's owner only (session disks are
+        each member's own: :meth:`discard`)."""
+        from tools.fleet.hostsvc import collect
+
+        if tier not in collect.TIERS[1:]:
+            return 400, {"error": f"tier is one of {', '.join(collect.TIERS[1:])}"}
+        if not self._owns(caller):
+            logger.warning("hostsvc reclaim refused: %s is not this host's owner in %s",
+                           getattr(caller, "persona", None), getattr(caller, "org", None))
+            return 403, {"refusal": NOT_HOST_OWNER,
+                         "error": "only the operator who added this host reclaims its shared space"}
+        if self.collectors is None:
+            return 503, {"error": "this host has no collectors"}
+        return 200, self.collectors.run(collect.TIERS[:collect.TIERS.index(tier) + 1],
+                                        trigger="reclaim", org=caller.org)
+
+    def _owns(self, caller) -> bool:
+        if caller is None or self.host_owner is None or not getattr(caller, "persona", None):
+            return False
+        try:
+            return self.host_owner(caller.org) == caller.persona
+        except Exception:
+            logger.warning("hostsvc: the host's owner could not be read", exc_info=True)
+            return False
+
     def discard(self, name: str, caller) -> tuple[int, dict]:
         """``POST /api/session/{s}/discard`` (auto-gpenb): destroy a STOPPED
         session's kept disk and forget its record, so it can never resume.
@@ -1146,6 +1210,7 @@ def build(life, *, host_machine_pub, connector, state_dir: str = STATE_DIR,
 
     # Bound to the fleet runtime once it runs (serve_organizations).
     folders = folder_routes.HostFolders(life, guests)
+    service.collectors = collectors
     app = make_app(service, guests, hub, relay, supervisor, flow, guest_output=guest_output,
                    folders=folders, collectors=collectors)
     app.state.service, app.state.guests, app.state.hub = service, guests, hub
@@ -1380,6 +1445,21 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         return JSONResponse(body, status_code=status)
 
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
+    async def reclaim(request: Request):
+        caller = _caller(request)
+        if request.method == "GET":
+            status, body = await asyncio.to_thread(service.reclaim_plan, caller,
+                                                   request.query_params.get("tier") or "standard")
+            return JSONResponse(body, status_code=status)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        tier = body.get("tier") if isinstance(body, dict) else None
+        status, answer = await asyncio.to_thread(service.reclaim, caller, tier)
+        return JSONResponse(answer, status_code=status)
+
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True)
     async def discard(request: Request):
         status, body = await asyncio.to_thread(service.discard, request.path_params["session"],
                                                _caller(request))
@@ -1527,6 +1607,7 @@ def make_app(service: SessionService, guests=None, hub=None, relay=None,
         Route("/api/machine/status", machine_status, methods=["GET"]),
         Route("/api/machine/resources", machine_resources, methods=["GET"]),
         Route("/api/machine/usage", machine_usage, methods=["GET"]),
+        Route("/api/machine/reclaim", reclaim, methods=["GET", "POST"]),
         Route("/api/software/update", software_update, methods=["POST"]),
         Route("/api/host/ledger", host_ledger, methods=["GET", "POST"]),
         Route("/api/session/create", create, methods=["POST"]),

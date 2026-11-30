@@ -216,13 +216,15 @@ class _Hashing:
 
 
 def build(prep, out, *, session_type: str, name: str, graph_tags=None,
-          add_repository=None) -> str:
+          add_repository=None, archive: bool = False) -> str:
     """Write the launch bundle for *prep* into the binary file *out* as it is
     built, and return its SHA-256 (hex).
 
     *add_repository*: ``add_repository(tar) -> {"repos": [...]}``, called
     while the tar is open, to add the repositories' git bundles (E1's hook);
-    its ``repos`` list goes into launch.json as it is."""
+    its ``repos`` list goes into launch.json as it is. *archive*: a boot only
+    so a reclaim can export the session's commits and output (auto-gpenb):
+    the host starts no setup and no harness."""
     sink = _Hashing(out)
     with tarfile.open(fileobj=sink, mode="w|", format=tarfile.PAX_FORMAT) as tar:
         for dest, source in sorted(bundle_files(prep).items()):
@@ -232,5 +234,7 @@ def build(prep, out, *, session_type: str, name: str, graph_tags=None,
             repos = (add_repository(tar) or {}).get("repos")
         doc = launch_json(prep, session_type=session_type, name=name, graph_tags=graph_tags,
                           repos=repos)
+        if archive:
+            doc["archive"] = True
         _add(tar, LAUNCH_JSON, (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode(), 0o644)
     return sink.sha.hexdigest()

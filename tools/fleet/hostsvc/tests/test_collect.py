@@ -280,7 +280,7 @@ def test_a_file_gone_since_the_plan_is_not_an_error(host, monkeypatch):
     op = tmp / "state" / "sessions" / "ops" / "old.json"
     op.write_text(json.dumps({"at": now[0] - 25 * 3600}))
     plan = collectors.plan
-    monkeypatch.setattr(collectors, "plan", lambda tiers: [op.unlink(), plan(tiers)][1])
+    monkeypatch.setattr(collectors, "plan", lambda tiers, org=None: [op.unlink(), plan(tiers, org)][1])
     record = collectors.run()
     assert record["errors"] == [] and "dead_records" not in record["freed"]
 
@@ -294,3 +294,17 @@ def test_the_golden_lock_is_taken_read_only(host):
     lock.chmod(0o444)
     record = collectors.run()
     assert record["skipped"] == [] and "session-builder-0ld000000001" not in life.goldens
+
+
+def test_an_organizations_plan_holds_no_other_organizations_images(host):
+    collectors, life, _tmp, _now = host
+    B = "b1" * 32
+    life.goldens[f"{B}/gadgets-000000000001"] = (115, "", GIB)
+    life.goldens[f"{B}/gadgets-000000000002"] = (215, "", GIB)
+    everything = collectors.plan(("safe", "standard"))
+    assert f"data/fc/golden/{B}/gadgets-000000000001" in targets(everything, "expired_workspace_images")
+    mine = collectors.plan(("safe", "standard"), A)
+    assert not [i for i in mine if B in str(i["target"])]
+    assert targets(mine, "expired_builders") == ["data/fc/golden/session-builder-0ld000000001"]
+    record = collectors.run(("safe",), trigger="reclaim", org=A)
+    assert f"{B}/gadgets-000000000001" in life.goldens and record["org"] == A
