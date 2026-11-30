@@ -426,8 +426,12 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict,
     # An organization-shared account (account_org) is opened and sealed as a
     # personal one is, from this machine's replica of that vault (auto-81ddf).
     account_org = launch.get("account_org")
-    chosen = await asyncio.to_thread(session_launcher.choose_launch_signins, harness,
-                                     launch.get("account"), account_org)
+    if launch.get("archive") is True:
+        # An archive boot starts no harness (auto-gpenb): no sign-in to open.
+        chosen = (None, [], None)
+    else:
+        chosen = await asyncio.to_thread(session_launcher.choose_launch_signins, harness,
+                                         launch.get("account"), account_org)
     if isinstance(chosen, str):
         return _refused(409, LAUNCH_REFUSED, chosen)
     account_id, filenames, selection = chosen

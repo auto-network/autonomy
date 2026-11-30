@@ -454,6 +454,41 @@ async def get_host_usage(request: Request) -> JSONResponse:
         request.path_params.get("slug") or "", request.path_params.get("machine_pub") or "")
     return JSONResponse(body, status_code=status)
 
+
+async def host_reclaim(request: Request) -> JSONResponse:
+    """GET /api/orgs/{slug}/hosts/{machine_pub}/reclaim?tier=: the host's
+    reclaim preview as this member sees it; POST {tier, archive}: start the
+    reclaim (202 with its job); GET .../reclaim/{job}: the job (auto-gpenb;
+    microvm_reclaim)."""
+    refusal = api_auth.require_global_api_authority(request)
+    if refusal is not None:
+        return refusal
+    from tools.dashboard import microvm_reclaim
+
+    slug = request.path_params.get("slug") or ""
+    machine_pub = request.path_params.get("machine_pub") or ""
+    job_id = request.path_params.get("job")
+    if job_id is not None:
+        found = microvm_reclaim.job(job_id)
+        if found is None or found["org"] != slug or found["host"] != machine_pub:
+            return JSONResponse({"error": "no such reclaim"}, status_code=404)
+        return JSONResponse(found)
+    if request.method == "GET":
+        status, body = await microvm_reclaim.preview(
+            slug, machine_pub, request.query_params.get("tier") or "standard")
+        return JSONResponse(body, status_code=status)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    tier = body.get("tier") if isinstance(body, dict) else None
+    if tier not in microvm_reclaim.TIERS:
+        return JSONResponse({"error": f"tier is one of {', '.join(microvm_reclaim.TIERS)}"},
+                            status_code=400)
+    return JSONResponse(microvm_reclaim.start(slug, machine_pub, tier,
+                                              archive=body.get("archive", True) is not False),
+                        status_code=202)
+
 def _current_identity_payload(slug: str) -> dict:
     """The org's current resolved ``autonomy.org`` payload, or ``{}``.
 
@@ -759,6 +794,8 @@ ROUTES = [
     Route("/api/orgs/{slug}/membership", get_membership, methods=["GET"]),
     Route("/api/orgs/{slug}/hosts", get_hosts, methods=["GET"]),
     Route("/api/orgs/{slug}/hosts/{machine_pub}/usage", get_host_usage, methods=["GET"]),
+    Route("/api/orgs/{slug}/hosts/{machine_pub}/reclaim", host_reclaim, methods=["GET", "POST"]),
+    Route("/api/orgs/{slug}/hosts/{machine_pub}/reclaim/{job}", host_reclaim, methods=["GET"]),
     Route(
         "/api/orgs/{slug}/membership/members/{persona}/removal",
         get_removal_view, methods=["GET"],
