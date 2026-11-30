@@ -1881,6 +1881,26 @@ def test_a_harness_exit_of_a_replaced_vm_does_not_stop_its_successor(monkeypatch
     assert len(stops) == 1
 
 
+def test_a_harness_exit_a_kill_caused_leaves_the_stop_to_the_kill(monkeypatch):
+    """SJC-4 2026-11-30 22:59: a kill asked the guest to shut down, the
+    harness exited, and the supervisor stopped the VM again while the kill
+    was still recording its stop; its record overwrote the kill's (losing
+    the worktree status, naming the harness exit as the reason). While a kill
+    is stopping the session, its harness exit is the kill's."""
+    from types import SimpleNamespace
+
+    from tools.fleet.hostsvc import session_api as sa, supervise
+
+    stops = []
+    monkeypatch.setattr(sa, "stop_session", lambda *a, **kw: stops.append(a) or (200, {}))
+    for records in ([{"grant": {"grant_id": "g"}, "stopping": "stopped"}],
+                    [{"grant": {"grant_id": "g"}}, {"grant": {"grant_id": "g"}, "stopping": "stopped"}]):
+        it = iter(records)
+        sup = supervise.Supervisor(SimpleNamespace(session=lambda name: next(it)), SimpleNamespace(), None)
+        monkeypatch.setattr(sup, "drain", lambda session: "quiet")
+        sup.harness_exited(SESSION, None)
+    assert stops == []
+
 def test_a_kill_keeps_each_clones_worktree_status_in_the_stopped_record(repo_host, tmp_path):
     """auto-gpenb: a reclaim's preview shows a stopped disk's unlanded
     commits and uncommitted changes without booting it, from what the guest

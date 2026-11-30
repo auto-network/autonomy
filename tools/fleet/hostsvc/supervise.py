@@ -73,13 +73,16 @@ class Supervisor:
         except RecordUnreadable as exc:
             logger.error("hostsvc %s: harness exited with %s; not stopped: %s", session, code, exc)
             return
-        if record is None or record.get("stopped"):
+        if record is None or record.get("stopped") or record.get("stopping"):
             return
         grant_id = (record.get("grant") or {}).get("grant_id")
         self.drain(session)
         record = self.service.session(session)
-        if record is None or record.get("stopped"):
-            return                      # stopped meanwhile (a kill)
+        if record is None or record.get("stopped") or record.get("stopping"):
+            # Stopped meanwhile, or a kill is stopping it: its shutdown is
+            # what ended the harness, and the kill records the stop (a second
+            # stop here overwrote the kill's record, SJC-4 2026-11-30).
+            return
         if (record.get("grant") or {}).get("grant_id") != grant_id:
             # The session was restarted or resumed while its transcript
             # drained: a new VM runs under its name and a new grant, and the
