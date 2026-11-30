@@ -417,9 +417,12 @@ class SessionService:
                              {"status": status, "body": body, "at": self.clock()})
 
     # ---- the grant on every request (P3) ---------------------------------
-    def authorize(self, name: str, caller) -> tuple[dict | None, JSONResponse | None]:
+    def authorize(self, name: str, caller, *, quiet: bool = False) -> tuple[dict | None, JSONResponse | None]:
         """The session's record, when *caller* may act on it: the stored
-        grant still verifies for this host and the caller created it."""
+        grant still verifies for this host and the caller created it.
+
+        A refused grant is logged, unless *quiet*: a list path asks about
+        every session here and skips the caller's others (auto-kiet7)."""
         try:
             record = self.session(name)
         except RecordUnreadable as exc:
@@ -431,7 +434,8 @@ class SessionService:
             session_grant.verify(record["grant"], host_machine_pub=self.host_for(record["grant"]),
                                  check_expiry=False)
         except session_grant.GrantRefused as exc:
-            logger.warning("hostsvc %s refused: %s: %s", name, exc.code, exc.detail)
+            if not quiet:
+                logger.warning("hostsvc %s refused: %s: %s", name, exc.code, exc.detail)
             return None, _refuse(exc.code, 403, exc.detail)
         try:
             # The grant is the caller's own: its persona is the one the
@@ -440,7 +444,8 @@ class SessionService:
             # (R-NOSTOP).
             session_grant.check_caller(record["grant"], persona=getattr(caller, "persona", None))
         except session_grant.GrantRefused as exc:
-            logger.warning("hostsvc %s refused: %s: %s", name, exc.code, exc.detail)
+            if not quiet:
+                logger.warning("hostsvc %s refused: %s: %s", name, exc.code, exc.detail)
             return None, _refuse(exc.code, 403, exc.detail)
         if caller is None or caller.machine_pub != record["caller"]:
             return None, _refuse(NOT_OWNER, 403, "only the dashboard that created this session")
@@ -779,7 +784,7 @@ class SessionService:
         wanted = set(grant_ids or ())
         grants = []
         for name in self.sessions():
-            record, refused = self.authorize(name, caller)
+            record, refused = self.authorize(name, caller, quiet=True)
             if refused is not None:
                 continue                   # not this caller's (machine, persona, org)
             grant = record["grant"]

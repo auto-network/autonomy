@@ -347,9 +347,9 @@ async def _relay_stream(stream, render):
 
 
 def routes(service, runtime: Runtime) -> list[Route]:
-    def authorized(request: Request, name: str):
+    def authorized(request: Request, name: str, *, quiet: bool = False):
         return asyncio.to_thread(service.authorize, name,
-                                 request.scope.get(remote_api.SCOPE_KEY))
+                                 request.scope.get(remote_api.SCOPE_KEY), quiet=quiet)
 
     async def guest(name: str, op: str, body: dict):
         try:
@@ -849,7 +849,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
 
         out = []
         for name in await asyncio.to_thread(service.sessions):
-            record, refused = await authorized(request, name)
+            record, refused = await authorized(request, name, quiet=True)
             if refused is not None or record.get("stopped"):
                 continue
             try:

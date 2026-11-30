@@ -9,6 +9,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import shutil
 import signal
@@ -1441,6 +1442,24 @@ def test_one_call_lists_the_status_of_every_session_clone_the_caller_holds(repo_
     status, body = _call(app, "GET", "/api/worktrees", caller="b7" * 32)
     assert (status, body) == (200, [])
 
+
+
+def test_a_worktrees_poll_skips_another_members_sessions_without_logging(repo_host, caplog,
+                                                                         monkeypatch):
+    """auto-kiet7: the list asks about every session and skips the ones
+    another member's grant names in silence; a request naming one of them
+    still logs its refusal."""
+    app, _source, _mount = repo_host
+    member = _caller
+    monkeypatch.setattr(sys.modules[__name__], "_caller",
+                        lambda pub: member(pub, persona="c8" * 32))
+    caplog.set_level(logging.WARNING)
+    status, body = _call(app, "GET", "/api/worktrees")
+    assert (status, body) == (200, [])
+    assert not [r for r in caplog.records if "refused" in r.getMessage()]
+    status, _body = _call(app, "GET", f"{WT}/status")
+    assert status == 403
+    assert [r for r in caplog.records if f"{SESSION} refused" in r.getMessage()]
 
 # ---- the dashboard's side, through these routes (E2.3, auto-smc8m) -----------
 
