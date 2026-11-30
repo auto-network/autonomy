@@ -56,7 +56,10 @@ _OBJECT_NAME = re.compile(
     r"^(delta\.json|manifest\.json|index/[0-9a-f]{64}\.caibx)$"
 )
 _TMP_PREFIX = ".folderkit-"
-_INDEX_WORKERS = min(8, os.cpu_count() or 1)
+#: Concurrent desync processes when indexing: each file is one desync run, and
+#: a small file is dominated by its start-up, so more runs than CPUs pay (1000
+#: x 1 KB files: 8 workers 5.1 s, 16 2.8 s, 32 1.9 s, 64 1.7 s; auto-cfbfg).
+_INDEX_WORKERS = min(32, 2 * (os.cpu_count() or 1))
 
 
 class FolderError(RuntimeError):
