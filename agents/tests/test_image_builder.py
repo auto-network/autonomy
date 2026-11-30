@@ -45,7 +45,7 @@ class FakeDocker:
                 self.missing.discard(name)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         if cmd[1] == "build" and self.fail_build:
-            return SimpleNamespace(returncode=1, stdout="",
+            return SimpleNamespace(returncode=1, stdout="Step 3/9 : RUN git clone x\nfatal: unable to access x\n",
                                    stderr="pull access denied")
         if cmd[1] == "image":
             refs = cmd[5:]
@@ -112,7 +112,7 @@ def test_build_success_writes_digest_row(stores, tmp_path):
         "anchore", "widgets-ng", repo_root=tmp_path, runner=docker)
     assert result.action == "built"
     assert result.image == "anchore/widgets-ng"
-    build_cmd = docker.calls[0]
+    build_cmd = next(c for c in docker.calls if c[1] == "build")
     assert build_cmd[:2] == ["docker", "build"]
     assert "anchore/widgets-ng" in build_cmd
     row = stores.status["anchore:widgets-ng"]
@@ -153,6 +153,35 @@ def test_failed_build_writes_error_row(stores, tmp_path):
     row = stores.status["anchore:ng"]
     assert "pull access denied" in row["error"]
     assert "digest" not in row
+
+
+def test_a_failed_build_removes_its_containers_and_records_the_steps_output(stores, tmp_path):
+    stores.provision[("anchore", "ng")] = {"dockerfile": "FROM nope"}
+    docker = FakeDocker(fail_build=True)
+    image_builder.build_workspace("anchore", "ng", repo_root=tmp_path, runner=docker)
+    build = [c for c in docker.calls if c[1] == "build"][0]
+    assert "--force-rm" in build
+    error = stores.status["anchore:ng"]["error"]
+    assert "fatal: unable to access x" in error and "pull access denied" in error
+
+
+def test_a_failed_build_is_not_retried_until_its_recipe_or_base_changes(stores, tmp_path):
+    stores.provision[("anchore", "ng")] = {"dockerfile": "FROM nope"}
+    docker = FakeDocker(fail_build=True)
+    assert image_builder.build_workspace(
+        "anchore", "ng", repo_root=tmp_path, runner=docker).action == "failed"
+    again = image_builder.build_workspace("anchore", "ng", repo_root=tmp_path, runner=docker)
+    assert again.action == "skipped"
+    assert len([c for c in docker.calls if c[1] == "build"]) == 1
+    docker.ids["nope"] = "sha256:newbase"            # the base changed
+    assert image_builder.build_workspace(
+        "anchore", "ng", repo_root=tmp_path, runner=docker).action == "failed"
+    stores.provision[("anchore", "ng")] = {"dockerfile": "FROM nope\nRUN true"}
+    assert image_builder.build_workspace(
+        "anchore", "ng", repo_root=tmp_path, runner=docker).action == "failed"
+    assert image_builder.build_workspace(
+        "anchore", "ng", repo_root=tmp_path, force=True, runner=docker).action == "failed"
+    assert len([c for c in docker.calls if c[1] == "build"]) == 4
 
 
 def test_disk_collision_fails_loudly_without_building(stores, tmp_path):

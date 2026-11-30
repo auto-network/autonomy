@@ -297,21 +297,37 @@ def _build_locked(
 
     content_hash = hashlib.sha256(dockerfile.encode()).hexdigest()
     last = _status_row(org, workspace_id)
+    base_before = from_image_id(dockerfile, runner=runner)
     if not force and last.get("content_hash") == content_hash \
-            and last.get("digest") \
-            and last.get("base") == from_image_id(dockerfile, runner=runner):
-        return BuildResult(org, workspace_id, image, "skipped", "unchanged")
+            and last.get("base") == base_before:
+        if last.get("digest"):
+            return BuildResult(org, workspace_id, image, "skipped", "unchanged")
+        if last.get("error"):
+            # A failed build of the same recipe on the same base is not
+            # retried: every attempt rebuilt the whole recipe and failed
+            # the same way (SJC-2, 2026-11-29: 14 attempts of a 13 GB
+            # recipe). It is retried when the recipe or its base changes,
+            # or when forced.
+            return BuildResult(org, workspace_id, image, "skipped",
+                               "failed before with these inputs")
 
     with tempfile.TemporaryDirectory(prefix="wsimg-") as ctx:
         (Path(ctx) / "Dockerfile").write_text(dockerfile)
+        # --force-rm: a failed step's container is removed too. The legacy
+        # builder keeps it otherwise, and each kept a recipe's whole layer
+        # (12.5 GB each on SJC-2, which filled its disk).
         proc = _docker(
-            ["build", "-t", image, "-f", str(Path(ctx) / "Dockerfile"), ctx],
+            ["build", "--force-rm", "-t", image, "-f", str(Path(ctx) / "Dockerfile"), ctx],
             runner=runner,
         )
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()[-2000:]
+        # The step's own output is on stdout (the legacy builder prints each
+        # step there); stderr holds only the final "returned a non-zero
+        # code" line. Keep the end of both, so the record says why.
+        detail = ((proc.stdout or "") + (proc.stderr or "")).strip()[-4000:]
         _write_status(org, workspace_id, {
             "content_hash": content_hash,
+            "base": base_before,
             "built_at": _now(),
             "error": detail or "docker build failed",
         })
