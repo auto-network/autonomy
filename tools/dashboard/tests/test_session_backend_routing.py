@@ -352,7 +352,7 @@ def vm_push(vm, monkeypatch, tmp_path):
         assert (session, host, method) == (VM, HOST_PUB, "GET") and path.endswith("/bundle")
         p = subprocess.run(["git", "-C", str(guest), "bundle", "create", "-",
                             f"origin/main..session/{VM}"], capture_output=True, env=env)
-        return (200, p.stdout) if p.returncode == 0 else (409, b'{"ahead": 0}')
+        return (200, p.stdout) if p.returncode == 0 else (409, b'{"ahead": 0, "refusal": "nothing-ahead"}')
 
     monkeypatch.setattr(microvm_worktrees, "_host_call", host_call)
     monkeypatch.setattr(microvm_worktrees, "_clone_for", lambda session, repo: clone)
