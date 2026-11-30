@@ -115,7 +115,7 @@ class Prepared:
     deleted: list
     release: bool
     created: float
-    state: str = "prepared"            # prepared | awaiting_approval | committed | dropped
+    state: str = "prepared"            # prepared | awaiting_approval | publishing | committed | dropped
     approval_id: str | None = None
     #: The requesting session's principal: the approval is the session's
     #: request, so it is canceled under the same principal.
@@ -1270,8 +1270,41 @@ class LeaseHost:
                 self._changed(holding)
             await self._wait_commit(holding, commit, wait_s)
             return {"ok": True, **commit.public()}
+        if holding.host is not None:
+            # A microVM session's commit is processed on its host, for as long
+            # as its files take (auto-cfbfg): it publishes as a task, and this
+            # answers within *wait_s* with the state, publishing until done;
+            # the session asks the status again as it does for an approval.
+            if commit.state == "prepared" and not holding.publishing:
+                commit.state = "publishing"
+                commit.publish_error = None
+                holding.task = asyncio.create_task(self._publish_in_background(holding, commit),
+                                                   name=f"shared-folder-publish-{commit_id}")
+                self._changed(holding)
+            await self._wait_commit(holding, commit, wait_s)
+            if commit.state == "dropped" and getattr(commit, "publish_error", None) is not None:
+                raise commit.publish_error          # refused while the caller waited, as before
+            return {"ok": True, **commit.public()}
         await self._publish(holding, commit)
         return {"ok": True, **commit.public()}
+
+    async def _publish_in_background(self, holding: Holding, commit: Prepared) -> None:
+        try:
+            await self._publish(holding, commit)
+        except FolderLeaseError as exc:
+            # _publish dropped the commit with its reason (its status says so).
+            commit.publish_error = exc
+            logger.warning("shared folder %s/%s %s: commit %s not published: %s",
+                           holding.org, holding.folder_id, holding.session, commit.commit_id, exc)
+            if commit.state == "publishing":
+                self._drop_commit(holding, exc.code)
+        except Exception:
+            logger.exception("shared folder %s/%s %s: publishing commit %s failed",
+                             holding.org, holding.folder_id, holding.session, commit.commit_id)
+            if commit.state == "publishing":
+                self._drop_commit(holding, "publish_failed")
+        finally:
+            self._changed(holding)
 
     async def commit_status(self, org: str, folder_id: str, session: str, commit_id: str, *,
                             wait_s: float = 0) -> dict:
@@ -1284,8 +1317,8 @@ class LeaseHost:
 
     async def _wait_commit(self, holding: Holding, commit: Prepared, seconds: float) -> None:
         deadline = time.monotonic() + seconds
-        while commit.state == "awaiting_approval" and time.monotonic() < deadline:
-            await self.wait(holding, deadline - time.monotonic())
+        while commit.state in ("awaiting_approval", "publishing") and time.monotonic() < deadline:
+            await self.wait(holding, min(1.0, deadline - time.monotonic()))
 
     async def cancel(self, org: str, folder_id: str, session: str, commit_id: str) -> dict:
         holding, commit = self._commit(org, folder_id, session, commit_id)

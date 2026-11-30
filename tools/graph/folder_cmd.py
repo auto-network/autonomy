@@ -232,7 +232,9 @@ def _commit_once(args):
         # Flushed: with stdout a file or a pipe the line otherwise stays in
         # the buffer for as long as the approval takes.
         print(f"waiting for the operator's approval ({body.get('approval_id')})", flush=True)
-    while body.get("state") == "awaiting_approval":
+    if body.get("state") == "publishing":
+        print("publishing: the host is processing the commit", flush=True)
+    while body.get("state") in ("awaiting_approval", "publishing"):
         _status, body = _post(args.folder, "commit", {"action": "status",
                                                       "commit_id": commit_id, "wait_seconds": 60})
     _print_commit(body)

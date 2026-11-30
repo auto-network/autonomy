@@ -62,6 +62,10 @@ class FakeHost:
             return {"commit_id": "c-1", "base": self.manifest, "manifest": self.next_manifest,
                     "candidate_sha256": DELTA, "candidate_bytes": self.candidate_bytes,
                     "changed": ["a.txt"], "deleted": []}
+        if verb == "process" and getattr(self, "processing", 0) > 0:
+            self.processing -= 1                       # the host's task not done yet
+            await asyncio.sleep(0.05)
+            return {"state": "processing"}
         if verb == "process":
             return self.process_result or {
                 "manifest_sha256": self.next_manifest, "delta_sha256": DELTA,
@@ -481,3 +485,24 @@ def test_the_status_command_says_when_a_restart_is_required(capsys):
         f"{FID}: none",
         f"{FID}: none",
     ]
+
+
+
+@pytest.mark.asyncio
+async def test_a_long_processing_answers_publishing_and_the_status_reaches_committed(env):
+    """auto-cfbfg (SJC-4 2026-11-30 20:23-20:25: the host processed 1001
+    files for minutes; the session's confirm, held open, timed out at 120 s):
+    a microVM session's commit publishes as a task; confirm answers
+    publishing within its wait, the host is asked process again until done,
+    and the status reaches committed with the head row written."""
+    await _held(env)
+    await env.host.begin(ORG, FID, VM)
+    await env.host.prepare(ORG, FID, VM, release=False)
+    env.fake.processing = 4
+    waiting = await env.host.confirm(ORG, FID, VM, "c-1", wait_s=0.05)
+    assert waiting["state"] == "publishing"
+    done = await env.host.commit_status(ORG, FID, VM, "c-1", wait_s=5)
+    assert (done["state"], done["generation"]) == ("committed", 4) and env.heads[FID]["generation"] == 4
+    verbs = env.fake.verbs()
+    assert verbs.count("prepare") == 1 and verbs.count("process") == 5   # four answered processing
+    assert verbs[-1] == "published"
