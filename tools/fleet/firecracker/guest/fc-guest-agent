@@ -1283,6 +1283,45 @@ class Agent:
         finally:
             os.close(fd)
 
+    def st_files_tar(self, conn, rid, body):
+        """The whole output directory as one tar, streamed as it is written
+        (auto-gpenb: a reclaim archives a stopped session's output to its
+        run folder before its disk goes). Nothing outside it and no symlink
+        is followed; symlinks are archived as links, and FIFOs, sockets and
+        devices are left out, as is .uploads (the dashboard's own copies)."""
+        import tarfile
+
+        root = os.path.realpath(OUTPUT_DIR)
+
+        class Out:
+            def __init__(self):
+                self.buf = bytearray()
+
+            def write(self, data):
+                self.buf += data
+                while len(self.buf) >= CHUNK:
+                    conn.send({"data_b64": b64(bytes(self.buf[:CHUNK]))})
+                    del self.buf[:CHUNK]
+                return len(data)
+
+            def flush(self):
+                pass
+
+        def keep(info):
+            if info.name.split("/", 1)[0] == ".uploads":
+                return None
+            return info if (info.isreg() or info.isdir() or info.issym()) else None
+
+        out = Out()
+        conn.send(reply_ok(rid, {}, end=False))
+        if os.path.isdir(root):
+            with tarfile.open(fileobj=out, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+                for name in sorted(os.listdir(root)):
+                    tar.add(os.path.join(root, name), arcname=name, recursive=True, filter=keep)
+        if out.buf:
+            conn.send({"data_b64": b64(bytes(out.buf))})
+        conn.send({"end": True})
+
     def st_files_put(self, conn, rid, body):
         """Write a file under the writable roots, never into the secrets
         ramfs (secrets.write's alone), with at most the bytes the host
@@ -1481,6 +1520,7 @@ class Agent:
         "transcript.follow": st_transcript_follow,
         "files.get": st_files_get,
         "files.put": st_files_put,
+        "files.tar": st_files_tar,
     }
 
 

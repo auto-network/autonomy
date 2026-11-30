@@ -2108,3 +2108,35 @@ def test_the_commit_setup_is_applied_to_the_clone_as_a_container_writes_it(monke
     body = _git(repo, "log", "-1", "--pretty=%B")
     assert "Autonomy-Provenance: autonomy://-/auto-vm-1/-" in body     # dashboard unreachable here
     assert _git(repo, "log", "-1", "--pretty=%an <%ae>") == "Autonomy Bot <bot@autonomy.network>"
+
+
+def test_files_tar_streams_the_output_directory_as_one_tar(guest, tmp_path):
+    """auto-gpenb: a reclaim archives a stopped session's output before its
+    disk goes: every file and link under the output directory, nothing it
+    points outside to, no FIFO, no .uploads."""
+    import io
+    import tarfile
+
+    outside = tmp_path / "secret-elsewhere"
+    outside.write_text("not output")
+    (guest.output / "reports").mkdir()
+    (guest.output / "reports" / "RESULTS.md").write_text("# results\n")
+    (guest.output / "big.bin").write_bytes(os.urandom(200_000))
+    (guest.output / "link").symlink_to(outside)
+    os.mkfifo(guest.output / "pipe")
+    (guest.output / ".uploads").mkdir()
+    (guest.output / ".uploads" / "from-dashboard.png").write_bytes(b"png")
+    g, start = guest.stream("files.tar", {})
+    assert start["ok"]
+    data = b""
+    while True:
+        rec = recv(g)
+        if rec.get("end"):
+            break
+        data += base64.b64decode(rec["data_b64"])
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        members = {m.name: m for m in tar.getmembers()}
+        assert tar.extractfile("reports/RESULTS.md").read() == b"# results\n"
+        assert tar.extractfile("big.bin").read() == (guest.output / "big.bin").read_bytes()
+    assert members["link"].issym() and members["link"].linkname == str(outside)
+    assert "pipe" not in members and not [n for n in members if n.startswith(".uploads")]

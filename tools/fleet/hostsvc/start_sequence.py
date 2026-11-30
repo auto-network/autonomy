@@ -143,6 +143,13 @@ class StartSequence:
         if not self._done(session, "applied_boot_id", boot_id):
             self._put_and_apply(session, record)
             self._mark(session, "applied_boot_id", boot_id)
+        if doc.get("archive"):
+            # Booted only so a reclaim can export its commits and output
+            # through the routes (auto-gpenb): no setup, no harness.
+            self.phase[session] = "archive"
+            self._mark(session, "archive_boot_id", boot_id)
+            logger.info("hostsvc start %s: bundle applied; an archive boot, no harness", session)
+            return
         # Both run in launch.json's working_dir (note v14 §10.3), as the
         # container's -w puts them; the harness does not wait for setup.
         cwd = {"cwd": doc["working_dir"]} if doc.get("working_dir") else {}

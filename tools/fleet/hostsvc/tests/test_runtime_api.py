@@ -541,6 +541,21 @@ def _wait_vm(app, pred, timeout=15):
         time.sleep(0.1)
 
 
+def test_an_archive_boot_applies_its_bundle_and_starts_no_harness(keys, guest, tmp_path):
+    """auto-gpenb: a stopped session booted only so a reclaim can export its
+    commits and output: no setup, no harness, ready once its bundle is
+    applied."""
+    output = Path(guest["transcripts"]).parent / "output"
+    app = _built(keys, guest, tmp_path, {
+        "v": 1, "archive": True, "working_dir": str(output),
+        "setup": {"argv": ["sh", "-c", "echo setup-ran > setup-ran"], "env": {}},
+        "harness": {"argv": ["sh", "-c", "echo harness-up; exec sh"], "env": {}}})
+    vm = _wait_vm(app, lambda v: v["archive_ready"])
+    assert vm["vm_state"] == "GUEST_READY" and vm["setup"] is None
+    time.sleep(0.5)
+    assert not (output / "setup-ran").exists()
+    assert _call(app, "GET", f"/api/session/{SESSION}/vm")[1]["vm_state"] == "GUEST_READY"
+
 def test_the_harness_starts_with_setup_and_a_failed_setup_leaves_it_running(
         keys, guest, tmp_path):
     """I16 (§10.3, §5.2, R-BGSTART): setup.run and harness.start are sent
@@ -1006,6 +1021,25 @@ def _raw(app, method, path, *, headers=None, body=None, caller=HOME, query=""):
 
     return asyncio.run(run())
 
+
+def test_the_whole_output_comes_as_one_tar_for_its_owner_only(files_host):
+    """auto-gpenb: a reclaim's archive reads a stopped session's output
+    (booted only for it) as one tar; another dashboard reads nothing."""
+    import io
+    import tarfile
+
+    app, output = files_host
+    (output / "run").mkdir()
+    (output / "run" / "RESULTS.md").write_text("# done\n")
+    data = os.urandom(300_000)
+    (output / "shot.png").write_bytes(data)
+    status, headers, body = _raw(app, "GET", f"/api/session/{SESSION}/output.tar")
+    assert status == 200
+    with tarfile.open(fileobj=io.BytesIO(body)) as tar:
+        assert tar.extractfile("run/RESULTS.md").read() == b"# done\n"
+        assert tar.extractfile("shot.png").read() == data
+    status, _h, body = _raw(app, "GET", f"/api/session/{SESSION}/output.tar", caller="c0" * 32)
+    assert (status, json.loads(body)["refusal"]) == (403, session_api.NOT_OWNER)
 
 def test_a_shared_file_opens_from_the_guests_output(files_host):
     app, output = files_host

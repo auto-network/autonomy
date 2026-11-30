@@ -61,6 +61,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import mimetypes
 import os
 import secrets
@@ -89,7 +90,10 @@ NO_SUCH_ATTACHMENT = "no-such-attachment"
 #: The guest's output directory, the run directory a container shares.
 GUEST_OUTPUT = "/workspace/output"
 #: The output route's limit (§10.1: share tiles, decision.json; 64 MiB).
+logger = logging.getLogger(__name__)
 OUTPUT_MAX_BYTES = 64 * 1024 * 1024
+#: The most a stopped session's output archive may hold (auto-gpenb).
+ARCHIVE_MAX_BYTES = 8 * 1024 ** 3
 TOO_LARGE = "too-large"
 #: A guest stream record whose bytes are not base64.
 GUEST_BAD_REPLY = "guest-bad-reply"
@@ -574,6 +578,42 @@ def routes(service, runtime: Runtime) -> list[Route]:
                                  headers={"Cache-Control": "public, max-age=31536000, immutable",
                                           "content-length": str(size)})
 
+    @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session")
+    async def output_tar(request: Request):
+        """``GET /api/session/{s}/output.tar`` (auto-gpenb): the guest's whole
+        output directory as one tar (files.tar), for the reclaim's archive of
+        a stopped session booted only for it. At most ARCHIVE_MAX_BYTES: past
+        that the stream ends short, so the reader's tar is incomplete and the
+        reclaim does not discard the disk."""
+        name = request.path_params["session"]
+        _record, refused = await authorized(request, name)
+        if refused is not None:
+            return refused
+        try:
+            stream = await asyncio.to_thread(runtime.guests.stream, name, "files.tar", {})
+        except GuestRefused as exc:
+            return _guest_refusal(exc)
+
+        async def body():
+            sent = 0
+            try:
+                while True:
+                    rec = await asyncio.to_thread(stream.recv)
+                    if rec is None or rec.get("end"):
+                        return
+                    if isinstance(rec.get("data_b64"), str):
+                        data = base64.b64decode(rec["data_b64"])
+                        sent += len(data)
+                        if sent > ARCHIVE_MAX_BYTES:
+                            logger.warning("hostsvc %s: output archive over %d bytes; cut short",
+                                           name, ARCHIVE_MAX_BYTES)
+                            return
+                        yield data
+            finally:
+                await asyncio.to_thread(stream.close)
+
+        return StreamingResponse(body(), media_type="application/x-tar")
+
     @remote_api.remote(*HOST_CALLERS, self_authorizing=True, session_field="session", max_body=None)
     async def upload(request: Request):
         name = request.path_params["session"]
@@ -908,6 +948,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
         Route("/api/terminal/{session}/input", terminal_input, methods=["POST"]),
         Route("/api/session/{session}/transcript", transcript, methods=["GET"]),
         Route("/api/session/{session}/secrets", secrets_route, methods=["POST"]),
+        Route("/api/session/{session}/output.tar", output_tar, methods=["GET"]),
         Route("/api/session/{session}/output/{path:path}", output, methods=["GET"]),
         Route("/api/session/{session}/upload", upload, methods=["POST"]),
         Route("/api/worktrees/{session}/locate-tree", worktree_locate_tree, methods=["POST"]),

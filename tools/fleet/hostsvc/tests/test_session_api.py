@@ -214,7 +214,8 @@ def test_a_valid_grant_starts_the_vm_and_its_state_is_reported(keys, svc):
         assert f.read() == BUNDLE
     assert _call(app, "GET", f"/api/session/{SESSION}/vm") == (
         200, {"vm_state": "BOOTING", "reason": None, "boot_id": None, "guest_pub": None,
-              "setup": None, "responsive": True, "since": None, "folders": {}})
+              "setup": None, "archive_ready": False, "responsive": True, "since": None,
+              "folders": {}})
 
 
 # The organization by its genesis id, the grant's (microvm_launch.folder_plan).
@@ -809,7 +810,7 @@ def test_the_session_is_allocated_from_the_grant_before_the_bundle_arrives(keys,
 
     seen, status = asyncio.run(run(False))
     assert seen["during"] == (200, {"vm_state": "ALLOCATED", "reason": None, "boot_id": None,
-                                    "guest_pub": None, "setup": None,
+                                    "guest_pub": None, "setup": None, "archive_ready": False,
                                     "responsive": True, "since": None, "folders": {}})
     assert status == 400 and life.starts == []
     assert service.session(SESSION) is None

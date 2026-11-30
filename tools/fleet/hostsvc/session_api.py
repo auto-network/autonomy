@@ -968,7 +968,7 @@ class SessionService:
         unresponsive guest was last heard (``GuestLinks.silent_since``)."""
         record = self.session(name) or {}
         # No guest to answer heartbeats yet (or any more): not unresponsive.
-        none = {"boot_id": None, "guest_pub": None, "setup": None,
+        none = {"boot_id": None, "guest_pub": None, "setup": None, "archive_ready": False,
                 "responsive": True, "since": None, "folders": {}}
         if record.get("stopped"):
             return {"vm_state": "STOPPED", "reason": record.get("stopped_reason") or "stopped",
@@ -999,6 +999,10 @@ class SessionService:
         hello = events.get("hello") or {}
         return {"vm_state": state, "reason": reason, "boot_id": hello.get("boot_id"),
                 "guest_pub": hello.get("guest_pub"), "setup": setup,
+                # auto-gpenb: an archive boot (no harness) is ready to export
+                # once this boot applied its bundle.
+                "archive_ready": bool(hello.get("boot_id"))
+                                 and record.get("archive_boot_id") == hello.get("boot_id"),
                 # auto-2uxol.7: whether the guest answers its heartbeats, and
                 # since when (epoch seconds) it has not.
                 "responsive": silent_since is None,
