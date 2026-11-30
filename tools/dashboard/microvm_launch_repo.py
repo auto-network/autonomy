@@ -55,6 +55,20 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def resume_entry(clone: Path, arcname: str) -> dict:
+    """A resume's entry for *clone*'s repository: ``{path, ref, base_commit}``
+    with no bundle in the tar (the kept checkout is cloned already)."""
+    from agents.workspace_manager import _repo_default_branch, _repo_integration_base_ref
+
+    base = _repo_integration_base_ref(clone)
+    commit = _git(clone, "rev-parse", "--verify", f"{base}^{{commit}}")
+    branch = _repo_default_branch(clone)
+    if not branch:
+        raise RepoBundleError(f"{clone.name}: no default branch to name for the resume")
+    # The ref a mirror entry names too: the default branch Home's sync-base sends.
+    return {"path": arcname, "ref": f"refs/heads/{branch}", "base_commit": commit}
+
+
 def bundle_repo(clone: Path, tar: tarfile.TarFile, arcname: str) -> dict:
     """Add *clone*'s integration base, with its history, to *tar* as
     *arcname*: ``{path, sha256, size, ref, base_commit}``. The bundle is
@@ -144,7 +158,8 @@ def mirror_entry(folder_id: str, container_path: str, repo: str,
 
 
 def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
-                    org: str | None = None, host_folders: dict | None = None) -> dict:
+                    org: str | None = None, host_folders: dict | None = None,
+                    resume: bool = False) -> dict:
     """Bundle every repository of workspace *project* into *tar* for session
     *session*: ``{"repos": [{mount, writable, path, sha256, size, ref,
     base_commit, session_branch, git?}]}``. The guest clones ``path`` at
@@ -161,7 +176,13 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
     clones from the share mounted at its container path and checks out its
     HEAD, and its managed clone is not refreshed from its origin (auto-ge2s4,
     auto-ojwpp). Otherwise the managed clone is refreshed and its bundle
-    ships, as before (D5)."""
+    ships, as before (D5).
+
+    A resume (*resume*) ships no repository: the kept session disk holds
+    every checkout, and the guest leaves a mount that holds one as it is
+    (fc-guest-agent _clone_repo). Its entry names the managed clone's base
+    as it stands, unfetched; a repository with no managed clone here ships
+    its bundle as a launch does (auto-73rgq: a resume uploaded 149 MiB)."""
     from agents.workspace_manager import (
         _repo_default_branch, _worktree_basename, commit_repo_slug, ensure_managed_clone,
         github_host, managed_clone_path, session_commit_setup,
@@ -191,6 +212,10 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
             entry.update(path=f"{TAR_DIR}/{name}.bundle", ref=f"refs/heads/{branch}")
             logger.info("microvm launch %s: %s cloned from the host's mirror %s at its "
                         "HEAD; no bundle", session, name, entry["mirror"])
+        elif resume and managed_clone_path(repo.url).is_dir():
+            entry = resume_entry(managed_clone_path(repo.url), f"{TAR_DIR}/{name}.bundle")
+            logger.info("microvm launch %s: %s resumes on its kept checkout; no bundle",
+                        session, name)
         else:
             clone = ensure_managed_clone(repo.url, org=org_slug)
             entry = bundle_repo(clone, tar, f"{TAR_DIR}/{name}.bundle")

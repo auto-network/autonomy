@@ -128,7 +128,7 @@ class RepoRefused(Exception):
 
 
 def _add_repository(project: str, *, session: str, org: str | None,
-                    host_folders: dict | None = None):
+                    host_folders: dict | None = None, resume: bool = False):
     """E1's hook (``microvm_launch_repo.add_base_bundle``); its refusals
     become :class:`RepoRefused`."""
     from tools.dashboard import microvm_launch_repo
@@ -136,7 +136,7 @@ def _add_repository(project: str, *, session: str, org: str | None,
     def add(tar):
         try:
             return microvm_launch_repo.add_base_bundle(tar, project, session=session, org=org,
-                                                       host_folders=host_folders)
+                                                       host_folders=host_folders, resume=resume)
         except KeyError as exc:
             raise RepoRefused(f"unknown workspace {exc}") from exc
         except Exception as exc:
@@ -148,7 +148,7 @@ def _add_repository(project: str, *, session: str, org: str | None,
 
 
 def build_bundle(proj, launch: dict, choice: dict, where: dict,
-                 host_folders: dict | None = None):
+                 host_folders: dict | None = None, resume: bool = False):
     """``(bundle file, sha256, prep)`` for *launch* of workspace *proj*
     (the bundle in an anonymous temporary file, which the caller closes),
     from the workspace inputs the lifecycle worker's start passes to
@@ -207,7 +207,7 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict,
                                   graph_tags=meta.get("graph_tags"),
                                   add_repository=_add_repository(
                                       proj.id, session=name, org=proj.graph_project,
-                                      host_folders=host_folders))
+                                      host_folders=host_folders, resume=resume))
     except BaseException:
         bundle.close()
         raise
@@ -445,7 +445,7 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict,
     bundle = None
     try:
         bundle, sha, prep = await asyncio.to_thread(build_bundle, proj, launch, choice, where,
-                                                    host_folders)
+                                                    host_folders, resume=resume is not None)
         grant = session_grant.build(
             channel.machine_key, channel.persona_cert, session=name,
             host_machine_pub=host_machine_pub, workspace=proj.id, image=proj.image,

@@ -333,3 +333,28 @@ def test_a_github_repository_carries_its_url_as_the_guests_origin(workspace, clo
     monkeypatch.setattr(workspace_settings, "get_workspace", lambda wid, org=None: local)
     [entry] = _tar_with({})[0]["repos"]
     assert "origin_url" not in entry
+
+
+def test_a_resume_ships_no_repository_and_names_the_same_base(workspace, clone):
+    """auto-73rgq (SJC-4 2026-11-30: a resume uploaded 149 MiB in 86 s): the
+    kept session disk holds the checkout and the guest leaves a mount that
+    holds one as it is, so a resume's tar carries no repository bundle and
+    its managed clone is not fetched; the entry still names the base commit
+    and ref a launch would, which the guest's validation and the host's
+    worktree routes read."""
+    launched, _buf = _launch_tar()
+    workspace.fetched.clear()
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        manifest = microvm_launch_repo.add_base_bundle(tar, "autonomy-developer",
+                                                       session="auto-vm-1", org="autonomy",
+                                                       resume=True)
+    buf.seek(0)
+    with tarfile.open(fileobj=buf) as tar:
+        assert tar.getnames() == []
+    [repo] = manifest["repos"]
+    [first] = launched["repos"]
+    assert (repo["path"], repo["ref"], repo["base_commit"]) == (
+        first["path"], first["ref"], first["base_commit"])
+    assert repo["session_branch"] == "session/auto-vm-1" and repo["git"] == first["git"]
+    assert "sha256" not in repo and workspace.fetched == []

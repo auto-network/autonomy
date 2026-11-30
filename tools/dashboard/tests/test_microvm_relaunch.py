@@ -73,8 +73,8 @@ def host(monkeypatch):
     monkeypatch.setattr(microvm_launch, "host_name", lambda pub, org=None: "SJC-3")
     built = []
 
-    def build_bundle(proj_, launch, choice, where, host_folders=None):
-        built.append(dict(launch))
+    def build_bundle(proj_, launch, choice, where, host_folders=None, resume=False):
+        built.append({**launch, "_resume_bundle": resume})
         data = b"bundle-for-" + launch["session"].encode()
         return io.BytesIO(data), hashlib.sha256(data).hexdigest(), SimpleNamespace(
             credential_env=[], vault_payloads={}, env=[])
@@ -180,6 +180,7 @@ def _assert_resumed_on_the_kept_disk(host):
     # Entered through the FSM, from the terminal state.
     assert create["state"] == "LAUNCHING"
     assert host.built[-1]["resume_uuid"] == UUID             # the harness's own transcript
+    assert host.built[-1]["_resume_bundle"] is True          # no repository shipped (auto-73rgq)
     placement = dashboard_db.get_session_placement(NAME)
     assert (placement["grant_id"], placement["session_disk_id"], placement["microvm_size"]) \
         == (grant["grant_id"], DISK, SIZE)

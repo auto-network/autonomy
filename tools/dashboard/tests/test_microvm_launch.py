@@ -68,7 +68,7 @@ def env(tmp_path, monkeypatch):
         "placement": "a Firecracker microVM on the host SJC-3"})
     built = {}
 
-    def build_bundle(proj_, launch, choice, where, host_folders=None):
+    def build_bundle(proj_, launch, choice, where, host_folders=None, resume=False):
         built.update(launch=launch, choice=choice, where=where)
         data = b"bundle-for-" + launch["session"].encode()
         return io.BytesIO(data), hashlib.sha256(data).hexdigest(), SimpleNamespace(
@@ -377,7 +377,7 @@ def test_the_bundle_is_the_workspace_launch_prepared_for_the_host(tmp_path, monk
 
 
 def test_a_repository_that_cannot_be_bundled_refuses_before_any_call(env, monkeypatch):
-    def build_bundle(proj_, launch, choice, where, host_folders=None):
+    def build_bundle(proj_, launch, choice, where, host_folders=None, resume=False):
         raise microvm_launch.RepoRefused("base branch master not found")
 
     monkeypatch.setattr(microvm_launch, "build_bundle", build_bundle)
@@ -395,7 +395,7 @@ def test_the_hook_s_refusals_become_a_repository_refusal(monkeypatch):
     class RepoBundleError(Exception):
         pass
 
-    def add_base_bundle(tar, project, *, session, org=None, host_folders=None):
+    def add_base_bundle(tar, project, *, session, org=None, host_folders=None, resume=False):
         if project == "missing":
             raise KeyError(project)
         raise RepoBundleError("no such branch")
@@ -498,7 +498,7 @@ def test_the_create_is_the_upload_phase_until_the_hosts_202_however_long_deliver
     monkeypatch.setattr(server.session_monitor, "register_pending", register_pending)
     data = b"x" * (microvm_launch.BUNDLE_PIECE_BYTES * 3 + 7)
 
-    def build_bundle(proj_, launch, choice, where, host_folders=None):
+    def build_bundle(proj_, launch, choice, where, host_folders=None, resume=False):
         return io.BytesIO(data), hashlib.sha256(data).hexdigest(), SimpleNamespace(
             credential_env=[], vault_payloads={}, env=[])
 
