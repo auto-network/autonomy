@@ -1826,3 +1826,42 @@ def test_a_harness_exit_of_a_replaced_vm_does_not_stop_its_successor(monkeypatch
     service.session = lambda name: next(records)
     sup.harness_exited(SESSION, 4)
     assert len(stops) == 1
+
+
+def test_a_vm_gone_while_its_kill_stops_it_is_not_a_failure(keys, guest, tmp_path):
+    """auto-b3fke follow-up (SJC-3 2026-11-30 19:47): a restart's kill forced
+    the stop of an unresponsive guest; the supervisor's tick saw the VM gone
+    before the kill recorded the stop and published FAILED vm-exited, and the
+    restart never relaunched. While a kill stops the VM the session is
+    stopping, and its exit is the kill's, not a failure."""
+    from tools.fleet.hostsvc import supervise
+
+    life = FakeLife()
+    service = session_api.SessionService(life, host_machine_pub=HOST,
+                                         state_dir=str(tmp_path / "state"),
+                                         capacity=capacity_for(tmp_path))
+    links = guest_link.GuestLinks(guest_link.UnixDirConnector({SESSION: guest["vsock"]}),
+                                  heartbeat_s=0.3)
+    published = []
+
+    class Hub:
+        def vm_state(self, session, state, **kw):
+            published.append((state, kw.get("reason")))
+
+    supervisor = supervise.Supervisor(service, links, Hub())
+    app = session_api.make_app(service, links)
+    assert _call(app, "POST", "/api/session/create", launch=_launch(_grant(keys)))[0] == 202
+    real_stop = life.stop
+
+    def stop_while_the_supervisor_ticks(name):
+        life.down.add(name)                    # the forced stop: the process is gone…
+        supervisor.tick()                      # …and the supervisor looks before the record says so
+        return real_stop(name)
+
+    life.stop = stop_while_the_supervisor_ticks
+    status, answer = service.kill(SESSION, reason="restart")
+    assert status == 200 and answer["status"] == "killed"
+    assert published == []                                    # no FAILED
+    record = service.session(SESSION)
+    assert record["stopped"]["status"] == "killed" and "failed" not in record
+    assert "stopping" not in record

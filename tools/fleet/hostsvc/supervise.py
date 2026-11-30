@@ -131,8 +131,8 @@ class Supervisor:
             except RecordUnreadable as exc:
                 logger.error("hostsvc: not supervising %s: %s", name, exc)   # only this session
                 continue
-            if record is None or record.get("stopped") or record.get("failed") \
-                    or record.get("phase", "started") != "started":
+            if record is None or record.get("stopped") or record.get("stopping") \
+                    or record.get("failed") or record.get("phase", "started") != "started":
                 continue
             vm = vms.get(name)
             if vm is None:

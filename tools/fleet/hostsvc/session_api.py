@@ -734,6 +734,13 @@ class SessionService:
         record = self.session(name)
         if record is not None and record.get("stopped"):
             return 200, record["stopped"]
+        if record is not None:
+            # Stopping, from here until the stop is recorded: the supervisor
+            # does not take this VM's exit for a failure (auto-b3fke follow-up:
+            # SJC-3 2026-11-30 19:47, a forced stop of an unresponsive guest
+            # was recorded vm-exited, and the restart never relaunched).
+            record = {**record, "stopping": reason}
+            self.save_session(name, record)
         if guests is not None and self.life.running(name):
             self._shutdown_guest(name, guests)
         try:
@@ -742,11 +749,15 @@ class SessionService:
             if exc.code == "no-such-session":
                 out = {"session": name, "stopped": True}     # nothing was running
             else:
+                if record is not None:
+                    record.pop("stopping", None)
+                    self.save_session(name, record)
                 return 500, {"refusal": exc.code, "error": exc.detail}
         answer = {"status": "killed", "id": name, "vm_state": "STOPPED",
                   **({"kept": out["kept"]} if out.get("kept") else {})}
         if record is not None:
             _unlink(record.get("bundle") or "")
+            record.pop("stopping", None)
             self.save_session(name, {**record, "bundle": None, "stopped": answer,
                                      "stopped_reason": reason})
         return 200, answer
