@@ -69,6 +69,10 @@ from tools.network.shared_folders import state as folder_state
 from tools.network.shared_folders.writer import WriterCopyError
 
 logger = logging.getLogger(__name__)
+#: How long one process() call waits for its commit's processing (below the
+#: dashboard's ~30 s forward bound), and how many finished results are kept.
+PROCESS_WAIT_S = 20.0
+PROCESSED_KEPT = 64
 
 #: How long process waits for this host's copy to be at the head (the
 #: container's _rebuild timeout).
@@ -103,6 +107,10 @@ class HostFolders:
         self.root = root
         self.clock = clock
         self._holdings: dict[tuple[str, str, str], Holding] = {}
+        # Commits being processed (their tasks) and processed (their results
+        # or refusals, a few kept): process() is asked again until done.
+        self._processing: dict[str, asyncio.Task] = {}
+        self._processed: dict[str, object] = {}
 
     def bind(self, runtime) -> None:
         """The host's fleet runtime (fleet_runtime.HostFleetRuntime)."""
@@ -271,17 +279,57 @@ class HostFolders:
                 "deleted": list(info.deleted)}
 
     async def process(self, session: str, org: str, folder_id: str, body: dict) -> dict:
-        holding = self._held(session, org, folder_id)
-        commit = self._commit(holding, body.get("commit_id"))
-        if commit.state != "prepared":
-            raise FolderRefused("commit_in_progress", f"the commit is {commit.state}")
+        """Process the prepared commit (stage, rebuild, adopt, set the base)
+        as a task, waiting up to PROCESS_WAIT_S for it: its result, or
+        ``{state: processing}`` to be asked again. Processing grows with the
+        candidate's files and outlasted the dashboard's ~30 s forward bound
+        for ~300 files, so the commit was abandoned (auto-cfbfg). Asking again
+        joins the same task; a finished commit's result or refusal is kept
+        for the asking."""
+        commit_id = body.get("commit_id")
+        done = self._processed.get(commit_id)
+        if done is not None:
+            return self._answer(done)
+        task = self._processing.get(commit_id)
+        if task is None:
+            holding = self._held(session, org, folder_id)
+            commit = self._commit(holding, commit_id)
+            if commit.state != "prepared":
+                raise FolderRefused("commit_in_progress", f"the commit is {commit.state}")
+            self._service()
+            # In flight from here (every other verb on the commit is refused
+            # commit_in_progress): stage -> process -> adopt -> set_base -> the
+            # holding's base. A failure after adoption undoes what was completed
+            # (the moved base, the adopted delta), as abandon would; any failure
+            # drops the commit.
+            commit.state = "processing"
+            task = asyncio.create_task(self._process_commit(holding, commit, session, org, folder_id))
+            self._processing[commit_id] = task
+            task.add_done_callback(lambda t, c=commit_id: self._settle(c, t))
+        finished, _ = await asyncio.wait({task}, timeout=PROCESS_WAIT_S)
+        if not finished:
+            return {"state": "processing"}
+        return self._answer(self._processed[commit_id])
+
+    def _settle(self, commit_id: str, task: asyncio.Task) -> None:
+        self._processing.pop(commit_id, None)
+        if task.cancelled():
+            self._processed[commit_id] = FolderRefused("commit_dropped", "the processing was cancelled")
+        else:
+            exc = task.exception()
+            self._processed[commit_id] = exc if exc is not None else task.result()
+        while len(self._processed) > PROCESSED_KEPT:
+            self._processed.pop(next(iter(self._processed)))
+
+    @staticmethod
+    def _answer(done):
+        if isinstance(done, BaseException):
+            raise done
+        return done
+
+    async def _process_commit(self, holding: Holding, commit, session: str, org: str,
+                              folder_id: str) -> dict:
         service = self._service()
-        # In flight from here (every other verb on the commit is refused
-        # commit_in_progress): stage -> process -> adopt -> set_base -> the
-        # holding's base. A failure after adoption undoes what was completed
-        # (the moved base, the adopted delta), as abandon would; any failure
-        # drops the commit.
-        commit.state = "processing"
         fdir = self._fdir(org, folder_id)
         adopted = based = False
         try:

@@ -410,7 +410,7 @@ def test_a_lost_published_then_begin_keeps_the_adopted_delta(host):
     assert adopted.is_file()
 
 
-def test_a_commit_being_processed_refuses_a_second_process_and_a_begin(host, monkeypatch):
+def test_a_commit_being_processed_joins_a_second_process_and_refuses_a_begin(host, monkeypatch):
     """A2/C: one process writes a commit's files; a retry or a begin waits."""
     import threading
 
@@ -428,25 +428,32 @@ def test_a_commit_being_processed_refuses_a_second_process_and_a_begin(host, mon
         return real(*a, **k)
 
     monkeypatch.setattr(cand, "process", slow)
+    monkeypatch.setattr(folder_routes, "PROCESS_WAIT_S", 0.1)
     folders = h["folders"]
 
     async def go():
-        task = asyncio.create_task(folders.process(SESSION, ORG, FID, {"commit_id": prepared["commit_id"]}))
+        body = {"commit_id": prepared["commit_id"]}
+        first = await folders.process(SESSION, ORG, FID, body)      # started, not done
         while not entered.is_set():
             await asyncio.sleep(0.01)
+        # A second process joins the same task (auto-cfbfg); every other
+        # verb on the commit is refused while it runs.
+        joined = await folders.process(SESSION, ORG, FID, body)
         codes = []
-        for verb, body in (("process", {"commit_id": prepared["commit_id"]}), ("begin", {}),
-                           ("abandon", {"commit_id": prepared["commit_id"]}),
-                           ("release", {"discard_uncommitted": True})):
+        for verb, b in (("begin", {}), ("abandon", body), ("release", {"discard_uncommitted": True})):
             try:
-                await getattr(folders, verb)(SESSION, ORG, FID, body)
+                await getattr(folders, verb)(SESSION, ORG, FID, b)
             except folder_routes.FolderRefused as exc:
                 codes.append(exc.code)
         gate.set()
-        return await task, codes
+        out = joined
+        while out.get("state") == "processing":
+            out = await folders.process(SESSION, ORG, FID, body)
+        return (first, joined), out, codes
 
-    result, codes = asyncio.run(go())
-    assert codes == ["commit_in_progress"] * 4
+    (first, joined), result, codes = asyncio.run(go())
+    assert first == joined == {"state": "processing"}
+    assert codes == ["commit_in_progress"] * 3
     assert result["delta_sha256"] == prepared["candidate_sha256"]   # the one process completed
     # Nothing was dropped or destroyed under it: the delta is adopted, the copy stands.
     assert h["fdir"].delta(h["manifest"], result["manifest_sha256"]).is_file()
@@ -1183,3 +1190,73 @@ def test_a_grant_after_a_restart_recovers_the_copy_too(host):
 def test_no_writer_copy_is_still_not_a_holder(host):
     h = host
     assert refused(h, "begin").code == "not_holder"
+
+
+def test_a_long_processing_answers_processing_and_the_same_task_is_asked_again(host, monkeypatch):
+    """auto-cfbfg (SJC-4 2026-11-30: 302 files took 31.5 s to process, past
+    the dashboard's ~30 s forward bound, and the commit was abandoned): the
+    host processes as a task; a call that waits PROCESS_WAIT_S without the
+    result answers {state: processing}, and the next call joins the same
+    task and gets the result. A processing that fails is kept and answered."""
+    import time as _time
+    from tools.fleet.hostsvc import folder_routes as fr
+
+    h = host
+    call(h, "grant", {"head": h["manifest"]})
+    call(h, "begin")
+    edit(h["copy"])
+    h["copy"].build()
+    prepared = call(h, "prepare", {})
+    real = fr.candidate_mod.process
+    monkeypatch.setattr(fr.candidate_mod, "process",
+                        lambda *a, **kw: (_time.sleep(0.6), real(*a, **kw))[1])
+    monkeypatch.setattr(fr, "PROCESS_WAIT_S", 0.2)
+    body = {"commit_id": prepared["commit_id"]}
+
+    async def go():
+        first = await h["folders"].process(SESSION, ORG, FID, body)
+        calls = 1
+        out = first
+        while out.get("state") == "processing":
+            out = await h["folders"].process(SESSION, ORG, FID, body)
+            calls += 1
+        again = await h["folders"].process(SESSION, ORG, FID, body)   # kept, not redone
+        return first, out, calls, again
+
+    first, out, calls, again = run(go())
+    assert first == {"state": "processing"} and calls >= 2
+    assert out["delta_sha256"] == prepared["candidate_sha256"] and again == out
+    assert h["folders"]._holdings[(SESSION, ORG, FID)].base == out["manifest_sha256"]
+
+
+def test_a_failed_processing_is_answered_to_the_next_ask(host, monkeypatch):
+    from tools.fleet.hostsvc import folder_routes as fr
+
+    h = host
+    call(h, "grant", {"head": h["manifest"]})
+    call(h, "begin")
+    edit(h["copy"])
+    h["copy"].build()
+    prepared = call(h, "prepare", {})
+
+    def refuse(*a, **kw):
+        import time as _time
+        _time.sleep(0.4)
+        raise fr.candidate_mod.CandidateRefused("candidate_mismatch", "not the candidate")
+
+    monkeypatch.setattr(fr.candidate_mod, "process", refuse)
+    monkeypatch.setattr(fr, "PROCESS_WAIT_S", 0.1)
+    body = {"commit_id": prepared["commit_id"]}
+
+    async def go():
+        first = await h["folders"].process(SESSION, ORG, FID, body)
+        await asyncio.sleep(0.6)
+        try:
+            await h["folders"].process(SESSION, ORG, FID, body)
+        except fr.FolderRefused as exc:
+            return first, exc
+        return first, None
+
+    first, exc = run(go())
+    assert first == {"state": "processing"}
+    assert exc is not None and (exc.code, exc.status) == ("candidate_mismatch", 422)

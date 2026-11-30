@@ -82,6 +82,8 @@ PREPARED_TTL_S = 3600
 APPROVAL_POLL_S = 2.0
 #: A copy frozen for a candidate build thaws by itself after this.
 FREEZE_S = 600
+#: How long a microVM session's commit may take to process on its host.
+PROCESS_DEADLINE_S = 30 * 60
 
 STATUS_TOPIC = "shared-folder.lease"
 
@@ -1147,7 +1149,16 @@ class LeaseHost:
         holding.publishing = True
         try:
             try:
+                # The host processes as a task and answers {state: processing}
+                # until it is done; each call waits ~20 s there, under the
+                # forward bound a long process outlasted (auto-cfbfg).
+                deadline = time.monotonic() + PROCESS_DEADLINE_S
                 result = await self._host(holding, "process", {"commit_id": commit.commit_id})
+                while result.get("state") == "processing":
+                    if time.monotonic() > deadline:
+                        raise FolderLeaseError("process_timeout",
+                                               "the host did not finish processing the commit", 504)
+                    result = await self._host(holding, "process", {"commit_id": commit.commit_id})
                 try:
                     manifest, delta_sha256 = str(result["manifest_sha256"]), str(result["delta_sha256"])
                     delta_bytes, folder_bytes = int(result["delta_bytes"]), int(result["folder_bytes"])
