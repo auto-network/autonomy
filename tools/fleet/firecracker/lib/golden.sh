@@ -10,7 +10,13 @@ golden_rootfs() {
   zfs create -s -V "$size" -o volblocksize=16k "$vol"; udevadm settle; sleep 1
   mkfs.ext4 -q -F -L fcroot "/dev/zvol/$vol"
   m=$(mktemp -d); mount "/dev/zvol/$vol" "$m"
-  cid=$(docker create --entrypoint /bin/true "$img"); docker export "$cid" | tar -x -C "$m"; docker rm "$cid" >/dev/null
+  cid=$(docker create --entrypoint /bin/true "$img"); docker export "$cid" | tar -x -C "$m"
+  # Docker's zfs driver can find the container's dataset busy for a moment
+  # after the export (SJC-4, 2026-11-30): ask again before giving up.
+  for i in 1 2 3 4 5 6; do docker rm "$cid" >/dev/null 2>&1 && break; sleep 5; done
+  if docker container inspect "$cid" >/dev/null 2>&1; then
+    echo "export container $cid would not go: docker rm $cid" >&2; umount "$m"; exit 1
+  fi
   "$fill" "$m"
   umount "$m"; rmdir "$m"
   zfs snapshot "$vol@base"
