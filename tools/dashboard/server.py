@@ -17339,7 +17339,6 @@ async def api_remote_machine_status(request):
     return JSONResponse({**reply, "elapsed_ms": int((time.monotonic() - started) * 1000)})
 
 
-@remote_api.remote("fleet")
 async def api_machine_collect(request):
     """GET /api/machine/collect -- this dashboard node's cruft collectors
     (auto-o0fuk, node_collect): its rules, what each tier would take now, and
@@ -17358,6 +17357,7 @@ async def api_machine_collect(request):
     return JSONResponse(await asyncio.to_thread(read))
 
 
+@remote_api.remote("fleet")
 async def api_machine_status(request):
     """GET /api/machine/status -- who this machine is and what it is
     running: its fleet identity and label, its live session count, its

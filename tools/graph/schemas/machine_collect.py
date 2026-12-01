@@ -19,6 +19,15 @@ from tools.graph.schemas.registry import (
     publication_band,
 )
 
+SYNOPSIS = {
+    "summary": (
+        "The cruft collector runs of this machine (a dashboard node): what "
+        "each run freed per rule, what it skipped and why"
+    ),
+    "nouns": ["cruft", "collector", "cleanup", "docker", "reclaim", "disk", "node"],
+    "related_set_ids": ["autonomy.host.usage#1"],
+}
+
 MACHINE_COLLECT_SET_ID = "autonomy.machine.collect-run"
 MACHINE_COLLECT_SCHEMA_REVISION = 1
 RUN_KEEP_DAYS = 30
