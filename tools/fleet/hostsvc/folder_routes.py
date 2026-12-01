@@ -72,6 +72,10 @@ logger = logging.getLogger(__name__)
 #: How long one process() call waits for its commit's processing (below the
 #: dashboard's ~30 s forward bound), and how many finished results are kept.
 PROCESS_WAIT_S = 20.0
+#: How long a begin waits for the head row of a version this host just
+#: published, and how often it looks (auto-cfbfg).
+HEAD_ARRIVAL_S = 20.0
+HEAD_POLL_S = 0.5
 PROCESSED_KEPT = 64
 
 #: How long process waits for this host's copy to be at the head (the
@@ -91,6 +95,9 @@ class Holding:
     frozen: bool = False
     thaw_task: asyncio.Task | None = None
     commit: Prepared | None = None
+    #: The manifest this host published as the copy's base, until the head
+    #: row naming it arrives here (fleet sync): a begin waits for it.
+    published: str | None = None
 
 
 class HostFolders:
@@ -172,6 +179,24 @@ class HostFolders:
         if (head["manifest_sha256"] if head else None) != holding.base:
             raise FolderRefused("head_changed", "the folder's head is not this copy's base")
 
+    async def _await_published_head(self, holding: Holding, org: str, folder_id: str) -> None:
+        """When this host just published the copy's base, wait up to
+        HEAD_ARRIVAL_S for the head row naming it to reach this host (fleet
+        sync, 1-20 s on SJC-4): a commit begun meanwhile was refused
+        head_changed though nothing else had changed (auto-cfbfg). A head
+        that another commit moved is refused at once, as before."""
+        if holding.published is None or holding.published != holding.base:
+            return
+        deadline = self.clock() + HEAD_ARRIVAL_S
+        while True:
+            head = await asyncio.to_thread(self._service().read_head, org, folder_id)
+            if (head["manifest_sha256"] if head else None) == holding.base:
+                holding.published = None
+                return
+            if self.clock() >= deadline:
+                return                      # _check_base refuses it
+            await asyncio.sleep(HEAD_POLL_S)
+
     def _commit(self, holding: Holding, commit_id) -> Prepared:
         commit = holding.commit
         if commit is None or commit.commit_id != commit_id or commit.state == "dropped":
@@ -225,6 +250,7 @@ class HostFolders:
         holding = self._held(session, org, folder_id)
         if holding.commit is not None and holding.commit.state == "processing":
             raise FolderRefused("commit_in_progress", "a commit is being processed")
+        await self._await_published_head(holding, org, folder_id)
         self._check_base(holding, org, folder_id)
         self._drop(holding, org, folder_id)
         if not holding.frozen:
@@ -353,6 +379,7 @@ class HostFolders:
             await asyncio.to_thread(self.writers.set_base, org, folder_id, session, commit.manifest)
             based = True
             holding.base = commit.manifest
+            holding.published = commit.manifest
             commit.state, commit.folder_bytes = "processed", result.folder_bytes
             return {"manifest_sha256": result.manifest_sha256, "delta_sha256": result.delta_sha256,
                     "delta_bytes": result.delta_bytes, "folder_bytes": result.folder_bytes}

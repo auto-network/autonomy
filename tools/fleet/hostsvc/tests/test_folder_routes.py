@@ -12,6 +12,7 @@ import io
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -1324,3 +1325,41 @@ def test_an_abandon_during_processing_cancels_it_and_restores_the_base(host, mon
     assert holding.base == h["manifest"] and holding.commit.state == "dropped"
     assert h["copy"].base_prop in (None, h["manifest"])        # never moved, or moved back
     assert call(h, "begin")["commit_dir"]                     # a new commit can begin
+
+
+def test_a_commit_begun_right_after_a_publish_waits_for_its_head_row(host, monkeypatch):
+    """auto-cfbfg: the head row of a version this host just published reaches
+    it by fleet sync 1-20 s later; a commit begun meanwhile was refused
+    head_changed though nothing else had changed. Begin waits for that row,
+    and still refuses when it does not come or another head arrives."""
+    import threading
+
+    h = host
+    monkeypatch.setattr(folder_routes, "HEAD_POLL_S", 0.05)
+    _g, prepared, processed = commit_through(h)
+    new = processed["manifest_sha256"]
+    assert h["heads"][(ORG, FID)]["manifest_sha256"] != new        # not arrived yet
+    timer = threading.Timer(0.3, lambda: h["heads"].__setitem__(
+        (ORG, FID), {"generation": 2, "manifest_sha256": new}))
+    timer.start()
+    call(h, "begin")                                               # waited for it
+    timer.join()
+    assert h["folders"]._holdings[(SESSION, ORG, FID)].published is None
+
+
+def test_a_published_head_that_never_arrives_is_still_refused(host, monkeypatch):
+    h = host
+    monkeypatch.setattr(folder_routes, "HEAD_POLL_S", 0.05)
+    monkeypatch.setattr(folder_routes, "HEAD_ARRIVAL_S", 0.3)
+    commit_through(h)
+    assert refused(h, "begin").code == "head_changed"
+
+
+def test_a_head_another_commit_moved_is_refused_without_waiting(host, monkeypatch):
+    h = host
+    monkeypatch.setattr(folder_routes, "HEAD_ARRIVAL_S", 30.0)
+    call(h, "grant", {"head": h["manifest"]})
+    h["heads"][(ORG, FID)] = {"generation": 2, "manifest_sha256": "e" * 64}
+    started = time.time()
+    assert refused(h, "begin").code == "head_changed"
+    assert time.time() - started < 5
