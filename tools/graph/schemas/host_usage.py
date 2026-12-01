@@ -38,6 +38,19 @@ from tools.graph.schemas.registry import (
     publication_band,
 )
 
+SYNOPSIS = {
+    "summary": (
+        "Settled hourly and daily usage of an organization host as that "
+        "organization sees it: CPU, memory and disk by consumer, VM-hours by "
+        "member and workspace, collector runs"
+    ),
+    "nouns": [
+        "host", "usage", "history", "utilization", "vm-hours", "disk", "memory",
+        "cpu", "reclaim", "collector",
+    ],
+    "related_set_ids": ["autonomy.machine.collect-run#1"],
+}
+
 HOST_USAGE_SET_ID = "autonomy.host.usage"
 HOST_USAGE_SCHEMA_REVISION = 1
 HOUR_KEEP_DAYS = 8
