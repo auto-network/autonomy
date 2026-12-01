@@ -1009,10 +1009,12 @@ def operator_leases() -> list[dict]:
     from tools.dashboard.dao import dashboard_db
 
     out = []
+    snapshot = containers.usage_snapshot()  # cached: the list never waits on docker
     for lease in store.list_leases():
         row = dashboard_db.get_session(lease.session) or {}
         running = lease.state in ("starting", "ready", "busy", "locked", "unhealthy")
-        usage = containers.stats(lease.container_name) if running else {"cpu": None, "mem_mb": None}
+        usage = snapshot.get(lease.container_name) if running else None
+        usage = usage or {"cpu": None, "mem_mb": None}
         out.append({
             "lease_ref": lease.lease_hash[:16], "session": lease.session,
             "session_label": row.get("label") or lease.session,

@@ -36,10 +36,10 @@
 <div x-data="browserPage()" x-init="boot()" class="min-h-screen">
 
   <div class="h-11 flex items-center px-3 md:px-5 border-b border-slate-800 text-sm font-semibold text-slate-200 gap-2">
-    <template x-if="view === 'viewer'">
-      <a href="/browser" class="bw-muted hover:text-slate-200" aria-label="All browsers">&larr;</a>
-    </template>
+    <a :href="view === 'viewer' ? '/browser' : '/'" class="bw-muted hover:text-slate-200"
+       :aria-label="view === 'viewer' ? 'All browsers' : 'Dashboard'">&larr;</a>
     <span x-text="view === 'list' ? 'Browsers' : 'Browser · ' + (current() ? current().session_label : '')"></span>
+    <a href="/" class="ml-auto text-xs font-normal bw-muted hover:text-slate-200">Dashboard</a>
   </div>
 
   <!-- /browser : lease list -->
@@ -174,7 +174,9 @@ function browserPage() {
       } catch (e) { this.error = "Could not load browsers."; }
     },
     boot() {
-      this.refresh(); setInterval(() => this.refresh(), 3000);
+      // Chained, not setInterval: a slow reply must never stack requests.
+      const poll = async () => { await this.refresh(); setTimeout(poll, 3000); };
+      poll();
       setInterval(() => { this.now = Date.now() / 1000; }, 1000);
       if (this.view === "viewer") this.waitForRFB();
     },

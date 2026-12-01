@@ -19,6 +19,8 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -289,15 +291,78 @@ def list_containers() -> list[LeaseContainer]:
     return out
 
 
+_NO_USAGE = {"cpu": None, "mem_mb": None}
+
+
 def stats(name: str) -> dict:
     proc = _docker("stats", "--no-stream", "--format", "{{json .}}", name, check=False, timeout=10)
     try:
         item = json.loads(proc.stdout.strip().splitlines()[0])
     except (ValueError, IndexError):
-        return {"cpu": None, "mem_mb": None}
+        return dict(_NO_USAGE)
+    return _usage(item)
+
+
+def _usage(item: dict) -> dict:
     cpu = item.get("CPUPerc", "").rstrip("%")
     mem = (item.get("MemUsage", "").split("/")[0]).strip()
     return {"cpu": _float(cpu), "mem_mb": _mem_mb(mem)}
+
+
+def stats_all() -> dict[str, dict]:
+    """Usage of every running container, by name, from ONE ``docker stats``.
+
+    ``docker stats --no-stream`` samples for about a second per call however
+    many containers it reports, so one call for all of them costs what one
+    call per container used to cost each. No names are passed: one name that
+    has just gone makes docker refuse the whole call."""
+    try:
+        proc = _docker("stats", "--no-stream", "--format", "{{json .}}", check=False, timeout=15)
+    except DockerUnavailable:
+        return {}
+    out: dict[str, dict] = {}
+    for line in proc.stdout.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if item.get("Name"):
+            out[item["Name"]] = _usage(item)
+    return out
+
+
+USAGE_MAX_AGE_S = 5.0
+_usage_lock = threading.Lock()
+_usage_cache: dict = {"at": float("-inf"), "data": {}, "refreshing": False}
+
+
+def usage_snapshot() -> dict[str, dict]:
+    """The latest container usage, never waiting for docker.
+
+    Returns what is cached now; when it is older than ``USAGE_MAX_AGE_S``, one
+    background refresh starts (single-flight), so a page polling every few
+    seconds sees numbers one poll late and never stacks ``docker stats``
+    calls behind each other."""
+    with _usage_lock:
+        stale = time.monotonic() - _usage_cache["at"] >= USAGE_MAX_AGE_S
+        if stale and not _usage_cache["refreshing"]:
+            _usage_cache["refreshing"] = True
+            threading.Thread(target=_refresh_usage, name="browser-usage", daemon=True).start()
+        return _usage_cache["data"]
+
+
+def _refresh_usage() -> None:
+    data = None
+    try:
+        data = stats_all()
+    except Exception:
+        logger.debug("browser: docker stats failed", exc_info=True)
+    finally:
+        with _usage_lock:
+            if data is not None:
+                _usage_cache["data"] = data
+            _usage_cache["at"] = time.monotonic()
+            _usage_cache["refreshing"] = False
 
 
 def _float(value: str) -> Optional[float]:
