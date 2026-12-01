@@ -57,6 +57,40 @@ def test_a_policy_that_cannot_be_resolved_still_gives_the_hooks(monkeypatch):
     assert set(setup["hooks"]) == {"commit-msg", *wm._INVALIDATION_HOOK_NAMES}
 
 
+
+def test_a_vm_clone_commits_as_the_managed_clone_resolves_its_author(monkeypatch, tmp_path):
+    """2026-12-01: the first commit in a VM session failed "Author identity
+    unknown": a container's worktree is linked to the managed clone and git
+    resolves its author there (or from the host's config); the VM's clone is
+    standalone. The setup now carries that author; a policy that names one
+    (signed) still wins."""
+    import subprocess
+
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    subprocess.run(["git", "-C", str(clone), "config", "user.name", "Host Operator"], check=True)
+    subprocess.run(["git", "-C", str(clone), "config", "user.email", "operator@example.com"], check=True)
+    _policy(monkeypatch, {"signature_requirement": "none", "author_policy": {}})
+    config = wm.session_commit_setup(repo_slug="o/r", repo_name="autonomy", clone=clone)["config"]
+    assert ["user.name", "Host Operator"] in config and ["user.email", "operator@example.com"] in config
+    assert "user.name" not in dict(map(tuple, wm.session_commit_setup(
+        repo_slug="o/r", repo_name="autonomy")["config"]))            # no clone: nothing guessed
+    monkeypatch.setattr(wm, "_git_config_value", lambda repo, key: None)
+    config = wm.session_commit_setup(repo_slug="o/r", repo_name="autonomy", clone=clone)["config"]
+    assert not [k for k, _v in config if k.startswith("user.")]     # nothing to resolve: nothing added
+
+
+def test_a_signed_policys_author_wins_over_the_clones(monkeypatch, tmp_path):
+    import subprocess
+
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    subprocess.run(["git", "-C", str(clone), "config", "user.name", "Host Operator"], check=True)
+    monkeypatch.setattr(wm, "commit_policy_git_config", lambda **kw: (
+        [("user.name", "Autonomy Bot"), ("user.email", "bot@autonomy.network")], True))
+    config = wm.session_commit_setup(repo_slug="o/r", repo_name="autonomy", clone=clone)["config"]
+    assert [v for k, v in config if k == "user.name"] == ["Autonomy Bot"]
+
 @pytest.fixture
 def dashboard():
     seen = []

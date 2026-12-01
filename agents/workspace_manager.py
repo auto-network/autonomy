@@ -1041,6 +1041,7 @@ def session_commit_setup(
     repo_name: str,
     org: str | None = None,
     workspace_id: str | None = None,
+    clone: str | Path | None = None,
 ) -> dict:
     """What a container's worktree setup writes into a writable checkout
     (:func:`configure_commit_signing`, :func:`_install_commit_msg_hook`,
@@ -1057,10 +1058,36 @@ def session_commit_setup(
     except Exception:
         logger.exception("commit policy resolution failed for %s", repo_slug)
         entries = []
+    set_keys = {e[0] for e in entries}
+    if clone is not None:
+        # The author a container's worktree commits as: a linked worktree of
+        # the managed clone, git resolves user.name/user.email from the
+        # clone's config, then the host's. A VM's clone is standalone and has
+        # neither, so its first commit failed "Author identity unknown"
+        # (2026-12-01). A policy that names the identity (signed) still wins.
+        for key in ("user.name", "user.email"):
+            if key in set_keys:
+                continue
+            value = _git_config_value(Path(clone), key)
+            if value:
+                entries = [*entries, (key, value)]
     hooks = {"commit-msg": _COMMIT_MSG_HOOK}
     hooks.update({name: _invalidation_hook_script(name) for name in _INVALIDATION_HOOK_NAMES})
     return {"config": [list(e) for e in entries] + [["autonomy.worktree.repo", repo_name]],
             "hooks": hooks}
+
+
+def _git_config_value(repo: Path, key: str) -> str | None:
+    """*key* as git resolves it in *repo* (its config, then global and system),
+    or None."""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "config", "--get", key],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    return r.stdout.strip() or None
 
 
 # commit-msg hook: session-worktree commit hygiene, two independent self-gated

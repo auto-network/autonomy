@@ -233,7 +233,8 @@ def add_base_bundle(tar: tarfile.TarFile, project: str, *, session: str,
                 repo_slug=commit_repo_slug(repo.url), repo_name=name,
                 org=getattr(workspace, "graph_project", None),
                 workspace_id=getattr(workspace, "workspace_id", None)
-                or getattr(workspace, "id", None))
+                or getattr(workspace, "id", None),
+                clone=managed_clone_path(repo.url))
         if "size" in entry:
             logger.info("microvm launch %s: %s bundled at %s (%d bytes)",
                         session, name, entry["base_commit"][:12], entry["size"])
