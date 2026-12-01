@@ -60,6 +60,20 @@ UNREACHABLE = "dashboard-unreachable"
 #: long a call waits for it (no byte of the call sent meanwhile).
 TUNNEL_DOWN = "own-tunnel-down"
 TUNNEL_WAIT_S = 30.0
+#: The dashboard answered, but its organization link has not (re)admitted
+#: this host yet: what a relayed call meets for the seconds a dashboard takes
+#: to reload (Home, 2026-12-01: ~20 s of "the peer was not admitted by this
+#: organization's hello" right after a merge). The refusal is decided at
+#: admission, before any handler, so the call waits for it as for
+#: TUNNEL_DOWN; past the wait the VM gets 503 with this refusal and a reason a
+#: reader can act on, not 502 and the link's internal wording.
+NOT_ADMITTING = "dashboard-not-admitting"
+ADMISSION_REFUSALS = frozenset({
+    "member-message-unarmed",            # the dashboard process is not armed yet
+    "member-message-no-org-channel",     # it holds no channel for the organization yet
+    "member-message-not-org-admitted",   # this link was not admitted by the org hello
+    "member-message-not-a-member",       # this host is not (yet) admitted on it
+})
 NO_GRANT = "relay-no-grant"
 STOPPED = "relay-session-stopped"
 
@@ -258,7 +272,11 @@ class Relay:
         # was sent, so the call waits for the tunnel rather than being
         # refused (auto-2j2lf; SJC-4 2026-11-30 08:45:20, up 0.13 s later).
         # A dashboard that does not answer is still refused at once (P8).
-        while (not reply.get("ok") and reply.get("refusal") == TUNNEL_DOWN and not body.started
+        # A dashboard that has not re-admitted this host after a reload is
+        # waited for the same way: it refused before any handler ran.
+        while (not reply.get("ok") and not body.started
+               and (reply.get("refusal") == TUNNEL_DOWN
+                    or reply.get("refusal") in ADMISSION_REFUSALS)
                and time.monotonic() - started + pause <= TUNNEL_WAIT_S):
             if rest is not None:
                 await rest.cancel()
@@ -271,6 +289,13 @@ class Relay:
             if _transport_refusal(reply):
                 self.unreachable_since.setdefault(dashboard, time.time())
                 await self._unreachable(conn, writer, dashboard)
+            elif reply.get("refusal") in ADMISSION_REFUSALS:
+                await _write_json(conn, writer, 503, {
+                    "refusal": NOT_ADMITTING,
+                    "error": ("the session's dashboard is up but has not admitted this host "
+                              "on its organization link — usually because it is restarting; "
+                              f"retry shortly (waited {time.monotonic() - started:.0f} s)"),
+                    "cause": reply.get("refusal"), "detail": reply.get("detail") or ""})
             else:
                 # The dashboard's own refusal of the relayed call (D3).
                 await _write_json(conn, writer, 502 if reply.get("refusal") else 500, {

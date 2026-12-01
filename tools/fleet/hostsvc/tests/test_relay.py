@@ -107,6 +107,10 @@ def stack(keys, guest, tmp_path, monkeypatch):
         state["calls"].append((grant["dashboard_machine_pub"], payload))
         if state["down"]:
             return {"v": 1, "ok": False, "refusal": "connector-call-failed", "at": "local"}, None
+        if state.get("not_admitted", 0) > 0:         # the dashboard reloading
+            state["not_admitted"] -= 1
+            return {"v": 1, "ok": False, "refusal": "member-message-not-a-member", "at": "peer",
+                    "detail": "the peer was not admitted by this organization's hello"}, None
         if state.get("tunnel_down", 0) > 0:          # this host's tunnel coming up
             state["tunnel_down"] -= 1
             return {"v": 1, "ok": False, "refusal": host_relay.TUNNEL_DOWN, "at": "local"}, None
@@ -249,6 +253,40 @@ def test_a_call_waits_for_this_hosts_own_tunnel_to_come_up(stack, keys):
 
     (status, _body, took), tries = _run(stack, keys, steps)
     assert status == 200 and tries == 3 and took < 5.0
+
+
+def test_a_call_waits_while_a_reloading_dashboard_readmits_this_host(stack, keys):
+    """Home 2026-12-01: for ~20 s after a merge reloaded the dashboard, VM
+    calls got 502 "the peer was not admitted by this organization's hello".
+    Refused at admission, before any handler, the call now waits it out."""
+    port = stack[3]["relay_port"]
+    state = stack[2]
+
+    def steps():
+        assert _from_vm(port, "GET", "/api/whoami")[0] == 200
+        state["not_admitted"] = 2                  # refused twice, then admitted
+        before = len(state["calls"])
+        got = _from_vm(port, "POST", "/api/whoami", b'{"x": 1}')
+        return got, len(state["calls"]) - before
+
+    (status, _body, took), tries = _run(stack, keys, steps)
+    assert status == 200 and tries == 3 and took < 5.0
+
+
+def test_a_dashboard_that_never_readmits_gets_a_plain_503(stack, keys, monkeypatch):
+    monkeypatch.setattr(host_relay, "TUNNEL_WAIT_S", 1.0)
+    port = stack[3]["relay_port"]
+    state = stack[2]
+
+    def steps():
+        assert _from_vm(port, "GET", "/api/whoami")[0] == 200
+        state["not_admitted"] = 1000
+        return _from_vm(port, "GET", "/api/whoami")
+
+    status, body, took = _run(stack, keys, steps)
+    assert (status, body["refusal"]) == (503, host_relay.NOT_ADMITTING)
+    assert body["cause"] == "member-message-not-a-member"
+    assert "restarting" in body["error"] and took < 5.0
 
 
 def test_a_stopped_session_or_a_missing_grant_is_refused(stack, keys):
@@ -618,3 +656,10 @@ def test_a_guest_cannot_grow_the_hosts_event_table_with_invented_names():
         time.sleep(0.02)
     assert set(ctl.events) == {"hello", "harness.started"}
     guest_end.close()
+
+
+def test_admission_refusals_are_member_messages_admission_codes():
+    from tools.network import member_message as mm
+
+    assert host_relay.ADMISSION_REFUSALS == {
+        mm.UNARMED, mm.NO_ORG_CHANNEL, mm.NOT_ORG_ADMITTED, mm.NOT_A_MEMBER}
