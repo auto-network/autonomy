@@ -126,8 +126,16 @@ class Collectors:
     def __init__(self, life, *, state_dir: str = STATE_DIR, sessions_dir: str | None = None,
                  served=None, recipes=None, golden_lock: str = GOLDEN_LOCK,
                  source_root: str = SOURCE_ROOT, source_marker: str = SOURCE_MARKER,
-                 reap=None, clock=time.time):
+                 reap=None, clock=time.time, rules=None, prefix=None, record=None):
+        """*rules*: the names of the rules this machine has (all by default; a
+        dashboard node has only Docker's, node_collect.py). *prefix*: how a
+        command reaches the machine's own namespace (HOST, nsenter, from the
+        host service's container; nothing where the process already runs
+        there). *record(run)*: where a run is kept (collect.json by default)."""
         self.life, self.state_dir, self.clock = life, state_dir, clock
+        self.rules = tuple(r for r in RULES if rules is None or r.name in rules)
+        self.prefix = list(HOST if prefix is None else prefix)
+        self.record = record
         self.sessions_dir = sessions_dir or os.path.join(state_dir, "sessions")
         if served is None or recipes is None:
             from tools.fleet.hostsvc import golden_refresh
@@ -148,7 +156,7 @@ class Collectors:
         snaps = self._snapshots()
         used = self._used()
         out = []
-        for rule in RULES:
+        for rule in self.rules:
             if rule.tier not in tiers:
                 continue
             try:
@@ -195,13 +203,13 @@ class Collectors:
                 record["freed"][rule] = record["freed"].get(rule, 0) + freed
                 record["items"].append({"rule": rule, "target": item["target"], "bytes": freed})
         record["finished_at"] = self.clock()
-        self._record(record)
+        (self.record or self._record)(record)
         return record
 
     def status(self) -> dict:
         """collect.json: the rules and the last runs."""
         state = self._read()
-        return {"rules": [r.__dict__ for r in RULES], "runs": state.get("runs", [])}
+        return {"rules": [r.__dict__ for r in self.rules], "runs": state.get("runs", [])}
 
     # ---- the rules -------------------------------------------------------
     def _plan_expired_builders(self, snaps, used):
@@ -325,9 +333,9 @@ class Collectors:
                  "why": "no build is using it", "action": ("docker", ["builder", "prune", "-a", "-f"])}]
 
     def _plan_docker_unused_images(self, snaps, used):
-        r = self.life.run(HOST + ["docker", "image", "ls", "--format",
+        r = self.life.run(self.prefix + ["docker", "image", "ls", "--format",
                                   "{{.Repository}}\t{{.ID}}\t{{.Size}}"], check=False)
-        inuse = set(self.life.run(HOST + ["docker", "ps", "-a", "--format", "{{.Image}}"],
+        inuse = set(self.life.run(self.prefix + ["docker", "ps", "-a", "--format", "{{.Image}}"],
                                   check=False).stdout.split())
         sizes: dict[str, int | None] = {}
         for line in r.stdout.splitlines():
@@ -358,14 +366,14 @@ class Collectors:
                 raise RuntimeError((r.stderr or "").strip() or f"zfs destroy rc={r.returncode}")
             return item["bytes"] or 0
         if action[0] == "docker":
-            r = self.life.run(HOST + ["docker", *action[1]], check=False)
+            r = self.life.run(self.prefix + ["docker", *action[1]], check=False)
             if r.returncode != 0:
                 raise RuntimeError((r.stderr or "").strip() or f"docker rc={r.returncode}")
             # image/volume prune say "Total reclaimed space: X", builder prune "Total: X".
             m = re.search(r"Total(?: reclaimed space)?:\s*(\S+)", r.stdout or "")
             return docker_bytes(m.group(1)) if m else (item["bytes"] or 0)
         if action[0] == "rm":
-            r = self.life.run(HOST + ["rm", "-rf", "--one-file-system", action[1]], check=False)
+            r = self.life.run(self.prefix + ["rm", "-rf", "--one-file-system", action[1]], check=False)
             if r.returncode != 0:
                 raise RuntimeError((r.stderr or "").strip() or f"rm rc={r.returncode}")
             return item["bytes"] or 0
@@ -384,8 +392,11 @@ class Collectors:
 
     def _snapshots(self) -> dict[str, dict]:
         """``{name under GOLDEN: {creation, clones}}`` of every golden @base."""
-        r = self.life.run(["zfs", "list", "-Hp", "-t", "snapshot", "-o", "name,creation,clones",
-                           "-r", GOLDEN], check=False)
+        try:
+            r = self.life.run(["zfs", "list", "-Hp", "-t", "snapshot", "-o", "name,creation,clones",
+                               "-r", GOLDEN], check=False)
+        except OSError:
+            return {}                            # no ZFS on this machine
         out = {}
         for line in r.stdout.splitlines():
             name, creation, clones = (line.split("\t") + ["", ""])[:3]
@@ -397,7 +408,10 @@ class Collectors:
         return out
 
     def _used(self) -> dict[str, int]:
-        r = self.life.run(["zfs", "list", "-Hp", "-o", "name,used", "-r", "data/fc"], check=False)
+        try:
+            r = self.life.run(["zfs", "list", "-Hp", "-o", "name,used", "-r", "data/fc"], check=False)
+        except OSError:
+            return {}
         out = {}
         for line in r.stdout.splitlines():
             name, _, size = line.partition("\t")
@@ -406,12 +420,12 @@ class Collectors:
         return out
 
     def _du(self, path: str) -> int | None:
-        r = self.life.run(HOST + ["du", "-sb", path], check=False)
+        r = self.life.run(self.prefix + ["du", "-sb", path], check=False)
         first = r.stdout.split()
         return int(first[0]) if r.returncode == 0 and first and first[0].isdigit() else None
 
     def _docker_reclaimable(self, kind: str) -> int | None:
-        r = self.life.run(HOST + ["docker", "system", "df", "--format", "{{.Type}}\t{{.Reclaimable}}"],
+        r = self.life.run(self.prefix + ["docker", "system", "df", "--format", "{{.Type}}\t{{.Reclaimable}}"],
                           check=False)
         for line in r.stdout.splitlines():
             name, _, reclaimable = line.partition("\t")

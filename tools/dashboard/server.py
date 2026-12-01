@@ -17340,6 +17340,24 @@ async def api_remote_machine_status(request):
 
 
 @remote_api.remote("fleet")
+async def api_machine_collect(request):
+    """GET /api/machine/collect -- this dashboard node's cruft collectors
+    (auto-o0fuk, node_collect): its rules, what each tier would take now, and
+    its recorded runs, newest first."""
+    refused = api_auth.require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    from tools.dashboard import node_collect
+
+    def read():
+        c = node_collect.collectors()
+        plan = [{k: v for k, v in i.items() if k != "action"}
+                for i in c.plan(("safe", "standard", "aggressive"))]
+        return {"rules": [r.__dict__ for r in c.rules], "plan": plan, "runs": node_collect.runs()}
+
+    return JSONResponse(await asyncio.to_thread(read))
+
+
 async def api_machine_status(request):
     """GET /api/machine/status -- who this machine is and what it is
     running: its fleet identity and label, its live session count, its
@@ -19673,6 +19691,23 @@ async def _host_usage_history_poller() -> None:
         except Exception:
             logger.exception("host usage history tick failed")
         await asyncio.sleep(host_usage_history.SAMPLE_S)
+
+
+async def _node_collect_poller() -> None:
+    """This dashboard node's safe collectors (auto-o0fuk): once at start, then
+    every collect.COLLECT_INTERVAL_S."""
+    from tools.dashboard import node_collect
+    from tools.fleet.hostsvc import collect
+    trigger = "start"
+    while True:
+        try:
+            await asyncio.to_thread(node_collect.collectors().run, ("safe",), trigger=trigger)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("node collect tick failed")
+        trigger = "schedule"
+        await asyncio.sleep(collect.COLLECT_INTERVAL_S)
 
 
 async def _harness_usage_poller() -> None:
@@ -25661,6 +25696,7 @@ routes = [
     Route("/api/dao/session_status", api_dao_session_status),
     Route("/api/fleet/remote/{machine}/status", api_remote_machine_status),
     Route("/api/machine/status", api_machine_status),
+    Route("/api/machine/collect", api_machine_collect),
     Route("/api/fleet/launch-targets", api_fleet_launch_targets),
     Route("/api/sessions/presence", api_sessions_presence),
     Route("/api/worktrees", api_worktrees),
@@ -25935,6 +25971,7 @@ async def _software_update_poller() -> None:
     await software_update.run_poller(_publish)
 _tokens_rollup_poller_task: asyncio.Task | None = None
 _host_usage_history_task: asyncio.Task | None = None
+_node_collect_task: asyncio.Task | None = None
 _serving_bootstrap_task: asyncio.Task | None = None
 _event_proxy_task: asyncio.Task | None = None
 _codex_credentials_refresh_task: asyncio.Task | None = None
@@ -26174,7 +26211,7 @@ _fleet_pause_watch_task: asyncio.Task | None = None
 
 async def _on_startup():
     global _dispatch_watcher_task, _mock_event_watcher_task, _harness_usage_poller_task
-    global _tokens_rollup_poller_task, _host_usage_history_task
+    global _tokens_rollup_poller_task, _host_usage_history_task, _node_collect_task
     global _codex_credentials_refresh_task
     global _event_loop_watchdog_task
     global _serving_bootstrap_task
@@ -26792,6 +26829,7 @@ async def _on_startup():
         _harness_usage_poller_task = asyncio.create_task(_harness_usage_poller())
         _tokens_rollup_poller_task = asyncio.create_task(_tokens_rollup_poller())
         _host_usage_history_task = asyncio.create_task(_host_usage_history_poller())
+        _node_collect_task = asyncio.create_task(_node_collect_poller())
     if os.environ.get("DASHBOARD_MOCK_EVENTS"):
         from tools.dashboard.dao.mock import mock_event_watcher
         _mock_event_watcher_task = asyncio.create_task(mock_event_watcher())
@@ -26924,7 +26962,7 @@ async def _on_startup():
 async def _on_shutdown():
     global _dispatch_watcher_task, _mock_event_watcher_task
     global _harness_usage_poller_task
-    global _tokens_rollup_poller_task, _host_usage_history_task
+    global _tokens_rollup_poller_task, _host_usage_history_task, _node_collect_task
     global _codex_credentials_refresh_task
     global _settings_mediator_started, _serving_bootstrap_task
     global _event_proxy_task
@@ -27071,6 +27109,7 @@ async def _on_shutdown():
             _software_update_poller_task,
             _tokens_rollup_poller_task,
             _host_usage_history_task,
+            _node_collect_task,
             _codex_credentials_refresh_task,
             _event_loop_watchdog_task,
             _vault_release_sweeper_task,
@@ -27090,6 +27129,7 @@ async def _on_shutdown():
     _harness_usage_poller_task = None
     _tokens_rollup_poller_task = None
     _host_usage_history_task = None
+    _node_collect_task = None
     _codex_credentials_refresh_task = None
     _vault_release_sweeper_task = None
     _fleet_pause_watch_task = None
