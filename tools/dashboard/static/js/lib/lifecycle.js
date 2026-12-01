@@ -131,16 +131,19 @@
     var u = upload(s);
     return u ? Math.min(100, Math.floor(100 * u.sent / u.total)) : null;
   }
+  // The upload's share, sizes, throughput and time left, under its bar in the
+  // viewer (the chip keeps the phase: it is sized for one short label).
+  function uploadDetail(s) {
+    var u = upload(s);
+    if (!u) return "";
+    var parts = [uploadPct(s) + "%", size(u.sent) + " of " + size(u.total)];
+    if (u.bytes_per_s) parts.push(size(u.bytes_per_s) + "/s");
+    if (u.eta_s != null && u.sent < u.total) parts.push(Math.ceil(u.eta_s) + " s left");
+    return parts.join(" · ");
+  }
 
   function phaseChip(s) {
     var state = lifecycleState(s);
-    var u = state === "uploading_workspace" ? upload(s) : null;
-    if (u) {
-      var parts = ["Uploading workspace " + uploadPct(s) + "%", size(u.sent) + " of " + size(u.total)];
-      if (u.bytes_per_s) parts.push(size(u.bytes_per_s) + "/s");
-      if (u.eta_s != null && u.sent < u.total) parts.push(Math.ceil(u.eta_s) + " s left");
-      return parts.join(" · ");
-    }
     if (state === "preparing_workspace") {
       // Augment with the N/M repo progress from the SSE registry payload's
       // phase_progress dict (set by SessionMonitor.update_phase from inside
@@ -275,6 +278,7 @@
       lifecycleState: lifecycleState,
       phaseChip: phaseChip,
       uploadPct: uploadPct,
+      uploadDetail: uploadDetail,
       phaseTone: phaseTone,
       startupVisible: startupVisible,
       inlineAction: inlineAction,

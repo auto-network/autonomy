@@ -32,6 +32,9 @@
                  :aria-valuenow="window.Autonomy.lifecycle.uploadPct(loadingPhaseRow)">
               <div class="h-1.5 bg-indigo-500 transition-all" :style="'width:' + (window.Autonomy.lifecycle.uploadPct(loadingPhaseRow) || 0) + '%'"></div>
             </div>
+            <span x-show="window.Autonomy.lifecycle.uploadPct(loadingPhaseRow) !== null"
+                  class="mt-1 text-xs text-gray-400" data-testid="sv-upload-detail"
+                  x-text="window.Autonomy.lifecycle.uploadDetail(loadingPhaseRow)"></span>
           </div>
         </template>
         <template x-if="!(window.Autonomy && window.Autonomy.lifecycle && loadingPhaseRow && window.Autonomy.lifecycle.phaseChip(loadingPhaseRow))">

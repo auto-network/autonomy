@@ -86,8 +86,9 @@ def test_the_phase_chip_and_bar_read_the_upload():
       const row = {state: 'LAUNCHING', startup_state: 'uploading_workspace',
                    phase_progress: {upload: {sent: 120e6, total: 270e6, bytes_per_s: 12e6, eta_s: 12.4}}};
       const bare = {state: 'LAUNCHING', startup_state: 'uploading_workspace'};
-      console.log(JSON.stringify([lc.phaseChip(row), lc.uploadPct(row), lc.phaseChip(bare), lc.uploadPct(bare)]));
+      console.log(JSON.stringify([lc.phaseChip(row), lc.uploadPct(row), lc.uploadDetail(row),
+                                  lc.phaseChip(bare), lc.uploadPct(bare), lc.uploadDetail(bare)]));
     """ % json.dumps(str(LIFECYCLE))
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
-    assert json.loads(out) == ["Uploading workspace 44% · 120 MB of 270 MB · 12 MB/s · 13 s left", 44,
-                               "Uploading workspace", None]
+    assert json.loads(out) == ["Uploading workspace", 44, "44% · 120 MB of 270 MB · 12 MB/s · 13 s left",
+                               "Uploading workspace", None, ""]
