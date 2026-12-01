@@ -17279,7 +17279,18 @@ async def api_dao_session_status(request):
         # per turn); the held event streams carry them.
         live = _remote_subscriptions.latest() if _remote_subscriptions else {}
         rows = list(rows) + session_presence.status_rows(personal, org, live)
+        # One list across machines, most recent first: appended after every
+        # local row, a session busy on another machine read as an afterthought
+        # below this machine's long-idle ones. No activity sorts last.
+        rows.sort(key=_status_row_recency, reverse=True)
     return JSONResponse(rows)
+
+
+def _status_row_recency(row: dict) -> float:
+    try:
+        return float(row.get("last_activity") or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 async def api_fleet_launch_targets(request):
     """GET /api/fleet/launch-targets — this machine and every other fleet

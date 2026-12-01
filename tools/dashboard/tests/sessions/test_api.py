@@ -240,6 +240,28 @@ class TestSessionStatusAPI:
         assert "auto-test-alpha" in tmux_names
         assert "auto-recent-alpha" in tmux_names
 
+    def test_remote_rows_interleave_by_recency(self, test_client, monkeypatch):
+        """Other machines' sessions sort with this machine's, newest first,
+        not appended after every local row."""
+        from tools.dashboard import session_presence
+
+        local = test_client.get("/api/dao/session_status").json()
+        newest = max(float(r.get("last_activity") or 0) for r in local)
+        remote = [
+            {"tmux_name": "auto-busy@SJC", "remote": True, "last_activity": newest + 60},
+            {"tmux_name": "auto-quiet@SJC", "remote": True, "last_activity": None},
+        ]
+        monkeypatch.setattr(session_presence, "remote_status_rows", lambda: [])
+        monkeypatch.setattr(session_presence, "org_status_rows", lambda: [])
+        monkeypatch.setattr(session_presence, "status_rows", lambda *a: list(remote))
+        data = test_client.get("/api/dao/session_status?remote=1").json()
+        names = [r["tmux_name"] for r in data]
+        assert names[0] == "auto-busy@SJC"
+        assert names[-1] == "auto-quiet@SJC"
+        assert len(data) == len(local) + 2
+        stamps = [float(r.get("last_activity") or 0) for r in data]
+        assert stamps == sorted(stamps, reverse=True)
+
     def test_invalid_since_returns_400(self, test_client):
         resp = test_client.get("/api/dao/session_status?since=bogus")
         assert resp.status_code == 400
