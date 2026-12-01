@@ -116,8 +116,31 @@
     dead_not_resumable: "dead",
   };
 
+  // A launch bundle's upload (auto-d5d6g): phase_progress.upload as the
+  // dashboard sends it, {sent, total, bytes_per_s, eta_s}.
+  function upload(s) {
+    var p = s && s.phase_progress && s.phase_progress.upload;
+    return p && typeof p.sent === "number" && typeof p.total === "number" && p.total > 0 ? p : null;
+  }
+  function size(b) {
+    if (b >= 1e9) return (b / 1e9).toFixed(1) + " GB";
+    if (b >= 1e6) return Math.round(b / 1e6) + " MB";
+    return Math.round(b / 1e3) + " kB";
+  }
+  function uploadPct(s) {
+    var u = upload(s);
+    return u ? Math.min(100, Math.floor(100 * u.sent / u.total)) : null;
+  }
+
   function phaseChip(s) {
     var state = lifecycleState(s);
+    var u = state === "uploading_workspace" ? upload(s) : null;
+    if (u) {
+      var parts = ["Uploading workspace " + uploadPct(s) + "%", size(u.sent) + " of " + size(u.total)];
+      if (u.bytes_per_s) parts.push(size(u.bytes_per_s) + "/s");
+      if (u.eta_s != null && u.sent < u.total) parts.push(Math.ceil(u.eta_s) + " s left");
+      return parts.join(" · ");
+    }
     if (state === "preparing_workspace") {
       // Augment with the N/M repo progress from the SSE registry payload's
       // phase_progress dict (set by SessionMonitor.update_phase from inside
@@ -251,6 +274,7 @@
     window.Autonomy.lifecycle = {
       lifecycleState: lifecycleState,
       phaseChip: phaseChip,
+      uploadPct: uploadPct,
       phaseTone: phaseTone,
       startupVisible: startupVisible,
       inlineAction: inlineAction,

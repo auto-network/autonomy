@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import logging
 import secrets
 import tempfile
@@ -251,6 +252,8 @@ def folder_plan(proj) -> list[dict]:
 #: The bundle crosses in pieces of this size (the peer layer bounds each
 #: chunk of a streamed request body itself).
 BUNDLE_PIECE_BYTES = 1024 * 1024
+#: How often a launch's upload progress is published (auto-d5d6g).
+UPLOAD_PROGRESS_S = 0.5
 
 
 def multipart(launch_doc: dict, bundle, boundary: str | None = None):
@@ -291,14 +294,64 @@ def multipart(launch_doc: dict, bundle, boundary: str | None = None):
     return f"multipart/form-data; boundary={boundary}", pieces
 
 
-async def _create(target, launch_doc: dict, bundle):
+class _UploadProgress:
+    """The upload phase's progress, as the session's lifecycle shows it
+    (auto-d5d6g): the bytes of the bundle sent and its size, the throughput
+    and the time left, through the registry's phase_progress
+    (SessionMonitor.update_phase, the path "Preparing workspace N/M" takes),
+    at most every UPLOAD_PROGRESS_S."""
+
+    def __init__(self, name: str, clock=time.monotonic):
+        self.name, self.clock = name, clock
+        self.started = clock()
+        self.last = 0.0
+
+    async def __call__(self, sent: int, total: int) -> None:
+        now = self.clock()
+        if sent < total and now - self.last < UPLOAD_PROGRESS_S:
+            return
+        self.last = now
+        took = max(now - self.started, 1e-6)
+        rate = sent / took
+        eta = (total - sent) / rate if rate > 0 else None
+        await self._publish({"upload": {"sent": sent, "total": total, "bytes_per_s": round(rate),
+                                        "eta_s": None if eta is None else round(eta, 1)}})
+
+    async def clear(self) -> None:
+        await self._publish({})
+
+    async def _publish(self, progress: dict) -> None:
+        try:
+            from tools.dashboard import server
+
+            monitor = getattr(server, "session_monitor", None)
+            if monitor is not None:
+                await monitor.update_phase(self.name, progress=progress)
+        except Exception:
+            logger.debug("upload progress for %s not shown", self.name, exc_info=True)
+
+
+async def _create(target, launch_doc: dict, bundle, progress=None):
     """``POST /api/session/create`` on the host with the multipart body:
-    ``(status, data, record)`` as ``remote_api.call_json`` shapes it."""
+    ``(status, data, record)`` as ``remote_api.call_json`` shapes it.
+    *progress(sent, total)* is awaited as the body goes (auto-d5d6g)."""
     from tools.dashboard import remote_api
 
     content_type, pieces = multipart(launch_doc, bundle)
+    body = pieces()
+    if progress is not None and bundle is not None:
+        # Its size: the pieces read it from its start again.
+        total = len(bundle) if isinstance(bundle, (bytes, bytearray)) else bundle.seek(0, 2)
+
+        async def counted(inner=body):
+            sent = 0
+            async for piece in inner:
+                sent += len(piece)
+                await progress(min(sent, total), total)
+                yield piece
+        body = counted()
     record, reply = await remote_api.call(
-        target, "POST", "/api/session/create", body=pieces(),
+        target, "POST", "/api/session/create", body=body,
         headers={"content-type": content_type})
     if not record.get("ok") or reply is None:
         if reply is not None:
@@ -511,7 +564,9 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict,
         from tools.dashboard import microvm_lifecycle
 
         await asyncio.to_thread(microvm_lifecycle.upload_started, name)
-        status, data, record = await _create(target, body, bundle)
+        progress = _UploadProgress(name)
+        status, data, record = await _create(target, body, bundle, progress=progress)
+        await progress.clear()
         if status is None and record.get("refusal") in NOT_DELIVERED:
             # Asked again once, and only when the first request provably is
             # not running on (a reply-timeout's may still be uploading). Asked

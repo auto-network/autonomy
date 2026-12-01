@@ -18,12 +18,21 @@
       </template>
       <template x-if="loadProgress === 0">
         <template x-if="window.Autonomy && window.Autonomy.lifecycle && loadingPhaseRow && window.Autonomy.lifecycle.phaseChip(loadingPhaseRow)">
-          <span class="sc-phase-chip"
-                :class="window.Autonomy.lifecycle.phaseTone(loadingPhaseRow)"
-                data-testid="sv-loading-phase-chip">
-            <span class="sc-phase-dot"></span>
-            <span x-text="window.Autonomy.lifecycle.phaseChip(loadingPhaseRow)"></span>
-          </span>
+          <div class="flex flex-col items-center">
+            <span class="sc-phase-chip"
+                  :class="window.Autonomy.lifecycle.phaseTone(loadingPhaseRow)"
+                  data-testid="sv-loading-phase-chip">
+              <span class="sc-phase-dot"></span>
+              <span x-text="window.Autonomy.lifecycle.phaseChip(loadingPhaseRow)"></span>
+            </span>
+            <!-- A launch bundle's upload (auto-d5d6g): its share sent. -->
+            <div x-show="window.Autonomy.lifecycle.uploadPct(loadingPhaseRow) !== null"
+                 class="mt-2 h-1.5 w-64 max-w-full rounded bg-gray-700 overflow-hidden" data-testid="sv-upload-bar"
+                 role="progressbar" aria-label="Uploading workspace" aria-valuemin="0" aria-valuemax="100"
+                 :aria-valuenow="window.Autonomy.lifecycle.uploadPct(loadingPhaseRow)">
+              <div class="h-1.5 bg-indigo-500 transition-all" :style="'width:' + (window.Autonomy.lifecycle.uploadPct(loadingPhaseRow) || 0) + '%'"></div>
+            </div>
+          </div>
         </template>
         <template x-if="!(window.Autonomy && window.Autonomy.lifecycle && loadingPhaseRow && window.Autonomy.lifecycle.phaseChip(loadingPhaseRow))">
           <span>Connecting to session...</span>
