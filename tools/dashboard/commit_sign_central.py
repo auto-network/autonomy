@@ -61,8 +61,6 @@ from tools.dashboard.approval_service import (
 from tools.dashboard.dashboard_access_central import _bounded_approval_id
 from tools.dashboard.mailbox_central import _requesting_session
 from tools.dashboard.vault_open_central import this_machine_label
-from tools.graph import settings_ops
-from tools.graph.schemas.central_attention import APPROVAL_REQUEST_SET_ID
 
 logger = logging.getLogger(__name__)
 
@@ -215,19 +213,18 @@ def _session_org(session: str) -> str | None:
 
 
 def _open_for_requester(requester_id: str) -> int:
+    """How many of the requester's commit_sign requests are still open, from
+    one read of the request and resolution sets. Asking status() per request
+    cost ~0.07 s each, run before every signing request: a session with 145
+    signed commits waited 10.7 s for its next request (2026-12-02)."""
     from tools.dashboard import attention_routes
     approvals = attention_routes.approval_runtime().approvals
-    rows = settings_ops.read_set(APPROVAL_REQUEST_SET_ID, org=None, peers=[])
     count = 0
-    for row in rows:
-        payload = row.payload if isinstance(row.payload, dict) else {}
-        if payload.get("kind") == KIND and \
+    for status in approvals.list_statuses():
+        payload = status.request.payload if isinstance(status.request.payload, dict) else {}
+        if payload.get("kind") == KIND and status.resolution is None and \
                 (payload.get("requester_ref") or {}).get("id") == requester_id:
-            try:
-                if approvals.status(row.key).resolution is None:
-                    count += 1
-            except (ApprovalServiceError, ValueError):
-                continue
+            count += 1
     return count
 
 

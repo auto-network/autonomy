@@ -747,3 +747,30 @@ def test_a_failed_patch_computation_is_refused_not_shown_as_no_changes(vm_signin
     monkeypatch.setattr(wm.subprocess, "Popen", popen)
     with pytest.raises(WorkspaceError, match=r"git diff-tree of [0-9a-f]+ exited 129"):
         cs._diff("auto-vm-1", "enterprise", v.parent, v.tree)
+
+
+def test_the_open_count_reads_every_status_once(monkeypatch):
+    """2026-12-02: the count asked status() of each of the requester's past
+    requests (~0.07 s each), so a session's 146th signing request waited
+    10.7 s. It is now one read of both sets."""
+    from types import SimpleNamespace as NS
+    from tools.dashboard import attention_routes, commit_sign_central as c
+
+    def row(kind, who, resolved):
+        return NS(request=NS(payload={"kind": kind, "requester_ref": {"id": who}}),
+                  resolution=object() if resolved else None)
+
+    statuses = [row("commit_sign", "me", True)] * 200 + [
+        row("commit_sign", "me", False), row("commit_sign", "me", False),
+        row("commit_sign", "other", False), row("vault_open", "me", False)]
+
+    class Approvals:
+        def list_statuses(self):
+            return statuses
+
+        def status(self, _approval_id):
+            raise AssertionError("one status read per request")
+
+    monkeypatch.setattr(attention_routes, "approval_runtime",
+                        lambda: NS(approvals=Approvals()))
+    assert c._open_for_requester("me") == 2
