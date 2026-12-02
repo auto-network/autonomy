@@ -945,6 +945,25 @@ def commit_repo_slug(url: str) -> str:
         return _worktree_basename(url)
 
 
+def commit_identity(org: str | None) -> tuple[str, str] | None:
+    """``(name, email)`` the operator declared for *org*'s session commits
+    (``autonomy.commit.identity``, keyed by org slug), or None when there is
+    no row: nothing is guessed (a commit then fails "Author identity
+    unknown" rather than going out under a wrong name, as 102 did)."""
+    if not org:
+        return None
+    try:
+        from tools.graph import settings_ops
+        from tools.graph.schemas.commit_identity import COMMIT_IDENTITY_SET_ID
+        row = settings_ops.read_set_key(COMMIT_IDENTITY_SET_ID, org, org="personal", peers=[])
+    except Exception:
+        logger.exception("commit identity for %s unreadable", org)
+        return None
+    payload = (row or {}).get("payload") or {}
+    name, email = str(payload.get("name") or "").strip(), str(payload.get("email") or "").strip()
+    return (name, email) if name and email else None
+
+
 def commit_policy_git_config(
     *,
     repo_slug: str,
@@ -1016,6 +1035,15 @@ def configure_commit_signing(
         # as the fallback for worktrees set up before this.
         _enable_worktree_config(worktree)
         _run_git(["config", "--worktree", *entries[0]], cwd=worktree)
+        # The author, per worktree: the managed clone's config is shared by
+        # every session and any of them can write [user] there; a
+        # config.worktree value wins over it. A signed policy that names the
+        # identity (below) still wins.
+        named = {e[0] for e in entries}
+        ident = commit_identity(org)
+        for key, value in zip(("user.name", "user.email"), ident or ()):
+            if key not in named:
+                _run_git(["config", "--worktree", key, value], cwd=worktree)
         if not signing:
             return False
         # Who is signing and in which worktree is never recorded here: git
@@ -1041,7 +1069,6 @@ def session_commit_setup(
     repo_name: str,
     org: str | None = None,
     workspace_id: str | None = None,
-    clone: str | Path | None = None,
 ) -> dict:
     """What a container's worktree setup writes into a writable checkout
     (:func:`configure_commit_signing`, :func:`_install_commit_msg_hook`,
@@ -1058,36 +1085,20 @@ def session_commit_setup(
     except Exception:
         logger.exception("commit policy resolution failed for %s", repo_slug)
         entries = []
+    # The author a container's worktree commits as (configure_commit_signing):
+    # the operator's declared identity for the org. A VM's clone is
+    # standalone, so without it the first commit fails "Author identity
+    # unknown". A signed policy that names the identity still wins.
     set_keys = {e[0] for e in entries}
-    if clone is not None:
-        # The author a container's worktree commits as: a linked worktree of
-        # the managed clone, git resolves user.name/user.email from the
-        # clone's config, then the host's. A VM's clone is standalone and has
-        # neither, so its first commit failed "Author identity unknown"
-        # (2026-12-01). A policy that names the identity (signed) still wins.
-        for key in ("user.name", "user.email"):
-            if key in set_keys:
-                continue
-            value = _git_config_value(Path(clone), key)
-            if value:
-                entries = [*entries, (key, value)]
+    ident = commit_identity(org)
+    if ident:
+        entries = [*entries, *((k, v) for k, v in
+                               (("user.name", ident[0]), ("user.email", ident[1]))
+                               if k not in set_keys)]
     hooks = {"commit-msg": _COMMIT_MSG_HOOK}
     hooks.update({name: _invalidation_hook_script(name) for name in _INVALIDATION_HOOK_NAMES})
     return {"config": [list(e) for e in entries] + [["autonomy.worktree.repo", repo_name]],
             "hooks": hooks}
-
-
-def _git_config_value(repo: Path, key: str) -> str | None:
-    """*key* as git resolves it in *repo* (its config, then global and system),
-    or None."""
-    try:
-        r = subprocess.run(["git", "-C", str(repo), "config", "--get", key],
-                           capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if r.returncode != 0:
-        return None
-    return r.stdout.strip() or None
 
 
 # commit-msg hook: session-worktree commit hygiene, two independent self-gated

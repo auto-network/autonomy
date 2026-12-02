@@ -58,38 +58,42 @@ def test_a_policy_that_cannot_be_resolved_still_gives_the_hooks(monkeypatch):
 
 
 
-def test_a_vm_clone_commits_as_the_managed_clone_resolves_its_author(monkeypatch, tmp_path):
-    """2026-12-01: the first commit in a VM session failed "Author identity
-    unknown": a container's worktree is linked to the managed clone and git
-    resolves its author there (or from the host's config); the VM's clone is
-    standalone. The setup now carries that author; a policy that names one
-    (signed) still wins."""
-    import subprocess
-
-    clone = tmp_path / "clone"
-    subprocess.run(["git", "init", "-q", str(clone)], check=True)
-    subprocess.run(["git", "-C", str(clone), "config", "user.name", "Host Operator"], check=True)
-    subprocess.run(["git", "-C", str(clone), "config", "user.email", "operator@example.com"], check=True)
+def test_a_vm_clone_commits_as_its_orgs_declared_identity(monkeypatch):
+    """A VM's clone is standalone (its first commit failed "Author identity
+    unknown", 2026-12-01). It gets the identity a container's worktree gets:
+    the operator's declared one for the org, never a managed clone's."""
+    monkeypatch.setattr(wm, "commit_identity",
+                        lambda org: {"acme": ("Ada Operator", "ada@acme.example")}.get(org))
     _policy(monkeypatch, {"signature_requirement": "none", "author_policy": {}})
-    config = wm.session_commit_setup(repo_slug="o/r", repo_name="autonomy", clone=clone)["config"]
-    assert ["user.name", "Host Operator"] in config and ["user.email", "operator@example.com"] in config
-    assert "user.name" not in dict(map(tuple, wm.session_commit_setup(
-        repo_slug="o/r", repo_name="autonomy")["config"]))            # no clone: nothing guessed
-    monkeypatch.setattr(wm, "_git_config_value", lambda repo, key: None)
-    config = wm.session_commit_setup(repo_slug="o/r", repo_name="autonomy", clone=clone)["config"]
-    assert not [k for k, _v in config if k.startswith("user.")]     # nothing to resolve: nothing added
+    config = wm.session_commit_setup(repo_slug="o/r", repo_name="autonomy", org="acme")["config"]
+    assert ["user.name", "Ada Operator"] in config and ["user.email", "ada@acme.example"] in config
+    config = wm.session_commit_setup(repo_slug="o/r", repo_name="autonomy", org="other")["config"]
+    assert not [k for k, _v in config if k.startswith("user.")]     # none declared: nothing guessed
 
 
-def test_a_signed_policys_author_wins_over_the_clones(monkeypatch, tmp_path):
-    import subprocess
-
-    clone = tmp_path / "clone"
-    subprocess.run(["git", "init", "-q", str(clone)], check=True)
-    subprocess.run(["git", "-C", str(clone), "config", "user.name", "Host Operator"], check=True)
+def test_a_signed_policys_author_wins_over_the_declared_one(monkeypatch):
+    monkeypatch.setattr(wm, "commit_identity", lambda org: ("Ada Operator", "ada@acme.example"))
     monkeypatch.setattr(wm, "commit_policy_git_config", lambda **kw: (
         [("user.name", "Autonomy Bot"), ("user.email", "bot@autonomy.network")], True))
-    config = wm.session_commit_setup(repo_slug="o/r", repo_name="autonomy", clone=clone)["config"]
+    config = wm.session_commit_setup(repo_slug="o/r", repo_name="autonomy", org="acme")["config"]
     assert [v for k, v in config if k == "user.name"] == ["Autonomy Bot"]
+
+
+def test_commit_identity_reads_the_orgs_row(monkeypatch):
+    from tools.graph import settings_ops
+    rows = {"acme": {"payload": {"name": "Ada Operator", "email": "ada@acme.example"}},
+            "half": {"payload": {"name": "No Email"}}}
+    seen = []
+
+    def read(set_id, key, **kw):
+        seen.append((set_id, key, kw.get("org")))
+        return rows.get(key)
+    monkeypatch.setattr(settings_ops, "read_set_key", read)
+    assert wm.commit_identity("acme") == ("Ada Operator", "ada@acme.example")
+    assert seen == [("autonomy.commit.identity", "acme", "personal")]
+    assert wm.commit_identity("half") is None
+    assert wm.commit_identity("none") is None
+    assert wm.commit_identity(None) is None
 
 @pytest.fixture
 def dashboard():

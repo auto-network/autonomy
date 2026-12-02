@@ -330,3 +330,47 @@ def test_worktree_config_leaves_the_managed_clone_usable(
     _git(clone, "worktree", "add", "-q", "-b", "session/sess-c", str(new),
          "master")
     _git(new, "status", "--short")
+
+
+# ── the declared commit identity (autonomy.commit.identity) ─────────
+
+def _declare(monkeypatch, identities):
+    monkeypatch.setattr(wm, "commit_identity", lambda org: identities.get(org))
+
+
+def test_a_session_commits_as_its_orgs_declared_identity_whatever_the_clone_says(
+    managed_clone, monkeypatch,
+):
+    """2026-12-01: sessions wrote their own [user] into the shared managed
+    clone config and every worktree on it committed under that. The declared
+    identity is written per worktree, so neither the shared config nor a
+    session writing to it afterwards changes the author."""
+    clone, worktrees = managed_clone
+    _git(clone, "config", "user.name", "Autonomy Workspace")
+    _git(clone, "config", "user.email", "agent@example.com")
+    _declare(monkeypatch, {"acme": ("Ada Operator", "ada@acme.example")})
+    from tools.graph import commit_policy
+
+    class _Resolved:
+        payload = {}
+
+    monkeypatch.setattr(commit_policy, "resolve_commit_policy", lambda **_: _Resolved())
+    wm.configure_commit_signing(worktrees["a"], repo_slug="o/r", org="acme")
+    _git(worktrees["a"], "config", "user.email", "session@wrote.this")   # a session, later
+    _commit_file(worktrees["a"], "f", "work")
+    assert _git(worktrees["a"], "log", "-1", "--format=%an <%ae>|%cn <%ce>").strip() == (
+        "Ada Operator <ada@acme.example>|Ada Operator <ada@acme.example>")
+
+
+def test_no_declared_identity_writes_none(managed_clone, monkeypatch):
+    clone, worktrees = managed_clone
+    _declare(monkeypatch, {})
+    from tools.graph import commit_policy
+
+    class _Resolved:
+        payload = {}
+
+    monkeypatch.setattr(commit_policy, "resolve_commit_policy", lambda **_: _Resolved())
+    wm.configure_commit_signing(worktrees["a"], repo_slug="o/r", org="acme")
+    assert subprocess.run(["git", "-C", str(worktrees["a"]), "config", "--worktree",
+                           "--get", "user.email"], capture_output=True).returncode == 1

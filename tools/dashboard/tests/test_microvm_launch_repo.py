@@ -173,8 +173,7 @@ def test_a_writable_repository_carries_the_containers_commit_setup(workspace, mo
     [repo] = manifest["repos"]
     assert repo["git"] == workspace_manager.session_commit_setup(
         repo_slug=workspace_manager.commit_repo_slug(
-            "git@github-autonomy:auto-network/autonomy.git"), repo_name="autonomy", org="autonomy",
-        clone=workspace_manager.managed_clone_path("git@github-autonomy:auto-network/autonomy.git"))
+            "git@github-autonomy:auto-network/autonomy.git"), repo_name="autonomy", org="autonomy")
     assert ["gpg.program", workspace_manager.COMMIT_SIGN_SHIM] in repo["git"]["config"]
     assert asked[0]["org"] == "autonomy"
 

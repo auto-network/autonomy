@@ -159,6 +159,7 @@ from . import sealed_row  # noqa: F401 — autonomy.sealed-settings.row#1
 from . import org_private_deletion  # noqa: F401 — autonomy.org.private-deletion#1
 from . import org_private_envelope  # noqa: F401 — autonomy.org.private-envelope#2
 from . import commit_signing_key  # noqa: F401 — autonomy.commit.signing-key#1
+from . import commit_identity  # noqa: F401 — autonomy.commit.identity#1
 from . import job  # noqa: F401 — autonomy.job.definition#1 + autonomy.job.run#1 (auto-9grfd)
 from . import beads_tracker_home  # noqa: F401 — autonomy.beads.tracker-home#1
 from . import github_credential  # noqa: F401 — autonomy.github.credential#1
