@@ -169,6 +169,14 @@
         this._lcEmitSlot(row, null);
         return row;
       },
+      // The launching row while the session has not started (auto-d5d6g):
+      // the ready view's empty transcript shows its phase and upload there,
+      // instead of "Session started" before anything runs.
+      get launchingPhaseRow() {
+        var row = this.loadingPhaseRow;
+        var lc = window.Autonomy && window.Autonomy.lifecycle;
+        return row && lc && lc.startupVisible(row) && lc.phaseChip(row) ? row : null;
+      },
       // The title-bar Resume affordance shows only for a terminated
       // session whose JSONL still exists (mirrors the list card's
       // dead_resumable gate). _resumeMeta.resumable is the authoritative

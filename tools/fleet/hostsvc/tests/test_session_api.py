@@ -811,7 +811,8 @@ def test_the_session_is_allocated_from_the_grant_before_the_bundle_arrives(keys,
     seen, status = asyncio.run(run(False))
     assert seen["during"] == (200, {"vm_state": "ALLOCATED", "reason": None, "boot_id": None,
                                     "guest_pub": None, "setup": None, "archive_ready": False,
-                                    "responsive": True, "since": None, "folders": {}})
+                                    "responsive": True, "since": None, "folders": {},
+                                    "received_bytes": 0})        # auto-d5d6g: what has arrived
     assert status == 400 and life.starts == []
     assert service.session(SESSION) is None
     assert _call(app, "GET", f"/api/session/{SESSION}/vm")[0] == 404
@@ -1799,3 +1800,16 @@ def test_the_usage_report_carries_the_collector_runs_the_organization_may_see(tm
          "freed": {"expired_builders": 9}},
         {"at": 2.0, "finished_at": None, "trigger": "reclaim", "tiers": ["safe", "standard"],
          "freed": {"unused_node_images": 7}}]
+
+
+def test_vm_reports_the_bundle_bytes_received_while_it_arrives(keys, svc):
+    """auto-d5d6g: the uploading dashboard shows what the host has received,
+    from /vm while the session is ALLOCATED."""
+    service, life, app = svc
+    launch = _launch(_grant(keys))
+    assert service.begin(launch, _caller()) is None                 # accepted; the bundle may come
+    path = service.bundle_upload(launch)
+    with open(path, "wb") as f:
+        f.write(b"x" * 12345)
+    vm = service.vm(SESSION)
+    assert (vm["vm_state"], vm["received_bytes"]) == ("ALLOCATED", 12345)

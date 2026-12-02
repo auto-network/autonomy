@@ -187,6 +187,7 @@ class _Upload:
 
     def __init__(self, session: str):
         self.session = session
+        self.path: str | None = None         # where its bundle is written (bundle_upload)
         self.done = threading.Event()        # its answer is remembered (or none will be)
         self.aborted = threading.Event()     # its session was killed
 
@@ -692,7 +693,24 @@ class SessionService:
         name = launch["grant"]["session"]
         path = self._path("bundle", f"{name}.{launch['operation_id']}.{secrets.token_hex(6)}.part")
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        with self._lock:
+            upload = self._inflight.get((launch["grant"]["grant_id"], launch["operation_id"]))
+            if upload is not None:
+                upload.path = path
         return path
+
+    def received(self, name: str) -> int | None:
+        """The bytes of *name*'s bundle this host has received so far, while
+        it arrives (auto-d5d6g): what the uploading dashboard shows, measured
+        where it lands, not where it was handed to the network."""
+        with self._lock:
+            paths = [u.path for u in self._inflight.values() if u.session == name and u.path]
+        for path in paths:
+            try:
+                return os.path.getsize(path)
+            except OSError:
+                continue
+        return None
 
     def finish(self, launch: dict, caller, upload: str, sha256: str) -> tuple[int, dict]:
         """Complete a create whose bundle was written to *upload* (with its
@@ -1076,7 +1094,9 @@ class SessionService:
         if record.get("phase") in ("allocated", "preparing"):
             # §5.1: grant accepted, the bundle arriving (ALLOCATED); the
             # disks, tap and jail being made (PREPARING).
-            return {"vm_state": record["phase"].upper(), "reason": None, **none}
+            received = self.received(name) if record["phase"] == "allocated" else None
+            return {"vm_state": record["phase"].upper(), "reason": None, **none,
+                    **({"received_bytes": received} if received is not None else {})}
         found = next((v for v in self.life.status() if v.get("session") == name), None)
         if found is None:
             return {"vm_state": "STOPPED", "reason": "no VM", **none}

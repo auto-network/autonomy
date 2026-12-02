@@ -252,8 +252,9 @@ def folder_plan(proj) -> list[dict]:
 #: The bundle crosses in pieces of this size (the peer layer bounds each
 #: chunk of a streamed request body itself).
 BUNDLE_PIECE_BYTES = 1024 * 1024
-#: How often a launch's upload progress is published (auto-d5d6g).
-UPLOAD_PROGRESS_S = 0.5
+#: How often a launch asks its host how much of the bundle has arrived, and
+#: publishes it (auto-d5d6g).
+UPLOAD_PROGRESS_S = 1.0
 
 
 def multipart(launch_doc: dict, bundle, boundary: str | None = None):
@@ -296,26 +297,42 @@ def multipart(launch_doc: dict, bundle, boundary: str | None = None):
 
 class _UploadProgress:
     """The upload phase's progress, as the session's lifecycle shows it
-    (auto-d5d6g): the bytes of the bundle sent and its size, the throughput
-    and the time left, through the registry's phase_progress
-    (SessionMonitor.update_phase, the path "Preparing workspace N/M" takes),
-    at most every UPLOAD_PROGRESS_S."""
+    (auto-d5d6g): the bytes of the bundle the host has received and its size,
+    the throughput and the time left, through the registry's phase_progress
+    (SessionMonitor.update_phase, the path "Preparing workspace N/M" takes)."""
 
     def __init__(self, name: str, clock=time.monotonic):
         self.name, self.clock = name, clock
         self.started = clock()
-        self.last = 0.0
 
     async def __call__(self, sent: int, total: int) -> None:
         now = self.clock()
-        if sent < total and now - self.last < UPLOAD_PROGRESS_S:
-            return
-        self.last = now
         took = max(now - self.started, 1e-6)
         rate = sent / took
         eta = (total - sent) / rate if rate > 0 else None
         await self._publish({"upload": {"sent": sent, "total": total, "bytes_per_s": round(rate),
                                         "eta_s": None if eta is None else round(eta, 1)}})
+
+    async def follow(self, target, name: str, total: int) -> None:
+        """Publish what the host has received of the bundle, every
+        UPLOAD_PROGRESS_S, until cancelled at the host's answer. The host's
+        count (its /vm received_bytes), not the bytes handed to the network:
+        those run hundreds of MB ahead through the hops' buffers (Home,
+        2026-12-02: "100% at 745 MB" while the host had 293 MB)."""
+        from urllib.parse import quote
+
+        from tools.dashboard import remote_api
+
+        while True:
+            await asyncio.sleep(UPLOAD_PROGRESS_S)
+            try:
+                status, vm, _record = await remote_api.call_json(
+                    target, "GET", f"/api/session/{quote(name, safe='')}/vm", timeout=10.0)
+            except Exception:
+                continue
+            received = (vm or {}).get("received_bytes") if status == 200 else None
+            if isinstance(received, int):
+                await self(min(received, total), total)
 
     async def clear(self) -> None:
         await self._publish({})
@@ -331,27 +348,19 @@ class _UploadProgress:
             logger.debug("upload progress for %s not shown", self.name, exc_info=True)
 
 
-async def _create(target, launch_doc: dict, bundle, progress=None):
+def _size(bundle) -> int:
+    """The bundle's size: bytes, or a seekable file (read again from its start)."""
+    return len(bundle) if isinstance(bundle, (bytes, bytearray)) else bundle.seek(0, 2)
+
+
+async def _create(target, launch_doc: dict, bundle):
     """``POST /api/session/create`` on the host with the multipart body:
-    ``(status, data, record)`` as ``remote_api.call_json`` shapes it.
-    *progress(sent, total)* is awaited as the body goes (auto-d5d6g)."""
+    ``(status, data, record)`` as ``remote_api.call_json`` shapes it."""
     from tools.dashboard import remote_api
 
     content_type, pieces = multipart(launch_doc, bundle)
-    body = pieces()
-    if progress is not None and bundle is not None:
-        # Its size: the pieces read it from its start again.
-        total = len(bundle) if isinstance(bundle, (bytes, bytearray)) else bundle.seek(0, 2)
-
-        async def counted(inner=body):
-            sent = 0
-            async for piece in inner:
-                sent += len(piece)
-                await progress(min(sent, total), total)
-                yield piece
-        body = counted()
     record, reply = await remote_api.call(
-        target, "POST", "/api/session/create", body=body,
+        target, "POST", "/api/session/create", body=pieces(),
         headers={"content-type": content_type})
     if not record.get("ok") or reply is None:
         if reply is not None:
@@ -565,8 +574,12 @@ async def launch_on_host(request, launch: dict, host: dict, size: dict,
 
         await asyncio.to_thread(microvm_lifecycle.upload_started, name)
         progress = _UploadProgress(name)
-        status, data, record = await _create(target, body, bundle, progress=progress)
-        await progress.clear()
+        follow = asyncio.create_task(progress.follow(target, name, await asyncio.to_thread(_size, bundle)))
+        try:
+            status, data, record = await _create(target, body, bundle)
+        finally:
+            follow.cancel()
+            await progress.clear()
         if status is None and record.get("refusal") in NOT_DELIVERED:
             # Asked again once, and only when the first request provably is
             # not running on (a reply-timeout's may still be uploading). Asked
