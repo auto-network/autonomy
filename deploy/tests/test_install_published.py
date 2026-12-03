@@ -85,6 +85,8 @@ with open(os.environ["T_LOG"], "a") as log:
     log.write("docker " + " ".join(args).replace("\n", " ") + "\n")
 if args[:1] == ["version"]:
     print("1.47")
+if args[:1] == ["info"]:
+    print(os.environ.get("T_DOCKER_OS", "Ubuntu 24.04 LTS"))
 code = os.environ["T_CODE_VOLUME"]
 if args[:2] == ["volume", "inspect"]:
     sys.exit(0 if os.path.isdir(code) else 1)

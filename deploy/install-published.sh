@@ -52,6 +52,29 @@ FhD37yhGPNRtFYRUsfPaUTKgMHcy6dfwP4p7yprBRlpXj3EbONR3Ra9u+w==
 COSIGN_VERSION=v3.1.3
 COSIGN_SHA256_AMD64=4629c757b7618056f8ddd7e2625ae9fdd94c0372a65049520bc7d9df9efc7f71
 COSIGN_SHA256_ARM64=c5d324e091826b0d7a78eb16fef316450b4eb9aaec045611c08ba06f5e73220a
+COSIGN_SHA256_DARWIN_AMD64=2347488e5d5b25336644024dfeca5601b190e91197a71a917bda44744aff106c
+COSIGN_SHA256_DARWIN_ARM64=5cf948c2f4dfe59687bdd0b8523709067383e03982cc543475c8a7dc70e92a76
+
+# Portable to macOS: its /bin/bash is 3.2 (no associative arrays) and its
+# userland is BSD (stat -f, sed -i needs a suffix, no getent or sha256sum
+# before macOS 15). Every such call goes through one of these helpers.
+OS="$(uname -s)"
+file_uid() { if [[ $OS == Darwin ]]; then stat -f %u "$1"; else stat -c %u "$1"; fi; }
+file_mode() { if [[ $OS == Darwin ]]; then stat -f %Lp "$1"; else stat -c %a "$1"; fi; }
+user_home() {  # user_home <user>
+    if [[ $OS == Darwin ]]; then
+        dscl . -read "/Users/$1" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //'
+    else
+        getent passwd "$1" | cut -d: -f6
+    fi
+}
+sha256_check() {  # sha256_check <sha256> <file>
+    if command -v sha256sum >/dev/null 2>&1; then
+        echo "$1  $2" | sha256sum -c --quiet -
+    else
+        echo "$1  $2" | shasum -a 256 -c --quiet -
+    fi
+}
 
 LOCK="" PORT="" HTTP_PORT="" INSTALL_DOCKER=0 YES=0 HOST_HOME="" ALLOW_DOWNGRADE=0
 while [[ $# -gt 0 ]]; do
@@ -76,7 +99,7 @@ done
 operator_home() {
     if [[ -n "$HOST_HOME" ]]; then printf '%s\n' "$HOST_HOME"; return; fi
     if [[ $(id -u) -eq 0 && -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
-        getent passwd "$SUDO_USER" | cut -d: -f6; return
+        user_home "$SUDO_USER"; return
     fi
     printf '%s\n' "$HOME"
 }
@@ -84,8 +107,11 @@ check_host_home() {
     [[ -d "$HOST_HOME" ]] || { echo "operator home $HOST_HOME does not exist (use --host-home)" >&2; exit 2; }
     # The dashboard reads the home as uid 1000. Say so now when it cannot, instead
     # of the Welcome page later reporting that no sign-in exists.
+    # Docker Desktop (macOS) shares the home through its file-sharing layer,
+    # which presents files to the container's user whatever their host owner.
+    [[ $OS == Darwin ]] && return 0
     local home_uid home_mode
-    home_uid="$(stat -c %u "$HOST_HOME")"; home_mode="$(stat -c %a "$HOST_HOME")"
+    home_uid="$(file_uid "$HOST_HOME")"; home_mode="$(file_mode "$HOST_HOME")"
     if [[ "$home_uid" != 1000 && $(( 8#$home_mode & 5 )) -ne 5 ]]; then
         echo "warning: the dashboard runs as uid 1000 and cannot read $HOST_HOME (owner uid $home_uid, mode $home_mode);" >&2
         echo "         sign-ins there will not be found. Use --host-home with your own home." >&2
@@ -106,6 +132,11 @@ as_root() { if [[ $(id -u) -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
 
 # ── 1. Docker ────────────────────────────────────────────────────────────────
 if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+    if [[ $OS == Darwin ]]; then
+        echo "Docker is required: install Docker Desktop (https://docs.docker.com/desktop/setup/install/mac-install/)," >&2
+        echo "start it once and accept its terms, then open a new terminal and re-run this same command." >&2
+        exit 1
+    fi
     [[ $INSTALL_DOCKER -eq 1 ]] || {
         echo "Docker Engine + Compose are required (re-run with --install-docker on Ubuntu/Debian)." >&2
         exit 1
@@ -157,17 +188,26 @@ docker ps >/dev/null || { echo "docker is installed but not usable by $(id -un)"
 TOOLS="$(mktemp -d)"
 trap 'rm -rf "$TOOLS"' EXIT
 case "$(uname -m)" in
-    x86_64|amd64) ARCH=amd64; COSIGN_SHA256=$COSIGN_SHA256_AMD64 ;;
-    aarch64|arm64) ARCH=arm64; COSIGN_SHA256=$COSIGN_SHA256_ARM64 ;;
+    x86_64|amd64) ARCH=amd64 ;;
+    aarch64|arm64) ARCH=arm64 ;;
     *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
+esac
+case "$OS:$ARCH" in
+    Linux:amd64) COSIGN_OS=linux COSIGN_SHA256=$COSIGN_SHA256_AMD64 ;;
+    Linux:arm64) COSIGN_OS=linux COSIGN_SHA256=$COSIGN_SHA256_ARM64 ;;
+    Darwin:amd64) COSIGN_OS=darwin COSIGN_SHA256=$COSIGN_SHA256_DARWIN_AMD64 ;;
+    Darwin:arm64) COSIGN_OS=darwin COSIGN_SHA256=$COSIGN_SHA256_DARWIN_ARM64 ;;
+    *) COSIGN_OS="" COSIGN_SHA256="" ;;
 esac
 if [[ -n "${AUTONOMY_COSIGN_BIN:-}" ]]; then
     cp "$AUTONOMY_COSIGN_BIN" "$TOOLS/cosign"
 else
+    [[ -n "$COSIGN_OS" ]] || {
+        echo "no pinned cosign for $OS/$ARCH: set AUTONOMY_COSIGN_BIN to a cosign $COSIGN_VERSION binary" >&2; exit 1; }
     step "fetching cosign $COSIGN_VERSION"
     curl -fsSL -o "$TOOLS/cosign" \
-        "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-${ARCH}"
-    echo "${COSIGN_SHA256}  $TOOLS/cosign" | sha256sum -c --quiet -
+        "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-${COSIGN_OS}-${ARCH}"
+    sha256_check "$COSIGN_SHA256" "$TOOLS/cosign"
 fi
 chmod +x "$TOOLS/cosign"
 printf '%s\n' "$PROJECT_PUBLIC_KEY" >"$TOOLS/cosign.pub"
@@ -178,7 +218,10 @@ if [[ "$LOCK" == http://* || "$LOCK" == https://* ]]; then
 else
     cp "$LOCK" "$TOOLS/image-lock.env"
 fi
-declare -A IMG=()
+# The lock's images, one variable per name (IMG_AUTONOMY_NODE_IMAGE, ...):
+# bash 3.2 has no associative arrays. IMG_NAMES lists the names, in lock order.
+IMG_NAMES=""
+img() { local v="IMG_$1"; printf '%s' "${!v:-}"; }
 RELEASE_TAG="" PYTHON_FLAVOUR=""
 while IFS='=' read -r name value; do
     case "$name" in
@@ -187,17 +230,18 @@ while IFS='=' read -r name value; do
         AUTONOMY_*_IMAGE)
             [[ "$value" =~ ^[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]] || {
                 echo "refusing non-digest lock entry: $name=$value" >&2; exit 2; }
-            IMG[$name]="$value" ;;
+            printf -v "IMG_$name" '%s' "$value"
+            IMG_NAMES="$IMG_NAMES $name" ;;
     esac
 done <"$TOOLS/image-lock.env"
 for need in AUTONOMY_NODE_IMAGE AUTONOMY_SESSION_IMAGE AUTONOMY_SESSION_PLATFORM_IMAGE AUTONOMY_SESSION_DIND_IMAGE; do
-    [[ -n "${IMG[$need]:-}" ]] || { echo "lock is missing $need" >&2; exit 2; }
+    [[ -n "$(img "$need")" ]] || { echo "lock is missing $need" >&2; exit 2; }
 done
 step "release ${RELEASE_TAG:-?}${PYTHON_FLAVOUR:+ (Python $PYTHON_FLAVOUR)}"
 
 # ── 4. Verify every signature, then pull ─────────────────────────────────────
-for name in "${!IMG[@]}"; do
-    ref="${IMG[$name]}"
+for name in $IMG_NAMES; do
+    ref="$(img "$name")"
     "$TOOLS/cosign" verify --insecure-ignore-tlog --key "$TOOLS/cosign.pub" "$ref" >/dev/null 2>"$TOOLS/verify.err" || {
         # cosign fetches the signature from the registry first: a registry
         # that refuses the anonymous pull (a package left private, a wrong
@@ -218,9 +262,9 @@ for name in "${!IMG[@]}"; do
     step "signature verified: $ref"
 done
 confirm "Pull the verified images and start Autonomy?" || exit 1
-for name in "${!IMG[@]}"; do
-    step "pulling ${IMG[$name]}"
-    docker pull -q "${IMG[$name]}" >/dev/null
+for name in $IMG_NAMES; do
+    step "pulling $(img "$name")"
+    docker pull -q "$(img "$name")" >/dev/null
 done
 
 # ── 5. The node's settings, read from the code volume ────────────────────────
@@ -230,7 +274,7 @@ done
 CODE_VOLUME=autonomy-code
 in_volume() {  # in_volume <sh script> ; runs it in the code volume (/app), as its owner
     docker run --rm -i --user 1000:1000 -v "$CODE_VOLUME:/app" \
-        --entrypoint sh "${IMG[AUTONOMY_NODE_IMAGE]}" -c "$1"
+        --entrypoint sh "$(img AUTONOMY_NODE_IMAGE)" -c "$1"
 }
 cd "$TOOLS"
 NODE_EXISTS=0
@@ -269,7 +313,7 @@ fi
 code_step() {  # code_step check|move ; prints "<old HEAD> <release commit>"
     docker run --rm -i --user 1000:1000 --network none -e HOME=/tmp \
         -e AUTONOMY_CODE_STEP="$1" -e AUTONOMY_ALLOW_DOWNGRADE="$ALLOW_DOWNGRADE" \
-        -v "$CODE_VOLUME:/volume" --entrypoint sh "${IMG[AUTONOMY_NODE_IMAGE]}" -s <<'CODE'
+        -v "$CODE_VOLUME:/volume" --entrypoint sh "$(img AUTONOMY_NODE_IMAGE)" -s <<'CODE'
 set -eu
 release=/app code=/volume
 want="$(sed -n 's/^commit=//p' "$release/VERSION")"
@@ -319,13 +363,13 @@ if [[ $NODE_EXISTS -eq 1 ]]; then
 fi
 
 # The session launcher starts sessions from these local names.
-docker tag "${IMG[AUTONOMY_SESSION_IMAGE]}" autonomy-session
-docker tag "${IMG[AUTONOMY_SESSION_PLATFORM_IMAGE]}" autonomy-session-platform
-docker tag "${IMG[AUTONOMY_SESSION_DIND_IMAGE]}" autonomy-session-dind
+docker tag "$(img AUTONOMY_SESSION_IMAGE)" autonomy-session
+docker tag "$(img AUTONOMY_SESSION_PLATFORM_IMAGE)" autonomy-session-platform
+docker tag "$(img AUTONOMY_SESSION_DIND_IMAGE)" autonomy-session-dind
 # Releases cut after the in-node host terminal (deploy/publish-images.sh)
 # carry its image; a release whose node predates it has none and needs none.
-if [[ -n "${IMG[AUTONOMY_HOST_TERMINAL_IMAGE]:-}" ]]; then
-    docker tag "${IMG[AUTONOMY_HOST_TERMINAL_IMAGE]}" autonomy-host-terminal
+if [[ -n "$(img AUTONOMY_HOST_TERMINAL_IMAGE)" ]]; then
+    docker tag "$(img AUTONOMY_HOST_TERMINAL_IMAGE)" autonomy-host-terminal
 fi
 
 # ── 7. Settings into the code volume ─────────────────────────────────────────
@@ -337,9 +381,15 @@ if [[ $NODE_EXISTS -eq 0 ]]; then
     step "seeding the $CODE_VOLUME volume from the node image"
     docker volume create --label com.docker.compose.project=autonomy \
         --label com.docker.compose.volume="$CODE_VOLUME" "$CODE_VOLUME" >/dev/null
-    docker run --rm -v "$CODE_VOLUME:/app" --entrypoint sh "${IMG[AUTONOMY_NODE_IMAGE]}" -c :
+    docker run --rm -v "$CODE_VOLUME:/app" --entrypoint sh "$(img AUTONOMY_NODE_IMAGE)" -c :
 fi
-set_env() { grep -q "^$1=" .env && sed -i "s|^$1=.*|$1=$2|" .env || echo "$1=$2" >>.env; }
+set_env() {  # set_env NAME VALUE ; replaces or appends (no sed -i: BSD sed differs)
+    if grep -q "^$1=" .env; then
+        sed "s|^$1=.*|$1=$2|" .env >.env.tmp && mv .env.tmp .env
+    else
+        echo "$1=$2" >>.env
+    fi
+}
 # The plain-HTTP first-screen port: the first free of the candidates, chosen once
 # and recorded in .env (docker-compose.yml publishes it on 127.0.0.1). A connect
 # probe on localhost is deterministic and needs no tool beyond bash.
@@ -400,13 +450,13 @@ choose_http_port() {  # choose_http_port <requested-or-empty> <candidate>... ; e
     done
     return 1
 }
-set_env AUTONOMY_IMAGE "${IMG[AUTONOMY_NODE_IMAGE]}"
+set_env AUTONOMY_IMAGE "$(img AUTONOMY_NODE_IMAGE)"
 # The Service gateway is started by the dashboard itself, from a Compose run
 # inside its container where this .env is not read: docker-compose.yml passes
 # the value into the dashboard's environment. A release cut before the gateway
 # was published (2026.09.26) has none; its gateway cannot start until updated.
-if [[ -n "${IMG[AUTONOMY_SERVICE_GATEWAY_IMAGE]:-}" ]]; then
-    set_env AUTONOMY_SERVICE_GATEWAY_IMAGE "${IMG[AUTONOMY_SERVICE_GATEWAY_IMAGE]}"
+if [[ -n "$(img AUTONOMY_SERVICE_GATEWAY_IMAGE)" ]]; then
+    set_env AUTONOMY_SERVICE_GATEWAY_IMAGE "$(img AUTONOMY_SERVICE_GATEWAY_IMAGE)"
 fi
 set_env AUTONOMY_HOST_HOME "$HOST_HOME"
 set_env DASHBOARD_PORT "$PORT"
@@ -418,7 +468,7 @@ if ! grep -q '^AUTONOMY_SUBNET=' .env; then
     # networks Docker already holds are avoided too.
     subnet_line="$(docker run --rm --network host \
         -v /var/run/docker.sock:/var/run/docker.sock \
-        --entrypoint python3 "${IMG[AUTONOMY_NODE_IMAGE]}" \
+        --entrypoint python3 "$(img AUTONOMY_NODE_IMAGE)" \
         -m tools.network.network_preflight --env)" || {
         echo "network preflight could not choose a safe subnet; pass AUTONOMY_SUBNET=<cidr> in the environment" >&2
         exit 6
@@ -432,13 +482,13 @@ in_volume 'cat >/app/.env.new && mv /app/.env.new /app/.env' <.env
 # with the volume at /app: the Compose project directory is the volume.
 node_compose() {  # node_compose <docker compose args> ; Compose in the code volume
     docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$CODE_VOLUME:/app" \
-        -w /app --entrypoint docker "${IMG[AUTONOMY_NODE_IMAGE]}" compose "$@"
+        -w /app --entrypoint docker "$(img AUTONOMY_NODE_IMAGE)" compose "$@"
 }
 step "starting the node (deploy/recreate.sh in the $CODE_VOLUME volume)"
 # A bare -e passes a variable only when it is set here.
 docker run --rm -e AUTONOMY_FIRST_ORG -e AUTONOMY_FLEET_INVITE \
     -v /var/run/docker.sock:/var/run/docker.sock -v "$CODE_VOLUME:/app" \
-    --entrypoint sh "${IMG[AUTONOMY_NODE_IMAGE]}" /app/deploy/recreate.sh --quiet-pull
+    --entrypoint sh "$(img AUTONOMY_NODE_IMAGE)" /app/deploy/recreate.sh --quiet-pull
 for _ in $(seq 1 "${AUTONOMY_READY_TIMEOUT:-180}"); do
     code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "https://localhost:${PORT}/api/ping" || true)"
     [[ "$code" == 200 ]] && break
@@ -460,7 +510,7 @@ step "dashboard is up"
 # the dashboard answers, so it never names a release that did not start.
 INSTALLED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 docker run --rm -i --user 1000:1000 --network none -e INSTALLED_AT="$INSTALLED_AT" \
-    -v autonomy-data:/data --entrypoint sh "${IMG[AUTONOMY_NODE_IMAGE]}" -c '
+    -v autonomy-data:/data --entrypoint sh "$(img AUTONOMY_NODE_IMAGE)" -c '
 set -eu
 d=/data/release
 mkdir -p "$d/history"
