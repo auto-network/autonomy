@@ -119,7 +119,7 @@ def test_empty_state_serves_welcome(test_client, monkeypatch):
     r = test_client.get("/", follow_redirects=False)
     assert r.status_code in (302, 307)
     assert r.headers["location"] == "/welcome"
-    assert "<h2>Your address</h2>" in test_client.get("/pages/welcome").text
+    assert "<h2>Reach your dashboard</h2>" in test_client.get("/pages/welcome").text
 
 
 def test_identity_without_org_serves_welcome(test_client, monkeypatch):
@@ -261,7 +261,7 @@ def test_welcome_route_always_served(test_client):
     assert "welcome.js" in r.text
     rail = test_client.get("/pages/welcome")
     assert rail.status_code == 200
-    assert "<h2>Your address</h2>" in rail.text
+    assert "<h2>Reach your dashboard</h2>" in rail.text
 
 
 # ── Copy: interface, not engineering ──────────────────────────────────
@@ -386,7 +386,7 @@ def test_design_variants_present():
     assert "step === 1" in TEMPLATE   # fresh
     assert "step === 2" in TEMPLATE   # organization
     assert "step === 3" in TEMPLATE   # ready
-    assert "Start your assistant" in TEMPLATE
+    assert "Get started" in TEMPLATE
 
 
 def test_collaborative_org_excludes_followed_mirror(monkeypatch):

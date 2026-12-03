@@ -1,10 +1,10 @@
 /* "Get started" onboarding — personal identity + passkey enrollment.
  *
- * Step 1 of the four on the Welcome page ("You", bead auto-ft7nt): name and
- * password. The passkey comes once the address is chosen, on the final
- * address, because a passkey belongs to one address (operator, 2026-12-03):
- * the Welcome page opens this overlay's passkey part for that. Organization
- * and assistant follow on the Welcome page, once each. This surface CREATES the personal
+ * Two parts of the Welcome page's five steps (bead auto-ft7nt; operator,
+ * 2026-12-03): step 1 "You" (name and password), and step 3 "Secure your
+ * account" (the recovery code and a passkey, together), which the Welcome
+ * page opens once the address is chosen and the browser is on it, because a
+ * passkey belongs to one address. This surface CREATES the personal
  * root (distinct from the org key C1 mints) and enrolls a WebAuthn
  * passkey for this device; it is enrollment only — the sign-in gate
  * that enforces it is a later bead.
@@ -20,9 +20,9 @@
  *     options minted by the server — the RP ID follows the host the
  *     page is on, so localhost and the .ts.net name both enroll
  *     working, domain-bound passkeys. Access only, never signing.
- *   (The recovery password, the personal recovery code founding needs
- *     (auto-60mc9), joins after the passkey once its ceremony function
- *     lands; see _finish.)
+ *   Secure your account: the recovery code founding needs (auto-60mc9,
+ *     recovery-enrol.js), then a passkey for this address, with the
+ *     password asked once for both.
  *   Secrets (after the passkey, bead auto-9ynrc.2): for each organization the
  *     member belongs to whose registry asks members for secrets they have
  *     not provided, the secrets screen of onboarding-secrets.js — one
@@ -68,8 +68,8 @@
   // creating the identity IS establishing the root the passkey enrolls against.
   var _ceremonyRoot = null;
 
-  // The recovery code shown on the name step, held only until the identity
-  // that seals it is created (or the overlay closes), then zeroed.
+  // The recovery code shown on Secure your account, held only until it is
+  // enrolled (or the overlay closes), then zeroed.
   var _pendingRecovery = null;
 
   function _dropRecovery() {
@@ -156,20 +156,13 @@
     if (password !== confirm) throw new Error('the passwords do not match');
   }
 
-  // *recoveryCode* (optional): the personal recovery code, sealed into the
-  // armor in the same write (auto-60mc9), so founding an organization never
-  // refuses for want of one.
-  async function _createIdentity(name, password, confirm, recoveryCode) {
+  async function _createIdentity(name, password, confirm) {
     _checkStep1(name, password, confirm);
     var I = _idI();
     var pair = await I.generateEd25519();
     var armor, auditedPublic, localRosterEntry;
     try {
       armor = await I.armorSeed(pair.seed, pair.pubHex, password);
-      if (recoveryCode) {
-        var recovery = await _deps.load('./ceremony/recovery-enrol.js');
-        armor = await recovery.armorWithRecoveryCode(armor, { rootSeed: pair.seed, recoveryCode: recoveryCode });
-      }
       var vault = await _deps.load('./ceremony/vault-unlock.js');
       auditedPublic = (await vault.deriveAuditedRecipient(pair.seed)).publicKeyHex;
       var fleet = await _deps.load('./ceremony/fleet-enrollment.js');
@@ -287,6 +280,19 @@
   // and inside _createIdentity's frames.
   var O = null;
 
+  // Whether the identity's armor already carries a recovery code, the slot
+  // founding checks (auto-60mc9). Unreadable reads as "carries one", so a
+  // failed read never asks for a second code.
+  async function hasRecoveryCode() {
+    try {
+      var personal = await _fetchJson('/api/identity/personal');
+      if (typeof personal.armored_private_key !== 'string') return true;
+      var policy = await _deps.load('./ceremony/root-factor-policy.js');
+      var envelope = await policy.parseFactorPolicyArmor(personal.armored_private_key);
+      return !!envelope.recovery;
+    } catch (e) { return true; }
+  }
+
   async function open(opts) {
     opts = opts || {};
     O = {
@@ -304,6 +310,22 @@
         O.step = O.hasIdentity ? 2 : 1;
       }
     } catch (e) { /* fresh install: no status yet → step 1 */ }
+    if (O.step === 2) {
+      // The recovery code is asked for only when the identity has none.
+      try {
+        O.needsRecovery = !(await hasRecoveryCode());
+        if (O.needsRecovery) {
+          var recovery = await _deps.load('./ceremony/recovery-enrol.js');
+          var fresh = await recovery.newRecoveryCode();
+          if (!O) { fresh.code.fill(0); return; }
+          _dropRecovery();
+          _pendingRecovery = { code: fresh.code, printable: fresh.printable };
+        }
+      } catch (e) {
+        // No recovery module on this dashboard yet: the passkey alone.
+        O.needsRecovery = false;
+      }
+    }
     try {
       var orgs = await _fetchJson('/api/orgs');
       if (!O) return;
@@ -387,10 +409,29 @@
   // No passkey (unsupported browser, or the person chose not to): the
   // password already unlocks the dashboard, so onboarding carries on
   // instead of stopping (auto-4xz33).
-  function _skipPasskey() {
-    // The Welcome page remembers this for this address and moves on.
-    window.dispatchEvent(new Event('autonomy:passkey-skipped'));
-    _finish();
+  // Secure your account: enrol the recovery code (when one is shown), then
+  // the passkey (unless skipped), with the one password typed here.
+  async function _secureRun(overlay, withPasskey) {
+    if (_pendingRecovery) {
+      var el = overlay.querySelector('#onboarding-addkey-password');
+      var password = el && el.value;
+      if (!password) throw new Error('enter your password');
+      var recovery = await _deps.load('./ceremony/recovery-enrol.js');
+      await recovery.enrolRecoveryCode({ password: password, recoveryCode: _pendingRecovery.code });
+      _dropRecovery();
+      if (O) O.needsRecovery = false;
+    }
+    if (withPasskey) {
+      await _enrollPasskey();
+    } else {
+      // The Welcome page remembers this for this address and moves on.
+      window.dispatchEvent(new Event('autonomy:passkey-skipped'));
+    }
+  }
+
+  function _secure(overlay, withPasskey) {
+    _busySet(true);
+    _secureRun(overlay, withPasskey).then(_finish).catch(_fail);
   }
 
   function _notNow() {
@@ -429,12 +470,12 @@
     });
   }
 
-  // The Welcome page's count: the name and password are step 1 of four, and
-  // the passkey belongs to step 2, the address (auto-ft7nt).
+  // The Welcome page's count (five steps): the name and password are step 1,
+  // Secure your account is step 3 (auto-ft7nt).
   function _kickerHtml(step) {
     if (!window.__AUTONOMY_WELCOME_SHELL__ && step !== 1) return '';
-    var n = step === 2 ? 2 : 1;
-    return '<p class="text-xs text-gray-500 mb-2" data-testid="onboarding-count">Step ' + n + ' of 4</p>';
+    var n = step === 2 ? 3 : 1;
+    return '<p class="text-xs text-gray-500 mb-2" data-testid="onboarding-count">Step ' + n + ' of 5</p>';
   }
 
   function _headerHtml(step) {
@@ -447,12 +488,8 @@
       return _kickerHtml(1) +
         '<h1 class="text-2xl md:text-xl font-semibold">You’re set</h1>';
     }
-    var word = _passkeyWord();
-    var lead = word === 'a passkey' ? 'A passkey' : word.charAt(0).toUpperCase() + word.slice(1);
     return _kickerHtml(2) +
-      '<h1 class="text-2xl md:text-xl font-semibold">Add a passkey</h1>' +
-      '<p class="text-gray-400 text-sm mt-2 leading-relaxed">' + lead +
-      ' opens this dashboard at this address.</p>';
+      '<h1 class="text-2xl md:text-xl font-semibold">Secure your account</h1>';
   }
 
   var _INPUT_CLS = 'w-full bg-gray-800 md:bg-gray-900 border border-gray-700 rounded-lg ' +
@@ -460,25 +497,14 @@
   var _BOX_CLS = 'bg-gray-800 md:bg-gray-900 border border-gray-700 rounded-lg';
 
   function _step1Html(userName) {
-    return '<div data-testid="onboarding-step-you"><div id="onboarding-fields">' +
+    return '<div data-testid="onboarding-step-you">' +
       '<label class="block text-sm text-gray-400 mt-4 mb-1.5">Your name</label>' +
       '<input id="onboarding-name" data-testid="onboarding-name" value="' + _esc(userName) + '" autocomplete="name" class="' + _INPUT_CLS + '">' +
       '<label class="block text-sm text-gray-400 mt-4 mb-1.5">Password</label>' +
       '<input type="password" id="onboarding-password" data-testid="onboarding-password" autocomplete="new-password" class="' + _INPUT_CLS + '">' +
       '<label class="block text-sm text-gray-400 mt-4 mb-1.5">Password again</label>' +
       '<input type="password" id="onboarding-password2" data-testid="onboarding-password2" autocomplete="new-password" class="' + _INPUT_CLS + '">' +
-      '<p class="text-xs text-gray-500 mt-2">At least 8 characters. You’ll use it to approve important changes.</p></div>' +
-      '<div id="onboarding-recovery" data-testid="onboarding-recovery" class="hidden mt-5">' +
-      '<h2 class="text-base font-semibold">Your recovery code</h2>' +
-      '<p class="text-sm text-gray-400 mt-1 leading-relaxed">If you forget your password, this code gets you back in. ' +
-      'Save it in a password manager or on paper.</p>' +
-      '<div class="flex items-center gap-2 mt-3">' +
-      '<code id="onboarding-recovery-code" data-testid="onboarding-recovery-code" class="flex-1 ' + _BOX_CLS + ' px-3 py-3 font-mono text-base tracking-wide break-all select-all"></code>' +
-      '<button id="onboarding-recovery-copy" data-testid="onboarding-recovery-copy" class="border border-gray-600 text-gray-300 rounded-lg px-3 py-2 text-sm">Copy</button>' +
-      '</div>' +
-      '<label class="flex items-center gap-2 mt-4 text-sm text-gray-300">' +
-      '<input type="checkbox" id="onboarding-recovery-saved" data-testid="onboarding-recovery-saved"> I’ve saved my recovery code</label>' +
-      '</div>' +
+      '<p class="text-xs text-gray-500 mt-2">At least 8 characters. You’ll use it to approve important changes.</p>' +
       '<details class="mt-5">' +
       '<summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>' +
       '<div class="mt-2 ' + _BOX_CLS + ' p-3 text-xs text-gray-400 leading-relaxed">' +
@@ -501,35 +527,47 @@
       }).join('') + '</ul></details></div>';
   }
 
+  // Secure your account: the password once, the recovery code when there
+  // is none yet, then a passkey for this address (operator, 2026-12-03).
   function _step2Html() {
-    // Existing identity (adding a device): re-prompt the password so the root
-    // can sign this passkey's statement. A fresh onboarding already holds it.
-    var pw = _ceremonyRoot ? '' :
-      '<div class="mt-6 text-left">' +
-      '<label class="block text-sm text-gray-400 mb-1.5">Your password</label>' +
-      '<input type="password" id="onboarding-addkey-password" data-testid="onboarding-addkey-password" autocomplete="current-password" class="' + _INPUT_CLS + '">' +
-      '</div>';
     var canEnroll = !!(window.PublicKeyCredential && navigator.credentials);
-    var notice = '';
-    var noPasskey = canEnroll ? '' :
+    var word = _passkeyWord();
+    var lead = word === 'a passkey' ? 'A passkey' : word.charAt(0).toUpperCase() + word.slice(1);
+    var pw = _ceremonyRoot ? '' :
+      '<label class="block text-sm text-gray-400 mt-4 mb-1.5">Your password</label>' +
+      '<input type="password" id="onboarding-addkey-password" data-testid="onboarding-addkey-password" autocomplete="current-password" class="' + _INPUT_CLS + '">';
+    var recovery = !(O && O.needsRecovery) ? '' :
+      '<div data-testid="onboarding-recovery" class="mt-6">' +
+      '<h2 class="text-base font-semibold">Your recovery code</h2>' +
+      '<p class="text-sm text-gray-400 mt-1 leading-relaxed">If you forget your password, this code gets you back in. ' +
+      'Save it in a password manager or on paper.</p>' +
+      '<div class="flex items-center gap-2 mt-3">' +
+      '<code id="onboarding-recovery-code" data-testid="onboarding-recovery-code" class="flex-1 ' + _BOX_CLS + ' px-3 py-3 font-mono text-base tracking-wide break-all select-all">' +
+      _esc((_pendingRecovery && _pendingRecovery.printable) || '') + '</code>' +
+      '<button id="onboarding-recovery-copy" data-testid="onboarding-recovery-copy" class="border border-gray-600 text-gray-300 rounded-lg px-3 py-2 text-sm">Copy</button>' +
+      '</div>' +
+      '<label class="flex items-center gap-2 mt-4 text-sm text-gray-300">' +
+      '<input type="checkbox" id="onboarding-recovery-saved" data-testid="onboarding-recovery-saved"> I’ve saved my recovery code</label>' +
+      '</div>';
+    var passkey = canEnroll ?
+      '<div data-testid="onboarding-step-device" class="mt-6">' +
+      '<h2 class="text-base font-semibold">Passkey</h2>' +
+      '<p class="text-sm text-gray-400 mt-1 leading-relaxed">' + lead + ' opens this dashboard at this address. ' +
+      'You can add passkeys for your other devices later.</p></div>' :
       '<p class="text-sm text-gray-300 mt-6" data-testid="onboarding-no-passkey">This browser can’t make a ' +
       'passkey. Your password opens this dashboard, and you can add a passkey from another device later.</p>';
-    var skip = '<button id="onboarding-skip-passkey" data-testid="onboarding-skip-passkey" ' +
+    var skip = canEnroll ?
+      '<button id="onboarding-skip-passkey" data-testid="onboarding-skip-passkey" ' +
       'class="block mx-auto mt-5 text-sm text-indigo-300 hover:text-indigo-200 underline underline-offset-2">' +
-      'Use my password instead</button>';
-    return '<div class="text-center" data-testid="onboarding-step-device">' + notice + noPasskey +
-      '<svg class="w-20 h-20 mx-auto mt-8" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
-      '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/>' +
-      '<path d="M8 10v1"/><path d="M16 10v1"/><path d="M12 10v3a1 1 0 0 1-1 1"/><path d="M9 16.5a5 5 0 0 0 6 0"/></svg>' +
-      pw +
-      '<p class="text-sm text-gray-400 mt-6">You can add passkeys for your other devices later.</p>' +
-      '<details class="mt-4 text-left">' +
+      'Skip the passkey</button>' : '';
+    return '<div data-testid="onboarding-step-secure">' + pw + recovery + passkey +
+      '<details class="mt-5 text-left">' +
       '<summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>' +
       '<div class="mt-2 ' + _BOX_CLS + ' p-3 text-xs text-gray-400 leading-relaxed">' +
-      'This registers a WebAuthn passkey bound to this device and this dashboard. The server refuses ' +
-      'every request, API and UI, until a valid passkey assertion is presented. The passkey cannot ' +
-      'decrypt your signing key.</div>' +
-      '</details>' + (canEnroll ? skip : '') + '</div>';
+      'The recovery code is a second way to open your identity key, kept in the same encrypted record as ' +
+      'your password. The passkey is a WebAuthn credential bound to this device and this dashboard; it ' +
+      'opens the dashboard and cannot decrypt your signing key.</div>' +
+      '</details>' + skip + '</div>';
   }
 
   function _actionsHtml(step, hasIdentity) {
@@ -614,92 +652,47 @@
       var el = overlay.querySelector('#' + id);
       if (el) el.addEventListener('click', function () { if (O && !O.busy) fn(); });
     }
-    // While the recovery code shows, the way out goes back to the fields.
-    function backFromRecovery() {
-      var panel = overlay.querySelector('#onboarding-recovery');
-      if (!panel || panel.classList.contains('hidden')) return false;
-      _dropRecovery();
-      panel.classList.add('hidden');
-      overlay.querySelector('#onboarding-fields').classList.remove('hidden');
-      overlay.querySelector('#onboarding-primary').disabled = false;
-      return true;
-    }
-    on('onboarding-notnow', function () { if (!backFromRecovery()) _notNow(); });
-    on('onboarding-close', function () { if (!backFromRecovery()) close(); });
+    on('onboarding-notnow', _notNow);
+    on('onboarding-close', close);
     on('onboarding-recovery-copy', function () {
       if (_pendingRecovery && navigator.clipboard) {
         navigator.clipboard.writeText(_pendingRecovery.printable).catch(function () {});
       }
     });
     var saved = overlay.querySelector('#onboarding-recovery-saved');
-    if (saved) saved.addEventListener('change', function () {
-      overlay.querySelector('#onboarding-primary').disabled = !saved.checked;
-    });
+    var primary = overlay.querySelector('#onboarding-primary');
+    if (saved && primary) {
+      primary.disabled = true;
+      saved.addEventListener('change', function () { primary.disabled = !saved.checked; });
+    }
     on('onboarding-back', function () { _goto(O.step - 1); });
-    on('onboarding-skip-passkey', _skipPasskey);
+    on('onboarding-skip-passkey', function () {
+      // The recovery code still has to be saved first, when one is asked.
+      if (saved && !saved.checked) { _fail(new Error('save your recovery code first')); return; }
+      _secure(overlay, false);
+    });
     on('onboarding-primary', function () {
       if (O.step === 1) {
         var name = (overlay.querySelector('#onboarding-name').value || '').trim();
         var p1 = overlay.querySelector('#onboarding-password').value;
         var p2 = overlay.querySelector('#onboarding-password2').value;
-        var panel = overlay.querySelector('#onboarding-recovery');
-        if (panel && panel.classList.contains('hidden') && !_pendingRecovery) {
-          // First Continue: check the fields, then show the recovery code to
-          // save before the identity that seals it is created. The fields
-          // stay in the page, hidden: the password lives only there.
-          try { _checkStep1(name, p1, p2); } catch (e) { _fail(e); return; }
-          _busySet(true);
-          _deps.load('./ceremony/recovery-enrol.js')
-            .then(function (recovery) { return recovery.newRecoveryCode(); })
-            .then(function (fresh) {
-              if (!O) { fresh.code.fill(0); return; }
-              _pendingRecovery = { code: fresh.code, printable: fresh.printable };
-              _busySet(false);
-              overlay.querySelector('#onboarding-recovery-code').textContent = fresh.printable;
-              overlay.querySelector('#onboarding-fields').classList.add('hidden');
-              panel.classList.remove('hidden');
-              overlay.querySelector('#onboarding-recovery-saved').checked = false;
-              overlay.querySelector('#onboarding-primary').disabled = true;
-            })
-            .catch(function () {
-              // No recovery module on this dashboard yet: create the identity
-              // without a code rather than stopping; one can be added later.
-              _busySet(false);
-              createWith(null);
-            });
-          return;
-        }
-        createWith(_pendingRecovery && _pendingRecovery.code);
-        return;
-        function createWith(code) {
-          _busySet(true);
-          _createIdentity(name, p1, p2, code || undefined)
-            .finally(_dropRecovery)
-            .then(function (failures) {
-              if (!O) return;
-              O.hasIdentity = true;
-              O.userName = name;
-              O.setupFailures = failures || [];
-              _identityChanged();
-              // The passkey waits for the final address (Welcome, step 2).
-              // Unfinished local setup is said once, calmly, before moving on.
-              if (O.setupFailures.length) _goto('ready'); else _finish();
-            })
-            .catch(function (e) {
-              // The code was never sealed: back to the fields, and the next
-              // Continue shows a fresh one.
-              backFromRecovery();
-              _fail(e);
-            });
-        }
+        _busySet(true);
+        _createIdentity(name, p1, p2)
+          .then(function (failures) {
+            if (!O) return;
+            O.hasIdentity = true;
+            O.userName = name;
+            O.setupFailures = failures || [];
+            _identityChanged();
+            // Securing the account waits for the final address (Welcome,
+            // step 3). Unfinished local setup is said once before moving on.
+            if (O.setupFailures.length) _goto('ready'); else _finish();
+          })
+          .catch(_fail);
       } else if (O.step === 'ready') {
         _finish();
       } else {
-        if (!(window.PublicKeyCredential && navigator.credentials)) { _skipPasskey(); return; }
-        _busySet(true);
-        _enrollPasskey()
-          .then(_finish)
-          .catch(_fail);
+        _secure(overlay, !!(window.PublicKeyCredential && navigator.credentials));
       }
     });
   }
@@ -718,6 +711,7 @@
     maybeOpen: maybeOpen,
     openSecrets: openSecrets,
     canCreatePasskey: function () { return !!(window.PublicKeyCredential && navigator.credentials); },
+    hasRecoveryCode: hasRecoveryCode,
     // Internals exposed for the L2.B sweep; enforcement lives in the
     // real ceremony paths above.
     _internals: {

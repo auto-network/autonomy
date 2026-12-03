@@ -8,7 +8,7 @@ function noSignInMessage(found) {
   var home = found && found.home;
   return 'No Claude, Codex or Grok sign-in was found' +
     (home ? ' in ' + home : ' on this machine') +
-    '. Sign in to one of them on this computer, then press Start your assistant again.';
+    '. Sign in to one of them on this computer, then press Get started again.';
 }
 function noSignInDetails(found) {
   var home = found && found.home;
@@ -26,9 +26,11 @@ function welcomeApp() {
     ready: false,
     hasIdentity: false,
     userName: '',
-    // The passkey is added once, on the final address (operator,
-    // 2026-12-03): counted per address, skippable for the password alone.
+    // Secure your account (step 3) happens once, on the final address
+    // (operator, 2026-12-03): the recovery code, then a passkey counted per
+    // address and skippable for the password alone.
     passkeysForHost: 0,
+    hasRecovery: true,         // read from the identity ceremony; unknown blocks nothing
     passkeySkipped: false,
     handoffSeconds: 0,         // the redirect dialog's countdown
     handoffTimer: null,
@@ -77,15 +79,22 @@ function welcomeApp() {
     updatePrefSaving: false,
     updatePrefError: '',
 
-    // 1 You; 2 Your address, which ends with the passkey on the final
-    // address; 3 Your organization; 4 Your assistant (auto-ft7nt).
+    // The five steps (operator, 2026-12-03; auto-ft7nt): 1 You; 2 Reach
+    // your dashboard, which ends on the final address; 3 Secure your
+    // account there; 4 Create an organization; 5 Getting started.
     get step() {
       if (!this.hasIdentity) return 1;
       if (!(this.reach && this.reach.recorded)) return 2;
       if (this.reachAwayFromFinal()) return 2;
-      if (this.reachNeedsPasskeyHere()) return 2;
-      if (!this.hasOrg) return 3;
-      return 4;
+      if (this.needsSecure()) return 3;
+      if (!this.hasOrg) return 4;
+      return 5;
+    },
+    needsSecure() {
+      return !this.hasRecovery || this.reachNeedsPasskeyHere();
+    },
+    secureAccount() {
+      if (window.AutonomyOnboarding) window.AutonomyOnboarding.open({ step: 2 });
     },
     reachChosen() {
       return !!(this.reach && this.reach.recorded);
@@ -103,9 +112,6 @@ function welcomeApp() {
         !!(ob && ob.canCreatePasskey && ob.canCreatePasskey());
     },
     _skipKey() { return 'autonomy.welcome.passkeySkipped:' + location.host; },
-    addPasskey() {
-      if (window.AutonomyOnboarding) window.AutonomyOnboarding.open({ step: 2 });
-    },
     skipPasskey() {
       try { localStorage.setItem(this._skipKey(), '1'); } catch (e) {}
       this.passkeySkipped = true;
@@ -185,6 +191,8 @@ function welcomeApp() {
         this.hasIdentity = !!s.personal_identity;
         this.userName = (s.personal_identity || {}).display_name || '';
         this.passkeysForHost = s.passkeys_for_host || 0;
+        var ob = window.AutonomyOnboarding;
+        if (this.hasIdentity && ob && ob.hasRecoveryCode) this.hasRecovery = await ob.hasRecoveryCode();
       } catch (e) { /* fresh install: no status yet → step 1 */ }
       try {
         var o = await (await fetch('/api/orgs')).json();
@@ -394,7 +402,22 @@ function welcomeApp() {
     },
     // One count across the identity overlay and this page (auto-ft7nt).
     stepCount() {
-      return 'Step ' + this.step + ' of 4';
+      return 'Step ' + this.step + ' of 5';
+    },
+    // The address in pieces that break only after a dot, never mid-name.
+    reachOriginParts() {
+      var origin = this.reachSummary();
+      if (!origin) return [];
+      return origin.split(/(?<=\.)/);
+    },
+    // Setting up is visibly working, and says roughly how long it takes
+    // (operator, Mac run 3).
+    reachWorking() {
+      var st = this.reachStatus || this.reach || {};
+      return st.mode === 'autonomy' && !this.reachLive() && !this.reachHandoffUrl && st.certificate !== 'failed';
+    },
+    reachEta() {
+      return this.reachWorking() ? 'This usually takes about two minutes.' : '';
     },
     reachProgress() {
       var st = this.reachStatus || {};
@@ -420,11 +443,7 @@ function welcomeApp() {
     reachHandoffText() {
       var st = this.reachStatus || this.reach || {};
       if (!st.origin || this.reachLive()) return '';
-      return 'When it\u2019s ready, you\u2019ll open it here and add a passkey for it.';
-    },
-    reachTitle() {
-      var mode = (this.reach || {}).mode;
-      return { autonomy: 'Your address', tailscale: 'Your Tailnet address', local: 'This computer only' }[mode] || 'Your address';
+      return 'When it\u2019s ready, you\u2019ll go there to secure your account.';
     },
     // The address alone, on its own line; what is happening and what went
     // wrong each get their own line below it (Mac run 2026-12-03, U10).

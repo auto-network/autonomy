@@ -3,8 +3,8 @@
 Windows walkthrough, 2026-09-26: after the organization step the page ticked
 "First workspace: Open and waiting." before any session had been created, and
 when the sign-in scan then failed nothing was open at all. The workspace step
-(step 4 since the reach step, auto-1zjk8) stays current until goToWorkspace()
-has created the session and navigated.
+(step 5, Getting started, since the five steps of auto-ft7nt) stays current
+until goToWorkspace() has created the session and navigated.
 """
 
 from pathlib import Path
@@ -15,8 +15,10 @@ TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "pages" / "welcom
 
 def _ready_block() -> str:
     text = TEMPLATE.read_text()
-    start = text.index("step === 4")     # identity, reach, organization done; workspace current
-    end = text.index("</template>", start)
+    # You, Reach your dashboard, Secure your account and Create an
+    # organization done; Getting started current.
+    start = text.index("step === 5")
+    end = text.index("\n  </template>", start)
     return text[start:end]
 
 
@@ -27,5 +29,5 @@ def test_workspace_step_is_current_not_done():
     assert m and m.group(1) == "current"
 
 
-def test_only_identity_reach_and_org_are_ticked():
-    assert _ready_block().count('class="step done"') == 3
+def test_only_the_four_steps_before_it_are_ticked():
+    assert _ready_block().count('class="step done"') == 4

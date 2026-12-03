@@ -14942,7 +14942,7 @@ class TestOnboardingSurface:
     def test_step1_you(self):
         c = self._checks
         assert c["step1_heading"] == "You"
-        assert c["step1_count"] == "Step 1 of 4"
+        assert c["step1_count"] == "Step 1 of 5"
         assert c["step1_inputs"] is True
         assert c["step1_has_password_help"] is True   # password, not passphrase
         assert c["step1_progress"] is True
@@ -14956,10 +14956,10 @@ class TestOnboardingSurface:
 
     def test_step2_this_device(self):
         c = self._checks
-        assert c["step2_heading"] == "Add a passkey"
+        assert c["step2_heading"] == "Secure your account"
         assert c["step2_opens_dashboard"] is True
         assert c["step2_primary"] == "Create passkey"   # never "Face ID" on a Mac
-        assert c["step2_skip"] == "Use my password instead"
+        assert c["step2_skip"] == "Skip the passkey"
 
     def test_no_organization_step(self):
         c = self._checks

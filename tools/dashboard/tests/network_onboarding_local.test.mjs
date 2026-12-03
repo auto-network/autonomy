@@ -23,7 +23,7 @@ function reply(status, body) {
   return { ok: status < 400, status, json: async () => body };
 }
 
-function boot({ failed = [], submitThrows = null, passkeys = true, recovery = null } = {}) {
+function boot({ failed = [], submitThrows = null, passkeys = true, recovery = null, armorHasRecovery = true } = {}) {
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', url: 'http://localhost/welcome' });
   const w = dom.window;
   const calls = { posts: [], prepareOptions: [] };
@@ -40,6 +40,7 @@ function boot({ failed = [], submitThrows = null, passkeys = true, recovery = nu
     if (url === '/api/identity/status') return reply(200, { personal_identity: null });
     if (url === '/api/orgs') return reply(200, { orgs: [{ org: { slug: 'grokbot' },
       identity_resolved: { slug: 'grokbot', name: 'grokbot', initial: 'G', color: '#333' } }] });
+    if (url === '/api/identity/personal' && options.method !== 'POST') return reply(200, { armored_private_key: 'ARMOR' });
     if (url === '/api/identity/personal' && options.method === 'POST') {
       calls.posts.push(url);
       calls.bodies = (calls.bodies || []).concat([JSON.parse(options.body)]);
@@ -54,7 +55,10 @@ function boot({ failed = [], submitThrows = null, passkeys = true, recovery = nu
   deps.load = async (p) => ({
     './ceremony/vault-unlock.js': { deriveAuditedRecipient: async () => ({ publicKeyHex: 'cd'.repeat(32) }) },
     './ceremony/fleet-enrollment.js': { mintLocalFleetRosterEntry: async () => ({}) },
-    './ceremony/root-factor-policy.js': { openArmorWithPassword: async () => ({ seed: new Uint8Array(32), signingKey: {} }) },
+    './ceremony/root-factor-policy.js': {
+      openArmorWithPassword: async () => ({ seed: new Uint8Array(32), signingKey: {} }),
+      parseFactorPolicyArmor: async () => (armorHasRecovery ? { recovery: { recipient_public_key: 'ef' } } : {}),
+    },
     './onboarding-secrets.js': { loadOrgSecrets: async () => [] },
     './ceremony/recovery-enrol.js': recovery || undefined,
     './ceremony/signon-phases.js': {
@@ -114,18 +118,45 @@ test('a setup step that throws still advances: the identity is already stored', 
   assert.match(w.document.querySelector('[data-testid="onboarding-setup-detail"]').textContent, /network down/);
 });
 
-test('the passkey part, opened on the final address, can be skipped for the password alone', async () => {
-  const { w } = boot();
+// Secure your account (Welcome step 3, on the final address): the password
+// once, the recovery code when the identity has none, then a passkey.
+test('Secure your account shows the recovery code, requires saving it, and enrols it', async () => {
+  const code = new Uint8Array([1, 2, 3, 4]);
+  const enrolled = [];
+  const { w } = boot({ armorHasRecovery: false, recovery: {
+    newRecoveryCode: async () => ({ code, printable: 'TIDE-HARBOUR-41-LANTERN' }),
+    enrolRecoveryCode: async (opts) => { enrolled.push([opts.password, Array.from(opts.recoveryCode)]); return { generation: 1 }; },
+  } });
   let skipped = 0;
   w.addEventListener('autonomy:passkey-skipped', () => { skipped += 1; });
   await w.AutonomyOnboarding.open({ step: 2 });
-  const doc = w.document;
-  assert.match(doc.querySelector('[data-testid="onboarding-count"]').textContent, /Step 2 of 4/);
-  assert.equal(doc.querySelector('#onboarding-primary').textContent, 'Create passkey');
-  doc.querySelector('#onboarding-skip-passkey').click();
+  const q = s => w.document.querySelector(s);
+  assert.match(q('[data-testid="onboarding-count"]').textContent, /Step 3 of 5/);
+  assert.equal(q('#network-onboarding h1').textContent, 'Secure your account');
+  assert.equal(q('[data-testid="onboarding-recovery-code"]').textContent, 'TIDE-HARBOUR-41-LANTERN');
+  assert.equal(q('#onboarding-primary').textContent, 'Create passkey');
+  assert.equal(q('#onboarding-primary').disabled, true);          // not until it is saved
+  q('#onboarding-skip-passkey').click();
   await settle();
-  assert.equal(doc.querySelector('#network-onboarding'), null);
+  assert.equal(enrolled.length, 0);                                // skipping does not skip saving
+  q('#onboarding-addkey-password').value = 'correct-horse-battery';
+  const saved = q('#onboarding-recovery-saved');
+  saved.checked = true;
+  saved.dispatchEvent(new w.Event('change'));
+  assert.equal(q('#onboarding-primary').disabled, false);
+  q('#onboarding-skip-passkey').click();
+  for (let i = 0; i < 20 && q('#network-onboarding'); i++) await settle();
+  assert.deepEqual(enrolled, [['correct-horse-battery', [1, 2, 3, 4]]]);
+  assert.deepEqual(Array.from(code), [0, 0, 0, 0]);               // zeroed once enrolled
   assert.equal(skipped, 1);
+  assert.equal(q('#network-onboarding'), null);
+});
+
+test('an identity that already has a recovery code is asked only for the passkey', async () => {
+  const { w } = boot({ armorHasRecovery: true, recovery: { newRecoveryCode: async () => { throw new Error('not asked'); } } });
+  await w.AutonomyOnboarding.open({ step: 2 });
+  assert.equal(w.document.querySelector('[data-testid="onboarding-recovery"]'), null);
+  assert.equal(w.document.querySelector('#onboarding-primary').disabled, false);
 });
 
 test('a browser that cannot create passkeys says so and continues', async () => {
@@ -138,64 +169,19 @@ test('a browser that cannot create passkeys says so and continues', async () => 
   assert.equal(doc.querySelector('#network-onboarding'), null);
 });
 
-test('the overlay carries the Welcome page count and has no organization step', async () => {
+test('the name step carries the Welcome page count, asks no recovery code and has no organization step', async () => {
   const { w } = boot();
   await w.AutonomyOnboarding.open();
   const doc = w.document;
-  assert.match(doc.querySelector('[data-testid="onboarding-count"]').textContent, /Step 1 of 4/);
+  assert.match(doc.querySelector('[data-testid="onboarding-count"]').textContent, /Step 1 of 5/);
   assert.equal(doc.querySelector('[data-testid="onboarding-step-orgs"]'), null);
+  assert.equal(doc.querySelector('[data-testid="onboarding-recovery"]'), null);
   assert.doesNotMatch(doc.body.textContent, /of 3|Organizations|already on this machine/);
   assert.equal(doc.querySelector('#onboarding-primary').textContent, 'Continue');
   assert.equal(doc.querySelector('#onboarding-skip-passkey'), null);
   // Opened from the Welcome page, the way out of the name step is Back to it.
   assert.equal(doc.querySelector('#onboarding-close').textContent, 'Back');
-  // A caller asking for the retired organization step gets the passkey part.
+  // A caller asking for the retired organization step gets Secure your account.
   await w.AutonomyOnboarding.open({ step: 3 });
   assert.equal(doc.querySelector('#network-onboarding').getAttribute('data-step'), '2');
-});
-
-// The recovery code (auto-60mc9) is shown before the identity is created and
-// sealed into the armor in the same write, so founding never refuses.
-test('the recovery code is shown, must be saved, and is sealed into the stored armor', async () => {
-  const seen = { armored: null };
-  const code = new Uint8Array([1, 2, 3, 4]);
-  const { w, calls } = boot({ recovery: {
-    newRecoveryCode: async () => ({ code, printable: 'TIDE-HARBOUR-41-LANTERN' }),
-    armorWithRecoveryCode: async (armor, opts) => { seen.armored = [armor, Array.from(opts.recoveryCode)]; return 'ARMOR+RECOVERY'; },
-  } });
-  await w.AutonomyOnboarding.open();
-  const q = s => w.document.querySelector(s);
-  q('#onboarding-name').value = 'Grok';
-  q('#onboarding-password').value = 'correct-horse-battery';
-  q('#onboarding-password2').value = 'correct-horse-battery';
-  q('#onboarding-primary').click();
-  await settle();
-  assert.equal(q('[data-testid="onboarding-recovery-code"]').textContent, 'TIDE-HARBOUR-41-LANTERN');
-  assert.ok(q('#onboarding-fields').classList.contains('hidden'));
-  assert.equal(q('#onboarding-primary').disabled, true);   // not until it is saved
-  assert.equal(calls.posts.length, 0);                      // nothing created yet
-  const saved = q('#onboarding-recovery-saved');
-  saved.checked = true;
-  saved.dispatchEvent(new w.Event('change'));
-  q('#onboarding-primary').click();
-  for (let i = 0; i < 20 && q('#network-onboarding'); i++) await settle();
-  assert.deepEqual(seen.armored, ['ARMOR', [1, 2, 3, 4]]);
-  assert.equal(calls.bodies[0].armored_private_key, 'ARMOR+RECOVERY');
-  assert.deepEqual(Array.from(code), [0, 0, 0, 0]);         // zeroed once sealed
-});
-
-test('Back from the recovery code returns to the fields and drops the code', async () => {
-  const code = new Uint8Array([9, 9]);
-  const { w } = boot({ recovery: { newRecoveryCode: async () => ({ code, printable: 'X' }) } });
-  await w.AutonomyOnboarding.open();
-  const q = s => w.document.querySelector(s);
-  q('#onboarding-name').value = 'Grok';
-  q('#onboarding-password').value = 'correct-horse-battery';
-  q('#onboarding-password2').value = 'correct-horse-battery';
-  q('#onboarding-primary').click();
-  await settle();
-  q('#onboarding-close').click();
-  assert.ok(q('#network-onboarding'));
-  assert.ok(!q('#onboarding-fields').classList.contains('hidden'));
-  assert.deepEqual(Array.from(code), [0, 0]);
 });
