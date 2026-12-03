@@ -487,16 +487,33 @@ function welcomeApp() {
       var st = this.reachStatus || this.reach || {};
       return st.origin || '';
     },
+    // What setting up is doing right now, phase by phase, with the detail
+    // the operator asked for (Mac run 4): the tunnel first, then the
+    // certificate with its attempt and next try, then the route and gate.
     reachStateLine() {
       var st = this.reachStatus || this.reach || {};
       if (!st.origin) return '';
-      if (st.mode === 'tailscale') return st.origin_verified === false ? 'Not confirmed by this computer\u2019s certificate.' : '';
+      if (st.mode === 'tailscale') return st.origin_verified === false ? 'Not confirmed by this computer’s certificate.' : '';
       if (st.mode !== 'autonomy') return '';
       if (this.reachLive()) return 'Live.';
       if (st.certificate === 'failed') return '';
-      if (st.advertised && st.gate !== 'up') return 'Almost ready: starting the passkey check.';
-      if (st.certificate === 'ok') return 'Setting up: connecting the address.';
-      return 'Setting up: getting a security certificate.';
+      // A status without the tunnel field (an older dashboard) reads as up.
+      if (st.tunnel === 'connecting') return 'Connecting to the Autonomy Network';
+      if (st.certificate !== 'ok') return 'Obtaining Let’s Encrypt TLS certificate' + this.reachCertDetail(st);
+      if (!st.advertised) return 'Connecting your address';
+      if (st.gate !== 'up') return 'Starting the passkey check';
+      return 'Almost ready';
+    },
+    reachCertDetail(st) {
+      if (st.certificate_waiting_for === 'tunnel') return ' (waiting for the tunnel)';
+      var n = st.certificate_attempts || 0;
+      if (n < 2) return '';
+      var next = st.certificate_next_attempt_at;
+      if (next) {
+        var at = new Date(next * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        return ' (attempt ' + n + ', next try at ' + at + ')';
+      }
+      return ' (attempt ' + n + ')';
     },
     reachErrorLine() {
       var st = this.reachStatus || this.reach || {};

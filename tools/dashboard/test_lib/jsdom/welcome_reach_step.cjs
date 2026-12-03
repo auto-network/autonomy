@@ -79,7 +79,15 @@ async function main(){
   assert.equal(app.step,2);
   assert.equal(app.reachSummary(),'https://dashboard.alice-0123456789abcdef0123.serve.auto.network');
   assert.deepEqual(app.reachOriginParts(),['https://dashboard.','alice-0123456789abcdef0123.','serve.','auto.','network']);
-  assert.equal(app.reachStateLine(),'Setting up: getting a security certificate.');
+  assert.equal(app.reachStateLine(),'Obtaining Let\u2019s Encrypt TLS certificate');   // no tunnel field: reads as up
+  state.status={...state.status,tunnel:'connecting'};app.reachStatus=state.status;
+  assert.equal(app.reachStateLine(),'Connecting to the Autonomy Network');
+  state.status={...state.status,tunnel:'up',certificate_waiting_for:'tunnel'};app.reachStatus=state.status;
+  assert.equal(app.reachStateLine(),'Obtaining Let\u2019s Encrypt TLS certificate (waiting for the tunnel)');
+  state.status={...state.status,certificate_waiting_for:null,certificate_attempts:3,certificate_next_attempt_at:null};app.reachStatus=state.status;
+  assert.equal(app.reachStateLine(),'Obtaining Let\u2019s Encrypt TLS certificate (attempt 3)');
+  state.status={...state.status,certificate_next_attempt_at:Date.UTC(2026,11,3,18,41)/1000};app.reachStatus=state.status;
+  assert.match(app.reachStateLine(),/^Obtaining Let\u2019s Encrypt TLS certificate \(attempt 3, next try at .+\)$/);
   assert.equal(app.reachWorking(),true);
   assert.match(app.reachEta(),/about two minutes/);
   assert.equal(app.reachErrorLine(),'');
@@ -88,7 +96,7 @@ async function main(){
   //    state waits on the passkey helper, not on time) and Check again is offered
   state.status={...state.status,certificate:'ok',advertised:true,failed_stage:null};
   await app.pollReach();
-  assert.equal(app.reachStateLine(),'Almost ready: starting the passkey check.');
+  assert.equal(app.reachStateLine(),'Starting the passkey check');
   assert.equal(app.reachProgress().map(r=>r.tone).join(','),'ok,ok,ok,');
   assert.equal(app.reachTimer,null);
   assert.equal(app.reachPollingStopped,true);
@@ -96,7 +104,7 @@ async function main(){
   const retry={...state.status,certificate:'retrying',advertised:false};
   app.reachStatus=retry;
   assert.equal(app.reachErrorLine(),'');
-  assert.equal(app.reachStateLine(),'Setting up: getting a security certificate.');
+  assert.match(app.reachStateLine(),/^Obtaining Let\u2019s Encrypt TLS certificate/);
   app.reachStatus=state.status;
   // 5. Gate up, but the gateway still loading: nothing is offered yet
   //    (Windows run 10). Once live, the move is ANNOUNCED in a dialog with a
