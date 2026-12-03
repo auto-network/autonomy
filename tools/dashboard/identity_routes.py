@@ -155,6 +155,7 @@ def _rp_from_request(request: Request):
     return hostname, f"{scheme}://{host.lower()}", None
 
 
+
 #: The one label a personal identity is ever written under (post_personal
 #: defaults to it and refuses overwrite — one root per person).
 PERSONAL_CANONICAL_LABEL = "default"
@@ -1699,6 +1700,13 @@ async def post_register(request: Request) -> JSONResponse:
     # enforce) — make enforcement see it immediately.
     from tools.dashboard import unlock_routes
     unlock_routes.bust_enforce_cache()
+    # The passkey gate admits identity passkeys for its relying party: hand
+    # it the new one now, not at the next gateway plan.
+    try:
+        from tools.dashboard import passkey_gate
+        passkey_gate._rematerialize()
+    except Exception:
+        _LOG.warning("passkey gate not refreshed after enrollment", exc_info=True)
     return JSONResponse({"ok": True, "credential_id": credential_id,
                          "rp_id": pending["rp_id"], "label": label,
                          "transports": transports})

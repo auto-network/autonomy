@@ -424,6 +424,54 @@ def runtime_dir() -> Path:
     return RUNTIME_ROOT / HELPER_ID
 
 
+def identity_credentials(rp_id: str, exclude: set | frozenset = frozenset()) -> list[dict]:
+    """The personal identity's passkeys enrolled for the dashboard's own host
+    (*rp_id* = that exact hostname), in the gate's credential shape: one
+    passkey opens the gate and the dashboard there (operator, 2026-12-03).
+
+    Exact host on purpose, never the shared ``<label>.serve.auto.network``
+    suffix: identity passkeys unlock the root through PRF, and WebAuthn lets
+    any page under a relying party's domain ask for an assertion with PRF, so
+    a suffix-wide identity passkey could be evaluated by a session-published
+    app at ``<app>.<label>.serve.auto.network`` (merge-coordinator review of
+    0c39a651d). Scoped to the exact host, the gate's ``_rp_for`` uses it only
+    at the dashboard's address; Personal services keep their own gate
+    passkeys. The public key is the one the
+    root-signed enrollment statement names, exactly as the dashboard's own
+    sign-in checks it: passkey rows sync across the fleet unsigned (R4), so a
+    row whose statement does not verify against the root is left out."""
+    try:
+        from tools.dashboard.identity_routes import _passkey_rows, _personal_member
+        from tools.network.idkit import enrollment
+
+        personal = _personal_member()
+        root_pub = personal.payload.get("root_pub") if personal is not None else None
+        if not root_pub:
+            return []
+        out = []
+        for row in _passkey_rows():
+            payload = row.payload or {}
+            if payload.get("rp_id") != rp_id or payload.get("credential_id") in exclude:
+                continue
+            try:
+                statement = enrollment.verify(payload.get("statement"), root_pub=root_pub)
+            except Exception:
+                continue
+            if statement.credential_id != payload.get("credential_id") or statement.rp_id != rp_id:
+                continue
+            out.append({
+                "credential_id": statement.credential_id,
+                "public_key": helper._b64url(bytes.fromhex(statement.credential_public_key)),
+                "sign_count": int(payload.get("sign_count") or 0),
+                "transports": payload.get("transports") or [],
+                "rp_id": rp_id,
+            })
+        return out
+    except Exception:
+        logger.warning("identity passkeys not projected to the gate", exc_info=True)
+        return []
+
+
 def projection(hostname: str, dashboard_upstream: str, gated_hosts: tuple[str, ...] = ()) -> dict:
     """What the helper reads: public credential data and the enrollment
     hash, never the token, never the vault. The relying party is the
@@ -448,7 +496,8 @@ def projection(hostname: str, dashboard_upstream: str, gated_hosts: tuple[str, .
             for row in payload.get("credentials") or []
             if row.get("rp_id") == rp_id
             or any(helper._rp_covers(row.get("rp_id") or "", host) for host in hosts)
-        ],
+        ] + identity_credentials(hostname, exclude={row.get("credential_id")
+                                                    for row in payload.get("credentials") or []}),
         "enrollment": (
             {"open": True, "token_sha256": enrollment["token_sha256"], "expires_at": enrollment["expires_at"]}
             if enrollment and enrollment.get("open") else None
