@@ -15089,25 +15089,18 @@ _CREATE_ORG_JS = r"""
             await sleep(40);
         }
         r.success_page = !!q('create-org-success');
-        r.success_heading = overlayText().indexOf('has been created') !== -1;
+        r.success_heading = overlayText().indexOf(' is ready') !== -1;
         r.posted_slug = (r.posted_body || {}).slug;
         r.posted_identity_name = ((r.posted_body || {}).identity || {}).name;
         r.posted_identity_color = ((r.posted_body || {}).identity || {}).color;
+        // No row that goes nowhere and no Settings (operator, Mac run 4):
+        // one Continue back to the Welcome page.
         r.next_steps = {
             settings: !!q('create-org-goto-settings'),
             workspace: !!q('create-org-create-workspace'),
             invite: !!q('create-org-invite'),
         };
-        r.invite_copy = ((q('create-org-invite') || {}).textContent || '')
-            .indexOf('Invite teammates') !== -1;
         r.finish_standalone = ((q('create-org-finish') || {}).textContent || '').trim();
-
-        // workspace row states its limitation instead of navigating away
-        q('create-org-create-workspace').click();
-        await sleep(40);
-        r.workspace_row_states_limitation = ((q('create-org-create-workspace')
-            || {}).textContent || '').indexOf('Workspace creation is coming soon') !== -1;
-        r.workspace_row_did_not_navigate = !!q('create-org-success');
         CO.close();
 
         // ── onboarding entry: Later returns to step 3 ─────────────
@@ -15228,15 +15221,9 @@ class TestCreateOrgScreen:
 
     def test_created_page_next_steps(self):
         c = self._checks
-        assert c["next_steps"] == {"settings": True, "workspace": True,
-                                   "invite": True}
-        assert c["invite_copy"] is True
-        assert c["finish_standalone"] == "Close"
-
-    def test_workspace_row_states_its_limitation(self):
-        c = self._checks
-        assert c["workspace_row_states_limitation"] is True
-        assert c["workspace_row_did_not_navigate"] is True
+        assert c["next_steps"] == {"settings": False, "workspace": False,
+                                   "invite": False}
+        assert c["finish_standalone"] == "OK"   # the deck's last slide; Next before it
 
     def test_technical_detail_is_truthful(self):
         # POST /api/orgs creates the DB + identity Setting only — no org
@@ -15261,7 +15248,7 @@ class TestCreateOrgScreen:
         # attack finding 1).
         c = self._checks
         assert c["onboarding_create_succeeded"] is True
-        assert c["finish_onboarding_label"] == "Finish"
+        assert c["finish_onboarding_label"] == "OK"
         assert c["finish_closes_create_org"] is True
         assert c["finish_does_not_reopen_onboarding"] is True
 # ── Central Attention production surface (auto-fkhq0.6) ─────────────

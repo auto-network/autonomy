@@ -82,7 +82,7 @@ function welcomeApp() {
 
     // The five steps (operator, 2026-12-03; auto-ft7nt): 1 You; 2 Reach
     // your dashboard, which ends on the final address; 3 Secure your
-    // account there; 4 Create an organization; 5 Getting started.
+    // account there; 4 Create an organization; 5 Software updates, then Get started opens the assistant.
     get step() {
       if (!this.hasIdentity) return 1;
       if (!(this.reach && this.reach.recorded)) return 2;

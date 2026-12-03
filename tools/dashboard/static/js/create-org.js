@@ -57,18 +57,6 @@
     'stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4 text-indigo-400" aria-hidden="true">' +
     '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>';
 
-  var _ICON_GEAR =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="w-5 h-5 text-indigo-400">' +
-    '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
-
-  var _ICON_GRID =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="w-5 h-5 text-indigo-400">' +
-    '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M17.5 14v7M14 17.5h7"/></svg>';
-
-  var _ICON_INVITE =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="w-5 h-5 text-indigo-400">' +
-    '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>';
-
   function _bulletsHtml() {
     return '<ul class="mt-5 space-y-2.5 text-sm text-gray-300">' +
       '<li class="flex gap-2.5"><span class="text-indigo-400">&#9679;</span>' +
@@ -148,35 +136,34 @@
       (S.busy ? 'Creating&hellip;' : 'Create organization') + '</button></div>';
   }
 
-  function _actionRow(id, icon, label, detail) {
-    return '<button type="button" id="' + id + '" data-testid="' + id + '" ' +
-      'class="w-full flex items-center gap-3.5 bg-gray-950 border border-gray-800 hover:border-gray-600 rounded-xl p-4 text-left">' +
-      '<span class="w-9 h-9 rounded-lg bg-gray-800 flex items-center justify-center flex-shrink-0" aria-hidden="true">' + icon + '</span>' +
-      '<span><span class="block text-sm font-medium">' + label + '</span>' +
-      '<span class="block text-xs text-gray-500 mt-0.5">' + detail + '</span></span></button>';
-  }
-
-  // The registration outcome on the success screen (auto-2vseu). A founded
-  // organization that is not registered on auto.network cannot publish links
-  // or sync, so the screen says so and offers the one action that fixes it.
+  // What the new organization can do, in the person's terms (operator,
+  // Mac run 4: "Registered on auto.network: this organization can publish
+  // links and sync" did not say what it means). A founded organization that
+  // is not connected keeps working on this computer and offers the one
+  // action that lets people join from anywhere (auto-2vseu).
   function renderSetupStatus(setup) {
     if (!setup) return '';
     if (setup.ready) {
-      return '<p class="mt-4 text-sm text-emerald-300" data-testid="create-org-registered">' +
-        'Registered on auto.network: this organization can publish links and sync.</p>';
+      return '<p class="mt-3 text-sm text-gray-300" data-testid="create-org-registered">' +
+        'People you invite can join it from anywhere, and what you share stays in sync on every computer.</p>';
     }
     var steps = (setup.failed || []).map(function (f) {
       return _esc(f.step) + ' (' + _esc(f.error || 'failed') + ')';
     }).join('; ');
     var bound = setup.failed && setup.failed.length &&
       setup.failed.every(function (f) { return f.step !== 'registration'; });
-    return '<div class="mt-4 text-sm" data-testid="create-org-unregistered">' +
-      '<p class="text-amber-300">' +
-      (bound ? 'Registered on auto.network, but set-up is incomplete'
-             : 'Created here, but not yet registered on auto.network') +
-      (steps ? ': ' + steps : '') + '.</p>' +
+    var detail = steps ? '<details class="mt-2"><summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>' +
+      '<p class="mt-1 text-xs text-gray-500">' + steps + '</p></details>' : '';
+    if (bound) {
+      return '<div class="mt-3 text-sm" data-testid="create-org-unregistered">' +
+        '<p class="text-gray-300">It’s ready. A few setup steps will finish the next time you unlock.</p>' + detail +
+        '<button type="button" id="create-org-register" data-testid="create-org-register" ' +
+        'class="mt-2 px-4 py-2 rounded-lg text-sm bg-indigo-600 text-white">Try again now</button></div>';
+    }
+    return '<div class="mt-3 text-sm" data-testid="create-org-unregistered">' +
+      '<p class="text-gray-300">It works on this computer. Connect it so the people you invite can join from anywhere.</p>' + detail +
       '<button type="button" id="create-org-register" data-testid="create-org-register" ' +
-      'class="mt-2 px-4 py-2 rounded-lg text-sm bg-indigo-600 text-white">Register now</button></div>';
+      'class="mt-2 px-4 py-2 rounded-lg text-sm bg-indigo-600 text-white">Connect</button></div>';
   }
 
   // A founding that stopped part way (auto-awyxd). Before registration
@@ -193,27 +180,44 @@
       '. Done: ' + done + '. Create again to resume it; closing this abandons it.';
   }
 
+  // The organization exists. A short deck says what an organization can
+  // do, then OK returns straight to onboarding (operator, Mac run 4: "a
+  // really good opportunity for a slide-deck type of screen to properly
+  // describe what an organization is capable of"). No row that goes nowhere
+  // and no Settings.
+  var _ORG_SLIDES = [
+    ['Bring your people', 'Invite family, a team or a company. Everyone keeps their own space and shares what they choose.'],
+    ['Share what you make', 'Notes, slides, designs and folders, the same on every computer.'],
+    ['Assistants that work together', 'Your organization’s assistants share skills and hand work to each other.'],
+    ['Knowledge that stays', 'What your organization learns is kept, and anyone in it can find it again.'],
+  ];
+
   function _doneHtml() {
     var markInner = S.icon
       ? '<img src="' + _esc(S.icon) + '" class="w-full h-full object-cover" alt="">'
       : '<span>' + _esc(deriveOrgInitial(S.name)) + '</span>';
+    var slide = S.slide || 0;
+    var last = slide >= _ORG_SLIDES.length - 1;
+    var dots = _ORG_SLIDES.map(function (_, i) {
+      return '<span class="inline-block w-2 h-2 rounded-full ' + (i === slide ? 'bg-indigo-400' : 'bg-gray-600') + '"></span>';
+    }).join('');
+    var pane = _ORG_SLIDES[slide];
     return '<div data-testid="create-org-success">' +
       '<div class="flex items-center gap-4">' +
       '<span class="w-14 h-14 rounded-xl flex items-center justify-center font-bold text-xl flex-shrink-0 text-white overflow-hidden"' +
       (S.icon ? '' : ' style="background:' + S.color + '"') + ' aria-hidden="true">' + markInner + '</span>' +
-      '<h1 class="text-xl font-semibold">' + _esc(S.name) + ' has been created</h1></div>' +
-      renderSetupStatus(S.setup) +
-      '<div class="mt-7 space-y-3" data-testid="create-org-next-steps">' +
-      _actionRow('create-org-goto-settings', _ICON_GEAR, 'Go to Settings',
-        'Organization structure, sharing policies, administration') +
-      _actionRow('create-org-create-workspace', _ICON_GRID, 'Create a workspace',
-        'A place for sessions and agents to work') +
-      _actionRow('create-org-invite', _ICON_INVITE, 'Invite teammates',
-        'When you&rsquo;re ready &mdash; invites are links you can send') +
-      '</div><div class="mt-8 flex md:justify-end">' +
+      '<h1 class="text-xl font-semibold">' + _esc(S.name) + ' is ready</h1></div>' +
+      (slide === 0 ? renderSetupStatus(S.setup) : '') +
+      '<div class="mt-8" data-testid="create-org-slide" data-slide="' + slide + '">' +
+      '<h2 class="text-2xl font-semibold leading-tight">' + pane[0] + '</h2>' +
+      '<p class="mt-3 text-base text-gray-300 leading-relaxed">' + pane[1] + '</p></div>' +
+      '<div class="mt-8 flex items-center gap-4">' +
+      '<span class="flex gap-2 mr-auto" aria-hidden="true">' + dots + '</span>' +
+      (last ? '' : '<button type="button" id="create-org-next" data-testid="create-org-next" ' +
+        'class="px-5 py-2.5 rounded-lg text-sm font-semibold border border-gray-600 text-gray-200">Next</button>') +
       '<button type="button" id="create-org-finish" data-testid="create-org-finish" ' +
-      'class="w-full md:w-auto px-5 py-2.5 rounded-lg text-sm text-gray-400 hover:text-gray-200 border border-gray-700">' +
-      (S.entry === 'onboarding' ? 'Finish' : 'Close') + '</button></div></div>';
+      'class="' + (last ? '' : 'hidden ') + 'px-5 py-2.5 rounded-lg text-sm font-semibold bg-indigo-600 hover:bg-indigo-500 text-white">' +
+      'OK</button></div></div>';
   }
 
   // ── rendering ──────────────────────────────────────────────────────
@@ -407,16 +411,11 @@
     on('create-org-dismiss', _dismiss);
     on('create-org-submit', _submit);
     on('create-org-finish', _finish);
+    on('create-org-next', function () {
+      S.slide = (S.slide || 0) + 1;
+      _render();
+    });
     on('create-org-register', _retryRegistration);
-    on('create-org-goto-settings', function () { window.location.assign('/settings'); });
-    on('create-org-create-workspace', function () {
-      var row = overlay.querySelector('[data-testid=create-org-create-workspace] .text-gray-500');
-      if (row) row.textContent = 'Workspace creation is coming soon.';
-    });
-    on('create-org-invite', function () {
-      var row = overlay.querySelector('[data-testid=create-org-invite] .text-gray-500');
-      if (row) row.textContent = 'Invites are coming soon — this organization is ready for them.';
-    });
     overlay.addEventListener('click', function (event) {
       if (S && S.pickerOpen && !event.target.closest('#create-org-mark-picker')) {
         S.pickerOpen = false;

@@ -3,8 +3,8 @@
 Windows walkthrough, 2026-09-26: after the organization step the page ticked
 "First workspace: Open and waiting." before any session had been created, and
 when the sign-in scan then failed nothing was open at all. The workspace step
-(step 5, Getting started, since the five steps of auto-ft7nt) stays current
-until goToWorkspace() has created the session and navigated.
+(step 5, Software updates, whose Get started finishes onboarding; auto-ft7nt)
+stays current until goToWorkspace() has created the session and navigated.
 """
 
 from pathlib import Path
@@ -16,7 +16,7 @@ TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "pages" / "welcom
 def _ready_block() -> str:
     text = TEMPLATE.read_text()
     # You, Reach your dashboard, Secure your account and Create an
-    # organization done; Getting started current.
+    # organization done; Software updates current.
     start = text.index("step === 5")
     end = text.index("\n  </template>", start)
     return text[start:end]
@@ -25,7 +25,7 @@ def _ready_block() -> str:
 def test_workspace_step_is_current_not_done():
     block = _ready_block()
     assert "Open and waiting" not in block
-    m = re.search(r'<div class="step (\w+)" data-testid="welcome-step-workspace">', block)
+    m = re.search(r'<div class="step (\w+)"[^>]*data-testid="welcome-step-workspace">', block)
     assert m and m.group(1) == "current"
 
 
