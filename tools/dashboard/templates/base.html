@@ -1288,8 +1288,14 @@
       top: 0; left: 0; right: 0;
       height: max(6px, calc(env(safe-area-inset-top, 0px) - 5px));
       background-color: #1f2937;
-      z-index: 45;
-      pointer-events: none;
+      /* Above the session viewer's layer (#session-view-layer, z 90), which
+         covered a z-45 strip on every session page; below every sheet,
+         menu and voice surface (100+). It takes pointer events on purpose:
+         WebKit appears to find the top-edge element by hit testing, which
+         skips pointer-events:none, and the strip covers no control (the
+         app header's start 0.75rem below the inset, the viewer's at
+         --sat - 5px, where this ends). */
+      z-index: 95;
     }
     html.ios-standalone body.fullscreen-page #ios-top-edge,
     html.ios-standalone body.session-overlay-active #ios-top-edge {
