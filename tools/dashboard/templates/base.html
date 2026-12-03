@@ -33,7 +33,7 @@
   </script>
   <!-- PWA -->
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Autonomy">
   <link rel="manifest" href="/static/manifest.json?v=__STATIC_VERSION__">
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=__STATIC_VERSION__">
@@ -105,11 +105,19 @@
   <script src="/static/js/unlock-guard.js?v=__STATIC_VERSION__"></script>
   <script defer src="/static/vendor/alpine-3.15.12.min.js?v=__STATIC_VERSION__"></script>
   <script>
-    // iOS standalone detection — 100vh is unreliable in PWA mode (fluctuates 787/812/874).
-    // Use screen.height as a stable reference via --app-height.
+    // iOS standalone detection — 100vh is unreliable in PWA mode (fluctuates
+    // 787/812/874), so --app-height carries the measured height. It was
+    // screen.height while status-bar-style was black-translucent and the page
+    // ran under the status bar; with "default" the viewport is the screen
+    // minus the status bar, so it is measured.
     if (window.navigator.standalone === true) {
       document.documentElement.classList.add('ios-standalone');
-      document.documentElement.style.setProperty('--app-height', window.screen.height + 'px');
+      var setAppHeight = function () {
+        document.documentElement.style.setProperty('--app-height', window.innerHeight + 'px');
+      };
+      setAppHeight();
+      window.addEventListener('resize', setAppHeight);
+      window.addEventListener('orientationchange', setAppHeight);
     }
   </script>
   <style>
@@ -1267,40 +1275,17 @@
         padding-bottom: env(safe-area-inset-bottom);
       }
     }
-    /* iOS 27 Home Screen apps draw a system blur over the top of the page
-       (WebKit bug 301994) that reaches past the status bar and frosts the
-       top row of controls. The only known opt-out is a position:fixed
-       element with an opaque background, within 4px of the top, at least
-       80% of the width and at least 6px tall: WebKit then extends its color
-       into the status bar instead of blurring. Neither the app header nor
-       the session viewer's header is fixed, so neither qualified. This
-       strip does. theme-color and apple-mobile-web-app-status-bar-style
-       are ignored since iOS 26.
-       Height stops 5px short of the inset because the session viewer's
-       header starts its controls at --sat - 5px (.sv-header-inner); a
-       taller strip would clip their tops. Color follows the chrome that
-       owns the top edge: the app header (gray-800), or the session viewer
-       (gray-900) when it takes the whole screen. */
-    #ios-top-edge { display: none; }
-    html.ios-standalone #ios-top-edge {
-      display: block;
-      position: fixed;
-      top: 0; left: 0; right: 0;
-      height: max(6px, calc(env(safe-area-inset-top, 0px) - 5px));
-      background-color: #1f2937;
-      /* Above the session viewer's layer (#session-view-layer, z 90), which
-         covered a z-45 strip on every session page; below every sheet,
-         menu and voice surface (100+). It takes pointer events on purpose:
-         WebKit appears to find the top-edge element by hit testing, which
-         skips pointer-events:none, and the strip covers no control (the
-         app header's start 0.75rem below the inset, the viewer's at
-         --sat - 5px, where this ends). */
-      z-index: 95;
-    }
-    html.ios-standalone body.fullscreen-page #ios-top-edge,
-    html.ios-standalone body.session-overlay-active #ios-top-edge {
-      background-color: #111827;
-    }
+    /* iOS 26/27 Home Screen apps blur the status bar unless WebKit finds a
+       qualifying element at the top edge to extend into it: hit-tested at
+       the viewport's top centre 4px down, the first fixed or STICKY box
+       (stuck or not) at least 90% of the width, over 10px tall, with an
+       opaque background. With status-bar-style black-translucent the page
+       runs under the status bar, nothing counts as covered, and the blur
+       stays whatever the page does (github.com/rexdotsh/ios-pwa-top-blur,
+       WebKit bugs 301994, 317153) -- so the style is "default" and the two
+       top chromes are sticky. Their containers do not scroll, so sticky
+       moves nothing; it only makes them qualify. */
+    header[data-app-chrome] { position: sticky; top: 0; }
     /* Prevent horizontal scrolling on mobile */
     html, body { overflow-x: hidden; overscroll-behavior: none; }
     main#content { overflow-x: hidden; }
@@ -1572,7 +1557,10 @@
 
     /* Row 1 — Header (normal flow grid child) */
     .sv-header {
-      position: relative;
+      /* sticky, not relative: the iOS top-edge qualifier (see
+         header[data-app-chrome]); the grid does not scroll, so it stays put. */
+      position: sticky;
+      top: 0;
       background: rgba(17, 24, 39, 0.82);
       -webkit-backdrop-filter: blur(12px);
       backdrop-filter: blur(12px);
@@ -2286,7 +2274,6 @@
   </style>
 </head>
 <body class="bg-gray-900 text-gray-100 h-dvh flex">
-  <div id="ios-top-edge" aria-hidden="true"></div>
   <!-- Sidebar overlay (mobile) -->
   <div id="sidebar-overlay" class="hidden fixed inset-0 bg-black/50 z-30 md:hidden"
        onclick="closeSidebar()"></div>
