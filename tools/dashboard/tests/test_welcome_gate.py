@@ -293,13 +293,16 @@ def test_shell_carries_no_ceremony_code():
                    "publickeycredential", "/api/identity/personal",
                    "/api/identity/passkey", "deriveorgslug"):
         assert banned not in lowered, banned
-    # Four POSTs: one advances an already-persisted Fleet request, one runs
+    # Five POSTs: one advances an already-persisted Fleet request, one runs
     # the harness sign-in scan (graph://5f2f5a49-00d v12 FR7a), one starts
     # the first session through the ordinary session-create path (v11
     # §10.6), and one records the reach choice through the remote-access
-    # publish API (auto-1zjk8: a Settings write, no key or ceremony).
+    # publish API (auto-1zjk8: a Settings write, no key or ceremony), and
+    # one asks for the one-time sign-in link to the new address (the
+    # remote-access handoff, auto-ft7nt: minted server-side, no key here).
     # Identity, organization and signing ceremonies remain composed flows.
-    assert lowered.count("method: 'post'") == 4
+    assert lowered.count("method: 'post'") == 5
+    assert "/api/network/remote-access/handoff" in lowered
     assert "/api/network/remote-access/publish" in lowered
     assert "/api/plugins/getting_started/harnesses/import" in lowered
     assert "/api/session/create" in lowered

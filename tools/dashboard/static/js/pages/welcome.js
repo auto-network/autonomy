@@ -62,7 +62,8 @@ function welcomeApp() {
     reachLabelCheck: null,     // last label/check result
     reachLabelBound: '',       // the persona's permanent label, when it has one
     reachAddress: null,        // {app, default_slug, suffix, zone} for the live preview
-    reachHandoffUrl: '',       // the live address's passkey page, opened by a button
+    handoffBusy: false,        // asking for the one-time sign-in link
+    handoffError: '',
     reachOrigin: '',           // Tailscale: the Tailnet address the operator names
     reachBusy: false,
     reachError: '',
@@ -116,40 +117,71 @@ function welcomeApp() {
       try { localStorage.setItem(this._skipKey(), '1'); } catch (e) {}
       this.passkeySkipped = true;
     },
-    // Where the passkey is added: the gate's page on the relay address, or
-    // the Welcome page on the Tailnet address.
-    reachTarget() {
+    // The browser goes to the final address only when the person says so
+    // (Go now, or the announced countdown ends), never on its own (M7).
+    // The Autonomy path asks this dashboard for a one-time sign-in link at
+    // that moment, so the person arrives signed in on Secure your account;
+    // the Tailscale path opens the Welcome page on the Tailnet address.
+    reachLiveElsewhere() {
       var st = this.reachStatus || this.reach || {};
-      if (st.mode === 'autonomy') return this.reachHandoffUrl || '';
-      if (st.mode === 'tailscale' && st.origin) return st.origin.replace(/\/$/, '') + '/welcome';
-      return '';
+      if (!st.origin || (st.mode !== 'autonomy' && st.mode !== 'tailscale')) return false;
+      try {
+        if (new URL(st.origin).origin === location.origin) return false;
+      } catch (e) { return false; }
+      return st.mode === 'tailscale' || this.reachLive();
     },
-    // The redirect is announced in a dialog with a short countdown, and the
-    // person can go now or stay (operator, 2026-12-03; M7).
     startHandoffCountdown() {
       var self = this;
-      if (this.handoffTimer || !this.reachTarget()) return;
+      if (this.handoffTimer || !this.handoffReady()) return;
       this.handoffSeconds = 5;
       this.handoffTimer = setInterval(function () {
         self.handoffSeconds -= 1;
         if (self.handoffSeconds <= 0) self.goToFinal();
       }, 1000);
     },
-    goToFinal() {
+    stopHandoffCountdown() {
       if (this.handoffTimer) clearInterval(this.handoffTimer);
       this.handoffTimer = null;
-      var target = this.reachTarget();
-      if (target) location.assign(target);
+      this.handoffSeconds = 0;
+    },
+    async goToFinal() {
+      this.stopHandoffCountdown();
+      if (this.handoffBusy) return;
+      var st = this.reachStatus || this.reach || {};
+      this.handoffError = '';
+      if (st.mode === 'tailscale') {
+        location.assign(st.origin.replace(/\/$/, '') + '/welcome');
+        return;
+      }
+      this.handoffBusy = true;
+      try {
+        var response = await fetch('/api/network/remote-access/handoff', {
+          method: 'POST', cache: 'no-store', credentials: 'same-origin',
+        });
+        var body = await response.json().catch(function () { return {}; });
+        if (response.ok && body.ok && body.url) {
+          location.assign(body.url);
+          return;
+        }
+        if (response.status === 401) {
+          // This computer's sign-in ran out: sign in again, then come back.
+          location.assign('/unlock?next=' + encodeURIComponent('/welcome'));
+          return;
+        }
+        this.handoffError = this.reachErrorText(body.error, body.detail, response.status);
+      } catch (e) {
+        this.handoffError = 'This dashboard could not open your new address. Try again in a moment.';
+      } finally {
+        this.handoffBusy = false;
+      }
     },
     stayOnThisAddress() {
-      if (this.handoffTimer) clearInterval(this.handoffTimer);
-      this.handoffTimer = null;
+      this.stopHandoffCountdown();
+      this.handoffError = '';
       this.stayHere = true;
     },
     handoffReady() {
-      var st = this.reachStatus || this.reach || {};
-      if (!this.reachAwayFromFinal()) return false;
-      return st.mode === 'tailscale' || !!this.reachHandoffUrl;
+      return !this.stayHere && this.reachLiveElsewhere();
     },
 
     async init() {
@@ -314,6 +346,7 @@ function welcomeApp() {
         this.reachStatus = null;
         if (this.reachChoice === 'autonomy') this.startReachPolling();
         if (this.reachChoice === 'tailscale') this.startHandoffCountdown();
+        if (this.reachChoice === 'autonomy' && this.reachLive()) this.startHandoffCountdown();
         window.dispatchEvent(new Event('autonomy:remote-access-changed'));
       } catch (error) {
         this.reachError = (error && error.message) || String(error);
@@ -329,6 +362,7 @@ function welcomeApp() {
         dashboard_container_unavailable: 'This dashboard is not running as a node container, so it cannot be published yet.',
         persona_not_configured: 'Create your identity first.',
         invalid_app_label: 'That name is not a valid address part.',
+        not_published: 'Your new address isn\u2019t ready yet. Try again in a moment.',
       };
       if (code && code.indexOf('label_') === 0) return detail || 'That name cannot be used.';
       if (code === 'origin_not_this_node' && detail) return texts[code] + ' ' + detail + '.';
@@ -371,12 +405,10 @@ function welcomeApp() {
         var body = await response.json().catch(function () { return {}; });
         if (!response.ok || !body.status) return;
         this.reachStatus = body.status;
-        if (body.status.enrollment_url && this.reachLive()) {
-          // The gate is up. The passkey for the new address is added there,
-          // and the person goes there by pressing a button: this page never
-          // moves the browser on its own (Mac run 2026-12-03, M7).
+        if (this.reachLive()) {
+          // Live: the move to the new address is announced (the dialog and
+          // its countdown); the browser never moves on its own (M7).
           this.stopReachPolling(false);
-          this.reachHandoffUrl = body.status.enrollment_url;
           this.startHandoffCountdown();
           return;
         }
@@ -414,7 +446,7 @@ function welcomeApp() {
     // (operator, Mac run 3).
     reachWorking() {
       var st = this.reachStatus || this.reach || {};
-      return st.mode === 'autonomy' && !this.reachLive() && !this.reachHandoffUrl && st.certificate !== 'failed';
+      return st.mode === 'autonomy' && !this.reachLive() && st.certificate !== 'failed';
     },
     reachEta() {
       return this.reachWorking() ? 'This usually takes about two minutes.' : '';
@@ -456,7 +488,6 @@ function welcomeApp() {
       if (!st.origin) return '';
       if (st.mode === 'tailscale') return st.origin_verified === false ? 'Not confirmed by this computer\u2019s certificate.' : '';
       if (st.mode !== 'autonomy') return '';
-      if (this.reachHandoffUrl) return 'Ready.';
       if (this.reachLive()) return 'Live.';
       if (st.certificate === 'failed') return '';
       if (st.advertised && st.gate !== 'up') return 'Almost ready: starting the passkey check.';

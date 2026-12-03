@@ -11,7 +11,7 @@ const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
 async function main(){
   const calls=[];let navigated=null;
   const unrecorded=()=>({mode:null,origin:null,recorded:false,bound_label:null,tailnet_origin:'https://desktop.tail1234.ts.net:8080'});
-  const state={status:unrecorded(),labelChecks:{},publish:null};
+  const state={status:unrecorded(),labelChecks:{},publish:null,handoff:null};
   const sandbox={
     window:{addEventListener(){},dispatchEvent(){}},
     document:{addEventListener(){},visibilityState:'visible'},
@@ -28,6 +28,10 @@ async function main(){
       if(url.startsWith('/api/network/remote-access/label/check?label=')){
         const label=decodeURIComponent(url.split('=')[1]);
         return{ok:true,json:()=>json({ok:true,label:state.labelChecks[label]||{ok:true,label,code:'',against:'',reason:'',bound:false}})};
+      }
+      if(url==='/api/network/remote-access/handoff'){
+        if(state.handoff)return state.handoff();
+        return{ok:true,status:200,json:()=>json({ok:true,url:'https://dashboard.alice-0123456789abcdef0123.serve.auto.network/oauth2/handoff#t=one-time'})};
       }
       if(url==='/api/network/remote-access/publish'){
         const body=JSON.parse(options.body);
@@ -94,27 +98,40 @@ async function main(){
   assert.equal(app.reachErrorLine(),'');
   assert.equal(app.reachStateLine(),'Setting up: getting a security certificate.');
   app.reachStatus=state.status;
-  // 5. Gate up and an enrollment URL, but the gateway still loading: nothing
-  //    is offered yet (Windows run 10). Once healthy, the redirect is
-  //    ANNOUNCED in a dialog with a countdown; the browser moves only on Go
-  //    now or when the countdown ends, and Stay here cancels it.
-  state.status={...state.status,gate:'up',gateway_state:'loading',enrollment_url:'https://dashboard.alice-0123456789abcdef0123.serve.auto.network/oauth2/enroll?token=abc'};
+  // 5. Gate up, but the gateway still loading: nothing is offered yet
+  //    (Windows run 10). Once live, the move is ANNOUNCED in a dialog with a
+  //    countdown; only Go now (or the countdown's end) asks for the one-time
+  //    sign-in link and goes, and Stay here cancels it.
+  state.status={...state.status,gate:'up',gateway_state:'loading'};
   app.checkReachAgain();await settle();await settle();
   assert.equal(navigated,null);
   assert.equal(app.handoffReady(),false);
   state.status={...state.status,gateway_state:'healthy'};
   app.checkReachAgain();await settle();await settle();
   assert.equal(navigated,null);
-  assert.equal(app.reachHandoffUrl,state.status.enrollment_url);
   assert.equal(app.handoffReady(),true);
   assert.equal(app.handoffSeconds,5);
   assert.equal(app.reachTimer,null);
+  assert.equal(calls.filter(c=>c.url.endsWith('/handoff')).length,0);   // not minted on open
   app.stayOnThisAddress();
   assert.equal(app.handoffTimer,null);
   assert.equal(app.handoffReady(),false);
-  app.stayHere=false;
-  app.goToFinal();
-  assert.equal(navigated,state.status.enrollment_url);
+  assert.equal(app.reachLiveElsewhere(),true);                         // "Open your new dashboard" stays
+  // a refusal keeps the person here with the reason
+  state.handoff=async()=>({ok:false,status:409,json:async()=>({ok:false,error:'not_published'})});
+  await app.goToFinal();
+  assert.equal(navigated,null);
+  assert.match(app.handoffError,/isn.t ready yet/);
+  // an expired sign-in on this computer asks for it again, then comes back
+  state.handoff=async()=>({ok:false,status:401,json:async()=>({ok:false,error:'authentication_required'})});
+  await app.goToFinal();
+  assert.equal(navigated,'/unlock?next=%2Fwelcome');
+  navigated=null;
+  // each click mints a fresh link and goes
+  state.handoff=null;
+  await app.goToFinal();
+  assert.equal(navigated,'https://dashboard.alice-0123456789abcdef0123.serve.auto.network/oauth2/handoff#t=one-time');
+  assert.equal(calls.filter(c=>c.url.endsWith('/handoff')&&c.method==='POST').length,3);
   // 5b. destroy() clears every timer
   app.reachTimer=setInterval(()=>{},60000);app.handoffTimer=setInterval(()=>{},60000);app.destroy();
   assert.equal(app.reachTimer,null);
@@ -135,7 +152,8 @@ async function main(){
   assert.deepEqual(calls[calls.length-1].body,{mode:'tailscale',origin:'https://desktop.tail1234.ts.net:8080'});
   assert.equal(app2.step,2);
   assert.equal(app2.handoffReady(),true);
-  assert.equal(app2.reachTarget(),'https://desktop.tail1234.ts.net:8080/welcome');
+  navigated=null;await app2.goToFinal();
+  assert.equal(navigated,'https://desktop.tail1234.ts.net:8080/welcome');   // no sign-in link on this path
   app2.stayOnThisAddress();
   assert.equal(app2.reachSummary(),'https://desktop.tail1234.ts.net:8080');
   const app3=factory();app3.$root={dataset:{}};state.status=unrecorded();
