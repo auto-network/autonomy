@@ -544,3 +544,11 @@ def test_a_wrong_token_is_still_refused_and_never_falls_back_to_first_use(runtim
     assert client.get("/oauth2/enroll", params={"token": "wrong"}).status_code == 403
     assert client.post("/oauth2/enroll/options", json={"token": "wrong"}).status_code == 403
     assert client.post("/oauth2/enroll/verify", json={"token": "wrong", "credential": {}}).status_code == 403
+
+
+def test_the_helper_checks_its_own_port_not_the_dashboards(tmp_path):
+    """The node image's HEALTHCHECK pings the dashboard on 8080; the helper
+    never serves it, so without its own check it is always unhealthy."""
+    service = gate.render_helper_service(tmp_path, "rev1", image="autonomy-node:local", port=4181)
+    test = " ".join(service["healthcheck"]["test"])
+    assert "4181" in test and "8080" not in test

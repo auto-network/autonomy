@@ -609,6 +609,14 @@ def render_helper_service(runtime: Path, revision: str, *, image: str, port: int
         "working_dir": "/app",
         "environment": {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "HOME": "/tmp"},
         "tmpfs": ["/tmp"],
+        # Its own check: the node image's HEALTHCHECK pings the dashboard on
+        # 8080, which this container never serves, so the helper inherited a
+        # permanent "unhealthy" (macOS run, 2026-12-03; Linux the same).
+        "healthcheck": {
+            "test": ["CMD", "python3", "-c",
+                     f"import socket; socket.create_connection(('127.0.0.1', {port}), 2).close()"],
+            "interval": "30s", "timeout": "5s", "start_period": "10s", "retries": 3,
+        },
         "labels": {_LABEL: revision},
         "logging": {"driver": "json-file", "options": {"max-size": "1m", "max-file": "2"}},
         "volumes": volumes,
