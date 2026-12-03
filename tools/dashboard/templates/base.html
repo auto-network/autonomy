@@ -1267,6 +1267,34 @@
         padding-bottom: env(safe-area-inset-bottom);
       }
     }
+    /* iOS 27 Home Screen apps draw a system blur over the top of the page
+       (WebKit bug 301994) that reaches past the status bar and frosts the
+       top row of controls. The only known opt-out is a position:fixed
+       element with an opaque background, within 4px of the top, at least
+       80% of the width and at least 6px tall: WebKit then extends its color
+       into the status bar instead of blurring. Neither the app header nor
+       the session viewer's header is fixed, so neither qualified. This
+       strip does. theme-color and apple-mobile-web-app-status-bar-style
+       are ignored since iOS 26.
+       Height stops 5px short of the inset because the session viewer's
+       header starts its controls at --sat - 5px (.sv-header-inner); a
+       taller strip would clip their tops. Color follows the chrome that
+       owns the top edge: the app header (gray-800), or the session viewer
+       (gray-900) when it takes the whole screen. */
+    #ios-top-edge { display: none; }
+    html.ios-standalone #ios-top-edge {
+      display: block;
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      height: max(6px, calc(env(safe-area-inset-top, 0px) - 5px));
+      background-color: #1f2937;
+      z-index: 45;
+      pointer-events: none;
+    }
+    html.ios-standalone body.fullscreen-page #ios-top-edge,
+    html.ios-standalone body.session-overlay-active #ios-top-edge {
+      background-color: #111827;
+    }
     /* Prevent horizontal scrolling on mobile */
     html, body { overflow-x: hidden; overscroll-behavior: none; }
     main#content { overflow-x: hidden; }
@@ -2252,6 +2280,7 @@
   </style>
 </head>
 <body class="bg-gray-900 text-gray-100 h-dvh flex">
+  <div id="ios-top-edge" aria-hidden="true"></div>
   <!-- Sidebar overlay (mobile) -->
   <div id="sidebar-overlay" class="hidden fixed inset-0 bg-black/50 z-30 md:hidden"
        onclick="closeSidebar()"></div>
