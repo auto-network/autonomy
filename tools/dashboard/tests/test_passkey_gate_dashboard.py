@@ -185,6 +185,7 @@ def test_helper_credential_is_a_scoped_service_token_for_its_two_routes(gate_env
     assert mint["capabilities"] == [
         {"method": "POST", "path": "/api/network/remote-access/gate/registered"},
         {"method": "POST", "path": "/api/network/remote-access/gate/sign-count"},
+        {"method": "POST", "path": "/api/network/remote-access/gate/handoff"},
     ]
     assert mint["expires_at"] == 1_000_000 + passkey_gate.HELPER_TOKEN_TTL_S
     # Reused while it has more than a day left; re-minted when it does not.
@@ -227,6 +228,7 @@ def _app():
         routes=[
             Route("/api/network/remote-access/gate/registered", network_routes.post_remote_access_gate_registered, methods=["POST"]),
             Route("/api/network/remote-access/gate/sign-count", network_routes.post_remote_access_gate_sign_count, methods=["POST"]),
+            Route("/api/network/remote-access/gate/handoff", network_routes.post_remote_access_gate_handoff, methods=["POST"]),
         ],
         middleware=[Middleware(api_auth.ApiIdentityMiddleware, authenticate_bearer=lambda request: (None, None),
                                verify_cookie=lambda value: None, cookie_name="dash",
@@ -476,3 +478,49 @@ def test_the_first_use_request_planner_takes_only_the_gates_fields():
     with pytest.raises(ValueError):
         central._validate_decision(None, None, {"anything": 1}, True)
     assert central._validate_decision(None, None, {}, True) == {}
+
+
+
+def test_a_helper_token_minted_before_the_handoff_route_is_replaced(gate_env):
+    """A token's capabilities are fixed when minted: one from before the
+    handoff route existed would be refused there, so it is re-minted."""
+    import json as _json
+    from tools.graph import settings_ops as _so
+
+    token = passkey_gate.helper_secret(now=1_000_000)
+    row = _so.read_set_key(passkey_gate.MACHINE_VAULT_AUDITED_SET_ID, passkey_gate.HELPER_VAULT_KEY,
+                           org="machine", peers=[])
+    stored = _json.loads(row["payload"]["value"])
+    stored.pop("capabilities")  # as written before this change
+    _so.write_by_key(passkey_gate.MACHINE_VAULT_AUDITED_SET_ID, 1, passkey_gate.HELPER_VAULT_KEY,
+                     {"value": _json.dumps(stored)}, org="machine")
+    assert passkey_gate.helper_secret(now=1_000_000 + 60) != token
+
+
+def test_the_gate_redeems_a_handoff_once_for_its_own_host(gate_env, monkeypatch):
+    from tools.dashboard import session_handoff, unlock_routes
+
+    session_handoff.reset_for_tests()
+    monkeypatch.setattr(unlock_routes, "mint_session_token",
+                        lambda method, **kw: f"session-{method}-{kw.get('expires_at')}")
+    exp = int(time.time()) + 3600
+    minted = session_handoff.mint("https://dashboard.alex-0123.serve.auto.network",
+                                  method="password", session_expires_at=exp)
+    headers = {"Authorization": f"Bearer {passkey_gate.helper_secret()}"}
+    with TestClient(_app()) as client:
+        refused = client.post("/api/network/remote-access/gate/handoff",
+                              json={"token": minted["token"], "host": "dashboard.alex-0123.serve.auto.network"},
+                              headers={"Authorization": "Bearer wrong"})
+        assert refused.status_code == 403 and refused.json()["error"] == "helper_unauthorized"
+        ok = client.post("/api/network/remote-access/gate/handoff",
+                         json={"token": minted["token"], "host": "dashboard.alex-0123.serve.auto.network"},
+                         headers=headers)
+        assert ok.status_code == 200
+        cookie = ok.json()["cookie"]
+        # A continuation of the minting session: same method, same expiry.
+        assert cookie["name"] == unlock_routes.SESSION_COOKIE
+        assert cookie["value"] == f"session-password-{exp}"
+        again = client.post("/api/network/remote-access/gate/handoff",
+                            json={"token": minted["token"], "host": "dashboard.alex-0123.serve.auto.network"},
+                            headers=headers)
+        assert again.status_code == 403 and again.json()["error"] == "handoff_expired"

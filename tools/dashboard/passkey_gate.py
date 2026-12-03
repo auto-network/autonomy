@@ -67,7 +67,12 @@ HELPER_TOKEN_REMINT_S = 86400
 HELPER_CAPABILITIES = (
     {"method": "POST", "path": helper.REGISTERED_PATH},
     {"method": "POST", "path": helper.SIGN_COUNT_PATH},
+    {"method": "POST", "path": helper.HANDOFF_PATH},
 )
+#: Changes whenever the capability list does, so a token minted for an older
+#: list is replaced instead of reused (it would lack the new route).
+_CAPABILITIES_DIGEST = hashlib.sha256(
+    json.dumps(HELPER_CAPABILITIES, sort_keys=True).encode()).hexdigest()[:16]
 
 #: Every read-check-write of the record runs under this lock and re-reads
 #: inside it: two registrations racing on one token must enroll exactly one
@@ -396,6 +401,7 @@ def helper_secret(now: float | None = None) -> str:
     except Exception:
         current = None
     if (isinstance(current, dict) and current.get("value")
+            and current.get("capabilities") == _CAPABILITIES_DIGEST
             and float(current.get("expires_at") or 0) - now > HELPER_TOKEN_REMINT_S):
         return str(current["value"])
     token = secrets.token_urlsafe(32)
@@ -407,7 +413,8 @@ def helper_secret(now: float | None = None) -> str:
         source_approval_id="gateway-supervisor", expires_at=expires_at,
     )
     settings_ops.write_by_key(MACHINE_VAULT_AUDITED_SET_ID, 1, HELPER_VAULT_KEY,
-                              {"value": json.dumps({"value": token, "expires_at": expires_at})}, org="machine")
+                              {"value": json.dumps({"value": token, "expires_at": expires_at,
+                                                    "capabilities": _CAPABILITIES_DIGEST})}, org="machine")
     return token
 
 

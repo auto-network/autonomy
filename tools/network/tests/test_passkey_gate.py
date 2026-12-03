@@ -552,3 +552,35 @@ def test_the_helper_checks_its_own_port_not_the_dashboards(tmp_path):
     service = gate.render_helper_service(tmp_path, "rev1", image="autonomy-node:local", port=4181)
     test = " ".join(service["healthcheck"]["test"])
     assert "4181" in test and "8080" not in test
+
+
+# ── session handoff ─────────────────────────────────────────────────────
+
+def test_the_handoff_page_keeps_the_token_out_of_every_request(runtime, dashboard):
+    calls, post = dashboard
+    page = _client(runtime, post).get("/oauth2/handoff")
+    assert page.status_code == 200
+    assert page.headers["referrer-policy"] == "no-referrer"
+    assert "history.replaceState" in page.text and "/oauth2/handoff/redeem" in page.text
+
+
+def test_a_redeemed_handoff_sets_the_gate_and_dashboard_cookies(runtime):
+    seen = []
+
+    def post(record, secret, path, payload):
+        seen.append((path, payload))
+        return {"ok": True, "cookie": {"name": "dashboard_session", "value": "sess", "max_age": 3600}}
+
+    client = _client(runtime, post)
+    out = client.post("/oauth2/handoff/redeem", json={"token": "tok"})
+    assert out.status_code == 200 and out.json()["redirect"] == "/"
+    assert seen == [(gate.HANDOFF_PATH, {"token": "tok", "host": ORIGIN.split("//")[1]})]
+    cookies = out.headers.get_list("set-cookie")
+    assert any(c.startswith(gate.COOKIE_NAME + "=") for c in cookies)
+    assert any(c.startswith("dashboard_session=sess") and "Secure" in c and "HttpOnly" in c for c in cookies)
+
+
+def test_a_refused_handoff_sets_no_cookie(runtime):
+    client = _client(runtime, lambda *a: {"ok": False, "error": "handoff_expired"})
+    out = client.post("/oauth2/handoff/redeem", json={"token": "tok"})
+    assert out.status_code == 403 and "set-cookie" not in out.headers

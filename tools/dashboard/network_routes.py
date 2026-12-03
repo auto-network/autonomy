@@ -4887,6 +4887,61 @@ async def post_remote_access_gate_sign_count(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+#: Sign-in methods a handoff may continue (a human's own session; never a
+#: bearer or a service principal).
+_HANDOFF_METHODS = frozenset({"bootstrap", "password", "passkey"})
+
+
+async def post_remote_access_handoff(request: Request) -> JSONResponse:
+    """POST /api/network/remote-access/handoff — carry this signed-in session
+    to the published address (tools/dashboard/session_handoff.py): returns
+    the URL to open, ``<origin>/oauth2/handoff#t=<token>``, single use, ten
+    minutes. Minted at the moment of navigation; asking again mints anew."""
+    from tools.dashboard import remote_access, session_handoff, unlock_routes
+
+    session = unlock_routes.session_from_request(request)
+    if session is None or session.get("method") not in _HANDOFF_METHODS:
+        return JSONResponse({"ok": False, "error": "sign_in_required"}, status_code=401)
+    recorded = remote_access.current() or {}
+    origin = recorded.get("origin")
+    if recorded.get("mode") != "autonomy" or not isinstance(origin, str) or not origin:
+        return _service_publication_error("not_published", 409)
+    minted = session_handoff.mint(origin, method=session["method"],
+                                  session_expires_at=int(session["exp"]))
+    logger.info("session handoff minted for %s", origin)
+    return JSONResponse({"ok": True, "url": minted["url"], "expires_at": minted["expires_at"]},
+                        headers={"Cache-Control": "no-store"})
+
+
+async def post_remote_access_gate_handoff(request: Request) -> JSONResponse:
+    """POST /api/network/remote-access/gate/handoff — the gate helper redeems
+    a handoff for the host it stands in front of: the token is burned, and
+    the answer is the dashboard session cookie for the gate to set (same
+    method and expiry as the session that minted it)."""
+    refused = _gate_helper_refused(request)
+    if refused is not None:
+        return refused
+    from tools.dashboard import session_handoff, unlock_routes
+
+    try:
+        body = await request.json()
+        token, host = str(body["token"]), str(body["host"])
+    except Exception:
+        return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+    redeemed = session_handoff.redeem(token, host)
+    if redeemed is None:
+        logger.warning("session handoff refused for %s (used, expired, or another host)", host)
+        return JSONResponse({"ok": False, "error": "handoff_expired"}, status_code=403)
+    value = await asyncio.to_thread(
+        unlock_routes.mint_session_token, redeemed["method"],
+        expires_at=redeemed["session_expires_at"])
+    logger.info("session handoff redeemed for %s", host)
+    return JSONResponse({"ok": True, "cookie": {
+        "name": unlock_routes.SESSION_COOKIE, "value": value,
+        "max_age": max(0, redeemed["session_expires_at"] - int(time.time())),
+    }}, headers={"Cache-Control": "no-store"})
+
+
 @remote_api.remote("fleet")
 async def get_remote_access_status(request: Request) -> JSONResponse:
     """The staged progress onboarding polls every few seconds."""
@@ -4955,6 +5010,8 @@ ROUTES = [
     Route("/api/network/remote-access/enrollment/close", post_remote_access_enrollment_close, methods=["POST"]),
     Route("/api/network/remote-access/gate/registered", post_remote_access_gate_registered, methods=["POST"]),
     Route("/api/network/remote-access/gate/sign-count", post_remote_access_gate_sign_count, methods=["POST"]),
+    Route("/api/network/remote-access/gate/handoff", post_remote_access_gate_handoff, methods=["POST"]),
+    Route("/api/network/remote-access/handoff", post_remote_access_handoff, methods=["POST"]),
     Route("/api/network/remote-access/gate/passkeys/{credential_id}", delete_remote_access_gate_passkey, methods=["DELETE"]),
     Route("/api/network/service-reservations", get_service_reservations, methods=["GET"]),
     Route("/api/network/service-reservations", post_service_reservation, methods=["POST"]),

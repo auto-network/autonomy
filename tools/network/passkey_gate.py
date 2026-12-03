@@ -101,6 +101,9 @@ RP_NAME = "Autonomy"
 #: The dashboard route this helper reports and calls back on.
 REGISTERED_PATH = "/api/network/remote-access/gate/registered"
 SIGN_COUNT_PATH = "/api/network/remote-access/gate/sign-count"
+#: Redeems a session handoff (tools/dashboard/session_handoff.py): the
+#: dashboard burns the token and answers the session cookie to set.
+HANDOFF_PATH = "/api/network/remote-access/gate/handoff"
 
 #: Compose service the gateway supervisor renders for this helper: the node's
 #: own image and code, read-only, no ports, the gateway's network namespace.
@@ -513,6 +516,43 @@ class GateApp:
             state = "unknown"
         return JSONResponse({"state": state}, headers={"Cache-Control": "no-store"})
 
+    # -- session handoff (onboarding's redirect to the published address) --
+
+    async def handoff_page(self, request: Request) -> Response:
+        """The landing page of ``<origin>/oauth2/handoff#t=<token>``: the
+        token is in the fragment, which no server receives; the page reads
+        it, wipes it from the address bar and history, and redeems it once."""
+        return _html(_handoff_page())
+
+    async def handoff_redeem(self, request: Request) -> Response:
+        """Redeem a handoff: the dashboard burns the token (single use, ten
+        minutes, this host only) and answers the session cookie; the reply
+        sets it with this gate's own cookie, so the visitor arrives signed in
+        to both with no passkey page and no password."""
+        body = await _json_body(request)
+        token = body.get("token") if isinstance(body, dict) else None
+        record = self.runtime.record()
+        host = self._request_host(request)
+        if not isinstance(token, str) or not token or self._origin_for(record, request) is None:
+            return JSONResponse({"ok": False, "error": "handoff_invalid"}, status_code=400)
+        try:
+            reply = self._post_dashboard(record, self.runtime.helper_secret(), HANDOFF_PATH,
+                                         {"token": token, "host": host})
+        except Exception as exc:  # noqa: BLE001
+            _log(f"handoff callback to the dashboard failed: {exc}")
+            return JSONResponse({"ok": False, "error": "handoff_unavailable"}, status_code=502)
+        cookie = reply.get("cookie") if isinstance(reply, dict) and reply.get("ok") is True else None
+        if not isinstance(cookie, dict) or not cookie.get("name") or not cookie.get("value"):
+            _log(f"handoff refused for {host}")
+            return JSONResponse({"ok": False, "error": "handoff_expired"}, status_code=403)
+        _log(f"handoff redeemed for {host}")
+        response = JSONResponse({"ok": True, "redirect": "/"}, headers={"Cache-Control": "no-store"})
+        _set_cookie(response, self.runtime.cookie_key())
+        response.set_cookie(str(cookie["name"]), str(cookie["value"]),
+                            max_age=int(cookie.get("max_age") or 0) or None, path="/",
+                            secure=True, httponly=True, samesite="lax")
+        return response
+
     def routes(self) -> list[Route]:
         return [
             Route("/oauth2/auth", self.auth, methods=["GET", "HEAD"]),
@@ -523,6 +563,8 @@ class GateApp:
             Route("/oauth2/enroll/options", self.enroll_options, methods=["POST"]),
             Route("/oauth2/enroll/verify", self.enroll_verify, methods=["POST"]),
             Route("/oauth2/enroll/status", self.enroll_status, methods=["GET"]),
+            Route("/oauth2/handoff", self.handoff_page, methods=["GET"]),
+            Route("/oauth2/handoff/redeem", self.handoff_redeem, methods=["POST"]),
         ]
 
 
@@ -768,6 +810,26 @@ async function enroll(){{
   }}catch(e){{fail(e.message||String(e));}}
 }}
 document.getElementById('go').addEventListener('click',enroll);
+""")
+
+
+def _handoff_page() -> str:
+    return _page("Autonomy", (
+        "<h1>Opening your dashboard</h1><p id=\"wait\">Signing you in…</p>"), """
+(function(){
+  var m=/[#&]t=([A-Za-z0-9_-]+)/.exec(location.hash||'');
+  var token=m?m[1]:'';
+  // The token never stays in the address bar or the history.
+  try{history.replaceState(null,'',location.pathname);}catch(e){}
+  function expired(){
+    document.querySelector('h1').textContent='This link has expired';
+    document.getElementById('wait').textContent='Go back to your dashboard on the computer you set it up on and choose Open your new dashboard again.';
+  }
+  if(!token){expired();return;}
+  post('/oauth2/handoff/redeem',{token:token}).then(function(out){
+    location.replace(out.redirect||'/');
+  }).catch(expired);
+})();
 """)
 
 
