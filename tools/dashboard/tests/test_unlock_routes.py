@@ -1601,8 +1601,34 @@ def test_server_revoke_refuses_a_still_valid_cookie(env, root):
     assert env.get("/beads", follow_redirects=False).status_code == 302
 
 
-def test_session_cookie_is_always_secure(env, root):
+def test_session_cookie_is_secure_over_tls(env, root):
     created = _store_identity(env, root)
+    assert "secure" in created.headers["set-cookie"].lower()
+
+
+def _store_identity_at(client, root: KeyPair, origin: str):
+    from tools.vault.personal_object import derive_delegate_audited_recipient
+    r = client.post(f"{origin}/api/identity/personal",
+                    json={"display_name": "Alex",
+                          "delegate_audited_public_key": derive_delegate_audited_recipient(bytes.fromhex(root.private_hex))[1],
+                          "armored_private_key": _identity_armor(root, ())})
+    assert r.status_code == 200, r.text
+    return r
+
+
+def test_the_first_screen_on_http_localhost_keeps_its_session(env, root):
+    """Safari drops a Secure cookie on http://localhost (Chrome keeps it): the
+    macOS run's identity was created and every later onboarding call was 401.
+    On the plain listener at a loopback name the cookie is not Secure, and the
+    next gated request carries it. (httpx, like Safari, withholds a Secure
+    cookie from plain HTTP, so this test fails with the old rule.)"""
+    created = _store_identity_at(env, root, "http://localhost")
+    assert "secure" not in created.headers["set-cookie"].lower()
+    assert env.get("http://localhost/beads", follow_redirects=False).status_code == 200
+
+
+def test_plain_http_to_a_non_loopback_name_still_gets_a_secure_cookie(env, root):
+    created = _store_identity_at(env, root, "http://dashboard.example")
     assert "secure" in created.headers["set-cookie"].lower()
 
 

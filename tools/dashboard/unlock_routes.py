@@ -297,8 +297,32 @@ def attach_session_cookie(response: Response, request: Request, token: str,
         max_age=max_age, path="/", httponly=True, samesite="lax",
         # Authentication never rides cleartext.  This also avoids trusting a
         # caller-controlled X-Forwarded-Proto header or a proxy that omits it.
-        secure=True,
+        # The one exception is the first screen on http://localhost (the plain
+        # listener, published on the host's loopback only): Safari drops a
+        # Secure cookie there, where Chrome and Firefox keep it, so creating
+        # an identity in Safari left every later onboarding call anonymous
+        # (macOS run, 2026-12-03). Loopback never leaves the machine.
+        secure=not _plain_loopback(request),
     )
+
+
+#: Host names that are the machine itself; a browser treats them as a secure
+#: context over plain HTTP.
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]", "::1"})
+
+
+def _plain_loopback(request: Request) -> bool:
+    """True for a plain-HTTP request addressed to a loopback host name: the
+    first screen on ``http://localhost``. The scheme comes from the listener
+    (the ASGI scope), never from a forwarded header."""
+    if request.scope.get("scheme") != "http":
+        return False
+    host = (request.headers.get("host") or "").strip().lower()
+    if host.startswith("["):
+        name = host.split("]", 1)[0] + "]"
+    else:
+        name = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    return name in _LOOPBACK_HOSTS
 
 
 def session_from_request(request: Request) -> dict | None:
