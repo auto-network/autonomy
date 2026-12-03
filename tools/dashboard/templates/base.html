@@ -153,15 +153,16 @@
       gap: 0.875rem;
       /* Own the vertical scroll. Previously this was overflow:visible, so a tall
          designs list + usage/stats footer overflowed the flex item and only the
-         parent #sidebar could (fragilely) scroll it — no discoverable scrollbar,
-         so on desktop the usage-stats footer just read as cut off. Scrolling the
-         main region directly gives a real scrollbar and keeps the footer
-         reachable. overflow-x stays hidden: with only overflow-y set, x would
-         compute to auto and the vertical scrollbar's width nudges a full-width
-         child into a spurious horizontal scrollbar. */
+         parent #sidebar could (fragilely) scroll it. Scrolling the main region
+         directly keeps the footer reachable by wheel, trackpad and touch.
+         The scrollbar itself is hidden: on a short window a classic scrollbar
+         beside the nav links is ugly (operator, 2026-12-03). overflow-x stays
+         hidden: with only overflow-y set, x would compute to auto. */
       overflow-x: hidden;
       overflow-y: auto;
+      scrollbar-width: none;
     }
+    .sidebar-main::-webkit-scrollbar { display: none; }
     .sidebar-footer {
       margin-top: auto;
       padding-top: 0.75rem;
