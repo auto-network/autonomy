@@ -57,15 +57,9 @@
     'stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4 text-indigo-400" aria-hidden="true">' +
     '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>';
 
-  function _bulletsHtml() {
-    return '<ul class="mt-5 space-y-2.5 text-sm text-gray-300">' +
-      '<li class="flex gap-2.5"><span class="text-indigo-400">&#9679;</span>' +
-      '<span>Create shared workspaces with the development environment, tools, and skills your organization uses.</span></li>' +
-      '<li class="flex gap-2.5"><span class="text-indigo-400">&#9679;</span>' +
-      '<span>Build an organizational knowledge graph from your working history, project documentation, and best practices.</span></li>' +
-      '<li class="flex gap-2.5"><span class="text-indigo-400">&#9679;</span>' +
-      '<span>Starting alone is normal &mdash; invite people to join when you&rsquo;re ready.</span></li></ul>';
-  }
+  var _MARK = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" ' +
+    'stroke="currentColor" stroke-width="3.2" stroke-linejoin="miter"/><path d="M10.6 20 H21.4" ' +
+    'stroke="currentColor" stroke-width="2.6"/></svg>';
 
   function _swatchesHtml() {
     return ORG_PALETTE.map(function (c) {
@@ -105,35 +99,31 @@
       inner + _ICON_PENCIL + '</button>';
   }
 
+  // The merged design's look (bead auto-4cjye): ob-* classes from
+  // static/css/onboarding.css. What an organization can do is told after it
+  // exists (the deck in _doneHtml), so the form asks only for the name.
   function _formHtml() {
-    return '<h1 class="text-2xl md:text-xl font-semibold" data-testid="create-org-title">Create a new organization</h1>' +
-      '<p class="text-gray-400 text-sm mt-2 leading-relaxed">An organization is how you group, arrange, and share ' +
-      'your work. From an organization of one (your private notes, a hobby) to an organization of thousands.</p>' +
-      _bulletsHtml() +
-      '<label class="block mt-7 text-sm text-gray-300" for="create-org-name">Organization name</label>' +
-      '<div class="mt-2 flex items-center gap-3 relative" id="create-org-namerow">' +
+    return '<h1 class="ob-title" data-testid="create-org-title">Create an organization</h1>' +
+      '<p class="ob-lede">Share your work with family, a team or a company. Invite people when you’re ready.</p>' +
+      '<label class="ob-label" for="create-org-name">Organization name</label>' +
+      '<div class="ob-namerow" id="create-org-namerow">' +
       '<span id="create-org-markslot" class="contents">' + _markHtml() + '</span>' +
       '<input id="create-org-name" data-testid="create-org-name" type="text" autocomplete="off" ' +
-      'class="flex-1 bg-gray-950 border border-gray-700 rounded-lg px-3.5 py-2.5 text-base ' +
-      'focus:outline-none focus:border-indigo-500" value="' + _esc(S.name) + '">' +
+      'class="ob-field" value="' + _esc(S.name) + '">' +
       '<span id="create-org-pickerslot" class="contents">' + (S.pickerOpen ? _pickerHtml() : '') + '</span>' +
       '</div>' +
-      '<p id="create-org-error" data-testid="create-org-error" class="mt-3 text-sm text-rose-400' +
+      '<p id="create-org-error" data-testid="create-org-error" class="ob-error' +
       (S.error ? '' : ' hidden') + '">' + _esc(S.error || '') + '</p>' +
-      '<details class="mt-6 group/td"><summary data-testid="create-org-techdetail" ' +
-      'class="text-xs text-gray-500 cursor-pointer select-none hover:text-gray-400 list-none [&::-webkit-details-marker]:hidden">' +
-      '<span class="group-open/td:hidden">&#9656;</span><span class="hidden group-open/td:inline">&#9662;</span> Technical detail</summary>' +
-      '<p class="mt-2 text-xs text-gray-500 leading-relaxed">The organization starts as its own database on this ' +
+      '<details class="ob-tech"><summary data-testid="create-org-techdetail">Technical detail</summary>' +
+      '<div>The organization starts as its own database on this ' +
       'machine &mdash; creating it sends nothing anywhere. Its signing authority (used to publish and to invite ' +
-      'others) is set up separately, the first time you need it, and stays in your hands.</p></details>' +
-      '<div class="mt-8 flex flex-col-reverse md:flex-row md:justify-end gap-3">' +
-      '<button type="button" id="create-org-dismiss" data-testid="create-org-dismiss" ' +
-      'class="px-4 py-2.5 rounded-lg text-sm text-gray-400 hover:text-gray-200 border border-gray-700">' +
-      (S.entry === 'onboarding' ? 'Later' : 'Not now') + '</button>' +
-      '<button type="button" id="create-org-submit" data-testid="create-org-submit" ' +
-      'class="px-5 py-2.5 rounded-lg text-sm font-semibold bg-indigo-600 hover:bg-indigo-500 text-white ' +
-      'disabled:opacity-50 disabled:cursor-not-allowed"' + (S.busy || !deriveOrgSlug(S.name) ? ' disabled' : '') + '>' +
-      (S.busy ? 'Creating&hellip;' : 'Create organization') + '</button></div>';
+      'others) is set up separately, the first time you need it, and stays in your hands.</div></details>' +
+      '<div class="ob-actions">' +
+      '<button type="button" id="create-org-submit" data-testid="create-org-submit" class="ob-btn"' +
+      (S.busy || !deriveOrgSlug(S.name) ? ' disabled' : '') + '>' +
+      (S.busy ? 'Creating&hellip;' : 'Create organization') + '</button>' +
+      '<button type="button" id="create-org-dismiss" data-testid="create-org-dismiss" class="ob-link ob-secondary">' +
+      (S.entry === 'onboarding' ? 'Later' : 'Not now') + '</button></div>';
   }
 
   // What the new organization can do, in the person's terms (operator,
@@ -144,7 +134,7 @@
   function renderSetupStatus(setup) {
     if (!setup) return '';
     if (setup.ready) {
-      return '<p class="mt-3 text-sm text-gray-300" data-testid="create-org-registered">' +
+      return '<p class="ob-p" data-testid="create-org-registered">' +
         'People you invite can join it from anywhere, and what you share stays in sync on every computer.</p>';
     }
     var steps = (setup.failed || []).map(function (f) {
@@ -152,18 +142,18 @@
     }).join('; ');
     var bound = setup.failed && setup.failed.length &&
       setup.failed.every(function (f) { return f.step !== 'registration'; });
-    var detail = steps ? '<details class="mt-2"><summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>' +
-      '<p class="mt-1 text-xs text-gray-500">' + steps + '</p></details>' : '';
+    var detail = steps ? '<details class="ob-tech"><summary>Technical detail</summary>' +
+      '<div>' + steps + '</div></details>' : '';
     if (bound) {
-      return '<div class="mt-3 text-sm" data-testid="create-org-unregistered">' +
-        '<p class="text-gray-300">It’s ready. A few setup steps will finish the next time you unlock.</p>' + detail +
-        '<button type="button" id="create-org-register" data-testid="create-org-register" ' +
-        'class="mt-2 px-4 py-2 rounded-lg text-sm bg-indigo-600 text-white">Try again now</button></div>';
+      return '<div data-testid="create-org-unregistered">' +
+        '<p class="ob-p">It’s ready. A few setup steps will finish the next time you unlock.</p>' + detail +
+        '<p style="margin:12px 0 0"><button type="button" id="create-org-register" data-testid="create-org-register" ' +
+        'class="ob-btn ghost">Try again now</button></p></div>';
     }
-    return '<div class="mt-3 text-sm" data-testid="create-org-unregistered">' +
-      '<p class="text-gray-300">It works on this computer. Connect it so the people you invite can join from anywhere.</p>' + detail +
-      '<button type="button" id="create-org-register" data-testid="create-org-register" ' +
-      'class="mt-2 px-4 py-2 rounded-lg text-sm bg-indigo-600 text-white">Connect</button></div>';
+    return '<div data-testid="create-org-unregistered">' +
+      '<p class="ob-p">It works on this computer. Connect it so the people you invite can join from anywhere.</p>' + detail +
+      '<p style="margin:12px 0 0"><button type="button" id="create-org-register" data-testid="create-org-register" ' +
+      'class="ob-btn ghost">Connect</button></p></div>';
   }
 
   // A founding that stopped part way (auto-awyxd). Before registration
@@ -194,30 +184,26 @@
 
   function _doneHtml() {
     var markInner = S.icon
-      ? '<img src="' + _esc(S.icon) + '" class="w-full h-full object-cover" alt="">'
+      ? '<img src="' + _esc(S.icon) + '" alt="">'
       : '<span>' + _esc(deriveOrgInitial(S.name)) + '</span>';
     var slide = S.slide || 0;
     var last = slide >= _ORG_SLIDES.length - 1;
     var dots = _ORG_SLIDES.map(function (_, i) {
-      return '<span class="inline-block w-2 h-2 rounded-full ' + (i === slide ? 'bg-indigo-400' : 'bg-gray-600') + '"></span>';
+      return '<i class="' + (i === slide ? 'on' : '') + '"></i>';
     }).join('');
     var pane = _ORG_SLIDES[slide];
     return '<div data-testid="create-org-success">' +
-      '<div class="flex items-center gap-4">' +
-      '<span class="w-14 h-14 rounded-xl flex items-center justify-center font-bold text-xl flex-shrink-0 text-white overflow-hidden"' +
-      (S.icon ? '' : ' style="background:' + S.color + '"') + ' aria-hidden="true">' + markInner + '</span>' +
-      '<h1 class="text-xl font-semibold">' + _esc(S.name) + ' is ready</h1></div>' +
+      '<div class="ob-namerow">' +
+      '<span class="ob-orgmark"' + (S.icon ? '' : ' style="background:' + S.color + '"') + ' aria-hidden="true">' + markInner + '</span>' +
+      '<h1 class="ob-title" style="margin:0">' + _esc(S.name) + ' is ready</h1></div>' +
       (slide === 0 ? renderSetupStatus(S.setup) : '') +
-      '<div class="mt-8" data-testid="create-org-slide" data-slide="' + slide + '">' +
-      '<h2 class="text-2xl font-semibold leading-tight">' + pane[0] + '</h2>' +
-      '<p class="mt-3 text-base text-gray-300 leading-relaxed">' + pane[1] + '</p></div>' +
-      '<div class="mt-8 flex items-center gap-4">' +
-      '<span class="flex gap-2 mr-auto" aria-hidden="true">' + dots + '</span>' +
-      (last ? '' : '<button type="button" id="create-org-next" data-testid="create-org-next" ' +
-        'class="px-5 py-2.5 rounded-lg text-sm font-semibold border border-gray-600 text-gray-200">Next</button>') +
-      '<button type="button" id="create-org-finish" data-testid="create-org-finish" ' +
-      'class="' + (last ? '' : 'hidden ') + 'px-5 py-2.5 rounded-lg text-sm font-semibold bg-indigo-600 hover:bg-indigo-500 text-white">' +
-      'OK</button></div></div>';
+      '<div class="ob-slide" data-testid="create-org-slide" data-slide="' + slide + '">' +
+      '<h2 class="ob-slide-title">' + pane[0] + '</h2>' +
+      '<p class="ob-lede">' + pane[1] + '</p></div>' +
+      '<div class="ob-actions">' +
+      (last ? '' : '<button type="button" id="create-org-next" data-testid="create-org-next" class="ob-btn">Next</button>') +
+      '<button type="button" id="create-org-finish" data-testid="create-org-finish" class="' + (last ? '' : 'hidden ') + 'ob-btn">OK</button>' +
+      '<span class="ob-dots ob-secondary" aria-hidden="true">' + dots + '</span></div></div>';
   }
 
   // ── rendering ──────────────────────────────────────────────────────
@@ -233,13 +219,11 @@
     overlay.id = 'create-org';
     overlay.setAttribute('data-testid', 'create-org');
     overlay.setAttribute('data-phase', S.phase);
-    overlay.className = 'fixed inset-0 z-[70] bg-gray-900 text-gray-100 overflow-y-auto';
+    overlay.className = 'ob-theme';
     overlay.innerHTML =
-      '<div class="min-h-full flex flex-col items-center md:justify-center px-5 py-6 md:p-8">' +
-      '<div class="text-lg md:text-xl font-bold text-indigo-400 self-start md:self-center md:mb-6">Autonomy</div>' +
-      '<div class="w-full md:max-w-lg flex flex-col flex-1 md:flex-none ' +
-      'md:bg-gray-800 md:border md:border-gray-700 md:rounded-2xl md:shadow-2xl md:p-8 ' +
-      'pt-4 md:pt-8 pb-[calc(1.5rem+env(safe-area-inset-bottom))] md:pb-8">' +
+      '<div class="ob-screen">' +
+      '<div class="ob-top"><span class="ob-imprint">' + _MARK + ' Autonomy</span></div>' +
+      '<div class="ob-body">' +
       (S.phase === 'form' ? _formHtml() : _doneHtml()) +
       '</div></div>';
     document.body.appendChild(overlay);

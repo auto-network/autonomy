@@ -15015,11 +15015,9 @@ _CREATE_ORG_JS = r"""
         CO.open({entry: 'standalone', ceremony});
         r.title = ((q('create-org-title') || {}).textContent || '').trim();
         r.concept_line = overlayText().indexOf(
-            'group, arrange, and share your work') !== -1;
-        r.bullet_workspaces = overlayText().indexOf(
-            'shared workspaces with the development environment') !== -1;
-        r.bullet_knowledge = overlayText().indexOf(
-            'organizational knowledge graph') !== -1;
+            'Share your work with family, a team or a company') !== -1;
+        // What an organization can do is told after it exists (the deck).
+        r.no_bullets_before = overlayText().indexOf('development environment') === -1;
         r.mark_hidden_when_empty = !q('create-org-mark');
         r.submit_disabled_when_empty = q('create-org-submit').disabled;
         r.dismiss_standalone = ((q('create-org-dismiss') || {}).textContent || '').trim();
@@ -15180,10 +15178,9 @@ class TestCreateOrgScreen:
 
     def test_form_copy_and_structure(self):
         c = self._checks
-        assert c["title"] == "Create a new organization"
+        assert c["title"] == "Create an organization"
         assert c["concept_line"] is True
-        assert c["bullet_workspaces"] is True
-        assert c["bullet_knowledge"] is True
+        assert c["no_bullets_before"] is True
         assert c["techdetail_present"] is True
         assert c["no_crypto_jargon"] is True
 
