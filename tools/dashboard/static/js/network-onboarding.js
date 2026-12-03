@@ -1,7 +1,10 @@
 /* "Get started" onboarding — personal identity + passkey enrollment.
  *
- * The 3-step ceremony from the converged mockup (design d49be06b):
- * You → This device → Organizations. This surface CREATES the personal
+ * Step 1 of the four on the Welcome page ("You", bead auto-ft7nt): name and
+ * password. The passkey comes once the address is chosen, on the final
+ * address, because a passkey belongs to one address (operator, 2026-12-03):
+ * the Welcome page opens this overlay's passkey part for that. Organization
+ * and assistant follow on the Welcome page, once each. This surface CREATES the personal
  * root (distinct from the org key C1 mints) and enrolls a WebAuthn
  * passkey for this device; it is enrollment only — the sign-in gate
  * that enforces it is a later bead.
@@ -17,9 +20,10 @@
  *     options minted by the server — the RP ID follows the host the
  *     page is on, so localhost and the .ts.net name both enroll
  *     working, domain-bound passkeys. Access only, never signing.
- *   Step 3 (Organizations): what's already on this machine ("found
- *     here"), plus the entry into the C1 create-org ceremony.
- *   Secrets (after Finish, bead auto-9ynrc.2): for each organization the
+ *   (The recovery password, the personal recovery code founding needs
+ *     (auto-60mc9), joins after the passkey once its ceremony function
+ *     lands; see _finish.)
+ *   Secrets (after the passkey, bead auto-9ynrc.2): for each organization the
  *     member belongs to whose registry asks members for secrets they have
  *     not provided, the secrets screen of onboarding-secrets.js — one
  *     organization at a time, then the overlay closes.
@@ -116,6 +120,19 @@
 
   function _identityChanged() {
     window.dispatchEvent(new Event('autonomy:identity-changed'));
+  }
+
+  // The word this device uses for its passkey, so a Mac never reads
+  // "Face ID" (operator, Mac run 2026-12-03). Unknown devices get the
+  // neutral word.
+  function _passkeyWord() {
+    var ua = (navigator.userAgent || '');
+    var touch = (navigator.maxTouchPoints || 0) > 1;
+    if (/iPhone|iPad/.test(ua) || (/Macintosh/.test(ua) && touch)) return 'Face ID';
+    if (/Macintosh|Mac OS X/.test(ua)) return 'Touch ID';
+    if (/Windows/.test(ua)) return 'Windows Hello';
+    if (/Android/.test(ua)) return 'your fingerprint';
+    return 'a passkey';
   }
 
   // ── ceremony steps ─────────────────────────────────────────────────
@@ -253,7 +270,9 @@
   async function open(opts) {
     opts = opts || {};
     O = {
-      step: opts.step || 1, busy: false,
+      // Two parts: 1 name and password, 2 passkey. An older caller asking
+      // for the retired organization step gets the passkey part.
+      step: Math.min(opts.step || 1, 2), busy: false,
       hasIdentity: false, userName: '', orgs: [], setupFailures: [],
     };
     try {
@@ -305,7 +324,7 @@
   // One secrets screen per organization that still asks for something;
   // "Continue" on the last one closes onboarding. Nothing to ask → close.
   async function openSecrets(orgs) {
-    var mod = await import('./onboarding-secrets.js');
+    var mod = await _deps.load('./onboarding-secrets.js');
     var queue = await mod.loadOrgSecrets(orgs || (O && O.orgs) || []);
     if (!queue.length) { close(); return 0; }
     var index = 0;
@@ -332,12 +351,25 @@
     if (_secretsDone) _secretsDone();
   });
 
-  // No passkey (unsupported browser, or the person chose not to): the
-  // password already unlocks the dashboard, so onboarding carries on to the
-  // organization step instead of stopping (auto-4xz33).
-  function _skipPasskey() {
+  // The identity part of onboarding is done: any secrets an organization
+  // asks for, then the overlay closes and the Welcome page carries on with
+  // the address, the organization and the assistant (auto-ft7nt). The
+  // recovery password (the personal recovery code founding needs, auto-60mc9)
+  // goes here, before the secrets, once its ceremony function lands.
+  function _finish() {
     _ceremonyRoot = null;
-    _goto(3);
+    _identityChanged();
+    _busySet(true);
+    openSecrets(O.orgs).catch(_fail);
+  }
+
+  // No passkey (unsupported browser, or the person chose not to): the
+  // password already unlocks the dashboard, so onboarding carries on
+  // instead of stopping (auto-4xz33).
+  function _skipPasskey() {
+    // The Welcome page remembers this for this address and moves on.
+    window.dispatchEvent(new Event('autonomy:passkey-skipped'));
+    _finish();
   }
 
   function _notNow() {
@@ -376,35 +408,30 @@
     });
   }
 
-  var _INFO = '&#8505;&#65039;';
+  // The Welcome page's count: the name and password are step 1 of four, and
+  // the passkey belongs to step 2, the address (auto-ft7nt).
+  function _kickerHtml(step) {
+    if (!window.__AUTONOMY_WELCOME_SHELL__ && step !== 1) return '';
+    var n = step === 2 ? 2 : 1;
+    return '<p class="text-xs text-gray-500 mb-2" data-testid="onboarding-count">Step ' + n + ' of 4</p>';
+  }
 
   function _headerHtml(step) {
     if (step === 1) {
-      return '<h1 class="text-2xl md:text-xl font-semibold">Get started</h1>' +
-        '<p class="text-gray-400 text-sm mt-2 leading-relaxed">Set up who you are. Your identity is yours &mdash; ' +
-        'it lives on your devices and works across every organization you’re part of.</p>';
+      return _kickerHtml(1) +
+        '<h1 class="text-2xl md:text-xl font-semibold">You</h1>' +
+        '<p class="text-gray-400 text-sm mt-2 leading-relaxed">Your name, and a password only you know.</p>';
     }
-    if (step === 2) {
-      return '<h1 class="text-2xl md:text-xl font-semibold">Add this device</h1>' +
-        '<p class="text-gray-400 text-sm mt-2 leading-relaxed">Face&nbsp;ID will open your dashboard on this ' +
-        'device. It only unlocks access &mdash; it never signs anything for you.</p>';
+    if (step === 'ready') {
+      return _kickerHtml(1) +
+        '<h1 class="text-2xl md:text-xl font-semibold">You’re set</h1>';
     }
-    return '<h1 class="text-2xl md:text-xl font-semibold">Organizations</h1>' +
-      '<p class="text-gray-400 text-sm mt-2 leading-relaxed">An organization is how you group and arrange ' +
-      'your work &mdash; from an organization of one (your private notes, a hobby) to an organization of ' +
-      'thousands coordinating an entire company. Create one for yourself, or share it with others.</p>';
-  }
-
-  function _progressHtml(step) {
-    function seg(n, label) {
-      var bar = step >= n ? 'bg-indigo-500' : 'bg-gray-700';
-      var text = step === n ? 'text-indigo-300 font-semibold'
-        : step > n ? 'text-indigo-400' : 'text-gray-500';
-      return '<div class="flex-1"><div class="h-0.5 rounded mb-1.5 ' + bar + '"></div>' +
-        '<span class="' + text + '">' + label + '</span></div>';
-    }
-    return '<div class="flex gap-2 mt-5 mb-1 text-center text-xs">' +
-      seg(1, 'You') + seg(2, 'This device') + seg(3, 'Organizations') + '</div>';
+    var word = _passkeyWord();
+    var lead = word === 'a passkey' ? 'A passkey' : word.charAt(0).toUpperCase() + word.slice(1);
+    return _kickerHtml(2) +
+      '<h1 class="text-2xl md:text-xl font-semibold">Add a passkey</h1>' +
+      '<p class="text-gray-400 text-sm mt-2 leading-relaxed">' + lead +
+      ' opens this dashboard at this address.</p>';
   }
 
   var _INPUT_CLS = 'w-full bg-gray-800 md:bg-gray-900 border border-gray-700 rounded-lg ' +
@@ -414,23 +441,32 @@
   function _step1Html(userName) {
     return '<div data-testid="onboarding-step-you">' +
       '<label class="block text-sm text-gray-400 mt-4 mb-1.5">Your name</label>' +
-      '<input id="onboarding-name" data-testid="onboarding-name" value="' + _esc(userName) + '" class="' + _INPUT_CLS + '">' +
-      '<label class="block text-sm text-gray-400 mt-4 mb-1.5">Choose a password</label>' +
-      '<input type="password" id="onboarding-password" data-testid="onboarding-password" class="' + _INPUT_CLS + '">' +
-      '<label class="block text-sm text-gray-400 mt-4 mb-1.5">Confirm password</label>' +
-      '<input type="password" id="onboarding-password2" data-testid="onboarding-password2" class="' + _INPUT_CLS + '">' +
-      '<p class="text-xs text-gray-500 mt-2">Choose a password to encrypt and protect your identity, and ensure only you can access and approve changes to your account.</p>' +
-      '<div class="flex gap-2.5 ' + _BOX_CLS + ' p-3 mt-5 text-sm text-gray-400 leading-relaxed">' +
-      '<span>' + _INFO + '</span>' +
-      '<span>Anything already on this machine &mdash; beads, sessions, organizations &mdash; stays exactly as it is. ' +
-      'You’re adding an identity on top of it.</span></div>' +
-      '<details class="mt-4">' +
+      '<input id="onboarding-name" data-testid="onboarding-name" value="' + _esc(userName) + '" autocomplete="name" class="' + _INPUT_CLS + '">' +
+      '<label class="block text-sm text-gray-400 mt-4 mb-1.5">Password</label>' +
+      '<input type="password" id="onboarding-password" data-testid="onboarding-password" autocomplete="new-password" class="' + _INPUT_CLS + '">' +
+      '<label class="block text-sm text-gray-400 mt-4 mb-1.5">Password again</label>' +
+      '<input type="password" id="onboarding-password2" data-testid="onboarding-password2" autocomplete="new-password" class="' + _INPUT_CLS + '">' +
+      '<p class="text-xs text-gray-500 mt-2">At least 8 characters. You’ll use it to approve important changes.</p>' +
+      '<details class="mt-5">' +
       '<summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>' +
       '<div class="mt-2 ' + _BOX_CLS + ' p-3 text-xs text-gray-400 leading-relaxed">' +
       'A signing keypair is generated on this device and never leaves it. Your password encrypts the ' +
-      'private key at rest. The passkey you enroll next (Face&nbsp;ID) opens the dashboard &mdash; it does not ' +
-      'unlock this key: access and signing stay separate.</div>' +
+      'private key at rest. A passkey, added once your address is chosen, opens the dashboard; ' +
+      'it does not unlock this key, so access and signing stay separate.</div>' +
       '</details></div>';
+  }
+
+  // Shown only when some local setup did not finish: the identity exists,
+  // the rest runs again at the next unlock.
+  function _readyHtml() {
+    var failures = (O && O.setupFailures) || [];
+    return '<div data-testid="onboarding-setup-notice" class="text-sm text-gray-400 leading-relaxed mt-4">' +
+      'Your identity is ready. A few setup steps on this computer will finish the next time you unlock.' +
+      '<details class="mt-3"><summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>' +
+      '<ul class="mt-2 text-xs text-gray-400" data-testid="onboarding-setup-detail">' +
+      failures.map(function (f) {
+        return '<li>' + _esc((f.step || 'setup') + (f.org ? ' (' + f.org + ')' : '') + ': ' + (f.error || 'unknown')) + '</li>';
+      }).join('') + '</ul></details></div>';
   }
 
   function _step2Html() {
@@ -439,86 +475,55 @@
     var pw = _ceremonyRoot ? '' :
       '<div class="mt-6 text-left">' +
       '<label class="block text-sm text-gray-400 mb-1.5">Your password</label>' +
-      '<input type="password" id="onboarding-addkey-password" data-testid="onboarding-addkey-password" class="' + _INPUT_CLS + '">' +
-      '<p class="text-xs text-gray-500 mt-2">Confirms it is you and unlocks your key to add this device.</p>' +
+      '<input type="password" id="onboarding-addkey-password" data-testid="onboarding-addkey-password" autocomplete="current-password" class="' + _INPUT_CLS + '">' +
       '</div>';
     var canEnroll = !!(window.PublicKeyCredential && navigator.credentials);
-    var failures = (O && O.setupFailures) || [];
-    var notice = failures.length ?
-      '<div class="' + _BOX_CLS + ' p-3 mt-6 text-sm text-gray-400 leading-relaxed text-left" data-testid="onboarding-setup-notice">' +
-      'Your identity is ready. A few setup steps on this computer did not finish; they run again the next ' +
-      'time you unlock, and nothing here depends on them.' +
-      '<details class="mt-2"><summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>' +
-      '<ul class="mt-2 text-xs text-gray-400" data-testid="onboarding-setup-detail">' +
-      failures.map(function (f) {
-        return '<li>' + _esc((f.step || 'setup') + (f.org ? ' (' + f.org + ')' : '') + ': ' + (f.error || 'unknown')) + '</li>';
-      }).join('') + '</ul></details></div>' : '';
+    var notice = '';
     var noPasskey = canEnroll ? '' :
-      '<p class="text-sm text-gray-300 mt-6" data-testid="onboarding-no-passkey">This browser cannot create a ' +
-      'passkey. Your password unlocks this dashboard, and you can add a passkey from another device later.</p>';
+      '<p class="text-sm text-gray-300 mt-6" data-testid="onboarding-no-passkey">This browser can’t make a ' +
+      'passkey. Your password opens this dashboard, and you can add a passkey from another device later.</p>';
     var skip = '<button id="onboarding-skip-passkey" data-testid="onboarding-skip-passkey" ' +
-      'class="block mx-auto mt-4 text-xs text-gray-400 hover:text-gray-200 underline">' +
-      'Continue without a passkey &mdash; your password unlocks this dashboard</button>';
+      'class="block mx-auto mt-5 text-sm text-indigo-300 hover:text-indigo-200 underline underline-offset-2">' +
+      'Use my password instead</button>';
     return '<div class="text-center" data-testid="onboarding-step-device">' + notice + noPasskey +
       '<svg class="w-20 h-20 mx-auto mt-8" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
       '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/>' +
       '<path d="M8 10v1"/><path d="M16 10v1"/><path d="M12 10v3a1 1 0 0 1-1 1"/><path d="M9 16.5a5 5 0 0 0 6 0"/></svg>' +
-      '<p class="text-sm text-gray-400 mt-2">This device &middot; Face&nbsp;ID / Touch&nbsp;ID</p>' +
       pw +
-      '<div class="flex gap-2.5 ' + _BOX_CLS + ' p-3 mt-6 text-sm text-gray-400 leading-relaxed text-left">' +
-      '<span>' + _INFO + '</span>' +
-      '<span>You can enroll more passkeys later. Lose this device and your identity ' +
-      'is still yours &mdash; it’s your password that matters.</span></div>' +
+      '<p class="text-sm text-gray-400 mt-6">You can add passkeys for your other devices later.</p>' +
       '<details class="mt-4 text-left">' +
       '<summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>' +
       '<div class="mt-2 ' + _BOX_CLS + ' p-3 text-xs text-gray-400 leading-relaxed">' +
       'This registers a WebAuthn passkey bound to this device and this dashboard. The server refuses ' +
-      'every request &mdash; API and UI &mdash; until a valid passkey assertion is presented. The passkey cannot ' +
+      'every request, API and UI, until a valid passkey assertion is presented. The passkey cannot ' +
       'decrypt your signing key.</div>' +
       '</details>' + (canEnroll ? skip : '') + '</div>';
   }
 
-  function _step3Html(orgs) {
-    var rows = orgs.map(function (org) {
-      return '<div class="flex items-center gap-3 ' + _BOX_CLS.replace('rounded-lg', 'rounded-xl') + ' p-3.5 mt-3 first:mt-4" data-testid="onboarding-org-row">' +
-        '<div class="w-9 h-9 rounded-lg flex items-center justify-center font-bold text-sm flex-shrink-0" style="background:' + _esc(org.color) + '">' + _esc(org.initial) + '</div>' +
-        '<div class="text-sm leading-snug flex-1">' + _esc(org.name) +
-        '<span class="block text-xs text-gray-400 mt-0.5">Already on this machine &mdash; linked to your new identity automatically.</span></div>' +
-        '<span class="text-[11px] text-emerald-400 bg-emerald-400/10 border border-emerald-400/30 rounded-full px-2.5 py-1 whitespace-nowrap">found here</span>' +
-        '</div>';
-    }).join('');
-    return '<div data-testid="onboarding-step-orgs">' + rows +
-      '<button id="onboarding-create-org" data-testid="onboarding-create-org" class="w-full flex items-center gap-3 ' + _BOX_CLS.replace('rounded-lg', 'rounded-xl') + ' hover:border-indigo-500 p-3.5 mt-3 text-left">' +
-      '<div class="w-9 h-9 rounded-lg bg-gray-700 text-gray-400 flex items-center justify-center font-bold flex-shrink-0">+</div>' +
-      '<div class="text-sm leading-snug">Create a new organization' +
-      '<span class="block text-xs text-gray-400 mt-0.5">Set up a private workspace &mdash; share it with others when you’re ready.</span></div>' +
-      '</button>' +
-      '<button id="onboarding-skip-orgs" data-testid="onboarding-skip-orgs" class="block mx-auto mt-4 text-xs text-gray-500 hover:text-gray-300">' +
-      'Skip for now &mdash; add an org anytime</button></div>';
-  }
-
   function _actionsHtml(step, hasIdentity) {
-    var back;
-    if (step === 1 || (step === 2 && hasIdentity)) {
-      // Resuming with an identity already created: step 1 is behind us
-      // for good, so the secondary action is the mockup's "Not now"
-      // escape, not a Back into a completed step.
-      back = '<button id="onboarding-notnow" data-testid="onboarding-notnow" class="border border-gray-600 text-gray-300 rounded-lg px-4 py-3 md:py-2 text-sm font-semibold">Not now</button>';
+    // Opened from the Welcome page, the way out of the name step is Back to
+    // that page. Elsewhere (an older account with no passkey) it is Not now,
+    // which snoozes the reminder for a day.
+    var secondary;
+    if (step === 'ready') {
+      secondary = '';
+    } else if (window.__AUTONOMY_WELCOME_SHELL__) {
+      secondary = '<button id="onboarding-close" data-testid="onboarding-close" class="border border-gray-600 text-gray-300 rounded-lg px-4 py-3 md:py-2 text-sm font-semibold">Back</button>';
+    } else if (step === 1 || hasIdentity) {
+      secondary = '<button id="onboarding-notnow" data-testid="onboarding-notnow" class="border border-gray-600 text-gray-300 rounded-lg px-4 py-3 md:py-2 text-sm font-semibold">Not now</button>';
     } else {
-      back = '<button id="onboarding-back" data-testid="onboarding-back" class="border border-gray-600 text-gray-300 rounded-lg px-4 py-3 md:py-2 text-sm font-semibold">Back</button>';
+      secondary = '<button id="onboarding-back" data-testid="onboarding-back" class="border border-gray-600 text-gray-300 rounded-lg px-4 py-3 md:py-2 text-sm font-semibold">Back</button>';
     }
     var canEnroll = !!(window.PublicKeyCredential && navigator.credentials);
-    var primaryLabel = step === 1 ? 'Continue'
-      : step === 2 ? (canEnroll ? 'Enroll Face&nbsp;ID' : 'Continue') : 'Finish';
+    var primaryLabel = step === 2 && canEnroll ? 'Create passkey' : 'Continue';
     return '<div class="mt-auto md:mt-7 pt-6 md:pt-0">' +
       '<div class="flex items-center gap-2.5">' +
-      '<span class="text-xs text-gray-500 mr-auto hidden md:inline">Step ' + step + ' of 3</span>' +
-      back +
+      '<span class="mr-auto hidden md:inline"></span>' +
+      secondary +
       '<button id="onboarding-primary" data-testid="onboarding-primary" class="flex-1 md:flex-none bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg px-5 py-3 md:py-2 text-sm font-semibold">' + primaryLabel + '</button>' +
       '</div>' +
       '<div id="onboarding-error" data-testid="onboarding-error" class="hidden text-sm text-red-400 mt-3"></div>' +
-      '<div id="onboarding-busy" class="hidden text-xs text-gray-500 mt-3">working&hellip;</div>' +
-      '<p class="text-xs text-gray-500 text-center mt-3 md:hidden">Step ' + step + ' of 3</p>' +
+      '<div id="onboarding-busy" class="hidden text-xs text-gray-500 mt-3">Working&hellip;</div>' +
       '</div>';
   }
 
@@ -536,9 +541,8 @@
       '<div class="w-full md:max-w-lg flex flex-col flex-1 md:flex-none ' +
       'md:bg-gray-800 md:border md:border-gray-700 md:rounded-2xl md:shadow-2xl md:p-8 pt-4 md:pt-8">' +
       _headerHtml(O.step) +
-      _progressHtml(O.step) +
       (O.step === 1 ? _step1Html(O.userName)
-        : O.step === 2 ? _step2Html() : _step3Html(O.orgs)) +
+        : O.step === 'ready' ? _readyHtml() : _step2Html()) +
       _actionsHtml(O.step, O.hasIdentity) +
       '</div></div>';
     document.body.appendChild(overlay);
@@ -579,17 +583,9 @@
       if (el) el.addEventListener('click', function () { if (O && !O.busy) fn(); });
     }
     on('onboarding-notnow', _notNow);
+    on('onboarding-close', close);
     on('onboarding-back', function () { _goto(O.step - 1); });
     on('onboarding-skip-passkey', _skipPasskey);
-    on('onboarding-skip-orgs', close);
-    on('onboarding-create-org', function () {
-      // The dedicated create-org screen (auto-yn5yn) — NOT the C1 org-key
-      // ceremony this button used to trigger. 'Later' there returns here.
-      close();
-      if (window.AutonomyCreateOrg) {
-        window.AutonomyCreateOrg.open({ entry: 'onboarding' });
-      }
-    });
     on('onboarding-primary', function () {
       if (O.step === 1) {
         var name = (overlay.querySelector('#onboarding-name').value || '').trim();
@@ -603,19 +599,19 @@
             O.userName = name;
             O.setupFailures = failures || [];
             _identityChanged();
-            _goto(2);
+            // The passkey waits for the final address (Welcome, step 2).
+            // Unfinished local setup is said once, calmly, before moving on.
+            if (O.setupFailures.length) _goto('ready'); else _finish();
           })
           .catch(_fail);
-      } else if (O.step === 2) {
+      } else if (O.step === 'ready') {
+        _finish();
+      } else {
         if (!(window.PublicKeyCredential && navigator.credentials)) { _skipPasskey(); return; }
         _busySet(true);
         _enrollPasskey()
-          .then(function () { _identityChanged(); _goto(3); })
+          .then(_finish)
           .catch(_fail);
-      } else {
-        _identityChanged();
-        _busySet(true);
-        openSecrets(O.orgs).catch(_fail);
       }
     });
   }
@@ -633,6 +629,7 @@
     close: close,
     maybeOpen: maybeOpen,
     openSecrets: openSecrets,
+    canCreatePasskey: function () { return !!(window.PublicKeyCredential && navigator.credentials); },
     // Internals exposed for the L2.B sweep; enforcement lives in the
     // real ceremony paths above.
     _internals: {

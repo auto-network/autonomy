@@ -14858,12 +14858,13 @@ _ONBOARDING_JS = r"""
         r.step1_heading = (document.querySelector(
             '#network-onboarding h1') || {}).textContent || '';
         r.step1_has_password_help = overlayText().indexOf(
-            'Choose a password to encrypt and protect your identity') !== -1;
+            'You\u2019ll use it to approve important changes') !== -1;
+        r.step1_count = text('onboarding-count');
         r.step1_inputs = !!(q('onboarding-name') && q('onboarding-password')
                             && q('onboarding-password2'));
-        r.step1_progress = overlayText().indexOf('You') !== -1 &&
-            overlayText().indexOf('This device') !== -1 &&
-            overlayText().indexOf('Organizations') !== -1;
+        // Name and password only: the passkey waits for the final address.
+        r.step1_progress = overlayText().indexOf('Organizations') === -1 &&
+            !q('onboarding-skip-passkey');
         r.step1_notnow = text('onboarding-notnow');
         r.step1_primary = text('onboarding-primary');
 
@@ -14893,28 +14894,17 @@ _ONBOARDING_JS = r"""
         await OB.open({step: 2});
         r.step2_heading = (document.querySelector(
             '#network-onboarding h1') || {}).textContent || '';
-        r.step2_access_only = overlayText().indexOf(
-            'It only unlocks access') !== -1;
+        r.step2_opens_dashboard = overlayText().indexOf(
+            'opens this dashboard at this address') !== -1;
         r.step2_primary = text('onboarding-primary');
+        r.step2_skip = text('onboarding-skip-passkey');
 
+        // The organization step lives on the Welcome page (auto-ft7nt): a
+        // caller asking for the retired step 3 gets the passkey part.
         await OB.open({step: 3});
-        r.step3_heading = (document.querySelector(
-            '#network-onboarding h1') || {}).textContent || '';
-        r.step3_create_org = text('onboarding-create-org');
-        r.step3_skip = text('onboarding-skip-orgs');
-        r.step3_primary = text('onboarding-primary');
-
-        // Create-a-new-organization opens the dedicated create-org screen
-        // (auto-yn5yn) — NEVER the retired C1 identity ceremony.
-        q('onboarding-create-org').click();
-        const t1 = Date.now();
-        while (Date.now() - t1 < 3000 && !q('create-org')) {
-            await new Promise(res => setTimeout(res, 40));
-        }
-        r.create_org_opens_screen = !!q('create-org');
-        r.onboarding_closed_after_handoff =
-            !document.getElementById('network-onboarding');
-        if (window.AutonomyCreateOrg) window.AutonomyCreateOrg.close();
+        r.step3_is_passkey = ((document.getElementById('network-onboarding')
+            || {getAttribute: () => ''}).getAttribute('data-step')) === '2';
+        r.no_org_step = !q('onboarding-step-orgs') && !q('onboarding-create-org');
     } finally {
         OB.close();
         if (window.AutonomyCreateOrg) window.AutonomyCreateOrg.close();
@@ -14925,10 +14915,10 @@ _ONBOARDING_JS = r"""
 
 
 class TestOnboardingSurface:
-    """L2.B for the Get-started onboarding (mockup d49be06b): the three
-    steps render with the converged wording, the password mismatch is a
-    client-side rejection (nothing posted), and the Organizations step
-    hands off to the dedicated create-org screen (auto-yn5yn)."""
+    """L2.B for the Get-started onboarding: step 1 of the Welcome page's four
+    (auto-ft7nt) is the name and password; the passkey part opens later, on
+    the final address. The password mismatch is a client-side rejection
+    (nothing posted), and the overlay has no organization step of its own."""
 
     @pytest.fixture(scope="class", autouse=True)
     @classmethod
@@ -14951,7 +14941,8 @@ class TestOnboardingSurface:
 
     def test_step1_you(self):
         c = self._checks
-        assert c["step1_heading"] == "Get started"
+        assert c["step1_heading"] == "You"
+        assert c["step1_count"] == "Step 1 of 4"
         assert c["step1_inputs"] is True
         assert c["step1_has_password_help"] is True   # password, not passphrase
         assert c["step1_progress"] is True
@@ -14965,21 +14956,15 @@ class TestOnboardingSurface:
 
     def test_step2_this_device(self):
         c = self._checks
-        assert c["step2_heading"] == "Add this device"
-        assert c["step2_access_only"] is True         # access, never signing
-        assert c["step2_primary"] == "Enroll Face\xa0ID"  # &nbsp; per mockup
+        assert c["step2_heading"] == "Add a passkey"
+        assert c["step2_opens_dashboard"] is True
+        assert c["step2_primary"] == "Create passkey"   # never "Face ID" on a Mac
+        assert c["step2_skip"] == "Use my password instead"
 
-    def test_step3_organizations(self):
+    def test_no_organization_step(self):
         c = self._checks
-        assert c["step3_heading"] == "Organizations"
-        assert "Create a new organization" in c["step3_create_org"]
-        assert "Skip for now" in c["step3_skip"]
-        assert c["step3_primary"] == "Finish"
-
-    def test_create_org_opens_dedicated_screen(self):
-        c = self._checks
-        assert c["create_org_opens_screen"] is True
-        assert c["onboarding_closed_after_handoff"] is True
+        assert c["step3_is_passkey"] is True
+        assert c["no_org_step"] is True
 
 
 # ── Create-org screen (auto-yn5yn, design fe06a4a3/2bed959b) ─────────
@@ -15140,7 +15125,6 @@ _CREATE_ORG_JS = r"""
         }
         const ob = document.getElementById('network-onboarding');
         r.later_returns_to_onboarding = !!ob;
-        r.later_lands_on_step3 = !!ob && ob.getAttribute('data-step') === '3';
         r.create_org_closed_after_later = !document.getElementById('create-org');
         if (window.AutonomyOnboarding) window.AutonomyOnboarding.close();
 
@@ -15262,12 +15246,13 @@ class TestCreateOrgScreen:
         assert c["tech_detail_honest"] is True
         assert c["tech_detail_no_false_root_claim"] is True
 
-    def test_dismiss_labels_and_later_returns_to_onboarding(self):
+    def test_dismiss_labels_and_later_closes(self):
         c = self._checks
         assert c["dismiss_standalone"] == "Not now"
         assert c["dismiss_onboarding"] == "Later"
-        assert c["later_returns_to_onboarding"] is True
-        assert c["later_lands_on_step3"] is True
+        # The organization step lives on the Welcome page beneath this
+        # screen (auto-ft7nt): Later closes, it reopens no overlay.
+        assert c["later_returns_to_onboarding"] is False
         assert c["create_org_closed_after_later"] is True
 
     def test_finish_after_onboarding_create_completes_the_flow(self):

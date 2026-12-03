@@ -20,7 +20,7 @@ describe('no sign-in found', () => {
   it('names the scanned home and gives an action that works', () => {
     const msg = noSignInMessage({ home: '/home/tester' });
     assert.match(msg, /in \/home\/tester\./);
-    assert.match(msg, /Go to your workspace again/);
+    assert.match(msg, /Start your assistant again/);
     assert.doesNotMatch(msg, /graph claude install/);
   });
 

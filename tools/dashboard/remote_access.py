@@ -607,6 +607,24 @@ async def status(*, enrollment_link: bool = False) -> dict:
     return result
 
 
+def address_preview() -> dict | None:
+    """The parts onboarding shows as a fill-in-the-blank address,
+    ``<app>.<slug>-<suffix>.<zone>``: the slug the display name would give, and
+    the persona's twenty-hex suffix, which is public (a digest of the persona's
+    public key) and fixed. None before the persona exists."""
+    from tools.dashboard import service_publication
+    from tools.network.passkey_gate import RELAY_BASE
+
+    try:
+        persona_pub, display = service_publication._persona_for_org(DEFAULT_PUBLISHER)
+        label = service_publication.normalize_persona_label(display or "", persona_pub)
+    except Exception:
+        return None
+    slug, _, suffix = label.rpartition("-")
+    return {"app": DEFAULT_APP_LABEL, "default_slug": slug, "suffix": suffix,
+            "zone": RELAY_BASE}
+
+
 async def _status_uncached() -> dict:
     row = current()
     if row is None:
@@ -617,7 +635,8 @@ async def _status_uncached() -> dict:
             bound = None
         return {"mode": None, "origin": None, "recorded": False,
                 "bound_label": bound, "tailnet_origin": suggested_tailnet_origin(),
-                "default_machine": default_machine_label()}
+                "default_machine": default_machine_label(),
+                "address": address_preview()}
     result = {"mode": row["mode"], "origin": row["origin"], "recorded": True,
               "published_at": row.get("published_at")}
     if row["mode"] != "autonomy":

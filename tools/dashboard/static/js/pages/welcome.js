@@ -8,7 +8,7 @@ function noSignInMessage(found) {
   var home = found && found.home;
   return 'No Claude, Codex or Grok sign-in was found' +
     (home ? ' in ' + home : ' on this machine') +
-    '. Sign in to one of them on this computer, then press Go to your workspace again.';
+    '. Sign in to one of them on this computer, then press Start your assistant again.';
 }
 function noSignInDetails(found) {
   var home = found && found.home;
@@ -26,6 +26,13 @@ function welcomeApp() {
     ready: false,
     hasIdentity: false,
     userName: '',
+    // The passkey is added once, on the final address (operator,
+    // 2026-12-03): counted per address, skippable for the password alone.
+    passkeysForHost: 0,
+    passkeySkipped: false,
+    handoffSeconds: 0,         // the redirect dialog's countdown
+    handoffTimer: null,
+    stayHere: false,           // the person chose to stay on this address for now
     hasOrg: false,
     orgName: '',
     // Arrived-via-invitation: the same shell, org-attached. The context
@@ -45,10 +52,15 @@ function welcomeApp() {
     // recorded row (GET /api/network/remote-access/status) decides whether
     // the step is done; every transition below is an API result.
     reach: null,               // the status payload once recorded
-    reachChoice: 'autonomy',   // Autonomy Network is the default
+    // No choice is preselected: the option that publishes through
+    // auto.network registers this dashboard there, which the person chooses
+    // knowingly (graph://dcdba7fe-3f8; Mac run 2026-12-03, D4).
+    reachChoice: '',
     reachLabel: '',
     reachLabelCheck: null,     // last label/check result
     reachLabelBound: '',       // the persona's permanent label, when it has one
+    reachAddress: null,        // {app, default_slug, suffix, zone} for the live preview
+    reachHandoffUrl: '',       // the live address's passkey page, opened by a button
     reachOrigin: '',           // Tailscale: the Tailnet address the operator names
     reachBusy: false,
     reachError: '',
@@ -65,11 +77,73 @@ function welcomeApp() {
     updatePrefSaving: false,
     updatePrefError: '',
 
+    // 1 You; 2 Your address, which ends with the passkey on the final
+    // address; 3 Your organization; 4 Your assistant (auto-ft7nt).
     get step() {
       if (!this.hasIdentity) return 1;
       if (!(this.reach && this.reach.recorded)) return 2;
+      if (this.reachAwayFromFinal()) return 2;
+      if (this.reachNeedsPasskeyHere()) return 2;
       if (!this.hasOrg) return 3;
       return 4;
+    },
+    reachChosen() {
+      return !!(this.reach && this.reach.recorded);
+    },
+    // The chosen address is elsewhere and this page is not on it yet.
+    reachAwayFromFinal() {
+      var st = this.reachStatus || this.reach || {};
+      if (this.stayHere || !st.origin || (st.mode !== 'autonomy' && st.mode !== 'tailscale')) return false;
+      try { return new URL(st.origin).origin !== location.origin; } catch (e) { return false; }
+    },
+    reachNeedsPasskeyHere() {
+      // Whether this browser can make one is the identity ceremony's answer.
+      var ob = window.AutonomyOnboarding;
+      return !this.passkeysForHost && !this.passkeySkipped &&
+        !!(ob && ob.canCreatePasskey && ob.canCreatePasskey());
+    },
+    _skipKey() { return 'autonomy.welcome.passkeySkipped:' + location.host; },
+    addPasskey() {
+      if (window.AutonomyOnboarding) window.AutonomyOnboarding.open({ step: 2 });
+    },
+    skipPasskey() {
+      try { localStorage.setItem(this._skipKey(), '1'); } catch (e) {}
+      this.passkeySkipped = true;
+    },
+    // Where the passkey is added: the gate's page on the relay address, or
+    // the Welcome page on the Tailnet address.
+    reachTarget() {
+      var st = this.reachStatus || this.reach || {};
+      if (st.mode === 'autonomy') return this.reachHandoffUrl || '';
+      if (st.mode === 'tailscale' && st.origin) return st.origin.replace(/\/$/, '') + '/welcome';
+      return '';
+    },
+    // The redirect is announced in a dialog with a short countdown, and the
+    // person can go now or stay (operator, 2026-12-03; M7).
+    startHandoffCountdown() {
+      var self = this;
+      if (this.handoffTimer || !this.reachTarget()) return;
+      this.handoffSeconds = 5;
+      this.handoffTimer = setInterval(function () {
+        self.handoffSeconds -= 1;
+        if (self.handoffSeconds <= 0) self.goToFinal();
+      }, 1000);
+    },
+    goToFinal() {
+      if (this.handoffTimer) clearInterval(this.handoffTimer);
+      this.handoffTimer = null;
+      var target = this.reachTarget();
+      if (target) location.assign(target);
+    },
+    stayOnThisAddress() {
+      if (this.handoffTimer) clearInterval(this.handoffTimer);
+      this.handoffTimer = null;
+      this.stayHere = true;
+    },
+    handoffReady() {
+      var st = this.reachStatus || this.reach || {};
+      if (!this.reachAwayFromFinal()) return false;
+      return st.mode === 'tailscale' || !!this.reachHandoffUrl;
     },
 
     async init() {
@@ -97,6 +171,8 @@ function welcomeApp() {
       // Completing a step elsewhere (the ceremony overlay, the create-org
       // screen) fires these — the rail re-reads and advances live.
       window.addEventListener('autonomy:identity-changed', () => this.refresh());
+      window.addEventListener('autonomy:passkey-skipped', () => this.skipPasskey());
+      try { this.passkeySkipped = localStorage.getItem(this._skipKey()) === '1'; } catch (e) {}
       window.addEventListener('autonomy:orgs-changed', () => this.refresh());
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') this.refresh();
@@ -108,6 +184,7 @@ function welcomeApp() {
         var s = await (await fetch('/api/identity/status', { cache: 'no-store' })).json();
         this.hasIdentity = !!s.personal_identity;
         this.userName = (s.personal_identity || {}).display_name || '';
+        this.passkeysForHost = s.passkeys_for_host || 0;
       } catch (e) { /* fresh install: no status yet → step 1 */ }
       try {
         var o = await (await fetch('/api/orgs')).json();
@@ -139,6 +216,12 @@ function welcomeApp() {
       if (this.reach && !this.reach.recorded) {
         // Not recorded yet: the status carries what the question needs.
         this.reachLabelBound = this.reach.bound_label || '';
+        this.reachAddress = this.reach.address || null;
+        if (!this.reachLabel && this.reachAddress && this.reachAddress.default_slug) {
+          // Start from the name the person gave; they can change it.
+          this.reachLabel = this.reachAddress.default_slug;
+          this.checkReachLabel();
+        }
         if (!this.reachOrigin && this.reach.tailnet_origin) this.reachOrigin = this.reach.tailnet_origin;
       }
       if (this.reach && this.reach.recorded && this.reach.mode === 'autonomy' && !this.reachLive()) this.startReachPolling();
@@ -151,6 +234,7 @@ function welcomeApp() {
       if (this.reachLabelTimer) clearTimeout(this.reachLabelTimer);
       if (this.fleetSyncTimer) clearInterval(this.fleetSyncTimer);
       if (this.fleetResumeTimer) clearInterval(this.fleetResumeTimer);
+      if (this.handoffTimer) clearInterval(this.handoffTimer);
     },
     reachCanSubmit() {
       if (this.reachChoice === 'autonomy') {
@@ -158,17 +242,17 @@ function welcomeApp() {
         return !label || (this.reachLabelCheck && this.reachLabelCheck.ok && this.reachLabelCheck.label === label.toLowerCase());
       }
       if (this.reachChoice === 'tailscale') return /^https?:\/\/[^\s/]+$/.test((this.reachOrigin || '').trim());
-      return true;
+      return this.reachChoice === 'local';
     },
     reachSubmitText() {
       if (this.reachBusy) return 'Publishing…';
-      return { autonomy: 'Publish on the Autonomy Network', tailscale: 'Use Tailscale', local: 'Keep it local' }[this.reachChoice] || 'Continue';
+      return { autonomy: 'Set up my address', tailscale: 'Use my Tailnet', local: 'Continue' }[this.reachChoice] || 'Continue';
     },
     reachLabelText() {
       var label = (this.reachLabel || '').trim();
       if (!label) return '';
       if (!this.reachLabelCheck) return 'Checking…';
-      if (this.reachLabelCheck.ok) return 'Available: ' + this.reachLabelCheck.label;
+      if (this.reachLabelCheck.ok) return 'Available';
       return this.reachLabelCheck.reason || 'Not available.';
     },
     checkReachLabel() {
@@ -221,6 +305,7 @@ function welcomeApp() {
         this.reach = Object.assign({ recorded: true }, payload.remote_access);
         this.reachStatus = null;
         if (this.reachChoice === 'autonomy') this.startReachPolling();
+        if (this.reachChoice === 'tailscale') this.startHandoffCountdown();
         window.dispatchEvent(new Event('autonomy:remote-access-changed'));
       } catch (error) {
         this.reachError = (error && error.message) || String(error);
@@ -279,9 +364,12 @@ function welcomeApp() {
         if (!response.ok || !body.status) return;
         this.reachStatus = body.status;
         if (body.status.enrollment_url && this.reachLive()) {
-          // The gate is up: enrol the gate passkey on the live address.
+          // The gate is up. The passkey for the new address is added there,
+          // and the person goes there by pressing a button: this page never
+          // moves the browser on its own (Mac run 2026-12-03, M7).
           this.stopReachPolling(false);
-          location.assign(body.status.enrollment_url);
+          this.reachHandoffUrl = body.status.enrollment_url;
+          this.startHandoffCountdown();
           return;
         }
         // A certificate attempt that the manager will retry (its first try
@@ -295,6 +383,18 @@ function welcomeApp() {
     },
     checkReachAgain() {
       this.pollReach();
+    },
+    // The address as it will read, with the part the person types filled in:
+    // dashboard.<name>-<fixed suffix>.serve.auto.network.
+    reachPreview() {
+      var a = this.reachAddress;
+      if (!a || !a.suffix) return null;
+      var slug = (this.reachLabel || '').trim().toLowerCase() || a.default_slug || '';
+      return { before: a.app + '.', slug: slug, after: '-' + a.suffix + '.' + a.zone };
+    },
+    // One count across the identity overlay and this page (auto-ft7nt).
+    stepCount() {
+      return 'Step ' + this.step + ' of 4';
     },
     reachProgress() {
       var st = this.reachStatus || {};
@@ -315,28 +415,42 @@ function welcomeApp() {
     // it happens: once the route is live with its gate up, this page
     // continues at the new address, where the gate passkey is enrolled
     // (Windows run 10: the local tab left with no word).
+    // Said while the address is being set up, so the hand-off is announced
+    // before the button appears.
     reachHandoffText() {
       var st = this.reachStatus || this.reach || {};
       if (!st.origin || this.reachLive()) return '';
-      return 'Once the address is live, this page continues at ' + st.origin
-        + ', where you enrol the passkey that guards it. Use the same device you will reach it from.';
+      return 'When it\u2019s ready, you\u2019ll open it here and add a passkey for it.';
     },
     reachTitle() {
       var mode = (this.reach || {}).mode;
-      return { autonomy: 'Reachable on the Autonomy Network', tailscale: 'Reachable on your Tailnet', local: 'This machine only' }[mode] || 'Reach this dashboard';
+      return { autonomy: 'Your address', tailscale: 'Your Tailnet address', local: 'This computer only' }[mode] || 'Your address';
     },
+    // The address alone, on its own line; what is happening and what went
+    // wrong each get their own line below it (Mac run 2026-12-03, U10).
     reachSummary() {
       var st = this.reachStatus || this.reach || {};
+      return st.origin || '';
+    },
+    reachStateLine() {
+      var st = this.reachStatus || this.reach || {};
       if (!st.origin) return '';
-      if (st.mode === 'tailscale') return st.origin + (st.origin_verified === false ? ' — not confirmed by this node\u2019s certificate.' : '');
-      if (st.mode !== 'autonomy') return st.origin;
-      if (this.reachLive()) return st.origin;
-      if (st.certificate === 'failed') return st.origin + ' — certificate issuance failed; see Published Links.';
-      if (st.certificate === 'retrying') return st.origin + ' — setting up (certificate; the last attempt failed, retrying)…';
-      if (st.gate !== 'up' && st.advertised) return st.origin + ' — waiting for the passkey gate.';
-      // Run 11: the announcement sat in the polling view, which the done
-      // view does not show; the summary is what the operator reads.
-      return st.origin + ' — setting up (' + (st.certificate === 'ok' ? 'route' : 'certificate') + ')… then this page continues there.';
+      if (st.mode === 'tailscale') return st.origin_verified === false ? 'Not confirmed by this computer\u2019s certificate.' : '';
+      if (st.mode !== 'autonomy') return '';
+      if (this.reachHandoffUrl) return 'Ready.';
+      if (this.reachLive()) return 'Live.';
+      if (st.certificate === 'failed') return '';
+      if (st.advertised && st.gate !== 'up') return 'Almost ready: starting the passkey check.';
+      if (st.certificate === 'ok') return 'Setting up: connecting the address.';
+      return 'Setting up: getting a security certificate.';
+    },
+    reachErrorLine() {
+      var st = this.reachStatus || this.reach || {};
+      if (st.mode !== 'autonomy') return '';
+      // A retried certificate is the normal first race with the connector,
+      // still "Setting up" above, never an error (Mac run 2026-12-03, M6).
+      if (st.certificate === 'failed') return 'The security certificate could not be issued. Check again in a few minutes, or see Published Links.';
+      return '';
     },
 
     async resumeFleetEnrollment() {

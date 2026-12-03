@@ -375,13 +375,10 @@
   }
 
   function _dismiss() {
-    // 'Later' / 'Not now': the org was NOT created — an onboarding entry
-    // returns to the Organizations step so nothing ever blanks.
-    var entry = S && S.entry;
+    // 'Later' / 'Not now': the org was NOT created. The organization step
+    // lives on the Welcome page (auto-ft7nt), which stays beneath this
+    // screen, so closing returns there.
     close();
-    if (entry === 'onboarding' && window.AutonomyOnboarding) {
-      window.AutonomyOnboarding.open({ step: 3 });
-    }
   }
 
   function _finish() {

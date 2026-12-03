@@ -58,6 +58,25 @@
   .welcome .pref .pref-detail { display:block; margin-top:.1rem; color:var(--dim); font-size:.8rem; line-height:1.15rem; }
   .welcome .pref.nested { margin-left:1.7rem; }
   .welcome .pref-error { margin:.6rem 0 0; color:#fca5a5; font-size:.8rem; }
+  .welcome .reach-addr { display:flex; align-items:center; flex-wrap:wrap; gap:0; background:#111827; border:1px solid var(--line); border-radius:8px; padding:.25rem .5rem; font:0.92rem ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .welcome .reach-addr .addr-part { color:var(--dim); white-space:nowrap; }
+  .welcome .reach-addr .suffix { overflow-wrap:anywhere; white-space:normal; }
+  .welcome .reach-addr input { flex:1 1 8ch; min-width:8ch; width:auto; background:transparent; border:0; border-bottom:1px dashed var(--accent-hover); border-radius:0; padding:.25rem .15rem; font:inherit; color:var(--ink); }
+  .welcome .reach-addr input:focus { outline:none; border-bottom-style:solid; }
+  .welcome .reach-origin { color:var(--ink) !important; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.85rem !important; overflow-wrap:anywhere; }
+  .welcome .reach-state { font-size:.85rem; }
+  .welcome .reach-handoff { margin-top:.6rem; }
+  .welcome .reach-handoff p { margin:0 0 .5rem; color:var(--ink); }
+  .welcome button:disabled { opacity:.5; cursor:default; }
+  .welcome .reach-passkey { margin-top:.9rem; padding:.9rem 1rem; border:1px solid var(--accent-hover); border-radius:10px; }
+  .welcome .reach-passkey p { margin:.2rem 0 .7rem; }
+  .welcome .reach-passkey .actions { flex-direction:row; align-items:center; gap:1rem; flex-wrap:wrap; }
+  .welcome a.link { color:#a5b4fc; text-decoration:underline; text-underline-offset:2px; font-size:.9rem; }
+  .welcome .handoff-dialog { position:fixed; inset:0; z-index:80; background:rgba(3,7,18,.72); display:flex; align-items:center; justify-content:center; padding:1.25rem; }
+  .welcome .handoff-card { width:100%; max-width:440px; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:1.5rem; }
+  .welcome .handoff-card h2 { margin:0 0 .6rem; font-size:1.15rem; }
+  .welcome .handoff-card p { margin:.2rem 0; color:var(--dim); }
+  .welcome .handoff-card .actions { margin-top:1.1rem; }
   .welcome button:hover { background:var(--accent-hover); }
   .welcome button.secondary:hover { background:#4b5563; }
 </style>
@@ -124,69 +143,80 @@
     </div>
   </template>
 
-  <!-- ── FRESH · no identity (design variant 0) ─────────────────── -->
+  <!-- The four steps (merged design ab56bcb8, bead auto-ft7nt): You · Your
+       address · Your organization · Your assistant. "You" runs in the
+       identity overlay, which carries the same count; every other step lives
+       here, once. -->
+
+  <!-- ── FRESH · no identity ─────────────────────────────────────── -->
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 1">
     <div>
       <h1>Welcome</h1>
-      <p class="sub">Four steps and this machine is yours.</p>
+      <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step current"><div class="n">1</div><div class="body">
-        <h2>Create your identity</h2>
-        <p>Your name and your keys &mdash; made here, kept here.</p></div>
+        <h2>You</h2>
+        <p>Your name, a password and a passkey.</p></div>
         <button data-testid="welcome-begin" @click="beginIdentity()">Begin</button></div>
       <div class="step locked"><div class="n">2</div><div class="body">
-        <h2>Reach this dashboard from anywhere</h2>
-        <p>A real address for your phone and other machines, behind your passkey.</p></div></div>
+        <h2>Your address</h2>
+        <p>Open this dashboard from your phone and your other computers.</p></div></div>
       <div class="step locked"><div class="n">3</div><div class="body">
-        <h2>Create or join an organization</h2>
-        <p>Your work lives in organizations &mdash; start one, or accept an invitation.</p></div></div>
+        <h2>Your organization</h2>
+        <p>Share your work with family, a team or a company.</p></div></div>
       <div class="step locked"><div class="n">4</div><div class="body">
-        <h2>Open your first workspace</h2>
-        <p>Where you and your assistant build together.</p></div></div>
+        <h2>Your assistant</h2>
+        <p>It starts in Getting Started and shows you around.</p></div></div>
     </div>
   </template>
 
-  <!-- ── REACH · identity done, remote access current ────────────── -->
+  <!-- ── ADDRESS · identity done, address current ─────────────────── -->
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 2">
     <div data-testid="welcome-step-reach">
       <h1 x-text="userName ? ('Welcome, ' + userName) : 'Welcome'"></h1>
-      <p class="sub">Three to go.</p>
+      <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
-        <h2>Create your identity</h2>
-        <p x-text="userName ? ('You’re ' + userName + ' on this machine.') : 'Your identity is set on this machine.'"></p></div></div>
+        <h2>You</h2>
+        <p x-text="userName ? ('You’re ' + userName + ' on this computer.') : 'Your identity is set on this computer.'"></p></div></div>
       <div class="step current" style="align-items:flex-start"><div class="n">2</div><div class="body">
-        <h2>Reach this dashboard from anywhere</h2>
-        <p>Choose how you will open this dashboard from your phone and your other machines. Every link the dashboard gives you will use this address.</p>
+        <h2>Your address</h2>
+        <template x-if="!reachChosen()"><div>
+        <p>How you’ll open this dashboard from your phone and your other computers.</p>
         <div class="reach-options">
           <label class="reach-option" :class="reachChoice === 'autonomy' ? 'selected' : ''">
             <input type="radio" name="reach" value="autonomy" x-model="reachChoice" data-testid="welcome-reach-autonomy">
-            <div><b>Autonomy Network</b><span>A real https address on the Autonomy relay, protected by a passkey before anything reaches this dashboard. No account, no installs on your other devices.</span></div>
+            <div><b>From anywhere</b><span>A web address for your phone and other computers, opened with your passkey.</span></div>
           </label>
           <label class="reach-option" :class="reachChoice === 'tailscale' ? 'selected' : ''">
             <input type="radio" name="reach" value="tailscale" x-model="reachChoice" data-testid="welcome-reach-tailscale">
-            <div><b>Tailscale</b><span>Use your own Tailnet. You install Tailscale on each device and open this dashboard by its Tailnet name.</span></div>
+            <div><b>My Tailnet</b><span>If you use Tailscale: open it by its Tailnet name on your own devices.</span></div>
           </label>
           <label class="reach-option" :class="reachChoice === 'local' ? 'selected' : ''">
             <input type="radio" name="reach" value="local" x-model="reachChoice" data-testid="welcome-reach-local">
-            <div><b>Local only</b><span>This machine only, at the address you are using now. You can publish it later from Settings.</span></div>
+            <div><b>This computer only</b><span>Open it here. You can add an address later in Settings.</span></div>
           </label>
         </div>
         <template x-if="reachChoice === 'autonomy' && !reachLabelBound">
           <div class="reach-field">
-            <label for="welcome-reach-label">Your name in the address (optional)</label>
-            <input id="welcome-reach-label" data-testid="welcome-reach-label" x-model="reachLabel" @input="checkReachLabel()" placeholder="leave empty for a private, random name" autocomplete="off" spellcheck="false">
+            <label for="welcome-reach-label">Your address</label>
+            <div class="reach-addr" x-show="reachPreview()" data-testid="welcome-reach-preview">
+              <span class="addr-part" x-text="reachPreview() && reachPreview().before"></span>
+              <input id="welcome-reach-label" data-testid="welcome-reach-label" x-model="reachLabel" @input="checkReachLabel()" autocomplete="off" spellcheck="false" aria-describedby="welcome-reach-permanent">
+              <span class="addr-part suffix" x-text="reachPreview() && reachPreview().after"></span>
+            </div>
+            <input x-show="!reachPreview()" data-testid="welcome-reach-label-plain" x-model="reachLabel" @input="checkReachLabel()" placeholder="your-name" autocomplete="off" spellcheck="false">
             <div class="reach-check" :class="reachLabelCheck ? (reachLabelCheck.ok ? 'ok' : 'bad') : ''" data-testid="welcome-reach-label-check" x-text="reachLabelText()"></div>
-            <p>The name becomes part of the address and is permanent: it cannot be changed later.</p>
+            <p id="welcome-reach-permanent">This name is permanent.</p>
           </div>
         </template>
         <template x-if="reachChoice === 'autonomy' && reachLabelBound">
-          <p data-testid="welcome-reach-label-bound">Your address name is already <b x-text="reachLabelBound"></b>.</p>
+          <p data-testid="welcome-reach-label-bound">Your address name is <b x-text="reachLabelBound"></b>.</p>
         </template>
         <template x-if="reachChoice === 'tailscale'">
           <div class="reach-field">
             <label for="welcome-reach-origin">This dashboard's Tailnet address</label>
             <input id="welcome-reach-origin" data-testid="welcome-reach-origin" x-model="reachOrigin" placeholder="https://this-machine.tailNNNN.ts.net:8080" autocomplete="off" spellcheck="false">
-            <p x-show="reach && reach.tailnet_origin">Filled in from this node's certificate.</p>
-            <p x-show="!(reach && reach.tailnet_origin)">This node's certificate names no Tailnet address, so the name you type cannot be confirmed here; it comes from <code>tailscale status</code> on this machine. Renew its certificate monthly with <code>tools/dashboard/renew-tls-cert.sh</code>.</p>
+            <p x-show="reach && reach.tailnet_origin">Filled in from this computer's certificate.</p>
+            <p x-show="!(reach && reach.tailnet_origin)">This computer's certificate names no Tailnet address, so the name you type can't be confirmed here; it comes from <code>tailscale status</code> on this machine. Renew its certificate monthly with <code>tools/dashboard/renew-tls-cert.sh</code>.</p>
           </div>
         </template>
         <template x-if="reachBusy && reachChoice === 'autonomy'">
@@ -202,72 +232,119 @@
         <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p>
         <div class="actions" style="margin-top:.7rem">
           <button data-testid="welcome-reach-submit" :disabled="reachBusy || !reachCanSubmit()" @click="submitReach()" x-text="reachSubmitText()"></button>
-        </div></div></div>
+        </div>
+        </div></template>
+        <!-- Chosen: the address on its own line, what is happening, anything
+             that went wrong, then the passkey once the browser is on the final
+             address (operator, 2026-12-03). -->
+        <template x-if="reachChosen()"><div data-testid="welcome-reach-chosen">
+          <p class="reach-origin" x-text="reachSummary()" data-testid="welcome-reach-summary"></p>
+          <p class="reach-state" x-show="reachStateLine()" x-text="reachStateLine()" data-testid="welcome-reach-state"></p>
+          <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
+          <button class="secondary" style="margin-top:.5rem" x-show="reachPollingStopped && !reachLive() && !reachHandoffUrl" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
+          <template x-if="!reachAwayFromFinal() && reachNeedsPasskeyHere()">
+            <div class="reach-passkey" data-testid="welcome-passkey">
+              <b>Add a passkey</b>
+              <p>Open this dashboard with your face or fingerprint instead of typing your password.</p>
+              <div class="actions">
+                <button data-testid="welcome-passkey-add" @click="addPasskey()">Create passkey</button>
+                <a href="#" class="link" data-testid="welcome-passkey-skip" @click.prevent="skipPasskey()">Use my password only</a>
+              </div>
+            </div>
+          </template>
+        </div></template>
+        </div></div>
+      <!-- The redirect is announced before it happens (operator, 2026-12-03). -->
+      <template x-if="handoffReady()">
+        <div class="handoff-dialog" role="dialog" aria-modal="true" aria-labelledby="welcome-handoff-title" data-testid="welcome-handoff">
+          <div class="handoff-card">
+            <h2 id="welcome-handoff-title">Your new dashboard is ready</h2>
+            <p>Redirecting you to your new dashboard at</p>
+            <p class="reach-origin" x-text="reachSummary()"></p>
+            <p>You’ll add your passkey there.</p>
+            <div class="actions">
+              <button data-testid="welcome-handoff-go" @click="goToFinal()" x-text="handoffSeconds > 0 ? ('Go now (' + handoffSeconds + ')') : 'Go now'"></button>
+              <button class="secondary" data-testid="welcome-handoff-stay" @click="stayOnThisAddress()">Stay here for now</button>
+            </div>
+          </div>
+        </div>
+      </template>
       <div class="step locked"><div class="n">3</div><div class="body">
-        <h2>Create or join an organization</h2>
-        <p>Your work lives in organizations &mdash; start one, or accept an invitation.</p></div></div>
+        <h2>Your organization</h2>
+        <p>Share your work with family, a team or a company.</p></div></div>
       <div class="step locked"><div class="n">4</div><div class="body">
-        <h2>Open your first workspace</h2>
-        <p>Where you and your assistant build together.</p></div></div>
+        <h2>Your assistant</h2>
+        <p>It starts in Getting Started and shows you around.</p></div></div>
     </div>
   </template>
 
-  <!-- ── MID · identity done, organization current (variant 1) ──── -->
+  <!-- Once chosen, the address shows on its own line, then what is
+       happening, then anything that went wrong, then the explicit hand-off
+       to the new address (Mac run 2026-12-03, U10 and M7). -->
+
+  <!-- ── ORGANIZATION · identity and address done ─────────────────── -->
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 3">
     <div>
       <h1 x-text="userName ? ('Welcome, ' + userName) : 'Welcome'"></h1>
-      <p class="sub">Two to go.</p>
+      <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
-        <h2>Create your identity</h2>
-        <p x-text="userName ? ('You’re ' + userName + ' on this machine.') : 'Your identity is set on this machine.'"></p></div></div>
-      <div class="step done" data-testid="welcome-reach-done"><div class="n">&check;</div><div class="body">
+        <h2>You</h2>
+        <p x-text="userName ? ('You’re ' + userName + ' on this computer.') : 'Your identity is set on this computer.'"></p></div></div>
+      <div class="step done" style="align-items:flex-start" data-testid="welcome-reach-done"><div class="n">&check;</div><div class="body">
         <h2 x-text="reachTitle()"></h2>
-        <p x-text="reachSummary()" data-testid="welcome-reach-summary"></p></div>
-        <button class="secondary" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button></div>
+        <p class="reach-origin" x-text="reachSummary()" data-testid="welcome-reach-summary"></p>
+        <p class="reach-state" x-show="reachStateLine()" x-text="reachStateLine()" data-testid="welcome-reach-state"></p>
+        <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
+        </div></div>
       <div class="step current"><div class="n">3</div><div class="body">
-        <h2>Create or join an organization</h2>
+        <h2>Your organization</h2>
         <template x-if="invited">
           <div class="invite-org" data-testid="welcome-invite-org">
             <span class="mark" x-text="inviteInitial"></span>
-            <p x-text="inviteName ? ('You’re invited to ' + inviteName + '.') : 'You were invited &mdash; accept to join.'"></p>
+            <p x-text="inviteName ? ('You’re invited to ' + inviteName + '.') : 'You’re invited to an organization.'"></p>
           </div>
         </template>
-        <p x-show="!invited">Start one, or paste an invitation link if you were invited.</p></div>
-        <!-- Invited: Join is pre-selected (primary). Otherwise Create leads. -->
+        <p x-show="!invited">Share your work with family, a team or a company.</p></div>
+        <!-- Invited: Join leads. Otherwise Create leads. -->
         <div class="actions">
           <template x-if="invited">
             <div class="actions">
-              <button data-testid="welcome-join" @click="joinOrg()">Join</button>
-              <button class="secondary" data-testid="welcome-create" @click="createOrg()">Create</button>
+              <button data-testid="welcome-join" @click="joinOrg()">Accept the invitation</button>
+              <button class="secondary" data-testid="welcome-create" @click="createOrg()">Create an organization</button>
             </div>
           </template>
           <template x-if="!invited">
             <div class="actions">
-              <button data-testid="welcome-create" @click="createOrg()">Create</button>
-              <button class="secondary" data-testid="welcome-join" @click="joinOrg()">Join</button>
+              <button data-testid="welcome-create" @click="createOrg()">Create an organization</button>
+              <button class="secondary" data-testid="welcome-join" @click="joinOrg()">I have an invitation</button>
             </div>
           </template>
         </div></div>
       <div class="step locked"><div class="n">4</div><div class="body">
-        <h2>Open your first workspace</h2>
-        <p>Where you and your assistant build together.</p></div></div>
+        <h2>Your assistant</h2>
+        <p>It starts in Getting Started and shows you around.</p></div></div>
     </div>
   </template>
 
-  <!-- ── READY · identity + reach + organization done (design variant 2) ── -->
+  <!-- ── ASSISTANT · identity, address and organization done ──────── -->
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 4">
     <div>
       <h1 x-text="userName ? ('Welcome, ' + userName) : 'Welcome'"></h1>
-      <p class="sub">One to go.</p>
+      <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
-        <h2 x-text="userName || 'Your identity'"></h2><p>Your identity on this machine.</p></div></div>
-      <div class="step done" data-testid="welcome-reach-done"><div class="n">&check;</div><div class="body">
-        <h2 x-text="reachTitle()"></h2><p x-text="reachSummary()" data-testid="welcome-reach-summary"></p></div></div>
+        <h2>You</h2>
+        <p x-text="userName ? ('You’re ' + userName + ' on this computer.') : 'Your identity is set on this computer.'"></p></div></div>
+      <div class="step done" style="align-items:flex-start" data-testid="welcome-reach-done"><div class="n">&check;</div><div class="body">
+        <h2 x-text="reachTitle()"></h2>
+        <p class="reach-origin" x-text="reachSummary()" data-testid="welcome-reach-summary"></p>
+        <p class="reach-state" x-show="reachStateLine()" x-text="reachStateLine()" data-testid="welcome-reach-state"></p>
+        <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
+</div></div>
       <div class="step done"><div class="n">&check;</div><div class="body">
-        <h2 x-text="orgName || 'Your organization'"></h2><p>Your organization.</p></div></div>
+        <h2>Your organization</h2><p x-text="orgName"></p></div></div>
       <div class="step current" data-testid="welcome-step-workspace"><div class="n">4</div><div class="body">
-        <h2>Open your first workspace</h2>
-        <p>Your assistant starts in Getting Started.</p></div></div>
+        <h2>Your assistant</h2>
+        <p>It starts in Getting Started and shows you around.</p></div></div>
       <div class="step" style="display:block" data-testid="welcome-software-updates">
         <h2>Software updates</h2>
         <p>New versions come from the public Autonomy repository on GitHub.</p>
@@ -291,7 +368,7 @@
         </label>
         <p class="pref-error" x-show="updatePrefError" x-text="updatePrefError" data-testid="welcome-update-pref-error"></p>
       </div>
-      <button style="margin-top:.6rem" data-testid="welcome-open-workspace" :disabled="startBusy" @click="goToWorkspace()" x-text="startBusy ? 'Starting your first session…' : 'Go to your workspace'"></button>
+      <button style="margin-top:.6rem" data-testid="welcome-open-workspace" :disabled="startBusy" @click="goToWorkspace()" x-text="startBusy ? 'Starting your assistant…' : 'Start your assistant'"></button>
       <p class="sub" x-show="startError" x-text="startError" data-testid="welcome-start-error" style="color:#fca5a5"></p>
       <ul class="sub" x-show="startDetails.length" data-testid="welcome-start-details" style="margin:.3rem 0 0 1.1rem;font-size:.85em;opacity:.85">
         <template x-for="line in startDetails" :key="line"><li x-text="line"></li></template>
