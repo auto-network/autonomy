@@ -3,6 +3,9 @@
  * person registered and it succeeded; Not now, a cancelled unlock followed by
  * Not now, or Continue without it after a failure all resolve 'declined'. A
  * failure is one plain state with the real cause under Technical detail.
+ * The answer is remembered (auto-m2op1): Register records opted_in before it
+ * registers, Not now and Continue without it record declined, and a
+ * cancelled unlock records nothing.
  *
  *   node --test tools/dashboard/tests/registry_offer.test.mjs
  */
@@ -22,7 +25,15 @@ function boot({ results = [[]], cancel = false } = {}) {
   const w = dom.window;
   w.fetch = async () => ({ ok: true, status: 200, json: async () => ({}) });
   w.eval(SOURCE);
-  const calls = { opened: 0, prepared: [] };
+  const calls = { opened: 0, prepared: [], choices: [], order: [] };
+  w.AutonomyRegistry._internals.deps.fetch = async (url, opts) => {
+    assert.equal(url, '/api/network/registration-choice');
+    assert.equal(opts.method, 'POST');
+    const body = JSON.parse(opts.body);
+    calls.choices.push(body);
+    calls.order.push('choice:' + body.choice);
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
   let attempt = 0;
   w.AutonomyRegistry._internals.deps.load = async (p) => ({
     '/static/js/ceremony/open-root.js': { openRoot: async () => {
@@ -31,7 +42,9 @@ function boot({ results = [[]], cancel = false } = {}) {
     } },
     '/static/js/ceremony/signon-phases.js': {
       fetchPreparation: async () => ({}),
-      prepareSignon: async (seed, enc, session, opts) => { calls.prepared.push(opts); return {}; },
+      prepareSignon: async (seed, enc, session, opts) => {
+        calls.prepared.push(opts); calls.order.push('prepare'); return {};
+      },
       submitSignon: async () => ({ failed: results[Math.min(attempt++, results.length - 1)] }),
     },
   })[p];
@@ -49,6 +62,7 @@ test('Not now declines without registering', async () => {
   assert.equal(await choice, 'declined');
   assert.equal(calls.opened, 0);
   assert.equal(w.document.querySelector('#registry-offer'), null);
+  assert.deepEqual(calls.choices, [{ choice: 'declined', reason: 'reach' }], 'Not now is recorded');
 });
 
 test('Register runs the sign-on with the registry and resolves chosen', async () => {
@@ -57,7 +71,24 @@ test('Register runs the sign-on with the registry and resolves chosen', async ()
   btn(w, 'register').click();
   assert.equal(await choice, 'chosen');
   assert.equal(calls.opened, 1);
-  assert.deepEqual(calls.prepared, [undefined], 'a full sign-on, not the local mode');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.prepared)), [{ registry: true }],
+    'a full sign-on with the registry, not the local mode');
+  assert.deepEqual(calls.choices, [{ choice: 'opted_in', reason: 'reach' }]);
+  assert.deepEqual(calls.order, ['choice:opted_in', 'prepare'], 'the choice is recorded before the sign-on');
+});
+
+test('Register does not run when the choice cannot be recorded', async () => {
+  const { w, calls } = boot({ results: [[]] });
+  w.AutonomyRegistry._internals.deps.fetch = async () =>
+    ({ ok: false, status: 403, json: async () => ({ ok: false, error: 'forbidden' }) });
+  const choice = w.AutonomyRegistry.offer({ reason: 'reach' });
+  btn(w, 'register').click();
+  await settle();
+  assert.deepEqual(calls.prepared, [], 'no sign-on on an unrecorded choice');
+  assert.match(w.document.querySelector('[data-testid="registry-offer-detail"]').textContent,
+    /could not record the registration choice/);
+  btn(w, 'decline').click();
+  assert.equal(await choice, 'declined');
 });
 
 test('a registry failure is one plain state: Try again, then Continue without it', async () => {
@@ -78,14 +109,18 @@ test('a registry failure is one plain state: Try again, then Continue without it
   assert.equal(calls.opened, 2);
   btn(w, 'decline').click();
   assert.equal(await choice, 'declined');
+  assert.deepEqual(calls.choices.map(c => c.choice), ['opted_in', 'opted_in', 'declined'],
+    'Continue without it after a failure is recorded as declined');
 });
 
 test('cancelling the unlock returns to the explanation', async () => {
-  const { w } = boot({ cancel: true });
+  const { w, calls } = boot({ cancel: true });
   const choice = w.AutonomyRegistry.offer({ reason: 'link' });
   btn(w, 'register').click();
   await settle();
   assert.match(w.document.querySelector('#registry-offer').textContent, /Register with auto.network\?/);
+  assert.deepEqual(calls.choices, [], 'a cancelled unlock records nothing');
   btn(w, 'decline').click();
   assert.equal(await choice, 'declined');
+  assert.deepEqual(calls.choices, [{ choice: 'declined', reason: 'link' }]);
 });

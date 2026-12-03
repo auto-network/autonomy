@@ -19,6 +19,9 @@ export const REGISTRY_STEPS = new Set(['binding', 'serve-cert', 'checkpoint']);
 //: An organization the installer created but has not founded yet: nothing
 //: to maintain, which a local sign-on reports as not attempted.
 const ORG_NOT_FOUNDED = 'org-not-founded';
+//: An organization that is not on the registry: for a person who did not opt
+//: in to registering, the expected state, never a failure (auto-m2op1).
+const UNREGISTERED_ORG_ERRORS = new Set([ORG_NOT_FOUNDED, 'org-not-registered']);
 
 // `org` scopes the organization maintenance to one slug (the join page
 // finishing the organization it just installed); personal inputs are unchanged.
@@ -48,14 +51,32 @@ export async function openPreparation(rootSeed, encrypted) {
 // (no personal registration, no serving credential, no binding renewal or
 // checkpoint), and an organization the installer has not founded yet is not
 // attempted rather than failed. First-run onboarding uses it (auto-4xz33).
-export async function prepareSignon(rootSeed, encrypted, signon, { registry = true } = {}) {
+//
+// Without the option, the person's recorded registration choice decides
+// (auto-m2op1, inputs.registration from signon_preparation): a person who did
+// not opt in gets no personal registration, serving credential or personal
+// relay work, and an organization not on the registry is not a failure. An
+// organization they belong to keeps its own registry maintenance: its
+// registration is the organization's, not this choice.
+export function registryMode(inputs, registry) {
+  if (registry !== undefined) {
+    return { personal: Boolean(registry), organizations: Boolean(registry) };
+  }
+  const recorded = inputs.registration;
+  const personal = !recorded || recorded.registry !== false;
+  return { personal, organizations: true, unregisteredOrgsQuiet: !personal };
+}
+
+export async function prepareSignon(rootSeed, encrypted, signon, { registry } = {}) {
   const { audited, inputs } = await openPreparation(rootSeed, encrypted);
+  const mode = registryMode(inputs, registry);
   // These failures describe unavailable maintenance inputs, not failed
   // authentication. Keep them local until phase 3 can report them safely.
   const failures = [];
   const organizations = inputs.organizations.filter(org => {
     if (!org.error) return true;
-    if (!registry && org.error === ORG_NOT_FOUNDED) return false;
+    if (!mode.organizations && org.error === ORG_NOT_FOUNDED) return false;
+    if (mode.unregisteredOrgsQuiet && UNREGISTERED_ORG_ERRORS.has(org.error)) return false;
     failures.push({ step: 'organization-preparation', org: org.slug, error: org.error });
     return false;
   });
@@ -118,7 +139,7 @@ export async function prepareSignon(rootSeed, encrypted, signon, { registry = tr
     fleetError = (error && error.message) || String(error);
     failures.push({ step: 'fleet', error: fleetError });
   };
-  const personalServeError = registry ? inputs.personal_serve?.error : null;
+  const personalServeError = mode.personal ? inputs.personal_serve?.error : null;
   if (personalServeError) failures.push({ step: 'serve-cert', error: personalServeError });
   const posts = [];
   let runtime = inputs.runtime;
@@ -146,8 +167,9 @@ export async function prepareSignon(rootSeed, encrypted, signon, { registry = tr
     };
   }
   const maintenance = (await signon._internals.prepareRootMaintenance(rootSeed,
-    organizations, fleetError || personalServeError || !registry ? null : runtime, inputs.personal_serve))
-    .filter(post => registry || !REGISTRY_STEPS.has(post.step));
+    organizations, fleetError || personalServeError || !mode.personal ? null : runtime, inputs.personal_serve))
+    .filter(post => !REGISTRY_STEPS.has(post.step)
+      || (post.org ? mode.organizations : mode.personal));
   posts.push(...maintenance);
   if (securedLayer.length) {
     const { reconcileAudiencesWithKeys } = await import('./secured-layer.js');

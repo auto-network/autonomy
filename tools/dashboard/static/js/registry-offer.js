@@ -19,6 +19,12 @@
  * credential, binding renewal), so it needs the root: the standard unlock
  * dialog opens it, the sign-on phases run with the registry, and the seed is
  * zeroed before anything is submitted.
+ *
+ * The answer is remembered (auto-m2op1): Register records opted_in before the
+ * registration runs, and Not now (or Continue without it) records declined,
+ * in the personal store through /api/network/registration-choice. Every later
+ * sign-in reads it, so a person who declined is never registered and never
+ * shown a registry failure; a cancelled unlock records nothing.
  */
 (function () {
   'use strict';
@@ -31,8 +37,28 @@
     link: 'Publishing a link other people can open needs it.',
   };
 
-  // Ceremony modules come through here, so a test can substitute them.
-  var deps = { load: function (path) { return import(path); } };
+  // Ceremony modules and the network come through here, so a test can
+  // substitute them.
+  var deps = {
+    load: function (path) { return import(path); },
+    fetch: function (url, opts) { return window.fetch(url, opts); },
+  };
+
+  // Record the person's answer. Throws when it was not stored, so Register
+  // never runs on an unrecorded choice.
+  async function recordChoice(choice, reason) {
+    var body = { choice: choice };
+    if (REASONS[reason]) body.reason = reason;
+    var response = await deps.fetch('/api/network/registration-choice', {
+      method: 'POST', cache: 'no-store', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    var payload = await response.json().catch(function () { return {}; });
+    if (!response.ok || payload.ok === false) {
+      throw new Error('could not record the registration choice: ' + (payload.error || response.status));
+    }
+    return payload;
+  }
 
   function esc(s) {
     return String(s).replace(/[&<>"']/g, function (c) {
@@ -43,7 +69,7 @@
   // Run the sign-on phases with the registry under a freshly opened root.
   // Returns the registry steps that failed (empty when registered), or null
   // when the person cancelled the unlock.
-  async function register() {
+  async function register(reason) {
     var openRoot = (await deps.load('/static/js/ceremony/open-root.js')).openRoot;
     var opened = await openRoot({ title: 'Register with auto.network',
       detail: 'Your password or passkey signs this dashboard’s registration.' });
@@ -51,8 +77,10 @@
     var phases = await deps.load('/static/js/ceremony/signon-phases.js');
     var prepared;
     try {
+      await recordChoice('opted_in', reason);
       var encrypted = await phases.fetchPreparation(window.fetch.bind(window));
-      prepared = await phases.prepareSignon(opened.seed, encrypted, window.AutonomyNetworkSession);
+      prepared = await phases.prepareSignon(opened.seed, encrypted, window.AutonomyNetworkSession,
+        { registry: true });
     } finally {
       if (opened.seed) opened.seed.fill(0);
       opened.seed = null;
@@ -74,7 +102,14 @@
       document.body.appendChild(el);
       var state = { busy: false, failures: null };
 
-      function done(choice) {
+      async function done(choice) {
+        if (choice === 'declined') {
+          // Not now sticks: every later sign-in reads it. A choice that could
+          // not be stored still closes the offer; the person is not
+          // registered either way, and the next offer asks again.
+          try { await recordChoice('declined', opts.reason); }
+          catch (e) { console.warn('[registry-offer]', (e && e.message) || e); }
+        }
         el.remove();
         resolve(choice);
       }
@@ -116,7 +151,7 @@
           render();
           var failures;
           try {
-            failures = await register();
+            failures = await register(opts.reason);
           } catch (e) {
             failures = [{ step: 'registration', error: (e && e.message) || String(e) }];
           }
@@ -131,5 +166,6 @@
     });
   }
 
-  window.AutonomyRegistry = { offer: offer, _internals: { deps: deps, register: register } };
+  window.AutonomyRegistry = { offer: offer,
+    _internals: { deps: deps, register: register, recordChoice: recordChoice } };
 })();

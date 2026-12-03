@@ -179,8 +179,15 @@ def collect(only_org: str | None = None):
     except Exception:
         logger.exception("sign-in personal serving preparation unavailable")
         personal_serve = {"error": "serving-status-unreadable"}
+    # The person's registration choice (auto-m2op1): prepareSignon prepares
+    # the personal registry work only when it says registry, so a person who
+    # declined sends nothing to the registry and sees no registry failure.
+    from tools.dashboard import registration_choice
+    registration = registration_choice.state()
     return {"vault": vault, "runtime": runtime, "completion": completion,
-            "personal_serve": personal_serve, "organizations": organizations}
+            "personal_serve": personal_serve, "organizations": organizations,
+            "registration": {"registry": registration["registry"],
+                             "choice": registration["choice"]}}
 
 
 async def get_preparation(request):

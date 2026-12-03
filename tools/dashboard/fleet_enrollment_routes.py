@@ -189,8 +189,13 @@ def _reachability_binding():
     reachability discovery is available and the browser mints a reachability cert.
     """
     try:
+        from tools.dashboard import registration_choice
         from tools.dashboard.link_approvals import _load_binding
 
+        # A person who declined registering announces nothing to the
+        # registry, binding or not (auto-m2op1).
+        if not registration_choice.registry_enabled():
+            return None
         binding, _err = _load_binding(None)
         return binding
     except Exception:
@@ -397,8 +402,22 @@ def _relay_pull_delegate(poll_interval: float = 2.0, deadline: float = 900.0):
             return None
         return _reachability_cache.relay_locators().get(peer_machine_pub)
 
-    return relay_pull_delegate(control, locator_for=locator_for,
-                               poll_interval=poll_interval, deadline=deadline)
+    delegate = relay_pull_delegate(control, locator_for=locator_for,
+                                   poll_interval=poll_interval, deadline=deadline)
+
+    async def personal_relay_follows_choice(**kwargs):
+        # The personal relay is the registry's: a person who declined
+        # registering gets no personal relay fallback and no failure for it
+        # (None is "no relay outcome" to the scheduler). An organization's
+        # relay belongs to that organization's registration (auto-m2op1).
+        from tools.dashboard import registration_choice
+
+        if kwargs.get("org", "personal") == "personal" \
+                and not await asyncio.to_thread(registration_choice.registry_enabled):
+            return None
+        return await delegate(**kwargs)
+
+    return personal_relay_follows_choice
 
 
 def _store_runtime_credential(complete: dict) -> None:

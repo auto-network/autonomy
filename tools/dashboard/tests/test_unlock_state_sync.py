@@ -10,6 +10,18 @@ from starlette.testclient import TestClient
 from tools.dashboard import identity_routes
 
 
+@pytest.fixture(autouse=True)
+def registered(monkeypatch):
+    """These describe a person registered with auto.network, whose personal
+    tunnel not serving is a fault (auto-m2op1); a person who did not opt in
+    is the tunnel test below."""
+    from tools.dashboard import registration_choice
+
+    state = {"registry": True}
+    monkeypatch.setattr(registration_choice, "registry_enabled", lambda: state["registry"])
+    return state
+
+
 @pytest.fixture
 def client():
     with TestClient(Starlette(routes=identity_routes.ROUTES),
@@ -455,6 +467,24 @@ def test_tunnel_lights_down_when_a_serving_machine_is_not_serving(
     assert tunnel["needs"] is True
     assert tunnel["value"] == "Down"
     assert "unavailable" not in tunnel["detail"].lower()
+
+
+def test_tunnel_quiet_for_a_person_who_did_not_register(client, monkeypatch, registered):
+    """A person who declined registering runs no personal tunnel by their own
+    choice: the tile says so calmly, never Down and never 'needs your root
+    key' (auto-m2op1). An organization connector that is down still shows."""
+    registered["registry"] = False
+    _stub_serving(monkeypatch, scopes=["personal"], cert_status={}, replies={},
+                  may_serve=True, tunnel_serving=False)
+    tunnel = client.get("/api/identity/unlock-state").json()["tunnel"]
+    assert tunnel["needs"] is False and tunnel["value"] == ""
+    assert [m["code"] for m in tunnel["messages"]] == ["tunnel.not_registered"]
+    _stub_serving(monkeypatch, scopes=["personal", "acme"],
+                  cert_status={"personal": "ok", "acme": "ok"}, replies={},
+                  may_serve=True, tunnel_serving={"personal": False, "acme": False})
+    tunnel = client.get("/api/identity/unlock-state").json()["tunnel"]
+    assert tunnel["needs"] is True and tunnel["scopes"] == ["acme"]
+    assert [m["code"] for m in tunnel["messages"]] == ["tunnel.orgs_down.one"]
 
 
 def test_tunnel_up_when_a_serving_machine_is_serving(client, monkeypatch):

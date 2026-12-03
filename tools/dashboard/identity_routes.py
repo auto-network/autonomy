@@ -2202,11 +2202,25 @@ async def get_unlock_state(request: Request) -> JSONResponse:
                 scopes_not_serving,
             )
             down = scopes_not_serving(provisioned or None)
+            # The personal tunnel is the registry's relay: for a person who
+            # did not opt in to registering (auto-m2op1) it not serving is
+            # their choice, never a fault on this tile.
+            personal_expected_down = False
+            if "personal" in down:
+                try:
+                    from tools.dashboard import registration_choice
+                    personal_expected_down = not registration_choice.registry_enabled()
+                except Exception:
+                    personal_expected_down = False
+            if personal_expected_down:
+                down = [label for label in down if label != "personal"]
             personal_down = any(
                 label in ("personal",) for label in down
             )
             serving = not down
-            if serving:
+            if serving and personal_expected_down:
+                tunnel_message = message("tunnel.not_registered")
+            elif serving:
                 tunnel_message = message("tunnel.up")
             elif personal_down:
                 tunnel_message = message("tunnel.personal_down")
@@ -2232,7 +2246,8 @@ async def get_unlock_state(request: Request) -> JSONResponse:
             flags["tunnel"] = tile(
                 [tunnel_message],
                 needs=bool(down),
-                value="Up" if serving else ("Down" if personal_down else "Degraded"),
+                value=("" if personal_expected_down else "Up") if serving
+                else ("Down" if personal_down else "Degraded"),
                 scopes=down,
             )
 

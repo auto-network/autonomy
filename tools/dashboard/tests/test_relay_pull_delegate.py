@@ -22,6 +22,15 @@ from tools.dashboard import link_serving_supervisor as sup
 PEER = "ab" * 32
 
 
+@pytest.fixture(autouse=True)
+def opted_in(monkeypatch):
+    """These drive the personal relay fallback, which runs only for a person
+    who opted in to registering (auto-m2op1, test_registration_choice)."""
+    from tools.dashboard import registration_choice
+
+    monkeypatch.setattr(registration_choice, "registry_enabled", lambda: True)
+
+
 @pytest.fixture
 def control(monkeypatch):
     """Stand in for the connector's control socket, recording the exchange."""

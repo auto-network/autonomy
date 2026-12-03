@@ -4909,7 +4909,45 @@ async def get_remote_access_status(request: Request) -> JSONResponse:
                         headers={"Cache-Control": "no-store"})
 
 
+async def get_registration_choice(request: Request) -> JSONResponse:
+    """The person's auto.network registration choice and whether sign-in does
+    the personal registry work (auto-m2op1)."""
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    from tools.dashboard import registration_choice
+
+    return JSONResponse({"ok": True, **await asyncio.to_thread(registration_choice.state)},
+                        headers={"Cache-Control": "no-store"})
+
+
+async def post_registration_choice(request: Request) -> JSONResponse:
+    """Record the person's answer to the registration offer: {choice:
+    opted_in|declined, reason?}. Written by registry-offer.js on Register and
+    on Not now; every later sign-in follows it (auto-m2op1)."""
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+    if not isinstance(body, dict) or not {"choice"} <= set(body) <= {"choice", "reason"}:
+        return JSONResponse({"ok": False, "error": "unknown_fields"}, status_code=400)
+    from tools.dashboard import registration_choice
+
+    try:
+        row = await asyncio.to_thread(registration_choice.record, body["choice"], body.get("reason"))
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": "invalid_choice", "detail": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "registration_choice": row,
+                         **await asyncio.to_thread(registration_choice.state)},
+                        headers={"Cache-Control": "no-store"})
+
+
 ROUTES = [
+    Route("/api/network/registration-choice", get_registration_choice, methods=["GET"]),
+    Route("/api/network/registration-choice", post_registration_choice, methods=["POST"]),
     Route("/api/network/remote-access/label/check", get_remote_access_label_check, methods=["GET"]),
     Route("/api/network/remote-access/publish", post_remote_access_publish, methods=["POST"]),
     Route("/api/network/remote-access/status", get_remote_access_status, methods=["GET"]),
