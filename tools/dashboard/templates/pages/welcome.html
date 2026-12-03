@@ -85,7 +85,7 @@
   .welcome button:hover { background:var(--accent-hover); }
   .welcome button.secondary:hover { background:#4b5563; }
 </style>
-<div class="welcome" x-data="welcomeApp()" x-init="init()" x-cloak data-testid="welcome"
+<div class="welcome ob-theme" x-data="welcomeApp()" x-init="init()" x-cloak data-testid="welcome"
      data-fleet-enrollment='{{ fleet_enrollment|default(none)|tojson }}'
      data-fleet-sync='{{ fleet_sync|default(false)|tojson }}'
      data-local-store-slugs='{{ local_store_slugs|tojson }}'>
@@ -157,6 +157,7 @@
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 1">
     <div>
       <h1>Welcome</h1>
+      <p class="ob-brandline" data-testid="welcome-brandline">Autonomy belongs to you.</p>
       <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step current"><div class="n">1</div><div class="body">
         <h2>You</h2>
@@ -206,7 +207,7 @@
         <template x-if="reachChoice === 'autonomy' && !reachLabelBound">
           <div class="reach-field">
             <label for="welcome-reach-label">Your address</label>
-            <div class="reach-addr" x-show="reachPreview()" data-testid="welcome-reach-preview">
+            <div class="reach-addr" x-show="reachPreview()" :title="reachPreview() && reachPreview().full" data-testid="welcome-reach-preview">
               <span class="addr-part" x-text="reachPreview() && reachPreview().before"></span>
               <input id="welcome-reach-label" data-testid="welcome-reach-label" x-model="reachLabel" @input="checkReachLabel()" autocomplete="off" spellcheck="false" aria-describedby="welcome-reach-permanent">
               <span class="addr-part suffix" x-text="reachPreview() && reachPreview().after"></span>

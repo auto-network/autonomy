@@ -470,45 +470,46 @@
     });
   }
 
+  // The merged design's look (bead auto-4cjye): semantic ob-* classes from
+  // static/css/onboarding.css, one token set for day and night.
+  var _MARK = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" ' +
+    'stroke="currentColor" stroke-width="3.2" stroke-linejoin="miter"/><path d="M10.6 20 H21.4" ' +
+    'stroke="currentColor" stroke-width="2.6"/></svg>';
+
   // The Welcome page's count (five steps): the name and password are step 1,
   // Secure your account is step 3 (auto-ft7nt).
   function _kickerHtml(step) {
     if (!window.__AUTONOMY_WELCOME_SHELL__ && step !== 1) return '';
     var n = step === 2 ? 3 : 1;
-    return '<p class="text-xs text-gray-500 mb-2" data-testid="onboarding-count">Step ' + n + ' of 5</p>';
+    var bars = '';
+    for (var i = 1; i <= 5; i++) bars += '<i class="' + (i < n ? 'done' : i === n ? 'on' : '') + '"></i>';
+    return '<div class="ob-bars" aria-hidden="true">' + bars + '</div>' +
+      '<p class="ob-kick" data-testid="onboarding-count">Step ' + n + ' of 5</p>';
   }
 
   function _headerHtml(step) {
     if (step === 1) {
       return _kickerHtml(1) +
-        '<h1 class="text-2xl md:text-xl font-semibold">You</h1>' +
-        '<p class="text-gray-400 text-sm mt-2 leading-relaxed">Your name, and a password only you know.</p>';
+        '<h1 class="ob-title">You</h1>' +
+        '<p class="ob-lede">Your name, and a password only you know.</p>';
     }
     if (step === 'ready') {
-      return _kickerHtml(1) +
-        '<h1 class="text-2xl md:text-xl font-semibold">You’re set</h1>';
+      return _kickerHtml(1) + '<h1 class="ob-title">You’re set</h1>';
     }
-    return _kickerHtml(2) +
-      '<h1 class="text-2xl md:text-xl font-semibold">Secure your account</h1>';
+    return _kickerHtml(2) + '<h1 class="ob-title">Secure your account</h1>';
   }
-
-  var _INPUT_CLS = 'w-full bg-gray-800 md:bg-gray-900 border border-gray-700 rounded-lg ' +
-    'px-3 py-3 md:py-2.5 text-base focus:outline-none focus:ring-2 focus:ring-indigo-500';
-  var _BOX_CLS = 'bg-gray-800 md:bg-gray-900 border border-gray-700 rounded-lg';
 
   function _step1Html(userName) {
     return '<div data-testid="onboarding-step-you">' +
-      '<label class="block text-sm text-gray-400 mt-4 mb-1.5">Your name</label>' +
-      '<input id="onboarding-name" data-testid="onboarding-name" value="' + _esc(userName) + '" autocomplete="name" class="' + _INPUT_CLS + '">' +
-      '<label class="block text-sm text-gray-400 mt-4 mb-1.5">Password</label>' +
-      '<input type="password" id="onboarding-password" data-testid="onboarding-password" autocomplete="new-password" class="' + _INPUT_CLS + '">' +
-      '<label class="block text-sm text-gray-400 mt-4 mb-1.5">Password again</label>' +
-      '<input type="password" id="onboarding-password2" data-testid="onboarding-password2" autocomplete="new-password" class="' + _INPUT_CLS + '">' +
-      '<p class="text-xs text-gray-500 mt-2">At least 8 characters. You’ll use it to approve important changes.</p>' +
-      '<details class="mt-5">' +
-      '<summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>' +
-      '<div class="mt-2 ' + _BOX_CLS + ' p-3 text-xs text-gray-400 leading-relaxed">' +
-      'A signing keypair is generated on this device and never leaves it. Your password encrypts the ' +
+      '<label class="ob-label" for="onboarding-name">Your name</label>' +
+      '<input id="onboarding-name" data-testid="onboarding-name" value="' + _esc(userName) + '" autocomplete="name" class="ob-field">' +
+      '<label class="ob-label" for="onboarding-password">Password</label>' +
+      '<input type="password" id="onboarding-password" data-testid="onboarding-password" autocomplete="new-password" class="ob-field">' +
+      '<label class="ob-label" for="onboarding-password2">Password again</label>' +
+      '<input type="password" id="onboarding-password2" data-testid="onboarding-password2" autocomplete="new-password" class="ob-field">' +
+      '<p class="ob-hint">At least 8 characters. You’ll use it to approve important changes.</p>' +
+      '<details class="ob-tech"><summary>Technical detail</summary>' +
+      '<div>A signing keypair is generated on this device and never leaves it. Your password encrypts the ' +
       'private key at rest. A passkey, added once your address is chosen, opens the dashboard; ' +
       'it does not unlock this key, so access and signing stay separate.</div>' +
       '</details></div>';
@@ -518,10 +519,10 @@
   // the rest runs again at the next unlock.
   function _readyHtml() {
     var failures = (O && O.setupFailures) || [];
-    return '<div data-testid="onboarding-setup-notice" class="text-sm text-gray-400 leading-relaxed mt-4">' +
-      'Your identity is ready. A few setup steps on this computer will finish the next time you unlock.' +
-      '<details class="mt-3"><summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>' +
-      '<ul class="mt-2 text-xs text-gray-400" data-testid="onboarding-setup-detail">' +
+    return '<div data-testid="onboarding-setup-notice"><p class="ob-p">' +
+      'Your identity is ready. A few setup steps on this computer will finish the next time you unlock.</p>' +
+      '<details class="ob-tech"><summary>Technical detail</summary>' +
+      '<ul data-testid="onboarding-setup-detail">' +
       failures.map(function (f) {
         return '<li>' + _esc((f.step || 'setup') + (f.org ? ' (' + f.org + ')' : '') + ': ' + (f.error || 'unknown')) + '</li>';
       }).join('') + '</ul></details></div>';
@@ -534,67 +535,61 @@
     var word = _passkeyWord();
     var lead = word === 'a passkey' ? 'A passkey' : word.charAt(0).toUpperCase() + word.slice(1);
     var pw = _ceremonyRoot ? '' :
-      '<label class="block text-sm text-gray-400 mt-4 mb-1.5">Your password</label>' +
-      '<input type="password" id="onboarding-addkey-password" data-testid="onboarding-addkey-password" autocomplete="current-password" class="' + _INPUT_CLS + '">';
+      '<label class="ob-label" for="onboarding-addkey-password">Your password</label>' +
+      '<input type="password" id="onboarding-addkey-password" data-testid="onboarding-addkey-password" autocomplete="current-password" class="ob-field">';
     var recovery = !(O && O.needsRecovery) ? '' :
-      '<div data-testid="onboarding-recovery" class="mt-6">' +
-      '<h2 class="text-base font-semibold">Your recovery code</h2>' +
-      '<p class="text-sm text-gray-400 mt-1 leading-relaxed">If you forget your password, this code gets you back in. ' +
+      '<div data-testid="onboarding-recovery">' +
+      '<h2 class="ob-h2">Your recovery code</h2>' +
+      '<p class="ob-p">If you forget your password, this code gets you back in. ' +
       'Save it in a password manager or on paper.</p>' +
-      '<div class="flex items-center gap-2 mt-3">' +
-      '<code id="onboarding-recovery-code" data-testid="onboarding-recovery-code" class="flex-1 ' + _BOX_CLS + ' px-3 py-3 font-mono text-base tracking-wide break-all select-all">' +
+      '<div style="display:flex;gap:10px;align-items:stretch">' +
+      '<code id="onboarding-recovery-code" data-testid="onboarding-recovery-code" class="ob-code">' +
       _esc((_pendingRecovery && _pendingRecovery.printable) || '') + '</code>' +
-      '<button id="onboarding-recovery-copy" data-testid="onboarding-recovery-copy" class="border border-gray-600 text-gray-300 rounded-lg px-3 py-2 text-sm">Copy</button>' +
+      '<button id="onboarding-recovery-copy" data-testid="onboarding-recovery-copy" class="ob-btn ghost">Copy</button>' +
       '</div>' +
-      '<label class="flex items-center gap-2 mt-4 text-sm text-gray-300">' +
+      '<label class="ob-check">' +
       '<input type="checkbox" id="onboarding-recovery-saved" data-testid="onboarding-recovery-saved"> I’ve saved my recovery code</label>' +
       '</div>';
     var passkey = canEnroll ?
-      '<div data-testid="onboarding-step-device" class="mt-6">' +
-      '<h2 class="text-base font-semibold">Passkey</h2>' +
-      '<p class="text-sm text-gray-400 mt-1 leading-relaxed">' + lead + ' opens this dashboard at this address. ' +
+      '<div data-testid="onboarding-step-device">' +
+      '<h2 class="ob-h2">Passkey</h2>' +
+      '<p class="ob-p">' + lead + ' opens this dashboard at this address. ' +
       'You can add passkeys for your other devices later.</p></div>' :
-      '<p class="text-sm text-gray-300 mt-6" data-testid="onboarding-no-passkey">This browser can’t make a ' +
+      '<p class="ob-p" data-testid="onboarding-no-passkey">This browser can’t make a ' +
       'passkey. Your password opens this dashboard, and you can add a passkey from another device later.</p>';
     var skip = canEnroll ?
-      '<button id="onboarding-skip-passkey" data-testid="onboarding-skip-passkey" ' +
-      'class="block mx-auto mt-5 text-sm text-indigo-300 hover:text-indigo-200 underline underline-offset-2">' +
-      'Skip the passkey</button>' : '';
-    return '<div data-testid="onboarding-step-secure">' + pw + recovery + passkey +
-      '<details class="mt-5 text-left">' +
-      '<summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>' +
-      '<div class="mt-2 ' + _BOX_CLS + ' p-3 text-xs text-gray-400 leading-relaxed">' +
-      'The recovery code is a second way to open your identity key, kept in the same encrypted record as ' +
+      '<p style="margin:14px 0 0"><button id="onboarding-skip-passkey" data-testid="onboarding-skip-passkey" class="ob-link">' +
+      'Skip the passkey</button></p>' : '';
+    return '<div data-testid="onboarding-step-secure">' + pw + recovery + passkey + skip +
+      '<details class="ob-tech"><summary>Technical detail</summary>' +
+      '<div>The recovery code is a second way to open your identity key, kept in the same encrypted record as ' +
       'your password. The passkey is a WebAuthn credential bound to this device and this dashboard; it ' +
       'opens the dashboard and cannot decrypt your signing key.</div>' +
-      '</details>' + skip + '</div>';
+      '</details></div>';
   }
 
   function _actionsHtml(step, hasIdentity) {
-    // Opened from the Welcome page, the way out of the name step is Back to
-    // that page. Elsewhere (an older account with no passkey) it is Not now,
-    // which snoozes the reminder for a day.
+    // Opened from the Welcome page, the way out is Back to that page.
+    // Elsewhere (an older account with no passkey) it is Not now, which
+    // snoozes the reminder for a day.
     var secondary;
     if (step === 'ready') {
       secondary = '';
     } else if (window.__AUTONOMY_WELCOME_SHELL__) {
-      secondary = '<button id="onboarding-close" data-testid="onboarding-close" class="border border-gray-600 text-gray-300 rounded-lg px-4 py-3 md:py-2 text-sm font-semibold">Back</button>';
+      secondary = '<button id="onboarding-close" data-testid="onboarding-close" class="ob-link ob-secondary">Back</button>';
     } else if (step === 1 || hasIdentity) {
-      secondary = '<button id="onboarding-notnow" data-testid="onboarding-notnow" class="border border-gray-600 text-gray-300 rounded-lg px-4 py-3 md:py-2 text-sm font-semibold">Not now</button>';
+      secondary = '<button id="onboarding-notnow" data-testid="onboarding-notnow" class="ob-link ob-secondary">Not now</button>';
     } else {
-      secondary = '<button id="onboarding-back" data-testid="onboarding-back" class="border border-gray-600 text-gray-300 rounded-lg px-4 py-3 md:py-2 text-sm font-semibold">Back</button>';
+      secondary = '<button id="onboarding-back" data-testid="onboarding-back" class="ob-link ob-secondary">Back</button>';
     }
     var canEnroll = !!(window.PublicKeyCredential && navigator.credentials);
     var primaryLabel = step === 2 && canEnroll ? 'Create passkey' : 'Continue';
-    return '<div class="mt-auto md:mt-7 pt-6 md:pt-0">' +
-      '<div class="flex items-center gap-2.5">' +
-      '<span class="mr-auto hidden md:inline"></span>' +
+    return '<div class="ob-actions">' +
+      '<button id="onboarding-primary" data-testid="onboarding-primary" class="ob-btn">' + primaryLabel + '</button>' +
       secondary +
-      '<button id="onboarding-primary" data-testid="onboarding-primary" class="flex-1 md:flex-none bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:hover:bg-indigo-600 disabled:cursor-default text-white rounded-lg px-5 py-3 md:py-2 text-sm font-semibold">' + primaryLabel + '</button>' +
       '</div>' +
-      '<div id="onboarding-error" data-testid="onboarding-error" class="hidden text-sm text-red-400 mt-3"></div>' +
-      '<div id="onboarding-busy" class="hidden text-xs text-gray-500 mt-3">Working&hellip;</div>' +
-      '</div>';
+      '<div id="onboarding-error" data-testid="onboarding-error" class="hidden ob-error"></div>' +
+      '<div id="onboarding-busy" class="hidden ob-note">Working&hellip;</div>';
   }
 
   function _render() {
@@ -604,12 +599,12 @@
       return;
     }
     var overlay = _overlayShell();
+    overlay.className = 'ob-theme';
     overlay.setAttribute('data-step', String(O.step));
     overlay.innerHTML =
-      '<div class="min-h-full flex flex-col items-center md:justify-center px-5 py-6 md:p-8">' +
-      '<div class="text-lg md:text-xl font-bold text-indigo-400 self-start md:self-center md:mb-6">Autonomy</div>' +
-      '<div class="w-full md:max-w-lg flex flex-col flex-1 md:flex-none ' +
-      'md:bg-gray-800 md:border md:border-gray-700 md:rounded-2xl md:shadow-2xl md:p-8 pt-4 md:pt-8">' +
+      '<div class="ob-screen">' +
+      '<div class="ob-top"><span class="ob-imprint">' + _MARK + ' Autonomy</span></div>' +
+      '<div class="ob-body">' +
       _headerHtml(O.step) +
       (O.step === 1 ? _step1Html(O.userName)
         : O.step === 'ready' ? _readyHtml() : _step2Html()) +

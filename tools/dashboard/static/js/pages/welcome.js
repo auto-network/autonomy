@@ -430,7 +430,11 @@ function welcomeApp() {
       var a = this.reachAddress;
       if (!a || !a.suffix) return null;
       var slug = (this.reachLabel || '').trim().toLowerCase() || a.default_slug || '';
-      return { before: a.app + '.', slug: slug, after: '-' + a.suffix + '.' + a.zone };
+      // The fixed digest is shortened so the address reads at a glance; the
+      // full address is the tooltip.
+      var short = a.suffix.length > 9 ? a.suffix.slice(0, 4) + '\u2026' + a.suffix.slice(-4) : a.suffix;
+      return { before: a.app + '.', slug: slug, after: '-' + short + '.' + a.zone,
+               full: a.app + '.' + slug + '-' + a.suffix + '.' + a.zone };
     },
     // One count across the identity overlay and this page (auto-ft7nt).
     stepCount() {

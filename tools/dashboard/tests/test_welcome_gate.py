@@ -272,7 +272,7 @@ def test_screens_speak_interface_not_engineering():
     Same guard the bootstrap and invitation pages carry, extended to the
     onboarding shell (UI copy rule, ruled repeatedly).
     """
-    visible = TEMPLATE[TEMPLATE.index('<div class="welcome"'):].lower()
+    visible = TEMPLATE[TEMPLATE.index('<div class="welcome'):].lower()
     for leaked in ("this page", "own tool", "notices", "no-op", "oauth",
                    "run its command", "probe", "verif", "endpoint",
                    "record", "gate"):
