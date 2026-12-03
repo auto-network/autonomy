@@ -630,45 +630,122 @@ function welcomeApp() {
     },
 
     startError: '',
-    // One line per harness when the sign-in scan found nothing usable: what
-    // was looked for and why it cannot be used, from the scan's own report.
     startDetails: [],
     startBusy: false,
+    // Choose your assistant (operator, 2026-12-03; supersedes the silent
+    // import of record v12 FR7a): Get started scans this computer for
+    // sign-ins, shows what it found as branded choices, and imports only the
+    // one the person picks. Nothing found, or "Set up a different one", shows
+    // the assistants to sign in to; until the in-dashboard sign-in exists,
+    // that means signing in on this computer and checking again.
+    assistantOpen: false,
+    assistantMode: 'found',    // 'found' | 'setup'
+    assistantScan: [],         // the scan's harness rows
+    assistantPick: '',
+    assistantBusy: false,
+    assistantError: '',
+    assistantNames: { claude: 'Claude Code', codex: 'Codex', grok: 'Grok' },
+    assistantIcon(h) {
+      return '/static/img/providers/' + ({ claude: 'claude-32.png', codex: 'openai-32.svg', grok: 'grok-32.svg' }[h] || 'claude-32.png');
+    },
+    assistantFound() {
+      return this.assistantScan.filter(function (h) { return h.found; });
+    },
+    assistantLine(h) {
+      return h.account || 'Signed in';
+    },
+    assistantWhere(h) {
+      var where = h.where ? 'Found on ' + h.where : 'Found';
+      return h.usable ? where : where + ' · needs signing in again';
+    },
+    assistantBlurb(h) {
+      return { claude: 'Anthropic’s assistant', codex: 'OpenAI’s assistant, with your ChatGPT account', grok: 'xAI’s assistant' }[h] || '';
+    },
+    async scanAssistants() {
+      this.assistantError = '';
+      var response = await fetch('/api/plugins/getting_started/harnesses', { cache: 'no-store', credentials: 'same-origin' });
+      var body = await response.json().catch(function () { return {}; });
+      if (!response.ok) throw new Error('Could not check this computer for a sign-in (HTTP ' + response.status + ').');
+      this.assistantScan = (body && body.harnesses) || [];
+      this.startDetails = noSignInDetails(body);
+      return body;
+    },
     async goToWorkspace() {
       if (this.startBusy) return;
       this.startBusy = true;
       this.startError = '';
-      this.startDetails = [];
       try {
-        // The first step in Getting Started is the harness sign-in
-        // (record v12 FR7a): scan this machine's well-known locations,
-        // import what is there, and start with it. Nothing found means the
-        // session cannot run inference, so it is not started.
-        var scan = await fetch('/api/plugins/getting_started/harnesses/import', {
+        await this.scanAssistants();
+        var found = this.assistantFound();
+        var usable = found.filter(function (h) { return h.usable; });
+        this.assistantMode = found.length ? 'found' : 'setup';
+        this.assistantPick = usable.length ? usable[0].harness : '';
+        this.assistantOpen = true;
+      } catch (e) {
+        this.startError = e.message || 'Could not check this computer for a sign-in.';
+      } finally {
+        this.startBusy = false;
+      }
+    },
+    assistantSetUp() {
+      this.assistantMode = 'setup';
+      this.assistantPick = this.assistantPick || 'claude';
+      this.assistantError = '';
+    },
+    assistantBack() {
+      if (this.assistantMode === 'setup' && this.assistantFound().length) {
+        this.assistantMode = 'found';
+        this.assistantError = '';
+        return;
+      }
+      this.assistantOpen = false;
+    },
+    async assistantCheckAgain() {
+      this.assistantBusy = true;
+      try {
+        await this.scanAssistants();
+        var row = this.assistantScan.find((h) => h.harness === this.assistantPick);
+        if (row && row.usable) { this.assistantMode = 'found'; return; }
+        this.assistantError = 'No ' + (this.assistantNames[this.assistantPick] || 'sign-in') +
+          ' sign-in was found on this computer yet.';
+      } catch (e) {
+        this.assistantError = e.message;
+      } finally {
+        this.assistantBusy = false;
+      }
+    },
+    // Import only the chosen sign-in, then start the first session with it.
+    async useAssistant() {
+      if (this.assistantBusy || !this.assistantPick) return;
+      this.assistantBusy = true;
+      this.assistantError = '';
+      try {
+        var imported = await fetch('/api/plugins/getting_started/harnesses/import', {
           method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ harness: this.assistantPick }),
         });
-        var found = await scan.json().catch(function () { return {}; });
-        var usable = (found && found.usable) || [];
-        if (!scan.ok || !usable.length) {
-          if (scan.ok) this.startDetails = noSignInDetails(found);
-          throw new Error(scan.ok
-            ? noSignInMessage(found)
-            : 'Could not check this machine for a harness sign-in (HTTP ' + scan.status + ').');
+        var result = await imported.json().catch(function () { return {}; });
+        var usable = (result && result.usable) || [];
+        if (!imported.ok || usable.indexOf(this.assistantPick) === -1) {
+          throw new Error(imported.ok
+            ? 'That sign-in could not be used. Sign in to ' + this.assistantNames[this.assistantPick] + ' again on this computer.'
+            : 'Could not use that sign-in (HTTP ' + imported.status + ').');
         }
         var response = await fetch('/api/session/create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
-          body: JSON.stringify({ project: 'getting-started', harness: usable[0] }),
+          body: JSON.stringify({ project: 'getting-started', harness: this.assistantPick }),
         });
         var body = await response.json().catch(function () { return {}; });
         if (!response.ok || !body.tmux_name) {
-          throw new Error(body.error || ('Could not start the Getting Started session (HTTP ' + response.status + ').'));
+          throw new Error(body.error || ('Could not start your assistant (HTTP ' + response.status + ').'));
         }
         location.assign('/session/' + encodeURIComponent(body.tmux_name));
       } catch (e) {
-        this.startError = e.message || 'Could not start the Getting Started session.';
-        this.startBusy = false;
+        this.assistantError = e.message || 'Could not start your assistant.';
+        this.assistantBusy = false;
       }
     },
   };

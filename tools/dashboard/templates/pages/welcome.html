@@ -419,4 +419,58 @@
     </div>
   </template>
 
+  <!-- Choose your assistant, opened by Get started (operator, 2026-12-03):
+       found sign-ins are choices, never used without asking. -->
+  <template x-if="assistantOpen">
+    <div class="assistant-sheet" role="dialog" aria-modal="true" aria-labelledby="assistant-title" data-testid="welcome-assistant">
+      <div class="assistant-card">
+        <p class="sub" style="margin:0 0 10px">Step 5 of 5</p>
+        <h2 id="assistant-title" class="assistant-title">Choose your assistant</h2>
+        <template x-if="assistantMode === 'found'">
+          <div>
+            <p class="assistant-lede">We found these sign-ins on this computer. Choose one to start with.</p>
+            <template x-for="h in assistantFound()" :key="h.harness">
+              <button type="button" class="pick" :class="assistantPick === h.harness ? 'on' : ''" :disabled="!h.usable"
+                      @click="assistantPick = h.harness" :data-testid="'welcome-assistant-' + h.harness">
+                <img :class="h.harness" :src="assistantIcon(h.harness)" alt="">
+                <span class="pick-text"><b x-text="assistantNames[h.harness] || h.harness"></b>
+                  <span x-text="assistantLine(h)"></span><em x-text="assistantWhere(h)"></em></span>
+                <i class="radio" aria-hidden="true"></i>
+              </button>
+            </template>
+            <p class="assistant-hint">You can add others later.</p>
+          </div>
+        </template>
+        <template x-if="assistantMode === 'setup'">
+          <div>
+            <p class="assistant-lede">Sign in to one of these to start.</p>
+            <template x-for="h in ['claude', 'codex', 'grok']" :key="h">
+              <button type="button" class="pick" :class="assistantPick === h ? 'on' : ''" @click="assistantPick = h" :data-testid="'welcome-assistant-setup-' + h">
+                <img :class="h" :src="assistantIcon(h)" alt="">
+                <span class="pick-text"><b x-text="assistantNames[h]"></b><span x-text="assistantBlurb(h)"></span></span>
+                <i class="radio" aria-hidden="true"></i>
+              </button>
+            </template>
+            <p class="assistant-hint" x-show="assistantPick" x-text="'Sign in to ' + (assistantNames[assistantPick] || '') + ' on this computer, then press Check again.'"></p>
+            <details class="assistant-tech" x-show="startDetails.length"><summary>Technical detail</summary>
+              <ul><template x-for="line in startDetails" :key="line"><li x-text="line"></li></template></ul></details>
+          </div>
+        </template>
+        <p class="reach-error" x-show="assistantError" x-text="assistantError" data-testid="welcome-assistant-error"></p>
+        <div class="actions" style="margin-top:1.2rem">
+          <template x-if="assistantMode === 'found'">
+            <button data-testid="welcome-assistant-use" :disabled="assistantBusy || !assistantPick" @click="useAssistant()"
+                    x-text="assistantBusy ? 'Starting your assistant…' : 'Use ' + (assistantNames[assistantPick] || 'this one')"></button>
+          </template>
+          <template x-if="assistantMode === 'setup'">
+            <button data-testid="welcome-assistant-check" :disabled="assistantBusy || !assistantPick" @click="assistantCheckAgain()"
+                    x-text="assistantBusy ? 'Checking…' : 'Check again'"></button>
+          </template>
+          <a href="#" class="link" x-show="assistantMode === 'found'" data-testid="welcome-assistant-setup" @click.prevent="assistantSetUp()">Set up a different one</a>
+          <a href="#" class="link" data-testid="welcome-assistant-back" @click.prevent="assistantBack()">Back</a>
+        </div>
+      </div>
+    </div>
+  </template>
+
 </div>

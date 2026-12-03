@@ -133,3 +133,23 @@
 #create-org #create-org-mark-picker .text-gray-400, #create-org #create-org-mark-picker .text-gray-300, #create-org #create-org-mark-picker .text-gray-500 { color: var(--ob-ink2) !important; }
 #create-org [data-testid="create-org-success"] { flex: 1; display: flex; flex-direction: column; }
 #create-org [data-testid="create-org-registered"], #create-org [data-testid="create-org-unregistered"] { margin-top: 16px; }
+
+/* ── Choose your assistant (Welcome, after Get started) ───────────── */
+.welcome.ob-theme .assistant-sheet { position: fixed; inset: 0; z-index: 80; background: var(--ob-bg); overflow-y: auto; display: flex; justify-content: center; padding: 6vh 1.25rem 2rem; box-sizing: border-box; max-width: none; margin: 0; }
+.welcome.ob-theme .assistant-card { width: 100%; max-width: 520px; }
+.welcome.ob-theme .assistant-title { font: 500 34px/1.1 var(--ob-serif); letter-spacing: -.015em; margin: 0 0 12px; color: var(--ob-ink); }
+.welcome.ob-theme .assistant-lede { font-size: 18px; line-height: 1.5; color: var(--ob-ink2); margin: 0 0 20px; }
+.welcome.ob-theme .assistant-hint { font-size: 14px; color: var(--ob-ink3); margin: 10px 0 0; }
+.welcome.ob-theme .assistant-tech { margin-top: 14px; font-size: 13px; color: var(--ob-ink3); }
+.welcome.ob-theme .pick { display: flex !important; align-items: center; gap: 14px; width: 100%; text-align: left; padding: 16px 14px !important; border-radius: 10px !important; margin: 0 0 10px; min-height: 0; background: var(--ob-raise) !important; color: var(--ob-ink) !important; box-shadow: inset 0 0 0 1.5px var(--ob-rule); font: inherit !important; }
+.welcome.ob-theme .pick.on { box-shadow: inset 0 0 0 2px var(--ob-act); }
+.welcome.ob-theme .pick:disabled { opacity: .55; cursor: default; }
+.welcome.ob-theme .pick img { width: 36px; height: 36px; border-radius: 8px; flex: none; background: #fff; padding: 5px; box-sizing: border-box; }
+.welcome.ob-theme .pick img.codex { background: #000; }
+.welcome.ob-theme .pick-text { flex: 1; min-width: 0; }
+.welcome.ob-theme .pick-text b { display: block; font: 500 18px/1.25 var(--ob-serif); color: var(--ob-ink); }
+.welcome.ob-theme .pick-text span { display: block; font-size: 14.5px; color: var(--ob-ink2); margin-top: 2px; }
+.welcome.ob-theme .pick-text em { display: block; font-style: normal; font-size: 13px; color: var(--ob-ink3); margin-top: 2px; }
+.welcome.ob-theme .pick .radio { width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--ob-rule); flex: none; }
+.welcome.ob-theme .pick.on .radio { box-shadow: inset 0 0 0 5px var(--ob-act); }
+.welcome.ob-theme .assistant-sheet .actions { flex-direction: row; align-items: center; gap: 1.2rem; flex-wrap: wrap; }
