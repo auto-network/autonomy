@@ -146,7 +146,7 @@ def build_rider(
 
 
 def rider_for_org(org: str, persona_pub: str, registry_state: dict) -> dict:
-    """Rider from the live fold against the registry's GET /membership
+    """Rider from the live fold against the registry's membership read
     response (``{"seq", "members_root", "ledger_head", ...}``)."""
     commitment = commitment_for_org(org)
     head = registry_state.get("ledger_head")

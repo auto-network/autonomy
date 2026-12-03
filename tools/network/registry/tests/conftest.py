@@ -149,6 +149,16 @@ def signed(client, method, path, key, payload, clock, cert=None, expect=None):
     return response
 
 
+@pytest.fixture
+def read_membership(client, clock, root):
+    """Read an org's membership state the way a member must (auto-qy39h):
+    the signed POST .../membership/query, here signed by the org root."""
+    def read(org_uuid=ORG, key=None):
+        return signed(client, "POST", f"/v1/orgs/{org_uuid}/membership/query",
+                      key or root, {}, clock)
+    return read
+
+
 def register(client, clock, root, org_uuid=ORG, policy="none", recovery_pub=None, ttl=None):
     payload = {"org_uuid": org_uuid, "root_pub": root.public_hex, "recovery_policy": policy}
     if recovery_pub is not None:

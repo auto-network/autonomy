@@ -288,6 +288,10 @@ from tools.network.clock import (
 # page scripts cannot read it, SameSite=Lax because redemption is a
 # top-level POST from the auto.network origin itself.
 SESSION_COOKIE = "an_link_session"
+#: Appended to the refusal of a checkpoint that is byte for byte the one this
+#: registry holds (submit_membership_checkpoint): a retried founding reads its
+#: seed's adoption from it.
+CHECKPOINT_HELD = "this record is the checkpoint this registry holds"
 # Owned by tools.network.clock (validity intervals); re-exported here.
 from tools.network.clock import (
     ANON_SESSION_TTL,
@@ -359,7 +363,10 @@ async def _read_json(request: Request) -> dict:
     return body
 
 
-def _parse_envelope(body: dict) -> dict:
+def _parse_envelope(body: dict, *, proof_by_root: bool = False) -> dict:
+    """Pin an envelope's wire shape. *proof_by_root* also admits a
+    membership proof naming its checkpoint by ``members_root`` instead of
+    ``checkpoint_seq`` (only the membership-state read, auto-qy39h)."""
     unknown = set(body) - _ENVELOPE_FIELDS
     if unknown:
         raise _bad_request(f"envelope carries unknown fields: {sorted(unknown)}")
@@ -375,9 +382,21 @@ def _parse_envelope(body: dict) -> dict:
     if "cert" in body and not isinstance(body["cert"], str):
         raise _bad_request("envelope cert must be a canonical wire JSON string")
     if "membership_proof" in body:
+        proof = body["membership_proof"]
+        by_root = proof_by_root and isinstance(proof, dict) \
+            and "members_root" in proof and "checkpoint_seq" not in proof
         try:
-            body["membership_proof"] = validate_membership_proof(
-                body["membership_proof"])
+            if by_root:
+                members_root = proof["members_root"]
+                if not isinstance(members_root, str) or _HASH_RE.fullmatch(members_root) is None:
+                    raise _bad_request("membership_proof members_root must be 64 hex")
+                checked = validate_membership_proof(
+                    {**{k: v for k, v in proof.items() if k != "members_root"},
+                     "checkpoint_seq": 0})
+                del checked["checkpoint_seq"]
+                body["membership_proof"] = {**checked, "members_root": members_root}
+            else:
+                body["membership_proof"] = validate_membership_proof(proof)
         except RelayHelloError as exc:
             raise _bad_request(str(exc))
     return body
@@ -434,11 +453,17 @@ def _verify_signer_chain(
     required_scope: Optional[str] = None,
     required_target_type: Optional[str] = None,
     membership_proof: Optional[dict] = None,
+    any_adopted_seq: bool = False,
 ) -> AuthContext:
     """Chain a signer to the org's bound root — the shared half of the I4
     gate, used both for request envelopes (:func:`_authorize`) and for
     durable signed artifacts that must verify on their own chain (listing
-    claims). One implementation so the two gates cannot drift."""
+    claims). One implementation so the two gates cannot drift.
+
+    *any_adopted_seq* lets a membership proof stand under any checkpoint this
+    registry has adopted, not only the current one (OrgAdmission.tla
+    E-any-adm). Only a read of the membership state sets it: that read is how
+    a member learns the current seq it must prove at everywhere else."""
     if cert_wire is None:
         if signer != binding.root_pub:
             raise _forbidden("signer does not chain to the org's bound root key")
@@ -492,17 +517,43 @@ def _verify_signer_chain(
             raise _forbidden(
                 "no membership state for this org — publish the root-signed "
                 "seed checkpoint first")
-        if membership_proof["checkpoint_seq"] != state.seq:
+        proven_seq = membership_proof.get("checkpoint_seq")
+        if any_adopted_seq:
+            # Every adopted root the proof names, current first: by seq (a
+            # root-signed reset may re-anchor at a seq an earlier fork also
+            # used), or by the root itself, which a member that retains no
+            # adopted record takes from its own fold (the fold at its
+            # admission claim is checkpointed at admission).
+            proven_root = membership_proof.get("members_root")
+
+            def named(seq, members_root):
+                return (seq == proven_seq) if proven_root is None \
+                    else members_root == proven_root
+            roots = [state.members_root] if named(state.seq, state.members_root) else []
+            roots += [record["members_root"]
+                      for record in store.membership_checkpoint_history(binding.org_uuid)
+                      if named(record.get("seq"), record.get("members_root"))]
+            if not roots:
+                raise _forbidden(
+                    "membership proof names no checkpoint this registry "
+                    "adopted for the org")
+        elif proven_seq != state.seq:
             raise _forbidden(
                 f"membership proof is stale: proven at seq "
-                f"{membership_proof['checkpoint_seq']}, registry at seq "
-                f"{state.seq}")
-        try:
-            verify_inclusion(state.members_root, anchor,
-                             membership_proof["index"],
-                             membership_proof["path"])
-        except MembershipCommitmentError as exc:
-            raise _forbidden(f"membership proof does not verify: {exc}")
+                f"{proven_seq}, registry at seq {state.seq}")
+        else:
+            roots = [state.members_root]
+        failures = []
+        for members_root in roots:
+            try:
+                verify_inclusion(members_root, anchor,
+                                 membership_proof["index"],
+                                 membership_proof["path"])
+                break
+            except MembershipCommitmentError as exc:
+                failures.append(str(exc))
+        else:
+            raise _forbidden(f"membership proof does not verify: {failures[0]}")
         return AuthContext(result.leaf_pub, "persona", anchor, cert)
 
     try:
@@ -1130,6 +1181,13 @@ def create_app(
                 record, binding.root_pub, now=int(t),
             )
         except MembershipCommitmentError as exc:
+            if stored is not None and stored.checkpoint == record:
+                # The record this registry holds, resent byte for byte (a
+                # founding retried after its seed landed). Said so, since the
+                # anonymous read that told the sender is retired (auto-qy39h);
+                # the sender holds the record, so it learns only that the
+                # record is still current.
+                raise _forbidden(f"{exc}; {CHECKPOINT_HELD}")
             raise _forbidden(str(exc))
         store.advance_membership_state(org_uuid, record, now=t)
         # Push a reprove-required message down each live tunnel of the org and
@@ -1148,12 +1206,42 @@ def create_app(
         }
 
     @app.get("/v1/orgs/{org_uuid}/membership")
-    async def get_membership_state(org_uuid: str):
-        """The registry's current verified membership tuple — what a member
-        node reads to build a proof rider (checkpoint_seq) and what the
-        sign-on ceremony probes to learn whether a seed exists yet."""
+    async def get_membership_state_anonymous(org_uuid: str):
+        """Retired anonymous read (auto-qy39h): an organization's membership
+        state is readable only by its own members, through the signed
+        ``POST .../membership/query``. Refused exactly like an unknown org, so
+        the answer does not confirm the organization exists."""
+        raise HTTPException(status_code=404, detail="unknown org binding")
+
+    @app.post("/v1/orgs/{org_uuid}/membership/query")
+    async def query_membership_state(org_uuid: str, request: Request):
+        """The registry's current verified membership tuple, for the org's
+        own members only — what a member node reads to build a proof rider
+        (checkpoint_seq) and what the sign-on ceremony probes to learn
+        whether a seed exists yet.
+
+        The envelope is signed by the org root, by a key delegated from it,
+        or by a member persona's delegate carrying a membership proof under
+        any checkpoint this registry adopted (the reader is learning the
+        current one). Every refusal, including an unknown org, is the same
+        404, so an outsider learns nothing about the organization (operator,
+        2026-12-03, graph://dcdba7fe-3f8)."""
         t = now()
-        _require_binding(store, org_uuid, t)
+        try:
+            envelope = _parse_envelope(await _read_json(request), proof_by_root=True)
+            binding = _require_binding(store, org_uuid, t)
+            _verify_envelope_signature(
+                envelope, "POST", str(request.url.path), t)
+            store.purge_expired_revocations(now=t)
+            _verify_signer_chain(
+                envelope["signer"], envelope.get("cert"), binding, store, t,
+                membership_proof=envelope.get("membership_proof"),
+                any_adopted_seq=True,
+            )
+        except Exception:
+            # Every refusal, a malformed proof included, is the unknown org:
+            # a distinct answer would confirm the binding exists.
+            raise HTTPException(status_code=404, detail="unknown org binding") from None
         state = store.get_membership_state(org_uuid)
         if state is None:
             raise HTTPException(

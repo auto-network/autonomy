@@ -720,37 +720,94 @@ def _claim_key_matches(
     return hashlib.sha256(material).hexdigest() == claim_key
 
 
-def _registry_membership_state(binding: dict) -> tuple[dict | None, str | None]:
+def _membership_read_signer(slug: str | None):
+    """``(key, cert, proof)`` for reading the registry's membership state as
+    this node's member (auto-qy39h): the org's ``ok`` serving delegate from
+    the machine vault, its certificate, and a membership-proof rider under a
+    checkpoint this node retains (None when the persona cannot prove one). None
+    when no serving delegate can be opened here; the read is then anonymous,
+    which only a registry from before auto-qy39h answers."""
+    if not slug:
+        return None
+    try:
+        from tools.dashboard.link_serving_supervisor import serve_cert_state, serving_key_hex
+        from tools.dashboard.org_sync_channels import _SlugSource
+        from tools.network.idkit import DelegationCert, KeyPair
+        from tools.network.org_member_channel import read_proof
+
+        state = serve_cert_state(slug)
+        if state.get("status") != "ok":
+            return None
+        cert = DelegationCert.from_json(state["cert"])
+        key = KeyPair.from_private_hex(serving_key_hex(state))
+        return key, cert, read_proof(_SlugSource(slug), str(cert.subject.id))
+    except Exception:
+        return None
+
+
+def _registry_membership_state(
+    binding: dict, *, slug: str | None = None, envelope: dict | None = None,
+) -> tuple[dict | None, str | None]:
     """One registry read of the org's current membership checkpoint tuple
     ({seq, members_root, checkpointers_root, ledger_head}); (state, None) or
-    (None, why)."""
-    import httpx
+    (None, why). Sent as *envelope* when the browser signed one (a founding,
+    with the org root in hand), else signed as *slug*'s member when this node
+    holds its serving delegate (:func:`_membership_read_signer`)."""
+    from tools.network.registry.membership_read import (
+        MembershipReadError,
+        read_membership_state,
+    )
 
     org_uuid, registry_url = binding.get("org_uuid"), binding.get("registry_url")
     if not isinstance(org_uuid, str) or not isinstance(registry_url, str):
         return None, "binding names no registry"
+    key, cert, proof = (None, None, None) if envelope is not None \
+        else _membership_read_signer(slug) or (None, None, None)
     try:
-        with httpx.Client(base_url=registry_url, verify=True, timeout=8.0) as client:
-            probe = client.get(f"/v1/orgs/{org_uuid}/membership")
-    except Exception as exc:
-        return None, f"registry unreachable: {exc}"
-    if probe.status_code != 200:
+        state = read_membership_state(registry_url, org_uuid, key, cert,
+                                      proof=proof, envelope=envelope, timeout=8.0)
+    except MembershipReadError as exc:
+        if exc.status == 0:
+            return None, exc.detail
         # Only the registry's own 404 says no membership state; anything else
         # (an unknown org, an expired registration, a 5xx) is named by its
         # answer, since this text reaches the operator through founding's
         # last step (auto-eztkg).
-        try:
-            detail = str(probe.json().get("detail", probe.text))
-        except Exception:
-            detail = probe.text
-        if probe.status_code == 404 and detail.startswith(_REGISTRY_NO_MEMBERSHIP_STATE):
+        if exc.status == 404 and exc.detail.startswith(_REGISTRY_NO_MEMBERSHIP_STATE):
             return None, "registry has no membership state"
         return None, (f"the registry's membership state could not be read "
-                      f"({probe.status_code}: {detail})")
-    state = probe.json()
+                      f"({exc.status}: {exc.detail})")
+    except Exception as exc:
+        return None, f"registry unreachable: {exc}"
     if not isinstance(state, dict):
         return None, "registry membership state is malformed"
     return state, None
+
+
+async def _membership_probe(client, org_uuid: str, signer) -> tuple:
+    """``(response, signed)``: the registry's answer to a read of
+    *org_uuid*'s membership state over *client* (an httpx client based at the
+    registry), and whether the signed route gave it. The signed POST
+    ``.../membership/query`` when *signer* (``(key, cert, proof)``) is given
+    (auto-qy39h), falling back to the anonymous GET only when the registry
+    predates that route, or the anonymous GET when there is no signer."""
+    from tools.network.registry.membership_read import route_missing
+    from tools.network.registry.signing import sign_request
+
+    if signer is not None:
+        key, cert, proof = signer
+        path = f"/v1/orgs/{org_uuid}/membership/query"
+        envelope = sign_request(key, "POST", path, {}, ts=int(time.time()), cert=cert)
+        if proof is not None:
+            envelope["membership_proof"] = proof
+        probe = await client.post(path, json=envelope)
+        try:
+            detail = str(probe.json().get("detail", ""))
+        except Exception:
+            detail = ""
+        if not route_missing(probe.status_code, detail):
+            return probe, True
+    return await client.get(f"/v1/orgs/{org_uuid}/membership"), False
 
 
 def _adopt_state_by_fold(
@@ -882,17 +939,21 @@ def _chain_record_of(state: dict, seq: int, members_root: str,
     return None
 
 
-def _adopt_registry_checkpoint(slug: str) -> dict:
+def _adopt_registry_checkpoint(slug: str, read: dict | None = None) -> dict:
     """Adopt the registry's current membership checkpoint for *slug* when it
     agrees with this node's own ledger: one registry read, then
     :func:`_adopt_state_by_fold`. Used by sign-on preparation and the adopt
     route; the join install adopts the checkpoint carried in its bundle
-    instead, bounded by the same read (post_join_outcome)."""
+    instead, bounded by the same read (post_join_outcome). *read* is a
+    browser-signed read envelope (:func:`_registry_membership_state`)."""
     binding_member = _first_member(NETWORK_BINDING_SET_ID, slug)
     binding = binding_member.payload if binding_member is not None else None
     if not isinstance(binding, dict):
         return {"ok": False, "error": "no registry binding"}
-    state, why = _registry_membership_state(binding)
+    if read is not None:
+        state, why = _registry_membership_state(binding, slug=slug, envelope=read)
+    else:
+        state, why = _registry_membership_state(binding, slug=slug)
     if state is None:
         return {"ok": False, "error": why}
     return _adopt_state_by_fold(slug, state, source="registry's")
@@ -908,7 +969,7 @@ def _adopt_bundle_checkpoint(slug: str, state: object) -> dict:
     binding = binding_member.payload if binding_member is not None else None
     if not isinstance(binding, dict):
         return {"ok": False, "error": "no registry binding"}
-    bound, why = _registry_membership_state(binding)
+    bound, why = _registry_membership_state(binding, slug=slug)
     if bound is None:
         return {"ok": False, "error": f"cannot bound the bundle's checkpoint: {why}"}
     result = _adopt_state_by_fold(slug, state, source="join bundle's", bound=bound)
@@ -918,8 +979,11 @@ def _adopt_bundle_checkpoint(slug: str, state: object) -> dict:
 
 
 async def post_membership_checkpoint_adopt(request: Request) -> JSONResponse:
-    """POST /api/network/membership-checkpoint/adopt {org}: adopt the
-    registry's current checkpoint when it matches this node's ledger."""
+    """POST /api/network/membership-checkpoint/adopt {org, read?}: adopt the
+    registry's current checkpoint when it matches this node's ledger. *read*
+    is a read envelope the browser signed with the org root over the
+    registry's ``POST .../membership/query`` (a founding, before this node
+    holds a serving delegate to read with, auto-qy39h)."""
     if _mock_mode():
         return JSONResponse({"ok": False, "error": "mock dashboard adopts nothing"}, status_code=502)
     try:
@@ -929,7 +993,11 @@ async def post_membership_checkpoint_adopt(request: Request) -> JSONResponse:
     org, refused = resolve_scoped_org((body or {}).get("org"), request=request)
     if refused is not None:
         return refused
-    result = await asyncio.to_thread(_adopt_registry_checkpoint, org)
+    read = (body or {}).get("read")
+    if read is not None and not isinstance(read, dict):
+        return JSONResponse({"ok": False, "error": "'read' must be a signed envelope"},
+                            status_code=400)
+    result = await asyncio.to_thread(_adopt_registry_checkpoint, org, read)
     return JSONResponse(result, status_code=200 if result.get("ok") else 409)
 
 
@@ -2763,10 +2831,15 @@ async def post_founding_registry(request: Request) -> JSONResponse:
             checkpoint = cp.json() if cp.status_code == 201 else None
             if checkpoint is None:
                 # A retry after the seed already landed: the registry refuses
-                # to replay it, so read what it holds. The same seq and roots
+                # to replay it. A current registry says the record is the one
+                # it holds (auto-qy39h retired the anonymous read); one from
+                # before reads back anonymously, and the same seq and roots
                 # mean this seed is the one adopted.
-                held = await client.get(f"/v1/orgs/{org_uuid}/membership")
-                state = held.json() if held.status_code == 200 else {}
+                if cp.status_code == 403 and _REGISTRY_CHECKPOINT_HELD in _registry_detail(cp):
+                    state = dict(seed, org_uuid=org_uuid)
+                else:
+                    held = await client.get(f"/v1/orgs/{org_uuid}/membership")
+                    state = held.json() if held.status_code == 200 else {}
                 if all(state.get(k) == seed.get(k)
                        for k in ("seq", "members_root", "checkpointers_root")):
                     checkpoint = {k: state[k] for k in (
@@ -2782,7 +2855,8 @@ async def post_founding_registry(request: Request) -> JSONResponse:
 
 async def _renewal_membership_rider(client, org, org_uuid: str, cert_wire: str):
     """The membership rider for a member's persona-certified renewal:
-    ``(rider, None)`` or ``(None, refusal)``. Built against the checkpoint the
+    ``(rider, None)``, ``(None, refusal)``, or ``(None, None)`` when a current
+    registry refused this node's read (the renewal is then forwarded bare). Built against the checkpoint the
     registry has actually adopted, as the serving connector builds its own."""
     from tools.dashboard import membership_plane
     from tools.network.idkit import DelegationCert
@@ -2792,7 +2866,8 @@ async def _renewal_membership_rider(client, org, org_uuid: str, cert_wire: str):
     except Exception as e:
         return None, JSONResponse({"ok": False, "error": (
             f"renewal cert does not parse: {e}")}, status_code=400)
-    probe = await client.get(f"/v1/orgs/{org_uuid}/membership")
+    signer = await asyncio.to_thread(_membership_read_signer, org)
+    probe, signed = await _membership_probe(client, org_uuid, signer)
     if probe.status_code != 200:
         # Name the registry's actual cause: an expired binding (410) is not a
         # missing seed (the auto-ddlex mislabel).
@@ -2800,6 +2875,12 @@ async def _renewal_membership_rider(client, org, org_uuid: str, cert_wire: str):
             detail = str(probe.json().get("detail", probe.text))
         except Exception:
             detail = probe.text
+        if signed and probe.status_code == 404 \
+                and detail.startswith(_REGISTRY_UNKNOWN_ORG_BINDING):
+            # A current registry gives every refused member read, an expired
+            # binding included, its unknown-org 404 (auto-qy39h). The renewal
+            # goes on without a rider, so the renew route names its own cause.
+            return None, None
         if probe.status_code == 410:
             return None, JSONResponse({"ok": False, "expired": True, "error": (
                 f"registry refused the renewal ({probe.status_code}): {detail}"
@@ -2889,7 +2970,8 @@ async def post_renew(request: Request) -> JSONResponse:
                     client, org, org_uuid, envelope["cert"])
                 if refusal is not None:
                     return refusal
-                envelope = {**envelope, "membership_proof": rider}
+                if rider is not None:
+                    envelope = {**envelope, "membership_proof": rider}
             resp = await client.post(f"/v1/orgs/{org_uuid}/renew", json=envelope)
     except httpx.HTTPError as e:
         return JSONResponse({"ok": False, "error": (
@@ -3045,6 +3127,9 @@ REGISTRY_BINDING_UNKNOWN = "registry-binding-unknown"
 #: The registry's own 404 details for the membership probe.
 _REGISTRY_NO_MEMBERSHIP_STATE = "no membership state"
 _REGISTRY_UNKNOWN_ORG_BINDING = "unknown org binding"
+#: The registry's words when a checkpoint resent is the one it holds
+#: (registry/app.py CHECKPOINT_HELD).
+_REGISTRY_CHECKPOINT_HELD = "this record is the checkpoint this registry holds"
 
 #: The renewal window, and the rule that consumes it, live with
 #: serve_cert_state as link_serving_supervisor.serve_cert_requirement — one
@@ -3072,6 +3157,25 @@ async def get_serve_cert_status(request: Request) -> JSONResponse:
     # function, so the ceremony's serve-cert gate and this pre-unlock answer
     # are the same verdict by construction rather than by two copies agreeing.
     return JSONResponse(serve_cert_requirement(org))
+
+
+def _serve_cert_body_signer(org: str, body: dict):
+    """``(key, cert, proof)`` from a persona-signed provisioning *body*: its
+    serving child, its certificate, and a membership-proof rider for its
+    persona under a checkpoint this node retains. None when the material does
+    not parse."""
+    try:
+        from tools.dashboard.org_sync_channels import _SlugSource
+        from tools.network.idkit import DelegationCert, KeyPair
+        from tools.network.org_member_channel import read_proof
+
+        cert = DelegationCert.from_json(body["cert"])
+        key = KeyPair.from_private_hex(body["private_key"].strip())
+        if key.public_hex != cert.child_pub:
+            return None
+        return key, cert, read_proof(_SlugSource(org), str(body["persona_pub"]))
+    except Exception:
+        return None
 
 
 async def _post_serve_cert_v3(request: Request, body: dict) -> JSONResponse:
@@ -3119,11 +3223,17 @@ async def _post_serve_cert_v3(request: Request, body: dict) -> JSONResponse:
     probe_status = None
     probe_failure = None
     probe_detail = ""
+    signer, probe_signed = None, False
     if isinstance(registry_url, str) and registry_url:
+        # Read as the member this credential will serve as (auto-qy39h): the
+        # fresh serving child under its persona certificate, proving under a
+        # checkpoint this node retains. Unparseable material reads
+        # anonymously; the checks below refuse it anyway.
+        signer = await asyncio.to_thread(_serve_cert_body_signer, org, body)
         try:
             async with httpx.AsyncClient(base_url=registry_url, verify=True,
                                          timeout=8.0) as client:
-                probe = await client.get(f"/v1/orgs/{org_uuid}/membership")
+                probe, probe_signed = await _membership_probe(client, org_uuid, signer)
             probe_status = probe.status_code
             if probe_status == 404:
                 try:
@@ -3147,6 +3257,17 @@ async def _post_serve_cert_v3(request: Request, body: dict) -> JSONResponse:
             f"{expired_at}; only its founder can renew it, so a serving "
             f"credential cannot be issued, and the relay no longer admits "
             f"this organization's links"
+        )}, status_code=409)
+    if probe_status == 404 and probe_detail.startswith(_REGISTRY_UNKNOWN_ORG_BINDING) \
+            and probe_signed and signer[2] is None:
+        # The registry answers only members (auto-qy39h), and this node holds
+        # no adopted checkpoint proving the persona, so the refusal says
+        # nothing about the registration or the seed.
+        return JSONResponse({"ok": False, "refusal": REGISTRY_MEMBERSHIP_UNREADABLE, "error": (
+            "the registry's membership state for this org could not be read: "
+            "this node holds no adopted membership checkpoint proving the "
+            "persona, and the registry answers only members; the serving "
+            "credential was not renewed, and the current credential keeps serving"
         )}, status_code=409)
     if probe_status == 404 and probe_detail.startswith(_REGISTRY_UNKNOWN_ORG_BINDING):
         # The registry has no registration for this org at all: no seed can

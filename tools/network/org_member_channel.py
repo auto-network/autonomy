@@ -72,6 +72,45 @@ def members_at(source: MembershipSource, record: dict) -> tuple[str, ...]:
     return tuple(mc.member_pubs(state))
 
 
+def read_proof(source: MembershipSource, persona_pub: str) -> dict | None:
+    """A membership-proof rider for *persona_pub* under the newest retained
+    adopted checkpoint whose members root this node's own fold at the
+    record's head reproduces and whose set holds the persona: what a member
+    attaches to read the registry's membership state (auto-qy39h). The
+    registry accepts a proof under any checkpoint it adopted (OrgAdmission.tla
+    E-any-adm), so the reader need not know the current seq it is about to
+    learn.
+
+    A node retaining no such record (a member that joined but has not
+    adopted yet) proves by root instead: under its own fold at its admission
+    claim, the oldest of :func:`own_fold_roots`, which checkpoint-at-admission
+    committed. None when neither exists."""
+    try:
+        history = source.history()
+    except Exception:
+        history = {}
+    for seq in sorted(history, reverse=True):
+        record = history[seq]
+        try:
+            members = sorted(set(members_at(source, record)))
+            if persona_pub not in members \
+                    or mc.compute_root(members) != record.get("members_root"):
+                continue
+            index, path = mc.inclusion_proof(members, persona_pub)
+        except Exception:
+            continue
+        return {"v": 1, "checkpoint_seq": int(seq), "index": index, "path": path}
+    try:
+        candidates = own_fold_roots(source, persona_pub)
+        if not candidates:
+            return None
+        members_root, members = candidates[-1]
+        index, path = mc.inclusion_proof(sorted(set(members)), persona_pub)
+    except Exception:
+        return None
+    return {"v": 1, "members_root": members_root, "index": index, "path": path}
+
+
 #: (source key, persona, heads) -> own-fold candidates. The list changes only
 #: when events arrive (the heads change), so a hello never re-folds.
 _own_fold_cache: dict[tuple[str, str, tuple[str, ...]], list] = {}

@@ -321,7 +321,7 @@ def test_a_rider_that_cannot_be_built_refuses_the_tunnel_visibly(organization, m
         monkeypatch.setattr(relay_connector, name,
                             lambda *a, _n=name, _r=real, **k: (built.append(_n), _r(*a, **k))[1])
 
-    def unreadable(_url, _org):
+    def unreadable(_url, _org, **_signer):
         raise OSError("registry membership endpoint unreachable")
 
     host = org_serving.HostOrgServing(_host_app(host_id, genesis, tmp_path), host_id,
@@ -404,7 +404,7 @@ def test_a_registry_root_that_the_fold_at_its_own_head_contradicts_is_still_cont
     real = registry.membership_state()
     forged = dict(real, members_root="ee" * 32)
     connected, lines = _rider_refusal(organization, caplog,
-                                      registry_state_for=lambda _url, _org: forged)
+                                      registry_state_for=lambda _url, _org, **_signer: forged)
     assert connected is False
     assert any("membership chain contested" in line and "remove the forger" in line
                for line in lines), lines[-10:]
@@ -423,7 +423,7 @@ def test_a_proof_accepted_after_refusals_is_logged_once_with_its_seq(organizatio
     real = registry.membership_state()
     asked = []
 
-    def lagging_then_current(url, org):
+    def lagging_then_current(url, org, **_signer):
         asked.append(1)
         return dict(real, members_root="ee" * 32) if len(asked) <= 2 else real
 

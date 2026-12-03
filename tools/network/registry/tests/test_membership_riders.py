@@ -377,3 +377,181 @@ class TestEnvelopeRider:
         response = self._renew(client, clock, session_key, cert, rider)
         assert response.status_code == 403
         assert "does not verify" in response.json()["detail"]
+
+
+class TestMembershipRead:
+    """Reading an org's membership state is for its members only
+    (auto-qy39h): the anonymous GET is retired, and the signed
+    POST .../membership/query answers the root, a root-delegated key, or a
+    member persona's delegate proving membership under ANY adopted
+    checkpoint. Every refusal is the unknown-org 404."""
+
+    QUERY = f"/v1/orgs/{ORG}/membership/query"
+    UNKNOWN = {"detail": "unknown org binding"}
+
+    def _query(self, client, clock, key, *, cert=None, rider=None, org=ORG):
+        path = f"/v1/orgs/{org}/membership/query"
+        envelope = sign_request(key, "POST", path, {}, ts=clock.now, cert=cert)
+        if rider is not None:
+            envelope["membership_proof"] = rider
+        return client.post(path, json=envelope)
+
+    def _seeded(self, client, clock, root, members):
+        register(client, clock, root)
+        return _seed(client, root, members)
+
+    def test_anonymous_get_is_refused_like_an_unknown_org(self, client, clock, root, founder):
+        self._seeded(client, clock, root, [founder.public_hex])
+        response = client.get(f"/v1/orgs/{ORG}/membership")
+        assert response.status_code == 404
+        assert response.json() == self.UNKNOWN
+
+    def test_unsigned_query_is_refused(self, client, clock, root, founder):
+        self._seeded(client, clock, root, [founder.public_hex])
+        for body in ({}, {"payload": {}}):
+            response = client.post(self.QUERY, json=body)
+            assert response.status_code == 404
+            assert response.json() == self.UNKNOWN
+
+    def test_wrong_signer_is_refused(self, client, clock, root, founder):
+        self._seeded(client, clock, root, [founder.public_hex])
+        response = self._query(client, clock, KeyPair.generate())
+        assert response.status_code == 404
+        assert response.json() == self.UNKNOWN
+
+    def test_tampered_signature_is_refused(self, client, clock, root, founder):
+        self._seeded(client, clock, root, [founder.public_hex])
+        envelope = sign_request(root, "POST", self.QUERY, {}, ts=clock.now)
+        envelope["payload"] = {"x": 1}
+        response = client.post(self.QUERY, json=envelope)
+        assert response.status_code == 404
+        assert response.json() == self.UNKNOWN
+
+    def test_root_signed_query_reads_the_state(self, client, clock, root, founder):
+        seed = self._seeded(client, clock, root, [founder.public_hex])
+        response = self._query(client, clock, root)
+        assert response.status_code == 200, response.text
+        assert response.json()["seq"] == 0
+        assert response.json()["members_root"] == seed["members_root"]
+
+    def test_member_with_current_rider_reads_the_state(self, client, clock, root, founder):
+        self._seeded(client, clock, root, [founder.public_hex])
+        serve_key = KeyPair.generate()
+        cert = _persona_serve_cert(founder, serve_key)
+        rider = _rider([founder.public_hex], founder.public_hex, 0)
+        response = self._query(client, clock, serve_key, cert=cert, rider=rider)
+        assert response.status_code == 200, response.text
+        assert response.json()["seq"] == 0
+
+    def test_member_proving_under_an_older_checkpoint_reads_the_current_one(
+            self, client, clock, root, founder):
+        """The reader is learning the current seq, so a proof under any
+        adopted checkpoint stands (OrgAdmission.tla E-any-adm)."""
+        joiner = KeyPair.generate()
+        seed = self._seeded(client, clock, root, [founder.public_hex])
+        _advance(client, founder, seed, [founder.public_hex, joiner.public_hex],
+                 [founder.public_hex])
+        serve_key = KeyPair.generate()
+        cert = _persona_serve_cert(founder, serve_key)
+        rider = _rider([founder.public_hex], founder.public_hex, 0)
+        response = self._query(client, clock, serve_key, cert=cert, rider=rider)
+        assert response.status_code == 200, response.text
+        assert response.json()["seq"] == 1
+
+    def test_admitted_host_reads_the_state(self, client, clock, root, founder):
+        """A host machine joins with the Host role as a member persona; its
+        serving key reads through the same persona-cert-plus-rider path."""
+        host = KeyPair.generate()
+        members = [founder.public_hex, host.public_hex]
+        self._seeded(client, clock, root, members)
+        serve_key = KeyPair.generate()
+        cert = _persona_serve_cert(host, serve_key)
+        rider = _rider(members, host.public_hex, 0)
+        response = self._query(client, clock, serve_key, cert=cert, rider=rider)
+        assert response.status_code == 200, response.text
+
+    def test_non_member_is_refused(self, client, clock, root, founder):
+        self._seeded(client, clock, root, [founder.public_hex])
+        outsider, serve_key = KeyPair.generate(), KeyPair.generate()
+        cert = _persona_serve_cert(outsider, serve_key)
+        rider = _rider([outsider.public_hex], outsider.public_hex, 0)
+        response = self._query(client, clock, serve_key, cert=cert, rider=rider)
+        assert response.status_code == 404
+        assert response.json() == self.UNKNOWN
+
+    def test_member_cert_without_rider_is_refused(self, client, clock, root, founder):
+        self._seeded(client, clock, root, [founder.public_hex])
+        serve_key = KeyPair.generate()
+        cert = _persona_serve_cert(founder, serve_key)
+        response = self._query(client, clock, serve_key, cert=cert)
+        assert response.status_code == 404
+        assert response.json() == self.UNKNOWN
+
+    def test_rider_naming_a_never_adopted_seq_is_refused(self, client, clock, root, founder):
+        self._seeded(client, clock, root, [founder.public_hex])
+        serve_key = KeyPair.generate()
+        cert = _persona_serve_cert(founder, serve_key)
+        rider = _rider([founder.public_hex], founder.public_hex, 7)
+        response = self._query(client, clock, serve_key, cert=cert, rider=rider)
+        assert response.status_code == 404
+
+    def test_unknown_org_gives_the_same_refusal(self, client, clock, root):
+        response = self._query(client, clock, root, org="11111111-1111-4111-8111-111111111111")
+        assert response.status_code == 404
+        assert response.json() == self.UNKNOWN
+
+    def test_member_retaining_no_record_proves_by_root(self, client, clock, root, founder):
+        """A member that joined but adopted no record yet does not know a seq;
+        it proves under a root its own fold reproduces, and any adopted
+        checkpoint carrying that root stands."""
+        joiner = KeyPair.generate()
+        members = sorted([founder.public_hex, joiner.public_hex])
+        seed = self._seeded(client, clock, root, [founder.public_hex])
+        _advance(client, founder, seed, members, [founder.public_hex])
+        serve_key = KeyPair.generate()
+        cert = _persona_serve_cert(joiner, serve_key)
+        index, path = mc.inclusion_proof(members, joiner.public_hex)
+        rider = {"v": 1, "members_root": mc.compute_root(members), "index": index, "path": path}
+        response = self._query(client, clock, serve_key, cert=cert, rider=rider)
+        assert response.status_code == 200, response.text
+        assert response.json()["seq"] == 1
+
+    def test_a_root_never_adopted_is_refused(self, client, clock, root, founder):
+        self._seeded(client, clock, root, [founder.public_hex])
+        joiner = KeyPair.generate()
+        members = sorted([founder.public_hex, joiner.public_hex])
+        serve_key = KeyPair.generate()
+        cert = _persona_serve_cert(joiner, serve_key)
+        index, path = mc.inclusion_proof(members, joiner.public_hex)
+        rider = {"v": 1, "members_root": mc.compute_root(members), "index": index, "path": path}
+        response = self._query(client, clock, serve_key, cert=cert, rider=rider)
+        assert response.status_code == 404
+        assert response.json() == self.UNKNOWN
+
+    def test_a_malformed_rider_is_the_same_refusal(self, client, clock, root, founder):
+        """A refusal that differed for a malformed rider (a 500) would confirm
+        the binding exists to anyone able to sign an envelope."""
+        self._seeded(client, clock, root, [founder.public_hex])
+        serve_key = KeyPair.generate()
+        cert = _persona_serve_cert(founder, serve_key)
+        for rider in ({"v": 1, "checkpoint_seq": 0}, {"v": 1}, {"index": "x", "path": 3}):
+            response = self._query(client, clock, serve_key, cert=cert, rider=rider)
+            assert response.status_code == 404, rider
+            assert response.json() == self.UNKNOWN
+
+    def test_resending_the_held_seed_says_it_is_held(self, client, clock, root, founder):
+        """A founding retried after its seed landed learns from the refusal
+        that its seed is the one adopted, without the retired read."""
+        from tools.network.registry.app import CHECKPOINT_HELD
+
+        seed = self._seeded(client, clock, root, [founder.public_hex])
+        response = client.post(CKPT_PATH, json=seed)
+        assert response.status_code == 403
+        assert CHECKPOINT_HELD in response.json()["detail"]
+        other = mc.build_root_checkpoint(
+            org=ORG, seq=0, genesis_id=GENESIS, ledger_head=GENESIS,
+            members_root_hex=mc.compute_root([KeyPair.generate().public_hex]),
+            checkpointers_root_hex=seed["checkpointers_root"], ts=NOW, root=root)
+        refused = client.post(CKPT_PATH, json=other)
+        assert refused.status_code == 403
+        assert CHECKPOINT_HELD not in refused.json()["detail"]

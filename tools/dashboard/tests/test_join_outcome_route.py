@@ -102,7 +102,7 @@ def _registry_says(monkeypatch, state, error=None):
     """The one registry read the install makes, to bound the bundle's seq."""
     from tools.dashboard import network_routes
     monkeypatch.setattr(network_routes, "_registry_membership_state",
-                        lambda binding: (state, error))
+                        lambda binding, **_: (state, error))
 
 
 def test_install_adopts_the_bundled_checkpoint_by_fold(monkeypatch):

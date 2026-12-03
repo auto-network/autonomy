@@ -204,8 +204,15 @@ def live(tmp_path, monkeypatch):
     # through _registry_client: point that read at the same registry app.
     from starlette.testclient import TestClient as _RegistryReader
 
-    def registry_membership_state(binding):
-        probe = _RegistryReader(registry_app).get(f"/v1/orgs/{binding['org_uuid']}/membership")
+    def registry_membership_state(binding, *, slug=None, envelope=None):
+        # The registry answers only the org's own keys (auto-qy39h): the
+        # founding's browser signs the read with the root it holds. This node
+        # holds no serving delegate, so any other read is refused.
+        live_registry.setdefault("reads", []).append(envelope is not None)
+        if envelope is None:
+            return None, "the registry's membership state could not be read (404: unknown org binding)"
+        probe = _RegistryReader(registry_app).post(
+            f"/v1/orgs/{binding['org_uuid']}/membership/query", json=envelope)
         if probe.status_code != 200:
             return None, f"registry has no membership state ({probe.status_code})"
         return probe.json(), None
@@ -278,6 +285,11 @@ def test_a_browser_founds_an_organization_without_ever_sending_a_passphrase(
     registry_store = live_registry["app"].state.store
     assert registry_store.get_org(result["org_id"]).root_pub == result["root_pub"]
     assert registry_store.get_membership_state(result["org_id"]).seq == 0
+    # The founding's adopt read the registry with a root-signed envelope
+    # (auto-qy39h), and the seed is adopted here.
+    assert True in live_registry.get("reads", []), live_registry.get("reads")
+    from tools.dashboard import membership_checkpoint
+    assert 0 in membership_checkpoint.adopted_history(ORG)
     from tools.graph.schemas.network_identity import NETWORK_BINDING_SET_ID
     binding = network_routes_module()._first_member(NETWORK_BINDING_SET_ID, ORG)
     assert binding is not None and binding.payload["org_uuid"] == result["org_id"]

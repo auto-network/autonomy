@@ -493,7 +493,7 @@ class _Registry:
     def serve(self, monkeypatch):
         """Point network_routes' registry read at this stand-in."""
         monkeypatch.setattr("tools.dashboard.network_routes._registry_membership_state",
-                            lambda binding: (self.current(), None))
+                            lambda binding, **_: (self.current(), None))
 
 
 def test_admission_publishes_a_delegate_signed_checkpoint_that_includes_the_member(monkeypatch):

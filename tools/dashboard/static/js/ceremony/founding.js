@@ -874,8 +874,13 @@ const LOCAL_STEPS = [
       sealed_recovery_key: state.recoveryKey.sealedHex,
     }, { 'X-Graph-Org': state.slug });
   }],
+  // The registry answers its membership state only to the organization's own
+  // keys (auto-qy39h), and this machine holds no serving delegate yet, so the
+  // root in memory signs the read the dashboard forwards.
   ['checkpoint', async (state, transport) => {
-    await postJson(transport, '/api/network/membership-checkpoint/adopt', { org: state.slug },
+    const read = await signRootRequest(state.generated.rootSigningKey, state.generated.rootPub,
+      'POST', `/v1/orgs/${state.orgId}/membership/query`, {});
+    await postJson(transport, '/api/network/membership-checkpoint/adopt', { org: state.slug, read },
       { 'X-Graph-Org': state.slug });
   }],
   // The member role is created with the organization (auto-te5go; operator

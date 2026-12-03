@@ -52,6 +52,15 @@ GENESIS = "c3" * 32
 MEMBER_SEED = bytes(range(100, 132))
 
 
+@pytest.fixture(autouse=True)
+def _reads_as_a_member(root, monkeypatch):
+    """The registry answers membership reads only from the organization's
+    own keys (auto-qy39h). A member node reads with its serving delegate;
+    here the organization root stands in for that credential."""
+    monkeypatch.setattr(network_routes, "_membership_read_signer",
+                        lambda _org: (root, None, None))
+
+
 def _iso(ts: int) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 

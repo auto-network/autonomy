@@ -57,26 +57,26 @@ def seeded(client, clock, root, founder):
 
 
 class TestAdoption:
-    def test_seed_accepted_and_state_readable(self, client, seeded, founder):
-        state = client.get(f"/v1/orgs/{ORG}/membership").json()
+    def test_seed_accepted_and_state_readable(self, client, seeded, founder, read_membership):
+        state = read_membership().json()
         assert state["seq"] == 0
         assert state["members_root"] == mc.compute_root([founder.public_hex])
         assert state["ledger_head"] == GENESIS
 
-    def test_get_before_seed_is_404(self, client, clock, root):
+    def test_get_before_seed_is_404(self, client, clock, root, read_membership):
         register(client, clock, root)
-        response = client.get(f"/v1/orgs/{ORG}/membership")
+        response = read_membership()
         assert response.status_code == 404
         assert "seed" in response.json()["detail"]
 
-    def test_member_chain_advances(self, client, seeded, founder):
+    def test_member_chain_advances(self, client, seeded, founder, read_membership):
         joiner = KeyPair.generate()
         cp1 = member_record(founder, seeded, [founder.public_hex],
                             [founder.public_hex, joiner.public_hex],
                             [founder.public_hex])
         response = client.post(PATH, json=cp1)
         assert response.status_code == 201
-        assert client.get(f"/v1/orgs/{ORG}/membership").json()["seq"] == 1
+        assert read_membership().json()["seq"] == 1
 
 
 class TestRefusals:
@@ -146,7 +146,7 @@ class TestRefusals:
         seed = seed_record(root, [founder.public_hex])
         assert client.post(PATH, json=seed).status_code == 410
 
-    def test_org_path_mismatch_is_400(self, client, seeded, root, founder):
+    def test_org_path_mismatch_is_400(self, client, seeded, root, founder, read_membership):
         other = mc.build_root_checkpoint(
             org="22222222-2222-4222-8222-222222222222", seq=1,
             genesis_id=GENESIS, ledger_head=GENESIS,
@@ -160,11 +160,11 @@ class TestRefusals:
 
 class TestRecovery:
     def test_reset_supersedes_and_chain_continues_from_it(
-            self, client, seeded, root, founder):
+            self, client, seeded, root, founder, read_membership):
         successor = KeyPair.generate()
         reset = seed_record(root, [successor.public_hex], seq=5)
         assert client.post(PATH, json=reset).status_code == 201
-        state = client.get(f"/v1/orgs/{ORG}/membership").json()
+        state = read_membership().json()
         assert state["seq"] == 5
         assert state["members_root"] == mc.compute_root([successor.public_hex])
         # The old chain tip is dead: a record chaining to the pre-reset seed
@@ -202,7 +202,7 @@ class TestRecovery:
                               [honest.public_hex])
         assert client.post(PATH, json=after).status_code == 201
 
-    def test_additive_forgery_healed_by_honest_checkpoint(self, client, clock, root):
+    def test_additive_forgery_healed_by_honest_checkpoint(self, client, clock, root, read_membership):
         rogue, honest, fake = KeyPair.generate(), KeyPair.generate(), KeyPair.generate()
         both = sorted([rogue.public_hex, honest.public_hex])
         register(client, clock, root)
@@ -216,7 +216,7 @@ class TestRecovery:
         # ceremony, just the next checkpoint.
         healed = member_record(honest, forged, both, both, both)
         assert client.post(PATH, json=healed).status_code == 201
-        state = client.get(f"/v1/orgs/{ORG}/membership").json()
+        state = read_membership().json()
         assert state["members_root"] == mc.compute_root(both)
 
 
@@ -263,7 +263,7 @@ class TestDelegateSignedAdvance:
             ts=ts, delegate=child, grant_wire=grant.to_json().decode("utf-8"),
             genesis_id=sim.genesis_id, prev_checkpointer_pubs=mc.checkpointer_pubs(state))
 
-    def test_delegate_signed_advance_is_adopted(self, client, clock, root):
+    def test_delegate_signed_advance_is_adopted(self, client, clock, root, read_membership):
         sim, founder, child, grant = self._org()
         clock.now = grant.hlc.ts // 1000 + 10   # the registry's clock, just after the grant
         register(client, clock, root)
@@ -271,10 +271,10 @@ class TestDelegateSignedAdvance:
         assert client.post(PATH, json=seed).status_code == 201
         r = client.post(PATH, json=self._record(sim, seed, child, grant, ts=clock.now))
         assert r.status_code == 201, r.text
-        state = client.get(f"/v1/orgs/{ORG}/membership").json()
+        state = read_membership().json()
         assert state["seq"] == 1 and state["members_root"] == mc.members_root(sim.fold())
 
-    def test_backdated_or_expired_delegate_records_are_refused_by_the_registry_clock(self, client, clock, root):
+    def test_backdated_or_expired_delegate_records_are_refused_by_the_registry_clock(self, client, clock, root, read_membership):
         sim, founder, child, grant = self._org()
         clock.now = grant.hlc.ts // 1000 + 10
         register(client, clock, root)
@@ -285,9 +285,9 @@ class TestDelegateSignedAdvance:
         clock.advance(2 * 3_600)  # past the grant's ttl by the registry's clock
         r = client.post(PATH, json=self._record(sim, seed, child, grant, ts=clock.now))
         assert r.status_code == 403 and "expired" in r.text
-        assert client.get(f"/v1/orgs/{ORG}/membership").json()["seq"] == 0
+        assert read_membership().json()["seq"] == 0
 
-    def test_state_serves_the_stored_record_and_a_bad_pop_is_refused(self, client, clock, root):
+    def test_state_serves_the_stored_record_and_a_bad_pop_is_refused(self, client, clock, root, read_membership):
         """B1: the tuple comes with the registry's signed record so a member
         that adopts by fold can chain its next checkpoint. DelegateCheckpointNoPoP:
         a grant whose proof of possession does not verify attributes nothing."""
@@ -296,7 +296,7 @@ class TestDelegateSignedAdvance:
         register(client, clock, root)
         seed = seed_record(root, [founder.public_hex], ts=clock.now)
         assert client.post(PATH, json=seed).status_code == 201
-        state = client.get(f"/v1/orgs/{ORG}/membership").json()
+        state = read_membership().json()
         assert state["checkpoint"] == seed
         record = self._record(sim, seed, child, grant, ts=clock.now)
         import json as _json

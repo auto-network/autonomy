@@ -1499,30 +1499,48 @@ _UNKNOWN_ORG_BINDING = "unknown org binding"
 
 class _FakeMembershipProbe:
     """Patches the v3 gate's registry probe: 200 when ready, 404 when not.
-    A 404 carries the registry's detail, by default its no-seed answer."""
+    A 404 carries the registry's detail, by default its no-seed answer.
+
+    *signed_route* False is a registry from before auto-qy39h: the signed
+    POST .../membership/query is its framework's bare 404 and the anonymous
+    GET answers. True is a current registry: the signed POST answers and the
+    GET is retired. Each request is kept in :attr:`requests`."""
 
     def __init__(self, monkeypatch, ready: bool, status: int | None = None, raises=None,
-                 detail: str | None = None):
+                 detail: str | None = None, signed_route: bool = False):
         status = status if status is not None else (200 if ready else 404)
         if detail is None and status == 404:
             detail = _NO_MEMBERSHIP_STATE
         body = {"detail": detail} if detail is not None else {}
+        requests = self.requests = []
 
-        class _Resp:
-            status_code = status
-            text = json.dumps(body)
+        def _resp(code, payload):
+            class _Resp:
+                status_code = code
+                text = json.dumps(payload)
 
-            def json(self):
-                return body
+                def json(self):
+                    return payload
+            return _Resp()
 
         class _Client:
             def __init__(self, *a, **k): pass
             async def __aenter__(self): return self
             async def __aexit__(self, *a): return False
             async def get(self, url):
+                requests.append(("GET", url, None))
                 if raises is not None:
                     raise raises
-                return _Resp()
+                if signed_route:
+                    return _resp(404, {"detail": _UNKNOWN_ORG_BINDING})
+                return _resp(status, body)
+            async def post(self, url, json=None):
+                requests.append(("POST", url, json))
+                if raises is not None:
+                    raise raises
+                if not signed_route:
+                    return _resp(404, {"detail": "Not Found"})
+                return _resp(status, body)
 
         import tools.dashboard.network_routes as nr
         monkeypatch.setattr(nr.httpx, "AsyncClient", _Client)
@@ -1658,6 +1676,44 @@ def test_persona_serve_cert_stored_when_membership_ready(
     assert vault_kit.vaulted_keys(ORG_UUID)[row["vault_key"]].payload["value"] == delegate.private_hex
     from tools.dashboard.link_serving_supervisor import serve_cert_state
     assert serve_cert_state(ORG)["status"] == "ok"
+
+
+def test_persona_serve_cert_probe_is_signed_by_the_serving_child(
+        env, root, tmp_path, monkeypatch):
+    """auto-qy39h: a current registry answers membership reads only through
+    the signed POST .../membership/query. The gate reads as the member the
+    credential will serve as: signed by the fresh serving child under its
+    persona certificate, never by the anonymous GET."""
+    _store_binding(root)
+    _serve_key_dir(monkeypatch, tmp_path)
+    probe = _FakeMembershipProbe(monkeypatch, ready=True, signed_route=True)
+    persona = KeyPair.generate()
+    delegate, body = _persona_serve_body(persona)
+    r = env.post("/api/network/serve-cert", json=body)
+    assert r.status_code == 200, r.text
+    assert [(m, u) for m, u, _ in probe.requests] == [
+        ("POST", f"/v1/orgs/{ORG_UUID}/membership/query")]
+    envelope = probe.requests[0][2]
+    assert envelope["signer"] == delegate.public_hex
+    assert json.loads(envelope["cert"])["subject"]["id"] == persona.public_hex
+
+
+def test_an_unprovable_member_read_is_not_an_unknown_registration(
+        env, root, tmp_path, monkeypatch):
+    """auto-qy39h: a current registry refuses a member read it cannot verify
+    with its unknown-org 404. A node holding no adopted checkpoint that proves
+    the persona sent no proof, so that refusal names neither the registration
+    nor the seed: it is registry-membership-unreadable, saying why."""
+    _store_binding(root)
+    _serve_key_dir(monkeypatch, tmp_path)
+    _FakeMembershipProbe(monkeypatch, ready=False, status=404,
+                         detail=_UNKNOWN_ORG_BINDING, signed_route=True)
+    persona = KeyPair.generate()
+    _, body = _persona_serve_body(persona)
+    r = env.post("/api/network/serve-cert", json=body)
+    assert r.status_code == 409
+    assert r.json()["refusal"] == "registry-membership-unreadable"
+    assert "answers only members" in r.json()["error"]
 
 
 def test_persona_serve_cert_wrong_signer_refused(env, root, tmp_path, monkeypatch):
@@ -1842,22 +1898,13 @@ def test_a_registry_membership_read_names_the_registrys_answer(monkeypatch):
     membership state. Only the registry's own no-membership-state 404 says
     so; every other answer is named by its status and detail."""
     import tools.dashboard.network_routes as nr
+    from tools.network.registry import membership_read
 
     def answering(status, detail):
-        class _Resp:
-            status_code = status
-            text = json.dumps({"detail": detail})
+        def read(*_a, **_k):
+            raise membership_read.MembershipReadError(status, detail)
 
-            def json(self):
-                return {"detail": detail}
-
-        class _Client:
-            def __init__(self, *a, **k): pass
-            def __enter__(self): return self
-            def __exit__(self, *a): return False
-            def get(self, url): return _Resp()
-
-        monkeypatch.setattr(nr.httpx, "Client", _Client)
+        monkeypatch.setattr(membership_read, "read_membership_state", read)
 
     binding = {"org_uuid": "8a2d6c7a-498c-42ba-a4a6-b3b27a024bac",
                "registry_url": "https://registry.example"}

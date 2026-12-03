@@ -31,10 +31,10 @@ check it against their own records (``session_api.HOST_CALLERS``).
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import time
-import urllib.request
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
@@ -317,12 +317,18 @@ class ServedOrg:
         return self.record["genesis_id"]
 
 
-def registry_state(registry_url: str, org_uuid: str) -> dict:
+def registry_state(registry_url: str, org_uuid: str, *, signer=None) -> dict:
     """The registry's adopted checkpoint for the organization:
-    ``{seq, members_root}`` (its GET /v1/orgs/{org}/membership)."""
-    url = f"{registry_url.rstrip('/')}/v1/orgs/{org_uuid}/membership"
-    with urllib.request.urlopen(url, timeout=10) as response:
-        return json.loads(response.read().decode("utf-8"))
+    ``{seq, members_root, ledger_head, ...}``. The registry answers only its
+    own members (auto-qy39h): *signer* is ``(key, cert, proof)``, the host's
+    tunnel:serve delegate, its persona certificate, and a membership-proof
+    rider under a checkpoint this host retains
+    (org_member_channel.read_proof). Without one, the read is anonymous,
+    which only a registry from before that change answers."""
+    from tools.network.registry.membership_read import read_membership_state
+
+    key, cert, proof = signer if signer is not None else (None, None, None)
+    return read_membership_state(registry_url, org_uuid, key, cert, proof=proof)
 
 
 class HostOrgServing:
@@ -654,8 +660,12 @@ class HostOrgServing:
             noted for the proved line (_watch_proof); a re-prove's is not, as
             its tunnel is still up."""
             try:
+                read_proof = await asyncio.to_thread(
+                    org_member_channel.read_proof, org.source, persona_pub)
                 state = await asyncio.to_thread(
-                    self._registry_state_for, org.record["registry_url"], org.record["org"])
+                    functools.partial(
+                        self._registry_state_for, org.record["registry_url"],
+                        org.record["org"], signer=(delegate, tunnel_cert, read_proof)))
                 head = state.get("ledger_head")
                 if org_member_channel.is_head(head) and not await asyncio.to_thread(
                         org.source.holds, head):

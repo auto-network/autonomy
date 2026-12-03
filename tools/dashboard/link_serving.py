@@ -1736,22 +1736,21 @@ def _make_ice_serving_connector(
         Read live rather than cached: the rider must be built against the
         checkpoint the registry has ACTUALLY adopted, and a stale seq is
         rejected at the hello with nothing to distinguish it from a forged
-        one.
+        one. The registry answers only the org's own members (auto-qy39h):
+        the read is signed by this connector's serving key under its cert,
+        with a proof under a checkpoint this node retains.
         """
-        import json as _json
-        import urllib.request
-
         from tools.dashboard.link_approvals import _load_binding
+        from tools.dashboard.org_sync_channels import _SlugSource
+        from tools.network.org_member_channel import read_proof
+        from tools.network.registry.membership_read import read_membership_state
 
         binding, err = _load_binding(graph_org)
         if not binding:
             raise ConnectionError(f"no registry binding for {graph_org}: {err}")
-        url = (
-            f"{binding['registry_url'].rstrip('/')}"
-            f"/v1/orgs/{org}/membership"
-        )
-        with urllib.request.urlopen(url, timeout=10) as response:
-            return _json.loads(response.read().decode("utf-8"))
+        return read_membership_state(
+            binding["registry_url"], org, key, cert,
+            proof=read_proof(_SlugSource(graph_org), cert.subject.id))
 
     def _build_rider():
         from tools.dashboard import membership_plane

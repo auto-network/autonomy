@@ -63,6 +63,7 @@ class Registry:
         """*log_level* is the registry's ``--log-level`` (auto-0tfuz); at
         ``"info"`` the relay's per-dial routing lines reach registry.log."""
         self.org = org
+        self._root: Optional[KeyPair] = None
         self.port = free_port()
         self._db = tmp_path / "registry.db"
         self._proc = start_registry(
@@ -83,6 +84,7 @@ class Registry:
 
     def register(self, root: KeyPair):
         """Bind the org to *root* — the registry's constitutional anchor."""
+        self._root = root
         with httpx.Client(base_url=self.http) as client:
             r = client.post("/v1/orgs", json=sign_request(
                 root, "POST", "/v1/orgs",
@@ -110,9 +112,13 @@ class Registry:
         return record
 
     def membership_state(self) -> Optional[dict]:
-        """The registry's adopted membership tuple, or None before a seed."""
+        """The registry's adopted membership tuple, or None before a seed.
+        Read as the org root: the registry answers only the org's own
+        members and its root (auto-qy39h)."""
+        path = f"/v1/orgs/{self.org}/membership/query"
         with httpx.Client(base_url=self.http) as client:
-            r = client.get(f"/v1/orgs/{self.org}/membership")
+            r = client.post(path, json=sign_request(
+                self._root, "POST", path, {}, ts=int(time.time())))
             return r.json() if r.status_code == 200 else None
 
     def mint_link(self, *, target_type: str = "note") -> str:
