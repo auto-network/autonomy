@@ -78,6 +78,29 @@ def _hermetic_local_stores(request, monkeypatch):
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs))
 
 @pytest.fixture(autouse=True)
+def _no_session_image_builds(request, monkeypatch):
+    """Booting the dashboard app (``with TestClient(app)``) starts
+    image_build_worker, whose startup sweep rebuilds the session base images
+    whenever the local Docker daemon lacks current ones (auto-eamj8). In a
+    fresh session container that is a real ``agents/build.sh --core-only``,
+    and the TestClient's shutdown waits for the thread running it: one CSS
+    test sat for minutes while four images built. No test builds images
+    through the app; the worker's own test opts back in with
+    ``@pytest.mark.image_build_worker``."""
+    if request.node.get_closest_marker("image_build_worker"):
+        return
+    try:
+        from tools.dashboard import image_build_worker
+    except Exception:
+        return
+
+    async def _not_started() -> None:
+        return None
+
+    monkeypatch.setattr(image_build_worker, "start_worker", _not_started)
+
+
+@pytest.fixture(autouse=True)
 def _generic_write_marker_is_per_test():
     """The CLI's host-direct mode (client.py, --force-host) marks its whole
     process as a generic Settings write, which is right for a one-shot CLI
@@ -138,6 +161,9 @@ def pytest_sessionfinish(session, exitstatus):
 
 def pytest_configure(config):
     """Require the managed Agent Test path inside Autonomy agent sessions."""
+    config.addinivalue_line(
+        "markers", "image_build_worker: the test runs the real image_build_worker "
+        "(conftest._no_session_image_builds stubs it everywhere else)")
     if not os.environ.get("AUTONOMY_SESSION"):
         return
     if os.environ.get("AGENT_TEST_INTERNAL") == "1" or os.environ.get("PYTEST_ALLOW_RAW") == "1":

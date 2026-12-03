@@ -11,6 +11,7 @@ from tools.dashboard.event_bus import event_bus
 
 
 @pytest.mark.asyncio
+@pytest.mark.image_build_worker
 async def test_provision_write_triggers_sweep(monkeypatch):
     sweeps = []
 
