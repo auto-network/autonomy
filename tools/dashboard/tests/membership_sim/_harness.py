@@ -111,14 +111,19 @@ class Registry:
             assert r.status_code == 201, r.text
         return record
 
-    def membership_state(self) -> Optional[dict]:
+    def membership_state(self, root: Optional[KeyPair] = None) -> Optional[dict]:
         """The registry's adopted membership tuple, or None before a seed.
         Read as the org root: the registry answers only the org's own
-        members and its root (auto-qy39h)."""
+        members and its root (auto-qy39h). *root* is for a test that
+        registered the org itself rather than through this harness."""
+        root = root or self._root
+        if root is None:
+            raise RuntimeError("membership_state needs the org root: "
+                               "register through the harness or pass root=")
         path = f"/v1/orgs/{self.org}/membership/query"
         with httpx.Client(base_url=self.http) as client:
             r = client.post(path, json=sign_request(
-                self._root, "POST", path, {}, ts=int(time.time())))
+                root, "POST", path, {}, ts=int(time.time())))
             return r.json() if r.status_code == 200 else None
 
     def mint_link(self, *, target_type: str = "note") -> str:

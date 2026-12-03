@@ -85,7 +85,7 @@ def test_engine_seed_stamps_the_uuid_and_the_registry_adopts_it(orgs_dir, tmp_pa
                  "recovery_policy": "none"},
                 ts=int(time.time())))
             assert r.status_code == 201, r.text
-        assert reg.membership_state() is None  # unseeded, exactly like autonomy
+        assert reg.membership_state(root) is None  # unseeded, exactly like autonomy
 
         # The engine assembles the seed from the SLUG's ledger, stamped with
         # the UUID — the fix under test.
@@ -104,7 +104,7 @@ def test_engine_seed_stamps_the_uuid_and_the_registry_adopts_it(orgs_dir, tmp_pa
             r = client.post(f"/v1/orgs/{UUID}/membership-checkpoints", json=record)
             assert r.status_code == 201, r.text
 
-        state = reg.membership_state()
+        state = reg.membership_state(root)
         assert state is not None
         assert state["seq"] == 0
         assert state["members_root"] == decision.record["members_root"]

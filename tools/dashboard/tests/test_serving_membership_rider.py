@@ -107,22 +107,30 @@ def test_the_rider_carries_the_certs_persona_and_the_registrys_seq(monkeypatch):
     monkeypatch.setattr(
         link_serving, "_membership_state_reader", None, raising=False,
     )
-    import urllib.request
+    # The registry answers only the org's own members (auto-qy39h): the
+    # connector signs its read with its serving key, under its cert, and
+    # carries a membership proof for the cert's persona.
+    from tools.network import org_member_channel
+    from tools.network.registry import membership_read
 
-    class _Response:
-        def __enter__(self):
-            return self
+    reads = []
+    monkeypatch.setattr(
+        org_member_channel, "read_proof",
+        lambda source, persona: {"proof_for": persona},
+    )
 
-        def __exit__(self, *exc):
-            return False
+    def _read(registry_url, org, key=None, cert=None, *, proof=None, **kw):
+        reads.append((registry_url, org, key, cert, proof))
+        return {"seq": 7, "members_root": "cafe"}
 
-        def read(self):
-            return b'{"seq": 7, "members_root": "cafe"}'
-
-    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout=None: _Response())
+    monkeypatch.setattr(membership_read, "read_membership_state", _read)
     rider = asyncio.run(captured["membership_proof_for"]())
     assert rider["persona"] == _Cert.subject.id
     assert rider["seq_seen"] == 7
+    [(url, _org, key, cert, proof)] = reads
+    assert url == "https://registry.test"
+    assert key is not None and isinstance(cert, _Cert)
+    assert proof == {"proof_for": _Cert.subject.id}
 
 
 def test_an_unavailable_membership_proof_is_reported_as_unavailable(
