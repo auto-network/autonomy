@@ -158,6 +158,8 @@ class ServiceCertificateManager:
         self.not_ready_since: dict[tuple[str, str], float] = {}
         #: Attempts made for each identity since it last succeeded.
         self.attempts: dict[tuple[str, str], int] = {}
+        #: Whether each identity's last attempt was only "not ready".
+        self.last_not_ready: dict[tuple[str, str], bool] = {}
 
     def _not_ready(self, identity: tuple[str, str], error: str) -> bool:
         """The attempt failed only because the tunnel is still coming up: the
@@ -174,7 +176,7 @@ class ServiceCertificateManager:
     def waiting_for(self, identity: tuple[str, str]) -> str | None:
         """``"tunnel"`` while *identity*'s last attempt found the tunnel not
         ready (the screen says so instead of a bare spinner), else None."""
-        return "tunnel" if identity in self.not_ready_since and identity in self.errors else None
+        return "tunnel" if self.last_not_ready.get(identity) and identity in self.errors else None
 
     @property
     def waiting_for_connector(self) -> bool:
@@ -234,6 +236,7 @@ class ServiceCertificateManager:
                     self.failures.pop(identity, None)
                     self.not_ready_since.pop(identity, None)
                     self.attempts.pop(identity, None)
+                    self.last_not_ready.pop(identity, None)
                 except service_certificate.ServiceCertificateError as exc:
                     self._note_failure(identity, f"{type(exc).__name__}: {exc}")
                     # Expected, self-describing refusals (vault still locked or
@@ -261,13 +264,16 @@ class ServiceCertificateManager:
     def _note_failure(self, identity: tuple[str, str], error: str) -> None:
         self.errors[identity] = error
         self.attempts[identity] = self.attempts.get(identity, 0) + 1
-        if self._not_ready(identity, error):
+        not_ready = self._not_ready(identity, error)
+        self.last_not_ready[identity] = not_ready
+        if not_ready:
             # Not a failure: no hold, no escalation of the backoff; the worker
-            # retries in CONNECTOR_RETRY_SECONDS.
+            # retries in CONNECTOR_RETRY_SECONDS. The window's start is kept
+            # until a success, so it opens once per run of refusals: a refusal
+            # that never clears backs off normally from then on.
             self.not_ready_since.setdefault(identity, float(self._now()))
             self.hold_until.pop(identity, None)
             return
-        self.not_ready_since.pop(identity, None)
         self.failures[identity] = self.failures.get(identity, 0) + 1
         hold = failure_hold_seconds(error, self.failures[identity], float(self._now()))
         if hold > 0:

@@ -513,3 +513,23 @@ def test_the_state_reports_attempts_and_what_it_waits_for(monkeypatch):
     lifecycle._note_failure(("personal", "alex-0123"), "Dns01Unavailable: serving connector is unavailable")
     [state] = lifecycle.certificate_states()
     assert state["attempts"] == 1 and state["waiting_for"] == "tunnel"
+
+
+def test_a_permanent_refusal_opens_the_fast_retry_window_once():
+    """Merge-coordinator review of 70038351d: popping the window's start on a
+    real refusal reopened it after every backoff, cycling forever."""
+    clock = {"t": 1_000_000.0}
+    lifecycle = manager.ServiceCertificateManager(now=lambda: clock["t"], desired_fn=lambda: [])
+    ident = ("personal", "alex-0123")
+    refused = "Dns01Refused: DNS-01 operation refused"
+    lifecycle._note_failure(ident, refused)          # opens the window
+    assert lifecycle.failures == {}
+    clock["t"] += manager.NOT_READY_WINDOW_SECONDS + 1
+    holds = []
+    for n in range(1, 4):                            # every later refusal is real
+        lifecycle._note_failure(ident, refused)
+        assert lifecycle.failures[ident] == n
+        assert lifecycle.waiting_for(ident) is None
+        holds.append(lifecycle.hold_until[ident] - clock["t"])
+        clock["t"] = lifecycle.hold_until[ident] + 1
+    assert holds == [60.0, 120.0, 240.0]             # normal backoff, no fast-retry cycle
