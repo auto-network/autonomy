@@ -143,7 +143,9 @@ def render_caddyfile(config: GateConfig) -> str:
 
 
 def _bind(source: Path, target: str) -> dict:
-    return {"type": "bind", "source": str(source), "target": target, "read_only": True}
+    from agents.secret_ramfs import keycache_daemon_source
+
+    return {"type": "bind", "source": keycache_daemon_source(source), "target": target, "read_only": True}
 
 
 def render_helper_service(runtime: Path, revision: str) -> dict:

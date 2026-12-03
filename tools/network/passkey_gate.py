@@ -586,7 +586,12 @@ def render_helper_service(runtime: Path, revision: str, *, image: str, port: int
     dashboard's own image and, when given, its own code mount, so the helper
     runs exactly the code the dashboard runs; read-only, no ports, no
     capabilities, the gateway's network namespace."""
-    volumes = [{"type": "bind", "source": str(runtime), "target": "/run/gate", "read_only": True}]
+    from agents.secret_ramfs import keycache_daemon_source
+
+    # The source is resolved by the Docker daemon: the key cache's path in its
+    # frame (Docker Desktop: AUTONOMY_KEYCACHE_HOST), not this container's.
+    volumes = [{"type": "bind", "source": keycache_daemon_source(runtime), "target": "/run/gate",
+                "read_only": True}]
     if app_mount:
         volumes.append({**app_mount, "target": "/app", "read_only": True})
     return {

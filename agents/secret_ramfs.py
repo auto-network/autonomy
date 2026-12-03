@@ -74,6 +74,20 @@ def keycache_host_path() -> str:
     refuses, so its installers choose a path on a shared mount instead."""
     return os.environ.get("AUTONOMY_KEYCACHE_HOST") or KEYCACHE_MOUNT
 
+
+def keycache_daemon_source(path) -> str:
+    """*path* (as this container sees it) as a bind source the Docker daemon
+    resolves: a path under :data:`KEYCACHE_MOUNT` is moved under
+    :func:`keycache_host_path`; any other path is returned unchanged. Every
+    container the dashboard starts with a key-cache bind (the Service auth
+    helpers, the passkey gate) needs its source in the daemon's frame: on
+    Docker Desktop the container path is an empty directory there."""
+    text = str(path)
+    host = keycache_host_path()
+    if host != KEYCACHE_MOUNT and (text == KEYCACHE_MOUNT or text.startswith(KEYCACHE_MOUNT + "/")):
+        return host + text[len(KEYCACHE_MOUNT):]
+    return text
+
 _DOCKER_SOCKET = "/var/run/docker.sock"
 
 

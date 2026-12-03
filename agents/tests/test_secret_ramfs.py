@@ -338,3 +338,26 @@ def test_launcher_probes_propagation_once_per_source_set_and_boot(monkeypatch, t
     boot[0] = "boot-2"   # the host rebooted: probe again
     assert session_launcher._daemon_propagating(ws, topo) == set()
     assert len(calls) == 3
+
+
+def test_a_key_cache_bind_source_is_moved_into_the_daemons_frame(monkeypatch):
+    """The passkey gate's runtime bind pointed at /run/autonomy-keycache/... on
+    Docker Desktop, an empty directory in the VM: the gate started with no
+    projection and refused enrollment (macOS run, 2026-12-03)."""
+    monkeypatch.setenv("AUTONOMY_KEYCACHE_HOST", "/var/lib/docker/autonomy-keycache")
+    assert secret_ramfs.keycache_daemon_source("/run/autonomy-keycache/service-auth/x") == \
+        "/var/lib/docker/autonomy-keycache/service-auth/x"
+    assert secret_ramfs.keycache_daemon_source("/run/autonomy-keycache") == "/var/lib/docker/autonomy-keycache"
+    assert secret_ramfs.keycache_daemon_source("/run/autonomy-keycachex/y") == "/run/autonomy-keycachex/y"
+    assert secret_ramfs.keycache_daemon_source("/app/data") == "/app/data"
+    monkeypatch.delenv("AUTONOMY_KEYCACHE_HOST")
+    assert secret_ramfs.keycache_daemon_source("/run/autonomy-keycache/a") == "/run/autonomy-keycache/a"
+
+
+def test_the_passkey_gate_helper_binds_its_runtime_from_the_daemons_frame(monkeypatch):
+    from pathlib import Path
+    from tools.network import passkey_gate as gate
+    monkeypatch.setenv("AUTONOMY_KEYCACHE_HOST", "/var/lib/docker/autonomy-keycache")
+    service = gate.render_helper_service(
+        Path("/run/autonomy-keycache/service-auth/dashboard-passkey"), "rev", image="i", port=4180)
+    assert service["volumes"][0]["source"] == "/var/lib/docker/autonomy-keycache/service-auth/dashboard-passkey"
