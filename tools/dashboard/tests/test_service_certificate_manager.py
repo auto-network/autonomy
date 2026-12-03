@@ -464,3 +464,21 @@ def test_desired_personas_include_the_personal_publisher(monkeypatch):
         ("personal", "persona-a5b4c3d2e1f00f1e2d3c"),
         ("anchore", "persona-0f1e2d3c4b5a69788796"),
     }
+
+
+def test_a_connector_that_is_not_up_yet_is_retried_in_seconds_without_a_hold():
+    """The macOS run (2026-12-03): the first issuance found the serving
+    connector 8 s from up ("serving connector is unavailable"), held the
+    persona 60 s, and the person watched "Setting up" for a dead minute."""
+    now = 1_000_000.0
+    error = "Dns01Unavailable: serving connector is unavailable"
+    assert manager.failure_hold_seconds(error, 1, now) == 0.0
+    lifecycle = manager.ServiceCertificateManager(now=lambda: now, desired_fn=lambda: [])
+    lifecycle._note_failure(("personal", "alex-0123"), error)
+    assert lifecycle.hold_until == {}
+    assert lifecycle.waiting_for_connector is True
+    worker = manager.ServiceCertificateWorker(lifecycle, retry_interval=60, check_interval=3600)
+    assert worker._next_interval(False) == manager.CONNECTOR_RETRY_SECONDS
+    lifecycle.errors.clear()
+    assert worker._next_interval(False) == 60
+    assert worker._next_interval(True) == 3600

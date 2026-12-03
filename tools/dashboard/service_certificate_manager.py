@@ -17,6 +17,14 @@ from tools.graph.schemas.service_target import SERVICE_TARGET_SET_ID
 
 logger = logging.getLogger(__name__)
 RETRY_INTERVAL_SECONDS = 60.0
+#: A first issuance usually starts seconds before the serving connector it
+#: needs for DNS-01 is up ("serving connector is unavailable"). That is not
+#: a failure to back off from: retry this soon, without a hold (the macOS
+#: run, 2026-12-03, sat out a full minute for an 8-second wait).
+CONNECTOR_RETRY_SECONDS = 5.0
+CONNECTOR_NOT_READY_MARKERS = (
+    "serving connector is unavailable", "serving connector is not running",
+)
 CHECK_INTERVAL_SECONDS = 6 * 60 * 60.0
 
 
@@ -77,7 +85,7 @@ def failure_hold_seconds(error: str, consecutive: int, now: float) -> float:
         ).timestamp()
         return max(0.0, when - now) + 30.0
     lowered = (error or "").lower()
-    if any(marker in lowered for marker in NO_BACKOFF_MARKERS):
+    if any(marker in lowered for marker in NO_BACKOFF_MARKERS + CONNECTOR_NOT_READY_MARKERS):
         return 0.0
     return min(MAX_BACKOFF_SECONDS, 60.0 * (2 ** max(0, consecutive - 1)))
 
@@ -139,6 +147,13 @@ class ServiceCertificateManager:
         self.in_progress: set[tuple[str, str]] = set()
         self.hold_until: dict[tuple[str, str], float] = {}
         self.failures: dict[tuple[str, str], int] = {}
+
+    @property
+    def waiting_for_connector(self) -> bool:
+        """An identity's last attempt found the serving connector not yet up:
+        the worker retries in CONNECTOR_RETRY_SECONDS, not a minute."""
+        return any(any(m in (err or "").lower() for m in CONNECTOR_NOT_READY_MARKERS)
+                   for err in self.errors.values())
 
     async def reconcile_once(self) -> bool:
         async with self._lock:
@@ -293,6 +308,13 @@ class ServiceCertificateWorker:
             CHECK_INTERVAL_SECONDS if check_interval is None else check_interval
         )
 
+    def _next_interval(self, healthy: bool) -> float:
+        if healthy:
+            return self._check_interval
+        if getattr(self._manager, "waiting_for_connector", False):
+            return min(self._retry_interval, CONNECTOR_RETRY_SECONDS)
+        return self._retry_interval
+
     def request_reconcile(self) -> None:
         """Wake the single worker; concurrent requests coalesce."""
         self._wake.set()
@@ -302,9 +324,7 @@ class ServiceCertificateWorker:
         try:
             healthy = await self._manager.reconcile_once()
             loop = asyncio.get_running_loop()
-            deadline = loop.time() + (
-                self._check_interval if healthy else self._retry_interval
-            )
+            deadline = loop.time() + self._next_interval(healthy)
             while True:
                 # Unrelated EventBus traffic must not restart this deadline.
                 # A busy Dashboard otherwise starves a failed certificate
@@ -337,10 +357,7 @@ class ServiceCertificateWorker:
                         reconcile = True
                     if reconcile:
                         healthy = await self._manager.reconcile_once()
-                        deadline = loop.time() + (
-                            self._check_interval if healthy
-                            else self._retry_interval
-                        )
+                        deadline = loop.time() + self._next_interval(healthy)
                 finally:
                     for task in (event_task, wake_task):
                         if not task.done():
