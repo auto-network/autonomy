@@ -532,3 +532,10 @@ def test_the_fleet_peer_path_is_still_refused_through_the_relay_route(remote_api
         r = call()
         assert r.status_code == 403 and r.json()["error"] == "through_gateway"
     assert fleet_peer.calls == []
+
+
+def test_the_tunnel_phase_reads_from_the_connector():
+    from tools.dashboard import remote_access
+    assert remote_access._tunnel_state(None) == "connecting"
+    assert remote_access._tunnel_state({"running": False, "reason": "missing"}) == "connecting"
+    assert remote_access._tunnel_state({"running": True, "reason": "ok"}) == "up"

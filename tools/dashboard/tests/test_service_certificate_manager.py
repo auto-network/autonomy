@@ -482,3 +482,34 @@ def test_a_connector_that_is_not_up_yet_is_retried_in_seconds_without_a_hold():
     lifecycle.errors.clear()
     assert worker._next_interval(False) == 60
     assert worker._next_interval(True) == 3600
+
+
+def test_not_ready_attempts_never_escalate_the_backoff():
+    """The macOS run's second attempt got "DNS-01 operation refused" (the
+    registry had not yet seen the new address) and was held 240 s as failure
+    3, its earlier not-ready retries counted as failures."""
+    clock = {"t": 1_000_000.0}
+    lifecycle = manager.ServiceCertificateManager(now=lambda: clock["t"], desired_fn=lambda: [])
+    ident = ("personal", "alex-0123")
+    lifecycle._note_failure(ident, "Dns01Unavailable: serving connector is unavailable")
+    clock["t"] += 5
+    lifecycle._note_failure(ident, "Dns01Refused: DNS-01 operation refused")
+    assert lifecycle.hold_until == {} and lifecycle.failures == {}
+    assert lifecycle.waiting_for(ident) == "tunnel" and lifecycle.attempts[ident] == 2
+    states = {s["persona_label"]: s for s in []}
+    assert states == {}
+    # Past the window a refusal is real: normal backoff from failure 1.
+    clock["t"] += manager.NOT_READY_WINDOW_SECONDS + 1
+    lifecycle._note_failure(ident, "Dns01Refused: DNS-01 operation refused")
+    assert lifecycle.failures[ident] == 1
+    assert lifecycle.hold_until[ident] == clock["t"] + 60.0
+    assert lifecycle.waiting_for(ident) is None
+
+
+def test_the_state_reports_attempts_and_what_it_waits_for(monkeypatch):
+    lifecycle = manager.ServiceCertificateManager(
+        now=lambda: 1_000_000.0, desired_fn=lambda: [("personal", "alex-0123")])
+    monkeypatch.setattr(certs, "certificate_metadata", lambda org, persona: None)
+    lifecycle._note_failure(("personal", "alex-0123"), "Dns01Unavailable: serving connector is unavailable")
+    [state] = lifecycle.certificate_states()
+    assert state["attempts"] == 1 and state["waiting_for"] == "tunnel"

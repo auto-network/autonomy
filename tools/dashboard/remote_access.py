@@ -516,6 +516,15 @@ def _invalidate_status() -> None:
     _status_cache = None
 
 
+def _tunnel_state(connector) -> str:
+    """``"up"`` once the personal serving connector reports running, else
+    ``"connecting"``: the setup screen's "Connecting to the Autonomy
+    Network" phase, before the certificate (operator, 2026-12-03)."""
+    if isinstance(connector, dict) and connector.get("running"):
+        return "up"
+    return "connecting"
+
+
 async def status(*, enrollment_link: bool = False) -> dict:
     """The staged progress onboarding polls: what is recorded and, for the
     relay mode, where the publish stands. One live probe answers every poll
@@ -591,6 +600,11 @@ async def _status_uncached() -> dict:
     certificate = "pending"
     for state in service_certificate_manager.certificate_states():
         if state.get("org") == org and (identity is None or state.get("persona_label") == identity):
+            # Progress detail for the setup screen (operator, 2026-12-03:
+            # "a spinner with nothing updating" is not enough).
+            result["certificate_attempts"] = state.get("attempts", 0)
+            result["certificate_waiting_for"] = state.get("waiting_for")
+            result["certificate_next_attempt_at"] = state.get("next_attempt_at")
             certificate = {"current": "ok", "renewal_due": "ok", "issuing": "pending",
                            "missing": "pending"}.get(state.get("state"), "failed")
             if certificate == "failed":
@@ -612,6 +626,7 @@ async def _status_uncached() -> dict:
         result["connector"] = get_supervisor().last_outcome(org)
     except Exception:
         result["connector"] = None
+    result["tunnel"] = _tunnel_state(result.get("connector"))
     gateway = web_gateway_supervisor.status()
     result["advertised"] = reservation_id in (gateway.get("advertised_routes") or [])
     result["gateway_state"] = gateway.get("state")

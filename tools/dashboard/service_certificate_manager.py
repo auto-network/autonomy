@@ -25,6 +25,13 @@ CONNECTOR_RETRY_SECONDS = 5.0
 CONNECTOR_NOT_READY_MARKERS = (
     "serving connector is unavailable", "serving connector is not running",
 )
+#: The registry refuses DNS-01 for a persona whose connector has not yet
+#: registered the address, seconds after the connector itself is up (macOS
+#: run, 2026-12-03: refused at +6 s, attached at +31 s). Treated as "not ready"
+#: for this long after the first not-ready attempt; past it, a refusal is real
+#: and backs off normally.
+NOT_READY_WINDOW_SECONDS = 180.0
+REGISTRATION_NOT_READY_MARKERS = ("dns-01 operation refused",)
 CHECK_INTERVAL_SECONDS = 6 * 60 * 60.0
 
 
@@ -147,13 +154,33 @@ class ServiceCertificateManager:
         self.in_progress: set[tuple[str, str]] = set()
         self.hold_until: dict[tuple[str, str], float] = {}
         self.failures: dict[tuple[str, str], int] = {}
+        #: When each identity's current run of not-ready attempts began.
+        self.not_ready_since: dict[tuple[str, str], float] = {}
+        #: Attempts made for each identity since it last succeeded.
+        self.attempts: dict[tuple[str, str], int] = {}
+
+    def _not_ready(self, identity: tuple[str, str], error: str) -> bool:
+        """The attempt failed only because the tunnel is still coming up: the
+        connector is not running yet, or (inside NOT_READY_WINDOW_SECONDS of
+        the first such attempt) the registry has not yet seen its address."""
+        lowered = (error or "").lower()
+        if any(m in lowered for m in CONNECTOR_NOT_READY_MARKERS):
+            return True
+        if any(m in lowered for m in REGISTRATION_NOT_READY_MARKERS):
+            since = self.not_ready_since.get(identity)
+            return since is None or float(self._now()) - since < NOT_READY_WINDOW_SECONDS
+        return False
+
+    def waiting_for(self, identity: tuple[str, str]) -> str | None:
+        """``"tunnel"`` while *identity*'s last attempt found the tunnel not
+        ready (the screen says so instead of a bare spinner), else None."""
+        return "tunnel" if identity in self.not_ready_since and identity in self.errors else None
 
     @property
     def waiting_for_connector(self) -> bool:
-        """An identity's last attempt found the serving connector not yet up:
-        the worker retries in CONNECTOR_RETRY_SECONDS, not a minute."""
-        return any(any(m in (err or "").lower() for m in CONNECTOR_NOT_READY_MARKERS)
-                   for err in self.errors.values())
+        """Some identity is waiting for its tunnel: the worker retries in
+        CONNECTOR_RETRY_SECONDS, not a minute."""
+        return any(self.waiting_for(identity) for identity in list(self.errors))
 
     async def reconcile_once(self) -> bool:
         async with self._lock:
@@ -205,6 +232,8 @@ class ServiceCertificateManager:
                     self.errors.pop(identity, None)
                     self.hold_until.pop(identity, None)
                     self.failures.pop(identity, None)
+                    self.not_ready_since.pop(identity, None)
+                    self.attempts.pop(identity, None)
                 except service_certificate.ServiceCertificateError as exc:
                     self._note_failure(identity, f"{type(exc).__name__}: {exc}")
                     # Expected, self-describing refusals (vault still locked or
@@ -231,6 +260,14 @@ class ServiceCertificateManager:
 
     def _note_failure(self, identity: tuple[str, str], error: str) -> None:
         self.errors[identity] = error
+        self.attempts[identity] = self.attempts.get(identity, 0) + 1
+        if self._not_ready(identity, error):
+            # Not a failure: no hold, no escalation of the backoff; the worker
+            # retries in CONNECTOR_RETRY_SECONDS.
+            self.not_ready_since.setdefault(identity, float(self._now()))
+            self.hold_until.pop(identity, None)
+            return
+        self.not_ready_since.pop(identity, None)
         self.failures[identity] = self.failures.get(identity, 0) + 1
         hold = failure_hold_seconds(error, self.failures[identity], float(self._now()))
         if hold > 0:
@@ -290,6 +327,11 @@ class ServiceCertificateManager:
                     "state": state,
                     "reason": reason,
                     "next_attempt_at": next_attempt_at,
+                    # For a screen that shows progress, not a bare spinner:
+                    # how many attempts so far, and whether the last one was
+                    # only waiting for the tunnel.
+                    "attempts": self.attempts.get(identity, 0),
+                    "waiting_for": self.waiting_for(identity),
                 }
             )
         return states
