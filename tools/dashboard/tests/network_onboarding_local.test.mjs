@@ -23,7 +23,7 @@ function reply(status, body) {
   return { ok: status < 400, status, json: async () => body };
 }
 
-function boot({ failed = [], submitThrows = null, passkeys = true } = {}) {
+function boot({ failed = [], submitThrows = null, passkeys = true, recovery = null } = {}) {
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', url: 'http://localhost/welcome' });
   const w = dom.window;
   const calls = { posts: [], prepareOptions: [] };
@@ -42,6 +42,7 @@ function boot({ failed = [], submitThrows = null, passkeys = true } = {}) {
       identity_resolved: { slug: 'grokbot', name: 'grokbot', initial: 'G', color: '#333' } }] });
     if (url === '/api/identity/personal' && options.method === 'POST') {
       calls.posts.push(url);
+      calls.bodies = (calls.bodies || []).concat([JSON.parse(options.body)]);
       return calls.posts.length > 1
         ? reply(409, { error: 'a personal identity already exists' })
         : reply(200, { ok: true });
@@ -55,6 +56,7 @@ function boot({ failed = [], submitThrows = null, passkeys = true } = {}) {
     './ceremony/fleet-enrollment.js': { mintLocalFleetRosterEntry: async () => ({}) },
     './ceremony/root-factor-policy.js': { openArmorWithPassword: async () => ({ seed: new Uint8Array(32), signingKey: {} }) },
     './onboarding-secrets.js': { loadOrgSecrets: async () => [] },
+    './ceremony/recovery-enrol.js': recovery || undefined,
     './ceremony/signon-phases.js': {
       fetchPreparation: async () => ({ sealed: '00' }),
       prepareSignon: async (seed, enc, session, opts) => { calls.prepareOptions.push(opts); return {}; },
@@ -150,4 +152,50 @@ test('the overlay carries the Welcome page count and has no organization step', 
   // A caller asking for the retired organization step gets the passkey part.
   await w.AutonomyOnboarding.open({ step: 3 });
   assert.equal(doc.querySelector('#network-onboarding').getAttribute('data-step'), '2');
+});
+
+// The recovery code (auto-60mc9) is shown before the identity is created and
+// sealed into the armor in the same write, so founding never refuses.
+test('the recovery code is shown, must be saved, and is sealed into the stored armor', async () => {
+  const seen = { armored: null };
+  const code = new Uint8Array([1, 2, 3, 4]);
+  const { w, calls } = boot({ recovery: {
+    newRecoveryCode: async () => ({ code, printable: 'TIDE-HARBOUR-41-LANTERN' }),
+    armorWithRecoveryCode: async (armor, opts) => { seen.armored = [armor, Array.from(opts.recoveryCode)]; return 'ARMOR+RECOVERY'; },
+  } });
+  await w.AutonomyOnboarding.open();
+  const q = s => w.document.querySelector(s);
+  q('#onboarding-name').value = 'Grok';
+  q('#onboarding-password').value = 'correct-horse-battery';
+  q('#onboarding-password2').value = 'correct-horse-battery';
+  q('#onboarding-primary').click();
+  await settle();
+  assert.equal(q('[data-testid="onboarding-recovery-code"]').textContent, 'TIDE-HARBOUR-41-LANTERN');
+  assert.ok(q('#onboarding-fields').classList.contains('hidden'));
+  assert.equal(q('#onboarding-primary').disabled, true);   // not until it is saved
+  assert.equal(calls.posts.length, 0);                      // nothing created yet
+  const saved = q('#onboarding-recovery-saved');
+  saved.checked = true;
+  saved.dispatchEvent(new w.Event('change'));
+  q('#onboarding-primary').click();
+  for (let i = 0; i < 20 && q('#network-onboarding'); i++) await settle();
+  assert.deepEqual(seen.armored, ['ARMOR', [1, 2, 3, 4]]);
+  assert.equal(calls.bodies[0].armored_private_key, 'ARMOR+RECOVERY');
+  assert.deepEqual(Array.from(code), [0, 0, 0, 0]);         // zeroed once sealed
+});
+
+test('Back from the recovery code returns to the fields and drops the code', async () => {
+  const code = new Uint8Array([9, 9]);
+  const { w } = boot({ recovery: { newRecoveryCode: async () => ({ code, printable: 'X' }) } });
+  await w.AutonomyOnboarding.open();
+  const q = s => w.document.querySelector(s);
+  q('#onboarding-name').value = 'Grok';
+  q('#onboarding-password').value = 'correct-horse-battery';
+  q('#onboarding-password2').value = 'correct-horse-battery';
+  q('#onboarding-primary').click();
+  await settle();
+  q('#onboarding-close').click();
+  assert.ok(q('#network-onboarding'));
+  assert.ok(!q('#onboarding-fields').classList.contains('hidden'));
+  assert.deepEqual(Array.from(code), [0, 0]);
 });
