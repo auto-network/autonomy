@@ -31,11 +31,16 @@ from tools.dashboard.api_auth import require_authenticated_api_caller
 from tools.graph import credential_import
 
 
-def _scan(dry_run: bool) -> dict:
-    report = credential_import.run_import(
-        credential_import.operator_home(), dry_run=dry_run,
-    )
+def _scan(dry_run: bool, harnesses: frozenset[str] | None = None) -> dict:
+    home = credential_import.operator_home()
+    report = credential_import.run_import(home, dry_run=dry_run, harnesses=harnesses)
     out = credential_import.report_to_dict(report)
+    # For "Choose your assistant" (operator, 2026-12-03): a sign-in found on
+    # the computer is shown, and imported only when the person picks it.
+    for row in out["harnesses"]:
+        row["found"] = credential_import.sign_in_found(home, row["harness"])
+        row["where"] = "this computer" if row["found"] else None
+        row["plan"] = None  # not readable from every harness's sign-in yet
     out["home"] = os.environ.get("AUTONOMY_HOST_HOME") or None
     return out
 
@@ -48,10 +53,23 @@ async def harnesses(request: Request):
 
 
 async def harnesses_import(request: Request):
+    """Import sign-ins found on the computer. Body ``{"harness": "claude"}``
+    imports only that one (the person's choice); no body keeps the old
+    import-everything behaviour for existing callers."""
     auth_error = require_authenticated_api_caller(request)
     if auth_error is not None:
         return auth_error
-    return JSONResponse(await asyncio.to_thread(_scan, False))
+    chosen = None
+    try:
+        body = await request.json() if await request.body() else {}
+    except Exception:
+        return JSONResponse({"error": "body must be JSON"}, status_code=400)
+    if isinstance(body, dict) and body.get("harness") is not None:
+        harness = body.get("harness")
+        if harness not in credential_import.HARNESS_NAMES:
+            return JSONResponse({"error": "harness must be claude, codex or grok"}, status_code=400)
+        chosen = frozenset({harness})
+    return JSONResponse(await asyncio.to_thread(_scan, False, chosen))
 
 
 routes: list[Route] = [

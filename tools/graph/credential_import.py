@@ -805,17 +805,39 @@ def run_import(
     alias_override: str | None = None,
     dry_run: bool = False,
     org: str | None = None,
+    harnesses: frozenset[str] | set[str] | None = None,
 ) -> ImportReport:
     """Scan the three harnesses, seal what can be sealed, and report per
     harness (record v16 §10.9). With *org*, the accounts go to that
-    organization's shared set instead of the operator's vault (auto-26e8a)."""
+    organization's shared set instead of the operator's vault (auto-26e8a).
+    With *harnesses*, only those are scanned and sealed: onboarding imports
+    the one sign-in the person chose, never everything found (operator,
+    2026-12-03: "we can't just use them without asking")."""
+    wanted = HARNESS_NAMES if harnesses is None else frozenset(harnesses)
     report = ImportReport()
-    report.add(import_claude(
-        home, alias_override=alias_override, dry_run=dry_run, org=org,
-    ))
-    report.add(import_codex(home, dry_run=dry_run, org=org))
-    report.add(import_grok(home, dry_run=dry_run, org=org))
+    if "claude" in wanted:
+        report.add(import_claude(
+            home, alias_override=alias_override, dry_run=dry_run, org=org,
+        ))
+    if "codex" in wanted:
+        report.add(import_codex(home, dry_run=dry_run, org=org))
+    if "grok" in wanted:
+        report.add(import_grok(home, dry_run=dry_run, org=org))
     return report
+
+
+HARNESS_NAMES = frozenset({"claude", "codex", "grok"})
+#: Where each harness keeps a sign-in in a home directory: a file present
+#: there is "found", whether or not it is still usable.
+SIGN_IN_FILES = {
+    "claude": (".claude/.credentials.json", CLAUDE_SETUP_TOKEN_RELPATH),
+    "codex": (".codex/auth.json",),
+    "grok": (".grok/auth.json",),
+}
+
+
+def sign_in_found(home: str, harness: str) -> bool:
+    return any(os.path.isfile(os.path.join(home, rel)) for rel in SIGN_IN_FILES.get(harness, ()))
 
 
 USABLE_STATUSES = frozenset({STATUS_IMPORTED, STATUS_UNCHANGED, STATUS_IN_PLACE, STATUS_WOULD_IMPORT})
