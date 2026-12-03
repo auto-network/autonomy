@@ -80,13 +80,13 @@ def test_compose_gives_the_dispatcher_the_key_cache_and_voice_only_its_child():
     services = yaml.safe_load((REPO / "docker-compose.yml").read_text())["services"]
     dispatcher_binds = [v for v in services["dispatcher"]["volumes"]
                         if isinstance(v, dict) and v.get("type") == "bind"]
-    assert dispatcher_binds == [{"type": "bind", "source": "/run/autonomy-keycache",
+    assert dispatcher_binds == [{"type": "bind", "source": "${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}",
                                  "target": "/run/autonomy-keycache", "read_only": True,
                                  "bind": {"propagation": "rslave", "create_host_path": True}}]
     assert "/var/run/docker.sock:/var/run/docker.sock" in services["dispatcher"]["volumes"]
     voice_binds = [v for v in services["voice-gateway"]["volumes"]
                    if isinstance(v, dict) and v.get("type") == "bind"]
-    assert voice_binds == [{"type": "bind", "source": "/run/autonomy-keycache/voice",
+    assert voice_binds == [{"type": "bind", "source": "${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}/voice",
                             "target": "/run/voice-secrets", "read_only": True,
                             "bind": {"create_host_path": False}}]
     assert services["voice-gateway"]["environment"]["VOICE_SERVICE_TOKEN_FILE"] == \

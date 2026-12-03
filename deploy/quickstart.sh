@@ -215,6 +215,11 @@ grep -q '^AUTONOMY_SUBNET=' .env || {
 }
 grep -q '^AUTONOMY_HOST_HOME=' .env || echo "AUTONOMY_HOST_HOME=$HOME" >> .env
 grep -q '^DASHBOARD_PORT=' .env || echo "DASHBOARD_PORT=$PORT" >> .env
+# Docker Desktop's VM has a private /run, which the key cache's rslave bind
+# refuses; /var/lib/docker is shared there (install-published.sh, same rule).
+grep -q '^AUTONOMY_KEYCACHE_HOST=' .env \
+    || [[ "$(docker info --format '{{.OperatingSystem}}' 2>/dev/null)" != "Docker Desktop" ]] \
+    || echo "AUTONOMY_KEYCACHE_HOST=/var/lib/docker/autonomy-keycache" >> .env
 HTTP_PORT="$(choose_http_port "$HTTP_PORT" 80 8088 8089)" || {
     echo "ports 80, 8088 and 8089 are all in use on localhost; pass --http-port N" >&2; exit 1; }
 [[ -z "$DATA_ROOT" ]] || { grep -q '^AUTONOMY_HOST_DATA_ROOT=' .env || echo "AUTONOMY_HOST_DATA_ROOT=$DATA_ROOT" >> .env; }

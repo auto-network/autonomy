@@ -106,6 +106,12 @@ services:
       # — outputs of startup, not operator inputs.
       AUTONOMY_HOST_DATA_ROOT: ${AUTONOMY_HOST_DATA_ROOT:-}
       AUTONOMY_HOST_HOME: ${AUTONOMY_HOST_HOME}
+      # Where the Docker daemon's frame holds the ramfs key cache bound at
+      # /run/autonomy-keycache (the binds below). Default: the same path. A
+      # daemon whose /run is a private mount, which rslave refuses (Docker
+      # Desktop's VM, on macOS and Windows), is given a path on a shared mount
+      # by the installer; agents.secret_ramfs mounts the ramfs there.
+      AUTONOMY_KEYCACHE_HOST: ${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}
       # The dashboard runs Compose itself (the service gateway, the certbot
       # job) from /app, where a published node has no .env: every variable
       # this file requires without a default must reach it through its own
@@ -203,7 +209,7 @@ services:
       # every dashboard on the daemon the power to destroy every session's
       # secrets — the 2026-08-30 four-incident class — and must not return.
       - type: bind
-        source: /run/autonomy-keycache
+        source: ${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}
         target: /run/autonomy-keycache
         bind:
           propagation: rslave
@@ -283,7 +289,7 @@ services:
       # before Caddy can start. Refuse a missing source; never fabricate a
       # disk-backed directory for certificate/key material.
       - type: bind
-        source: /run/autonomy-keycache/service-gateway
+        source: ${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}/service-gateway
         target: /run/autonomy-service-gateway-certs
         read_only: true
         bind:
@@ -326,7 +332,7 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=1000,gid=1000,mode=0700
     volumes:
       - type: bind
-        source: /run/autonomy-keycache/service-acme
+        source: ${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}/service-acme
         target: /run/autonomy-acme
         bind:
           create_host_path: false
@@ -376,6 +382,7 @@ services:
       AUTONOMY_FLEET_INVITE: ${AUTONOMY_FLEET_INVITE:-}
       AUTONOMY_HOST_DATA_ROOT: ${AUTONOMY_HOST_DATA_ROOT:-}
       AUTONOMY_HOST_HOME: ${AUTONOMY_HOST_HOME}
+      AUTONOMY_KEYCACHE_HOST: ${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}
       AUTONOMY_SUBNET: ${AUTONOMY_SUBNET}
       AUTONOMY_SERVICE_GATEWAY_IMAGE: ${AUTONOMY_SERVICE_GATEWAY_IMAGE:-autonomy-service-gateway:local}
       AUTONOMY_DATA_ROOT: /app/data
@@ -467,7 +474,7 @@ services:
       # mounted. It adds no privilege: this container already holds
       # /var/run/docker.sock, which is root-equivalent on the host.
       - type: bind
-        source: /run/autonomy-keycache
+        source: ${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}
         target: /run/autonomy-keycache
         read_only: true
         bind:
@@ -513,7 +520,7 @@ services:
       # socket, so the rest of the key cache would be a real widening. The
       # dashboard's entrypoint creates it at boot (empty until minted).
       - type: bind
-        source: /run/autonomy-keycache/voice
+        source: ${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}/voice
         target: /run/voice-secrets
         read_only: true
         bind:
@@ -694,7 +701,7 @@ services:
         volume:
           subpath: services/mcp-relay
       - type: bind
-        source: /run/autonomy-keycache/mcp-relay
+        source: ${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}/mcp-relay
         target: /run/mcp-relay-secrets
         read_only: true
         bind:

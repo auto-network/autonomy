@@ -43,6 +43,6 @@ def test_the_relay_binds_exactly_that_directory_read_only():
     compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())
     binds = [v for v in compose["services"]["mcp-relay"]["volumes"]
              if isinstance(v, dict) and v.get("type") == "bind"]
-    assert binds == [{"type": "bind", "source": f"{KEYCACHE}/mcp-relay",
+    assert binds == [{"type": "bind", "source": "${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}/mcp-relay",
                       "target": "/run/mcp-relay-secrets", "read_only": True,
                       "bind": {"create_host_path": False}}]

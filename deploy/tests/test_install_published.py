@@ -249,6 +249,21 @@ def test_a_founding_role_in_the_environment_reaches_the_first_start(tmp_path):
     assert "-e AUTONOMY_FIRST_ORG " in start and "-e AUTONOMY_FLEET_INVITE " in start
 
 
+def test_docker_desktop_gets_a_key_cache_path_on_a_shared_mount(tmp_path):
+    """Docker Desktop's VM has a private /run, which the key cache's rslave
+    bind refuses (macOS run, 2026-12-03); the installer names a path under the
+    VM's shared /var/lib/docker instead."""
+    result, _ = _run(tmp_path, _lock(tmp_path), env_extra={"T_DOCKER_OS": "Docker Desktop"})
+    assert result.returncode == 5, result.stderr
+    assert _env_file(tmp_path)["AUTONOMY_KEYCACHE_HOST"] == "/var/lib/docker/autonomy-keycache"
+
+
+def test_a_linux_daemon_keeps_the_default_key_cache_path(tmp_path):
+    result, _ = _run(tmp_path, _lock(tmp_path))
+    assert result.returncode == 5, result.stderr
+    assert "AUTONOMY_KEYCACHE_HOST" not in _env_file(tmp_path)
+
+
 def test_host_home_defaults_to_the_invoking_user(tmp_path):
     result, _ = _run(tmp_path, _lock(tmp_path))
     assert result.returncode == 5, result.stderr

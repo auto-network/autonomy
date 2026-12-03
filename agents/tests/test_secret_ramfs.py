@@ -33,8 +33,11 @@ def test_keycache_bind_remains_with_one_way_propagation():
     keycache = next(
         volume for volume in volumes
         if isinstance(volume, dict)
-        and volume.get("source") == secret_ramfs.KEYCACHE_MOUNT
+        and volume.get("target") == secret_ramfs.KEYCACHE_MOUNT
     )
+    # The daemon-side path is configurable (Docker Desktop's VM has a private
+    # /run); its default is the container path.
+    assert keycache["source"] == "${AUTONOMY_KEYCACHE_HOST:-%s}" % secret_ramfs.KEYCACHE_MOUNT
     assert keycache["target"] == secret_ramfs.KEYCACHE_MOUNT
     assert keycache["bind"]["propagation"] == "rslave"
 
@@ -44,10 +47,27 @@ def test_provisioner_provisions_only_the_keycache(monkeypatch):
     monkeypatch.setattr(
         secret_ramfs,
         "provision",
-        lambda path, *, container_bound: calls.append((path, container_bound)),
+        lambda path, *, container_bound, host_path=None:
+            calls.append((path, container_bound, host_path)),
     )
+    monkeypatch.delenv("AUTONOMY_KEYCACHE_HOST", raising=False)
     assert secret_ramfs.main([]) == 0
-    assert calls == [(secret_ramfs.KEYCACHE_MOUNT, True)]
+    assert calls == [(secret_ramfs.KEYCACHE_MOUNT, True, secret_ramfs.KEYCACHE_MOUNT)]
+
+
+def test_the_keycache_ramfs_is_mounted_at_the_daemons_path_and_verified_at_ours(monkeypatch):
+    """Docker Desktop: the bind source lives at AUTONOMY_KEYCACHE_HOST in the
+    daemon's frame; the helper mounts there, the check runs at the container path."""
+    mounted, verified = [], []
+    monkeypatch.setenv("AUTONOMY_KEYCACHE_HOST", "/var/lib/docker/autonomy-keycache")
+    monkeypatch.setattr(secret_ramfs, "_is_ramfs", lambda path: False)
+    monkeypatch.setattr(secret_ramfs, "_own_container_id", lambda: "c0ffee")
+    monkeypatch.setattr(secret_ramfs, "Path", lambda p: type("P", (), {"exists": lambda self: True})())
+    monkeypatch.setattr(secret_ramfs, "_mount_via_socket_helper", mounted.append)
+    monkeypatch.setattr(secret_ramfs, "assert_memory_backed", verified.append)
+    assert secret_ramfs.main([]) == 0
+    assert mounted == ["/var/lib/docker/autonomy-keycache"]
+    assert verified == [secret_ramfs.KEYCACHE_MOUNT]
 
 
 def test_deliver_script_heals_an_orphaned_bind_and_refuses_tmpfs():

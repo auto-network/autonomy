@@ -475,6 +475,15 @@ if ! grep -q '^AUTONOMY_SUBNET=' .env; then
     }
     echo "$subnet_line" >>.env
 fi
+# Docker Desktop (macOS, Windows) runs the daemon in a VM whose /run is a
+# private mount, and Docker refuses the key cache's rslave bind from it ("is
+# mounted on /run but it is not a shared or slave mount"). /var/lib/docker is
+# a shared mount there and survives the VM's restarts; the dashboard still
+# mounts a ramfs over the directory at every start (agents.secret_ramfs).
+if ! grep -q '^AUTONOMY_KEYCACHE_HOST=' .env \
+        && [[ "$(docker info --format '{{.OperatingSystem}}' 2>/dev/null)" == "Docker Desktop" ]]; then
+    set_env AUTONOMY_KEYCACHE_HOST /var/lib/docker/autonomy-keycache
+fi
 in_volume 'cat >/app/.env.new && mv /app/.env.new /app/.env' <.env
 
 # ── 8. Start, from the volume, and wait for a real answer ────────────────────

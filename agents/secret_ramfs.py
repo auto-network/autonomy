@@ -66,6 +66,14 @@ LEGACY_DELIVERY_MOUNT = "/run/autonomy-secrets"
 #: The dashboard's own key cache (bound into the dashboard via rslave; never a session).
 KEYCACHE_MOUNT = "/run/autonomy-keycache"
 
+
+def keycache_host_path() -> str:
+    """Where the Docker daemon's frame holds the key cache that compose binds
+    at :data:`KEYCACHE_MOUNT` (``AUTONOMY_KEYCACHE_HOST``; default the same
+    path). Docker Desktop's VM has a private ``/run``, which ``rslave``
+    refuses, so its installers choose a path on a shared mount instead."""
+    return os.environ.get("AUTONOMY_KEYCACHE_HOST") or KEYCACHE_MOUNT
+
 _DOCKER_SOCKET = "/var/run/docker.sock"
 
 
@@ -551,18 +559,21 @@ def _is_ramfs(path: str) -> bool:
         return False
 
 
-def provision(path: str, *, container_bound: bool) -> None:
+def provision(path: str, *, container_bound: bool, host_path: str | None = None) -> None:
     """Ensure *path* is a ramfs mount, provisioning it if not. Idempotent.
 
     ``container_bound`` marks a path this container also binds (the key cache
     and delivery root, via ``rslave``): the in-container view is verified too,
     so a propagation failure is caught rather than assumed away.
+    ``host_path`` is the bind's source in the daemon's frame when it differs
+    from *path* (:func:`keycache_host_path`); a host-native node has one frame.
     """
     if container_bound and _is_ramfs(path):
         return  # already ramfs in our own view; nothing to do
 
     if _own_container_id() is not None and Path(_DOCKER_SOCKET).exists():
-        _mount_via_socket_helper(path)   # host-side, self-verifying, fail closed
+        # host-side, self-verifying, fail closed
+        _mount_via_socket_helper(host_path or path)
     else:
         _mount_host_native(path)
 
@@ -578,7 +589,7 @@ def main(argv: list[str] | None = None) -> int:
     targets = [(KEYCACHE_MOUNT, True)]
     for path, bound in targets:
         try:
-            provision(path, container_bound=bound)
+            provision(path, container_bound=bound, host_path=keycache_host_path())
         except (ProvisionError, MemoryClassError) as exc:
             print(f"ramfs-provision: FATAL for {path}: {exc}", flush=True)
             return 1

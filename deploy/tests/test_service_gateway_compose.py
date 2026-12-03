@@ -113,7 +113,7 @@ def test_service_gateway_mounts_only_config_control_and_ramfs_certificate_input(
 
     assert "/var/run/docker.sock" not in sources
     assert "service-gateway-control" in sources
-    assert "/run/autonomy-keycache/service-gateway" in sources
+    assert "${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}/service-gateway" in sources
     # The bootstrap config is read from the code volume, never a host checkout
     # (auto-8pohz: a published node has none).
     assert not any(isinstance(v, str) and "AUTONOMY_HOST_ROOT" in v for v in gateway["volumes"])
@@ -128,7 +128,7 @@ def test_service_gateway_mounts_only_config_control_and_ramfs_certificate_input(
     )
     assert any(
         isinstance(volume, dict)
-        and volume.get("source") == "/run/autonomy-keycache/service-gateway"
+        and volume.get("source") == "${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}/service-gateway"
         and volume.get("target") == "/run/autonomy-service-gateway-certs"
         and volume.get("read_only") is True
         and volume.get("bind", {}).get("create_host_path") is False
@@ -241,7 +241,7 @@ def test_certbot_job_is_digest_pinned_ephemeral_and_receives_only_acme_ramfs():
     assert "ports" not in certbot
     assert "/var/run/docker.sock" not in _volume_sources(certbot)
     assert _volume_sources(certbot) == [
-        "/run/autonomy-keycache/service-acme",
+        "${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}/service-acme",
         "autonomy-code",
     ]
     hook = next(v for v in certbot["volumes"] if isinstance(v, dict) and v.get("source") == "autonomy-code")
