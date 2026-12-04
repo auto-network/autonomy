@@ -27,7 +27,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from tools.dashboard.api_auth import require_authenticated_api_caller
+from tools.dashboard.api_auth import require_authenticated_api_caller, require_global_api_authority
 from tools.graph import credential_import
 
 
@@ -72,7 +72,87 @@ async def harnesses_import(request: Request):
     return JSONResponse(await asyncio.to_thread(_scan, False, chosen))
 
 
+# ── sign in inside Autonomy (tools/dashboard/harness_signin.py) ─────────
+
+async def signin_start(request: Request):
+    """POST {harness, purpose?, org?} — start the harness's own login in a
+    throwaway container; answers the sign-in's view. Operator authority: it
+    adds a credential to the operator's vault (or an organization's)."""
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    from tools.dashboard import harness_signin
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "body must be JSON"}, status_code=400)
+    harness = body.get("harness") if isinstance(body, dict) else None
+    if harness not in credential_import.HARNESS_NAMES:
+        return JSONResponse({"error": "harness must be claude, codex or grok"}, status_code=400)
+    purpose = body.get("purpose") or "onboarding"
+    if purpose not in ("onboarding", "renew", "deposit"):
+        return JSONResponse({"error": "purpose must be onboarding, renew or deposit"}, status_code=400)
+    org = body.get("org") if purpose == "deposit" else None
+    try:
+        signin = await asyncio.to_thread(harness_signin.runner().start, harness, org=org, purpose=purpose)
+    except RuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=429)
+    return JSONResponse(signin.view(), headers={"Cache-Control": "no-store"})
+
+
+def _signin_or_404(signin_id: str):
+    from tools.dashboard import harness_signin
+
+    return harness_signin.runner().get(signin_id)
+
+
+async def signin_status(request: Request):
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    signin = _signin_or_404(request.path_params["signin_id"])
+    if signin is None:
+        return JSONResponse({"error": "no such sign-in"}, status_code=404)
+    return JSONResponse(signin.view(), headers={"Cache-Control": "no-store"})
+
+
+async def signin_paste(request: Request):
+    """POST {code} — the code Claude's page showed, typed into its prompt."""
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    from tools.dashboard import harness_signin
+
+    try:
+        body = await request.json()
+        code = str(body["code"])
+    except Exception:
+        return JSONResponse({"error": "body must carry 'code'"}, status_code=400)
+    try:
+        signin = harness_signin.runner().paste(request.path_params["signin_id"], code)
+    except LookupError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse(signin.view(), headers={"Cache-Control": "no-store"})
+
+
+async def signin_cancel(request: Request):
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    from tools.dashboard import harness_signin
+
+    harness_signin.runner().cancel(request.path_params["signin_id"])
+    return JSONResponse({"ok": True})
+
+
 routes: list[Route] = [
+    Route("/api/plugins/getting_started/signin", signin_start, methods=["POST"]),
+    Route("/api/plugins/getting_started/signin/{signin_id}", signin_status, methods=["GET"]),
+    Route("/api/plugins/getting_started/signin/{signin_id}/paste", signin_paste, methods=["POST"]),
+    Route("/api/plugins/getting_started/signin/{signin_id}/cancel", signin_cancel, methods=["POST"]),
     Route("/api/plugins/getting_started/harnesses", harnesses, methods=["GET"]),
     Route("/api/plugins/getting_started/harnesses/import", harnesses_import, methods=["POST"]),
 ]
