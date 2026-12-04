@@ -15,6 +15,7 @@
  */
 import { canonicalJson, bytesToHex } from './primitives.js';
 import { deriveEncapsulationKeypair } from './sealing.js';
+import { FACTOR_RECIPIENT_PURPOSE } from './root-factor-policy.js';
 
 let webCrypto = globalThis.crypto;
 if (!webCrypto && typeof process !== 'undefined' && process.versions?.node) {
@@ -294,8 +295,15 @@ async function enrollPasskey({
     attestedCredential(cred.response.getAuthenticatorData());
 
   let provisioningPublicKey = null;
+  // The public half of the root-factor recipient this passkey's PRF derives
+  // (the credentials screen derives the same): returned so onboarding can make
+  // the passkey a ROOT factor, not only a sign-in (operator, 2026-12-03:
+  // password or passkey, each reaching the root). Never the PRF output.
+  let factorRecipientPublicKey = null;
   if (prfOutput) {
     provisioningPublicKey = (await deriveProvisioningKey(prfOutput)).publicKeyHex;
+    factorRecipientPublicKey = (await deriveEncapsulationKeypair(
+      new Uint8Array(prfOutput), FACTOR_RECIPIENT_PURPOSE)).publicKeyHex;
   }
 
   const transports = (cred.response.getTransports && cred.response.getTransports()) || [];
@@ -333,7 +341,12 @@ async function enrollPasskey({
     prf_input: prfInput.hex,
   })).json();
   if (!result.ok) throw new Error(`register failed: ${result.error || '?'}`);
-  return result;
+  return {
+    ...result,
+    credential_id: bytesToB64u(cred.rawId),
+    factor_recipient_public_key: factorRecipientPublicKey,
+    label,
+  };
 }
 
 /** The first-device detection decision, pure: given the factor list (view or
