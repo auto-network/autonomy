@@ -274,9 +274,12 @@ def test_screens_speak_interface_not_engineering():
     """
     visible = TEMPLATE[TEMPLATE.index('<div class="welcome'):].lower()
     for leaked in ("this page", "own tool", "notices", "no-op", "oauth",
-                   "run its command", "probe", "verif", "endpoint",
-                   "record", "gate"):
+                   "run its command", "probe", "verif", "endpoint", "gate"):
         assert leaked not in visible, leaked
+    # "record" as engineering vocabulary ("the recorded row"); the vault
+    # step's own text, as the operator wrote it, says "records all requests".
+    import re
+    assert not re.search(r"\brecord(ed)?\b", visible), "record
 
 
 # ── Chrome only: no ceremony, no second implementation ────────────────

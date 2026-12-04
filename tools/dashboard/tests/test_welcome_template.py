@@ -31,5 +31,9 @@ def test_workspace_step_is_current_not_done():
                      r'data-testid="welcome-step-workspace">', block)
 
 
-def test_only_the_four_steps_before_it_are_ticked():
-    assert _ready_block().count('class="step done"') == 4
+def test_only_the_steps_before_it_are_ticked():
+    # The four before it, plus Your vault, which shows only on the Autonomy
+    # Network path (x-show="showVault()").
+    block = _ready_block()
+    assert block.count('class="step done"') == 5
+    assert block.count('class="step done" x-show="showVault()"') == 1

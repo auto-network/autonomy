@@ -170,6 +170,26 @@ async function main(){
   assert.equal(app9.splashSeen,true);
   assert.equal(opened,1);
   delete sandbox.window.AutonomyOnboarding;
+  // 13. Your vault: only on the Autonomy Network path, between Reach your
+  //     dashboard and Secure your account; six steps there, five otherwise.
+  const appV=factory();
+  appV.hasIdentity=true;appV.hasRecovery=true;appV.passkeysForHost=1;appV.stayHere=true;
+  appV.reach={recorded:true,mode:'local',origin:'http://localhost'};
+  assert.equal(appV.showVault(),false);
+  assert.equal(appV.stepTotal(),5);
+  appV.reach={recorded:true,mode:'autonomy',origin:'https://home.maya-0123456789abcdef0123.serve.auto.network'};
+  appV.reachStatus=appV.reach;
+  assert.equal(appV.step,'vault');
+  assert.equal(appV.stepCount(),'Step 3 of 6');
+  assert.equal(appV.displayNo(3),4);
+  assert.equal(appV.displayNo(5),6);
+  appV.vaultChoice='local_only';
+  await appV.saveVault();
+  assert.deepEqual(calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').pop().body,{vault_remote_unlock:'local_only'});
+  assert.equal(appV.vaultRemote,'local_only');
+  assert.equal(appV.step,4);
+  assert.equal(appV.stepCount(),'Step 5 of 6');
+  assert.match(appV.vaultSummary(),/Waits for you on this computer/);
   console.log('PASS: choose your assistant: scan without import, pick, import only the pick, in-dashboard sign-in, back cancels');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});

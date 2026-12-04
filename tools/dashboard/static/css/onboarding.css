@@ -264,3 +264,13 @@
 .welcome.ob-theme .sp-row b { display: block; font: 500 20px/1.25 var(--ob-serif); color: var(--ob-ink); }
 .welcome.ob-theme .sp-row span { display: block; font-size: 15px; line-height: 1.45; color: var(--ob-ink2); margin-top: 3px; }
 .welcome.ob-theme .splash-go { margin-top: 26px; min-height: 54px !important; padding: 0 30px !important; font-size: 17px !important; }
+
+/* ── Your vault (operator, 2026-12-04) ───────────────────────────── */
+.welcome.ob-theme .vault-tiers { border-top: 1px solid var(--ob-rule); margin: 6px 0 12px; }
+.welcome.ob-theme .vault-tier { display: flex; gap: 14px; align-items: flex-start; padding: 13px 0; border-bottom: 1px solid var(--ob-rule); }
+.welcome.ob-theme .vault-icon { width: 40px; height: 40px; border-radius: 10px; flex: none; display: grid; place-items: center; background: var(--ob-bg2); color: var(--ob-brand); box-shadow: inset 0 0 0 1px var(--ob-rule); }
+.welcome.ob-theme .vault-icon svg { width: 22px; height: 22px; }
+.welcome.ob-theme .vault-tier b { display: block; font: 500 18px/1.25 var(--ob-serif); color: var(--ob-ink); }
+.welcome.ob-theme .vault-tier span { display: block; font-size: 14.5px; line-height: 1.45; color: var(--ob-ink2) !important; margin-top: 2px; }
+.welcome.ob-theme .vault-q { font: 500 19px/1.3 var(--ob-serif); color: var(--ob-ink); margin: 18px 0 4px; }
+.welcome.ob-theme [data-testid="welcome-step-vault"] .reach-option span { color: var(--ob-ink) !important; font-size: 15px !important; line-height: 1.45; }

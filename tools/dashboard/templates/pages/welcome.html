@@ -184,13 +184,16 @@
       <div class="step locked"><div class="n">2</div><div class="body">
         <h2>Reach your dashboard</h2>
         <p>How you’ll open it from your phone and your other computers.</p></div></div>
-      <div class="step locked"><div class="n">3</div><div class="body">
+      <div class="step locked" x-show="showVault()"><div class="n">3</div><div class="body">
+        <h2>Your vault</h2>
+        <p>How this dashboard reconnects after a restart.</p></div></div>
+      <div class="step locked"><div class="n" x-text="displayNo(3)"></div><div class="body">
         <h2>Secure your account</h2>
         <p>A recovery code and a passkey.</p></div></div>
-      <div class="step locked"><div class="n">4</div><div class="body">
+      <div class="step locked"><div class="n" x-text="displayNo(4)"></div><div class="body">
         <h2>Create an organization</h2>
         <p>Share your work with family, a team or a company.</p></div></div>
-      <div class="step locked"><div class="n">5</div><div class="body">
+      <div class="step locked"><div class="n" x-text="displayNo(5)"></div><div class="body">
         <h2>Software updates</h2>
         <p>Choose how this dashboard stays up to date.</p></div></div>
     </div>
@@ -301,18 +304,83 @@
           </div>
         </div>
       </template>
-      <div class="step locked"><div class="n">3</div><div class="body">
+      <div class="step locked" x-show="showVault()"><div class="n">3</div><div class="body">
+        <h2>Your vault</h2>
+        <p>How this dashboard reconnects after a restart.</p></div></div>
+      <div class="step locked"><div class="n" x-text="displayNo(3)"></div><div class="body">
         <h2>Secure your account</h2>
         <p>A recovery code and a passkey.</p></div></div>
-      <div class="step locked"><div class="n">4</div><div class="body">
+      <div class="step locked"><div class="n" x-text="displayNo(4)"></div><div class="body">
         <h2>Create an organization</h2>
         <p>Share your work with family, a team or a company.</p></div></div>
-      <div class="step locked"><div class="n">5</div><div class="body">
+      <div class="step locked"><div class="n" x-text="displayNo(5)"></div><div class="body">
         <h2>Software updates</h2>
         <p>Choose how this dashboard stays up to date.</p></div></div>
     </div>
   </template>
 
+  <!-- ── YOUR VAULT · Autonomy Network path only ── -->
+  <template x-if="ready && !fleetEnrollment && !fleetSync && step === 'vault'">
+    <div>
+      <h1 x-text="greeting()"></h1>
+      <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
+      <div class="step done"><div class="n">&check;</div><div class="body">
+        <h2>You</h2>
+        <p x-text="userName ? ('You’re ' + userName + ' on this computer.') : 'Your identity is set on this computer.'"></p></div></div>
+      <div class="step done" style="align-items:flex-start" data-testid="welcome-reach-done"><div class="n">&check;</div><div class="body">
+        <h2>Reach your dashboard</h2>
+        <p class="reach-origin" data-testid="welcome-reach-summary" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
+        <ul class="reach-phases" x-show="reachPhases().length" data-testid="welcome-reach-phases">
+            <template x-for="row in reachPhases()" :key="row.id">
+              <li :class="row.state" :data-phase="row.id"><span class="mark" aria-hidden="true"></span><span><span x-text="row.label"></span><span class="detail" x-show="row.detail" x-text="' (' + row.detail + ')'"></span></span></li>
+            </template>
+          </ul>
+          <p class="reach-state" x-show="!reachPhases().length && reachStateLine()" data-testid="welcome-reach-state"><span x-text="reachStateLine()"></span></p>
+          <p class="reach-eta" x-show="reachEta()" x-text="reachEta()" data-testid="welcome-reach-eta"></p>
+          <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
+        <button class="secondary" style="margin-top:.5rem" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
+        <button style="margin-top:.6rem" x-show="stayHere && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
+        <p class="reach-error" x-show="stayHere && handoffError" x-text="handoffError"></p></div></div>
+      <!-- Your vault (operator, 2026-12-04; text as the operator wrote it). -->
+      <div class="step current" style="align-items:flex-start" data-testid="welcome-step-vault"><div class="n">3</div><div class="body">
+        <h2>Your vault</h2>
+        <p>The Autonomy Vault encrypts all your secrets at rest, ensuring that even if an attacker steals your device, they cannot decrypt your tokens without your password, passkey, or recovery code.</p>
+        <p>There are two tiers of secrets in Autonomy:</p>
+        <div class="vault-tiers">
+          <div class="vault-tier"><span class="vault-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10.5h14v10H5zM8 10.5V7.5a4 4 0 0 1 8 0v3M9 15h6"/></svg></span>
+            <div><b>Audited Secrets</b><span>Stored encrypted at rest, and unlocked by your login. Agents can request access to audited secrets without prior approval, and Autonomy tracks and records all requests.</span></div></div>
+          <div class="vault-tier"><span class="vault-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10.5h14v10H5zM8 10.5V7.5a4 4 0 0 1 8 0v3M12 14v3"/></svg></span>
+            <div><b>Secured Secrets</b><span>Your approval, along with your password or passkey, is cryptographically required in order to decrypt each individual secret, even after you have logged in.</span></div></div>
+        </div>
+        <p>Your Autonomy Vault also protects your machine identity, which secures the remote connection to your Dashboard.</p>
+        <h3 class="vault-q">Allow remote connections to your Dashboard while the vault is still locked?</h3>
+        <div class="reach-options">
+          <label class="reach-option" :class="vaultChoice === 'allowed' ? 'selected' : ''">
+            <input type="radio" name="vault" value="allowed" x-model="vaultChoice" autocomplete="off" data-testid="welcome-vault-allowed"><span class="tick" aria-hidden="true"></span>
+            <div><span>After a Dashboard restart, remote connections are permitted to log in and unlock the vault.</span></div>
+          </label>
+          <label class="reach-option" :class="vaultChoice === 'local_only' ? 'selected' : ''">
+            <input type="radio" name="vault" value="local_only" x-model="vaultChoice" autocomplete="off" data-testid="welcome-vault-local"><span class="tick" aria-hidden="true"></span>
+            <div><span>Require authentication on your local machine before allowing any remote connections while the vault is locked.</span></div>
+          </label>
+        </div>
+        <p>Requiring local authentication after a restart prevents an attacker, even if they stole your device, from impersonating your dashboard. An attacker who can impersonate your Dashboard may be able to trick you into logging into the attacker’s machine and unlocking your vault.</p>
+        <div class="actions" style="margin-top:.7rem">
+          <button data-testid="welcome-vault-continue" :disabled="!vaultChoice" @click="saveVault()">Continue</button>
+        </div></div></div>
+      <div class="step locked"><div class="n" x-text="displayNo(3)"></div><div class="body">
+        <h2>Secure your account</h2>
+        <p>A recovery code and a passkey.</p></div></div>
+      <div class="step locked"><div class="n" x-text="displayNo(4)"></div><div class="body">
+        <h2>Create an organization</h2>
+        <p>Share your work with family, a team or a company.</p></div></div>
+      <div class="step locked"><div class="n" x-text="displayNo(5)"></div><div class="body">
+        <h2>Software updates</h2>
+        <p>Choose how this dashboard stays up to date.</p></div></div>
+    </div>
+  </template>
+
+  <!-- ── ORGANIZATION ── -->
   <!-- ── SECURE · on the final address ── -->
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 3">
     <div>
@@ -335,14 +403,18 @@
         <button class="secondary" style="margin-top:.5rem" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
         <button style="margin-top:.6rem" x-show="stayHere && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
         <p class="reach-error" x-show="stayHere && handoffError" x-text="handoffError"></p></div></div>
-      <div class="step current" data-testid="welcome-step-secure"><div class="n">3</div><div class="body">
+      <div class="step done" x-show="showVault()"><div class="n">&check;</div><div class="body">
+        <h2>Your vault</h2>
+        <p x-text="vaultSummary()"></p>
+        <p class="reach-error" x-show="vaultNote" x-text="vaultNote"></p></div></div>
+      <div class="step current" data-testid="welcome-step-secure"><div class="n" x-text="displayNo(3)"></div><div class="body">
         <h2>Secure your account</h2>
         <p x-text="hasRecovery ? 'A passkey for this address.' : 'A recovery code, and a passkey for this address.'"></p></div>
         <button data-testid="welcome-secure" @click="secureAccount()">Begin</button></div>
-      <div class="step locked"><div class="n">4</div><div class="body">
+      <div class="step locked"><div class="n" x-text="displayNo(4)"></div><div class="body">
         <h2>Create an organization</h2>
         <p>Share your work with family, a team or a company.</p></div></div>
-      <div class="step locked"><div class="n">5</div><div class="body">
+      <div class="step locked"><div class="n" x-text="displayNo(5)"></div><div class="body">
         <h2>Software updates</h2>
         <p>Choose how this dashboard stays up to date.</p></div></div>
     </div>
@@ -370,10 +442,14 @@
         <button class="secondary" style="margin-top:.5rem" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
         <button style="margin-top:.6rem" x-show="stayHere && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
         <p class="reach-error" x-show="stayHere && handoffError" x-text="handoffError"></p></div></div>
+      <div class="step done" x-show="showVault()"><div class="n">&check;</div><div class="body">
+        <h2>Your vault</h2>
+        <p x-text="vaultSummary()"></p>
+        <p class="reach-error" x-show="vaultNote" x-text="vaultNote"></p></div></div>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>Secure your account</h2>
         <p x-text="passkeysForHost ? 'Recovery code saved, and a passkey for this address.' : 'Recovery code saved.'"></p></div></div>
-      <div class="step current"><div class="n">4</div><div class="body">
+      <div class="step current"><div class="n" x-text="displayNo(4)"></div><div class="body">
         <h2>Create an organization</h2>
         <template x-if="invited">
           <div class="invite-org" data-testid="welcome-invite-org">
@@ -398,7 +474,7 @@
             </div>
           </template>
         </div></div>
-      <div class="step locked"><div class="n">5</div><div class="body">
+      <div class="step locked"><div class="n" x-text="displayNo(5)"></div><div class="body">
         <h2>Software updates</h2>
         <p>Choose how this dashboard stays up to date.</p></div></div>
     </div>
@@ -426,6 +502,10 @@
         <button class="secondary" style="margin-top:.5rem" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
         <button style="margin-top:.6rem" x-show="stayHere && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
         <p class="reach-error" x-show="stayHere && handoffError" x-text="handoffError"></p></div></div>
+      <div class="step done" x-show="showVault()"><div class="n">&check;</div><div class="body">
+        <h2>Your vault</h2>
+        <p x-text="vaultSummary()"></p>
+        <p class="reach-error" x-show="vaultNote" x-text="vaultNote"></p></div></div>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>Secure your account</h2>
         <p x-text="passkeysForHost ? 'Recovery code saved, and a passkey for this address.' : 'Recovery code saved.'"></p></div></div>
@@ -435,7 +515,7 @@
       <!-- Step 5 is the software-update preferences; Get started finishes
            onboarding and opens the assistant (operator, Mac run 4). -->
       <div class="step" :class="assistantReady ? 'done' : 'current'" style="display:block" data-testid="welcome-step-workspace">
-        <div style="display:flex;align-items:center;gap:1rem"><div class="n" x-html="assistantReady ? '&check;' : '5'"></div><div class="body">
+        <div style="display:flex;align-items:center;gap:1rem"><div class="n" x-html="assistantReady ? '&check;' : displayNo(5)"></div><div class="body">
         <h2>Software updates</h2>
         <p x-text="assistantReady ? (assistantNames[assistantReady] + ' is connected.') : 'Choose your preferences.'"></p></div></div>
         <div data-testid="welcome-software-updates" style="margin-left:2.9rem">

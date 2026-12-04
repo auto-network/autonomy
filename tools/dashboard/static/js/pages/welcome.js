@@ -36,6 +36,12 @@ function welcomeApp() {
     // Welcome gate lets the person in once Get started finishes.
     orgSkipped: false,
     orgSkipNote: '',
+    // Your vault (operator, 2026-12-04): after Reach your dashboard, only
+    // when the address is on the Autonomy Network; one question, how the
+    // dashboard reconnects after a restart. Nothing is preselected.
+    vaultRemote: '',           // the recorded answer: 'allowed' | 'local_only'
+    vaultChoice: '',
+    vaultNote: '',
     passkeySkipped: false,
     handoffSeconds: 0,         // the redirect dialog's countdown
     handoffTimer: null,
@@ -97,6 +103,7 @@ function welcomeApp() {
       if (!this.hasIdentity) return 1;
       if (!(this.reach && this.reach.recorded)) return 2;
       if (this.reachAwayFromFinal()) return 2;
+      if (this.showVault() && !this.vaultRemote) return 'vault';
       if (this.needsSecure()) return 3;
       if (!this.hasOrg && !this.orgSkipped) return 4;
       return 5;
@@ -249,6 +256,11 @@ function welcomeApp() {
       window.addEventListener('autonomy:passkey-skipped', () => this.skipPasskey());
       try { this.passkeySkipped = localStorage.getItem(this._skipKey()) === '1'; } catch (e) {}
       try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
+      // The identity overlay asks this page for its count, so both say the
+      // same "Step N of M" on either path.
+      window.AutonomyWelcomeCount = (n) => 'Step ' + this.displayNo(n) + ' of ' + this.stepTotal();
+      window.AutonomyWelcomeTotal = () => this.stepTotal();
+      window.AutonomyWelcomeNo = (n) => this.displayNo(n);
       window.addEventListener('autonomy:orgs-changed', () => this.refresh());
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') this.refresh();
@@ -265,6 +277,7 @@ function welcomeApp() {
           var ob = await (await fetch('/api/onboarding/state', { cache: 'no-store' })).json();
           var state = (ob && ob.state) || {};
           if (state.org_step === 'skipped') this.orgSkipped = true;
+          if (state.vault_remote_unlock) this.vaultRemote = state.vault_remote_unlock;
         } catch (e) { /* no record yet: the step stays */ }
         var ob = window.AutonomyOnboarding;
         if (this.hasIdentity && ob && ob.hasRecoveryCode) this.hasRecovery = await ob.hasRecoveryCode();
@@ -532,9 +545,42 @@ function welcomeApp() {
       var first = (this.userName || '').trim().split(/\s+/)[0];
       return first ? 'Welcome, ' + first : 'Welcome';
     },
+    // Your vault appears only on the Autonomy Network path, so the numbers
+    // and the count follow the path: six steps there, five otherwise.
+    showVault() {
+      var st = this.reachStatus || this.reach || {};
+      return !!(this.reach && this.reach.recorded) && st.mode === 'autonomy';
+    },
+    displayNo(n) {
+      if (n === 'vault') return 3;
+      return n >= 3 && this.showVault() ? n + 1 : n;
+    },
+    stepTotal() {
+      return this.showVault() ? 6 : 5;
+    },
     // One count across the identity overlay and this page (auto-ft7nt).
     stepCount() {
-      return 'Step ' + this.step + ' of 5';
+      return 'Step ' + this.displayNo(this.step) + ' of ' + this.stepTotal();
+    },
+    vaultSummary() {
+      return { allowed: 'Reconnects on its own after a restart.',
+               local_only: 'Waits for you on this computer after a restart.' }[this.vaultRemote] || '';
+    },
+    async saveVault() {
+      if (!this.vaultChoice) return;
+      var choice = this.vaultChoice;
+      this.vaultNote = '';
+      try {
+        var response = await fetch('/api/onboarding/state', {
+          method: 'POST', cache: 'no-store', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ vault_remote_unlock: choice }),
+        });
+        if (!response.ok) throw new Error(String(response.status));
+      } catch (e) {
+        this.vaultNote = 'This choice could not be saved on the dashboard, so you may see this step again.';
+      }
+      this.vaultRemote = choice;
     },
     // The address in pieces that break only after a dot, never mid-name.
     reachOriginParts() {

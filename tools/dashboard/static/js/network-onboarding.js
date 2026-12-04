@@ -501,9 +501,12 @@
     if (!window.__AUTONOMY_WELCOME_SHELL__ && step !== 1) return '';
     var n = step === 2 ? 3 : 1;
     var bars = '';
-    for (var i = 1; i <= 5; i++) bars += '<i class="' + (i < n ? 'done' : i === n ? 'on' : '') + '"></i>';
+    var total = window.AutonomyWelcomeTotal ? window.AutonomyWelcomeTotal() : 5;
+    var at = window.AutonomyWelcomeNo ? window.AutonomyWelcomeNo(n) : n;
+    for (var i = 1; i <= total; i++) bars += '<i class="' + (i < at ? 'done' : i === at ? 'on' : '') + '"></i>';
+    var count = window.AutonomyWelcomeCount ? window.AutonomyWelcomeCount(n) : 'Step ' + n + ' of 5';
     return '<div class="ob-bars" aria-hidden="true">' + bars + '</div>' +
-      '<p class="ob-kick" data-testid="onboarding-count">Step ' + n + ' of 5</p>';
+      '<p class="ob-kick" data-testid="onboarding-count">' + count + '</p>';
   }
 
   function _headerHtml(step) {
