@@ -52,6 +52,19 @@ _ISOLATED_TEST_ENVS = (
 
 
 @pytest.fixture(autouse=True)
+def _restore_tmux_route_host_check():
+    """The app's startup installs the real host-connection check into
+    tmux_route (set_host_connected) and never undoes it, so every later test
+    in the same worker saw a simulated host as disconnected (session parity,
+    remote send/stop, remote sessions: failing on some runs only)."""
+    from tools.dashboard import tmux_route
+
+    saved = (tmux_route._host_connected, tmux_route._host_unreachable_since)
+    yield
+    tmux_route._host_connected, tmux_route._host_unreachable_since = saved
+
+
+@pytest.fixture(autouse=True)
 def _isolate_restart_state(tmp_path, monkeypatch):
     """Per-test homes for the small hand-off state files the lifespan writes.
 
