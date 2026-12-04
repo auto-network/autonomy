@@ -102,7 +102,7 @@ def test_claude_sign_in_end_to_end_seals_the_token_and_keeps_no_output():
         sealed.append((harness, org, token))
         return credential_import.HarnessResult("claude", credential_import.STATUS_IMPORTED, "ok", "you@example.com")
 
-    runner = hs.Runner(spawn=cli.spawn, seal=seal)
+    runner = hs.Runner(spawn=cli.spawn, seal=seal, remove=lambda name: None)
     signin = runner.start("claude")
     cli.say(CLAUDE_SCREEN)
     assert _wait(lambda: signin.state == "link" and signin.needs_paste)
@@ -119,7 +119,7 @@ def test_claude_sign_in_end_to_end_seals_the_token_and_keeps_no_output():
 
 def test_deposit_seals_into_the_organization_and_renew_reuses_the_flow():
     cli, sealed = FakeCli(), []
-    runner = hs.Runner(spawn=cli.spawn, seal=lambda h, org, **k: sealed.append(org) or
+    runner = hs.Runner(spawn=cli.spawn, remove=lambda name: None, seal=lambda h, org, **k: sealed.append(org) or
                        credential_import.HarnessResult(h, credential_import.STATUS_IMPORTED, "ok", "x"))
     signin = runner.start("codex", org="anchore", purpose="deposit")
     blob = base64.b64encode(b"{}").decode()
@@ -130,7 +130,7 @@ def test_deposit_seals_into_the_organization_and_renew_reuses_the_flow():
 def test_a_sign_in_not_finished_in_time_expires(monkeypatch):
     clock = {"t": 1000.0}
     cli = FakeCli()
-    runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None, now=lambda: clock["t"])
+    runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None, now=lambda: clock["t"], remove=lambda name: None)
     signin = runner.start("grok")
     cli.say(GROK_SCREEN)
     assert _wait(lambda: signin.state == "link" and signin.code == "D4JY-ZEPR")
@@ -139,8 +139,8 @@ def test_a_sign_in_not_finished_in_time_expires(monkeypatch):
 
 
 def test_cancel_and_bad_codes():
-    cli = FakeCli()
-    runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None)
+    cli, removed = FakeCli(), []
+    runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None, remove=removed.append)
     signin = runner.start("claude")
     cli.say(CLAUDE_SCREEN)
     assert _wait(lambda: signin.needs_paste)
@@ -148,5 +148,8 @@ def test_cancel_and_bad_codes():
         runner.paste(signin.id, "evil\r\nrm -rf /")
     runner.cancel(signin.id)
     assert signin.state == "cancelled"
+    # The container itself is removed: `docker run -it` does not forward the
+    # client's SIGTERM (merge-coordinator review).
+    assert removed and removed[0] == signin._container and signin._container in cli.argv
     with pytest.raises(LookupError):
         runner.paste(signin.id, "late")

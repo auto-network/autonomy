@@ -121,9 +121,9 @@ def parse(harness: str, raw: str) -> dict:
     return out
 
 
-def docker_argv(harness: str, image: str = IMAGE) -> list[str]:
+def docker_argv(harness: str, image: str = IMAGE, name: str | None = None) -> list[str]:
     return [
-        "docker", "run", "--rm", "-i", "-t", "--name", f"autonomy-signin-{secrets.token_hex(4)}",
+        "docker", "run", "--rm", "-i", "-t", "--name", name or f"autonomy-signin-{secrets.token_hex(4)}",
         "--tmpfs", f"{_HOME}:rw,mode=1777", "-e", f"HOME={_HOME}", "-e", "TERM=xterm",
         "-e", f"COLUMNS={COLUMNS}", "--entrypoint", "sh", image, "-c", COMMANDS[harness],
     ]
@@ -144,6 +144,7 @@ class SignIn:
     detail: str | None = None
     _pid: int | None = None
     _fd: int | None = None
+    _container: str | None = None
     _raw: str = ""
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -187,8 +188,10 @@ class Runner:
     """The open sign-ins of this process. Injected spawn/seal for tests."""
 
     def __init__(self, *, spawn: Callable = _spawn, seal: Callable = _seal,
-                 now: Callable[[], float] = time.time, image: str = IMAGE) -> None:
+                 now: Callable[[], float] = time.time, image: str = IMAGE,
+                 remove: Callable[[str], None] | None = None) -> None:
         self._spawn, self._seal, self._now, self._image = spawn, seal, now, image
+        self._remove = remove or self._docker_rm
         self._open: dict[str, SignIn] = {}
         self._lock = threading.Lock()
 
@@ -203,7 +206,8 @@ class Runner:
             signin = SignIn(id=secrets.token_urlsafe(12), harness=harness, org=org,
                             purpose=purpose, started_at=self._now())
             self._open[signin.id] = signin
-        signin._pid, signin._fd = self._spawn(docker_argv(harness, self._image))
+        signin._container = f"autonomy-signin-{secrets.token_hex(6)}"
+        signin._pid, signin._fd = self._spawn(docker_argv(harness, self._image, signin._container))
         threading.Thread(target=self._read, args=(signin,), daemon=True,
                          name=f"harness-signin-{harness}").start()
         return signin
@@ -235,6 +239,21 @@ class Runner:
                 os.kill(signin._pid, signal.SIGTERM)
             except OSError:
                 pass
+        # With a TTY, `docker run -it` does not pass signals to the container:
+        # stopping the client alone can leave the CLI running until it times
+        # out on its own (merge-coordinator review of 8515e0846). Remove the
+        # container itself; a no-op once it has exited (--rm).
+        if signin._container:
+            self._remove(signin._container)
+
+    @staticmethod
+    def _docker_rm(name: str) -> None:
+        import subprocess
+
+        try:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=20)
+        except Exception:
+            pass
 
     def _read(self, signin: SignIn) -> None:
         deadline = signin.started_at + TIMEOUT_S
