@@ -66,6 +66,7 @@ from tools.network.relaykit.fleet_stream_wire import (
     CAP_FLEET_DIRECTED_STREAM,
     CAP_MEMBER_MESSAGE,
     CAP_SERVES_NO_LINKS,
+    CAP_FLEET_GRANTS,
     CAP_SESSION_CONTROL,
 )
 from tools.network.relaykit.hello import (
@@ -1068,6 +1069,7 @@ CAP_DNS01 = "dns-01/1"
 REGISTRY_CAPS = frozenset({
     CAP_HOST_LEASE, CAP_TLS_STREAM, CAP_DNS01, CAP_FLEET_DIRECTED_STREAM,
     CAP_SESSION_CONTROL, CAP_MEMBER_MESSAGE, CAP_SERVES_NO_LINKS,
+    CAP_FLEET_GRANTS,
 })
 
 #: serve:dns-01 op signature domain (auto-bhs3c).

@@ -575,6 +575,8 @@ async def test_member_message_caps_are_counted_apart_from_sync_and_control(hub):
 # -- grants: the relay decides the window -------------------------------------
 
 MIB = 1024 * 1024
+#: A leg on code that parses granted windows above the default.
+NEW = (CAP, ds.CAP_FLEET_GRANTS)
 
 
 def _granting(hub, grants, **kw):
@@ -587,7 +589,7 @@ def _granting(hub, grants, **kw):
 async def test_an_offer_above_the_default_grant_is_clamped_not_refused(hub, broker):
     """No grant: a leg asking for the protocol maximum gets the default
     grant in its peer's READY, and the pair runs."""
-    a, b = tunnel(hub, MACHINE_A), tunnel(hub, MACHINE_B)
+    a, b = tunnel(hub, MACHINE_A, caps=NEW), tunnel(hub, MACHINE_B, caps=NEW)
     pair = await opened(broker, a, b, bytes_=16 * MIB, slots=1024)
     (ready_a,) = a.ws.ctrls(pair.source.channel_id)
     assert ready_a["window"] == {"bytes": MIB, "slots": 256}
@@ -598,7 +600,7 @@ async def test_an_offer_above_the_default_grant_is_clamped_not_refused(hub, brok
 async def test_a_priority_organization_gets_its_grant_and_no_more_than_it_asked(hub):
     grant = ds.Grant(8 * MIB, 512)
     broker = _granting(hub, {ORG: grant})
-    a, b = tunnel(hub, MACHINE_A), tunnel(hub, MACHINE_B)
+    a, b = tunnel(hub, MACHINE_A, caps=NEW), tunnel(hub, MACHINE_B, caps=NEW)
     pair = await opened(broker, a, b, bytes_=16 * MIB, slots=1024)
     (ready_a,) = a.ws.ctrls(pair.source.channel_id)
     assert ready_a["window"] == {"bytes": 8 * MIB, "slots": 512}
@@ -614,7 +616,7 @@ async def test_a_priority_organization_gets_its_grant_and_no_more_than_it_asked(
 async def test_past_the_priority_budget_a_pair_gets_the_default_and_the_budget_frees(hub):
     broker = _granting(hub, {ORG: ds.Grant(8 * MIB, 512)},
                        priority_custody_bytes=20 * MIB)
-    a, b = tunnel(hub, MACHINE_A), tunnel(hub, MACHINE_B)
+    a, b = tunnel(hub, MACHINE_A, caps=NEW), tunnel(hub, MACHINE_B, caps=NEW)
     first = await opened(broker, a, b, bytes_=16 * MIB, slots=1024)
     second = await opened(broker, a, b, op="1f" * 16, bytes_=16 * MIB, slots=1024)
     (ready_second,) = a.ws.ctrls(second.source.channel_id)
@@ -626,3 +628,19 @@ async def test_past_the_priority_budget_a_pair_gets_the_default_and_the_budget_f
     third = await opened(broker, a, b, op="2f" * 16, bytes_=16 * MIB, slots=1024)
     (ready_third,) = a.ws.ctrls(third.source.channel_id)
     assert ready_third["window"]["bytes"] == 8 * MIB
+
+
+@pytest.mark.asyncio
+async def test_a_leg_on_older_code_is_never_granted_more_than_the_default(hub):
+    """Code that predates grants refuses a READY window above 1 MiB: toward
+    such a leg the relay grants at most the default, whatever the peer
+    offered and the organization holds; the other direction keeps its
+    grant."""
+    broker = _granting(hub, {ORG: ds.Grant(8 * MIB, 512)})
+    old, new = tunnel(hub, MACHINE_A), tunnel(hub, MACHINE_B, caps=NEW)
+    pair = await opened(broker, old, new, bytes_=16 * MIB, slots=1024)
+    (ready_old,) = old.ws.ctrls(pair.source.channel_id)
+    (ready_new,) = new.ws.ctrls(pair.destination.channel_id)
+    assert ready_old["window"] == {"bytes": MIB, "slots": 256}
+    assert ready_new["window"] == {"bytes": 8 * MIB, "slots": 512}
+    assert pair.priority_custody == 7 * MIB

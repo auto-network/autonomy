@@ -61,6 +61,7 @@ from tools.network.relaykit.frames import (
 )
 from tools.network.relaykit.fleet_stream_wire import (
     CAP_FLEET_DIRECTED_STREAM,
+    CAP_FLEET_GRANTS,
     FLEET_STREAM_GRANT_BYTES,
     KIND_FOR_CAPABILITY,
     PAIR_CAPS_FOR_CAPABILITY,
@@ -544,8 +545,9 @@ class DirectedStreamBroker:
             self._close(pair, CLOSED_PROTOCOL, RESET_PROTOCOL, by=None)
 
     def _grant(self, pair: _Pair) -> None:
-        """Clamp both legs' offers to the organization's grant, charging
-        what exceeds the default to the process's priority budget; past the
+        """Clamp both legs' offers to the organization's grant (and to the
+        default toward a leg on code that predates grants), charging what
+        exceeds the default to the process's priority budget; past the
         budget the pair gets the default grant."""
         org = pair.source.tunnel.org
 
@@ -561,7 +563,16 @@ class DirectedStreamBroker:
         except Exception:
             logger.exception("directed grant lookup failed pair=%s", pair.pair_id[:8])
             grant = DEFAULT_GRANT
-        extra = clamp(grant)
+        clamp(grant)
+        # A leg whose code predates grants refuses a READY window above the
+        # default: never send it one. Its READY carries its peer's offer.
+        for leg in pair.legs:
+            if CAP_FLEET_GRANTS not in (leg.tunnel.caps or ()):
+                peer = leg.peer
+                peer.offered_bytes = min(peer.offered_bytes, DEFAULT_GRANT.window_bytes)
+                peer.offered_slots = min(peer.offered_slots, DEFAULT_GRANT.window_slots)
+        extra = sum(max(0, leg.offered_bytes - FLEET_STREAM_GRANT_BYTES)
+                    for leg in pair.legs)
         if extra and self._priority_custody + extra > self.priority_custody_bytes:
             logger.warning(
                 "directed priority budget full pair=%s org=%s held=%d: default grant",

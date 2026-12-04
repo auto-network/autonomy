@@ -70,6 +70,16 @@ SESSION_CONTROL_KIND = "session-control"
 #: who; the relay forwards ciphertext.
 CAP_MEMBER_MESSAGE = "member-message/1"
 MEMBER_MESSAGE_KIND = "member-message"
+#: A marker, not a stream: this endpoint parses a granted window up to
+#: FLEET_STREAM_MAX_WINDOW_BYTES. Code that predates relay grants refuses a
+#: READY window above FLEET_STREAM_GRANT_BYTES, so the relay grants more
+#: only toward a leg whose tunnel negotiated this. Every connector that
+#: speaks a directed capability adds it (relaykit/connector.py).
+CAP_FLEET_GRANTS = "fleet-window-grant/1"
+#: The directed capabilities, whose legs receive a READY window.
+DIRECTED_CAPABILITIES = frozenset({
+    CAP_FLEET_DIRECTED_STREAM, CAP_SESSION_CONTROL, CAP_MEMBER_MESSAGE,
+})
 #: A marker, not a stream: this tunnel serves no link viewers (a host
 #: service's organization tunnel, which carries member messages only). The
 #: relay leaves a tunnel offering it out of a link's viewer candidates

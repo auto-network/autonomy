@@ -75,7 +75,13 @@ from .message_session import TaggedRequests
 from .stream_adapter import StreamAdapter
 from .stream_wire import CAP_TLS_STREAM
 from .fleet_stream import FleetStreamAdapter
-from .fleet_stream_wire import CAP_FLEET_DIRECTED_STREAM, CAP_MEMBER_MESSAGE, CAP_SESSION_CONTROL
+from .fleet_stream_wire import (
+    CAP_FLEET_DIRECTED_STREAM,
+    CAP_FLEET_GRANTS,
+    CAP_MEMBER_MESSAGE,
+    CAP_SESSION_CONTROL,
+    DIRECTED_CAPABILITIES,
+)
 from .hello import (
     HELLO_VERSION_2,
     HELLO_VERSION_3,
@@ -595,7 +601,13 @@ class TunnelConnector:
         #: Enrolled machine identity: presence selects the v2 hello
         #: (machine co-signature + capability negotiation, auto-0zdky).
         self._machine_key = machine_key
-        self._caps = tuple(sorted({str(cap) for cap in caps}))
+        caps = {str(cap) for cap in caps}
+        if caps & DIRECTED_CAPABILITIES:
+            # This process's endpoints parse any granted window up to the
+            # protocol ceiling; the relay grants above the default only
+            # toward a tunnel that says so.
+            caps.add(CAP_FLEET_GRANTS)
+        self._caps = tuple(sorted(caps))
         if self._caps and machine_key is None:
             raise ValueError("capabilities require a machine key (hello v2)")
         #: async (host, reservation) -> (reader, writer) | None — the
