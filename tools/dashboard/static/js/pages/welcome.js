@@ -103,8 +103,9 @@ function welcomeApp() {
       if (!this.hasIdentity) return 1;
       if (!(this.reach && this.reach.recorded)) return 2;
       if (this.reachAwayFromFinal()) return 2;
-      if (this.showVault() && !this.vaultRemote) return 'vault';
       if (this.needsSecure()) return 3;
+      // Your vault follows Secure your account (operator, 2026-12-04).
+      if (this.showVault() && !this.vaultRemote) return 'vault';
       if (!this.hasOrg && !this.orgSkipped) return 4;
       return 5;
     },
@@ -570,8 +571,8 @@ function welcomeApp() {
       this.vaultRemote = 'seen';
     },
     displayNo(n) {
-      if (n === 'vault') return 3;
-      return n >= 3 && this.showVault() ? n + 1 : n;
+      if (n === 'vault') return 4;
+      return n >= 4 && this.showVault() ? n + 1 : n;
     },
     stepTotal() {
       return this.showVault() ? 6 : 5;

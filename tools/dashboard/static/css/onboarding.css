@@ -275,3 +275,54 @@
 .welcome.ob-theme .vault-q { font: 500 19px/1.3 var(--ob-serif); color: var(--ob-ink); margin: 18px 0 4px; }
 .welcome.ob-theme [data-testid="welcome-step-vault"] .reach-option span { color: var(--ob-ink) !important; font-size: 15px !important; line-height: 1.45; }
 .welcome.ob-theme .vault-note { margin: 2px 0 6px; padding: 10px 12px; border-radius: 8px; background: var(--ob-al-bg); color: var(--ob-al) !important; font-size: 14.5px !important; line-height: 1.45; }
+/* Your vault, cleaner (operator, 2026-12-04: "looks really heavy… text
+ * alignment is sloppy… looks like an essay"). One left edge, two compact
+ * cards that compare at a glance, a clear type hierarchy, room around the
+ * bridge sentence. The words are the operator's, unchanged. */
+.welcome.ob-theme [data-testid="welcome-step-vault"] .body > p { max-width: 38em; }
+.welcome.ob-theme .vt-intro { font-size: 16.5px !important; line-height: 1.5 !important; color: var(--ob-ink) !important; margin: 6px 0 16px !important; }
+.welcome.ob-theme .vt-lead { margin: 0 0 10px !important; font-weight: 600; color: var(--ob-ink2) !important; }
+.welcome.ob-theme .vt-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 0 0 18px; }
+@media (max-width: 600px) { .welcome.ob-theme .vt-cards { grid-template-columns: 1fr; } }
+.welcome.ob-theme .vt-card { padding: 14px 16px; border-radius: 12px; background: var(--ob-raise); box-shadow: inset 0 0 0 1px var(--ob-rule); }
+.welcome.ob-theme .vt-card p { margin: 0; font-size: 14px !important; line-height: 1.5 !important; color: var(--ob-ink2) !important; }
+.welcome.ob-theme .vt-card .vt-name { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font: 650 15.5px/1.2 var(--ob-sans) !important; color: var(--ob-ink) !important; }
+.welcome.ob-theme .vt-card .vt-name svg { width: 18px; height: 18px; flex: none; }
+.welcome.ob-theme .vt-audited .vt-name svg { color: var(--ob-brand); }
+.welcome.ob-theme .vt-secured .vt-name svg { color: var(--ob-ok); }
+.welcome.ob-theme .vt-bridge { margin: 0 0 6px !important; padding-top: 14px; border-top: 1px solid var(--ob-rule); }
+.welcome.ob-theme .vt-card .vt-name svg { width: 22px !important; height: 22px !important; }
+
+/* On a phone the current step's text runs the full width (operator,
+ * 2026-12-04: "between the gutter, the vertical line and the indent,
+ * there's no room for text"). The panel bleeds to the screen edges, and the
+ * step number sits beside the title only; everything else spans the step. */
+@media (max-width: 600px) {
+  .welcome.ob-theme { margin: -8px -8px 0 !important; padding: 1.5rem 1.1rem 4rem !important; }
+  .welcome.ob-theme .step.current { display: grid !important; grid-template-columns: auto 1fr; column-gap: 12px; align-items: center; padding-left: 12px !important; }
+  .welcome.ob-theme .step.current > .body { display: contents; }
+  .welcome.ob-theme .step.current > .body > :not(h2) { grid-column: 1 / -1; }
+  .welcome.ob-theme .step.current > .actions { grid-column: 1 / -1; padding-left: 0 !important; }
+  .welcome.ob-theme .step.current > button { grid-column: 1 / -1; justify-self: start; margin-top: 10px; }
+}
+/* The step number's midline matches the title's (operator, 2026-12-04):
+ * every row aligns to the top, and the number shifts so its centre sits on
+ * the title line's centre, whatever is below the title. */
+.welcome.ob-theme .step { align-items: flex-start !important; }
+.welcome.ob-theme .step > .n, .welcome.ob-theme .step > div > .n { margin-top: -2.2px; }
+@media (max-width: 600px) {
+  .welcome.ob-theme .step.current { align-items: start !important; }
+}
+/* The bridge sentence follows the cards without a rule, at the same rhythm
+ * as the gap between the cards (operator, 2026-12-04). */
+.welcome.ob-theme .vt-cards { margin-bottom: 12px !important; }
+.welcome.ob-theme .vt-bridge { border-top: 0 !important; padding-top: 0 !important; margin-top: 0 !important; }
+/* No "Get started" in the header while the Welcome page is the getting-
+ * started screen itself (operator, 2026-12-04). */
+body:has([data-testid="welcome"]) .identity-trigger-bootstrap { display: none !important; }
+@media (max-width: 600px) {
+  /* The step's own 18px gap became a row gap in the phone grid, spacing every
+   * paragraph and card apart; margins set the rhythm instead. */
+  .welcome.ob-theme .step.current { row-gap: 0 !important; }
+  .welcome.ob-theme .step.current > .body > h2 { margin-bottom: 10px !important; }
+}

@@ -171,8 +171,8 @@ async function main(){
   assert.equal(app9.splashSeen,true);
   assert.equal(opened,1);
   delete sandbox.window.AutonomyOnboarding;
-  // 13. Your vault: only on the Autonomy Network path, between Reach your
-  //     dashboard and Secure your account; six steps there, five otherwise.
+  // 13. Your vault follows Secure your account (operator, 2026-12-04); the
+  //     question only on the Autonomy Network.
   const appV=factory();
   appV.hasIdentity=true;appV.hasRecovery=true;appV.passkeysForHost=1;appV.stayHere=true;
   appV.reach={recorded:true,mode:'local',origin:'http://localhost'};
@@ -183,9 +183,13 @@ async function main(){
   assert.equal(appV.stepTotal(),6);
   appV.reach={recorded:true,mode:'autonomy',origin:'https://home.maya-0123456789abcdef0123.serve.auto.network'};
   appV.reachStatus=appV.reach;
+  appV.hasRecovery=false;
+  assert.equal(appV.step,3);                           // Secure your account comes first
+  appV.hasRecovery=true;
   assert.equal(appV.step,'vault');
-  assert.equal(appV.stepCount(),'Step 3 of 6');
-  assert.equal(appV.displayNo(3),4);
+  assert.equal(appV.stepCount(),'Step 4 of 6');
+  assert.equal(appV.displayNo(3),3);
+  assert.equal(appV.displayNo('vault'),4);
   assert.equal(appV.displayNo(5),6);
   appV.vaultChoice='local_only';
   await appV.saveVault();
@@ -201,7 +205,7 @@ async function main(){
   appT.reach={recorded:true,mode:'tailscale',origin:'https://desktop.tail1234.ts.net:8080'};appT.reachStatus=appT.reach;
   assert.equal(appT.step,'vault');
   assert.equal(appT.vaultAsks(),false);
-  assert.equal(appT.stepCount(),'Step 3 of 6');
+  assert.equal(appT.stepCount(),'Step 4 of 6');
   const postsBefore=calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').length;
   appT.vaultContinue();
   assert.equal(appT.vaultRemote,'seen');
