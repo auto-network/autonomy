@@ -504,12 +504,14 @@
         <p class="reach-error" x-show="assistantError" x-text="assistantError" data-testid="welcome-assistant-error"></p>
         <div class="actions" style="margin-top:1.2rem">
           <template x-if="assistantMode === 'found'">
-            <button data-testid="welcome-assistant-use" :disabled="assistantBusy || !assistantPick" @click="useAssistant()"
-                    x-text="assistantBusy ? 'Starting your assistant…' : 'Use ' + (assistantNames[assistantPick] || 'this one')"></button>
+            <button class="assistant-go" data-testid="welcome-assistant-use" :disabled="assistantBusy || !assistantPick" @click="useAssistant()">
+              <template x-for="p in (assistantPick ? [assistantPick] : [])" :key="p"><img class="assistant-go-icon" :class="p" :src="assistantIcon(p)" alt=""></template>
+              <span x-text="assistantBusy ? 'Starting your assistant…' : assistantPick ? 'Use ' + assistantNames[assistantPick] : 'Choose an assistant'"></span></button>
           </template>
           <template x-if="assistantMode === 'setup' && !signin">
-            <button data-testid="welcome-assistant-signin" :disabled="assistantBusy || !assistantPick" @click="startSignin()"
-                    x-text="assistantBusy ? 'Opening…' : 'Sign in with ' + (assistantNames[assistantPick] || '')"></button>
+            <button class="assistant-go" data-testid="welcome-assistant-signin" :disabled="assistantBusy || !assistantPick" @click="startSignin()">
+              <template x-for="p in (assistantPick ? [assistantPick] : [])" :key="p"><img class="assistant-go-icon" :class="p" :src="assistantIcon(p)" alt=""></template>
+              <span x-text="assistantBusy ? 'Opening…' : assistantPick ? 'Sign in with ' + assistantNames[assistantPick] : 'Choose an assistant'"></span></button>
           </template>
           <template x-if="signin && signin.state === 'link' && signin.needs_paste">
             <button data-testid="welcome-signin-connect" :disabled="assistantBusy || !signinPaste.trim()" @click="pasteSignin()">Connect</button>
