@@ -970,6 +970,8 @@ function remoteAccessControl(machine) {
       return kind;
     },
     passkeyWhen(p) {
+      // Your sign-in passkey opens the address too; it lives in Credentials.
+      if (p && p.source === 'identity') return 'your sign-in passkey · managed in Credentials';
       const when = p && p.created_at ? new Date(p.created_at) : null;
       if (!when || isNaN(when.getTime())) return '';
       return 'enrolled ' + when.toLocaleDateString([], { month: 'short', day: 'numeric' });

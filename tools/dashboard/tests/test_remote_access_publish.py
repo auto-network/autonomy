@@ -564,3 +564,27 @@ def test_the_default_machine_label_prefers_the_fleet_name_then_the_installer(mon
     monkeypatch.setattr(session_presence, "_machine_names", lambda: {})
     assert remote_access.default_machine_label({"AUTONOMY_HOST_NAME": "Alex s MacBook Air (3)"}) == "macbook-air"
     assert remote_access.default_machine_label({}) == "dashboard"
+
+
+def test_status_lists_the_identity_passkey_that_opens_the_address(remote_api, monkeypatch):
+    """The gate accepts the identity's passkey for the dashboard's exact host;
+    without it the screen said "Reachable · no passkey" to a person who had
+    just signed in through one (macOS run, 2026-12-04)."""
+    from tools.dashboard import passkey_gate
+
+    row = _publish(remote_api.client, mode="autonomy").json()["remote_access"]
+    host = row["origin"].removeprefix("https://")
+    seen = {}
+
+    def identity(rp_id, exclude=frozenset()):
+        seen["rp_id"] = rp_id
+        return [{"credential_id": "aWQtMQ", "public_key": "pk", "sign_count": 0,
+                 "transports": ["internal", "hybrid"], "rp_id": rp_id}]
+
+    monkeypatch.setattr(passkey_gate, "identity_credentials", identity)
+    status = _status(remote_api)
+    assert seen["rp_id"] == host
+    assert status["enrolled"] == 1
+    [listed] = status["gate_passkeys"]
+    assert listed["credential_id"] == "aWQtMQ" and listed["source"] == "identity"
+    assert "public_key" not in listed

@@ -113,17 +113,36 @@ def enrolled_count() -> int:
     return len(record().get("credentials") or [])
 
 
-def credentials_summary() -> list[dict]:
-    """The enrolled gate passkeys as the Remote access control lists them:
-    id, when enrolled, transports and sign count. Never the public key."""
+def credentials_summary(hostname: str | None = None) -> list[dict]:
+    """The passkeys that open the gate, as the Remote access control lists
+    them: id, when enrolled, transports and sign count. Never the public key.
+
+    With *hostname* (the dashboard's address) the personal identity's
+    passkeys for that exact host are listed too, ``source: "identity"``: the
+    gate accepts them since one passkey opens gate and dashboard (operator,
+    2026-12-03), and leaving them out showed "Reachable · no passkey" and
+    "0 enrolled" to a person signed in through one (macOS run, 2026-12-04).
+    They are managed in Credentials, not revoked here."""
     rows = []
+    own = set()
     for row in record().get("credentials") or []:
+        own.add(row.get("credential_id"))
         rows.append({
             "credential_id": row.get("credential_id"),
             "created_at": row.get("created_at"),
             "transports": list(row.get("transports") or []),
             "sign_count": int(row.get("sign_count") or 0),
+            "source": "gate",
         })
+    if hostname:
+        for row in identity_credentials(hostname, exclude=own):
+            rows.append({
+                "credential_id": row["credential_id"],
+                "created_at": None,
+                "transports": list(row.get("transports") or []),
+                "sign_count": int(row.get("sign_count") or 0),
+                "source": "identity",
+            })
     return rows
 
 
