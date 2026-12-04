@@ -248,6 +248,7 @@ function welcomeApp() {
       window.addEventListener('autonomy:identity-changed', () => this.refresh());
       window.addEventListener('autonomy:passkey-skipped', () => this.skipPasskey());
       try { this.passkeySkipped = localStorage.getItem(this._skipKey()) === '1'; } catch (e) {}
+      try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
       window.addEventListener('autonomy:orgs-changed', () => this.refresh());
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') this.refresh();
@@ -514,6 +515,15 @@ function welcomeApp() {
       var machine = (this.reachMachine || '').trim().toLowerCase() || a.app;
       return { before: machine + '.', slug: slug, after: '-' + short + '.' + a.zone,
                full: machine + '.' + slug + '-' + a.suffix + '.' + a.zone };
+    },
+    // The splash before step 1 sets the stage once per dashboard address
+    // (operator, 2026-12-04); Get started goes straight to step 1.
+    splashSeen: false,
+    _splashKey() { return 'autonomy.welcome.splashSeen:' + location.host; },
+    getStarted() {
+      try { localStorage.setItem(this._splashKey(), '1'); } catch (e) {}
+      this.splashSeen = true;
+      this.beginIdentity();
     },
     // The greeting uses the first word of the one name field ("Welcome,
     // Jeremy"); a one-word name is used whole, and the full name stays
@@ -784,19 +794,9 @@ function welcomeApp() {
     assistantIcon(h) {
       return '/static/img/providers/' + ({ claude: 'claude-32.png', codex: 'openai-32.svg', grok: 'grok-32.svg' }[h] || 'claude-32.png');
     },
-    // Where the chosen sign-in goes, for the line about keeping it
-    // (operator, 2026-12-04: "be very careful how you word this"). True:
-    // stored encrypted in the person's vault, which replicates only to their
-    // own computers; sent only to the provider when a session uses it;
-    // auto.network carries only ciphertext and cannot read it.
-    assistantProvider(h) {
-      return { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI' }[h] || '';
-    },
+    // The operator's own sentence (2026-12-04).
     assistantKeepLine() {
-      var who = this.assistantProvider(this.assistantPick || (this.signin && this.signin.harness));
-      return 'Your sign-in is stored encrypted in your vault, on your computers. ' +
-        (who ? 'It goes only to ' + who + ', when your assistant works. ' : 'It goes only to your assistant\u2019s maker, when your assistant works. ') +
-        'auto.network can\u2019t read it.';
+      return 'Your sign-in is kept in a secure vault on your own machine.';
     },
     assistantFound() {
       return this.assistantScan.filter(function (h) { return h.found; });
