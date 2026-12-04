@@ -52,6 +52,9 @@ from typing import Callable
 IMAGE = "autonomy-session"
 #: How long a sign-in may wait for the person (Codex's code lives 15 min).
 TIMEOUT_S = 15 * 60
+#: How long the CLI may take to show its sign-in link before the sign-in is
+#: reported as failed, with its output, instead of a spinner that never ends.
+START_TIMEOUT_S = 60
 #: A wide terminal keeps the sign-in URL on one line.
 COLUMNS, ROWS = 400, 50
 MAX_OPEN = 8
@@ -155,14 +158,23 @@ class SignIn:
 
 
 def _spawn(argv: list[str]) -> tuple[int, int]:
-    pid, fd = pty.fork()
-    if pid == 0:  # pragma: no cover — the child
-        try:
-            os.execvp(argv[0], argv)
-        finally:
-            os._exit(127)
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLUMNS, 0, 0))
-    return pid, fd
+    """Start *argv* on a fresh pseudo-terminal; answers (pid, master fd).
+
+    subprocess.Popen, never pty.fork(): the dashboard is a heavily threaded
+    free-threaded CPython, and a bare fork() there can leave the child stuck
+    before exec on a lock another thread held (the macOS run, 2026-12-04: no
+    `docker run` ever appeared and the screen sat on "Opening Claude's
+    sign-in…"). Popen's launcher is built for threaded parents."""
+    import subprocess
+
+    master, slave = os.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLUMNS, 0, 0))
+    try:
+        proc = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave,
+                                start_new_session=True, close_fds=True)
+    finally:
+        os.close(slave)
+    return proc.pid, master
 
 
 def _seal(harness: str, org: str | None, *, token: str | None, auth_json: str | None):
@@ -261,6 +273,12 @@ class Runner:
             while signin.state not in ("cancelled",):
                 if self._now() > deadline:
                     signin.state, signin.detail = "expired", "The sign-in was not finished in time."
+                    self._stop(signin)
+                    return
+                if signin.state == "starting" and self._now() > signin.started_at + START_TIMEOUT_S:
+                    signin.state = "failed"
+                    signin.detail = (_last_lines(signin._raw)
+                                     or "The sign-in did not start: the harness showed nothing.")
                     self._stop(signin)
                     return
                 ready, _, _ = select.select([signin._fd], [], [], 1.0)

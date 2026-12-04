@@ -153,3 +153,35 @@ def test_cancel_and_bad_codes():
     assert removed and removed[0] == signin._container and signin._container in cli.argv
     with pytest.raises(LookupError):
         runner.paste(signin.id, "late")
+
+
+def test_a_cli_that_never_shows_a_link_fails_visibly():
+    """The macOS run sat on "Opening Claude's sign-in…" with nothing running."""
+    clock = {"t": 1000.0}
+    cli = FakeCli()
+    runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None, now=lambda: clock["t"], remove=lambda n: None)
+    signin = runner.start("claude")
+    cli.say("Error: cannot connect to the Docker daemon\r\n")
+    time.sleep(0.2)
+    clock["t"] += hs.START_TIMEOUT_S + 1
+    assert _wait(lambda: signin.state == "failed")
+    assert "Docker daemon" in signin.detail
+
+
+def test_the_real_spawn_runs_a_program_on_a_terminal():
+    """Popen on a pseudo-terminal (never pty.fork in the threaded dashboard)."""
+    import select
+    pid, fd = hs._spawn(["sh", "-c", "printf 'cols:'; stty size"])
+    out, end = b"", time.time() + 5
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.5)
+        if r:
+            try:
+                chunk = os.read(fd, 1024)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out += chunk
+    os.close(fd)
+    assert b"cols:" in out and f"{hs.ROWS} {hs.COLUMNS}".encode() in out
