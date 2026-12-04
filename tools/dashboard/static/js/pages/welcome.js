@@ -275,6 +275,7 @@ function welcomeApp() {
       if (this.fleetSyncTimer) clearInterval(this.fleetSyncTimer);
       if (this.fleetResumeTimer) clearInterval(this.fleetResumeTimer);
       if (this.handoffTimer) clearInterval(this.handoffTimer);
+      if (this.signinTimer) clearInterval(this.signinTimer);
     },
     reachCanSubmit() {
       if (this.reachChoice === 'autonomy') {
@@ -636,8 +637,8 @@ function welcomeApp() {
     // import of record v12 FR7a): Get started scans this computer for
     // sign-ins, shows what it found as branded choices, and imports only the
     // one the person picks. Nothing found, or "Set up a different one", shows
-    // the assistants to sign in to; until the in-dashboard sign-in exists,
-    // that means signing in on this computer and checking again.
+    // the assistants to sign in to, and the harness's own sign-in runs on
+    // this dashboard.
     assistantOpen: false,
     assistantMode: 'found',    // 'found' | 'setup'
     assistantScan: [],         // the scan's harness rows
@@ -645,6 +646,12 @@ function welcomeApp() {
     assistantBusy: false,
     assistantError: '',
     assistantNames: { claude: 'Claude Code', codex: 'Codex', grok: 'Grok' },
+    // The in-dashboard sign-in (the mechanics session's runner, 8515e0846):
+    // the harness's own login runs on this dashboard, so nothing is
+    // installed on the person's computer.
+    signin: null,              // the runner's view {id, harness, state, link, code, needs_paste, account, detail}
+    signinTimer: null,
+    signinPaste: '',
     assistantIcon(h) {
       return '/static/img/providers/' + ({ claude: 'claude-32.png', codex: 'openai-32.svg', grok: 'grok-32.svg' }[h] || 'claude-32.png');
     },
@@ -693,6 +700,7 @@ function welcomeApp() {
       this.assistantError = '';
     },
     assistantBack() {
+      if (this.signin) { this.cancelSignin(); return; }
       if (this.assistantMode === 'setup' && this.assistantFound().length) {
         this.assistantMode = 'found';
         this.assistantError = '';
@@ -700,19 +708,128 @@ function welcomeApp() {
       }
       this.assistantOpen = false;
     },
-    async assistantCheckAgain() {
+    signinName() {
+      return (this.signin && this.assistantNames[this.signin.harness]) || '';
+    },
+    signinOver() {
+      var st = this.signin && this.signin.state;
+      return st === 'connected' || st === 'expired' || st === 'failed' || st === 'cancelled';
+    },
+    signinRefusal(status, body) {
+      if (status === 429) return 'Another sign-in is already running. Try again in a moment.';
+      if (status === 403) return 'Only this dashboard\u2019s owner can sign in here.';
+      if (status === 409) return 'That sign-in isn\u2019t waiting for a code. Start again.';
+      return (body && (body.detail || body.error)) || ('The sign-in could not start (HTTP ' + status + ').');
+    },
+    async startSignin() {
+      if (this.assistantBusy || !this.assistantPick) return;
       this.assistantBusy = true;
+      this.assistantError = '';
+      this.signinPaste = '';
       try {
-        await this.scanAssistants();
-        var row = this.assistantScan.find((h) => h.harness === this.assistantPick);
-        if (row && row.usable) { this.assistantMode = 'found'; return; }
-        this.assistantError = 'No ' + (this.assistantNames[this.assistantPick] || 'sign-in') +
-          ' sign-in was found on this computer yet.';
+        var response = await fetch('/api/plugins/getting_started/signin', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ harness: this.assistantPick, purpose: 'onboarding' }),
+        });
+        var body = await response.json().catch(function () { return {}; });
+        if (!response.ok) throw new Error(this.signinRefusal(response.status, body));
+        this.signin = body;
+        this.watchSignin();
       } catch (e) {
         this.assistantError = e.message;
       } finally {
         this.assistantBusy = false;
       }
+    },
+    watchSignin() {
+      var self = this;
+      this.stopSigninWatch();
+      if (!this.signin || this.signinOver()) return;
+      this.signinTimer = setInterval(function () { self.pollSignin(); }, 1000);
+    },
+    stopSigninWatch() {
+      if (this.signinTimer) clearInterval(this.signinTimer);
+      this.signinTimer = null;
+    },
+    async pollSignin() {
+      if (!this.signin) { this.stopSigninWatch(); return; }
+      try {
+        var response = await fetch('/api/plugins/getting_started/signin/' + encodeURIComponent(this.signin.id), { cache: 'no-store', credentials: 'same-origin' });
+        var body = await response.json().catch(function () { return {}; });
+        if (!response.ok || !this.signin) return;
+        this.signin = body;
+        if (this.signinOver()) this.stopSigninWatch();
+      } catch (e) { /* the next tick may answer */ }
+    },
+    async pasteSignin() {
+      var code = (this.signinPaste || '').trim();
+      if (!this.signin || !code || this.assistantBusy) return;
+      this.assistantBusy = true;
+      this.assistantError = '';
+      try {
+        var response = await fetch('/api/plugins/getting_started/signin/' + encodeURIComponent(this.signin.id) + '/paste', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: code }),
+        });
+        var body = await response.json().catch(function () { return {}; });
+        if (!response.ok) throw new Error(response.status === 400 ? 'That doesn\u2019t look like the whole code. Copy it again and paste it here.' : this.signinRefusal(response.status, body));
+        this.signinPaste = '';
+        this.signin = body;
+        this.watchSignin();
+      } catch (e) {
+        this.assistantError = e.message;
+      } finally {
+        this.assistantBusy = false;
+      }
+    },
+    // Back, Start over, and Choose a different one all cancel the running
+    // sign-in first, so nothing is left half-connected.
+    async cancelSignin() {
+      var running = this.signin && !this.signinOver() ? this.signin.id : null;
+      this.stopSigninWatch();
+      this.signin = null;
+      this.signinPaste = '';
+      this.assistantError = '';
+      if (running) {
+        try {
+          await fetch('/api/plugins/getting_started/signin/' + encodeURIComponent(running) + '/cancel', {
+            method: 'POST', credentials: 'same-origin',
+          });
+        } catch (e) { /* best effort: it also expires on its own */ }
+      }
+    },
+    async signinStartOver() {
+      await this.cancelSignin();
+      this.startSignin();
+    },
+    copySigninCode() {
+      if (this.signin && this.signin.code && navigator.clipboard) navigator.clipboard.writeText(this.signin.code).catch(function () {});
+    },
+    // A connected sign-in is already imported: start the session on it.
+    async signinContinue() {
+      if (!this.signin || this.signin.state !== 'connected') return;
+      this.assistantBusy = true;
+      try {
+        await this.startAssistantSession(this.signin.harness);
+      } catch (e) {
+        this.assistantError = e.message;
+        this.assistantBusy = false;
+      }
+    },
+    async startAssistantSession(harness) {
+      var response = await fetch('/api/session/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ project: 'getting-started', harness: harness }),
+      });
+      var body = await response.json().catch(function () { return {}; });
+      if (!response.ok || !body.tmux_name) {
+        throw new Error(body.error || ('Could not start your assistant (HTTP ' + response.status + ').'));
+      }
+      location.assign('/session/' + encodeURIComponent(body.tmux_name));
     },
     // Import only the chosen sign-in, then start the first session with it.
     async useAssistant() {
@@ -732,17 +849,7 @@ function welcomeApp() {
             ? 'That sign-in could not be used. Sign in to ' + this.assistantNames[this.assistantPick] + ' again on this computer.'
             : 'Could not use that sign-in (HTTP ' + imported.status + ').');
         }
-        var response = await fetch('/api/session/create', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          body: JSON.stringify({ project: 'getting-started', harness: this.assistantPick }),
-        });
-        var body = await response.json().catch(function () { return {}; });
-        if (!response.ok || !body.tmux_name) {
-          throw new Error(body.error || ('Could not start your assistant (HTTP ' + response.status + ').'));
-        }
-        location.assign('/session/' + encodeURIComponent(body.tmux_name));
+        await this.startAssistantSession(this.assistantPick);
       } catch (e) {
         this.assistantError = e.message || 'Could not start your assistant.';
         this.assistantBusy = false;

@@ -153,3 +153,7 @@
 .welcome.ob-theme .pick .radio { width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--ob-rule); flex: none; }
 .welcome.ob-theme .pick.on .radio { box-shadow: inset 0 0 0 5px var(--ob-act); }
 .welcome.ob-theme .assistant-sheet .actions { flex-direction: row; align-items: center; gap: 1.2rem; flex-wrap: wrap; }
+.welcome.ob-theme .assistant-state { display: flex; align-items: center; gap: 10px; color: var(--ob-ink2); font-size: 15px; margin: 16px 0 0; }
+.welcome.ob-theme .assistant-coderow { display: flex; gap: 10px; align-items: stretch; margin: 0 0 16px; }
+.welcome.ob-theme .assistant-code { flex: 1; display: block; padding: 14px; border-radius: 8px; background: var(--ob-bg2); box-shadow: inset 0 0 0 1.5px var(--ob-rule); font: 600 26px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; text-align: center; color: var(--ob-ink); user-select: all; }
+.welcome.ob-theme a.assistant-open { display: inline-flex; align-items: center; min-height: 48px; padding: 0 20px; border-radius: 8px; background: var(--ob-act); color: var(--ob-act-ink); font: 600 15.5px var(--ob-sans); text-decoration: none; }

@@ -25,6 +25,16 @@ async function main(){
         return{ok:true,json:()=>json({harnesses:[],usable:state.importUsable||[pick]})};
       }
       if(url==='/api/session/create')return{ok:true,json:()=>json({tmux_name:'auto-1203-000001'})};
+      if(url==='/api/plugins/getting_started/signin'){
+        if(state.signinStatus)return{ok:false,status:state.signinStatus,json:()=>json({error:'busy'})};
+        state.view={id:'s1',harness:JSON.parse(options.body).harness,state:'starting',link:null,code:null,needs_paste:false,account:null,detail:null};
+        return{ok:true,json:()=>json(state.view)};
+      }
+      if(url==='/api/plugins/getting_started/signin/s1')return{ok:true,json:()=>json(state.view)};
+      if(url==='/api/plugins/getting_started/signin/s1/paste'){
+        state.view={...state.view,state:'waiting',needs_paste:false};return{ok:true,json:()=>json(state.view)};
+      }
+      if(url==='/api/plugins/getting_started/signin/s1/cancel'){state.view={...state.view,state:'cancelled'};return{ok:true,json:()=>json({ok:true})};}
       throw new Error('unexpected fetch '+url);
     },
   };
@@ -62,22 +72,60 @@ async function main(){
   assert.equal(app2.assistantOpen,true);
   state.importUsable=null;
 
-  // 4. Nothing found: the assistants to sign in to; Check again re-scans
-  //    and returns to the found choices once a sign-in appears.
+  // 4. Nothing found: the assistants to sign in to.
   state.scan={harnesses:[{harness:'claude',found:false,usable:false},{harness:'codex',found:false,usable:false}],usable:[],home:'/Users/maya'};
   const app3=factory();
   await app3.goToWorkspace();
   assert.equal(app3.assistantMode,'setup');
-  app3.assistantPick='claude';
-  await app3.assistantCheckAgain();
-  assert.match(app3.assistantError,/No Claude Code sign-in was found/);
   state.scan={harnesses:[{harness:'claude',found:true,usable:true,account:'maya@example.com',where:'this computer'}],usable:['claude']};
-  await app3.assistantCheckAgain();
-  assert.equal(app3.assistantMode,'found');
+  await app3.scanAssistants();
+  app3.assistantMode='found';
   // 5. Set up a different one, and Back.
   app3.assistantSetUp();assert.equal(app3.assistantMode,'setup');
   app3.assistantBack();assert.equal(app3.assistantMode,'found');
   app3.assistantBack();assert.equal(app3.assistantOpen,false);
-  console.log('PASS: choose your assistant: scan without import, pick, import only the pick, setup, back');
+  // 6. The in-dashboard sign-in (Claude): start, the link with a paste
+  //    field, paste, connected, then the session starts on that harness.
+  navigated=null;
+  const app4=factory();
+  state.scan={harnesses:[],usable:[]};
+  await app4.goToWorkspace();
+  app4.assistantPick='claude';
+  await app4.startSignin();
+  assert.deepEqual(calls.filter(c=>c.url==='/api/plugins/getting_started/signin').pop().body,{harness:'claude',purpose:'onboarding'});
+  assert.equal(app4.signin.state,'starting');
+  assert.ok(app4.signinTimer);
+  state.view={...state.view,state:'link',link:'https://claude.ai/oauth/authorize?x',needs_paste:true};
+  await app4.pollSignin();
+  assert.equal(app4.signin.needs_paste,true);
+  app4.signinPaste='  sk-ant-oat01-abc  ';
+  await app4.pasteSignin();
+  assert.deepEqual(calls.filter(c=>c.url.endsWith('/paste')).pop().body,{code:'sk-ant-oat01-abc'});
+  assert.equal(app4.signin.state,'waiting');
+  state.view={...state.view,state:'connected',account:'maya@example.com'};
+  await app4.pollSignin();
+  assert.equal(app4.signinOver(),true);
+  assert.equal(app4.signinTimer,null);                 // stops watching once over
+  const importsBefore=calls.filter(c=>c.url.endsWith('/import')).length;
+  await app4.signinContinue();
+  assert.equal(calls.filter(c=>c.url.endsWith('/import')).length,importsBefore);   // already imported
+  assert.deepEqual(calls.filter(c=>c.url==='/api/session/create').pop().body,{project:'getting-started',harness:'claude'});
+  assert.equal(navigated,'/session/auto-1203-000001');
+  // 7. Back during a sign-in cancels it; nothing is left half-connected.
+  const app5=factory();
+  await app5.goToWorkspace();
+  app5.assistantPick='codex';
+  await app5.startSignin();
+  app5.assistantBack();
+  await new Promise(r=>setTimeout(r,0));
+  assert.equal(app5.signin,null);
+  assert.equal(calls.filter(c=>c.url.endsWith('/cancel')).length,1);
+  assert.equal(app5.assistantOpen,true);               // back to the cards, not out
+  // 8. Too many in progress is said plainly.
+  state.signinStatus=429;
+  await app5.startSignin();
+  assert.match(app5.assistantError,/already running/);
+  state.signinStatus=null;
+  console.log('PASS: choose your assistant: scan without import, pick, import only the pick, in-dashboard sign-in, back cancels');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});
