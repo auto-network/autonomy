@@ -34,6 +34,9 @@
     "agent.org_key_missing": {
       "text": "{org}: key missing."
     },
+    "agent.org_unprepared": {
+      "text": "{org}: not prepared at sign-in."
+    },
     "agent.org_key_expired": {
       "text": "{org}: key expired."
     },

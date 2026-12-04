@@ -117,3 +117,33 @@ def test_no_recorded_persona_does_not_prepare_a_delegate(member_machine, monkeyp
     # the one thing missing, rather than skipped with nothing on screen.
     assert list(signon_preparation.organization_plans()) == [
         ({"slug": "netorg", "error": "org-persona-missing"}, None)]
+
+
+def test_a_followed_mirror_is_not_planned(member_machine, monkeypatch):
+    """A followed org is another organization's published notes: no member
+    ledger, so planning it reported org-not-founded on every fresh node."""
+    from tools.dashboard import signon_preparation
+
+    monkeypatch.setattr(org_ops, "list_orgs", lambda: [
+        SimpleNamespace(slug="netorg", type="shared"),
+        SimpleNamespace(slug="widgets-ng", type="followed"),
+    ])
+
+    plans = list(signon_preparation.organization_plans())
+
+    assert [entry["slug"] for entry, _persona in plans] == ["netorg"]
+
+
+def test_delegate_status_reports_an_unplanned_org_as_its_own_row(monkeypatch):
+    """One organization sign-in could not plan must not make the whole status
+    unreadable (prepare() raised on it before)."""
+    from tools.dashboard import org_storage_delegate, signon_preparation
+
+    monkeypatch.setattr(signon_preparation, "organization_plans", lambda: iter([
+        ({"slug": "widgets-ng", "error": "org-not-founded"}, None)]))
+
+    status = org_storage_delegate.status(warm=True, now_ms=0)
+
+    assert status["organizations"][0]["status"] == "unprepared"
+    assert status["needs"] is True and status["value"] == "Missing"
+    assert "widgets-ng: not prepared at sign-in." in status["detail"]

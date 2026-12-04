@@ -33,6 +33,13 @@ def organization_plans():
     for ref in org_ops.list_orgs():
         if ref.slug in LOCAL_STORE_KEYS:
             continue
+        # A followed mirror (orgs.type='followed') is another organization's
+        # published notes, read through a follow: this dashboard is not a
+        # member and holds no ledger for it by design. Planning it reported
+        # "org-not-founded" on every fresh node, which follows the platform's
+        # public notes from first boot (macOS run, 2026-12-04).
+        if getattr(ref, "type", None) == "followed":
+            continue
         try:
             entry = network_routes._org_unlock_plan(ref.slug, ref.slug, LOCAL_STORE_KEYS)
             # An organization sign-in cannot prepare is reported, naming the

@@ -88,6 +88,14 @@ def status(*, warm: bool, now_ms: int) -> dict:
     organizations = []
     for entry, _ in organization_plans():
         org = entry["slug"]
+        # An organization sign-in could not plan is that organization's row,
+        # not a failure of the whole status: one unprepared organization made
+        # the profile tile read "could not be read" for every organization.
+        if entry.get("error"):
+            organizations.append({"org": org, "status": "unprepared",
+                                  "error": entry["error"], "expires_at": None,
+                                  "days_remaining": 0})
+            continue
         metadata = prepare(org)["delegate_metadata"]
         remaining = metadata.get("expires_at", 0) - now_ms
         if not metadata.get("key_exists"):
@@ -111,6 +119,8 @@ def status(*, warm: bool, now_ms: int) -> dict:
             messages.append(message("agent.org_ready", org=org, days=row["days_remaining"]))
         elif row["status"] == "missing":
             messages.append(message("agent.org_key_missing", org=org))
+        elif row["status"] == "unprepared":
+            messages.append(message("agent.org_unprepared", org=org))
         elif row["status"] == "expired":
             messages.append(message("agent.org_key_expired", org=org))
         else:
@@ -118,7 +128,7 @@ def status(*, warm: bool, now_ms: int) -> dict:
     if problems or not warm:
         messages.append(message("agent.recover"))
     states = {row["status"] for row in problems}
-    value = ("Locked" if not warm else "Missing" if "missing" in states else
+    value = ("Locked" if not warm else "Missing" if states & {"missing", "unprepared"} else
              "Expired" if "expired" in states else "Renew" if problems else "Running")
     return {"needs": bool(problems) or not warm, "value": value,
             "detail": render_all(messages), "messages": messages,

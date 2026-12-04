@@ -1984,6 +1984,7 @@ async def get_unlock_state(request: Request) -> JSONResponse:
                 org_storage_delegate.status,
                 warm=delegate is not None, now_ms=int(_now() * 1000))
         except Exception:
+            _LOG.exception("organization delegate status unreadable")
             flags["agent"] = tile([message("agent.unreadable")],
                                   needs=True, value="Unknown")
     else:
