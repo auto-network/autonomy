@@ -55,6 +55,8 @@ TIMEOUT_S = 15 * 60
 #: How long the CLI may take to show its sign-in link before the sign-in is
 #: reported as failed, with its output, instead of a spinner that never ends.
 START_TIMEOUT_S = 60
+#: Pause between a pasted code and its Enter (see Runner.paste).
+PASTE_ENTER_DELAY_S = 0.4
 #: A wide terminal keeps the sign-in URL on one line.
 COLUMNS, ROWS = 400, 50
 MAX_OPEN = 8
@@ -234,7 +236,12 @@ class Runner:
         code = (code or "").strip()
         if not code or len(code) > 512 or any(c in code for c in "\r\n\x1b"):
             raise ValueError("that code is not valid")
-        os.write(signin._fd, (code + "\r").encode("utf-8"))
+        # The code, then Enter as its own keystroke: Claude Code's Ink input
+        # treats one fast write as a paste, and a "\r" inside a paste is text,
+        # not a submit (macOS run, 2026-12-04: stuck after the paste).
+        os.write(signin._fd, code.encode("utf-8"))
+        time.sleep(PASTE_ENTER_DELAY_S)
+        os.write(signin._fd, b"\r")
         with signin._lock:
             signin.state, signin.needs_paste = "waiting", False
         return signin

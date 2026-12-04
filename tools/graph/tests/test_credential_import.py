@@ -514,16 +514,40 @@ def test_setup_token_without_profile_is_sealed_under_a_hash_key(warm_vault, tmp_
     def _inference_only(_tok):
         raise ci.CredentialImportError("profile endpoint returned HTTP 403")
 
-    result = ci.import_claude(str(home), fetch_identity=_inference_only)
+    no_org = lambda _tok: None  # noqa: E731 — the organization probe failed too
+    result = ci.import_claude(str(home), fetch_identity=_inference_only, fetch_org_id=no_org)
     assert result.status == ci.STATUS_IMPORTED
     accounts = hv.list_accounts("claude")
     assert len(accounts) == 1 and accounts[0].id.startswith("setup-")
     assert accounts[0].get("setup") == _SETUP
     assert accounts[0].setup_token_fresh()
-    assert accounts[0].get("alias") == "setup-token"
+    assert accounts[0].get("alias") == "claude"
+    # Never "setup token" as the person's name (macOS run, 2026-12-04).
+    assert result.account is None
     assert result.status in ci.USABLE_STATUSES
     # A second scan finds it already sealed.
-    assert ci.import_claude(str(home), fetch_identity=_inference_only).status == ci.STATUS_UNCHANGED
+    assert ci.import_claude(str(home), fetch_identity=_inference_only,
+                            fetch_org_id=no_org).status == ci.STATUS_UNCHANGED
+
+
+def test_an_inference_only_setup_token_is_keyed_by_its_anthropic_organization(warm_vault, tmp_path):
+    """The profile endpoint refuses a setup token, but its requests answer for
+    an organization: keyed by it, a renewed token replaces the same account."""
+    home = tmp_path / "home"
+    _write_setup_token(home)
+
+    def _inference_only(_tok):
+        raise ci.CredentialImportError("profile endpoint returned HTTP 403", http_status=403)
+
+    org = lambda _tok: "org-uuid-1"  # noqa: E731
+    first = ci.import_claude(str(home), fetch_identity=_inference_only, fetch_org_id=org)
+    assert first.status == ci.STATUS_IMPORTED and first.account is None
+    renewed = "sk-ant-oat01-" + "y" * 60
+    _write_setup_token(home, token=renewed)
+    ci.import_claude(str(home), fetch_identity=_inference_only, fetch_org_id=org)
+    accounts = hv.list_accounts("claude")
+    assert [a.id for a in accounts] == ["org-uuid-1"]
+    assert accounts[0].get("setup") == renewed  # the account id is the organization
 
 
 def test_setup_token_with_profile_is_keyed_by_organization(warm_vault, tmp_path):
@@ -593,3 +617,22 @@ def test_the_profile_fetch_reports_the_http_status(monkeypatch):
     with pytest.raises(ci.CredentialImportError) as exc:
         ci._http_fetch_claude_identity("sk-ant-oat01-" + "x" * 60)
     assert exc.value.http_status == 403
+
+
+
+def test_a_dry_run_scan_never_spends_a_found_setup_token(warm_vault, tmp_path):
+    """The organization probe is a billed one-token request: the Getting
+    started scan (dry run) must not make it before the person picks Claude
+    (merge-coordinator review of 18e991010)."""
+    home = tmp_path / "home"
+    _write_setup_token(home)
+
+    def _inference_only(_tok):
+        raise ci.CredentialImportError("profile endpoint returned HTTP 403", http_status=403)
+
+    def _never(_tok):
+        raise AssertionError("a dry run must not probe the organization")
+
+    result = ci.import_claude(str(home), dry_run=True, fetch_identity=_inference_only, fetch_org_id=_never)
+    assert result.status == ci.STATUS_WOULD_IMPORT
+    assert hv.list_accounts("claude") == []

@@ -395,6 +395,43 @@ def read_claude_setup_token(home: str) -> str | None:
     return token
 
 
+#: The one-token request whose response headers name the token's Anthropic
+#: organization (``anthropic-organization-id``); the dashboard's usage probe
+#: makes the same call.
+CLAUDE_ORG_PROBE_URL = "https://api.anthropic.com/v1/messages"
+CLAUDE_ORG_PROBE_MODEL = "claude-haiku-4-5-20251001"
+
+
+def _http_fetch_claude_org_id(token: str) -> str | None:
+    """The Anthropic organization a setup token belongs to, from the headers
+    of a one-token request (HTTP 200, or 429 when capped), else None. A setup
+    token is inference-only, so the profile endpoint refuses it; this is how
+    its account is keyed by organization, like an interactive sign-in, so a
+    renewed token replaces the same account (macOS run, 2026-12-04)."""
+    import json as _json
+    from urllib import error as urllib_error
+    from urllib import request as urllib_request
+
+    body = _json.dumps({"model": CLAUDE_ORG_PROBE_MODEL, "max_tokens": 1,
+                        "messages": [{"role": "user", "content": "."}]}).encode("utf-8")
+    req = urllib_request.Request(CLAUDE_ORG_PROBE_URL, data=body, method="POST", headers={
+        "Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20",
+        "anthropic-version": "2023-06-01", "Content-Type": "application/json",
+        "User-Agent": CLAUDE_USER_AGENT,
+    })
+    try:
+        with urllib_request.urlopen(req, timeout=15) as resp:
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+    except urllib_error.HTTPError as exc:
+        if exc.code != 429:
+            return None
+        headers = {k.lower(): v for k, v in exc.headers.items()}
+    except Exception:
+        return None
+    org = (headers.get("anthropic-organization-id") or "").strip()
+    return org or None
+
+
 def _import_claude_setup_token(
     home: str,
     token: str,
@@ -403,6 +440,7 @@ def _import_claude_setup_token(
     dry_run: bool,
     fetch_identity: Callable[[str], ClaudeIdentity],
     org: str | None = None,
+    fetch_org_id: Callable[[str], str | None] = _http_fetch_claude_org_id,
 ) -> HarnessResult:
     """Seal a setup token found on disk into a Claude account record.
 
@@ -430,20 +468,40 @@ def _import_claude_setup_token(
                 "credential import: setup token profile check failed (%s); "
                 "keyed by token hash", exc,
             )
+    label = identity.account_email if identity is not None else None
+    shown = label or "Claude subscription"
+    if identity is None:
+        # Already sealed under any key: found by the token itself, without a
+        # network call.
+        if any(a.get("setup") == token for a in hv.list_accounts("claude", org=org)):
+            return HarnessResult(
+                "claude", STATUS_UNCHANGED, f"setup token already sealed ({shown})", label,
+            )
+    if dry_run:
+        # A scan never spends the token: no organization probe (a billed
+        # one-token request) before the person picks this assistant
+        # (merge-coordinator review; operator: "we can't just use them
+        # without asking").
+        if identity is not None:
+            existing = hv.read_account("claude", identity.org_uuid, org=org)
+            if existing is not None and existing.get("setup") == token:
+                return HarnessResult(
+                    "claude", STATUS_UNCHANGED, f"setup token already sealed ({shown})", label,
+                )
+        return HarnessResult(
+            "claude", STATUS_WOULD_IMPORT, f"would seal the setup token ({shown})", label,
+        )
     if identity is not None:
         account_id = identity.org_uuid
-        label = identity.account_email
     else:
-        account_id = "setup-" + hashlib.sha256(token.encode()).hexdigest()[:16]
-        label = "setup token"
+        # No email for an inference-only token. Key by the Anthropic
+        # organization its requests answer for, so a renewed token replaces
+        # this account; never show "setup token" as the person's name.
+        account_id = fetch_org_id(token) or ("setup-" + hashlib.sha256(token.encode()).hexdigest()[:16])
     existing = hv.read_account("claude", account_id, org=org)
     if existing is not None and existing.get("setup") == token:
         return HarnessResult(
-            "claude", STATUS_UNCHANGED, f"setup token already sealed ({label})", label,
-        )
-    if dry_run:
-        return HarnessResult(
-            "claude", STATUS_WOULD_IMPORT, f"would seal the setup token ({label})", label,
+            "claude", STATUS_UNCHANGED, f"setup token already sealed ({shown})", label,
         )
     try:
         mtime = os.stat(os.path.join(home, CLAUDE_SETUP_TOKEN_RELPATH)).st_mtime
@@ -460,11 +518,11 @@ def _import_claude_setup_token(
         parts["org_name"] = identity.organization_name
     if existing is None or existing.get("alias") is None:
         parts["alias"] = alias_override or (
-            identity.account_email.split("@", 1)[0] if identity is not None else "setup-token"
+            identity.account_email.split("@", 1)[0] if identity is not None else "claude"
         )
     hv.write_account("claude", account_id, parts, org=org)
     logger.info("credential import: claude setup token sealed account=%s", account_id)
-    return HarnessResult("claude", STATUS_IMPORTED, f"sealed the setup token ({label})", label)
+    return HarnessResult("claude", STATUS_IMPORTED, f"sealed the setup token ({shown})", label)
 
 
 def import_claude(
@@ -473,6 +531,7 @@ def import_claude(
     alias_override: str | None = None,
     dry_run: bool = False,
     fetch_identity: Callable[[str], ClaudeIdentity] = _http_fetch_claude_identity,
+    fetch_org_id: Callable[[str], str | None] = _http_fetch_claude_org_id,
     org: str | None = None,
 ) -> HarnessResult:
     """Discover → validate → seal the local Claude sign-in into the account
@@ -495,6 +554,7 @@ def import_claude(
             return _import_claude_setup_token(
                 home, token, alias_override=alias_override,
                 dry_run=dry_run, fetch_identity=fetch_identity, org=org,
+                fetch_org_id=fetch_org_id,
             )
         return HarnessResult(
             "claude", STATUS_NEEDS_SIGN_IN,

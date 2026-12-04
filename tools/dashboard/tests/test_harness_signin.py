@@ -82,8 +82,15 @@ class FakeCli:
     def say(self, text):
         os.write(self.slave, text.encode())
 
-    def heard(self):
-        return os.read(self.slave, 4096).decode()
+    def heard(self, wait=0.6):
+        """Everything the runner wrote within *wait* seconds (never blocks)."""
+        import select
+        out, end = b"", time.time() + wait
+        while time.time() < end:
+            ready, _, _ = select.select([self.slave], [], [], 0.05)
+            if ready:
+                out += os.read(self.slave, 4096)
+        return out.decode()
 
 
 def _wait(predicate, timeout=5.0):
@@ -108,7 +115,9 @@ def test_claude_sign_in_end_to_end_seals_the_token_and_keeps_no_output():
     assert _wait(lambda: signin.state == "link" and signin.needs_paste)
     assert signin.view()["link"] == CLAUDE_URL
     runner.paste(signin.id, "abc123#state456")
-    assert "abc123#state456" in cli.heard()
+    heard = cli.heard()
+    # The code, then Enter as its own keystroke (Ink treats one write as a paste).
+    assert heard.replace("\r", "").replace("\n", "").startswith("abc123#state456")
     assert signin.state == "waiting"
     cli.say(f"\r\n{TOKEN}\r\n")
     assert _wait(lambda: signin.state == "connected")
