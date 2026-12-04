@@ -73,8 +73,15 @@ log() {
 }
 
 is_daemon_pid() {  # is $1 a live agent-browser daemon process?
-    local pid="$1" exe comm
+    local pid="$1" exe comm state
     [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+    # A zombie still answers kill -0 and keeps its comm until its parent
+    # reaps it. Under a PID 1 that never reaps (a container whose entrypoint
+    # is the program itself, not an init) an exited daemon stays a zombie
+    # forever, and the sentinel would wait on it for good: never notifying,
+    # never sweeping its Chrome. Zombie (Z) and dead (X) are not live.
+    state="$(sed -n 's/^[0-9]* (.*) \([A-Za-z]\).*/\1/p' "/proc/$pid/stat" 2>/dev/null)"
+    case "$state" in Z|X) return 1 ;; esac
     exe="$(readlink -f "/proc/$pid/exe" 2>/dev/null)"
     case "$exe" in *agent-browser*) return 0 ;; esac
     comm="$(cat "/proc/$pid/comm" 2>/dev/null)"
