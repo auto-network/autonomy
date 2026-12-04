@@ -148,6 +148,14 @@ async function main(){
   assert.equal(app7.orgSkipped,true);
   assert.match(app7.orgSkipNote,/could not be saved/);
   state.onboardingStatus=null;
+  // 11. The line about keeping the sign-in names the provider of the pick,
+  //     and claims nothing untrue ("never leaves", "Autonomy never sees").
+  const app8=factory();
+  app8.assistantPick='codex';
+  assert.equal(app8.assistantKeepLine(),'Your sign-in is stored encrypted in your vault, on your computers. It goes only to OpenAI, when your assistant works. auto.network can\u2019t read it.');
+  app8.assistantPick='';
+  assert.match(app8.assistantKeepLine(),/your assistant\u2019s maker/);
+  assert.doesNotMatch(app8.assistantKeepLine(),/never leaves|Autonomy never/);
   console.log('PASS: choose your assistant: scan without import, pick, import only the pick, in-dashboard sign-in, back cancels');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});

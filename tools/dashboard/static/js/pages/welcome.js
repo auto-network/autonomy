@@ -784,6 +784,20 @@ function welcomeApp() {
     assistantIcon(h) {
       return '/static/img/providers/' + ({ claude: 'claude-32.png', codex: 'openai-32.svg', grok: 'grok-32.svg' }[h] || 'claude-32.png');
     },
+    // Where the chosen sign-in goes, for the line about keeping it
+    // (operator, 2026-12-04: "be very careful how you word this"). True:
+    // stored encrypted in the person's vault, which replicates only to their
+    // own computers; sent only to the provider when a session uses it;
+    // auto.network carries only ciphertext and cannot read it.
+    assistantProvider(h) {
+      return { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI' }[h] || '';
+    },
+    assistantKeepLine() {
+      var who = this.assistantProvider(this.assistantPick || (this.signin && this.signin.harness));
+      return 'Your sign-in is stored encrypted in your vault, on your computers. ' +
+        (who ? 'It goes only to ' + who + ', when your assistant works. ' : 'It goes only to your assistant\u2019s maker, when your assistant works. ') +
+        'auto.network can\u2019t read it.';
+    },
     assistantFound() {
       return this.assistantScan.filter(function (h) { return h.found; });
     },
