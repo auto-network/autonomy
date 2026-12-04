@@ -52,16 +52,23 @@ _ISOLATED_TEST_ENVS = (
 
 
 @pytest.fixture(autouse=True)
-def _restore_tmux_route_host_check():
+def _restore_process_wide_test_state():
     """The app's startup installs the real host-connection check into
     tmux_route (set_host_connected) and never undoes it, so every later test
     in the same worker saw a simulated host as disconnected (session parity,
     remote send/stop, remote sessions: failing on some runs only)."""
     from tools.dashboard import tmux_route
 
+    from tools.dashboard import unlock_routes
+
     saved = (tmux_route._host_connected, tmux_route._host_unreachable_since)
+    # human_auth_enrolled() caches its answer for a few seconds: a test that
+    # enrolled an identity left later tests in the worker behind an enforced
+    # gate (401 in test_startup_nonblocking and the settings event test).
+    unlock_routes.bust_enforce_cache()
     yield
     tmux_route._host_connected, tmux_route._host_unreachable_since = saved
+    unlock_routes.bust_enforce_cache()
 
 
 @pytest.fixture(autouse=True)
