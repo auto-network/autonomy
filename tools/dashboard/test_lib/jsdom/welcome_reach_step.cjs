@@ -202,6 +202,8 @@ async function main(){
   await app3.init();app3.reachChoice='local';await app3.submitReach();
   assert.deepEqual(calls[calls.length-1].body,{mode:'local'});
   assert.equal(app3.handoffReady(),false);
+  assert.equal(app3.step,'vault');      // Your vault comes next on every path (explanation only here)
+  app3.vaultContinue();
   assert.equal(app3.step,4);            // no passkey ceremony in this sandbox; no organization yet
   // 8. The Autonomy Network is the registration opt-in (auto-4xz33): its one
   //    entry point is offered first; declining publishes nothing and leaves

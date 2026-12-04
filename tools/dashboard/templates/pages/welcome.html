@@ -319,7 +319,7 @@
     </div>
   </template>
 
-  <!-- ── YOUR VAULT · Autonomy Network path only ── -->
+  <!-- ── YOUR VAULT · every path; the question only on the Autonomy Network ── -->
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 'vault'">
     <div>
       <h1 x-text="greeting()"></h1>
@@ -354,7 +354,7 @@
         </div>
         <p>Your Autonomy Vault also protects your machine identity, which secures the remote connection to your Dashboard.</p>
         <!-- On a Tailnet: no question; the operator's sentence, verbatim. -->
-        <p x-show="!vaultAsks()" data-testid="welcome-vault-tailnet">When accessing your Dashboard over the Tailscale network, consider using State Encryption to ensure an attacker cannot gain access to your network and impersonate your Dashboard, even if they steal your device.</p>
+        <p x-show="vaultOnTailnet()" data-testid="welcome-vault-tailnet">When accessing your Dashboard over the Tailscale network, consider using State Encryption to ensure an attacker cannot gain access to your network and impersonate your Dashboard, even if they steal your device.</p>
         <template x-if="vaultAsks()"><div>
         <h3 class="vault-q">Allow remote connections to your Dashboard while the vault is still locked?</h3>
         <div class="reach-options">

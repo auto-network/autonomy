@@ -256,7 +256,7 @@ function welcomeApp() {
       window.addEventListener('autonomy:passkey-skipped', () => this.skipPasskey());
       try { this.passkeySkipped = localStorage.getItem(this._skipKey()) === '1'; } catch (e) {}
       try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
-      try { if (localStorage.getItem(this._vaultSeenKey()) === '1' && !this.vaultRemote) this.vaultRemote = 'tailnet'; } catch (e) {}
+      try { if (localStorage.getItem(this._vaultSeenKey()) === '1' && !this.vaultRemote) this.vaultRemote = 'seen'; } catch (e) {}
       // The identity overlay asks this page for its count, so both say the
       // same "Step N of M" on either path.
       window.AutonomyWelcomeCount = (n) => 'Step ' + this.displayNo(n) + ' of ' + this.stepTotal();
@@ -546,23 +546,28 @@ function welcomeApp() {
       var first = (this.userName || '').trim().split(/\s+/)[0];
       return first ? 'Welcome, ' + first : 'Welcome';
     },
-    // Your vault appears only on the Autonomy Network path, so the numbers
-    // and the count follow the path: six steps there, five otherwise.
+    // Your vault appears once the address is chosen, on every path (the
+    // question only on the Autonomy Network), so onboarding has six steps.
     showVault() {
       var st = this.reachStatus || this.reach || {};
-      return !!(this.reach && this.reach.recorded) && (st.mode === 'autonomy' || st.mode === 'tailscale');
+      return !!(this.reach && this.reach.recorded) && !!st.mode;
     },
-    // On a Tailnet the vault step explains and moves on: no question, the
-    // operator's Tailscale sentence in its place (operator, 2026-12-04).
+    // Only the Autonomy Network path asks the question. On a Tailnet the
+    // operator's Tailscale sentence takes its place; on "This computer
+    // only" the explanation stands alone (operator, 2026-12-04, choice A).
     vaultAsks() {
       var st = this.reachStatus || this.reach || {};
       return st.mode === 'autonomy';
+    },
+    vaultOnTailnet() {
+      var st = this.reachStatus || this.reach || {};
+      return st.mode === 'tailscale';
     },
     _vaultSeenKey() { return 'autonomy.welcome.vaultSeen:' + location.host; },
     vaultContinue() {
       if (this.vaultAsks()) { this.saveVault(); return; }
       try { localStorage.setItem(this._vaultSeenKey(), '1'); } catch (e) {}
-      this.vaultRemote = 'tailnet';
+      this.vaultRemote = 'seen';
     },
     displayNo(n) {
       if (n === 'vault') return 3;
@@ -578,7 +583,7 @@ function welcomeApp() {
     vaultSummary() {
       return { allowed: 'Reconnects on its own after a restart.',
                local_only: 'Waits for you on this computer after a restart.',
-               tailnet: 'Your secrets stay encrypted in your vault.' }[this.vaultRemote] || '';
+               seen: 'Your secrets stay encrypted in your vault.' }[this.vaultRemote] || '';
     },
     async saveVault() {
       if (!this.vaultChoice) return;

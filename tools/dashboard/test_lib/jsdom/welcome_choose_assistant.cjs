@@ -147,6 +147,7 @@ async function main(){
   // 10. "Just me for now" resolves step 4 without an organization.
   const app6=factory();
   app6.hasIdentity=true;app6.reach={recorded:true,mode:'local',origin:'http://localhost'};app6.hasRecovery=true;app6.passkeysForHost=1;
+  app6.vaultRemote='seen';
   assert.equal(app6.step,4);
   await app6.justMe();
   assert.equal(app6.step,5);
@@ -175,8 +176,11 @@ async function main(){
   const appV=factory();
   appV.hasIdentity=true;appV.hasRecovery=true;appV.passkeysForHost=1;appV.stayHere=true;
   appV.reach={recorded:true,mode:'local',origin:'http://localhost'};
-  assert.equal(appV.showVault(),false);
-  assert.equal(appV.stepTotal(),5);
+  // This computer only (operator, choice A): the explanation, no question.
+  assert.equal(appV.showVault(),true);
+  assert.equal(appV.vaultAsks(),false);
+  assert.equal(appV.vaultOnTailnet(),false);
+  assert.equal(appV.stepTotal(),6);
   appV.reach={recorded:true,mode:'autonomy',origin:'https://home.maya-0123456789abcdef0123.serve.auto.network'};
   appV.reachStatus=appV.reach;
   assert.equal(appV.step,'vault');
@@ -200,7 +204,7 @@ async function main(){
   assert.equal(appT.stepCount(),'Step 3 of 6');
   const postsBefore=calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').length;
   appT.vaultContinue();
-  assert.equal(appT.vaultRemote,'tailnet');
+  assert.equal(appT.vaultRemote,'seen');
   assert.equal(appT.step,4);
   assert.equal(calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').length,postsBefore);
   console.log('PASS: choose your assistant: scan without import, pick, import only the pick, in-dashboard sign-in, back cancels');
