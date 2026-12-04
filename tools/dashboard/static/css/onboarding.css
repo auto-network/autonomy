@@ -179,3 +179,31 @@
 .welcome .reach-addr .suffix { white-space: nowrap !important; overflow-wrap: normal !important; }
 /* Present for the browser's password manager, invisible to people. */
 .ob-theme .ob-sr { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); border: 0; opacity: 0; }
+/* Reach your dashboard (Mac run 5): the three choices as distinct cards
+ * with room between them; space before the names; two boxes. */
+.welcome.ob-theme .reach-options { gap: 10px !important; border-bottom: 0 !important; margin: 14px 0 0 !important; }
+.welcome.ob-theme .reach-option { border: 0 !important; border-radius: 10px !important; padding: 14px 14px !important; background: var(--ob-raise); box-shadow: inset 0 0 0 1.5px var(--ob-rule); }
+.welcome.ob-theme .reach-option.selected { box-shadow: inset 0 0 0 2px var(--ob-act); padding-left: 14px !important; }
+.welcome.ob-theme .reach-names { margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--ob-rule); }
+.welcome.ob-theme .reach-names .reach-field { margin: 0 0 16px; }
+.welcome.ob-theme .reach-domain { display: flex; align-items: center; min-height: 54px; border-radius: 8px; background: var(--ob-field); box-shadow: inset 0 0 0 1.5px var(--ob-rule); padding: 0 12px; font: 15px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.welcome.ob-theme .reach-domain input { flex: 1 1 auto; min-width: 6ch; background: transparent !important; border: 0 !important; box-shadow: none !important; padding: 0 !important; font: inherit; color: var(--ob-ink); }
+.welcome.ob-theme .reach-domain input:focus { outline: none; }
+.welcome.ob-theme .reach-domain:focus-within { box-shadow: inset 0 0 0 2px var(--ob-focus); }
+.welcome.ob-theme .reach-domain-end { color: var(--ob-ink3); white-space: nowrap; }
+.welcome.ob-theme .reach-names #welcome-reach-machine { min-height: 54px; font-size: 17px !important; }
+.welcome.ob-theme .reach-full { font: 14px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ob-ink2); margin: 4px 0 4px; overflow-wrap: anywhere; }
+.welcome.ob-theme .reach-note { color: var(--ob-ink3) !important; font-size: 14px !important; margin: 0; }
+@media (max-width: 600px) { .welcome.ob-theme .reach-domain { flex-wrap: wrap; padding: 8px 12px; } }
+/* A pick-one choice shows a green check when chosen, not a radio dot
+ * (operator, Mac run 5): Reach your dashboard and Choose your assistant. */
+.welcome.ob-theme .reach-option { position: relative; align-items: flex-start; }
+.welcome.ob-theme .reach-option input[type=radio] { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.welcome.ob-theme .reach-option .tick, .welcome.ob-theme .pick .radio { position: relative; flex: none; width: 24px; height: 24px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--ob-rule) !important; background: transparent; margin-top: 1px; }
+.welcome.ob-theme .reach-option.selected .tick, .welcome.ob-theme .pick.on .radio { background: var(--ob-ok); box-shadow: none !important; }
+.welcome.ob-theme .reach-option.selected .tick::after, .welcome.ob-theme .pick.on .radio::after { content: ""; position: absolute; left: 8px; top: 4px; width: 6px; height: 11px; border: solid var(--ob-bg); border-width: 0 2.5px 2.5px 0; transform: rotate(45deg); }
+.welcome.ob-theme .reach-option input[type=radio]:focus-visible + .tick { outline: 2px solid var(--ob-focus); outline-offset: 2px; }
+.welcome.ob-theme .reach-option .tick { order: 2; margin-left: auto; }
+.welcome.ob-theme .reach-option > div { order: 1; flex: 1; }
+.welcome.ob-theme .reach-domain input { flex: 0 1 auto !important; field-sizing: content; }
+.welcome.ob-theme .reach-domain-end { flex: 1; }

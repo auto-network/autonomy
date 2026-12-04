@@ -300,7 +300,7 @@ function welcomeApp() {
     },
     reachSubmitText() {
       if (this.reachBusy) return 'Publishing…';
-      return { autonomy: 'Set up my address', tailscale: 'Use my Tailnet', local: 'Continue' }[this.reachChoice] || 'Continue';
+      return 'Continue';
     },
     reachLabelText() {
       var label = (this.reachLabel || '').trim();
@@ -477,6 +477,13 @@ function welcomeApp() {
       var machine = (this.reachMachine || '').trim().toLowerCase() || a.app;
       return { before: machine + '.', slug: slug, after: '-' + short + '.' + a.zone,
                full: machine + '.' + slug + '-' + a.suffix + '.' + a.zone };
+    },
+    // The greeting uses the first word of the one name field ("Welcome,
+    // Jeremy"); a one-word name is used whole, and the full name stays
+    // everywhere else (operator, Mac run 5).
+    greeting() {
+      var first = (this.userName || '').trim().split(/\s+/)[0];
+      return first ? 'Welcome, ' + first : 'Welcome';
     },
     // One count across the identity overlay and this page (auto-ft7nt).
     stepCount() {

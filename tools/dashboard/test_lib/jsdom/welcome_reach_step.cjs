@@ -57,6 +57,11 @@ async function main(){
   //    graph://dcdba7fe-3f8); the status carried what the question needs.
   assert.equal(app.step,2);
   assert.equal(app.stepCount(),'Step 2 of 5');
+  // The greeting uses the first word of the one name field (Mac run 5).
+  assert.equal(app.greeting(),'Welcome, Alice');
+  app.userName='Jeremy Spilman';assert.equal(app.greeting(),'Welcome, Jeremy');
+  app.userName='  ';assert.equal(app.greeting(),'Welcome');
+  app.userName='Alice';
   assert.equal(app.reachChoice,'');
   assert.equal(app.reachCanSubmit(),false);
   assert.equal(app.reachLabelBound,'');
@@ -68,7 +73,7 @@ async function main(){
   assert.equal(app.reachMachineCheck.ok,true);
   app.reachChoice='autonomy';
   assert.equal(app.reachCanSubmit(),true);                     // no label is fine (random name)
-  assert.equal(app.reachSubmitText(),'Set up my address');
+  assert.equal(app.reachSubmitText(),'Continue');
   // 2. the label question: a look-alike is refused with its reason, a good one is available
   state.labelChecks['aut0n0my']={ok:false,label:'aut0n0my',code:'platform_name',against:'autonomy',reason:'That reads as "autonomy", which belongs to the platform.',bound:false};
   app.reachLabel='aut0n0my';app.checkReachLabel();await wait(300);

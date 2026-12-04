@@ -182,7 +182,7 @@
   <!-- ── REACH · identity done, address current ── -->
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 2">
     <div>
-      <h1 x-text="userName ? ('Welcome, ' + userName) : 'Welcome'"></h1>
+      <h1 x-text="greeting()"></h1>
       <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
@@ -193,35 +193,44 @@
         <p>How you’ll open it from your phone and your other computers.</p>
         <div class="reach-options">
           <label class="reach-option" :class="reachChoice === 'autonomy' ? 'selected' : ''">
-            <input type="radio" name="reach" value="autonomy" x-model="reachChoice" data-testid="welcome-reach-autonomy">
+            <input type="radio" name="reach" value="autonomy" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-autonomy"><span class="tick" aria-hidden="true"></span>
             <div><b>From anywhere</b><span>A web address for your phone and other computers, opened with your passkey.</span></div>
           </label>
           <label class="reach-option" :class="reachChoice === 'tailscale' ? 'selected' : ''">
-            <input type="radio" name="reach" value="tailscale" x-model="reachChoice" data-testid="welcome-reach-tailscale">
+            <input type="radio" name="reach" value="tailscale" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-tailscale"><span class="tick" aria-hidden="true"></span>
             <div><b>My Tailnet</b><span>If you use Tailscale: open it by its Tailnet name on your own devices.</span></div>
           </label>
           <label class="reach-option" :class="reachChoice === 'local' ? 'selected' : ''">
-            <input type="radio" name="reach" value="local" x-model="reachChoice" data-testid="welcome-reach-local">
+            <input type="radio" name="reach" value="local" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-local"><span class="tick" aria-hidden="true"></span>
             <div><b>This computer only</b><span>Open it here. You can add an address later in Settings.</span></div>
           </label>
         </div>
-        <template x-if="reachChoice === 'autonomy' && !reachLabelBound">
-          <div class="reach-field">
-            <label for="welcome-reach-label">Your address</label>
-            <div class="reach-addr" x-show="reachPreview()" :title="reachPreview() && reachPreview().full" data-testid="welcome-reach-preview">
-              <input id="welcome-reach-machine" data-testid="welcome-reach-machine" class="addr-machine" x-model="reachMachine" @input="checkReachMachine()" autocomplete="off" spellcheck="false" aria-label="This computer’s name" aria-describedby="welcome-reach-permanent"><span class="addr-part">.</span>
-              <input id="welcome-reach-label" data-testid="welcome-reach-label" x-model="reachLabel" @input="checkReachLabel()" autocomplete="off" spellcheck="false" aria-label="Your name in the address" aria-describedby="welcome-reach-permanent">
-              <span class="addr-part suffix" x-text="reachPreview() && reachPreview().after"></span>
+        <!-- From anywhere: two boxes, this computer's name and your domain
+             (operator, Mac run 5); both permanent, since passkeys belong to
+             the exact address. -->
+        <template x-if="reachChoice === 'autonomy'">
+          <div class="reach-names" data-testid="welcome-reach-names">
+            <div class="reach-field">
+              <label for="welcome-reach-machine">This computer’s name</label>
+              <input id="welcome-reach-machine" data-testid="welcome-reach-machine" x-model="reachMachine" @input="checkReachMachine()" placeholder="home" autocomplete="off" spellcheck="false" aria-describedby="welcome-reach-permanent">
+              <div class="reach-check bad" x-show="reachMachineText()" data-testid="welcome-reach-machine-check" x-text="reachMachineText()"></div>
             </div>
-            <input x-show="!reachPreview()" data-testid="welcome-reach-label-plain" x-model="reachLabel" @input="checkReachLabel()" placeholder="your-name" autocomplete="off" spellcheck="false">
-            <div class="reach-check bad" x-show="reachMachineText()" data-testid="welcome-reach-machine-check" x-text="reachMachineText()"></div>
-            <div class="reach-check" :class="reachLabelCheck ? (reachLabelCheck.ok ? 'ok' : 'bad') : ''" data-testid="welcome-reach-label-check" x-text="reachLabelText()"></div>
-            <p>The first part names this computer. The second is you.</p>
-            <p id="welcome-reach-permanent">This address is permanent.</p>
+            <div class="reach-field">
+              <label for="welcome-reach-label">Your domain</label>
+              <template x-if="!reachLabelBound">
+                <div class="reach-domain" data-testid="welcome-reach-preview">
+                  <input id="welcome-reach-label" data-testid="welcome-reach-label" x-model="reachLabel" @input="checkReachLabel()" placeholder="your-name" autocomplete="off" spellcheck="false" aria-describedby="welcome-reach-permanent">
+                  <span class="reach-domain-end" x-show="reachPreview()" x-text="reachPreview() && reachPreview().after"></span>
+                </div>
+              </template>
+              <template x-if="reachLabelBound">
+                <p class="reach-origin" data-testid="welcome-reach-label-bound" x-text="reachLabelBound + (reachPreview() ? reachPreview().after : '')"></p>
+              </template>
+              <div class="reach-check" x-show="!reachLabelBound" :class="reachLabelCheck ? (reachLabelCheck.ok ? 'ok' : 'bad') : ''" data-testid="welcome-reach-label-check" x-text="reachLabelText()"></div>
+            </div>
+            <p class="reach-full" x-show="reachPreview()" :title="reachPreview() && reachPreview().full" data-testid="welcome-reach-full"><span x-text="reachPreview() && reachPreview().before"></span><span x-text="reachLabelBound || (reachPreview() && reachPreview().slug)"></span><span x-text="reachPreview() && reachPreview().after"></span></p>
+            <p id="welcome-reach-permanent" class="reach-note">This address is permanent.</p>
           </div>
-        </template>
-        <template x-if="reachChoice === 'autonomy' && reachLabelBound">
-          <p data-testid="welcome-reach-label-bound">Your address name is <b x-text="reachLabelBound"></b>.</p>
         </template>
         <template x-if="reachChoice === 'tailscale'">
           <div class="reach-field">
@@ -287,7 +296,7 @@
   <!-- ── SECURE · on the final address ── -->
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 3">
     <div>
-      <h1 x-text="userName ? ('Welcome, ' + userName) : 'Welcome'"></h1>
+      <h1 x-text="greeting()"></h1>
       <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
@@ -317,7 +326,7 @@
   <!-- ── ORGANIZATION ── -->
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 4">
     <div>
-      <h1 x-text="userName ? ('Welcome, ' + userName) : 'Welcome'"></h1>
+      <h1 x-text="greeting()"></h1>
       <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
@@ -367,7 +376,7 @@
   <!-- ── SOFTWARE UPDATES ── -->
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 5">
     <div>
-      <h1 x-text="userName ? ('Welcome, ' + userName) : 'Welcome'"></h1>
+      <h1 x-text="greeting()"></h1>
       <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
