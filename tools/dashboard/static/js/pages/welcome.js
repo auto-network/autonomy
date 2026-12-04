@@ -262,7 +262,8 @@ function welcomeApp() {
         this.passkeysForHost = s.passkeys_for_host || 0;
         try {
           var ob = await (await fetch('/api/onboarding/state', { cache: 'no-store' })).json();
-          if (ob && ob.org_step === 'skipped') this.orgSkipped = true;
+          var state = (ob && ob.state) || {};
+          if (state.org_step === 'skipped') this.orgSkipped = true;
         } catch (e) { /* no record yet: the step stays */ }
         var ob = window.AutonomyOnboarding;
         if (this.hasIdentity && ob && ob.hasRecoveryCode) this.hasRecovery = await ob.hasRecoveryCode();
