@@ -406,8 +406,16 @@
         var host = this.$refs.credMount, self = this;
         if (!host) return;
         host.innerHTML = '';
+        // A failed load must show, not leave an empty page (macOS Safari run,
+        // 2026-12-04: Credentials opened blank with nothing to say why).
         import('/static/js/factor-management.js').then(function (m) {
-          m.open({ mount: host, onBack: function () { self.profBack(); }, onClose: function () { self.closeProfile(); } });
+          return m.open({ mount: host, onBack: function () { self.profBack(); }, onClose: function () { self.closeProfile(); } });
+        }).catch(function (e) {
+          host.innerHTML = '';
+          var d = root.document.createElement('div'); d.className = 'orgset-error px-4 pt-4';
+          d.textContent = 'Credentials could not open: ' + ((e && e.message) || String(e));
+          host.appendChild(d);
+          if (root.console) root.console.error('credentials panel', e);
         });
       },
       get profTitle() {
