@@ -409,7 +409,8 @@
         // A failed load must show, not leave an empty page (macOS Safari run,
         // 2026-12-04: Credentials opened blank with nothing to say why).
         import('/static/js/factor-management.js').then(function (m) {
-          return m.open({ mount: host, onBack: function () { self.profBack(); }, onClose: function () { self.closeProfile(); } });
+          return m.open({ mount: host, onBack: function () { self.profBack(); }, onClose: function () { self.closeProfile(); },
+            onSubscreen: function (o) { self.profSub = o ? { title: o.title, back: o.onBack } : null; } });
         }).catch(function (e) {
           host.innerHTML = '';
           var d = root.document.createElement('div'); d.className = 'orgset-error px-4 pt-4';

@@ -470,7 +470,7 @@ export function describeStagedChanges(m) {
 }
 
 // ── the Alpine component: the design's script, verbatim except the hooks ────
-let hostCallbacks = { onBack: null, onClose: null };
+let hostCallbacks = { onBack: null, onClose: null, onSubscreen: null };
 
 export function credentialsPanel() {
   return {
@@ -715,8 +715,18 @@ export function credentialsPanel() {
     signinOff(f) { return f.signin === false; },
 
     // ── navigation stack ──────────────────────────────────────────────────
-    push(e) { this.stack.push(e); },
-    pop() { if (this.stack.length > 1) this.stack.pop(); },
+    push(e) { this.stack.push(e); this._syncHost(); },
+    pop() { if (this.stack.length > 1) this.stack.pop(); this._syncHost(); },
+    // Embedded, the host's title bar is the only one: a sub-screen hands it
+    // its title and ‹ (the screen's own header is hidden), the list takes it back.
+    _syncHost() {
+      if (!hostCallbacks.onSubscreen) return;
+      this.$nextTick(() => {
+        if (this.stack.length <= 1) { hostCallbacks.onSubscreen(null); return; }
+        const h = this.$el.querySelector('.scrhead:not(.toplevel) h1');
+        hostCallbacks.onSubscreen({ title: (h && h.textContent.trim()) || 'Credentials', onBack: () => this.back() });
+      });
+    },
     closeAll() { if (hostCallbacks.onClose) hostCallbacks.onClose(); },
     back() {
       this.stopRecoveryScan();   // leaving any screen closes the camera
@@ -1698,6 +1708,7 @@ const STYLE = `
 .fui-cred .credcontent > template + div, .fui-cred .credcontent > div{ flex:1; min-height:0; display:flex; flex-direction:column; }
 .fui-cred .scrhead{ display:flex; align-items:center; gap:10px; padding:13px 14px 12px; border-bottom:1px solid var(--line); }
 .fui-cred .scrhead .back{ background:none; border:none; color:var(--accent2); cursor:pointer; display:flex; align-items:center; justify-content:center; min-width:44px; min-height:44px; padding:10px 12px; margin:-10px 0 -10px -12px; border-radius:10px; }
+.fui-cred.embedded .scrhead{ display:none; }
 .fui-cred .scrhead.tapback{ cursor:pointer; -webkit-tap-highlight-color:transparent; }
 .fui-cred .scrhead .ttl{ min-width:0; } .fui-cred .scrhead h1{ margin:0; font-size:15.5px; font-weight:650; } .fui-cred .scrhead .sub{ font-size:12px; color:var(--dim); }
 .fui-cred .scrhead .step{ margin-left:auto; font-size:10.5px; font-weight:700; color:var(--accent2); background:#171e33; border:1px solid #33406b; border-radius:999px; padding:2px 8px; }
@@ -1840,7 +1851,7 @@ const SYMBOLS = `<svg width="0" height="0" style="position:absolute"><defs>
 // ── markup: the design's credentials frame, verbatim ───────────────────────
 const MARKUP = `
 <div class="credframe">
-  <div class="scrhead">
+  <div class="scrhead toplevel">
     <div class="ttl"><h1>Manage credentials</h1><div class="sub"><span x-text="identity.name"></span> · <span x-text="factorCount"></span> factors</div></div>
     <button class="closex" @click="back()" aria-label="Close">&times;</button></div>
   <div class="credcontent">
@@ -2145,7 +2156,7 @@ function close() {
   if (card && card.parentNode) card.parentNode.removeChild(card);
   if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
   card = null; overlay = null;
-  hostCallbacks = { onBack: null, onClose: null };
+  hostCallbacks = { onBack: null, onClose: null, onSubscreen: null };
   if (cb) cb();
 }
 
@@ -2153,6 +2164,7 @@ async function open(opts) {
   hostCallbacks = {
     onBack: (opts && opts.onBack) || null,
     onClose: (opts && opts.onClose) || close,
+    onSubscreen: (opts && opts.onSubscreen) || null,
   };
   injectStyles();
   if (window.Alpine) registerComponent();
@@ -2166,6 +2178,9 @@ async function open(opts) {
 
   const mount = opts && opts.mount;
   if (mount) {
+    // Embedded in a host that draws its own title bar and close (the profile
+    // sheet): a second "Manage credentials ×" header doubled it.
+    card.classList.add('embedded');
     overlay = null;
     mount.appendChild(card);
   } else {
