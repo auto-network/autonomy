@@ -57,7 +57,14 @@ const btn = (w, id) => w.document.querySelector(`[data-testid="registry-offer-${
 test('Not now declines without registering', async () => {
   const { w, calls } = boot();
   const choice = w.AutonomyRegistry.offer({ reason: 'reach' });
-  assert.match(w.document.querySelector('#registry-offer').textContent, /optional/i);
+  // What registering provides, as a screen (operator, Mac run 5), with the
+  // reason it opened as the kicker; no sentence fragments.
+  const screen = w.document.querySelector('#registry-offer').textContent;
+  assert.match(screen, /Connect beyond this computer/);
+  assert.match(screen, /To reach this dashboard from anywhere/);
+  assert.equal(w.document.querySelectorAll('#registry-offer .ro-feat').length, 4);
+  assert.match(screen, /End-to-end encrypted/);
+  assert.doesNotMatch(screen, /It is optional|needs it\./);
   btn(w, 'decline').click();
   assert.equal(await choice, 'declined');
   assert.equal(calls.opened, 0);
@@ -118,7 +125,7 @@ test('cancelling the unlock returns to the explanation', async () => {
   const choice = w.AutonomyRegistry.offer({ reason: 'link' });
   btn(w, 'register').click();
   await settle();
-  assert.match(w.document.querySelector('#registry-offer').textContent, /Register with auto.network\?/);
+  assert.match(w.document.querySelector('#registry-offer').textContent, /Connect beyond this computer/);
   assert.deepEqual(calls.choices, [], 'a cancelled unlock records nothing');
   btn(w, 'decline').click();
   assert.equal(await choice, 'declined');

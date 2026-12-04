@@ -681,7 +681,11 @@
   }
 
   function _passwordFormHtml(standalone) {
+    // The identity's name as the username, so Passwords offers the right
+    // saved password here (Mac run 5).
     return '<div class="mt-6 text-left" data-testid="unlock-password-form">' +
+      '<input type="text" tabindex="-1" aria-hidden="true" autocomplete="username" data-testid="unlock-username" ' +
+      'style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none" value="' + _esc(U.name || '') + '">' +
       '<label class="block text-sm text-gray-400 mb-1.5" for="unlock-password">Password</label>' +
       '<input type="password" id="unlock-password" data-testid="unlock-password" autocomplete="current-password" ' +
       'class="w-full bg-gray-800 md:bg-gray-900 border border-gray-700 rounded-lg px-3 py-3 md:py-2.5 text-base ' +

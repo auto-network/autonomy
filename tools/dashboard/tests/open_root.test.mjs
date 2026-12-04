@@ -201,12 +201,12 @@ test('embedded password verification clears and blurs input without reopening ke
   SERVER = { armor: await aV3Password(root, 'pw'), rootPub: root.rootPub, passkeys: [], factorPolicy: v3PolicyView() };
   const mount = document.createElement('div'); document.body.append(mount);
   const promise = openRoot({ mount: () => mount });
-  await until(() => mount.querySelector('input'));
-  const input = mount.querySelector('input');
+  await until(() => mount.querySelector('input[type=password]'));
+  const input = mount.querySelector('input[type=password]');
   assert.notEqual(document.activeElement, input);
   input.focus(); input.value = 'pw'; input.dispatchEvent(new window.Event('input'));
   mount.querySelector('.or-ok').click();
-  assert.equal(mount.querySelector('input').value, '');
+  assert.equal(mount.querySelector('input[type=password]').value, '');
   assert.notEqual(document.activeElement.type, 'password');
   const opened = await promise;
   assert.equal(bytesToHex(opened.seed), bytesToHex(root.seed)); opened.seed.fill(0);
@@ -219,8 +219,8 @@ test('embedded Back during password verification settles once and leaves caller 
   const mount = document.createElement('div'); document.body.append(mount);
   const abort = new AbortController();
   const promise = openRoot({ mount: () => mount, signal: abort.signal });
-  await until(() => mount.querySelector('input'));
-  const input = mount.querySelector('input'); input.value = 'pw'; input.dispatchEvent(new window.Event('input'));
+  await until(() => mount.querySelector('input[type=password]'));
+  const input = mount.querySelector('input[type=password]'); input.value = 'pw'; input.dispatchEvent(new window.Event('input'));
   mount.querySelector('.or-ok').click(); abort.abort();
   assert.equal(await promise, null);
   await new Promise(resolve => setTimeout(resolve, 100));
@@ -246,7 +246,7 @@ for (const mode of ['passkey', 'or', 'and']) {
     await until(() => mount.querySelector('.or-factor-btn'));
     if (mode !== 'passkey') {
       assert.equal(mount.querySelector('.approval-separator').textContent, mode.toUpperCase());
-      const input = mount.querySelector('input'); input.value = 'pw'; input.dispatchEvent(new window.Event('input'));
+      const input = mount.querySelector('input[type=password]'); input.value = 'pw'; input.dispatchEvent(new window.Event('input'));
       mount.querySelector('.or-ok').click();
       if (mode === 'and') {
         await until(() => mount.querySelector('.done'));

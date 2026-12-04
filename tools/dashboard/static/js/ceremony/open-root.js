@@ -62,6 +62,22 @@ const STYLE = `
 .or-cancel:hover{color:#e5e7eb}
 `;
 
+// The identity's display name, read once, for the username field a
+// password manager pairs with the password.
+let identityNamePromise = null;
+function identityName() {
+  if (!identityNamePromise) {
+    identityNamePromise = (async () => {
+      try {
+        const response = await fetch('/api/identity/status', { cache: 'no-store' });
+        const body = await response.json();
+        return ((body && body.personal_identity) || {}).display_name || '';
+      } catch (error) { return ''; }
+    })();
+  }
+  return identityNamePromise;
+}
+
 const ICONS = {
   password: '<svg viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="9.5" rx="2"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10"/><path d="M12 14v2.2"/></svg>',
   passkey: '<svg viewBox="0 0 24 24"><circle cx="10" cy="8.5" r="3.2"/><path d="M4.5 19c.6-3.2 2.9-5 5.5-5s4.9 1.8 5.5 5"/><path d="M17.5 9.5v4M15.6 11.5h3.8"/></svg>',
@@ -397,6 +413,14 @@ async function openRootPolicy(model, { title, detail, mount, signal, view }) {
           const grouping = el('div', 'or-factor');
           const row = el('div', 'or-factor-row');
           row.appendChild(factorIcon(ICONS.password, factor));
+          // The identity's name as the username beside the password, so
+          // Passwords offers and saves the right entry (Mac run 5).
+          const user = el('input', 'or-username');
+          user.type = 'text'; user.autocomplete = 'username'; user.tabIndex = -1;
+          user.setAttribute('aria-hidden', 'true');
+          user.style.cssText = 'position:absolute;width:1px;height:1px;opacity:0;pointer-events:none';
+          identityName().then((name) => { user.value = name; });
+          row.appendChild(user);
           const input = el('input', 'or-in-bare');
           input.type = 'password'; input.autocomplete = 'current-password';
           input.setAttribute('aria-label', passwordCount > 1 ? label(factor) : 'Password');

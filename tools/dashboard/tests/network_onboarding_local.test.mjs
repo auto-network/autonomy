@@ -23,8 +23,8 @@ function reply(status, body) {
   return { ok: status < 400, status, json: async () => body };
 }
 
-function boot({ failed = [], submitThrows = null, passkeys = true, recovery = null, armorHasRecovery = true, rootFactor = null } = {}) {
-  const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', url: 'http://localhost/welcome' });
+function boot({ failed = [], submitThrows = null, passkeys = true, recovery = null, armorHasRecovery = true, rootFactor = null, url = 'http://localhost/welcome' } = {}) {
+  const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', url });
   const w = dom.window;
   const calls = { posts: [], prepareOptions: [] };
   w.__AUTONOMY_WELCOME_SHELL__ = true;   // no ambient auto-open
@@ -250,4 +250,24 @@ test('the name step is a form with a username field, and Enter continues', async
   form.dispatchEvent(new w.Event('submit', { cancelable: true }));
   for (let i = 0; i < 20 && q('#network-onboarding'); i++) await settle();
   assert.equal(calls.posts.length, 1);
+});
+
+// Every password prompt carries the identity's name as its username, and
+// Secure your account's password is a real form (Mac run 5, option A); the
+// localhost hint appears only away from localhost.
+test('Secure your account: the password in a form with the name as username', async () => {
+  const { w } = boot();
+  await w.AutonomyOnboarding.open({ step: 2 });
+  const q = s => w.document.querySelector(s);
+  assert.ok(q('#onboarding-secure-form') && q('#onboarding-secure-form').tagName === 'FORM');
+  assert.equal(q('[data-testid="onboarding-addkey-username"]').getAttribute('autocomplete'), 'username');
+  assert.equal(q('#onboarding-addkey-password').getAttribute('autocomplete'), 'current-password');
+  assert.equal(q('[data-testid="onboarding-password-hint"]'), null);   // on localhost
+});
+
+test('on the new address, the password hint says where the saved password is', async () => {
+  const { w } = boot({ url: 'https://home.maya-e8e5cccd115590e36e55.serve.auto.network/welcome' });
+  await w.AutonomyOnboarding.open({ step: 2 });
+  assert.equal(w.document.querySelector('[data-testid="onboarding-password-hint"]').textContent,
+    'Your password may be saved under localhost. Re-enter it now to save it under your new domain.');
 });

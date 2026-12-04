@@ -573,9 +573,23 @@
     var canEnroll = !!(window.PublicKeyCredential && navigator.credentials);
     var word = _passkeyWord();
     var lead = word === 'a passkey' ? 'A passkey' : word.charAt(0).toUpperCase() + word.slice(1);
+    // The identity's name sits beside the password as its username, so
+    // Passwords offers and saves "<name> @ this address" (Mac run 5).
+    // A real form, so Passwords offers to save the password for this
+    // address once it is typed here. On the new address a password saved
+    // under localhost is not offered, so say so (operator, Mac run 5,
+    // option A).
+    var host = (location.hostname || '').toLowerCase();
+    var onNewAddress = host && host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
     var pw = _ceremonyRoot ? '' :
+      '<form id="onboarding-secure-form" data-testid="onboarding-secure-form" autocomplete="on" novalidate>' +
+      '<input type="text" class="ob-sr" tabindex="-1" aria-hidden="true" autocomplete="username" ' +
+      'data-testid="onboarding-addkey-username" value="' + _esc((O && O.userName) || '') + '">' +
       '<label class="ob-label" for="onboarding-addkey-password">Your password</label>' +
-      '<input type="password" id="onboarding-addkey-password" data-testid="onboarding-addkey-password" autocomplete="current-password" class="ob-field">';
+      '<input type="password" id="onboarding-addkey-password" data-testid="onboarding-addkey-password" autocomplete="current-password" class="ob-field">' +
+      (onNewAddress ? '<p class="ob-hint" data-testid="onboarding-password-hint">Your password may be saved under localhost. ' +
+        'Re-enter it now to save it under your new domain.</p>' : '') +
+      '<button type="submit" class="ob-sr" tabindex="-1" aria-hidden="true">Continue</button></form>';
     var recovery = !(O && O.needsRecovery) ? '' :
       '<div data-testid="onboarding-recovery">' +
       '<h2 class="ob-h2">Your recovery code</h2>' +
@@ -596,10 +610,7 @@
       'You can add passkeys for your other devices later.</p></div>' :
       '<p class="ob-p" data-testid="onboarding-no-passkey">This browser can’t make a ' +
       'passkey. Your password opens this dashboard, and you can add a passkey from another device later.</p>';
-    var skip = canEnroll ?
-      '<p style="margin:14px 0 0"><button id="onboarding-skip-passkey" data-testid="onboarding-skip-passkey" class="ob-link">' +
-      'Skip the passkey</button></p>' : '';
-    return '<div data-testid="onboarding-step-secure">' + pw + recovery + passkey + skip +
+    return '<div data-testid="onboarding-step-secure">' + pw + recovery + passkey +
       '<details class="ob-tech"><summary>Technical detail</summary>' +
       '<div>The recovery code is a second way to open your identity key, kept in the same encrypted record as ' +
       'your password. The passkey is a WebAuthn credential bound to this device and this dashboard; it ' +
@@ -623,9 +634,14 @@
     }
     var canEnroll = !!(window.PublicKeyCredential && navigator.credentials);
     var primaryLabel = step === 2 && canEnroll ? 'Create passkey' : 'Continue';
+    // Skip the passkey sits on the bottom line with the other choices
+    // (operator, Mac run 5).
+    var skip = step === 2 && canEnroll ?
+      '<button id="onboarding-skip-passkey" data-testid="onboarding-skip-passkey" class="ob-link ob-secondary">' +
+      'Skip the passkey</button>' : '';
     return '<div class="ob-actions">' +
       '<button id="onboarding-primary" data-testid="onboarding-primary" class="ob-btn">' + primaryLabel + '</button>' +
-      secondary +
+      skip + secondary +
       '</div>' +
       '<div id="onboarding-error" data-testid="onboarding-error" class="hidden ob-error"></div>' +
       '<div id="onboarding-busy" class="hidden ob-note">Working&hellip;</div>';
@@ -689,6 +705,14 @@
     }
     on('onboarding-notnow', _notNow);
     on('onboarding-close', close);
+    var secureForm = overlay.querySelector('#onboarding-secure-form');
+    if (secureForm) {
+      secureForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var primaryButton = overlay.querySelector('#onboarding-primary');
+        if (primaryButton && !primaryButton.disabled) primaryButton.click();
+      });
+    }
     var youForm = overlay.querySelector('#onboarding-you-form');
     if (youForm) {
       youForm.addEventListener('submit', function (event) {

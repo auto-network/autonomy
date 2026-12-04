@@ -31,11 +31,31 @@
   if (window.AutonomyRegistry) return;
 
   var REGISTRY_STEPS = ['binding', 'serve-cert', 'checkpoint'];
+  // What the person was doing when the offer opened, said as the screen's
+  // kicker; the full sentence fragments are gone (operator, Mac run 5).
   var REASONS = {
-    reach: 'Publishing this dashboard on the Autonomy Network needs it.',
-    invite: 'Inviting people from outside this computer needs it.',
-    link: 'Publishing a link other people can open needs it.',
+    reach: 'To reach this dashboard from anywhere',
+    invite: 'To invite people from other computers',
+    link: 'To share a link other people can open',
   };
+
+  // What registering provides, each with its icon (merged design ab56bcb8,
+  // "Connect beyond this machine").
+  var FEATURES = [
+    ['M3 5h12v9H3zM6.5 17h5M16.5 9.5h4.5v10H16.5z', 'Reach your dashboards from anywhere'],
+    ['M7 9.5a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2zM17 9.5a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2zM2.5 19c.6-2.8 2.4-4.4 4.5-4.4s3.9 1.6 4.5 4.4M12.5 19c.6-2.8 2.4-4.4 4.5-4.4s3.9 1.6 4.5 4.4M10 7h4', 'Stay in sync with your organization'],
+    ['M6 3h8l4 4v14H6zM14 3v4h4M9.5 15.5l5-3M9.5 12.5l5 3', 'Share notes, slides, designs and folders'],
+    ['M3 3.5h18v6H3zM3 14.5h18v6H3zM6.5 6.5h.01M6.5 17.5h.01M10 6.5h5M10 17.5h5', 'Run sessions on shared computers'],
+  ];
+  var MARK = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" ' +
+    'stroke="currentColor" stroke-width="3.2"/><path d="M10.6 20 H21.4" stroke="currentColor" stroke-width="2.6"/></svg>';
+  var LOCK = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">' +
+    '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>';
+  function featureHtml(f) {
+    return '<div class="ro-feat"><span class="ro-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + f[0] + '"/></svg></span>' +
+      '<b>' + f[1] + '</b></div>';
+  }
 
   // Ceremony modules and the network come through here, so a test can
   // substitute them.
@@ -71,8 +91,10 @@
   // when the person cancelled the unlock.
   async function register(reason) {
     var openRoot = (await deps.load('/static/js/ceremony/open-root.js')).openRoot;
+    // Only the password here: during onboarding the passkey does not exist
+    // yet (it is made in Secure your account, on the new address).
     var opened = await openRoot({ title: 'Register with auto.network',
-      detail: 'Your password or passkey signs this dashboard’s registration.' });
+      detail: 'Your password signs this dashboard’s registration.' });
     if (!opened) return null;
     var phases = await deps.load('/static/js/ceremony/signon-phases.js');
     var prepared;
@@ -98,7 +120,6 @@
       var el = document.createElement('div');
       el.id = 'registry-offer';
       el.setAttribute('data-testid', 'registry-offer');
-      el.className = 'fixed inset-0 z-[80] bg-gray-900 text-gray-100 overflow-y-auto';
       document.body.appendChild(el);
       var state = { busy: false, failures: null };
 
@@ -117,30 +138,32 @@
       function render() {
         var failed = state.failures && state.failures.length;
         var body = failed
-          ? '<h1 class="text-2xl font-semibold">Not registered yet</h1>' +
-            '<p class="text-gray-300 mt-3 leading-relaxed">This computer could not reach auto.network, so this ' +
-            'dashboard is not registered yet. Everything else keeps working here. You can try again now, or ' +
-            'continue without it and register later.</p>' +
-            '<details class="mt-4"><summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>' +
-            '<ul class="mt-2 text-xs text-gray-400" data-testid="registry-offer-detail">' +
+          ? '<h1 class="ob-title">Not registered yet</h1>' +
+            '<p class="ob-lede">This computer couldn’t reach auto.network. Try again now, or continue and ' +
+            'register later.</p>' +
+            '<details class="ob-tech"><summary>Technical detail</summary>' +
+            '<ul data-testid="registry-offer-detail">' +
             state.failures.map(function (f) {
               return '<li>' + esc((f.step || '') + (f.org ? ' (' + f.org + ')' : '') + ': ' + (f.error || 'unknown')) + '</li>';
             }).join('') + '</ul></details>'
-          : '<h1 class="text-2xl font-semibold">Register with auto.network?</h1>' +
-            '<p class="text-gray-300 mt-3 leading-relaxed">Registering gives this dashboard a public address ' +
-            'through the Autonomy relay, so your phone and other devices can reach it from anywhere, and lets ' +
-            'you share links other people can open.</p>' +
-            (REASONS[opts.reason] ? '<p class="text-gray-400 mt-3 text-sm">' + esc(REASONS[opts.reason]) + '</p>' : '') +
-            '<p class="text-gray-400 mt-3 text-sm">It is optional. Everything else works on this computer without it.</p>';
+          : (REASONS[opts.reason] ? '<p class="ob-kick">' + esc(REASONS[opts.reason]) + '</p>' : '') +
+            '<h1 class="ob-title">Connect beyond this computer</h1>' +
+            '<div class="ro-feats">' + FEATURES.map(featureHtml).join('') + '</div>' +
+            '<p class="ro-e2e">' + LOCK + '<span><b>End-to-end encrypted.</b> Only you and the people you share with can read it.</span></p>' +
+            '<details class="ob-tech"><summary>What auto.network can see</summary><ul>' +
+            '<li>That this dashboard exists, and its address.</li>' +
+            '<li>When your computers are online, and their internet address.</li>' +
+            '<li>How much data passes through.</li></ul></details>';
         var primary = failed ? 'Try again' : 'Register';
         var secondary = failed ? 'Continue without it' : 'Not now';
+        el.className = 'ob-theme';
         el.innerHTML =
-          '<div class="min-h-full flex flex-col items-center justify-center px-5 py-8">' +
-          '<div class="w-full max-w-lg">' + body +
-          '<div class="flex gap-2.5 mt-8">' +
-          '<button data-testid="registry-offer-decline" class="border border-gray-600 text-gray-300 rounded-lg px-4 py-3 text-sm font-semibold">' + secondary + '</button>' +
-          '<button data-testid="registry-offer-register" class="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg px-5 py-3 text-sm font-semibold"' +
+          '<div class="ob-screen"><div class="ob-top"><span class="ob-imprint">' + MARK + ' Autonomy</span></div>' +
+          '<div class="ob-body">' + body +
+          '<div class="ob-actions">' +
+          '<button data-testid="registry-offer-register" class="ob-btn"' +
           (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Registering&hellip;' : primary) + '</button>' +
+          '<button data-testid="registry-offer-decline" class="ob-link ob-secondary">' + secondary + '</button>' +
           '</div></div></div>';
         el.querySelector('[data-testid="registry-offer-decline"]').addEventListener('click', function () {
           if (!state.busy) done('declined');

@@ -96,7 +96,7 @@ async function main(){
   assert.equal(app.reach.recorded,true);
   assert.equal(app.step,2);
   assert.equal(app.reachSummary(),'https://dashboard.alice-0123456789abcdef0123.serve.auto.network');
-  assert.deepEqual(app.reachOriginParts(),['https://dashboard.','alice-0123456789abcdef0123.','serve.','auto.','network']);
+  assert.deepEqual(app.reachOriginParts(),['https://dashboard.','alice-0123\u20260123.','serve.','auto.','network']);
   assert.equal(app.reachStateLine(),'Obtaining Let\u2019s Encrypt TLS certificate');   // no tunnel field: reads as up
   state.status={...state.status,tunnel:'connecting'};app.reachStatus=state.status;
   assert.equal(app.reachStateLine(),'Connecting to the Autonomy Network');
@@ -108,6 +108,22 @@ async function main(){
   assert.match(app.reachStateLine(),/^Obtaining Let\u2019s Encrypt TLS certificate \(attempt 3, next try at .+\)$/);
   assert.equal(app.reachWorking(),true);
   assert.match(app.reachEta(),/about two minutes/);
+  // The checklist keeps every step (Mac run 5): finished steps stay, the
+  // active one is last, and the next appears only when it starts.
+  state.status={...state.status,tunnel:'connecting',certificate:'pending',certificate_attempts:0,certificate_next_attempt_at:null,certificate_waiting_for:null};app.reachStatus=state.status;
+  assert.deepEqual(app.reachPhases().map(r=>[r.id,r.state]),[['tunnel','active']]);
+  state.status={...state.status,tunnel:'up',certificate:'retrying',certificate_attempts:3};app.reachStatus=state.status;
+  assert.deepEqual(app.reachPhases().map(r=>[r.id,r.state]),[['tunnel','done'],['certificate','active']]);
+  assert.equal(app.reachPhases()[1].detail,'attempt 3');
+  assert.equal(app.reachPhases()[1].label,'Requesting a Let\u2019s Encrypt certificate');
+  state.status={...state.status,certificate:'ok',advertised:false};app.reachStatus=state.status;
+  assert.deepEqual(app.reachPhases().map(r=>[r.id,r.state]),[['tunnel','done'],['certificate','done'],['publish','active']]);
+  assert.equal(app.reachPhases()[2].label,'Publishing your address');
+  // The status's own phases list wins when present.
+  state.status={...state.status,phases:[{id:'tunnel',state:'done'},{id:'certificate',state:'done'},{id:'publish',state:'done'},{id:'gate',state:'active',detail:'starting'}]};app.reachStatus=state.status;
+  assert.deepEqual(app.reachPhases().map(r=>[r.id,r.state,r.detail]),[['tunnel','done',''],['certificate','done',''],['publish','done',''],['gate','active','starting']]);
+  delete state.status.phases;
+  state.status={...state.status,certificate:'pending',certificate_attempts:0,advertised:false};app.reachStatus=state.status;
   assert.equal(app.reachErrorLine(),'');
   await settle();
   // 4. certificate ok + advertised but gate pending -> polling STOPS (that

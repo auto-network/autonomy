@@ -207,3 +207,38 @@
 .welcome.ob-theme .reach-option > div { order: 1; flex: 1; }
 .welcome.ob-theme .reach-domain input { flex: 0 1 auto !important; field-sizing: content; }
 .welcome.ob-theme .reach-domain-end { flex: 1; }
+
+/* ── Connect beyond this computer (registry-offer.js) ─────────────── */
+#registry-offer.ob-theme { position: fixed; inset: 0; z-index: 80; overflow-y: auto; }
+#registry-offer .ob-screen { min-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; max-width: 560px; margin: 0 auto; padding: 22px 20px 26px; }
+#registry-offer .ob-top { display: flex; align-items: center; margin: 0 0 30px; }
+#registry-offer .ob-body { flex: 1; display: flex; flex-direction: column; }
+#registry-offer .ob-actions { margin-top: auto; padding-top: 28px; display: flex; flex-direction: column; gap: 14px; }
+#registry-offer .ob-actions .ob-btn { width: 100%; }
+#registry-offer .ob-actions .ob-secondary { align-self: center; }
+#registry-offer .ro-feats { border-top: 1px solid var(--ob-rule); margin: 6px 0 0; }
+#registry-offer .ro-feat { display: flex; align-items: center; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--ob-rule); }
+#registry-offer .ro-icon { width: 44px; height: 44px; border-radius: 10px; flex: none; display: grid; place-items: center; background: var(--ob-bg2); color: var(--ob-brand); box-shadow: inset 0 0 0 1px var(--ob-rule); }
+#registry-offer .ro-icon svg { width: 24px; height: 24px; }
+#registry-offer .ro-feat b { font: 500 19px/1.25 var(--ob-serif); color: var(--ob-ink); }
+#registry-offer .ro-e2e { display: flex; gap: 12px; align-items: flex-start; margin: 20px 0 0; color: var(--ob-ink2); font-size: 15.5px; line-height: 1.45; }
+#registry-offer .ro-e2e svg { flex: none; color: var(--ob-ok); margin-top: 1px; }
+#registry-offer .ro-e2e b { color: var(--ob-ink); }
+#registry-offer details.ob-tech ul { margin: 8px 0 0; padding-left: 1.1rem; line-height: 1.6; }
+@media (min-width: 768px) {
+  #registry-offer .ob-screen { padding-top: 7vh; }
+  #registry-offer .ob-actions { flex-direction: row-reverse; align-items: center; justify-content: flex-start; gap: 22px; }
+  #registry-offer .ob-actions .ob-btn { width: auto; }
+  #registry-offer .ob-actions .ob-secondary { align-self: auto; }
+}
+/* Setting up, as a checklist that keeps every step (Mac run 5). */
+.welcome .reach-phases { list-style: none; padding: 0; margin: 10px 0 0; }
+.welcome .reach-phases li { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; font-size: 15px; color: var(--ob-ink2, #9ca3af); }
+.welcome .reach-phases li .mark { position: relative; flex: none; width: 18px; height: 18px; border-radius: 50%; margin-top: 2px; }
+.welcome .reach-phases li.done { color: var(--ob-ink, #f3f4f6); }
+.welcome .reach-phases li.done .mark { background: var(--ob-ok, #34d399); }
+.welcome .reach-phases li.done .mark::after { content: ""; position: absolute; left: 6px; top: 3px; width: 4px; height: 8px; border: solid var(--ob-bg, #111827); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.welcome .reach-phases li.active .mark { border: 2px solid var(--ob-rule, #4b5563); border-top-color: var(--ob-act, #6366f1); box-sizing: border-box; animation: fleet-spin .85s linear infinite; }
+.welcome .reach-phases li.failed { color: var(--ob-al, #fca5a5); }
+.welcome .reach-phases li.failed .mark { background: var(--ob-al, #fca5a5); }
+.welcome .reach-phases li .detail { color: var(--ob-ink3, #9ca3af); }

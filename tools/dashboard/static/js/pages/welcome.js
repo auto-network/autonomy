@@ -493,6 +493,11 @@ function welcomeApp() {
     reachOriginParts() {
       var origin = this.reachSummary();
       if (!origin) return [];
+      // The persona's long digest is shortened for reading (e8e5…6e55), so
+      // a long name still fits a phone; the full address is the tooltip.
+      origin = origin.replace(/-([0-9a-f]{12,})\./, function (m, hex) {
+        return '-' + hex.slice(0, 4) + '\u2026' + hex.slice(-4) + '.';
+      });
       return origin.split(/(?<=\.)/);
     },
     // Setting up is visibly working, and says roughly how long it takes
@@ -552,6 +557,45 @@ function welcomeApp() {
       if (!st.advertised) return 'Connecting your address';
       if (st.gate !== 'up') return 'Starting the passkey check';
       return 'Almost ready';
+    },
+    // Setting up as a checklist that keeps every step (operator, Mac run
+    // 5): finished steps stay as green checks, and the next one is added
+    // below, never swapped in place. The status's ordered `phases` list is
+    // used when present; otherwise the same four are derived from its
+    // fields.
+    reachPhaseLabels: {
+      tunnel: 'Connecting to the Autonomy Network',
+      certificate: 'Requesting a Let\u2019s Encrypt certificate',
+      publish: 'Publishing your address',
+      gate: 'Starting the passkey check',
+    },
+    reachPhases() {
+      var st = this.reachStatus || this.reach || {};
+      if (st.mode !== 'autonomy' || !st.origin) return [];
+      var rows;
+      if (Array.isArray(st.phases) && st.phases.length) {
+        rows = st.phases.map(function (p) { return { id: p.id, state: p.state, detail: p.detail || '' }; });
+      } else {
+        var tunnelUp = st.tunnel !== 'connecting';
+        var certOk = st.certificate === 'ok';
+        var live = this.reachLive();
+        rows = [
+          { id: 'tunnel', state: tunnelUp ? 'done' : 'active', detail: '' },
+          { id: 'certificate', state: certOk ? 'done' : st.certificate === 'failed' ? 'failed' : tunnelUp ? 'active' : 'waiting',
+            detail: certOk ? '' : this.reachCertDetail(st).replace(/^ \(|\)$/g, '') },
+          { id: 'publish', state: st.advertised ? 'done' : certOk ? 'active' : 'waiting', detail: '' },
+          { id: 'gate', state: (st.gate === 'up' && live) ? 'done' : st.advertised ? 'active' : 'waiting', detail: '' },
+        ];
+      }
+      var labels = this.reachPhaseLabels;
+      var shown = [];
+      for (var i = 0; i < rows.length; i++) {
+        var row = rows[i];
+        if (row.state === 'waiting') break;   // the next step appears when it starts
+        shown.push({ id: row.id, state: row.state, label: labels[row.id] || row.id, detail: row.detail });
+        if (row.state !== 'done') break;
+      }
+      return shown;
     },
     reachCertDetail(st) {
       if (st.certificate_waiting_for === 'tunnel') return ' (waiting for the tunnel)';
