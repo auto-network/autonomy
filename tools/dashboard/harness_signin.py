@@ -32,6 +32,7 @@ shared account (``org=``).
 from __future__ import annotations
 
 import base64
+import logging
 import fcntl
 import os
 import pty
@@ -47,6 +48,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable
+
+logger = logging.getLogger(__name__)
 
 #: The image every session runs from; it carries claude, codex and grok.
 IMAGE = "autonomy-session"
@@ -222,6 +225,8 @@ class Runner:
             self._open[signin.id] = signin
         signin._container = f"autonomy-signin-{secrets.token_hex(6)}"
         signin._pid, signin._fd = self._spawn(docker_argv(harness, self._image, signin._container))
+        logger.info("harness sign-in %s started: %s pid=%s container=%s",
+                    signin.id[:6], harness, signin._pid, signin._container)
         threading.Thread(target=self._read, args=(signin,), daemon=True,
                          name=f"harness-signin-{harness}").start()
         return signin
@@ -275,7 +280,21 @@ class Runner:
             pass
 
     def _read(self, signin: SignIn) -> None:
+        try:
+            self._read_loop(signin)
+        except Exception as exc:  # noqa: BLE001 — never die silently (macOS run 5)
+            logger.exception("harness sign-in %s reader failed", signin.id[:6])
+            signin.state, signin.detail = "failed", f"The sign-in stopped: {type(exc).__name__}"
+            self._stop(signin)
+
+    def _read_loop(self, signin: SignIn) -> None:
         deadline = signin.started_at + TIMEOUT_S
+        # poll(), never select(): select() refuses a descriptor above 1024,
+        # and a long-running dashboard holds that many; the reader thread
+        # died at its first wait, closing the terminal and killing the CLI
+        # before its container started (macOS run 5, 2026-12-04).
+        poller = select.poll()
+        poller.register(signin._fd, select.POLLIN | select.POLLHUP | select.POLLERR)
         try:
             while signin.state not in ("cancelled",):
                 if self._now() > deadline:
@@ -286,10 +305,11 @@ class Runner:
                     signin.state = "failed"
                     signin.detail = (_last_lines(signin._raw)
                                      or "The sign-in did not start: the harness showed nothing.")
+                    logger.warning("harness sign-in %s (%s) showed no link in %ss: %s", signin.id[:6],
+                                   signin.harness, START_TIMEOUT_S, signin.detail[:400])
                     self._stop(signin)
                     return
-                ready, _, _ = select.select([signin._fd], [], [], 1.0)
-                if not ready:
+                if not poller.poll(1000):
                     continue
                 try:
                     chunk = os.read(signin._fd, 4096)
@@ -311,6 +331,8 @@ class Runner:
             if signin.state not in ("cancelled", "connected"):
                 signin.state = "failed"
                 signin.detail = _last_lines(signin._raw)
+                logger.warning("harness sign-in %s (%s) ended before connecting: %s",
+                               signin.id[:6], signin.harness, (signin.detail or "no output")[:400])
         finally:
             self._stop(signin)
             if signin._fd is not None:

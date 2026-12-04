@@ -194,3 +194,20 @@ def test_the_real_spawn_runs_a_program_on_a_terminal():
             out += chunk
     os.close(fd)
     assert b"cols:" in out and f"{hs.ROWS} {hs.COLUMNS}".encode() in out
+
+
+def test_the_reader_works_on_a_descriptor_above_1024():
+    """macOS run 5: a long-running dashboard handed the terminal a descriptor
+    above 1024; select() refused it and the reader died silently."""
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 1100:
+        pytest.skip("cannot open a descriptor above 1024 here")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 1100), hard))
+    cli = FakeCli()
+    high = os.dup2(cli.master, 1050)
+    runner = hs.Runner(spawn=lambda argv: (None, high), seal=lambda *a, **k: None, remove=lambda n: None)
+    signin = runner.start("grok")
+    cli.say(GROK_SCREEN)
+    assert _wait(lambda: signin.state == "link" and signin.code == "D4JY-ZEPR")
+    runner.cancel(signin.id)
