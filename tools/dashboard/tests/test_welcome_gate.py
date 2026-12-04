@@ -279,7 +279,7 @@ def test_screens_speak_interface_not_engineering():
     # "record" as engineering vocabulary ("the recorded row"); the vault
     # step's own text, as the operator wrote it, says "records all requests".
     import re
-    assert not re.search(r"\brecord(ed)?\b", visible), "record
+    assert not re.search(r"\brecord(ed)?\b", visible), "record"
 
 
 # ── Chrome only: no ceremony, no second implementation ────────────────
@@ -296,7 +296,7 @@ def test_shell_carries_no_ceremony_code():
                    "publickeycredential", "/api/identity/personal",
                    "/api/identity/passkey", "deriveorgslug"):
         assert banned not in lowered, banned
-    # Ten POSTs: one advances an already-persisted Fleet request, one runs
+    # Eleven POSTs: one advances an already-persisted Fleet request, one runs
     # the harness sign-in scan (graph://5f2f5a49-00d v12 FR7a), one starts
     # the first session through the ordinary session-create path (v11
     # §10.6), and one records the reach choice through the remote-access
@@ -306,9 +306,9 @@ def test_shell_carries_no_ceremony_code():
     # Identity, organization and signing ceremonies remain composed flows.
     # Three more drive the in-dashboard sign-in (the getting_started runner:
     # start, paste, cancel); the harness login runs server-side.
-    # Two record the onboarding state on the dashboard: "Just me for now"
-    # and Getting started finishing it (auto-3my4s).
-    assert lowered.count("method: 'post'") == 10
+    # Three record the onboarding state on the dashboard: "Just me for now",
+    # Getting started finishing it (auto-3my4s), and the Your vault answer.
+    assert lowered.count("method: 'post'") == 11
     assert "/api/onboarding/state" in lowered
     assert "/api/network/remote-access/handoff" in lowered
     assert "/api/plugins/getting_started/signin" in lowered
