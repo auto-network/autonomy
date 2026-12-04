@@ -215,6 +215,16 @@ grep -q '^AUTONOMY_SUBNET=' .env || {
 }
 grep -q '^AUTONOMY_HOST_HOME=' .env || echo "AUTONOMY_HOST_HOME=$HOME" >> .env
 grep -q '^DASHBOARD_PORT=' .env || echo "DASHBOARD_PORT=$PORT" >> .env
+# The computer's name, offered as the dashboard address's first label.
+grep -q '^AUTONOMY_HOST_NAME=' .env || {
+    if [[ "$(uname -s)" == Darwin ]]; then host_name="$(scutil --get ComputerName 2>/dev/null || hostname)"
+    else host_name="$(hostname 2>/dev/null || true)"; fi
+    # The owner's possessive goes first ("Alex’s MacBook Air" → "MacBook
+    # Air"): a person's first name must never become a public DNS label.
+    host_name="$(printf '%s' "$host_name" | sed -E "s/^[^ ]+('|’)s +//" \
+        | LC_ALL=C tr -c 'A-Za-z0-9 ._()-' ' ' | tr -s ' ' | cut -c1-63)"
+    [[ -z "${host_name// }" ]] || echo "AUTONOMY_HOST_NAME=$host_name" >> .env
+}
 # Docker Desktop's VM has a private /run, which the key cache's rslave bind
 # refuses; /var/lib/docker is shared there (install-published.sh, same rule).
 grep -q '^AUTONOMY_KEYCACHE_HOST=' .env \

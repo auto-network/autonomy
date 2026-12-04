@@ -258,6 +258,31 @@ def test_docker_desktop_gets_a_key_cache_path_on_a_shared_mount(tmp_path):
     assert _env_file(tmp_path)["AUTONOMY_KEYCACHE_HOST"] == "/var/lib/docker/autonomy-keycache"
 
 
+def test_the_computer_name_is_recorded_for_the_dashboards_address(tmp_path):
+    result, _ = _run(tmp_path, _lock(tmp_path))
+    assert result.returncode == 5, result.stderr
+    import socket
+    recorded = _env_file(tmp_path).get("AUTONOMY_HOST_NAME", "")
+    assert recorded and recorded.split()[0] in socket.gethostname()
+
+
+def test_an_owners_first_name_never_reaches_the_dashboards_address(tmp_path):
+    """Merge-coordinator review of 4762f6b7e: a Mac's default name is
+    "<First>’s MacBook …"; the installer folded the apostrophe away before the
+    dashboard could drop the possessive, so the first name became the public
+    address's first label. Installer and dashboard, tested together."""
+    from tools.dashboard import remote_access
+
+    fake = tmp_path / "bin"
+    fake.mkdir(exist_ok=True)
+    _exe(fake / "hostname", "#!/usr/bin/env bash\nprintf 'Alex\\xe2\\x80\\x99s MacBook Air (3)\\n'\n")
+    result, _ = _run(tmp_path, _lock(tmp_path))
+    assert result.returncode == 5, result.stderr
+    recorded = _env_file(tmp_path)["AUTONOMY_HOST_NAME"]
+    assert "Alex" not in recorded
+    assert remote_access.machine_label(recorded) == "macbook-air"
+
+
 def test_a_linux_daemon_keeps_the_default_key_cache_path(tmp_path):
     result, _ = _run(tmp_path, _lock(tmp_path))
     assert result.returncode == 5, result.stderr

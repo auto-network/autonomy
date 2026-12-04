@@ -112,6 +112,7 @@ services:
       # Desktop's VM, on macOS and Windows), is given a path on a shared mount
       # by the installer; agents.secret_ramfs mounts the ramfs there.
       AUTONOMY_KEYCACHE_HOST: ${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}
+      AUTONOMY_HOST_NAME: ${AUTONOMY_HOST_NAME:-}
       # The dashboard runs Compose itself (the service gateway, the certbot
       # job) from /app, where a published node has no .env: every variable
       # this file requires without a default must reach it through its own
@@ -383,6 +384,7 @@ services:
       AUTONOMY_HOST_DATA_ROOT: ${AUTONOMY_HOST_DATA_ROOT:-}
       AUTONOMY_HOST_HOME: ${AUTONOMY_HOST_HOME}
       AUTONOMY_KEYCACHE_HOST: ${AUTONOMY_KEYCACHE_HOST:-/run/autonomy-keycache}
+      AUTONOMY_HOST_NAME: ${AUTONOMY_HOST_NAME:-}
       AUTONOMY_SUBNET: ${AUTONOMY_SUBNET}
       AUTONOMY_SERVICE_GATEWAY_IMAGE: ${AUTONOMY_SERVICE_GATEWAY_IMAGE:-autonomy-service-gateway:local}
       AUTONOMY_DATA_ROOT: /app/data

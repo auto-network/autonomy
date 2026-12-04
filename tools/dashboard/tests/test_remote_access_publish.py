@@ -377,9 +377,11 @@ def test_status_before_recording_carries_what_the_question_needs(remote_api, mon
     monkeypatch.setattr(tls_certificate, "read_certificate", lambda *a, **k: facts)
     monkeypatch.setattr(remote_api.remote_access, "bound_slug", lambda org: "jeremy")
     monkeypatch.setenv("DASHBOARD_PORT", "8080")   # the container listener: never the Tailnet origin's port
+    monkeypatch.setattr(remote_api.remote_access, "default_machine_label", lambda: "macbook-air")
     status = remote_api.client.get("/api/network/remote-access/status", headers=_headers()).json()["status"]
     assert status == {"mode": None, "origin": None, "recorded": False,
-                      "bound_label": "jeremy", "tailnet_origin": "https://desktop.tail1234.ts.net"}
+                      "bound_label": "jeremy", "tailnet_origin": "https://desktop.tail1234.ts.net",
+                      "default_machine": "macbook-air"}
 
 
 # ── the Remote access control: passkeys, revoke, and the fleet-peer path (auto-fnj20) ──
@@ -539,3 +541,26 @@ def test_the_tunnel_phase_reads_from_the_connector():
     assert remote_access._tunnel_state(None) == "connecting"
     assert remote_access._tunnel_state({"running": False, "reason": "missing"}) == "connecting"
     assert remote_access._tunnel_state({"running": True, "reason": "ok"}) == "up"
+
+
+def test_a_computer_name_becomes_the_dashboards_first_label():
+    """Operator, 2026-12-04: the first label of the address names this
+    machine — "home.<you>.serve.auto.network", prefilled from the computer."""
+    from tools.dashboard import remote_access
+    assert remote_access.machine_label("Alex’s MacBook Air (3)") == "macbook-air"
+    assert remote_access.machine_label("Sam's iMac") == "imac"
+    assert remote_access.machine_label("DESKTOP-ABC1234") == "desktop-abc1234"
+    assert remote_access.machine_label("home") == "home"
+    assert remote_access.machine_label("   ") is None
+    assert remote_access.machine_label(None) is None
+
+
+def test_the_default_machine_label_prefers_the_fleet_name_then_the_installer(monkeypatch):
+    from tools.dashboard import remote_access, session_presence
+    from tools.network import machine_boot
+    monkeypatch.setattr(machine_boot, "machine_id", lambda org=None: "m1")
+    monkeypatch.setattr(session_presence, "_machine_names", lambda: {"m1": "Home"})
+    assert remote_access.default_machine_label({"AUTONOMY_HOST_NAME": "Alex s MacBook Air (3)"}) == "home"
+    monkeypatch.setattr(session_presence, "_machine_names", lambda: {})
+    assert remote_access.default_machine_label({"AUTONOMY_HOST_NAME": "Alex s MacBook Air (3)"}) == "macbook-air"
+    assert remote_access.default_machine_label({}) == "dashboard"

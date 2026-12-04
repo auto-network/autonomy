@@ -429,6 +429,59 @@ def _drop_listener_port(row: dict | None) -> dict | None:
     return {**row, "origin": tailnet_origin(parts.hostname)}
 
 
+def machine_label(name: object) -> str | None:
+    """A computer's name as an address label: "Alex's MacBook Air (3)" →
+    ``macbook-air``. The owner's possessive and a trailing "(n)" go; what is
+    left is lower-cased with non-alphanumerics folded to hyphens. None when
+    nothing usable is left or it is not a valid app label."""
+    import re as _re
+    import unicodedata
+
+    from tools.dashboard import service_publication
+
+    if not isinstance(name, str) or not name.strip():
+        return None
+    text = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    # The owner's possessive goes: "Alex's"/"Alex’s", and "Alex s" as an
+    # older installer folded it. A first name never becomes a DNS label.
+    if _re.match(r"^\s*\S+?(?:['’]s|\s+s)\s+\S", name):
+        text = _re.sub(r"^\s*\S+?(?:['’]?s)\s+|^\s*\S+\s+s\s+", "", text, count=1)
+    text = _re.sub(r"\s*\(\d+\)\s*$", "", text)
+    slug = _re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40].strip("-")
+    if not slug:
+        return None
+    try:
+        return service_publication.validate_app_label(slug)
+    except ValueError:
+        return None
+
+
+def default_machine_label(environ=None) -> str:
+    """The first label of the dashboard's address, offered in Reach your
+    dashboard (operator, 2026-12-04: "home.<you>.serve.auto.network or
+    whatever I want to call my dashboard"): this machine's fleet name when it
+    has one, else the computer name the installer recorded
+    (AUTONOMY_HOST_NAME), else ``dashboard``."""
+    import os
+
+    env = os.environ if environ is None else environ
+    candidates = []
+    try:
+        from tools.dashboard import session_presence
+        from tools.network import machine_boot
+
+        local = machine_boot.machine_id(org="machine")
+        candidates.append(session_presence._machine_names().get(local))
+    except Exception:
+        pass
+    candidates.append(env.get("AUTONOMY_HOST_NAME"))
+    for candidate in candidates:
+        label = machine_label(candidate)
+        if label:
+            return label
+    return DEFAULT_APP_LABEL
+
+
 def suggested_tailnet_origin(environ=None) -> str | None:
     """The Tailnet origin this node would serve on, from the served
     certificate's .ts.net name and the published TLS port; None without one."""
@@ -563,7 +616,8 @@ async def _status_uncached() -> dict:
         except LabelCheckUnavailable:
             bound = None
         return {"mode": None, "origin": None, "recorded": False,
-                "bound_label": bound, "tailnet_origin": suggested_tailnet_origin()}
+                "bound_label": bound, "tailnet_origin": suggested_tailnet_origin(),
+                "default_machine": default_machine_label()}
     result = {"mode": row["mode"], "origin": row["origin"], "recorded": True,
               "published_at": row.get("published_at")}
     if row["mode"] != "autonomy":

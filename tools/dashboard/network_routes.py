@@ -4607,6 +4607,18 @@ async def get_remote_access_label_check(request: Request) -> JSONResponse:
         return refused
     from tools.dashboard import remote_access
 
+    app_label = request.query_params.get("app_label")
+    if app_label is not None:
+        # The machine piece of the address (its first label).
+        from tools.dashboard import service_publication
+
+        try:
+            checked = service_publication.validate_app_label(app_label)
+            answer = {"label": checked, "ok": True, "code": ""}
+        except ValueError:
+            answer = {"label": app_label, "ok": False, "code": "invalid_app_label"}
+        return JSONResponse({"ok": True, "app_label": answer},
+                            headers={"Cache-Control": "no-store"})
     label = request.query_params.get("label")
     if label is None or label == "":
         # No candidate: just whether this persona already has its permanent label.
