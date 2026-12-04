@@ -67,7 +67,7 @@
            <li>
             <span><span x-text="passkeyLabel(p)"></span> <span class="ra-when" x-text="passkeyWhen(p)"></span></span>
             <span class="ra-actions">
-             <button type="button" class="action-btn danger" x-show="!readOnly && confirmRevoke!==p.credential_id" :disabled="busy" @click="confirmRevoke=p.credential_id">Revoke</button>
+             <button type="button" class="action-btn danger" x-show="!readOnly && p.source!=='identity' && confirmRevoke!==p.credential_id" :disabled="busy" @click="confirmRevoke=p.credential_id">Revoke</button>
              <span class="action-confirm" x-show="confirmRevoke===p.credential_id"><button type="button" class="action-btn" @click="confirmRevoke=null">Keep</button><button type="button" class="action-btn danger" :disabled="busy" @click="revoke(p)">Revoke now</button></span>
             </span>
            </li>
@@ -133,5 +133,6 @@
   <button type="button" class="invite-toggle" :disabled="inviteBusy || invitation.status==='publishing'" :class="{deactivate:invitation.status==='active'}" @click="invitation.status==='active'?beginDisableInvite():beginActivateInvite()" x-text="invitation.status==='active'?'Deactivate invitation':invitation.status==='publishing'?'Publishing…':'Activate invitation'"></button>
  </div>
  <p class="activity-caption" x-show="copyError" x-text="copyError"></p>
+ <p class="activity-caption" role="alert" x-show="invitationError" x-text="invitationError"></p>
 </section>
     </div>

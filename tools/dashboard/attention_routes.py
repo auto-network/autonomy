@@ -565,6 +565,24 @@ def _operator_guard(request: Request) -> JSONResponse | None:
     return _no_store({"error": "operator authority required"}, status_code=403)
 
 
+def _requested_scheme(request: Request) -> str:
+    """The scheme the browser used. The service gateway terminates TLS for a
+    published dashboard and proxies to the plain listener, so the scope says
+    ``http`` for every request on the published address: every guarded
+    mutation there was refused (macOS run, 2026-12-04: Activate invitation
+    did nothing). The gateway strips client ``X-Forwarded-*`` headers and
+    sets its own ``X-Forwarded-Proto: https``. This check guards against
+    cross-site requests, and a browser can forge neither that header nor
+    ``Origin``, so honoring it on the plain listener does not weaken the
+    check. Never used to decide a cookie's Secure flag."""
+    scheme = request.url.scheme
+    if scheme == "http":
+        forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        if forwarded == "https":
+            return "https"
+    return scheme
+
+
 def _same_origin_guard(request: Request) -> JSONResponse | None:
     principal = api_auth.principal_from_request(request)
     if (
@@ -580,7 +598,7 @@ def _same_origin_guard(request: Request) -> JSONResponse | None:
         requested = request.url
         if (
             supplied.scheme != "https"
-            or requested.scheme != "https"
+            or _requested_scheme(request) != "https"
             or supplied.username is not None
             or supplied.password is not None
             or supplied.query

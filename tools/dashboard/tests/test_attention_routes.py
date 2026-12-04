@@ -852,3 +852,27 @@ def test_a_jira_attachment_review_is_served_as_bytes(route_client):
     assert response.status_code == 200
     assert response.content.startswith(b"\x89PNG")
     assert response.headers["content-type"] == "image/png"
+
+
+def test_same_origin_holds_on_the_gateways_plain_upstream(monkeypatch):
+    """The service gateway terminates TLS and proxies a published dashboard to
+    the plain listener: the scope is http there, and every guarded mutation
+    was refused (macOS run, 2026-12-04). Its X-Forwarded-Proto counts; a
+    foreign Origin is still refused, and plain http without it still is."""
+    runtime = _route_runtime()
+    previous = attention_routes.configure_runtime(runtime)
+    _operator(monkeypatch)
+    try:
+        with TestClient(Starlette(routes=attention_routes.routes),
+                        base_url="http://dashboard.test") as client:
+            path = f"/api/attention/items/{APPROVAL_ID}/approval-decision"
+            body = {"outcome": "granted", "decision": {}}
+            plain = client.post(path, headers=ORIGIN, json=body)
+            assert plain.status_code == 403
+            foreign = client.post(path, headers={"Origin": "https://foreign.test",
+                                                 "X-Forwarded-Proto": "https"}, json=body)
+            assert foreign.status_code == 403
+            proxied = client.post(path, headers={**ORIGIN, "X-Forwarded-Proto": "https"}, json=body)
+            assert proxied.status_code != 403, proxied.text
+    finally:
+        attention_routes.configure_runtime(previous)
