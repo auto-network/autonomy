@@ -31,6 +31,11 @@ function welcomeApp() {
     // address and skippable for the password alone.
     passkeysForHost: 0,
     hasRecovery: true,         // read from the identity ceremony; unknown blocks nothing
+    // "Just me for now" (operator, Mac run 5): step 4 resolves without an
+    // organization. Recorded on the dashboard (/api/onboarding/state) so the
+    // Welcome gate lets the person in once Get started finishes.
+    orgSkipped: false,
+    orgSkipNote: '',
     passkeySkipped: false,
     handoffSeconds: 0,         // the redirect dialog's countdown
     handoffTimer: null,
@@ -93,11 +98,38 @@ function welcomeApp() {
       if (!(this.reach && this.reach.recorded)) return 2;
       if (this.reachAwayFromFinal()) return 2;
       if (this.needsSecure()) return 3;
-      if (!this.hasOrg) return 4;
+      if (!this.hasOrg && !this.orgSkipped) return 4;
       return 5;
     },
     needsSecure() {
       return !this.hasRecovery || this.reachNeedsPasskeyHere();
+    },
+    async justMe() {
+      this.orgSkipped = true;
+      this.orgSkipNote = '';
+      try {
+        var response = await fetch('/api/onboarding/state', {
+          method: 'POST', cache: 'no-store', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ org_step: 'skipped' }),
+        });
+        if (!response.ok) throw new Error(String(response.status));
+      } catch (e) {
+        // Moving on still works on this page; only the dashboard's memory
+        // of the choice is missing, so this step may show again later.
+        this.orgSkipNote = 'This choice could not be saved on the dashboard, so you may see this step again.';
+      }
+    },
+    // Getting started finishes onboarding on the dashboard, so the Welcome
+    // page stops opening by itself (best effort).
+    async recordFinished() {
+      try {
+        await fetch('/api/onboarding/state', {
+          method: 'POST', cache: 'no-store', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ finished: true }),
+        });
+      } catch (e) { /* the gate also opens once an organization exists */ }
     },
     secureAccount() {
       if (window.AutonomyOnboarding) window.AutonomyOnboarding.open({ step: 2 });
@@ -228,6 +260,10 @@ function welcomeApp() {
         this.hasIdentity = !!s.personal_identity;
         this.userName = (s.personal_identity || {}).display_name || '';
         this.passkeysForHost = s.passkeys_for_host || 0;
+        try {
+          var ob = await (await fetch('/api/onboarding/state', { cache: 'no-store' })).json();
+          if (ob && ob.org_step === 'skipped') this.orgSkipped = true;
+        } catch (e) { /* no record yet: the step stays */ }
         var ob = window.AutonomyOnboarding;
         if (this.hasIdentity && ob && ob.hasRecoveryCode) this.hasRecovery = await ob.hasRecoveryCode();
       } catch (e) { /* fresh install: no status yet → step 1 */ }
@@ -911,6 +947,7 @@ function welcomeApp() {
       }
     },
     async startAssistantSession(harness) {
+      await this.recordFinished();
       var response = await fetch('/api/session/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

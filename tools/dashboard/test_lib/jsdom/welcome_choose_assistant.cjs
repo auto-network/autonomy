@@ -25,6 +25,10 @@ async function main(){
         return{ok:true,json:()=>json({harnesses:[],usable:state.importUsable||[pick]})};
       }
       if(url==='/api/session/create')return{ok:true,json:()=>json({tmux_name:'auto-1203-000001'})};
+      if(url==='/api/onboarding/state'&&options.method==='POST'){
+        if(state.onboardingStatus)return{ok:false,status:state.onboardingStatus,json:()=>json({})};
+        return{ok:true,json:()=>json({ok:true})};
+      }
       if(url==='/api/plugins/getting_started/signin'){
         if(state.signinStatus)return{ok:false,status:state.signinStatus,json:()=>json({error:'busy'})};
         state.view={id:'s1',harness:JSON.parse(options.body).harness,state:'starting',link:null,code:null,needs_paste:false,account:null,detail:null};
@@ -126,6 +130,24 @@ async function main(){
   await app5.startSignin();
   assert.match(app5.assistantError,/already running/);
   state.signinStatus=null;
+  // 9. Getting started records the finished onboarding before the session
+  //    starts, so the Welcome page stops opening by itself.
+  const finished=calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST'&&c.body&&c.body.finished);
+  assert.ok(finished.length>=1);
+  // 10. "Just me for now" resolves step 4 without an organization.
+  const app6=factory();
+  app6.hasIdentity=true;app6.reach={recorded:true,mode:'local',origin:'http://localhost'};app6.hasRecovery=true;app6.passkeysForHost=1;
+  assert.equal(app6.step,4);
+  await app6.justMe();
+  assert.equal(app6.step,5);
+  assert.deepEqual(calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').pop().body,{org_step:'skipped'});
+  assert.equal(app6.orgSkipNote,'');
+  state.onboardingStatus=500;
+  const app7=factory();
+  await app7.justMe();
+  assert.equal(app7.orgSkipped,true);
+  assert.match(app7.orgSkipNote,/could not be saved/);
+  state.onboardingStatus=null;
   console.log('PASS: choose your assistant: scan without import, pick, import only the pick, in-dashboard sign-in, back cancels');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});

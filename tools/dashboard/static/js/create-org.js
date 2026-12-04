@@ -102,9 +102,29 @@
   // The merged design's look (bead auto-4cjye): ob-* classes from
   // static/css/onboarding.css. What an organization can do is told after it
   // exists (the deck in _doneHtml), so the form asks only for the name.
+  // What an organization can do, told before creating one (operator, Mac
+  // run 5: "You have an entire page to describe all the cool things an
+  // organization could do and you said nothing."). The deck after Create
+  // carries the same four.
+  var _ORG_FEATURES = [
+    ['M9 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 19c.8-3.2 3.2-5 6-5s5.2 1.8 6 5M16 5.5a3 3 0 0 1 0 5.5M18 14.5c1.6.7 2.6 2.3 3 4.5', 0],
+    ['M6 3h8l4 4v14H6zM14 3v4h4M9.5 15.5l5-3M9.5 12.5l5 3', 1],
+    ['M4 5h16v11H9l-5 4zM9 10h6', 2],
+    ['M5 4h11l3 3v13H5zM9 9h6M9 13h6M9 17h3', 3],
+  ];
+  function _orgFeaturesHtml() {
+    return '<div class="co-feats" data-testid="create-org-features">' + _ORG_FEATURES.map(function (f) {
+      var pane = _ORG_SLIDES[f[1]];
+      return '<div class="co-feat"><span class="co-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + f[0] + '"/></svg></span>' +
+        '<div><b>' + pane[0] + '</b><span>' + pane[1] + '</span></div></div>';
+    }).join('') + '</div>';
+  }
+
   function _formHtml() {
     return '<h1 class="ob-title" data-testid="create-org-title">Create an organization</h1>' +
-      '<p class="ob-lede">Share your work with family, a team or a company. Invite people when you’re ready.</p>' +
+      '<p class="ob-lede">Share your work with family, a team or a company.</p>' +
+      _orgFeaturesHtml() +
       '<label class="ob-label" for="create-org-name">Organization name</label>' +
       '<div class="ob-namerow" id="create-org-namerow">' +
       '<span id="create-org-markslot" class="contents">' + _markHtml() + '</span>' +
@@ -114,10 +134,6 @@
       '</div>' +
       '<p id="create-org-error" data-testid="create-org-error" class="ob-error' +
       (S.error ? '' : ' hidden') + '">' + _esc(S.error || '') + '</p>' +
-      '<details class="ob-tech"><summary data-testid="create-org-techdetail">Technical detail</summary>' +
-      '<div>The organization starts as its own database on this ' +
-      'machine &mdash; creating it sends nothing anywhere. Its signing authority (used to publish and to invite ' +
-      'others) is set up separately, the first time you need it, and stays in your hands.</div></details>' +
       '<div class="ob-actions">' +
       '<button type="button" id="create-org-submit" data-testid="create-org-submit" class="ob-btn"' +
       (S.busy || !deriveOrgSlug(S.name) ? ' disabled' : '') + '>' +
@@ -133,10 +149,9 @@
   // action that lets people join from anywhere (auto-2vseu).
   function renderSetupStatus(setup) {
     if (!setup) return '';
-    if (setup.ready) {
-      return '<p class="ob-p" data-testid="create-org-registered">' +
-        'People you invite can join it from anywhere, and what you share stays in sync on every computer.</p>';
-    }
+    // Connected: nothing more to say; the page before Create told what an
+    // organization can do (operator, Mac run 5).
+    if (setup.ready) return '';
     var steps = (setup.failed || []).map(function (f) {
       return _esc(f.step) + ' (' + _esc(f.error || 'failed') + ')';
     }).join('; ');
@@ -170,13 +185,11 @@
       '. Done: ' + done + '. Create again to resume it; closing this abandons it.';
   }
 
-  // The organization exists. A short deck says what an organization can
-  // do, then OK returns straight to onboarding (operator, Mac run 4: "a
-  // really good opportunity for a slide-deck type of screen to properly
-  // describe what an organization is capable of"). No row that goes nowhere
-  // and no Settings.
+  // What an organization can do (operator, Mac run 4, moved before Create
+  // in run 5): shown on the create page, so the page after Create is only
+  // "<name> is ready" and Continue back to onboarding.
   var _ORG_SLIDES = [
-    ['Bring your people', 'Invite family, a team or a company. Everyone keeps their own space and shares what they choose.'],
+    ['Bring your people', 'Invite the people you work with. Everyone keeps their own space and shares what they choose.'],
     ['Share what you make', 'Notes, slides, designs and folders, the same on every computer.'],
     ['Assistants that work together', 'Your organization’s assistants share skills and hand work to each other.'],
     ['Knowledge that stays', 'What your organization learns is kept, and anyone in it can find it again.'],
@@ -186,24 +199,14 @@
     var markInner = S.icon
       ? '<img src="' + _esc(S.icon) + '" alt="">'
       : '<span>' + _esc(deriveOrgInitial(S.name)) + '</span>';
-    var slide = S.slide || 0;
-    var last = slide >= _ORG_SLIDES.length - 1;
-    var dots = _ORG_SLIDES.map(function (_, i) {
-      return '<i class="' + (i === slide ? 'on' : '') + '"></i>';
-    }).join('');
-    var pane = _ORG_SLIDES[slide];
     return '<div data-testid="create-org-success">' +
       '<div class="ob-namerow">' +
       '<span class="ob-orgmark"' + (S.icon ? '' : ' style="background:' + S.color + '"') + ' aria-hidden="true">' + markInner + '</span>' +
       '<h1 class="ob-title" style="margin:0">' + _esc(S.name) + ' is ready</h1></div>' +
-      (slide === 0 ? renderSetupStatus(S.setup) : '') +
-      '<div class="ob-slide" data-testid="create-org-slide" data-slide="' + slide + '">' +
-      '<h2 class="ob-slide-title">' + pane[0] + '</h2>' +
-      '<p class="ob-lede">' + pane[1] + '</p></div>' +
+      renderSetupStatus(S.setup) +
       '<div class="ob-actions">' +
-      (last ? '' : '<button type="button" id="create-org-next" data-testid="create-org-next" class="ob-btn">Next</button>') +
-      '<button type="button" id="create-org-finish" data-testid="create-org-finish" class="' + (last ? '' : 'hidden ') + 'ob-btn">OK</button>' +
-      '<span class="ob-dots ob-secondary" aria-hidden="true">' + dots + '</span></div></div>';
+      '<button type="button" id="create-org-finish" data-testid="create-org-finish" class="ob-btn">Continue</button>' +
+      '</div></div>';
   }
 
   // ── rendering ──────────────────────────────────────────────────────
@@ -395,10 +398,6 @@
     on('create-org-dismiss', _dismiss);
     on('create-org-submit', _submit);
     on('create-org-finish', _finish);
-    on('create-org-next', function () {
-      S.slide = (S.slide || 0) + 1;
-      _render();
-    });
     on('create-org-register', _retryRegistration);
     overlay.addEventListener('click', function (event) {
       if (S && S.pickerOpen && !event.target.closest('#create-org-mark-picker')) {

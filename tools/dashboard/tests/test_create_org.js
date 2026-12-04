@@ -45,14 +45,10 @@ describe('create-org success screen registration outcome (auto-2vseu)', () => {
   it('renders nothing when there was no ceremony', () => {
     assert.equal(org.renderSetupStatus(null), '');
   });
-  // In the person's terms (operator, Mac run 4): what the organization can
-  // do, not "registered on auto.network".
-  it('says what a connected organization can do', () => {
-    const html = org.renderSetupStatus({ ready: true, failed: [] });
-    assert.match(html, /data-testid="create-org-registered"/);
-    assert.match(html, /People you invite can join it from anywhere/);
-    assert.doesNotMatch(html, /Registered on auto\.network/);
-    assert.doesNotMatch(html, /create-org-register"/);
+  // Connected says nothing more: the create page told what an organization
+  // can do (operator, Mac run 5).
+  it('says nothing more when the organization is connected', () => {
+    assert.equal(org.renderSetupStatus({ ready: true, failed: [] }), '');
   });
   it('says it is ready when only set-up failed, with the steps under Technical detail', () => {
     const html = org.renderSetupStatus({ ready: false, failed: [{ org: 'acme', step: 'serve-cert', error: 'refused' }] });

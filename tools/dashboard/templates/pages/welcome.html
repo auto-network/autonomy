@@ -366,7 +366,7 @@
             <p x-text="inviteName ? ('You’re invited to ' + inviteName + '.') : 'You’re invited to an organization.'"></p>
           </div>
         </template>
-        <p x-show="!invited">Share your work with family, a team or a company.</p></div>
+        <p x-show="!invited">Share your work with family, a team or a company, or keep your own space for now.</p></div>
         <!-- Invited: Join leads. Otherwise Create leads. -->
         <div class="actions">
           <template x-if="invited">
@@ -379,6 +379,7 @@
             <div class="actions">
               <button data-testid="welcome-create" @click="createOrg()">Create an organization</button>
               <button class="secondary" data-testid="welcome-join" @click="joinOrg()">I have an invitation</button>
+              <a href="#" class="link just-me" data-testid="welcome-just-me" @click.prevent="justMe()">Just me for now</a>
             </div>
           </template>
         </div></div>
@@ -414,7 +415,8 @@
         <h2>Secure your account</h2>
         <p x-text="passkeysForHost ? 'Recovery code saved, and a passkey for this address.' : 'Recovery code saved.'"></p></div></div>
       <div class="step done"><div class="n">&check;</div><div class="body">
-        <h2>Create an organization</h2><p x-text="orgName"></p></div></div>
+        <h2>Create an organization</h2><p x-text="orgName || (orgSkipped ? 'Just you for now. Create or join one any time.' : '')"></p>
+        <p class="reach-error" x-show="orgSkipNote" x-text="orgSkipNote"></p></div></div>
       <!-- Step 5 is the software-update preferences; Get started finishes
            onboarding and opens the assistant (operator, Mac run 4). -->
       <div class="step current" style="display:block" data-testid="welcome-step-workspace">

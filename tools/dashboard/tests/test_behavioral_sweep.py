@@ -15103,10 +15103,12 @@ _CREATE_ORG_JS = r"""
 
         // ── onboarding entry: Later returns to step 3 ─────────────
         CO.open({entry: 'onboarding', ceremony});
-        r.tech_detail_honest = overlayText().indexOf(
-            'starts as its own database on this machine') !== -1;
-        r.tech_detail_no_false_root_claim = overlayText().indexOf(
-            'created with its own signing root') === -1;
+        // The technical detail is gone (operator, Mac run 5: an
+        // organization has no signing authority of its own); the page says
+        // what an organization can do instead.
+        r.no_signing_claim = overlayText().indexOf('signing authority') === -1 &&
+            overlayText().indexOf('signing root') === -1;
+        r.features_shown = !!q('create-org-features');
         r.dismiss_onboarding = ((q('create-org-dismiss') || {}).textContent || '').trim();
         q('create-org-dismiss').click();
         const t2 = Date.now();
@@ -15181,7 +15183,7 @@ class TestCreateOrgScreen:
         assert c["title"] == "Create an organization"
         assert c["concept_line"] is True
         assert c["no_bullets_before"] is True
-        assert c["techdetail_present"] is True
+        assert c["techdetail_present"] is False   # removed, Mac run 5
         assert c["no_crypto_jargon"] is True
 
     def test_mark_appears_with_name_and_color_pins(self):
@@ -15220,15 +15222,15 @@ class TestCreateOrgScreen:
         c = self._checks
         assert c["next_steps"] == {"settings": False, "workspace": False,
                                    "invite": False}
-        assert c["finish_standalone"] == "OK"   # the deck's last slide; Next before it
+        assert c["finish_standalone"] == "Continue"
 
     def test_technical_detail_is_truthful(self):
         # POST /api/orgs creates the DB + identity Setting only — no org
         # signing key exists afterward, so the copy must not claim one
         # (Codex attack finding 2).
         c = self._checks
-        assert c["tech_detail_honest"] is True
-        assert c["tech_detail_no_false_root_claim"] is True
+        assert c["no_signing_claim"] is True
+        assert c["features_shown"] is True
 
     def test_dismiss_labels_and_later_closes(self):
         c = self._checks
@@ -15245,7 +15247,7 @@ class TestCreateOrgScreen:
         # attack finding 1).
         c = self._checks
         assert c["onboarding_create_succeeded"] is True
-        assert c["finish_onboarding_label"] == "OK"
+        assert c["finish_onboarding_label"] == "Continue"
         assert c["finish_closes_create_org"] is True
         assert c["finish_does_not_reopen_onboarding"] is True
 # ── Central Attention production surface (auto-fkhq0.6) ─────────────
