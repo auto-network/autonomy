@@ -341,7 +341,7 @@
         <button class="secondary" style="margin-top:.5rem" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
         <button style="margin-top:.6rem" x-show="stayHere && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
         <p class="reach-error" x-show="stayHere && handoffError" x-text="handoffError"></p></div></div>
-      <!-- Your vault (operator, 2026-12-04; text as the operator wrote it). -->
+      <!-- Your vault (operator, 2026-12-04): the operator's final text, shipped exactly as written. -->
       <div class="step current" style="align-items:flex-start" data-testid="welcome-step-vault"><div class="n">3</div><div class="body">
         <h2>Your vault</h2>
         <p>The Autonomy Vault encrypts all your secrets at rest, ensuring that even if an attacker steals your device, they cannot decrypt your tokens without your password, passkey, or recovery code.</p>
@@ -357,14 +357,15 @@
         <div class="reach-options">
           <label class="reach-option" :class="vaultChoice === 'allowed' ? 'selected' : ''">
             <input type="radio" name="vault" value="allowed" x-model="vaultChoice" autocomplete="off" data-testid="welcome-vault-allowed"><span class="tick" aria-hidden="true"></span>
-            <div><span>After a Dashboard restart, remote connections are permitted to log in and unlock the vault.</span></div>
+            <div><span>After a Dashboard restart, remote connections are permitted to login and unlock the vault.</span></div>
           </label>
           <label class="reach-option" :class="vaultChoice === 'local_only' ? 'selected' : ''">
             <input type="radio" name="vault" value="local_only" x-model="vaultChoice" autocomplete="off" data-testid="welcome-vault-local"><span class="tick" aria-hidden="true"></span>
-            <div><span>Require authentication on your local machine before allowing any remote connections while the vault is locked.</span></div>
+            <div><span>Require authentication on your local machine before allowing any remote connections while the vault is cold.</span></div>
           </label>
+          <p class="vault-note" x-show="vaultChoice === 'local_only'" data-testid="welcome-vault-note"><strong>Note: You will require local access to your dashboard if the dashboard restarts in order to reestablish remote connectivity!</strong></p>
         </div>
-        <p>Requiring local authentication after a restart prevents an attacker, even if they stole your device, from impersonating your dashboard. An attacker who can impersonate your Dashboard may be able to trick you into logging into the attacker’s machine and unlocking your vault.</p>
+        <p>Requiring local authentication after a restart prevents an attacker, even if they stole your device, from impersonating your dashboard. An attacker who can impersonate your Dashboard may be able to trick you into logging into the attacker machine and unlocking your vault.</p>
         <div class="actions" style="margin-top:.7rem">
           <button data-testid="welcome-vault-continue" :disabled="!vaultChoice" @click="saveVault()">Continue</button>
         </div></div></div>
