@@ -523,8 +523,13 @@
     return _kickerHtml(2) + '<h1 class="ob-title">Secure your account</h1>';
   }
 
+  // A real form with a username field, so Safari's "Use Strong Password"
+  // fills both password fields instead of saving a password and leaving
+  // them empty (Mac run 5). Enter submits it, as Continue does.
   function _step1Html(userName) {
-    return '<div data-testid="onboarding-step-you">' +
+    return '<form id="onboarding-you-form" data-testid="onboarding-step-you" autocomplete="on" novalidate>' +
+      '<input type="text" id="onboarding-username" data-testid="onboarding-username" autocomplete="username" ' +
+      'class="ob-sr" tabindex="-1" aria-hidden="true" value="' + _esc(userName) + '">' +
       '<label class="ob-label" for="onboarding-name">Your name</label>' +
       '<input id="onboarding-name" data-testid="onboarding-name" value="' + _esc(userName) + '" autocomplete="name" class="ob-field">' +
       '<label class="ob-label" for="onboarding-password">Password</label>' +
@@ -536,7 +541,7 @@
       '<div>A signing keypair is generated on this device and never leaves it. Your password encrypts the ' +
       'private key at rest. A passkey, added once your address is chosen, opens the dashboard; ' +
       'it does not unlock this key, so access and signing stay separate.</div>' +
-      '</details></div>';
+      '</details><button type="submit" class="ob-sr" tabindex="-1" aria-hidden="true">Continue</button></form>';
   }
 
   // Shown only when some local setup did not finish: the identity exists,
@@ -684,6 +689,19 @@
     }
     on('onboarding-notnow', _notNow);
     on('onboarding-close', close);
+    var youForm = overlay.querySelector('#onboarding-you-form');
+    if (youForm) {
+      youForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var primaryButton = overlay.querySelector('#onboarding-primary');
+        if (primaryButton) primaryButton.click();
+      });
+      var nameInput = overlay.querySelector('#onboarding-name');
+      var userInput = overlay.querySelector('#onboarding-username');
+      if (nameInput && userInput) {
+        nameInput.addEventListener('input', function () { userInput.value = nameInput.value; });
+      }
+    }
     on('onboarding-recovery-copy', function () {
       if (_pendingRecovery && navigator.clipboard) {
         navigator.clipboard.writeText(_pendingRecovery.printable).catch(function () {});

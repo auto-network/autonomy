@@ -229,3 +229,25 @@ test('a dashboard without the root-factor module keeps the passkey for sign-in a
   assert.deepEqual(calls.enrolled, ['This device']);
   assert.equal(w.document.querySelector('#network-onboarding'), null);
 });
+
+// Safari's "Use Strong Password" fills only fields in a real form with a
+// username beside them (Mac run 5): the name step is that form, its hidden
+// username mirrors the name, and submitting it (Enter) is Continue.
+test('the name step is a form with a username field, and Enter continues', async () => {
+  const { w, calls } = boot();
+  await w.AutonomyOnboarding.open();
+  const q = s => w.document.querySelector(s);
+  const form = q('#onboarding-you-form');
+  assert.ok(form && form.tagName === 'FORM');
+  assert.equal(q('#onboarding-username').getAttribute('autocomplete'), 'username');
+  assert.equal(q('#onboarding-password').getAttribute('autocomplete'), 'new-password');
+  assert.equal(q('#onboarding-password2').getAttribute('autocomplete'), 'new-password');
+  q('#onboarding-name').value = 'Grok';
+  q('#onboarding-name').dispatchEvent(new w.Event('input'));
+  assert.equal(q('#onboarding-username').value, 'Grok');
+  q('#onboarding-password').value = 'correct-horse-battery';
+  q('#onboarding-password2').value = 'correct-horse-battery';
+  form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+  for (let i = 0; i < 20 && q('#network-onboarding'); i++) await settle();
+  assert.equal(calls.posts.length, 1);
+});

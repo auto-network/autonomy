@@ -177,3 +177,5 @@
 /* The address's computer-name piece is editable like the persona piece. */
 .welcome .reach-addr .addr-machine { flex: 0 1 auto; min-width: 4ch; width: auto; field-sizing: content; background: transparent !important; border: 0; border-bottom: 1.5px dashed var(--ob-act, #6366f1) !important; border-radius: 0 !important; padding: .25rem .15rem; font: inherit; color: var(--ob-ink, #f3f4f6); box-shadow: none; }
 .welcome .reach-addr .suffix { white-space: nowrap !important; overflow-wrap: normal !important; }
+/* Present for the browser's password manager, invisible to people. */
+.ob-theme .ob-sr { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); border: 0; opacity: 0; }
