@@ -881,6 +881,16 @@ def install_host(sim: "ParitySim", monkeypatch, tmp_path, repos_for=None) -> Sim
 
     monkeypatch.setattr(mmc, "request_streamed", org_call)
     _bound_requests(monkeypatch)          # a host call is one peer message too
+    # The simulated host's stream is up. A send to a microvm session is
+    # deliverable only while it is (tmux_route.deliverable, auto-q92rg). An
+    # earlier test in the same worker that started the app leaves the app's
+    # RemoteEvents.connected installed (set_host_connected), which has no
+    # stream to this host and answers False: identity refresh then answered
+    # "target session not found" under parallel runs.
+    from tools.dashboard import tmux_route
+    real_connected = tmux_route._host_connected
+    monkeypatch.setattr(tmux_route, "_host_connected", lambda pub: pub == HOST_PUB or bool(
+        real_connected is not None and real_connected(pub)))
 
     def vm(on: bool) -> None:
         if on:
