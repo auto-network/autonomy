@@ -77,9 +77,16 @@ def _run_shim(tmp_path, args, *, labels, notes="", monkeypatch_env=None):
     fake.write_text(FAKE_BD)
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
     close_log = tmp_path / "close.log"
+    # A machine that holds its own tracker: the shim runs the real bd (this
+    # fake) there. Without one it sends the command through the dashboard
+    # (POST /api/beads/bd, 4979a25f6), which this test does not exercise.
+    tracker = tmp_path / "beads"
+    tracker.mkdir(exist_ok=True)
+    (tracker / "metadata.json").write_text("{}")
 
     env = {
         "PATH": f"{bindir}:/usr/bin:/bin",
+        "BEADS_DIR": str(tracker),
         "FAKE_BD_LABELS_JSON": json.dumps([{"labels": labels}]),
         "FAKE_BD_NOTES": notes,
         "FAKE_BD_CLOSE_LOG": str(close_log),
