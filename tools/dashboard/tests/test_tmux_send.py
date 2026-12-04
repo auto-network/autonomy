@@ -19,8 +19,17 @@ from tools.dashboard.tmux_send import tmux_send_sync
 
 
 @pytest.fixture(autouse=True)
-def _mock_subprocess():
-    """Mock subprocess.run so tests don't need tmux."""
+def _mock_subprocess(monkeypatch):
+    """Mock subprocess.run so tests don't need tmux.
+
+    These tests drive the local (container) path, so they say so: a session
+    placement or a per-target lock another test left in the worker could
+    otherwise send the text elsewhere (the full run saw 0 of 5 calls in
+    test_async_context, 2026-12-04)."""
+    from tools.dashboard import tmux_route, tmux_send
+
+    monkeypatch.setattr(tmux_route, "runtime_host", lambda target: None)
+    monkeypatch.setattr(tmux_send, "_session_locks", {})
     with patch("tools.dashboard.tmux_send.subprocess.run") as mock_run:
         yield mock_run
 
