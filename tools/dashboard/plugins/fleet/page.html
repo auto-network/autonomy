@@ -17,7 +17,7 @@
  <div class="path-legend"><span><i class="key direct"></i>Direct <span class="num" x-text="bytesLabel(windowTraffic('direct'))"></span></span><span><i class="key relay"></i>Relay <span class="num" x-text="bytesLabel(windowTraffic('relay'))"></span></span></div>
  <p class="activity-caption" style="margin-top:12px">Traffic observed by this dashboard</p>
 </section>
-<div class="section-head"><h2>Machines</h2><button type="button" class="reset-button" @click="$refs.counterReset.showModal()">Reset counters</button></div>
+<div class="section-head"><h2>Your computers</h2><button type="button" class="reset-button" @click="$refs.counterReset.showModal()">Reset counters</button></div>
 <dialog class="reset-dialog" x-ref="counterReset" aria-labelledby="counter-reset-title">
  <h2 id="counter-reset-title" x-text="'Reset counters on '+(machines.find(m=>m.isLocalMachine)?.displayLabel || 'this dashboard')+'?'"></h2>
  <p>Received, sent, changes and failures will start at zero for every listed machine.</p>
@@ -124,13 +124,23 @@
   </article>
  </template>
 </div>
-<section class="invitation-card" aria-label="Fleet invitation">
- <div class="invitation-heading"><h2>Invitation</h2><span class="invitation-status" :class="invitation.status==='active'?'good':'muted'" x-text="invitation.status==='active'?'Active':invitation.status==='publishing'?'Publishing':invitation.status==='awaiting_signature'?'Ready to sign':'Inactive'"></span></div>
+<section class="invitation-card" aria-label="Add another computer">
+ <div class="invitation-heading"><h2>Add another computer</h2><span class="invitation-status" :class="invitation.status==='active'?'good':'muted'" x-text="invitation.status==='active'?'Active':invitation.status==='publishing'?'Publishing':invitation.status==='awaiting_signature'?'Ready to sign':'Inactive'"></span></div>
+ <div class="inv-feats" data-testid="fleet-invite-features">
+  <div class="inv-feat"><span class="inv-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h10l4 4v12H4zM14 4v4h4M8 12h6M8 16h4"/></svg></span><b>Your notes and settings on every computer</b></div>
+  <div class="inv-feat"><span class="inv-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10.5h14v10H5zM8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg></span><b>One vault for your sign-ins and secrets</b></div>
+  <div class="inv-feat"><span class="inv-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3.5h18v6H3zM3 14.5h18v6H3zM6.5 6.5h.01M6.5 17.5h.01M10 6.5h5M10 17.5h5"/></svg></span><b>Sessions you can open from any of them</b></div>
+ </div>
+ <ol class="inv-steps" data-testid="fleet-invite-steps">
+  <li>Activate an invitation here.</li>
+  <li>On the other computer, open the link, or install Autonomy with the install code.</li>
+  <li>Approve it here when both screens show the same code.</li>
+ </ol>
  <div class="invitation-code" x-show="invitation.url" x-text="invitation.url"></div>
  <div class="invitation-buttons">
   <button type="button" x-show="invitation.url" @click="copyValue(invitation.url,'link')" x-text="copied?'Link copied':'Copy invitation link'"></button>
   <button type="button" x-show="invitation.bootstrapCode" @click="copyValue(invitation.bootstrapCode,'install')" x-text="bootstrapCopied?'Code copied':'Copy install code'"></button>
-  <button type="button" class="invite-toggle" :disabled="inviteBusy || invitation.status==='publishing'" :class="{deactivate:invitation.status==='active'}" @click="invitation.status==='active'?beginDisableInvite():beginActivateInvite()" x-text="invitation.status==='active'?'Deactivate invitation':invitation.status==='publishing'?'Publishing…':'Activate invitation'"></button>
+  <button type="button" class="invite-toggle" :disabled="inviteBusy || invitation.status==='publishing'" :class="{deactivate:invitation.status==='active'}" @click="invitation.status==='active'?beginDisableInvite():beginActivateInvite()" x-text="invitation.status==='active'?'Deactivate Invitation':invitation.status==='publishing'?'Publishing…':'Activate Invitation'"></button>
  </div>
  <p class="activity-caption" x-show="copyError" x-text="copyError"></p>
  <p class="activity-caption" role="alert" x-show="invitationError" x-text="invitationError"></p>

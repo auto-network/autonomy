@@ -16,7 +16,7 @@ def test_fleet_plugin_is_an_identity_menu_page_not_a_sidebar_app(monkeypatch):
     assert plugin.paths == ["/fleet"]
     assert plugin.manifest.nav.sidebar is False
     assert plugin.manifest.nav.identity_menu is True
-    assert plugin.manifest.nav.identity_detail == "Personal fleet"
+    assert plugin.manifest.nav.identity_detail == "Your computers, in sync"
     assert [route.path for route in plugin.routes] == [
         "/api/plugins/fleet/view",
         "/api/plugins/fleet/counters/reset",

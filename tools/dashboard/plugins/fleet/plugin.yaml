@@ -11,10 +11,10 @@ assets:
   style: page.css
 
 nav:
-  label: Machines
+  label: Synchronization
   sidebar: false
   identity_menu: true
-  identity_detail: Personal fleet
+  identity_detail: Your computers, in sync
 
 frontend:
   alpine_root: fleetPage

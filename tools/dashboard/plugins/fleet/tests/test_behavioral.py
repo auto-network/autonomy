@@ -167,7 +167,8 @@ class TestFleetPluginL2B:
         )
         assert identity["present"] is True
         assert identity["visible"] is True
-        assert "Machines" in identity["text"]
+        assert "Synchronization" in identity["text"]
+        assert "Your computers, in sync" in identity["text"]
 
     def test_real_lifecycle_rows_are_visible_without_approval_controls(self):
         _navigate_and_check("/sessions", "", wait_ms=200)
