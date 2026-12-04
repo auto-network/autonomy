@@ -301,9 +301,16 @@ def _run_node_process(
     ]
     if wall_clock_ms is not None:
         command.extend(["--wall-clock-ms", str(wall_clock_ms)])
+    root = Path(__file__).resolve().parents[3]
+    # ``python3 <driver path>`` puts only the driver's own directory on
+    # sys.path; the driver imports ``tools.*`` from the checkout root.
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(root), *([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])])
     return subprocess.run(
         command,
-        cwd=Path(__file__).resolve().parents[3],
+        cwd=root,
+        env=env,
         text=True,
         capture_output=True,
         timeout=60,

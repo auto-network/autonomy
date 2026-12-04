@@ -95,8 +95,13 @@ def test_repository_hook_refuses_python_module_pytest_for_agents(monkeypatch):
         lambda message, returncode: (_ for _ in ()).throw(Refused(f"{returncode}:{message}")),
     )
 
+    class _Config:
+        # The hook registers a marker first (07c64bdfc); the refusal follows.
+        def addinivalue_line(self, name, line):
+            pass
+
     with pytest.raises(Refused, match="64:Raw pytest is disabled"):
-        root_conftest.pytest_configure(None)
+        root_conftest.pytest_configure(_Config())
     assert events == ["raw_pytest_refused"]
 
 
