@@ -14858,7 +14858,7 @@ _ONBOARDING_JS = r"""
         r.step1_heading = (document.querySelector(
             '#network-onboarding h1') || {}).textContent || '';
         r.step1_has_password_help = overlayText().indexOf(
-            'You\u2019ll use it to approve important changes') !== -1;
+            'Use at least 8 characters') !== -1;
         r.step1_count = text('onboarding-count');
         r.step1_inputs = !!(q('onboarding-name') && q('onboarding-password')
                             && q('onboarding-password2'));
@@ -14895,7 +14895,7 @@ _ONBOARDING_JS = r"""
         r.step2_heading = (document.querySelector(
             '#network-onboarding h1') || {}).textContent || '';
         r.step2_opens_dashboard = overlayText().indexOf(
-            'opens this dashboard at this address') !== -1;
+            'Open this dashboard with') !== -1;
         r.step2_primary = text('onboarding-primary');
         r.step2_skip = text('onboarding-skip-passkey');
 

@@ -59,10 +59,16 @@ async function main(){
   assert.equal(app.assistantWhere(app.assistantFound()[1]),'Found on this computer · needs signing in again');
   assert.equal(calls.filter(c=>c.url.endsWith('/import')).length,0);
   assert.equal(navigated,null);
-  // 2. Use: only the chosen one is imported, then the session starts on it.
+  // 2. Use: only the chosen one is imported; the sheet closes back to the
+  //    step list with everything checked, and Launch your first session
+  //    starts the session on it (operator, Mac run 5).
   await app.useAssistant();
   const imports=calls.filter(c=>c.url.endsWith('/import'));
   assert.deepEqual(imports.map(c=>c.body),[{harness:'claude'}]);
+  assert.equal(app.assistantOpen,false);
+  assert.equal(app.assistantReady,'claude');
+  assert.equal(navigated,null);
+  await app.launchFirstSession();
   assert.deepEqual(calls.find(c=>c.url==='/api/session/create').body,{project:'getting-started',harness:'claude'});
   assert.equal(navigated,'/session/auto-1203-000001');
 
@@ -108,10 +114,14 @@ async function main(){
   assert.equal(app4.signin.state,'waiting');
   state.view={...state.view,state:'connected',account:'maya@example.com'};
   await app4.pollSignin();
-  assert.equal(app4.signinOver(),true);
   assert.equal(app4.signinTimer,null);                 // stops watching once over
+  // Connected is not a screen: back to the step list, ready to launch.
+  assert.equal(app4.signin,null);
+  assert.equal(app4.assistantOpen,false);
+  assert.equal(app4.assistantReady,'claude');
+  navigated=null;
   const importsBefore=calls.filter(c=>c.url.endsWith('/import')).length;
-  await app4.signinContinue();
+  await app4.launchFirstSession();
   assert.equal(calls.filter(c=>c.url.endsWith('/import')).length,importsBefore);   // already imported
   assert.deepEqual(calls.filter(c=>c.url==='/api/session/create').pop().body,{project:'getting-started',harness:'claude'});
   assert.equal(navigated,'/session/auto-1203-000001');

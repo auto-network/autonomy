@@ -161,12 +161,12 @@
       '<div>' + steps + '</div></details>' : '';
     if (bound) {
       return '<div data-testid="create-org-unregistered">' +
-        '<p class="ob-p">It’s ready. A few setup steps will finish the next time you unlock.</p>' + detail +
+        detail +
         '<p style="margin:12px 0 0"><button type="button" id="create-org-register" data-testid="create-org-register" ' +
-        'class="ob-btn ghost">Try again now</button></p></div>';
+        'class="ob-btn ghost">Finish setup</button></p></div>';
     }
     return '<div data-testid="create-org-unregistered">' +
-      '<p class="ob-p">It works on this computer. Connect it so the people you invite can join from anywhere.</p>' + detail +
+      '<p class="ob-p">Connect it so the people you invite can join from anywhere.</p>' + detail +
       '<p style="margin:12px 0 0"><button type="button" id="create-org-register" data-testid="create-org-register" ' +
       'class="ob-btn ghost">Connect</button></p></div>';
   }
@@ -335,8 +335,11 @@
       S.slug = slug;
       S.orgId = created.org.id;
       S.busy = false;
-      S.phase = 'done';
       window.dispatchEvent(new Event('autonomy:orgs-changed'));
+      // Connected: nothing more to show, back to onboarding. Not connected:
+      // the page offers Connect, the one thing left to do (copy rubric #1).
+      if (created.setup && created.setup.ready) { close(); return; }
+      S.phase = 'done';
       _render();
     } catch (e) {
       S.busy = false;

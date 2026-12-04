@@ -25,8 +25,10 @@ def _ready_block() -> str:
 def test_workspace_step_is_current_not_done():
     block = _ready_block()
     assert "Open and waiting" not in block
-    m = re.search(r'<div class="step (\w+)"[^>]*data-testid="welcome-step-workspace">', block)
-    assert m and m.group(1) == "current"
+    # Current until an assistant is connected or picked; then it is ticked
+    # and the button launches the first session (operator, Mac run 5).
+    assert re.search(r'<div class="step" :class="assistantReady \? \'done\' : \'current\'"[^>]*'
+                     r'data-testid="welcome-step-workspace">', block)
 
 
 def test_only_the_four_steps_before_it_are_ticked():

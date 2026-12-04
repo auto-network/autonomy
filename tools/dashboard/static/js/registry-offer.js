@@ -94,7 +94,7 @@
     // Only the password here: during onboarding the passkey does not exist
     // yet (it is made in Secure your account, on the new address).
     var opened = await openRoot({ title: 'Register with auto.network',
-      detail: 'Your password signs this dashboard’s registration.' });
+      detail: 'Enter your password to register this dashboard.' });
     if (!opened) return null;
     var phases = await deps.load('/static/js/ceremony/signon-phases.js');
     var prepared;
@@ -139,8 +139,7 @@
         var failed = state.failures && state.failures.length;
         var body = failed
           ? '<h1 class="ob-title">Not registered yet</h1>' +
-            '<p class="ob-lede">This computer couldn’t reach auto.network. Try again now, or continue and ' +
-            'register later.</p>' +
+            '<p class="ob-lede">auto.network couldn’t be reached from this computer.</p>' +
             '<details class="ob-tech"><summary>Technical detail</summary>' +
             '<ul data-testid="registry-offer-detail">' +
             state.failures.map(function (f) {

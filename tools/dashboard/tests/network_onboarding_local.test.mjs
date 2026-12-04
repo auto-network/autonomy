@@ -99,28 +99,23 @@ test('identity creation prepares the sign-on locally and hands back to the Welco
   assert.equal(calls.posts.length, 1);
 });
 
-test('unfinished local setup is a calm notice, not an error, and never re-creates the identity', async () => {
+// Unfinished local setup runs again at the next unlock, so it needs no
+// screen of its own (copy rubric graph://37026a57-475): the overlay finishes,
+// and the identity is never created twice.
+test('unfinished local setup finishes the step and never re-creates the identity', async () => {
   const { w, calls } = boot({ failed: [{ step: 'vault-wake', error: 'recovery-unavailable' }] });
   await createIdentity(w);
-  const doc = w.document;
-  assert.equal(doc.querySelector('#network-onboarding').getAttribute('data-step'), 'ready');
-  const notice = doc.querySelector('[data-testid="onboarding-setup-notice"]');
-  assert.ok(notice);
-  const visible = notice.textContent.replace(doc.querySelector('[data-testid="onboarding-setup-detail"]').textContent, '');
-  assert.ok(!/recovery-unavailable|vault-wake/.test(visible), 'codes stay under Technical detail');
-  assert.match(doc.querySelector('[data-testid="onboarding-setup-detail"]').textContent, /vault-wake: recovery-unavailable/);
-  assert.ok(doc.querySelector('#onboarding-error').classList.contains('hidden'));
+  for (let i = 0; i < 20 && w.document.querySelector('#network-onboarding'); i++) await settle();
+  assert.equal(w.document.querySelector('#network-onboarding'), null);
   assert.equal(calls.posts.length, 1);
-  doc.querySelector('#onboarding-primary').click();
-  await settle();
-  assert.equal(doc.querySelector('#network-onboarding'), null);
 });
 
 test('a setup step that throws still advances: the identity is already stored', async () => {
-  const { w } = boot({ submitThrows: 'network down' });
+  const { w, calls } = boot({ submitThrows: 'network down' });
   await createIdentity(w);
-  assert.equal(w.document.querySelector('#network-onboarding').getAttribute('data-step'), 'ready');
-  assert.match(w.document.querySelector('[data-testid="onboarding-setup-detail"]').textContent, /network down/);
+  for (let i = 0; i < 20 && w.document.querySelector('#network-onboarding'); i++) await settle();
+  assert.equal(w.document.querySelector('#network-onboarding'), null);
+  assert.equal(calls.posts.length, 1);
 });
 
 // Secure your account (Welcome step 3, on the final address): the password
@@ -211,16 +206,15 @@ test('a new passkey is granted as a root factor with the same password', async (
   assert.equal(w.document.querySelector('#network-onboarding'), null);
 });
 
-test('a passkey that cannot hold the identity stays for sign-in and says so', async () => {
-  const { w } = boot({ rootFactor: { grantPasskeyRootFactor: async () => { throw new Error('this passkey can sign in but cannot hold your identity (no PRF)'); } } });
+// A passkey that cannot hold the identity stays for sign-in; the password
+// is asked for when it is needed, so there is no screen for it (copy
+// rubric graph://37026a57-475, test 1).
+test('a passkey that cannot hold the identity stays for sign-in and finishes', async () => {
+  const { w, calls } = boot({ rootFactor: { grantPasskeyRootFactor: async () => { throw new Error('this passkey can sign in but cannot hold your identity (no PRF)'); } } });
   await secureWithPasskey(w);
-  const doc = w.document;
-  assert.equal(doc.querySelector('#network-onboarding').getAttribute('data-step'), 'passkey-note');
-  assert.match(doc.querySelector('[data-testid="onboarding-passkey-note"]').textContent, /signs you in to this dashboard/);
-  assert.match(doc.querySelector('[data-testid="onboarding-passkey-note"] details').textContent, /no PRF/);
-  doc.querySelector('#onboarding-primary').click();
-  await settle();
-  assert.equal(doc.querySelector('#network-onboarding'), null);
+  for (let i = 0; i < 20 && w.document.querySelector('#network-onboarding'); i++) await settle();
+  assert.deepEqual(calls.enrolled, ['This device']);
+  assert.equal(w.document.querySelector('#network-onboarding'), null);
 });
 
 test('a dashboard without the root-factor module keeps the passkey for sign-in and finishes', async () => {

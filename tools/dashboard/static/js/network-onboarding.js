@@ -436,9 +436,9 @@
             await rootFactor.grantPasskeyRootFactor({ password: pw, enrolled: enrolled });
           } catch (e) {
             // This device's passkey can sign in but cannot hold the identity
-            // (no PRF). It stays a sign-in passkey; say so before moving on.
-            if (O) { O.passkeyNote = (e && e.message) || ''; }
-            return 'note';
+            // (no PRF). It stays a sign-in passkey; the password is asked
+            // for when it is needed, so this needs no screen of its own.
+            console.warn('[onboarding] passkey kept for sign-in only:', (e && e.message) || e);
           }
         }
       }
@@ -450,9 +450,7 @@
 
   function _secure(overlay, withPasskey) {
     _busySet(true);
-    _secureRun(overlay, withPasskey).then(function (outcome) {
-      if (outcome === 'note') _goto('passkey-note'); else _finish();
-    }).catch(_fail);
+    _secureRun(overlay, withPasskey).then(_finish).catch(_fail);
   }
 
   function _notNow() {
@@ -501,7 +499,7 @@
   // Secure your account is step 3 (auto-ft7nt).
   function _kickerHtml(step) {
     if (!window.__AUTONOMY_WELCOME_SHELL__ && step !== 1) return '';
-    var n = (step === 2 || step === 'passkey-note') ? 3 : 1;
+    var n = step === 2 ? 3 : 1;
     var bars = '';
     for (var i = 1; i <= 5; i++) bars += '<i class="' + (i < n ? 'done' : i === n ? 'on' : '') + '"></i>';
     return '<div class="ob-bars" aria-hidden="true">' + bars + '</div>' +
@@ -511,14 +509,7 @@
   function _headerHtml(step) {
     if (step === 1) {
       return _kickerHtml(1) +
-        '<h1 class="ob-title">You</h1>' +
-        '<p class="ob-lede">Your name, and a password only you know.</p>';
-    }
-    if (step === 'ready') {
-      return _kickerHtml(1) + '<h1 class="ob-title">You’re set</h1>';
-    }
-    if (step === 'passkey-note') {
-      return _kickerHtml(2) + '<h1 class="ob-title">Passkey added</h1>';
+        '<h1 class="ob-title">You</h1>';
     }
     return _kickerHtml(2) + '<h1 class="ob-title">Secure your account</h1>';
   }
@@ -536,35 +527,8 @@
       '<input type="password" id="onboarding-password" data-testid="onboarding-password" autocomplete="new-password" class="ob-field">' +
       '<label class="ob-label" for="onboarding-password2">Password again</label>' +
       '<input type="password" id="onboarding-password2" data-testid="onboarding-password2" autocomplete="new-password" class="ob-field">' +
-      '<p class="ob-hint">At least 8 characters. You’ll use it to approve important changes.</p>' +
-      '<details class="ob-tech"><summary>Technical detail</summary>' +
-      '<div>A signing keypair is generated on this device and never leaves it. Your password encrypts the ' +
-      'private key at rest. A passkey, added once your address is chosen, opens the dashboard; ' +
-      'it does not unlock this key, so access and signing stay separate.</div>' +
-      '</details><button type="submit" class="ob-sr" tabindex="-1" aria-hidden="true">Continue</button></form>';
-  }
-
-  // Shown only when some local setup did not finish: the identity exists,
-  // the rest runs again at the next unlock.
-  function _readyHtml() {
-    var failures = (O && O.setupFailures) || [];
-    return '<div data-testid="onboarding-setup-notice"><p class="ob-p">' +
-      'Your identity is ready. A few setup steps on this computer will finish the next time you unlock.</p>' +
-      '<details class="ob-tech"><summary>Technical detail</summary>' +
-      '<ul data-testid="onboarding-setup-detail">' +
-      failures.map(function (f) {
-        return '<li>' + _esc((f.step || 'setup') + (f.org ? ' (' + f.org + ')' : '') + ': ' + (f.error || 'unknown')) + '</li>';
-      }).join('') + '</ul></details></div>';
-  }
-
-  // A passkey that signs in but cannot hold the identity (no PRF on this
-  // device): it is kept for signing in, and the password still opens it.
-  function _passkeyNoteHtml() {
-    return '<div data-testid="onboarding-passkey-note"><p class="ob-p">This passkey signs you in to this ' +
-      'dashboard. This device can’t use it to unlock your identity, so you’ll use your password or ' +
-      'recovery code for that.</p>' +
-      ((O && O.passkeyNote) ? '<details class="ob-tech"><summary>Technical detail</summary><div>' +
-        _esc(O.passkeyNote) + '</div></details>' : '') + '</div>';
+      '<p class="ob-hint">Use at least 8 characters.</p>' +
+      '<button type="submit" class="ob-sr" tabindex="-1" aria-hidden="true">Continue</button></form>';
   }
 
   // Secure your account: the password once, the recovery code when there
@@ -572,7 +536,6 @@
   function _step2Html() {
     var canEnroll = !!(window.PublicKeyCredential && navigator.credentials);
     var word = _passkeyWord();
-    var lead = word === 'a passkey' ? 'A passkey' : word.charAt(0).toUpperCase() + word.slice(1);
     // The identity's name sits beside the password as its username, so
     // Passwords offers and saves "<name> @ this address" (Mac run 5).
     // A real form, so Passwords offers to save the password for this
@@ -593,8 +556,7 @@
     var recovery = !(O && O.needsRecovery) ? '' :
       '<div data-testid="onboarding-recovery">' +
       '<h2 class="ob-h2">Your recovery code</h2>' +
-      '<p class="ob-p">If you forget your password, this code gets you back in. ' +
-      'Save it in a password manager or on paper.</p>' +
+      '<p class="ob-p">Save it in a password manager or on paper: it gets you back in if you forget your password.</p>' +
       '<div style="display:flex;gap:10px;align-items:stretch">' +
       '<code id="onboarding-recovery-code" data-testid="onboarding-recovery-code" class="ob-code">' +
       _esc((_pendingRecovery && _pendingRecovery.printable) || '') + '</code>' +
@@ -606,16 +568,10 @@
     var passkey = canEnroll ?
       '<div data-testid="onboarding-step-device">' +
       '<h2 class="ob-h2">Passkey</h2>' +
-      '<p class="ob-p">' + lead + ' opens this dashboard at this address. ' +
-      'You can add passkeys for your other devices later.</p></div>' :
-      '<p class="ob-p" data-testid="onboarding-no-passkey">This browser can’t make a ' +
-      'passkey. Your password opens this dashboard, and you can add a passkey from another device later.</p>';
-    return '<div data-testid="onboarding-step-secure">' + pw + recovery + passkey +
-      '<details class="ob-tech"><summary>Technical detail</summary>' +
-      '<div>The recovery code is a second way to open your identity key, kept in the same encrypted record as ' +
-      'your password. The passkey is a WebAuthn credential bound to this device and this dashboard; it ' +
-      'opens the dashboard and cannot decrypt your signing key.</div>' +
-      '</details></div>';
+      '<p class="ob-p">Open this dashboard with ' + (word === 'a passkey' ? 'a passkey' : word) + ' instead of your password.</p></div>' :
+      '<p class="ob-p" data-testid="onboarding-no-passkey">This browser can’t make a passkey, so you’ll open ' +
+      'this dashboard with your password.</p>';
+    return '<div data-testid="onboarding-step-secure">' + pw + recovery + passkey + '</div>';
   }
 
   function _actionsHtml(step, hasIdentity) {
@@ -623,9 +579,7 @@
     // Elsewhere (an older account with no passkey) it is Not now, which
     // snoozes the reminder for a day.
     var secondary;
-    if (step === 'ready' || step === 'passkey-note') {
-      secondary = '';
-    } else if (window.__AUTONOMY_WELCOME_SHELL__) {
+    if (window.__AUTONOMY_WELCOME_SHELL__) {
       secondary = '<button id="onboarding-close" data-testid="onboarding-close" class="ob-link ob-secondary">Back</button>';
     } else if (step === 1 || hasIdentity) {
       secondary = '<button id="onboarding-notnow" data-testid="onboarding-notnow" class="ob-link ob-secondary">Not now</button>';
@@ -662,8 +616,7 @@
       '<div class="ob-body">' +
       _headerHtml(O.step) +
       (O.step === 1 ? _step1Html(O.userName)
-        : O.step === 'ready' ? _readyHtml()
-        : O.step === 'passkey-note' ? _passkeyNoteHtml() : _step2Html()) +
+        : _step2Html()) +
       _actionsHtml(O.step, O.hasIdentity) +
       '</div></div>';
     document.body.appendChild(overlay);
@@ -757,12 +710,12 @@
             O.setupFailures = failures || [];
             _identityChanged();
             // Securing the account waits for the final address (Welcome,
-            // step 3). Unfinished local setup is said once before moving on.
-            if (O.setupFailures.length) _goto('ready'); else _finish();
+            // step 3). Unfinished local setup runs again at the next unlock,
+            // so it needs no screen of its own.
+            if (O.setupFailures.length) console.warn('[onboarding] setup steps to retry at unlock', O.setupFailures);
+            _finish();
           })
           .catch(_fail);
-      } else if (O.step === 'ready' || O.step === 'passkey-note') {
-        _finish();
       } else {
         _secure(overlay, !!(window.PublicKeyCredential && navigator.credentials));
       }

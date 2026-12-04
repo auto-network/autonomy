@@ -789,6 +789,10 @@ function welcomeApp() {
     // the harness's own login runs on this dashboard, so nothing is
     // installed on the person's computer.
     signin: null,              // the runner's view {id, harness, state, link, code, needs_paste, account, detail}
+    // The assistant that is ready (connected or imported). Then the sheet
+    // closes, every step shows checked, and the last button launches the
+    // first session on it (operator, Mac run 5).
+    assistantReady: '',
     signinTimer: null,
     signinPaste: '',
     assistantIcon(h) {
@@ -903,6 +907,9 @@ function welcomeApp() {
         if (!response.ok || !this.signin) return;
         this.signin = body;
         if (this.signinOver()) this.stopSigninWatch();
+        // Connected is not a screen (operator, Mac run 5): back to the step
+        // list, everything checked, ready to launch.
+        if (body.state === 'connected') this.assistantConnected(body.harness);
       } catch (e) { /* the next tick may answer */ }
     },
     async pasteSignin() {
@@ -950,15 +957,23 @@ function welcomeApp() {
     copySigninCode() {
       if (this.signin && this.signin.code && navigator.clipboard) navigator.clipboard.writeText(this.signin.code).catch(function () {});
     },
-    // A connected sign-in is already imported: start the session on it.
-    async signinContinue() {
-      if (!this.signin || this.signin.state !== 'connected') return;
-      this.assistantBusy = true;
+    assistantConnected(harness) {
+      this.stopSigninWatch();
+      this.signin = null;
+      this.assistantError = '';
+      this.assistantReady = harness;
+      this.assistantOpen = false;
+    },
+    // The last button: the first session, on the assistant that is ready.
+    async launchFirstSession() {
+      if (this.startBusy || !this.assistantReady) return;
+      this.startBusy = true;
+      this.startError = '';
       try {
-        await this.startAssistantSession(this.signin.harness);
+        await this.startAssistantSession(this.assistantReady);
       } catch (e) {
-        this.assistantError = e.message;
-        this.assistantBusy = false;
+        this.startError = e.message || 'Could not start your assistant.';
+        this.startBusy = false;
       }
     },
     async startAssistantSession(harness) {
@@ -993,7 +1008,9 @@ function welcomeApp() {
             ? 'That sign-in could not be used. Sign in to ' + this.assistantNames[this.assistantPick] + ' again on this computer.'
             : 'Could not use that sign-in (HTTP ' + imported.status + ').');
         }
-        await this.startAssistantSession(this.assistantPick);
+        // Imported: back to the step list, ready to launch.
+        this.assistantBusy = false;
+        this.assistantConnected(this.assistantPick);
       } catch (e) {
         this.assistantError = e.message || 'Could not start your assistant.';
         this.assistantBusy = false;
