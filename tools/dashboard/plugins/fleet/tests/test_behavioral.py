@@ -150,8 +150,13 @@ class TestFleetPluginL2B:
             """
             return window.AutonomyIdentityIndicator.refresh().then(function() {
               document.querySelector('[data-testid="identity-trigger"]').click();
+              return new Promise(function(r) { setTimeout(r, 600); });
+            }).then(function() {
+              // The profile sheet (d85335f97, auto-334wu) is the identity
+              // button's surface: Machines is a Personal screen there, not a
+              // drawer action.
               var action = document.querySelector(
-                '[data-testid="identity-action-plugin-fleet"]');
+                '[data-testid="identity-org-screen-machines"]');
               return {
                 present: !!action,
                 visible: !!action && action.offsetParent !== null,
@@ -163,7 +168,6 @@ class TestFleetPluginL2B:
         assert identity["present"] is True
         assert identity["visible"] is True
         assert "Machines" in identity["text"]
-        assert "Personal fleet" in identity["text"]
 
     def test_real_lifecycle_rows_are_visible_without_approval_controls(self):
         _navigate_and_check("/sessions", "", wait_ms=200)
