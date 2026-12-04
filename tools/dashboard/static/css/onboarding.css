@@ -167,3 +167,10 @@
 .welcome.ob-theme .assistant-go-icon.codex { background: #000; }
 @keyframes ob-icon-rise { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .welcome.ob-theme .assistant-go-icon { animation: none; } }
+/* On a phone a step's buttons go below its text, never beside it: the
+ * organization step's two buttons squeezed its text to a word per line. */
+@media (max-width: 600px) {
+  .welcome.ob-theme .step.current { flex-wrap: wrap; }
+  .welcome.ob-theme .step.current > .actions { flex: 1 1 100%; padding-left: calc(1.9rem + 18px); }
+  .welcome.ob-theme .step.current > .actions .actions { flex-direction: column; align-items: stretch; }
+}
