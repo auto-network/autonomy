@@ -47,6 +47,7 @@ from tools.network.relaykit.connector import TunnelConnector
 from tools.network.relaykit.fleet_stream_wire import (
     CAP_FLEET_DIRECTED_STREAM as CAP,
     FLEET_STREAM_MAX_MESSAGE,
+    FLEET_STREAM_GRANT_BYTES,
     FLEET_STREAM_WINDOW_BYTES,
 )
 
@@ -60,6 +61,8 @@ ORG = "77777777-7777-4777-8777-777777777777"
 PERSONA = "ab" * 32
 MIB = int(os.environ.get("AUTONOMY_FLEET_SOAK_MIB", "2724"))
 STALL_S = float(os.environ.get("AUTONOMY_FLEET_SOAK_STALL_S", "120"))
+#: What bounds a pair: the relay grants min(offer, its default grant).
+GRANTED = min(FLEET_STREAM_WINDOW_BYTES, FLEET_STREAM_GRANT_BYTES)
 MESSAGE = min(FLEET_STREAM_MAX_MESSAGE, 192 * 1024)
 #: Declared bound for the relay's RSS growth above idle at the stall peak.
 #: Provisional; the freeze records the measured value.
@@ -161,7 +164,7 @@ async def _scenario(root, port, relay_pid) -> dict:
     _register(port, root)
     a = await Machine(root, port).start()
     b = await Machine(root, port).start()
-    report: dict = {"mib": MIB, "stall_s": STALL_S, "window_bytes": FLEET_STREAM_WINDOW_BYTES}
+    report: dict = {"mib": MIB, "stall_s": STALL_S, "window_bytes": GRANTED}
     try:
         await asyncio.sleep(1.0)
         relay_idle = _rss(relay_pid)
@@ -271,11 +274,11 @@ async def _scenario(root, port, relay_pid) -> dict:
         peak_self_rss = max((s for _, _, s in rss_samples), default=self_idle)
         report.update(
             peak_custody_bytes=peak_custody,
-            custody_bound_bytes=2 * 2 * FLEET_STREAM_WINDOW_BYTES,
+            custody_bound_bytes=2 * 2 * GRANTED,
             relay_rss_peak_above_idle=peak_relay_rss - relay_idle,
             self_rss_peak_above_idle=peak_self_rss - self_idle,
         )
-        assert peak_custody <= 2 * 2 * FLEET_STREAM_WINDOW_BYTES, report
+        assert peak_custody <= 2 * 2 * GRANTED, report
         assert peak_relay_rss - relay_idle < RELAY_RSS_BOUND, report
 
         # 3. cleanup

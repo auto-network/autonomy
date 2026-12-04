@@ -110,9 +110,10 @@ KIND_FOR_CAPABILITY = {
 #: in READY. So a leg may always ask for the protocol maximum: an
 #: organization without a priority grant falls back to the default grant
 #: without an error, and the receiver retains no more than was granted.
+#: The default offer is therefore the protocol maximum.
 #: Env: AUTONOMY_FLEET_STREAM_WINDOW_BYTES / _SLOTS.
-FLEET_STREAM_WINDOW_BYTES = _env_int("AUTONOMY_FLEET_STREAM_WINDOW_BYTES", 256 * 1024)
-FLEET_STREAM_WINDOW_SLOTS = _env_int("AUTONOMY_FLEET_STREAM_WINDOW_SLOTS", 32)
+FLEET_STREAM_WINDOW_BYTES = _env_int("AUTONOMY_FLEET_STREAM_WINDOW_BYTES", 16 * 1024 * 1024)
+FLEET_STREAM_WINDOW_SLOTS = _env_int("AUTONOMY_FLEET_STREAM_WINDOW_SLOTS", 1024)
 #: The least a leg may offer: one full DATA frame and one slot. The sender
 #: chunks at STREAM_MAX_DATA and a frame must fit the grant whole, so an
 #: offer below one frame can never carry a message larger than itself — the

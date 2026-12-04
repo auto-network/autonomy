@@ -55,6 +55,8 @@ from tools.network.relaykit.connector import TunnelConnector
 from tools.network.relaykit.fleet_stream import FleetStreamClosed, FleetStreamRefused
 from tools.network.relaykit.fleet_stream_wire import (
     CAP_FLEET_DIRECTED_STREAM as CAP,
+    FLEET_STREAM_GRANT_BYTES,
+    FLEET_STREAM_MAX_MESSAGE,
     FLEET_STREAM_WINDOW_BYTES,
 )
 from tools.network.relaykit.stream_wire import RESET_TUNNEL_LOSS
@@ -64,6 +66,8 @@ PERSONA = "ab" * 32
 MIB = int(os.environ.get("AUTONOMY_FLEET_E2E_MIB", "4"))
 STALL_S = float(os.environ.get("AUTONOMY_FLEET_E2E_STALL_S", "1.0"))
 MESSAGE = 100 * 1024
+#: What bounds a pair: the relay grants min(offer, its default grant).
+GRANTED = min(FLEET_STREAM_WINDOW_BYTES, FLEET_STREAM_GRANT_BYTES)
 
 
 def _free_port() -> int:
@@ -243,7 +247,8 @@ async def _scenario(root, port, broker):
         stalled = await a.connector.fleet_streams.open(PERSONA, b.slot)
         stalled_peer = await asyncio.wait_for(b.connector.fleet_streams.accepted.get(), 5)
         # Three windows' worth, in messages under the endpoint maximum.
-        messages = [os.urandom(FLEET_STREAM_WINDOW_BYTES * 3 // 4) for _ in range(4)]
+        size = min(GRANTED, FLEET_STREAM_MAX_MESSAGE) * 3 // 4
+        messages = [os.urandom(size) for _ in range(3 * GRANTED // size + 1)]
 
         async def send_all():
             for message in messages:
@@ -255,8 +260,8 @@ async def _scenario(root, port, broker):
         assert not stalled.closed.is_set() and not stalled_peer.closed.is_set()
         snap = broker.snapshot()
         assert snap["pairs"] == 2
-        assert snap["queued_bytes"] <= FLEET_STREAM_WINDOW_BYTES
-        assert snap["outstanding_bytes"] <= 2 * FLEET_STREAM_WINDOW_BYTES  # both pairs
+        assert snap["queued_bytes"] <= GRANTED
+        assert snap["outstanding_bytes"] <= 2 * GRANTED  # both pairs
         # The healthy pair keeps its full service meanwhile.
         for _ in range(5):
             probe = os.urandom(MESSAGE)
