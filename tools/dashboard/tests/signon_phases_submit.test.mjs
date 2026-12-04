@@ -296,7 +296,10 @@ test('the vault failure remains visible after navigation through the existing se
     ]);
     await submitSignon(prepared([]), fetchImpl);
     const failures = JSON.parse(values.get('autonomy.unlock.step-failures'));
-    assert.match(failures['vault-wake'].message, /vault handoff refused/);
+    // Stored as catalog codes since 13f8a37ed; the server's words stay in reason.
+    assert.equal(failures['vault-wake'].reason, 'vault handoff refused');
+    assert.deepEqual(failures['vault-wake'].messages.map((m) => m.code),
+      ['step.vault-wake', 'reason.unrecognized', 'consequence.vault-wake']);
     await submitSignon(prepared([]), fetchWhere([]));
     assert.equal(values.has('autonomy.unlock.step-failures'), false,
       'only a successful later handoff clears the failure');
@@ -327,9 +330,10 @@ test('a typed refusal is the failed step’s reason, and the report names it', a
     const failed = report.failed.find((f) => f.step === 'serve-cert');
     assert.equal(failed.reason, 'membership-seed-missing');
     const failures = JSON.parse(store.get('autonomy.unlock.step-failures'));
-    const { message, ...entry } = failures['serve-cert@boatlore'];
+    const { messages, ...entry } = failures['serve-cert@boatlore'];
     assert.deepEqual(entry, { step: 'serve-cert', org: 'boatlore', reason: 'membership-seed-missing' });
-    assert.match(message, /\[serve-cert\/membership-seed-missing\]$/);
+    assert.deepEqual(messages.map((m) => m.code),
+      ['step.serve-cert', 'reason.membership-seed-missing', 'consequence.serve-cert']);
   } finally {
     delete globalThis.sessionStorage;
   }
@@ -413,7 +417,8 @@ test('a refused fleet completion is the reported cause, not the runtime that dep
     const report = await submitSignon(prepared(posts), async (url, options) => { seen.push(url); return refused(url, options); });
     assert.ok(!seen.includes('/api/fleet/runtime'), seen.join(' '));
     const entry = JSON.parse(store.get('autonomy.unlock.step-failures')).fleet;
-    assert.match(entry.message, /completion is for a different enrollment request/);
+    assert.equal(entry.reason, 'completion is for a different enrollment request');
+    assert.equal(entry.messages[0].code, 'step.fleet');
     assert.equal(report.fleet_arming.error, 'completion is for a different enrollment request');
 
     seen.length = 0;
@@ -460,8 +465,8 @@ test('a failed vault handoff reports each dependent organization step, naming th
     assert.equal(report.failed.filter(f => f.org === 'gamma').length, 1);
     const stored = JSON.parse(values.get('autonomy.unlock.step-failures'));
     assert.equal(stored['organization-delegate@acme'].reason, 'vault-wake-failed');
-    assert.match(stored['organization-delegate@acme'].message,
-      /^The organization’s storage key could not be activated \(acme\): your stored secrets did not come up at this sign-in, so this step could not complete or be confirmed\. /);
+    assert.deepEqual(stored['organization-delegate@acme'].messages.map((m) => m.code),
+      ['step.organization-delegate', 'reason.vault-wake-failed', 'consequence.organization-delegate']);
     assert.equal(stored['organization-recovery@gamma'].reason, 'organization-encryption-key-mismatch');
     assert.deepEqual(report.ready, []);
     assert.equal(handoff.vault.keys, null, 'key material is still released');
