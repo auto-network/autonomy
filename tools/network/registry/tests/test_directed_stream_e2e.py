@@ -289,7 +289,8 @@ async def _scenario(root, port, broker):
         # -- 6. baseline ------------------------------------------------------
         final = await _settled(broker, lambda s: s["pairs"] == 0 and s["schedulers"] == 0)
         assert final == {"pairs": 0, "schedulers": 0, "queued_bytes": 0,
-                         "queued_slots": 0, "outstanding_bytes": 0}, final
+                         "queued_slots": 0, "outstanding_bytes": 0,
+                         "priority_custody_bytes": 0}, final
     finally:
         for task in servers:
             task.cancel()

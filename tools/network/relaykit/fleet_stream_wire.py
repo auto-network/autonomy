@@ -90,10 +90,16 @@ KIND_FOR_CAPABILITY = {
 }
 
 #: The limits below are the contract's (graph://76721e75-73c, "Limits"),
-#: decided from the two-leg soak. Only the receive window is operator
-#: tuning: it is the per-pair throughput lever on a real RTT (about
-#: window/RTT), and the WAN figure that would fix it is not measured yet.
+#: decided from the two-leg soak. Only the receive window is tuning: it is
+#: the per-pair throughput lever on a real RTT (about window/RTT; 1 MiB
+#: carried 12 MiB/s over the ~85 ms Home -> relay -> SJC-4 path, 2026-12-04).
 #: Everything else is a constant of the contract, not a knob.
+#:
+#: A leg OFFERS a receive window; the relay GRANTS the sender at most its
+#: organization's grant (registry/grants.py) and forwards min(offer, grant)
+#: in READY. So a leg may always ask for the protocol maximum: an
+#: organization without a priority grant falls back to the default grant
+#: without an error, and the receiver retains no more than was granted.
 #: Env: AUTONOMY_FLEET_STREAM_WINDOW_BYTES / _SLOTS.
 FLEET_STREAM_WINDOW_BYTES = _env_int("AUTONOMY_FLEET_STREAM_WINDOW_BYTES", 256 * 1024)
 FLEET_STREAM_WINDOW_SLOTS = _env_int("AUTONOMY_FLEET_STREAM_WINDOW_SLOTS", 32)
@@ -105,10 +111,15 @@ FLEET_STREAM_WINDOW_SLOTS = _env_int("AUTONOMY_FLEET_STREAM_WINDOW_SLOTS", 32)
 #: PEER's silence). The wire refuses such an offer by name instead.
 FLEET_STREAM_MIN_WINDOW_BYTES = STREAM_MAX_DATA
 FLEET_STREAM_MIN_WINDOW_SLOTS = 1
-#: The most a leg may offer; the relay refuses larger open-oks because the
-#: offer is what bounds relay custody for that direction.
-FLEET_STREAM_MAX_WINDOW_BYTES = 1024 * 1024
-FLEET_STREAM_MAX_WINDOW_SLOTS = 256
+#: The most a leg may offer or the relay may grant: the protocol ceiling.
+#: 16 MiB is about 1.5 Gbit/s at 85 ms.
+FLEET_STREAM_MAX_WINDOW_BYTES = 16 * 1024 * 1024
+FLEET_STREAM_MAX_WINDOW_SLOTS = 1024
+#: The relay's default grant, for every organization without a priority
+#: grant: the former offer ceiling, which bounds relay custody at pairs x 2
+#: directions x 1 MiB.
+FLEET_STREAM_GRANT_BYTES = 1024 * 1024
+FLEET_STREAM_GRANT_SLOTS = 256
 #: Largest reassembled endpoint message. The record layer emits 128 KiB
 #: records; this leaves room for framing and the hellos, and with the
 #: credit-on-absorption rule bounds endpoint retention at window + one

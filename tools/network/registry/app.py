@@ -801,9 +801,14 @@ def create_app(
     metrics = RegistryMetrics()
     host_routes = HostRoutes(store, now_fn, metrics=metrics)
     metrics.bind_state(hub=hub, host_routes=host_routes, store=store)
+    # The relay's grants (registry/grants.py): which organizations have
+    # priority, read from this registry's own table.
+    from .grants import RelayGrants
+    grants = RelayGrants(store.relay_grants)
     if abuse_limiter is None:
         abuse_limiter = RelayAbuseLimiter(
-            exempt_sources=frozenset(abuse_exempt_sources)
+            exempt_sources=frozenset(abuse_exempt_sources),
+            exempt_organization=grants.shaping_exempt,
         )
     witness_key = witness_key or KeyPair.generate()
     challenge_hub = ChallengeHub()
@@ -817,7 +822,7 @@ def create_app(
     # joins two of this process's authenticated outbound tunnels. Process-
     # local by design, like the hub it consumes.
     from .directed_stream import DirectedStreamBroker
-    directed_streams = DirectedStreamBroker(hub)
+    directed_streams = DirectedStreamBroker(hub, grants=grants.for_org)
     app.state.directed_streams = directed_streams
     app.state.host_routes = host_routes
     app.state.metrics = metrics
@@ -825,6 +830,7 @@ def create_app(
     app.state.challenge_hub = challenge_hub
     app.state.hub = hub   # live tunnels, for tests and the metrics binding
     app.state.abuse_limiter = abuse_limiter
+    app.state.grants = grants
     app.state.turn_issuer = turn_issuer
 
     def now() -> int:

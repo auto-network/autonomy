@@ -243,8 +243,8 @@ class _TokenBucket:
 class AdmissionTicket:
     source: bytes
     network: bytes
-    #: A designated identity (an exempt source today; a premium org later)
-    #: whose admission/byte limits are not charged. This is the principled
+    #: A designated identity (an exempt source; an organization's exemption
+    #: applies at resolve) whose admission/byte limits are not charged. This is the principled
     #: replacement for hardcoded one-off exemptions (the fleet exempt_bytes
     #: special-case was one, now removed with fleet sync's departure from the
     #: viewer path), and the seed of per-identity premium
@@ -309,6 +309,7 @@ class RelayAbuseLimiter:
         clock: Callable[[], float] = time.monotonic,
         secret: bytes | None = None,
         exempt_sources: "frozenset[str]" = frozenset(),
+        exempt_organization: Callable[[str], bool] | None = None,
         admission_limits: Mapping[str, AdmissionLimit] = ADMISSION_LIMITS,
         active_limits: Mapping[str, int] = ACTIVE_LIMITS,
         byte_limits: Mapping[str, ByteLimit] = BYTE_LIMITS,
@@ -322,6 +323,11 @@ class RelayAbuseLimiter:
         #: admission and byte limits (the per-identity override; see
         #: AdmissionTicket.exempt). Compared before digesting.
         self._exempt_sources = frozenset(exempt_sources)
+        #: organization -> whether its links skip link/organization
+        #: admission, active counts and byte buckets (a relay grant's
+        #: shaping_exempt, registry/grants.py). Source and network admission
+        #: are charged before any identity is known and stay charged.
+        self._exempt_organization = exempt_organization
         self._secret = secret or secrets.token_bytes(32)
         if len(self._secret) != 32:
             raise ValueError("limiter secret must be 32 bytes")
@@ -416,7 +422,10 @@ class RelayAbuseLimiter:
         self, ticket: AdmissionTicket, bearer_token: str, organization: str
     ) -> ResolvedTicket | None:
         """Charge link then organization after the link resolves live."""
-        if ticket.exempt:
+        if ticket.exempt or (
+            self._exempt_organization is not None
+            and self._exempt_organization(organization)
+        ):
             self._allow("exempt")
             return ResolvedTicket(
                 ticket.source, ticket.network,

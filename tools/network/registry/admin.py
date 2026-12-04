@@ -1,4 +1,15 @@
-"""Registry administrator CLI: domain show/reserve and existing deployment."""
+"""Registry administrator CLI: domain show/reserve, relay grants, deployment.
+
+Relay grants (registry/grants.py) give an organization (or a personal fleet,
+which is an organization to the relay) priority: a larger directed-stream
+window and, optionally, no shaping of its public links::
+
+    admin --target root@registry.auto.network grant set <org_uuid> --window-mib 16
+    admin --target root@registry.auto.network grant list
+    admin --target root@registry.auto.network grant remove <org_uuid>
+
+The relay re-reads the table every grants.REFRESH_S; no restart.
+"""
 from __future__ import annotations
 
 import argparse
@@ -29,6 +40,18 @@ def main(argv=None) -> int:
     reserve = domain.add_parser("reserve")
     reserve.add_argument("domain")
     reserve.add_argument("--org", required=True)
+    grant = sub.add_parser("grant", help="relay priority grants").add_subparsers(
+        dest="operation", required=True)
+    grant.add_parser("list")
+    grant_set = grant.add_parser("set")
+    grant_set.add_argument("org_uuid")
+    grant_set.add_argument("--window-mib", type=float, required=True,
+                           help="directed-stream window the relay grants this organization")
+    grant_set.add_argument("--shaping-exempt", action="store_true",
+                           help="also skip link/organization shaping of its public links")
+    grant_set.add_argument("--note", default="", help="why, for the record")
+    grant.add_parser("remove").add_argument("org_uuid")
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
     try:
         if args.target and not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.@:-]*", args.target):
@@ -40,9 +63,7 @@ def main(argv=None) -> int:
             return subprocess.run(["bash", str(script), args.target], check=False).returncode
         if args.target:
             remote = [f"{APP_DIR}/venv/bin/python", "-m", "tools.network.registry.admin",
-                      "--db", args.db, "domain", args.operation, args.domain]
-            if args.operation == "reserve":
-                remote.extend(["--org", args.org])
+                      "--db", args.db, *_operation_argv(raw_argv)]
             command = f"cd {shlex.quote(APP_DIR)} && exec {shlex.join(remote)}"
             return subprocess.run(["ssh", "-o", "BatchMode=yes", "--", args.target, command],
                                   check=False).returncode
@@ -60,11 +81,11 @@ def main(argv=None) -> int:
                        "-p", "StateDirectory=autonomy-registry",
                        f"--working-directory={APP_DIR}", sys.executable,
                        "-m", "tools.network.registry.admin", "--db", str(path),
-                       "domain", args.operation, args.domain]
-            if args.operation == "reserve":
-                command.extend(["--org", args.org])
+                       *_operation_argv(raw_argv)]
             return subprocess.run(command, check=False).returncode
-        if args.operation == "show":
+        if args.command == "grant":
+            result = _grant(path, args)
+        elif args.operation == "show":
             # A read-only check must not initialize schemas or migrate a DB.
             with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as conn:
                 conn.row_factory = sqlite3.Row
@@ -91,6 +112,45 @@ def main(argv=None) -> int:
     except (OSError, sqlite3.Error) as exc:
         print(f"registry operation failed: {exc}", file=sys.stderr)
         return 1
+
+
+def _operation_argv(argv: list) -> list:
+    """*argv* without the global --target/--db options: the operation and
+    its arguments, re-run on the registry host."""
+    out, skip = [], False
+    for item in argv:
+        if skip:
+            skip = False
+            continue
+        if item in ("--target", "--db"):
+            skip = True
+            continue
+        if item.startswith(("--target=", "--db=")):
+            continue
+        out.append(item)
+    return out
+
+
+def _grant(path: Path, args) -> dict:
+    from .grants import check_grant, slots_for
+    from .store import RegistryStore
+    if args.operation != "list" and not re.fullmatch(r"[0-9a-f-]{8,64}", args.org_uuid):
+        raise ValueError("org_uuid must be the organization's uuid")
+    store = RegistryStore(str(path))
+    try:
+        if args.operation == "set":
+            window = int(args.window_mib * 1024 * 1024)
+            check_grant(window)
+            store.set_relay_grant(args.org_uuid, window_bytes=window,
+                                  window_slots=slots_for(window),
+                                  shaping_exempt=args.shaping_exempt, note=args.note,
+                                  now=int(time.time()))
+        elif args.operation == "remove":
+            if not store.remove_relay_grant(args.org_uuid):
+                raise ValueError(f"no grant for {args.org_uuid}")
+        return {"grants": store.relay_grants()}
+    finally:
+        store.close()
 
 
 if __name__ == "__main__":

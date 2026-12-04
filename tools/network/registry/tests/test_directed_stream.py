@@ -246,7 +246,8 @@ async def test_open_timeout_resets_both_and_releases(hub, broker):
     assert b.ws.ctrls(pair.destination.channel_id) == [{"op": "reset", "code": RESET_TIMEOUT}]
     assert not a.raw_streams and not b.raw_streams
     assert broker.snapshot() == {"pairs": 0, "schedulers": 0, "queued_bytes": 0,
-                                 "queued_slots": 0, "outstanding_bytes": 0}
+                                 "queued_slots": 0, "outstanding_bytes": 0,
+                                 "priority_custody_bytes": 0}
 
 
 @pytest.mark.asyncio
@@ -411,7 +412,8 @@ async def test_tunnel_loss_tells_the_survivor_with_code_6_and_releases_once(hub,
     assert pair.done and pair.closed_reason == ds.CLOSED_TUNNEL_LOSS
     assert a.ws.ctrls(pair.source.channel_id)[-1] == {"op": "reset", "code": RESET_TUNNEL_LOSS}
     assert broker.snapshot() == {"pairs": 0, "schedulers": 0, "queued_bytes": 0,
-                                 "queued_slots": 0, "outstanding_bytes": 0}
+                                 "queued_slots": 0, "outstanding_bytes": 0,
+                                 "priority_custody_bytes": 0}
     # A second teardown (the tunnel's own finally) is a no-op, not a second release.
     await pair.destination.teardown()
     assert broker.snapshot()["pairs"] == 0
@@ -568,3 +570,59 @@ async def test_member_message_caps_are_counted_apart_from_sync_and_control(hub):
     assert broker.snapshot()["pairs"] == 3
     assert sorted(p.capability for p in broker._pairs.values()) == sorted(
         [CAP, CAP_SESSION_CONTROL, CAP_MEMBER_MESSAGE])
+
+
+# -- grants: the relay decides the window -------------------------------------
+
+MIB = 1024 * 1024
+
+
+def _granting(hub, grants, **kw):
+    return ds.DirectedStreamBroker(
+        hub, open_deadline=0.3,
+        grants=lambda org: grants.get(org, ds.DEFAULT_GRANT), **kw)
+
+
+@pytest.mark.asyncio
+async def test_an_offer_above_the_default_grant_is_clamped_not_refused(hub, broker):
+    """No grant: a leg asking for the protocol maximum gets the default
+    grant in its peer's READY, and the pair runs."""
+    a, b = tunnel(hub, MACHINE_A), tunnel(hub, MACHINE_B)
+    pair = await opened(broker, a, b, bytes_=16 * MIB, slots=1024)
+    (ready_a,) = a.ws.ctrls(pair.source.channel_id)
+    assert ready_a["window"] == {"bytes": MIB, "slots": 256}
+    assert pair.state.may_send(a) and pair.priority_custody == 0
+
+
+@pytest.mark.asyncio
+async def test_a_priority_organization_gets_its_grant_and_no_more_than_it_asked(hub):
+    grant = ds.Grant(8 * MIB, 512)
+    broker = _granting(hub, {ORG: grant})
+    a, b = tunnel(hub, MACHINE_A), tunnel(hub, MACHINE_B)
+    pair = await opened(broker, a, b, bytes_=16 * MIB, slots=1024)
+    (ready_a,) = a.ws.ctrls(pair.source.channel_id)
+    assert ready_a["window"] == {"bytes": 8 * MIB, "slots": 512}
+    assert pair.priority_custody == 2 * 7 * MIB
+    assert broker.snapshot()["priority_custody_bytes"] == 14 * MIB
+    # A smaller offer is never raised to the grant.
+    small = await opened(broker, a, b, op="1f" * 16, bytes_=2 * MIB, slots=64)
+    (ready_small,) = a.ws.ctrls(small.source.channel_id)
+    assert ready_small["window"] == {"bytes": 2 * MIB, "slots": 64}
+
+
+@pytest.mark.asyncio
+async def test_past_the_priority_budget_a_pair_gets_the_default_and_the_budget_frees(hub):
+    broker = _granting(hub, {ORG: ds.Grant(8 * MIB, 512)},
+                       priority_custody_bytes=20 * MIB)
+    a, b = tunnel(hub, MACHINE_A), tunnel(hub, MACHINE_B)
+    first = await opened(broker, a, b, bytes_=16 * MIB, slots=1024)
+    second = await opened(broker, a, b, op="1f" * 16, bytes_=16 * MIB, slots=1024)
+    (ready_second,) = a.ws.ctrls(second.source.channel_id)
+    assert ready_second["window"] == {"bytes": MIB, "slots": 256}
+    assert second.priority_custody == 0
+    first.source.on_ctrl_raw(build_ctrl_reset(RESET_ORDERLY))
+    await settle()
+    assert broker.snapshot()["priority_custody_bytes"] == 0
+    third = await opened(broker, a, b, op="2f" * 16, bytes_=16 * MIB, slots=1024)
+    (ready_third,) = a.ws.ctrls(third.source.channel_id)
+    assert ready_third["window"]["bytes"] == 8 * MIB

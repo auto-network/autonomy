@@ -577,3 +577,24 @@ def test_bucket_purge_is_incremental_and_skips_revived_buckets():
     lease_a2.release()
     clock.advance(10.0)
     assert limiter.snapshot()["byte_bucket_keys"]["source"] == 0
+
+
+def test_an_exempt_organization_skips_link_and_organization_shaping():
+    """A relay grant's shaping_exempt: once the link resolves to that
+    organization, nothing after source/network admission is charged; other
+    organizations stay limited."""
+    lim = RelayAbuseLimiter(
+        clock=_Clock(), secret=b"s" * 32,
+        exempt_organization=lambda org: org == "org-priority",
+        admission_limits={**ADMISSION_LIMITS, "organization": AdmissionLimit(1, 1)},
+        byte_limits={**BYTE_LIMITS, "channel": ByteLimit(1.0, 1.0)},
+    )
+    for _ in range(5):
+        ticket = lim.begin("198.51.100.9")
+        resolved = lim.resolve(ticket, "token", "org-priority")
+        assert resolved is not None and resolved.exempt is True
+        lease = lim.acquire(resolved)
+        assert lease.charge_bytes(10 * 1024 * 1024) is True
+        lease.release()
+    assert lim.resolve(lim.begin("198.51.100.9"), "token", "org-other") is not None
+    assert lim.resolve(lim.begin("198.51.100.9"), "token", "org-other") is None

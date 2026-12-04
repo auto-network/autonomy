@@ -28,8 +28,15 @@ direction::
 
     sender_outstanding == relay_queued + receiver_outstanding <= receiver_window
 
-and the relay's retained payload for a pair is bounded by the two offered
+and the relay's retained payload for a pair is bounded by the two GRANTED
 windows, before counting the parser's single materialized frame.
+
+The relay grants, it does not forward: each leg's offer is clamped to the
+organization's grant (registry/grants.py) before READY carries it, so an
+endpoint may always offer the protocol maximum and an organization without
+priority falls back to the default grant silently. Priority custody, the
+granted bytes above the default, is bounded per process by
+PRIORITY_CUSTODY_BYTES; a pair that would exceed it gets the default grant.
 
 A stalled consumer is therefore backpressure, never a discard: the sender
 reaches zero credit and waits. There is no idle reset on a directed pair
@@ -44,7 +51,7 @@ import contextlib
 import logging
 import secrets
 from collections import deque
-from typing import Dict, Optional, TYPE_CHECKING
+from typing import Callable, Dict, Optional, TYPE_CHECKING
 
 from tools.network.relaykit.frames import (
     FRAME_DATA,
@@ -54,6 +61,7 @@ from tools.network.relaykit.frames import (
 )
 from tools.network.relaykit.fleet_stream_wire import (
     CAP_FLEET_DIRECTED_STREAM,
+    FLEET_STREAM_GRANT_BYTES,
     KIND_FOR_CAPABILITY,
     PAIR_CAPS_FOR_CAPABILITY,
     FLEET_OPEN_DEADLINE_S,
@@ -77,10 +85,12 @@ from tools.network.relaykit.stream_wire import (
     RESET_TUNNEL_LOSS,
     STREAM_MAX_DATA,
     StreamProtocolError,
+    _env_int,
     build_ctrl_eof,
     build_ctrl_reset,
 )
 
+from .grants import DEFAULT_GRANT, Grant
 from .directed_pair import (
     DirectedPair,
     PAIR_OK,
@@ -91,6 +101,12 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .relay import Tunnel, TunnelHub
 
 logger = logging.getLogger("registry.directed")
+
+#: Granted bytes above the default grant that this process may hold across
+#: all pairs at once (both directions). Default custody is already bounded
+#: by the pair caps x the default grant; this bounds what priority adds.
+#: Env: AUTONOMY_RELAY_PRIORITY_CUSTODY_BYTES.
+PRIORITY_CUSTODY_BYTES = _env_int("AUTONOMY_RELAY_PRIORITY_CUSTODY_BYTES", 256 * 1024 * 1024)
 
 #: Admission refusals this broker adds to the resolver's.
 PAIR_CAP_TUNNEL = "pair-cap-tunnel"
@@ -131,8 +147,9 @@ class _Leg:
         self.role = role
         self.channel_id = new_channel_id()
         self.nonce = secrets.token_hex(16)
-        #: What THIS leg offered to receive (its open-ok); bounds the relay's
-        #: custody for frames travelling toward it.
+        #: What THIS leg offered to receive (its open-ok), clamped to the
+        #: organization's grant before READY; bounds the relay's custody for
+        #: frames travelling toward it.
         self.offered_bytes = 0
         self.offered_slots = 0
         self.accepted = False
@@ -259,6 +276,8 @@ class _Pair:
         self.task: Optional[asyncio.Task] = None
         self.done = False
         self.closed_reason: Optional[str] = None
+        #: Granted bytes above the default, charged to the process budget.
+        self.priority_custody = 0
 
     def other(self, leg: _Leg) -> _Leg:
         return self.destination if leg is self.source else self.source
@@ -334,8 +353,14 @@ class DirectedStreamBroker:
     def __init__(self, hub: "TunnelHub", *,
                  pairs_per_tunnel: int = FLEET_PAIRS_PER_TUNNEL,
                  pairs_per_process: int = FLEET_PAIRS_PER_PROCESS,
-                 open_deadline: float = FLEET_OPEN_DEADLINE_S):
+                 open_deadline: float = FLEET_OPEN_DEADLINE_S,
+                 grants: Optional[Callable[[str], Grant]] = None,
+                 priority_custody_bytes: int = PRIORITY_CUSTODY_BYTES):
         self.hub = hub
+        #: org -> Grant; the relay's answer to "how much may this pair have".
+        self.grants = grants or (lambda org: DEFAULT_GRANT)
+        self.priority_custody_bytes = int(priority_custody_bytes)
+        self._priority_custody = 0
         self.pairs_per_tunnel = int(pairs_per_tunnel)
         self.pairs_per_process = int(pairs_per_process)
         self.open_deadline = float(open_deadline)
@@ -381,6 +406,7 @@ class DirectedStreamBroker:
             "outstanding_bytes": sum(
                 leg.receipts.outstanding_bytes for pair in pairs for leg in pair.legs
             ),
+            "priority_custody_bytes": sum(pair.priority_custody for pair in pairs),
         }
 
     def pair(self, pair_id: str) -> Optional[_Pair]:
@@ -481,7 +507,8 @@ class DirectedStreamBroker:
             if reason != PAIR_OK:
                 self._close(pair, reason, RESET_ROUTE_RELEASED, by=None)
                 return
-            # Each leg's send window is the PEER's offer.
+            self._grant(pair)
+            # Each leg's send window is the PEER's granted offer.
             pair.source.send_window = FleetWindow(
                 pair.destination.offered_bytes, pair.destination.offered_slots)
             pair.destination.send_window = FleetWindow(
@@ -516,6 +543,33 @@ class DirectedStreamBroker:
             logger.exception("directed pair setup failed pair=%s", pair.pair_id[:8])
             self._close(pair, CLOSED_PROTOCOL, RESET_PROTOCOL, by=None)
 
+    def _grant(self, pair: _Pair) -> None:
+        """Clamp both legs' offers to the organization's grant, charging
+        what exceeds the default to the process's priority budget; past the
+        budget the pair gets the default grant."""
+        org = pair.source.tunnel.org
+
+        def clamp(grant: Grant) -> int:
+            for leg in pair.legs:
+                leg.offered_bytes = min(leg.offered_bytes, grant.window_bytes)
+                leg.offered_slots = min(leg.offered_slots, grant.window_slots)
+            return sum(max(0, leg.offered_bytes - FLEET_STREAM_GRANT_BYTES)
+                       for leg in pair.legs)
+
+        try:
+            grant = self.grants(org)
+        except Exception:
+            logger.exception("directed grant lookup failed pair=%s", pair.pair_id[:8])
+            grant = DEFAULT_GRANT
+        extra = clamp(grant)
+        if extra and self._priority_custody + extra > self.priority_custody_bytes:
+            logger.warning(
+                "directed priority budget full pair=%s org=%s held=%d: default grant",
+                pair.pair_id[:8], org[:12], self._priority_custody)
+            extra = clamp(DEFAULT_GRANT)
+        pair.priority_custody = extra
+        self._priority_custody += extra
+
     # -- teardown -----------------------------------------------------------
 
     def _close(self, pair: _Pair, reason: str, code: int, *,
@@ -530,6 +584,8 @@ class DirectedStreamBroker:
             return
         pair.done = True
         pair.closed_reason = reason
+        self._priority_custody -= pair.priority_custody
+        pair.priority_custody = 0
         pair.accepted_event.set()
         self._pairs.pop(pair.pair_id, None)
         if pair.task is not None and pair.task is not asyncio.current_task():

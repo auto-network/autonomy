@@ -421,6 +421,19 @@ CREATE TABLE IF NOT EXISTS membership_checkpoints (
 );
 CREATE INDEX IF NOT EXISTS idx_membership_ckpt_org
     ON membership_checkpoints (org_uuid, id);
+
+-- Relay grants (registry/grants.py): an organization's priority. The relay
+-- is the only authority on it; a member asks for the protocol's largest
+-- receive window and this row decides how much the relay grants. No row is
+-- the default grant. Written by the registry administrator CLI only.
+CREATE TABLE IF NOT EXISTS relay_grants (
+    org_uuid       TEXT PRIMARY KEY,
+    window_bytes   INTEGER NOT NULL,
+    window_slots   INTEGER NOT NULL,
+    shaping_exempt INTEGER NOT NULL DEFAULT 0,
+    note           TEXT NOT NULL DEFAULT '',
+    granted_at     INTEGER NOT NULL
+);
 """
 
 
@@ -704,6 +717,35 @@ class RegistryStore:
     @_locked
     def close(self) -> None:
         self._conn.close()
+
+    # -- relay grants -------------------------------------------------------
+
+    @_locked
+    def relay_grants(self) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT * FROM relay_grants ORDER BY org_uuid").fetchall()
+        return [dict(row, shaping_exempt=bool(row["shaping_exempt"])) for row in rows]
+
+    @_locked
+    def set_relay_grant(self, org_uuid: str, *, window_bytes: int, window_slots: int,
+                        shaping_exempt: bool, note: str, now: int) -> None:
+        self._conn.execute(
+            "INSERT INTO relay_grants (org_uuid, window_bytes, window_slots,"
+            " shaping_exempt, note, granted_at) VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(org_uuid) DO UPDATE SET window_bytes = excluded.window_bytes,"
+            " window_slots = excluded.window_slots,"
+            " shaping_exempt = excluded.shaping_exempt, note = excluded.note,"
+            " granted_at = excluded.granted_at",
+            (org_uuid, int(window_bytes), int(window_slots), int(bool(shaping_exempt)),
+             note, int(now)),
+        )
+        self._conn.commit()
+
+    @_locked
+    def remove_relay_grant(self, org_uuid: str) -> bool:
+        cur = self._conn.execute("DELETE FROM relay_grants WHERE org_uuid = ?", (org_uuid,))
+        self._conn.commit()
+        return cur.rowcount > 0
 
     # -- orgs ---------------------------------------------------------------
 
