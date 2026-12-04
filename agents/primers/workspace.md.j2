@@ -188,6 +188,14 @@ This session runs in a VM, which does not have these container features yet. Eac
 - {{ row.what }}{{ ' (milestone ' ~ row.milestone ~ ')' if row.milestone else '' }}
 {% endfor %}
 {% endif %}
+{% for section in getting_started %}
+
+## Getting started with {{ section.org }}
+
+The organization `{{ section.org }}` wrote this for its new members. Walk the person through it after Autonomy's own getting-started steps.
+
+{{ section.markdown.rstrip() }}
+{% endfor %}
 {% if org_primer %}
 
 ## Org Conventions ({{ org }})

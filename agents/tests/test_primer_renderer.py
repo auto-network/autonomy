@@ -1713,3 +1713,49 @@ def test_agent_page_blocks_skip_a_disabled_plugin(tmp_path, monkeypatch):
 
     assert primer_renderer._agent_page_blocks(_cfg()) == []
     assert "Dashboard Apps" not in render_workspace_primer(_cfg())
+
+
+def _orgs(monkeypatch, *slugs):
+    from types import SimpleNamespace
+
+    from tools.graph import org_ops
+    monkeypatch.setattr(org_ops, "list_orgs", lambda **kw: [
+        SimpleNamespace(slug=s, type="shared") for s in slugs])
+
+
+def test_getting_started_composes_every_joined_orgs_getting_started_block(_turn_correction_org_env, monkeypatch):
+    """Operator, 2026-12-03: getting started in Autonomy AND in each
+    organization joined. Each organization's `<slug>:getting-started` block,
+    from its own database, gets its own section; a block it did not write adds
+    nothing, and the block is not repeated under Org Conventions."""
+    _write_overlay(
+        _ORG_PRIMER_SET_ID, _ORG_PRIMER_REV, "sample-org:getting-started",
+        {"markdown": "Run `graph workspace doctor widgets-ng` first."},
+    )
+    _write_overlay(
+        _ORG_PRIMER_SET_ID, _ORG_PRIMER_REV, "sample-org",
+        {"markdown": "Commits are signed."},
+    )
+    _write_overlay(
+        _ORG_PRIMER_SET_ID, _ORG_PRIMER_REV, "other-org:getting-started",
+        {"markdown": "Ask for a Jira token."},
+        org="other-org",
+    )
+    _orgs(monkeypatch, "sample-org", "other-org", "quiet-org")
+    _branch(monkeypatch, "joined", "sample-org")
+    out = render_workspace_primer(_cfg(id="getting-started", graph_project="personal"))
+    assert "## Getting started with sample-org" in out
+    assert "## Getting started with other-org" in out
+    assert "## Getting started with quiet-org" not in out
+    assert out.count("graph workspace doctor widgets-ng") == 1
+    assert "Commits are signed." in out  # the org's conventions still render
+
+
+def test_other_workspaces_never_get_getting_started_sections(_turn_correction_org_env, monkeypatch):
+    _write_overlay(
+        _ORG_PRIMER_SET_ID, _ORG_PRIMER_REV, "sample-org:getting-started",
+        {"markdown": "Only for Getting Started."},
+    )
+    _orgs(monkeypatch, "sample-org")
+    out = render_workspace_primer(_cfg(id="sample", graph_project="sample-org"))
+    assert "## Getting started with" not in out

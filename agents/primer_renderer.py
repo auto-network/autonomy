@@ -446,6 +446,7 @@ def _overlay_markdown(
     key: str,
     *,
     org: str | None = None,
+    exclude_prefix: str | None = None,
 ) -> str:
     """Resolve one primer overlay layer from its Setting rows.
 
@@ -487,6 +488,9 @@ def _overlay_markdown(
     blocks: list[tuple[int, str, str]] = []
     for member in members.members:
         if member.key != key and not member.key.startswith(prefix):
+            continue
+        if exclude_prefix and (member.key == exclude_prefix
+                               or member.key.startswith(exclude_prefix + ":")):
             continue
         payload = member.payload if isinstance(member.payload, dict) else None
         body = resolve_primer_markdown(payload).rstrip()
@@ -542,6 +546,35 @@ def onboarding_branch() -> dict:
             source = member.payload.get("source")
     branch = {"found": "founded", "join": "joined"}.get(source, "held")
     return {"branch": branch, "org": slug}
+
+
+#: The named block an organization writes in its own autonomy.org.primer#1
+#: rows for a new member's Getting Started session: ``<slug>:getting-started``
+#: (and ``<slug>:getting-started:<part>``). Operator, 2026-12-03: Getting
+#: Started runs in the personal org and can see every organization the person
+#: belongs to, so it gets Autonomy's guidance and each organization's own.
+GETTING_STARTED_BLOCK = "getting-started"
+
+
+def getting_started_sections(config: WorkspaceV1) -> list[dict]:
+    """``[{org, markdown}]``: every organization this node holds that wrote a
+    ``getting-started`` block, read from that organization's own database (a
+    member receives those rows through member-gated org sync), sorted by slug."""
+    from tools.graph import org_ops
+
+    try:
+        shared = sorted(ref.slug for ref in org_ops.list_orgs() if ref.type == "shared")
+    except Exception:
+        return []
+    sections = []
+    for slug in shared:
+        markdown = _overlay_markdown(
+            config, ORG_PRIMER_SET_ID, ORG_PRIMER_REVISION,
+            f"{slug}:{GETTING_STARTED_BLOCK}", org=slug,
+        )
+        if markdown.strip():
+            sections.append({"org": slug, "markdown": markdown})
+    return sections
 
 
 #: The host terminal's synthetic workspace id: the key its
@@ -642,12 +675,14 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
     )
     org = config.graph_project
     onboarding = None
+    getting_started: list[dict] = []
     if config.id == GETTING_STARTED_WORKSPACE_ID:
         # The Getting Started primer states the branch the operator took,
         # and the organization they founded or joined contributes its
         # guidance through its own existing autonomy.org.primer#1 rows,
         # read from that organization's database (v11 §10.6, FR8).
         onboarding = onboarding_branch()
+        getting_started = getting_started_sections(config)
         if onboarding["org"] and not org_primer:
             org_primer = _overlay_markdown(
                 config,
@@ -655,6 +690,8 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
                 ORG_PRIMER_REVISION,
                 onboarding["org"],
                 org=onboarding["org"],
+                # Its getting-started block renders in its own section.
+                exclude_prefix=f"{onboarding['org']}:{GETTING_STARTED_BLOCK}",
             )
             if org_primer:
                 org = onboarding["org"]
@@ -707,6 +744,7 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
         machine_primer=machine_primer,
         org=org,
         onboarding=onboarding,
+        getting_started=getting_started,
         capability_blocks=capability_blocks,
         microvm=microvm,
         vm_unavailable=vm_unavailable,
