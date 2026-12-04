@@ -488,7 +488,7 @@
               <p class="assistant-state"><span class="spin"></span>Finishing sign-in&hellip;</p>
             </template>
             <template x-if="signin.state === 'connected'">
-              <p class="assistant-lede" x-text="signin.account ? 'Signed in as ' + signin.account + '.' : 'Signed in.'"></p>
+              <p class="assistant-lede" x-show="signin.account" x-text="'Signed in as ' + signin.account + '.'"></p>
             </template>
             <template x-if="signin.state === 'expired'">
               <p class="assistant-lede">It took too long to finish. Start again when you&rsquo;re ready.</p>
