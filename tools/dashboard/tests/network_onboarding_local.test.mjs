@@ -23,7 +23,7 @@ function reply(status, body) {
   return { ok: status < 400, status, json: async () => body };
 }
 
-function boot({ failed = [], submitThrows = null, passkeys = true, recovery = null, armorHasRecovery = true } = {}) {
+function boot({ failed = [], submitThrows = null, passkeys = true, recovery = null, armorHasRecovery = true, rootFactor = null } = {}) {
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', url: 'http://localhost/welcome' });
   const w = dom.window;
   const calls = { posts: [], prepareOptions: [] };
@@ -35,7 +35,11 @@ function boot({ failed = [], submitThrows = null, passkeys = true, recovery = nu
     armorSeed: async () => 'ARMOR',
     importSigningKey: async () => ({}),
   } };
-  w.AutonomyNetworkSession = { _internals: { bytesToHex: b => Buffer.from(b).toString('hex') } };
+  calls.enrolled = [];
+  w.AutonomyNetworkSession = { _internals: {
+    bytesToHex: b => Buffer.from(b).toString('hex'),
+    enrollPasskey: async (opts) => { calls.enrolled.push(opts.label); return { ok: true, credential_id: 'cred-1', factor_recipient_public_key: 'fe' }; },
+  } };
   w.fetch = async (url, options = {}) => {
     if (url === '/api/identity/status') return reply(200, { personal_identity: null });
     if (url === '/api/orgs') return reply(200, { orgs: [{ org: { slug: 'grokbot' },
@@ -61,6 +65,7 @@ function boot({ failed = [], submitThrows = null, passkeys = true, recovery = nu
     },
     './onboarding-secrets.js': { loadOrgSecrets: async () => [] },
     './ceremony/recovery-enrol.js': recovery || undefined,
+    './ceremony/passkey-root-factor.js': rootFactor || undefined,
     './ceremony/signon-phases.js': {
       fetchPreparation: async () => ({ sealed: '00' }),
       prepareSignon: async (seed, enc, session, opts) => { calls.prepareOptions.push(opts); return {}; },
@@ -184,4 +189,43 @@ test('the name step carries the Welcome page count, asks no recovery code and ha
   // A caller asking for the retired organization step gets Secure your account.
   await w.AutonomyOnboarding.open({ step: 3 });
   assert.equal(doc.querySelector('#network-onboarding').getAttribute('data-step'), '2');
+});
+
+// The passkey also opens the identity (operator, 2026-12-04: password OR
+// passkey, either alone): granted right after it is created, with the
+// password typed on Secure your account.
+async function secureWithPasskey(w) {
+  await w.AutonomyOnboarding.open({ step: 2 });
+  const q = s => w.document.querySelector(s);
+  q('#onboarding-addkey-password').value = 'correct-horse-battery';
+  q('#onboarding-primary').click();
+  for (let i = 0; i < 30 && q('#network-onboarding') && q('#network-onboarding').getAttribute('data-step') === '2'; i++) await settle();
+}
+
+test('a new passkey is granted as a root factor with the same password', async () => {
+  const grants = [];
+  const { w, calls } = boot({ rootFactor: { grantPasskeyRootFactor: async (opts) => { grants.push([opts.password, opts.enrolled.credential_id]); } } });
+  await secureWithPasskey(w);
+  assert.deepEqual(calls.enrolled, ['This device']);
+  assert.deepEqual(grants, [['correct-horse-battery', 'cred-1']]);
+  assert.equal(w.document.querySelector('#network-onboarding'), null);
+});
+
+test('a passkey that cannot hold the identity stays for sign-in and says so', async () => {
+  const { w } = boot({ rootFactor: { grantPasskeyRootFactor: async () => { throw new Error('this passkey can sign in but cannot hold your identity (no PRF)'); } } });
+  await secureWithPasskey(w);
+  const doc = w.document;
+  assert.equal(doc.querySelector('#network-onboarding').getAttribute('data-step'), 'passkey-note');
+  assert.match(doc.querySelector('[data-testid="onboarding-passkey-note"]').textContent, /signs you in to this dashboard/);
+  assert.match(doc.querySelector('[data-testid="onboarding-passkey-note"] details').textContent, /no PRF/);
+  doc.querySelector('#onboarding-primary').click();
+  await settle();
+  assert.equal(doc.querySelector('#network-onboarding'), null);
+});
+
+test('a dashboard without the root-factor module keeps the passkey for sign-in and finishes', async () => {
+  const { w, calls } = boot();
+  await secureWithPasskey(w);
+  assert.deepEqual(calls.enrolled, ['This device']);
+  assert.equal(w.document.querySelector('#network-onboarding'), null);
 });

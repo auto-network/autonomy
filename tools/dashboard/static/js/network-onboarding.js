@@ -242,7 +242,7 @@
       var stored = await _fetchJson('/api/identity/personal');
       var opened;
       try {
-        var policyMod = await import('/static/js/ceremony/root-factor-policy.js');
+        var policyMod = await _deps.load('./ceremony/root-factor-policy.js');
         opened = await policyMod.openArmorWithPassword(stored.armored_private_key, pw);
       } catch (e) {
         throw new Error('that password does not open your identity — check it and try again');
@@ -259,7 +259,7 @@
       }
     }
     try {
-      await S.enrollPasskey({ root: root, label: 'This device' });
+      return await S.enrollPasskey({ root: root, label: 'This device' });
     } catch (e) {
       if (e && e.name === 'InvalidStateError') {
         throw new Error('this device is already enrolled');
@@ -422,7 +422,26 @@
       if (O) O.needsRecovery = false;
     }
     if (withPasskey) {
-      await _enrollPasskey();
+      var enrolled = await _enrollPasskey();
+      // The passkey also opens the identity on its own (operator: password
+      // OR passkey, either alone), granted with the password typed here.
+      var pwEl = overlay.querySelector('#onboarding-addkey-password');
+      var pw = pwEl && pwEl.value;
+      if (enrolled && pw) {
+        var rootFactor;
+        try { rootFactor = await _deps.load('./ceremony/passkey-root-factor.js'); }
+        catch (e) { rootFactor = null; }   // a dashboard without it: sign-in passkey only
+        if (rootFactor && rootFactor.grantPasskeyRootFactor) {
+          try {
+            await rootFactor.grantPasskeyRootFactor({ password: pw, enrolled: enrolled });
+          } catch (e) {
+            // This device's passkey can sign in but cannot hold the identity
+            // (no PRF). It stays a sign-in passkey; say so before moving on.
+            if (O) { O.passkeyNote = (e && e.message) || ''; }
+            return 'note';
+          }
+        }
+      }
     } else {
       // The Welcome page remembers this for this address and moves on.
       window.dispatchEvent(new Event('autonomy:passkey-skipped'));
@@ -431,7 +450,9 @@
 
   function _secure(overlay, withPasskey) {
     _busySet(true);
-    _secureRun(overlay, withPasskey).then(_finish).catch(_fail);
+    _secureRun(overlay, withPasskey).then(function (outcome) {
+      if (outcome === 'note') _goto('passkey-note'); else _finish();
+    }).catch(_fail);
   }
 
   function _notNow() {
@@ -480,7 +501,7 @@
   // Secure your account is step 3 (auto-ft7nt).
   function _kickerHtml(step) {
     if (!window.__AUTONOMY_WELCOME_SHELL__ && step !== 1) return '';
-    var n = step === 2 ? 3 : 1;
+    var n = (step === 2 || step === 'passkey-note') ? 3 : 1;
     var bars = '';
     for (var i = 1; i <= 5; i++) bars += '<i class="' + (i < n ? 'done' : i === n ? 'on' : '') + '"></i>';
     return '<div class="ob-bars" aria-hidden="true">' + bars + '</div>' +
@@ -495,6 +516,9 @@
     }
     if (step === 'ready') {
       return _kickerHtml(1) + '<h1 class="ob-title">You’re set</h1>';
+    }
+    if (step === 'passkey-note') {
+      return _kickerHtml(2) + '<h1 class="ob-title">Passkey added</h1>';
     }
     return _kickerHtml(2) + '<h1 class="ob-title">Secure your account</h1>';
   }
@@ -526,6 +550,16 @@
       failures.map(function (f) {
         return '<li>' + _esc((f.step || 'setup') + (f.org ? ' (' + f.org + ')' : '') + ': ' + (f.error || 'unknown')) + '</li>';
       }).join('') + '</ul></details></div>';
+  }
+
+  // A passkey that signs in but cannot hold the identity (no PRF on this
+  // device): it is kept for signing in, and the password still opens it.
+  function _passkeyNoteHtml() {
+    return '<div data-testid="onboarding-passkey-note"><p class="ob-p">This passkey signs you in to this ' +
+      'dashboard. This device can’t use it to unlock your identity, so you’ll use your password or ' +
+      'recovery code for that.</p>' +
+      ((O && O.passkeyNote) ? '<details class="ob-tech"><summary>Technical detail</summary><div>' +
+        _esc(O.passkeyNote) + '</div></details>' : '') + '</div>';
   }
 
   // Secure your account: the password once, the recovery code when there
@@ -573,7 +607,7 @@
     // Elsewhere (an older account with no passkey) it is Not now, which
     // snoozes the reminder for a day.
     var secondary;
-    if (step === 'ready') {
+    if (step === 'ready' || step === 'passkey-note') {
       secondary = '';
     } else if (window.__AUTONOMY_WELCOME_SHELL__) {
       secondary = '<button id="onboarding-close" data-testid="onboarding-close" class="ob-link ob-secondary">Back</button>';
@@ -607,7 +641,8 @@
       '<div class="ob-body">' +
       _headerHtml(O.step) +
       (O.step === 1 ? _step1Html(O.userName)
-        : O.step === 'ready' ? _readyHtml() : _step2Html()) +
+        : O.step === 'ready' ? _readyHtml()
+        : O.step === 'passkey-note' ? _passkeyNoteHtml() : _step2Html()) +
       _actionsHtml(O.step, O.hasIdentity) +
       '</div></div>';
     document.body.appendChild(overlay);
@@ -684,7 +719,7 @@
             if (O.setupFailures.length) _goto('ready'); else _finish();
           })
           .catch(_fail);
-      } else if (O.step === 'ready') {
+      } else if (O.step === 'ready' || O.step === 'passkey-note') {
         _finish();
       } else {
         _secure(overlay, !!(window.PublicKeyCredential && navigator.credentials));
