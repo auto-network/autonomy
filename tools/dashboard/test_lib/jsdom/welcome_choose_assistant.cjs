@@ -190,6 +190,19 @@ async function main(){
   assert.equal(appV.step,4);
   assert.equal(appV.stepCount(),'Step 5 of 6');
   assert.match(appV.vaultSummary(),/Waits for you on this computer/);
+  // On a Tailnet the vault step explains and moves on: no question, nothing
+  // POSTed, remembered for this address.
+  const appT=factory();
+  appT.hasIdentity=true;appT.hasRecovery=true;appT.passkeysForHost=1;appT.stayHere=true;
+  appT.reach={recorded:true,mode:'tailscale',origin:'https://desktop.tail1234.ts.net:8080'};appT.reachStatus=appT.reach;
+  assert.equal(appT.step,'vault');
+  assert.equal(appT.vaultAsks(),false);
+  assert.equal(appT.stepCount(),'Step 3 of 6');
+  const postsBefore=calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').length;
+  appT.vaultContinue();
+  assert.equal(appT.vaultRemote,'tailnet');
+  assert.equal(appT.step,4);
+  assert.equal(calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').length,postsBefore);
   console.log('PASS: choose your assistant: scan without import, pick, import only the pick, in-dashboard sign-in, back cancels');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});

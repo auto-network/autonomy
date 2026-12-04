@@ -353,6 +353,9 @@
             <div><b>Secured Secrets</b><span>Your approval, along with your password or passkey, is cryptographically required in order to decrypt each individual secret, even after you have logged in.</span></div></div>
         </div>
         <p>Your Autonomy Vault also protects your machine identity, which secures the remote connection to your Dashboard.</p>
+        <!-- On a Tailnet: no question; the operator's sentence, verbatim. -->
+        <p x-show="!vaultAsks()" data-testid="welcome-vault-tailnet">When accessing your Dashboard over the Tailscale network, consider using State Encryption to ensure an attacker cannot gain access to your network and impersonate your Dashboard, even if they steal your device.</p>
+        <template x-if="vaultAsks()"><div>
         <h3 class="vault-q">Allow remote connections to your Dashboard while the vault is still locked?</h3>
         <div class="reach-options">
           <label class="reach-option" :class="vaultChoice === 'allowed' ? 'selected' : ''">
@@ -366,8 +369,9 @@
           <p class="vault-note" x-show="vaultChoice === 'local_only'" data-testid="welcome-vault-note"><strong>Note: You will require local access to your dashboard if the dashboard restarts in order to reestablish remote connectivity!</strong></p>
         </div>
         <p>Requiring local authentication after a restart prevents an attacker, even if they stole your device, from impersonating your dashboard. An attacker who can impersonate your Dashboard may be able to trick you into logging into the attacker machine and unlocking your vault.</p>
+        </div></template>
         <div class="actions" style="margin-top:.7rem">
-          <button data-testid="welcome-vault-continue" :disabled="!vaultChoice" @click="saveVault()">Continue</button>
+          <button data-testid="welcome-vault-continue" :disabled="vaultAsks() && !vaultChoice" @click="vaultContinue()">Continue</button>
         </div></div></div>
       <div class="step locked"><div class="n" x-text="displayNo(3)"></div><div class="body">
         <h2>Secure your account</h2>

@@ -256,6 +256,7 @@ function welcomeApp() {
       window.addEventListener('autonomy:passkey-skipped', () => this.skipPasskey());
       try { this.passkeySkipped = localStorage.getItem(this._skipKey()) === '1'; } catch (e) {}
       try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
+      try { if (localStorage.getItem(this._vaultSeenKey()) === '1' && !this.vaultRemote) this.vaultRemote = 'tailnet'; } catch (e) {}
       // The identity overlay asks this page for its count, so both say the
       // same "Step N of M" on either path.
       window.AutonomyWelcomeCount = (n) => 'Step ' + this.displayNo(n) + ' of ' + this.stepTotal();
@@ -549,7 +550,19 @@ function welcomeApp() {
     // and the count follow the path: six steps there, five otherwise.
     showVault() {
       var st = this.reachStatus || this.reach || {};
-      return !!(this.reach && this.reach.recorded) && st.mode === 'autonomy';
+      return !!(this.reach && this.reach.recorded) && (st.mode === 'autonomy' || st.mode === 'tailscale');
+    },
+    // On a Tailnet the vault step explains and moves on: no question, the
+    // operator's Tailscale sentence in its place (operator, 2026-12-04).
+    vaultAsks() {
+      var st = this.reachStatus || this.reach || {};
+      return st.mode === 'autonomy';
+    },
+    _vaultSeenKey() { return 'autonomy.welcome.vaultSeen:' + location.host; },
+    vaultContinue() {
+      if (this.vaultAsks()) { this.saveVault(); return; }
+      try { localStorage.setItem(this._vaultSeenKey(), '1'); } catch (e) {}
+      this.vaultRemote = 'tailnet';
     },
     displayNo(n) {
       if (n === 'vault') return 3;
@@ -564,7 +577,8 @@ function welcomeApp() {
     },
     vaultSummary() {
       return { allowed: 'Reconnects on its own after a restart.',
-               local_only: 'Waits for you on this computer after a restart.' }[this.vaultRemote] || '';
+               local_only: 'Waits for you on this computer after a restart.',
+               tailnet: 'Your secrets stay encrypted in your vault.' }[this.vaultRemote] || '';
     },
     async saveVault() {
       if (!this.vaultChoice) return;
