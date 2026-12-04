@@ -16,6 +16,15 @@ from tools.data_paths import DATA_ROOT
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("EXPERIMENTS_DB", str(DATA_ROOT / "experiments.db")))
 
+
+def assets_dir() -> Path:
+    """Where each design revision's screenshots and thumbnails live: the
+    ``experiments`` directory beside the design database, so redirecting the
+    store (``EXPERIMENTS_DB``) moves its assets with it. On a node the
+    database is ``<DATA_ROOT>/experiments.db``, so this is
+    ``<DATA_ROOT>/experiments`` as before."""
+    return Path(DB_PATH).parent / "experiments"
+
 CREATE_DESIGNS = """\
 CREATE TABLE IF NOT EXISTS designs (
   id TEXT PRIMARY KEY,

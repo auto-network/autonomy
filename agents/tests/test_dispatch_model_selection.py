@@ -309,6 +309,9 @@ class TestLaunchSessionDefaultsToOpus:
             session_launcher, "_resolve_credentials",
             lambda: {"type": "token", "token": "tok"},
         )
+        # The platform snapshot clones the checkout into data/repos with real
+        # git; not this test's subject (test_session_launcher stubs it too).
+        monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot", lambda: None)
         fake_dao = SimpleNamespace(auth_db=SimpleNamespace(insert_token=lambda *a, **k: None))
         monkeypatch.setitem(sys.modules, "tools.dashboard.dao", fake_dao)
         return calls

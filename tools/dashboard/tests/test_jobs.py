@@ -379,6 +379,7 @@ def test_cleanup_removes_the_container_token_worktrees_and_run_directory(monkeyp
                         lambda name, force, worktrees_dir: calls.append(("worktrees", name, force))
                         or SimpleNamespace(errors=[]))
     monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
+    monkeypatch.setenv("DASHBOARD_AGENT_RUNS_DIR", str(tmp_path / "agent-runs"))
     run_dir = tmp_path / "agent-runs" / "job-x-20261126-040000"
     run_dir.mkdir(parents=True)
     (run_dir / "out.txt").write_text("x")

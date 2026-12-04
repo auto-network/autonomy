@@ -48,6 +48,8 @@ def pinned(tmp_path, monkeypatch):
     (data / ".beads" / "orgs" / "autonomy").mkdir(parents=True)
     (data / ".beads" / "orgs" / "autonomy" / "metadata.json").write_text("{}")
     monkeypatch.setattr(session_launcher, "DATA_ROOT", data)
+    # The beads tracker resolves through its store variable (resolve_store).
+    monkeypatch.setenv("BEADS_DIR", str(data / ".beads"))
     monkeypatch.setattr(session_launcher, "_beads_credential_env_args",
                         lambda org: ["-e", f"BEADS_DOLT_SERVER_USER=user-{org}"])
     monkeypatch.setattr(session_launcher, "datetime", _FrozenDatetime)

@@ -428,7 +428,7 @@ def test_revision_thumbnail_rejects_missing_file(tmp_path):
 
 
 def test_thumbnail_inventory_counts_composites_and_browser_captures(tmp_path):
-    from tools import data_paths
+    from agents import design_db
 
     (tmp_path / "experiments" / "rev-jpg").mkdir(parents=True)
     (tmp_path / "experiments" / "rev-jpg" / "thumbnail.jpg").write_bytes(b"jpg")
@@ -436,7 +436,7 @@ def test_thumbnail_inventory_counts_composites_and_browser_captures(tmp_path):
     (tmp_path / "experiments" / "rev-png" / "screenshot.png").write_bytes(b"png")
     (tmp_path / "experiments" / "rev-none").mkdir(parents=True)
     design_api._clear_thumbnail_cache()
-    with patch.object(data_paths, "DATA_ROOT", tmp_path):
+    with patch.object(design_db, "assets_dir", lambda: tmp_path / "experiments"):
         ids = design_api._screenshot_revision_ids()
     design_api._clear_thumbnail_cache()
     assert ids == {"rev-jpg", "rev-png"}
@@ -681,7 +681,7 @@ def test_thumbnail_artifact_upload_stores_and_broadcasts(tmp_path):
 
     from PIL import Image
 
-    from tools import data_paths
+    from agents import design_db
 
     buf = io.BytesIO()
     Image.new("RGB", (4, 4), (1, 2, 3)).save(buf, "JPEG")
@@ -693,7 +693,7 @@ def test_thumbnail_artifact_upload_stores_and_broadcasts(tmp_path):
     with patch.object(design_api, "_design_rows", return_value=_rows()), \
          patch.object(design_api.api_auth, "require_authenticated_api_caller", return_value=None), \
          patch.object(design_api.api_auth, "caller_org_scope_hides", return_value=False), \
-         patch.object(data_paths, "DATA_ROOT", tmp_path):
+         patch.object(design_db, "assets_dir", lambda: tmp_path / "experiments"):
         resp = _client().put("/api/design-studio/revisions/rev-a2/thumbnail-artifacts", json=payload)
         assert resp.status_code == 200, resp.text
         assert resp.json()["meta"]["form_factor"] == "both"

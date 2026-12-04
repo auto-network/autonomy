@@ -59,7 +59,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT
+from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT, resolve_store
 from tools.dashboard import tmux_route
 
 from starlette.applications import Starlette
@@ -10718,7 +10718,7 @@ def _launch_job(definition: dict, holder: str, org: str) -> str | None:
                          context=f"job {holder} of workspace {proj.id}")
     extra_env.update(_machine_env(_session_machine_context(holder)))
     ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    run_dir = DATA_ROOT / "agent-runs" / f"{holder}-{ts}"
+    run_dir = resolve_store("agent_runs") / f"{holder}-{ts}"
     run_dir.mkdir(parents=True, exist_ok=True)
     return launch_session(
         session_type="job",
@@ -10772,7 +10772,7 @@ def _cleanup_job(holder: str) -> list[str]:
         left += [f"worktree not removed: {path}: {why}" for path, why in result.errors]
     except Exception as exc:
         left.append(f"worktrees not removed: {exc}")
-    for run_dir in (DATA_ROOT / "agent-runs").glob(f"{holder}-*"):
+    for run_dir in (resolve_store("agent_runs")).glob(f"{holder}-*"):
         shutil.rmtree(run_dir, ignore_errors=True)
         if run_dir.exists():
             left.append(f"run directory not removed: {run_dir}")
@@ -10965,7 +10965,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
         selection: dict = {}
 
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        run_dir = DATA_ROOT / "agent-runs" / f"{tmux_name}-{ts}"
+        run_dir = resolve_store("agent_runs") / f"{tmux_name}-{ts}"
         run_dir.mkdir(parents=True, exist_ok=True)
         primer_path = run_dir / ".claude_md"
         primer_path.write_text(render_workspace_primer(proj, where=where))
@@ -11489,7 +11489,7 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
         launch_deadline = time.monotonic() + _LIFECYCLE_LAUNCHING_TIMEOUT_S
 
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        run_dir = DATA_ROOT / "agent-runs" / f"{tmux_name}-{ts}"
+        run_dir = resolve_store("agent_runs") / f"{tmux_name}-{ts}"
         run_dir.mkdir(parents=True, exist_ok=True)
         sess_dir = run_dir / "sessions"
         if kind == "host":
@@ -13805,7 +13805,7 @@ async def _resume_session(request, body: dict):
     # Every session, the host terminal included, writes under a run
     # directory's sessions/. A transcript elsewhere is a pre-cutover native
     # host session in the operator's own home, which no node container sees.
-    agent_runs_dir = str(DATA_ROOT / "agent-runs")
+    agent_runs_dir = str(resolve_store("agent_runs"))
     if not (file_path.startswith(agent_runs_dir) or "/agent-runs/" in file_path):
         return JSONResponse(
             {"error": "this transcript is outside the node (a native host "
@@ -15073,7 +15073,8 @@ async def api_design_screenshot(request):
     if not design or api_auth.caller_org_scope_hides(request, design.get("org")):
         return JSONResponse({"error": "not found"}, status_code=404)
 
-    screenshot_dir = DATA_ROOT / "experiments" / rev_id
+    from agents.design_db import assets_dir
+    screenshot_dir = assets_dir() / rev_id
     screenshot_dir.mkdir(parents=True, exist_ok=True)
     screenshot_path = screenshot_dir / "screenshot.png"
 
@@ -24058,7 +24059,7 @@ async def _queue_agent_action(
     # session_launcher would otherwise pick (data/agent-runs/{name}-{ts}).
     _run_ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     output_dir_path = (
-        DATA_ROOT / "agent-runs" / f"{container_name}-{_run_ts}"
+        resolve_store("agent_runs") / f"{container_name}-{_run_ts}"
     )
     output_dir = str(output_dir_path)
 
@@ -27332,7 +27333,7 @@ async def _activate_worker(reason: str) -> None:
             from tools.dashboard import microvm_transcript
             global _microvm_transcripts
             _microvm_transcripts = microvm_transcript.TranscriptReceiver(
-                DATA_ROOT / "agent-runs", register=_register_microvm_transcript,
+                resolve_store("agent_runs"), register=_register_microvm_transcript,
                 finish=session_monitor.finish_remote_session)
             _microvm_transcripts.start()
         except Exception:

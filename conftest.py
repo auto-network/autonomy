@@ -56,6 +56,11 @@ def _hermetic_store_defaults() -> None:
     # default to <DATA_ROOT>/logs: graph and CLI tests that configure them
     # wrote the checkout's data/logs (auto-eqbbu).
     os.environ["DASHBOARD_LOG_DIR"] = str(root / "logs")
+    # A dashboard a test starts as its own process runs the real lifespan,
+    # whose image-build worker would rebuild the session images and take its
+    # refresh lock under the checkout's data/image-build. In-process app
+    # boots are stubbed by _no_session_image_builds; subprocesses inherit this.
+    os.environ.setdefault("DASHBOARD_IMAGE_BUILD_WORKER", "off")
     # Graph calls must never reach the live dashboard from a test.
     os.environ.pop("GRAPH_API", None)
     os.environ.pop("GRAPH_ORG", None)
@@ -88,6 +93,7 @@ def _no_session_image_builds(request, monkeypatch):
     through the app; the worker's own test opts back in with
     ``@pytest.mark.image_build_worker``."""
     if request.node.get_closest_marker("image_build_worker"):
+        monkeypatch.delenv("DASHBOARD_IMAGE_BUILD_WORKER", raising=False)
         return
     try:
         from tools.dashboard import image_build_worker

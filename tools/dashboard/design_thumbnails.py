@@ -103,9 +103,9 @@ def revision_dir(revision_id: str) -> Path | None:
     rev_id = _safe_revision_id(revision_id)
     if not rev_id:
         return None
-    from tools.data_paths import DATA_ROOT
+    from agents.design_db import assets_dir
 
-    base = (DATA_ROOT / "experiments").resolve()
+    base = assets_dir().resolve()
     candidate = (base / rev_id).resolve()
     try:
         candidate.relative_to(base)

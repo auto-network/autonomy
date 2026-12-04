@@ -534,6 +534,7 @@ def test_simple_start_handler_host_kind_launches_a_node_container(monkeypatch, t
         calls["register"].append(kwargs)
 
     monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
+    monkeypatch.setenv("DASHBOARD_AGENT_RUNS_DIR", str(tmp_path / "agent-runs"))
     monkeypatch.setattr(primer_renderer, "render_host_terminal_primer", lambda: "host primer")
     monkeypatch.setattr(server, "launch_session", fake_launch_session)
     monkeypatch.setattr(

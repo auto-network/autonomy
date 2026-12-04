@@ -6155,9 +6155,10 @@ def _resolve_share_output_root() -> Path | None:
     if not session:
         return None
 
-    # tools/graph/cli.py → repo_root is two parents up
-    repo_root = Path(__file__).resolve().parents[2]
-    agent_runs = repo_root / "data" / "agent-runs"
+    # The node's agent-runs store (resolve_store: its variable, the data
+    # root, then the checkout's data/), where the session's run dirs live.
+    from tools.data_paths import resolve_store
+    agent_runs = resolve_store("agent_runs")
     if not agent_runs.is_dir():
         return None
 

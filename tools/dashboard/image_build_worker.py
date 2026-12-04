@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 
 from agents import image_builder
@@ -69,6 +70,11 @@ async def _run() -> None:
 
 async def start_worker() -> None:
     global _task
+    # Off only by explicit choice: the test suite sets it so a dashboard a test
+    # runs as its own process never builds the session images or takes the
+    # machine's refresh lock under the checkout's data/.
+    if os.environ.get("DASHBOARD_IMAGE_BUILD_WORKER") == "off":
+        return
     if _task is not None and not _task.done():
         return
     _stop.clear()

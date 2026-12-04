@@ -82,7 +82,11 @@ def _run(argv, api, tmp, **env):
     # resolved to the checkout's data/personal.db and created it (auto-eqbbu).
     base = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp),
             "PYTHONPATH": str(REPO), "GRAPH_API": api, "AUTONOMY_SESSION": "auto-vm-1",
-            "AUTONOMY_ORGS_DIR": str(tmp / "orgs")}
+            "AUTONOMY_ORGS_DIR": str(tmp / "orgs"),
+            # share files into the session's run dir: this test's, not the
+            # checkout's data/agent-runs.
+            "DASHBOARD_AGENT_RUNS_DIR": str(tmp / "agent-runs")}
+    (tmp / "agent-runs").mkdir(exist_ok=True)
     return subprocess.run([sys.executable, "-m", "tools.graph", *argv], cwd=tmp,
                           env={**base, **env}, capture_output=True, text=True, timeout=60)
 

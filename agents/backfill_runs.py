@@ -17,7 +17,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from tools.data_paths import DATA_ROOT
+from tools.data_paths import resolve_store
 from agents.dispatch_db import (
     DB_PATH,
     REPO_ROOT,
@@ -27,7 +27,7 @@ from agents.dispatch_db import (
     init_db,
 )
 
-AGENT_RUNS_DIR = DATA_ROOT / "agent-runs"
+AGENT_RUNS_DIR = resolve_store("agent_runs")
 
 
 def _read_dotfile(run_dir: Path, name: str) -> str:

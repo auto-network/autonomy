@@ -20,7 +20,11 @@ from tools.dashboard import design_thumbnails as dt
 def data_root(tmp_path, monkeypatch):
     from tools import data_paths
 
+    from agents import design_db
+
     monkeypatch.setattr(data_paths, "DATA_ROOT", tmp_path)
+    # Revision assets live beside the design database (design_db.assets_dir).
+    monkeypatch.setattr(design_db, "assets_dir", lambda: tmp_path / "experiments")
     (tmp_path / "experiments").mkdir()
     return tmp_path
 

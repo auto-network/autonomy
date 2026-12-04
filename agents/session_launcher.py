@@ -39,7 +39,7 @@ from agents.env_sources import (
     parse_capability_env_source,
     parse_workspace_env_source,
 )
-from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT
+from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT, resolve_store
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_IMAGE = "autonomy-session-platform"
@@ -2299,9 +2299,10 @@ def build_mount_plan(
     # is not fatal here — the launch proceeds on the shared tracker with a loud
     # log, because a session that cannot start is worse than one whose beads
     # need re-homing, and the dashboard's own write path already refuses.
-    beads_src = DATA_ROOT / ".beads"
+    beads_root = resolve_store("beads")
+    beads_src = beads_root
     if org:
-        org_beads = DATA_ROOT / ".beads" / "orgs" / str(org)
+        org_beads = beads_root / "orgs" / str(org)
         if (org_beads / "metadata.json").is_file():
             beads_src = org_beads
         else:
@@ -2311,7 +2312,7 @@ def build_mount_plan(
             try:
                 from tools.beads_provision import ensure_org_beads_dir
                 beads_src = ensure_org_beads_dir(
-                    str(org), orgs_root=DATA_ROOT / ".beads" / "orgs")
+                    str(org), orgs_root=beads_root / "orgs")
             except Exception as exc:
                 logger.warning(
                     "beads: no tracker for org %r and could not provision one "

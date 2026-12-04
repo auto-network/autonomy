@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 
 from agents.session_launcher import launch_session, DEFAULT_IMAGE, DEFAULT_OPUS_MODEL, REPO_ROOT
-from tools.data_paths import DATA_ROOT
+from tools.data_paths import DATA_ROOT, resolve_store
 from agents.workspace_settings import load_workspaces
 
 
@@ -242,7 +242,7 @@ def main() -> int:
         if not container_id:
             return 1
 
-        resolved_output = output_dir or str(DATA_ROOT / "agent-runs" / args.name)
+        resolved_output = output_dir or str(resolve_store("agent_runs") / args.name)
         print(f"CONTAINER_ID={container_id}")
         print(f"OUTPUT_DIR={resolved_output}")
         return 0
@@ -268,7 +268,7 @@ def main() -> int:
             run_dir = Path(output_dir)
         else:
             ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-            run_dir = DATA_ROOT / "agent-runs" / f"{args.name}-{ts}"
+            run_dir = resolve_store("agent_runs") / f"{args.name}-{ts}"
 
         run_dir.mkdir(parents=True, exist_ok=True)
         sessions_dir = run_dir / "sessions"

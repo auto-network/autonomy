@@ -535,6 +535,7 @@ def test_session_launcher_writes_only_the_canonical_org_in_meta(tmp_path, monkey
     real_tracker = launcher.DATA_ROOT / ".beads" / "orgs" / "anchore"
     existed = real_tracker.exists()
     monkeypatch.setattr(launcher, "DATA_ROOT", tmp_path / "node-data")
+    monkeypatch.setenv("BEADS_DIR", str(tmp_path / "node-data" / ".beads"))
     # The read-only platform snapshot clones the checkout into
     # workspace_manager's REPOS_DIR, the checkout's data/repos (bound as a
     # default argument at definition, so not redirectable): this test only
@@ -590,6 +591,7 @@ def test_session_launcher_refuses_legacy_only_org_metadata(tmp_path, monkeypatch
 
     monkeypatch.setattr(launcher, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(launcher, "DATA_ROOT", tmp_path / "node-data")
+    monkeypatch.setenv("BEADS_DIR", str(tmp_path / "node-data" / ".beads"))
     monkeypatch.setattr(launcher, "_ensure_platform_snapshot", lambda: None)
     # Keep the refused launch's run dir out of the checkout's data/agent-runs.
     monkeypatch.setenv("DASHBOARD_AGENT_RUNS_DIR", str(tmp_path / "data" / "agent-runs"))

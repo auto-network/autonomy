@@ -90,9 +90,9 @@ def _screenshot_revision_ids() -> set[str]:
     cached = _screenshot_cache.get("revision_ids")
     if cached is not None and now < float(_screenshot_cache.get("expires_at") or 0):
         return set(cached)
-    from tools.data_paths import DATA_ROOT
+    from agents.design_db import assets_dir
 
-    base = DATA_ROOT / "experiments"
+    base = assets_dir()
     revision_ids: set[str] = set()
     if base.exists():
         for pattern in ("*/thumbnail.jpg", "*/screenshot.png"):

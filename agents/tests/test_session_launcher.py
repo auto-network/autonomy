@@ -1924,7 +1924,8 @@ def test_beads_credential_key_is_masked(
     """
     _run(output_dir=str(tmp_path / "run"))
     specs = _mount_specs(captured_run[0])
-    assert f"{session_launcher.DATA_ROOT / '.beads'}:/data/.beads" in specs
+    from tools.data_paths import resolve_store
+    assert f"{resolve_store('beads')}:/data/.beads" in specs
     assert "/dev/null:/data/.beads/.beads-credential-key:ro" in specs
 
 
@@ -2360,6 +2361,7 @@ def test_golden_mount_argv_is_byte_identical(
     (data / "uploads").mkdir(parents=True)
     monkeypatch.setattr(session_launcher, "REPO_ROOT", repo)
     monkeypatch.setattr(session_launcher, "DATA_ROOT", data)
+    monkeypatch.setenv("BEADS_DIR", str(data / ".beads"))
     snap = tmp_path / "snap"
     (snap / "data" / "uploads").mkdir(parents=True)
     monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot", lambda: str(snap))
@@ -2503,6 +2505,7 @@ def test_build_mount_plan_routes_org_beads_dir(tmp_path, monkeypatch):
     """An org with a provisioned tracker config gets it as /data/.beads;
     everyone else (autonomy included) keeps the shared tracker."""
     monkeypatch.setattr(session_launcher, "DATA_ROOT", tmp_path)
+    monkeypatch.setenv("BEADS_DIR", str(tmp_path / ".beads"))
     (tmp_path / ".beads").mkdir()
     org_dir = tmp_path / ".beads" / "orgs" / "anchore"
     org_dir.mkdir(parents=True)
