@@ -174,3 +174,6 @@
   .welcome.ob-theme .step.current > .actions { flex: 1 1 100%; padding-left: calc(1.9rem + 18px); }
   .welcome.ob-theme .step.current > .actions .actions { flex-direction: column; align-items: stretch; }
 }
+/* The address's computer-name piece is editable like the persona piece. */
+.welcome .reach-addr .addr-machine { flex: 0 1 auto; min-width: 4ch; width: auto; field-sizing: content; background: transparent !important; border: 0; border-bottom: 1.5px dashed var(--ob-act, #6366f1) !important; border-radius: 0 !important; padding: .25rem .15rem; font: inherit; color: var(--ob-ink, #f3f4f6); box-shadow: none; }
+.welcome .reach-addr .suffix { white-space: nowrap !important; overflow-wrap: normal !important; }

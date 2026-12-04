@@ -10,7 +10,7 @@ const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
 
 async function main(){
   const calls=[];let navigated=null;
-  const unrecorded=()=>({mode:null,origin:null,recorded:false,bound_label:null,tailnet_origin:'https://desktop.tail1234.ts.net:8080'});
+  const unrecorded=()=>({mode:null,origin:null,recorded:false,bound_label:null,tailnet_origin:'https://desktop.tail1234.ts.net:8080',default_machine:'macbook-air'});
   const state={status:unrecorded(),labelChecks:{},publish:null,handoff:null};
   const sandbox={
     window:{addEventListener(){},dispatchEvent(){}},
@@ -25,6 +25,10 @@ async function main(){
       if(url==='/api/identity/status')return{ok:true,json:()=>json({personal_identity:{display_name:'Alice'}})};
       if(url==='/api/orgs')return{ok:true,json:()=>json({orgs:[]})};
       if(url==='/api/network/remote-access/status')return{ok:true,json:()=>json({ok:true,status:state.status})};
+      if(url.startsWith('/api/network/remote-access/label/check?app_label=')){
+        const label=decodeURIComponent(url.split('=')[1]);
+        return{ok:true,json:()=>json({ok:true,app_label:{label,ok:!/[^a-z0-9-]/.test(label),code:/[^a-z0-9-]/.test(label)?'invalid_app_label':''}})};
+      }
       if(url.startsWith('/api/network/remote-access/label/check?label=')){
         const label=decodeURIComponent(url.split('=')[1]);
         return{ok:true,json:()=>json({ok:true,label:state.labelChecks[label]||{ok:true,label,code:'',against:'',reason:'',bound:false}})};
@@ -57,7 +61,11 @@ async function main(){
   assert.equal(app.reachCanSubmit(),false);
   assert.equal(app.reachLabelBound,'');
   assert.equal(app.reachOrigin,'https://desktop.tail1234.ts.net:8080');       // prefilled from the certificate
-  assert.equal(calls.filter(c=>c.url.includes('/label/check')).length,0);
+  assert.equal(calls.filter(c=>c.url.includes('/label/check?label=')).length,0);
+  // The address's first piece names this computer, prefilled from it.
+  assert.equal(app.reachMachine,'macbook-air');
+  await wait(300);
+  assert.equal(app.reachMachineCheck.ok,true);
   app.reachChoice='autonomy';
   assert.equal(app.reachCanSubmit(),true);                     // no label is fine (random name)
   assert.equal(app.reachSubmitText(),'Set up my address');
@@ -69,12 +77,17 @@ async function main(){
   app.reachLabel='boat-lore';app.checkReachLabel();await wait(300);
   assert.equal(app.reachCanSubmit(),true);
   assert.equal(app.reachLabelText(),'Available');
+  app.reachMachine='Mac Book';app.checkReachMachine();await wait(300);
+  assert.equal(app.reachCanSubmit(),false);
+  assert.match(app.reachMachineText(),/letters, digits and hyphens/);
+  app.reachMachine='macbook-air';app.checkReachMachine();await wait(300);
+  assert.equal(app.reachCanSubmit(),true);
   // 3. publish: one POST with the mode and the label; the browser is not on
   //    the new address yet, so Reach your dashboard stays current while it
   //    sets up, visibly working, the address on its own line.
   await app.submitReach();
   const publish=calls.find(c=>c.url==='/api/network/remote-access/publish');
-  assert.deepEqual(publish.body,{mode:'autonomy',label:'boat-lore'});
+  assert.deepEqual(publish.body,{mode:'autonomy',label:'boat-lore',app_label:'macbook-air'});
   assert.equal(app.reach.recorded,true);
   assert.equal(app.step,2);
   assert.equal(app.reachSummary(),'https://dashboard.alice-0123456789abcdef0123.serve.auto.network');
@@ -176,6 +189,7 @@ async function main(){
   sandbox.window.AutonomyRegistry={offer:async(opts)=>{offers.push(opts);return answer;}};
   const app4=factory();app4.$root={dataset:{}};state.status=unrecorded();
   await app4.init();
+  await wait(300);                                    // the computer-name check
   const before=calls.length;
   app4.reachChoice='autonomy';await app4.submitReach();
   assert.deepEqual(offers,[{reason:'reach'}]);
@@ -183,7 +197,7 @@ async function main(){
   assert.equal(app4.reachChoice,'local');assert.equal(app4.reachError,'');assert.equal(app4.reachBusy,false);
   answer='chosen';app4.reachChoice='autonomy';await app4.submitReach();
   const published=calls.filter(c=>c.url==='/api/network/remote-access/publish');
-  assert.deepEqual(published[published.length-1].body,{mode:'autonomy'});
+  assert.deepEqual(published[published.length-1].body,{mode:'autonomy',app_label:'macbook-air'});
   if(app4.reachTimer){clearInterval(app4.reachTimer);app4.reachTimer=null;}
   delete sandbox.window.AutonomyRegistry;
   console.log('PASS: welcome reach step: choices, label check, publish, status-driven landing, errors, registration opt-in');

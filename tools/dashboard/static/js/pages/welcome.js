@@ -62,6 +62,11 @@ function welcomeApp() {
     reachLabelCheck: null,     // last label/check result
     reachLabelBound: '',       // the persona's permanent label, when it has one
     reachAddress: null,        // {app, default_slug, suffix, zone} for the live preview
+    // The address's first piece names this computer (operator, 2026-12-04):
+    // home.maya-….serve.auto.network, prefilled from the machine's name.
+    reachMachine: '',
+    reachMachineCheck: null,
+    reachMachineTimer: null,
     handoffBusy: false,        // asking for the one-time sign-in link
     handoffError: '',
     reachOrigin: '',           // Tailscale: the Tailnet address the operator names
@@ -262,6 +267,10 @@ function welcomeApp() {
           this.reachLabel = this.reachAddress.default_slug;
           this.checkReachLabel();
         }
+        if (!this.reachMachine) {
+          this.reachMachine = this.reach.default_machine || (this.reachAddress && this.reachAddress.app) || 'dashboard';
+          this.checkReachMachine();
+        }
         if (!this.reachOrigin && this.reach.tailnet_origin) this.reachOrigin = this.reach.tailnet_origin;
       }
       if (this.reach && this.reach.recorded && this.reach.mode === 'autonomy' && !this.reachLive()) this.startReachPolling();
@@ -272,6 +281,7 @@ function welcomeApp() {
       if (this.reachTimer) clearInterval(this.reachTimer);
       this.reachTimer = null;
       if (this.reachLabelTimer) clearTimeout(this.reachLabelTimer);
+      if (this.reachMachineTimer) clearTimeout(this.reachMachineTimer);
       if (this.fleetSyncTimer) clearInterval(this.fleetSyncTimer);
       if (this.fleetResumeTimer) clearInterval(this.fleetResumeTimer);
       if (this.handoffTimer) clearInterval(this.handoffTimer);
@@ -280,7 +290,10 @@ function welcomeApp() {
     reachCanSubmit() {
       if (this.reachChoice === 'autonomy') {
         var label = (this.reachLabel || '').trim();
-        return !label || (this.reachLabelCheck && this.reachLabelCheck.ok && this.reachLabelCheck.label === label.toLowerCase());
+        var labelOk = !label || (this.reachLabelCheck && this.reachLabelCheck.ok && this.reachLabelCheck.label === label.toLowerCase());
+        var machine = (this.reachMachine || '').trim().toLowerCase();
+        var machineOk = !machine || (this.reachMachineCheck && this.reachMachineCheck.ok && this.reachMachineCheck.label === machine);
+        return labelOk && machineOk;
       }
       if (this.reachChoice === 'tailscale') return /^https?:\/\/[^\s/]+$/.test((this.reachOrigin || '').trim());
       return this.reachChoice === 'local';
@@ -295,6 +308,32 @@ function welcomeApp() {
       if (!this.reachLabelCheck) return 'Checking…';
       if (this.reachLabelCheck.ok) return 'Available';
       return this.reachLabelCheck.reason || 'Not available.';
+    },
+    reachMachineText() {
+      var machine = (this.reachMachine || '').trim();
+      if (!machine || !this.reachMachineCheck) return '';
+      if (this.reachMachineCheck.ok) return '';
+      return this.reachMachineCheck.reason || 'Use letters, digits and hyphens for this computer\u2019s name.';
+    },
+    checkReachMachine() {
+      var self = this;
+      var machine = (this.reachMachine || '').trim().toLowerCase();
+      this.reachMachineCheck = null;
+      if (this.reachMachineTimer) clearTimeout(this.reachMachineTimer);
+      if (!machine) return;
+      this.reachMachineTimer = setTimeout(async function () {
+        try {
+          var response = await fetch('/api/network/remote-access/label/check?app_label=' + encodeURIComponent(machine), { cache: 'no-store' });
+          var body = await response.json().catch(function () { return {}; });
+          if ((self.reachMachine || '').trim().toLowerCase() !== machine) return;   // superseded
+          var r = body && body.app_label;
+          self.reachMachineCheck = r ? { ok: !!r.ok, label: r.label || machine,
+            reason: r.ok ? '' : 'Use letters, digits and hyphens for this computer\u2019s name.' }
+            : { ok: false, label: machine, reason: 'This name could not be checked. Try again in a moment.' };
+        } catch (e) {
+          self.reachMachineCheck = { ok: false, label: machine, reason: 'This name could not be checked. Try again in a moment.' };
+        }
+      }, 250);
     },
     checkReachLabel() {
       var self = this;
@@ -332,6 +371,7 @@ function welcomeApp() {
       }
       var body = { mode: this.reachChoice };
       if (this.reachChoice === 'autonomy' && (this.reachLabel || '').trim()) body.label = this.reachLabel.trim().toLowerCase();
+      if (this.reachChoice === 'autonomy' && (this.reachMachine || '').trim()) body.app_label = this.reachMachine.trim().toLowerCase();
       if (this.reachChoice === 'tailscale') body.origin = this.reachOrigin.trim();
       try {
         var response = await fetch('/api/network/remote-access/publish', {
@@ -434,8 +474,9 @@ function welcomeApp() {
       // The fixed digest is shortened so the address reads at a glance; the
       // full address is the tooltip.
       var short = a.suffix.length > 9 ? a.suffix.slice(0, 4) + '\u2026' + a.suffix.slice(-4) : a.suffix;
-      return { before: a.app + '.', slug: slug, after: '-' + short + '.' + a.zone,
-               full: a.app + '.' + slug + '-' + a.suffix + '.' + a.zone };
+      var machine = (this.reachMachine || '').trim().toLowerCase() || a.app;
+      return { before: machine + '.', slug: slug, after: '-' + short + '.' + a.zone,
+               full: machine + '.' + slug + '-' + a.suffix + '.' + a.zone };
     },
     // One count across the identity overlay and this page (auto-ft7nt).
     stepCount() {

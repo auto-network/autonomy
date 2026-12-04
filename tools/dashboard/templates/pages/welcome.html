@@ -209,13 +209,15 @@
           <div class="reach-field">
             <label for="welcome-reach-label">Your address</label>
             <div class="reach-addr" x-show="reachPreview()" :title="reachPreview() && reachPreview().full" data-testid="welcome-reach-preview">
-              <span class="addr-part" x-text="reachPreview() && reachPreview().before"></span>
-              <input id="welcome-reach-label" data-testid="welcome-reach-label" x-model="reachLabel" @input="checkReachLabel()" autocomplete="off" spellcheck="false" aria-describedby="welcome-reach-permanent">
+              <input id="welcome-reach-machine" data-testid="welcome-reach-machine" class="addr-machine" x-model="reachMachine" @input="checkReachMachine()" autocomplete="off" spellcheck="false" aria-label="This computer’s name" aria-describedby="welcome-reach-permanent"><span class="addr-part">.</span>
+              <input id="welcome-reach-label" data-testid="welcome-reach-label" x-model="reachLabel" @input="checkReachLabel()" autocomplete="off" spellcheck="false" aria-label="Your name in the address" aria-describedby="welcome-reach-permanent">
               <span class="addr-part suffix" x-text="reachPreview() && reachPreview().after"></span>
             </div>
             <input x-show="!reachPreview()" data-testid="welcome-reach-label-plain" x-model="reachLabel" @input="checkReachLabel()" placeholder="your-name" autocomplete="off" spellcheck="false">
+            <div class="reach-check bad" x-show="reachMachineText()" data-testid="welcome-reach-machine-check" x-text="reachMachineText()"></div>
             <div class="reach-check" :class="reachLabelCheck ? (reachLabelCheck.ok ? 'ok' : 'bad') : ''" data-testid="welcome-reach-label-check" x-text="reachLabelText()"></div>
-            <p id="welcome-reach-permanent">This name is permanent.</p>
+            <p>The first part names this computer. The second is you.</p>
+            <p id="welcome-reach-permanent">This address is permanent.</p>
           </div>
         </template>
         <template x-if="reachChoice === 'autonomy' && reachLabelBound">
