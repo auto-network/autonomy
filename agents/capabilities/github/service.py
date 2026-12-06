@@ -1097,7 +1097,9 @@ async def _execute_op(
             gh_args, token=token, repo_slug=repo_slug, timeout=timeout,
         )
     else:
-        cmd = ["docker", "exec", container_name, "gh", *gh_args]
+        # The session's identity lives in /run/secrets, not docker env.
+        from agents.session_launcher import session_exec_argv
+        cmd = session_exec_argv(container_name, ["gh", *gh_args])
         stdout, stderr, exit_code, timed_out = await run_cli(cmd, timeout=timeout)
     failure = classify_failure(stdout, stderr, exit_code, timed_out)
 

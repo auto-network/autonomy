@@ -253,6 +253,7 @@ def main() -> int:
         import shlex
         import subprocess
         from agents.session_launcher import (
+            _auth_secret_env, _carried_env_files,
             _resolve_credentials, _setup_auth_docker_args,
             _signin_payloads, signin_argv_prefix,
             deliver_signins_in_background,
@@ -412,6 +413,10 @@ def main() -> int:
             print("ERROR: a sign-in account in the vault could not be opened",
                   file=sys.stderr)
             return 1
+        # A setup token is a secret: it reaches the container as
+        # /run/secrets/env.CLAUDE_CODE_OAUTH_TOKEN, exported by the sign-in
+        # prefix, never as a `-e` arg (argv is readable by every host user).
+        signins.update(_carried_env_files(_auth_secret_env(creds)))
         cmd.extend(_mount_argv)
         cmd.extend(["-w", "/workspace/repo"])
 

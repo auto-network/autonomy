@@ -110,14 +110,20 @@ def neutralize_launch_preflight(monkeypatch):
 def signin_deliveries(monkeypatch):
     """Record sign-in deliveries instead of running the nsenter helper (and
     its wait for a real container)."""
-    got = {"now": [], "background": []}
-    monkeypatch.setattr(
-        session_launcher, "deliver_signins",
-        lambda name, payloads, **_k: got["now"].append((name, sorted(payloads))) or [])
-    monkeypatch.setattr(
-        session_launcher, "deliver_signins_in_background",
-        lambda name, payloads, accounts=None: payloads and got["background"].append(
-            (name, sorted(payloads))))
+    got = {"now": [], "background": [], "values": {}}
+
+    def now(name, payloads, **_k):
+        got["values"].update(payloads)
+        got["now"].append((name, sorted(payloads)))
+        return []
+
+    def background(name, payloads, accounts=None):
+        got["values"].update(payloads)
+        if payloads:
+            got["background"].append((name, sorted(payloads)))
+
+    monkeypatch.setattr(session_launcher, "deliver_signins", now)
+    monkeypatch.setattr(session_launcher, "deliver_signins_in_background", background)
     return got
 
 
@@ -140,6 +146,16 @@ def _run(**kw):
     return session_launcher.launch_session(**defaults)
 
 
+def _harness_argv(cmd: list[str], image: str) -> list[str]:
+    """The argv after *image*, past the sign-in / secret-env prefix
+    (``sh -c <script> autonomy-signin``) every launch now carries: each
+    session's CROSSTALK_TOKEN at least is delivered as a file and exported."""
+    rest = cmd[cmd.index(image) + 1:]
+    if rest[:2] == ["sh", "-c"] and len(rest) > 3 and rest[3] == "autonomy-signin":
+        return rest[4:]
+    return rest
+
+
 # ── nested Docker and isolation runtime ──────────────────────────────
 
 def test_nested_docker_defaults_to_privileged_runtime(
@@ -152,8 +168,7 @@ def test_nested_docker_defaults_to_privileged_runtime(
     assert "--privileged" in cmd
     assert not any(arg.startswith("--runtime=") for arg in cmd)
     # Every image's shared entrypoint receives the full harness argv.
-    image_index = cmd.index("session-widgets")
-    assert cmd[image_index + 1] == "claude"
+    assert _harness_argv(cmd, "session-widgets")[0] == "claude"
     assert "--entrypoint" not in cmd
     assert "/var/run/docker.sock" not in " ".join(cmd)
     meta = json.loads((run_dir / "sessions" / ".session_meta.json").read_text())
@@ -209,8 +224,7 @@ def test_nested_docker_honors_configured_runtime_without_privileged(
     else:
         assert expected_arg in cmd
     assert "--privileged" not in cmd
-    image_index = cmd.index("session-widgets")
-    assert cmd[image_index + 1] == "claude"
+    assert _harness_argv(cmd, "session-widgets")[0] == "claude"
     assert "/var/run/docker.sock" not in " ".join(cmd)
 
 
@@ -227,8 +241,7 @@ def test_runtime_is_independent_of_nested_docker_entrypoint(
     assert "--privileged" in cmd
     # Isolation is orthogonal to the command: one entrypoint, one shape.
     assert "--entrypoint" not in cmd
-    image_index = cmd.index("session-widgets")
-    assert cmd[image_index + 1] == "sh"
+    assert _harness_argv(cmd, "session-widgets")[0] == "sh"
 
 
 @pytest.mark.parametrize(
@@ -338,8 +351,7 @@ def test_codex_interactive_uses_codex_entrypoint(
     cmd = captured_run[0]
     # One shared image entrypoint receives the full harness argv.
     assert "--entrypoint" not in cmd
-    image_index = cmd.index("autonomy-session-platform")
-    assert cmd[image_index + 1] == "codex"
+    assert _harness_argv(cmd, "autonomy-session-platform")[0] == "codex"
     assert "--no-alt-screen" in cmd
     assert "--dangerously-bypass-approvals-and-sandbox" in cmd
     assert "--dangerously-skip-permissions" not in cmd
@@ -369,11 +381,12 @@ def test_launch_refuses_and_names_missing_inputs(
 
 
 def test_workspace_env_credential_resolves_to_env_arg(
-    tmp_path, fake_creds, fake_crosstalk, captured_run, monkeypatch,
+    tmp_path, fake_creds, fake_crosstalk, captured_run, monkeypatch, signin_deliveries,
 ):
     """A workspace env value of credential:<key> resolves through the vault into
-    the container's -e; literals — including scheme-looking ones — pass through
-    unchanged (workspace env is not blanket source-resolved)."""
+    the container's environment -- delivered as /run/secrets/env.<NAME>, never
+    a -e arg; literals — including scheme-looking ones — pass through
+    unchanged as -e (workspace env is not blanket source-resolved)."""
     monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key, **_: "ghp_REAL")
     _run(output_dir=str(tmp_path / "run"), extra_env={
         "GH_TOKEN": "credential:github.token",
@@ -381,7 +394,8 @@ def test_workspace_env_credential_resolves_to_env_arg(
         "HOSTY": "host:8080",   # literal — must NOT be reinterpreted as a scheme
     })
     joined = " ".join(captured_run[0])
-    assert "GH_TOKEN=ghp_REAL" in joined            # resolved from the vault
+    assert "ghp_REAL" not in joined                 # the secret is never argv
+    assert signin_deliveries["values"]["env.GH_TOKEN"] == b"ghp_REAL"  # resolved
     assert "PLAIN=literal-value" in joined          # literal passes through
     assert "HOSTY=host:8080" in joined              # scheme-looking literal untouched
     assert "credential:github.token" not in joined  # never the raw pointer
@@ -469,8 +483,7 @@ def test_codex_noninteractive_uses_exec(
     )
     cmd = captured_run[0]
     assert "--entrypoint" not in cmd
-    image_index = cmd.index("autonomy-session-platform")
-    assert cmd[image_index + 1] == "sh"
+    assert _harness_argv(cmd, "autonomy-session-platform")[0] == "sh"
     shell_cmd = cmd[-1]
     assert "cat /workspace/output/.prompt.md | codex exec" in shell_cmd
     assert "--dangerously-bypass-approvals-and-sandbox" in shell_cmd
@@ -512,9 +525,12 @@ def test_codex_noninteractive_resume_uses_exec_resume(
 # ── Grok Build (xAI) harness ─────────────────────────────────────────
 
 def _grok_shell(cmd: list[str]) -> str:
-    """The `sh -c` body every Grok launch execs through the shared entrypoint."""
-    assert cmd[cmd.index("sh") + 1] == "-c"
-    return cmd[cmd.index("sh") + 2]
+    """The `sh -c` body every Grok launch execs through the shared entrypoint
+    (the harness's own, after the secret-env prefix's)."""
+    harness = _harness_argv(cmd, next(a for a in cmd if a.startswith("autonomy-session")
+                                      or a == "session-widgets"))
+    assert harness[:2] == ["sh", "-c"]
+    return harness[2]
 
 
 def test_grok_interactive_launches_the_tui_with_trust_and_always_approve(
@@ -531,7 +547,7 @@ def test_grok_interactive_launches_the_tui_with_trust_and_always_approve(
     assert out == "fake-container-id"
     cmd = captured_run[0]
     assert "--entrypoint" not in cmd
-    assert cmd[cmd.index("autonomy-session-platform") + 1] == "sh"
+    assert _harness_argv(cmd, "autonomy-session-platform")[0] == "sh"
     shell = _grok_shell(cmd)
     assert "exec grok --trust --always-approve -m grok-4.6 --session-id " in shell
     assert shell.endswith("--no-alt-screen")
@@ -554,7 +570,7 @@ def test_grok_interactive_launches_the_tui_with_trust_and_always_approve(
 
 
 def test_grok_first_party_key_defaults_from_the_vault(
-    tmp_path, fake_crosstalk, captured_run, monkeypatch,
+    tmp_path, fake_crosstalk, captured_run, monkeypatch, signin_deliveries,
 ):
     monkeypatch.setattr(session_launcher, "_resolve_credentials", lambda: None)
     monkeypatch.setattr(session_launcher, "_grok_vault_key_available", lambda: True)
@@ -566,7 +582,8 @@ def test_grok_first_party_key_defaults_from_the_vault(
     _run(output_dir=str(tmp_path / "run"), harness="grok")
     joined = " ".join(captured_run[0])
     assert resolved["key"] == "grok.api-key"
-    assert "XAI_API_KEY=xai-secret" in joined
+    assert "xai-secret" not in joined
+    assert signin_deliveries["values"]["env.XAI_API_KEY"] == b"xai-secret"
     assert "credential:grok.api-key" not in joined
 
 
@@ -594,7 +611,7 @@ def test_grok_vault_default_key_is_in_the_cold_vault_preflight(
 
 
 def test_grok_workspace_key_wins_over_the_vault_default(
-    tmp_path, fake_crosstalk, captured_run, monkeypatch,
+    tmp_path, fake_crosstalk, captured_run, monkeypatch, signin_deliveries,
 ):
     monkeypatch.setattr(session_launcher, "_resolve_credentials", lambda: None)
     monkeypatch.setattr(session_launcher, "_grok_vault_key_available", lambda: True)
@@ -602,12 +619,13 @@ def test_grok_workspace_key_wins_over_the_vault_default(
     _run(output_dir=str(tmp_path / "run"), harness="grok",
          extra_env={"XAI_API_KEY": "credential:xai.team-key"})
     joined = " ".join(captured_run[0])
-    assert "XAI_API_KEY=resolved:xai.team-key" in joined
+    assert "resolved:xai.team-key" not in joined
+    assert signin_deliveries["values"]["env.XAI_API_KEY"] == b"resolved:xai.team-key"
     assert "grok.api-key" not in joined
 
 
 def test_grok_gateway_mode_writes_catalog_and_signs_in_first(
-    tmp_path, fake_crosstalk, captured_run, monkeypatch,
+    tmp_path, fake_crosstalk, captured_run, monkeypatch, signin_deliveries,
 ):
     monkeypatch.setattr(session_launcher, "_resolve_credentials", lambda: None)
     monkeypatch.setattr(session_launcher, "_resolve_credential", lambda key, **_: "sk-or-gateway")
@@ -625,8 +643,10 @@ def test_grok_gateway_mode_writes_catalog_and_signs_in_first(
     joined = " ".join(cmd)
     shell = _grok_shell(cmd)
     assert "grok login >/dev/null 2>&1 || true; exec grok --trust --always-approve -m x-ai-grok-4-6 " in shell
-    assert "GROK_GATEWAY_API_KEY=sk-or-gateway" in joined
+    assert "sk-or-gateway" not in joined
+    assert signin_deliveries["values"]["env.GROK_GATEWAY_API_KEY"] == b"sk-or-gateway"
     assert "XAI_API_KEY" not in joined                    # never a first-party key for a gateway
+    assert "env.XAI_API_KEY" not in signin_deliveries["values"]
     config = (tmp_path / "run" / "grok-config.toml").read_text()
     assert 'auth_provider_command = "/usr/local/bin/autonomy-grok-auth"' in config
     assert 'default = "x-ai-grok-4-6"' in config
@@ -1222,7 +1242,7 @@ def test_capability_env_drops_unresolved_host_binding_softly(
 
 
 def test_capability_env_resolves_host_binding_from_environ(
-    tmp_path, fake_creds, fake_crosstalk, captured_run, monkeypatch,
+    tmp_path, fake_creds, fake_crosstalk, captured_run, monkeypatch, signin_deliveries,
 ):
     monkeypatch.setenv("DEMO_GH", "ghp_from_host_env")
     cap = MaterializedCapability(
@@ -1238,8 +1258,9 @@ def test_capability_env_resolves_host_binding_from_environ(
 
     _run(output_dir=str(tmp_path / "run"), capabilities=(cap,))
     cmd = captured_run[0]
-    envs = _envs(cmd)
-    assert "GH_TOKEN=ghp_from_host_env" in envs
+    # A host: binding reads this machine's secret: delivered, never argv.
+    assert "ghp_from_host_env" not in " ".join(cmd)
+    assert signin_deliveries["values"]["env.GH_TOKEN"] == b"ghp_from_host_env"
 
 
 # ── auto-08n3f: substrate-backed multi-token Claude auth ────────────
@@ -2054,7 +2075,7 @@ def test_detached_launch_delivers_signins_and_mounts_none(
     cmd = captured_run[0]
     # A codex session gets only its own sign-in (auto-9hu6y).
     assert signin_deliveries["now"] == [
-        ("auto-s", [session_launcher.CODEX_AUTH_FILENAME])]
+        ("auto-s", [session_launcher.CODEX_AUTH_FILENAME, "env.CROSSTALK_TOKEN"])]
     assert signin_deliveries["background"] == []
     joined = " ".join(cmd)
     for dest in session_launcher.SIGNIN_CONTAINER_PATHS.values():
@@ -2073,7 +2094,7 @@ def test_tmux_launch_delivers_signins_in_the_background(
                harness="codex")
     assert isinstance(out, str) and "autonomy-signin" in out
     assert signin_deliveries["background"] == [
-        ("auto-t", [session_launcher.CODEX_AUTH_FILENAME])]
+        ("auto-t", [session_launcher.CODEX_AUTH_FILENAME, "env.CROSSTALK_TOKEN"])]
     assert signin_deliveries["now"] == []
 
 
@@ -2400,10 +2421,8 @@ def test_golden_mount_argv_is_byte_identical(
         "-e", "AUTONOMY_SESSION=test-session",
         "-e", "BD_READONLY=0",
         "-e", "GRAPH_API=https://localhost:8080",
-        "-e", "CROSSTALK_TOKEN=TOKEN",
         "-e", "CODEX_HOME=/home/agent/.codex",
         "-e", "GROK_HOME=/home/agent/.grok",
-        "-e", "CLAUDE_CODE_OAUTH_TOKEN=tok-xyz",
         "-v", "{DATA}/.beads:/data/.beads",
         "-v", "/dev/null:/data/.beads/.beads-credential-key:ro",
         "-v", "{RUN}:/workspace/output",
@@ -2418,7 +2437,12 @@ def test_golden_mount_argv_is_byte_identical(
         "-v", "{TMP}/startup.sh:/startup.sh:ro",
         "-e", "AUTONOMY_CAPABILITY_BIN=/etc/autonomy/cap-bin",
         "-w", "/workspace/repo",
-        "session-widgets", "claude", "--dangerously-skip-permissions",
+        # The secrets (session token, setup token) arrive as files and are
+        # exported by this prefix; none is a -e arg above.
+        "session-widgets",
+        *session_launcher.signin_argv_prefix(
+            ["env.CLAUDE_CODE_OAUTH_TOKEN", "env.CROSSTALK_TOKEN"]),
+        "claude", "--dangerously-skip-permissions",
         "--model", "claude-opus-4-8[1m]",
     ]
     assert got == expected
@@ -2542,13 +2566,16 @@ def test_beads_credential_env_args_follow_the_org_dir(tmp_path, monkeypatch):
 
     args = session_launcher._beads_credential_env_args("anchore")
     assert "BEADS_DOLT_SERVER_USER=beads_anchore" in args
-    assert "BEADS_DOLT_PASSWORD=pw-n" in args
+    assert not any("pw-n" in a for a in args)        # the password is never an arg
+    assert session_launcher._beads_credential_secret_env("anchore") == {
+        "BEADS_DOLT_PASSWORD": "pw-n"}
     args = session_launcher._beads_credential_env_args("autonomy")
     assert "BEADS_DOLT_SERVER_USER=beads_autonomy" in args
     args = session_launcher._beads_credential_env_args(None)
     assert "BEADS_DOLT_SERVER_USER=beads_autonomy" in args
     (shared / "credentials.env").unlink()
     assert session_launcher._beads_credential_env_args(None) == []
+    assert session_launcher._beads_credential_secret_env(None) == {}
 
 
 # ── Claude and Grok launch from the vault accounts (record v16 §10.9) ──
@@ -3061,7 +3088,7 @@ def test_a_vault_link_rides_the_signin_carrier_and_runs_before_the_images_entryp
     _run(name="auto-v", output_dir=str(tmp_path / "run"), harness="codex",
          vault_links=(DOCKER_LINK,))
     cmd = captured_run[0]
-    assert signin_deliveries["now"] == [("auto-v", ["vault.docker-config"])]
+    assert signin_deliveries["now"] == [("auto-v", ["env.CROSSTALK_TOKEN", "vault.docker-config"])]
     i = cmd.index("session-widgets")
     assert cmd[i - 4:i] == ["--entrypoint", "sh", "--tmpfs",
                             "/etc/autonomy/artifacts:uid=1000,gid=1000,mode=0700"]
@@ -3078,7 +3105,9 @@ def test_a_vault_link_that_cannot_open_is_not_delivered(
     vault.clear()
     _run(name="auto-x", output_dir=str(tmp_path / "run"), vault_links=(DOCKER_LINK,))
     cmd = captured_run[0]
-    assert "--entrypoint" not in cmd and "--tmpfs" not in cmd
+    # No link is placed (no tmpfs); the secret-env step still runs first.
+    assert "--tmpfs" not in cmd
+    assert not any("vault.docker-config" in a for a in cmd)
 
 
 def test_an_image_without_a_readable_entrypoint_refuses_a_vault_link(
@@ -3099,12 +3128,28 @@ def test_a_link_outside_the_artifacts_dir_adds_no_tmpfs(
     assert "--entrypoint" in cmd and "--tmpfs" not in cmd
 
 
-def test_without_vault_links_the_launch_is_unchanged(
+def test_without_vault_links_the_secret_env_still_runs_before_the_images_entrypoint(
         tmp_path, fake_creds, fake_crosstalk, captured_run, signin_deliveries, monkeypatch):
-    monkeypatch.setattr(session_launcher, "_image_entrypoint",
-                        lambda image: pytest.fail("no image inspect without vault links"))
+    """Every launch has secret env to export (its CROSSTALK_TOKEN at least),
+    so the export step runs AS the entrypoint whenever the image's entrypoint
+    can be read -- /startup.sh sees the secrets as it did when they were -e
+    args. Without vault links there is no tmpfs."""
+    monkeypatch.setattr(session_launcher, "_image_entrypoint", lambda image: IMAGE_ENTRYPOINT)
     _run(name="auto-n", output_dir=str(tmp_path / "run"))
-    assert "--entrypoint" not in captured_run[0] and "--tmpfs" not in captured_run[0]
+    cmd = captured_run[0]
+    i = cmd.index("session-widgets")
+    assert cmd[i - 2:i] == ["--entrypoint", "sh"] and "--tmpfs" not in cmd
+    assert cmd[i + 1] == "-c" and cmd[i + 3] == "autonomy-signin"
+    assert cmd[i + 4] == IMAGE_ENTRYPOINT[0] and cmd[i + 5] == "claude"
+
+
+def test_an_image_without_a_readable_entrypoint_keeps_the_prefix_after_the_image(
+        tmp_path, fake_creds, fake_crosstalk, captured_run, signin_deliveries, monkeypatch):
+    monkeypatch.setattr(session_launcher, "_image_entrypoint", lambda image: None)
+    _run(name="auto-m", output_dir=str(tmp_path / "run"))
+    cmd = captured_run[0]
+    assert "--entrypoint" not in cmd
+    assert _harness_argv(cmd, "session-widgets")[0] == "claude"
 
 
 def test_the_link_step_places_a_vault_file_and_says_when_one_is_missing(tmp_path, monkeypatch):

@@ -198,10 +198,10 @@ async def test_review_read_by_id_builds_correct_argv(monkeypatch):
     )
     assert result.ok
     assert result.operation == OP_REVIEW_READ_BY_ID
-    assert captured["cmd"] == [
-        "docker", "exec", "auto-x",
-        "gh", "api", "-i", "/repos/owner/repo/pulls/123",
-    ]
+    # The gh shim speaks to the dashboard as the session: its token is
+    # loaded from /run/secrets inside the container, never passed in argv.
+    from agents.session_launcher import session_exec_argv
+    assert captured["cmd"] == session_exec_argv("auto-x", ["gh", "api", "-i", "/repos/owner/repo/pulls/123"])
 
 
 @pytest.mark.asyncio
@@ -307,7 +307,7 @@ async def test_check_runs_read_for_sha_builds_correct_argv(monkeypatch):
     )
     assert result.ok
     assert result.operation == OP_CHECK_RUNS_READ_FOR_SHA
-    assert captured["cmd"] == [
-        "docker", "exec", "auto-x",
-        "gh", "api", "/repos/owner/repo/commits/deadbeef/check-runs",
-    ]
+    # The gh shim speaks to the dashboard as the session: its token is
+    # loaded from /run/secrets inside the container, never passed in argv.
+    from agents.session_launcher import session_exec_argv
+    assert captured["cmd"] == session_exec_argv("auto-x", ["gh", "api", "/repos/owner/repo/commits/deadbeef/check-runs"])

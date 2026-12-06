@@ -1134,24 +1134,30 @@ def _resolve_credentials(
 
 
 def _setup_auth_docker_args(creds: dict, run_dir: Path) -> list[str] | None:
-    """Convert resolved credentials to docker run args.
+    """Docker run args for resolved credentials: always empty for a known
+    type, None for an unrecognised one.
 
-    For substrate-backed credentials (``type=="token"`` with a
-    ``harness_token``), the picker has already pulled the long-lived
-    ``raw_key`` from the substrate. We pass it as
-    ``CLAUDE_CODE_OAUTH_TOKEN`` so the in-container ``claude`` binary
-    picks it up directly — the env-var path Anthropic supports across
-    every supported version.
-
-    Returns docker arg list, or None if creds type is unrecognised.
+    A setup token (``type=="token"``) is a secret, so it never becomes a
+    ``-e`` arg: argv is readable by any user on the host (``ps``) and docker
+    env by anyone who can ``docker inspect``. It reaches the container as
+    ``CLAUDE_CODE_OAUTH_TOKEN`` through :func:`_auth_secret_env`, delivered
+    into the container's private ramfs and exported from there.
     """
-    if creds["type"] == "token":
-        return ["-e", f"CLAUDE_CODE_OAUTH_TOKEN={creds['token']}"]
-    if creds["type"] == "vault":
-        # The credentials file rides the mount plan; no environment needed.
+    if creds["type"] in ("token", "vault"):
+        # A vault credentials file rides the mount plan; a token rides the
+        # secret env (_auth_secret_env). Neither needs a docker arg.
         return []
 
     return None
+
+
+def _auth_secret_env(creds: dict | None) -> dict[str, str]:
+    """The secret environment a container's harness credentials need:
+    ``{"CLAUDE_CODE_OAUTH_TOKEN": <setup token>}`` for a token credential,
+    else nothing. Delivered as an ``env.<NAME>`` file, never as argv."""
+    if creds is not None and creds.get("type") == "token" and creds.get("token"):
+        return {"CLAUDE_CODE_OAUTH_TOKEN": creds["token"]}
+    return {}
 
 
 def _codex_git_root(worktree_host: Path) -> str | None:
@@ -1434,6 +1440,28 @@ def _carried_env_files(env_values: dict[str, str]) -> dict[str, bytes]:
     """``{ramfs filename: content}`` for carried environment variables."""
     return {f"{ENV_FILE_PREFIX}{name}": value.encode()
             for name, value in env_values.items()}
+
+
+def session_exec_argv(container: str, argv: list[str]) -> list[str]:
+    """``docker exec`` argv running *argv* in a session container with the
+    session's secret environment loaded.
+
+    A session's secrets (its CROSSTALK_TOKEN among them) are not docker env:
+    they live in /run/secrets/env.<NAME>, and only the harness's process tree
+    has them exported. A process started by ``docker exec`` inherits docker
+    env only, so a caller that needs the session's identity (the gh shim
+    talks to the dashboard as the session) goes through this: the values are
+    read from the files inside the container, never placed in argv."""
+    from agents.secret_ramfs import SESSION_SECRET_DST
+    script = (
+        f'for f in {SESSION_SECRET_DST}/{ENV_FILE_PREFIX}*; do '
+        '[ -f "$f" ] || continue; '
+        f'n="${{f##*/{ENV_FILE_PREFIX}}}"; '
+        'case "$n" in ""|[0-9]*|*[!A-Za-z0-9_]*) continue;; esac; '
+        'export "$n=$(cat "$f")"; '
+        'done; exec "$@"'
+    )
+    return ["docker", "exec", container, "sh", "-c", script, "autonomy-exec", *argv]
 
 
 def _pick_account(harness: str, rng: random.Random | None = None) -> Any | None:
@@ -2231,19 +2259,25 @@ def _ensure_dind_volume(session: str, org: str | None) -> str | None:
 
 
 def _beads_credential_env_args(org: str | None) -> list[str]:
-    """``-e`` args carrying the session's tracker SQL credentials.
+    """``-e`` args carrying the session's tracker SQL user name (not secret).
 
     Reads credentials.env from the same beads dir build_mount_plan
     mounts for this org (per-org dir when provisioned, else shared).
-    No credentials file → no args: bd's defaults apply.
+    No credentials file → no args: bd's defaults apply. The password is
+    secret and goes through :func:`_beads_credential_secret_env`.
     """
     from tools.data_paths import beads_client_env, org_beads_dir
     env = beads_client_env(org_beads_dir(org))
-    out: list[str] = []
-    for key in ("BEADS_DOLT_SERVER_USER", "BEADS_DOLT_PASSWORD"):
-        if env.get(key):
-            out += ["-e", f"{key}={env[key]}"]
-    return out
+    user = env.get("BEADS_DOLT_SERVER_USER")
+    return ["-e", f"BEADS_DOLT_SERVER_USER={user}"] if user else []
+
+
+def _beads_credential_secret_env(org: str | None) -> dict[str, str]:
+    """The session's tracker SQL password, ``{"BEADS_DOLT_PASSWORD": ...}``
+    or nothing. Delivered as an ``env.<NAME>`` file, never as argv."""
+    from tools.data_paths import beads_client_env, org_beads_dir
+    password = beads_client_env(org_beads_dir(org)).get("BEADS_DOLT_PASSWORD")
+    return {"BEADS_DOLT_PASSWORD": password} if password else {}
 
 
 def build_mount_plan(
@@ -2598,7 +2632,8 @@ class LaunchPreparation:
     resolved_runtime: str
     runtime_args: list
     host_terminal_args: list
-    #: Docker ``-e`` args for a Claude token credential; a container's only.
+    #: Docker args for the harness credential; a container's only. Always
+    #: empty for a known credential: a token rides ``auth_env`` instead.
     auth_args: list
     #: Sign-in and vault-link payloads to deliver into /run/secrets, by name.
     signins: dict
@@ -2617,6 +2652,11 @@ class LaunchPreparation:
     #: one is dropped, as the container launch drops it). A microVM receives
     #: each sealed as ``env.<NAME>`` in /run/secrets, and waits for no other.
     credential_env: list = field(default_factory=list)
+    #: The harness credential's secret env (a Claude setup token), for a
+    #: container launch: delivered as ``env.<NAME>`` into /run/secrets,
+    #: never as a docker arg. Empty for a carried launch (its token is
+    #: already a carried env file) and for a vault credential.
+    auth_env: dict = field(default_factory=dict)
     #: The workspace env as this launch resolved it, including the harness
     #: default a first-party Grok session receives (``credential:grok.api-key``
     #: when the workspace names no ``XAI_API_KEY``): the env whose
@@ -2945,8 +2985,10 @@ def prepare_launch(
         _generate_grok_config(run_dir, grok_profile)
 
     # ── Auth args (may copy creds file into run_dir) ───────────
+    auth_env: dict[str, str] = {}
     if creds is not None and carried is None:
         auth_args = _setup_auth_docker_args(creds, run_dir)
+        auth_env = _auth_secret_env(creds)
         if auth_args is None:
             print(
                 f"  ERROR: Unrecognised credential type for {session_type} session '{name}'",
@@ -3245,7 +3287,8 @@ def prepare_launch(
         sessions_dir=sessions_dir, plan=plan, shim_env=shim_env,
         resolved_model=resolved_model, resolved_runtime=resolved_runtime,
         runtime_args=runtime_args, host_terminal_args=host_terminal_args,
-        auth_args=auth_args, signins=signins, signin_accounts=signin_accounts,
+        auth_args=auth_args, auth_env=auth_env,
+        signins=signins, signin_accounts=signin_accounts,
         from_dashboard=from_dashboard, vault_payloads=vault_payloads,
         vault_dests=vault_dests, vault_entrypoint=vault_entrypoint, env=env,
         command=command, startup_script=startup_script,
@@ -3596,7 +3639,7 @@ def launch_session(
         *(["-e", f"BEADS_DOLT_SERVER_HOST={beads_dolt_host}"]
           if beads_dolt_host else []),
         "-e", f"GRAPH_API={graph_api}",
-        "-e", f"CROSSTALK_TOKEN={raw_token}",
+        # CROSSTALK_TOKEN is NOT here: it is a secret (see secret_env below).
         "-e", "CODEX_HOME=/home/agent/.codex",
         "-e", f"GROK_HOME={GROK_HOME}",
         *auth_args,
@@ -3618,8 +3661,26 @@ def launch_session(
     cmd.extend(_mount_argv)
     cmd.extend(dind_args)
 
-    for k, v, _secret in prep.env:
-        cmd.extend(["-e", f"{k}={v}"])
+    # Secrets never enter this argv or the container's docker env. Argv is
+    # readable by every user on the host (`ps`, /proc/<pid>/cmdline) for as
+    # long as `docker run` lives -- for an interactive session that is the
+    # whole session, because this command is handed to tmux -- and docker env
+    # by anyone who can `docker inspect`. Each secret is delivered instead as
+    # /run/secrets/env.<NAME> into the container's private ramfs once it runs
+    # (deliver_signins), and the prefix exports it from there
+    # (signin_argv_prefix), the way carried launches and microVMs already
+    # receive theirs. Only non-secret values remain `-e` args.
+    secret_env: dict[str, str] = {
+        "CROSSTALK_TOKEN": raw_token,
+        **prep.auth_env,
+        **_beads_credential_secret_env((metadata or {}).get("org")),
+    }
+    for k, v, secret in prep.env:
+        if secret:
+            secret_env[k] = v
+        else:
+            cmd.extend(["-e", f"{k}={v}"])
+    signins = {**signins, **_carried_env_files(secret_env)}
 
     cmd.extend(["-w", working_dir])
 
@@ -3636,12 +3697,18 @@ def launch_session(
     # after the image waits for them in /run/secrets and links them into
     # place before exec'ing the harness argv (signin_argv_prefix).
     awaited = [*signins, *(from_dashboard or {}).get("signins", ())]
-    if vault_payloads:
-        # Vault links must exist before the image's entrypoint runs
-        # /startup.sh, so the one link step runs AS the
-        # entrypoint and hands off to the image's own (read above, exec form)
-        # with the same argv as always. The tmpfs gives the session user the
-        # directory the Anchore scripts read from; it holds only symlinks.
+    # Vault links and secret env must exist before the image's entrypoint
+    # runs /startup.sh (a setup that clones or installs needs the same
+    # credentials `-e` used to give it), so the one link-and-export step runs
+    # AS the entrypoint and hands off to the image's own (exec form, read at
+    # launch) with the same argv as always. An image whose entrypoint cannot
+    # be read keeps the prefix after the image: the harness still gets every
+    # secret; only such an image's own startup runs without them.
+    head_entrypoint = (vault_entrypoint if vault_payloads
+                       else _image_entrypoint(image) if awaited else None)
+    if head_entrypoint is not None:
+        # The tmpfs gives the session user the directory the Anchore scripts
+        # read vault links from; it holds only symlinks.
         _prefix = signin_argv_prefix(awaited, vault_dests)
         image_head = ["--entrypoint", _prefix[0]]
         if any(d == VAULT_LINK_DIR or d.startswith(VAULT_LINK_DIR + "/")
@@ -3649,7 +3716,7 @@ def launch_session(
             from agents.secret_ramfs import SESSION_SECRET_UID
             image_head += ["--tmpfs", f"{VAULT_LINK_DIR}:uid={SESSION_SECRET_UID},"
                                       f"gid={SESSION_SECRET_UID},mode=0700"]
-        image_head += [image, *_prefix[1:], *vault_entrypoint]
+        image_head += [image, *_prefix[1:], *head_entrypoint]
     else:
         image_head = [image, *signin_argv_prefix(awaited)]
     cmd += [*image_head, *prep.command]

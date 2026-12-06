@@ -56,7 +56,8 @@ def test_a_carried_launch_reads_nothing_local_and_passes_no_secret_as_an_argumen
                    for a in env_args)
     assert "PLAIN=x" in joined                      # literals still pass as -e
     assert signin_deliveries["now"] == [
-        ("auto-m", sorted([BUNDLE, "env.GH_TOKEN", "env.FROM_HOME"]))]
+        ("auto-m", sorted([BUNDLE, "env.GH_TOKEN", "env.FROM_HOME",
+                           "env.CROSSTALK_TOKEN"]))]   # the session's own token, as a file
     script = cmd[cmd.index("session-widgets") + 3]
     assert 'GH_TOKEN="$(cat "$f")"; export GH_TOKEN' in script
     assert 'FROM_HOME="$(cat "$f")"; export FROM_HOME' in script
@@ -70,6 +71,8 @@ def test_the_delivered_files_carry_the_values(tmp_path, fake_crosstalk, captured
     _run(name="auto-v", output_dir=str(tmp_path / "run"), harness="claude",
          extra_env={"GH_TOKEN": "credential:github.token"},
          carried=_carried(env={"CLAUDE_CODE_OAUTH_TOKEN": "tok-1"}, signins={}))
+    token = got.pop("env.CROSSTALK_TOKEN")       # this runner's minted session token
+    assert token and token.decode() not in " ".join(captured_run[0])
     assert got == {"env.GH_TOKEN": b"ghp_CARRIED", "env.CLAUDE_CODE_OAUTH_TOKEN": b"tok-1"}
 
 

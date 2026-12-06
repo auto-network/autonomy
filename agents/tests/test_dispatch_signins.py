@@ -102,7 +102,12 @@ def test_a_dispatched_launch_chooses_first_and_delivers_to_the_container_it_ran(
     script = " ".join(captured_run[0])
     assert f"{sl.CLAUDE_BUNDLE_FILENAME}:{sl.CLAUDE_BUNDLE_CONTAINER_PATH}" in script
     assert "CLAUDE_CODE_OAUTH_TOKEN=" not in script
-    assert signin_deliveries == {"now": [], "background": []}
+    # The launcher delivers nothing from the vault itself: only the session
+    # token it minted here, as a file (never an argv value).
+    assert signin_deliveries["now"] == [("auto-d1", ["env.CROSSTALK_TOKEN"])]
+    assert signin_deliveries["background"] == []
+    token = signin_deliveries["values"]["env.CROSSTALK_TOKEN"].decode()
+    assert token not in script
     meta = json.loads((run / "sessions" / ".session_meta.json").read_text())
     assert meta["harness_token"] == meta["account_selection"]["account_id"] == "org-A"
 

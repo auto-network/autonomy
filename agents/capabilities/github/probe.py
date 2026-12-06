@@ -103,7 +103,9 @@ async def probe_v1(
     if container is None:
         return ProbeResult(state=STATE_UNAVAILABLE, reason=REASON_NO_LIVE_CONTAINER)
 
-    cmd = ["docker", "exec", container, *PROBE_COMMAND]
+    # The session's identity lives in /run/secrets, not docker env.
+    from agents.session_launcher import session_exec_argv
+    cmd = session_exec_argv(container, list(PROBE_COMMAND))
     stdout, stderr, exit_code, timed_out = await service.run_cli(cmd, timeout=timeout)
     failure = service.classify_failure(stdout, stderr, exit_code, timed_out)
 

@@ -52,6 +52,8 @@ def pinned(tmp_path, monkeypatch):
     monkeypatch.setenv("BEADS_DIR", str(data / ".beads"))
     monkeypatch.setattr(session_launcher, "_beads_credential_env_args",
                         lambda org: ["-e", f"BEADS_DOLT_SERVER_USER=user-{org}"])
+    monkeypatch.setattr(session_launcher, "_beads_credential_secret_env",
+                        lambda org: {"BEADS_DOLT_PASSWORD": f"pw-{org}"})
     monkeypatch.setattr(session_launcher, "datetime", _FrozenDatetime)
     monkeypatch.setattr(session_launcher.secrets, "token_urlsafe", lambda n=32: "TOKEN")
     monkeypatch.setattr(mount_plan, "discover_topology",
