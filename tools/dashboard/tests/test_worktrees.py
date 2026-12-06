@@ -1794,6 +1794,21 @@ def _live_row(session="auto-test", repo="autonomy"):
     return _row(session=session, repo=repo, live=True)
 
 
+def _session_gh_argv(call: list[str], container: str) -> list[str]:
+    """The gh argv of a ``docker exec`` into a session container.
+
+    The call goes through ``session_exec_argv``: ``docker exec <container>``,
+    then a step that loads the session's /run/secrets/env.* files (its
+    CROSSTALK_TOKEN is not docker env), then the gh argv after
+    ``autonomy-exec``. Asserts that exact wrapper and returns the gh argv."""
+    from agents.session_launcher import session_exec_argv
+    i = call.index("autonomy-exec")
+    assert call[:i + 1] == session_exec_argv(container, [])
+    gh = call[i + 1:]
+    assert gh[:1] == ["gh"]
+    return gh
+
+
 def _install_github_stubs(
     monkeypatch,
     *,
@@ -1997,8 +2012,7 @@ class TestWorktreePRSnapshot:
         # docker inspect ran first (liveness), then docker exec ... gh ...
         assert recorder.calls[0][:3] == ["docker", "inspect", "-f"]
         assert recorder.calls[0][-1] == "auto-test"
-        gh_call = recorder.calls[1]
-        assert gh_call[:4] == ["docker", "exec", "auto-test", "gh"]
+        gh_call = _session_gh_argv(recorder.calls[1], "auto-test")
         # ``gh pr list --head <branch>`` surfaces every PR on the ref so
         # stacked PRs (multiple PRs sharing one branch) all show up.
         assert "pr" in gh_call and "list" in gh_call
@@ -2126,8 +2140,7 @@ class TestWorktreePRRefresh:
 
         assert result.ok is True
         assert result.operation == wg.OP_REVIEW_REFRESH
-        gh_call = recorder.calls[1]
-        assert gh_call[:4] == ["docker", "exec", "auto-test", "gh"]
+        gh_call = _session_gh_argv(recorder.calls[1], "auto-test")
         assert "pr" in gh_call and "list" in gh_call
         assert "--head" in gh_call
         assert "session/auto-test" in gh_call
@@ -2164,9 +2177,8 @@ class TestWorktreePRWatchSet:
 
         assert result.ok is True
         assert result.operation == wg.OP_GATES_WATCH_SET
-        gh_call = recorder.calls[1]
+        gh_call = _session_gh_argv(recorder.calls[1], "auto-test")
         gh_text = " ".join(gh_call)
-        assert gh_call[:4] == ["docker", "exec", "auto-test", "gh"]
         assert "graphql" in gh_call
         assert "updateSubscription" in gh_text
         assert "PR_kwDOA1" in gh_text
@@ -2219,8 +2231,7 @@ class TestWorktreePRWatchSet:
 
         assert result.ok is True
         assert result.operation == wg.OP_GATES_WATCH_SET
-        gh_call = recorder.calls[1]
-        assert gh_call[:4] == ["docker", "exec", "auto-test", "gh"]
+        gh_call = _session_gh_argv(recorder.calls[1], "auto-test")
         assert "api" in gh_call
         assert expected_method in gh_call
         assert "/repos/anchore/autonomy/subscription" in gh_call
@@ -2571,7 +2582,7 @@ class TestGithubProbe:
         assert result.missing_tools == ()
         assert result.missing_env == ()
         # docker exec hit gh auth status, not gh pr view.
-        assert recorder.calls[-1][3:] == ["gh", "auth", "status"]
+        assert _session_gh_argv(recorder.calls[-1], "auto-live") == ["gh", "auth", "status"]
 
     def test_gh_missing_marks_degraded_with_missing_tool(self, monkeypatch):
         gh_probe, _recorder = self._patched_probe(
