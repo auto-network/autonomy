@@ -2022,7 +2022,7 @@ class TestWorktreePRSnapshot:
         assert "anchore/autonomy" in gh_call
         assert "--json" in gh_call
         # Same docker exec command surfaces in the result for diagnostics.
-        assert result.command == gh_call
+        assert result.command == recorder.calls[1]
 
     def test_snapshot_returns_no_live_row_when_session_is_dead(self, monkeypatch):
         wg, recorder, rows = _install_github_stubs(
