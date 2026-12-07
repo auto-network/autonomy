@@ -1285,7 +1285,13 @@
        WebKit bugs 301994, 317153) -- so the style is "default" and the two
        top chromes are sticky. Their containers do not scroll, so sticky
        moves nothing; it only makes them qualify. */
-    header[data-app-chrome] { position: sticky; top: 0; }
+    /* Sticky makes the header a stacking context even at z-index auto, which
+       caps its menus (the share menu's position:fixed z-index:1000) at the
+       header's own level; a later positioned box in the page, such as the
+       Slides stage, then painted over them. The explicit level keeps header
+       menus above page content and below the mobile nav overlay (z-30) and
+       drawer (z-40). */
+    header[data-app-chrome] { position: sticky; top: 0; z-index: 20; }
     /* Prevent horizontal scrolling on mobile */
     html, body { overflow-x: hidden; overscroll-behavior: none; }
     main#content { overflow-x: hidden; }
