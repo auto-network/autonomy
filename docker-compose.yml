@@ -563,6 +563,8 @@ services:
     # Uses the GPU when the host has one. Without the nvidia container runtime
     # this reservation is unsatisfiable and the service will not start — drop
     # the block to run on CPU, which faster-whisper supports (slower).
+    # On WSL2 also list /dev/dxg in the node's docker-compose.override.yml, or a
+    # systemd reload silently drops the GPU: deploy/VOICE.md, "GPU on WSL2 nodes".
     deploy:
       resources:
         reservations:

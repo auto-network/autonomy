@@ -79,6 +79,65 @@ An upstream or gateway restart still requires voice recovery. Existing browser
 draft preservation protects text already visible; audio not yet transcribed is
 not queued for replay.
 
+## GPU on WSL2 nodes: list `/dev/dxg` in the node's override
+
+On a WSL2 node the `whisper` service can silently lose the GPU while it runs
+and fall back to the CPU. Dictation keeps working, but each phrase takes
+seconds instead of about a tenth of a second (`distil-large-v3` on a 4-second
+clip: about 0.35 s on CUDA, about 5 s on CPU).
+
+**Check it** whenever dictation lags, and after every reboot:
+
+```sh
+docker exec autonomy-whisper-1 python3 -c "import ctranslate2; print(ctranslate2.get_cuda_device_count())"   # 1 = GPU
+docker exec autonomy-whisper-1 nvidia-smi --query-gpu=name --format=csv,noheader
+```
+
+`Using Device=cpu with precision int8` in the service log also means CPU.
+`Using Device=cuda` does not prove GPU use: WhisperLive logs the device it
+asked for, not the one it got.
+
+**Cause.** WSL2 exposes the GPU to containers as the device `/dev/dxg`. The
+NVIDIA container hook adds that device when the container starts, but outside
+the device list Docker records for the container. With Docker's systemd cgroup
+driver (the default on systemd distributions, cgroup v2), every
+`systemctl daemon-reload` makes systemd rebuild each container's device
+permissions from the recorded list, and `/dev/dxg` drops out. Inside the
+container the device node is still present, but opening it fails with
+"Operation not permitted"; `nvidia-smi` reports "GPU access blocked by the
+operating system", and CTranslate2 finds 0 CUDA devices. Ubuntu's automatic
+upgrades reload systemd whenever they install a package such as `dbus` or
+`rsyslog`, so this happens on an unattended node with no operator action. A
+plain `docker restart` keeps the broken permissions.
+
+**Fix.** List the device explicitly in the node's own
+`docker-compose.override.yml` (gitignored, next to `docker-compose.yml` in the
+code volume), so that it is in Docker's recorded list and survives a reload:
+
+```yaml
+services:
+  whisper:
+    devices:
+      - /dev/dxg:/dev/dxg
+```
+
+Do not put this in `docker-compose.yml`: `/dev/dxg` exists only on WSL2, and on
+any other host the service would fail to start. Apply it by recreating only the
+speech service from the code volume (the same commands repair a node that has
+already fallen back to the CPU):
+
+```sh
+cd /workspace/repo   # the code volume, as a host terminal sees it
+export AUTONOMY_HOST_ROOT=$(docker volume inspect autonomy-code --format '{{.Mountpoint}}')
+docker compose -p autonomy up -d --no-deps --force-recreate whisper
+docker inspect autonomy-whisper-1 --format '{{json .HostConfig.Devices}}'   # must list /dev/dxg
+```
+
+Then repeat the two checks above. To confirm the fix holds, run
+`systemctl daemon-reload` on the host and check again; without the override, a
+GPU container is refused `/dev/dxg` straight after that reload. The same applies
+to any other GPU service started on a WSL2 node, such as `comfyui`.
+
 ## Required live verification
 
 Exercise authenticated voice connections from **both** configured dashboard
