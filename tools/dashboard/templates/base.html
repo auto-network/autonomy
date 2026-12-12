@@ -110,14 +110,30 @@
     // screen.height while status-bar-style was black-translucent and the page
     // ran under the status bar; with "default" the viewport is the screen
     // minus the status bar, so it is measured.
+    //
+    // The measurement only grows for a given width. iOS fires resize while the
+    // keyboard opens and while the app returns from the background, and
+    // innerHeight can read short then; taking that value shrank the whole
+    // viewer, floating the composer mid-screen over a dead band and letting
+    // the session list show through below it, until a relaunch. The keyboard
+    // never changes the width, so a new width (rotation) starts a new
+    // measurement and a shorter reading at the same width is ignored.
     if (window.navigator.standalone === true) {
       document.documentElement.classList.add('ios-standalone');
+      var appHeightWidth = 0;
+      var appHeight = 0;
       var setAppHeight = function () {
-        document.documentElement.style.setProperty('--app-height', window.innerHeight + 'px');
+        var w = window.innerWidth;
+        var h = window.innerHeight;
+        if (w !== appHeightWidth) { appHeightWidth = w; appHeight = 0; }
+        if (h <= appHeight) return;
+        appHeight = h;
+        document.documentElement.style.setProperty('--app-height', h + 'px');
       };
       setAppHeight();
       window.addEventListener('resize', setAppHeight);
       window.addEventListener('orientationchange', setAppHeight);
+      window.addEventListener('pageshow', setAppHeight);
     }
   </script>
   <style>
