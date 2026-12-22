@@ -20,7 +20,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 #sv{font:400 16px/1.42 "FP Text",-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,"Segoe UI",Roboto,sans-serif;max-width:460px;margin:0 auto;padding-bottom:96px;-webkit-font-smoothing:antialiased;position:relative}
 :where(#sv) button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;-webkit-tap-highlight-color:transparent;text-align:center}
 .sheet:focus{outline:none}#sv button:focus-visible,#sv a:focus-visible,#sv [tabindex]:focus-visible{outline:2px solid oklch(calc(var(--p) + var(--q)*.66) .06 var(--h));outline-offset:3px}
-.orgs,.topics{position:relative;display:flex;gap:2px;padding:4px 20px 10px;scroll-padding:0 20px;overflow-x:auto;scrollbar-width:none;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+.orgs,.topics{position:relative;display:flex;gap:2px;padding:4px 20px 10px;scroll-padding:0 20px;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;touch-action:pan-x;user-select:none;-webkit-user-select:none}
 .orgs::-webkit-scrollbar,.topics::-webkit-scrollbar{display:none}
 .top{display:flex;align-items:center;padding-right:20px}.orgs{flex:1;min-width:0;padding:0 0 2px 20px;gap:18px;-webkit-mask:linear-gradient(90deg,#000 90%,transparent);mask:linear-gradient(90deg,#000 90%,transparent)}
 .orgs:after{content:"";flex:0 0 34px}#sv .top .aa{flex:none;font-family:var(--news);font-weight:var(--nw);font-size:21px;color:oklch(calc(var(--p) + var(--q)*0.598) var(--nc) var(--nh));min-width:48px;min-height:46px;text-align:right}#sv .top .aa:hover{color:var(--ink)}
@@ -142,7 +142,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 .wall{display:none}
 @media(min-width:900px){
  #sv{--edge:max(48px,calc((100vw - 1240px)/2));max-width:none;height:100vh;padding:0;display:grid;grid-template:auto auto minmax(0,1fr)/minmax(0,1fr)}.stack,.under,.say,.sheet{display:none!important}
- .orgs,.topics{touch-action:auto;cursor:default;align-items:center;-webkit-mask:none;mask:none}
+ .orgs,.topics{align-items:center;-webkit-mask:none;mask:none}
  .top{padding:6px var(--edge) 0}.orgs{padding:0;gap:24px}.orgs:after{display:none}#sv .orgs button{font-size:20px;min-height:44px}#sv .orgs button:hover{color:var(--ink)}
  #sv .orgs .rest{font-size:15px;font-weight:500;color:oklch(calc(var(--p) + var(--q)*0.55) var(--nc) var(--nh))}
  #sv .topics{padding:4px var(--edge) 14px;margin-left:-14px;gap:4px}
@@ -244,7 +244,11 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function buzz(){try{navigator.vibrate&&navigator.vibrate(6)}catch(e){}}
 
  function count(n){return n?n+(n>1?' questions':' question'):'nothing waiting'}
- function drawOrgs(){orgsEl.textContent='';orgsShown().forEach(function(o){var n=o.topics.reduce(function(k,t){return k+open_(t).length},0),b=el('button'),ic=el('span','id',o.icon?'':o.name.charAt(0));ic.setAttribute('aria-hidden','true');ic.style.setProperty('--o',o.color||'oklch(.52 .11 '+PAL[state.orgs.indexOf(o)%PAL.length]+')');if(o.icon)ic.style.backgroundImage='url('+JSON.stringify(o.icon)+')';add(b,ic,el('span',null,o.name));tab(b,o.id,o.id===state.selected.org,o.name+', '+count(n));if(n)b.appendChild(el('sup',null,n));else if(o.topics.some(function(t){return cards(t).some(unread)}))b.appendChild(el('i','fresh'));orgsEl.appendChild(b)});var q=state.orgs.length-orgsShown().length;if(q){var m=el('button','rest',q+' quiet');m.setAttribute('aria-label','Show '+q+' organizations with nothing new');m.onclick=function(e){e.stopPropagation();allOrgs=true;drawOrgs()};orgsEl.appendChild(m)}}
+ /* a row is left alone while a finger is on it or it still moves; what changed is drawn when it has come to rest, where it stood */
+ function rowBusy(r){return r._f>0||Date.now()-(r._t||0)<180}
+ function redraw(r,again,build){if(rowBusy(r)){clearTimeout(r._w);r._w=setTimeout(again,120);return false}var x=r.scrollLeft;r.textContent='';build();if(x){r.scrollLeft=x;r._to=r.scrollLeft}return true}
+ function drawOrgs(){redraw(orgsEl,drawOrgs,buildOrgs)}
+ function buildOrgs(){orgsShown().forEach(function(o){var n=o.topics.reduce(function(k,t){return k+open_(t).length},0),b=el('button'),ic=el('span','id',o.icon?'':o.name.charAt(0));ic.setAttribute('aria-hidden','true');ic.style.setProperty('--o',o.color||'oklch(.52 .11 '+PAL[state.orgs.indexOf(o)%PAL.length]+')');if(o.icon)ic.style.backgroundImage='url('+JSON.stringify(o.icon)+')';add(b,ic,el('span',null,o.name));tab(b,o.id,o.id===state.selected.org,o.name+', '+count(n));if(n)b.appendChild(el('sup',null,n));else if(o.topics.some(function(t){return cards(t).some(unread)}))b.appendChild(el('i','fresh'));orgsEl.appendChild(b)});var q=state.orgs.length-orgsShown().length;if(q){var m=el('button','rest',q+' quiet');m.setAttribute('aria-label','Show '+q+' organizations with nothing new');m.onclick=function(e){e.stopPropagation();allOrgs=true;drawOrgs()};orgsEl.appendChild(m)}}
  /* the mood: three sliders and a voice, all applied as they move and kept with the person's own settings when they let go */
  var shade=.27,LOOK={voice:'warm',light:.18,warmth:.5,weight:.34},VOICES=[['warm','Warm'],['clear','Clear'],['lively','Lively']],lookEl=el('div','look');
  function look(){var l=state.look||{},o={};Object.keys(LOOK).forEach(function(k){o[k]=l[k]==null?LOOK[k]:l[k]});return o}
@@ -266,16 +270,20 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  root.appendChild(lookEl);addEventListener('pointerdown',function(e){if(lookEl.classList.contains('on')&&!lookEl.contains(e.target)&&!e.target.closest('.aa'))openLook(false)},true);addEventListener('keydown',function(e){if(e.key==='Escape')openLook(false)});
  function aa(){var b=el('button','aa','Aa');b.setAttribute('aria-label','Change the mood of this page');b.title='Mood';b.onclick=function(e){e.stopPropagation();openLook(!lookEl.classList.contains('on'))};return b}
  $('.top').appendChild(aa());
- function drawTopics(keep){if(wide.matches)setTimeout(function(){var f=wall.querySelector('.first'),n;if(f&&!f.contains(document.activeElement&&document.activeElement.closest('.ed'))){n=first(org());n.classList.toggle('at',f.classList.contains('at'));f.replaceWith(n)}if(topId()===firstId())mark(topicsEl,'')},0);if(!keep)drawOrgs();topicsEl.textContent='';var shown_=topicsShown(),rest=org().topics.length-shown_.length;topicsEl.classList.toggle('one',shown_.length===1&&!rest);shown_.forEach(function(t){var b=el('button',full(t)?null:'calm'),p=el('span','pips'),n=open_(t).length;tab(b,t.id,t.id===state.selected.topic,t.title+', '+count(n));var S=info(t),live=(S?[S]:[]).concat(t.asks).filter(function(a){return !a.dismissed});if(live.length>1)p.classList.add('many');live.forEach(function(a){p.appendChild(glyph(a))});add(b,el('span',null,t.label),p);topicsEl.appendChild(b)});
+ function drawTopics(keep){if(wide.matches)setTimeout(function(){var f=wall.querySelector('.first'),n;if(f&&!f.contains(document.activeElement&&document.activeElement.closest('.ed'))){n=first(org());n.classList.toggle('at',f.classList.contains('at'));f.replaceWith(n)}if(topId()===firstId())mark(topicsEl,'')},0);if(!keep)drawOrgs();redraw(topicsEl,function(){drawTopics(true)},buildTopics)}
+ function buildTopics(){var shown_=topicsShown(),rest=org().topics.length-shown_.length;topicsEl.classList.toggle('one',shown_.length===1&&!rest);shown_.forEach(function(t){var b=el('button',full(t)?null:'calm'),p=el('span','pips'),n=open_(t).length;tab(b,t.id,t.id===state.selected.topic,t.title+', '+count(n));var S=info(t),live=(S?[S]:[]).concat(t.asks).filter(function(a){return !a.dismissed});if(live.length>1)p.classList.add('many');live.forEach(function(a){p.appendChild(glyph(a))});add(b,el('span',null,t.label),p);topicsEl.appendChild(b)});
    if(rest){var m=el('button','rest',rest+' quiet');m.setAttribute('aria-label','Show '+rest+' sections with nothing in them');m.onclick=function(e){e.stopPropagation();allTopics=true;drawTopics(true)};topicsEl.appendChild(m)}}
  function tab(b,id,on,label){b.dataset.id=id;b.setAttribute('role','tab');b.setAttribute('aria-selected',on);b.tabIndex=on?0:-1;b.setAttribute('aria-label',label)}
  function mark(row,id){[].forEach.call(row.children,function(b){var s=b.dataset.id===id;b.setAttribute('aria-selected',s);b.tabIndex=s?0:-1;
-   if(s){var l=b.offsetLeft-20,r=b.offsetLeft+b.offsetWidth+(row===orgsEl?48:20);if(l<row.scrollLeft)row.scrollLeft=l;else if(r>row.scrollLeft+row.clientWidth)row.scrollLeft=r-row.clientWidth}})}
+   if(s)bringIn(row,b)})}
+ /* all of it, and a little of its neighbour, so the row says there is more */
+ function bringIn(row,b){if(row._f>0)return;var more=48,l=b.offsetLeft,r=l+b.offsetWidth,x=row.scrollLeft,w=row.clientWidth,to=r+more>x+w?Math.min(r+more-w,l-20):l-more<x?l-more:x;to=Math.max(0,Math.min(to,row.scrollWidth-w));
+   if(Math.abs(to-x)<2)return;row._t=Date.now();row.scrollTo({left:to,behavior:calm.matches?'auto':'smooth'})}
  function slide(d){if(!calm.matches)(wide.matches?wall:stack).animate([{transform:'translateX('+26*d+'px)',opacity:.2},{transform:'none',opacity:1}],{duration:260,easing:EASE})}
  function selectTopic(id){if(wide.matches){var w=org().topics.find(function(t){return t.id===id}),f=w&&cards(w)[0];if(f)goTo(f.id);else if(w){quietOn=id;drawWall();goTo('quiet:'+id)}return}if(id===state.selected.topic)return;var T=org().topics,d=T.findIndex(function(t){return t.id===id})>T.indexOf(topic())?1:-1;state.selected.topic=id;quietOn=full(topic())?null:id;buzz();mark(topicsEl,id);draw();slide(d)}
  function selectOrg(id){opened=null;if(id!==state.selected.org){allTopics=false;quietOn=null}if(id===state.selected.org){if(wide.matches)goTo(firstId());return}last[state.selected.org]=state.selected.topic;var od=state.orgs.findIndex(function(x){return x.id===id})>state.orgs.indexOf(org())?1:-1,o=state.orgs.find(function(x){return x.id===id});
    state.selected={org:id,topic:last[id]||(o.topics.find(function(t){return open_(t).length})||o.topics.find(function(t){return cards(t).length})||o.topics[0]).id};buzz();if(wide.matches)delete openIn[id];mark(orgsEl,id);drawTopics2();draw();slide(od)}
- function drawTopics2(){drawTopics(true);topicsEl.scrollLeft=0;mark(topicsEl,state.selected.topic)}
+ function drawTopics2(){topicsEl._f=topicsEl._t=0;topicsEl.scrollLeft=0;topicsEl._to=0;drawTopics(true);mark(topicsEl,state.selected.topic)}
  function optButton(a,o){var b=el('button','opt'+(o.id===a.default?' go':''),o.label);b.onclick=function(e){e.stopPropagation();if(a.look_first&&!openAsk&&!wide.matches&&!(o.then&&o.then.quiet))expand(a,cardOf(a));else answer(a,o)};return b}
  /* ---- the pile: every card is a complete card with its own motion ----
     One loop moves everything. A card has a position x and a speed v; letting go
@@ -558,17 +566,16 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    if(v){if(step(v))e.preventDefault()}else if(h&&!(e.target.closest&&e.target.closest('[role=tablist],.gal,.plot'))){var l=topicsShown(),i=topId()===firstId()?-1:l.indexOf(topic()),n=l[i+h];if(n||i+h===-1){e.preventDefault();goTo(n?cards(n)[0].id:firstId())}}});
  wide.addEventListener('change',function(){if(openAsk)collapse();wall.textContent='';drawTopics();draw()});
 
- /* ---- run a finger along the topics ---- */
- function scrub(row,items,current,choose){var on=false,x=0,raf;
-   function pick(){[].some.call(row.children,function(b){var r=b.getBoundingClientRect();if(x>=r.left&&x<=r.right+4){if(b.dataset.id)choose(b.dataset.id);return true}})}
-   function edge(){if(!on)return;var r=row.getBoundingClientRect(),v=x<r.left+28?-5:x>r.right-40?5:0,p=row.scrollLeft;if(v){row.scrollLeft+=v;if(row.scrollLeft!==p)pick()}raf=requestAnimationFrame(edge)}
-   row.addEventListener('pointerdown',function(e){if(e.button||e.target.closest('.aa,.rest'))return;on=true;x=e.clientX;row.setPointerCapture(e.pointerId);pick()});
-   row.addEventListener('pointermove',function(e){if(!on)return;x=e.clientX;pick();if(!raf)raf=requestAnimationFrame(edge)});
-   ['pointerup','pointercancel'].forEach(function(n){row.addEventListener(n,function(){on=false;cancelAnimationFrame(raf);raf=0})});
-   row.addEventListener('click',function(e){var b=e.target.closest('button');if(b&&e.detail===0)choose(b.dataset.id)});
-   row.addEventListener('keydown',function(e){var d=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0;if(!d)return;e.preventDefault();var l=items(),i=l.findIndex(function(o){return o.id===current()})+d;if(l[i]){choose(l[i].id);row.children[i].focus()}})}
- scrub(orgsEl,orgsShown,function(){return state.selected.org},selectOrg);
- scrub(topicsEl,topicsShown,function(){return state.selected.topic},selectTopic);
+ /* ---- the two rows: a drag moves the row, a tap chooses. One gesture, one meaning. ---- */
+ function rowOf(row,items,current,choose){row._f=0;row._t=0;
+   ['touchstart','touchend','touchcancel'].forEach(function(n){row.addEventListener(n,function(e){row._f=e.touches.length},{passive:true})});
+   row.addEventListener('scroll',function(){if(row._to!=null&&Math.abs(row.scrollLeft-row._to)<1){row._to=null;return}row._to=null;row._t=Date.now()},{passive:true});
+   row.addEventListener('click',function(e){var b=e.target.closest('button');if(!b||!b.dataset.id||wide.matches&&e.target.closest('.pips i')&&b.dataset.id===current())return;choose(b.dataset.id)});
+   row.addEventListener('keydown',function(e){var d=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0;if(!d)return;e.preventDefault();e.stopPropagation();var l=items(),i=l.findIndex(function(o){return o.id===current()})+d;if(l[i]){choose(l[i].id);row.children[i].focus({preventScroll:true})}});
+   /* a plain wheel moves it sideways; a trackpad already does */
+   row.addEventListener('wheel',function(e){if(Math.abs(e.deltaY)<=Math.abs(e.deltaX)||row.scrollWidth<=row.clientWidth)return;e.preventDefault();row.scrollLeft+=e.deltaY*(e.deltaMode?30:1)},{passive:false})}
+ rowOf(orgsEl,orgsShown,function(){return state.selected.org},selectOrg);
+ rowOf(topicsEl,topicsShown,function(){return state.selected.topic},selectTopic);
  /* the app header's status takes the person to the next unanswered question */
  window.SUMMARY_NEXT=function(kind){if(openAsk)collapse();if(kind==='new'){var ro=state.orgs.find(function(o){return replies(o).length}),rm=ro&&replies(ro)[0];if(rm){if(ro.id!==state.selected.org)selectOrg(ro.id);var pl=rm.place,to=pl.kind==='card'&&find(pl.ref);if(pl.kind==='line'&&wide.matches&&lineLives(ro,pl.about)){goTo(firstId());var dx=digest(ro),hit=['now','done','next'].map(function(k){return dx[k].find(function(x){return x.text===pl.about})}).filter(Boolean)[0];openItem(key(hit))}else if(to){if(wide.matches)goTo(to.a.id);else{selectTopic(to.t.id);toFront(to.t,to.a.id);drawStack();expand(to.a,cardOf(to.a))}}else{var tt=ro.topics.find(function(t){return t.id===pl.ref});if(tt)wide.matches&&seat('status:'+tt.id)?goTo('status:'+tt.id):selectTopic(tt.id)}return}}var l=[];state.orgs.forEach(function(o){o.topics.forEach(function(t){l.push([o,t])})});
    function waiting(t){return kind==='new'?cards(t).filter(function(a){return unread(a)&&phase(a)!=='trouble'}):kind==='trouble'||kind==='working'?cards(t).filter(function(a){return phase(a)===kind}).sort(function(a,b){return !!live(b)-!!live(a)}):t.asks.filter(function(a){return !a.answer&&!a.dismissed&&!a.offer})}
@@ -589,7 +596,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  root.addEventListener('pointerdown',function(){down++},true);
  addEventListener('pointerup',function(){down=0},true);addEventListener('pointercancel',function(){down=0},true);
  root.addEventListener('click',function(){acted=Date.now()},true);
- function busy(){var i=$('.say .ed'),j=$('.foot .ed');return !!openAsk||dragging||(wide.matches&&!!document.activeElement&&!!document.activeElement.closest('.wall .ed'))||down>0||Date.now()-acted<900||!!(i&&i.value.trim())||!!(j&&j.value.trim())}
+ function busy(){var i=$('.say .ed'),j=$('.foot .ed');return !!openAsk||dragging||rowBusy(topicsEl)||rowBusy(orgsEl)||(wide.matches&&!!document.activeElement&&!!document.activeElement.closest('.wall .ed'))||down>0||Date.now()-acted<900||!!(i&&i.value.trim())||!!(j&&j.value.trim())}
  function applyQueued(){if(!queued||busy())return;var s=queued;queued=null;var sel=state.selected,o=s.orgs.find(function(x){return x.id===sel.org}),gone={};
    state.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(a.dismissed)gone[a.id]=1})})});
    s.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(gone[a.id])a.dismissed=true})})});
