@@ -14204,8 +14204,9 @@ async def api_upload(request):
     """Upload a file to the workspace.
 
     POST /api/upload
-    Multipart form: file field required, optional path param for target directory.
-    Saves to data/uploads/ by default (or the specified subdirectory of repo root).
+    Multipart form: file field required, optional tmux_session. Saves to that
+    session's run directory, or to data/uploads/. The caller never chooses the
+    folder; a ``path`` field is refused.
     Returns: {"ok": true, "path": "/workspace/repo/data/uploads/filename.jpg", "filename": "filename.jpg"}
     """
     try:
@@ -14223,8 +14224,9 @@ async def api_upload(request):
     uploads = [u for u in uploads if u is not None]
     if not uploads:
         return JSONResponse({"error": "file field is required"}, status_code=400)
-    return await _store_uploads(uploads, target_dir_param=(form.get("path") or "").strip(),
-                                tmux_session=(form.get("tmux_session") or "").strip())
+    if form.get("path") is not None:
+        return JSONResponse({"error": "path is not accepted"}, status_code=400)
+    return await _store_uploads(uploads, tmux_session=(form.get("tmux_session") or "").strip())
 
 
 @remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True,
@@ -14245,18 +14247,13 @@ async def api_session_upload(request):
                            else [form.get("file")]) if u is not None]
     if not uploads:
         return JSONResponse({"error": "file field is required"}, status_code=400)
-    return await _store_uploads(uploads, target_dir_param="",
-                                tmux_session=request.path_params["tmux_name"])
+    return await _store_uploads(uploads, tmux_session=request.path_params["tmux_name"])
 
 
-async def _store_uploads(uploads, *, target_dir_param: str, tmux_session: str):
-    """Write *uploads* to *target_dir_param* (repo-relative), else the
-    session's run directory, else data/uploads; the upload answer."""
-    if target_dir_param:
-        target_dir = (_REPO_ROOT / target_dir_param).resolve()
-        if not str(target_dir).startswith(str(_REPO_ROOT)):
-            return JSONResponse({"error": "invalid path"}, status_code=400)
-    elif tmux_session:
+async def _store_uploads(uploads, *, tmux_session: str):
+    """Write *uploads* to the session's run directory, else data/uploads; the
+    upload answer."""
+    if tmux_session:
         if not _TMUX_NAME_RE.match(tmux_session):
             return JSONResponse({"error": "invalid tmux_session"}, status_code=400)
         run_dirs = sorted(
