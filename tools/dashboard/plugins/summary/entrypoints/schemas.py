@@ -54,6 +54,7 @@ CONFIG_KEY = "default"
 SCHEMA_REVISION = 1
 
 MODES = ("keyframe", "delta")
+REVIEW_ON = ("openrouter", "compare", "plan")
 STATUS_MODES = ("off", "manual", "on")
 OUTCOMES = ("ok", "escalated", "drift", "error", "rejected")
 
@@ -147,6 +148,10 @@ class SummaryConfigV1(SettingSchema):
     keyframe_every: int = field(default=10, description="N: a fresh keyframe at least every N generations")
     min_interval_s: int = field(default=15, description="Overview writes closer together than this coalesce")
     debounce_s: float = field(default=2.0, description="Wait this long after a revision before rendering")
+    review_on: str = field(default="openrouter", enum=list(REVIEW_ON),
+                           description="Who reviews questions and updates: openrouter; compare = openrouter decides and the "
+                                       "Claude plan reviews the same ones beside it, on Activity; plan = the Claude plan, "
+                                       "with openrouter when it cannot")
     aims: dict = field(default_factory=dict,
                        description="What each organization is for, in the operator's words: {org: {text, said}}; said = "
                                    "where and when they said it. Never written by a job")

@@ -222,10 +222,17 @@ def reviewer():
         return None
     cfg = librarian.service().store.config()
     try:
-        return librarian.build_renderer(str(cfg["delta_model"]), str(cfg["delta_endpoint"]),
-                                        str(cfg.get("credential") or ""))
+        openrouter = librarian.build_renderer(str(cfg["delta_model"]), str(cfg["delta_endpoint"]),
+                                              str(cfg.get("credential") or ""))
     except Exception:  # noqa: BLE001
-        return None
+        openrouter = None
+    on = cfg.get("review_on") or "openrouter"
+    if on not in ("compare", "plan"):
+        return openrouter
+    from tools.dashboard.plugins.summary import activity, plan_review
+    if on == "plan":
+        return plan_review.PlanFirst(plan_review.PlanRenderer(), openrouter)
+    return plan_review.SideBySide(openrouter, plan_review.PlanRenderer(), activity.record_comparison) if openrouter else None
 
 
 def _reserve_review(budget):

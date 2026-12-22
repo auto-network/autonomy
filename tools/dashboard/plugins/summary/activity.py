@@ -142,6 +142,33 @@ def _today_runs() -> list[dict]:
     return out
 
 
+COMPARE_USE = "summary.review-comparison"
+
+
+def record_comparison(req, decided, plan, problem: str) -> str | None:
+    """One Activity entry for a review done twice: who decided, what the
+    Claude plan would have said, and how long each took."""
+    from tools.dashboard.plugins.summary import asks, plan_review
+    now = time.time()
+    try:
+        card = json.loads(req.new_markdown)
+    except ValueError:
+        card = {}
+    what = card.get("ask") or (card.get("update") or {}).get("headline") or card.get("question") or "a review"
+    a, b = plan_review.verdict_of(decided), plan_review.verdict_of(plan) if plan else "failed"
+    line = (f"\u201c{what}\u201d: OpenRouter {a} in {decided.latency_ms / 1000:.1f} s; the Claude plan "
+            + (f"{b} in {plan.latency_ms / 1000:.1f} s" if plan else f"gave no verdict ({problem})"))
+    same = "same verdict" if a == b else "different verdicts" if plan else "no comparison"
+    return _write_run(run={
+        "run_id": _new_id(now), "started_at": now, "duration_ms": plan.latency_ms if plan else 0, "use": COMPARE_USE,
+        "org": "", "machine": _machine(), "for_session": None, "trigger": {"kind": "comparison", "ref": ""},
+        "outcome": "ok" if plan else "failed", "reason": f"{line} \u2014 {same}.",
+        "calls": [asks.call_record(plan, started=now - plan.latency_ms / 1000)] if plan else [],
+        "status": "done", "kind": LIBRARIAN_TYPE, "notes": f"{line} \u2014 {same}. OpenRouter's verdict was used.",
+        "compared": {"openrouter": {"verdict": a, "ms": decided.latency_ms}, "plan": {"verdict": b, "ms": plan.latency_ms if plan else None},
+                     "same": a == b}}, title=f"{line} \u2014 {same}")
+
+
 def record_status_limit(org: str, project: str, what: str) -> str | None:
     """A project's status job met a daily limit: one ``stopped`` run. The
     caller asks once per project per day (status_limits)."""
@@ -180,7 +207,7 @@ def reviews_today(org: str) -> int:
     """Model reviews this machine has recorded today (UTC): runs of this org
     with at least one call, read from the Activity rows so the count survives
     a restart. Raises CountUnreadable when they cannot be read."""
-    return sum(1 for r in _today_runs() if r.get("org") == org and r.get("calls"))
+    return sum(1 for r in _today_runs() if r.get("org") == org and r.get("calls") and r.get("use") != COMPARE_USE)
 
 
 class ReviewBudget:
