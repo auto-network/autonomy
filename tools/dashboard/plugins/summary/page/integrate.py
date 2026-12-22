@@ -37,12 +37,12 @@ HOLD = """/* live updates never disturb the person (fix to the accepted mockup):
    if(o){s.selected={org:sel.org,topic:o.topics.some(function(t){return t.id===sel.topic})?sel.topic:o.topics[0].id}}
    state=s;drawTopics();draw()}
  setInterval(applyQueued,400);
- window.SUMMARY_VIEW={state:function(){return state},work:work,replace:function(s){var j=JSON.stringify(s.orgs);if(j===shown)return;shown=j;queued=JSON.parse(JSON.stringify(s));applyQueued()}};"""
+ window.SUMMARY_VIEW={state:function(){return state},work:work,busy:busy,replace:function(s){var j=JSON.stringify(s.orgs);if(j===shown)return;shown=j;queued=JSON.parse(JSON.stringify(s));applyQueued()}};"""
 
 EDITS = [
     (".foot form{grid-column:1/-1}",
      ".foot form{grid-column:1/-1}.foot>div>.opt:nth-last-child(2):nth-child(odd){grid-column:1/-1}"),
-    ("window.SUMMARY_VIEW={state:function(){return state},work:work,replace:function(s){state=JSON.parse(JSON.stringify(s));drawTopics();draw()}};",
+    ("window.SUMMARY_VIEW={state:function(){return state},work:work,busy:function(){return dragging||!!openAsk},replace:function(s){state=JSON.parse(JSON.stringify(s));drawTopics();draw()}};",
      HOLD),
 ]
 

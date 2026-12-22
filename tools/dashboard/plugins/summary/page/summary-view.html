@@ -298,11 +298,13 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
  setInterval(applyQueued,400);
  /* the app header's status takes the person to the next unanswered question */
  window.SUMMARY_NEXT=function(){if(openAsk)collapse();var l=[];state.orgs.forEach(function(o){o.topics.forEach(function(t){l.push([o,t])})});
-   var i=l.findIndex(function(x){return x[0].id===state.selected.org&&x[1].id===state.selected.topic}),cur=l[i][1],q=open_(cur),top=pile[0]&&pile[0].dataset.id;
-   var later=q.filter(function(a){return a.id!==top})[0];if(q.length&&(top===undefined||!q.some(function(a){return a.id===top}))){toFront(cur,q[0].id);drawStack();return}
-   if(later&&pile.length>1){toFront(cur,later.id);drawStack();return}
-   for(var k=1;k<=l.length;k++){var x=l[(i+k)%l.length],u=open_(x[1]);if(u.length){if(x[0].id!==state.selected.org)selectOrg(x[0].id);selectTopic(x[1].id);toFront(x[1],u[0].id);drawStack();return}}};
- window.SUMMARY_VIEW={state:function(){return state},work:work,replace:function(s){var j=JSON.stringify(s.orgs);if(j===shown)return;shown=j;queued=JSON.parse(JSON.stringify(s));applyQueued()}};
+   function waiting(t){return t.asks.filter(function(a){return !a.answer&&!a.dismissed&&!a.offer})}
+   function show(x,a){if(x[0].id!==state.selected.org)selectOrg(x[0].id);selectTopic(x[1].id);toFront(x[1],a.id);drawStack()}
+   var i=l.findIndex(function(x){return x[0].id===state.selected.org&&x[1].id===state.selected.topic}),t=l[i][1],top=pile[0]?t.asks.findIndex(function(a){return a.id===pile[0].dataset.id}):-1;
+   /* the rest of this section in its own order, then the following sections, then back to the start of this one */
+   var here=waiting(t).filter(function(a){return t.asks.indexOf(a)>top})[0];if(here){show(l[i],here);return}
+   for(var k=1;k<=l.length;k++){var x=l[(i+k)%l.length],w=waiting(x[1]);if(w.length){show(x,w[0]);return}}};
+ window.SUMMARY_VIEW={state:function(){return state},work:work,busy:busy,replace:function(s){var j=JSON.stringify(s.orgs);if(j===shown)return;shown=j;queued=JSON.parse(JSON.stringify(s));applyQueued()}};
  drawTopics();draw();
 })(0);
 </script>
