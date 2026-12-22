@@ -33,18 +33,22 @@ TURNS = [
 ]
 
 
+#: What the messages of TURNS are called in a first review of all of them.
+NAMES = {1: "m1", 3: "m2", 6: "m3"}
+
+
 def item(n, state="handled", what="receipts", **kw):
-    return {"turn": n, "open": "", "what": what, "kind": "action", "state": state, "evidence": "t4", **kw}
+    return {"message": NAMES.get(n, n), "what": what, "kind": "action", "state": state, "evidence": "t4", **kw}
 
 
 def flag(**kw):
-    return {"turn": 3, "quote": "tell me why the door light blinks", "why": "never answered",
+    return {"message": "m2", "quote": "tell me why the door light blinks", "why": "never answered",
             "reminder": 'The operator asked to "tell me why the door light blinks". No answer or record exists.',
             "permission": "", **kw}
 
 
 def result(*items, flags=()):
-    return {"items": list(items) or [item(3), item(3, "unanswered_offer", "door light"), item(6)], "raise": list(flags)}
+    return {"items": list(items) or [item(1), item(3), item(3, "unanswered_offer", "door light"), item(6)], "raise": list(flags)}
 
 
 class World:
@@ -107,8 +111,8 @@ def test_the_material_says_who_spoke_and_what_is_in_scope():
     since = ar.epoch("2027-01-14T20:00:00Z")
     [part] = ar.build_material(REF, TURNS, scope_from=since, now=NOW)
     text = part["text"]
-    assert "[t1 19:40] OPERATOR (context only):" in text and "[t3 20:05] OPERATOR (IN SCOPE):" in text
-    assert "[t5 20:21] message from other session:" in text and "[t6 20:30] OPERATOR (IN SCOPE):\nOk" in text
+    assert "[t1 19:40] OPERATOR (context only):" in text and "[t3 20:05] OPERATOR (IN SCOPE, m1):" in text
+    assert "[t5 20:21] message from other session:" in text and "[t6 20:30] OPERATOR (IN SCOPE, m2):\nOk" in text
     assert [m["turn"] for m in part["messages"]] == [3, 6]
     assert part["to"] == ar.epoch("2027-01-14T20:30:00Z")
 
@@ -184,16 +188,16 @@ def test_secrets_are_not_passed_on():
 
 # ---- the check
 
-MESSAGES = [{"turn": 3, "text": ASK}, {"turn": 6, "text": "Ok"}]
+MESSAGES = [{"id": "m2", "turn": 3, "text": ASK}, {"id": "m3", "turn": 6, "text": "Ok"}]
 
 
 @pytest.mark.parametrize("change, wrong", [
     ({"quote": "tell me why the door light flickers"}, "did not say this"),
     ({"quote": "door light"}, "did not say this"),
     ({"quote": "It blinks when open."}, "did not say this"),
-    ({"turn": 6}, "did not say this"),
-    ({"turn": 4}, "not an operator message"),
-    ({"turn": "x"}, "not an operator message"),
+    ({"message": "m3"}, "did not say this"),
+    ({"message": "m9"}, "not a message in scope"),
+    ({"message": None}, "not a message in scope"),
     ({"reminder": ""}, "no reminder"),
     ({"reminder": "word " * 61}, "words; 60 at most"),
     ({"reminder": "The door light is open. Run graph bead to record it."}, "names a command"),
@@ -215,14 +219,14 @@ def test_a_good_flag_passes_and_a_permission_in_the_operators_words_may_be_named
 
 
 def test_the_words_whole_message_may_be_short():
-    assert ar.check_flag(flag(turn=6, quote="Ok"), MESSAGES, [ASK])[1] == []
+    assert ar.check_flag(flag(message="m3", quote="Ok"), MESSAGES, [ASK])[1] == []
 
 
 def test_a_message_without_an_item_is_reported_and_bad_items_are_left_out():
     got, problems = ar.check_result(result(item(3), item(9), item(3, "finished")), MESSAGES, [ASK])
     assert [i["turn"] for i in got["items"]] == [3]
-    assert any("no item for t6" in p for p in problems)
-    assert any("unknown turn" in p for p in problems) and any("unknown state" in p for p in problems)
+    assert got["skipped"] == ["m3"] and any("no item for m3" in p for p in problems)
+    assert any("no such message" in p for p in problems) and any("unknown state" in p for p in problems)
 
 
 def test_a_dropped_flag_is_counted_and_a_fourth_is_too_many():
@@ -239,8 +243,7 @@ def test_rubbish_is_not_a_result(raw):
 # ---- the runs
 
 def test_a_review_keeps_what_is_open_and_its_flags(w):
-    assert w.review(result(flags=[flag()])) == (200, {"ok": False, "problems": ["no item for t1; a message that asks "
-                                                      "nothing gets one item saying so, state handled"]})
+    assert w.review(result(flags=[flag()])) == (200, {"ok": True, "problems": []})
     rec = w.rec()
     assert rec["reviewed_to"] == ar.epoch("2027-01-14T20:30:00Z")
     [left] = rec["open"]
@@ -277,7 +280,7 @@ def test_a_second_look_updates_what_was_open_and_sees_later_replies(w):
     assert w.svc.start("autonomy", REF, "second")[0]
     text = w.launched[-1]
     assert f"[{ident}] t3 door light (was unanswered_offer" in text and "The door light blinks while" in text
-    w.svc.post("autonomy", "job-2", {"items": [item(3, "handled", open=ident)], "raise": []})
+    w.svc.post("autonomy", "job-2", {"items": [item(ident)], "raise": []})
     w.end()
     assert w.rec()["open"] == []
 
@@ -285,8 +288,69 @@ def test_a_second_look_updates_what_was_open_and_sees_later_replies(w):
 def test_an_open_item_the_job_skips_stays_open(w):
     w.review(result())
     w.turns.append(turn(8, "user", "Please move the returns box closer to the door.", "20:50"))
-    w.review({"items": [item(8)], "raise": []})
+    w.review({"items": [item("m1")], "raise": []})
     assert [o["what"] for o in w.rec()["open"]] == ["door light"]
+
+
+def test_a_message_nobody_judged_is_carried_whole_and_never_counted_as_reviewed(w):
+    """Coordinator's review, 2026-12-22: the job said nothing about a message,
+    the run closed as clean, and the next one had nothing to look at."""
+    long = "Also delete the old backup copies. " + "They are in the back room. " * 60
+    w.turns.insert(4, turn(5, "user", long, "20:22"))
+    status, said = w.review({"items": [item("m1"), item("m2"), item("m4")], "raise": []})
+    assert status == 200 and not said["ok"] and any("no item for m3" in p for p in said["problems"])
+    [left] = w.rec()["open"]
+    assert (left["state"], left["quote"]) == ("not_judged", long.strip())
+    line = ar.activity_line(w.reports[-1])
+    assert "1 not judged, so looked at again next time" in line and "nothing missed" not in line
+
+    assert w.svc.start("autonomy", REF, "second")[0]
+    assert f"OPERATOR (IN SCOPE, {left['id']}):\n{long.strip()}" in w.launched[-1]
+    w.svc.post("autonomy", "job-2", {"items": [], "raise": []})
+    w.end("FAILED")
+    assert [o["id"] for o in w.rec()["open"]] == [left["id"]]                  # still there after a failed look
+    w.review({"items": [item(left["id"], "missed", "delete the copies"), item(left["id"], "handled", "where they are")],
+              "raise": [flag(message=left["id"], quote="delete the old backup copies",
+                             reminder='The operator said "delete the old backup copies". Nothing records it.')]}, "second")
+    [now] = w.rec()["open"]
+    assert (now["what"], now["state"]) == ("delete the copies", "missed") and len(w.rec()["flags"]) == 1
+
+
+def test_two_messages_with_one_turn_number_are_two(w):
+    """A short answer shares the turn before it, and holds the decision."""
+    w.turns = [turn(1, "user", "Which of the two should we keep then", "20:00"), turn(1, "user", "No", "20:01"),
+               turn(2, "claude", "Keeping the first.", "20:02")]
+    _s, said = w.review({"items": [item("m1")], "raise": []})
+    assert any("no item for m2" in p for p in said["problems"])
+    assert [(o["quote"], o["state"]) for o in w.rec()["open"]] == [("No", "not_judged")]
+
+
+def test_an_open_item_without_a_state_is_not_a_clean_run(w):
+    w.review(result())
+    w.turns.append(turn(8, "user", "Please move the returns box closer to the door.", "20:50"))
+    w.review({"items": [item("m1")], "raise": []})
+    assert w.reports[-1]["skipped"] == 1 and "nothing missed" not in ar.activity_line(w.reports[-1])
+
+
+def test_letting_old_items_go_is_said_and_spares_what_was_not_judged(w):
+    w.review(result())
+    rec = w.rec()
+    rec["open"] = [{**rec["open"][0], "id": f"old{n}", "since": n} for n in range(ar.OPEN_KEPT)]
+    rec["open"][0]["state"] = "not_judged"
+    w.rows[REF] = json.dumps(rec)
+    w.turns.append(turn(8, "user", "Please move the returns box closer to the door.", "20:50"))
+    w.review({"items": [item("m1", "missed", "returns box")], "raise": []})
+    kept = {o["id"] for o in w.rec()["open"]}
+    assert len(kept) == ar.OPEN_KEPT and "old0" in kept and "old1" not in kept
+    assert "1 older open item let go" in ar.activity_line(w.reports[-1])
+
+
+def test_a_result_whose_material_is_gone_before_it_settles_is_a_failure(w):
+    w.svc.start("autonomy", REF)
+    w.svc.post("autonomy", "job-1", result())
+    w.files.clear()
+    w.end()
+    assert w.rec()["runs"][-1]["state"] == "failed" and not w.rec().get("reviewed_to")
 
 
 def test_nothing_new_and_nothing_open_starts_nothing(w):
@@ -301,7 +365,7 @@ def test_a_split_session_is_reviewed_part_by_part(w):
     while w.svc.start("autonomy", REF)[0]:
         kept = json.loads(w.files[w.rec()["runs"][-1]["id"]])
         seen += [m["turn"] for m in kept["messages"]]
-        w.svc.post("autonomy", f"job-{len(w.launched)}", {"items": [item(m["turn"]) for m in kept["messages"]], "raise": []})
+        w.svc.post("autonomy", f"job-{len(w.launched)}", {"items": [item(m["id"]) for m in kept["messages"]], "raise": []})
         w.end()
         w.now += 60
         assert len(w.launched) < 10
@@ -363,7 +427,7 @@ def test_an_unreadable_record_starts_nothing(w):
 
 def test_two_reviews_in_one_second_keep_their_own_material(w):
     w.review(result())
-    w.review({"items": [item(3, open=w.rec()["open"][0]["id"])], "raise": []}, "second")
+    w.review({"items": [item(w.rec()["open"][0]["id"])], "raise": []}, "second")
     assert len(w.files) == 2 and len({r["id"] for r in w.rec()["runs"]}) == 2
 
 
