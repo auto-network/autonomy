@@ -432,3 +432,96 @@ def test_records_live_signed_in_settings_and_unreadable_is_not_empty(org, monkey
     with pytest.raises(ZeroDivisionError):
         runtime._projects_load(ORG)
     monkeypatch.undo()
+
+
+@pytest.fixture
+def fleet(org, monkeypatch):  # noqa: F811
+    """Two machines, "here" and "there", and a signed organization store."""
+    from tools.dashboard import session_board_settings, session_presence
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.plugins.summary import asks as asks_mod
+    here, there, id_there = "a" * 64, "b" * 64, "c" * 64
+    monkeypatch.setattr(session_board_settings, "_local_pub", lambda: here)
+    monkeypatch.setattr(session_presence, "_active_roster", lambda: {here: "d" * 64, there: id_there})
+    local = {}
+    monkeypatch.setattr(dashboard_db, "get_session", lambda name: local.get(name))
+    monkeypatch.setattr(session_presence, "session_org", lambda row: row["org"])
+    monkeypatch.setattr(runtime, "_PRESENT", {})
+    monkeypatch.setattr(runtime, "PRESENCE_S", 0)
+    store = runtime.SettingsAskStore()
+    monkeypatch.setattr(runtime, "_ASKS", asks_mod.AskService(store, notify=lambda *a: True, deliver=lambda *a: True))
+    f = type("F", (), dict(here=here, there=there, id_there=id_there, local=local, store=store))
+
+    def present(name, machine_id=id_there):
+        from tools.graph import settings_ops
+        settings_ops.write_by_key("autonomy.org.session-presence", 1, f"{'e' * 64}:{name}", {
+            "persona_pub": "f" * 64, "machine_id": machine_id, "state": "ACTIVE", "since": 1}, org=ORG)
+    f.present = staticmethod(present)
+    return f
+
+
+def test_a_session_on_another_machine_that_never_asked_is_a_member(fleet):
+    member = f"auto-1222-215645@{fleet.there}"
+    assert runtime._member_org(ORG, member) is None              # unknown is not a member
+    fleet.present("auto-1222-215645")
+    assert runtime._member_org(ORG, member) == ORG
+
+
+def test_a_name_alone_never_makes_a_member(fleet):
+    fleet.present("auto-1222-000001")
+    assert runtime._member_org(ORG, f"auto-1222-000001@{'9' * 64}") is None        # no machine of ours
+    fleet.present("auto-1222-000002", machine_id="7" * 64)
+    assert runtime._member_org(ORG, f"auto-1222-000002@{fleet.there}") is None     # same name, another machine
+    fleet.local["auto-1222-000003"] = {"org": "anchore"}
+    fleet.present("auto-1222-000003")
+    assert runtime._member_org(ORG, f"auto-1222-000003@{fleet.here}") == "anchore"  # here, our own record decides
+    assert runtime._member_org(ORG, f"auto-1222-000004@{fleet.here}") is None
+
+
+def test_presence_signed_by_another_member_does_not_count(fleet, monkeypatch):
+    from tools.dashboard import jobs
+    fleet.present("auto-1222-215645")
+    monkeypatch.setattr(jobs, "operator_persona", lambda genesis: "0" * 64)
+    assert runtime._member_org(ORG, f"auto-1222-215645@{fleet.there}") is None
+
+
+def test_a_question_it_asked_there_makes_a_member_too(fleet):
+    row = {"session": "s1", "session_ref": "s1@beta", "ask_id": "q", "state": "shown", "ask": "Ship it?",
+           "options": [], "created_at": "2026-12-22T00:00:00Z", "updated_at": "2026-12-22T00:00:00Z"}
+    fleet.store.write(ORG, f"s1@{fleet.id_there[:12]}:q", row)
+    assert runtime._member_org(ORG, f"s1@{fleet.there}") == ORG
+    fleet.store.write(ORG, "s2@another-tag:q", dict(row, session="s2"))
+    assert runtime._member_org(ORG, f"s2@{fleet.there}") is None
+
+
+def test_the_whole_tick_with_the_real_stores_writes_a_project(fleet, monkeypatch):
+    """Live gap (2026-12-22): "manual" was set, groups existed, and no project
+    was ever written. Everything here is real but the election and the clock."""
+    from tools.dashboard import session_board_settings
+    from tools.dashboard.plugins.summary import librarian
+    from tools.graph import settings_ops
+    monkeypatch.setattr(librarian, "_SERVICE", librarian.SummaryService(librarian.SettingsStore()))
+    monkeypatch.setattr(runtime, "_STATUS", None)
+    monkeypatch.setattr(runtime, "_is_status_owner", lambda: True)
+    settings_ops.write_by_key("session.summary.config", 1, "default", {"status_mode": "manual"}, org="personal")
+    session_board_settings.upsert_group("front-page", {"name": "Front page"})
+    fleet.present("auto-1222-213216")
+    session_board_settings.set_session_group(f"auto-1222-213216@{fleet.there}", "front-page")
+    assert runtime.status_mode() == "manual"
+    runtime.status_service().tick(ORG)
+    rec = runtime._projects_load(ORG)["front-page"]
+    assert rec["name"] == "Front page" and projects.member_names(rec) == {"auto-1222-213216"}
+
+
+def test_a_machine_that_stands_down_says_why_once(monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    from tools.network import fleet_tunnel_server
+    st = SimpleNamespace(allowed=False, reason="tunnel-server-unassigned")
+    monkeypatch.setattr(runtime, "_OWNER_SAID", None)
+    monkeypatch.setattr(fleet_tunnel_server, "state", lambda: st)
+    assert [runtime._is_status_owner() for _ in range(3)] == [False] * 3
+    assert [r.message for r in caplog.records].count(
+        "summary: this machine does not write project status cards (tunnel-server-unassigned)") == 1
+    st.allowed, st.reason = True, "selected"
+    assert runtime._is_status_owner() is True and "writes" in caplog.records[-1].message

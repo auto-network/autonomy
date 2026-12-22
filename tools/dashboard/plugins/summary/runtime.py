@@ -341,27 +341,69 @@ def _projects_save(org: str, key: str, rec: dict) -> None:
     settings_ops.write_by_key(PROJECT_SET_ID, SCHEMA_REVISION, key, rec, org=org)
 
 
+_OWNER_SAID: tuple[bool, str] | None = None
+
+
 def _is_status_owner() -> bool:
     """One machine of the fleet writes the status cards: the one elected for
     work that must not run twice. Unsure is no."""
     try:
         from tools.network import fleet_tunnel_server
-        return bool(fleet_tunnel_server.state().allowed)
+        st = fleet_tunnel_server.state()
     except Exception:  # noqa: BLE001
         logger.warning("summary: cannot tell which machine writes status cards", exc_info=True)
         return False
+    global _OWNER_SAID
+    if _OWNER_SAID != (st.allowed, st.reason):              # once per change: a page nobody writes must say why
+        _OWNER_SAID = (st.allowed, st.reason)
+        logger.warning("summary: this machine %s project status cards (%s)",
+                       "writes" if st.allowed else "does not write", st.reason)
+    return bool(st.allowed)
+
+
+PRESENCE_S = 30
+_PRESENT: dict[str, tuple[float, set[tuple[str, str]]]] = {}
+
+
+def _present_sessions(org: str) -> set[tuple[str, str]]:
+    """``{(session, machine id)}`` of *org*'s live sessions on any of the
+    operator's machines: the presence row each machine writes into the
+    organization's own store, kept only when signed for this operator."""
+    import time as _time
+
+    from tools.graph.schemas.org_session_presence import ORG_SESSION_PRESENCE_SET_ID
+    at, found = _PRESENT.get(org, (float("-inf"), set()))
+    if _time.monotonic() - at >= PRESENCE_S:
+        found = {(k.partition(":")[2], str(p.get("machine_id") or ""))
+                 for k, p in own_rows(org, ORG_SESSION_PRESENCE_SET_ID)}
+        _PRESENT[org] = (_time.monotonic(), found)
+    return found
 
 
 def _member_org(org: str, member: str) -> str | None:
-    """*org* when the board's session works for it: this machine knows, or the
-    session has asked or written an overview there. Unknown is not a member."""
-    name = member.split("@", 1)[0]
-    if any(name == r.get("session") for _k, r in ask_service().store.rows(org)):
+    """*org* when the board's session (``name@machine_pub``) works for it.
+    The board mixes every organization's sessions, so each is placed by what
+    is known about that session on that machine, never by its name alone:
+
+    * on this machine, by this dashboard's own record of it;
+    * elsewhere, by its presence row in the organization's store, or by a
+      question it asked there.
+
+    Unknown is not a member: no other organization's session may enter this
+    one's project record."""
+    from tools.dashboard import session_board_settings, session_presence
+    name, _, pub = member.partition("@")
+    if session_board_settings.local_name(member):
+        from tools.dashboard.dao import dashboard_db
+        row = dashboard_db.get_session(name)
+        return session_presence.session_org(row) if row else None
+    machine_id = (session_presence._active_roster() or {}).get(pub)
+    if not machine_id:
+        return None
+    if (name, machine_id) in _present_sessions(org):
         return org
-    from tools.dashboard.dao import dashboard_db
-    from tools.dashboard.org_identity import session_org_slug
-    row = dashboard_db.get_session(name)
-    return session_org_slug(row) if row else None
+    prefix = f"{name}@{machine_id[:12]}:"                 # librarian.subject of that machine
+    return org if any(k.startswith(prefix) for k, _r in ask_service().store.rows(org)) else None
 
 
 def _status_inputs(org: str, key: str, rec: dict) -> tuple[dict, str]:
