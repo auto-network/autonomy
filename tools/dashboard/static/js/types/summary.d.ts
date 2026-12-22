@@ -122,7 +122,7 @@ export interface SummaryConfigV1 {
   debounce_s?: number;
   /** Who reviews questions and updates: openrouter; compare = openrouter decides and the Claude plan reviews the same ones beside it, on Activity; plan = the Claude plan, with openrouter when it cannot */
   review_on?: 'openrouter' | 'compare' | 'plan';
-  /** What each organization is for, in the operator's words: {org: {text, said}}; said = where and when they said it. Never written by a job */
+  /** What each organization is for, in the operator's words: {org: {text, said, goal?}}; said = where and when they said it; goal = {text, epic}: what it works towards now, and the task whose children are its parts. Never written by a job */
   aims?: Record<string, unknown>;
   /** Project status cards: off; manual = sections are projects, and a status is written only when the operator asks; on = also by itself, within its limits */
   status_mode?: 'off' | 'manual' | 'on';

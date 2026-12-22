@@ -154,8 +154,9 @@ class SummaryConfigV1(SettingSchema):
                                        "Claude plan reviews the same ones beside it, on Activity; plan = the Claude plan, "
                                        "with openrouter when it cannot")
     aims: dict = field(default_factory=dict,
-                       description="What each organization is for, in the operator's words: {org: {text, said}}; said = "
-                                   "where and when they said it. Never written by a job")
+                       description="What each organization is for, in the operator's words: {org: {text, said, goal?}}; said = "
+                                   "where and when they said it; goal = {text, epic}: what it works towards now, and the "
+                                   "task whose children are its parts. Never written by a job")
     status_mode: str = field(default="off", enum=list(STATUS_MODES),
                              description="Project status cards: off; manual = sections are projects, and a status is "
                                          "written only when the operator asks; on = also by itself, within its limits")
@@ -307,8 +308,8 @@ class SummaryProjectV1(_StatusRecord):
 class SummaryOverviewV1(_StatusRecord):
     """What has been happening across one organization: the summary of its
     projects' statuses, landed work and answered questions. One row. Its
-    ``status`` holds {where, where_refs, now, done, next}, each line {text,
-    topic, refs, at?}; ``members`` stays empty."""
+    ``status`` holds {where, where_refs, now, waiting, done, next}, each line
+    {text, topic, refs, at?, ask?}; ``members`` stays empty."""
 
     set_id = OVERVIEW_ORG_SET_ID
     schema_revision = SCHEMA_REVISION

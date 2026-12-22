@@ -926,6 +926,42 @@ def _live_sessions(org: str) -> list[dict]:
     return [{"session": s["session"], "title": s["title"]} for s in live_session_rows(org) if s["title"]]
 
 
+def last_activity(org: str) -> dict[str, float]:
+    """When each live session of *org* last did something (epoch seconds), on
+    every machine that says so. One that isn't here is unknown, not idle."""
+    from tools.dashboard import server
+    from tools.dashboard.dao import dashboard_db
+    ours = {s["session"] for s in live_session_rows(org)}
+    found: dict[str, float] = {}
+    try:
+        seen = [(r.get("tmux_name"), r.get("last_activity")) for r in dashboard_db.get_live_sessions()]
+        streams = server._remote_subscriptions
+        seen += [(address.partition("@")[0], d.get("last_activity")) for address, d in (streams.latest() if streams else {}).items()]
+    except Exception:  # noqa: BLE001 — then nobody is known to be idle
+        logger.warning("summary: activity of sessions unreadable", exc_info=True)
+        return {}
+    for name, at in seen:
+        if name in ours and isinstance(at, (int, float)) and at > 0:
+            found[name] = max(at, found.get(name, 0))
+    return found
+
+
+def plan_of(org: str) -> dict | None:
+    """The goal the operator set for *org*, with its parts from the tracker."""
+    from tools.dashboard.dao import beads as dao_beads
+    from tools.dashboard.plugins.summary import overview
+    aim = (librarian.service().store.config().get("aims") or {}).get(org) or {}
+    goal = aim.get("goal") if isinstance(aim, dict) else None
+    if not isinstance(goal, dict):
+        return None
+    epic = None
+    try:
+        epic = dao_beads.get_bead(str(goal["epic"]), org=org) if goal.get("epic") else None
+    except Exception:  # noqa: BLE001 — the goal stands without its parts
+        logger.warning("summary: the plan of %s is unreadable", org, exc_info=True)
+    return overview.plan_from(goal, epic, org)
+
+
 def session_to_ask(org: str, names: list[str], rows: list[tuple[str, dict]] | None = None) -> dict | None:
     """{ref, label} of the first of *names* that is still running, or of the
     session that took over from it. A label is its working title, never an id."""
@@ -950,25 +986,36 @@ def session_to_ask(org: str, names: list[str], rows: list[tuple[str, dict]] | No
 
 
 def _overview_inputs(org: str, _key: str, rec: dict) -> tuple[dict, str]:
+    import time as _time
     from tools.dashboard import server
     from tools.dashboard.plugins.summary import overview, projects
     persona = server._org_operator_persona(org)        # one per organization, so a commit's locator names its org
     commits = projects.landed(lambda who, _s: bool(persona) and who == persona, overview.COMMIT_DAYS)
+    active = last_activity(org)
     return overview.material(org, rec, records=_projects_load(org), rows=ask_service().view(org), commits=commits,
-                             sessions=_live_sessions(org), aim=aim_of(org))
+                             sessions=[{**s, "working": _time.time() - active[s["session"]] < overview.WORKING_S
+                                        if s["session"] in active else None} for s in _live_sessions(org)],
+                             aim=aim_of(org), plan=plan_of(org))
 
 
 def _check_overview(raw, *, org: str, asks: set[str], sessions: set[str]):
     from tools.dashboard.plugins.summary import asks as asks_mod
     from tools.dashboard.plugins.summary import overview
     from tools.dashboard import server
+    import time as _time
     rows = ask_service().view(org)
+    active, now = last_activity(org), _time.time()
+    open_ = {k: k for k, r in rows if asks_mod.card_state(r) == "ask" and r["state"] == "shown"}
+    by_session = {str(r["session_ref"]).partition("@")[0]: k for k, r in rows if k in open_}
     names = {s["session"] for s in _live_sessions(org)} | {r["session"] for _k, r in rows}
     askers = {k: str(r.get("session_ref") or "").partition("@")[0] for k, r in rows}
     persona = server._org_operator_persona(org) or ""
     return overview.check(raw, org=org, asks=asks, sessions=names, topics=lambda: {f"p-{k}" for k in _projects_load(org)},
                           changed=lambda: {k: asks_mod.updated_at(r) for k, r in rows},
-                          who=lambda kind, ref: overview.who_did(kind, ref, askers, persona))
+                          who=lambda kind, ref: overview.who_did(kind, ref, askers, persona),
+                          idle=lambda s: s in active and now - active[s] >= overview.WORKING_S,
+                          asking=lambda kind, ref: open_.get(ref, "") if kind == "ask" else
+                          by_session.get(ref.partition("@")[0], "") if kind == "session" else "")
 
 
 def overview_service():

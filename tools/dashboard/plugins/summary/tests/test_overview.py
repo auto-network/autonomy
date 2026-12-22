@@ -85,19 +85,20 @@ def test_a_commits_time_is_read_from_the_repository():
     assert at.endswith("Z") and at[:2] == "20" and overview.when("commit", "f" * 40, {}) == "" and overview.when("commit", "--all", {}) == ""
 
 
-def mat(e, rec=None, records=PROJECTS, commits=({"commit": "abc", "session": "s1", "at": "", "subject": "x"},), sessions=(), aim=""):
+def mat(e, rec=None, records=PROJECTS, commits=({"commit": "abc", "session": "s1", "at": "", "subject": "x"},), sessions=(), aim="", plan=None):
     return overview.material("autonomy", rec or {}, records=records, rows=e.store.rows("autonomy"), commits=list(commits),
-                             sessions=list(sessions), aim=aim)
+                             sessions=list(sessions), aim=aim, plan=plan)
 
 
 def test_what_the_job_is_given_and_what_counts_as_a_change(world):
     e = world.e
     given, fp = mat(e, aim="A tool library anyone can run")
     assert given["what_it_is_for"] == "A tool library anyone can run" and given["projects"][0]["where"] == "The block is on."
-    assert given["landed_commits"][0]["topic"] == given["questions"][0]["topic"] == "p-lending"
+    assert given["landed_commits"][0]["done_in"] == given["questions"][0]["topic"] == "p-lending"
     written = {"status": {"where": "x"}, "status_at": "2026-12-22T22:00:00Z", "runs": [{"at": 1}], "last_commit": "abc"}
     assert mat(e, written)[1] == fp == mat(e, written, commits=())[1]           # its own run, and time passing
     assert mat(e, sessions=[{"session": "s9", "title": "New"}])[1] == fp        # who happens to be live
+    assert mat(e, plan={"text": "Open by June", "parts": []})[1] == fp
     assert mat(e, records={"lending": {**PROJECTS["lending"], "status_at": "2026-12-22T23:00:00Z"}})[1] != fp
     assert mat(e, commits=({"commit": "new", "session": "s1", "at": "", "subject": "x"},))[1] != fp
 
@@ -128,7 +129,7 @@ def test_the_page_and_the_routes(world, monkeypatch):
     monkeypatch.setattr(runtime, "status_owner_target", lambda: None)
     w.over.tick("autonomy")
     o = runtime.build_state()["orgs"][0]["overview"]
-    assert o == {"where": "", "aim": "A tool library anyone can run", "at": None, "now": [], "done": [], "next": [],
+    assert o == {"where": "", "aim": "A tool library anyone can run", "at": None, "now": [], "waiting": [], "done": [], "next": [],
                  "run": {"state": "idle", "why": ""}}
     monkeypatch.setattr(api, "MOCK", False)
     who = {"s": "s1"}
@@ -164,7 +165,8 @@ def test_only_this_organizations_commits_and_sessions_are_read(org, monkeypatch)
         for c, t, who in (("a", "Ours", "persona-here"), ("b", "Theirs", "persona-elsewhere")))}))
     given, fp = runtime._overview_inputs(ORG, "overview", {})
     assert [c["subject"] for c in given["landed_commits"]] == ["Ours"] and fp
-    assert given["live_sessions"] == [{"session": "s1", "title": "Desk check", "topic": None}]
+    assert given["live_sessions"] == [{"session": "s1", "title": "Desk check", "working": None, "done_in": None}]
+    assert given["goal"] is None
     monkeypatch.setattr(server, "_org_operator_persona", lambda o: None)          # unknown: nobody's commits, not everybody's
     assert runtime._overview_inputs(ORG, "overview", {})[0]["landed_commits"] == []
     runtime._overview_save(ORG, "overview", {"name": ORG})
@@ -214,3 +216,102 @@ def test_the_session_to_talk_to_is_live_or_its_successor(monkeypatch):
     assert ask("s1") == {"ref": "s2@SJC", "label": "Lending desk"}               # handed over twice
     assert ask("gone", "s3") == {"ref": "s3@Home", "label": "the session that did this"}     # never an id
     assert ask("gone") is None and ask("s4") is None and ask("x") is None and ask() is None
+
+
+# ── what the first real run got wrong (2026-12-22) ──────────────────────
+
+S = "auto-1222-00000%d"
+
+
+def ln(text, kind="session", ref=S % 1):
+    return {"text": text, "detail": STORY, "refs": [{"kind": kind, "ref": ref}]}
+
+
+def test_under_way_is_only_what_somebody_works_on():
+    """Open sessions that waited for hours were called work in progress."""
+    raw = {**RAW, "now": [ln("Repairing the scales"), ln("The spring sale", ref=S % 2), ln("Photos of each tool", ref=S % 3), ln("The new desk", ref=S % 4)],
+           "waiting": [ln("Prices for members", "ask", KEY), ln("The van", ref=S % 3)], "next": [ln("Opening on Sundays", ref=S % 3)]}
+    out, dropped = chk(raw, sessions={S % 1, S % 2, S % 3, S % 4}, who=lambda k, r: r if k == "session" else "",
+                       idle=lambda s: s in (S % 2, S % 3),                             # s4: not known, so not called idle
+                       asking=lambda k, r: KEY if r in (S % 2, KEY) else "")
+    got = {k: [x["text"] for x in out[k]] for k in overview.LISTS}
+    assert got["now"] == ["Repairing the scales", "The new desk"]
+    assert got["waiting"] == ["Prices for members", "The spring sale"] and {x["ask"] for x in out["waiting"]} == {KEY}
+    assert got["next"] == ["Opening on Sundays", "Photos of each tool"]
+    assert not any("ask" in x for k in ("now", "done", "next") for x in out[k])
+    assert len(dropped) == 3 and any("The van" in d and "no open question" in d for d in dropped)
+
+
+def test_a_moved_line_never_overfills_a_list():
+    raw = {**RAW, "now": [ln(f"Idle {i}") for i in range(4)], "next": [ln(f"Next {i}") for i in range(3)]}
+    out, _ = chk(raw, sessions={S % 1}, who=lambda k, r: r, idle=lambda s: True)
+    assert out["now"] == [] and [x["text"] for x in out["next"]] == ["Next 0", "Next 1", "Next 2"]
+
+
+def test_the_goal_and_its_parts_come_from_the_setting_and_the_tracker(monkeypatch):
+    from types import SimpleNamespace
+
+    from tools.dashboard.dao import beads
+    epic = {"children": [{"title": "Lending desk", "status": "closed", "issue_type": "task", "description": "a  b", "labels": ["org:autonomy"]},
+                         {"title": "Sunday opening", "status": "in_progress", "labels": "org:autonomy,x"},
+                         {"id": "auto-van", "title": "Van", "status": "open"}, {"title": "Someone else's", "status": "open", "labels": ["org:other"]}]}
+    cfg = {"aims": {"autonomy": {"text": "x", "goal": {"text": " Open by  June ", "epic": "t-1"}}, "plain": {"text": "x"}}}
+    monkeypatch.setattr(runtime.librarian, "service", lambda: SimpleNamespace(store=SimpleNamespace(config=lambda: cfg)))
+    asked = []
+    monkeypatch.setattr(beads, "get_bead", lambda i, org=None: asked.append((i, org)) or epic)
+    plan = runtime.plan_of("autonomy")
+    assert plan["text"] == "Open by June" and (plan["finished"], plan["of"]) == (1, 3) and asked == [("t-1", "autonomy")]
+    assert [(p["part"], p["state"]) for p in plan["parts"]] == [
+        ("Lending desk", "finished"), ("Sunday opening", "someone is on it"), ("Van", "not finished")]
+    assert plan["parts"][2]["ref"] == "auto-van"                 # what nobody started has nothing else to cite
+    out, _ = chk({**RAW, "next": [ln("A van that brings tools", "bead", "auto-van")]},
+                 resolve=lambda kind, ref, **kw: ("See the task", f"/bead/{ref}") if ref == "auto-van" else ("See the question", "/summary"))
+    assert out["next"][0]["refs"][0]["href"] == "/bead/auto-van"
+    assert runtime.plan_of("plain") is None and runtime.plan_of("nobody") is None
+
+    def away(*_a, **_k):
+        raise OSError("tracker away")
+    monkeypatch.setattr(beads, "get_bead", away)
+    assert runtime.plan_of("autonomy") == {"text": "Open by June", "parts": [], "finished": 0, "of": 0}
+
+
+def test_activity_is_read_on_every_machine_and_only_of_our_sessions(monkeypatch):
+    from types import SimpleNamespace
+
+    from tools.dashboard.dao import dashboard_db
+    monkeypatch.setattr(runtime, "live_session_rows", lambda org: [{"session": s, "title": s, "ref": ""} for s in ("here", "there", "silent")])
+    monkeypatch.setattr(dashboard_db, "get_live_sessions", lambda: [{"tmux_name": "here", "last_activity": 50.0}, {"tmux_name": "theirs", "last_activity": 99.0}])
+    monkeypatch.setattr(server, "_remote_subscriptions", SimpleNamespace(latest=lambda: {
+        "there@pub": {"last_activity": 70.0}, "silent@pub": {}, "secret@pub": {"last_activity": 9.0}}))
+    assert runtime.last_activity("autonomy") == {"here": 50.0, "there": 70.0}
+    monkeypatch.setattr(dashboard_db, "get_live_sessions", lambda: 1 / 0)
+    assert runtime.last_activity("autonomy") == {}
+
+
+def test_the_real_check_knows_who_is_idle_and_what_is_open(world, monkeypatch):
+    import time
+
+    from tools.dashboard.plugins.summary import asks as asks_mod
+    rows = [(KEY, {"session": S % 1, "session_ref": S % 1 + "@SJC", "state": "shown", "ask": "Which price?", "updated_at": "2026-12-22T20:00:00Z"})]
+    monkeypatch.setattr(runtime, "ask_service", lambda: type("A", (), {"view": staticmethod(lambda org: rows)}))
+    monkeypatch.setattr(runtime, "_live_sessions", lambda org: [{"session": s, "title": s} for s in (S % 1, S % 2, S % 3)])
+    monkeypatch.setattr(runtime, "_projects_load", lambda org: {})
+    monkeypatch.setattr(server, "_org_operator_persona", lambda org: "p")
+    old, new = time.time() - 3 * 3600, time.time() - 60
+    monkeypatch.setattr(runtime, "last_activity", lambda org: {S % 1: old, S % 2: old, S % 3: new})
+    out, _ = runtime._check_overview({**RAW, "done": [], "now": [ln("Prices"), ln("Photos", ref=S % 2), ln("Scales", ref=S % 3)]},
+                                     org="autonomy", asks={KEY}, sessions=set())
+    assert [[x["text"] for x in out[k]] for k in ("now", "waiting", "next")] == [["Scales"], ["Prices"], ["Photos"]]
+    assert out["waiting"][0]["ask"] == KEY and asks_mod.card_state(rows[0][1]) == "ask"
+
+
+def test_a_link_that_only_searches_is_not_shown():
+    out, _ = chk({**RAW, "done": [{**ln("Checked in"), "refs": [{"kind": "commit", "ref": "a" * 40}, {"kind": "ask", "ref": KEY}]}]},
+                 resolve=lambda kind, ref, **kw: ("See the change", "/search?q=a") if kind == "commit" else ("See the question", "/summary"))
+    page = overview.for_page({"status": out}, aim="", run=None)
+    assert [r["href"] for r in page["done"][0]["refs"]] == ["/summary"] and len(out["done"][0]["refs"]) == 2
+
+
+def test_the_prompt_asks_for_the_goal_and_not_for_the_newest_change():
+    t = overview.ACTION["prompt_template"]
+    assert "where the goal stands" in t and "Never retell one change" in t and '"waiting": []' in t and "done_in" in t
