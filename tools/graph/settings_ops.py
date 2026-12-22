@@ -270,6 +270,7 @@ def _rank_candidates(
 # individual route can forget it. Reads are unaffected (the gate must be
 # able to read enrollment); only mutations are gated.
 
+import contextlib as _contextlib
 import contextvars as _contextvars
 
 PROTECTED_IDENTITY_SET_IDS = frozenset({
@@ -1765,6 +1766,8 @@ class SetMembers(Generic[T]):
     """
     members: list[ResolvedSetting[T]]
     dropped: DropAccounting = dataclass_field(default_factory=DropAccounting)
+    #: Whose rows the dashboard kept back from this caller, if any ("operator").
+    withheld: str | None = None
 
     def __iter__(self) -> Iterator[ResolvedSetting[T]]:
         return iter(self.members)
@@ -2283,6 +2286,14 @@ def check_setting(
         set_id, org, org_scoped=_org_scoped)
     address = f"{set_id} key={key!r} in {read_org!r}"
 
+    # A bound caller that names such a row learns nothing, not even that it is
+    # there. When a row of its own depends on one, it learns only whether it is.
+    closed = _bound_to(org) and (kept_from_organizations(set_id) or _anothers_key(set_id, key, org))
+    if closed and _seen is None:
+        return [CheckFinding(
+            address, "missing_reference", "no row under this key", frame,
+            set_id=set_id, key=key, org=read_org, subject=key, frame="settings-store")]
+
     try:
         row = read_set_key(set_id, key, org=read_org, peers=peers)
     except Exception as exc:
@@ -2308,6 +2319,13 @@ def check_setting(
             set_id=set_id, key=key, org=read_org, subject=key,
             field=_via_field, field_description=_via_description,
             frame="settings-store", **via_remediation)]
+
+    if closed:
+        if _passed is not None:
+            _passed.append(CheckPassed(
+                kind="resolved_setting", detail=f"{set_id} key={key!r} resolves in {read_org!r}",
+                set_id=set_id, key=key, org=read_org, subject=key, field=_via_field, frame="settings-store"))
+        return []
 
     schema = schemas.get_schema(set_id, int(row["schema_revision"]))
     payload = row.get("payload") or {}
@@ -2839,6 +2857,55 @@ def _open(
     return GraphDB(_db_path(org), create=org in _CREATED_ON_DEMAND)
 
 
+#: Whether the current read answers a caller bound to one organization, as the
+#: settings read routes say (:func:`organization_bound_read`).
+_organization_bound: _contextvars.ContextVar[bool] = _contextvars.ContextVar(
+    "settings_organization_bound", default=False)
+
+
+@_contextlib.contextmanager
+def organization_bound_read():
+    """Reads in this context answer an organization's session or member.
+
+    Such a caller gets no raw row of the operator's own store or of this
+    machine's (graph://f42db05f-7ca invariant 2). :func:`_open_read` then
+    leaves the read at the caller's own store, so those rows arrive only as
+    every other store's do: as a peer's, published or canonical.
+
+    Code of the dashboard reading for itself never enters this context, also
+    when it acts for an organization: it is what the redirect is for."""
+    token = _organization_bound.set(True)
+    try:
+        yield
+    finally:
+        _organization_bound.reset(token)
+
+
+def organization_is_bound() -> bool:
+    return _organization_bound.get()
+
+
+def kept_from_organizations(set_id: str | None) -> bool:
+    """Whether *set_id*'s raw rows are the operator's alone: it lives in their
+    own store or on this machine, and declares no slice that an organization
+    writes (``@org_writeback_namespace``)."""
+    return bool(set_id) and schemas.declared_home(set_id) in ("personal", "machine") \
+        and not schemas.declared_org_writeback_key_strategy(set_id)
+
+
+def _bound_to(org: str | None) -> bool:
+    return _organization_bound.get() and org not in (None, "personal", "machine")
+
+
+def _anothers_key(set_id: str, key: str, org: str | None) -> bool:
+    """Whether a bound caller names a key outside its own slice of a shared
+    store. The set read filters these itself; a read of one key asks here."""
+    if not _bound_to(org) or schemas.declared_home(set_id) not in ("personal", "machine") \
+            or kept_from_organizations(set_id):
+        return False
+    return not (key.startswith(f"{org}:") or key == org and _org_namespace_admits_bare_key(set_id))
+
+
 def _open_read(org: str | None, set_id: str | None = None) -> GraphDB:
     """Open for reading, read-only where that is possible.
 
@@ -2866,7 +2933,7 @@ def _open_read(org: str | None, set_id: str | None = None) -> GraphDB:
     # operator as "User declined signing request". A refusal that misreports
     # itself as a human decision is worse than the misrouting it prevents.
     home = schemas.declared_home(set_id) if set_id else None
-    if home in ("personal", "machine"):
+    if home in ("personal", "machine") and not (_bound_to(org) and kept_from_organizations(set_id)):
         org = home
     # A READ never refuses. Where a home names one database the read resolves
     # to it; everywhere else it opens the store it was asked for and finds
@@ -5607,7 +5674,9 @@ def chain_setting(
     org = _resolve_org_arg(org)
     resolved_org = org
     raw_rows: list[tuple[str | None, Any]] = []
-    db = _open(org, set_id, for_read=True)
+    if _anothers_key(set_id, key, org):
+        return None
+    db = _open_read(org, set_id)
     try:
         rows = db.conn.execute(
             "SELECT rowid AS _rowid, * FROM settings WHERE set_id = ? AND key = ? "
@@ -6477,7 +6546,8 @@ def contested_keys(
             "  AND deprecated = 0 AND supersedes IS NULL AND excludes IS NULL",
             (set_id,),
         ).fetchall():
-            raw_rows.append((resolved_org, r))
+            if not _anothers_key(set_id, r["key"], org):
+                raw_rows.append((resolved_org, r))
         # Exclusions apply here exactly as in read_set, or this report's
         # winning rung/store baseline could name a base resolution drops.
         # Only unsigned rows can carry or be targeted by one (the envelope

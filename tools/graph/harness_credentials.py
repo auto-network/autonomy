@@ -289,6 +289,10 @@ def _org_vault_open_here() -> bool:
     return getattr(settings_ops, "_vault_key_holder", None) is not None
 
 
+class KeptFromSession(PermissionError):
+    """The accounts are the operator's; an organization's session gets none."""
+
+
 def _read_via_dashboard(set_id: str, prefix: str, org: str | None = None) -> list[Any]:
     """GET *set_id*'s rows under *prefix* from the dashboard, which opens
     only those rows."""
@@ -310,6 +314,8 @@ def _read_via_dashboard(set_id: str, prefix: str, org: str | None = None) -> lis
     )
     with urllib.request.urlopen(req, context=ctx, timeout=30) as resp:
         body = json.load(resp)
+    if body.get("withheld"):
+        raise KeptFromSession(f"{set_id} belongs to the operator; an organization's session cannot read it")
     return [_dict_to_resolved_setting(m) for m in body.get("members", [])]
 
 
@@ -532,6 +538,8 @@ def list_accounts(
     try:
         public_rows = _read_all(account_set, read_set, prefix=prefix, org=org)
         credential_rows = _read_all(credential_set, read_set, prefix=prefix, org=org)
+    except KeptFromSession:
+        raise
     except Exception:
         logger.exception("harness accounts: could not read %s accounts", harness)
         return []

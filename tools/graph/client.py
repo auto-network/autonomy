@@ -848,6 +848,7 @@ class HttpClient:
         return SetMembers(
             members=[_dict_to_resolved_setting(m) for m in result.get("members", [])],
             dropped=DropAccounting(**(result.get("dropped") or {})),
+            withheld=result.get("withheld"),
         )
 
     def read_set_member(self, set_id, key, *, org):

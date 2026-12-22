@@ -301,7 +301,9 @@ def cmd_set_members(args) -> None:
             "target_rev": target_disp,
             "state": m.state,
         })
-    if not rows:
+    if members.withheld and not rows:
+        print(f"({args.set_id} belongs to the {members.withheld}; an organization's session cannot read it)")
+    elif not rows:
         print(f"(no Settings in {args.set_id})")
     else:
         # ORG is the DB each row is surfaced from — the caller org or one of

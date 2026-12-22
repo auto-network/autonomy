@@ -6,6 +6,10 @@ payload, to every caller: a vaulted value leaves the dashboard only as a
 delivery into the caller's own ramfs (``POST /api/vault/credential/...``
 for the audited tier, the ``vault_open`` approval for the secured tier),
 and the reply is the path. Keyed on the schema, never on a set's name.
+
+The same wrapper decides once whether the caller is bound to an organization.
+Such a caller's read gets no raw row of the operator's own store or of this
+machine's (``settings_ops.organization_bound_read``), and the reply says so.
 """
 
 from __future__ import annotations
@@ -15,7 +19,8 @@ import json
 
 from starlette.responses import JSONResponse
 
-from tools.graph import schemas
+from tools.dashboard import api_auth
+from tools.graph import schemas, settings_ops
 
 
 def _vaulted(set_id: object) -> bool:
@@ -40,20 +45,35 @@ def withhold(value, *, vaulted: bool = False):
 
 
 def guard_read(handler):
-    """Withhold vaulted payloads from a settings read's JSON reply."""
+    """Withhold vaulted payloads from a settings read's JSON reply, and the
+    operator's and this machine's raw rows from a caller of an organization."""
 
     @functools.wraps(handler)
     async def guarded(request):
-        response = await handler(request)
-        if not isinstance(response, JSONResponse):
+        principal = api_auth.principal_from_request(request)
+        if not principal.org_bound:
+            return _without_vaulted(request, await handler(request))
+        with settings_ops.organization_bound_read():
+            response = _without_vaulted(request, await handler(request))
+        set_id = request.path_params.get("set_id")
+        if principal.org == "personal" or not settings_ops.kept_from_organizations(set_id) \
+                or not isinstance(response, JSONResponse):
             return response
-        try:
-            data = json.loads(response.body)
-        except ValueError:
-            return response
-        cleaned = withhold(data, vaulted=_vaulted(request.path_params.get("set_id")))
-        if cleaned == data:
-            return response
-        return JSONResponse(cleaned, status_code=response.status_code)
+        data = json.loads(response.body)
+        return JSONResponse({**data, "withheld": "operator"}, status_code=response.status_code) \
+            if isinstance(data, dict) else response
 
     return guarded
+
+
+def _without_vaulted(request, response):
+    if not isinstance(response, JSONResponse):
+        return response
+    try:
+        data = json.loads(response.body)
+    except ValueError:
+        return response
+    cleaned = withhold(data, vaulted=_vaulted(request.path_params.get("set_id")))
+    if cleaned == data:
+        return response
+    return JSONResponse(cleaned, status_code=response.status_code)

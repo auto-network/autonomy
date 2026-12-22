@@ -127,7 +127,11 @@ def _read_rows(set_id: str) -> list[Any]:
 def _accounts(org: str | None = None) -> list[hv.Account]:
     """Every installed Claude account, from the vault (record v16 §10.9), or
     with *org* that organization's shared accounts (auto-26e8a)."""
-    return hv.list_accounts("claude", org=org)
+    try:
+        return hv.list_accounts("claude", org=org)
+    except hv.KeptFromSession:
+        sys.exit("graph claude: the accounts belong to the operator, who runs this command; "
+                 "an organization's session cannot read them")
 
 
 def _account_by_alias(alias: str, org: str | None = None) -> hv.Account | None:

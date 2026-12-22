@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -55,9 +56,13 @@ def _get_json(path: str, *, org: str | None = None, timeout: int = 30) -> Any:
 
 def _members(set_id: str, org: str) -> list[dict]:
     try:
-        return _get_json(f"/api/graph/settings/{set_id}", org=org).get("members", [])
+        answer = _get_json(f"/api/graph/settings/{set_id}", org=org)
     except Exception:
         return []
+    if answer.get("withheld"):
+        sys.exit("graph harness: the accounts belong to the operator, who runs this command; "
+                 "an organization's session cannot read them")
+    return answer.get("members", [])
 
 
 def _live_session_counts() -> tuple[Counter, bool]:

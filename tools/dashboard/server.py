@@ -22775,7 +22775,9 @@ def _settings_member_snapshot(
         home = _schemas.declared_home(set_id)
     except Exception:
         home = None
-    read_org = "personal" if home == "personal" else (org or graph_ops.CALLER_ORG)
+    # An organization's caller gets the count of what it may read itself.
+    read_org = "personal" if home == "personal" and not settings_ops.organization_is_bound() \
+        else (org or graph_ops.CALLER_ORG)
 
     try:
         members = settings_ops.read_set.__wrapped__(set_id, org=read_org)
@@ -25946,10 +25948,10 @@ routes = [
     *layout_recordings.routes,
     Route("/api/diag/store-dump", api_diag_store_dump),
     Route("/api/diag/eventbus/snapshot", api_diag_eventbus_snapshot, methods=["POST"]),
-    Route("/api/diag/settings", api_diag_settings),
+    Route("/api/diag/settings", vaulted_reads.guard_read(api_diag_settings)),
     Route("/api/diag/sqlite-opens", api_diag_sqlite_opens),
-    Route("/api/diag/settings/sets", api_diag_settings_sets),
-    Route("/api/diag/settings/sets/{set_id}", api_diag_settings_set_detail),
+    Route("/api/diag/settings/sets", vaulted_reads.guard_read(api_diag_settings_sets)),
+    Route("/api/diag/settings/sets/{set_id}", vaulted_reads.guard_read(api_diag_settings_set_detail)),
     Route("/api/diag/settings_mediator", api_diag_settings_mediator),
 
     # API
@@ -26007,7 +26009,7 @@ routes = [
     Route("/api/graph/stats", api_graph_stats, methods=["GET"]),
     Route("/api/graph/tree", api_graph_tree, methods=["GET"]),
     # Settings primitive (graph://0d3f750f-f9c). Routes ordered specific → generic.
-    Route("/api/graph/sets", api_graph_set_ids, methods=["GET"]),
+    Route("/api/graph/sets", vaulted_reads.guard_read(api_graph_set_ids), methods=["GET"]),
     Route("/api/graph/setting-resolve/{value}", vaulted_reads.guard_read(api_graph_setting_resolve), methods=["GET"]),
     # One member by key. The key travels as the ``key`` query parameter, never
     # as a path segment: a key may hold any character, and ``/`` in a path
