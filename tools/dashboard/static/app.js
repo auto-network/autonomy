@@ -2124,24 +2124,38 @@ function navigateTo(path) {
 // The front page's status, in the app header between the menu and the profile
 // button: what's most worth knowing, most urgent first. With more than one
 // thing to say it turns through them; a lost connection is said alone. Tapping
-// goes to what is showing.
+// goes to what is showing. Each is one corner of the shape beside the words
+// (StatusShape, which has at most five): its color is what it is, and it has a
+// ring only while something is really running.
+const FRONT_PAGE_COLORS = {
+  needs: 'oklch(.80 .115 245)', work: 'oklch(.80 .115 245)', good: 'oklch(.76 .145 152)', bad: 'oklch(.74 .135 32)', dim: '#5d626a',
+};
+
 function _frontPageStatus(frame) {
   const w = frame && frame.contentWindow;
   if (navigator.onLine === false || (w && w.SUMMARY_OK_AT && Date.now() - w.SUMMARY_OK_AT > 75000)) {
-    return [{ text: 'Not connected', tone: 'off' }];
+    return [{ id: 'off', text: 'Not connected', tone: 'off', color: FRONT_PAGE_COLORS.bad }];
   }
   const root = document.querySelector('[data-testid="central-attention-root"]');
   const many = (n, one, more) => n + ' ' + (n > 1 ? more : one);
   const out = [];
   let approvals = 0;
   try { approvals = Number(window.Alpine.$data(root).badgeCount || 0); } catch (_e) { /* not mounted yet */ }
-  if (approvals) out.push({ text: many(approvals, 'approval waiting', 'approvals waiting'), tone: 'needs', go: 'approvals' });
-  if (!w || !w.SUMMARY_COUNTS) return out.length ? out : [{ text: '', tone: 'clear' }];
+  if (approvals) out.push({ id: 'approvals', text: many(approvals, 'approval waiting', 'approvals waiting'), tone: 'needs', go: 'approvals', color: FRONT_PAGE_COLORS.needs });
+  if (!w || !w.SUMMARY_COUNTS) return out.length ? out : [{ id: 'clear', text: '', tone: 'clear', color: FRONT_PAGE_COLORS.dim }];
   const c = w.SUMMARY_COUNTS();
-  if (c.asks) out.push({ text: many(c.asks, 'question for you', 'questions for you'), tone: 'needs', go: 'ask' });
-  if (c.fresh) out.push({ text: many(c.fresh, 'new update', 'new updates'), tone: c.trouble ? 'off' : 'fresh', go: 'new' });
-  if (c.working) out.push({ text: c.working + ' under way', tone: 'busy' });
-  return out.length ? out : [{ text: 'All clear', tone: 'clear' }];
+  if (c.asks) out.push({ id: 'asks', text: many(c.asks, 'question for you', 'questions for you'), tone: 'needs', go: 'ask', color: FRONT_PAGE_COLORS.needs });
+  if (c.trouble) out.push({ id: 'trouble', text: c.trouble + (c.trouble > 1 ? ' need a look' : ' needs a look'), tone: 'off', go: 'trouble', color: FRONT_PAGE_COLORS.bad });
+  if (c.fresh) out.push({ id: 'fresh', text: many(c.fresh, 'new update', 'new updates'), tone: 'fresh', go: 'new', color: FRONT_PAGE_COLORS.good });
+  if (c.working) {
+    const v = c.live;
+    const text = !v ? c.working + ' under way'
+      : v.count > 1 ? v.count + ' running now'
+        : v.words + (v.total ? ' \u00b7 ' + v.done + ' of ' + v.total : '');
+    out.push({ id: 'working', text, tone: 'busy', go: 'working', hollow: !v,
+      color: v ? v.color : FRONT_PAGE_COLORS.work, ring: v ? { color: v.color, part: v.part } : null });
+  }
+  return out.length ? out : [{ id: 'clear', text: 'All clear', tone: 'clear', color: FRONT_PAGE_COLORS.good }];
 }
 
 function renderSummaryFragment() {
@@ -2175,26 +2189,41 @@ function renderSummaryFragment() {
   };
   const follow = () => { place(); requestAnimationFrame(place); };
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
-  let turn = 0;
+  const shape = window.StatusShape.mount(status.firstElementChild);
+  let showing = '';
   let turnedAt = Date.now();
   const paint = () => {
     const items = _frontPageStatus(frame);
-    if (items.length < 2) turn = 0;
-    else if (Date.now() - turnedAt > 4200) { turn += 1; turnedAt = Date.now(); }
-    const s = items[turn % items.length];
+    // Hold on to the thing being read, not to its number: others come and go.
+    let i = items.findIndex((x) => x.id === showing);
+    if (i < 0) { i = 0; turnedAt = Date.now(); }
+    else if (items.length > 1 && Date.now() - turnedAt > 4200) { i = (i + 1) % items.length; turnedAt = Date.now(); }
+    const s = items[i];
+    const moved = s.id !== showing;
+    showing = s.id;
+    shape.set(items, i);
     const label = status.lastElementChild;
-    status.setAttribute('aria-label', items.map((i) => i.text).join(', '));
+    status.setAttribute('aria-label', items.map((x) => x.text).join(', '));
     if (label.textContent === s.text && status.dataset.tone === s.tone) return;
     const show = () => {
       status.dataset.tone = s.tone;
       status.dataset.go = s.go || '';
       label.textContent = s.text;
     };
-    if (!label.textContent || calm.matches || !status.animate) { show(); return; }
-    status.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(-9px)', opacity: 0 }],
+    // A count that ticks up in place just changes; only a turn slides.
+    if (!label.textContent || !moved || calm.matches || !label.animate) { show(); return; }
+    label.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(-9px)', opacity: 0 }],
       { duration: 150, easing: 'ease-in' }).onfinish = () => {
+      // The words are centered, so a new length moves the shape: slide it there.
+      const icon = status.firstElementChild;
+      const was = icon.getBoundingClientRect().left;
       show();
-      status.animate([{ transform: 'translateY(9px)', opacity: 0 }, { transform: 'none', opacity: 1 }],
+      const by = was - icon.getBoundingClientRect().left;
+      if (by) {
+        icon.animate([{ transform: 'translateX(' + by + 'px)' }, { transform: 'none' }],
+          { duration: 380, easing: 'cubic-bezier(.22,.9,.28,1)' });
+      }
+      label.animate([{ transform: 'translateY(9px)', opacity: 0 }, { transform: 'none', opacity: 1 }],
         { duration: 240, easing: 'cubic-bezier(.22,.9,.28,1)' });
     };
   };
@@ -2219,6 +2248,7 @@ function renderSummaryFragment() {
   const timer = setInterval(paint, 700);
   window.addEventListener('app:navigating', () => {
     clearInterval(timer);
+    shape.stop();
     sized.disconnect();
     window.removeEventListener('resize', place);
     if (vv) {

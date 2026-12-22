@@ -408,16 +408,13 @@
       font-size: 15px; font-weight: 550; color: #a3a7ad; background: none; border: 0;
     }
     #front-page-status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #front-page-status i { flex: none; width: 8px; height: 8px; border-radius: 8px; background: #4c5057; }
-    #front-page-status[data-tone="needs"] { color: #f1f2f3; }
-    #front-page-status[data-tone="needs"] i { background: #9ecbff; }
-    #front-page-status[data-tone="fresh"] { color: #f1f2f3; }
-    #front-page-status[data-tone="fresh"] i { background: #6fcf97; }
-    #front-page-status[data-tone="busy"] i { background: #9ecbff; animation: front-page-beat 1.4s ease-in-out infinite; }
-    #front-page-status[data-tone="clear"] i { background: #6fbf8b; }
-    #front-page-status[data-tone="off"] i { background: #d98a7a; }
-    @keyframes front-page-beat { 50% { opacity: .35; } }
-    @media (prefers-reduced-motion: reduce) { #front-page-status i { animation: none !important; } }
+    #front-page-status i { flex: none; width: 26px; height: 26px; }
+    #front-page-status svg { display: block; }
+    body.front-page #front-page-status:is([data-tone="needs"], [data-tone="fresh"], [data-tone="off"]) { color: #f1f2f3; }
+    #front-page-status .spin { transform-origin: 0 0; animation: front-page-turn 1.5s linear infinite; }
+    #front-page-status .fill { transform: rotate(-90deg); transition: stroke-dasharray .6s cubic-bezier(.22,.9,.28,1); }
+    @keyframes front-page-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+    @media (prefers-reduced-motion: reduce) { #front-page-status .spin { animation-duration: 6s; } }
     /* The nav hamburger is a mobile-only affordance. `md:hidden` alone loses
        to `.toolbar-icon-button { display: inline-flex }` (both class-
        specificity, and the component rule loads later), so at desktop it
@@ -2996,6 +2993,7 @@
   <script src="/static/js/lib/session-contributions.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/feature-flags.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/haptics.js?v=__STATIC_VERSION__"></script>
+  <script src="/static/js/lib/status-shape.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/voice-store.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/voice-capture.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/voice-ui.js?v=__STATIC_VERSION__"></script>
