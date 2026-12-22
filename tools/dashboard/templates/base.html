@@ -391,6 +391,31 @@
         display: none;
       }
     }
+    /* Front page: menu, status, profile, on the page's own black. The header is
+       also what iOS reads to color the strip behind the clock. */
+    #front-page-status { display: none; }
+    body.front-page header[data-app-chrome] { background: #0f1012; border-color: transparent; }
+    body.front-page #global-search-control,
+    body.front-page #app-topbar-slot,
+    body.front-page #page-title,
+    body.front-page #agent-actions-slot,
+    body.front-page #header-actions,
+    body.front-page [data-testid="central-attention-button"] { display: none !important; }
+    body.front-page #nav-toggle { background: transparent; border-color: transparent; }
+    body.front-page #front-page-status {
+      order: 3; flex: 1 1 0; min-width: 0; min-height: 44px; display: flex;
+      align-items: center; justify-content: center; gap: 8px;
+      font-size: 15px; font-weight: 550; color: #a3a7ad; background: none; border: 0;
+    }
+    #front-page-status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #front-page-status i { flex: none; width: 8px; height: 8px; border-radius: 8px; background: #4c5057; }
+    #front-page-status[data-tone="needs"] { color: #f1f2f3; }
+    #front-page-status[data-tone="needs"] i { background: #9ecbff; }
+    #front-page-status[data-tone="busy"] i { background: #9ecbff; animation: front-page-beat 1.4s ease-in-out infinite; }
+    #front-page-status[data-tone="clear"] i { background: #6fbf8b; }
+    #front-page-status[data-tone="off"] i { background: #d98a7a; }
+    @keyframes front-page-beat { 50% { opacity: .35; } }
+    @media (prefers-reduced-motion: reduce) { #front-page-status i { animation: none !important; } }
     /* The nav hamburger is a mobile-only affordance. `md:hidden` alone loses
        to `.toolbar-icon-button { display: inline-flex }` (both class-
        specificity, and the component rule loads later), so at desktop it
@@ -2425,6 +2450,7 @@
           </svg>
         </button>
       </div>
+      <button type="button" id="front-page-status" role="status"><i aria-hidden="true"></i><span></span></button>
       <div id="app-topbar-slot" class="order-4 hidden items-center gap-2"></div>
       <span class="order-4 text-sm text-gray-400 hidden md:inline" id="page-title"></span>
       {# Persistent slot for the agentic-actions dropdown — never cleared by the SPA

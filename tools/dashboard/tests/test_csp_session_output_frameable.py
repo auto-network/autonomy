@@ -73,3 +73,17 @@ def test_the_app_router_knows_the_front_page():
     root = Path(__file__).resolve().parents[1]
     assert "path === '/summary'" in (root / "static" / "app.js").read_text()
     assert 'href="/summary"' in (root / "templates" / "base.html").read_text()
+
+
+def test_the_front_page_keeps_the_app_header():
+    """The front page sits under the app's own header: its menu and profile
+    buttons stay, with one status between them."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    base = (root / "templates" / "base.html").read_text()
+    app = (root / "static" / "app.js").read_text()
+    assert 'id="front-page-status"' in base
+    hidden = base[base.index("body.front-page #global-search-control"):].split("{")[0]
+    assert "#nav-toggle" not in hidden and "#identity-indicator" not in hidden
+    assert "host.style.top = r.bottom" in app
+    assert "SUMMARY_NEXT" in (root / "plugins/summary/page/summary-view.html").read_text()

@@ -14,7 +14,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
 .sheet:focus{outline:none}#sv button:focus-visible,#sv a:focus-visible,#sv [tabindex]:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 .orgs,.topics{position:relative;display:flex;gap:2px;padding:2px 12px 14px;overflow-x:auto;scrollbar-width:none;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
 .orgs::-webkit-scrollbar,.topics::-webkit-scrollbar{display:none}
-.orgs{padding:10px 14px 0;gap:4px;-webkit-mask:linear-gradient(90deg,#000 88%,transparent);mask:linear-gradient(90deg,#000 88%,transparent)}
+.orgs{padding:2px 14px 0;gap:4px;-webkit-mask:linear-gradient(90deg,#000 88%,transparent);mask:linear-gradient(90deg,#000 88%,transparent)}
 .orgs:after{content:"";flex:0 0 34px}
 #sv .orgs button{flex:none;min-height:46px;padding:0 8px;font-size:21px;font-weight:680;letter-spacing:-.018em;color:#6f737a;white-space:nowrap;transition:color .15s}
 #sv .orgs button[aria-selected=true]{color:var(--ink)}
@@ -263,6 +263,12 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
    if(o){s.selected={org:sel.org,topic:o.topics.some(function(t){return t.id===sel.topic})?sel.topic:o.topics[0].id}}
    state=s;drawTopics();draw()}
  setInterval(applyQueued,400);
+ /* the app header's status takes the person to the next unanswered question */
+ window.SUMMARY_NEXT=function(){if(openAsk)collapse();var l=[];state.orgs.forEach(function(o){o.topics.forEach(function(t){l.push([o,t])})});
+   var i=l.findIndex(function(x){return x[0].id===state.selected.org&&x[1].id===state.selected.topic}),cur=l[i][1],q=open_(cur),top=pile[0]&&pile[0].dataset.id;
+   var later=q.filter(function(a){return a.id!==top})[0];if(q.length&&(top===undefined||!q.some(function(a){return a.id===top}))){toFront(cur,q[0].id);drawStack();return}
+   if(later&&pile.length>1){toFront(cur,later.id);drawStack();return}
+   for(var k=1;k<=l.length;k++){var x=l[(i+k)%l.length],u=open_(x[1]);if(u.length){if(x[0].id!==state.selected.org)selectOrg(x[0].id);selectTopic(x[1].id);toFront(x[1],u[0].id);drawStack();return}}};
  window.SUMMARY_VIEW={state:function(){return state},work:work,replace:function(s){var j=JSON.stringify(s.orgs);if(j===shown)return;shown=j;queued=JSON.parse(JSON.stringify(s));applyQueued()}};
  drawTopics();draw();
 })(0);

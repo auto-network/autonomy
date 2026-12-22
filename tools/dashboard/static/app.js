@@ -2121,30 +2121,79 @@ function navigateTo(path) {
   route();
 }
 
+// The front page's status, in the app header between the menu and the profile
+// button: the one thing most worth knowing, most urgent first. Tapping it goes
+// there.
+function _frontPageStatus(frame) {
+  const w = frame && frame.contentWindow;
+  const view = w && w.SUMMARY_VIEW;
+  if (navigator.onLine === false || (w && w.SUMMARY_OK_AT && Date.now() - w.SUMMARY_OK_AT > 75000)) {
+    return { text: 'Not connected', tone: 'off' };
+  }
+  const root = document.querySelector('[data-testid="central-attention-root"]');
+  let approvals = 0;
+  try { approvals = Number(window.Alpine.$data(root).badgeCount || 0); } catch (_e) { /* not mounted yet */ }
+  if (approvals) {
+    return { text: approvals + (approvals > 1 ? ' approvals waiting' : ' approval waiting'), tone: 'needs', go: 'approvals' };
+  }
+  if (!view) return { text: '', tone: 'clear' };
+  let asks = 0;
+  let working = 0;
+  view.state().orgs.forEach((o) => o.topics.forEach((t) => t.asks.forEach((a) => {
+    if (a.dismissed) return;
+    if (!a.answer) asks += 1;
+    else if (a.answer.work && !a.answer.work.quiet && a.answer.work.state === 'working') working += 1;
+  })));
+  if (asks) return { text: asks + (asks > 1 ? ' questions for you' : ' question for you'), tone: 'needs', go: 'next' };
+  if (working) return { text: working + ' under way', tone: 'busy' };
+  return { text: 'All clear', tone: 'clear' };
+}
+
 function renderSummaryFragment() {
   // The front page is one standalone document (the summary plugin serves it at
   // /summary), hosted in a same-origin iframe for the reasons given for
   // mission screens below: opening it is a history push, leaving is a pop, and
-  // the app stays loaded. Only the top inset is applied here: the page pads
-  // its own bottom bar, and on an iPhone env() inside the frame is not 0, so
-  // applying it here too left the bar 34pt too high.
+  // the app stays loaded. It sits under the app header, so the menu and the
+  // profile button are the app's own; body.front-page dresses the header.
   pageTitle.textContent = 'Front page';
   _replaceFragment(content,
-    '<div id="summary-frame-host" style="position:fixed;inset:0;z-index:50;background:#0f1012">'
+    '<div id="summary-frame-host" style="position:fixed;right:0;bottom:0;z-index:10;background:#0f1012">'
     + '<iframe id="summary-frame" title="Front page" src="/summary"'
-    + ' style="position:absolute;left:0;width:100%;border:0;top:env(safe-area-inset-top);'
-    + 'height:calc(100% - env(safe-area-inset-top))"></iframe></div>');
-  // The strip behind the clock takes the page's color while it is open.
-  let theme = document.querySelector('meta[name="theme-color"]');
-  if (!theme) {
-    theme = document.createElement('meta');
-    theme.name = 'theme-color';
-    document.head.appendChild(theme);
-  }
-  const before = theme.content;
-  theme.content = '#0f1012';
+    + ' style="display:block;width:100%;height:100%;border:0"></iframe></div>');
+  const host = document.getElementById('summary-frame-host');
+  const frame = document.getElementById('summary-frame');
+  const header = document.querySelector('header[data-app-chrome]');
+  const status = document.getElementById('front-page-status');
+  const place = () => {
+    const r = header.getBoundingClientRect();
+    host.style.top = r.bottom + 'px';
+    host.style.left = r.left + 'px';
+  };
+  const paint = () => {
+    const s = _frontPageStatus(frame);
+    status.dataset.tone = s.tone;
+    status.dataset.go = s.go || '';
+    if (status.lastElementChild.textContent !== s.text) status.lastElementChild.textContent = s.text;
+  };
+  status.onclick = () => {
+    if (status.dataset.go === 'approvals') {
+      document.querySelector('[data-testid="central-attention-button"]').click();
+    } else if (status.dataset.go === 'next' && frame.contentWindow.SUMMARY_NEXT) {
+      frame.contentWindow.SUMMARY_NEXT();
+    }
+  };
+  document.body.classList.add('front-page');
+  place();
+  paint();
+  const sized = new ResizeObserver(place);
+  sized.observe(header);
+  window.addEventListener('resize', place);
+  const timer = setInterval(paint, 700);
   window.addEventListener('app:navigating', () => {
-    if (before) theme.content = before; else theme.remove();
+    clearInterval(timer);
+    sized.disconnect();
+    window.removeEventListener('resize', place);
+    document.body.classList.remove('front-page');
   }, { once: true });
 }
 

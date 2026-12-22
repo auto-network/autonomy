@@ -54,6 +54,7 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (s) {
+      window.SUMMARY_OK_AT = Date.now();       // the app header shows a lost connection from this
       var V = window.SUMMARY_VIEW;
       if (!window.FIXTURE) { window.FIXTURE = s; lastShape = shape(s); lastWork = works(s); return; }
       if (!V) return;
