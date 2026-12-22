@@ -47,7 +47,7 @@ DEFAULT_IMAGE = "autonomy-session-platform"
 HOST_TERMINAL_IMAGE = "autonomy-host-terminal"
 HOST_DOCKER_SOCKET = "/var/run/docker.sock"
 
-DEFAULT_OPUS_MODEL = "claude-opus-4-8[1m]"
+DEFAULT_OPUS_MODEL = "claude-opus-5-6[1m]"
 
 #: Every harness a session can run. The launcher, the CLI, the workspace
 #: schema and the dashboard all validate against the same tuple.

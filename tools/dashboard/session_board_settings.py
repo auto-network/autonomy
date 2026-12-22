@@ -159,7 +159,7 @@ class SessionBoardLayoutV1(SettingSchema):
 
 MODEL_SWITCH_DEFAULTS: list[dict] = [
     {"key": "claude:opus", "harness": "claude", "label": "Opus", "argument": "opus",
-     "model": "claude-opus-4-8", "order": 10},
+     "model": "claude-opus-5-6", "order": 10},
     {"key": "claude:sonnet", "harness": "claude", "label": "Sonnet", "argument": "sonnet",
      "model": "claude-sonnet-4-6", "order": 20},
     {"key": "claude:haiku", "harness": "claude", "label": "Haiku", "argument": "haiku",

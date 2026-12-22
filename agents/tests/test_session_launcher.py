@@ -2443,7 +2443,7 @@ def test_golden_mount_argv_is_byte_identical(
         *session_launcher.signin_argv_prefix(
             ["env.CLAUDE_CODE_OAUTH_TOKEN", "env.CROSSTALK_TOKEN"]),
         "claude", "--dangerously-skip-permissions",
-        "--model", "claude-opus-4-8[1m]",
+        "--model", "claude-opus-5-6[1m]",
     ]
     assert got == expected
 

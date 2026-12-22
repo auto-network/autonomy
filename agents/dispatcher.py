@@ -77,10 +77,10 @@ DEFAULT_SONNET_MODEL = "claude-sonnet-4-6"
 # Two kinds of entry, and the difference matters:
 #
 #   FAMILY aliases (opus/sonnet/haiku) are PINNED to a specific version and are
-#   deliberately NOT repointed when a new model ships. ``opus`` maps to
-#   DEFAULT_OPUS_MODEL, which is also the no-label fallback, so repointing it
-#   would silently change the model for every bead that names nothing. Adding a
-#   version-suffixed key below changes nothing that already exists.
+#   not repointed automatically when a new model ships. ``opus`` maps to
+#   DEFAULT_OPUS_MODEL, which is also the no-label fallback, so it moves only
+#   when the operator switches the default Opus (2026-12-22: Opus 5.6). Adding
+#   a version-suffixed key below changes nothing that already exists.
 #
 #   VERSION-SUFFIXED aliases name one model exactly. Adding one here is the
 #   whole cost of making a new model dispatchable — and because
@@ -97,13 +97,15 @@ MODEL_ALIASES: dict[str, str] = {
     "haiku": "claude-haiku-4-5-20251001",
     # Current generation, addressable by exact version.
     "opus-5": "claude-opus-5",
+    "opus-5-5": "claude-opus-5-5",
+    "opus-5-6": "claude-opus-5-6",
     "sonnet-5": "claude-sonnet-5",
     "fable-5": "claude-fable-5",
     "fable-5-1": "claude-fable-5-1",
     "fable-5-2": "claude-fable-5-2",
     "haiku-4-5": "claude-haiku-4-5-20251001",
     # Prior generation, still nameable now that the bare aliases are pinned.
-    "opus-4-8": DEFAULT_OPUS_MODEL,
+    "opus-4-8": "claude-opus-4-8[1m]",
     "sonnet-4-6": DEFAULT_SONNET_MODEL,
 }
 

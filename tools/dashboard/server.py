@@ -9763,7 +9763,7 @@ async def _resolve_primer(primer: str) -> str | None:
     return None
 
 
-_HOST_MODEL_FALLBACK = "claude-opus-4-8[1m]"
+_HOST_MODEL_FALLBACK = "claude-opus-5-6[1m]"
 # Step budgets come from the FSM module's STEP_TIMEOUTS_S — the single
 # source both the worker (enforcing inside each blocking step) and the
 # liveness reaper's orphan belt (budget + margin) read. Defining a number
