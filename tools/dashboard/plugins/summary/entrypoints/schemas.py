@@ -197,6 +197,9 @@ class SessionAskV1(SettingSchema):
                                      "delivered_at, attempts, to}")
     history: list = field(default_factory=list, description="[{at, state, note}]")
     section: str = field(default="", description="Plain two- or three-word name of the page section it belongs to")
+    link: dict = field(default_factory=dict, description="{label, href}: something to open before answering; "
+                                                         "a dashboard path or https")
+    open_question: bool = field(default=False, description="No options: answered only in the operator's own words")
     look_first: bool = field(default=False, description="First tap opens the full screen; the second answers")
     dismissed: bool = field(default=False, description="The operator dismissed the card")
     dismissed_at: str = field(default="", description="ISO-8601, when it was dismissed")

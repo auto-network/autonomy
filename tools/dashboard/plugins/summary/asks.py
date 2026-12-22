@@ -99,9 +99,22 @@ def normalize(raw: dict) -> dict:
         if peek.get("label") else {},
         "detail": [b for b in (_block(b) for b in (raw.get("detail") or [])[:8]) if b],
         "look_first": bool(raw.get("look_first")),
+        "open_question": bool(raw.get("open") or raw.get("open_question")),
+        "link": _link(raw.get("link")),
         "section": " ".join(redact(str(raw.get("section") or "")).split())[:40],
     }
     return out
+
+
+def _link(raw: Any) -> dict:
+    if not isinstance(raw, dict) or not (raw.get("label") or raw.get("href")):
+        return {}
+    return {"label": " ".join(redact(str(raw.get("label") or "")).split())[:60], "href": str(raw.get("href") or "").strip()}
+
+
+def link_ok(link: dict) -> bool:
+    from tools.dashboard.plugins.summary.updates import safe_href
+    return bool(link.get("label")) and safe_href(str(link.get("href") or ""))
 
 
 def _block(b: Any) -> dict | None:
@@ -149,8 +162,16 @@ def fixed_checks(a: dict) -> list[str]:
                    "would use, such as \"Front page\".")
     elif len(a["section"]) > 24 or len(a["section"].split()) > 3 or not re.search(r"[A-Za-z]", a["section"]):
         out.append("Make the section name two or three plain words (24 characters or fewer).")
-    if not 1 <= len(a["options"]) <= 4:
-        out.append("Give between one and four options.")
+    is_open = a.get("open_question")
+    if is_open and a["options"]:
+        out.append("An open question (--open) is answered in the operator's own words: leave the options out, "
+                   "or drop --open.")
+    elif not is_open and not 1 <= len(a["options"]) <= 4:
+        out.append("Give between one and four options, or mark it --open if only the operator's own words can "
+                   "answer it.")
+    if a.get("link") and not link_ok(a["link"]):
+        out.append("The link needs a label and either a path on the dashboard (/design/..., /present/..., /graph/...) "
+                   "or an https address.")
     if len({o["id"] for o in a["options"]}) != len(a["options"]):
         out.append("Two options have the same id.")
     if any(len(o["label"]) > 48 for o in a["options"]):
@@ -159,11 +180,14 @@ def fixed_checks(a: dict) -> list[str]:
         if not (o.get("then") or {}).get("title"):
             out.append(f"Say what happens if the operator picks {o['label']!r}: give it a 'then' with a title "
                        "(and the steps you will take, or mark it quiet if nothing follows).")
-    if not a["default"]:
+    if is_open:
+        pass                                # nothing to fall back on: the session waits, or goes on without it
+    elif not a["default"]:
         out.append("Name the option you will act on if there is no answer (--default).")
     elif a["default"] not in {o["id"] for o in a["options"]}:
         out.append(f"The default {a['default']!r} is not one of the options.")
-    for where, text in ([("question", q), ("why", a["why"]), ("section name", a.get("section", ""))]
+    for where, text in ([("question", q), ("why", a["why"]), ("section name", a.get("section", "")),
+                         ("link's label", (a.get("link") or {}).get("label", ""))]
                         + [("option", o["label"]) for o in a["options"]]):
         for pat, what in INTERNAL:
             if pat.search(text):
@@ -184,6 +208,10 @@ def page_ask(row: dict, key: str) -> dict:
     out = {"id": key, "ask": row["ask"], "why": row.get("why", ""), "default": row.get("default", ""),
            "options": row.get("options") or [], "detail": detail,
            "ref": {"kind": "session", "ref": row["session_ref"]}}
+    if row.get("link") and link_ok(row["link"]):
+        out["link"] = dict(row["link"])
+    if row.get("open_question"):
+        out["open"] = True
     if row.get("look_first") and detail:
         out["look_first"] = True
     if row.get("peek") and any(b["id"] == row["peek"].get("block") for b in detail):
@@ -305,6 +333,12 @@ First decide whether it needs the operator at all. It does NOT when a sensible d
 
 Then judge clarity. A good ask: a section name of two or three plain words; one plain question a busy person can answer without context, naming what it is about (never "this" or "it" without saying what); a short "why" saying what the answer unblocks; 1–4 options that are real alternatives, each label short, each a complete answer; a default the session will act on; no internal identifiers (session ids, bead ids, hashes, file paths, codenames) in the question, why or labels. The product's name, Autonomy, and the names of organizations are fine.
 
+An open question ("open": true) has no options and no default: only the operator's own words can answer it, such as what they think of something they are given to look at. It always needs the operator. It must say what to look at and what they are being asked about it. Return it when a few options would do.
+
+A question may carry a "link": its label is shown on the card as something to open. That is allowed on any question.
+
+The default is part of the form. Never ask for it to be removed: for a high-stakes question it may simply be to change nothing until there is an answer.
+
 Reply with JSON only:
 {"needs_operator": true | false, "risk": "security" | "money" | "public" | "irreversible" | "none",
  "verdict": "ok" | "return", "notes": ["what to fix, in plain words, addressed to the session"],
@@ -349,7 +383,11 @@ def librarian_review(a: dict, renderer, *, account: str = "") -> dict:
     # (what the session receives) are required and not the reviewer's to judge.
     card = {"section": a.get("section", ""), "ask": a["ask"], "why": a["why"], "default": a["default"],
             "options": [{"id": o["id"], "label": o["label"]} for o in a["options"]]}
-    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-1", card, renderer, account=account)
+    if a.get("open_question"):
+        card["open"] = True
+    if a.get("link"):
+        card["link"] = a["link"].get("label", "")
+    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-2", card, renderer, account=account)
     if out is None:
         return {"verdict": "error", "notes": ["unreadable reply"], "cleaned": {}, "call": call,
                 "model": res.model, "cost_usd": res.cost_usd, "latency_ms": res.latency_ms}
@@ -424,7 +462,7 @@ class AskService:
         t = now_iso()
         row = dict(prev or {"session": session, "session_ref": session_ref, "ask_id": a["ask_id"],
                             "returns": 0, "history": [], "created_at": t, "answer": {}, "review": {}})
-        row.update({k: a[k] for k in ("ask", "why", "default", "options", "peek", "detail", "look_first",
+        row.update({k: a[k] for k in ("ask", "why", "default", "options", "peek", "detail", "look_first", "link", "open_question",
                                       "section")})
         row.update({"session_label": label or row.get("session_label", ""), "submitted": a, "updated_at": t})
         problems = fixed_checks(a)
@@ -539,7 +577,7 @@ class AskService:
         meta = {"started_at": started, "calls": [r["call"]], "key": key}
         row["review"] = {"by": r["model"], "at": now_iso(), "verdict": r["verdict"], "notes": r["notes"],
                          "cost_usd": r["cost_usd"], "latency_ms": r["latency_ms"]}
-        if not r["needs_operator"] and not row.get("worth_returned"):
+        if not r["needs_operator"] and not row.get("worth_returned") and not row.get("open_question"):
             # The test of worth: a reversible choice with a sensible default is
             # the session's to make. Sent back once; a resend goes through.
             label = next((o["label"] for o in row["options"] if o["id"] == row.get("default")), row.get("default"))

@@ -32,6 +32,18 @@ graph ask "Should overdue tools block new checkouts?" --section "Lending rules" 
   `{"type":"text","title":…,"body":[…]}`, `{"type":"quotes","title":…,"items":[{"text","source"}]}`,
   `{"type":"facts","title":…,"items":[{"label","value"}]}`), `--peek "Read the two rules=BLOCK-ID"`,
   `--look-first` to make the first tap open it. Or `--from ask.json` for the whole ask.
+- `--link "Open the design=/design/ID?machine=NAME"` puts something to open on
+  the card: a path on the dashboard, or https.
+- **An open question** has no answers to choose from, only their own words,
+  such as what they think of something you made. Use `--open` with a `--link`,
+  and leave out `--option` and `--default`. If a few options would do, give
+  options.
+
+  ```bash
+  graph ask "How does the new checkout screen feel on your phone?" --section "Lending desk" --open \
+    --why "I'm holding the other two screens until you've tried this one." \
+    --link "Try the screen=/design/ID?machine=NAME"
+  ```
 - No internal ids (session names, bead ids, hashes, paths) in the question,
   why or labels; put them in a detail block.
 - The librarian checks every ask. If it is sent back you get a message with

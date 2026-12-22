@@ -216,3 +216,45 @@ def test_section_name_names_the_topic(monkeypatch):
     e.svc.tick("autonomy")
     t = runtime.build_state()["orgs"][0]["topics"][0]
     assert (t["label"], t["title"]) == ("Lending rules", "Lending rules")
+
+
+OPEN = {"id": "feel", "section": "Lending desk", "ask": "How does the new checkout screen feel on your phone?",
+        "why": "I'm holding the other two screens until you've tried it.", "open": True,
+        "link": {"label": "Try the screen", "href": "/design/abc?machine=SJC"}}
+
+
+def test_an_open_question_with_a_link_is_answered_in_their_own_words():
+    from tools.dashboard.plugins.summary.tests.test_activity import _reviewer
+    e = Env(review=_reviewer(needs_operator=False, risk="none"))      # never decided without them: there is no default
+    import time
+    e.now = time.time()
+    assert e.submit(OPEN)["status"] == "review"
+    e.svc.tick("autonomy")
+    row = e.store.get("autonomy", "s1@tag:feel")
+    assert row["state"] == "shown"
+    card = asks.page_ask(row, "s1@tag:feel")
+    assert card["open"] is True and card["options"] == [] and card["link"] == OPEN["link"]
+    e.svc.answer("autonomy", "s1@tag:feel", "own-words", "Too many taps.", "op")
+    assert "Too many taps." in e.sent[-1] and "--title" in e.sent[-1]
+
+
+@pytest.mark.parametrize("change,why", [
+    ({"options": GOOD["options"]}, "leave the options out"),
+    ({"open": False}, "--open"),
+    ({"link": {"label": "Try it", "href": "javascript:alert(1)"}}, "The link needs"),
+    ({"link": {"label": "", "href": "/design/abc"}}, "The link needs"),
+    ({"link": {"label": "See auto-abc12", "href": "/design/abc"}}, "bead id"),
+])
+def test_open_questions_and_links_are_checked(change, why):
+    e = Env()
+    r = e.submit({**OPEN, **change})
+    assert r["status"] == "returned" and any(why in n for n in r["notes"]), r
+
+
+def test_an_unsafe_link_never_reaches_the_page_even_after_the_last_return():
+    e = Env()
+    bad = {**OPEN, "link": {"label": "Try it", "href": "javascript:alert(1)"}}
+    for _ in range(3):
+        e.submit(bad)
+    row = e.store.get("autonomy", "s1@tag:feel")
+    assert row["state"] == "shown" and "link" not in asks.page_ask(row, "s1@tag:feel")

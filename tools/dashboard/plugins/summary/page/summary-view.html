@@ -252,11 +252,14 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
      var u=w&&w.update,few=u&&st==='done';add(c,el('p','was one',a.ask),el('h2',null,title(a)),news(a),u?null:said(a),few?null:steps(a),running(a),receipt(a,w,st),add(acts,d));return}
    a.options.filter(function(o){return !o.detail_only}).forEach(function(o){acts.appendChild(optButton(a,o))});
    var pk=null;if(a.peek){pk=el('button','peek',a.peek.label);pk.onclick=function(e){e.stopPropagation();expand(a,c,a.peek.block)}}
-   var row=el('div','row');add(row,pk,sessionLink(a,'who'));add(c,el('h2',null,a.ask),el('p','why',a.why),row.childNodes.length?row:null,acts)}
+   if(!acts.childNodes.length){var say_=el('button','opt go','Answer');say_.onclick=function(e){e.stopPropagation();expand(a,c)};acts.appendChild(say_)}
+   var row=el('div','row');add(row,pk,opens(a),sessionLink(a,'who'));add(c,el('h2',null,a.ask),el('p','why',a.why),row.childNodes.length?row:null,acts)}
  function receipt(a,w,st){var row=el('div','row'),t=w&&w.by&&st!=='done'?el('span','by',w.by):null;add(row,t,sessionLink(a,'who'));return row.childNodes.length?row:null}
  function title(a){var w=a.answer.work||{};return status(a)==='done'?w.done_title||w.title:w.title}
  function said(a,full){var t=a.answer.text&&a.answer.option==='own-words'?a.answer.text:a.answer.label;return add(el('p','said'+(full||t.length<60?'':' short'),'You said '),el('b',null,/^[“"]/.test(t)?t:'“'+t+'”'))}
  /* what the session last reported: a headline, then a light paragraph */
+ /* something to open: on a question, before answering it */
+ function opens(a){if(!a.link)return null;var k=el('a','peek',a.link.label);k.href=a.link.href;k.target='_top';k.addEventListener('click',function(e){toSession(e,null,a.link.href)});return k}
  function news(a,full){var u=a.answer.work&&a.answer.work.update;if(!u)return null;var d=el('div','news');add(d,el('p','head',u.headline),u.detail?el('p','more',u.detail):null);if(u.link){var k=el('a','peek',u.link.label);k.href=u.link.href;k.target='_top';k.addEventListener('click',function(e){toSession(e,null,u.link.href)});d.appendChild(k)}return d}
  function trail(a){var l=a.answer.work&&a.answer.work.updates;if(!l||l.length<2)return null;var s=el('section','block');s.appendChild(el('h3',null,'How it got here'));l.slice(0,-1).reverse().forEach(function(u){add(s,el('p','t',u.headline+(u.at?' · '+ago(u.at):'')))});return s}
  function steps(a){var w=a.answer.work;if(!w||!w.steps||!w.steps.length)return null;var u=el('ul','st');w.steps.forEach(function(s){add(u,add(el('li',s.state),el('i'),el('span',null,s.text)))});return u}
@@ -318,8 +321,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
      if(!(w.final&&st!=='queued'))add(k,el('h3',null,'Changed your mind?'),el('p',null,w.quiet?'Nothing was changed. You’ll get the question back.':st==='done'?'The session will undo what it did, and you’ll get the question back.':st==='working'?'The session stops, puts things back, and you’ll get the question back.':'Nothing has changed yet. You’ll get the question back.'),b),add(body,k);
      var d=el('button','opt wide'+(st==='done'?' go':''),'Dismiss');d.onclick=function(){collapse();setTimeout(function(){dismiss(a)},calm.matches?0:300)};foot.appendChild(d);
      f.placeholder='Say something about this';onsend=function(v){return wire('message',{to:a.ref,ask:a.id,text:v}).then(function(){say('Sent')},function(){say('That didn’t send. Your message is still here.');return false})}}
-   else{add(body,el('h2','q',a.ask),el('p','why',a.why));blocks(a);add(body,sessionLink(a,'asker',true));a.options.filter(function(o){return !o.detail_only}).forEach(function(o){foot.appendChild(optButton(a,o))});
-     f.placeholder='Or answer in your own words';onsend=function(v){answer(a,{id:'own-words',label:v,then:{title:'Sent to the session',steps:[]}})}}
+   else{add(body,el('h2','q',a.ask),el('p','why',a.why),opens(a));blocks(a);add(body,sessionLink(a,'asker',true));a.options.filter(function(o){return !o.detail_only}).forEach(function(o){foot.appendChild(optButton(a,o))});
+     f.placeholder=a.options.length?'Or answer in your own words':'Your answer';onsend=function(v){answer(a,{id:'own-words',label:v,then:{title:'Sent to the session',steps:[]}})}}
    if(a.ref)foot.appendChild(f)}
  function expand(a,c,block){openAsk=a;var r=c.getBoundingClientRect(),W=innerWidth,H=innerHeight,h=c.firstElementChild.getBoundingClientRect();
    openCard=c;fill(a);

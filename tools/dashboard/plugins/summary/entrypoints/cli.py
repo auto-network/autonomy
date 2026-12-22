@@ -138,7 +138,11 @@ def _build_ask(args) -> dict:
             item["text"] = texts[oid][0]
         options.append(item)
     body = {"ask": " ".join(args.words), "why": args.why or "", "default": args.default or "",
-            "options": options, "look_first": bool(args.look_first), "section": args.section or ""}
+            "options": options, "look_first": bool(args.look_first), "section": args.section or "",
+            "open": bool(args.open)}
+    if args.link:
+        label, _, href = args.link.partition("=")
+        body["link"] = {"label": label.strip(), "href": href.strip()}
     if args.id:
         body["id"] = args.id
     if args.peek:
@@ -269,7 +273,9 @@ def register(sub) -> None:
                         "120-400 characters: what you found or did, what it means for them, what's next")
     a.add_argument("--headline", help="progress: what is true now, one or two sentences (≤120 characters)")
     a.add_argument("--result", help="progress --done: the card's new title, saying what the operator got")
-    a.add_argument("--link", metavar="LABEL=URL", help="progress: something to open (a dashboard path, or https)")
+    a.add_argument("--link", metavar="LABEL=URL", help="something to open, on the question or on a report (a dashboard path, or https)")
+    a.add_argument("--open", action="store_true",
+                   help="an open question: no options, answered only in the operator's own words")
     a.add_argument("--title", help="progress: what the work is, for an answer in the operator's own words")
     a.add_argument("--plan", action="append", metavar="STEP", help="progress: a step of that work (repeat)")
     a.add_argument("--look-first", action="store_true", help="first tap opens the detail, second answers")
