@@ -21,18 +21,43 @@ DELIVER_TIMEOUT_S = 20
 # --------------------------------------------------------------------------
 # Store
 
+def own_rows(org: str, set_id: str, key_prefix: str | None = None,
+             key: str | None = None) -> list[tuple[str, dict]]:
+    """``[(key, payload)]`` of live base rows of *set_id* in *org* that this
+    dashboard's operator signed (its delegate writes them in process).
+
+    The sets are @written_by("dashboard"), so no session can write them
+    through ``graph set``; and org sync replicates rows written on other
+    members' machines, so a row is read only when its signature verifies and
+    resolves to this dashboard's operator (as jobs.py reads its run rows).
+    Fails closed: no ledger, no persona, or a bad signature reads as absent."""
+    from tools.dashboard import jobs
+    clause, params = "supersedes IS NULL AND excludes IS NULL", ()
+    if key is not None:
+        clause, params = clause + ' AND "key"=?', (key,)
+    elif key_prefix:
+        head = key_prefix + ":"
+        clause, params = clause + ' AND substr("key", 1, ?) = ?', (len(head), head)
+    try:
+        genesis, rows = jobs._read_rows(org, set_id, clause, params)
+    except Exception:  # noqa: BLE001 — unreadable or unsigned store: nothing is acted on
+        logger.warning("summary: %s in %s unreadable as signed rows", set_id, org, exc_info=True)
+        return []
+    operator = jobs.operator_persona(genesis)
+    latest: dict[str, dict] = {}
+    for row, persona, _by_persona in rows:
+        if operator is not None and persona == operator:
+            latest[row["key"]] = jobs._payload(row)        # oldest first: the last one wins
+    return sorted(latest.items())
+
+
 class SettingsAskStore:
     def rows(self, org: str, prefix: str | None = None) -> list[tuple[str, dict]]:
-        from tools.graph import settings_ops
-        members = settings_ops.read_set(ASK_SET_ID, org=org, peers=[], prefix=prefix) if prefix else \
-            settings_ops.read_set(ASK_SET_ID, org=org, peers=[])
-        return [(m.key, dict(m.payload or {})) for m in members]
+        return own_rows(org, ASK_SET_ID, key_prefix=prefix)
 
     def get(self, org: str, key: str) -> dict | None:
-        from tools.graph import settings_ops
-        row = settings_ops.read_set_key(ASK_SET_ID, key, org=org, peers=[])
-        payload = (row or {}).get("payload") if isinstance(row, dict) else None
-        return dict(payload) if isinstance(payload, dict) else None
+        found = own_rows(org, ASK_SET_ID, key=key)
+        return dict(found[0][1]) if found else None
 
     def write(self, org: str, key: str, row: dict) -> None:
         from tools.graph import settings_ops

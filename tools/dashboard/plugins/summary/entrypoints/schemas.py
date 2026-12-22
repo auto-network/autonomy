@@ -23,6 +23,13 @@ happens only when a revision lands, so the generation rate is bounded by the
 revision rate, never by a timer.
 
 No row names a machine-local file: every row carries its content.
+
+WRITERS — the overview, generation and ask sets are @written_by("dashboard"):
+a session cannot write them with `graph set` (which would let it forge an
+"answered" ask, or rewrite another session's question or section title); the
+dashboard writes them in process, from the session's authenticated request.
+Readers also keep only rows signed for this dashboard's operator, so a row
+another member's machine wrote is never acted on (runtime.own_rows).
 """
 from __future__ import annotations
 
@@ -34,6 +41,7 @@ from tools.graph.schemas.registry import (
     keyed_per_entity,
     publication_band,
     singleton,
+    written_by,
 )
 
 OVERVIEW_SET_ID = "session.overview"
@@ -49,6 +57,7 @@ OUTCOMES = ("ok", "escalated", "drift", "error", "rejected")
 @publication_band(min="raw", max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy="subject:rev")
+@written_by("dashboard")
 class SessionOverviewV1(SettingSchema):
     """One revision of a session's markdown overview — the session's own
     account of its current state, written with ``graph overview``. The
@@ -69,6 +78,7 @@ class SessionOverviewV1(SettingSchema):
 @publication_band(min="raw", max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy="subject:gen")
+@written_by("dashboard")
 class SummaryGenerationV1(SettingSchema):
     """One render of an overview revision into the summary page: a dataset
     row for evaluating and training renderers (contract summary-render/1,
@@ -150,6 +160,7 @@ ASK_STATES = ("review", "returned", "shown", "answered", "withdrawn")
 @publication_band(min="raw", max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy="subject:ask")
+@written_by("dashboard")
 class SessionAskV1(SettingSchema):
     """One question a session asks the operator, from `graph ask` to its
     answer. Never deleted: every state change is kept in ``history``, so an

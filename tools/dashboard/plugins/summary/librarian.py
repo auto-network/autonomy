@@ -96,9 +96,9 @@ class SettingsStore:
     """Organization-homed Settings (see schemas.py for why)."""
 
     def _rows(self, set_id: str, org: str, session: str) -> list[dict]:
-        from tools.graph import settings_ops
-        members = settings_ops.read_set(set_id, org=org, peers=[], prefix=subject(session))
-        return [dict(m.payload or {}) for m in members]
+        # Only rows this dashboard's operator signed (runtime.own_rows).
+        from tools.dashboard.plugins.summary.runtime import own_rows
+        return [dict(p) for _k, p in own_rows(org, set_id, key_prefix=subject(session))]
 
     def revisions(self, org, session):
         return sorted(self._rows(OVERVIEW_SET_ID, org, session), key=lambda r: int(r.get("rev") or 0))
