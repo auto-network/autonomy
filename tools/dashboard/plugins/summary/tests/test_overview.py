@@ -304,8 +304,10 @@ def test_ended_is_idle_unless_somebody_carries_on(monkeypatch):
     monkeypatch.setattr(runtime, "live_session_rows", lambda org: live)
     monkeypatch.setattr(runtime, "last_activity", lambda org: {"busy": time.time(), "quiet": time.time() - 9e3, "heir": time.time()})
     monkeypatch.setattr(runtime, "session_to_ask", lambda org, names, rows: {"ref": "heir@SJC"} if names == ["old"] else None)
+    monkeypatch.setattr(runtime, "_present_sessions", lambda org: {(s, "m") for s in ("busy", "quiet", "unknown", "heir", "ended", "old")})
     idle = runtime.idle_sessions("autonomy", [], 1200)
     assert [idle(s) for s in ("busy", "quiet", "unknown", "ended", "old")] == [False, True, False, True, False]
+    assert not idle("host-1016-223939")                         # personal, so never listed here; it may be running
     live.clear()                                                # presence couldn't be read: nobody is called idle
     assert not runtime.idle_sessions("autonomy", [], 1200)("ended")
 
@@ -318,6 +320,7 @@ def test_the_real_check_knows_who_is_idle_and_what_is_open(world, monkeypatch):
     monkeypatch.setattr(runtime, "ask_service", lambda: type("A", (), {"view": staticmethod(lambda org: rows)}))
     monkeypatch.setattr(runtime, "_live_sessions", lambda org: [{"session": s, "title": s} for s in (S % 1, S % 2, S % 3)])
     monkeypatch.setattr(runtime, "live_session_rows", lambda org: [{"session": S % i, "title": "x", "ref": S % i + "@SJC"} for i in (1, 2, 3)])
+    monkeypatch.setattr(runtime, "_present_sessions", lambda org: set())
     monkeypatch.setattr(runtime, "_projects_load", lambda org: {})
     monkeypatch.setattr(server, "_org_operator_persona", lambda org: "p")
     old, new = time.time() - 3 * 3600, time.time() - 60

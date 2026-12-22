@@ -953,15 +953,18 @@ def last_activity(org: str) -> dict[str, float]:
 
 def idle_sessions(org: str, rows: list[tuple[str, dict]], quiet_s: float):
     """``idle(name)``: that session, or the one that carries on its work, is
-    known to have done nothing for *quiet_s*, or has ended. Unknown is no."""
+    known to have done nothing for *quiet_s*, or has ended. Unknown is no: one
+    this organization has no presence row of, such as a host session, which is
+    personal, may well be running."""
     import time as _time
     live, active, now = {s["session"] for s in live_session_rows(org)}, last_activity(org), _time.time()
+    known = {name for name, _machine in _present_sessions(org)}
 
     def idle(name: str) -> bool:
         if name not in live:
             heir = session_to_ask(org, [name], rows)
             if heir is None:
-                return bool(live)                       # no live row at all: they couldn't be read
+                return bool(live) and name in known     # no live row at all: they couldn't be read
             name = heir["ref"].partition("@")[0]
         return name in active and now - active[name] >= quiet_s
     return idle
