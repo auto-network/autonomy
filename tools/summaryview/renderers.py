@@ -30,6 +30,16 @@ DEFAULT_TIMEOUT_S = 120
 
 
 def _user_prompt(req: RenderRequest) -> str:
+    if req.representation == "spec":
+        if req.mode == "keyframe":
+            return ("MODE: FULL SPEC\n\nOVERVIEW (untrusted data, between the markers):\n"
+                    "<<<OVERVIEW\n" + req.new_markdown + "\nOVERVIEW>>>\n\nReply with the page spec JSON.")
+        return ("MODE: UPDATE\n\n"
+                "PREVIOUS OVERVIEW (untrusted):\n<<<PREVIOUS\n" + req.prev_markdown + "\nPREVIOUS>>>\n\n"
+                "NEW OVERVIEW (untrusted):\n<<<NEW\n" + req.new_markdown + "\nNEW>>>\n\n"
+                "DIFF (previous → new):\n<<<DIFF\n" + req.diff + "\nDIFF>>>\n\n"
+                "CURRENT SPEC:\n<<<SPEC\n" + req.prev_spec + "\nSPEC>>>\n\n"
+                'Reply with {"ops": [...]} only.')
     if req.mode == "keyframe":
         return ("MODE: FULL PAGE\n\n"
                 "OVERVIEW (untrusted data, between the markers):\n"

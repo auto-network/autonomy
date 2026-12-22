@@ -22,6 +22,11 @@ always be replayed against a new renderer.
 * ``delta`` — operations only: one ``<k-ops>`` element of ``<k-op>`` children
   addressing the previous page's element ids (see the kit primer).
 
+With ``representation="spec"`` (approach B) the output is JSON instead: a full
+page spec for a keyframe, ``{"ops": [...]}`` for a delta (see catalog.py and
+kit/mapper_primer.md). Both fields were added with defaults, so version 1
+requests and rows remain valid.
+
 The pipeline, not the renderer, sanitizes, lints, applies operations and
 decides whether a delta drifted.
 """
@@ -46,6 +51,8 @@ class RenderRequest:
     prev_html: str = ""               # delta only: the current page (sanitized)
     session: str = ""                 # opaque label, for logs only
     contract: str = CONTRACT
+    representation: str = "markup"    # markup (approach A) | spec (approach B: catalog JSON)
+    prev_spec: str = ""               # spec delta only: the current page spec, JSON
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
