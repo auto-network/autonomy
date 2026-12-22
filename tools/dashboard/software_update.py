@@ -438,7 +438,8 @@ RESTART_DASHBOARD = "restart_dashboard"
 ACTION_ORDER = (REBUILD_NODE_IMAGE, RECREATE, RESTART_DISPATCHER, RESTART_DASHBOARD)
 
 #: The directories the dashboard hot-reloads (deploy/serve.sh --reload-dir).
-_RELOAD_DIRS = ("tools/dashboard/", "tools/graph/", "tools/network/", "tools/vault/", "agents/")
+_RELOAD_DIRS = ("tools/dashboard/", "tools/graph/", "tools/network/", "tools/vault/", "agents/",
+                "tools/summaryview/")
 _NODE_IMAGE_FILES = frozenset({
     "deploy/Dockerfile", "deploy/requirements.txt", "deploy/requirements.webrtc.txt",
 })

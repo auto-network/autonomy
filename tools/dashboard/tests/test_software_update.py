@@ -531,6 +531,7 @@ def test_the_update_route_is_callable_over_the_fleet_connection():
 @pytest.mark.parametrize("path", [
     "tools/dashboard/server.py", "tools/graph/settings_ops.py", "tools/network/relaykit/x.py",
     "tools/vault/store.py", "tools/dashboard/tests/test_x.py", "tools/graph/cli.py",
+    "tools/summaryview/renderers.py",
 ])
 def test_reload_directories_need_no_action(path):
     assert su.actions_for([path]) == []
@@ -893,3 +894,12 @@ def test_a_clone_that_cannot_move_fails_the_update_at_that_step(fleet):
     assert apply_mod.update("t", runner=lambda cmd, **kw: ran.append(cmd), sync_clones=broken) is False
     phase = su.phase()
     assert (phase["phase"], phase["step"]) == ("failed", "managed_clone") and ran == []
+
+
+def test_serve_sh_watches_every_reload_directory():
+    """actions_for() skips a restart only for directories serve.sh actually
+    hot-reloads; the two lists must agree, or a change is never picked up."""
+    from pathlib import Path
+    serve = (Path(__file__).resolve().parents[3] / "deploy" / "serve.sh").read_text()
+    for d in su._RELOAD_DIRS:
+        assert f"--reload-dir {d.rstrip('/')}" in serve, d
