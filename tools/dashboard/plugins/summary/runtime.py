@@ -268,11 +268,12 @@ def _finder():
     return previews.Finder(here=machine_label, peers=peers, run=lambda coro: _run(coro, timeout=previews.LOOKUP_TIMEOUT_S + 2))
 
 
-def refresh_previews(org: str, owner: str) -> None:
-    """The designs on this machine's cards that are on the page."""
+def refresh_previews(org: str) -> None:
+    """The designs on every card of the page, whichever machine owns it: each
+    dashboard looks for itself and writes nothing."""
     import time as _time
     now = _time.time()
-    ask_service().refresh_previews(org, owner=owner, wanted=lambda r: on_page(r, now))
+    ask_service().refresh_previews(org, wanted=lambda r: on_page(r, now))
 
 
 def ask_service() -> asks.AskService:
@@ -933,7 +934,7 @@ def build_state(selected: dict | None = None) -> dict:
                                    "source": None if asks.is_dashboards(row) else {"kind": "session", "ref": sid},
                                    "now": "", "asks": [], "_t": row.get("created_at", "")}
                 t.update(ov)
-            card = asks.page_ask(row, key)
+            card = asks.page_ask(svc.with_designs(key, row), key)
             if asks.is_dashboards(row):         # named here, for the operator's eyes; never in the stored row
                 from tools.dashboard import use_control
                 card.update(use_control.name_for_operator((row.get("submitted") or {}).get("action") or {}))

@@ -856,7 +856,7 @@ async def ask_librarian_loop() -> None:
                 await run(f"questions of {org}", "ask tick failed", svc.tick, org, owner=mine)
                 await run(f"messages of {org}", "messages tick failed", runtime.message_service().tick, org, mine)
                 await run(f"designs on the cards of {org}", "could not refresh the cards' designs",
-                          runtime.refresh_previews, org, mine)
+                          runtime.refresh_previews, org)
                 if status_due:                      # unreadable means no run; tried again next time
                     await run(f"status cards of {org}", "project status tick failed",
                               lambda o=org: runtime.status_service().tick(o))

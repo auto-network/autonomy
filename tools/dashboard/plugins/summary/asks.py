@@ -516,6 +516,9 @@ class AskService:
         #: Finds a linked design on the operator's machines (previews.Finder.find).
         self.designs, self.here = designs, here
         self._looked: dict[str, float] = {}
+        #: "<ask key>/ask" or "/update" -> the linked design as it is now. Kept in
+        #: memory only: a card's row is never written for a picture.
+        self._designs_now: dict[str, dict] = {}
         #: Held while an answered row is read, changed and written: a session's
         #: report, the librarian's reply and a delivery receipt can land
         #: together, and none may overwrite another. Never held across a model
@@ -602,9 +605,11 @@ class AskService:
         return {"render": rev} if rev else {}
 
     def refresh_previews(self, org: str, owner: str | None = None, wanted: Callable[[dict], bool] = lambda r: True) -> None:
-        """Keep the linked designs of this machine's cards current: a new
-        version, a picture that arrived, a new title. Writes only a change, and
-        never makes the card count as changed."""
+        """Keep the linked designs of the page's cards current, for with_designs:
+        a new version, a picture that arrived, a new title. It writes nothing:
+        a card is one row and its newest write wins everywhere, so a write for
+        a picture could erase an answer given on another machine that had not
+        synced yet (found 2026-12-22)."""
         from tools.dashboard.plugins.summary import previews
         for key, row in self.store.rows(org):
             if (owner and owner not in key) or not wanted(row):
@@ -615,6 +620,8 @@ class AskService:
                 if not ref:
                     continue
                 memo, now = f"{key}/{where}", self.clock()
+                kept = self._designs_now.get(memo)
+                was = kept if kept and kept["id"] == (was.get("id") or ref["id"]) else was
                 away = was and was.get("machine") != self.here()
                 making = previews.for_page(was, now)["state"] == "making" if was else False
                 if away and not making and now - self._looked.get(memo, 0) < previews.REMOTE_EVERY_S:
@@ -626,18 +633,19 @@ class AskService:
                     found = self._find(org, look, was)
                 except Exception:  # noqa: BLE001
                     continue
-                if not found or found == was:
-                    continue
-                with self._rows:
-                    row = self.store.get(org, key) or row
-                    if where == "ask":
-                        row["preview"] = found
-                    else:
-                        u = (((row.get("answer") or {}).get("work") or {}).get("update") or {})
-                        if (u.get("preview") or {}).get("id") != ref["id"]:
-                            continue
-                        u["preview"] = found
-                    self.store.write(org, key, row)
+                if found:
+                    self._designs_now[memo] = found
+
+    def with_designs(self, key: str, row: dict) -> dict:
+        """*row* with its linked designs as they are now; the row itself is left alone."""
+        ask, upd = self._designs_now.get(f"{key}/ask"), self._designs_now.get(f"{key}/update")
+        if ask:
+            row = {**row, "preview": ask}
+        u = (((row.get("answer") or {}).get("work") or {}).get("update") or {})
+        if upd and (u.get("preview") or {}).get("id") == upd["id"]:
+            ans = row["answer"]
+            row = {**row, "answer": {**ans, "work": {**ans["work"], "update": {**u, "preview": upd}}}}
+        return row
 
     def file_own(self, org: str, machine_tag: str, machine: str, raw: dict, action: dict) -> str:
         """File a card from the dashboard itself. Its text is a fixed template,

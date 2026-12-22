@@ -24,7 +24,7 @@ def loop_env(monkeypatch, caplog):
     monkeypatch.setattr(runtime, "ask_service", lambda: SimpleNamespace(tick=lambda org, owner: env.ask()))
     monkeypatch.setattr(runtime, "status_service", lambda: SimpleNamespace(tick=lambda org: env.status()))
     monkeypatch.setattr(runtime, "overview_service", lambda: SimpleNamespace(tick=lambda org: None))
-    monkeypatch.setattr(runtime, "refresh_previews", lambda org, owner: None)
+    monkeypatch.setattr(runtime, "refresh_previews", lambda org: None)
     monkeypatch.setattr(runtime, "message_service", lambda: SimpleNamespace(tick=lambda org, owner: None))
     monkeypatch.setattr(runtime, "flush_seen", lambda: env.seen())
 

@@ -38,7 +38,7 @@ def env():
     e.now = time.time()
     e.designs = e.svc.designs = Designs()
     e.svc.here = lambda: "SJC"
-    e.card = lambda key=KEY: asks.page_ask(e.store.get("autonomy", key), key)
+    e.card = lambda key=KEY: asks.page_ask(e.svc.with_designs(key, e.store.get("autonomy", key)), key)
     e.pass_ = lambda: e.svc.refresh_previews("autonomy")
     return e
 
@@ -79,13 +79,15 @@ def test_a_picture_that_never_comes_leaves_a_titled_link(env):
     assert env.store.get("autonomy", KEY)["preview"]["since"] == p["since"]                 # looking again never restarts it
 
 
-def test_only_a_change_is_written(env):
+def test_a_picture_never_writes_a_card(env):
+    """An answer given on another machine was erased by such a write."""
     shown(env, design=ID)
     writes, real = [], env.store.write
     env.store.write = lambda *a: writes.append(a) or real(*a)
-    for _ in range(3):
+    for pic in ("", V1, V2):
+        env.designs.d["picture"] = pic
         env.pass_()
-    assert writes == []
+    assert writes == [] and env.card()["preview"]["state"] == "ready"
 
 
 def test_a_design_that_is_not_there_comes_back_and_one_that_cannot_be_asked_about_does_not(env):
