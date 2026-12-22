@@ -1157,7 +1157,9 @@
     var desktopQuery = root.matchMedia && root.matchMedia('(min-width: 768px)');
     function syncPlacement() {
       if (!indicatorHost || !headerHome || !sidebarHome || !desktopQuery) return;
-      var target = desktopQuery.matches ? sidebarHome : headerHome;
+      // The front page has no pinned navigation at any size, so it keeps the header home.
+      var pinned = desktopQuery.matches && !root.document.body.classList.contains('front-page');
+      var target = pinned ? sidebarHome : headerHome;
       if (indicatorHost.parentNode !== target) target.appendChild(indicatorHost);
     }
     syncPlacement();

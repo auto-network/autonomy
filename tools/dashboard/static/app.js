@@ -2239,6 +2239,8 @@ function renderSummaryFragment() {
     }
   };
   document.body.classList.add('front-page');
+  window.closeSidebar();
+  window.dispatchEvent(new Event('resize'));   // navigation and profile button move to the header
   place();
   paint();
   const sized = new ResizeObserver(place);
@@ -2258,7 +2260,9 @@ function renderSummaryFragment() {
       vv.removeEventListener('resize', follow);
       vv.removeEventListener('scroll', place);
     }
+    window.closeSidebar();
     document.body.classList.remove('front-page');
+    window.dispatchEvent(new Event('resize'));
   }, { once: true });
 }
 
