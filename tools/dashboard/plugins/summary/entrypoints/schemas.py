@@ -334,3 +334,34 @@ class SummaryLookV1(SettingSchema):
         for name, v in (payload.get("dials") or {}).items():
             if name not in DIALS or isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1:
                 raise SchemaValidationError(f"dials: {name!r} must be one of {', '.join(DIALS)}, from 0 to 1")
+
+
+MESSAGE_SET_ID = "session.message"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="subject:message")
+@written_by("dashboard")
+class SessionMessageV1(SettingSchema):
+    """One message the operator wrote to a session from their front page, and
+    what it replied. In the session's organization, as its questions are. Key:
+    ``<session>@<machine it was written on>:<id>``; that machine retries it."""
+
+    set_id = MESSAGE_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    to: str = field(required=True, description="name@machine of the session it is for; its successor's after a handover")
+    text: str = field(required=True, description="What the operator wrote, whole")
+    place: dict = field(default_factory=dict,
+                        description="Where it was written: {kind: card | line | section, ref: ask key or section id, about}")
+    by: str = field(default="", description="The operator's identity")
+    at: str = field(required=True, description="ISO-8601, when it was written")
+    delivery: str = field(default="pending", enum=["pending", "delivered", "waiting"],
+                          description="waiting = the session was not running; retried every minute")
+    delivered_at: str = field(default="", description="ISO-8601")
+    attempts: int = field(default=0, description="Delivery attempts")
+    last_attempt_at: str = field(default="", description="ISO-8601")
+    replies: list = field(default_factory=list, description="The session's last three replies: [{text, at}]")
+    reply_returned: bool = field(default=False, description="Its reply came back once for its words; the next shows")
+    dismissed: bool = field(default=False, description="The operator put it away")

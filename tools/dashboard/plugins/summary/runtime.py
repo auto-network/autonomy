@@ -11,7 +11,7 @@ from typing import Any
 
 from tools.dashboard.plugins.summary import asks, librarian
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ASK_SET_ID, GENERATION_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION,
+    ASK_SET_ID, GENERATION_SET_ID, MESSAGE_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION,
 )
 
 logger = logging.getLogger(__name__)
@@ -304,6 +304,14 @@ def mark_seen(key: str, at: str) -> bool:
     on the page. Never later than the card's newest change, so a wrong clock
     or a made-up time cannot hide what comes next."""
     import time as _time
+    if key.startswith("msg:"):
+        for org in PAGE_ORGS:
+            row = message_service().store.get(org, key[4:])
+            if row and row.get("replies"):
+                if asks._ts(at):
+                    seen_book().mark(key, min(at, row["replies"][-1]["at"]))
+                return True
+        return False
     if key.startswith(STATUS_SEEN):
         for org in PAGE_ORGS:
             newest = (page_projects(org).get(key[len(STATUS_SEEN):]) or {}).get("status_at")
@@ -553,6 +561,77 @@ def status_service():
             launch=lambda org, text: _run(_launch_status_async(org, text, projects.ACTION), timeout=60),
             run_state=_run_state, owner=_is_status_owner, on_limit=activity.record_status_limit)
     return _STATUS
+
+
+# ---- messages to a session (messages.py)
+
+_MESSAGES = None
+
+
+class _MessageStore:
+    def rows(self, org: str) -> list[tuple[str, dict]]:
+        return own_rows(org, MESSAGE_SET_ID)
+
+    def get(self, org: str, key: str) -> dict | None:
+        found = own_rows(org, MESSAGE_SET_ID, key=key)
+        return dict(found[0][1]) if found else None
+
+    def write(self, org: str, key: str, row: dict) -> None:
+        from tools.graph import settings_ops
+        settings_ops.write_by_key(MESSAGE_SET_ID, SCHEMA_REVISION, key, row, org=org)
+
+
+class MemoryMessageStore:
+    def __init__(self) -> None:
+        self._rows: dict[tuple[str, str], dict] = {}
+
+    def rows(self, org):
+        return [(k, dict(v)) for (o, k), v in sorted(self._rows.items()) if o == org]
+
+    def get(self, org, key):
+        v = self._rows.get((org, key))
+        return dict(v) if v else None
+
+    def write(self, org, key, row):
+        from tools.dashboard.plugins.summary.entrypoints.schemas import SessionMessageV1
+        validate_row(SessionMessageV1, row)
+        self._rows[(org, key)] = dict(row)
+
+
+def message_service():
+    global _MESSAGES
+    if _MESSAGES is None:
+        from tools.dashboard.plugins.summary import messages
+        _MESSAGES = messages.MessageService(MemoryMessageStore() if MOCK else _MessageStore(), deliver=deliver)
+    return _MESSAGES
+
+
+def page_messages(org: str, seen: dict[str, str] | None, topics: list[dict]) -> list[dict]:
+    names = {t["source"]["ref"]: t["title"] for t in topics if (t.get("source") or {}).get("ref")}
+    try:
+        titles = {} if MOCK else {s["ref"]: s["title"] for s in live_session_rows(org) if s["ref"]}
+
+        def label(ref: str) -> str:
+            title = titles.get(ref) or names.get(ref) or ""
+            return title[:60] if title and not SESSION_ID.match(title) else "the session"
+        return message_service().for_page(org, seen, label)
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: messages of %s unreadable", org, exc_info=True)
+        return []
+
+
+def writable_sessions(page: dict) -> dict[str, str]:
+    """``{session ref: organization}`` the operator may write to from the page:
+    a section's, a card's, or the one behind a line of the overview, each as
+    the server built it, never as the request says."""
+    out: dict[str, str] = {}
+    for o in page["orgs"]:
+        over = o.get("overview") or {}
+        refs = [(t.get("source") or {}).get("ref") for t in o["topics"]]
+        refs += [(a.get("ref") or {}).get("ref") for t in o["topics"] for a in t["asks"]]
+        refs += [(x.get("session") or {}).get("ref") for k in ("now", "done", "next") for x in over.get(k) or []]
+        out.update({r: o["id"] for r in refs if r})
+    return out
 
 
 # ---- the organization's overview (overview.py)
@@ -874,6 +953,7 @@ def build_state(selected: dict | None = None) -> dict:
         stamps = [r.get("updated_at", "") for _, r in rows]
         over = page_overview(org)
         orgs.append({"id": org, **_org_face(org), **({"overview": over} if over else {}), "updated_at": max(stamps) if stamps else asks.now_iso(),
+                     "messages": page_messages(org, seen, out),
                      "topics": out or [{
             "id": "quiet", "label": "All", "title": "Nothing waiting",
             "source": {"kind": "session", "ref": ""}, "now": "No session is waiting on you.", "asks": []}]})

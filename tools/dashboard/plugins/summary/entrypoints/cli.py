@@ -100,7 +100,7 @@ def cmd_log(args) -> None:
 # --------------------------------------------------------------------------
 # graph ask — a question to the operator, answered from the summary page
 
-ASK_VERBS = ("list", "withdraw", "progress", "adopt", "handover")
+ASK_VERBS = ("list", "withdraw", "progress", "adopt", "handover", "reply")
 
 
 def _pairs(values, flag):
@@ -213,6 +213,18 @@ def cmd_ask(args) -> None:
     if verb == "withdraw":
         print(json.dumps(api("POST", f"/api/summary/ask/{urllib.parse.quote(args.words[1])}/withdraw", {})))
         return
+    if verb == "reply":
+        if len(args.words) < 3:
+            print('graph ask reply MESSAGE-ID "one to three plain sentences"', file=sys.stderr)
+            raise SystemExit(2)
+        out = api("POST", f"/api/summary/message/{urllib.parse.quote(args.words[1])}/reply", {"text": " ".join(args.words[2:])})
+        if out.get("status") == "returned":
+            print("not shown yet; put it differently (once):")
+            for n in out.get("notes", []):
+                print("  - " + n)
+        else:
+            print("your reply is on their page, under their message")
+        return
     if verb == "handover":
         out = api("POST", "/api/summary/handover", {"to": args.words[1]})
         print(f"named {args.words[1]} as successor for {out.get('named', 0)} ask(s); it can now run "
@@ -301,7 +313,7 @@ def register(sub) -> None:
         description=("graph ask \"QUESTION?\" --why TEXT --option ID=LABEL [--then ID=TITLE --step ID=TEXT …] "
                      "--default ID   |   graph ask list | withdraw ID | progress ID --step N/--done/--failed WHY "
                      "--headline TEXT --detail TEXT "
-                     "| adopt OLD-SESSION | handover NEW-SESSION"))
+                     "| reply MESSAGE-ID TEXT | adopt OLD-SESSION | handover NEW-SESSION"))
     a.add_argument("words", nargs="*", help="the question, or list / withdraw ID / progress ID / adopt SESSION")
     a.add_argument("--why", help="what the answer unblocks: two short lines (≤140 characters)")
     a.add_argument("--section", help="the page section it belongs to: two or three plain words, e.g. \"Front page\"")

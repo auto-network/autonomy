@@ -33,3 +33,4 @@ entrypoints:
     - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryProjectV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryOverviewV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryLookV1
+    - tools.dashboard.plugins.summary.entrypoints.schemas:SessionMessageV1

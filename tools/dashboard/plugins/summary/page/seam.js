@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1, 'summary.overview': 1, 'summary.look': 1 };
+  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1, 'summary.overview': 1, 'summary.look': 1, 'session.message': 1 };
 
   function post(path, body, quiet) {
     return fetch(path, {
@@ -23,7 +23,10 @@
   }
   window.SUMMARY_TRANSPORT = {
     answer: function (m) { return post('/api/summary/answer', m); },
+    // {to, text, ask?, about?, topic?}: ask = the card it is written on, about = the line, topic = the section.
     message: function (m) { return post('/api/summary/message', m); },
+    // {id} of one of org.messages
+    dismissMessage: function (m) { return post('/api/summary/message/dismiss', m); },
     revert: function (m) { return post('/api/summary/revert', m); },
     dismiss: function (m) { return post('/api/summary/dismiss', m); },
     // {topic} -> {started, reason}: write this project's status now.
@@ -39,7 +42,7 @@
   // Everything about the cards except the work on answered ones.
   function shape(s) {
     return JSON.stringify([s.look || null, s.orgs.map(function (o) {
-      return [o.id, o.name, o.overview || null, o.topics.map(function (t) {
+      return [o.id, o.name, o.overview || null, o.messages || null, o.topics.map(function (t) {
         return [t.id, t.label, t.title, t.now, t.progress || null,
           t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided, t.status.run || null] : null, (t.asks || []).map(function (a) {
           return [a.id, a.ask, a.why, a.options, a.detail, a.link || null, a.preview || null, a.answer ? a.answer.option : null,

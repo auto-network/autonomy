@@ -9,7 +9,7 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from tools.dashboard import api_auth
-from tools.dashboard.plugins.summary import runtime
+from tools.dashboard.plugins.summary import messages, runtime
 from tools.dashboard.plugins.summary.entrypoints import api
 from tools.dashboard.plugins.summary.tests.test_asks import Env, GOOD
 
@@ -23,6 +23,7 @@ def client(principal, monkeypatch):
     monkeypatch.setattr(runtime, "_ASKS", e.svc)
     monkeypatch.setattr(runtime, "_overview_topic", lambda org, s: {})
     monkeypatch.setattr(runtime, "deliver", lambda ref, text, cid: True)
+    monkeypatch.setattr(runtime, "_MESSAGES", messages.MessageService(runtime.MemoryMessageStore(), deliver=lambda *x: True))
     monkeypatch.setattr(api, "MOCK", False)
 
     class Stamp:
@@ -43,6 +44,7 @@ def client(principal, monkeypatch):
 OPERATOR_ROUTES = [
     ("POST", "/api/summary/answer", {"ask": "s1@tag:q1", "option": "coord"}),
     ("POST", "/api/summary/message", {"to": {"ref": "s1@alpha"}, "text": "hi"}),
+    ("POST", "/api/summary/message/dismiss", {"id": "msg:s1@tag:0"}),
     ("POST", "/api/summary/revert", {"ask": "s1@tag:q1"}),
     ("POST", "/api/summary/dismiss", {"ask": "s1@tag:q1"}),
     ("POST", "/api/summary/seen", {"ask": "s1@tag:q1", "at": "2026-12-22T21:00:00Z"}),

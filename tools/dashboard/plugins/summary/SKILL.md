@@ -94,6 +94,13 @@ before you end, `graph ask handover NEW-SESSION` names your successor, which
 then takes over your asks and waiting answers with `graph ask adopt OLD-SESSION`
 (adopting works without a handover only once the old session has ended).
 
+## When they write to you
+
+A message from their front page says so and carries an id. Reply where they
+wrote it, soon, in one to three plain sentences (at most 400 characters):
+`graph ask reply ID "It's live since this morning; the phone test is next."`
+Reply again when there is something new.
+
 ## Your overview
 
 Keep a short markdown overview of your state and update it at milestones:

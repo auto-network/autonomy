@@ -322,6 +322,8 @@ async def post_adopt(request: Request) -> JSONResponse:
     prefix = librarian.subject(name)
     out = await asyncio.to_thread(rt.ask_service().adopt, org, prefix, f"{session}@{rt.machine_label()}", session,
                                   allowed=lambda: rt.session_ended(name))
+    if out.get("status") == "ok":               # what the operator wrote to it, too
+        out["delivered"] += await asyncio.to_thread(rt.message_service().adopt, org, name, f"{session}@{rt.machine_label()}")
     status = 403 if out.get("status") == "refused" else 200
     return JSONResponse(out, status_code=status)
 
@@ -395,19 +397,53 @@ async def post_message(request: Request) -> JSONResponse:
         body = await request.json()
     except ValueError:
         return _err("body must be JSON", 400)
+    body = body if isinstance(body, dict) else {}
     to = body.get("to") if isinstance(body.get("to"), dict) else {}
-    ref, text = str(to.get("ref") or ""), str(body.get("text") or "").strip()[:4000]
-    if not ref or not text:
+    ref, text = str(to.get("ref") or ""), str(body.get("text") or "")
+    if not ref or not text.strip():
         return _err("to.ref and text required", 400)
+    from tools.dashboard.plugins.summary import messages
     rt = _asks()
     page = await asyncio.to_thread(rt.build_state, None)
-    on_page = {t["source"]["ref"] for o in page["orgs"] for t in o["topics"] if (t.get("source") or {}).get("ref")}
-    on_page |= {a["ref"]["ref"] for o in page["orgs"] for t in o["topics"] for a in t["asks"]
-                if (a.get("ref") or {}).get("ref")}
-    if ref not in on_page:
+    org = rt.writable_sessions(page).get(ref)
+    if not org:
         return _err("that session is not on the summary page", 404)
-    ok = await asyncio.to_thread(rt.deliver, ref, "Message from the operator (summary page): " + text, "")
-    return JSONResponse({"delivered": ok}, status_code=200 if ok else 409)
+    principal = api_auth.principal_from_request(request)
+    out = await asyncio.to_thread(
+        rt.message_service().send, org, to=ref, text=text, place=messages.place_of(body),
+        by=principal.persona_id or principal.subject or "operator", machine_tag=librarian.machine_tag())
+    return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
+
+
+async def post_message_dismiss(request: Request) -> JSONResponse:
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        key = str((await request.json()).get("id") or "")
+    except (ValueError, AttributeError):
+        key = ""
+    rt = _asks()
+    for org in rt.PAGE_ORGS:
+        if key.startswith("msg:") and await asyncio.to_thread(rt.message_service().dismiss, org, key[4:]):
+            return JSONResponse({"ok": True})
+    return _err("no such message", 404)
+
+
+async def post_reply(request: Request) -> JSONResponse:
+    """The session a message went to replies (`graph ask reply`)."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    try:
+        text = str((await request.json()).get("text") or "")
+    except (ValueError, AttributeError):
+        text = ""
+    rt = _asks()
+    out = await asyncio.to_thread(rt.message_service().reply, org, request.path_params["message_id"],
+                                  f"{session}@{rt.machine_label()}", text)
+    return JSONResponse(out, status_code={"missing": 404, "rejected": 400}.get(out["status"], 200))
 
 
 async def _operator_ask_call(request: Request, method: str) -> JSONResponse:
@@ -818,6 +854,7 @@ async def ask_librarian_loop() -> None:
             status_due = not MOCK and time.monotonic() - status_at >= STATUS_TICK_S
             for org in runtime.PAGE_ORGS:
                 await run(f"questions of {org}", "ask tick failed", svc.tick, org, owner=mine)
+                await run(f"messages of {org}", "messages tick failed", runtime.message_service().tick, org, mine)
                 await run(f"designs on the cards of {org}", "could not refresh the cards' designs",
                           runtime.refresh_previews, org, mine)
                 if status_due:                      # unreadable means no run; tried again next time
@@ -855,6 +892,8 @@ routes: list[Route] = [
     Route("/api/summary/state", get_state, methods=["GET"]),
     Route("/api/summary/answer", post_answer, methods=["POST"]),
     Route("/api/summary/message", post_message, methods=["POST"]),
+    Route("/api/summary/message/dismiss", post_message_dismiss, methods=["POST"]),
+    Route("/api/summary/message/{message_id}/reply", post_reply, methods=["POST"]),
     Route("/api/summary/revert", post_revert, methods=["POST"]),
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
     Route("/api/summary/project/status", post_project_status, methods=["POST"]),
