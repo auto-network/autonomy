@@ -167,24 +167,22 @@ def check_status(raw: Any, *, org: str, asks: set[str], sessions: set[str],
     return out, dropped
 
 
-def page_status(rec: dict, *, decided: list[dict] | None = None, run: dict | None = None) -> dict | None:
+def page_status(rec: dict, *, decided: list[dict] | None = None) -> dict | None:
     """topic.status for the page: where, changed[], next[], risks[],
     decided[], at; each line {text, refs: [{label, href}]}. ``note`` is the
-    plain truth when the job has stopped for this project. ``run`` says
-    whether a status is being written, or why one can't be asked for now; a
-    project with nothing written yet still has a card when one could be."""
+    plain truth when the job has stopped for this project.
+
+    None until a status has really been written: a card that says there is
+    nothing to say is not shown, nor one that asks the operator to start our
+    own machinery (the operator, 2026-12-22, OD-104). Whether one can be
+    written is ``topic.run``, not a card."""
     st = rec.get("status") or {}
-    stopped = rec.get("stopped") or {}
-    if not st and not stopped and not run:
+    if not st:
         return None
     out = {k: st.get(k) or [] for k in LISTS}
     out.update(where=st.get("where", ""), decided=decided or [], at=rec.get("status_at") or None)
-    if run:
-        out["run"] = run
-    if stopped:
+    if rec.get("stopped"):
         out["note"] = "The last three tries failed."
-        out["where"] = out["where"] or out["note"]
-        out["at"] = out["at"] or iso(stopped.get("at"))
     return out
 
 

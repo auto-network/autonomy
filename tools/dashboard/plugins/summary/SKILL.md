@@ -49,6 +49,9 @@ graph ask "Should overdue tools block new checkouts?" --section "Lending rules" 
     --why "I'm holding the other two screens until you've tried this one." \
     --design ID
   ```
+- **A card either asks something or tells something.** One that says there is
+  nothing to say is not shown, and none asks the operator to start our own
+  machinery.
 - No internal ids (session names, bead ids, hashes, paths) anywhere on the
   card, details included.
 - The librarian checks every ask. If it is sent back you get a message with

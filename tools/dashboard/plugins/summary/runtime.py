@@ -1175,12 +1175,13 @@ def build_state(selected: dict | None = None) -> dict:
         for pkey, rec in projs.items():
             from tools.dashboard.plugins.summary import projects, updates
             status = projects.page_status(rec, decided=projects.decided_lines(
-                rows, projects.member_names(rec), now - RECEIPT_DAYS * 86400), run=run_info(org, projs, pkey))
+                rows, projects.member_names(rec), now - RECEIPT_DAYS * 86400))
+            run = run_info(org, projs, pkey)
             if status is not None and seen is not None:
                 status["seen_at"] = seen.get(STATUS_SEEN + pkey)
             topics["p-" + pkey] = {"id": "p-" + pkey, "label": updates.clip(rec["name"], 24), "title": rec["name"][:80],
                                    "source": {"kind": "session", "ref": ""}, "now": "", "asks": [],
-                                   "_t": asks_first(rec), **({"status": status} if status else {})}
+                                   "_t": asks_first(rec), **({"status": status} if status else {}), **({"run": run} if run else {})}
         for key, row in rows:
             if not on_page(row, now):
                 continue
@@ -1206,22 +1207,24 @@ def build_state(selected: dict | None = None) -> dict:
             if seen is not None:                # null: never seen; left out: unknown, so nothing glows
                 card["seen_at"] = seen.get(key)
             t["asks"].append(card)
-        # A project with neither a question nor a status has nothing to show.
-        topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status")}
+        # A project with neither a question nor a status is sent only when a
+        # status could be written: the page keeps it among its quiet sections.
+        topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status") or t.get("run")}
         for k, t in topics.items():
             if k.startswith("p-"):              # a message goes to the session the operator heard from last
                 refs = sorted((a["updated_at"], a["ref"]["ref"]) for a in t["asks"]
                               if (a.get("ref") or {}).get("ref"))        # the dashboard's own cards have no session
                 t["source"]["ref"] = refs[-1][1] if refs else _member_ref(projs[k[2:]])
         out = []
-        for t in sorted(topics.values(), key=lambda x: (-sum(1 for a in x["asks"] if "answer" not in a), x["_t"])):
+        for t in sorted(topics.values(), key=lambda x: (not x["asks"] and not x.get("status"),
+                                                        -sum(1 for a in x["asks"] if "answer" not in a), x["_t"])):
             t.pop("_t")
             t["asks"].sort(key=lambda a: ("answer" in a, (a.get("answer") or {}).get("at") or ""))
             if not t["now"]:
                 n = sum(1 for a in t["asks"] if "answer" not in a)
                 told = any(((a.get("answer") or {}).get("work") or {}).get("update") for a in t["asks"])
                 t["now"] = ("" if t["source"] is None else f"{n} question{'s' if n != 1 else ''} {'in this project' if t['id'].startswith('p-') else 'from this session'}." if n
-                            else "" if told or t.get("status") else "Working on your answers.")
+                            else "" if told or t.get("status") or not t["asks"] else "Working on your answers.")
             out.append(t)
         stamps = [r.get("updated_at", "") for _, r in rows]
         over = page_overview(org)

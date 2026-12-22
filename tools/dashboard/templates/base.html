@@ -441,6 +441,8 @@
     body.front-page #sidebar .nav-link.active { background: none; color: var(--fp-ink); font-weight: 680; }
     body.front-page #sidebar .nav-badge, body.front-page #sidebar .dispatch-badges span { background: color-mix(in oklab, var(--fp-ink) 14%, transparent); color: var(--fp-ink); }
     body.front-page header[data-app-chrome] > #identity-indicator { margin-left: auto; }
+    /* The profile button ends where the cards end. */
+    @media (max-width: 767px) { body.front-page header[data-app-chrome] { padding-right: calc(20px + env(safe-area-inset-right, 0px)); } }
     body.front-page #front-page-status {
       /* Centered on the screen, not between two buttons of different widths. */
       position: absolute; left: 60px; right: 60px; top: auto; min-width: 0; min-height: 44px; display: flex;

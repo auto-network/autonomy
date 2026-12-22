@@ -141,8 +141,9 @@ def test_three_failures_stop_it_until_the_operator_resets(w, how):
         w.now += status_limits.FLOOR_S + 1
     r = w.rec()
     assert r["failures"] == 3 and len(r["runs"]) == 3
-    page = projects.page_status(r)
-    assert page["note"] == "The last three tries failed." and page["where"] == page["note"]
+    assert projects.page_status(r) is None                       # three failed tries and never a status: no card says so
+    page = projects.page_status({**r, "status": {"where": "The desk is ready."}, "status_at": "2026-12-22T10:00:00Z"})
+    assert page["note"] == "The last three tries failed." and page["where"] == "The desk is ready."
     w.broken = ""
     assert w.svc.reset("autonomy", "lending") and w.svc.start("autonomy", "lending")[0]
 
@@ -361,17 +362,27 @@ def test_the_page_groups_by_project_with_its_status_first_seen_like_a_card(page,
     w.svc.tick("autonomy")
     t = {x["label"]: x for x in e.topics()}
     assert set(t) == {"Lending rules", "Alone"} and len(t["Lending rules"]["asks"]) == 2
-    first = t["Lending rules"]["status"]                          # nothing written yet: the card can offer the first
-    assert first["where"] == "" and first["at"] is None and first["run"] == {"state": "idle", "why": ""}
+    first = t["Lending rules"]                                    # nothing written yet: no card, only that one can be asked for
+    assert "status" not in first and first["run"] == {"state": "idle", "why": ""}
     assert t["Lending rules"]["now"] == "2 questions in this project."
     assert w.svc.start("autonomy", "lending")[0] and w.post()[0] == 200
     s = next(x for x in e.topics() if x["label"] == "Lending rules")
-    assert s["id"] == "p-lending" and s["status"]["where"].startswith("The desk") and s["status"]["seen_at"] is None
+    assert s["run"]["state"] == "idle" and s["id"] == "p-lending" and s["status"]["where"].startswith("The desk") and s["status"]["seen_at"] is None
     assert runtime.mark_seen("status:p-lending", "2999-01-01T00:00:00Z")
     assert e.topics()[0]["status"]["seen_at"] == s["status"]["at"]
     assert runtime.mark_seen("status:p-nope", "2999-01-01T00:00:00Z") is False
     w.on = "off"
     assert len(e.topics()) == 3                                   # one switch brings the old page back
+
+
+def test_a_project_with_nothing_on_it_is_quiet_and_comes_last(page, w):
+    w.groups.insert(0, {"slug": "attic", "name": "Attic", "members": [{"session": "s9@pub"}]})
+    w.svc.tick("autonomy")
+    ts = page.topics()
+    assert [t["label"] for t in ts] == ["Lending rules", "Attic"]
+    assert ts[1]["asks"] == [] and "status" not in ts[1] and ts[1]["now"] == "" and ts[1]["run"]["state"] == "idle"
+    assert w.svc.start("autonomy", "attic")[0]                   # being written: still not a card
+    assert "status" not in page.topics()[1] and page.topics()[1]["run"]["state"] == "writing"
 
 
 def test_a_card_of_the_dashboards_own_has_no_session_and_breaks_nothing(page, w, monkeypatch):
