@@ -67,6 +67,16 @@ def _detail_texts(b: dict):
             yield i.get(k) or "", k == "text"
 
 
+def _always_theirs(row: dict) -> bool:
+    """Questions the test of worth never takes from the operator: one only
+    their own words can answer; one about a design, since a design they will
+    see needs their acceptance; and one already shown to them, which a resend
+    must not make vanish from under their finger (2026-12-22)."""
+    from tools.dashboard.plugins.summary import previews
+    return bool(row.get("open_question") or row.get("preview") or previews.named_in(row)
+                or any(h.get("state") == "shown" for h in row.get("history") or []))
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -381,7 +391,7 @@ def shown_work(row: dict, now: float | None = None) -> dict:
 
 REVIEW_PRIMER = """You review one question that an AI agent session wants to put to its operator, who reads it as a card on a phone and answers with one tap. Their attention is the scarcest thing in the system.
 
-First decide whether it needs the operator at all. It does NOT when a sensible default exists and choosing it can be undone later; then the session should go ahead with its default. It ALWAYS does when it touches security, money, anything made public, or anything that cannot be undone.
+First decide whether it needs the operator at all. It does NOT when a sensible default exists and choosing it can be undone later; then the session should go ahead with its default. It ALWAYS does when it touches security, money, anything made public, or anything that cannot be undone, and when it asks them to accept a design or a screen they will see.
 
 The question is the card's title: at most 60 characters where it can be, never more than 80. Context belongs in the why. Return a longer one, and keep your own version within it.
 
@@ -443,7 +453,7 @@ def librarian_review(a: dict, renderer, *, account: str = "") -> dict:
         card["link"] = a["link"].get("label", "")
     elif a.get("design"):
         card["link"] = "the design, shown as a picture that opens it"
-    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-4", card, renderer, account=account)
+    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-5", card, renderer, account=account)
     if out is None:
         return {"verdict": "error", "notes": ["unreadable reply"], "cleaned": {}, "call": call,
                 "model": res.model, "cost_usd": res.cost_usd, "latency_ms": res.latency_ms}
@@ -579,7 +589,7 @@ class AskService:
         except Exception:  # noqa: BLE001 — a machine is away: the loop looks again
             logger.info("summary: design %s not looked up", ref["id"], exc_info=True)
             return row.get("preview") or {}, []
-        if found is None and row.get("design"):
+        if found is None and row.get("design") and self.designs:
             return {}, ["No design or deck with that id was found in your organization on any of the operator's "
                         "machines. Check the id."]
         return found or {}, []
@@ -739,7 +749,7 @@ class AskService:
         meta = {"started_at": started, "calls": [r["call"]], "key": key}
         row["review"] = {"by": r["model"], "at": now_iso(), "verdict": r["verdict"], "notes": r["notes"],
                          "cost_usd": r["cost_usd"], "latency_ms": r["latency_ms"]}
-        if not r["needs_operator"] and not row.get("worth_returned") and not row.get("open_question"):
+        if not r["needs_operator"] and not row.get("worth_returned") and not _always_theirs(row):
             # The test of worth: a reversible choice with a sensible default is
             # the session's to make. Sent back once; a resend goes through.
             label = next((o["label"] for o in row["options"] if o["id"] == row.get("default")), row.get("default"))

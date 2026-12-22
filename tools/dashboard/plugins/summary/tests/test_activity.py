@@ -248,3 +248,24 @@ def test_the_sessions_own_words_are_kept_on_activity(tmp_path, monkeypatch):
                            edited=True, key="k", calls=[])
     r = activity._today_runs()[0]["reason"]
     assert GOOD["ask"] in r and GOOD["why"] in r and "Block them / Allow them" in r
+
+
+def test_the_worth_test_never_takes_back_a_shown_card_or_a_design():
+    """spend-screen, 2026-12-22: shown, resent shorter on request, and gone."""
+    e = Env()                                       # shown while there was no librarian
+    e.now = time.time()
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    e.svc.reviewer = lambda: _reviewer(needs_operator=False, risk="none")
+    e.submit({**GOOD, "why": "Shorter now."})
+    e.svc.tick("autonomy")
+    row = e.store.get("autonomy", "s1@tag:q1")
+    assert row["state"] == "shown" and row["why"] == "Shorter now."
+    design = "4ef54226-e2ee-4ba0-899d-a183d231babe"
+    for n, more in enumerate(({"design": design}, {"link": {"label": "See it", "href": f"/design/{design}?machine=SJC"}})):
+        e.submit({**GOOD, "id": f"d{n}", **more})
+        e.svc.tick("autonomy")
+        assert e.store.get("autonomy", f"s1@tag:d{n}")["state"] == "shown", more
+    e.submit({**GOOD, "id": "plain"})
+    e.svc.tick("autonomy")
+    assert e.store.get("autonomy", "s1@tag:plain")["state"] == "decided"        # the test itself still works
