@@ -3207,7 +3207,7 @@ class GraphDB:
         """Return the most recent N turns for a source, newest first."""
         rows = self.conn.execute(
             """SELECT turn_number, content FROM thoughts
-               WHERE source_id = ? ORDER BY turn_number DESC LIMIT ?""",
+               WHERE source_id = ? ORDER BY turn_number DESC, created_at DESC LIMIT ?""",
             (source_id, limit),
         ).fetchall()
         return [dict(r) for r in rows]
@@ -3222,7 +3222,7 @@ class GraphDB:
                SELECT id, content, model as role, turn_number, message_id, metadata, created_at,
                       'derivation' as entry_type
                FROM derivations WHERE source_id = ?
-               ORDER BY turn_number""",
+               ORDER BY turn_number, created_at""",
             (source_id, source_id),
         ).fetchall()
         return [dict(r) for r in rows]

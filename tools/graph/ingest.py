@@ -264,6 +264,21 @@ _CODEX_NOISE_PREFIXES = (
 )
 
 
+#: Messages shorter than this were dropped until auto-3bw0t. Turn numbers are
+#: positions, and beads and notes cite them, so counting these now would move
+#: every later turn of a transcript that is read again.
+SHORT_TURN_CHARS = 5
+
+
+def _number_turn(state: dict, text: str) -> dict:
+    """The next turn's number. A short message ("Ok", "Yes") shares the number
+    of the turn before it and is marked, so no other turn's number changes."""
+    if len(text) < SHORT_TURN_CHARS:
+        return {"turn_number": state["turn_number"], "shares_number": True}
+    state["turn_number"] += 1
+    return {"turn_number": state["turn_number"]}
+
+
 class ClaudeTurnExtractor:
     """Stateful incremental extractor for Claude Code JSONL turns (W1).
 
@@ -365,15 +380,16 @@ class ClaudeTurnExtractor:
         # Queue operations are human messages sent while agent was working
         if etype == "queue-operation":
             qcontent = entry.get("content", entry.get("message", {}).get("content", ""))
-            if isinstance(qcontent, str) and len(qcontent) > 5:
+            if isinstance(qcontent, str) and qcontent.strip():
                 # Skip task notifications and command outputs
                 if qcontent.startswith(("<task-notification", "<local-command", "<command-name")):
                     return None
                 from tools.dashboard.session_harness import claude_queue_message_id
 
-                s["turn_number"] += 1
+                # Queue rows of exactly 5 characters were dropped too.
+                number = _number_turn(s, qcontent if len(qcontent) > SHORT_TURN_CHARS else "")
                 return {
-                    "turn_number": s["turn_number"],
+                    **number,
                     "role": "user",
                     "content": qcontent,
                     "message_id": claude_queue_message_id(entry, qcontent, ts),
@@ -415,8 +431,7 @@ class ClaudeTurnExtractor:
         text = REQUEST_INTERRUPTED.sub("", text)
         text = re.sub(r"\n{3,}", "\n\n", text).strip()
 
-        # Skip empty or trivially short content
-        if len(text) < 5:
+        if not text:
             return None
 
         # Track model. Skip placeholder ids ("<synthetic>" on error /
@@ -431,9 +446,8 @@ class ClaudeTurnExtractor:
         s["total_input_tokens"] += usage.get("input_tokens", 0)
         s["total_output_tokens"] += usage.get("output_tokens", 0)
 
-        s["turn_number"] += 1
         return {
-            "turn_number": s["turn_number"],
+            **_number_turn(s, text),
             "role": etype if etype == "user" else "assistant",
             "content": text,
             "message_id": entry.get("uuid"),
@@ -591,15 +605,14 @@ class CodexTurnExtractor:
         corrections resolve to the same identity.
         """
         text = _clean_codex_text(text)
-        if len(text) < 5:
+        if not text:
             return None
         message_id = _codex_message_id(payload, entry, role, text, ts)
         stored_role = role
         if role == "user" and _is_codex_noise_text(text):
             stored_role = "injected"
-        self._s["turn_number"] += 1
         return {
-            "turn_number": self._s["turn_number"],
+            **_number_turn(self._s, text),
             "role": stored_role,
             "content": text,
             "message_id": message_id,
@@ -855,15 +868,15 @@ class GrokTurnExtractor:
             return None
 
         text = _clean_codex_text(_grok_text(update.get("content")))
-        if len(text) < 5:
+        # The agent's text streams in chunks, so a short one is a fragment.
+        if not text or (role == "assistant" and len(text) < SHORT_TURN_CHARS):
             return None
         message_id = _grok_message_id(meta, role, text)
         stored_role = role
         if role == "user" and _is_codex_noise_text(text):
             stored_role = "injected"
-        s["turn_number"] += 1
         return {
-            "turn_number": s["turn_number"],
+            **_number_turn(s, text),
             "role": stored_role,
             "content": text,
             "message_id": message_id,
@@ -1258,7 +1271,7 @@ def _derive_session_title(meta: dict, file_path: Path, session_meta: dict,
         return container_name
 
     for t in turns:
-        if t.get("role") != "user":
+        if t.get("role") != "user" or t.get("shares_number"):
             continue
         content = (t.get("content") or "").strip()
         if not content or _is_low_signal_title(content):
@@ -1519,7 +1532,10 @@ def _dedup_new_turns(
     within-process caller might still get wrong; this function is what
     keeps a single call's own batch clean.
     """
-    candidates = [t for t in turns if t["turn_number"] > max_turn]
+    # A short message shares an earlier turn's number, so only its identity can
+    # tell whether it is new. This also brings in the ones dropped before.
+    candidates = [t for t in turns if t["turn_number"] > max_turn
+                  or (t.get("shares_number") and t.get("message_id"))]
     if not candidates:
         return candidates
     existing_ids = {
@@ -1557,6 +1573,17 @@ def _ingest_persona() -> str | None:
         return None
 
 
+def _thought_before(db: GraphDB, source_id: str, turn: dict) -> str | None:
+    """The operator's message a reply found late had followed, or None."""
+    row = db.conn.execute(
+        "SELECT id FROM thoughts WHERE source_id = ? AND role = 'user' "
+        "AND (turn_number < ? OR (turn_number = ? AND created_at <= ?)) "
+        "ORDER BY turn_number DESC, created_at DESC LIMIT 1",
+        (source_id, turn["turn_number"], turn["turn_number"], turn.get("timestamp") or ""),
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def _write_new_turns(
     db: GraphDB, source_id: str, new_turns: list[dict], *, model: str | None,
     persona_id: str | None = None, session_id: str | None = None,
@@ -1570,7 +1597,7 @@ def _write_new_turns(
     sweep-fed batch land byte-identical content regardless of which path
     got there first (the W3 soak's dedup guarantee depends on this).
 
-    ``new_turns`` must already be filtered to ``turn_number > max_turn`` —
+    ``new_turns`` must already have been through ``_dedup_new_turns`` —
     this function does no deduping of its own beyond the message-id/turn-
     number identity SQLite enforces via each turn's own insert.
 
@@ -1584,10 +1611,12 @@ def _write_new_turns(
         return thoughts, derivations
 
     last_thought_row = db.conn.execute(
-        "SELECT id FROM thoughts WHERE source_id = ? ORDER BY turn_number DESC LIMIT 1",
+        "SELECT id, turn_number FROM thoughts WHERE source_id = ? "
+        "ORDER BY turn_number DESC, created_at DESC LIMIT 1",
         (source_id,)
     ).fetchone()
     last_thought_id = last_thought_row["id"] if last_thought_row else None
+    last_thought_turn = (last_thought_row["turn_number"] or 0) if last_thought_row else 0
 
     for turn in new_turns:
         if turn["role"] == "compact_summary":
@@ -1642,12 +1671,18 @@ def _write_new_turns(
             )
             db.insert_thought(t)
             thoughts.append(t)
-            last_thought_id = t.id
+            # A short message found late is older than the last thought: a new
+            # reply does not answer it.
+            if turn["turn_number"] >= last_thought_turn:
+                last_thought_id = t.id
 
         elif turn["role"] == "assistant":
+            answers = last_thought_id
+            if turn["turn_number"] < last_thought_turn:
+                answers = _thought_before(db, source_id, turn)
             d = Derivation(
                 source_id=source_id,
-                thought_id=last_thought_id,
+                thought_id=answers,
                 content=turn["content"],
                 model=model,
                 turn_number=turn["turn_number"],
@@ -1658,10 +1693,10 @@ def _write_new_turns(
             db.insert_derivation(d)
             derivations.append(d)
 
-            if last_thought_id:
+            if answers:
                 db.insert_edge(Edge(
                     source_id=d.id, source_type="derivation",
-                    target_id=last_thought_id, target_type="thought",
+                    target_id=answers, target_type="thought",
                     relation="responds_to",
                 ))
 

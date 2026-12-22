@@ -4229,7 +4229,7 @@ def read_source_full(
                    SELECT turn_number, COALESCE(model, 'assistant') as role,
                           content, created_at FROM derivations
                    WHERE source_id = ? AND turn_number BETWEEN ? AND ?
-                   ORDER BY turn_number""",
+                   ORDER BY turn_number, created_at""",
                 (source["id"], lo, hi, source["id"], lo, hi),
             ).fetchall()
             entries_src = [dict(r) for r in rows]
@@ -4254,7 +4254,7 @@ def read_source_full(
                        SELECT turn_number, COALESCE(model, 'assistant') as role,
                               content, created_at FROM derivations
                        WHERE source_id = ? AND turn_number >= ?
-                       ORDER BY turn_number""",
+                       ORDER BY turn_number, created_at""",
                     (source["id"], lo, source["id"], lo),
                 ).fetchall()
                 entries_src = [dict(r) for r in rows]
@@ -4369,6 +4369,34 @@ def read_source_full(
 # ── Helpers ──────────────────────────────────────────────────
 
 
+#: Messages the platform or another session wrote into a session's user turns.
+_MACHINE_MESSAGE_RE = re.compile(
+    r"\s*(?:<crosstalk\s|<system-|<local-command|<task-notification|<command-name>"
+    r"|\[Summary librarian\] |Session \S+ (?:started in workspace|resumed at) )"
+)
+
+
+def _unwrap_message(content: str) -> str:
+    from tools.dashboard.session_harness import _unwrap_pasted_content
+    return _unwrap_pasted_content(content)
+
+
+def _is_machine_message(content: str | None) -> bool:
+    """Whether a user turn was written by the platform or another session.
+    Claude Code wraps long or multi-line input in ``<pasted_content>``, the
+    operator's dictation and a CrossTalk alike, so look inside the wrapper."""
+    return bool(_MACHINE_MESSAGE_RE.match(_unwrap_message(content or "")))
+
+
+def _was_delivered(db: GraphDB, queued) -> bool:
+    """A message typed while the session worked is stored when queued and again
+    when delivered. Whether *queued* has its delivered copy, which is shown."""
+    return db.conn.execute(
+        "SELECT 1 FROM thoughts WHERE source_id = ? AND turn_number >= ? AND id <> ? "
+        "AND TRIM(content) = TRIM(?) AND COALESCE(message_id, '') NOT LIKE 'claude-queued-user:%' LIMIT 1",
+        (queued[2], queued[3], queued[7], queued[1])).fetchone() is not None
+
+
 def _query_attention(
     db: GraphDB,
     *,
@@ -4380,8 +4408,8 @@ def _query_attention(
 ) -> list[dict]:
     """Internal: scan thoughts for human input across sessions.
 
-    No platform allowlist: ``session_type IN ('terminal', 'chatwith') OR
-    NULL`` already scopes this to human-present sessions regardless of
+    No platform allowlist: ``session_type IN ('terminal', 'chatwith', 'host')
+    OR NULL`` already scopes this to human-present sessions regardless of
     which harness/platform produced them. A prior ``s.platform IN
     ('claude-code', 'codex-cli', 'codex-tui')`` condition silently excluded
     every ``platform='claude'`` session (the interactive container-agent
@@ -4390,13 +4418,8 @@ def _query_attention(
     conditions = [
         "s.type = 'session'",
         "t.role = 'user'",
-        """(json_extract(s.metadata, '$.session_type') IN ('terminal', 'chatwith')
+        """(json_extract(s.metadata, '$.session_type') IN ('terminal', 'chatwith', 'host')
             OR json_extract(s.metadata, '$.session_type') IS NULL)""",
-        "t.content NOT LIKE '<crosstalk %'",
-        "t.content NOT LIKE '<system-%'",
-        "t.content NOT LIKE '<local-command%'",
-        "t.content NOT LIKE '<task-notification%'",
-        "t.content NOT LIKE '<command-name>%'",
     ]
     params: list = []
 
@@ -4449,25 +4472,40 @@ def _query_attention(
 
     where = " AND ".join(conditions)
     limit_val = last if last else 500
-    limit_clause = f"LIMIT {int(limit_val)}"
 
-    rows = db.conn.execute(f"""
-        SELECT t.created_at, t.content, t.source_id, t.turn_number,
-               json_extract(t.metadata, '$.queued') as is_queued,
-               json_extract(s.metadata, '$.session_id') as session_name,
-               json_extract(s.metadata, '$.session_type') as session_type
-        FROM thoughts t
-        JOIN sources s ON s.id = t.source_id
-        WHERE {where}
-        ORDER BY t.created_at DESC
-        {limit_clause}
-    """, params).fetchall()
+    # Most user turns are machine messages, and telling them apart means reading
+    # them. So order the candidates first, then read only until there are enough.
+    ids = [r[0] for r in db.conn.execute(f"""
+        SELECT t.id FROM thoughts t JOIN sources s ON s.id = t.source_id
+        WHERE {where} ORDER BY t.created_at DESC
+    """, params)]
+    rows: list = []
+    step = min(max(200, int(limit_val)), 900)      # SQLite limits variables per query
+    for at in range(0, len(ids), step):
+        batch = ids[at:at + step]
+        found = {r[7]: r for r in db.conn.execute(f"""
+            SELECT t.created_at, t.content, t.source_id, t.turn_number,
+                   COALESCE(t.message_id, '') LIKE 'claude-queued-user:%' as is_queued,
+                   json_extract(s.metadata, '$.session_id') as session_name,
+                   json_extract(s.metadata, '$.session_type') as session_type,
+                   t.id
+            FROM thoughts t JOIN sources s ON s.id = t.source_id
+            WHERE t.id IN ({",".join("?" * len(batch))})
+        """, batch)}
+        for r in (found[i] for i in batch if i in found):
+            if _is_machine_message(r[1]) or (r[4] and _was_delivered(db, r)):
+                continue
+            rows.append(r)
+            if len(rows) >= limit_val:
+                break
+        if len(rows) >= limit_val:
+            break
 
     results = list(reversed(rows)) if last else list(rows)
     items = [
         {
             "created_at": r[0] or "",
-            "content": r[1] or "",
+            "content": _unwrap_message(r[1] or ""),
             "source_id": r[2] or "",
             "turn_number": r[3],
             "is_queued": bool(r[4]),

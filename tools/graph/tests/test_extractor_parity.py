@@ -154,6 +154,7 @@ class TestClaudeExtractorGoldenCorpus:
             ("user", "What does this function do?", False),
             ("assistant", "It parses the config file.", False),
             ("user", "Also check the tests please", True),
+            ("user", "ok", False),
             ("compact_summary",
              "This session is being continued from a previous conversation "
              "that ran out of context. Built the parser, wired the tests.",
@@ -163,7 +164,10 @@ class TestClaudeExtractorGoldenCorpus:
 
     def test_turn_numbers_are_contiguous(self):
         turns = _feed_all(ClaudeTurnExtractor(), CLAUDE_CORPUS)
-        assert [t["turn_number"] for t in turns] == list(range(1, len(turns) + 1))
+        counted = [t["turn_number"] for t in turns if not t.get("shares_number")]
+        assert counted == list(range(1, len(counted) + 1))
+        # A short message shares the number before it, so it moves no other turn.
+        assert [(t["content"], t["turn_number"]) for t in turns if t.get("shares_number")] == [("ok", 3)]
 
     def test_compact_metadata_rides_with_the_summary_turn(self):
         turns = _feed_all(ClaudeTurnExtractor(), CLAUDE_CORPUS)

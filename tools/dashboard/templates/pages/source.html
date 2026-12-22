@@ -346,7 +346,7 @@
                    'border-gray-600 ml-16': e.role !== 'user',
                    'ring-2 ring-indigo-500': isHighlighted(e.turn_number)
                  }"
-                 :id="'turn-' + e.turn_number"
+                 :id="e._key"
                  :data-source-id="src.id">
               <div class="flex items-center gap-2 mb-2">
                 <span class="text-xs font-semibold"

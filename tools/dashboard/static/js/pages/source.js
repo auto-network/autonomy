@@ -412,6 +412,19 @@
         );
       },
 
+      // One key per entry, also the element's id. A short message ("Ok") shares
+      // the number of the message before it, which comes first and keeps
+      // `turn-N`, so a link to a turn opens the full message.
+      _keyed(entries) {
+        const seen = {};
+        return entries.map((e, i) => {
+          const n = e.turn_number;
+          if (n == null) return { ...e, _key: `entry-${i}` };
+          seen[n] = (seen[n] || 0) + 1;
+          return { ...e, _key: seen[n] === 1 ? `turn-${n}` : `turn-${n}-${seen[n]}` };
+        });
+      },
+
       _updateVisibleEntries() {
         if (!this.isContext) {
           this.visibleEntries = this.allEntries;
@@ -449,10 +462,7 @@
           );
           const data = await res.json();
           if (data && !data.error && Array.isArray(data.entries)) {
-            this.allEntries = data.entries.map((e, i) => ({
-              ...e,
-              _key: e.turn_number != null ? `turn-${e.turn_number}` : `entry-${i}`,
-            }));
+            this.allEntries = this._keyed(data.entries);
           }
         } catch (_) {
           // Refetch is best-effort — fall back to whatever we already have.
@@ -553,10 +563,7 @@
           }
 
           this.src = data.source || {};
-          this.allEntries = (data.entries || []).map((e, i) => ({
-            ...e,
-            _key: e.turn_number != null ? `turn-${e.turn_number}` : `entry-${i}`,
-          }));
+          this.allEntries = this._keyed(data.entries || []);
           this.edges = (data.edges || []).slice(0, 20).map((e, i) => ({ ...e, _key: `edge-${i}` }));
 
           this.srcType = this.src.type || 'unknown';
