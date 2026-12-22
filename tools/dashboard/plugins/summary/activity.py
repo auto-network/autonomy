@@ -7,6 +7,11 @@ on the machine that made it (``librarian_type = "ask_review"``). No second
 log: Activity, its filters and its cards are unchanged apart from the name
 "Question review".
 
+``results.json`` carries one RUN in the shape agreed with the agent-spend
+work (auto-1222-211932, 2026-12-22): a run is one piece of work with 0..n
+billed CALLS; a review settled by the fixed checks alone has no calls. Limits
+are not stored; a tripped limit is one ``stopped`` run naming it.
+
 ``dispatch_runs`` is this machine's run history (a node-local projection, as
 for every other librarian run); the question itself lives in Settings.
 """
@@ -19,62 +24,91 @@ import uuid
 
 logger = logging.getLogger(__name__)
 LIBRARIAN_TYPE = "ask_review"
+USE = "summary.question-review"
 
 
-def record_review(*, row: dict, verdict: str, org: str = "", notes: list[str], by: str, model: str = "",
-                  provider: str = "", cost_usd: float | None = None, latency_ms: int = 0,
-                  started_at: float | None = None, edited: bool = False, state: str = "",
-                  limited: bool = False) -> str | None:
-    """One Activity entry for one review decision. Never raises: a failed
+def _machine() -> str:
+    try:
+        from tools.dashboard.vault_open_central import this_machine_label
+        return this_machine_label()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _write_run(*, run: dict, title: str, status: str = "DONE") -> str | None:
+    from agents import dispatch_db
+    from tools.data_paths import resolve_store
+
+    out_dir = resolve_store("agent_runs") / run["run_id"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "results.json").write_text(json.dumps(run, indent=1))
+    dispatch_db.insert_run(
+        run_id=run["run_id"], bead_id="", started_at=run["started_at"],
+        completed_at=run["started_at"] + run["duration_ms"] / 1000, status=status, reason=title[:300],
+        decision=None, commit_hash="", branch="", branch_base="", image="", container_name="", exit_code=0,
+        output_dir=str(out_dir), librarian_type=LIBRARIAN_TYPE, kind="librarian")
+    return run["run_id"]
+
+
+def _new_id(now: float) -> str:
+    return f"ask-review-{time.strftime('%Y%m%d-%H%M%S', time.gmtime(now))}-{uuid.uuid4().hex[:6]}"
+
+
+def record_review(*, row: dict, verdict: str, notes: list[str], by: str, org: str = "", key: str = "",
+                  calls: list[dict] | None = None, started_at: float | None = None, edited: bool = False,
+                  state: str = "", limited: bool = False, outcome: str = "ok", **_ignored) -> str | None:
+    """One Activity run for one review decision. Never raises: a failed
     entry is logged and the review goes on."""
     try:
-        from agents import dispatch_db
-        from tools.data_paths import resolve_store
-
         now = time.time()
-        run_id = f"ask-review-{time.strftime('%Y%m%d-%H%M%S', time.gmtime(now))}-{uuid.uuid4().hex[:6]}"
-        out_dir = resolve_store("agent_runs") / run_id
-        out_dir.mkdir(parents=True, exist_ok=True)
+        calls = list(calls or [])
+        started = started_at or now
         shown = state == "shown"
+        head = "shown in the librarian's words" if edited else {"ok": "shown", "return": "sent back"}.get(
+            verdict, verdict)
+        notes = list(notes)
         if limited:
-            notes = list(notes) + ["The librarian's daily limit is reached; reviewed on the fixed checks only."]
-        head = {"ok": "shown", "return": "sent back", "edited": "shown in the librarian's words"}.get(
-            "edited" if edited else verdict, verdict)
-        cost = f"${cost_usd:.4f}" if cost_usd else "$0"
-        meta = " · ".join(x for x in (by, provider, f"{latency_ms / 1000:.1f}s" if latency_ms else "", cost) if x)
-        results = {
-            "status": "done",
-            "kind": LIBRARIAN_TYPE,
+            notes.append("The librarian's daily limit is reached; reviewed on the fixed checks only.")
+            _stopped_once(org=org, reason=f"daily limit of {_limit()} model reviews reached")
+        cost = sum(c["cost_usd"] for c in calls if c.get("cost_usd") is not None)
+        tokens = sum(c.get("input_tokens", 0) + c.get("cache_read_tokens", 0) + c.get("output_tokens", 0)
+                     for c in calls)
+        meta = " · ".join(x for x in (
+            by, (calls[0].get("provider") if calls else ""), (calls[0].get("model") if calls else ""),
+            f"{tokens} tokens" if calls else "no model call", f"${cost:.4f}" if calls else "") if x)
+        reason = (f"\u201c{row.get('ask', '')}\u201d \u2014 {head}."
+                  + (" Reasons: " + " ".join(notes) if notes else ""))
+        run = {
+            "run_id": _new_id(now), "started_at": started, "duration_ms": int((now - started) * 1000),
+            "use": USE, "org": org, "machine": _machine(), "for_session": row.get("session_ref") or None,
+            "trigger": {"kind": "ask", "ref": key},
+            "outcome": outcome, "reason": reason,
+            "calls": calls,
+            # What Activity's open card shows (its librarian notes field):
+            "status": "done", "kind": LIBRARIAN_TYPE,
             "extracted": [{"type": "work" if shown else "pitfall",
                            "description": f"\u201c{row.get('ask', '')}\u201d \u2014 {head}",
-                           "reason": "; ".join(notes)[:600] if notes else ""}],
-            # Activity shows ``notes`` on an open standalone librarian card, so
-            # the verdict and its reasons go there in full.
-            "notes": (f"\u201c{row.get('ask', '')}\u201d \u2014 {head}."
-                      + (" Reasons: " + " ".join(notes) if notes else "")
-                      + f" Asked by {row.get('session_ref', '')}. {meta}"),
-            "ask": row.get("ask", ""), "session": row.get("session_ref", ""), "verdict": verdict,
-            "org": org,
-            "edited": edited, "state": state, "returns": row.get("returns", 0),
-            "outcome": "refused_by_limit" if limited else "ok",
-            "by": by, "model": model, "provider": provider, "cost_usd": cost_usd, "latency_ms": latency_ms,
+                           "reason": "; ".join(notes)[:600]}],
+            "notes": f"{reason} Asked by {row.get('session_ref', '')}. {meta}",
+            "ask": row.get("ask", ""), "verdict": verdict, "edited": edited, "state": state,
+            "returns": row.get("returns", 0), "by": by,
         }
-        (out_dir / "results.json").write_text(json.dumps(results, indent=1))
-        dispatch_db.insert_run(
-            run_id=run_id, bead_id="", started_at=started_at or now, completed_at=now,
-            status="DONE", reason=f"{head}: {row.get('ask', '')}"[:300], decision=None,
-            commit_hash="", branch="", branch_base="", image="", container_name="", exit_code=0,
-            output_dir=str(out_dir), librarian_type=LIBRARIAN_TYPE, kind="librarian")
-        return run_id
+        return _write_run(run=run, title=f"\u201c{row.get('ask', '')}\u201d \u2014 {head}")
     except Exception:  # noqa: BLE001 — Activity is a view; a failure never blocks the review
         logger.warning("summary: could not record a question review on Activity", exc_info=True)
         return None
 
 
-def reviews_today(org: str) -> int:
-    """Model reviews this machine has recorded today (UTC). Counted from the
-    Activity rows themselves, so the limit survives a restart. Fixed-check
-    rows don't count: only those with a model."""
+def _limit() -> int:
+    from tools.dashboard.plugins.summary.asks import REVIEWS_PER_DAY
+    return REVIEWS_PER_DAY
+
+
+class CountUnreadable(RuntimeError):
+    """Today's runs could not be read; callers treat it as "limit reached"."""
+
+
+def _today_runs() -> list[dict]:
     try:
         from agents import dispatch_db
         conn = dispatch_db._get_conn()
@@ -84,15 +118,67 @@ def reviews_today(org: str) -> int:
                 (LIBRARIAN_TYPE,)).fetchall()
         finally:
             conn.close()
-    except Exception:  # noqa: BLE001
-        return 0
-    n = 0
+    except Exception as exc:  # noqa: BLE001
+        raise CountUnreadable(str(exc)) from None
+    out = []
     for (out_dir,) in rows:
         try:
             with open(f"{out_dir}/results.json") as fh:
-                res = json.load(fh)
-            if res.get("model") and res.get("org", org) == org:
-                n += 1
+                out.append(json.load(fh))
         except (OSError, ValueError):
             continue
-    return n
+    return out
+
+
+def _stopped_once(*, org: str, reason: str) -> None:
+    """One ``stopped`` run per organization per day when the limit trips,
+    never one per refused review (a loop must not flood its own record)."""
+    try:
+        if any(r.get("outcome") == "stopped" and r.get("org") == org for r in _today_runs()):
+            return
+    except CountUnreadable:
+        pass
+    now = time.time()
+    _write_run(run={"run_id": _new_id(now), "started_at": now, "duration_ms": 0, "use": USE, "org": org,
+                    "machine": _machine(), "for_session": None, "trigger": {"kind": "limit", "ref": "reviews/day"},
+                    "outcome": "stopped", "reason": reason, "calls": [], "status": "done", "kind": LIBRARIAN_TYPE,
+                    "notes": f"Question reviews stopped for {org} today: {reason}. Asks are judged on the "
+                             "fixed checks until tomorrow (UTC)."},
+               title=f"stopped: {reason}")
+
+
+def reviews_today(org: str) -> int:
+    """Model reviews this machine has recorded today (UTC): runs of this org
+    with at least one call, read from the Activity rows so the count survives
+    a restart. Raises CountUnreadable when they cannot be read."""
+    return sum(1 for r in _today_runs() if r.get("org") == org and r.get("calls"))
+
+
+class ReviewBudget:
+    """The daily ceiling on model reviews, failing CLOSED.
+
+    Each model review is counted in this process BEFORE the call is made; the
+    count used is the higher of that and the stored Activity count; and a
+    stored count that cannot be read means "limit reached" (fixed checks
+    only). So a locked dispatch.db or a full disk stops reviews instead of
+    lifting the limit (study coordinator's review, 2026-12-22)."""
+
+    def __init__(self, limit: int, stored=reviews_today, clock=time.time) -> None:
+        import threading
+        self.limit, self.stored, self.clock = limit, stored, clock
+        self._taken: dict[tuple[str, str], int] = {}
+        self._lock = threading.Lock()
+
+    def reserve(self, org: str) -> tuple[bool, str]:
+        day = time.strftime("%Y-%m-%d", time.gmtime(self.clock()))
+        try:
+            stored = self.stored(org)
+        except Exception:  # noqa: BLE001 — unreadable: no model call
+            return False, "today's review count could not be read; fixed checks only"
+        with self._lock:
+            taken = self._taken.get((org, day), 0)
+            used = max(taken, stored)
+            if used >= self.limit:
+                return False, f"daily review limit reached ({used}/{self.limit}); fixed checks only"
+            self._taken[(org, day)] = used + 1
+            return True, ""

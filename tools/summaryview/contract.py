@@ -75,6 +75,7 @@ class RenderResult:
     usage: Usage = field(default_factory=Usage)
     cost_usd: float | None = None
     contract: str = CONTRACT
+    call_id: str = ""                 # the provider's response id, when it gives one
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> "RenderResult":

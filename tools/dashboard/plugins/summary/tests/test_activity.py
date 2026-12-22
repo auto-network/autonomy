@@ -15,9 +15,11 @@ def test_a_review_becomes_a_librarian_row_with_results(tmp_path, monkeypatch):
     dispatch_db.init_db(db)
     monkeypatch.setenv("DASHBOARD_AGENT_RUNS_DIR", str(tmp_path / "runs"))
     row = {"ask": "Should overdue tools block new checkouts?", "session_ref": "s1@alpha", "returns": 1}
+    call = {"call_id": "gen-9", "at": 0, "duration_ms": 2100, "model": "anthropic/claude-haiku-5.5",
+            "provider": "openrouter", "paid_by": "api", "account": "", "input_tokens": 300,
+            "cache_creation_tokens": 0, "cache_read_tokens": 0, "output_tokens": 40, "cost_usd": 0.0007}
     run_id = activity.record_review(row=row, verdict="return", notes=["Say what it unblocks."], by="librarian",
-                                    model="anthropic/claude-haiku-5.5", provider="openrouter",
-                                    cost_usd=0.0007, latency_ms=2100, state="returned")
+                                    calls=[call], state="returned", org="autonomy", key="s1@tag:q1")
     conn = sqlite3.connect(db)
     kind, lib, status, out = conn.execute(
         "SELECT kind, librarian_type, status, output_dir FROM dispatch_runs WHERE id=?", (run_id,)).fetchone()
@@ -25,8 +27,8 @@ def test_a_review_becomes_a_librarian_row_with_results(tmp_path, monkeypatch):
     res = json.loads((tmp_path / "runs" / run_id / "results.json").read_text())
     assert res["extracted"][0]["type"] == "pitfall" and "sent back" in res["extracted"][0]["description"]
     assert res["extracted"][0]["reason"] == "Say what it unblocks."
-    assert res["model"] == "anthropic/claude-haiku-5.5" and res["cost_usd"] == 0.0007
-    assert "openrouter" in res["notes"] and "$0.0007" in res["notes"] and "2.1s" in res["notes"]
+    assert res["calls"][0]["model"] == "anthropic/claude-haiku-5.5" and res["calls"][0]["cost_usd"] == 0.0007
+    assert "openrouter" in res["notes"] and "$0.0007" in res["notes"] and "340 tokens" in res["notes"]
     assert "sent back" in res["notes"] and "Say what it unblocks." in res["notes"] and "s1@alpha" in res["notes"]
     assert out == str(tmp_path / "runs" / run_id)
 
@@ -60,7 +62,7 @@ def test_librarian_return_and_rewrite_are_recorded_with_cost():
     e = Env(review=rv)
     e.now = time.time()
     e.svc.on_review = lambda **kw: seen.append((kw["verdict"], kw["state"], kw.get("edited", False),
-                                                kw.get("cost_usd")))
+                                                (kw.get("calls") or [{}])[0].get("cost_usd")))
     for _ in range(3):
         e.submit(GOOD)
         e.svc.tick("autonomy")
@@ -81,13 +83,28 @@ def test_past_the_daily_limit_asks_are_judged_on_fixed_checks_and_say_so():
             raise AssertionError("the model must not be called past the limit")
     e = Env(review=Reviewer())
     e.now = time.time()
-    e.svc.budget = lambda org: (100, 100)
+    e.svc.reserve = activity.ReviewBudget(100, stored=lambda org: 100).reserve
     e.svc.on_review = lambda **kw: seen.append(kw)
     e.submit(GOOD)
     e.svc.tick("autonomy")
     assert e.store.get("autonomy", "s1@tag:q1")["state"] == "shown"
     assert seen[-1]["limited"] is True and seen[-1]["org"] == "autonomy"
     assert "daily review limit reached (100/100)" in seen[-1]["notes"][0]
+
+
+def test_the_limit_fails_closed_when_recording_or_reading_fails():
+    """Study coordinator's probe: 3 reviews recorded, then recording broke and
+    5 more ran while the count stayed at 3. Counted before the call now."""
+    b = activity.ReviewBudget(5, stored=lambda org: 3)
+    assert [b.reserve("autonomy")[0] for _ in range(4)] == [True, True, False, False]   # 3 stored + 2 here
+    b2 = activity.ReviewBudget(5, stored=lambda org: 0)                                  # recording fails: stays 0
+    assert [b2.reserve("autonomy")[0] for _ in range(6)] == [True] * 5 + [False]
+
+    def unreadable(org):
+        raise activity.CountUnreadable("database is locked")
+    ok, why = activity.ReviewBudget(5, stored=unreadable).reserve("autonomy")
+    assert not ok and "could not be read" in why
+    assert activity.ReviewBudget(5, stored=lambda org: 0).reserve("other")[0] is True    # per organization
 
 
 def test_reviews_today_counts_only_model_reviews_of_the_org(tmp_path, monkeypatch):
@@ -97,11 +114,24 @@ def test_reviews_today_counts_only_model_reviews_of_the_org(tmp_path, monkeypatc
     dispatch_db.init_db(db)
     monkeypatch.setenv("DASHBOARD_AGENT_RUNS_DIR", str(tmp_path / "runs"))
     row = {"ask": "q?", "session_ref": "s1@alpha"}
-    activity.record_review(org="autonomy", row=row, verdict="ok", notes=[], by="librarian", model="m", state="shown")
+    call = {"call_id": "gen-1", "model": "m", "provider": "openrouter", "input_tokens": 10,
+            "cache_read_tokens": 0, "output_tokens": 5, "cost_usd": 0.001}
+    activity.record_review(org="autonomy", row=row, verdict="ok", notes=[], by="librarian", calls=[call],
+                           state="shown", key="s1@tag:q")
     activity.record_review(org="autonomy", row=row, verdict="ok", notes=[], by="fixed checks", state="shown")
-    activity.record_review(org="other", row=row, verdict="ok", notes=[], by="librarian", model="m", state="shown")
+    activity.record_review(org="other", row=row, verdict="ok", notes=[], by="librarian", calls=[call],
+                           state="shown")
     assert activity.reviews_today("autonomy") == 1
-    run = activity.record_review(org="autonomy", row=row, verdict="ok", notes=[], by="fixed checks",
-                                 state="shown", limited=True)
-    res = json.loads((tmp_path / "runs" / run / "results.json").read_text())
-    assert res["outcome"] == "refused_by_limit" and "daily limit" in res["notes"]
+    activity.record_review(org="autonomy", row=row, verdict="ok", notes=[], by="fixed checks", state="shown",
+                           limited=True)
+    activity.record_review(org="autonomy", row=row, verdict="ok", notes=[], by="fixed checks", state="shown",
+                           limited=True)
+    runs = activity._today_runs()
+    assert sum(1 for r in runs if r.get("outcome") == "stopped" and r["org"] == "autonomy") == 1   # once a day
+    r = next(r for r in runs if r.get("calls"))
+    assert r["use"] == "summary.question-review" and r["trigger"] == {"kind": "ask", "ref": "s1@tag:q"}
+    assert r["calls"][0]["call_id"] == "gen-1" and r["for_session"] == "s1@alpha"
+    monkeypatch.setattr(dispatch_db, "DB_PATH", tmp_path / "nope" / "x" / "dispatch.db")
+    import pytest
+    with pytest.raises(activity.CountUnreadable):
+        activity.reviews_today("autonomy")

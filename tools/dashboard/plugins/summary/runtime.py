@@ -215,7 +215,7 @@ def ask_service() -> asks.AskService:
         from tools.dashboard.plugins.summary import activity
         _ASKS = asks.AskService(store, notify=notify, deliver=deliver, reviewer=reviewer,
                                 on_review=(lambda **kw: None) if MOCK else activity.record_review,
-                                budget=lambda org: (activity.reviews_today(org), asks.REVIEWS_PER_DAY))
+                                reserve=activity.ReviewBudget(asks.REVIEWS_PER_DAY).reserve)
     return _ASKS
 
 

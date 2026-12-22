@@ -134,6 +134,7 @@ class LLMRenderer:
             provider=self.provider, latency_ms=latency_ms,
             usage=Usage(int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0), int(cached)),
             cost_usd=(float(cost) if cost is not None else None),
+            call_id=str(payload.get("id") or ""),
         )
 
 
