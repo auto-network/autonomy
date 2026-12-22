@@ -35,6 +35,7 @@
 
   const _LIB_NAMES = {
     'review_report': 'Experience Review',
+    'ask_review': 'Question review',
   };
 
   function _reviewCollapsedLabel(review) {

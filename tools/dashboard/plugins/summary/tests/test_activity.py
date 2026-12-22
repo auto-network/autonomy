@@ -1,0 +1,107 @@
+"""Every question review appears on Activity as a librarian run, and a
+reworded question shows the session's own words in its full screen."""
+import json
+import sqlite3
+import time
+
+from tools.dashboard.plugins.summary import activity, asks
+from tools.dashboard.plugins.summary.tests.test_asks import BAD, GOOD, Env
+
+
+def test_a_review_becomes_a_librarian_row_with_results(tmp_path, monkeypatch):
+    from agents import dispatch_db
+    db = tmp_path / "dispatch.db"
+    monkeypatch.setattr(dispatch_db, "DB_PATH", db)
+    dispatch_db.init_db(db)
+    monkeypatch.setenv("DASHBOARD_AGENT_RUNS_DIR", str(tmp_path / "runs"))
+    row = {"ask": "Should overdue tools block new checkouts?", "session_ref": "s1@alpha", "returns": 1}
+    run_id = activity.record_review(row=row, verdict="return", notes=["Say what it unblocks."], by="librarian",
+                                    model="anthropic/claude-haiku-5.5", provider="openrouter",
+                                    cost_usd=0.0007, latency_ms=2100, state="returned")
+    conn = sqlite3.connect(db)
+    kind, lib, status, out = conn.execute(
+        "SELECT kind, librarian_type, status, output_dir FROM dispatch_runs WHERE id=?", (run_id,)).fetchone()
+    assert (kind, lib, status) == ("librarian", "ask_review", "DONE")
+    res = json.loads((tmp_path / "runs" / run_id / "results.json").read_text())
+    assert res["extracted"][0]["type"] == "pitfall" and "sent back" in res["extracted"][0]["description"]
+    assert res["extracted"][0]["reason"] == "Say what it unblocks."
+    assert res["model"] == "anthropic/claude-haiku-5.5" and res["cost_usd"] == 0.0007
+    assert "openrouter" in res["notes"] and "$0.0007" in res["notes"] and "2.1s" in res["notes"]
+    assert "sent back" in res["notes"] and "Say what it unblocks." in res["notes"] and "s1@alpha" in res["notes"]
+    assert out == str(tmp_path / "runs" / run_id)
+
+
+def test_every_review_decision_is_recorded():
+    seen = []
+    e = Env()
+    e.now = time.time()                             # nothing is overdue
+    e.svc.on_review = lambda **kw: seen.append((kw["by"], kw["verdict"], kw["state"]))
+    e.submit(BAD)                                   # fixed checks return it
+    e.submit(GOOD)
+    e.svc.tick("autonomy")                          # no reviewer: shown on the fixed checks
+    assert seen == [("fixed checks", "return", "returned"), ("fixed checks", "ok", "shown")]
+
+
+def test_librarian_return_and_rewrite_are_recorded_with_cost():
+    seen = []
+
+    class Reviewer:
+        def __init__(self):
+            self.n = 0
+
+        def render(self, req):
+            from tools.summaryview.contract import RenderResult
+            self.n += 1
+            out = {"verdict": "return", "notes": ["plainer, please"],
+                   "cleaned": {"ask": "Block checkouts while tools are overdue?", "why": "x",
+                               "options": [{"id": "coord", "label": "Block"}, {"id": "author", "label": "Allow"}]}}
+            return RenderResult(output=json.dumps(out), renderer="r", model="m", latency_ms=5, cost_usd=0.001)
+    rv = Reviewer()
+    e = Env(review=rv)
+    e.now = time.time()
+    e.svc.on_review = lambda **kw: seen.append((kw["verdict"], kw["state"], kw.get("edited", False),
+                                                kw.get("cost_usd")))
+    for _ in range(3):
+        e.submit(GOOD)
+        e.svc.tick("autonomy")
+    assert seen == [("return", "returned", False, 0.001), ("return", "returned", False, 0.001),
+                    ("return", "shown", True, 0.001)]
+    row = e.store.get("autonomy", "s1@tag:q1")
+    shown = asks.page_ask(row, "s1@tag:q1")
+    assert shown["ask"] == "Block checkouts while tools are overdue?"
+    orig = next(b for b in shown["detail"] if b["id"] == "original-wording")
+    assert GOOD["ask"] in orig["body"][0] and orig["title"] == "Reworded by the librarian"
+
+
+def test_past_the_daily_limit_asks_are_judged_on_fixed_checks_and_say_so():
+    seen = []
+
+    class Reviewer:
+        def render(self, req):
+            raise AssertionError("the model must not be called past the limit")
+    e = Env(review=Reviewer())
+    e.now = time.time()
+    e.svc.budget = lambda org: (100, 100)
+    e.svc.on_review = lambda **kw: seen.append(kw)
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    assert e.store.get("autonomy", "s1@tag:q1")["state"] == "shown"
+    assert seen[-1]["limited"] is True and seen[-1]["org"] == "autonomy"
+    assert "daily review limit reached (100/100)" in seen[-1]["notes"][0]
+
+
+def test_reviews_today_counts_only_model_reviews_of_the_org(tmp_path, monkeypatch):
+    from agents import dispatch_db
+    db = tmp_path / "dispatch.db"
+    monkeypatch.setattr(dispatch_db, "DB_PATH", db)
+    dispatch_db.init_db(db)
+    monkeypatch.setenv("DASHBOARD_AGENT_RUNS_DIR", str(tmp_path / "runs"))
+    row = {"ask": "q?", "session_ref": "s1@alpha"}
+    activity.record_review(org="autonomy", row=row, verdict="ok", notes=[], by="librarian", model="m", state="shown")
+    activity.record_review(org="autonomy", row=row, verdict="ok", notes=[], by="fixed checks", state="shown")
+    activity.record_review(org="other", row=row, verdict="ok", notes=[], by="librarian", model="m", state="shown")
+    assert activity.reviews_today("autonomy") == 1
+    run = activity.record_review(org="autonomy", row=row, verdict="ok", notes=[], by="fixed checks",
+                                 state="shown", limited=True)
+    res = json.loads((tmp_path / "runs" / run / "results.json").read_text())
+    assert res["outcome"] == "refused_by_limit" and "daily limit" in res["notes"]

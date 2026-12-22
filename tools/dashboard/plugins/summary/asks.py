@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RETURNS = 2
 WHY_MAX = 140
+REVIEWS_PER_DAY = 100     # model reviews per organization per UTC day
 REVIEW_DEADLINE_S = 120
 RETURN_GRACE_S = 15 * 60
 DELIVERY_RETRY_S = 60
@@ -188,6 +189,18 @@ def page_ask(row: dict, key: str) -> dict:
     elif detail:
         # Something must say the card opens: a default way in to its first block.
         out["peek"] = {"label": "More about this", "block": detail[0]["id"]}
+    if (row.get("review") or {}).get("edited"):
+        orig = row.get("submitted") or {}
+        body = [f"The librarian reworded this question. The session asked: \u201c{orig.get('ask', '')}\u201d"]
+        if orig.get("why"):
+            body.append(f"Its reason: {orig['why']}")
+        labels = [o.get("label", "") for o in orig.get("options") or []]
+        if labels and labels != [o["label"] for o in out["options"]]:
+            body.append("Its answers: " + " / ".join(labels))
+        out["detail"] = out["detail"] + [{"id": "original-wording", "type": "text",
+                                          "title": "Reworded by the librarian", "body": body}]
+        if "peek" not in out:
+            out["peek"] = {"label": "See the session's own words", "block": "original-wording"}
     ans = row.get("answer") or {}
     if row.get("state") == "answered" and ans:
         out["answer"] = {"option": ans.get("option"), "label": ans.get("label") or ans.get("text", ""),
@@ -295,8 +308,20 @@ class AskService:
     returns a renderer for the librarian's review, or None."""
 
     def __init__(self, store, *, notify: Callable[[str, str], bool], deliver: Callable[[str, str, str], bool],
-                 reviewer: Callable[[], Any] | None = None, clock: Callable[[], float] = time.time) -> None:
+                 reviewer: Callable[[], Any] | None = None, clock: Callable[[], float] = time.time,
+                 on_review: Callable[..., Any] | None = None,
+                 budget: Callable[[str], tuple[int, int]] | None = None) -> None:
         self.store, self.notify, self.deliver, self.reviewer, self.clock = store, notify, deliver, reviewer, clock
+        self.on_review = on_review or (lambda **kw: None)
+        #: (model reviews used today, daily limit) for an organization; past the
+        #: limit, asks are judged on the fixed checks alone.
+        self.budget = budget or (lambda org: (0, REVIEWS_PER_DAY))
+
+    def _reviewer_within_budget(self, org: str):
+        used, limit = self.budget(org)
+        if used >= limit:
+            return None, f"daily review limit reached ({used}/{limit}); fixed checks only"
+        return (self.reviewer() if self.reviewer else None), ""
 
     # ---- session side --------------------------------------------------
     def submit(self, org: str, session: str, session_ref: str, label: str, raw: dict,
@@ -320,6 +345,7 @@ class AskService:
             self._set(row, "returned", "fixed checks: " + " ".join(problems))
             row["review"] = {"by": "fixed checks", "at": t, "verdict": "return", "notes": problems}
             self.store.write(org, key, row)
+            self.on_review(org=org, row=row, verdict="return", notes=problems, by="fixed checks", state="returned")
             self.notify(session_ref, self._return_text(row, problems))
             return {"status": "returned", "ask": a["ask_id"], "returns": row["returns"], "notes": problems}
         if problems:
@@ -393,13 +419,17 @@ class AskService:
                 self._try_deliver(org, key, row)
 
     def _review(self, org, key, row, *, overdue: bool) -> None:
-        renderer = self.reviewer() if self.reviewer else None
+        renderer, limited = self._reviewer_within_budget(org)
         if renderer is None or overdue:
+            why = "review overdue" if overdue else (limited or "no reviewer")
             row["review"] = {"by": "fixed checks", "at": now_iso(), "verdict": "ok",
-                             "notes": ["shown on the fixed checks: " + ("review overdue" if overdue else "no reviewer")]}
+                             "notes": ["shown on the fixed checks: " + why]}
             self._set(row, "shown", "librarian unavailable; shown on the fixed checks alone")
             self.store.write(org, key, row)
+            self.on_review(org=org, row=row, verdict="ok", notes=[f"shown on the fixed checks ({why})"],
+                           by="fixed checks", state="shown", limited=bool(limited) and not overdue)
             return
+        started = self.clock()
         try:
             r = librarian_review(row["submitted"], renderer)
         except Exception as exc:  # noqa: BLE001 — a failed review must not hide the ask
@@ -407,13 +437,19 @@ class AskService:
             row["review"] = {"by": "fixed checks", "at": now_iso(), "verdict": "ok", "notes": ["review failed"]}
             self._set(row, "shown", "librarian failed; shown on the fixed checks alone")
             self.store.write(org, key, row)
+            self.on_review(org=org, row=row, verdict="ok", notes=[f"the librarian failed ({type(exc).__name__}); "
+                                                         "shown on the fixed checks"],
+                           by="fixed checks", state="shown", started_at=started)
             return
+        meta = {"model": r["model"], "provider": "openrouter" if "/" in (r["model"] or "") else "",
+                "cost_usd": r["cost_usd"], "latency_ms": r["latency_ms"], "started_at": started}
         row["review"] = {"by": r["model"], "at": now_iso(), "verdict": r["verdict"], "notes": r["notes"],
                          "cost_usd": r["cost_usd"], "latency_ms": r["latency_ms"]}
         if r["verdict"] == "return" and row["returns"] < MAX_RETURNS:
             row["returns"] += 1
             self._set(row, "returned", "librarian: " + " ".join(r["notes"]))
             self.store.write(org, key, row)
+            self.on_review(org=org, row=row, verdict="return", notes=r["notes"], by="librarian", state="returned", **meta)
             self.notify(row["session_ref"], self._return_text(row, r["notes"]))
             return
         if r["verdict"] == "return":
@@ -422,9 +458,11 @@ class AskService:
             row["review"]["edited"] = True
         self._set(row, "shown", "librarian " + ("edited it after two returns" if r["verdict"] == "return" else "ok"))
         self.store.write(org, key, row)
+        self.on_review(org=org, row=row, verdict=r["verdict"], notes=r["notes"], by="librarian", state="shown",
+                       edited=r["verdict"] == "return", **meta)
 
     def _final_attempt(self, org, key, row, problems, note="third failure") -> dict:
-        renderer = self.reviewer() if self.reviewer else None
+        renderer, _limited = self._reviewer_within_budget(org)
         edited = False
         if renderer is not None:
             try:
@@ -440,6 +478,8 @@ class AskService:
                          "notes": list(problems)[:5], "edited": edited}
         self._set(row, "shown", f"shown after {row['returns']} return(s): {note}")
         self.store.write(org, key, row)
+        self.on_review(org=org, row=row, verdict="ok", notes=[f"shown after {row['returns']} return(s): {note}"]
+                       + list(problems)[:3], by=row["review"]["by"], state="shown", edited=edited)
         return row
 
     # ---- operator side -------------------------------------------------
