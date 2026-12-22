@@ -4848,10 +4848,16 @@ def _session_not_the_callers(request, tmux_name: str) -> bool:
     return _session_hidden_cross_org(request, dashboard_db.get_session(tmux_name))
 
 
-def _only_own_organization(handler, field: str, absent: dict, status: int = 404):
+def _only_own_organization(handler, field: str, absent: dict, status: int = 404, *,
+                           where: str = "path", optional: bool = False):
     """*handler*, reached by an organization-bound caller only for a session of
     its own organization. Any other name -- another organization's session or
     one that never existed -- gets *absent*, before anything reads or forwards.
+
+    *field* is where the handler itself reads the name: a parameter of the
+    ``path`` or the ``query``, or a field of the JSON ``body``, whatever content
+    type the request claims. A request that names no session is refused, unless
+    naming one is *optional*.
 
     What is checked is the name that ends up running here, however the address
     was written (remote_api.name_run_here). An address that leads to another
@@ -4863,58 +4869,96 @@ def _only_own_organization(handler, field: str, absent: dict, status: int = 404)
         name = remote_api.name_run_here(address, rule)
         return name is not None and _session_not_the_callers(request, name)
 
+    async def named(request):
+        if where == "path":
+            return request.path_params.get(field)
+        if where == "query":
+            return request.query_params.get(field)
+        try:
+            body = await request.json()
+        except ValueError:
+            return None
+        return body.get(field) if isinstance(body, dict) else None
+
     @functools.wraps(handler)
     async def guarded(request):
         if api_auth.principal_from_request(request).org_bound:
-            address = request.path_params.get(field)
-            if address is None:                 # named in the JSON body
-                try:
-                    address = (await request.json()).get(field)
-                except (ValueError, AttributeError):
-                    address = None
+            address = await named(request)
+            if not address and optional:
+                return await handler(request)
             # An address that is no text names no session, so it is refused.
             if not isinstance(address, str) or await asyncio.to_thread(hidden, request, address.strip()):
                 return JSONResponse(absent, status_code=status)
         return await handler(request)
+    guarded.session_guard = (where, field)
     return guarded
 
 
-#: Upload routes and what they answer for a session the caller may not know of.
-_UPLOAD_ROUTES = {
-    ("/api/session/{tmux_name}/uploads", "GET"): ({"uploads": []}, 200),   # as a session with none
-    ("/api/session/{tmux_name}/uploads", "POST"): ({"error": "no such session"}, 404),
-    ("/api/session/{tmux_name}/upload", "POST"): ({"error": "no such session"}, 404),
+def _not_for_sessions(handler, why: str):
+    """*handler*, refused to a session's own token whatever it names."""
+    @functools.wraps(handler)
+    async def guarded(request):
+        if api_auth.principal_from_request(request).kind is api_auth.ApiPrincipalKind.ORG_SESSION:
+            return JSONResponse({"error": why}, status_code=403)
+        return await handler(request)
+    guarded.session_guard = why
+    return guarded
+
+
+_NO_SESSION = {"error": "no such session"}
+
+#: Routes that name their session outside the path: where, which field, and
+#: whether it may be left out. The text of send, notify and a screenshot arrives with no sender;
+#: a session writes to another organization's with CrossTalk, which names it.
+_SESSION_FIELD_ROUTES = {
+    "/api/session/send": ("body", "tmux_session", False),
+    "/api/session/{project}/{session_id}/send": ("body", "tmux_session", False),
+    "/api/session/notify": ("body", "tmux_session", False),
+    "/api/voiceover/ask": ("body", "session_id", False),
+    "/api/graph/sessions": ("body", "session", True),
+    "/api/design/{id}/screenshot": ("query", "tmux_session", True),
 }
 
+#: Routes no session calls.
+_OPERATOR_OR_SERVICE_ROUTES = {
+    re.compile(r"/api/monitor/.+"): "this route is the dispatcher's",
+    re.compile(r"/api/session/\{session_id\}/turn-corrections/\{message_id\}/(?:accept|dismiss)"):
+        "only the operator accepts or dismisses a correction",
+}
 
-#: A route whose path begins with one session's name. Any of them that changes
-#: something is closed to other organizations.
-#: These name the session in the body. Their text arrives as if the operator
-#: had typed it; a session writes to another organization's with CrossTalk,
-#: which names the sender.
-_SEND_ROUTES = ("/api/session/send", "/api/session/{project}/{session_id}/send")
-_ONE_SESSION = re.compile(r"/api/(?:session|terminal)/\{(tmux_name|id)\}/")
+#: A session named in the path, by any of the names the routes use.
+_PATH_SESSION = re.compile(r"\{(tmux_name|tmux_session|session|session_id)\}")
+
+
+def _session_guard(path: str, methods: set):
+    """The guard for one route, as a function of its handler, or None."""
+    changes = bool(methods - {"GET", "HEAD"})
+    for pattern, why in _OPERATOR_OR_SERVICE_ROUTES.items():
+        if pattern.fullmatch(path):
+            return lambda handler: _not_for_sessions(handler, why)
+    if path in _SESSION_FIELD_ROUTES and changes:
+        where, field, optional = _SESSION_FIELD_ROUTES[path]
+        return lambda handler: _only_own_organization(handler, field, _NO_SESSION, where=where, optional=optional)
+    if path.startswith("/api/worktrees/{session}"):
+        return lambda handler: _only_own_organization(handler, "session", {"error": "worktree not found"})
+    if path == "/api/session/{tmux_name}/uploads" and not changes:
+        return lambda handler: _only_own_organization(handler, "tmux_name", {"uploads": []}, 200)   # as with none
+    named = "id" if path.startswith("/api/terminal/{id}/") else (_PATH_SESSION.search(path) or [None, None])[1]
+    if named and changes and path.startswith("/api/"):
+        return lambda handler: _only_own_organization(handler, named, _NO_SESSION)
+    return None
 
 
 def _guard_sessions(routes: list) -> list:
-    """Close to other organizations every worktree route that names a session,
-    the upload routes, and every route that changes a session. Applied to the
-    whole list, so a route added later is closed without being named here."""
+    """Close to other organizations every route that changes a session, every
+    worktree route and the uploads. Applied to the whole list, so a route that
+    names a session in its path is closed without being named here; the test
+    test_every_route_that_changes_a_session_is_guarded finds the others."""
     out = []
     for r in routes:
-        path, guard = getattr(r, "path", ""), None
-        if isinstance(r, Route) and path.startswith("/api/worktrees/{session}"):
-            guard = ("session", {"error": "worktree not found"})
-        elif isinstance(r, Route):
-            found = next((_UPLOAD_ROUTES[(path, m)] for m in r.methods or () if (path, m) in _UPLOAD_ROUTES), None)
-            guard = ("tmux_name", *found) if found else None
-            one = _ONE_SESSION.match(path)
-            if guard is None and one and set(r.methods or ()) - {"GET", "HEAD"}:
-                guard = (one[1], {"error": "no such session"})
-            elif path in _SEND_ROUTES:
-                guard = ("tmux_session", {"error": "no such session"})
+        guard = _session_guard(r.path, set(r.methods or ())) if isinstance(r, Route) else None
         out.append(r if guard is None else Route(
-            path, _only_own_organization(r.endpoint, *guard), methods=list(r.methods), name=r.name))
+            r.path, guard(r.endpoint), methods=list(r.methods), name=r.name))
     return out
 
 

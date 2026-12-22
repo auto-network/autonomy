@@ -151,6 +151,7 @@ def _guarded(endpoint, path: str, *, plugin: bool):
     guarded._route_policy_wrapped = True  # idempotence marker (see below)
     # A remote API marker survives the wrap (remote_api.rule_of).
     guarded.__remote__ = getattr(endpoint, "__remote__", None)
+    guarded.__wrapped__ = endpoint        # so a check of the routes reads the real handler
     return guarded
 
 
@@ -217,6 +218,7 @@ def gate_plugin_enabled(plugin_id: str, routes: list, enabled_fn) -> list:
                 return await original(request)
             gated.__name__ = getattr(original, "__name__", "route")
             gated.__remote__ = getattr(original, "__remote__", None)
+            gated.__wrapped__ = original
             return gated
 
         out.append(Route(r.path, _make(original),

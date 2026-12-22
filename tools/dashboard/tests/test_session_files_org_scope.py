@@ -223,29 +223,6 @@ def test_an_attachment_of_another_organizations_store_reads_as_missing(client, m
     assert asked == ["alpha", "beta"]
 
 
-CONTROL_ROUTES = [r for r in srv.routes if isinstance(r, Route) and srv._ONE_SESSION.match(r.path)
-                  and set(r.methods or ()) - {"GET", "HEAD"}]
-
-
-def test_the_control_routes_are_the_ones_known():
-    """Fails when one is added or removed, so that someone looks at it. A new
-    one is already closed; this list is only for the reader."""
-    assert sorted({r.path.rsplit("/", 1)[1] for r in CONTROL_ROUTES}) == [
-        "background", "dispatch-nag", "group", "input", "interrupt", "kill", "label", "nag", "rename",
-        "request-identity-refresh", "restart", "resume", "retry", "role", "topics", "upload", "uploads"]
-
-
-@pytest.mark.parametrize("route", CONTROL_ROUTES, ids=lambda r: f"{sorted(r.methods)[-1]} {r.path}")
-def test_no_session_changes_another_organizations(client, route):
-    c = client(ALPHA)
-    method = next(m for m in route.methods if m not in ("GET", "HEAD"))
-    theirs, never = (c.request(method, srv._ONE_SESSION.sub(f"/api/x/{s}/", route.path).replace(
-        "/api/x/", "/api/terminal/" if "/terminal/" in route.path else "/api/session/"), json={"label": "x"})
-        for s in ("auto-b", "auto-none"))
-    assert (theirs.status_code, theirs.json()) == (404, {"error": "no such session"})
-    assert never.content == theirs.content
-
-
 def test_the_operator_and_the_same_organization_still_reach_the_control_routes(client):
     async def reached(request):
         return srv.JSONResponse({"reached": True})
