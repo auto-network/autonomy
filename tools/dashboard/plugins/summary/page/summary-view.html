@@ -495,12 +495,15 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function firstId(){return 'org:'+org().id}
  function topId(){return wide.matches?openIn[org().id]||firstId():pile[0]&&pile[0].dataset.id}
  function run_(){var l=[];topicsShown().forEach(function(t){cards(t).forEach(function(a){l.push({t:t,a:a})})});return l}
- /* what the organization reports about itself, and what its cards already show, in one list each */
- function digest(o){var v=o.overview||{},d={done:[],now:[],next:[]},seen_={};function put(k,x){var i=x.text.toLowerCase();if(!seen_[i]){seen_[i]=1;d[k].push(x)}}
+ /* what the organization reports about itself, and what its cards already show, in one list each. The overview is itself the summary of
+    the cards and the sections, so when there is one a card adds a line only for what changed since, and a section's status adds none. */
+ function digest(o){var v=o.overview||{},d={done:[],now:[],next:[]},seen_={},own=['done','now','next'].some(function(k){return (v[k]||[]).length}),since=own&&v.at||'';function put(k,x){var i=x.text.toLowerCase();if(!seen_[i]){seen_[i]=1;d[k].push(x)}}
    ['done','now','next'].forEach(function(k){(v[k]||[]).forEach(function(x){put(k,{text:x.text,at:x.at,live:x.live,t:o.topics.find(function(t){return t.id===x.topic}),detail:x.detail,refs:x.refs,session:x.session})})});
-   o.topics.forEach(function(t){t.asks.forEach(function(a){var p=phase(a);if(a.dismissed)return;if(p==='done')put('done',{text:title(a),at:changed(a),t:t,id:a.id,a:a});else if(p==='working')put('now',{text:title(a),at:changed(a),t:t,id:a.id,a:a,live:a.answer.work.live})});
-     var s=t.status;if(s){(s.changed||[]).forEach(function(x){put('done',{text:x.text,at:s.at,t:t,id:'status:'+t.id,refs:x.refs})});(s.next||[]).slice(0,1).forEach(function(x){put('next',{text:x.text,t:t,id:'status:'+t.id,refs:x.refs})})}});
-   d.done.sort(function(a,b){return (b.at||'')<(a.at||'')?-1:1});d.now.sort(function(a,b){return !!b.live-!!a.live});return d}
+   o.topics.forEach(function(t){t.asks.forEach(function(a){var p=phase(a);if(a.dismissed||(own&&!(changed(a)>since)))return;if(p==='done')put('done',{text:title(a),at:changed(a),t:t,id:a.id,a:a});else if(p==='working')put('now',{text:title(a),at:changed(a),t:t,id:a.id,a:a,live:a.answer.work.live})});
+     var s=t.status;if(s&&!own){(s.changed||[]).forEach(function(x){put('done',{text:x.text,at:s.at,t:t,id:'status:'+t.id,refs:x.refs})});(s.next||[]).slice(0,1).forEach(function(x){put('next',{text:x.text,t:t,id:'status:'+t.id,refs:x.refs})})}});
+   if(own)d.now.forEach(function(x){lend(o,x)});d.done.sort(function(a,b){return (b.at||'')<(a.at||'')?-1:1});d.now.sort(function(a,b){return !!b.live-!!a.live});return d}
+ /* work under way that has a card borrows the card's ring, its steps and the way to it: the only card its session is working on */
+ function lend(o,x){var n=x.session&&x.session.ref.split('@')[0],l=[];if(x.id||!n)return;o.topics.forEach(function(t){t.asks.forEach(function(a){if(!a.dismissed&&a.ref&&String(a.ref.ref).split('@')[0]===n&&phase(a)==='working')l.push(a)})});if(l.length===1){x.card=l[0].id;x.a=l[0];x.live=x.live||l[0].answer.work.live}}
  /* a line of the summary, as its own view. What it shows comes from its card when it has one, else from the overview: its story, its links, its session. */
  var opened=null,BACK='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>';
  function key(x){return x.id||x.text}
@@ -510,7 +513,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    add(r,up,el('h2',null,x.text),m);if(x.detail)r.appendChild(el('p','story',x.detail));
    if(a&&a.answer){var n=news(a,true);if(n&&n.querySelector('.head').textContent!==x.text)r.appendChild(n);if(kind==='now'){n=steps(a);if(n)r.appendChild(n)}}
    (x.refs||[]).forEach(function(l){var k=el('a',null,l.label);k.href=l.href;k.target='_top';k.addEventListener('click',function(e){toSession(e,null,l.href)});links.appendChild(k)});
-   if(x.id){var c=el('button',null,a?'Open its card':'Open the project\u2019s status');c.onclick=function(){goTo(x.id)};links.appendChild(c)}
+   if(x.id||x.card){var c=el('button',null,a?'Open its card':'Open the project\u2019s status');c.onclick=function(){goTo(x.id||x.card)};links.appendChild(c)}
    if(w){var k2=el('a',null,'Open the session');k2.href='/session/'+w.ref;k2.target='_top';k2.addEventListener('click',function(e){toSession(e,w.ref)});links.appendChild(k2)}
    if(links.children.length)r.appendChild(links);
    if(w){var t=el('div','talk_'),e=editor(function(s){return tell({kind:'line',ref:x.t?x.t.id:'',about:x.text},{kind:'session',ref:w.ref},s,{topic:x.t?x.t.id:'',label:w.label})});e.to=function(){return w.ref};e.draft('i:'+o.id+'/'+key(x));e.placeholder='Ask or tell them something';
