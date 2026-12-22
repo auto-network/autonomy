@@ -178,10 +178,10 @@ async def test_agentic_commit_detail_reads_target_workspace_managed_clone(
     conn = sqlite3.connect(db_path)
     conn.execute(
         "CREATE TABLE dispatch_runs (id TEXT, kind TEXT, commit_hash TEXT, "
-        "branch TEXT, branch_base TEXT, output_dir TEXT, agentic_source_id TEXT)"
+        "branch TEXT, branch_base TEXT, output_dir TEXT, agentic_source_id TEXT, org TEXT)"
     )
     conn.execute(
-        "INSERT INTO dispatch_runs VALUES (?, 'agentic', '', '', '', ?, ?)",
+        "INSERT INTO dispatch_runs VALUES (?, 'agentic', '', '', '', ?, ?, 'autonomy')",
         ("agentic-implement-to-branch-35e2", str(output_dir), "source-1"),
     )
     conn.commit()
@@ -226,6 +226,7 @@ async def test_agentic_commit_detail_reads_target_workspace_managed_clone(
     monkeypatch.delenv("DASHBOARD_MOCK", raising=False)
 
     response = await server.api_dispatch_run_commit_detail(SimpleNamespace(
+        state=SimpleNamespace(),
         path_params={"run_id": "agentic-implement-to-branch-35e2"},
     ))
     payload = json.loads(response.body)

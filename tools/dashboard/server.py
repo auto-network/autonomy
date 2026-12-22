@@ -75,7 +75,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from sse_starlette.sse import EventSourceResponse
 
 from agents.dispatch_db import (
-    list_runs, get_run, get_runs_for_bead, get_currently_running, DB_PATH,
+    list_runs, get_run, get_runs_for_bead, get_currently_running, org_of_run_dir, DB_PATH,
     clear_paused, is_paused, get_pause_reason,
     get_consecutive_failures, reset_circuit_breaker,
     record_worktree_merge_run, mark_run_cancelling, record_run_cancelled,
@@ -1835,6 +1835,25 @@ def _get_dispatcher_state() -> dict:
     return {**pause, "merge_health": _get_merge_health()}
 
 
+def _runs_org(request) -> str | None:
+    """The one organization whose runs this caller may list, or None for a
+    caller that sees all of them (the operator)."""
+    principal = api_auth.principal_from_request(request)
+    # An organization-bound caller without a name matches no run, not every run.
+    return (principal.org or "") if principal.org_bound else None
+
+
+def _run_hidden(request, run_name: str) -> bool:
+    """Whether to answer as if there were no such run. *run_name* is a run id,
+    or a bead id, which stands for its newest run."""
+    if not api_auth.principal_from_request(request).org_bound:
+        return False
+    row = get_run(run_name) or next(iter(get_runs_for_bead(run_name)), None)
+    # A run too new for a row, or older than the table, has only its files.
+    org = row.get("org") if row else org_of_run_dir(str(AGENT_RUNS_DIR / run_name))
+    return api_auth.caller_org_scope_hides(request, org)
+
+
 async def api_dispatch_status(request):
     """Show dispatched beads with their dispatch state.
 
@@ -1849,9 +1868,13 @@ async def api_dispatch_status(request):
             "containers": [],
             "running_runs": running,
         })
-    claimed = await run_cli_json(["bd", "query", 'label="work:claimed"', "--json"], empty=[])
+    tracker, refused = _beads_request_dir(request)
+    if refused is not None:
+        return refused
+    org = _runs_org(request)
+    claimed = await run_cli_json(["bd", "query", 'label="work:claimed"', "--json"], empty=[], **tracker)
     # Also query beads with active dispatch states for richer status
-    dispatching = await run_cli_json(["bd", "query", 'label="dispatch:running" OR label="dispatch:launching" OR label="dispatch:collecting" OR label="dispatch:merging" OR label="dispatch:queued"', "--json"], empty=[])
+    dispatching = await run_cli_json(["bd", "query", 'label="dispatch:running" OR label="dispatch:launching" OR label="dispatch:collecting" OR label="dispatch:merging" OR label="dispatch:queued"', "--json"], empty=[], **tracker)
     # Containers are still useful for runtime info (uptime, image)
     stdout, _, _ = await run_cli(["docker", "ps", "--filter", "name=agent-", "--format", '{"name":"{{.Names}}","status":"{{.Status}}","image":"{{.Image}}"}'])
     containers = []
@@ -1863,6 +1886,10 @@ async def api_dispatch_status(request):
                 pass
     # Currently running runs from SQLite (started but no status yet)
     running_runs = await asyncio.to_thread(get_currently_running)
+    if org is not None:
+        running_runs = [r for r in running_runs if r.get("org") == org]
+        own = {r.get("container_name") for r in running_runs}
+        containers = [c for c in containers if c.get("name") in own]
     return JSONResponse({
         "claimed": claimed if isinstance(claimed, list) else [],
         "dispatching": dispatching if isinstance(dispatching, list) else [],
@@ -1883,9 +1910,12 @@ async def api_dispatch_approved(request):
     # (agents/dispatcher.py get_ready_beads). `bd list -n 100` only saw the
     # hundred highest-priority beads, so an approved P2 could be waiting for
     # dispatch and absent from this view at the same time (2026-09-07).
+    tracker, refused = _beads_request_dir(request)
+    if refused is not None:
+        return refused
     all_beads = await run_cli_json(
         ["bd", "query", 'status=open AND label="readiness:approved"', "--json"],
-        empty=[],
+        empty=[], **tracker,
     )
     bead_list = all_beads if isinstance(all_beads, list) else []
 
@@ -1907,7 +1937,7 @@ async def api_dispatch_approved(request):
 
     # Check dependencies for each approved bead in parallel
     async def check_deps(bead):
-        dep_data = await run_cli_json(["bd", "dep", "list", bead["id"], "--json"], empty=[])
+        dep_data = await run_cli_json(["bd", "dep", "list", bead["id"], "--json"], empty=[], **tracker)
         if not isinstance(dep_data, list):
             return bead, []
         open_blockers = []
@@ -2171,7 +2201,7 @@ async def api_dispatch_runs(request):
         combined = [*running, *all_runs]
         _enrich_librarian_fields(combined)
         return JSONResponse(combined)
-    db_rows = await asyncio.to_thread(list_runs)
+    db_rows = await asyncio.to_thread(list_runs, org=_runs_org(request))
     runs = []
     for row in db_rows:
         # Reconstruct decision dict from flat columns for backward compat
@@ -2319,8 +2349,14 @@ async def api_dispatch_wait(request):
         bead = dao_beads.get_bead(bead_id)
         runs = dao_dispatch.get_runs_for_bead(bead_id)
     else:
-        bead = _normalize_bead_show_payload(await run_cli_json(["bd", "show", bead_id, "--json"]))
+        tracker, refused = _beads_request_dir(request)
+        if refused is not None:
+            return refused
+        bead = _normalize_bead_show_payload(await run_cli_json(["bd", "show", bead_id, "--json"], **tracker))
         runs = await asyncio.to_thread(get_runs_for_bead, bead_id)
+        org = _runs_org(request)
+        if org is not None:
+            runs = [run for run in runs if run.get("org") == org]
 
     if not bead or bead.get("error"):
         return JSONResponse({"error": "bead not found"}, status_code=404)
@@ -2446,14 +2482,21 @@ def _parse_range(range_str: str) -> str | None:
 
 
 def _build_timeline_where(
-    range_str: str | None, project: str | None, q: str | None
+    range_str: str | None, project: str | None, q: str | None,
+    org: str | None = None,
 ) -> tuple[str, list]:
     """Build WHERE clause and params for timeline queries.
+
+    *org* limits them to one organization's runs (:func:`_runs_org`), so the
+    counts, limit and offset say nothing about anyone else's.
 
     Always excludes RUNNING rows — timeline shows completed work only.
     """
     clauses = ["status != 'RUNNING'"]
     params = []
+    if org is not None:
+        clauses.append("org = ?")
+        params.append(org)
 
     # Time range filter
     cutoff = _parse_range(range_str) if range_str else None
@@ -3043,7 +3086,7 @@ async def api_timeline(request):
     limit = min(int(request.query_params.get("limit", "200")), 1000)
     offset = int(request.query_params.get("offset", "0"))
 
-    where, params = _build_timeline_where(range_str, project, q)
+    where, params = _build_timeline_where(range_str, project, q, _runs_org(request))
     sql = f"""
         SELECT * FROM dispatch_runs
         WHERE {where}
@@ -3115,12 +3158,12 @@ async def api_dispatch_run_commit_detail(request):
     try:
         row = conn.execute(
             "SELECT id, kind, commit_hash, branch, branch_base, output_dir, "
-            "agentic_source_id FROM dispatch_runs WHERE id = ?",
+            "agentic_source_id, org FROM dispatch_runs WHERE id = ?",
             (run_id,),
         ).fetchone()
     finally:
         conn.close()
-    if row is None:
+    if row is None or api_auth.caller_org_scope_hides(request, row["org"]):
         return JSONResponse({"error": "run not found"}, status_code=404)
     kind = row["kind"] or "bead"
     if kind not in {"worktree-merge", "agentic"}:
@@ -3193,7 +3236,7 @@ async def api_timeline_stats(request):
     range_str = request.query_params.get("range")
     project = request.query_params.get("project")
 
-    where, params = _build_timeline_where(range_str, project, None)
+    where, params = _build_timeline_where(range_str, project, None, _runs_org(request))
     sql = f"""
         SELECT
             COUNT(*) as total_count,
@@ -3374,6 +3417,9 @@ async def api_dispatch_trace(request):
             "dispatched_by_project": trace.get("dispatched_by_project") or "",
             "diff_target": trace.get("diff_target"),
         })
+
+    if await asyncio.to_thread(_run_hidden, request, run_name):
+        return JSONResponse({"error": "run not found"}, status_code=404)
 
     # Get structured metadata from SQLite
     row = await asyncio.to_thread(get_run, run_name)
@@ -6424,6 +6470,9 @@ async def api_dispatch_tail(request):
             })
         # fall through to filesystem scan
 
+    if await asyncio.to_thread(_run_hidden, request, run_name):
+        return JSONResponse({"entries": [], "offset": 0, "is_live": False})
+
     # Agentic-run path: dispatch_runs.output_dir is the authoritative
     # JSONL location (set at launch by api_agent_action_dispatch). When
     # the run is kind='agentic' we resolve the file via that column,
@@ -6685,6 +6734,8 @@ async def api_dispatch_latest(request):
     file_size_bytes enables rough token estimation on the client (÷4).
     """
     run_name = request.path_params["run"]
+    if await asyncio.to_thread(_run_hidden, request, run_name):
+        return JSONResponse({"text": "", "timestamp": "", "type": "", "is_live": False, "file_size_bytes": 0})
     session_files = _find_session_files(run_name)
 
     if not session_files:
@@ -16484,10 +16535,14 @@ async def _record_worktree_merge_timeline(
     observability, not correctness. Any writer failure is logged and
     swallowed so the merge response stays ``ok: True``.
     """
+    from tools.dashboard.org_identity import UNKNOWN_SLUG, session_org_slug
     commit_sha = result.get("commit", "") or ""
     try:
+        session = await asyncio.to_thread(dashboard_db.get_session, session_name)
+        org = session_org_slug(session) if session else None
         await asyncio.to_thread(
             record_worktree_merge_run,
+            org=None if org == UNKNOWN_SLUG else org,
             commit_hash=commit_sha,
             commit_message=result.get("message", "") or "",
             branch=branch or f"session/{session_name}",
@@ -24205,6 +24260,7 @@ async def _queue_agent_action(
                 kind="agentic",
                 agentic_source_id=src["id"],
                 status="QUEUED",
+                org=target_org,
             )
         )
     except Exception:

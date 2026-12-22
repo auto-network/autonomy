@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS dispatch_runs (
   kind TEXT,
   agentic_source_id TEXT,
   journal_source_id TEXT,
-  journal_compact TEXT
+  journal_compact TEXT,
+  org TEXT
 )
 """
 
@@ -97,6 +98,9 @@ _MIGRATIONS = [
     # a follow-up fetch.
     "ALTER TABLE dispatch_runs ADD COLUMN journal_source_id TEXT",
     "ALTER TABLE dispatch_runs ADD COLUMN journal_compact TEXT",
+    # auto-b4vpt: the organization the run worked for. A session sees only its
+    # own organization's runs; a NULL is shown to the operator alone.
+    "ALTER TABLE dispatch_runs ADD COLUMN org TEXT",
 ]
 
 CREATE_INDEX = """\
@@ -170,8 +174,44 @@ def init_db(db_path: Path | str | None = None) -> None:
             except sqlite3.OperationalError:
                 pass  # Column already exists
         conn.commit()
+        _fill_missing_orgs(conn)
     finally:
         conn.close()
+
+
+def org_of_run_dir(output_dir: str | None) -> str | None:
+    """The organization a run's own files name: what the launcher wrote for
+    its session, else the run record of a run that had no container."""
+    if not output_dir:
+        return None
+    for name in ("sessions/.session_meta.json", "results.json"):
+        try:
+            org = json.loads((Path(output_dir) / name).read_text()).get("org")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(org, str) and org.strip():
+            return org.strip()
+    return None
+
+
+_ORGS_FILLED = "runs_org_filled"
+
+
+def _fill_missing_orgs(conn: sqlite3.Connection) -> None:
+    """Once per database: give the runs recorded before the ``org`` column
+    the organization their files name. A run whose files name none, or are
+    gone, stays NULL."""
+    if conn.execute("SELECT 1 FROM dispatcher_state WHERE key = ?", (_ORGS_FILLED,)).fetchone():
+        return
+    if "output_dir" not in {row[1] for row in conn.execute("PRAGMA table_info(dispatch_runs)")}:
+        return                  # a table older than output_dir says nothing about its runs
+    rows = conn.execute(
+        "SELECT id, output_dir FROM dispatch_runs WHERE org IS NULL AND COALESCE(output_dir, '') != ''"
+    ).fetchall()
+    found = [(org, run_id) for run_id, output_dir in rows if (org := org_of_run_dir(output_dir))]
+    conn.executemany("UPDATE dispatch_runs SET org = ? WHERE id = ? AND org IS NULL", found)
+    conn.execute("INSERT OR REPLACE INTO dispatcher_state (key, value) VALUES (?, ?)", (_ORGS_FILLED, str(len(found))))
+    conn.commit()
 
 
 def _git_diff_stats(branch_base: str, commit_hash: str) -> tuple[int | None, int | None, int | None]:
@@ -254,6 +294,7 @@ def insert_launch_run(
     kind: str = "bead",
     agentic_source_id: str | None = None,
     status: str = "RUNNING",
+    org: str | None = None,
 ) -> None:
     """Insert a run row at launch time (or, for agentic accepts, QUEUED).
 
@@ -272,6 +313,9 @@ def insert_launch_run(
     ``agentic_source_id`` is set only for ``kind='agentic'`` rows; it
     points at the graph ``sources`` row that owns the action's identity.
 
+    ``org`` is the organization the run works for, which decides who may see
+    it. When omitted it is read from what the launcher wrote in *output_dir*.
+
     Snappier launch broadcast (auto-rh2r5): emit ``dispatch`` on the
     EventBus immediately after the insert so any in-process subscriber
     (the dashboard's ``_dispatch_watcher`` is the safety-net poller, not
@@ -288,8 +332,8 @@ def insert_launch_run(
             INSERT OR IGNORE INTO dispatch_runs (
                 id, bead_id, started_at, status,
                 branch, branch_base, image, container_name, output_dir, librarian_type,
-                kind, agentic_source_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                kind, agentic_source_id, org
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run_id, bead_id, started_dt, status,
@@ -298,6 +342,7 @@ def insert_launch_run(
                 librarian_type,
                 kind,
                 agentic_source_id,
+                org or org_of_run_dir(output_dir),
             ),
         )
         conn.commit()
@@ -376,6 +421,7 @@ def insert_run(
     failure_class: str | None = None,
     kind: str = "bead",
     agentic_source_id: str | None = None,
+    org: str | None = None,
 ) -> None:
     """Upsert a dispatch run row on completion.
 
@@ -387,6 +433,9 @@ def insert_run(
     so the post-completion INSERT OR REPLACE doesn't NULL the column. The
     completion watcher reads it from the existing RUNNING row's SELECT and
     threads it back here. Bead/librarian rows pass None.
+
+    The organization recorded at launch stands: the run could since have
+    changed the files it is otherwise read from.
     """
     duration_secs = int(completed_at - started_at) if started_at and completed_at else None
 
@@ -438,7 +487,7 @@ def insert_run(
                 time_research_pct, time_coding_pct, time_debugging_pct, time_tooling_pct,
                 discovered_beads_count, has_experience_report, output_dir, librarian_type,
                 failure_class, kind, agentic_source_id,
-                journal_source_id, journal_compact
+                journal_source_id, journal_compact, org
             ) VALUES (
                 ?, ?, ?, ?, ?,
                 ?, ?, ?,
@@ -449,7 +498,7 @@ def insert_run(
                 ?, ?, ?, ?,
                 ?, ?, ?, ?,
                 ?, ?, ?,
-                ?, ?
+                ?, ?, COALESCE((SELECT org FROM dispatch_runs WHERE id = ?), ?)
             )
             """,
             (
@@ -464,6 +513,7 @@ def insert_run(
                 discovered_beads_count, has_experience_report, output_dir or None, librarian_type,
                 failure_class, kind, agentic_source_id,
                 journal_source_id, journal_compact,
+                run_id, org or org_of_run_dir(output_dir),
             ),
         )
         conn.commit()
@@ -518,6 +568,7 @@ def record_worktree_merge_run(
     reason: str,
     target_repo: str | None = None,
     completed_at: datetime | None = None,
+    org: str | None = None,
 ) -> str | None:
     """Insert a ``kind='worktree-merge'`` row for a host-side merge.
 
@@ -570,14 +621,14 @@ def record_worktree_merge_run(
                 commit_hash, commit_message, branch, branch_base,
                 container_name,
                 lines_added, lines_removed, files_changed,
-                output_dir, kind
+                output_dir, kind, org
             ) VALUES (
                 ?, NULL, ?, ?, 0,
                 'DONE', ?,
                 ?, ?, ?, ?,
                 ?,
                 ?, ?, ?,
-                '', 'worktree-merge'
+                '', 'worktree-merge', ?
             )
             """,
             (
@@ -586,6 +637,7 @@ def record_worktree_merge_run(
                 commit_hash, full_message, branch or None, branch_base or None,
                 container_name or None,
                 lines_added, lines_removed, files_changed,
+                org,
             ),
         )
         conn.commit()
@@ -599,8 +651,11 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
     return {k: row[k] for k in row.keys()}
 
 
-def list_runs(limit: int = 200, offset: int = 0, *, completed_only: bool = False) -> list[dict]:
+def list_runs(limit: int = 200, offset: int = 0, *, completed_only: bool = False,
+              org: str | None = None) -> list[dict]:
     """List dispatch runs ordered by most recent first.
+
+    With *org*, only that organization's runs, and the limit counts only them.
 
     When completed_only=True, excludes RUNNING rows (for timeline/stats).
     When completed_only=False (default), returns all rows including RUNNING.
@@ -611,15 +666,15 @@ def list_runs(limit: int = 200, offset: int = 0, *, completed_only: bool = False
     try:
         if completed_only:
             rows = conn.execute(
-                "SELECT * FROM dispatch_runs WHERE status != 'RUNNING' "
+                "SELECT * FROM dispatch_runs WHERE status != 'RUNNING' AND (? IS NULL OR org = ?) "
                 "ORDER BY completed_at DESC LIMIT ? OFFSET ?",
-                (limit, offset),
+                (org, org, limit, offset),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM dispatch_runs "
+                "SELECT * FROM dispatch_runs WHERE (? IS NULL OR org = ?) "
                 "ORDER BY COALESCE(completed_at, started_at) DESC LIMIT ? OFFSET ?",
-                (limit, offset),
+                (org, org, limit, offset),
             ).fetchall()
         return [_row_to_dict(r) for r in rows]
     finally:
