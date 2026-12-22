@@ -42,19 +42,30 @@ def test_nothing_running_gone_quiet_or_finished_is_no_ring(make, reading):
 
 @pytest.mark.parametrize("bad", [Reading(at=999, done=float("nan"), total=3), Reading(at=999, done=-1, total=3), {"done": 1},
                                  Reading(at=999, done="3", total=4), ValueError("boom")])
-def test_a_faulty_source_rests_and_then_gets_another_chance(make, bad, caplog):
+def test_a_ref_that_fails_rests_alone_and_then_gets_another_chance(make, bad, caplog):
     calls = []
 
     def fn(ref, ctx):
-        calls.append(1)
+        calls.append(ref["id"])
+        if ref["id"] == "good":
+            return Reading(at=ctx.now, done=3, total=10)
         if isinstance(bad, Exception):
             raise bad
         return bad
-    read = make(fn)
-    assert read() is None and read() is None and len(calls) == 1 and "resting" in caplog.text
-    make.reader.t["t"] += live_sources.REST_S + 1
-    read()
-    assert len(calls) == 2
+    read, r = make(fn), make.reader
+    assert read({"id": "good"})["done"] == 3
+    assert read({"id": "bad"}) is None and read({"id": "bad"}) is None
+    assert calls == ["good", "bad"] and "could not read" in caplog.text
+    assert r.problem({"source": "proof", "ref": {"id": "bad"}}, "autonomy", "s1")
+    assert not r.problem({"source": "proof", "ref": {"id": "good"}}, "autonomy", "s1")
+    for _ in range(5):                                  # the page keeps asking for both (coordinator's review)
+        r.t["t"] += 3
+        read({"id": "bad"})
+        assert read({"id": "good"})["done"] == 3
+    assert calls.count("bad") == 1
+    r.t["t"] += live_sources.REST_S
+    read({"id": "bad"})
+    assert calls.count("bad") == 2
 
 
 def test_a_slow_source_is_no_ring_and_is_never_started_twice(make):

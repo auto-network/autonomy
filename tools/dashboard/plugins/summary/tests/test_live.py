@@ -105,6 +105,9 @@ def test_a_card_can_name_its_source_and_says_what_it_reads(page, monkeypatch):
     assert page.rings() == {"s1@tag:q1": ("work", 12, 40), "s1@tag:q2": ("tests", 1, 4)}
     card = asks.page_ask(page.store.get("autonomy", "s1@tag:q1"), "k")
     assert "live_from" not in card["answer"]["work"]
+    out = page.svc.progress("autonomy", "s1@tag:q2", step=1, live="setting=lean.proof/p1:p.finished/p.goals")
+    assert "p.finished is not a number" in out["live"]["problem"]               # the one who named it is told
+    assert page.rings()["s1@tag:q1"] == ("work", 12, 40)                        # and nobody else pays for it
     page.svc.progress("autonomy", "s1@tag:q1", live="none")
     page.svc.progress("autonomy", "s1@tag:q2", live="none")
     assert page.rings() == {}

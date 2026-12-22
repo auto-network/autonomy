@@ -13,9 +13,11 @@ never supplies code or an address. Rules the reader keeps, not the source:
 * fresh or nothing: a reading says when its data last changed, and one older
   than the source allows is no reading, so work that died at 60% never shows
   60% for ever;
-* on time or nothing: over its budget, or an error, and the source rests for a
-  minute. Python cannot stop a running function, so one that is still running
-  is not started again: a slow source holds up only itself;
+* on time or nothing: over its budget, the source rests for a minute. Python
+  cannot stop a running function, so one that is still running is not started
+  again: a slow source holds up only itself;
+* an error rests only the ref that caused it: one session's wrong field name
+  must never put out another's ring;
 * one reading per ref for a moment, however many pages ask.
 
 Contract: the front page's live-status note, approved 2026-12-22.
@@ -125,7 +127,8 @@ class Reader:
         self.clock = clock
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="live-source")
         self._lock = threading.Lock()
-        self._cache: dict[tuple, tuple[float, dict | None]] = {}
+        #: ref -> (good until, the ring or None, what went wrong)
+        self._cache: dict[tuple, tuple[float, dict | None, str]] = {}
         self._resting: dict[str, float] = {}
         self._turns: dict[str, threading.Lock] = {}
 
@@ -136,7 +139,7 @@ class Reader:
             return None
         ref = live_from.get("ref") if isinstance(live_from.get("ref"), dict) else {}
         memo, now = (src.name, json.dumps(ref, sort_keys=True), org, session), self.clock()
-        hit = self._hit(memo, src, now)
+        hit = self._hit(memo, now)
         if hit:
             return hit[1]
         with self._lock:
@@ -147,37 +150,44 @@ class Reader:
         # turn and takes the answer; behind a call that is stuck it gives up.
         if not turn.acquire(timeout=src.budget_ms / 1000):
             return None
-        hit = self._hit(memo, src, now)
+        hit = self._hit(memo, now)
         if hit:
             turn.release()
             return hit[1]
 
         def call():
             try:
-                got = self._page(src, src.read(ref, LiveContext(org, session, now)), now)
+                try:
+                    got, error, keep = self._page(src, src.read(ref, LiveContext(org, session, now)), now), "", src.cache_s
+                except Exception as exc:  # noqa: BLE001 — this ref's fault: no ring for it, and no harm to others
+                    got, error, keep = None, f"{exc}" or type(exc).__name__, REST_S
+                    logger.warning("live source %s could not read %s: %s", src.name, memo[1][:200], error)
                 with self._lock:                        # before the turn passes, so the next in line finds it
-                    for k in [k for k, (at, _v) in self._cache.items() if now - at > 60]:
+                    for k in [k for k, (until, *_v) in self._cache.items() if now >= until]:
                         del self._cache[k]
-                    self._cache[memo] = (now, got)
+                    self._cache[memo] = (now + keep, got, error)
                 return got
             finally:
                 turn.release()                          # when it really ends, however late
         try:
             return self._pool.submit(call).result(timeout=src.budget_ms / 1000)
         except FutureTimeout:
-            return self._rest(src, now, f"took over {src.budget_ms} ms")
-        except Exception as exc:  # noqa: BLE001 — a source's fault is no ring, never a broken page
-            return self._rest(src, now, f"failed: {type(exc).__name__}: {exc}")
+            with self._lock:
+                self._resting[src.name] = now + REST_S
+            logger.warning("live source %s took over %d ms; resting for %d s", src.name, src.budget_ms, REST_S)
+            return None
 
-    def _hit(self, memo: tuple, src: Source, now: float) -> tuple[float, dict | None] | None:
+    def problem(self, live_from: dict, org: str, session: str) -> str:
+        """Why the last read of this ref failed; empty when it did not."""
+        ref = live_from.get("ref") or {}
+        with self._lock:
+            hit = self._cache.get((live_from.get("source"), json.dumps(ref, sort_keys=True), org, session))
+        return hit[2] if hit else ""
+
+    def _hit(self, memo: tuple, now: float) -> tuple | None:
         with self._lock:
             hit = self._cache.get(memo)
-        return hit if hit and now - hit[0] < src.cache_s else None
-
-    def _rest(self, src: Source, now: float, why: str) -> None:
-        with self._lock:
-            self._resting[src.name] = now + REST_S
-        logger.warning("live source %s %s; resting for %d s", src.name, why, REST_S)
+        return hit if hit and now < hit[0] else None
 
     @staticmethod
     def _page(src: Source, r: Any, now: float) -> dict | None:

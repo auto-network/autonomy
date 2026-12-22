@@ -1051,7 +1051,11 @@ class AskService:
             out["live"] = {"problem": live_problem}
         elif live_from and live_from["source"] != "none":
             from tools.dashboard import live_sources
-            out["live"] = {"reads": live_sources.reader.read(live_from, org, row["session_ref"].partition("@")[0])}
+            name = row["session_ref"].partition("@")[0]
+            out["live"] = {"reads": live_sources.reader.read(live_from, org, name)}
+            wrong = live_sources.reader.problem(live_from, org, name)
+            if wrong:
+                out["live"] = {"problem": f"it can't be read: {wrong}. The card shows no ring until you name one that can."}
         return out
 
     # ---- the words of a report -----------------------------------------
