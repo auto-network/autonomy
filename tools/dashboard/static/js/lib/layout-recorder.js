@@ -13,7 +13,7 @@
  * Columns (CSS pixels unless noted):
  *   t ms since page start | ev event | vis 1 visible | kb 1 a text box has focus
  *   pg page | iw ih oh window inner width/height, outer height
- *   vh vt vs visual viewport height, offsetTop, scale | sy scrollY
+ *   vh vt vp vs visual viewport height, offsetTop, pageTop, scale | sy scrollY
  *   ch dh document clientHeight, scrollHeight | lvh dvh svh the CSS units
  *   sat sab safe areas | ah --app-height
  *   ht hb header top/bottom
@@ -22,7 +22,7 @@
 (function () {
   'use strict';
 
-  var COLUMNS = ['t', 'ev', 'vis', 'kb', 'pg', 'iw', 'ih', 'oh', 'vh', 'vt', 'vs', 'sy',
+  var COLUMNS = ['t', 'ev', 'vis', 'kb', 'pg', 'iw', 'ih', 'oh', 'vh', 'vt', 'vp', 'vs', 'sy',
     'ch', 'dh', 'lvh', 'dvh', 'svh', 'sat', 'sab', 'ah', 'ht', 'hb', 'ct', 'cb'];
   var PAGES = ['summary', 'session', 'sessions', 'worktrees', 'design', 'present', 'presentations',
     'notes', 'mission', 'beads', 'search', 'terminal'];
@@ -43,7 +43,11 @@
     // tall as the whole screen cannot be true.
     if (!keyboard && row.sat === 0 && row.ih >= screenHeight && row.ih > row.iw) return 'window-too-tall';
     if (row.cb === null) return null;
-    var gap = row.cb - (row.vt + row.vh);
+    // With the keyboard up the installed app shrinks the window itself, scrolls
+    // the page, and reports that scroll again as the viewport's offset. An
+    // offset inside the window cannot exceed what the window has to spare.
+    var offset = Math.min(row.vt, Math.max(0, row.ih - row.vh));
+    var gap = row.cb - (offset + row.vh);
     if (gap > SLACK) return keyboard ? 'composer-under-keyboard' : 'composer-low';
     if (gap < -SLACK) return keyboard ? 'gap-above-keyboard' : 'composer-high';
     return null;
@@ -130,7 +134,7 @@
       return {
         t: now(), ev: ev, vis: doc.visibilityState === 'visible' ? 1 : 0, kb: typing(), pg: pg,
         iw: win.innerWidth, ih: win.innerHeight, oh: win.outerHeight,
-        vh: round(vv.height), vt: round(vv.offsetTop), vs: round(vv.scale), sy: round(win.scrollY),
+        vh: round(vv.height), vt: round(vv.offsetTop), vp: round(vv.pageTop), vs: round(vv.scale), sy: round(win.scrollY),
         ch: root.clientHeight, dh: root.scrollHeight,
         lvh: units[0], dvh: units[1], svh: units[2], sat: units[3], sab: units[4],
         ah: round(parseFloat(root.style.getPropertyValue('--app-height'))),

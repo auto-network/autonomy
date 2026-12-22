@@ -33,12 +33,11 @@ _LOG = logging.getLogger(__name__)
 
 FLAG = "layout.recorder_enabled"
 MAX_BODY_BYTES = 64 * 1024
-#: Every launch sends a baseline; they must not push out the faults.
-MAX_BASELINES = 10
-MAX_FAULTS = 40
+#: Kept per reason, so a frequent one never pushes out a rare one.
+MAX_PER_REASON = 10
 
 COLUMNS = [
-    "t", "ev", "vis", "kb", "pg", "iw", "ih", "oh", "vh", "vt", "vs", "sy",
+    "t", "ev", "vis", "kb", "pg", "iw", "ih", "oh", "vh", "vt", "vp", "vs", "sy",
     "ch", "dh", "lvh", "dvh", "svh", "sat", "sab", "ah", "ht", "hb", "ct", "cb",
 ]
 EVENTS = frozenset({
@@ -121,10 +120,8 @@ async def post_layout_recording(request: Request) -> JSONResponse:
         LAYOUT_RECORDING_SET_ID, LAYOUT_RECORDING_REVISION,
         [(str(uuid.uuid4()), entry)], org=None,
     )
-    members = _newest_first()
-    baselines = [m.id for m in members if m.payload.get("reason") == "baseline"]
-    faults = [m.id for m in members if m.payload.get("reason") != "baseline"]
-    stale = baselines[MAX_BASELINES:] + faults[MAX_FAULTS:]
+    same_reason = [m.id for m in _newest_first() if m.payload.get("reason") == entry["reason"]]
+    stale = same_reason[MAX_PER_REASON:]
     if stale:
         settings_ops.remove_raw_settings(stale, org=None)
     _LOG.info("layout recording saved: reason=%s rows=%d", entry["reason"], len(entry["rows"]))
@@ -134,7 +131,7 @@ async def post_layout_recording(request: Request) -> JSONResponse:
 async def get_layout_recordings(request: Request) -> JSONResponse:
     """Recordings, newest first. ``?reason=`` filters; ``?limit=`` caps."""
     try:
-        limit = max(1, min(int(request.query_params.get("limit", "10")), MAX_BASELINES + MAX_FAULTS))
+        limit = max(1, min(int(request.query_params.get("limit", "10")), MAX_PER_REASON * len(REASONS)))
     except ValueError:
         limit = 10
     reason = request.query_params.get("reason")

@@ -179,6 +179,18 @@ describe('layout recorder', () => {
     }
   });
 
+  it('judges rows recorded on a real iPhone (Safari 27.2) correctly', () => {
+    const { judge } = phone({ standalone: false }).window.LayoutRecorder;
+    const rest = { vis: 1, kb: 0, iw: 402, ih: 812, vh: 812, vt: 0, sy: 0, sat: 0, ct: 734, cb: 812 };
+    const keyboard = { ...rest, kb: 1, ih: 443, vh: 443, vt: 369, sy: 369, ct: 391, cb: 443 };
+    assert.equal(judge(rest, 874), null);
+    assert.equal(judge(keyboard, 874), null, 'the scroll is reported twice; the composer fits');
+    assert.equal(judge({ ...keyboard, cb: 409 }, 874), 'gap-above-keyboard');
+    assert.equal(judge({ ...rest, cb: 874 }, 874), 'composer-low');
+    // A Safari-style keyboard: the window keeps its height and the offset is real.
+    assert.equal(judge({ ...rest, kb: 1, vh: 443, vt: 200, cb: 643 }, 874), null);
+  });
+
   it('measures the front page reply bar inside its frame', () => {
     const p = phone();
     p.state.path = '/summary';

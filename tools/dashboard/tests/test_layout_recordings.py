@@ -96,9 +96,8 @@ def test_other_unexpected_shapes_are_refused(client):
     assert too_big.status_code == 413
 
 
-def test_launch_baselines_never_push_out_a_fault(client, monkeypatch):
-    monkeypatch.setattr(lr, "MAX_BASELINES", 2)
-    monkeypatch.setattr(lr, "MAX_FAULTS", 2)
+def test_a_frequent_reason_never_pushes_out_a_rare_one(client, monkeypatch):
+    monkeypatch.setattr(lr, "MAX_PER_REASON", 2)
     client.post("/api/diag/layout", json=recording("composer-low"))
     for _ in range(4):
         client.post("/api/diag/layout", json=recording("baseline"))
