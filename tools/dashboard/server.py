@@ -27646,9 +27646,9 @@ class _CSPMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
         # Allow same-origin framing for attachment URLs (rich-content iframes)
-        # and mission screens (the SPA hosts /missions/ documents in a
-        # same-origin frame so entering/leaving a mission never unloads the
-        # app; 'self' still refuses every foreign embedder).
+        # and the documents the SPA hosts in a same-origin frame so entering or
+        # leaving one never unloads the app: mission screens and the front
+        # page (/summary). 'self' still refuses every foreign embedder.
         if (_SESSION_OUTPUT_PATH.match(request.url.path)
                 and not response.headers.get("content-type", "").startswith("application/pdf")):
             # A session's file never runs AS this dashboard, framed or opened
@@ -27662,6 +27662,7 @@ class _CSPMiddleware(BaseHTTPMiddleware):
         elif (request.url.path.startswith("/api/attachment/")
                 or _SESSION_OUTPUT_PATH.match(request.url.path)
                 or request.url.path.startswith("/missions/")
+                or request.url.path == "/summary"
                 or request.url.path.startswith("/api/mission/screen/")):
             response.headers["Content-Security-Policy"] = self._CSP_FRAMEABLE
         else:

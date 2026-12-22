@@ -2121,6 +2121,20 @@ function navigateTo(path) {
   route();
 }
 
+function renderSummaryFragment() {
+  // The front page is one standalone document (the summary plugin serves it at
+  // /summary), hosted in a same-origin iframe for the reasons given for
+  // mission screens below: opening it is a history push, leaving is a pop, and
+  // the app stays loaded. The insets are applied here because env() reads 0
+  // inside an iframe.
+  pageTitle.textContent = 'Front page';
+  _replaceFragment(content,
+    '<div id="summary-frame-host" style="position:fixed;inset:0;z-index:50;background:#0f1012">'
+    + '<iframe id="summary-frame" title="Front page" src="/summary"'
+    + ' style="position:absolute;left:0;width:100%;border:0;top:env(safe-area-inset-top);'
+    + 'height:calc(100% - env(safe-area-inset-top) - env(safe-area-inset-bottom))"></iframe></div>');
+}
+
 function renderMissionScreenFragment() {
   // Mission screens are deliberately standalone documents — one
   // self-contained artifact serves the dashboard AND the credential-less
@@ -2319,6 +2333,8 @@ async function route() {
     if (window.AutonomyNetworkJoin) window.AutonomyNetworkJoin.render();
   } else if (path.startsWith('/missions/')) {
     renderMissionScreenFragment();
+  } else if (path === '/summary') {
+    renderSummaryFragment();
   } else {
     _replaceFragment(content, '<div class="text-gray-400">Page not found</div>');
   }

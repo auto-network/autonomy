@@ -54,3 +54,22 @@ def test_a_pdf_is_not_sandboxed():
     csp = _client_typed("application/pdf").get(
         "/api/session/auto-x/output/report.pdf").headers["content-security-policy"]
     assert "sandbox" not in csp and "frame-ancestors 'self'" in csp
+
+
+def test_front_page_may_be_framed_by_the_dashboard_only():
+    """The app hosts /summary in a same-origin frame (app.js
+    renderSummaryFragment); neighbouring paths stay unframeable."""
+    client = _client()
+    csp = client.get("/summary").headers["content-security-policy"]
+    assert "frame-ancestors 'self'" in csp
+    for path in ("/summary/x", "/summaries", "/api/summary/state"):
+        assert "frame-ancestors 'none'" in client.get(path).headers["content-security-policy"], path
+
+
+def test_the_app_router_knows_the_front_page():
+    """A link followed inside the app never reaches the server, so a page the
+    router does not know shows "Page not found" even though the URL serves."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    assert "path === '/summary'" in (root / "static" / "app.js").read_text()
+    assert 'href="/summary"' in (root / "templates" / "base.html").read_text()
