@@ -17,6 +17,7 @@
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:AskAnswerV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionMessageReplyV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSuccessorV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:WaitingReviewV1
 
 /**
  * session.overview#1
@@ -125,6 +126,8 @@ export interface SummaryConfigV1 {
   aims?: Record<string, unknown>;
   /** Project status cards: off; manual = sections are projects, and a status is written only when the operator asks; on = also by itself, within its limits */
   status_mode?: 'off' | 'manual' | 'on';
+  /** Reviews of sessions waiting on the operator: off; shadow = recorded and shown on Activity, nobody is messaged */
+  waiting_mode?: 'off' | 'shadow';
 }
 
 /**
@@ -374,4 +377,33 @@ export interface SessionSuccessorV1 {
   named_at?: string;
   /** ISO-8601, when the successor last took over; empty = not yet */
   taken_at?: string;
+}
+
+/**
+ * summary.waiting-review#1
+ * Access pattern: keyed_per_entity (key strategy: started_at)
+ */
+export interface WaitingReviewV1 {
+  /** starting → open → done | failed */
+  state: 'starting' | 'open' | 'done' | 'failed';
+  /** Epoch seconds; counted before the job starts */
+  started_at: number;
+  /** Epoch seconds: the job left the queue */
+  running_at?: number;
+  /** Epoch seconds */
+  finished_at?: number;
+  /** The job; only the session named by it may write verdicts */
+  run_id?: string;
+  /** How many times the job sent its verdicts */
+  posts?: number;
+  /** Why it failed */
+  reason?: string;
+  /** Hash of waiting.py that ran it; a change to the file lifts a stop */
+  code?: string;
+  /** This failure was the third in a row: nothing starts after it */
+  stopped?: boolean;
+  /** The operator reset it after this failure */
+  cleared?: boolean;
+  /** [{session_ref, ask_key, question, fingerprint, context_tokens, pack_chars, verdict, why, evidence, message, unblocks, risk, question, value, would: send|hold|silent|rejected, would_why}] */
+  sessions?: unknown[];
 }

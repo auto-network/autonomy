@@ -352,6 +352,12 @@ def page(monkeypatch, w):
     return e
 
 
+def test_a_link_that_only_opens_a_search_is_not_shown():
+    see, find = {"label": "See the question", "href": "/summary"}, {"label": "See the change", "href": "/search?q=abc"}
+    page = projects.page_status({"status": {"where": "Ready.", "changed": [{"text": "On at the desk.", "refs": [find, see]}, {"text": "Fixed.", "refs": [find]}]}})
+    assert [x["refs"] for x in page["changed"]] == [[see], []] and page["next"] == []
+
+
 def test_the_page_groups_by_project_with_its_status_first_seen_like_a_card(page, w):
     e = page
     e.svc.submit("autonomy", "s2", "s2@beta", "B", dict(GOOD, id="q2", section="Other"), subject="s2@tag")
