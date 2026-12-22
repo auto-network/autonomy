@@ -1,0 +1,71 @@
+"""The background loop is visible: it says that it started, and says where it
+is stuck while it is stuck (a line written afterwards never comes from a hang)."""
+import asyncio
+import logging
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from tools.dashboard.plugins.summary import runtime
+from tools.dashboard.plugins.summary.entrypoints import api
+
+
+@pytest.fixture
+def loop_env(monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    calls = []
+    env = SimpleNamespace(calls=calls, ask=lambda: calls.append("ask"), status=lambda: calls.append("status"),
+                          seen=lambda: calls.append("seen"))
+    monkeypatch.setattr(api, "MOCK", False)
+    monkeypatch.setattr(api, "SLOW_PASS_S", 0.15)
+    monkeypatch.setattr(runtime, "bind_loop", lambda loop: None)
+    monkeypatch.setattr(runtime, "status_mode", lambda: "manual")
+    monkeypatch.setattr(runtime, "ask_service", lambda: SimpleNamespace(tick=lambda org, owner: env.ask()))
+    monkeypatch.setattr(runtime, "status_service", lambda: SimpleNamespace(tick=lambda org: env.status()))
+    monkeypatch.setattr(runtime, "flush_seen", lambda: env.seen())
+
+    async def go(seconds):
+        task = asyncio.create_task(api.ask_librarian_loop())
+        await asyncio.sleep(seconds)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    env.run = lambda seconds: asyncio.run(go(seconds))
+    env.lines = lambda: [r.getMessage() for r in caplog.records if "asks loop" in r.getMessage()]
+    return env
+
+
+def test_it_says_that_it_started_and_a_quick_pass_says_nothing_more(loop_env):
+    loop_env.run(0.4)
+    assert loop_env.calls == ["ask", "status", "seen"]
+    assert loop_env.lines() == ["summary: the asks loop has started (status cards: manual)"]
+
+
+def test_a_stuck_step_is_named_while_it_is_stuck(loop_env):
+    release = threading.Event()
+    said = []
+
+    def stuck():
+        release.wait(5)
+    loop_env.status = stuck
+
+    async def go():
+        task = asyncio.create_task(api.ask_librarian_loop())
+        await asyncio.sleep(0.5)
+        said.extend(loop_env.lines())                   # before it is let go
+        release.set()
+        await asyncio.sleep(0.05)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(go())
+    assert len(said) == 2 and said[1].endswith("at: status cards of autonomy"), said
+
+
+def test_a_failing_step_never_stops_the_others(loop_env, caplog):
+    def broken():
+        raise OSError("database is locked")
+    loop_env.ask = loop_env.status = broken
+    loop_env.run(0.1)
+    assert loop_env.calls == ["seen"]
+    text = caplog.text
+    assert "ask tick failed" in text and "project status tick failed" in text

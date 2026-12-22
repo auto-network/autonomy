@@ -725,35 +725,54 @@ def _kick() -> None:
         _KICK.set()
 
 
+SLOW_PASS_S = 60
+
+
 async def ask_librarian_loop() -> None:
-    """Advances asks owned by this machine: reviews, deadlines, delivery retries."""
+    """Advances asks owned by this machine (reviews, deadlines, delivery
+    retries), then the project status cards, then what the operator has seen.
+
+    It says when it starts, and says while it is stuck: a pass still running
+    after a minute logs the step it is on, once, without waiting for it to
+    end."""
     global _KICK
+    import logging
+
     from tools.dashboard.plugins.summary import runtime
-    runtime.bind_loop(asyncio.get_running_loop())
+    log = logging.getLogger(__name__)
+    loop = asyncio.get_running_loop()
+    runtime.bind_loop(loop)
     _KICK = asyncio.Event()
     svc = runtime.ask_service()
     mine = "@" + librarian.machine_tag() + ":"
     status_at = float("-inf")
-    while True:
-        for org in runtime.PAGE_ORGS:
-            try:
-                await asyncio.to_thread(svc.tick, org, owner=mine)
-            except Exception:  # noqa: BLE001
-                import logging
-                logging.getLogger(__name__).exception("summary: ask tick failed")
-            if not MOCK and time.monotonic() - status_at >= STATUS_TICK_S:
-                try:
-                    await asyncio.to_thread(runtime.status_service().tick, org)
-                except Exception:  # noqa: BLE001 — unreadable means no run; said in the log, tried again
-                    import logging
-                    logging.getLogger(__name__).exception("summary: project status tick failed")
-        if time.monotonic() - status_at >= STATUS_TICK_S:
-            status_at = time.monotonic()
+    step = ""
+
+    async def run(name: str, failed: str, fn, *args, **kwargs) -> None:
+        nonlocal step
+        step = name
         try:
-            await asyncio.to_thread(runtime.flush_seen)
-        except Exception:  # noqa: BLE001 — the marks stay held for the next pass
-            import logging
-            logging.getLogger(__name__).exception("summary: could not store what the operator has seen")
+            await asyncio.to_thread(fn, *args, **kwargs)
+        except Exception:  # noqa: BLE001 — one step's failure never stops the others or the next pass
+            log.exception("summary: %s", failed)
+
+    log.info("summary: the asks loop has started (status cards: %s)", await asyncio.to_thread(runtime.status_mode))
+    while True:
+        slow = loop.call_later(SLOW_PASS_S, lambda: log.warning(
+            "summary: the asks loop has been in one pass for over %d seconds, at: %s", SLOW_PASS_S, step))
+        try:
+            status_due = not MOCK and time.monotonic() - status_at >= STATUS_TICK_S
+            for org in runtime.PAGE_ORGS:
+                await run(f"questions of {org}", "ask tick failed", svc.tick, org, owner=mine)
+                if status_due:                      # unreadable means no run; tried again next time
+                    await run(f"status cards of {org}", "project status tick failed",
+                              lambda o=org: runtime.status_service().tick(o))
+            if status_due:
+                status_at = time.monotonic()
+            # On failure the marks stay held for the next pass.
+            await run("what the operator has seen", "could not store what the operator has seen", runtime.flush_seen)
+        finally:
+            slow.cancel()
         try:
             await asyncio.wait_for(_KICK.wait(), timeout=15)
         except asyncio.TimeoutError:
