@@ -2125,14 +2125,27 @@ function renderSummaryFragment() {
   // The front page is one standalone document (the summary plugin serves it at
   // /summary), hosted in a same-origin iframe for the reasons given for
   // mission screens below: opening it is a history push, leaving is a pop, and
-  // the app stays loaded. The insets are applied here because env() reads 0
-  // inside an iframe.
+  // the app stays loaded. Only the top inset is applied here: the page pads
+  // its own bottom bar, and on an iPhone env() inside the frame is not 0, so
+  // applying it here too left the bar 34pt too high.
   pageTitle.textContent = 'Front page';
   _replaceFragment(content,
     '<div id="summary-frame-host" style="position:fixed;inset:0;z-index:50;background:#0f1012">'
     + '<iframe id="summary-frame" title="Front page" src="/summary"'
     + ' style="position:absolute;left:0;width:100%;border:0;top:env(safe-area-inset-top);'
-    + 'height:calc(100% - env(safe-area-inset-top) - env(safe-area-inset-bottom))"></iframe></div>');
+    + 'height:calc(100% - env(safe-area-inset-top))"></iframe></div>');
+  // The strip behind the clock takes the page's color while it is open.
+  let theme = document.querySelector('meta[name="theme-color"]');
+  if (!theme) {
+    theme = document.createElement('meta');
+    theme.name = 'theme-color';
+    document.head.appendChild(theme);
+  }
+  const before = theme.content;
+  theme.content = '#0f1012';
+  window.addEventListener('app:navigating', () => {
+    if (before) theme.content = before; else theme.remove();
+  }, { once: true });
 }
 
 function renderMissionScreenFragment() {
