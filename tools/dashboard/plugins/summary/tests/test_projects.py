@@ -142,7 +142,7 @@ def test_three_failures_stop_it_until_the_operator_resets(w, how):
     r = w.rec()
     assert r["failures"] == 3 and len(r["runs"]) == 3
     page = projects.page_status(r)
-    assert page["note"].startswith("Status hasn't updated") and page["where"] == page["note"]
+    assert page["note"] == "The last three tries failed." and page["where"] == page["note"]
     w.broken = ""
     assert w.svc.reset("autonomy", "lending") and w.svc.start("autonomy", "lending")[0]
 
@@ -372,6 +372,18 @@ def test_the_page_groups_by_project_with_its_status_first_seen_like_a_card(page,
     assert runtime.mark_seen("status:p-nope", "2999-01-01T00:00:00Z") is False
     w.on = "off"
     assert len(e.topics()) == 3                                   # one switch brings the old page back
+
+
+def test_a_card_of_the_dashboards_own_has_no_session_and_breaks_nothing(page, w, monkeypatch):
+    w.svc.tick("autonomy")
+    real = asks.page_ask
+    monkeypatch.setattr(asks, "page_ask", lambda row, key: {**real(row, key), "ref": None})
+    t = page.topics()[0]
+    assert t["asks"][0]["ref"] is None and t["source"]["ref"].startswith("s1@")     # the project's own session
+    monkeypatch.setattr(api, "MOCK", True)
+    monkeypatch.setattr(runtime, "deliver", lambda ref, text, cid: True)
+    c = TestClient(Starlette(routes=api.routes))
+    assert c.post("/api/summary/message", json={"to": {"ref": "nobody@x"}, "text": "hi"}).status_code == 404
 
 
 def test_decided_without_you_comes_from_the_questions(page, w):

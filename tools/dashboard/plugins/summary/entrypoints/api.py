@@ -397,7 +397,8 @@ async def post_message(request: Request) -> JSONResponse:
     rt = _asks()
     page = await asyncio.to_thread(rt.build_state, None)
     on_page = {t["source"]["ref"] for o in page["orgs"] for t in o["topics"] if (t.get("source") or {}).get("ref")}
-    on_page |= {a["ref"]["ref"] for o in page["orgs"] for t in o["topics"] for a in t["asks"]}
+    on_page |= {a["ref"]["ref"] for o in page["orgs"] for t in o["topics"] for a in t["asks"]
+                if (a.get("ref") or {}).get("ref")}
     if ref not in on_page:
         return _err("that session is not on the summary page", 404)
     ok = await asyncio.to_thread(rt.deliver, ref, "Message from the operator (summary page): " + text, "")

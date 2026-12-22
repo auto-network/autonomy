@@ -289,7 +289,7 @@ def live_cards(now: float | None = None) -> dict[str, str]:
     best: dict[str, tuple[str, str]] = {}
     for org in PAGE_ORGS:
         for key, row in ask_service().store.rows(org):
-            if on_page(row, now) and asks.card_state(row) == "working":
+            if row.get("session_ref") and on_page(row, now) and asks.card_state(row) == "working":
                 mark = (row["answer"].get("reported_at") or "", key)
                 best[row["session_ref"]] = max(best.get(row["session_ref"], ("", "")), mark)
     return {ref: key for ref, (_at, key) in best.items()}
@@ -590,7 +590,8 @@ def build_state(selected: dict | None = None) -> dict:
         topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status")}
         for k, t in topics.items():
             if k.startswith("p-"):              # a message goes to the session the operator heard from last
-                refs = sorted((a["updated_at"], a["ref"]["ref"]) for a in t["asks"])
+                refs = sorted((a["updated_at"], a["ref"]["ref"]) for a in t["asks"]
+                              if (a.get("ref") or {}).get("ref"))        # the dashboard's own cards have no session
                 t["source"]["ref"] = refs[-1][1] if refs else _member_ref(projs[k[2:]])
         out = []
         for t in sorted(topics.values(), key=lambda x: (-sum(1 for a in x["asks"] if "answer" not in a), x["_t"])):
