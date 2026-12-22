@@ -9,12 +9,18 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
+from tools.dashboard import api_auth
 from tools.dashboard import layout_recordings as lr
 from tools.graph.db import GraphDB
 
 RECORDER_JS = (
     Path(__file__).resolve().parents[1] / "static/js/lib/layout-recorder.js"
 ).read_text(encoding="utf-8")
+
+
+def sign_in(monkeypatch, kind):
+    monkeypatch.setattr(
+        lr.api_auth, "principal_from_request", lambda request: api_auth.ApiPrincipal(kind))
 
 
 @pytest.fixture
@@ -28,6 +34,7 @@ def client(tmp_path, monkeypatch):
     GraphDB.create_org_db("personal", type_="personal", path=orgs / "personal.db").close()
     GraphDB.close_all_pooled()
     monkeypatch.setattr(lr.feature_flags, "is_enabled", lambda name: name == lr.FLAG)
+    sign_in(monkeypatch, api_auth.ApiPrincipalKind.OPERATOR_COOKIE)
     yield TestClient(Starlette(routes=lr.routes))
     GraphDB.close_all_pooled()
 
@@ -56,6 +63,18 @@ def test_nothing_is_stored_while_the_flag_is_off(client, monkeypatch):
     monkeypatch.setattr(lr.feature_flags, "is_enabled", lambda name: False)
     assert client.post("/api/diag/layout", json=recording()).status_code == 403
     assert client.get("/api/diag/layout").json() == {"enabled": False, "recordings": []}
+
+
+@pytest.mark.parametrize("kind", [
+    kind for kind in api_auth.ApiPrincipalKind
+    if kind is not api_auth.ApiPrincipalKind.OPERATOR_COOKIE
+])
+def test_only_the_operators_sign_in_may_post(client, monkeypatch, kind):
+    client.post("/api/diag/layout", json=recording("composer-low"))
+    sign_in(monkeypatch, kind)
+    assert client.post("/api/diag/layout", json=recording("baseline")).status_code == 403
+    saved = client.get("/api/diag/layout").json()["recordings"]
+    assert [r["reason"] for r in saved] == ["composer-low"]
 
 
 @pytest.mark.parametrize("change", [

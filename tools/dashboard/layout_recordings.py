@@ -4,6 +4,10 @@ The client is ``static/js/lib/layout-recorder.js``. This side enforces its
 promise: a recording is numbers and words from fixed lists, and anything else
 is refused rather than stored. Nothing is stored while the
 ``layout.recorder_enabled`` feature flag is off, which is the default.
+
+Only the operator's own sign-in may post: the log is capped, so any other
+caller could push the phone's recordings out of it. Any authenticated caller
+may read.
 """
 from __future__ import annotations
 
@@ -17,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from tools.dashboard import feature_flags
+from tools.dashboard import api_auth, feature_flags
 from tools.graph import settings_ops
 from tools.graph.schemas.layout_recording import (
     LAYOUT_RECORDING_REVISION,
@@ -42,7 +46,7 @@ EVENTS = frozenset({
     "focusin", "focusout", "vvresize", "vvscroll", "settle", "heartbeat", "parse",
 })
 PAGES = frozenset({
-    "front", "other", "session", "sessions", "worktrees", "design", "present",
+    "front", "other", "summary", "session", "sessions", "worktrees", "design", "present",
     "presentations", "notes", "mission", "beads", "search", "terminal",
 })
 REASONS = frozenset({
@@ -97,6 +101,9 @@ def _newest_first() -> list:
 
 
 async def post_layout_recording(request: Request) -> JSONResponse:
+    principal = api_auth.principal_from_request(request)
+    if principal.kind is not api_auth.ApiPrincipalKind.OPERATOR_COOKIE:
+        return JSONResponse({"error": "operator_sign_in_required"}, status_code=403)
     if not feature_flags.is_enabled(FLAG):
         return JSONResponse({"error": "recorder_off"}, status_code=403)
     raw = await request.body()

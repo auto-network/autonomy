@@ -41,10 +41,24 @@ function phone({ standalone = true, status = 200 } = {}) {
     };
     return el;
   };
+  // The front page's frame: 57 below the top, its reply bar on its bottom edge.
+  const frame = {
+    getBoundingClientRect: () => rect(57, state.composerBottom),
+    contentDocument: {
+      get activeElement() { return state.typing ? { isContentEditable: true, tagName: 'DIV' } : null; },
+      querySelector: (selector) => (selector === '.say'
+        ? { getBoundingClientRect: () => rect(state.composerBottom - 57 - 90, state.composerBottom - 57) } : null),
+    },
+  };
+  const onFront = () => state.path === '/summary';
   const document = {
+    getElementById: (id) => (id === 'summary-frame' && onFront() ? frame : null),
     addEventListener: listen('doc:'), createElement: element, body: element(),
     get visibilityState() { return state.visibility; },
-    get activeElement() { return state.typing ? { isContentEditable: true, tagName: 'DIV' } : null; },
+    get activeElement() {
+      if (onFront()) return frame;
+      return state.typing ? { isContentEditable: true, tagName: 'DIV' } : null;
+    },
     documentElement: {
       clientHeight: 812, scrollHeight: 812, style: { getPropertyValue: () => state.composerBottom + 'px' },
     },
@@ -163,6 +177,23 @@ describe('layout recorder', () => {
       p.pass(5000);
       assert.deepEqual(p.faults(), [reason]);
     }
+  });
+
+  it('measures the front page reply bar inside its frame', () => {
+    const p = phone();
+    p.state.path = '/summary';
+    p.pass(10000);
+    const row = p.window.layoutRecorder.rows.at(-1);
+    assert.deepEqual([row.pg, row.ct, row.cb, row.kb], ['summary', 722, 812, 0]);
+    Object.assign(p.state, { typing: true, vh: 471, composerBottom: 471 });
+    p.fire('vv:resize');
+    p.pass(5000);
+    assert.equal(p.window.layoutRecorder.rows.at(-1).kb, 1);
+    assert.deepEqual(p.faults(), [], 'a fitted keyboard is not a fault');
+    p.state.composerBottom = 430;
+    p.fire('vv:resize');
+    p.pass(5000);
+    assert.deepEqual(p.faults(), ['gap-above-keyboard']);
   });
 
   it('saves on the way to a force quit without waiting to confirm', () => {

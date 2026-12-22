@@ -16,14 +16,15 @@
  *   vh vt vs visual viewport height, offsetTop, scale | sy scrollY
  *   ch dh document clientHeight, scrollHeight | lvh dvh svh the CSS units
  *   sat sab safe areas | ah --app-height
- *   ht hb header top/bottom | ct cb composer top/bottom
+ *   ht hb header top/bottom
+ *   ct cb top/bottom of the session page's composer or the front page's reply bar
  */
 (function () {
   'use strict';
 
   var COLUMNS = ['t', 'ev', 'vis', 'kb', 'pg', 'iw', 'ih', 'oh', 'vh', 'vt', 'vs', 'sy',
     'ch', 'dh', 'lvh', 'dvh', 'svh', 'sat', 'sab', 'ah', 'ht', 'hb', 'ct', 'cb'];
-  var PAGES = ['session', 'sessions', 'worktrees', 'design', 'present', 'presentations',
+  var PAGES = ['summary', 'session', 'sessions', 'worktrees', 'design', 'present', 'presentations',
     'notes', 'mission', 'beads', 'search', 'terminal'];
   var MAX_ROWS = 240;
   var KEEP_MS = 5 * 60 * 1000;
@@ -93,8 +94,26 @@
       return first === '' ? 'front' : (PAGES.indexOf(first) >= 0 ? first : 'other');
     }
 
+    // The front page is a same-origin frame, read from here and left alone.
+    function frontFrame() {
+      var frame = doc.getElementById('summary-frame');
+      try { return frame && frame.contentDocument ? frame : null; } catch (e) { return null; }
+    }
+
+    // Its reply bar sits on the frame's bottom edge, in the frame's coordinates.
+    function replyBar() {
+      var frame = frontFrame();
+      var bar = frame && frame.contentDocument.querySelector('.say');
+      if (!bar) return null;
+      var r = bar.getBoundingClientRect();
+      var top = frame.getBoundingClientRect().top;
+      return r.height > 0 ? { top: top + r.top, bottom: top + r.bottom } : null;
+    }
+
     function typing() {
       var el = doc.activeElement;
+      var frame = frontFrame();
+      if (frame && el === frame) el = frame.contentDocument.activeElement;
       return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA)$/.test(el.tagName)) ? 1 : 0;
     }
 
@@ -107,7 +126,7 @@
       var root = doc.documentElement;
       var pg = page();
       var header = shown('.sv-header') || shown('header[data-app-chrome]');
-      var composer = pg === 'session' ? shown('.sv-input') : null;
+      var composer = pg === 'session' ? shown('.sv-input') : (pg === 'summary' ? replyBar() : null);
       return {
         t: now(), ev: ev, vis: doc.visibilityState === 'visible' ? 1 : 0, kb: typing(), pg: pg,
         iw: win.innerWidth, ih: win.innerHeight, oh: win.outerHeight,
