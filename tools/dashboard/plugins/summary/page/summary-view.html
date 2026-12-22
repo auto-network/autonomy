@@ -157,10 +157,10 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
  function changed(a){return a.kind==='info'?a.s.at:a.answer?(a.answer.work&&a.answer.work.at)||a.answer.at:a.asked_at}
  function unread(a){var c=changed(a),s=a.kind==='info'?a.s.seen_at:a.seen_at;return s!==undefined&&!!c&&(!s||c>s)&&phase(a)!=='sent'&&phase(a)!=='set'}
  var WORDS={info:'Status',ask:'Needs your answer',yours:'Waiting on you',sent:'Sent, not picked up yet',working:'Under way',done:'Done',trouble:'Needs attention',set:'Settled'};
- /* The dot says whose turn it is. The ring is there only while something runs: it fills with real progress when the
+ /* The dot says whose turn it is. The ring is there only while something is reported as running: it fills with real progress when the
     work reports how far it is, and travels when it doesn't. Its color says what is running. */
  var LIVE={tests:['oklch(.82 .13 85)','Running tests'],publish:['oklch(.78 .11 195)','Going live'],research:['oklch(.76 .12 305)','Researching'],build:['oklch(.80 .115 245)','Building'],work:['oklch(.80 .115 245)','Working']};
- function live(a){var w=a.answer&&a.answer.work,v=a.kind==='info'?a.s.live:w&&w.live;if(!v&&phase(a)!=='working')return null;v=v||{};var k=LIVE[v.kind]||LIVE.work,st=w&&w.steps||[],n=v.total||0,d=v.done||0;return {color:k[0],words:v.label||k[1],done:d,total:n,part:n?Math.min(1,d/n):null}}
+ function live(a){var w=a.answer&&a.answer.work,v=a.kind==='info'?a.s.live:w&&w.live;if(!v)return null;var k=LIVE[v.kind]||LIVE.work,st=w&&w.steps||[],n=v.total||0,d=v.done||0;return {color:k[0],words:v.label||k[1],done:d,total:n,part:n?Math.min(1,d/n):null}}
  function ring(v,R,W,cls){var L=2*Math.PI*R,c=9;return '<circle cx="9" cy="9" r="'+R+'" fill="none" stroke="'+v.color+'" stroke-opacity=".24" stroke-width="'+W+'"/><circle class="'+(v.part==null?'spin':'fill')+(cls||'')+'" cx="9" cy="9" r="'+R+'" fill="none" stroke="'+v.color+'" stroke-width="'+W+'" stroke-linecap="round" stroke-dasharray="'+(L*(v.part==null?.28:Math.max(.03,v.part))).toFixed(2)+' '+L.toFixed(2)+'" transform="rotate(-90 9 9)"/>'}
  function glyph(a){var p=phase(a),v=live(a),c={ask:'var(--needs)',yours:'var(--needs)',working:'var(--work)',done:'var(--good)',trouble:'var(--bad)',info:'#d5d8dc'}[p]||'var(--dim)',g='';
    if(v)g+=ring(v,7.6,1.9);
