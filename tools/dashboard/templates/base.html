@@ -411,6 +411,8 @@
     #front-page-status i { flex: none; width: 8px; height: 8px; border-radius: 8px; background: #4c5057; }
     #front-page-status[data-tone="needs"] { color: #f1f2f3; }
     #front-page-status[data-tone="needs"] i { background: #9ecbff; }
+    #front-page-status[data-tone="fresh"] { color: #f1f2f3; }
+    #front-page-status[data-tone="fresh"] i { background: #6fcf97; }
     #front-page-status[data-tone="busy"] i { background: #9ecbff; animation: front-page-beat 1.4s ease-in-out infinite; }
     #front-page-status[data-tone="clear"] i { background: #6fbf8b; }
     #front-page-status[data-tone="off"] i { background: #d98a7a; }
@@ -2450,7 +2452,7 @@
           </svg>
         </button>
       </div>
-      <button type="button" id="front-page-status" role="status"><i aria-hidden="true"></i><span></span></button>
+      <button type="button" id="front-page-status"><i aria-hidden="true"></i><span></span></button>
       <div id="app-topbar-slot" class="order-4 hidden items-center gap-2"></div>
       <span class="order-4 text-sm text-gray-400 hidden md:inline" id="page-title"></span>
       {# Persistent slot for the agentic-actions dropdown — never cleared by the SPA

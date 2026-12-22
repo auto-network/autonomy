@@ -2122,31 +2122,26 @@ function navigateTo(path) {
 }
 
 // The front page's status, in the app header between the menu and the profile
-// button: the one thing most worth knowing, most urgent first. Tapping it goes
-// there.
+// button: what's most worth knowing, most urgent first. With more than one
+// thing to say it turns through them; a lost connection is said alone. Tapping
+// goes to what is showing.
 function _frontPageStatus(frame) {
   const w = frame && frame.contentWindow;
-  const view = w && w.SUMMARY_VIEW;
   if (navigator.onLine === false || (w && w.SUMMARY_OK_AT && Date.now() - w.SUMMARY_OK_AT > 75000)) {
-    return { text: 'Not connected', tone: 'off' };
+    return [{ text: 'Not connected', tone: 'off' }];
   }
   const root = document.querySelector('[data-testid="central-attention-root"]');
+  const many = (n, one, more) => n + ' ' + (n > 1 ? more : one);
+  const out = [];
   let approvals = 0;
   try { approvals = Number(window.Alpine.$data(root).badgeCount || 0); } catch (_e) { /* not mounted yet */ }
-  if (approvals) {
-    return { text: approvals + (approvals > 1 ? ' approvals waiting' : ' approval waiting'), tone: 'needs', go: 'approvals' };
-  }
-  if (!view) return { text: '', tone: 'clear' };
-  let asks = 0;
-  let working = 0;
-  view.state().orgs.forEach((o) => o.topics.forEach((t) => t.asks.forEach((a) => {
-    if (a.dismissed) return;
-    if (!a.answer) asks += 1;
-    else if (a.answer.work && !a.answer.work.quiet && a.answer.work.state === 'working') working += 1;
-  })));
-  if (asks) return { text: asks + (asks > 1 ? ' questions for you' : ' question for you'), tone: 'needs', go: 'next' };
-  if (working) return { text: working + ' under way', tone: 'busy' };
-  return { text: 'All clear', tone: 'clear' };
+  if (approvals) out.push({ text: many(approvals, 'approval waiting', 'approvals waiting'), tone: 'needs', go: 'approvals' });
+  if (!w || !w.SUMMARY_COUNTS) return out.length ? out : [{ text: '', tone: 'clear' }];
+  const c = w.SUMMARY_COUNTS();
+  if (c.asks) out.push({ text: many(c.asks, 'question for you', 'questions for you'), tone: 'needs', go: 'ask' });
+  if (c.fresh) out.push({ text: many(c.fresh, 'new update', 'new updates'), tone: c.trouble ? 'off' : 'fresh', go: 'new' });
+  if (c.working) out.push({ text: c.working + ' under way', tone: 'busy' });
+  return out.length ? out : [{ text: 'All clear', tone: 'clear' }];
 }
 
 function renderSummaryFragment() {
@@ -2179,17 +2174,36 @@ function renderSummaryFragment() {
     if (doc && doc.documentElement) doc.documentElement.classList.toggle('kb', keyboard);
   };
   const follow = () => { place(); requestAnimationFrame(place); };
+  const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let turn = 0;
+  let turnedAt = Date.now();
   const paint = () => {
-    const s = _frontPageStatus(frame);
-    status.dataset.tone = s.tone;
-    status.dataset.go = s.go || '';
-    if (status.lastElementChild.textContent !== s.text) status.lastElementChild.textContent = s.text;
+    const items = _frontPageStatus(frame);
+    if (items.length < 2) turn = 0;
+    else if (Date.now() - turnedAt > 4200) { turn += 1; turnedAt = Date.now(); }
+    const s = items[turn % items.length];
+    const label = status.lastElementChild;
+    status.setAttribute('aria-label', items.map((i) => i.text).join(', '));
+    if (label.textContent === s.text && status.dataset.tone === s.tone) return;
+    const show = () => {
+      status.dataset.tone = s.tone;
+      status.dataset.go = s.go || '';
+      label.textContent = s.text;
+    };
+    if (!label.textContent || calm.matches || !status.animate) { show(); return; }
+    status.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(-9px)', opacity: 0 }],
+      { duration: 150, easing: 'ease-in' }).onfinish = () => {
+      show();
+      status.animate([{ transform: 'translateY(9px)', opacity: 0 }, { transform: 'none', opacity: 1 }],
+        { duration: 240, easing: 'cubic-bezier(.22,.9,.28,1)' });
+    };
   };
   status.onclick = () => {
+    turnedAt = Date.now();
     if (status.dataset.go === 'approvals') {
       document.querySelector('[data-testid="central-attention-button"]').click();
-    } else if (status.dataset.go === 'next' && frame.contentWindow.SUMMARY_NEXT) {
-      frame.contentWindow.SUMMARY_NEXT();
+    } else if (status.dataset.go && frame.contentWindow.SUMMARY_NEXT) {
+      frame.contentWindow.SUMMARY_NEXT(status.dataset.go);
     }
   };
   document.body.classList.add('front-page');
