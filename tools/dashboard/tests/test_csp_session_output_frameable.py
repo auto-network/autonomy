@@ -85,5 +85,5 @@ def test_the_front_page_keeps_the_app_header():
     assert 'id="front-page-status"' in base
     hidden = base[base.index("body.front-page #global-search-control"):].split("{")[0]
     assert "#nav-toggle" not in hidden and "#identity-indicator" not in hidden
-    assert "host.style.top = r.bottom" in app
+    assert "header.getBoundingClientRect()" in app and "host.style.top" in app
     assert "SUMMARY_NEXT" in (root / "plugins/summary/page/summary-view.html").read_text()
