@@ -228,6 +228,25 @@ def reviewer():
         return None
 
 
+def _reserve_review(budget):
+    """One question review: within the organization's daily budget, and within
+    how often reviews may start at all (agents/use_gate.py)."""
+    def reserve(org: str, **keep) -> tuple[bool, str]:
+        from agents import use_gate
+        ok, why = budget.reserve(org, **keep)
+        if not ok:
+            return ok, why
+        admission = use_gate.admit(use_gate.QUESTION_REVIEW_USE, org=org, kind="call")
+        return admission.allowed, "" if admission.allowed else f"question reviews are stopped; {admission.reason}"
+    return reserve
+
+
+def _act_on_answer(action: dict, option: str | None) -> None:
+    """Carry out the operator's answer to a card the dashboard filed."""
+    from tools.dashboard import use_control
+    use_control.on_card_answer(action, option)
+
+
 _ASKS: asks.AskService | None = None
 
 
@@ -238,7 +257,8 @@ def ask_service() -> asks.AskService:
         from tools.dashboard.plugins.summary import activity
         _ASKS = asks.AskService(store, notify=notify, deliver=deliver, reviewer=reviewer,
                                 on_review=(lambda **kw: None) if MOCK else activity.record_review,
-                                reserve=activity.ReviewBudget(asks.REVIEWS_PER_DAY).reserve)
+                                reserve=_reserve_review(activity.ReviewBudget(asks.REVIEWS_PER_DAY)),
+                                act=_act_on_answer)
     return _ASKS
 
 
@@ -637,10 +657,14 @@ def build_state(selected: dict | None = None) -> dict:
                 label, title = _names(row, ov)
                 ov.pop("_title", None)
                 t = topics[sid] = {"id": asks.slug(sid, 48), "label": label, "title": title,
-                                   "source": {"kind": "session", "ref": sid},
+                                   # A card the dashboard filed has no session to open or write to.
+                                   "source": None if asks.is_dashboards(row) else {"kind": "session", "ref": sid},
                                    "now": "", "asks": [], "_t": row.get("created_at", "")}
                 t.update(ov)
             card = asks.page_ask(row, key)
+            if asks.is_dashboards(row):         # named here, for the operator's eyes; never in the stored row
+                from tools.dashboard import use_control
+                card.update(use_control.name_for_operator((row.get("submitted") or {}).get("action") or {}))
             if seen is not None:                # null: never seen; left out: unknown, so nothing glows
                 card["seen_at"] = seen.get(key)
             t["asks"].append(card)
@@ -658,7 +682,7 @@ def build_state(selected: dict | None = None) -> dict:
             if not t["now"]:
                 n = sum(1 for a in t["asks"] if "answer" not in a)
                 told = any(((a.get("answer") or {}).get("work") or {}).get("update") for a in t["asks"])
-                t["now"] = (f"{n} question{'s' if n != 1 else ''} {'in this project' if t['id'].startswith('p-') else 'from this session'}." if n
+                t["now"] = ("" if t["source"] is None else f"{n} question{'s' if n != 1 else ''} {'in this project' if t['id'].startswith('p-') else 'from this session'}." if n
                             else "" if told or t.get("status") else "Working on your answers.")
             out.append(t)
         stamps = [r.get("updated_at", "") for _, r in rows]

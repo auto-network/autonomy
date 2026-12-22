@@ -565,7 +565,7 @@ def test_session_launcher_writes_only_the_canonical_org_in_meta(tmp_path, monkey
         session_type="dispatch",
         name="test-session",
         prompt=None,
-        metadata={"org": "anchore", "graph_tags": ["x"]},
+        metadata={"org": "anchore", "graph_tags": ["x"], "use": "bead.build"},
         detach=True,
     )
 
@@ -620,7 +620,7 @@ def test_session_launcher_refuses_legacy_only_org_metadata(tmp_path, monkeypatch
         session_type="dispatch",
         name="legacy-only-session",
         prompt=None,
-        metadata={"graph_project": "anchore", "graph_org": "anchore"},
+        metadata={"graph_project": "anchore", "graph_org": "anchore", "use": "bead.build"},
         detach=True,
     )
 

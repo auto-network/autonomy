@@ -218,6 +218,8 @@ from tools.dashboard.tmux_send import (
     tmux_send_sync,
 )
 from tools.graph import ops as graph_ops
+from agents import use_gate
+from tools.dashboard import use_control
 from tools.graph.settings_ops import VaultSealerMissing
 from tools.vault.key_sealer import VaultSealerNotReady
 
@@ -10955,6 +10957,9 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
         if proj.default_tags:
             meta["graph_tags"] = list(proj.default_tags)
         extra_env: dict[str, str] = dict(proj.env) if proj.env else {}
+        by_session = str((dashboard_db.get_session(tmux_name) or {}).get("launched_by") or "")
+        meta["use"] = (use_gate.CHILD_SESSION_USE if by_session.startswith("session:")
+                       else use_gate.SESSION_USE)
         if carried is None:
             _apply_env_from_host(
                 proj.env_from_host, extra_env,
@@ -12251,6 +12256,16 @@ async def _session_caller_create(request, body: dict, principal) -> JSONResponse
         if len(primer_text.encode()) > MAX_CARRIED_PRIMER_BYTES:
             return refuse("primer-too-large", "the primer is larger than "
                           f"{MAX_CARRIED_PRIMER_BYTES} bytes", 413)
+
+    # Before every branch below: a session that starts sessions is unattended
+    # work wherever the child runs.
+    admission = await asyncio.to_thread(
+        use_gate.admit, use_gate.CHILD_SESSION_USE, org=principal.org, kind="child_session",
+        trigger=f"session:{parent['tmux_name']}")
+    if not admission.allowed:
+        return refuse("use-stopped",
+                      f"starting sessions from sessions is stopped. {admission.reason} "
+                      "The operator can let it run again.", 429)
 
     harness = body.get("harness") or proj.harness or "claude"
     launch = {"type": "container", "project": project}
@@ -23289,7 +23304,27 @@ def _agentic_queue_depth() -> int:
                if r.get("status") == "QUEUED")
 
 
+def _agentic_waiting(org: str, use: str) -> int:
+    """How many runs of *use* in *org* wait in this process's queue."""
+    return sum(1 for ctx in _pending_agentic_launches.values()
+               if ctx["use_key"] == (org, use))
+
+
+_agentic_drain_lock: tuple | None = None
+
+
 async def _drain_agentic_queue_once() -> int:
+    """One pass over the queue, never two at once: a second pass would look
+    while the first is between claiming a run and launching it."""
+    global _agentic_drain_lock
+    loop = asyncio.get_running_loop()
+    if _agentic_drain_lock is None or _agentic_drain_lock[0] is not loop:
+        _agentic_drain_lock = (loop, asyncio.Lock())
+    async with _agentic_drain_lock[1]:
+        return await _drain_agentic_queue_pass()
+
+
+async def _drain_agentic_queue_pass() -> int:
     """Launch queued dispatches into free slots; returns launches started.
 
     Cap semantics (operator ruling, 2026-08-29): the agentic limit
@@ -23298,8 +23333,13 @@ async def _drain_agentic_queue_once() -> int:
     overshoot) — and excess dispatches WAIT as QUEUED rows, visible in
     the dispatch page's approved-waiting section, draining oldest-first
     as slots free. Nothing is ever rejected for being over the cap.
+
+    A run whose use has stopped (agents/use_gate.py) waits the same way and
+    is passed over, so other uses keep starting.
     """
-    from agents.dispatch_db import claim_queued_run, get_active_agentic_runs
+    from agents.dispatch_db import (
+        claim_queued_run, get_active_agentic_runs, update_run_status,
+    )
     limits = await asyncio.to_thread(_resolved_dispatch_limits)
     cap = limits["agentic_max_concurrent"]
     rows = await asyncio.to_thread(get_active_agentic_runs)
@@ -23310,6 +23350,7 @@ async def _drain_agentic_queue_once() -> int:
         key=lambda r: str(r.get("started_at") or ""),
     )
     started = 0
+    stopped: set[tuple[str, str]] = set()
     for row in queued:
         if occupied >= cap:
             break
@@ -23318,7 +23359,20 @@ async def _drain_agentic_queue_once() -> int:
         if ctx is None:
             # Context lost (restart) — the startup sweep owns these rows.
             continue
+        meta = ctx["launch_kwargs"].get("metadata") or {}
+        org, use = ctx["use_key"]
+        if (org, use) in stopped or await asyncio.to_thread(use_gate.is_stopped, use, org=org):
+            stopped.add((org, use))
+            continue
         if not await asyncio.to_thread(claim_queued_run, run_id):
+            continue
+        # Counted only once claimed, so a run nobody may launch is no start.
+        admission = await asyncio.to_thread(
+            use_gate.admit, use, org=org, run_id=run_id, label=ctx.get("label", ""),
+            trigger=f"session:{meta.get('dispatched_by_session') or 'dashboard'}")
+        if not admission.allowed:
+            stopped.add((org, use))
+            await asyncio.to_thread(update_run_status, run_id, "QUEUED")
             continue
         occupied += 1
         started += 1
@@ -23345,6 +23399,12 @@ async def _agentic_queue_drainer() -> None:
             await _drain_agentic_queue_once()
         except Exception:
             logger.exception("agentic queue drain failed")
+        # The dispatcher stops a use in its own process, which can neither
+        # sign a Setting nor file a card, so this process does both.
+        try:
+            await asyncio.to_thread(use_control.publish_pending)
+        except Exception:
+            logger.exception("publishing a stopped use failed")
 
 
 def _prepare_agent_action_workspace(
@@ -23408,6 +23468,8 @@ async def _agentic_launch_task(
     launch_kwargs: dict,
     explicit_workspace: bool,
     model: str | None,
+    label: str = "",
+    use_key: tuple[str, str] | None = None,
 ) -> None:
     """Background half of an agentic dispatch: prep, launch, register.
 
@@ -24012,6 +24074,16 @@ async def _queue_agent_action(
             status_code=500,
         )
 
+    # ── The use's own share of the queue (auto-mxvol) ──────────────
+    # A loop of slow runs never starts too often; its queue grows instead,
+    # and a full queue would refuse every other action too.
+    use = str(payload.get("use") or member_key)
+    waiting = _agentic_waiting(target_org, use)
+    if waiting >= _AGENTIC_QUEUE_CEILING // 2:
+        return JSONResponse(
+            {"error": f"{waiting} runs of {use} are already waiting to start",
+             "use": use, "queued": waiting}, status_code=429)
+
     # ── Queue ceiling only (operator ruling, 2026-08-29): the agentic
     # cap NEVER rejects a dispatch — excess dispatches enqueue as QUEUED
     # rows (visible in the approved-waiting section) and the drainer
@@ -24092,6 +24164,7 @@ async def _queue_agent_action(
             "agentic_source_id": src["id"],
             "set_id": set_id,
             "member_key": member_key,
+            "use": use,
             "dispatched_by_session": dispatched_by_session or "",
         },
         "detach": True,
@@ -24147,7 +24220,10 @@ async def _queue_agent_action(
         "launch_kwargs": launch_kwargs,
         "explicit_workspace": explicit_workspace,
         "model": model,
+        "label": title,
+        "use_key": (target_org, use),
     }
+    await asyncio.to_thread(use_gate.too_many_waiting, use, waiting + 1, org=target_org, label=title)
     _agentic_queue_event.set()
     if os.environ.get("AGENT_ACTIONS_SYNC_LAUNCH"):
         # Deterministic mode for tests: drain inline until this row has
@@ -25622,6 +25698,7 @@ routes = [
     Route("/api/librarians/jobs", api_librarian_enqueue, methods=["POST"]),
     Route("/api/dispatch/pause", api_dispatch_pause_get),
     Route("/api/dispatch/pause", api_dispatch_pause_post, methods=["POST"]),
+    *use_control.routes,
     Route("/api/dispatch/limits", api_dispatch_limits_get),
     Route("/api/dispatch/limits", api_dispatch_limits_post, methods=["POST"]),
     Route("/api/dispatch/resume", api_dispatch_resume, methods=["POST"]),

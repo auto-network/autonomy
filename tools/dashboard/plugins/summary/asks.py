@@ -202,12 +202,21 @@ def fixed_checks(a: dict) -> list[str]:
     return out
 
 
+#: The asker of a card the dashboard files itself. No session can have this
+#: name: a tmux session is named by the launcher, never by its caller.
+DASHBOARD = "dashboard"
+
+
+def is_dashboards(row: dict) -> bool:
+    return row.get("session") == DASHBOARD
+
+
 def page_ask(row: dict, key: str) -> dict:
     """The ask as the summary page renders it."""
     detail = [b for b in row.get("detail") or [] if not b.get("_unsupported")]
     out = {"id": key, "ask": row["ask"], "why": row.get("why", ""), "default": row.get("default", ""),
            "options": row.get("options") or [], "detail": detail,
-           "ref": {"kind": "session", "ref": row["session_ref"]}}
+           "ref": None if is_dashboards(row) else {"kind": "session", "ref": row["session_ref"]}}
     if row.get("link") and link_ok(row["link"]):
         out["link"] = dict(row["link"])
     if row.get("open_question"):
@@ -302,7 +311,9 @@ def shown_work(row: dict, now: float | None = None) -> dict:
     w["steps"] = [dict(x) for x in w.get("steps") or []]
     own = w.get("note") or ""
     extra = ""
-    if ans.get("delivery") == "waiting":
+    if ans.get("delivery") == "waiting" and is_dashboards(row):
+        extra = "This has not taken effect yet. It is tried again every minute."
+    elif ans.get("delivery") == "waiting":
         extra = ("Not delivered yet: this session isn't running. Your answer is saved and goes through "
                  "when the session resumes or a successor takes it over.")
     elif w.get("state") == "queued" and not w.get("quiet"):
@@ -318,7 +329,8 @@ def shown_work(row: dict, now: float | None = None) -> dict:
         extra = ""
     if extra and w.get("state") != "done":
         # The card's face shows only "who is working"; when nobody is, it says so.
-        w["by"] = ("Not delivered: the session isn't running" if ans.get("delivery") == "waiting"
+        w["by"] = ("Not in effect yet" if is_dashboards(row) else
+                   "Not delivered: the session isn't running" if ans.get("delivery") == "waiting"
                    else "No word from the session yet" if w.get("state") == "queued"
                    else "The session has gone quiet")
     return w
@@ -430,9 +442,13 @@ class AskService:
     def __init__(self, store, *, notify: Callable[[str, str], bool], deliver: Callable[[str, str, str], bool],
                  reviewer: Callable[[], Any] | None = None, clock: Callable[[], float] = time.time,
                  on_review: Callable[..., Any] | None = None,
-                 reserve: Callable[..., tuple[bool, str]] | None = None) -> None:
+                 reserve: Callable[..., tuple[bool, str]] | None = None,
+                 act: Callable[[dict, str | None], None] | None = None) -> None:
         self.store, self.notify, self.deliver, self.reviewer, self.clock = store, notify, deliver, reviewer, clock
         self.on_review = on_review or (lambda **kw: None)
+        #: Carries out the answer to a card the dashboard filed: (action,
+        #: option), or (action, None) when the operator takes it back.
+        self.act = act or (lambda action, option: None)
         #: Held while an answered row is read, changed and written: a session's
         #: report, the librarian's reply and a delivery receipt can land
         #: together, and none may overwrite another. Never held across a model
@@ -482,6 +498,24 @@ class AskService:
         self._set(row, "review", "fixed checks passed")
         self.store.write(org, key, row)
         return {"status": "review", "ask": a["ask_id"]}
+
+    def file_own(self, org: str, machine_tag: str, machine: str, raw: dict, action: dict) -> str:
+        """File a card from the dashboard itself. Its text is a fixed template,
+        so it is shown at once, without the librarian; its answer runs
+        *action* instead of being delivered to a session. Filing the same id
+        again changes nothing. Returns the key."""
+        a = normalize(raw)
+        key = f"{DASHBOARD}@{machine_tag}:{a['ask_id']}"
+        if self.store.get(org, key):
+            return key
+        t = now_iso()
+        row = {"session": DASHBOARD, "session_ref": f"{DASHBOARD}@{machine}", "session_label": "",
+               "ask_id": a["ask_id"], "returns": 0, "history": [], "created_at": t, "answer": {},
+               "review": {}, "submitted": {"action": action}}
+        row.update({k: a[k] for k in ("ask", "why", "default", "options", "peek", "detail", "look_first", "section")})
+        self._set(row, "shown", "filed by the dashboard")
+        self.store.write(org, key, row)
+        return key
 
     def withdraw(self, org: str, key: str) -> dict:
         row = self.store.get(org, key)
@@ -670,7 +704,34 @@ class AskService:
         ok = self._try_deliver(org, key, row)
         return {"status": "answered", "delivery": "delivered" if ok else "waiting"}
 
+    def _carry_out(self, org, key, row) -> bool:
+        """Run a dashboard card's answer. A failure is held and tried again,
+        as an answer to a session that is not running is."""
+        ans = row["answer"]
+        try:
+            self.act((row.get("submitted") or {}).get("action") or {}, ans["option"])
+            ok = True
+        except Exception:  # noqa: BLE001
+            logger.exception("summary: the answer to %s could not be carried out", key)
+            ok = False
+        with self._rows:
+            row = self.store.get(org, key) or row
+            now_ans = row.get("answer") or {}
+            if row["state"] != "answered" or now_ans.get("at") != ans.get("at"):
+                return ok                       # taken back meanwhile
+            now_ans["attempts"], now_ans["last_attempt_at"] = int(now_ans.get("attempts") or 0) + 1, now_iso()
+            if ok:
+                now_ans["delivery"], now_ans["delivered_at"] = "delivered", now_iso()
+                now_ans["work"]["state"] = "done"
+            else:
+                now_ans["delivery"] = "waiting"
+            row["updated_at"] = now_iso()
+            self.store.write(org, key, row)
+        return ok
+
     def _try_deliver(self, org, key, row) -> bool:
+        if is_dashboards(row):
+            return self._carry_out(org, key, row)
         ans = row["answer"]
         ans["attempts"] = int(ans.get("attempts") or 0) + 1
         ans["last_attempt_at"] = now_iso()
@@ -732,6 +793,9 @@ class AskService:
             self._set(row, "shown", f"answer {was.get('option')} taken back by the operator")
             self.store.write(org, key, row)
         delivered = was.get("delivery") == "delivered"
+        if is_dashboards(row):
+            self.act((row.get("submitted") or {}).get("action") or {}, None)
+            return {"status": "reverted", "told_session": False}
         if delivered:
             try:
                 self.deliver(row["session_ref"],

@@ -80,6 +80,9 @@ def env(tmp_path, monkeypatch):
     dashboard_db._conn = None
     dashboard_db.init_db(tmp_path / "dashboard.db")
     monkeypatch.setattr(srv, "_org_launch_lock", None)
+    # Each test counts its own starts (agents/use_gate.py).
+    from agents import dispatch_db
+    monkeypatch.setattr(dispatch_db, "DB_PATH", tmp_path / "dispatch.db")
     seen = SimpleNamespace(jobs=[], checks=[], sent=[], reads=[], primers=[], srv=srv)
 
     def no_get_workspace(_p):
@@ -607,3 +610,18 @@ def test_a_session_does_not_choose_its_microvm_childs_host(env, placed):
     status, _ = _post(env, {"project": "dev", "backend": "microvm", "size": VM_SIZE,
                             "host": "f3" * 32})
     assert status == 202 and placed[0]["host"] is None
+
+
+# ── how often a session may start sessions ─────────────────────────────────
+
+
+def test_sessions_that_keep_starting_sessions_are_stopped(env, monkeypatch):
+    from agents import use_gate
+    _parent(selection=VAULT)
+    monkeypatch.setattr(use_gate, "limits", lambda org, use, kind: (2, 99))
+    assert [_post(env, {"project": "dev"})[0] < 300 for _ in range(2)] == [True, True]
+    for body in ({"project": "dev"}, {"project": "dev", "machine": "runner-a"}):
+        status, data = _post(env, body)
+        assert status == 429 and data["refusal"] == "use-stopped"
+        assert "Its limit is 2 an hour." in data["error"]
+    assert len(env.jobs) == 2 and not env.sent

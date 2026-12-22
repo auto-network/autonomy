@@ -57,7 +57,7 @@ SYNOPSIS = {
 _ALLOWED_FIELDS = {
     "asset_type", "label", "icon", "model", "prompt_template",
     "estimated_seconds", "writes", "universal", "workspace",
-    "card_summary", "input_prompt",
+    "card_summary", "input_prompt", "use",
 }
 
 _CARD_SUMMARY_FORMATS = ("text", "badge", "stars", "code")
@@ -183,6 +183,15 @@ class AgentActionV2(SettingSchema):
                 "workspace behavior."
             ),
         },
+        "use": {
+            "type": "string",
+            "description": (
+                "The kind of work this action is, such as "
+                "'summary.project-status': what its starts are counted and "
+                "limited under (agents/use_gate.py). When omitted, the "
+                "action's own key."
+            ),
+        },
         "card_summary": {
             "type": "array",
             "description": (
@@ -246,6 +255,13 @@ class AgentActionV2(SettingSchema):
                     )
         if isinstance(payload.get("prompt_template"), str):
             validate_prompt_template(payload["prompt_template"])
+
+        if "use" in payload:
+            from agents.use_gate import USE_RE
+            v = payload["use"]
+            if not isinstance(v, str) or not USE_RE.fullmatch(v):
+                raise SchemaValidationError(
+                    f"{cls.__name__}: 'use' must be a name without spaces or slashes")
 
         if "estimated_seconds" in payload:
             v = payload["estimated_seconds"]

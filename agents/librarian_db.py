@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from typing import Callable
 
 from agents.dispatch_db import DB_PATH, _get_conn
 
@@ -40,7 +41,7 @@ def enqueue(job_type: str, payload: str | None = None, priority: int = 1) -> str
     return job_id
 
 
-def dequeue(max_concurrent: int) -> dict | None:
+def dequeue(max_concurrent: int, *, held: Callable[[dict], bool] | None = None) -> dict | None:
     """Claim the next pending job if the running count for its job_type allows it.
 
     Finds the oldest pending job (highest priority first, then earliest
@@ -50,6 +51,7 @@ def dequeue(max_concurrent: int) -> dict | None:
 
     Args:
         max_concurrent: Maximum number of running jobs per job_type.
+        held: Says which jobs to leave waiting (their use is stopped).
 
     Returns:
         The updated job row as a dict, or None if nothing is available.
@@ -60,7 +62,7 @@ def dequeue(max_concurrent: int) -> dict | None:
         # Use immediate transaction so no other writer can sneak in between
         # the SELECT and the UPDATE on this WAL-mode database.
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
+        row = next((job for job in conn.execute(
             """\
             SELECT * FROM librarian_jobs
             WHERE status = 'pending'
@@ -70,10 +72,9 @@ def dequeue(max_concurrent: int) -> dict | None:
                   AND j2.status = 'running'
               ) < ?
             ORDER BY priority DESC, created_at ASC
-            LIMIT 1
             """,
             (max_concurrent,),
-        ).fetchone()
+        ) if held is None or not held(dict(job))), None)
 
         if row is None:
             conn.execute("ROLLBACK")
@@ -124,6 +125,20 @@ def complete_job(job_id: str, status: str = "done", session_id: str | None = Non
             WHERE id = ?
             """,
             (status, session_id, job_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def return_job(job_id: str) -> None:
+    """Put a claimed job that was not started back in the queue. It counts
+    as no attempt."""
+    conn = _get_conn()
+    try:
+        conn.execute(
+            "UPDATE librarian_jobs SET status = 'pending', started_at = NULL WHERE id = ?",
+            (job_id,),
         )
         conn.commit()
     finally:

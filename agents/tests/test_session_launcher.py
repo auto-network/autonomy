@@ -140,7 +140,7 @@ def _run(**kw):
         prompt=None,
         detach=True,
         image="session-widgets",
-        metadata={"org": "test-org"},
+        metadata={"org": "test-org", "use": "bead.build"},
     )
     defaults.update(kw)
     return session_launcher.launch_session(**defaults)
@@ -299,7 +299,7 @@ def test_metadata_graph_project_exported(tmp_path, fake_creds, fake_crosstalk, c
     run_dir = tmp_path / "run"
     _run(
         output_dir=str(run_dir),
-        metadata={"org": "anchore", "graph_project": "anchore",
+        metadata={"org": "anchore", "graph_project": "anchore", "use": "bead.build",
                   "graph_tags": ["widgets", "ng"]},
     )
     cmd = captured_run[0]
@@ -314,7 +314,7 @@ def test_metadata_graph_project_exported(tmp_path, fake_creds, fake_crosstalk, c
 def test_graph_tags_string_passed_through_unchanged(tmp_path, fake_creds, fake_crosstalk, captured_run):
     _run(
         output_dir=str(tmp_path / "run"),
-        metadata={"org": "autonomy", "graph_tags": "dashboard"},
+        metadata={"org": "autonomy", "graph_tags": "dashboard", "use": "bead.build"},
     )
     cmd = captured_run[0]
     assert "GRAPH_TAGS=dashboard" in cmd
@@ -331,7 +331,8 @@ def test_launch_without_canonical_org_fails_closed(tmp_path, fake_creds, fake_cr
     # A container that cannot be assigned an org must not receive a token; the
     # launch fails and no docker command is issued. graph_project/graph_org are
     # deliberately NOT accepted as the token-stamp source.
-    for md in ({}, {"graph_project": "anchore"}, {"graph_org": "anchore"}):
+    for md in ({"use": "bead.build"}, {"use": "bead.build", "graph_project": "anchore"},
+               {"use": "bead.build", "graph_org": "anchore"}):
         captured_run.clear()
         result = _run(output_dir=str(tmp_path / "run"), metadata=md)
         assert result is None
@@ -2398,7 +2399,7 @@ def test_golden_mount_argv_is_byte_identical(
 
     session_launcher.launch_session(
         session_type="dispatch", name="test-session", prompt=None, detach=True,
-        image="session-widgets", metadata={"org": "test-org"},
+        image="session-widgets", metadata={"org": "test-org", "use": "bead.build"},
         output_dir=str(run_dir), global_claude_md=str(gmd),
         startup_script=str(startup), mounts={str(ws_src): "/opt/data:ro"},
     )
@@ -2480,7 +2481,7 @@ def test_mount_refusal_mints_no_token_and_opens_no_signin(tmp_path, fake_creds, 
     monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot", lambda: None)
     result = session_launcher.launch_session(
         session_type="dispatch", name="t", prompt=None, detach=True,
-        image="x", metadata={"org": "o"}, output_dir=str(tmp_path / "run"),
+        image="x", metadata={"org": "o", "use": "bead.build"}, output_dir=str(tmp_path / "run"),
         mounts={"/var/run/docker.sock": "/data/leak"},   # forces SocketMountRefused
     )
     assert result is None
@@ -2503,7 +2504,7 @@ def test_unopenable_claude_account_refuses_before_token(tmp_path, monkeypatch):
     monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot", lambda: None)
     result = session_launcher.launch_session(
         session_type="dispatch", name="t", prompt=None, detach=True,
-        image="x", metadata={"org": "o"}, output_dir=str(tmp_path / "run"),
+        image="x", metadata={"org": "o", "use": "bead.build"}, output_dir=str(tmp_path / "run"),
     )
     assert result is None
     assert minted == []

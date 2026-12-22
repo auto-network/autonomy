@@ -2000,3 +2000,79 @@ def test_a_running_bead_is_absent_from_both_the_waiting_list_and_its_total(
         "running beads must be excluded in the QUERY, not downstream"
     assert [w["id"] for w in data["waiting"]] == ["auto-idle"]
     assert data["waiting_total"] == len(data["waiting"]) == 1
+
+
+# ── how often one use may start (auto-mxvol) ───────────────────────────────
+
+
+def _limit(monkeypatch, per_hour):
+    from agents import use_gate
+    monkeypatch.setattr(use_gate, "limits", lambda org, use, kind: (per_hour, 1000))
+
+
+def _dispatch_custom(client, server_mod, text):
+    """One run of the seeded note action, never deduplicated."""
+    server_mod._recent_agent_action_dispatches.clear()
+    return client.post("/api/agent-actions/dispatch", json=text)
+
+
+@pytest.fixture
+def note_dispatch(client, per_org_universe):
+    from tools.dashboard import server as server_mod
+    server_mod._pending_agentic_launches.clear()
+    _insert_note_source(org="autonomy", source_id="note-limit-1", title="A note")
+    body = {"asset_id": "note-limit-1", "member_key": "note.update-summary"}
+    yield lambda: _dispatch_custom(client, server_mod, body)
+    server_mod._pending_agentic_launches.clear()
+
+
+def test_a_loop_of_dispatches_stops_itself_and_the_rest_wait(
+        client, note_dispatch, patch_launch_session, monkeypatch):
+    from agents import dispatch_db, use_gate
+    _limit(monkeypatch, 3)
+    assert [note_dispatch().status_code for _ in range(5)] == [202] * 5
+    assert len(patch_launch_session) == 3
+    states = [r["status"] for r in dispatch_db.get_active_agentic_runs()]
+    assert states.count("QUEUED") == 2
+    assert use_gate.is_stopped("note.update-summary", org="autonomy")
+    assert {c["kwargs"]["metadata"]["use"] for c in patch_launch_session} == {"note.update-summary"}
+
+    # One tap: the two that waited start, and nothing was lost.
+    r = client.post("/api/use/note.update-summary/resume")
+    assert r.status_code == 200, r.text
+
+    # The app's own queue releases them, within its five-second look.
+    import time
+    deadline = time.monotonic() + 15
+    while len(patch_launch_session) < 5 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert len(patch_launch_session) == 5
+
+
+def test_a_stopped_use_does_not_hold_up_another(client, note_dispatch, patch_launch_session, monkeypatch):
+    from agents import use_gate
+    use_gate.stop("note.update-summary", org="autonomy", by="operator")
+    assert note_dispatch().status_code == 202
+    assert len(patch_launch_session) == 0
+    assert use_gate.admit("bead.build", org="autonomy").allowed
+
+
+def test_one_use_cannot_fill_the_queue_for_everyone(client, note_dispatch, monkeypatch):
+    from agents import use_gate
+    from tools.dashboard import server as server_mod
+    use_gate.stop("note.update-summary", org="autonomy", by="operator")
+    monkeypatch.setattr(server_mod, "_AGENTIC_QUEUE_CEILING", 6)
+    codes = [note_dispatch().status_code for _ in range(4)]
+    assert codes == [202, 202, 202, 429]
+
+
+def test_slow_runs_that_pile_up_stop_the_use(client, note_dispatch, monkeypatch):
+    from agents import use_gate
+    from tools.dashboard import server as server_mod
+    _limit(monkeypatch, 2)
+    monkeypatch.setattr(server_mod, "_resolved_dispatch_limits",
+                        lambda: {"bead_max_concurrent": 0, "agentic_max_concurrent": 0})
+    [note_dispatch() for _ in range(2)]
+    assert not use_gate.is_stopped("note.update-summary", org="autonomy")
+    note_dispatch()
+    assert use_gate.is_stopped("note.update-summary", org="autonomy")

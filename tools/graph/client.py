@@ -525,6 +525,15 @@ class HttpClient:
             body["capacity"] = capacity
         return self._put(f"/api/orgs/{urllib.parse.quote(slug)}/runner", body)
 
+    def uses(self):
+        """Every use of unattended work on this machine: counts, limits, stops."""
+        return self._get("/api/use")
+
+    def use_set(self, use: str, action: str, org: str | None = None):
+        """``stop`` a use, or let it run again (``resume``, the operator only)."""
+        query = f"?org={urllib.parse.quote(org, safe='')}" if org else ""
+        return self._post(f"/api/use/{urllib.parse.quote(use, safe='')}/{action}{query}", {})
+
     def remote_status(self, machine: str):
         """``status`` of another fleet machine over session-control/1."""
         quoted = urllib.parse.quote(machine, safe="")

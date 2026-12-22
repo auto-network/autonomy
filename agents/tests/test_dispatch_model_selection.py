@@ -326,7 +326,7 @@ class TestLaunchSessionDefaultsToOpus:
             output_dir=str(tmp_path / "run"),
             harness="claude",
             model=None,
-            metadata={"bead_id": "auto-model", "org": "autonomy"},
+            metadata={"bead_id": "auto-model", "org": "autonomy", "use": "bead.build"},
         )
         cmd = stubbed_docker[0]
         assert "--model" in cmd

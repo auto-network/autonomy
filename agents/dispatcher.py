@@ -51,7 +51,8 @@ from agents.dispatch_db import (
 from agents.git_status import (
     working_tree_clean_and_summary, has_working_tree_changes,
 )
-from agents.librarian_db import enqueue as enqueue_job, dequeue, complete_job, fail_job
+from agents.librarian_db import enqueue as enqueue_job, dequeue, complete_job, fail_job, list_jobs, return_job
+from agents import use_gate
 from agents.workspace_manager import WORKTREES_DIR, cleanup_session_worktrees
 from agents.workspace_settings import WorkspaceV1, load_workspaces
 from agents.session_launcher import launch_session, DEFAULT_OPUS_MODEL
@@ -2793,6 +2794,17 @@ def _build_librarian_prompt(job_type: str, payload: dict) -> str:
     return primer + "\n\n---\n\n" + static
 
 
+def _librarian_key(job: dict) -> tuple[str, str]:
+    """(organization, use) a queued librarian job is counted under. The
+    organization is in its payload; a job without one runs as personal."""
+    try:
+        payload = json.loads(job.get("payload") or "{}")
+    except (TypeError, ValueError):
+        payload = {}
+    org = str(payload.get("org") or "").strip() if isinstance(payload, dict) else ""
+    return org or "personal", use_gate.librarian_use(job["job_type"])
+
+
 def start_librarian(job: dict) -> RunningLibrarian | None:
     """Launch a librarian container in detached mode. Returns immediately.
 
@@ -2843,6 +2855,7 @@ def start_librarian(job: dict) -> RunningLibrarian | None:
             "job_id": job_id,
             "job_type": job_type,
             "org": librarian_org,
+            "use": use_gate.librarian_use(job_type),
         },
         detach=True,
         image=_rig_image,
@@ -3685,6 +3698,13 @@ def dispatch_cycle(
             project.graph_project if project is not None
             else dispatch_org_for_bead(bead)
         )
+        # The bead stays approved, so it is picked up once the operator lets
+        # building run again in its organization.
+        admission = use_gate.admit(use_gate.BEAD_USE, org=graph_project or "personal", run_id=bead_id,
+                                   trigger=f"bead:{bead_id}")
+        if not admission.allowed:
+            print(f"  Building tasks is stopped; {bead_id} waits. {admission.reason}")
+            continue
         fallback_workspace = (
             _workspace_for_graph_project(graph_project)
             if project is None else None
@@ -3742,8 +3762,15 @@ def dispatch_cycle(
     lib_slots = config.max_concurrent_librarians - len(running_librarians)
     if lib_slots > 0 and not config.dry_run:
         try:
-            job = dequeue(config.max_concurrent_librarians)
-            if job:
+            stopped = {key for key in {_librarian_key(j) for j in list_jobs(status="pending", limit=1000)}
+                       if use_gate.is_stopped(key[1], org=key[0])}
+            job = dequeue(config.max_concurrent_librarians, held=lambda j: _librarian_key(j) in stopped)
+            org, use = _librarian_key(job) if job else ("", "")
+            admission = job and use_gate.admit(use, org=org, run_id=job["id"], trigger=f"job:{job['id']}")
+            if job and not admission.allowed:
+                print(f"  Librarian {job['job_type']} is stopped; its job waits. {admission.reason}")
+                return_job(job["id"])
+            elif job:
                 lib = start_librarian(job)
                 if lib:
                     _record_librarian_launch(lib)

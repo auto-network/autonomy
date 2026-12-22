@@ -3445,6 +3445,9 @@ def launch_session(
         mount_args, discover_topology, SocketMountRefused, MountUnresolvable,
         VolumeSubpathUnsupported,
     )
+    from agents.use_gate import require_use
+
+    require_use(session_type, metadata)
 
     _lap = _launch_timer(name)
     _resolved: dict = {}

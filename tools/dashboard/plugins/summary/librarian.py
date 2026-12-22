@@ -210,8 +210,10 @@ class _Pending:
 
 
 class SummaryService:
-    def __init__(self, store: Store, *, renderers=None) -> None:
+    def __init__(self, store: Store, *, renderers=None, admit=None) -> None:
         self.store = store
+        #: Asks to start one page; False when session summaries are stopped.
+        self._admit = admit or (lambda org, session: True)
         self._renderers = renderers           # (keyframe, delta) override for tests/mock
         self._pending: dict[tuple[str, str], _Pending] = {}
         self._last_write: dict[tuple[str, str], float] = {}
@@ -338,6 +340,9 @@ class SummaryService:
         shown = latest_ok(gens)
         if shown and int(shown.get("overview_rev") or 0) >= int(latest["rev"]) and not force:
             return []
+        if not self._admit(org, session):
+            logger.info("summary: session summaries are stopped; %s keeps its page", session)
+            return []
         prev = None
         if shown:
             prev = pipeline.Previous(
@@ -386,6 +391,11 @@ def generation_meta(row: dict) -> dict:
 # --------------------------------------------------------------------------
 # Process singleton
 
+def _admit_page(org: str, session: str) -> bool:
+    from agents import use_gate
+    return use_gate.admit(use_gate.SUMMARY_PAGE_USE, org=org, kind="call", trigger=f"session:{session}").allowed
+
+
 _SERVICE: SummaryService | None = None
 
 
@@ -397,7 +407,7 @@ def service() -> SummaryService:
                                       renderers=(EchoRenderer(), EchoRenderer()))
             _seed_mock(_SERVICE)
         else:
-            _SERVICE = SummaryService(SettingsStore())
+            _SERVICE = SummaryService(SettingsStore(), admit=_admit_page)
     return _SERVICE
 
 

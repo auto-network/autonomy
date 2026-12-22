@@ -6942,6 +6942,10 @@ def main():
         p_runner_cmd.add_argument("org", help="Organization slug")
         p_runner_cmd.set_defaults(func=cmd_runner)
 
+    # use — how often each kind of unattended work starts, and stopping one (auto-mxvol)
+    from .use_cmd import register as _register_use
+    _register_use(sub)
+
     # folder — a session's lease and commit on an org-shared folder
     from .folder_cmd import register as _register_folder
     _register_folder(sub)

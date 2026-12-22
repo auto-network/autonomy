@@ -409,6 +409,7 @@ class TestLaunchSessionMetaAndEnv:
             image="autonomy-session-platform",
             output_dir=str(run_dir),
             metadata={
+                "use": "bead.build",
                 "bead_id": "auto-xyz",
                 "org": "autonomy",
                 "graph_project": "autonomy",

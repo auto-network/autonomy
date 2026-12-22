@@ -55,6 +55,14 @@ def populate_workspaces_from_yaml(
     apply_workspaces_migration(plan, log=lambda *_a, **_kw: None)
 
 
+@pytest.fixture(autouse=True)
+def own_dispatch_db(tmp_path, monkeypatch):
+    """Each test counts its own starts (agents/use_gate.py): starts left by
+    earlier tests or runs would otherwise reach the hourly limit."""
+    import agents.dispatch_db as dispatch_db
+    monkeypatch.setattr(dispatch_db, "DB_PATH", tmp_path / "own-dispatch.db")
+
+
 @pytest.fixture
 def shipped_workspaces(tmp_path, monkeypatch):
     """Populate Settings from the shipped projects.yaml into a tmp orgs tree.

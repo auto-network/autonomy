@@ -211,6 +211,9 @@ def main() -> int:
         if bead_title:
             metadata["bead_title"] = bead_title
     metadata["org"] = org
+    if args.session_type == "dispatch":
+        from agents.use_gate import BEAD_USE
+        metadata["use"] = BEAD_USE
     if args.graph_tags:
         # Stored as a list so .session_meta.json round-trips cleanly; the
         # session_launcher converts back to comma-separated for GRAPH_TAGS.

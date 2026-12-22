@@ -299,3 +299,21 @@ def test_get_running_librarians_excludes_completed():
     ldb.complete_job(job_id)
 
     assert ldb.get_running_librarians() == []
+
+
+def test_a_stopped_type_is_left_waiting_and_others_run():
+    _use_temp_db()
+    held = ldb.enqueue("slow_type", priority=9)
+    other = ldb.enqueue("other_type")
+    assert ldb.dequeue(1, held=lambda job: job["job_type"] == "slow_type")["id"] == other
+    assert ldb.dequeue(1, held=lambda job: job["job_type"] == "slow_type") is None
+    assert ldb.dequeue(1)["id"] == held
+
+
+def test_a_returned_job_waits_again_without_an_attempt():
+    _use_temp_db()
+    job_id = ldb.enqueue("t")
+    ldb.dequeue(1)
+    ldb.return_job(job_id)
+    job, = ldb.list_jobs(status="pending")
+    assert job["id"] == job_id and job["attempts"] == 0 and job["started_at"] is None
