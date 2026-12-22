@@ -244,3 +244,20 @@ def test_a_field_that_repeats_the_key_can_never_disagree_with_it(org, set_id, ke
     wrong = "other" if isinstance(value, str) else 99
     settings_ops.write_by_key(set_id, 1, key, {**row, field: wrong}, org=ORG)
     assert dict(runtime.own_rows(ORG, set_id))[key][field] == value
+
+
+def test_a_clock_a_little_behind_delays_a_write_and_never_loses_it(monkeypatch):
+    from tools.network.fleet_sync.compaction import WatermarkError
+    tries = []
+
+    def write(*a, **k):
+        tries.append(a)
+        if len(tries) < 4:
+            raise WatermarkError("write refused before time 5")
+    monkeypatch.setattr(settings_ops, "write_by_key", write)
+    runtime.write_row("s", 1, "k", {}, org="autonomy")
+    assert len(tries) == 4
+    monkeypatch.setattr(runtime, "CLOCK_WAIT_S", 0.2)
+    monkeypatch.setattr(settings_ops, "write_by_key", lambda *a, **k: (_ for _ in ()).throw(WatermarkError("still")))
+    with pytest.raises(WatermarkError):
+        runtime.write_row("s", 1, "k", {}, org="autonomy")

@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import threading
+import time
 from typing import Any
 
 from tools.dashboard.plugins.summary import asks, librarian
@@ -108,6 +109,30 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
     return out
 
 
+CLOCK_WAIT_S = 3.0
+
+
+def write_row(set_id: str, revision: int, key: str, row: dict, *, org: str) -> None:
+    """One Settings write, waiting out a clock that is a little behind.
+
+    The sync engine refuses a machine's own write while its clock is behind a
+    row it has received (WatermarkError; seen with clocks two seconds apart,
+    2026-12-22). For the operator that would read "That didn't send" over a few
+    milliseconds, so it is tried again for a moment. Refused for longer, it
+    fails and is said so."""
+    from tools.graph import settings_ops
+    from tools.network.fleet_sync.compaction import WatermarkError
+    until = time.monotonic() + CLOCK_WAIT_S
+    while True:
+        try:
+            settings_ops.write_by_key(set_id, revision, key, row, org=org)
+            return
+        except WatermarkError:
+            if time.monotonic() >= until:
+                raise
+            time.sleep(0.1)
+
+
 class SettingsAskStore:
     def rows(self, org: str, prefix: str | None = None) -> list[tuple[str, dict]]:
         return own_rows(org, ASK_SET_ID, key_prefix=prefix)
@@ -117,8 +142,7 @@ class SettingsAskStore:
         return dict(found[0][1]) if found else None
 
     def write(self, org: str, key: str, row: dict) -> None:
-        from tools.graph import settings_ops
-        settings_ops.write_by_key(ASK_SET_ID, SCHEMA_REVISION, key, row, org=org)
+        write_row(ASK_SET_ID, SCHEMA_REVISION, key, row, org=org)
 
 
 class SettingsAnswers:
@@ -132,8 +156,7 @@ class SettingsAnswers:
         return dict(found[0][1]) if found else None
 
     def write(self, org: str, key: str, row: dict) -> None:
-        from tools.graph import settings_ops
-        settings_ops.write_by_key(ANSWER_SET_ID, SCHEMA_REVISION, key, row, org=org)
+        write_row(ANSWER_SET_ID, SCHEMA_REVISION, key, row, org=org)
 
 
 def validate_row(schema: type, row: dict) -> None:
@@ -487,8 +510,7 @@ def _records(set_id: str):
         return {k: dict(p) for k, p in own_rows(org, set_id, strict=True)}
 
     def save(org: str, key: str, rec: dict) -> None:
-        from tools.graph import settings_ops
-        settings_ops.write_by_key(set_id, SCHEMA_REVISION, key, rec, org=org)
+        write_row(set_id, SCHEMA_REVISION, key, rec, org=org)
     return load, save
 
 
@@ -662,8 +684,7 @@ class _SetStore:
         return dict(found[0][1]) if found else None
 
     def write(self, org: str, key: str, row: dict) -> None:
-        from tools.graph import settings_ops
-        settings_ops.write_by_key(self.set_id, SCHEMA_REVISION, key, row, org=org)
+        write_row(self.set_id, SCHEMA_REVISION, key, row, org=org)
 
 
 class MemorySetStore:

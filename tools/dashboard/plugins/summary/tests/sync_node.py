@@ -1,0 +1,112 @@
+"""One dashboard of test_real_sync.py, in its own process: the plugin's real
+routes over real Settings in this machine's own organization database, which a
+fleet-sync worker replicates. One JSON command a line on stdin, one reply on
+stdout. Left out: signatures (this harness has no membership ledger), the
+librarian's model, and delivery into a terminal, which is written down instead.
+
+    sync_node.py ORGS_DIR ORG NAME SKEW_SECONDS
+"""
+import json
+import os
+import sqlite3
+import sys
+import time
+
+orgs, ORG, NAME, SKEW = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
+os.environ["AUTONOMY_ORGS_DIR"] = orgs
+os.environ.pop("DASHBOARD_MOCK", None)
+_time, _time_ns = time.time, time.time_ns
+time.time = lambda: _time() + SKEW                          # this machine's clock, for the engine's stamps too
+time.time_ns = lambda: _time_ns() + int(SKEW * 1e9)
+
+from starlette.applications import Starlette  # noqa: E402
+from starlette.testclient import TestClient  # noqa: E402
+
+from tools.dashboard import api_auth  # noqa: E402
+from tools.dashboard.plugins.summary import activity, asks, librarian, runtime  # noqa: E402
+from tools.dashboard.plugins.summary.entrypoints import api, schemas  # noqa: E402,F401
+from tools.graph import settings_ops  # noqa: E402
+
+from tools.network.fleet_sync.compaction import WatermarkError  # noqa: E402
+
+heard: list[str] = []
+refused: list[int] = []
+who = {"kind": "operator"}
+
+
+def rows(org, set_id, key_prefix=None, key=None, strict=False):
+    """runtime.own_rows without the signature check."""
+    db = settings_ops._open_read(org, set_id)
+    try:
+        found = db.conn.execute("SELECT key, payload FROM settings WHERE set_id=? AND deprecated=0 AND supersedes IS NULL "
+                                "AND excludes IS NULL ORDER BY created_at, rowid", (set_id,)).fetchall()
+    finally:
+        db.close()
+    out = {r[0]: json.loads(r[1]) for r in found if (key is None or r[0] == key)
+           and (not key_prefix or r[0].startswith(key_prefix + ":"))}
+    return sorted((k, runtime.key_wins(set_id, k, v)) for k, v in out.items())
+
+
+def principal(request):
+    kinds = api_auth.ApiPrincipalKind
+    return api_auth.ApiPrincipal({"operator": kinds.OPERATOR_COOKIE, "machine": kinds.REMOTE_MACHINE}[who["kind"]], subject="x")
+
+
+async def tell_owner(org, key, op):                         # the test decides whether the other machine is told
+    return False
+
+
+runtime.own_rows, runtime.PAGE_ORGS, runtime.MOCK, api.MOCK = rows, (ORG,), False, False
+runtime.machine_label = lambda: NAME
+librarian.machine_tag = lambda: NAME
+runtime.deliver = lambda ref, text, cid: heard.append(text) or True
+runtime.notify = lambda ref, text: True
+runtime.reviewer = lambda: None
+runtime.tell_owner = tell_owner
+activity.record_review = lambda **kw: None
+api_auth.principal_from_request = principal
+api._caller_session = lambda request: ("s1", ORG)
+api._session_label = lambda session: "Builder"
+http = TestClient(Starlette(routes=api.routes))
+service = runtime.ask_service()
+now_iso = asks.now_iso
+asks.now_iso = lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()))
+
+
+def run(c: dict):
+    do = c["do"]
+    if do == "post":
+        who["kind"] = c.get("as", "operator")
+        r = http.post("/api/summary/" + c["path"], json=c["body"])
+        return {"status": r.status_code, "body": r.json()}
+    if do == "tick":
+        return service.tick(ORG, owner=f"@{NAME}:")
+    if do == "card":
+        read = getattr(service, "card", None) or service.store.get
+        return read(ORG, c["key"])
+    if do == "mine":                                        # the operator's own row, where there is one
+        return service.answers.get(ORG, c["key"]) if hasattr(service, "answers") else None
+    if do == "heard":
+        return heard
+    if do == "refused":
+        return len(refused)
+    raise ValueError(do)
+
+
+print(json.dumps({"ready": NAME}), flush=True)
+for line in sys.stdin:
+    for attempt in range(8):
+        try:
+            out = {"ok": run(json.loads(line))}
+            break
+        except sqlite3.OperationalError as exc:             # the worker is writing too; production shares one process
+            out = {"error": f"{type(exc).__name__}: {exc}"}
+            time.sleep(0.05 * (attempt + 1))
+        except WatermarkError as exc:                       # this clock is behind a row that arrived: the engine refuses until
+            out = {"error": f"{type(exc).__name__}: {exc}"}  # it has caught up; the page says "didn't send", the loop comes back
+            refused.append(1)
+            time.sleep(0.5)
+        except Exception as exc:  # noqa: BLE001
+            out = {"error": f"{type(exc).__name__}: {exc}"}
+            break
+    print(json.dumps(out), flush=True)
