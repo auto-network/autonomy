@@ -255,13 +255,34 @@ async def post_ask(request: Request) -> JSONResponse:
     return JSONResponse(out, status_code=400 if out.get("status") == "rejected" else 200)
 
 
+def _own_rows_for(rt, org: str, session: str) -> list[tuple[str, dict]]:
+    """The caller's asks: the ones it asked, and the ones it adopted (those
+    keep the predecessor's key)."""
+    mine = rt.ask_service().store.rows(org, librarian.subject(session))
+    seen = {k for k, _ in mine}
+    adopted = [(k, r) for k, r in rt.ask_service().store.rows(org)
+               if r.get("adopted_by") == session and k not in seen]
+    return mine + adopted
+
+
+def _own_key(rt, org: str, session: str, ask_id: str) -> str:
+    """The key of the caller's ask *ask_id*: its own, else one it adopted."""
+    key = f"{librarian.subject(session)}:{ask_id}"
+    if rt.ask_service().store.get(org, key):
+        return key
+    for k, r in rt.ask_service().store.rows(org):
+        if r.get("adopted_by") == session and r.get("ask_id") == ask_id:
+            return k
+    return key
+
+
 async def get_my_asks(request: Request) -> JSONResponse:
     who = _caller_session(request)
     if isinstance(who, JSONResponse):
         return who
     session, org = who
     rt = _asks()
-    rows = await asyncio.to_thread(rt.ask_service().store.rows, org, librarian.subject(session))
+    rows = await asyncio.to_thread(_own_rows_for, rt, org, session)
     keep = ("ask_id", "state", "ask", "returns", "review", "answer", "updated_at")
     return JSONResponse({"session": session, "asks": [{k: r.get(k) for k in keep} for _, r in rows]})
 
@@ -272,7 +293,7 @@ async def post_withdraw(request: Request) -> JSONResponse:
         return who
     session, org = who
     rt = _asks()
-    key = f"{librarian.subject(session)}:{request.path_params['ask_id']}"
+    key = await asyncio.to_thread(_own_key, rt, org, session, request.path_params["ask_id"])
     return JSONResponse(await asyncio.to_thread(rt.ask_service().withdraw, org, key))
 
 
@@ -417,7 +438,7 @@ async def post_progress(request: Request) -> JSONResponse:
     except ValueError:
         return _err("body must be JSON", 400)
     rt = _asks()
-    key = f"{librarian.subject(session)}:{request.path_params['ask_id']}"
+    key = await asyncio.to_thread(_own_key, rt, org, session, request.path_params["ask_id"])
     step = body.get("step")
     out = await asyncio.to_thread(
         rt.ask_service().progress, org, key, step=int(step) if step is not None else None,
