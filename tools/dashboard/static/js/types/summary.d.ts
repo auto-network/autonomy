@@ -420,10 +420,16 @@ export interface AttentionRecordV1 {
   session_ref: string;
   /** Epoch seconds: the operator's messages up to here were looked at */
   reviewed_to?: number;
+  /** Its transcript's id, to find it by once it has ended */
+  source?: string;
+  /** The handover already looked at: its successor's name@machine, or "ended" */
+  left?: string;
+  /** Epoch seconds: how far a handover's look at the whole session has come, while it takes several runs */
+  whole_to?: number;
   /** Not finished at the last look: [{id, turn, at, what, kind, state, evidence, quote, since, looked_at, looks}]; state not_judged holds a message no look has judged, whole */
   open?: unknown[];
   /** [{id, at, turn, quote, why, reminder, permission, verdict}]; verdict is the judge's */
   flags?: unknown[];
-  /** Newest last: [{id, kind, state: starting|open|done|failed, started_at, running_at, finished_at, run_id, to, messages, bytes, more, posts, items, states, flags, dropped, skipped, let_go, reason, code, cleared, result}]. Only the session named by run_id may write its result, which stays here until the run is settled */
+  /** Newest last: [{id, kind, state: starting|open|done|failed, started_at, running_at, finished_at, run_id, to, messages, bytes, more, posts, items, states, flags, dropped, skipped, let_go, reason, code, cleared, left, result}]. Only the session named by run_id may write its result, which stays here until the run is settled */
   runs?: unknown[];
 }

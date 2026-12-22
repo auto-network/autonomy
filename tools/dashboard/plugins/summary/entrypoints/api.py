@@ -593,6 +593,37 @@ async def post_attention_result(request: Request) -> JSONResponse:
     return await _job_writes(request, lambda rt: rt.attention_service())
 
 
+async def get_attention_reviews(request: Request) -> JSONResponse:
+    """The organization's attention reviews, for its own sessions: whether
+    they keep up, and what each session's last looks found."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    _session, org = who
+    rt = _asks()
+    if org not in rt.PAGE_ORGS:
+        return _err("not available for this organization yet", 404)
+
+    def read():
+        svc = rt.attention_service()
+        return {**svc.health(org), "sessions": list(svc.load(org).values())}
+    return JSONResponse(await asyncio.to_thread(read))
+
+
+async def post_attention_reset(request: Request) -> JSONResponse:
+    """The operator lets one session be reviewed again after three failures."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        ref = str((await request.json()).get("session") or "")
+    except (ValueError, AttributeError):
+        return _err("body must be JSON with a session", 400)
+    rt = _asks()
+    org = next((o for o in rt.PAGE_ORGS), "autonomy")
+    return JSONResponse({"ok": True, "was_stopped": await asyncio.to_thread(rt.attention_service().reset, org, ref)})
+
+
 async def get_waiting_reviews(request: Request) -> JSONResponse:
     """The organization's reviews of waiting sessions, newest first, and how
     long ago one last finished: a review that stopped running shows here."""
@@ -969,6 +1000,8 @@ async def ask_librarian_loop() -> None:
                               lambda o=org: runtime.overview_service().tick(o))
                     await run(f"waiting sessions of {org}", "waiting review tick failed",
                               lambda o=org: runtime.waiting_service().tick(o))
+                    await run(f"attention reviews of {org}", "attention review tick failed",
+                              lambda o=org: runtime.attention_service().tick(o))
             if status_due:
                 status_at = time.monotonic()
             # On failure the marks stay held for the next pass.
@@ -1010,6 +1043,8 @@ routes: list[Route] = [
     Route("/api/summary/waiting", get_waiting_reviews, methods=["GET"]),
     Route("/api/summary/waiting/reset", post_waiting_reset, methods=["POST"]),
     Route("/api/summary/waiting/verdicts", post_waiting_verdicts, methods=["POST"]),
+    Route("/api/summary/attention", get_attention_reviews, methods=["GET"]),
+    Route("/api/summary/attention/reset", post_attention_reset, methods=["POST"]),
     Route("/api/summary/attention/result", post_attention_result, methods=["POST"]),
     Route("/api/summary/project/run", post_project_run, methods=["POST"]),
     Route("/api/summary/project/run/local", post_project_run_local, methods=["POST"]),

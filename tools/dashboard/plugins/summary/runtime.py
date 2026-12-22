@@ -1463,8 +1463,7 @@ def waiting_service():
 
 
 # --------------------------------------------------------------------------
-# Attention reviews (attention_review.py): shadow only, off until switched on,
-# and started by nothing yet (auto-r9by8)
+# Attention reviews (attention_review.py): shadow only, off until switched on
 
 _ATTENTION = None
 ATTENTION_FILES = "attention-review"
@@ -1516,11 +1515,11 @@ def _attention_gather(org: str, session_ref: str, rec: dict, now: float, whole: 
     from tools.dashboard.plugins.summary import attention_review as ar, waiting
     known = _sessions_everywhere()
     name = session_ref.split("@", 1)[0]
-    turns = _session_turns(org, name, known.get(session_ref))
+    turns = _session_turns(org, name, known.get(session_ref) or {"graph_source_id": rec.get("source")})
     if not turns:
         return []
     by_name = {ref.split("@", 1)[0]: r for ref, r in known.items()}
-    scope_from = 0.0 if whole else float(rec.get("reviewed_to") or 0)
+    scope_from = float(rec.get("whole_to" if whole else "reviewed_to") or 0)
     fresh = [t for t in ar.operator_messages(turns) if waiting.epoch(t.get("created_at")) > scope_from]
     since = (waiting.epoch(fresh[0].get("created_at")) if fresh else now) - ar.CONTEXT_S
     peers = []
@@ -1543,6 +1542,45 @@ def _attention_gather(org: str, session_ref: str, rec: dict, now: float, whole: 
     return [{**p, "said": said} for p in parts]
 
 
+def _attention_look(org: str, refs: list[str], since: float) -> dict[str, dict]:
+    """``{session_ref: {source, times, ended, to}}``: every session of *org*
+    the operator spoke to after *since*, and *refs*. One that has ended is
+    known by the transcript its record names."""
+    import time as _time
+    from tools.dashboard.plugins.summary import waiting
+    from tools.graph import ops
+    known = _sessions_everywhere()
+    by_source = {str(r["graph_source_id"]): ref for ref, r in known.items() if r.get("graph_source_id")}
+    records = _attention_load(org)
+    by_source.update({rec["source"]: ref for ref, rec in records.items()
+                      if rec.get("source") and rec["source"] not in by_source})
+    times: dict[str, list[float]] = {}
+    sources: dict[str, str] = {}
+    rows = ops.list_attention(org=org, last=5000, since=_time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(since)))
+    for m in rows:
+        ref = by_source.get(str(m["source_id"]))
+        if ref is None:
+            continue                            # ended before it was ever seen running here
+        times.setdefault(ref, []).append(waiting.epoch(m["created_at"]))
+        sources[ref] = str(m["source_id"])
+    here = machine_label()
+    reachable = {ref.partition("@")[2].lower() for ref in known}
+    follow, taken = succession(), succession().records(org)
+    out = {}
+    for ref in {*times, *refs}:
+        name, _, machine = ref.partition("@")
+        if ref in known:
+            ended = str(known[ref].get("state") or "").lower() == "dead"
+        elif machine.lower() == here.lower():
+            ended = session_ended(name)
+        else:                                   # a machine that answers and doesn't list it; silence is not an end
+            ended = machine.lower() in reachable
+        to = follow.follow(org, ref, taken)
+        out[ref] = {"source": sources.get(ref, ""), "times": sorted(times.get(ref, [])), "ended": ended,
+                    "to": "" if to == ref else to}
+    return out
+
+
 def attention_service():
     global _ATTENTION
     if _ATTENTION is None:
@@ -1552,5 +1590,5 @@ def attention_service():
             gather=_attention_gather, keep=lambda k, p: _keep_packs(k, p, ATTENTION_FILES),
             kept=lambda k: _kept_packs(k, ATTENTION_FILES),
             launch=lambda org, text: _run(_launch_status_async(org, text, attention_review.ACTION), timeout=60),
-            run_state=_run_state, report=activity.record_attention_review)
+            run_state=_run_state, report=activity.record_attention_review, look=_attention_look)
     return _ATTENTION

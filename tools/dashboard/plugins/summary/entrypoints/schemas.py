@@ -507,6 +507,10 @@ class AttentionRecordV1(SettingSchema):
 
     session_ref: str = field(required=True, description="name@machine")
     reviewed_to: float = field(default=0.0, description="Epoch seconds: the operator's messages up to here were looked at")
+    source: str = field(default="", description="Its transcript's id, to find it by once it has ended")
+    left: str = field(default="", description="The handover already looked at: its successor's name@machine, or \"ended\"")
+    whole_to: float = field(default=0.0, description="Epoch seconds: how far a handover's look at the whole session has come, "
+                                                     "while it takes several runs")
     open: list = field(default_factory=list,
                        description="Not finished at the last look: [{id, turn, at, what, kind, state, evidence, quote, since, "
                                    "looked_at, looks}]; state not_judged holds a message no look has judged, whole")
@@ -514,6 +518,7 @@ class AttentionRecordV1(SettingSchema):
                         description="[{id, at, turn, quote, why, reminder, permission, verdict}]; verdict is the judge's")
     runs: list = field(default_factory=list,
                        description="Newest last: [{id, kind, state: starting|open|done|failed, started_at, running_at, "
-                                   "finished_at, run_id, to, messages, bytes, more, posts, items, states, flags, dropped, skipped, let_go, "
-                                   "reason, code, cleared, result}]. Only the session named by run_id may write its result, "
+                                   "finished_at, run_id, to, messages, bytes, more, posts, items, states, flags, dropped, "
+                                   "skipped, let_go, reason, code, cleared, left, result}]. Only the session named by "
+                                   "run_id may write its result, "
                                    "which stays here until the run is settled")

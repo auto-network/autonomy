@@ -55,12 +55,13 @@ class World:
     def __init__(self):
         self.rows, self.now, self.on, self.mine, self.broken = {}, NOW, "shadow", True, ""
         self.turns, self.launched, self.reports, self.files, self.state = list(TURNS), [], [], {}, "RUNNING"
-        self.limit = ar.MATERIAL_BYTES
+        self.limit, self.seen = ar.MATERIAL_BYTES, {}
         self.svc = ar.AttentionService(
             load=self.load, save=self.save, mode=lambda: self.on, owner=lambda: self.mine, gather=self.gather,
             keep=lambda k, p: self.files.__setitem__(k, json.dumps(p)), kept=lambda k: json.loads(self.files.get(k, "{}")),
             launch=self.launch, run_state=lambda run: self.state,
-            report=lambda org, ref, run: self.reports.append(run), clock=lambda: self.now)
+            report=lambda org, ref, run: self.reports.append(run), look=lambda org, refs, since: {**{r: seen() for r in refs}, **self.seen},
+            clock=lambda: self.now)
 
     def load(self, org):
         if self.broken == "read":
@@ -74,7 +75,7 @@ class World:
         self.rows[ref] = json.dumps(rec)
 
     def gather(self, org, ref, rec, now, whole):
-        parts = ar.build_material(ref, self.turns, scope_from=0.0 if whole else float(rec.get("reviewed_to") or 0),
+        parts = ar.build_material(ref, self.turns, scope_from=float(rec.get("whole_to" if whole else "reviewed_to") or 0),
                                   now=now, open_items=rec.get("open") or [], limit=self.limit)
         said = [t["content"] for t in ar.operator_messages(self.turns)]
         return [{**p, "said": said} for p in parts]
@@ -434,6 +435,237 @@ def test_two_reviews_in_one_second_keep_their_own_material(w):
 def test_one_review_of_a_session_at_a_time(w):
     assert w.svc.start("autonomy", REF)[0]
     assert w.svc.start("autonomy", REF)[1] == "a review of this session is under way"
+
+
+# ---- when it starts
+
+HOUR = 3600
+
+
+def seen(*minutes_ago, ended=False, to="", source="s-1"):
+    return {"source": source, "times": sorted(NOW - 60 * m for m in minutes_ago), "ended": ended, "to": to}
+
+
+def judge_all(w):
+    """The running job gives every message an item, all handled."""
+    run = next(r for rec in w.rows.values() for r in json.loads(rec)["runs"] if r["state"] == "open")
+    names = [m["id"] for m in json.loads(w.files[run["id"]])["messages"]]
+    assert w.svc.post("autonomy", run["run_id"], {"items": [item(n) for n in names], "raise": []})[1]["ok"]
+    w.end()
+
+
+def test_a_message_is_looked_at_an_hour_after_it_was_said_and_once(w):
+    w.seen = {REF: seen(55)}
+    w.svc.tick("autonomy")
+    assert not w.launched
+    w.now += 5 * 60
+    w.svc.tick("autonomy")
+    assert [r["kind"] for r in w.rec()["runs"]] == ["hourly"] and w.rec()["source"] == "s-1"
+    judge_all(w)
+    for _ in range(5):
+        w.now += HOUR
+        w.svc.tick("autonomy")
+    assert len(w.launched) == 1
+
+
+def test_without_input_nothing_starts(w):
+    for _ in range(120):
+        w.now += 60
+        w.svc.tick("autonomy")
+    assert not w.launched and not w.rows
+
+
+@pytest.mark.parametrize("change", [{"on": "off"}, {"mine": False}])
+def test_a_tick_does_nothing_when_off_or_elsewhere(w, change):
+    vars(w).update(change)
+    w.seen = {REF: seen(90)}
+    w.svc.tick("autonomy")
+    assert not w.launched and not w.rows
+
+
+@pytest.mark.parametrize("how", [{"to": "auto-0114-203000@Desk"}, {"ended": True}])
+def test_a_handover_or_an_end_is_looked_at_at_once_and_only_once(w, how):
+    w.seen = {REF: seen(2, **how)}
+    w.svc.tick("autonomy")
+    assert w.rec()["runs"][-1]["kind"] == "handover"
+    kept = json.loads(w.files[w.rec()["runs"][-1]["id"]])
+    assert [m["turn"] for m in kept["messages"]] == [1, 3, 6]          # the whole session, not the last hour
+    w.svc.post("autonomy", "job-1", {"items": [item(m["id"]) for m in kept["messages"]], "raise": []})
+    w.end()
+    w.now += 60
+    w.svc.tick("autonomy")
+    assert len(w.launched) == 1 and w.rec()["left"] == (how.get("to") or "ended")
+
+
+def test_a_handover_too_long_for_one_run_is_looked_at_to_its_end(w):
+    w.limit = 3000
+    w.turns = [turn(n, "user", f"Request {n}: " + "label the shelf now. " * 50, f"20:{n:02d}") for n in range(1, 7)]
+    w.rows[REF] = json.dumps({"session_ref": REF, "reviewed_to": NOW, "open": [], "flags": [], "runs": []})
+    w.seen = {REF: seen(30, to="auto-0114-203000@Desk")}
+    got = []
+    for _ in range(12):
+        n = len(w.launched)
+        w.svc.tick("autonomy")
+        if len(w.launched) == n:
+            break
+        assert not w.rec().get("left") and w.rec()["runs"][-1]["kind"] == "handover"
+        kept = json.loads(w.files[w.rec()["runs"][-1]["id"]])
+        got += [m["turn"] for m in kept["messages"]]
+        w.svc.post("autonomy", f"job-{len(w.launched)}", {"items": [item(m["id"]) for m in kept["messages"]], "raise": []})
+        w.end()
+        w.now += 60
+        w.seen[REF]["times"] = []                                      # only its place in the work keeps it due
+    assert got == [1, 2, 3, 4, 5, 6] and len(w.launched) > 1
+    assert w.rec()["left"] == "auto-0114-203000@Desk" and not w.rec()["whole_to"]
+
+
+def looks(w, hours, raw):
+    """When, in hours, each look started, ticking every ten minutes."""
+    out = []
+    for step in range(hours * 6):
+        n = len(w.launched)
+        w.svc.tick("autonomy")
+        if len(w.launched) > n:
+            out.append(step / 6)
+            w.svc.post("autonomy", f"job-{len(w.launched)}", raw(w))
+            w.end()
+        w.now += 600
+    return out
+
+
+def test_something_open_is_looked_at_twice_more_then_left(w):
+    w.review(result())
+    got = looks(w, 24 * 6, lambda w: {"items": [item(w.rec()["open"][0]["id"], "missed")], "raise": []})
+    assert got == [3, 27] and w.rec()["open"][0]["looks"] == 3
+
+
+def test_a_message_no_job_judges_stays_due_but_never_more_than_once_an_hour(w):
+    """Its session has something else open too, so each run has a usable item."""
+    w.review({"items": [item(1), item(3, "missed")], "raise": []})
+    other = next(o["id"] for o in w.rec()["open"] if o["state"] == "missed")
+    got = looks(w, 24 * 5, lambda w: {"items": [item(other, "missed")], "raise": []})
+    assert len(got) >= 5 and min(b - a for a, b in zip(got, got[1:])) >= 1
+    assert "not_judged" in {o["state"] for o in w.rec()["open"]} and w.svc.health("autonomy")["not_judged"] == 1
+
+
+def test_a_job_that_never_judges_the_only_open_message_stops_after_three(w):
+    w.review({"items": [item(1), item(3)], "raise": []})
+    got = looks(w, 24 * 3, lambda w: {"items": [], "raise": []})
+    assert got == [3, 4, 5]
+    assert w.svc.health("autonomy")["stopped"] == [REF]
+    assert [o["state"] for o in w.rec()["open"]] == ["not_judged"]
+
+
+def test_a_failed_review_waits_an_hour_before_the_next(w):
+    w.seen = {REF: seen(90)}
+    w.svc.tick("autonomy")
+    w.end("FAILED")
+    w.now += 59 * 60
+    w.svc.tick("autonomy")
+    assert len(w.launched) == 1
+    w.now += 60
+    w.svc.tick("autonomy")
+    assert len(w.launched) == 2
+
+
+def crowd(w, n):
+    """*n* sessions, each with something said long enough ago."""
+    w.seen = {f"auto-0114-1{i:05d}@Desk": seen(90 + i, source=f"s-{i}") for i in range(n)}
+
+
+def through(w):
+    n = len(w.launched)
+    w.svc.tick("autonomy")
+    if len(w.launched) > n:
+        judge_all(w)
+
+
+def test_the_seventh_start_in_an_hour_waits_and_is_not_lost(w):
+    crowd(w, 8)
+    for _ in range(20):
+        through(w)
+        w.now += 60
+    assert len(w.launched) == 6 and "in the last hour" in w.svc.health("autonomy")["held"]
+    w.now += HOUR
+    through(w), through(w)
+    assert len(w.launched) == 8
+
+
+def test_forty_starts_a_day_are_the_most(w):
+    crowd(w, 60)
+    for _ in range(20 * 6):
+        through(w)
+        w.now += 600
+    assert len(w.launched) == 40 and "in the last day" in w.svc.health("autonomy")["held"]
+
+
+def test_every_start_of_one_busy_session_is_counted(w):
+    w.rows[REF] = json.dumps({"session_ref": REF, "runs": [
+        {"id": str(n), "state": "done", "started_at": NOW - 7200 - n, "finished_at": NOW - 7000} for n in range(39)]})
+    assert w.svc.start("autonomy", REF)[0]
+    w.end("FAILED")
+    assert "in the last day" in w.svc.start("autonomy", REF)[1]
+
+
+def test_two_at_once_are_the_most(w):
+    crowd(w, 3)
+    for _ in range(4):
+        w.svc.tick("autonomy")
+    assert len(w.launched) == 2
+
+
+def test_handovers_go_first_then_what_waited_longest(w):
+    w.seen = {"a@Desk": seen(90), "b@Desk": seen(200), "c@Desk": seen(5, ended=True)}
+    assert [d[1] for d in w.svc.waiting("autonomy", w.now)] == ["c@Desk", "b@Desk", "a@Desk"]
+
+
+def test_health_says_when_the_reviews_stopped_coming(w):
+    w.seen = {REF: seen(90)}
+    assert not w.svc.health("autonomy")["behind"]
+    w.now += HOUR
+    assert w.svc.health("autonomy")["behind"]
+
+
+def test_the_look_finds_who_was_spoken_to_and_who_ended(monkeypatch):
+    from tools.graph import ops
+    ended, gone, asked = "auto-0114-120000@Desk", "auto-0114-130000@Attic", []
+    monkeypatch.setattr(runtime, "_sessions_everywhere", lambda: {REF: {"graph_source_id": "s-1", "state": "idle"}})
+    monkeypatch.setattr(runtime, "_attention_load", lambda org: {ended: {"source": "s-2"}, gone: {"source": "s-3"}})
+    monkeypatch.setattr(ops, "list_attention", lambda **kw: asked.append(kw["org"]) or [
+        {"source_id": s, "created_at": "2027-01-14T20:05:00Z"} for s in ("s-1", "s-1", "s-2", "s-9")])
+    monkeypatch.setattr(runtime, "machine_label", lambda: "Desk")
+    monkeypatch.setattr(runtime, "session_ended", lambda name: True)
+    monkeypatch.setattr(runtime, "succession", lambda: type("S", (), {
+        "records": lambda self, org: {}, "follow": lambda self, org, ref, taken: REF if ref == ended else ref})())
+    got = runtime._attention_look("autonomy", [gone], NOW - 86400)
+    assert asked == ["autonomy"] and set(got) == {REF, ended, gone}
+    assert len(got[REF]["times"]) == 2 and not got[REF]["ended"] and not got[REF]["to"]
+    assert got[ended]["ended"] and got[ended]["to"] == REF
+    assert not got[gone]["ended"]                                      # its machine doesn't answer: not known to have ended
+
+
+def test_only_the_operator_resets_and_an_organizations_session_reads_its_own(monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.testclient import TestClient
+    from tools.dashboard.plugins.summary.entrypoints import api
+    asked = []
+    monkeypatch.setattr(runtime, "attention_service", lambda: type("S", (), {
+        "reset": staticmethod(lambda org, ref: asked.append((org, ref)) or True),
+        "health": staticmethod(lambda org: {"mode": "shadow"}), "load": staticmethod(lambda org: {REF: {"session_ref": REF}})})())
+    c = TestClient(Starlette(routes=api.routes))
+    refused = JSONResponse({"error": "operator only"}, status_code=403)
+    monkeypatch.setattr(api, "_operator_guard", lambda request: refused)
+    assert c.post("/api/summary/attention/reset", json={"session": REF}).status_code == 403 and not asked
+    monkeypatch.setattr(api, "_operator_guard", lambda request: None)
+    assert c.post("/api/summary/attention/reset", json={"session": REF}).json() == {"ok": True, "was_stopped": True}
+    assert c.post("/api/summary/attention/reset", json=[REF]).status_code == 400 and asked == [("autonomy", REF)]
+    monkeypatch.setattr(api, "_caller_session", lambda request: refused)
+    assert c.get("/api/summary/attention").status_code == 403
+    monkeypatch.setattr(api, "_caller_session", lambda request: ("auto-0114-200000", "anchore"))
+    assert c.get("/api/summary/attention").status_code == 404
+    monkeypatch.setattr(api, "_caller_session", lambda request: ("auto-0114-200000", "autonomy"))
+    assert c.get("/api/summary/attention").json() == {"mode": "shadow", "sessions": [{"session_ref": REF}]}
 
 
 # ---- what others see

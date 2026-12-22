@@ -16,7 +16,8 @@ def loop_env(monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     calls = []
     env = SimpleNamespace(calls=calls, ask=lambda: calls.append("ask"), status=lambda: calls.append("status"),
-                          waiting=lambda: calls.append("waiting"), seen=lambda: calls.append("seen"))
+                          waiting=lambda: calls.append("waiting"), seen=lambda: calls.append("seen"),
+                          attention=lambda: calls.append("attention"))
     monkeypatch.setattr(api, "MOCK", False)
     monkeypatch.setattr(api, "SLOW_PASS_S", 0.15)
     monkeypatch.setattr(runtime, "bind_loop", lambda loop: None)
@@ -27,6 +28,7 @@ def loop_env(monkeypatch, caplog):
     monkeypatch.setattr(runtime, "refresh_previews", lambda org: None)
     monkeypatch.setattr(runtime, "message_service", lambda: SimpleNamespace(tick=lambda org, owner: None))
     monkeypatch.setattr(runtime, "waiting_service", lambda: SimpleNamespace(tick=lambda org: env.waiting()))
+    monkeypatch.setattr(runtime, "attention_service", lambda: SimpleNamespace(tick=lambda org: env.attention()))
     monkeypatch.setattr(runtime, "flush_seen", lambda: env.seen())
 
     async def go(seconds):
@@ -41,7 +43,7 @@ def loop_env(monkeypatch, caplog):
 
 def test_it_says_that_it_started_and_a_quick_pass_says_nothing_more(loop_env):
     loop_env.run(0.4)
-    assert loop_env.calls == ["ask", "status", "waiting", "seen"]
+    assert loop_env.calls == ["ask", "status", "waiting", "attention", "seen"]
     assert loop_env.lines() == ["summary: the asks loop has started (status cards: manual)"]
 
 
@@ -68,8 +70,9 @@ def test_a_stuck_step_is_named_while_it_is_stuck(loop_env):
 def test_a_failing_step_never_stops_the_others(loop_env, caplog):
     def broken():
         raise OSError("database is locked")
-    loop_env.ask = loop_env.status = loop_env.waiting = broken
+    loop_env.ask = loop_env.status = loop_env.waiting = loop_env.attention = broken
     loop_env.run(0.1)
     assert loop_env.calls == ["seen"]
     text = caplog.text
     assert "ask tick failed" in text and "project status tick failed" in text and "waiting review tick failed" in text
+    assert "attention review tick failed" in text
