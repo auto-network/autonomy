@@ -1325,6 +1325,74 @@ def test_passkey_device_recipient_changes_preserve_one_logical_leaf(env, root):
     }
 
 
+def _policy_with_enrolled_passkey(env, root):
+    """A password plus an enrolled passkey factor, at generation 2."""
+    from tools.network.idkit.root_factor_policy import (
+        FACTOR_RECIPIENT_PURPOSE,
+        passkey_factor,
+    )
+    from tools.network.idkit.sealing import derive_encapsulation_keypair
+
+    password = _password_descriptor(root, "password.one", "one-password")
+    policy = {"op": "factor", "factor_id": "password.one"}
+    _store_policy_identity(env, root, [password], ["password.one"], policy)
+    assert _enroll(env, root).status_code == 200
+    credential_id = env.get("/api/identity/status").json()["passkeys"][0]["credential_id"]
+    _private, public = derive_encapsulation_keypair(b"1" * 32, FACTOR_RECIPIENT_PURPOSE)
+    passkey = passkey_factor(
+        "passkey.one", credential_id, public, recipient_label="Phone",
+        recipient_created_at="2026-08-24T12:00:00Z",
+    )
+    candidate = _policy_armor(
+        root, 2, [password, passkey], ["password.one", "passkey.one"], policy)
+    response = env.post("/api/identity/factor-policy/commit", json=_policy_commit_body(
+        root, 1, [{"op": "enroll_passkey", "factor": passkey, "access": True}], candidate))
+    assert response.status_code == 200, response.text
+    assert response.json()["removed_passkeys"] == []
+    body = _policy_commit_body(
+        root, 2, [{"op": "remove_factor", "factor_id": "passkey.one"}],
+        _policy_armor(root, 3, [password], ["password.one"], policy))
+    return credential_id, body
+
+
+def _enrolled(env):
+    return [k["credential_id"] for k in env.get("/api/identity/status").json()["passkeys"]]
+
+
+def test_removing_a_passkey_factor_removes_its_enrollment(env, root):
+    credential_id, body = _policy_with_enrolled_passkey(env, root)
+    assert _enrolled(env) == [credential_id]
+    response = env.post("/api/identity/factor-policy/commit", json=body)
+    assert response.status_code == 200, response.text
+    assert [k["credential_id"] for k in response.json()["removed_passkeys"]] == [credential_id]
+    assert response.json()["removed_passkeys"][0]["rp_id"] == "localhost"
+    assert response.json()["passkeys_not_removed"] == []
+    assert _enrolled(env) == []
+
+
+def test_a_refused_policy_commit_keeps_the_enrollment(env, root):
+    credential_id, body = _policy_with_enrolled_passkey(env, root)
+    refused = env.post("/api/identity/factor-policy/commit",
+                       json={**body, "root_signature": "00" * 64})
+    assert refused.status_code in (400, 403)
+    stale = env.post("/api/identity/factor-policy/commit",
+                     json={**body, "base_generation": 1})
+    assert stale.status_code == 409
+    assert _enrolled(env) == [credential_id]
+
+
+def test_a_failed_enrollment_removal_is_reported(env, root, monkeypatch):
+    credential_id, body = _policy_with_enrolled_passkey(env, root)
+
+    def refuse(*_a, **_k):
+        raise RuntimeError("store unavailable")
+    monkeypatch.setattr("tools.dashboard.identity_routes.settings_ops.exclude_setting", refuse)
+    response = env.post("/api/identity/factor-policy/commit", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["generation"] == 3
+    assert response.json()["passkeys_not_removed"] == [credential_id]
+
+
 def test_status_reports_the_session_credential(env, monkeypatch):
     """The exact passkey that opened this session rides on status (null for
     password sessions), so factor UIs can mark "the one you are"."""

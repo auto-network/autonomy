@@ -1150,6 +1150,38 @@ def _transition_message(base_generation: int, operations: list, armor: str) -> b
     })
 
 
+def _policy_credential_ids(factors: list) -> set[str]:
+    """The passkey credential ids a factor list names, in any factor."""
+    return {f["credential_id"] for f in factors if f.get("credential_id")}
+
+
+def _retire_passkey_records(credential_ids: set[str]) -> tuple[list[dict], list[str]]:
+    """Exclude the enrollment rows of *credential_ids*. Returns the removed
+    ``[{credential_id, rp_id}]`` and the ids whose row could not be removed."""
+    removed: list[dict] = []
+    failed: list[str] = []
+    if not credential_ids:
+        return removed, failed
+    try:
+        rows = _passkey_rows()
+    except Exception:
+        _LOG.exception("passkey records could not be read after a policy commit")
+        return removed, sorted(credential_ids)
+    for row in rows:
+        credential_id = row.payload.get("credential_id")
+        if credential_id not in credential_ids:
+            continue
+        try:
+            with settings_ops.identity_write_context():
+                settings_ops.exclude_setting(row.id, org=None)
+            removed.append({"credential_id": credential_id,
+                            "rp_id": row.payload.get("rp_id")})
+        except Exception:
+            _LOG.exception("a passkey record could not be removed after a policy commit")
+            failed.append(credential_id)
+    return removed, failed
+
+
 async def post_factor_policy_commit(request: Request) -> JSONResponse:
     """Atomically install one root-authorized factor-policy generation."""
     try:
@@ -1240,10 +1272,18 @@ async def post_factor_policy_commit(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": (
             f"could not store factor-policy generation: {exc}"
         )}, status_code=500)
+    # The enrollment row and the armor's factor go together: a credential the
+    # new policy no longer names loses its row in the same request. After the
+    # armor is stored, so a refused or failed commit removes nothing.
+    removed, failed = _retire_passkey_records(
+        _policy_credential_ids(state["factors"])
+        - _policy_credential_ids(projected["factors"]))
     from tools.dashboard import unlock_routes
     unlock_routes.bust_enforce_cache()
     installed = _factor_policy_state(_personal_member())
-    return JSONResponse({"ok": True, **_factor_policy_view(installed)})
+    return JSONResponse({"ok": True, **_factor_policy_view(installed),
+                         "removed_passkeys": removed,
+                         "passkeys_not_removed": failed})
 
 
 async def patch_factor_metadata(request: Request) -> JSONResponse:

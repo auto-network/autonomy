@@ -906,6 +906,12 @@ export function credentialsPanel() {
         candidate_armor: armor, root_signature: signature,
       });
       if (!res.ok) throw new Error(res.error || 'the authorization was refused');
+      // The server dropped the records of the passkeys this commit removed;
+      // tell this browser's password manager, so its picker drops them too.
+      (res.removed_passkeys || []).forEach((k) => signalUnknownPasskey(k.rp_id, k.credential_id));
+      if ((res.passkeys_not_removed || []).length) {
+        throw new Error('Your changes were saved, but a removed passkey can still sign in: its record could not be deleted.');
+      }
     },
     // ── recovery code (design graph://fd418706-97e) ──────────────────────
     get hasRecovery() { return !!this._recovery; },
