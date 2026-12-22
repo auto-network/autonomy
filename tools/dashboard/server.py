@@ -1843,6 +1843,20 @@ def _runs_org(request) -> str | None:
     return (principal.org or "") if principal.org_bound else None
 
 
+def _dispatch_tracker(request):
+    """``(kwargs, refusal)``: the bead tracker the dispatch routes read for
+    this caller, as :func:`_beads_request_dir`, but ``(None, None)`` when the
+    organization's tracker is not on this machine. Its runs may still be."""
+    org, refused = _beads_request_org(request)
+    if refused is not None:
+        return None, refused
+    from tools.data_paths import org_beads_dir
+    bd_dir = org_beads_dir(org)
+    if bd_dir is not None:
+        return {"beads_dir": bd_dir}, None
+    return ({} if org is None else None), None
+
+
 def _run_hidden(request, run_name: str) -> bool:
     """Whether to answer as if there were no such run. *run_name* is a run id,
     or a bead id, which stands for its newest run."""
@@ -1868,13 +1882,20 @@ async def api_dispatch_status(request):
             "containers": [],
             "running_runs": running,
         })
-    tracker, refused = _beads_request_dir(request)
+    tracker, refused = _dispatch_tracker(request)
     if refused is not None:
         return refused
     org = _runs_org(request)
-    claimed = await run_cli_json(["bd", "query", 'label="work:claimed"', "--json"], empty=[], **tracker)
+
+    async def beads(query):
+        if tracker is None:
+            return []
+        return await run_cli_json(["bd", "query", query, "--json"], empty=[], **tracker)
+    claimed = await beads('label="work:claimed"')
     # Also query beads with active dispatch states for richer status
-    dispatching = await run_cli_json(["bd", "query", 'label="dispatch:running" OR label="dispatch:launching" OR label="dispatch:collecting" OR label="dispatch:merging" OR label="dispatch:queued"', "--json"], empty=[], **tracker)
+    dispatching = await beads(
+        'label="dispatch:running" OR label="dispatch:launching" OR label="dispatch:collecting" '
+        'OR label="dispatch:merging" OR label="dispatch:queued"')
     # Containers are still useful for runtime info (uptime, image)
     stdout, _, _ = await run_cli(["docker", "ps", "--filter", "name=agent-", "--format", '{"name":"{{.Names}}","status":"{{.Status}}","image":"{{.Image}}"}'])
     containers = []
@@ -1910,9 +1931,11 @@ async def api_dispatch_approved(request):
     # (agents/dispatcher.py get_ready_beads). `bd list -n 100` only saw the
     # hundred highest-priority beads, so an approved P2 could be waiting for
     # dispatch and absent from this view at the same time (2026-09-07).
-    tracker, refused = _beads_request_dir(request)
+    tracker, refused = _dispatch_tracker(request)
     if refused is not None:
         return refused
+    if tracker is None:
+        return JSONResponse({"waiting": [], "blocked": []})
     all_beads = await run_cli_json(
         ["bd", "query", 'status=open AND label="readiness:approved"', "--json"],
         empty=[], **tracker,
@@ -2349,9 +2372,11 @@ async def api_dispatch_wait(request):
         bead = dao_beads.get_bead(bead_id)
         runs = dao_dispatch.get_runs_for_bead(bead_id)
     else:
-        tracker, refused = _beads_request_dir(request)
+        tracker, refused = _dispatch_tracker(request)
         if refused is not None:
             return refused
+        if tracker is None:
+            return JSONResponse({"error": "bead not found"}, status_code=404)
         bead = _normalize_bead_show_payload(await run_cli_json(["bd", "show", bead_id, "--json"], **tracker))
         runs = await asyncio.to_thread(get_runs_for_bead, bead_id)
         org = _runs_org(request)

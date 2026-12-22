@@ -228,3 +228,20 @@ def test_a_session_finds_its_own_agent_action_in_the_run_list(machine):
     rows = machine(_session("alpha")).get("/api/dispatch/runs").json()
     assert [(r["dir"], r["status"]) for r in rows if r["kind"] == "agentic"] == [("agentic-probe-1", "QUEUED")]
     assert "agentic-probe-1" not in machine(_session("beta")).get("/api/dispatch/runs").text
+
+
+def test_a_machine_without_the_organizations_tracker_still_answers(machine, monkeypatch):
+    """SJC, 2026-12-22: autonomy's tracker is on Home, and `graph dispatch
+    status` from a session on SJC failed with 404."""
+    monkeypatch.setattr("tools.data_paths.org_beads_dir", lambda org: None)
+    c = machine(_session("alpha"))
+    status = c.get("/api/dispatch/status")
+    assert status.status_code == 200
+    assert [r["id"] for r in status.json()["running_runs"]] == ["alpha-live"]
+    assert status.json()["claimed"] == status.json()["dispatching"] == []
+    approved = c.get("/api/dispatch/approved")
+    assert (approved.status_code, approved.json()) == (200, {"waiting": [], "blocked": []})
+    assert c.get("/api/dispatch/wait/auto-aaaa").json() == {"error": "bead not found"}
+    assert machine.trackers == []            # and never falls back to the shared tracker
+    machine(OPERATOR).get("/api/dispatch/status")
+    assert {t for _cmd, t in machine.trackers} == {None}   # which is the operator's
