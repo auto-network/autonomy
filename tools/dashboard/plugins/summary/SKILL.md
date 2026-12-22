@@ -93,6 +93,12 @@ what you can. `graph ask list` shows your asks; `graph ask withdraw ID`;
 
 ## When another session carries on your work
 
+Before anything moves, follow the handoff protocol, `graph://1b8a93af-0fd`.
+The new session asks you what you lost track of, not only what you were
+doing; it reviews the whole effort against its original goal; and it gives
+the operator that overview. They may prefer to split the work instead: then
+skip the steps below.
+
 1. The new session joins your board group first, so its cards stay in the same
    section: `graph group join GROUP` (`graph group list` shows them).
 2. You run `graph ask handover NEW-SESSION`. Nothing moves yet.
