@@ -96,6 +96,105 @@ def cmd_log(args) -> None:
               + (f"  ! {g.get('error')[:60]}" if g.get("error") else ""))
 
 
+# --------------------------------------------------------------------------
+# graph ask — a question to the operator, answered from the summary page
+
+ASK_VERBS = ("list", "withdraw", "progress", "adopt")
+
+
+def _pairs(values, flag):
+    out = {}
+    for v in values or []:
+        k, sep, rest = v.partition("=")
+        if not sep or not k.strip():
+            print(f"graph ask: {flag} takes ID=TEXT (got {v!r})", file=sys.stderr)
+            raise SystemExit(2)
+        out.setdefault(k.strip(), []).append(rest.strip())
+    return out
+
+
+def _build_ask(args) -> dict:
+    if args.from_file:
+        with open(args.from_file, encoding="utf-8") as fh:
+            body = json.load(fh)
+        if args.id:
+            body["id"] = args.id
+        return body
+    if not args.words:
+        print('graph ask: give the question, e.g. graph ask "Ship it today?" --why … --option yes="Ship it" …',
+              file=sys.stderr)
+        raise SystemExit(2)
+    labels, texts = _pairs(args.option, "--option"), _pairs(args.text, "--text")
+    thens, dones, steps = _pairs(args.then, "--then"), _pairs(args.done_title, "--done-title"), _pairs(args.step, "--step")
+    options = []
+    for oid, (label, *_rest) in labels.items():
+        then = {"title": (thens.get(oid) or [""])[0], "done": (dones.get(oid) or [""])[0],
+                "steps": steps.get(oid, []), "quiet": oid in (args.quiet or []), "final": oid in (args.final or [])}
+        if then["quiet"] and not then["title"]:
+            then["title"] = label
+        item = {"id": oid, "label": label, "then": then}
+        if texts.get(oid):
+            item["text"] = texts[oid][0]
+        options.append(item)
+    body = {"ask": " ".join(args.words), "why": args.why or "", "default": args.default or "",
+            "options": options, "look_first": bool(args.look_first)}
+    if args.id:
+        body["id"] = args.id
+    if args.peek:
+        label, _, block = args.peek.partition("=")
+        body["peek"] = {"label": label.strip(), "block": block.strip()}
+    if args.detail:
+        with open(args.detail, encoding="utf-8") as fh:
+            body["detail"] = json.load(fh)
+    return body
+
+
+def cmd_ask(args) -> None:
+    api = _api()
+    verb = args.words[0] if args.words and args.words[0] in ASK_VERBS else None
+    if verb == "list":
+        for a in api("GET", "/api/summary/asks").get("asks", []):
+            ans = a.get("answer") or {}
+            work = ans.get("work") or {}
+            tail = (f" → {ans.get('label') or ans.get('text', '')} [{ans.get('delivery')}, work {work.get('state')}]"
+                    if a["state"] == "answered" else f" (returned {a['returns']}×)" if a.get("returns") else "")
+            print(f"  {a['ask_id']:<32} {a['state']:<9} {a['ask'][:70]}{tail}")
+        return
+    if verb == "withdraw":
+        print(json.dumps(api("POST", f"/api/summary/ask/{urllib.parse.quote(args.words[1])}/withdraw", {})))
+        return
+    if verb == "adopt":
+        out = api("POST", "/api/summary/adopt", {"from": args.words[1]})
+        print(f"took over {out.get('moved', 0)} ask(s); delivered {out.get('delivered', 0)} waiting answer(s)")
+        return
+    if verb == "progress":
+        if len(args.words) < 2:
+            print("graph ask progress ID [--step N] [--done] [--failed WHY] [--note TEXT] [--by TEXT]", file=sys.stderr)
+            raise SystemExit(2)
+        body = {"done": bool(args.done), "failed": args.failed or "", "yours": bool(args.yours)}
+        if args.step:
+            try:
+                body["step"] = int(args.step[-1])
+            except ValueError:
+                print("graph ask progress: --step takes the step number (1-based)", file=sys.stderr)
+                raise SystemExit(2)
+        for k in ("note", "by"):
+            if getattr(args, k) is not None:
+                body[k] = getattr(args, k)
+        out = api("POST", f"/api/summary/ask/{urllib.parse.quote(args.words[1])}/progress", body)
+        w = out.get("work") or {}
+        print(f"card: {w.get('state')} — " + "; ".join(f"{x['text']} [{x['state']}]" for x in w.get("steps") or []))
+        return
+    out = api("POST", "/api/summary/ask", _build_ask(args))
+    st = out.get("status")
+    if st == "returned":
+        print(f"asked {out['ask']} · returned ({out['returns']}/2) — fix and resend with --id {out['ask']}:")
+        for n in out.get("notes", []):
+            print("  - " + n)
+    else:
+        print(f"asked {out.get('ask')} · {st}" + (" (librarian's edit)" if out.get("edited") else ""))
+
+
 def register(sub) -> None:
     p = sub.add_parser("overview", help="Your session's markdown overview → its summary view (summary plugin)")
     p.set_defaults(func=lambda _a: p.print_help())
@@ -114,3 +213,31 @@ def register(sub) -> None:
     q.add_argument("--limit", type=int, default=30)
     q.add_argument("--json", dest="json_output", action="store_true")
     q.set_defaults(func=cmd_log)
+
+    a = sub.add_parser(
+        "ask", help="Ask the operator one question; it appears as a card on their summary page",
+        description=("graph ask \"QUESTION?\" --why TEXT --option ID=LABEL [--then ID=TITLE --step ID=TEXT …] "
+                     "--default ID   |   graph ask list | withdraw ID | progress ID --step N/--done/--failed WHY "
+                     "| adopt OLD-SESSION"))
+    a.add_argument("words", nargs="*", help="the question, or list / withdraw ID / progress ID / adopt SESSION")
+    a.add_argument("--why", help="what the answer unblocks")
+    a.add_argument("--option", action="append", metavar="ID=LABEL", help="an answer button (1–4)")
+    a.add_argument("--text", action="append", metavar="ID=TEXT", help="the full answer the session receives")
+    a.add_argument("--then", action="append", metavar="ID=TITLE", help="what happens after this answer")
+    a.add_argument("--done-title", action="append", metavar="ID=TITLE", help="the card's title once that work is done")
+    a.add_argument("--step", action="append", metavar="ID=TEXT|N",
+                   help="a step that answer starts (repeat); with progress: the step now under way")
+    a.add_argument("--quiet", action="append", metavar="ID", help="nothing follows this answer")
+    a.add_argument("--final", action="append", metavar="ID", help="cannot be taken back once started")
+    a.add_argument("--default", help="option id you act on without an answer")
+    a.add_argument("--peek", metavar="LABEL=BLOCK", help="link on the card that opens a detail block")
+    a.add_argument("--detail", metavar="FILE", help="JSON list of detail blocks (text, quotes, facts)")
+    a.add_argument("--look-first", action="store_true", help="first tap opens the detail, second answers")
+    a.add_argument("--id", help="stable ask id (to resend a returned ask)")
+    a.add_argument("--from", dest="from_file", metavar="FILE", help="the whole ask as JSON")
+    a.add_argument("--done", action="store_true", help="progress: the work is finished")
+    a.add_argument("--failed", metavar="WHY", help="progress: the work stopped, and why")
+    a.add_argument("--note", help="progress: a note on the card")
+    a.add_argument("--by", help="progress: who is working on it")
+    a.add_argument("--yours", action="store_true", help="progress: this step waits on the operator")
+    a.set_defaults(func=cmd_ask)

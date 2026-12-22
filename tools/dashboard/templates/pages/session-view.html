@@ -51,8 +51,7 @@
 
   <!-- Main viewer -->
   <template x-if="state === 'ready'">
-    <div class="sv-ready"
-         :class="{ 'sv-summary-flip': summaryLayout() === 'flip', 'sv-summary-split': summaryLayout() === 'split' }">
+    <div class="sv-ready">
 
       <!-- Row 1: Header — 2 rows, translucent, collapsible -->
       <div class="sv-header" data-testid="session-header"
@@ -195,21 +194,6 @@
                         :data-plugin-id="item.plugin_id"
                         data-testid="session-viewer-contribution-action">
                   <span class="sv-session-contribution-action__icon" x-html="item.icon_svg"></span>
-                </button>
-              </template>
-              <!-- Summary view: the session's overview, rendered (plugin
-                   `summary`). Flips with the turns on a phone; opens beside
-                   them on a wide screen. -->
-              <template x-if="_mode === 'page'">
-                <button type="button"
-                        class="sv-term-toggle sv-summary-toggle"
-                        :class="{ 'active': summaryOpen }"
-                        @click.stop="toggleSummary()"
-                        :aria-pressed="summaryOpen ? 'true' : 'false'"
-                        aria-label="Summary view"
-                        title="Summary view"
-                        data-testid="sv-summary-toggle">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6M7 17h8"/></svg>
                 </button>
               </template>
               <template x-if="_tmuxSession && isLive">
@@ -523,60 +507,6 @@
           <path d="m6 9 6 6 6-6"></path>
         </svg>
       </button>
-      </div>
-
-      <!-- Summary view (plugin `summary`, components/session-summary.js).
-           The page inside is model output: srcdoc into an opaque-origin
-           sandbox (allow-scripts only) under the kit's CSP. -->
-      <div class="sv-summary" x-show="summaryOpen && !showTerminal" x-cloak data-testid="sv-summary">
-        <div class="sv-summary-bar">
-          <span class="sv-summary-dot" :class="{ 'busy': summaryBusy() }"></span>
-          <span class="sv-summary-meta" x-text="summaryMetaText()" data-testid="sv-summary-meta"></span>
-          <span style="flex:1"></span>
-          <template x-if="summaryData && summaryData.render">
-            <span class="sv-summary-actions">
-              <button type="button" class="sv-summary-btn" :class="{ 'on': summaryVotedFor('up') }"
-                      @click="summaryVote('up')" aria-label="Good summary" title="Good summary"
-                      data-testid="sv-summary-up"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v11H4V10zM7 10l4-7a2 2 0 0 1 3 2l-1 5h6a2 2 0 0 1 2 2.3l-1.3 7A2 2 0 0 1 17.7 21H7"/></svg></button>
-              <button type="button" class="sv-summary-btn" :class="{ 'on': summaryVotedFor('down') }"
-                      @click="summaryVote('down')" aria-label="Bad summary" title="Bad summary"
-                      data-testid="sv-summary-down"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 14V3h3v11zM17 14l-4 7a2 2 0 0 1-3-2l1-5H5a2 2 0 0 1-2-2.3l1.3-7A2 2 0 0 1 6.3 3H17"/></svg></button>
-            </span>
-          </template>
-          <button type="button" class="sv-summary-btn" :class="{ 'on': summaryLogOpen }"
-                  @click="toggleSummaryLog()" aria-label="Generation log" title="Generation log"
-                  data-testid="sv-summary-log-toggle">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/></svg>
-          </button>
-        </div>
-        <div class="sv-summary-log" x-show="summaryLogOpen" x-cloak data-testid="sv-summary-log">
-          <div class="sv-summary-log-head">
-            <span x-text="summaryLogTotals()"></span>
-            <span style="flex:1"></span>
-            <button type="button" class="sv-summary-link" @click="summaryRedraw()" data-testid="sv-summary-redraw">Redraw</button>
-          </div>
-          <template x-for="g in summaryLogRows()" :key="g.gen">
-            <div class="sv-summary-log-row" :data-outcome="g.outcome">
-              <span class="sv-summary-gen" x-text="'#' + g.gen"></span>
-              <span class="sv-summary-mode" :class="g.mode" x-text="g.mode"></span>
-              <span class="sv-summary-row-text" x-text="summaryRowText(g)"></span>
-              <span class="sv-summary-outcome" x-show="g.outcome !== 'ok'" x-text="g.outcome" :title="g.error"></span>
-            </div>
-          </template>
-        </div>
-        <div class="sv-summary-body">
-          <iframe x-ref="summaryFrame"
-                  class="sv-summary-frame"
-                  sandbox="allow-scripts"
-                  referrerpolicy="no-referrer"
-                  title="Session summary"
-                  x-show="summaryData && summaryData.doc"
-                  data-testid="sv-summary-frame"></iframe>
-          <div class="sv-summary-empty" x-show="!(summaryData && summaryData.doc)">
-            <span x-text="summaryBusy() ? 'Drawing the summary…' : (summaryError || 'No overview yet.')"></span>
-          </div>
-        </div>
-        <div class="sv-summary-notice" x-show="summaryNotice" x-text="summaryNotice"></div>
       </div>
 
       <!-- Terminal region — full-screen xterm.js view; swaps the chat body when showTerminal is true -->

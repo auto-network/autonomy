@@ -1,48 +1,58 @@
-# Session overview (the `summary` plugin)
+# Asking the operator, and your overview (the `summary` plugin)
 
-The operator can read your session as a **summary view** instead of the turn
-transcript: a page drawn from a markdown overview that **you** keep current.
-A librarian model turns each revision into the page; you never write HTML.
+The operator reads and answers sessions from one page, `/summary`, on their
+phone. A question you need answered reaches them **only** as a card there.
+Don't bury questions in chat turns; ask them with `graph ask`.
 
-## The rule
+## Asking
 
-Keep one overview, and update it whenever the state the operator cares
-about changes: you understood the task, a plan step finished, you hit a
-blocker, you need a decision, you finished. Not every turn — milestones.
-Writes closer together than 15 s are coalesced; nothing is lost.
+One plain question per card, with the answers as buttons, what each answer
+leads to, and the default you will act on if nobody answers.
 
 ```bash
-$EDITOR /workspace/output/overview.md        # keep the file; edit, don't rewrite
-graph overview set /workspace/output/overview.md
-graph overview show                         # what is stored now
-graph overview log                          # renders: keyframe/delta, model, latency, cost
+graph ask "Who puts finished code on master?" \
+  --why "Five finished pieces of work stopped to ask. Their instructions say both." \
+  --option coordinator="The coordinator, always" \
+     --then coordinator="Telling the five sessions" --done-title coordinator="The five sessions know" \
+     --step coordinator="Update the landing rule" --step coordinator="Tell the waiting sessions" \
+  --option author="Whoever wrote it" --then author="Leaving it to authors" --quiet author \
+  --default coordinator
 ```
 
-## What to write
+- `--then ID=TITLE` is required for every option: the card turns into a
+  receipt showing it the moment the operator taps. Add `--step ID=…` for the
+  steps you will take, `--quiet ID` when nothing follows, `--final ID` when
+  it cannot be undone once started.
+- More context for the full screen: `--detail FILE` (JSON list of blocks:
+  `{"type":"text","title":…,"body":[…]}`, `{"type":"quotes","title":…,"items":[{"text","source"}]}`,
+  `{"type":"facts","title":…,"items":[{"label","value"}]}`), `--peek "Read the two rules=BLOCK-ID"`,
+  `--look-first` to make the first tap open it. Or `--from ask.json` for the whole ask.
+- No internal ids (session names, bead ids, hashes, paths) in the question,
+  why or labels; put them in a detail block.
+- The librarian checks every ask. If it is sent back you get a message with
+  the reasons; resend with `--id ID`. After two returns it shows its own
+  cleaned-up version. Nothing is ever dropped.
 
-The overview is for a busy reader on a phone. State, not narration. Write
-only what is true now; the newest statement wins. Suggested shape:
+**The answer** arrives in your session as an operator message. Then report
+on the card as you work; it only moves when you do:
 
-```markdown
-# One-line headline: what this session is doing now
-
-**Status:** working | waiting on you | blocked | done — one sentence why.
-
-## Needs you
-- The question, answerable in one tap. Options: A / B (default: A). Why it matters.
-
-## Plan
-- [x] Finished step
-- [ ] Current step (say "now" if it is the active one)
-- [ ] Next step
-
-## Decisions
-- What was decided, and by whom.
-
-## Results / Links
-- bead auto-xxxx, note graph://…, commit abc1234, session name@machine
+```bash
+graph ask progress ID --step 1          # step 1 under way
+graph ask progress ID --step 2 --by "Builder"
+graph ask progress ID --done            # turns the card green
+graph ask progress ID --failed "tests fail on master"
+graph ask progress ID --step 3 --yours   # this step waits on the operator
 ```
 
-Keep it under ~4 KB. Keep item wording stable between revisions (change the
-state, not the sentence) so updates render as small changes. Never put
-secrets in it; it is stored in the organization and redacted on write.
+If the operator takes the answer back you get a message: stop, and undo
+what you can. `graph ask list` shows your asks; `graph ask withdraw ID`;
+a successor session takes over a predecessor's asks and waiting answers with
+`graph ask adopt OLD-SESSION`.
+
+## Your overview
+
+Keep a short markdown overview of your state and update it at milestones:
+`graph overview set /workspace/output/overview.md`. Shape: `# headline` (what
+you are doing now), then `## Now`, `## Next`, `## Done` lists (`- ✅ …`,
+`- ⏸ …`). The page shows the headline and your plan beside your questions.
+Never put secrets in either; both are stored in your organization.

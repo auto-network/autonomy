@@ -13,7 +13,7 @@ MD2 = "# Doing X\n\n## Plan\n- [x] first\n- [x] second\n"
 
 
 def svc(**cfg):
-    return librarian.SummaryService(librarian.MemoryStore({"min_interval_s": 0, "debounce_s": 0, **cfg}),
+    return librarian.SummaryService(librarian.MemoryStore({"min_interval_s": 0, "debounce_s": 0, "enabled": True, **cfg}),
                                     renderers=(EchoRenderer(), EchoRenderer()))
 
 

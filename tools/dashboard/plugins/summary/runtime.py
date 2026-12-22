@@ -1,0 +1,232 @@
+"""Wiring for asks and the summary page: Settings store, delivery into
+sessions, the librarian reviewer, and the page state (summary-view/4)."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import threading
+from typing import Any
+
+from tools.dashboard.plugins.summary import asks, librarian
+from tools.dashboard.plugins.summary.entrypoints.schemas import ASK_SET_ID, SCHEMA_REVISION
+
+logger = logging.getLogger(__name__)
+MOCK = bool(os.environ.get("DASHBOARD_MOCK"))
+PAGE_ORGS = ("autonomy",)          # slice 1: the autonomy organization only
+DELIVER_TIMEOUT_S = 20
+
+
+# --------------------------------------------------------------------------
+# Store
+
+class SettingsAskStore:
+    def rows(self, org: str, prefix: str | None = None) -> list[tuple[str, dict]]:
+        from tools.graph import settings_ops
+        members = settings_ops.read_set(ASK_SET_ID, org=org, peers=[], prefix=prefix) if prefix else \
+            settings_ops.read_set(ASK_SET_ID, org=org, peers=[])
+        return [(m.key, dict(m.payload or {})) for m in members]
+
+    def get(self, org: str, key: str) -> dict | None:
+        from tools.graph import settings_ops
+        row = settings_ops.read_set_key(ASK_SET_ID, key, org=org, peers=[])
+        payload = (row or {}).get("payload") if isinstance(row, dict) else None
+        return dict(payload) if isinstance(payload, dict) else None
+
+    def write(self, org: str, key: str, row: dict) -> None:
+        from tools.graph import settings_ops
+        settings_ops.write_by_key(ASK_SET_ID, SCHEMA_REVISION, key, row, org=org)
+
+
+class MemoryAskStore:
+    def __init__(self) -> None:
+        self._rows: dict[tuple[str, str], dict] = {}
+        self._lock = threading.Lock()
+
+    def rows(self, org, prefix=None):
+        with self._lock:
+            return [(k, dict(v)) for (o, k), v in sorted(self._rows.items())
+                    if o == org and (prefix is None or k.startswith(prefix + ":"))]
+
+    def get(self, org, key):
+        with self._lock:
+            v = self._rows.get((org, key))
+            return dict(v) if v else None
+
+    def write(self, org, key, row):
+        with self._lock:
+            self._rows[(org, key)] = dict(row)
+
+
+# --------------------------------------------------------------------------
+# Delivery: the same paths the composer uses
+
+_LOOP: asyncio.AbstractEventLoop | None = None
+
+
+def bind_loop(loop: asyncio.AbstractEventLoop) -> None:
+    global _LOOP
+    _LOOP = loop
+
+
+def _run(coro, timeout: float = DELIVER_TIMEOUT_S):
+    if _LOOP is None:
+        coro.close()
+        raise RuntimeError("summary runtime has no event loop")
+    return asyncio.run_coroutine_threadsafe(coro, _LOOP).result(timeout)
+
+
+def machine_label() -> str:
+    try:
+        from tools.dashboard.vault_open_central import this_machine_label
+        return this_machine_label()
+    except Exception:  # noqa: BLE001
+        return "local"
+
+
+async def _deliver_async(session_ref: str, message: str, client_id: str) -> bool:
+    from tools.dashboard import remote_api
+    name, _, machine = session_ref.partition("@")
+    target = remote_api.resolve(machine) if machine else None
+    if target is None:
+        from tools.dashboard import tmux_route
+        from tools.dashboard.tmux_send import tmux_send
+        try:
+            if not tmux_route.deliverable(name):
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        await tmux_send(name, message)
+        return True
+    if target[0] == "unknown":
+        return False
+    status, _data, _record = await remote_api.call_json(
+        target, "POST", "/api/session/send", {"tmux_session": name, "message": message, "client_id": client_id})
+    return status is not None and 200 <= status < 300
+
+
+def deliver(session_ref: str, message: str, client_id: str) -> bool:
+    if MOCK:
+        # Mock dashboard only: sessions listed in this file count as running.
+        try:
+            with open(os.environ.get("SUMMARY_MOCK_LIVE_FILE", "/tmp/summary-mock-live.txt")) as fh:
+                return session_ref.partition("@")[0] in fh.read().split()
+        except OSError:
+            return False
+    try:
+        return bool(_run(_deliver_async(session_ref, message, client_id)))
+    except Exception:  # noqa: BLE001 — unreachable is "not delivered", never a crash
+        logger.info("summary: delivery to %s failed", session_ref, exc_info=True)
+        return False
+
+
+def notify(session_ref: str, text: str) -> bool:
+    return deliver(session_ref, "[Summary librarian] " + text, "")
+
+
+
+
+def reviewer():
+    if MOCK:
+        return None
+    cfg = librarian.service().store.config()
+    try:
+        return librarian.build_renderer(str(cfg["delta_model"]), str(cfg["delta_endpoint"]),
+                                        str(cfg.get("credential") or ""))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+_ASKS: asks.AskService | None = None
+
+
+def ask_service() -> asks.AskService:
+    global _ASKS
+    if _ASKS is None:
+        store = MemoryAskStore() if MOCK else SettingsAskStore()
+        _ASKS = asks.AskService(store, notify=notify, deliver=deliver, reviewer=reviewer)
+    return _ASKS
+
+
+# --------------------------------------------------------------------------
+# Page state: summary-view/4
+
+def _overview_topic(org: str, session: str) -> dict:
+    """now + progress from the session's newest overview (schema v0 rules)."""
+    try:
+        revs = librarian.service().store.revisions(org, session)
+    except Exception:  # noqa: BLE001
+        revs = []
+    if not revs:
+        return {}
+    from tools.summaryview import rules
+    doc = rules.parse(revs[-1]["markdown"])
+    items = []
+    for sec in doc["sections"]:
+        kind, _ = rules._kind(sec["heading"])
+        if kind not in ("now", "next", "done"):
+            continue
+        for it in sec["items"][:8]:
+            st, text = rules._state(it, {"now": "active", "next": "next", "done": "done"}[kind])
+            items.append({"text": rules._strip(text)[:90], "state": {"paused": "next", "blocked": "next",
+                                                                        "info": "next"}.get(st, st)})
+    out = {"now": rules._strip(doc["headline"])[:160]} if doc["headline"] else {}
+    if items:
+        order = {"done": 0, "active": 1, "next": 2}
+        out["progress"] = {"title": doc["front"].get("title", "Plan")[:60] or "Plan",
+                           "items": sorted(items, key=lambda i: order.get(i["state"], 3))[:12]}
+    return out
+
+
+def _label(row: dict) -> str:
+    label = (row.get("session_label") or row["session"]).strip()
+    return re.sub(r"\s*[:—–-]\s.*$", "", label)[:24] or row["session"]
+
+
+RECEIPT_DAYS = 7
+
+
+def build_state(selected: dict | None = None) -> dict:
+    """summary-view/5: per organization, one topic per session with open
+    questions or recent receipts. Answered asks come back as receipts (their
+    work, with the plain truth about delivery and silence) until dismissed."""
+    import time as _time
+    svc = ask_service()
+    now = _time.time()
+    orgs = []
+    for org in PAGE_ORGS:
+        topics: dict[str, dict] = {}
+        for key, row in svc.store.rows(org):
+            st = row.get("state")
+            if row.get("dismissed") or st not in ("shown", "answered"):
+                continue
+            if st == "answered" and now - asks._ts(row.get("answer", {}).get("at", "")) > RECEIPT_DAYS * 86400:
+                continue
+            sid = row["session_ref"]
+            t = topics.get(sid)
+            if t is None:
+                t = topics[sid] = {"id": asks.slug(sid, 48), "label": _label(row),
+                                   "title": row.get("session_label") or row["session"],
+                                   "source": {"kind": "session", "ref": sid},
+                                   "now": "", "asks": [], "_t": row.get("created_at", "")}
+                t.update(_overview_topic(org, row["session"]))
+            t["asks"].append(asks.page_ask(row, key))
+        out = []
+        for t in sorted(topics.values(), key=lambda x: (-sum(1 for a in x["asks"] if "answer" not in a), x["_t"])):
+            t.pop("_t")
+            t["asks"].sort(key=lambda a: ("answer" in a, (a.get("answer") or {}).get("at") or ""))
+            if not t["now"]:
+                n = sum(1 for a in t["asks"] if "answer" not in a)
+                t["now"] = f"{n} question{'s' if n != 1 else ''} from this session." if n else "Working on your answers."
+            out.append(t)
+        stamps = [r.get("updated_at", "") for _, r in svc.store.rows(org)]
+        orgs.append({"id": org, "name": org.capitalize(), "updated_at": max(stamps) if stamps else asks.now_iso(),
+                     "topics": out or [{
+            "id": "quiet", "label": "All", "title": "Nothing waiting",
+            "source": {"kind": "session", "ref": ""}, "now": "No session is waiting on you.", "asks": []}]})
+    sel = selected or {}
+    org0 = next((o for o in orgs if o["id"] == sel.get("org")), orgs[0])
+    topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
+    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs,
+            "selected": {"org": org0["id"], "topic": topic0["id"]}}

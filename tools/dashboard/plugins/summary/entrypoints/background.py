@@ -9,4 +9,5 @@ def tasks():
     from tools.dashboard.plugins.summary import librarian
 
     svc = librarian.service()
-    return [svc.worker for _ in range(WORKERS)]
+    from tools.dashboard.plugins.summary.entrypoints.api import ask_librarian_loop
+    return [svc.worker for _ in range(WORKERS)] + [ask_librarian_loop]

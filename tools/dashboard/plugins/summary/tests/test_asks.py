@@ -1,0 +1,160 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from tools.dashboard.plugins.summary import asks, runtime
+from tools.dashboard.plugins.summary.page import integrate
+
+GOOD = {"id": "q1", "ask": "Who puts finished code on master?", "why": "Five sessions stopped to ask.",
+        "default": "coord",
+        "options": [{"id": "coord", "label": "The coordinator", "then": {"title": "Telling them", "steps": ["a", "b"]}},
+                    {"id": "author", "label": "Whoever wrote it", "then": {"title": "Leaving it", "quiet": True}}],
+        "detail": [{"type": "facts", "id": "f", "title": "Facts", "items": [{"label": "x", "value": "y"}]}],
+        "peek": {"label": "See", "block": "f"}}
+BAD = {"id": "q2", "ask": "Check auto-3rq0u? And more?", "options": [{"id": "y", "label": "Yes"}], "default": "y"}
+
+
+class Env:
+    def __init__(self, live=True, review=None):
+        self.store = runtime.MemoryAskStore()
+        self.sent, self.notes, self.live, self.now = [], [], live, 1_800_000_000.0
+        self.svc = asks.AskService(self.store, notify=lambda ref, t: self.notes.append(t) or True,
+                                   deliver=self._deliver, reviewer=(lambda: review) if review else None,
+                                   clock=lambda: self.now)
+
+    def _deliver(self, ref, msg, cid):
+        if self.live:
+            self.sent.append(msg)
+        return self.live
+
+    def submit(self, raw):
+        return self.svc.submit("autonomy", "s1", "s1@SJC", "Builder", raw, subject="s1@tag")
+
+
+def test_fixed_checks_return_with_reasons_then_show_after_two():
+    e = Env()
+    r = e.submit(BAD)
+    assert r["status"] == "returned" and r["returns"] == 1
+    joined = " ".join(r["notes"])
+    assert "one question" in joined and "--why" in joined and "'then'" in joined and "bead id" in joined
+    assert e.notes and "sent back for another try (1/2)" in e.notes[0]
+    assert e.submit(BAD)["returns"] == 2
+    third = e.submit(BAD)                       # never lost: shown after two returns
+    assert third["status"] == "shown"
+    row = e.store.get("autonomy", "s1@tag:q2")
+    assert row["state"] == "shown" and [h["state"] for h in row["history"]] == ["returned", "returned", "shown"]
+
+
+def test_review_never_hides_an_ask():
+    e = Env()
+    assert e.submit(GOOD)["status"] == "review"
+    e.svc.tick("autonomy")                      # no reviewer: shown on the fixed checks alone
+    assert e.store.get("autonomy", "s1@tag:q1")["state"] == "shown"
+
+    class Slow:
+        def render(self, req):
+            raise TimeoutError("slow")
+    e2 = Env(review=Slow())
+    e2.submit(GOOD)
+    e2.svc.tick("autonomy")
+    assert e2.store.get("autonomy", "s1@tag:q1")["state"] == "shown"
+
+
+def test_owner_filter_keeps_other_machines_hands_off():
+    e = Env()
+    e.submit(GOOD)
+    e.svc.tick("autonomy", owner="@other:")
+    assert e.store.get("autonomy", "s1@tag:q1")["state"] == "review"
+
+
+def test_answer_to_ended_session_waits_then_delivers_on_resume():
+    e = Env(live=False)
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    out = e.svc.answer("autonomy", "s1@tag:q1", "coord", "", "op")
+    assert out == {"status": "answered", "delivery": "waiting"}
+    w = asks.shown_work(e.store.get("autonomy", "s1@tag:q1"), now=e.now)
+    assert w["by"].startswith("Not delivered") and "isn't running" in w["note"] and w["state"] == "queued"
+    e.live, e.now = True, e.now + 10_000
+    e.svc.tick("autonomy")
+    row = e.store.get("autonomy", "s1@tag:q1")
+    assert row["answer"]["delivery"] == "delivered" and "graph ask progress q1" in e.sent[0]
+
+
+def test_successor_adopts_and_receives_waiting_answer():
+    e = Env(live=False)
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    e.svc.answer("autonomy", "s1@tag:q1", "coord", "", "op")
+    e.live = True
+    out = e.svc.adopt("autonomy", "s1@tag", "s2@SJC", "s2")
+    assert out == {"moved": 1, "delivered": 1}
+    assert e.store.get("autonomy", "s1@tag:q1")["answer"]["to"] == "s2@SJC"
+
+
+def test_receipt_moves_only_on_the_sessions_word_and_says_when_quiet():
+    e = Env()
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    e.svc.answer("autonomy", "s1@tag:q1", "coord", "", "op")
+    row = e.store.get("autonomy", "s1@tag:q1")
+    assert asks.shown_work(row, now=e.now)["state"] == "queued"
+    later = asks._ts(row["answer"]["delivered_at"]) + 11 * 60
+    assert "hasn't said it started" in asks.shown_work(row, now=later)["note"]
+    e.svc.progress("autonomy", "s1@tag:q1", step=2, by="Builder")
+    w = e.store.get("autonomy", "s1@tag:q1")["answer"]["work"]
+    assert w["state"] == "working" and [s["state"] for s in w["steps"]] == ["done", "active"]
+    e.svc.progress("autonomy", "s1@tag:q1", failed="tests fail")
+    w = e.store.get("autonomy", "s1@tag:q1")["answer"]["work"]
+    assert w["state"] != "done" and w["note"] == "Stopped: tests fail"
+    e.svc.progress("autonomy", "s1@tag:q1", done=True)
+    assert e.store.get("autonomy", "s1@tag:q1")["answer"]["work"]["state"] == "done"
+
+
+def test_quiet_answer_is_done_at_once_and_revert_reopens():
+    e = Env()
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    e.svc.answer("autonomy", "s1@tag:q1", "author", "", "op")
+    assert e.store.get("autonomy", "s1@tag:q1")["answer"]["work"]["state"] == "done"
+    out = e.svc.revert("autonomy", "s1@tag:q1")
+    assert out == {"status": "reverted", "told_session": True} and "took back" in e.sent[-1]
+    assert e.store.get("autonomy", "s1@tag:q1")["state"] == "shown"
+
+
+def test_state_shows_questions_and_receipts_until_dismissed(monkeypatch):
+    e = Env()
+    monkeypatch.setattr(runtime, "_ASKS", e.svc)
+    monkeypatch.setattr(runtime, "_overview_topic", lambda org, s: {})
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    s = runtime.build_state()
+    t = s["orgs"][0]["topics"][0]
+    assert s["version"] == "summary-view/6" and t["source"]["ref"] == "s1@SJC" and t["label"] == "Builder"
+    a = t["asks"][0]
+    assert a["id"] == "s1@tag:q1" and a["peek"]["block"] == "f" and a["options"][0]["then"]["title"]
+    e.svc.answer("autonomy", "s1@tag:q1", "coord", "", "op")
+    a = runtime.build_state()["orgs"][0]["topics"][0]["asks"][0]
+    assert a["answer"]["option"] == "coord" and a["answer"]["work"]["title"] == "Telling them"
+    e.svc.dismiss("autonomy", "s1@tag:q1")
+    assert runtime.build_state()["orgs"][0]["topics"][0]["id"] == "quiet"
+
+
+def test_integrate_refuses_unexpected_shapes_and_applies_the_three_edits():
+    page = (Path(integrate.__file__).parent / "summary-view.html").read_text()
+    assert page.count("<script>") == 1 and "dragging=true" in page and "function busy()" in page
+    with pytest.raises(SystemExit):
+        integrate.integrate("<div></div><script>nothing</script>", "x")
+
+
+def test_a_step_waiting_on_the_operator_never_names_someone_else():
+    e = Env()
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    e.svc.answer("autonomy", "s1@tag:q1", "coord", "", "op")
+    e.svc.progress("autonomy", "s1@tag:q1", step=2, by="Builder", yours=True)
+    row = e.store.get("autonomy", "s1@tag:q1")
+    assert asks.shown_work(row, now=e.now + 3 * 3600)["by"] == "Waiting on you"
+    e.svc.progress("autonomy", "s1@tag:q1", step=2)
+    assert e.store.get("autonomy", "s1@tag:q1")["answer"]["work"]["by"] == ""

@@ -33,9 +33,6 @@
     Alpine.data('sessionViewerPage', (opts) => ({
       // Shared renderer methods (32 methods + constants)
       ...window.SessionRenderer,
-      // Summary view: the session's overview rendered beside / instead of
-      // the turns (components/session-summary.js, plugin `summary`).
-      ...(window.SessionSummary ? window.SessionSummary.mixin() : {}),
 
       // ── Mode ────────────────────────────────────────────────────
       _mode: (opts && opts.mode) || 'page',
@@ -1649,7 +1646,6 @@
 
       init() {
         this.refreshViewportWidth();
-        if (typeof this.summaryInit === 'function') this.summaryInit();
         // Discovery updates the envelope only. Entering the session must not
         // immediately reopen the approval the operator just navigated away from.
         this._approvalDestroyed = false;
@@ -1917,7 +1913,6 @@
       },
 
       destroy() {
-        if (typeof this.summaryStop === 'function') this.summaryStop();
         this._approvalDestroyed = true;
         this._approvalGeneration++;
         window.removeEventListener('central:refreshed', this._centralApprovalHandler);

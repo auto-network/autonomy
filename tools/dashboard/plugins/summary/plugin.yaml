@@ -18,3 +18,4 @@ entrypoints:
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionOverviewV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryGenerationV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryConfigV1
+    - tools.dashboard.plugins.summary.entrypoints.schemas:SessionAskV1

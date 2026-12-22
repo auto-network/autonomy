@@ -122,7 +122,7 @@ class SummaryConfigV1(SettingSchema):
     set_id = CONFIG_SET_ID
     schema_revision = SCHEMA_REVISION
 
-    enabled: bool = field(default=True, description="Render overviews at all")
+    enabled: bool = field(default=False, description="Run the markup renderer (approach A; dropped 2026-12-22, kept for the eval corpus)")
     keyframe_model: str = field(default="anthropic/claude-sonnet-5.6", description="Keyframe (full page) model")
     keyframe_endpoint: str = field(default="https://openrouter.ai/api/v1",
                                    description="OpenAI-compatible base URL; contract:<url> for a renderer speaking summary-render/1; echo for the model-free renderer")
@@ -141,3 +141,42 @@ class SummaryConfigV1(SettingSchema):
             raise SchemaValidationError("keyframe_every must be 1-100")
         if not 0 <= int(payload.get("min_interval_s", 15)) <= 3600:
             raise SchemaValidationError("min_interval_s must be 0-3600")
+
+
+ASK_SET_ID = "session.ask"
+ASK_STATES = ("review", "returned", "shown", "answered", "withdrawn")
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="subject:ask")
+class SessionAskV1(SettingSchema):
+    """One question a session asks the operator, from `graph ask` to its
+    answer. Never deleted: every state change is kept in ``history``, so an
+    ask cannot be lost between the session, the librarian's review and the
+    summary page. Key: ``<session>@<machine>:<ask_id>``."""
+
+    set_id = ASK_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    session: str = field(required=True, description="tmux name of the asking session")
+    session_ref: str = field(required=True, description="name@machine, where answers are delivered")
+    session_label: str = field(default="", description="The session's working title when it asked")
+    ask_id: str = field(required=True, description="Stable id the session chose (or derived)")
+    state: str = field(required=True, enum=list(ASK_STATES),
+                       description="review → shown → answered; returned = sent back for another try")
+    ask: str = field(required=True, description="The question as shown")
+    why: str = field(default="", description="What it unblocks")
+    default: str = field(default="", description="Option id the session will act on if not answered")
+    options: list = field(default_factory=list, description="[{id, label, text?}]")
+    peek: dict = field(default_factory=dict, description="{label, block} — opens the full screen at a block")
+    detail: list = field(default_factory=list, description="Detail blocks: text | quotes | facts (slice 1)")
+    submitted: dict = field(default_factory=dict, description="The ask exactly as the session last sent it")
+    returns: int = field(default=0, description="How many times the librarian sent it back")
+    review: dict = field(default_factory=dict, description="{by, at, verdict, notes, edited}")
+    answer: dict = field(default_factory=dict,
+                         description="{option, text, at, by, delivery: pending|delivered|waiting, "
+                                     "delivered_at, attempts, to}")
+    history: list = field(default_factory=list, description="[{at, state, note}]")
+    created_at: str = field(required=True, description="ISO-8601")
+    updated_at: str = field(required=True, description="ISO-8601")

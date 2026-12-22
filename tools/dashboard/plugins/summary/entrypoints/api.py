@@ -212,6 +212,236 @@ async def post_render(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "state": librarian.service().state(org, session)})
 
 
+# --------------------------------------------------------------------------
+# Asks (session side) and the summary page (operator side)
+
+def _asks():
+    from tools.dashboard.plugins.summary import runtime
+    runtime.bind_loop(asyncio.get_running_loop())
+    return runtime
+
+
+def _session_label(session: str) -> str:
+    if MOCK:
+        return session
+    try:
+        from tools.dashboard.dao import dashboard_db
+        return str((dashboard_db.get_session(session) or {}).get("label") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+async def post_ask(request: Request) -> JSONResponse:
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+    if not isinstance(body, dict):
+        return _err("body must be an object", 400)
+    rt = _asks()
+    ref = f"{session}@{rt.machine_label()}"
+    out = await asyncio.to_thread(rt.ask_service().submit, org, session, ref, _session_label(session), body,
+                                  subject=librarian.subject(session))
+    if out.get("status") == "review":
+        _kick()
+    return JSONResponse(out, status_code=400 if out.get("status") == "rejected" else 200)
+
+
+async def get_my_asks(request: Request) -> JSONResponse:
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    rt = _asks()
+    rows = await asyncio.to_thread(rt.ask_service().store.rows, org, librarian.subject(session))
+    keep = ("ask_id", "state", "ask", "returns", "review", "answer", "updated_at")
+    return JSONResponse({"session": session, "asks": [{k: r.get(k) for k in keep} for _, r in rows]})
+
+
+async def post_withdraw(request: Request) -> JSONResponse:
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    rt = _asks()
+    key = f"{librarian.subject(session)}:{request.path_params['ask_id']}"
+    return JSONResponse(await asyncio.to_thread(rt.ask_service().withdraw, org, key))
+
+
+async def post_adopt(request: Request) -> JSONResponse:
+    """A successor session takes over another session's asks and undelivered answers."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    try:
+        old = str((await request.json()).get("from") or "").strip()
+    except (ValueError, AttributeError):
+        old = ""
+    if not old:
+        return _err("from (the session being succeeded) required", 400)
+    rt = _asks()
+    prefix = old if "@" in old and old.split("@", 1)[1] == librarian.machine_tag() else librarian.subject(old)
+    out = await asyncio.to_thread(rt.ask_service().adopt, org, prefix, f"{session}@{rt.machine_label()}", session)
+    return JSONResponse(out)
+
+
+def _operator_guard(request: Request) -> JSONResponse | None:
+    if MOCK:
+        return None
+    refused = api_auth.require_authenticated_api_caller(request)
+    if refused is not None:
+        return refused
+    principal = api_auth.principal_from_request(request)
+    if principal.org_bound and principal.org not in _asks().PAGE_ORGS:
+        return _err("not found", 404)
+    return None
+
+
+async def get_state(request: Request) -> JSONResponse:
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    rt = _asks()
+    sel = {"org": request.query_params.get("org"), "topic": request.query_params.get("topic")}
+    return JSONResponse(await asyncio.to_thread(rt.build_state, sel))
+
+
+async def post_answer(request: Request) -> JSONResponse:
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+    key, option = str(body.get("ask") or ""), str(body.get("option") or "")
+    if ":" not in key or not option:
+        return _err("ask and option required", 400)
+    rt = _asks()
+    principal = api_auth.principal_from_request(request)
+    by = principal.persona_id or principal.subject or "operator"
+    org = next((o for o in rt.PAGE_ORGS), "autonomy")
+    out = await asyncio.to_thread(rt.ask_service().answer, org, key, option, str(body.get("text") or ""), by)
+    status = 404 if out.get("status") == "missing" else 400 if out.get("status") == "rejected" else 200
+    return JSONResponse(out, status_code=status)
+
+
+async def post_message(request: Request) -> JSONResponse:
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+    to = body.get("to") if isinstance(body.get("to"), dict) else {}
+    ref, text = str(to.get("ref") or ""), str(body.get("text") or "").strip()[:4000]
+    if not ref or not text:
+        return _err("to.ref and text required", 400)
+    rt = _asks()
+    ok = await asyncio.to_thread(rt.deliver, ref, text, "")
+    return JSONResponse({"delivered": ok}, status_code=200 if ok else 409)
+
+
+async def _operator_ask_call(request: Request, method: str) -> JSONResponse:
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+    key = str(body.get("ask") or "")
+    if ":" not in key:
+        return _err("ask required", 400)
+    rt = _asks()
+    org = next((o for o in rt.PAGE_ORGS), "autonomy")
+    out = await asyncio.to_thread(getattr(rt.ask_service(), method), org, key)
+    return JSONResponse(out, status_code=404 if out.get("status") == "missing" else 200)
+
+
+async def post_revert(request: Request) -> JSONResponse:
+    return await _operator_ask_call(request, "revert")
+
+
+async def post_dismiss(request: Request) -> JSONResponse:
+    return await _operator_ask_call(request, "dismiss")
+
+
+async def post_progress(request: Request) -> JSONResponse:
+    """The asking session reports progress on the work its answer started."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+    rt = _asks()
+    key = f"{librarian.subject(session)}:{request.path_params['ask_id']}"
+    step = body.get("step")
+    out = await asyncio.to_thread(
+        rt.ask_service().progress, org, key, step=int(step) if step is not None else None,
+        done=bool(body.get("done")), failed=str(body.get("failed") or ""),
+        note=body.get("note") if isinstance(body.get("note"), str) else None,
+        by=body.get("by") if isinstance(body.get("by"), str) else None,
+        steps=body.get("steps") if isinstance(body.get("steps"), list) else None,
+        yours=bool(body.get("yours")))
+    return JSONResponse(out, status_code=200 if out.get("status") == "ok" else 404)
+
+
+
+async def summary_page(request: Request):
+    """The front page: the accepted design, verbatim, plus the seam script.
+    A page route, so the human gate (not the API guard) governs it."""
+    from pathlib import Path
+    from starlette.responses import HTMLResponse
+    here = Path(__file__).resolve().parents[1] / "page"
+    body = (here / "summary-view.html").read_text()
+    return HTMLResponse(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">"
+        "<meta name=\"theme-color\" content=\"#0f1012\"><meta name=\"apple-mobile-web-app-capable\" content=\"yes\">"
+        "<link rel=\"manifest\" href=\"/static/manifest.json\"><title>Autonomy</title></head><body>"
+        "<script src=\"/static/plugins/summary/page/seam.js\"></script>" + body + "</body></html>")
+
+
+_KICK: asyncio.Event | None = None
+
+
+def _kick() -> None:
+    if _KICK is not None:
+        _KICK.set()
+
+
+async def ask_librarian_loop() -> None:
+    """Advances asks owned by this machine: reviews, deadlines, delivery retries."""
+    global _KICK
+    from tools.dashboard.plugins.summary import runtime
+    runtime.bind_loop(asyncio.get_running_loop())
+    _KICK = asyncio.Event()
+    svc = runtime.ask_service()
+    mine = "@" + librarian.machine_tag() + ":"
+    while True:
+        for org in runtime.PAGE_ORGS:
+            try:
+                await asyncio.to_thread(svc.tick, org, owner=mine)
+            except Exception:  # noqa: BLE001
+                import logging
+                logging.getLogger(__name__).exception("summary: ask tick failed")
+        try:
+            await asyncio.wait_for(_KICK.wait(), timeout=15)
+        except asyncio.TimeoutError:
+            pass
+        _KICK.clear()
+
+
 routes: list[Route] = [
     Route("/api/summary/overview", put_overview, methods=["PUT", "POST"]),
     Route("/api/summary/overview", get_own_overview, methods=["GET"]),
@@ -221,4 +451,15 @@ routes: list[Route] = [
     Route("/api/summary/session/{tmux_name}/generation/{gen}", get_generation, methods=["GET"]),
     Route("/api/summary/session/{tmux_name}/feedback", post_feedback, methods=["POST"]),
     Route("/api/summary/session/{tmux_name}/render", post_render, methods=["POST"]),
+    Route("/api/summary/ask", post_ask, methods=["POST"]),
+    Route("/api/summary/asks", get_my_asks, methods=["GET"]),
+    Route("/api/summary/ask/{ask_id}/withdraw", post_withdraw, methods=["POST"]),
+    Route("/api/summary/adopt", post_adopt, methods=["POST"]),
+    Route("/api/summary/state", get_state, methods=["GET"]),
+    Route("/api/summary/answer", post_answer, methods=["POST"]),
+    Route("/api/summary/message", post_message, methods=["POST"]),
+    Route("/api/summary/revert", post_revert, methods=["POST"]),
+    Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
+    Route("/api/summary/ask/{ask_id}/progress", post_progress, methods=["POST"]),
+    Route("/summary", summary_page, methods=["GET"]),
 ]
