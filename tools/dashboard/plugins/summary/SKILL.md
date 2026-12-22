@@ -48,7 +48,8 @@ graph ask "Should overdue tools block new checkouts?" --section "Lending rules" 
   why or labels; put them in a detail block.
 - The librarian checks every ask. If it is sent back you get a message with
   the reasons; resend with `--id ID`. After two returns it shows its own
-  cleaned-up version. Nothing is ever dropped.
+  cleaned-up version; an open question it shows in your own words. Nothing is
+  ever dropped.
 
 **The answer** arrives in your session as an operator message. Then report
 on the card as you work; it only moves when you do. **Every report carries an

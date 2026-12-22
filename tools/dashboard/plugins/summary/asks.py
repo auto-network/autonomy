@@ -345,9 +345,9 @@ First decide whether it needs the operator at all. It does NOT when a sensible d
 
 Then judge clarity. A good ask: a section name of two or three plain words; one plain question a busy person can answer without context, naming what it is about (never "this" or "it" without saying what); a short "why" saying what the answer unblocks; 1–4 options that are real alternatives, each label short, each a complete answer; a default the session will act on; no internal identifiers (session ids, bead ids, hashes, file paths, codenames) in the question, why or labels. The product's name, Autonomy, and the names of organizations are fine.
 
-An open question ("open": true) has no options and no default: only the operator's own words can answer it, such as what they think of something they are given to look at. It always needs the operator. It must say what to look at and what they are being asked about it. Return it when a few options would do.
+Some questions come with a "link": something the operator opens first, such as a design. Its label is on the card. The question and the why may name things inside it ("pick Starting from nothing", "the second screen"). You cannot see it, so never call such a name missing, unknown or an option the card lacks.
 
-A question may carry a "link": its label is shown on the card as something to open. That is allowed on any question.
+An open question ("open": true) is answered only in the operator's own words, so it has no options and no default, and that is correct: never ask for either. It always needs the operator. What they think or feel about something they are given to try is always a fair open question, even if it could be answered yes or no. Return one only when it does not say what they are being asked about, or when it is plainly a choice between known alternatives and has nothing to try.
 
 The default is part of the form. Never ask for it to be removed: for a high-stakes question it may simply be to change nothing until there is an answer.
 
@@ -399,7 +399,7 @@ def librarian_review(a: dict, renderer, *, account: str = "") -> dict:
         card["open"] = True
     if a.get("link"):
         card["link"] = a["link"].get("label", "")
-    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-2", card, renderer, account=account)
+    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-3", card, renderer, account=account)
     if out is None:
         return {"verdict": "error", "notes": ["unreadable reply"], "cleaned": {}, "call": call,
                 "model": res.model, "cost_usd": res.cost_usd, "latency_ms": res.latency_ms}
@@ -415,8 +415,12 @@ def librarian_review(a: dict, renderer, *, account: str = "") -> dict:
 
 def apply_cleaned(a: dict, cleaned: dict) -> dict:
     """The librarian's version, but only where it keeps the session's meaning:
-    same option ids, same default; anything else is ignored."""
+    same option ids, same default; anything else is ignored. An open question
+    is never reworded: with no options to hold it in place, a rewrite once
+    turned "do you want to tap this?" into a design decision (2026-12-22)."""
     out = dict(a)
+    if a.get("open_question"):
+        return out
     ids = [o["id"] for o in a["options"]]
     for k in ("ask", "why", "section"):
         v = cleaned.get(k)
@@ -639,11 +643,12 @@ class AskService:
         if r["verdict"] == "return":
             row.update({k: v for k, v in apply_cleaned(row, r["cleaned"]).items()
                         if k in ("ask", "why", "options", "section")})
-            row["review"]["edited"] = True
-        self._set(row, "shown", "librarian " + ("edited it after two returns" if r["verdict"] == "return" else "ok"))
+            row["review"]["edited"] = edited = not row.get("open_question")
+        self._set(row, "shown", "librarian " + ("ok" if r["verdict"] != "return" else "edited it after two returns"
+                                                if edited else "returned it twice; shown in the session's words"))
         self.store.write(org, key, row)
         self.on_review(org=org, row=row, verdict=r["verdict"], notes=r["notes"], by="librarian", state="shown",
-                       edited=r["verdict"] == "return", **meta)
+                       edited=bool(row["review"].get("edited")), **meta)
 
     def _final_attempt(self, org, key, row, problems, note="third failure") -> dict:
         renderer, _limited = self._reviewer_within_budget(org)
@@ -657,7 +662,7 @@ class AskService:
                     raise ValueError("unreadable reply")
                 row.update({k: v for k, v in apply_cleaned(row, r["cleaned"]).items()
                             if k in ("ask", "why", "options", "section")})
-                edited = True
+                edited = not row.get("open_question")
             except Exception:  # noqa: BLE001
                 pass
         if not row.get("default") or row["default"] not in {o["id"] for o in row.get("options") or []}:
@@ -993,8 +998,9 @@ class AskService:
     @staticmethod
     def _return_text(row: dict, notes: list[str]) -> str:
         left = MAX_RETURNS - row["returns"]
+        shows = "shows it in your own words" if row.get("open_question") else "shows its own cleaned-up version"
         tail = (f"Resend it with `graph ask --id {row['ask_id']} ...` ({left} more return(s) before the librarian "
-                "shows its own cleaned-up version)." if left > 0 else
-                "If it comes back again, the librarian will show its own cleaned-up version.")
+                f"{shows})." if left > 0 else
+                f"Resend it with `graph ask --id {row['ask_id']} ...`; if it still isn't right, the librarian {shows}.")
         return (f"Your question to the operator was sent back for another try ({row['returns']}/{MAX_RETURNS}): "
                 f"\u201c{row['ask']}\u201d\n- " + "\n- ".join(notes) + "\n" + tail)

@@ -635,12 +635,12 @@ def build_state(selected: dict | None = None) -> dict:
         topics: dict[str, dict] = {}
         rows, projs = svc.store.rows(org), page_projects(org)
         for pkey, rec in projs.items():
-            from tools.dashboard.plugins.summary import projects
+            from tools.dashboard.plugins.summary import projects, updates
             status = projects.page_status(rec, decided=projects.decided_lines(
                 rows, projects.member_names(rec), now - RECEIPT_DAYS * 86400), run=run_info(org, projs, pkey))
             if status is not None and seen is not None:
                 status["seen_at"] = seen.get(STATUS_SEEN + pkey)
-            topics["p-" + pkey] = {"id": "p-" + pkey, "label": rec["name"][:24], "title": rec["name"][:80],
+            topics["p-" + pkey] = {"id": "p-" + pkey, "label": updates.clip(rec["name"], 24), "title": rec["name"][:80],
                                    "source": {"kind": "session", "ref": ""}, "now": "", "asks": [],
                                    "_t": asks_first(rec), **({"status": status} if status else {})}
         for key, row in rows:

@@ -258,3 +258,27 @@ def test_an_unsafe_link_never_reaches_the_page_even_after_the_last_return():
         e.submit(bad)
     row = e.store.get("autonomy", "s1@tag:feel")
     assert row["state"] == "shown" and "link" not in asks.page_ask(row, "s1@tag:feel")
+
+
+def test_an_open_question_is_never_reworded():
+    import json
+    import time
+
+    from tools.summaryview.contract import RenderResult
+
+    class Rewriter:
+        def render(self, req):
+            out = {"verdict": "return", "notes": ["name the page"], "needs_operator": True,
+                   "cleaned": {"ask": "Should the screen stay as it is, or be rewritten?", "why": "changed", "options": []}}
+            return RenderResult(output=json.dumps(out), renderer="r", model="m", latency_ms=3, cost_usd=0.0)
+    e = Env(review=Rewriter())
+    e.now = time.time()
+    for _ in range(3):
+        e.submit(OPEN)
+        e.svc.tick("autonomy")
+    row = e.store.get("autonomy", "s1@tag:feel")
+    card = asks.page_ask(row, "s1@tag:feel")
+    assert row["state"] == "shown" and card["ask"] == OPEN["ask"] and card["why"] == OPEN["why"]
+    assert not row["review"]["edited"] and card["link"] == OPEN["link"]
+    assert all(b["id"] != "original-wording" for b in card["detail"])
+    assert "in your own words" in e.notes[0] and "cleaned-up" not in "".join(e.notes)
