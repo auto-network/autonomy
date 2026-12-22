@@ -63,8 +63,18 @@ const sessionDaily = Object.assign({}, overview, { range: "90d", bucket: day, si
   account_history: [{ since: NOW - 30 * day, account: GMAIL }] });
 const sessionHourly = Object.assign({}, sessionDaily, { bucket: 3600 });
 
-const asked = [];
-function respond(url) {
+// What spend_state.build made of a filled ledger (test_spend_state writes it).
+const spend = JSON.parse(fs.readFileSync(path.join(__dirname, "spend_state.json"), "utf8"));
+const asked = [], sent = [];
+function respond(url, options) {
+  if (options && options.method) {
+    sent.push([options.method, String(url), options.body ? JSON.parse(options.body) : null]);
+    if (String(url).includes("/resume")) spend.stopped = [];
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+  }
+  if (String(url) === "/api/tokens/spend") {
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(spend))) });
+  }
   const q = String(url).split("?")[1] || "";
   asked.push(q);
   let body = null;
@@ -120,6 +130,74 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       asked.some((q) => q.includes("session=auto-1005-151028") && q.includes("bucket=86400")));
     check("session chart titled per day", comp.chartTitle().includes("per day"));
     check("session account span shown", comp.sess().account_spans[0].alias === "gmail");
+
+    // ── Spend: only labels, and values of the state ──
+    comp.show("spend");
+    await wait(300);
+    const sp = d.querySelector('[data-testid="tokens-spend"]');
+    check("spend shows how many run", sp.querySelector(".big").textContent === String(spend.running));
+    check("25 hours are drawn", sp.querySelectorAll(".plot button").length === 25);
+    check("the address names the view", window.location.search === "?view=spend");
+    const words = () => {
+      const walk = d.createTreeWalker(sp, window.NodeFilter.SHOW_TEXT), out = [];
+      let n;
+      while ((n = walk.nextNode())) if (n.textContent.trim() && !n.parentElement.closest("template")) out.push(n.textContent.trim());
+      return out;
+    };
+    const names = [];
+    JSON.stringify(spend, (k, v) => { if (typeof v === "string") names.push(v); return v; });
+    const LABELS = ["Running", "Incomplete", "Missing", "at once", "Estimate", "Next", "Since", "Runs", "Weekly limits", "OpenRouter", "Limit",
+      "None", "Total", "Unexplained", "Balance", "Resume", "Stop", "Not recorded", "Started at", "Last hour", "Last 24 hours",
+      "\u2190 Tokens", "run", "runs", "\u00b7", "\u2212", "+", "Loading", "now"]
+      .concat(...["payer", "amount", "lined", "by"].map((k) => Object.values(window.SPEND_LABELS[k])));
+    const shown = (t) => LABELS.includes(t) || names.includes(t) || spend.accounts.some((a) => [a.harness, a.alias].filter(Boolean).join(" ") === t)
+      || /^[\u2014\u00d7<$\d.,:/% ]*( ?[AP]M)?$/.test(t.replace(/\u202f/g, " ")) || /^(in )?\d+[smhd]( left| ago)?$/.test(t);
+    const typed = words().filter((t) => !shown(t));
+    check("every word is a label or a value: " + JSON.stringify(typed), typed.length === 0);
+    const c = spend.stopped[0];
+    sp.querySelector('[data-testid="resume"]').click();
+    await wait(200);
+    check("resume names the use and its organization",
+      sent[0][0] === "POST" && sent[0][1] === "/api/use/" + encodeURIComponent(c.use) + "/resume?org=" + c.org);
+    check("the page follows the state", !sp.querySelector('[data-testid="stopped"]'));
+    sp.querySelector('[data-testid="use-' + c.use + '"]').click();
+    await wait(100);
+    const typed2 = words().filter((t) => !shown(t));
+    check("nor on the detail: " + JSON.stringify(typed2), typed2.length === 0);
+    sp.querySelectorAll(".pm button")[1].click();
+    sp.querySelectorAll(".pm button")[1].click();
+    await wait(900);
+    check("a limit is saved once, as it ended", sent.length === 2 && sent[1][0] === "PUT"
+      && sent[1][2].per_hour === c.per_hour + 10 && sent[1][2].per_day === c.per_day);
+    // two controls within the same moment, then the page is left at once
+    const view = window.Alpine.$data(sp);
+    const other = view.uses.flatMap((u) => u.controls).find((x) => x.use !== c.use)
+      || Object.assign(JSON.parse(JSON.stringify(c)), { use: "another.use" });
+    view.limit(c, "per_hour", 5);
+    view.limit(other, "per_day", 10);
+    await wait(900);
+    check("each control's limit is saved", sent.slice(2).map((s) => s[1]).sort().join() ===
+      [c.use, other.use].map((u) => "/api/use/" + u + "/limit?org=autonomy").sort().join());
+    view.limit(c, "per_hour", 5);
+    const before = sent.length;
+    comp.show("overview");
+    await wait(100);
+    check("leaving the view sends what still waits", sent.length === before + 1 && sent[before][2].per_hour === c.per_hour);
+    comp.show("spend");
+    await wait(300);
+    const again = window.Alpine.$data(d.querySelector('[data-testid="tokens-spend"]'));
+    again.limit(c, "per_hour", 5);
+    window.dispatchEvent(new window.Event("pagehide"));
+    check("closing the page does too", sent.length === before + 2);
+    await wait(200);                                    // saving reads the state again
+    again.machines[0].missing = ["spend"];
+    await wait(50);
+    check("a missing machine is named where its share is missing",
+      /Missing\s*Home/.test(d.querySelector('[data-testid="today"]').textContent)
+      && !/Missing/.test(d.querySelector('[data-testid="running"]').textContent));
+    comp.show("overview");
+    await wait(100);
+    check("back to accounts", window.location.search === "" && text().includes("Top sessions"));
   } catch (err) {
     failures += 1;
     console.error("FAIL: exception " + (err && err.stack || err));

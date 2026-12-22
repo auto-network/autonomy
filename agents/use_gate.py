@@ -62,6 +62,10 @@ LABELS = {
     CHILD_SESSION_USE: "Sessions started by sessions",
     QUESTION_REVIEW_USE: "Question reviews",
     SUMMARY_PAGE_USE: "Session summaries",
+    SESSION_USE: "Sessions",
+    "summary.project-status": "Project status",
+    "voice.answers": "Spoken answers",
+    "voice.dictation": "Dictation",
     "librarian.review_report": "Experience reviews",
     "librarian.mission_curate": "Mission upkeep",
 }

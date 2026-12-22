@@ -42,6 +42,13 @@ turn, on every machine. `hours` holds the most at once per hour; entries with
 weeks, and `n` is null with under 14 days of history. A component that holds
 work back registers with `running.report_delays` so that it shows as lined up.
 
+## The Spend screen
+
+`/tokens?view=spend` draws `/api/tokens/spend` and nothing else. The state
+holds numbers, times, stored names and enums; the page owns a short list of
+labels. To add something, add a field with a source to `spend_state.py` first.
+The page test fails on any visible word that is neither a label nor a value.
+
 ## Session verbs
 
 ```bash
@@ -74,6 +81,7 @@ Operator authority only: an organization session is refused.
 
 ```text
 GET /api/tokens/summary?range=today|48h|7d|30d|90d&bucket=3600|86400&account=&session=
+GET /api/tokens/spend                                           # the Spend screen's view state; every field: spend_state.py
 GET /api/tokens/running                                         # now, last and next 12 hours, lined up, most started today
 GET /api/tokens/running/local?at=                               # one machine; fleet remote route
 GET /api/tokens/local?since=&until=&bucket=&account=&session=   # one machine; fleet remote route

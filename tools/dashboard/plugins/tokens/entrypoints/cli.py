@@ -88,7 +88,7 @@ def cmd_tokens(args) -> int:
     for row in (data.get("api") or {}).get("by_use") or ():
         unknown = f" ({row['cost_unknown']} calls without a price)" if row.get("cost_unknown") else ""
         print(f"  {row['use'] or 'not recorded':34s} {row['runs']:6d} {row['calls']:7d}  "
-              f"${row['cost_usd']:.4f} paid per call{unknown}")
+              f"${row['cost_usd']:.4f} in all{unknown}")
     for row in (data.get("local") or {}).get("by_use") or ():
         print(f"  {row['use'] or 'not recorded':34s} {row['runs']:6d} {row['calls']:7d}  "
               f"{row['duration_ms'] / 60000:.0f} min on your own machine")

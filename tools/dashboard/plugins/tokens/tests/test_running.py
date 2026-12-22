@@ -59,7 +59,7 @@ def test_two_runs_at_once_and_one_later_make_two(world):
     _run("c", t + 1800, t + 2400)            # begins as b ends
     out = _hours()
     assert _hour(out, t)["n"] == 2 and _hour(out, t - HOUR)["n"] == 0
-    assert len(out["hours"]) == 25 and out["hours"][out["nowAt"]]["t"] == H
+    assert len(out["hours"]) == 25 and out["hours"][12]["t"] == H
 
 
 def test_a_run_across_an_hour_counts_in_both(world):
@@ -90,7 +90,7 @@ def test_a_run_still_going_reaches_now(world):
     _run("a", H - HOUR + 600)
     out = _hours(sessions=[{"tmux_name": "a", "attention": "thinking"}, {"tmux_name": "s", "attention": "tool_running"},
                            {"tmux_name": "i", "attention": "idle"}, {"tmux_name": "n", "attention": None}])
-    assert out["running"] == 2 and out["where"] == "2 at Home"
+    assert out["running"] == 2 and out["machines"][0]["running"] == 2
     assert _hour(out, H - HOUR)["n"] == 1 and _hour(out, H)["n"] == 2
     assert not _hour(out, H).get("estimated")
 
@@ -146,7 +146,7 @@ def test_the_fleet_adds_moments_not_each_machines_most(world):
     _run("b", t + 1200, t + 1800)
     _run("c", NOW - 60)
     out = running.merge([home, _answer(label="SJC")], now=NOW)
-    assert _hour(out, t)["n"] == 1 and out["where"] == "1 at SJC" and out["complete"] is True
+    assert _hour(out, t)["n"] == 1 and [m["running"] for m in out["machines"]] == [0, 1] and out["complete"] is True
     away = {"label": "Old", "machine_pub": "o", "local": False, "data": None, "error": "timed out"}
     out = running.merge([home, away], now=NOW)
     assert out["complete"] is False and out["machines"][1]["error"] == "timed out"
@@ -168,13 +168,13 @@ def test_what_is_lined_up_says_what_and_when(world, monkeypatch):
     running.report_delays("broken", lambda: 1 / 0)
     out = running.merge([_answer(approved=["auto-1", "auto-2"]), {**_answer(approved=["auto-2"]), "label": "x", "data": {
         **_answer(approved=["auto-2"])["data"], "queued": [], "delayed": []}}], now=NOW)
-    lined = {(r["kind"], r["use"]): (r["n"], r["when"]) for r in out["lined"]}
-    assert lined == {("queued", "bead.review"): (2, "waiting for a free slot"),
-                     ("stopped", "note.summary"): (1, "stopped; waiting for you"),
-                     ("queued", "librarian.review_report"): (1, "waiting for a free slot"),
-                     ("delayed", "summary.project-status"): (2, "within 2 minutes"),
-                     ("approved", "bead.build"): (2, "approved; waiting for a free slot")}
-    assert out["lined"][0]["what"] == "Code review (2)"
+    lined = {(r["state"], r["use"]): (r["n"], r["at"]) for r in out["lined"]}
+    assert lined == {("queued", "bead.review"): (2, None),
+                     ("stopped", "note.summary"): (1, None),
+                     ("queued", "librarian.review_report"): (1, None),
+                     ("delayed", "summary.project-status"): (2, NOW + 100),
+                     ("approved", "bead.build"): (2, None)}
+    assert out["lined"][0]["label"] == "Code review"
 
 
 def test_the_most_started_today_comes_first(world):
@@ -182,7 +182,7 @@ def test_the_most_started_today_comes_first(world):
     for i, (use, at) in enumerate([("a", NOW), ("b", NOW), ("b", NOW - 60), ("a", H - DAY)]):
         conn.execute("INSERT INTO use_starts (org, use, kind, started_at, run_id) VALUES ('o', ?, 'run', ?, ?)", (use, at, str(i)))
     conn.close()
-    assert [(r["use"], r["when"]) for r in _hours()["top"]] == [("b", "2"), ("a", "1")]
+    assert [(r["use"], r["n"]) for r in _hours()["top"]] == [("b", 2), ("a", 1)]
 
 
 def test_a_tracker_that_cannot_be_read_is_not_an_empty_one(world, monkeypatch, tmp_path):
@@ -227,7 +227,7 @@ def test_every_machine_is_asked_about_the_same_moment(world, monkeypatch):
     monkeypatch.setattr(running, "approved", approved)
     body = json.loads(asyncio.run(api.get_running(_request())).body)
     assert asked == [("/api/tokens/running/local", body["at"])]
-    assert body["running"] == 3 and body["where"] == "3 at SJC" and body["complete"] is True
+    assert body["running"] == 3 and [m["running"] for m in body["machines"]] == [0, 3] and body["complete"] is True
 
 
 def test_this_machines_own_fault_leaves_the_others(world, monkeypatch):
@@ -249,3 +249,20 @@ def test_this_machines_own_fault_leaves_the_others(world, monkeypatch):
     monkeypatch.setattr(running, "local", lambda now: 1 / 0)
     body = json.loads(asyncio.run(api.get_running(_request())).body)
     assert (body["running"], body["complete"], body["machines"][0]["error"]) == (3, False, "ZeroDivisionError")
+
+
+def test_a_machine_without_a_shared_tracker_reads_its_organizations(world, monkeypatch, tmp_path):
+    from tools.dashboard import server
+    own = tmp_path / ".beads" / "orgs" / "autonomy"
+    own.mkdir(parents=True)
+    (own / "metadata.json").write_text("{}")
+    monkeypatch.setattr("tools.data_paths.DATA_ROOT", tmp_path)
+
+    async def bd(cmd, *, beads_dir=None, **kw):
+        return [{"id": "auto-1"}] if beads_dir else {"error": "Error: no beads database found\nHint: run 'bd where'"}
+    monkeypatch.setattr(server, "run_cli_json", bd)
+    monkeypatch.setattr(running, "_APPROVED", (float("-inf"), None))
+    assert asyncio.run(running.approved()) == ["auto-1"]
+    (own / "metadata.json").unlink()
+    monkeypatch.setattr(running, "_APPROVED", (float("-inf"), None))
+    assert asyncio.run(running.approved()) is None              # no tracker at all is not an empty one

@@ -24,7 +24,7 @@ from starlette.routing import Route
 from tools.dashboard import openrouter_usage, remote_api
 from tools.dashboard.api_auth import principal_from_request
 from tools.dashboard.dao.dashboard_db import USAGE_COMPONENTS
-from tools.dashboard.plugins.tokens import ledger_read, running
+from tools.dashboard.plugins.tokens import ledger_read, running, spend_state
 
 logger = logging.getLogger(__name__)
 
@@ -285,16 +285,22 @@ async def get_summary(request: Request) -> JSONResponse:
         return window
     since, until, bucket, name = window
     account, session = _filters(request)
+    body = await _summary(since, until, bucket, account, session)
+    body.update({"range": name, "since": since, "until": until, "bucket": bucket,
+                 "account": account, "session": session})
+    return JSONResponse(body)
+
+
+async def _summary(since: float, until: float, bucket: int, account: str | None = None,
+                   session: str | None = None) -> dict[str, Any]:
     reading = await asyncio.to_thread(_openrouter_reading)
     params = {"openrouter_at": openrouter_usage.reading_epoch(reading), "since": since, "until": until, "bucket": bucket,
               "account": account, "session": session}
     machines = await asyncio.gather(*(_ask(m, params) for m in await _machines()))
     body = merge(list(machines))
     body["openrouter"] = openrouter_usage.report(reading, [(m.get("data") or {}).get("openrouter") for m in machines])
-    body.update({"range": name, "since": since, "until": until, "bucket": bucket,
-                 "account": account, "session": session,
-                 "accounts": await asyncio.to_thread(_accounts)})
-    return JSONResponse(body)
+    body["accounts"] = await asyncio.to_thread(_accounts)
+    return body
 
 
 async def _running_here(now: float) -> dict[str, Any]:
@@ -322,8 +328,10 @@ async def get_running(request: Request) -> JSONResponse:
     refused = _refuse_unless_operator(request)
     if refused is not None:
         return refused
-    now = time.time()
+    return JSONResponse(await _running(time.time()))
 
+
+async def _running(now: float) -> dict[str, Any]:
     async def ask(machine: dict) -> dict:
         if machine["local"]:
             try:
@@ -332,10 +340,41 @@ async def get_running(request: Request) -> JSONResponse:
                 logger.exception("tokens: what runs here could not be read")
                 return {**machine, "data": None, "error": type(exc).__name__}
         return await _ask_peer(machine, "/api/tokens/running/local", {"at": now})
-    return JSONResponse(running.merge(list(await asyncio.gather(*(ask(m) for m in await _machines()))), now=now))
+    return running.merge(list(await asyncio.gather(*(ask(m) for m in await _machines()))), now=now)
+
+
+def _uses() -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Every use with its limits and stops, and the names of the agent actions
+    among them, as their organizations store them."""
+    from agents import use_gate
+    from tools.graph import ops as graph_ops
+    rows, names = use_gate.overview(), {}
+    for org in sorted({r["org"] for r in rows}):
+        try:
+            for m in graph_ops.read_set("dashboard.agent-actions", org=org, peers=[]).members:
+                if isinstance(m.payload, dict) and m.payload.get("label"):
+                    names.setdefault(m.key, str(m.payload["label"]))
+        except Exception:  # noqa: BLE001 — the use then goes by its key
+            logger.warning("tokens: the agent actions of an organization could not be read", exc_info=True)
+    return rows, names
+
+
+async def get_spend(request: Request) -> JSONResponse:
+    """GET /api/tokens/spend -- the Spend screen's view state (spend_state.py)."""
+    refused = _refuse_unless_operator(request)
+    if refused is not None:
+        return refused
+    from agents import use_gate
+    now = time.time()
+    since = float(now // 86400 * 86400)
+    summary, what_runs, (uses, names) = await asyncio.gather(
+        _summary(since, now, 3600), _running(now), asyncio.to_thread(_uses))
+    return JSONResponse(spend_state.build({**summary, "since": since}, what_runs, uses,
+                                          label_of=lambda use: names.get(use) or use_gate.label_for(use)))
 
 
 routes: list = [
+    Route("/api/tokens/spend", get_spend, methods=["GET"]),
     Route("/api/tokens/running", get_running, methods=["GET"]),
     Route("/api/tokens/running/local", get_running_local, methods=["GET"]),
     Route("/api/tokens/summary", get_summary, methods=["GET"]),

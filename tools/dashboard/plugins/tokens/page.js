@@ -45,6 +45,12 @@ window.tokensPage = function () {
       if (prev.view === 'account') { var a = this.api['account/' + prev.id]; return a ? a.account.alias : 'Account'; }
       return prev.id;
     },
+    show: function (view) {
+      this.route = { view: view };
+      this.trail = [];
+      history.replaceState(history.state, '', view === 'spend' ? '/tokens?view=spend' : '/tokens');
+      if (view !== 'spend') this.load();
+    },
     setRange: function (r) { this.range = r; this.hover = null; this.load(); },
 
     // ── formatting ──
@@ -251,11 +257,13 @@ window.tokensPage = function () {
     },
     init: function () {
       var self = this;
+      if (new URLSearchParams(location.search).get('view') === 'spend') this.route = { view: 'spend' };
       this.load();
       setInterval(function () { self.load(); }, 60000);
     },
     load: function () {
       var self = this, v = this.route.view, q;
+      if (v === 'spend') return Promise.resolve();   // tokensSpend reads its own state
       if (v === 'account') q = 'range=48h&account=' + encodeURIComponent(this.route.id);
       else if (v === 'session') q = 'range=90d&bucket=3600&session=' + encodeURIComponent(this.route.id);
       else q = 'range=' + this.range;
@@ -410,3 +418,42 @@ function tokensAdapt(b, route, range) {
   }
   return out;
 }
+
+// ── Spend ──
+// The markup is Design Studio design 4ef54226 (2026-12-22), shipped verbatim.
+// Its state is /api/tokens/spend; see spend_state.py for every field.
+/* Labels: every fixed word on the screen. */
+window.SPEND_LABELS={payer:{plan:'Plans',api:'Per call',local:'Local'},amount:{plan:'Share, est.',api:'Cost',local:'Time'},
+ lined:{queued:'Queued',stopped:'Stopped',approved:'Approved'},by:{limit:'Limit reached',operator:'Stopped by you',session:'Stopped by a session'}};
+window.tokensSpend=function(){var L=window.SPEND_LABELS;return{
+ sel:null,open:null,failed:'',waiting:{},at:0,since:0,running:0,complete:true,machines:[],hours:[],lined:[],stopped:[],accounts:[],uses:[],openrouter:null,
+ init:function(){var self=this;this.timer=setInterval(function(){self.load()},60000);
+  this.leaving=function(){self.save()};window.addEventListener('pagehide',this.leaving);return this.load()},
+ destroy:function(){this.save();clearInterval(this.timer);if(this.leaving)window.removeEventListener('pagehide',this.leaving)},
+ load:function(){var self=this;if(Object.keys(this.waiting).length)return Promise.resolve();return fetch('/api/tokens/spend',{credentials:'same-origin'}).then(function(r){return r.json().then(function(b){if(!r.ok)throw new Error(b.error||r.status);return b})})
+  .then(function(b){var was=self.open;self.failed='';Object.assign(self,b);if(was)self.open=self.uses.find(function(u){return u.use===was.use&&u.paid_by===was.paid_by})||null})
+  .catch(function(e){self.failed='Could not load: '+e.message})},
+ send:function(method,c,what,body){var self=this;return fetch('/api/use/'+encodeURIComponent(c.use)+'/'+what+'?org='+encodeURIComponent(c.org),{method:method,credentials:'same-origin',keepalive:true,headers:{'Content-Type':'application/json'},body:body&&JSON.stringify(body)})
+  .then(function(r){if(!r.ok)return r.json().then(function(b){throw new Error(b.error||r.status)})}).then(function(){return self.load()}).catch(function(e){self.failed='Could not save: '+e.message})},
+ hour:function(t){return new Date(t*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})},
+ span:function(s){s=Math.max(0,Math.round(s));var m=Math.floor(s/60),h=Math.floor(m/60),d=Math.floor(h/24);return s<60?s+'s':m<60?m+'m':h<48?h+'h':d+'d'},
+ ago:function(at){return this.at-at<60?'now':this.span(this.at-at)+' ago'},
+ left:function(at){return this.span((typeof at==='string'?Date.parse(at)/1000:at)-this.at)+' left'},
+ usd:function(v){return v==null?'—':v>0&&v<.01?'<$0.01':'$'+v.toFixed(2)},
+ lacks:function(part){return this.machines.filter(function(m){return m.missing.includes(part)})},
+ nowIx:function(){return this.hours.findIndex(function(h){return h.estimated})-1},
+ pick:function(){return this.hours[this.sel==null?this.nowIx():this.sel]},
+ top:function(){return Math.max.apply(null,this.hours.map(function(h){return h.n||0}).concat([1]))},
+ when:function(q){return q.state==='delayed'?'in '+this.span(q.at-this.at):L.lined[q.state]},
+ payers:function(){var u=this.uses;return['plan','api','local'].filter(function(p){return u.some(function(x){return x.paid_by===p})})},
+ of:function(p){return this.uses.filter(function(u){return u.paid_by===p})},
+ amount:function(u){return u.paid_by==='plan'?(u.share==null?'—':u.share<.01?'<1%':Math.round(u.share*100)+'%'):u.paid_by==='api'?this.usd(u.cost_usd):Math.round(u.minutes)+'m'},
+ name:function(a){return[a.harness,a.alias].filter(Boolean).join(' ')},
+ set:function(c,state){return this.send('POST',c,state==='stopped'?'stop':'resume')},
+ limit:function(c,k,by){c[k]=Math.max(Math.abs(by),c[k]+by);
+  /* one save per control, a moment after its last tap; leaving the page sends what still waits */
+  var self=this,key=c.org+' '+c.use,was=this.waiting[key];if(was)clearTimeout(was.timer);
+  this.waiting[key]={c:c,timer:setTimeout(function(){self.save(key)},600)}},
+ save:function(key){var self=this;(key?[key]:Object.keys(this.waiting)).forEach(function(k){var w=self.waiting[k];if(!w)return;clearTimeout(w.timer);delete self.waiting[k];
+  self.send('PUT',w.c,'limit',{per_hour:w.c.per_hour,per_day:w.c.per_day})})}
+}};

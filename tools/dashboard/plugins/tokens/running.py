@@ -228,30 +228,26 @@ def hours(work: list[Span], *, now: float, since: float | None, running: int) ->
     return out
 
 
-def _lined_up(machines: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
+def _lined_up(machines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Work that has not started, by use and by what it waits for: a free slot
+    (``queued``), the operator (``stopped``), the time ``at`` (``delayed``), or
+    the dispatcher (``approved``)."""
     from agents import use_gate
     groups: dict[tuple, dict[str, Any]] = {}
 
-    def add(kind: str, use: str | None, label: str, when: str, at: float | None = None) -> None:
-        into = groups.setdefault((kind, use or label), {"kind": kind, "use": use, "label": label, "n": 0,
-                                                        "when": when, "at": at})
+    def add(state: str, use: str | None, label: str, at: float | None = None) -> None:
+        into = groups.setdefault((state, use or label), {"state": state, "use": use, "label": label, "n": 0, "at": at})
         into["n"] += 1
-        if at is not None and at <= into["at"]:
-            into["at"], into["when"] = at, when
+        if at is not None:
+            into["at"] = min(into["at"], at)
     for m in machines:
         for q in m["data"]["queued"]:
-            held = q["why"] == "stopped"
-            add("stopped" if held else "queued", q["use"], q["label"],
-                "stopped; waiting for you" if held else "waiting for a free slot")
+            add("stopped" if q["why"] == "stopped" else "queued", q["use"], q["label"])
         for d in m["data"]["delayed"]:
-            minutes = max(1, math.ceil((d["at"] - now) / 60))
-            add("delayed", d["use"], use_gate.label_for(d["use"]),
-                f"within {minutes} minute{'s' if minutes != 1 else ''}", d["at"])
+            add("delayed", d["use"], use_gate.label_for(d["use"]), d["at"])
     # Machines can read the same tracker, so a task is told apart by its id.
     for _bead in sorted({b for m in machines for b in m["data"].get("approved") or ()}):
-        add("approved", use_gate.BEAD_USE, use_gate.label_for(use_gate.BEAD_USE), "approved; waiting for a free slot")
-    for row in groups.values():
-        row["what"] = row["label"] if row["n"] == 1 else f"{row['label']} ({row['n']})"
+        add("approved", use_gate.BEAD_USE, use_gate.label_for(use_gate.BEAD_USE))
     return list(groups.values())
 
 
@@ -267,13 +263,11 @@ def merge(machines: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
     for m in answers:
         for use, n in m["data"]["started"].items():
             started[use] = started.get(use, 0) + n
-    places = [f"{m['data']['running']} at {m['label']}" for m in answers if m["data"]["running"]]
     return {
         "at": now, "running": running,
-        "where": " and ".join([", ".join(places[:-1]), places[-1]] if len(places) > 1 else places),
-        "hours": hours(work, now=now, since=since, running=running), "nowAt": HOURS_BACK, "history_since": since,
-        "lined": _lined_up(answers, now),
-        "top": [{"use": use, "what": use_gate.label_for(use), "n": n, "when": str(n)}
+        "hours": hours(work, now=now, since=since, running=running), "history_since": since,
+        "lined": _lined_up(answers),
+        "top": [{"use": use, "label": use_gate.label_for(use), "n": n}
                 for use, n in sorted(started.items(), key=lambda kv: (-kv[1], kv[0]))],
         "complete": len(answers) == len(machines) and not any(m["data"].get("approved") is None for m in answers),
         "machines": [{"label": m["label"], "machine_pub": m["machine_pub"], "local": m["local"],
@@ -302,6 +296,8 @@ async def approved() -> list[str] | None:
     for tracker in trackers:
         rows = await server.run_cli_json(["bd", "ready", "--label", "readiness:approved", "-n", "0", "--json"],
                                          empty=[], beads_dir=tracker)
+        if tracker is None and len(trackers) > 1 and "no beads database found" in str(rows):
+            continue                    # this machine has its organizations' trackers and no shared one
         if not isinstance(rows, list):
             logger.warning("running: a task tracker could not be read: %s", str(rows)[:200])
             found = None
