@@ -195,3 +195,36 @@ def test_runs_recorded_before_the_column_are_filled_once(tmp_path, monkeypatch):
     monkeypatch.setattr(dispatch_db, "org_of_run_dir", lambda p: reads.append(p))
     dispatch_db.init_db()
     assert reads == []
+
+
+def test_a_run_recorded_with_a_folder_of_the_host_is_found_here(tmp_path, monkeypatch):
+    """Home, 2026-12-22: 1,933 runs named /home/... paths from before the
+    dashboard ran in a container, and 699 of them say whose they are."""
+    monkeypatch.setattr(dispatch_db, "DB_PATH", tmp_path / "moved.db")
+    monkeypatch.setattr(dispatch_db, "resolve_store", lambda name: tmp_path / name)
+    for folder, org in {"run-a-20260801-000000": "alpha", "run-b": "beta"}.items():
+        meta = tmp_path / "agent_runs" / folder / "sessions" / ".session_meta.json"
+        meta.parent.mkdir(parents=True)
+        meta.write_text(json.dumps({"org": org}))
+    dispatch_db.init_db()
+    conn = sqlite3.connect(tmp_path / "moved.db")
+    conn.executemany("INSERT INTO dispatch_runs (id, output_dir) VALUES (?, ?)", [
+        ("run-a", "/home/someone/data/agent-runs/run-a-20260801-000000"),
+        ("run-b", None), ("run-c", "/home/someone/data/agent-runs/run-c"), ("", "")])
+    # The first version of the fill has already run here and missed them.
+    conn.execute("DELETE FROM dispatcher_state")
+    conn.execute("INSERT INTO dispatcher_state (key, value) VALUES ('runs_org_filled', '0')")
+    conn.commit()
+    conn.close()
+    dispatch_db.init_db()
+    assert {r["id"]: r["org"] for r in dispatch_db.list_runs()} == {
+        "run-a": "alpha", "run-b": "beta", "run-c": None, "": None}
+
+
+def test_a_session_finds_its_own_agent_action_in_the_run_list(machine):
+    dispatch_db.insert_launch_run(run_id="agentic-probe-1", bead_id="", started_at=time.time(), branch="",
+                                  branch_base="", image="", container_name="agentic-probe-1", output_dir="",
+                                  kind="agentic", status="QUEUED", org="alpha")
+    rows = machine(_session("alpha")).get("/api/dispatch/runs").json()
+    assert [(r["dir"], r["status"]) for r in rows if r["kind"] == "agentic"] == [("agentic-probe-1", "QUEUED")]
+    assert "agentic-probe-1" not in machine(_session("beta")).get("/api/dispatch/runs").text

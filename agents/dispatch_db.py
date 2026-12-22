@@ -14,7 +14,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
-from tools.data_paths import DATA_ROOT
+from tools.data_paths import DATA_ROOT, resolve_store
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("DISPATCH_DB", str(DATA_ROOT / "dispatch.db")))
@@ -194,7 +194,21 @@ def org_of_run_dir(output_dir: str | None) -> str | None:
     return None
 
 
-_ORGS_FILLED = "runs_org_filled"
+#: Counts up when the fill learns to read more; each version runs once.
+_ORGS_FILLED = "runs_org_filled:2"
+
+
+def _run_dir_here(run_id: str, output_dir: str | None) -> str | None:
+    """Where a run's files are now. Runs recorded before the dashboard moved
+    into a container name a folder of the host, which cannot be opened here;
+    the same folder is under this node's agent-runs."""
+    if output_dir and Path(output_dir).is_dir():
+        return output_dir
+    runs = resolve_store("agent_runs")
+    for name in (Path(output_dir or "").name, run_id):
+        if name and (runs / name).is_dir():
+            return str(runs / name)
+    return None
 
 
 def _fill_missing_orgs(conn: sqlite3.Connection) -> None:
@@ -206,9 +220,10 @@ def _fill_missing_orgs(conn: sqlite3.Connection) -> None:
     if "output_dir" not in {row[1] for row in conn.execute("PRAGMA table_info(dispatch_runs)")}:
         return                  # a table older than output_dir says nothing about its runs
     rows = conn.execute(
-        "SELECT id, output_dir FROM dispatch_runs WHERE org IS NULL AND COALESCE(output_dir, '') != ''"
+        "SELECT id, output_dir FROM dispatch_runs WHERE org IS NULL"
     ).fetchall()
-    found = [(org, run_id) for run_id, output_dir in rows if (org := org_of_run_dir(output_dir))]
+    found = [(org, run_id) for run_id, output_dir in rows
+             if (org := org_of_run_dir(_run_dir_here(run_id, output_dir)))]
     conn.executemany("UPDATE dispatch_runs SET org = ? WHERE id = ? AND org IS NULL", found)
     conn.execute("INSERT OR REPLACE INTO dispatcher_state (key, value) VALUES (?, ?)", (_ORGS_FILLED, str(len(found))))
     conn.commit()
