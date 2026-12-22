@@ -182,3 +182,29 @@ class ReviewBudget:
                 return False, f"daily review limit reached ({used}/{self.limit}); fixed checks only"
             self._taken[(org, day)] = used + 1
             return True, ""
+
+
+def local_entries(cutoff: str | None, limit: int = 200) -> list[dict]:
+    """This machine's question-review runs as Activity timeline entries
+    (the shape /api/timeline gives), newest first."""
+    from agents import dispatch_db
+    conn = dispatch_db._get_conn()
+    try:
+        sql = ("SELECT id, status, reason, started_at, completed_at, duration_secs, output_dir FROM dispatch_runs "
+               "WHERE librarian_type=?" + (" AND completed_at >= ?" if cutoff else "")
+               + " ORDER BY completed_at DESC LIMIT ?")
+        params = (LIBRARIAN_TYPE, cutoff, limit) if cutoff else (LIBRARIAN_TYPE, limit)
+        rows = conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for run_id, status, reason, started, completed, duration, out_dir in rows:
+        try:
+            with open(f"{out_dir}/results.json") as fh:
+                review = json.load(fh)
+        except (OSError, ValueError):
+            review = None
+        out.append({"run_id": run_id, "bead_id": "", "kind": "librarian", "librarian_type": LIBRARIAN_TYPE,
+                    "status": status, "reason": reason, "started_at": started, "completed_at": completed,
+                    "duration_secs": duration, "librarian_review": review})
+    return out

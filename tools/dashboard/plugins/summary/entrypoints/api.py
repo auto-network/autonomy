@@ -466,6 +466,70 @@ async def summary_page(request: Request):
         "<script src=\"/static/plugins/summary/page/seam.js\"></script>" + body + "</body></html>")
 
 
+# --------------------------------------------------------------------------
+# Question reviews from every machine, for Activity
+
+PEER_TIMEOUT_S = 6
+
+
+def _range_cutoff(range_str: str | None) -> str | None:
+    import time as _t
+    secs = {"6h": 6 * 3600, "1d": 86400, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}.get(range_str or "")
+    return _t.strftime("%Y-%m-%d %H:%M:%S", _t.gmtime(_t.time() - secs)) if secs else None
+
+
+async def get_reviews_local(request: Request) -> JSONResponse:
+    """This machine's question reviews (the operator, or another of the
+    operator's machines asking on their behalf through the remote API)."""
+    principal = api_auth.principal_from_request(request)
+    if not MOCK and principal.kind not in (api_auth.ApiPrincipalKind.OPERATOR_COOKIE,
+                                           api_auth.ApiPrincipalKind.REMOTE_MACHINE):
+        return _err("operator authority required", 403)
+    from tools.dashboard.plugins.summary import activity
+    cutoff = _range_cutoff(request.query_params.get("range"))
+    return JSONResponse({"entries": await asyncio.to_thread(activity.local_entries, cutoff)})
+
+
+async def get_reviews_fleet(request: Request) -> JSONResponse:
+    """Question reviews recorded on the operator's OTHER machines, each tagged
+    with where it ran; Activity adds them to its own (local) feed."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    if MOCK:
+        return JSONResponse({"entries": [], "machines": []})
+    from urllib.parse import urlencode
+
+    from tools.dashboard import fleet_machines
+    local, roster, names, _last = await asyncio.to_thread(fleet_machines._context)
+    peers = [{"machine_pub": pub, "label": fleet_machines._label(pub, roster, names)}
+             for pub in sorted(roster) if pub != local.machine_pub]
+    query = urlencode({"range": request.query_params.get("range") or ""})
+
+    async def ask(m):
+        try:
+            status, data, record = await asyncio.wait_for(remote_api.call_json(
+                (remote_api.FLEET, m["machine_pub"]), "GET", "/api/summary/reviews/local",
+                query=query, timeout=PEER_TIMEOUT_S), PEER_TIMEOUT_S + 1)
+        except asyncio.TimeoutError:
+            return m, [], "timed out"
+        if status != 200 or not isinstance(data, dict):
+            return m, [], str((record or {}).get("refusal") if status is None else f"HTTP {status}")
+        return m, data.get("entries") or [], None
+
+    entries, machines = [], []
+    for m, rows, error in await asyncio.gather(*(ask(m) for m in peers)):
+        machines.append({"label": m["label"], "reachable": error is None, "error": error})
+        for e in rows:
+            e["machine"] = m["label"]
+            e["run_id"] = f"{e.get('run_id')}@{m['label']}"
+            e["reason"] = f"{e.get('reason') or ''} (on {m['label']})"
+            if isinstance(e.get("librarian_review"), dict):
+                e["librarian_review"]["notes"] = f"On {m['label']}. " + str(e["librarian_review"].get("notes") or "")
+            entries.append(e)
+    return JSONResponse({"entries": entries, "machines": machines})
+
+
 _KICK: asyncio.Event | None = None
 
 
@@ -516,5 +580,7 @@ routes: list[Route] = [
     Route("/api/summary/revert", post_revert, methods=["POST"]),
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
     Route("/api/summary/ask/{ask_id}/progress", post_progress, methods=["POST"]),
+    Route("/api/summary/reviews/local", get_reviews_local, methods=["GET"]),
+    Route("/api/summary/reviews", get_reviews_fleet, methods=["GET"]),
     Route("/summary", summary_page, methods=["GET"]),
 ]

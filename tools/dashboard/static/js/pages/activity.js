@@ -575,12 +575,18 @@
       async refreshTimeline() {
         const rangeParam = this.rangeToParam(this.range);
         const qs = rangeParam && rangeParam !== 'all' ? '?range=' + encodeURIComponent(rangeParam) : '?range=all';
-        const [stats, entries] = await Promise.all([
+        const [stats, entries, elsewhere] = await Promise.all([
           fetch('/api/timeline/stats' + qs).then(r => r.json()),
           fetch('/api/timeline' + qs).then(r => r.json()),
+          // Question reviews from the operator's other machines (summary
+          // plugin); absent or failing, the feed is this machine's alone.
+          fetch('/api/summary/reviews' + qs).then(r => (r.ok ? r.json() : null)).catch(() => null),
         ]);
         this.stats = stats;
-        const mapped = Array.isArray(entries) ? entries.map(_mapEntry) : [];
+        const all = (Array.isArray(entries) ? entries : []).concat(
+          elsewhere && Array.isArray(elsewhere.entries) ? elsewhere.entries : []);
+        all.sort((a, b) => String(b.completed_at || '').localeCompare(String(a.completed_at || '')));
+        const mapped = all.map(_mapEntry);
         const runIdsInBatch = new Set(
           mapped.filter(e => !e._isLibrarian && e.run_id).map(e => e.run_id)
         );

@@ -135,3 +135,43 @@ def test_reviews_today_counts_only_model_reviews_of_the_org(tmp_path, monkeypatc
     import pytest
     with pytest.raises(activity.CountUnreadable):
         activity.reviews_today("autonomy")
+
+
+def test_reviews_from_other_machines_are_merged_and_labelled(monkeypatch):
+    """Activity on Home must show the reviews SJC made: the fleet route asks
+    each other machine for its local review runs and tags them."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import api_auth, fleet_machines, remote_api
+    from tools.dashboard.plugins.summary.entrypoints import api
+
+    monkeypatch.setattr(api, "MOCK", False)
+    op = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.OPERATOR_COOKIE, subject="sid")
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda request: op)
+    monkeypatch.setattr(fleet_machines, "_context", lambda: (SimpleNamespace(machine_pub="home"),
+                                                             {"home": {}, "sjc": {}, "gone": {}}, {}, None))
+    monkeypatch.setattr(fleet_machines, "_label", lambda pub, roster, names: pub.upper())
+    entry = {"run_id": "ask-review-1", "kind": "librarian", "librarian_type": "ask_review",
+             "reason": "\u201cQ?\u201d \u2014 shown", "completed_at": "2026-12-22 21:00:00",
+             "librarian_review": {"notes": "Q? shown"}}
+
+    async def call_json(target, method, path, query="", timeout=0):
+        assert path == "/api/summary/reviews/local" and "range=1d" in query
+        if target[1] == "gone":
+            return None, None, {"refusal": "unreachable"}
+        return 200, {"entries": [dict(entry, librarian_review=dict(entry["librarian_review"]))]}, {}
+    monkeypatch.setattr(remote_api, "call_json", call_json)
+    c = TestClient(Starlette(routes=api.routes))
+    body = c.get("/api/summary/reviews?range=1d").json()
+    assert [e["run_id"] for e in body["entries"]] == ["ask-review-1@SJC"]
+    assert body["entries"][0]["reason"].endswith("(on SJC)")
+    assert body["entries"][0]["librarian_review"]["notes"].startswith("On SJC.")
+    assert {m["label"]: m["reachable"] for m in body["machines"]} == {"GONE": False, "SJC": True}
+    session = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject="s1", org="autonomy")
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda request: session)
+    assert c.get("/api/summary/reviews").status_code == 403
+    assert c.get("/api/summary/reviews/local").status_code == 403
