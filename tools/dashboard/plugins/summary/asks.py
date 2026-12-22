@@ -49,6 +49,23 @@ INTERNAL = [
 ]
 
 
+DASHBOARD_PATH = re.compile(r"(?<![\w.])/(?:design|present|session|graph|bead|mission|api|search|summary)/\S")
+SHOW_IT = ("To show a design or a deck, use --design ID: the card shows its picture. For anything else to open, "
+           "use --link LABEL=ADDRESS.")
+
+
+def _detail_texts(b: dict):
+    """(text, quoted) of everything a detail block shows. A quote is someone's
+    exact words, so only a dashboard address counts against it."""
+    yield b.get("title") or "", False
+    yield b.get("note") or "", False
+    for p in b.get("body") or []:
+        yield p, False
+    for i in b.get("items") or []:
+        for k in ("text", "source", "label", "value"):
+            yield i.get(k) or "", k == "text"
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -101,6 +118,7 @@ def normalize(raw: dict) -> dict:
         "look_first": bool(raw.get("look_first")),
         "open_question": bool(raw.get("open") or raw.get("open_question")),
         "link": _link(raw.get("link")),
+        "design": str(raw.get("design") or "").strip()[:200],
         "section": " ".join(redact(str(raw.get("section") or "")).split())[:40],
     }
     return out
@@ -192,7 +210,15 @@ def fixed_checks(a: dict) -> list[str]:
         for pat, what in INTERNAL:
             if pat.search(text):
                 out.append(f"The {where} contains {what}; the operator should not have to decode it. "
-                           "Say it in words, and put identifiers in a detail block.")
+                           "Say it in words. " + SHOW_IT)
+                break
+    for b in a["detail"]:
+        for text, quoted in _detail_texts(b):
+            what = "a path" if DASHBOARD_PATH.search(text) else None if quoted else next(
+                (w for pat, w in INTERNAL if pat.search(text)), None)
+            if what:
+                out.append(f"The detail \u201c{b.get('title') or b['id']}\u201d contains {what}, which the operator "
+                           "would see as raw text. Say it in words. " + SHOW_IT)
                 break
     for b in a["detail"]:
         if b.get("_unsupported"):
@@ -221,6 +247,11 @@ def page_ask(row: dict, key: str) -> dict:
         out["link"] = dict(row["link"])
     if row.get("open_question"):
         out["open"] = True
+    from tools.dashboard.plugins.summary import previews
+    preview = previews.for_page(row.get("preview"))
+    if preview:
+        out["preview"] = preview
+        detail = out["detail"] = previews.without_path(detail, preview["id"])
     if row.get("look_first") and detail:
         out["look_first"] = True
     if row.get("peek") and any(b["id"] == row["peek"].get("block") for b in detail):
@@ -228,18 +259,6 @@ def page_ask(row: dict, key: str) -> dict:
     elif detail:
         # Something must say the card opens: a default way in to its first block.
         out["peek"] = {"label": "More about this", "block": detail[0]["id"]}
-    if (row.get("review") or {}).get("edited"):
-        orig = row.get("submitted") or {}
-        body = [f"The librarian reworded this question. The session asked: \u201c{orig.get('ask', '')}\u201d"]
-        if orig.get("why"):
-            body.append(f"Its reason: {orig['why']}")
-        labels = [o.get("label", "") for o in orig.get("options") or []]
-        if labels and labels != [o["label"] for o in out["options"]]:
-            body.append("Its answers: " + " / ".join(labels))
-        out["detail"] = out["detail"] + [{"id": "original-wording", "type": "text",
-                                          "title": "Reworded by the librarian", "body": body}]
-        if "peek" not in out:
-            out["peek"] = {"label": "See the session's own words", "block": "original-wording"}
     ans = row.get("answer") or {}
     if row.get("state") == "answered" and ans:
         out["answer"] = {"option": ans.get("option"), "label": ans.get("label") or ans.get("text", ""),
@@ -309,6 +328,9 @@ def shown_work(row: dict, now: float | None = None) -> dict:
     for k in ("pending", "plan_needed", "result_given"):      # between the session and the librarian
         w.pop(k, None)
     w["steps"] = [dict(x) for x in w.get("steps") or []]
+    if (w.get("update") or {}).get("preview"):
+        from tools.dashboard.plugins.summary import previews
+        w["update"] = {**w["update"], "preview": previews.for_page(w["update"]["preview"], now)}
     own = w.get("note") or ""
     extra = ""
     if ans.get("delivery") == "waiting" and is_dashboards(row):
@@ -399,6 +421,8 @@ def librarian_review(a: dict, renderer, *, account: str = "") -> dict:
         card["open"] = True
     if a.get("link"):
         card["link"] = a["link"].get("label", "")
+    elif a.get("design"):
+        card["link"] = "the design, shown as a picture that opens it"
     out, res, call = ask_model(REVIEW_PRIMER, "ask-review-3", card, renderer, account=account)
     if out is None:
         return {"verdict": "error", "notes": ["unreadable reply"], "cleaned": {}, "call": call,
@@ -447,12 +471,17 @@ class AskService:
                  reviewer: Callable[[], Any] | None = None, clock: Callable[[], float] = time.time,
                  on_review: Callable[..., Any] | None = None,
                  reserve: Callable[..., tuple[bool, str]] | None = None,
-                 act: Callable[[dict, str | None], None] | None = None) -> None:
+                 act: Callable[[dict, str | None], None] | None = None,
+                 designs: Callable[[str, dict], dict | None] | None = None, here: Callable[[], str] = lambda: "",
+                 ) -> None:
         self.store, self.notify, self.deliver, self.reviewer, self.clock = store, notify, deliver, reviewer, clock
         self.on_review = on_review or (lambda **kw: None)
         #: Carries out the answer to a card the dashboard filed: (action,
         #: option), or (action, None) when the operator takes it back.
         self.act = act or (lambda action, option: None)
+        #: Finds a linked design on the operator's machines (previews.Finder.find).
+        self.designs, self.here = designs, here
+        self._looked: dict[str, float] = {}
         #: Held while an answered row is read, changed and written: a session's
         #: report, the librarian's reply and a delivery receipt can land
         #: together, and none may overwrite another. Never held across a model
@@ -482,10 +511,12 @@ class AskService:
         t = now_iso()
         row = dict(prev or {"session": session, "session_ref": session_ref, "ask_id": a["ask_id"],
                             "returns": 0, "history": [], "created_at": t, "answer": {}, "review": {}})
-        row.update({k: a[k] for k in ("ask", "why", "default", "options", "peek", "detail", "look_first", "link", "open_question",
+        row.update({k: a[k] for k in ("ask", "why", "default", "options", "peek", "detail", "look_first", "link", "open_question", "design",
                                       "section")})
         row.update({"session_label": label or row.get("session_label", ""), "submitted": a, "updated_at": t})
         problems = fixed_checks(a)
+        row["preview"], missing = self._preview_of(org, row)
+        problems += missing
         if problems and row["returns"] < MAX_RETURNS:
             row["returns"] += 1
             self._set(row, "returned", "fixed checks: " + " ".join(problems))
@@ -501,7 +532,78 @@ class AskService:
             return {"status": "shown", "ask": a["ask_id"], "edited": row["review"].get("edited", False)}
         self._set(row, "review", "fixed checks passed")
         self.store.write(org, key, row)
-        return {"status": "review", "ask": a["ask_id"]}
+        return {"status": "review", "ask": a["ask_id"], **self._to_render(row["preview"])}
+
+    # ---- linked designs -------------------------------------------------
+    def _find(self, org: str, ref: dict, was: dict | None = None) -> dict | None:
+        """The design's entry, with ``since``: when this version was first seen
+        without a picture."""
+        found = self.designs(org, ref) if self.designs else None
+        if not found:
+            return None
+        same = was and was.get("revision") == found["revision"] and was.get("since")
+        return {**found, "since": was["since"] if same else now_iso()}
+
+    def _preview_of(self, org: str, row: dict) -> tuple[dict, list[str]]:
+        """(entry or {}, problems) for the design a question is about."""
+        from tools.dashboard.plugins.summary import previews
+        ref = previews.named_in(row)
+        if row.get("design") and not ref:
+            return {}, ["--design takes a design's or a deck's id, or its path (/design/ID or /present/ID)."]
+        if not ref:
+            return {}, []
+        try:
+            found = self._find(org, ref, row.get("preview"))
+        except Exception:  # noqa: BLE001 — a machine is away: the loop looks again
+            logger.info("summary: design %s not looked up", ref["id"], exc_info=True)
+            return row.get("preview") or {}, []
+        if found is None and row.get("design"):
+            return {}, ["No design or deck with that id was found in your organization on any of the operator's "
+                        "machines. Check the id."]
+        return found or {}, []
+
+    def _to_render(self, entry: dict | None) -> dict:
+        from tools.dashboard.plugins.summary import previews
+        rev = previews.needs_picture(entry, self.here())
+        return {"render": rev} if rev else {}
+
+    def refresh_previews(self, org: str, owner: str | None = None, wanted: Callable[[dict], bool] = lambda r: True) -> None:
+        """Keep the linked designs of this machine's cards current: a new
+        version, a picture that arrived, a new title. Writes only a change, and
+        never makes the card count as changed."""
+        from tools.dashboard.plugins.summary import previews
+        for key, row in self.store.rows(org):
+            if (owner and owner not in key) or not wanted(row):
+                continue
+            upd = (((row.get("answer") or {}).get("work") or {}).get("update") or {})
+            for where, ref, was in (("ask", previews.named_in(row), row.get("preview") or {}),
+                                    ("update", upd.get("preview"), upd.get("preview") or {})):
+                if not ref:
+                    continue
+                memo, now = f"{key}/{where}", self.clock()
+                away = was and was.get("machine") != self.here()
+                making = previews.for_page(was, now)["state"] == "making" if was else False
+                if away and not making and now - self._looked.get(memo, 0) < previews.REMOTE_EVERY_S:
+                    continue
+                self._looked[memo] = now
+                look = {"id": ref["id"], "machine": was.get("machine") or ref.get("machine") or "",
+                        "path": "present" if was.get("kind") == "deck" else ref.get("path") or ""}
+                try:
+                    found = self._find(org, look, was)
+                except Exception:  # noqa: BLE001
+                    continue
+                if not found or found == was:
+                    continue
+                with self._rows:
+                    row = self.store.get(org, key) or row
+                    if where == "ask":
+                        row["preview"] = found
+                    else:
+                        u = (((row.get("answer") or {}).get("work") or {}).get("update") or {})
+                        if (u.get("preview") or {}).get("id") != ref["id"]:
+                            continue
+                        u["preview"] = found
+                    self.store.write(org, key, row)
 
     def file_own(self, org: str, machine_tag: str, machine: str, raw: dict, action: dict) -> str:
         """File a card from the dashboard itself. Its text is a fixed template,
@@ -824,7 +926,7 @@ class AskService:
     def progress(self, org: str, key: str, *, step: int | None = None, done: bool = False,
                  failed: str = "", by: str | None = None, steps: list[str] | None = None,
                  yours: bool = False, title: str = "", headline: str = "", detail: str = "",
-                 result: str = "", link: dict | None = None) -> dict:
+                 result: str = "", link: dict | None = None, design: str = "") -> dict:
         """The session reports on the work its answer started. Only this moves
         the receipt forward or turns it green.
 
@@ -834,6 +936,9 @@ class AskService:
         from tools.dashboard.plugins.summary import updates
         words = updates.normalize(headline, detail, result, link)
         title = redact(" ".join(str(title or "").split()))
+        if design:
+            words["design"] = design
+            words["preview"], words["design_problem"] = self._preview_of(org, {"design": design})
         plan = [redact(" ".join(str(x).split())) for x in steps or [] if str(x).strip()][:8]
         with self._rows:
             row = self.store.get(org, key)
@@ -897,7 +1002,9 @@ class AskService:
                            notes=said.get("notes") or ["resent; shown as sent"], by="fixed checks",
                            state=said["status"], key=key, update=words["headline"] or "(no words)")
         shown = {k: v for k, v in w.items() if k not in ("pending", "plan_needed", "result_given")}
-        return {"status": "ok", "work": shown, "words": said}
+        if shown.get("update"):
+            shown["update"] = {k: v for k, v in shown["update"].items() if k != "preview"}
+        return {"status": "ok", "work": shown, "words": said, **self._to_render(words.get("preview"))}
 
     # ---- the words of a report -----------------------------------------
     def _take_words(self, row: dict, words: dict, *, title: str, plan: list[str], plan_missing: bool) -> dict:
@@ -912,9 +1019,12 @@ class AskService:
                 words["result"] = (was.get("words") or {}).get("result", "")
             if not words["headline"]:
                 words = was.get("words") or words
+            if not words.get("preview"):
+                words["preview"] = (was.get("words") or {}).get("preview") or {}
             self._publish(row, words)
             return {"status": "shown" if words["headline"] else "none", "resent": True}
         notes = updates.checks(words, work=w, title=title, steps=plan, plan_missing=plan_missing)
+        notes += words.pop("design_problem", None) or []
         w["pending"] = {"at": now_iso(), "id": f"{time.time_ns():x}", "words": words,
                         "state": "returned" if notes else "review"}
         if notes:
@@ -931,7 +1041,8 @@ class AskService:
             w["done_title"], w["result_given"] = updates.clip(words["result"], updates.RESULT_MAX), True
         if words.get("headline"):
             w["update"] = updates.published(words, t)
-            w["updates"] = (list(w.get("updates") or []) + [w["update"]])[-updates.KEPT:]
+            said = {k: v for k, v in w["update"].items() if k != "preview"}          # the trail is words
+            w["updates"] = (list(w.get("updates") or []) + [said])[-updates.KEPT:]
         w["at"] = row["updated_at"] = t
 
     def _review_update(self, org: str, key: str, row: dict) -> None:

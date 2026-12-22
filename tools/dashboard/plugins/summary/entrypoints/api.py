@@ -561,7 +561,7 @@ async def post_progress(request: Request) -> JSONResponse:
         steps=body.get("steps") if isinstance(body.get("steps"), list) else None,
         yours=bool(body.get("yours")), title=text("title"), headline=text("headline"),
         # "note" is what sessions briefed before updates existed still send.
-        detail=text("detail") or text("note"), result=text("result"),
+        detail=text("detail") or text("note"), result=text("result"), design=text("design"),
         link=body.get("link") if isinstance(body.get("link"), dict) else None)
     if (out.get("words") or {}).get("status") == "review":
         _kick()
@@ -764,6 +764,8 @@ async def ask_librarian_loop() -> None:
             status_due = not MOCK and time.monotonic() - status_at >= STATUS_TICK_S
             for org in runtime.PAGE_ORGS:
                 await run(f"questions of {org}", "ask tick failed", svc.tick, org, owner=mine)
+                await run(f"designs on the cards of {org}", "could not refresh the cards' designs",
+                          runtime.refresh_previews, org, mine)
                 if status_due:                      # unreadable means no run; tried again next time
                     await run(f"status cards of {org}", "project status tick failed",
                               lambda o=org: runtime.status_service().tick(o))

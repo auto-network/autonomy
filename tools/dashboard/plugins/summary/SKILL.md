@@ -32,20 +32,24 @@ graph ask "Should overdue tools block new checkouts?" --section "Lending rules" 
   `{"type":"text","title":…,"body":[…]}`, `{"type":"quotes","title":…,"items":[{"text","source"}]}`,
   `{"type":"facts","title":…,"items":[{"label","value"}]}`), `--peek "Read the two rules=BLOCK-ID"`,
   `--look-first` to make the first tap open it. Or `--from ask.json` for the whole ask.
-- `--link "Open the design=/design/ID?machine=NAME"` puts something to open on
-  the card: a path on the dashboard, or https.
+- **`--design ID` shows a design or a deck as a picture** that opens it. Give
+  only the id: its title, newest version and machine come from the dashboard,
+  and its picture is made for you. Never write an address in a question, a why
+  or a detail; the operator would see it as raw text.
+- `--link "Read the note=/graph/ID"` puts anything else to open on the card: a
+  path on the dashboard, or https.
 - **An open question** has no answers to choose from, only their own words,
-  such as what they think of something you made. Use `--open` with a `--link`,
+  such as what they think of something you made. Use `--open` with `--design`,
   and leave out `--option` and `--default`. If a few options would do, give
   options.
 
   ```bash
   graph ask "How does the new checkout screen feel on your phone?" --section "Lending desk" --open \
     --why "I'm holding the other two screens until you've tried this one." \
-    --link "Try the screen=/design/ID?machine=NAME"
+    --design ID
   ```
-- No internal ids (session names, bead ids, hashes, paths) in the question,
-  why or labels; put them in a detail block.
+- No internal ids (session names, bead ids, hashes, paths) anywhere on the
+  card, details included.
 - The librarian checks every ask. If it is sent back you get a message with
   the reasons; resend with `--id ID`. After two returns it shows its own
   cleaned-up version; an open question it shows in your own words. Nothing is
@@ -69,7 +73,7 @@ graph ask progress ID --step 3 --yours --headline "…" --detail "…"   # this 
   characters. `--detail`: a light paragraph of 120 to 400 characters: what you
   found or did, what it means for them, what's next. Plain words, no ids.
 - `--done` also needs `--result`: the card's new title, saying what they got.
-  Add `--link LABEL=URL` when there is something to open.
+  Add `--design ID` or `--link LABEL=URL` when there is something to open.
 - **An answer in their own words has no plan.** Until your first report the
   card says you haven't read it. Within a few minutes, report with `--title
   "what the work is"` and `--plan "step"` once per step.

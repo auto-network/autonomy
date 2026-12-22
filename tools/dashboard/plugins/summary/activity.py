@@ -72,6 +72,13 @@ def record_review(*, row: dict, verdict: str, notes: list[str], by: str, org: st
         if update:
             what = f"Update on {what}: \u201c{update}\u201d"
         notes = list(notes)
+        orig = row.get("submitted") or {}
+        if edited and orig.get("ask") and not update:
+            # Kept here only: the card shows the question, not how it was edited.
+            notes.append(f"The session's own words: \u201c{orig['ask']}\u201d"
+                         + (f" ({orig['why']})" if orig.get("why") else "")
+                         + (" Answers: " + " / ".join(o.get("label", "") for o in orig.get("options") or [])
+                            if orig.get("options") else ""))
         if limited:
             notes.append("The librarian's daily limit is reached; reviewed on the fixed checks only.")
             _stopped_once(org=org, reason=f"daily limit of {_limit()} model reviews reached")

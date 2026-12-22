@@ -199,6 +199,10 @@ class SessionAskV1(SettingSchema):
     section: str = field(default="", description="Plain two- or three-word name of the page section it belongs to")
     link: dict = field(default_factory=dict, description="{label, href}: something to open before answering; "
                                                          "a dashboard path or https")
+    design: str = field(default="", description="The design or deck it is about, as the session named it: an id or path")
+    preview: dict = field(default_factory=dict,
+                          description="That design as the dashboard knows it: {id, kind, title, machine, revision, "
+                                      "picture, since} (previews.py)")
     open_question: bool = field(default=False, description="No options: answered only in the operator's own words")
     look_first: bool = field(default=False, description="First tap opens the full screen; the second answers")
     dismissed: bool = field(default=False, description="The operator dismissed the card")

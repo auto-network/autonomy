@@ -128,7 +128,8 @@ def checks(words: dict, *, work: dict, title: str = "", steps: list[str] | None 
                        [("plan", s) for s in steps or []]:
         for pat, what in INTERNAL:
             if pat.search(text or ""):
-                out.append(f"The {where} contains {what}; say it in words, and put the address in --link.")
+                out.append(f"The {where} contains {what}; say it in words. Show a design or a deck with --design ID, "
+                           "and anything else with --link LABEL=ADDRESS.")
                 break
     return out
 
@@ -140,6 +141,8 @@ def published(words: dict, at: str) -> dict:
     link = words.get("link")
     if link and link["label"] and safe_href(link["href"]):
         out["link"] = dict(link)
+    if words.get("preview"):
+        out["preview"] = dict(words["preview"])
     return out
 
 

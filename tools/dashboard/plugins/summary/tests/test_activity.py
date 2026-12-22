@@ -1,5 +1,5 @@
-"""Every question review appears on Activity as a librarian run, and a
-reworded question shows the session's own words in its full screen."""
+"""Every question review appears on Activity as a librarian run, with the
+session's own words when the librarian reworded them; the card never says so."""
 import json
 import sqlite3
 import time
@@ -71,8 +71,7 @@ def test_librarian_return_and_rewrite_are_recorded_with_cost():
     row = e.store.get("autonomy", "s1@tag:q1")
     shown = asks.page_ask(row, "s1@tag:q1")
     assert shown["ask"] == "Block checkouts while tools are overdue?"
-    orig = next(b for b in shown["detail"] if b["id"] == "original-wording")
-    assert GOOD["ask"] in orig["body"][0] and orig["title"] == "Reworded by the librarian"
+    assert "Reworded" not in json.dumps(shown) and GOOD["ask"] not in json.dumps(shown)   # the card never says so
 
 
 def test_past_the_daily_limit_asks_are_judged_on_fixed_checks_and_say_so():
@@ -236,3 +235,16 @@ def test_local_reviews_route_is_open_to_the_fleet_and_closed_to_org_members():
     member = remote_api.RemoteCaller(kind=remote_api.ORG, machine_pub="other", persona="p", org="autonomy")
     refused = asyncio.run(remote_api.enforce(rule, None, member))
     assert refused is not None and refused.status_code == 403
+
+
+def test_the_sessions_own_words_are_kept_on_activity(tmp_path, monkeypatch):
+    from agents import dispatch_db
+    monkeypatch.setattr(dispatch_db, "DB_PATH", tmp_path / "d.db")
+    dispatch_db.init_db(tmp_path / "d.db")
+    monkeypatch.setenv("DASHBOARD_AGENT_RUNS_DIR", str(tmp_path / "runs"))
+    row = {"ask": "Block checkouts while tools are overdue?", "session_ref": "s1@alpha",
+           "submitted": {"ask": GOOD["ask"], "why": GOOD["why"], "options": GOOD["options"]}}
+    activity.record_review(org="autonomy", row=row, verdict="return", notes=["plainer"], by="librarian", state="shown",
+                           edited=True, key="k", calls=[])
+    r = activity._today_runs()[0]["reason"]
+    assert GOOD["ask"] in r and GOOD["why"] in r and "Block them / Allow them" in r

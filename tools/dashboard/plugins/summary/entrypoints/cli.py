@@ -139,7 +139,7 @@ def _build_ask(args) -> dict:
         options.append(item)
     body = {"ask": " ".join(args.words), "why": args.why or "", "default": args.default or "",
             "options": options, "look_first": bool(args.look_first), "section": args.section or "",
-            "open": bool(args.open)}
+            "open": bool(args.open), "design": args.design or ""}
     if args.link:
         label, _, href = args.link.partition("=")
         body["link"] = {"label": label.strip(), "href": href.strip()}
@@ -152,6 +152,25 @@ def _build_ask(args) -> dict:
         with open(args.detail, encoding="utf-8") as fh:
             body["detail"] = json.load(fh)
     return body
+
+
+def _make_picture(revision: str | None) -> None:
+    """Render the design's picture from here and upload it, without waiting:
+    this container has a browser, the dashboard may not."""
+    import shutil
+    import subprocess
+    if not revision:
+        return
+    if not shutil.which("agent-browser"):
+        print("the design has no picture yet, and there is no browser here to make one; the card shows a titled link")
+        return
+    from tools.graph.cli import _resolve_crosstalk_token
+    env = {**os.environ, "CROSSTALK_TOKEN": _resolve_crosstalk_token() or ""}
+    subprocess.Popen(
+        [sys.executable, "-m", "tools.dashboard.design_thumbnails", "--remote",
+         os.environ.get("GRAPH_API", "https://localhost:8080"), "--revision", revision],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    print("making the design's picture; it shows on the card in a few seconds")
 
 
 def _print_progress(ask_id: str, out: dict) -> None:
@@ -209,7 +228,7 @@ def cmd_ask(args) -> None:
             except ValueError:
                 print("graph ask progress: --step takes the step number (1-based)", file=sys.stderr)
                 raise SystemExit(2)
-        for k in ("note", "by", "headline", "detail", "result", "title"):
+        for k in ("note", "by", "headline", "detail", "result", "title", "design"):
             if getattr(args, k) is not None:
                 body[k] = getattr(args, k)
         if args.plan:
@@ -219,6 +238,7 @@ def cmd_ask(args) -> None:
             body["link"] = {"label": label.strip(), "href": href.strip()}
         out = api("POST", f"/api/summary/ask/{urllib.parse.quote(args.words[1])}/progress", body)
         _print_progress(args.words[1], out)
+        _make_picture(out.get("render"))
         return
     out = api("POST", "/api/summary/ask", _build_ask(args))
     st = out.get("status")
@@ -228,6 +248,7 @@ def cmd_ask(args) -> None:
             print("  - " + n)
     else:
         print(f"asked {out.get('ask')} · {st}" + (" (librarian's edit)" if out.get("edited") else ""))
+    _make_picture(out.get("render"))
 
 
 def register(sub) -> None:
@@ -274,6 +295,8 @@ def register(sub) -> None:
     a.add_argument("--headline", help="progress: what is true now, one or two sentences (≤120 characters)")
     a.add_argument("--result", help="progress --done: the card's new title, saying what the operator got")
     a.add_argument("--link", metavar="LABEL=URL", help="something to open, on the question or on a report (a dashboard path, or https)")
+    a.add_argument("--design", metavar="ID", help="a design or deck to show as a picture that opens it, on the question "
+                                                 "or on a report: its id or path; the rest comes from the dashboard")
     a.add_argument("--open", action="store_true",
                    help="an open question: no options, answered only in the operator's own words")
     a.add_argument("--title", help="progress: what the work is, for an answer in the operator's own words")

@@ -250,6 +250,24 @@ def _act_on_answer(action: dict, option: str | None) -> None:
 _ASKS: asks.AskService | None = None
 
 
+def _finder():
+    from tools.dashboard.plugins.summary import previews
+
+    def peers() -> dict[str, str]:
+        from tools.dashboard import fleet_machines
+        mine, roster, names, _last = fleet_machines._context()
+        return {fleet_machines._label(pub, roster, names): pub for pub in sorted(roster)
+                if mine is None or pub != mine.machine_pub}
+    return previews.Finder(here=machine_label, peers=peers, run=lambda coro: _run(coro, timeout=previews.LOOKUP_TIMEOUT_S + 2))
+
+
+def refresh_previews(org: str, owner: str) -> None:
+    """The designs on this machine's cards that are on the page."""
+    import time as _time
+    now = _time.time()
+    ask_service().refresh_previews(org, owner=owner, wanted=lambda r: on_page(r, now))
+
+
 def ask_service() -> asks.AskService:
     global _ASKS
     if _ASKS is None:
@@ -258,7 +276,8 @@ def ask_service() -> asks.AskService:
         _ASKS = asks.AskService(store, notify=notify, deliver=deliver, reviewer=reviewer,
                                 on_review=(lambda **kw: None) if MOCK else activity.record_review,
                                 reserve=_reserve_review(activity.ReviewBudget(asks.REVIEWS_PER_DAY)),
-                                act=_act_on_answer)
+                                act=_act_on_answer,
+                                designs=None if MOCK else _finder().find, here=machine_label)
     return _ASKS
 
 
