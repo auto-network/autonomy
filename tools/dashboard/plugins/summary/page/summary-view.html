@@ -64,7 +64,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
 .pv .im{position:relative;aspect-ratio:16/10;overflow:hidden;display:grid;place-items:center}.pv img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .35s}.pv img.in{opacity:1}
 .pv .cap{display:flex;align-items:center;gap:10px;min-height:48px;padding:6px 14px;background:#ffffff14;font-size:16px;font-weight:600}.pv .cap span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pv .cap svg{flex:none;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;opacity:.75}
 .pv .mk{display:flex;align-items:center;gap:10px;font-size:15px;color:var(--sub)}.pv.making .im{background:linear-gradient(100deg,#15171c 35%,#23262d 50%,#15171c 65%) 0 0/300% 100%;animation:sheen 2.2s linear infinite}@keyframes sheen{from{background-position:100% 0}to{background-position:0 0}}
-.pv:active{filter:brightness(1.12)}.card .pv{margin-top:14px;flex:0 1 auto;min-height:0;display:flex;flex-direction:column}.card .pv .im{flex:0 1 auto;min-height:0;width:100%}.body .pv{margin-top:18px}@media(prefers-reduced-motion:reduce){.pv.making .im{animation:none}}
+.pv .im{flex-shrink:0!important}.pv:active{filter:brightness(1.12)}.card .pv{margin-top:14px;flex:0 1 auto;min-height:0;display:flex;flex-direction:column}.card .pv .im{flex:0 1 auto;min-height:0;width:100%}.body .pv{margin-top:18px}@media(prefers-reduced-motion:reduce){.pv.making .im{animation:none}}
 .acts{margin-top:auto;padding-top:12px;display:grid;gap:9px}
 #sv .opt{min-height:52px;border-radius:15px;padding:8px 16px;font-weight:600;line-height:1.2;background:oklch(.46 .05 var(--h));box-shadow:inset 0 0 0 1px oklch(.58 .05 var(--h));transition:transform .1s}
 #sv .opt.go{background:oklch(.71 .07 var(--h));color:oklch(.17 .03 var(--h));box-shadow:none}
@@ -289,7 +289,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
    cap.appendChild(el('span',null,p.title));cap.insertAdjacentHTML('beforeend',OUT);l.appendChild(cap);l.addEventListener('click',function(e){toSession(e,null,p.href)});return l}
  /* something to open: on a question, before answering it */
  function opens(a){if(!a.link||a.preview&&a.preview.href===a.link.href)return null;var k=el('a','peek',a.link.label);k.href=a.link.href;k.target='_top';k.addEventListener('click',function(e){toSession(e,null,a.link.href)});return k}
- function news(a,full){var u=a.answer.work&&a.answer.work.update;if(!u)return null;var d=el('div','news');add(d,el('p','head',u.headline),u.detail?el('p','more',u.detail):null);if(u.link){var k=el('a','peek',u.link.label);k.href=u.link.href;k.target='_top';k.addEventListener('click',function(e){toSession(e,null,u.link.href)});d.appendChild(k)}return d}
+ function news(a,full){var u=a.answer.work&&a.answer.work.update;if(!u)return null;var d=el('div','news');add(d,el('p','head',u.headline),u.detail?el('p','more',u.detail):null,preview(u));if(u.link){var k=el('a','peek',u.link.label);k.href=u.link.href;k.target='_top';k.addEventListener('click',function(e){toSession(e,null,u.link.href)});d.appendChild(k)}return d}
  function trail(a){var l=a.answer.work&&a.answer.work.updates;if(!l||l.length<2)return null;var s=el('section','block');s.appendChild(el('h3',null,'How it got here'));l.slice(0,-1).reverse().forEach(function(u){add(s,el('p','t',u.headline+(u.at?' · '+ago(u.at):'')))});return s}
  function steps(a){var w=a.answer.work;if(!w||!w.steps||!w.steps.length)return null;var u=el('ul','st');w.steps.forEach(function(s){add(u,add(el('li',s.state),el('i'),el('span',null,s.text)))});return u}
  function drawStack(){var t=topic(),l=cards(t);stack.textContent='';pile=[];
@@ -297,7 +297,11 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
    l.forEach(function(a){var c=el('article','card');c.dataset.id=a.id;face(c,a);
      c.onkeydown=function(e){if(e.target!==c)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();expand(a,c)}else if(e.key==='ArrowRight'&&pile.length>1){toss(c,1,0)}};
      handle(c,a);stack.appendChild(c);pile.push(c)});
-   rank();paint()}
+   fit();rank();paint()}
+ /* the picture on a card takes the room that is left: the answers stay in view above the text box, and with too little room only its title shows */
+ function fit(){if(wide.matches||!pile.length)return;var bar=$('.say').getBoundingClientRect().height||74,room=innerHeight-(stack.getBoundingClientRect().top+scrollY)-bar-22;
+   pile.forEach(function(c){var im=c.querySelector('.pv .im');if(!im)return;im.style.height=im.style.aspectRatio=im.style.display='';c.style.alignSelf='start';var over=c.offsetHeight-room,h=im.offsetHeight-over;c.style.alignSelf='';if(over>0){if(h<96)im.style.display='none';else{im.style.aspectRatio='auto';im.style.height=h+'px'}}})}
+ addEventListener('resize',function(){if(document.activeElement!==sayBox.box)fit()});
  function toss(c,dir,v){if(pile.length<2)return;if(calm.matches){under_(c);paint();return}var m=body_(c);m.dir=dir;m.v=dir*Math.abs(v||0);m.go='out';run()}
  function handle(c,a){var x0,y0,grab=0,on=false,moved=false,trail=[],m=body_(c);
    c.addEventListener('pointerdown',function(e){if(e.button||pile[0]!==c)return;x0=e.clientX;y0=e.clientY;on=true;moved=false;trail=[[e.timeStamp,e.clientX]];
@@ -381,7 +385,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
  function dismiss(a){a.dismissed=true;var c=cardOf(a),t=topic();buzz();wire('dismiss',{ask:a.id});if(wide.matches){t=topicOf(a);if(colOf(t))redraw(t);counts();return}
    if(c){shifted(function(){pile.splice(pile.indexOf(c),1)});c.inert=true;c.style.zIndex=60;c.style.transition='transform 300ms cubic-bezier(.4,.1,.8,.6),opacity 300ms';c.style.transform='translateY(-70%) scale(.9) rotate(-3deg)';c.style.opacity=0;setTimeout(function(){c.remove();if(topic()===t&&!pile.length)drawStack()},300)}
    counts()}
- function refresh(a){var c=cardOf(a);if(c)face(c,a);else if(wide.matches&&colOf(topicOf(a)))redraw(topicOf(a));if(openAsk===a){var y=scroll.scrollTop,o=$('.foot .ed'),f=o&&document.activeElement===o.box;if(f)return;fill(a);scroll.scrollTop=y}}
+ function refresh(a){var c=cardOf(a);if(c){face(c,a);fit()}else if(wide.matches&&colOf(topicOf(a)))redraw(topicOf(a));if(openAsk===a){var y=scroll.scrollTop,o=$('.foot .ed'),f=o&&document.activeElement===o.box;if(f)return;fill(a);scroll.scrollTop=y}}
  /* finished cards leave by themselves when a section runs out of room: oldest first, never the one in view */
  function tidy(t){var l=cards(t),k;while(l.length>ROOM&&(k=l.filter(function(a){return status(a)==='done'&&a!==openAsk&&!(pile[0]&&pile[0].dataset.id===a.id)}).sort(function(x,y){return x.answer.at<y.answer.at?-1:1})[0])){dismiss(k);l=cards(t)}}
  function find(id){var x=null;state.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(a.id===id)x={t:t,a:a}})})});return x}
