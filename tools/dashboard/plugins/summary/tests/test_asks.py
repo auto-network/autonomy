@@ -6,7 +6,7 @@ import pytest
 from tools.dashboard.plugins.summary import asks, runtime
 from tools.dashboard.plugins.summary.page import integrate
 
-GOOD = {"id": "q1", "ask": "Should overdue tools block new checkouts?", "why": "Four members have overdue tools.",
+GOOD = {"id": "q1", "section": "Lending rules", "ask": "Should overdue tools block new checkouts?", "why": "Four members have overdue tools.",
         "default": "coord",
         "options": [{"id": "coord", "label": "Block them", "then": {"title": "Turning the block on", "steps": ["a", "b"]}},
                     {"id": "author", "label": "Allow them", "then": {"title": "Leaving checkouts open", "quiet": True}}],
@@ -131,7 +131,7 @@ def test_state_shows_questions_and_receipts_until_dismissed(monkeypatch):
     e.svc.tick("autonomy")
     s = runtime.build_state()
     t = s["orgs"][0]["topics"][0]
-    assert s["version"] == "summary-view/6" and t["source"]["ref"] == "s1@alpha" and t["label"] == "Builder"
+    assert s["version"] == "summary-view/6" and t["source"]["ref"] == "s1@alpha" and t["label"] == "Lending rules"
     a = t["asks"][0]
     assert a["id"] == "s1@tag:q1" and a["peek"]["block"] == "f" and a["options"][0]["then"]["title"]
     e.svc.answer("autonomy", "s1@tag:q1", "coord", "", "op")
@@ -174,11 +174,45 @@ def test_section_names_are_never_session_ids(monkeypatch):
     e = Env()
     monkeypatch.setattr(runtime, "_ASKS", e.svc)
     monkeypatch.setattr(runtime, "_overview_topic", lambda org, s: {})
-    e.svc.submit("autonomy", "auto-0101-000000", "auto-0101-000000@alpha", "auto-0101-000000", GOOD,
+    no_section = {k: v for k, v in GOOD.items() if k != "section"}
+    e.svc.submit("autonomy", "auto-0101-000000", "auto-0101-000000@alpha", "auto-0101-000000", no_section,
                  subject="auto-0101-000000@tag")
+    e.svc.submit("autonomy", "auto-0101-000000", "auto-0101-000000@alpha", "auto-0101-000000", no_section,
+                 subject="auto-0101-000000@tag")
+    e.svc.submit("autonomy", "auto-0101-000000", "auto-0101-000000@alpha", "auto-0101-000000", no_section,
+                 subject="auto-0101-000000@tag")          # shown after two returns, still without a section
     e.svc.tick("autonomy")
     t = runtime.build_state()["orgs"][0]["topics"][0]
     assert (t["label"], t["title"]) == ("Untitled work", "Untitled work")
     monkeypatch.setattr(runtime, "_overview_topic", lambda org, s: {"_title": "Session summary surface: build"})
     t = runtime.build_state()["orgs"][0]["topics"][0]
     assert t["label"] == "Session summary surface" and "_title" not in t
+
+
+def test_operator_phone_review_checks():
+    """From the operator's phone (2026-12-22): a why over two lines, a missing
+    or jargon-length section name, and a card with detail but no way in."""
+    e = Env()
+    long_why = dict(GOOD, id="q7", why="x " * 80)
+    r = e.submit(long_why)
+    assert r["status"] == "returned" and any("140 characters" in n for n in r["notes"])
+    no_section = {k: v for k, v in GOOD.items() if k != "section"}
+    r = e.submit(dict(no_section, id="q8"))
+    assert any("--section" in n for n in r["notes"])
+    r = e.submit(dict(GOOD, id="q9", section="The session summary surface project"))
+    assert any("two or three plain words" in n for n in r["notes"])
+    no_peek = {k: v for k, v in GOOD.items() if k != "peek"}
+    e.submit(dict(no_peek, id="q10"))
+    e.svc.tick("autonomy")
+    shown = asks.page_ask(e.store.get("autonomy", "s1@tag:q10"), "s1@tag:q10")
+    assert shown["peek"] == {"label": "More about this", "block": "f"}
+
+
+def test_section_name_names_the_topic(monkeypatch):
+    e = Env()
+    monkeypatch.setattr(runtime, "_ASKS", e.svc)
+    monkeypatch.setattr(runtime, "_overview_topic", lambda org, s: {"_title": "Something internal: build"})
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    t = runtime.build_state()["orgs"][0]["topics"][0]
+    assert (t["label"], t["title"]) == ("Lending rules", "Lending rules")

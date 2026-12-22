@@ -254,6 +254,9 @@ SESSION_ID = re.compile(r"^(?:auto|host|chat|chatwith)-[\w-]+(?:@[\w.-]+)?$")
 def _names(row: dict, overview: dict) -> tuple[str, str]:
     """(short label, title) for a section. Never a session id: the overview's
     title, else the session's working label, else "Untitled work"."""
+    if (row.get("section") or "").strip():
+        sec = row["section"].strip()
+        return sec[:24], sec[:80]
     for cand in (overview.get("_title"), row.get("session_label")):
         c = (cand or "").strip()
         if c and not SESSION_ID.match(c):

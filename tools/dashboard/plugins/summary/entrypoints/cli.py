@@ -137,7 +137,7 @@ def _build_ask(args) -> dict:
             item["text"] = texts[oid][0]
         options.append(item)
     body = {"ask": " ".join(args.words), "why": args.why or "", "default": args.default or "",
-            "options": options, "look_first": bool(args.look_first)}
+            "options": options, "look_first": bool(args.look_first), "section": args.section or ""}
     if args.id:
         body["id"] = args.id
     if args.peek:
@@ -225,7 +225,8 @@ def register(sub) -> None:
                      "--default ID   |   graph ask list | withdraw ID | progress ID --step N/--done/--failed WHY "
                      "| adopt OLD-SESSION | handover NEW-SESSION"))
     a.add_argument("words", nargs="*", help="the question, or list / withdraw ID / progress ID / adopt SESSION")
-    a.add_argument("--why", help="what the answer unblocks")
+    a.add_argument("--why", help="what the answer unblocks: two short lines (≤140 characters)")
+    a.add_argument("--section", help="the page section it belongs to: two or three plain words, e.g. \"Front page\"")
     a.add_argument("--option", action="append", metavar="ID=LABEL", help="an answer button (1–4)")
     a.add_argument("--text", action="append", metavar="ID=TEXT", help="the full answer the session receives")
     a.add_argument("--then", action="append", metavar="ID=TITLE", help="what happens after this answer")

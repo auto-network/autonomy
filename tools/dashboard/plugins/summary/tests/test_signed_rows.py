@@ -138,7 +138,7 @@ def test_the_whole_life_of_questions_through_the_routes_and_signed_settings(org,
     def row(ask_id, session="s1"):
         return svc.store.get(ORG, f"{session}@tag:{ask_id}")
 
-    good = {"id": "q1", "ask": "Should overdue tools block new checkouts?", "why": "Four members have overdue tools.",
+    good = {"id": "q1", "section": "Lending rules", "ask": "Should overdue tools block new checkouts?", "why": "Four members have overdue tools.",
             "default": "coord", "look_first": True,
             "options": [{"id": "coord", "label": "Block them",
                          "then": {"title": "Turning the block on", "done": "Overdue tools block checkouts", "steps": ["Tell them", "Check"]}},

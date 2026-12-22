@@ -11,7 +11,7 @@ One plain question per card, with the answers as buttons, what each answer
 leads to, and the default you will act on if nobody answers.
 
 ```bash
-graph ask "Should overdue tools block new checkouts?" \
+graph ask "Should overdue tools block new checkouts?" --section "Lending rules" \
   --why "Four members have overdue drills; the volunteers disagree on the rule." \
   --option block="Block them" \
      --then block="Turning the block on" --done-title block="Overdue tools block checkouts" \
@@ -20,6 +20,10 @@ graph ask "Should overdue tools block new checkouts?" \
   --default block
 ```
 
+- `--section` names the part of the page it belongs to: two or three plain
+  words a person would use ("Front page", "Lending rules"), never a project
+  codename. `--why` is two short lines at most (140 characters); put the
+  rest in a detail block.
 - `--then ID=TITLE` is required for every option: the card turns into a
   receipt showing it the moment the operator taps. Add `--step ID=…` for the
   steps you will take, `--quiet ID` when nothing follows, `--final ID` when
