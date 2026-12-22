@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RETURNS = 2
 WHY_MAX = 140
+TITLE_AIM, TITLE_MAX = 60, 80     # a card's title, whatever its state (operator, 2026-12-22)
 REVIEWS_PER_DAY = 100     # model reviews per organization per UTC day
 REVIEW_DEADLINE_S = 120
 RETURN_GRACE_S = 15 * 60
@@ -99,8 +100,8 @@ def normalize(raw: dict) -> dict:
             item["text"] = redact(str(o["text"]))[:600]
         th = o.get("then") if isinstance(o.get("then"), dict) else {}
         if th:
-            item["then"] = {"title": redact(str(th.get("title") or ""))[:80],
-                            "done": redact(str(th.get("done") or th.get("title") or ""))[:80],
+            item["then"] = {"title": redact(str(th.get("title") or ""))[:200],
+                            "done": redact(str(th.get("done") or th.get("title") or ""))[:200],
                             "steps": [redact(str(x))[:90] for x in (th.get("steps") or []) if str(x).strip()][:6],
                             "note": redact(str(th.get("note") or ""))[:200], "quiet": bool(th.get("quiet")),
                             "final": bool(th.get("final"))}
@@ -168,8 +169,10 @@ def fixed_checks(a: dict) -> list[str]:
         out.append("Phrase it as one question ending in '?'.")
     elif q.count("?") > 1:
         out.append("Ask one question at a time; this one contains several.")
-    if len(q) > 160:
-        out.append("Shorten the question to 160 characters or fewer; put the rest in --why or a detail block.")
+    if len(q) > TITLE_MAX:
+        out.append(f"The question is the card's title, and at {len(q)} characters it is too long to read at a glance. "
+                   f"Aim for {TITLE_AIM} characters or fewer, never more than {TITLE_MAX}; put the rest in --why or a "
+                   "detail block.")
     if not a["why"]:
         out.append("Say what the answer unblocks (--why).")
     elif len(a["why"]) > WHY_MAX:
@@ -198,6 +201,9 @@ def fixed_checks(a: dict) -> list[str]:
         if not (o.get("then") or {}).get("title"):
             out.append(f"Say what happens if the operator picks {o['label']!r}: give it a 'then' with a title "
                        "(and the steps you will take, or mark it quiet if nothing follows).")
+        elif max(len(o["then"]["title"]), len(o["then"].get("done") or "")) > TITLE_MAX:
+            out.append(f"What the card says after {o['label']!r} is too long for a title: aim for {TITLE_AIM} "
+                       f"characters or fewer, never more than {TITLE_MAX}.")
     if is_open:
         pass                                # nothing to fall back on: the session waits, or goes on without it
     elif not a["default"]:
@@ -239,8 +245,13 @@ def is_dashboards(row: dict) -> bool:
 
 def page_ask(row: dict, key: str) -> dict:
     """The ask as the summary page renders it."""
+    from tools.dashboard.plugins.summary.updates import clip
     detail = [b for b in row.get("detail") or [] if not b.get("_unsupported")]
-    out = {"id": key, "ask": row["ask"], "why": row.get("why", ""), "default": row.get("default", ""),
+    if len(row["ask"]) > TITLE_MAX:
+        # Never a longer title, whoever wrote it. Nothing is lost: the whole
+        # question opens the full view.
+        detail = [{"id": "whole-question", "type": "text", "title": "The whole question", "body": [row["ask"]]}] + detail
+    out = {"id": key, "ask": clip(row["ask"], TITLE_MAX), "why": row.get("why", ""), "default": row.get("default", ""),
            "options": row.get("options") or [], "detail": detail,
            "ref": None if is_dashboards(row) else {"kind": "session", "ref": row["session_ref"]}}
     if row.get("link") and link_ok(row["link"]):
@@ -313,6 +324,11 @@ STALL_QUEUED_S = 10 * 60
 STALL_WORKING_S = 30 * 60
 
 
+def _title(text: str) -> str:
+    from tools.dashboard.plugins.summary.updates import clip
+    return clip(text, TITLE_MAX)
+
+
 def _mins(seconds: float) -> str:
     m = max(1, int(seconds // 60))
     return f"{m} minute{'s' if m != 1 else ''}" if m < 120 else f"{m // 60} hours"
@@ -327,6 +343,8 @@ def shown_work(row: dict, now: float | None = None) -> dict:
     w = dict(ans.get("work") or {})
     for k in ("pending", "plan_needed", "result_given"):      # between the session and the librarian
         w.pop(k, None)
+    for k in ("title", "done_title"):
+        w[k] = _title(w.get(k) or "")
     w["steps"] = [dict(x) for x in w.get("steps") or []]
     if (w.get("update") or {}).get("preview"):
         from tools.dashboard.plugins.summary import previews
@@ -364,6 +382,8 @@ def shown_work(row: dict, now: float | None = None) -> dict:
 REVIEW_PRIMER = """You review one question that an AI agent session wants to put to its operator, who reads it as a card on a phone and answers with one tap. Their attention is the scarcest thing in the system.
 
 First decide whether it needs the operator at all. It does NOT when a sensible default exists and choosing it can be undone later; then the session should go ahead with its default. It ALWAYS does when it touches security, money, anything made public, or anything that cannot be undone.
+
+The question is the card's title: at most 60 characters where it can be, never more than 80. Context belongs in the why. Return a longer one, and keep your own version within it.
 
 Then judge clarity. A good ask: a section name of two or three plain words; one plain question a busy person can answer without context, naming what it is about (never "this" or "it" without saying what); a short "why" saying what the answer unblocks; 1–4 options that are real alternatives, each label short, each a complete answer; a default the session will act on; no internal identifiers (session ids, bead ids, hashes, file paths, codenames) in the question, why or labels. The product's name, Autonomy, and the names of organizations are fine.
 
@@ -423,7 +443,7 @@ def librarian_review(a: dict, renderer, *, account: str = "") -> dict:
         card["link"] = a["link"].get("label", "")
     elif a.get("design"):
         card["link"] = "the design, shown as a picture that opens it"
-    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-3", card, renderer, account=account)
+    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-4", card, renderer, account=account)
     if out is None:
         return {"verdict": "error", "notes": ["unreadable reply"], "cleaned": {}, "call": call,
                 "model": res.model, "cost_usd": res.cost_usd, "latency_ms": res.latency_ms}
@@ -448,6 +468,8 @@ def apply_cleaned(a: dict, cleaned: dict) -> dict:
     ids = [o["id"] for o in a["options"]]
     for k in ("ask", "why", "section"):
         v = cleaned.get(k)
+        if k == "ask" and isinstance(v, str) and len(v.strip()) > TITLE_MAX:
+            continue                                # its own version obeys the rule too
         if isinstance(v, str) and v.strip():
             out[k] = redact(v.strip())[:300]
     copts = {str(o.get("id")): o for o in cleaned.get("options") or [] if isinstance(o, dict)}

@@ -255,3 +255,12 @@ def test_the_cli_sends_a_report_and_prints_what_came_back(monkeypatch, capsys):
     assert body["link"] == {"label": "See", "href": "/graph/x?a=b"} and body["title"] == "T"
     out = capsys.readouterr().out
     assert "sent back (once)" in out and "say what" in out and '--headline "H"' in out
+
+
+def test_result_and_title_of_the_work_are_titles():
+    e = answered()
+    out = report(e, done=True, **{**DONE, "result": "z" * 81})
+    assert any("never more than 80" in n for n in out["words"]["notes"])
+    e = answered(option="own-words", text="Look into it")
+    out = report(e, title="t" * 81, steps=["a"], **WORDS)
+    assert any("The title is the card" in n for n in out["words"]["notes"]) and len(work(e)["title"]) <= 80

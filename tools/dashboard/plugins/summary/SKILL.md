@@ -7,7 +7,8 @@ secret, publishing) still go through their own approval requests in Central.
 
 ## Asking
 
-One plain question per card, with the answers as buttons, what each answer
+One plain question per card, **at most 60 characters where it can be and never
+more than 80** (it is the card's title; the rest goes in the why), with the answers as buttons, what each answer
 leads to, and the default you will act on if nobody answers.
 
 ```bash
@@ -72,7 +73,8 @@ graph ask progress ID --step 3 --yours --headline "…" --detail "…"   # this 
 - `--headline`: what is true now, one or two sentences, at most 120
   characters. `--detail`: a light paragraph of 120 to 400 characters: what you
   found or did, what it means for them, what's next. Plain words, no ids.
-- `--done` also needs `--result`: the card's new title, saying what they got.
+- `--done` also needs `--result`: the card's new title, at most 60 characters
+  where it can be, saying what they got.
   Add `--design ID` or `--link LABEL=URL` when there is something to open.
 - **An answer in their own words has no plan.** Until your first report the
   card says you haven't read it. Within a few minutes, report with `--title

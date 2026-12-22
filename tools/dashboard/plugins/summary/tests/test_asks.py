@@ -282,3 +282,32 @@ def test_an_open_question_is_never_reworded():
     assert not row["review"]["edited"] and card["link"] == OPEN["link"]
     assert all(b["id"] != "original-wording" for b in card["detail"])
     assert "in your own words" in e.notes[0] and "cleaned-up" not in "".join(e.notes)
+
+
+LONG = "Should the Tokens app open on a new Spend screen that shows what is running, what it costs, and has a stop button?"
+
+
+def test_a_title_longer_than_80_comes_back_and_is_never_shown_longer():
+    """The operator, about a seven-line title: "offensive to the reader"."""
+    e = Env()
+    r = e.submit({**GOOD, "ask": LONG})
+    assert r["status"] == "returned" and any("never more than 80" in n for n in r["notes"])
+    for _ in range(2):
+        e.submit({**GOOD, "ask": LONG})
+    card = asks.page_ask(e.store.get("autonomy", "s1@tag:q1"), "s1@tag:q1")
+    assert len(card["ask"]) <= 80 and card["ask"].endswith("\u2026") and LONG.startswith(card["ask"][:-1])
+    assert card["detail"][0]["body"] == [LONG]                      # nothing is lost
+
+
+def test_the_librarians_own_version_obeys_the_same_rule():
+    a = asks.normalize(GOOD)
+    assert asks.apply_cleaned(a, {"ask": LONG, "why": "short"})["ask"] == GOOD["ask"]
+    assert asks.apply_cleaned(a, {"ask": "Block overdue tools?"})["ask"] == "Block overdue tools?"
+
+
+def test_what_a_card_says_after_an_answer_is_a_title_too():
+    e = Env()
+    opts = [{**GOOD["options"][0], "then": {"title": "x" * 81}}, GOOD["options"][1]]
+    assert any("too long for a title" in n for n in e.submit({**GOOD, "options": opts})["notes"])
+    opts[0]["then"] = {"title": "Turning it on", "done": "y" * 81}
+    assert any("too long for a title" in n for n in e.submit({**GOOD, "options": opts})["notes"])

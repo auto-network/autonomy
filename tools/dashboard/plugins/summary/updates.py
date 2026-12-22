@@ -11,12 +11,12 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from tools.dashboard.plugins.summary.asks import INTERNAL, ask_model
+from tools.dashboard.plugins.summary.asks import INTERNAL, TITLE_AIM, TITLE_MAX, ask_model
 from tools.summaryview.redact import redact
 
 HEADLINE_MAX = 120
 DETAIL_MIN, DETAIL_MAX = 120, 400
-RESULT_MAX = 80
+RESULT_MAX = TITLE_MAX
 KEPT = 6                        # updates kept on the row: the full view's trail
 RETURN_GRACE_S = 5 * 60         # returned words nobody resends show as they were
 QUESTIONS_KEEP = 30             # of the day's model reviews, kept for questions
@@ -115,8 +115,10 @@ def checks(words: dict, *, work: dict, title: str = "", steps: list[str] | None 
     if done and not words["result"] and not work.get("result_given"):
         out.append("Say what the operator got (--result): it becomes the card's title. "
                    "Add --link LABEL=URL if there is something to open.")
-    if len(words["result"]) > RESULT_MAX:
-        out.append(f"Shorten the result to {RESULT_MAX} characters or fewer.")
+    for what, text in (("result", words["result"]), ("title", title)):
+        if len(text) > RESULT_MAX:
+            out.append(f"The {what} is the card's title: aim for {TITLE_AIM} characters or fewer, never more than "
+                       f"{RESULT_MAX}.")
     if plan_missing:
         out.append("The operator answered in their own words, so the card has no plan yet. Give it a title for the "
                    "work (--title) and its steps (--plan, once per step).")
@@ -153,7 +155,7 @@ PRIMER = """You review one progress update that an AI agent session wrote for it
 
 A good update tells them something they did not know. The headline says what is true now: a finding, a change, a result, or what is in the way. The detail is a light paragraph in plain words: what was found or done, what it means for them, what happens next.
 
-Return it when it says nothing in particular ("working on it", "making good progress"), only restates the card's title, a step or the last update, describes the session's own activity without anything found or changed, needs inside knowledge to understand (codenames, internal machinery), or is marked done without saying what the operator now has. Otherwise reply "ok". Do not return it over style, length or small wording. An early update may honestly report a first finding and a plan; that is ok.
+Return it when it says nothing in particular ("working on it", "making good progress"), only restates the card's title, a step or the last update, describes the session's own activity without anything found or changed, needs inside knowledge to understand (codenames, internal machinery), or is marked done without saying what the operator now has. A result is the card's title: at most 60 characters where it can be, never more than 80. Otherwise reply "ok". Do not return it over style, length or small wording. An early update may honestly report a first finding and a plan; that is ok.
 
 Reply with JSON only:
 {"verdict": "ok" | "return", "notes": ["what to fix, in plain words, addressed to the session"],
