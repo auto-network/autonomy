@@ -232,3 +232,14 @@ def test_overview_and_generation_rows_validate_in_settings(org, monkeypatch):  #
         assert svc.render_once(ORG, "s1")
     assert [r["rev"] for r in store.revisions(ORG, "s1")] == [1, 2]
     assert [g["mode"] for g in store.generations(ORG, "s1")] == ["keyframe", "delta"]
+
+
+@pytest.mark.parametrize("set_id,key,row,field,value", [
+    (ASK_SET_ID, "s1@tag:q1", ASK, "ask_id", "q1"),
+    (OVERVIEW_SET_ID, "s1@tag:000002", OVERVIEW, "rev", 2),
+    (GENERATION_SET_ID, "s1@tag:000003", GEN, "gen", 3),
+])
+def test_a_field_that_repeats_the_key_can_never_disagree_with_it(org, set_id, key, row, field, value):  # noqa: F811
+    wrong = "other" if isinstance(value, str) else 99
+    settings_ops.write_by_key(set_id, 1, key, {**row, field: wrong}, org=ORG)
+    assert dict(runtime.own_rows(ORG, set_id))[key][field] == value

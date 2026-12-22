@@ -166,7 +166,7 @@ ASK_STATES = ("review", "returned", "shown", "answered", "withdrawn", "decided")
 
 @publication_band(min="raw", max="raw")
 @home("organization")
-@keyed_per_entity(key_strategy="subject:ask")
+@keyed_per_entity(key_strategy="subject:ask_id")
 @written_by("dashboard")
 class SessionAskV1(SettingSchema):
     """One question a session asks the operator, from `graph ask` to its

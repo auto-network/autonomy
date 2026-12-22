@@ -10,7 +10,9 @@ import threading
 from typing import Any
 
 from tools.dashboard.plugins.summary import asks, librarian
-from tools.dashboard.plugins.summary.entrypoints.schemas import ASK_SET_ID, SCHEMA_REVISION
+from tools.dashboard.plugins.summary.entrypoints.schemas import (
+    ASK_SET_ID, GENERATION_SET_ID, OVERVIEW_SET_ID, SCHEMA_REVISION,
+)
 
 logger = logging.getLogger(__name__)
 MOCK = bool(os.environ.get("DASHBOARD_MOCK"))
@@ -20,6 +22,21 @@ DELIVER_TIMEOUT_S = 20
 
 # --------------------------------------------------------------------------
 # Store
+
+#: Fields that repeat the last part of the row's key. The key wins on every
+#: read, so the two can never disagree about which question or revision it is.
+KEY_FIELDS = {ASK_SET_ID: ("ask_id", str), OVERVIEW_SET_ID: ("rev", int), GENERATION_SET_ID: ("gen", int)}
+
+
+def key_wins(set_id: str, key: str, payload: dict) -> dict:
+    if set_id not in KEY_FIELDS:
+        return payload
+    name, kind = KEY_FIELDS[set_id]
+    try:
+        return {**payload, name: kind(key.rsplit(":", 1)[1])}
+    except (IndexError, ValueError):
+        return payload                      # not a key this plugin writes
+
 
 def own_rows(org: str, set_id: str, key_prefix: str | None = None,
              key: str | None = None, strict: bool = False) -> list[tuple[str, dict]]:
@@ -59,7 +76,7 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
     latest: dict[str, dict] = {}
     for row, persona, _by_persona in rows:
         if operator is not None and persona == operator:
-            latest[row["key"]] = jobs._payload(row)        # oldest first: the last one wins
+            latest[row["key"]] = key_wins(set_id, row["key"], jobs._payload(row))        # oldest first: the last one wins
     return sorted(latest.items())
 
 
@@ -349,7 +366,6 @@ def _member_org(org: str, member: str) -> str | None:
 
 def _status_inputs(org: str, key: str, rec: dict) -> tuple[dict, str]:
     from tools.dashboard.plugins.summary import projects
-    from tools.dashboard.plugins.summary.entrypoints.schemas import OVERVIEW_SET_ID
     names = projects.member_names(rec)
     overviews: dict[str, dict] = {}
     for _k, o in own_rows(org, OVERVIEW_SET_ID):

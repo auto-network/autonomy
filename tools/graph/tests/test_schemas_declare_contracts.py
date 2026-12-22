@@ -274,6 +274,15 @@ _KEY_DUPLICATION_GRANDFATHERED = {
     ("dashboard.presentation.deck", 1, "design_id"),
     ("dashboard.surface.presence", 1, "surface_id"),
     ("dashboard.surface.presence", 1, "participant_id"),
+    # The front page's sets (2026-12-22). They cannot disagree: every read goes
+    # through one place that takes the value from the key
+    # (summary/runtime.py key_wins, tested). A revision 2 without the field was
+    # tried and dropped: a new revision of a key is a second base row, so while
+    # two machines run different code an operator's answer written by one could
+    # be hidden behind the other's copy.
+    ("session.ask", 1, "ask_id"),
+    ("session.overview", 1, "rev"),
+    ("session.summary.generation", 1, "gen"),
 }
 
 
