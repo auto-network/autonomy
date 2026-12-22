@@ -222,6 +222,11 @@ def _asks():
     return runtime
 
 
+def _asks_runtime():
+    from tools.dashboard.plugins.summary import runtime
+    return runtime
+
+
 def _session_label(session: str) -> str:
     if MOCK:
         return session
@@ -450,6 +455,10 @@ async def post_seen(request: Request) -> JSONResponse:
 async def post_project_status(request: Request) -> JSONResponse:
     """The status librarian's job sends its status. The project comes from the
     caller's own identity: any other session is refused."""
+    return await _job_writes(request, lambda rt: rt.status_service())
+
+
+async def _job_writes(request: Request, service) -> JSONResponse:
     who = _caller_session(request)
     if isinstance(who, JSONResponse):
         return who
@@ -463,9 +472,15 @@ async def post_project_status(request: Request) -> JSONResponse:
         return _err("body must be JSON", 400)
 
     def write():
-        return rt.status_service().post(org, session, body, asks={k for k, _r in rt.ask_service().store.rows(org)})
+        return service(rt).post(org, session, body, asks={k for k, _r in rt.ask_service().store.rows(org)})
     status, out = await asyncio.to_thread(write)
     return JSONResponse(out, status_code=status)
+
+
+async def post_overview_status(request: Request) -> JSONResponse:
+    """The overview's job sends its overview; found from its own identity, as
+    post_project_status."""
+    return await _job_writes(request, lambda rt: rt.overview_service())
 
 
 async def _operator_project_call(request: Request, call) -> JSONResponse:
@@ -485,6 +500,9 @@ async def _operator_project_call(request: Request, call) -> JSONResponse:
 
 
 def _run_project(svc, org: str, key: str) -> dict:
+    if key == "@overview":                      # the organization's own, asked for the same way
+        from tools.dashboard.plugins.summary import overview, runtime
+        svc, key = runtime.overview_service(), overview.KEY
     ok, why = svc.start(org, key, asked=True)
     return {"started": ok, "reason": "" if ok else why}
 
@@ -529,6 +547,9 @@ async def post_project_run_local(request: Request) -> JSONResponse:
 async def post_project_reset(request: Request) -> JSONResponse:
     """The operator lets a project's status run again after it stopped."""
     def call(svc, org, key):
+        if key == "@overview":
+            from tools.dashboard.plugins.summary import overview
+            svc, key = _asks_runtime().overview_service(), overview.KEY
         return JSONResponse({"ok": True}) if svc.reset(org, key) else _err("no such project", 404)
     return await _operator_project_call(request, call)
 
@@ -769,6 +790,8 @@ async def ask_librarian_loop() -> None:
                 if status_due:                      # unreadable means no run; tried again next time
                     await run(f"status cards of {org}", "project status tick failed",
                               lambda o=org: runtime.status_service().tick(o))
+                    await run(f"the overview of {org}", "overview tick failed",
+                              lambda o=org: runtime.overview_service().tick(o))
             if status_due:
                 status_at = time.monotonic()
             # On failure the marks stay held for the next pass.
@@ -802,6 +825,7 @@ routes: list[Route] = [
     Route("/api/summary/revert", post_revert, methods=["POST"]),
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
     Route("/api/summary/project/status", post_project_status, methods=["POST"]),
+    Route("/api/summary/overview/status", post_overview_status, methods=["POST"]),
     Route("/api/summary/project/run", post_project_run, methods=["POST"]),
     Route("/api/summary/project/run/local", post_project_run_local, methods=["POST"]),
     Route("/api/summary/project/reset", post_project_reset, methods=["POST"]),

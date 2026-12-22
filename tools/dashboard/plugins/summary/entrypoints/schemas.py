@@ -147,6 +147,9 @@ class SummaryConfigV1(SettingSchema):
     keyframe_every: int = field(default=10, description="N: a fresh keyframe at least every N generations")
     min_interval_s: int = field(default=15, description="Overview writes closer together than this coalesce")
     debounce_s: float = field(default=2.0, description="Wait this long after a revision before rendering")
+    aims: dict = field(default_factory=dict,
+                       description="What each organization is for, in the operator's words: {org: {text, said}}; said = "
+                                   "where and when they said it. Never written by a job")
     status_mode: str = field(default="off", enum=list(STATUS_MODES),
                              description="Project status cards: off; manual = sections are projects, and a status is "
                                          "written only when the operator asks; on = also by itself, within its limits")
@@ -240,23 +243,13 @@ class AskSeenV1(SettingSchema):
 
 
 PROJECT_SET_ID = "summary.project"
+OVERVIEW_ORG_SET_ID = "summary.overview"
+OVERVIEW_KEY = "overview"
 
 
-@publication_band(min="raw", max="raw")
-@home("organization")
-@keyed_per_entity(key_strategy="slug")
-@written_by("dashboard")
-class SummaryProjectV1(SettingSchema):
-    """One project of the organization, as the front page shows it: which
-    sessions work on it, its status card, and the run record the status
-    librarian's limits count. Seeded from the Session Board's groups, and kept
-    when the board forgets an ended session. Key: the project's slug.
-
-    Write rate: membership at most hourly; the status job at most 8 runs a day
-    per project, a few writes each. One machine writes (projects.StatusService)."""
-
-    set_id = PROJECT_SET_ID
-    schema_revision = SCHEMA_REVISION
+class _StatusRecord(SettingSchema):
+    """What the status librarian writes about one thing, and the run record
+    its limits count."""
 
     name: str = field(required=True, description="Plain name, shown as the section")
     members: list = field(default_factory=list, description="[{session: name@machine_pub, first_seen, last_seen}]")
@@ -277,3 +270,34 @@ class SummaryProjectV1(SettingSchema):
     last_commit: str = field(default="", description="The project's newest landed commit a run was given; kept so that "
                                                       "a commit growing old is not taken for a change")
     limit_reported: str = field(default="", description="UTC day a tripped limit was last put on Activity")
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="slug")
+@written_by("dashboard")
+class SummaryProjectV1(_StatusRecord):
+    """One project of the organization, as the front page shows it: which
+    sessions work on it, its status card, and the run record the status
+    librarian's limits count. Seeded from the Session Board's groups, and kept
+    when the board forgets an ended session. Key: the project's slug.
+
+    Write rate: membership at most hourly; the status job at most 8 runs a day
+    per project, a few writes each. One machine writes (projects.StatusService)."""
+
+    set_id = PROJECT_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@singleton(key=OVERVIEW_KEY)
+@written_by("dashboard")
+class SummaryOverviewV1(_StatusRecord):
+    """What has been happening across one organization: the summary of its
+    projects' statuses, landed work and answered questions. One row. Its
+    ``status`` holds {where, where_refs, now, done, next}, each line {text,
+    topic, refs, at?}; ``members`` stays empty."""
+
+    set_id = OVERVIEW_ORG_SET_ID
+    schema_revision = SCHEMA_REVISION

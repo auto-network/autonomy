@@ -214,6 +214,11 @@ OVERVIEW_CHARS, OVERVIEWS, COMMITS, ASKS = 3000, 8, 40, 25
 def landed_commits(names: set[str], days: int = COMMIT_DAYS) -> list[dict]:
     """Commits on this checkout whose provenance names one of *names*, the
     last to land first (whatever their dates say)."""
+    return landed(lambda _persona, session: session in names, days)
+
+
+def landed(match: Callable[[str, str], bool], days: int = COMMIT_DAYS) -> list[dict]:
+    """The same for *match* (persona, session) of each commit's provenance."""
     out = subprocess.run(
         ["git", "-C", str(REPO), "log", "--topo-order", "-n", "500", f"--since={days} days ago",
          "--format=%H%x1f%cI%x1f%s%x1f%(trailers:key=Autonomy-Provenance,valueonly,separator=%x2C)%x1e"],
@@ -223,9 +228,9 @@ def landed_commits(names: set[str], days: int = COMMIT_DAYS) -> list[dict]:
         parts = entry.strip("\n").split("\x1f")
         if len(parts) != 4:
             continue
-        m = re.search(r"autonomy://[^/\s]+/([^/\s]+)/", parts[3])
-        if m and m.group(1) in names:
-            found.append({"commit": parts[0][:12], "at": parts[1], "subject": parts[2][:200], "session": m.group(1)})
+        m = re.search(r"autonomy://([^/\s]+)/([^/\s]+)/", parts[3])
+        if m and match(m.group(1), m.group(2)):
+            found.append({"commit": parts[0][:12], "at": parts[1], "subject": parts[2][:200], "session": m.group(2)})
     return found
 
 
@@ -322,11 +327,13 @@ class StatusService:
 
     def __init__(self, *, load, save, mode: Callable[[], str], groups, org_of, inputs, launch, run_state,
                  owner: Callable[[], bool], on_limit: Callable[[str, str, str], None] = lambda *a: None,
+                 check: Callable[..., tuple[dict, list[str]]] | None = None,
                  clock: Callable[[], float] = time.time) -> None:
         from tools.dashboard.plugins.summary.status_limits import StatusLimits
         self.load, self.save, self.mode, self.clock = load, save, mode, clock
         self.groups, self.org_of, self.inputs, self.launch = groups, org_of, inputs, launch
         self.run_state, self.owner, self.on_limit = run_state, owner, on_limit
+        self.check = check or check_status
         self._lock = threading.RLock()          # never held across a launch
         self.limits = StatusLimits(load=load, save=save, enabled=lambda: self.mode() in ("manual", "on"), clock=clock)
 
@@ -335,14 +342,18 @@ class StatusService:
             return
         with self._lock:
             records = self.load(org)
-            changed = sync_from_board(org, records, groups=self.groups(), org_of=lambda s: self.org_of(org, s),
-                                      now=self.clock())
+            changed = self.records_due(org, records)
             for key, rec in changed.items():
                 self.save(org, key, rec)
         for key in {**records, **changed}:
             self.settle(org, key)
             if self.mode() == "on":
                 self.start(org, key)
+
+    def records_due(self, org: str, records: dict[str, dict]) -> dict[str, dict]:
+        """Records to add or change before looking at runs: the board's projects."""
+        return sync_from_board(org, records, groups=self.groups(), org_of=lambda s: self.org_of(org, s),
+                               now=self.clock())
 
     def settle(self, org: str, key: str) -> None:
         """A job that ended, or took too long, without a status has failed."""
@@ -434,8 +445,7 @@ class StatusService:
             self.save(org, key, rec)
         return True, run_id
 
-    def post(self, org: str, caller: str, raw: Any, *, asks: set[str],
-             check: Callable[..., tuple[dict, list[str]]] = check_status) -> tuple[int, dict]:
+    def post(self, org: str, caller: str, raw: Any, *, asks: set[str]) -> tuple[int, dict]:
         """The job's status. Only the session started for the project may write
         it: the project is found from the caller, never named by it."""
         with self._lock:
@@ -448,7 +458,7 @@ class StatusService:
                 return 409, {"error": "this job's time is over"}
             if int(run.get("posts") or 0) >= MAX_POSTS:
                 return 409, {"error": f"the status was already sent {MAX_POSTS} times"}
-            status, dropped = check(raw, org=org, asks=asks, sessions=member_names(rec))
+            status, dropped = self.check(raw, org=org, asks=asks, sessions=member_names(rec))
             run = {**run, "posts": int(run.get("posts") or 0) + 1, "dropped": dropped[:10]}
             rec["status_run"] = run
             if status.get("where"):

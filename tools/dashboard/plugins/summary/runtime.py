@@ -11,7 +11,7 @@ from typing import Any
 
 from tools.dashboard.plugins.summary import asks, librarian
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ASK_SET_ID, GENERATION_SET_ID, OVERVIEW_SET_ID, SCHEMA_REVISION,
+    ASK_SET_ID, GENERATION_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION,
 )
 
 logger = logging.getLogger(__name__)
@@ -369,15 +369,19 @@ def status_mode() -> str:
     return mode if mode in ("manual", "on") else "off"
 
 
-def _projects_load(org: str) -> dict[str, dict]:
-    from tools.dashboard.plugins.summary.entrypoints.schemas import PROJECT_SET_ID
-    return {k: dict(p) for k, p in own_rows(org, PROJECT_SET_ID, strict=True)}
+def _records(set_id: str):
+    """(load, save) of one of the status librarian's sets."""
+    def load(org: str) -> dict[str, dict]:
+        return {k: dict(p) for k, p in own_rows(org, set_id, strict=True)}
+
+    def save(org: str, key: str, rec: dict) -> None:
+        from tools.graph import settings_ops
+        settings_ops.write_by_key(set_id, SCHEMA_REVISION, key, rec, org=org)
+    return load, save
 
 
-def _projects_save(org: str, key: str, rec: dict) -> None:
-    from tools.dashboard.plugins.summary.entrypoints.schemas import PROJECT_SET_ID
-    from tools.graph import settings_ops
-    settings_ops.write_by_key(PROJECT_SET_ID, SCHEMA_REVISION, key, rec, org=org)
+_projects_load, _projects_save = _records(PROJECT_SET_ID)
+_overview_load, _overview_save = _records(OVERVIEW_ORG_SET_ID)
 
 
 _OWNER_SAID: tuple[bool, str] | None = None
@@ -462,25 +466,27 @@ FINGERPRINT_S = 60
 _FINGERPRINTS: dict[tuple[str, str], tuple[float, str]] = {}
 
 
-def _recent_fingerprint(org: str, key: str, rec: dict) -> str:
+def _recent_fingerprint(org: str, key: str, rec: dict, svc) -> str:
     """The project's fingerprint, at most a minute old: the page asks often,
     and each one reads the commit log. A start always computes its own."""
     import time as _time
-    at, value = _FINGERPRINTS.get((org, key), (float("-inf"), ""))
+    memo = (org, f"{type(svc).__name__}:{key}")
+    at, value = _FINGERPRINTS.get(memo, (float("-inf"), ""))
     if _time.monotonic() - at >= FINGERPRINT_S:
-        value = status_service().inputs(org, key, rec)[1]
-        _FINGERPRINTS[(org, key)] = (_time.monotonic(), value)
+        value = svc.inputs(org, key, rec)[1]
+        _FINGERPRINTS[memo] = (_time.monotonic(), value)
     return value
 
 
-def run_info(org: str, records: dict[str, dict], key: str) -> dict | None:
+def run_info(org: str, records: dict[str, dict], key: str, svc=None) -> dict | None:
     """status.run for the page; None when there is nothing to say yet."""
+    svc = svc or status_service()
     try:
-        fp = _recent_fingerprint(org, key, records[key])
+        fp = _recent_fingerprint(org, key, records[key], svc)
     except Exception:  # noqa: BLE001
         logger.warning("summary: inputs of project %s unreadable", key, exc_info=True)
         return {"state": "idle", "why": "Its work can't be read right now"}
-    return status_service().run_info(records, key, fp) if fp or records[key].get("status") else None
+    return svc.run_info(records, key, fp) if fp or records[key].get("status") else None
 
 
 def status_owner_target() -> tuple[str, str] | None:
@@ -496,12 +502,11 @@ def status_owner_target() -> tuple[str, str] | None:
     return (remote_api.FLEET, pub) if pub else None
 
 
-async def _launch_status_async(org: str, text: str) -> str:
+async def _launch_status_async(org: str, text: str, action: dict) -> str:
     from tools.dashboard import server
-    from tools.dashboard.plugins.summary import projects
     status, body = await server.dispatch_scheduled_agent_action(
-        target_org=org, member_key=projects.USE, custom_input=text, dispatched_by_session="", account="pool",
-        action=projects.ACTION)
+        target_org=org, member_key=action["use"], custom_input=text, dispatched_by_session="", account="pool",
+        action=action)
     if status != 202 or not body.get("run_id"):
         raise RuntimeError(str(body.get("error") or f"HTTP {status}"))
     return body["run_id"]
@@ -520,9 +525,76 @@ def status_service():
         _STATUS = projects.StatusService(
             load=_projects_load, save=_projects_save, mode=status_mode, groups=session_board_settings.list_groups,
             org_of=_member_org, inputs=_status_inputs,
-            launch=lambda org, text: _run(_launch_status_async(org, text), timeout=60),
+            launch=lambda org, text: _run(_launch_status_async(org, text, projects.ACTION), timeout=60),
             run_state=_run_state, owner=_is_status_owner, on_limit=activity.record_status_limit)
     return _STATUS
+
+
+# ---- the organization's overview (overview.py)
+
+_OVERVIEW = None
+
+
+def aim_of(org: str) -> str:
+    """What the organization is for, as the operator put it."""
+    aim = (librarian.service().store.config().get("aims") or {}).get(org) or {}
+    return " ".join(str(aim.get("text") or "").split())[:200] if isinstance(aim, dict) else ""
+
+
+def _live_sessions(org: str) -> list[dict]:
+    """The organization's live sessions and their working titles, from its own
+    presence rows (signed for this operator)."""
+    from tools.graph.schemas.org_session_presence import ORG_SESSION_PRESENCE_SET_ID
+    rows = [(p.get("since") or 0, k.partition(":")[2], str(p.get("label") or ""))
+            for k, p in own_rows(org, ORG_SESSION_PRESENCE_SET_ID) if p.get("state") == "ACTIVE"]
+    return [{"session": name, "title": title[:120]} for _since, name, title in sorted(rows, reverse=True) if title]
+
+
+def _overview_inputs(org: str, _key: str, rec: dict) -> tuple[dict, str]:
+    from tools.dashboard import server
+    from tools.dashboard.plugins.summary import overview, projects
+    persona = server._org_operator_persona(org)        # one per organization, so a commit's locator names its org
+    commits = projects.landed(lambda who, _s: bool(persona) and who == persona, overview.COMMIT_DAYS)
+    return overview.material(org, rec, records=_projects_load(org), rows=ask_service().store.rows(org), commits=commits,
+                             sessions=_live_sessions(org), aim=aim_of(org))
+
+
+def _check_overview(raw, *, org: str, asks: set[str], sessions: set[str]):
+    from tools.dashboard.plugins.summary import asks as asks_mod
+    from tools.dashboard.plugins.summary import overview
+    rows = ask_service().store.rows(org)
+    names = {s["session"] for s in _live_sessions(org)} | {r["session"] for _k, r in rows}
+    return overview.check(raw, org=org, asks=asks, sessions=names, topics=lambda: {f"p-{k}" for k in _projects_load(org)},
+                          changed=lambda: {k: asks_mod.updated_at(r) for k, r in rows})
+
+
+def overview_service():
+    global _OVERVIEW
+    if _OVERVIEW is None:
+        from tools.dashboard.plugins.summary import activity, overview
+        _OVERVIEW = overview.OverviewService(
+            load=_overview_load, save=_overview_save, mode=status_mode, groups=lambda: [], org_of=lambda o, s: None,
+            inputs=_overview_inputs, launch=lambda org, text: _run(_launch_status_async(org, text, overview.ACTION), timeout=60),
+            run_state=_run_state, owner=_is_status_owner, on_limit=activity.record_status_limit, check=_check_overview)
+    return _OVERVIEW
+
+
+def page_overview(org: str) -> dict | None:
+    """org.overview; None while switched off or unreadable."""
+    if MOCK and _OVERVIEW is None:
+        return None
+    from tools.dashboard.plugins.summary import overview
+    svc = overview_service()
+    if svc.mode() == "off":
+        return None
+    try:
+        records = svc.load(org)
+        rec = records.get(overview.KEY)
+        run = run_info(org, records, overview.KEY, svc) if rec else None
+        return overview.for_page(rec, aim=aim_of(org), run=run)
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: overview of %s unreadable", org, exc_info=True)
+        return None
 
 
 def page_projects(org: str) -> dict[str, dict]:
@@ -705,7 +777,8 @@ def build_state(selected: dict | None = None) -> dict:
                             else "" if told or t.get("status") else "Working on your answers.")
             out.append(t)
         stamps = [r.get("updated_at", "") for _, r in rows]
-        orgs.append({"id": org, **_org_face(org), "updated_at": max(stamps) if stamps else asks.now_iso(),
+        over = page_overview(org)
+        orgs.append({"id": org, **_org_face(org), **({"overview": over} if over else {}), "updated_at": max(stamps) if stamps else asks.now_iso(),
                      "topics": out or [{
             "id": "quiet", "label": "All", "title": "Nothing waiting",
             "source": {"kind": "session", "ref": ""}, "now": "No session is waiting on you.", "asks": []}]})

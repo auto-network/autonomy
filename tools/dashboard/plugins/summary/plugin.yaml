@@ -31,3 +31,4 @@ entrypoints:
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionAskV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:AskSeenV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryProjectV1
+    - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryOverviewV1
