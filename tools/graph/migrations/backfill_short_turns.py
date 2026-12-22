@@ -19,10 +19,21 @@ sessions, because each has only its own transcripts.
 
     python3 -m tools.graph.migrations.backfill_short_turns            # count only
     python3 -m tools.graph.migrations.backfill_short_turns --apply
+
+A transcript is matched to its source by the path the dashboard stored, which
+is the host's. The dashboard's entrypoint works that out for its own process
+only, so inside its container pass the same values, or the script refuses:
+
+    docker exec -u autonomy -w /app <container> sh -c 'AUTONOMY_CONTAINER_ROOT=/app \\
+      AUTONOMY_HOST_ROOT="$AUTONOMY_HOST_DATA_ROOT/code" python3 -m tools.graph.migrations.backfill_short_turns'
+
+A transcript whose path matches nothing but whose session id names exactly one
+source is counted apart, and left alone unless --by-id is given.
 """
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from collections import Counter
@@ -59,12 +70,52 @@ def missing_short_turns(db: GraphDB, source_id: str, turns: list[dict]) -> tuple
     return add, unplaced
 
 
-def backfill_file(db: GraphDB, path: Path, *, apply: bool, persona_id: str | None = None) -> tuple[int, int]:
-    """(short messages added, or that would be; not placed) for one transcript."""
+def find_source(db: GraphDB, path: Path) -> tuple[dict | None, str]:
+    """(the transcript's source, how it was found): by "path", else by the
+    session's own id, which is its file's name. A path can differ from the
+    stored one when the machine or its mounts changed since. More than one
+    source with the id is "ambiguous", and then none is touched."""
     source = db.get_source_by_path(ingest._normalize_session_path(path))
+    if source is not None:
+        return source, "path"
+    own = ingest._grok_session_id(path)
+    rows = db.conn.execute(
+        "SELECT * FROM sources WHERE type IN ('session', 'agentic') AND "
+        "(session_id = ? OR json_extract(metadata, '$.session_uuid') = ?)", (own, own)).fetchall()
+    if len(rows) == 1:
+        return dict(rows[0]), "id"
+    return None, "ambiguous" if rows else "no source"
+
+
+def path_problem(env=os.environ) -> str:
+    """Why stored paths can't be matched from this process, or "". The
+    container is given AUTONOMY_HOST_DATA_ROOT; deploy/entrypoint.sh derives
+    AUTONOMY_HOST_ROOT from it, which a ``docker exec`` does not get. Without
+    it nearly every transcript would look as if it had no source."""
+    if env.get("AUTONOMY_HOST_DATA_ROOT") and not (env.get("AUTONOMY_HOST_ROOT") and env.get("AUTONOMY_CONTAINER_ROOT")):
+        return ("AUTONOMY_HOST_ROOT and AUTONOMY_CONTAINER_ROOT are not set, so stored paths can't be matched here. "
+                "Set them as deploy/entrypoint.sh does; this file's docstring has the command.")
+    return ""
+
+
+def backfill_file(db: GraphDB, path: Path, *, apply: bool, persona_id: str | None = None, by_id: bool = False) -> dict:
+    """One transcript: ``{outcome, by, added, unplaced}``. ``outcome`` is
+    read | id only | no source | ambiguous | nothing stored | not its
+    transcript; only "read" says anything about what is missing."""
+    source, how = find_source(db, path)
+    got = {"outcome": how, "by": "", "added": 0, "unplaced": 0}
     if source is None:
-        return 0, 0
+        return got
+    if how == "id" and not by_id:
+        return {**got, "outcome": "id only"}
     meta, turns = PARSERS[ingest.detect_session_format(path)](path)
+    stored = {r[0] for r in db.conn.execute(
+        "SELECT message_id FROM thoughts WHERE source_id = ? UNION SELECT message_id FROM derivations WHERE source_id = ?",
+        (source["id"], source["id"]))}
+    if not stored:
+        return {**got, "outcome": "nothing stored"}
+    if turns and not stored & {t.get("message_id") for t in turns if t.get("message_id")}:
+        return {**got, "outcome": "not its transcript"}      # not one message in common
     add, unplaced = missing_short_turns(db, source["id"], turns)
     if add and apply:
         try:
@@ -74,7 +125,11 @@ def backfill_file(db: GraphDB, path: Path, *, apply: bool, persona_id: str | Non
         except Exception:
             db.conn.rollback()
             raise
-    return len(add), unplaced
+    return {"outcome": "read", "by": how, "added": len(add), "unplaced": unplaced}
+
+
+#: Every transcript ends as exactly one of these, so they add up to the total.
+OUTCOMES = ("read", "id only", "no source", "ambiguous", "nothing stored", "not its transcript", "failed", "not reached")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -83,12 +138,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--org", help="only this organization")
     ap.add_argument("--limit", type=int, help="stop after this many sources with something to add")
     ap.add_argument("--pause", type=float, default=0.2, help="seconds to wait after each source written")
+    ap.add_argument("--by-id", action="store_true", help="also use a source found only by the session's id")
     args = ap.parse_args(argv)
+    problem = path_problem()
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
     persona = ingest._ingest_persona()
     by_org: dict[str, list[Path]] = {}
+    no_org = 0
     for path in ingest._scan_session_files():
         org = ingest.session_target_org(path)
-        if org and (not args.org or org == args.org):
+        if not org:
+            no_org += 1
+        elif not args.org or org == args.org:
             by_org.setdefault(org, []).append(path)
     failed, done = 0, 0
     for org, paths in sorted(by_org.items()):
@@ -97,16 +160,19 @@ def main(argv: list[str] | None = None) -> int:
         try:
             for path in paths:
                 if args.limit and done >= args.limit:
-                    break
+                    total["not reached"] += 1
+                    continue
                 try:
-                    added, unplaced = backfill_file(db, path, apply=args.apply, persona_id=persona)
+                    got = backfill_file(db, path, apply=args.apply, persona_id=persona, by_id=args.by_id)
                 except Exception as exc:  # noqa: BLE001 - one bad transcript must not stop the rest
                     total["failed"] += 1
                     print(f"{org}: {path.name}: {type(exc).__name__}: {exc}", file=sys.stderr)
                     continue
-                total["messages"] += added
-                total["not placed"] += unplaced
-                if added:
+                total[got["outcome"]] += 1
+                total["by id"] += got["by"] == "id"
+                total["messages"] += got["added"]
+                total["not placed"] += got["unplaced"]
+                if got["added"]:
                     done += 1
                     total["sources"] += 1
                     if args.apply:
@@ -114,9 +180,16 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             db.close()
         failed += total["failed"]
-        print(f"{org}: {total['files']} transcripts, {total['messages']} short messages "
-              f"{'added to' if args.apply else 'missing from'} {total['sources']} sources, "
-              f"{total['not placed']} not placed, {total['failed']} failed")
+        print(f"{org}: {total['files']} transcripts = "
+              + " + ".join(f"{total[o]} {o}" for o in OUTCOMES if total[o] or o == "read")
+              + (f" ({total['by id']} found by session id)" if total["by id"] else ""))
+        print(f"    in the {total['read']} read: {total['messages']} short messages "
+              f"{'added to' if args.apply else 'missing from'} {total['sources']} sources, {total['not placed']} not placed")
+        if sum(total[o] for o in OUTCOMES) != total["files"]:
+            print(f"    THE COUNTS DO NOT ADD UP for {org}: don't trust them", file=sys.stderr)
+            failed += 1
+    if no_org:
+        print(f"{no_org} transcripts have no organization and were not looked at")
     return 1 if failed else 0
 
 

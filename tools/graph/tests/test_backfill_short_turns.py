@@ -8,6 +8,7 @@ import pytest
 
 from tools.graph import ingest
 from tools.graph.db import GraphDB
+from tools.graph.models import Source
 from tools.graph.migrations import backfill_short_turns as backfill
 
 
@@ -50,6 +51,10 @@ def _old_read(db, tmp_path, monkeypatch, talk=TALK) -> tuple[Path, str]:
     return path, source_id
 
 
+def _count(got):
+    return got["outcome"], got["added"], got["unplaced"]
+
+
 def _all(db):
     return {t: [tuple(r) for r in db.conn.execute(f"SELECT * FROM {t} ORDER BY id")]
             for t in ("sources", "thoughts", "derivations", "edges")}
@@ -62,14 +67,14 @@ def _talk(db, source_id):
 def test_counting_changes_nothing(db, tmp_path, monkeypatch):
     path, _ = _old_read(db, tmp_path, monkeypatch)
     before = _all(db)
-    assert backfill.backfill_file(db, path, apply=False) == (3, 0)
+    assert _count(backfill.backfill_file(db, path, apply=False)) == ("read", 3, 0)
     assert _all(db) == before
 
 
 def test_it_adds_the_short_messages_and_changes_no_stored_row(db, tmp_path, monkeypatch):
     path, source_id = _old_read(db, tmp_path, monkeypatch)
     before = _all(db)
-    assert backfill.backfill_file(db, path, apply=True) == (3, 0)
+    assert _count(backfill.backfill_file(db, path, apply=True)) == ("read", 3, 0)
     after = _all(db)
     for table, rows in before.items():
         assert set(rows) <= set(after[table]), table
@@ -88,7 +93,7 @@ def test_running_it_again_adds_nothing(db, tmp_path, monkeypatch):
     path, _ = _old_read(db, tmp_path, monkeypatch)
     backfill.backfill_file(db, path, apply=True)
     once = _all(db)
-    assert backfill.backfill_file(db, path, apply=True) == (0, 0)
+    assert _count(backfill.backfill_file(db, path, apply=True)) == ("read", 0, 0)
     assert _all(db) == once
 
 
@@ -107,7 +112,7 @@ def test_a_message_whose_neighbour_is_not_stored_is_left_out(db, tmp_path, monke
     db.conn.execute("DELETE FROM edges WHERE source_id IN (SELECT id FROM derivations WHERE turn_number = 3)")
     db.conn.execute("DELETE FROM derivations WHERE turn_number = 3")
     db.commit()
-    assert backfill.backfill_file(db, path, apply=True) == (2, 1)
+    assert _count(backfill.backfill_file(db, path, apply=True)) == ("read", 2, 1)
     assert "Go" not in [c for _, c in _talk(db, source_id)]
 
 
@@ -116,7 +121,7 @@ def test_a_message_after_a_turn_without_an_id_is_left_out(db, tmp_path, monkeypa
     talk = [_entry("user", "first message", 1), no_id, _entry("user", "Ok", 3),
             _entry("assistant", "Started the build.", 4), _entry("user", "Go", 5)]
     path, source_id = _old_read(db, tmp_path, monkeypatch, talk)
-    assert backfill.backfill_file(db, path, apply=True) == (1, 1)
+    assert _count(backfill.backfill_file(db, path, apply=True)) == ("read", 1, 1)
     assert _talk(db, source_id) == [
         (1, "first message"), (2, "a turn without an id"), (3, "Started the build."), (3, "Go")]
 
@@ -124,7 +129,7 @@ def test_a_message_after_a_turn_without_an_id_is_left_out(db, tmp_path, monkeypa
 def test_a_transcript_without_a_source_is_skipped(db, tmp_path):
     path = tmp_path / "unknown.jsonl"
     path.write_text(json.dumps(TALK[0]) + "\n")
-    assert backfill.backfill_file(db, path, apply=True) == (0, 0)
+    assert _count(backfill.backfill_file(db, path, apply=True)) == ("no source", 0, 0)
     assert _all(db)["sources"] == []
 
 
@@ -133,8 +138,39 @@ def test_a_source_that_was_never_read_gets_nothing(db, tmp_path, monkeypatch):
     for table in ("edges", "derivations", "thoughts"):
         db.conn.execute(f"DELETE FROM {table}")
     db.commit()
-    assert backfill.backfill_file(db, path, apply=True) == (0, 0)
+    assert _count(backfill.backfill_file(db, path, apply=True)) == ("nothing stored", 0, 0)
     assert _all(db)["thoughts"] == []
+
+
+def test_a_transcript_that_moved_is_found_by_its_session_id(db, tmp_path, monkeypatch):
+    path, source_id = _old_read(db, tmp_path, monkeypatch)
+    (tmp_path / "elsewhere").mkdir()
+    moved = path.rename(tmp_path / "elsewhere" / path.name)
+    before = _all(db)
+    assert _count(backfill.backfill_file(db, moved, apply=True)) == ("id only", 0, 0)
+    assert _all(db) == before
+    got = backfill.backfill_file(db, moved, apply=True, by_id=True)
+    assert (got["outcome"], got["by"], got["added"]) == ("read", "id", 3)
+    assert (3, "Go") in _talk(db, source_id)
+    assert len(_all(db)["sources"]) == 1
+
+
+def test_two_sources_with_one_session_id_are_left_alone(db, tmp_path, monkeypatch):
+    path, source_id = _old_read(db, tmp_path, monkeypatch)
+    db.insert_source(Source(type="session", platform="claude-code", title="copy", session_id=path.stem,
+                            file_path="/somewhere/else.jsonl", metadata={}))
+    db.commit()
+    (tmp_path / "elsewhere").mkdir()
+    moved = path.rename(tmp_path / "elsewhere" / path.name)
+    before = _all(db)
+    assert _count(backfill.backfill_file(db, moved, apply=True)) == ("ambiguous", 0, 0)
+    assert _all(db) == before
+
+
+def test_a_source_with_no_message_in_common_is_left_alone(db, tmp_path, monkeypatch):
+    path, _ = _old_read(db, tmp_path, monkeypatch)
+    path.write_text("".join(json.dumps({**e, "uuid": "x" + e["uuid"]}) + "\n" for e in TALK))
+    assert _count(backfill.backfill_file(db, path, apply=True)) == ("not its transcript", 0, 0)
 
 
 def test_a_failed_write_leaves_the_source_as_it_was(db, tmp_path, monkeypatch):
@@ -152,20 +188,48 @@ def test_a_failed_write_leaves_the_source_as_it_was(db, tmp_path, monkeypatch):
     assert calls and _all(db) == before
 
 
-def test_the_command_counts_by_default_and_writes_with_apply(tmp_path, monkeypatch, capsys):
+def test_it_finds_a_source_as_the_dashboard_stored_it(db, tmp_path, monkeypatch):
+    """The dashboard stores the host's path and reads the container's."""
+    monkeypatch.setenv("AUTONOMY_CONTAINER_ROOT", str(tmp_path))
+    monkeypatch.setenv("AUTONOMY_HOST_ROOT", "/srv/node/code")
+    path, source_id = _old_read(db, tmp_path, monkeypatch)
+    assert db.get_source(source_id)["file_path"] == "/srv/node/code/ended.jsonl"
+    assert _count(backfill.backfill_file(db, path, apply=False)) == ("read", 3, 0)
+
+
+def test_it_refuses_where_stored_paths_cannot_be_matched(monkeypatch, capsys):
+    monkeypatch.setattr(ingest, "_scan_session_files", lambda: pytest.fail("it looked anyway"))
+    monkeypatch.setenv("AUTONOMY_HOST_DATA_ROOT", "/srv/node")
+    monkeypatch.delenv("AUTONOMY_HOST_ROOT", raising=False)
+    assert backfill.main([]) == 2
+    assert "can't be matched here" in capsys.readouterr().err
+    assert backfill.path_problem({}) == ""
+    assert backfill.path_problem({"AUTONOMY_HOST_DATA_ROOT": "/srv/node", "AUTONOMY_HOST_ROOT": "/srv/node/code",
+                                  "AUTONOMY_CONTAINER_ROOT": "/app"}) == ""
+
+
+def test_the_command_counts_by_default_writes_with_apply_and_accounts_for_every_file(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    monkeypatch.delenv("AUTONOMY_HOST_DATA_ROOT", raising=False)
     monkeypatch.delenv("GRAPH_DB", raising=False)
     GraphDB.create_org_db("autonomy").close()
     db = GraphDB(ingest.resolve_caller_db_path("autonomy"))
     path, source_id = _old_read(db, tmp_path, monkeypatch)
-    broken = tmp_path / "broken.jsonl"
-    monkeypatch.setattr(ingest, "_scan_session_files", lambda: [broken, path])
-    monkeypatch.setattr(ingest, "session_target_org", lambda p, default=None: "autonomy")
+    unknown, stray = tmp_path / "unknown.jsonl", tmp_path / "stray.jsonl"
+    unknown.write_text(json.dumps(TALK[0]) + "\n")
+    stray.write_text("")
+    monkeypatch.setattr(ingest, "_scan_session_files", lambda: [unknown, path, stray])
+    monkeypatch.setattr(ingest, "session_target_org", lambda p, default=None: "" if p == stray else "autonomy")
     assert backfill.main([]) == 0
-    assert "3 short messages missing from 1 sources" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "autonomy: 2 transcripts = 1 read + 1 no source" in out
+    assert "in the 1 read: 3 short messages missing from 1 sources" in out
+    assert "1 transcripts have no organization" in out
     assert len(_talk(db, source_id)) == 4
     assert backfill.main(["--apply", "--pause", "0"]) == 0
     assert "3 short messages added to 1 sources" in capsys.readouterr().out
     assert len(_talk(db, source_id)) == 7
+    monkeypatch.setattr(backfill, "OUTCOMES", ("read",))
+    assert backfill.main([]) == 1 and "DO NOT ADD UP" in capsys.readouterr().err
     db.close()
     GraphDB.close_all_pooled()
