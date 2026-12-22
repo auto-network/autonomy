@@ -43,7 +43,7 @@ ELEMENTS: dict[str, tuple[dict[str, object], bool, tuple[str, ...] | None]] = {
     "k-title": ({}, False, None),
     "k-sub": ({}, False, None),
     "k-status": ({"state": STATES}, False, None),
-    "k-section": ({"title": TEXT, "collapsed": FLAG}, True, ("k-page", "k-tab", "k-grid")),
+    "k-section": ({"title": TEXT, "collapsed": FLAG}, True, ("k-page", "k-tab", "k-grid", "k-view")),
     "k-grid": ({}, True, None),
     "k-card": ({"tone": TONES}, True, None),
     "k-alert": ({"tone": TONES}, True, None),
@@ -65,6 +65,13 @@ ELEMENTS: dict[str, tuple[dict[str, object], bool, tuple[str, ...] | None]] = {
     "k-ref": ({"kind": REF_KINDS, "ref": TEXT}, False, None),
     "k-chip": ({"tone": TONES}, False, None),
     "k-code": ({}, False, None),
+    # Top toggle between views (SV-01…03), swipeable card stack (SV-11),
+    # progress ladder.
+    "k-toggle": ({}, True, ("k-page",)),
+    "k-view": ({"label": TEXT}, False, ("k-toggle",)),
+    "k-stack": ({"title": TEXT}, True, None),
+    "k-ladder": ({}, True, None),
+    "k-step": ({"state": ("done", "active", "next")}, False, ("k-ladder",)),
     # Plain inline/structural HTML the kit styles. No attributes at all.
     "p": ({}, False, None),
     "b": ({}, False, None),

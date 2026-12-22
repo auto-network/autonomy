@@ -141,3 +141,36 @@ k-code { display: block; white-space: pre-wrap; padding: 10px 12px; overflow-x: 
 p { margin: 0; }
 ul, ol { margin: 0; padding-left: 20px; }
 small { color: var(--ink3); }
+
+/* Top toggle between views (SV-01…03): a segmented control pinned to the
+   top that fades away while you read and returns when you scroll up or
+   reach the top. */
+.k-toggle-bar { position: sticky; top: 0; z-index: 5; display: flex; gap: 4px; padding: 4px;
+  margin: -14px -14px 0; background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border-bottom: 1px solid var(--line);
+  transition: opacity .25s, transform .25s; }
+.k-toggle-bar[data-hidden] { opacity: 0; transform: translateY(-100%); pointer-events: none; }
+.k-toggle-bar > button { flex: 1; min-height: var(--tap); border: 0; border-radius: 8px; background: none;
+  color: var(--ink2); font: 600 14px var(--sans); cursor: pointer; }
+.k-toggle-bar > button[aria-selected="true"] { background: var(--card2); color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
+k-toggle { display: block; }
+k-view { display: none; }
+k-view[data-active] { display: flex; flex-direction: column; gap: 14px; }
+
+/* Card stack: peer items swiped sideways, with dots. */
+k-stack { display: block; }
+k-stack > .k-stack-title { font-size: 11.5px; text-transform: uppercase; letter-spacing: .09em; color: var(--ink2); margin-bottom: 8px; }
+k-stack > .k-stack-track { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 2px; }
+k-stack > .k-stack-track::-webkit-scrollbar { display: none; }
+k-stack > .k-stack-track > k-card { flex: 0 0 86%; scroll-snap-align: start; min-height: 96px; }
+k-stack > .k-dots { display: flex; justify-content: center; gap: 6px; margin-top: 8px; }
+k-stack > .k-dots > i { width: 6px; height: 6px; border-radius: 50%; background: var(--line2); }
+k-stack > .k-dots > i[data-on] { background: var(--accent); }
+
+/* Progress ladder: a fixed path of stages. */
+k-ladder { display: flex; gap: 4px; }
+k-step { flex: 1; text-align: center; font-size: 11.5px; color: var(--ink3); padding-top: 10px; position: relative; }
+k-step::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 5px; border-radius: 99px; background: var(--card2); }
+k-step[state="done"] { color: var(--ink2); } k-step[state="done"]::before { background: var(--good); }
+k-step[state="active"] { color: var(--ink); font-weight: 600; } k-step[state="active"]::before { background: var(--accent); }
