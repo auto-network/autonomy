@@ -235,7 +235,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
    Object.defineProperty(box,'value',{get:text,set:function(v){tx.textContent=v||'';sync();tx.scrollTop=tx.scrollHeight}});
    Object.defineProperty(box,'placeholder',{set:function(v){tx.dataset.hint=v;tx.setAttribute('aria-label',v)}});
    /* what was typed stays with the section or question it was typed for */
-   box.draft=function(key){if(key===k)return;k='';box.value=drafts[key]||'';k=key};box.box=tx;add(box,tx,b);sync();return box}
+   box.draft=function(key){if(key===k)return;k='';box.value=drafts[key]||'';k=key};box.box=tx;add(box,tx,b);sync();
+   /* dictation (production only): adds a microphone; box.to() says which session the box writes to */
+   if(window.SUMMARY_VOICE)window.SUMMARY_VOICE.attach(box,{tx:tx,send:b,drafts:drafts,say:say});return box}
  /* ---- the session behind a question: one small button on the card, its name in the full view ---- */
  var TALK='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5Z"/></svg>';
  function owner(a){return topicOf(a)}
@@ -309,8 +311,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
  function blocks(a){a.detail.forEach(function(b){if(!B[b.type])return;var s=el('section','block');s.id='b-'+b.id;s.appendChild(el('h3',null,b.title));if(b.note)s.appendChild(el('p','note',b.note));B[b.type](b,s,a);body.appendChild(s)})}
  function fill(a){body.textContent='';foot.textContent='';sheet.classList.toggle('info',a.kind==='info');
    if(a.kind==='info'){var s=a.s,g,n;sheet.classList.remove('done');add(body,el('h2','q',stand(s)),s.at?el('p','why','Updated '+ago(s.at)):null,told(s),lines('Since you looked',s.changed,'',true),lines('Next',s.next,'',true),lines('At risk',s.risks,'risk',true),lines('Decided without you',s.decided,'',true),sessionLink(a,'asker',true));
-     g=editor(function(v){return wire('message',{to:a.ref,text:v}).then(function(){say('Sent')},function(){say('That didn’t send. Your message is still here.');return false})});g.draft('s:'+a.id);g.placeholder='Ask about this';n=askStatus(a,'wide');if(n)foot.appendChild(n);foot.appendChild(g);return}
-   sheet.classList.toggle('done',status(a)==='done'&&!a.answer.work.quiet);var onsend,f=editor(function(v){return onsend(v)});f.draft('q:'+a.id+(a.answer?':after':''));
+     g=editor(function(v){return wire('message',{to:a.ref,text:v}).then(function(){say('Sent')},function(){say('That didn’t send. Your message is still here.');return false})});g.to=function(){return a.ref.ref};g.draft('s:'+a.id);g.placeholder='Ask about this';n=askStatus(a,'wide');if(n)foot.appendChild(n);foot.appendChild(g);return}
+   sheet.classList.toggle('done',status(a)==='done'&&!a.answer.work.quiet);var onsend,f=editor(function(v){return onsend(v)});f.to=function(){return a.ref&&a.ref.ref};f.draft('q:'+a.id+(a.answer?':after':''));
    if(a.answer){var w=a.answer.work||{},st=status(a);add(body,el('p','was',a.ask),el('h2','q',title(a)),news(a,true),said(a,true),steps(a),running(a),w.by?el('p','by',w.by):null,w.note&&!w.update?el('p','why',w.note):null,trail(a),sessionLink(a,'asker',true));
      var k=el('section','back'),b=el('button','opt','Change my answer');b.onclick=function(){revert(a)};
      if(!(w.final&&st!=='queued'))add(k,el('h3',null,'Changed your mind?'),el('p',null,w.quiet?'Nothing was changed. You’ll get the question back.':st==='done'?'The session will undo what it did, and you’ll get the question back.':st==='working'?'The session stops, puts things back, and you’ll get the question back.':'Nothing has changed yet. You’ll get the question back.'),b),add(body,k);
@@ -351,7 +353,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
  function tidy(t){var l=cards(t),k;while(l.length>ROOM&&(k=l.filter(function(a){return status(a)==='done'&&a!==openAsk&&!(pile[0]&&pile[0].dataset.id===a.id)}).sort(function(x,y){return x.answer.at<y.answer.at?-1:1})[0])){dismiss(k);l=cards(t)}}
  function find(id){var x=null;state.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(a.id===id)x={t:t,a:a}})})});return x}
  function work(id,w){var x=find(id);if(!x||!x.a.answer||x.a.dismissed)return;Object.assign(x.a.answer.work,w);refresh(x.a);counts();tidy(x.t)}
- var sayBox=editor(function(v){var t=topic();return wire('message',{to:t.source,text:v}).then(function(){say('Sent to '+t.title)},function(){say('That didn’t send. Your message is still here.');return false})});$('.say').appendChild(sayBox);
+ var sayBox=editor(function(v){var t=topic();return wire('message',{to:t.source,text:v}).then(function(){say('Sent to '+t.title)},function(){say('That didn’t send. Your message is still here.');return false})});sayBox.to=function(){var s=topic().source;return s&&s.ref};$('.say').appendChild(sayBox);
 
  /* ---- run a finger along the topics ---- */
  function scrub(row,items,current,choose){var on=false,x=0,raf;

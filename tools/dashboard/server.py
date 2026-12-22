@@ -25340,7 +25340,7 @@ async def api_plugins(request):
     settings = plugin_loader._read_plugin_settings(org=PLUGIN_TOGGLE_ORG)
     principal = api_auth.principal_from_request(request)
     request_org = api_auth.organization_scope_from_request(request)
-    out = []
+    out, voice_surfaces = [], []
     for idx, p in enumerate(PLUGIN_REGISTRY):
         if not plugin_loader.is_enabled(
             p.id, p.plugin_dir, settings, manifest=p.manifest,
@@ -25355,7 +25355,9 @@ async def api_plugins(request):
         else:
             effective_org = request_org or None
         if not p.manifest.has_page:
-            # Settings-only plugin: nothing for the shell to show.
+            # Nothing for the shell to show; the app may open its surface itself.
+            if p.manifest.voice is not None:
+                voice_surfaces.append({"id": p.id, "voice": p.manifest.voice.model_dump()})
             continue
         out.append({
             "id": p.id,
@@ -25376,7 +25378,7 @@ async def api_plugins(request):
                 if p.manifest.capability is not None else None
             ),
         })
-    return JSONResponse({"plugins": out})
+    return JSONResponse({"plugins": out, "voice_surfaces": voice_surfaces})
 
 
 @remote_api.remote("fleet")

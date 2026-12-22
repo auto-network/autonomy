@@ -1,0 +1,101 @@
+/* The front page's microphone in real Chromium: the served page and dictate.js
+ * inside a frame, over the app's real voice store. Words are injected into the
+ * store; no microphone is opened, so this proves nothing about speech itself. */
+'use strict';
+const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
+const run = require('util').promisify(require('child_process').execFile);
+const page = path.resolve(__dirname, '../../page'), dash = path.resolve(__dirname, '../../../..');
+const read = f => fs.readFileSync(f, 'utf8');
+const ask = (id, s) => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: {kind: 'session', ref: s},
+  options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]});
+const fixture = {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library',
+  updated_at: '2026-12-22T22:00:00Z', topics: [
+    {id: 'a', label: 'Lending', title: 'Lending', now: '', source: {kind: 'session', ref: 's1@alpha'}, asks: [ask('q1', 's1@alpha')]},
+    {id: 'b', label: 'Desk', title: 'Desk', now: '', source: {kind: 'session', ref: 's2@beta'}, asks: [ask('q2', 's2@beta')]}]}]};
+const inner = '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(fixture)
+  + ';window.sent=[];window.SUMMARY_TRANSPORT={message:m=>window.failNext?(window.failNext=0,Promise.reject(1)):(sent.push(m),Promise.resolve()),answer:m=>(sent.push(m),Promise.resolve())};</script><script>'
+  + read(path.join(page, 'dictate.js')) + '</script>' + read(path.join(page, 'summary-view.html'));
+const outer = `<!doctype html><script>window.Autonomy={_activePluginId:'summary',plugins:[],voiceSurfaces:[{id:'summary',voice:{live_transcript:true,replace_caption:true,replace_controls:true}}]};</script>
+  <script src="/voice-store.js"></script><script defer src="/alpine.js"></script><iframe id="f" src="/inner" style="width:390px;height:760px;border:0"></iframe>`;
+const vendor = path.join(dash, 'static/vendor'), alpine = fs.readdirSync(vendor).find(f => /^alpine-.*\.js$/.test(f));
+const server = http.createServer((q, r) => {
+  const js = {'/voice-store.js': path.join(dash, 'static/js/lib/voice-store.js'), '/alpine.js': path.join(vendor, alpine)}[q.url];
+  r.setHeader('Content-Type', js ? 'application/javascript' : 'text/html; charset=utf-8');
+  r.end(js ? read(js) : q.url === '/inner' ? inner : outer);
+});
+const session = 'front-page-voice-' + process.pid;
+const browser = async (...a) => (await run('agent-browser', ['--session', session, ...a], {timeout: 40000, maxBuffer: 2e6})).stdout;
+(async () => {
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  await browser('set', 'viewport', '390', '844');
+  await browser('open', 'http://127.0.0.1:' + server.address().port + '/');
+  const out = JSON.parse(await browser('eval', `(async()=>{
+    const wait=(ms=30)=>new Promise(r=>setTimeout(r,ms)), F=document.getElementById('f'), out={};
+    for(let n=0;n<100&&!(window.Alpine&&Alpine.store('voice')&&F.contentWindow.SUMMARY_VIEW);n++)await wait(50);
+    Alpine.store('flags',{get:k=>k==='voice.client_enabled'});
+    const v=Alpine.store('voice'),W=F.contentWindow,D=W.document,say=()=>D.querySelector('.say .ed'),mic=b=>b.querySelector('.mic');
+    for(let n=0;n<60&&!say().classList.contains('can-talk');n++)await wait(50);
+    const r=mic(say()).getBoundingClientRect();out.bigEnough=r.width>=48&&r.height>=48;
+    out.fits=D.documentElement.scrollWidth<=390;
+    // nothing is listening: it listens for the session this box writes to, and shows it on the capsule
+    say().value='Typed first.';mic(say()).click();await wait();
+    out.bindsToTheBox=v.boundSessionId==='s1@alpha'&&v.micMode==='listening';
+    out.keepsCapsuleClear=v.surfaceClaim.clear>=innerHeight-F.getBoundingClientRect().top-say().getBoundingClientRect().top;
+    out.capsuleStays=v.surfaceClaim.controls==='mic'&&v.surfaceClaim.pluginId==='summary';
+    out.capsuleCannotSend=(v.setBufferText('hello'),await v.sendBuffer())===false&&v.openSheet()===false;
+    await wait();out.liveText=say().value==='Typed first. hello';
+    v.setBufferText('hello there');await wait();out.rewrites=say().value==='Typed first. hello there';
+    v.captureStatus='live';v.transportStatus='flowing';await wait(260);
+    out.saysListening=say().classList.contains('talking')&&!say().classList.contains('waiting')&&/Listening/.test(mic(say()).getAttribute('aria-label'));
+    v.connState='reconnecting';await wait(260);out.saysReconnecting=say().classList.contains('waiting')&&say().value.endsWith('hello there');v.connState='ok';
+    // pausing waits for the words still on their way, and ends what it started
+    mic(say()).click();await wait(100);v.setBufferText('hello there friend');await wait(800);
+    out.keepsTheTail=say().value==='Typed first. hello there friend';
+    out.endsWhatItStarted=!v.boundSessionId&&!v.surfaceClaim&&!say().classList.contains('talking');
+    out.nothingSent=W.sent.length===0;
+    // a capsule the person had already bound keeps its session
+    v.bindSession('mine');v.setMicMode('muted');mic(say()).click();await wait();out.keepsTheirBinding=v.boundSessionId==='mine';
+    v.setBufferText('again');await wait();
+    // typing pauses, and later words never overwrite it
+    say().box.focus();D.execCommand('insertText',false,'!');await wait();out.typingPausesAtOnce=v.micMode==='muted'&&!v.surfaceClaim;v.setBufferText('must not land');await wait();
+    out.editPauses=v.micMode==='muted'&&!v.surfaceClaim&&say().value.includes('friend again')&&!say().value.includes('must not');
+    // another section: the words stay with theirs
+    say().value='';mic(say()).click();await wait();v.setBufferText('about lending');await wait();
+    [...D.querySelectorAll('.topics button')].find(b=>b.dataset.id==='b').focus();
+    D.querySelector('.topics button[data-id=a]').dispatchEvent(new W.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));await wait(200);
+    v.setBufferText('late words');await wait();out.sectionChange=say().value===''&&!v.surfaceClaim;
+    D.querySelector('.topics button[data-id=b]').dispatchEvent(new W.KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));await wait(200);
+    out.wordsKept=say().value==='about lending';
+    // sending takes the newest words, stops, and a failed send keeps them
+    mic(say()).click();await wait();v.setBufferText('today');await wait();W.failNext=1;D.querySelector('.say .send').click();await wait(60);
+    out.failedSendKeeps=say().value==='about lending today'&&!v.surfaceClaim;
+    D.querySelector('.say .send').click();await wait(60);
+    out.sendsOnce=W.sent.length===1&&W.sent[0].text==='about lending today'&&W.sent[0].to.ref==='s1@alpha'&&say().value==='';
+    // pausing on the capsule, clearing there, losing the connection
+    mic(say()).click();await wait();v.setBufferText('one');await wait();v.setMicMode('muted');await wait(260);out.capsulePause=!v.surfaceClaim&&say().value==='one';
+    say().value='';mic(say()).click();await wait();v.setBufferText('two');await wait();v.clearBuffer('clear');await wait();out.clearKeeps=!v.surfaceClaim&&say().value==='two';
+    say().value='';mic(say()).click();await wait();v.setBufferText('three');await wait();v.connState='disconnected';await wait(260);out.dropKeeps=!v.surfaceClaim&&say().value==='three'&&/kept/.test(D.querySelector('.toast').textContent);v.connState='ok';
+    // another surface's microphone is left alone
+    say().value='';mic(say()).click();await wait();const other=Autonomy.voice.claimSurface({controls:'plugin'});v.setMicMode('listening');v.setBufferText('theirs');await wait(260);
+    out.leavesOthers=v.micMode==='listening'&&v.bufferText==='theirs'&&!!v.surfaceClaim&&say().value===''&&!W.SUMMARY_VOICE.listening();
+    mic(say()).click();await wait();out.waitsItsTurn=/Something else/.test(D.querySelector('.toast').textContent);other.release();v.clearBuffer('clear');
+    // a question's full screen
+    D.querySelector('.card').dispatchEvent(new W.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await wait(500);
+    const foot=()=>D.querySelector('.foot .ed');mic(foot()).click();await wait();v.setBufferText('only if it can be undone');await wait();
+    out.fullScreen=foot().value==='only if it can be undone';
+    W.SUMMARY_VIEW.work('nope',{});D.querySelector('.foot .send').click();await wait(100);
+    out.answers=W.sent.length===2&&W.sent[1].option==='own-words'&&W.sent[1].text==='only if it can be undone';
+    // leaving the page in the app
+    await wait(500);const box=say();box.value='';mic(box).click();await wait();v.setBufferText('on my way out');await wait();
+    window.dispatchEvent(new Event('app:navigating'));await wait();out.leaving=!v.surfaceClaim&&v.micMode==='muted'&&box.value==='on my way out';
+    window.stored=localStorage.getItem('autonomy.frontPage.drafts')||'';out.keptOnDevice=stored.includes('on my way out');
+    F.contentWindow.location.reload();await wait(200);for(let n=0;n<60&&!(F.contentWindow.SUMMARY_VIEW&&F.contentDocument.querySelector('.say .ed'));n++)await wait(50);
+    out.afterReload=F.contentDocument.querySelector('.say .ed').value==='on my way out';
+    Autonomy.voiceSurfaces=[];const say2=F.contentDocument.querySelector('.say .ed');for(let n=0;n<40&&!say2.classList.contains('can-talk');n++)await wait(50);
+    mic(say2).click();await wait();out.needsTheGrant=!v.surfaceClaim&&v.micMode==='muted';
+    return out;})()`));
+  const failed = Object.entries(out).filter(([, ok]) => ok !== true);
+  assert.deepEqual(failed, [], JSON.stringify(out));
+  console.log('PASS front page dictation (' + Object.keys(out).length + ' checks)');
+})().catch(e => { console.error(e); process.exitCode = 1; })
+  .finally(async () => { try { await browser('close'); } catch (_) {} server.close(); });

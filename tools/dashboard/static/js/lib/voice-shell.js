@@ -484,6 +484,11 @@
           return !!(this.voice && this.voice.voiceoverActive === true);
         },
 
+        // A page is taking the words: only the microphone is the capsule's.
+        get micOnly() {
+          return !!(this.voice && this.voice.surfaceClaim && this.voice.surfaceClaim.controls === 'mic');
+        },
+
         get voiceoverEnabled() {
           return !!(this.voice && this.voice.voiceoverEnabled === true);
         },
@@ -967,6 +972,7 @@
 
         runCapsuleAction(action) {
           if (!this.voice) return false;
+          if (this.micOnly && action !== 'mic') return false;
           if (action === 'mic') {
             var conn = this.voice.connState;
             var health = this.voice.effectiveState || '';
@@ -1003,6 +1009,7 @@
         },
 
         _capsuleBottomInset() {
+          if (this.micOnly && this.voice.surfaceClaim.clear > 0) return this.voice.surfaceClaim.clear;
           if (!this.showCaption) return 16;
           return CAPTION_RESERVED_HEIGHT + CAPSULE_BOTTOM_GAP;
         },

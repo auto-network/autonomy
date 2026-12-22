@@ -1886,6 +1886,7 @@ window.Autonomy.refreshPlugins = async function () {
     }
     const data = await res.json();
     window.Autonomy.plugins = Array.isArray(data.plugins) ? data.plugins : [];
+    window.Autonomy.voiceSurfaces = Array.isArray(data.voice_surfaces) ? data.voice_surfaces : [];
     // Lazily inject any newly-enabled plugin's page.js so dynamically
     // toggled plugins (operator flips dashboard.plugin#1 mid-session)
     // get their Alpine factory loaded without a full page reload.
@@ -2165,6 +2166,8 @@ function renderSummaryFragment() {
   // the app stays loaded. It sits under the app header, so the menu and the
   // profile button are the app's own; body.front-page dresses the header.
   pageTitle.textContent = 'Front page';
+  // Its text boxes may use the capsule (voice_surfaces in /api/plugins).
+  window.Autonomy._activePluginId = 'summary';
   _replaceFragment(content,
     '<div id="summary-frame-host" style="position:fixed;right:0;bottom:0;z-index:10;background:#0f1012">'
     + '<iframe id="summary-frame" title="Front page" src="/summary"'

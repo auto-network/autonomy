@@ -135,6 +135,10 @@ class PluginManifest(BaseModel):
     assets: Optional[PluginAssets] = None
     nav: Optional[PluginNav] = None
     frontend: Optional[PluginFrontend] = None
+    # Voice for a plugin whose surface the app itself opens (the front page at
+    # /summary) rather than as a plugin page. A plugin with a page declares it
+    # under ``frontend``.
+    voice: Optional[PluginVoice] = None
     # Optional direct link from a deterministic dashboard projection to the
     # workspace capability that supplies its agent-facing tools and primer.
     capability: Optional[PluginCapability] = None
@@ -176,6 +180,8 @@ class PluginManifest(BaseModel):
                 "a plugin with a page declares paths, assets, nav and "
                 "frontend together; a Settings-only plugin declares none"
             )
+        if self.voice is not None and self.frontend is not None:
+            raise ValueError("a plugin with a page declares voice under frontend")
         if self.agent_pages and not self.paths:
             raise ValueError("agent_pages needs a page to open")
         return self

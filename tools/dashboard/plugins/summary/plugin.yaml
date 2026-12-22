@@ -13,6 +13,13 @@ skill: SKILL.md
 # organizations are on it (runtime.PAGE_ORGS); elsewhere `graph ask` refuses.
 skill_orgs: [autonomy]
 
+# The app opens /summary itself, so this is not a plugin page: its text boxes
+# take dictation from the capsule (page/dictate.js).
+voice:
+  live_transcript: true
+  replace_caption: true
+  replace_controls: true
+
 entrypoints:
   api: tools.dashboard.plugins.summary.entrypoints.api:routes
   cli: tools.dashboard.plugins.summary.entrypoints.cli:register

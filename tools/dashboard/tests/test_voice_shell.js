@@ -358,6 +358,23 @@ describe('voice shell helpers', () => {
     assert.equal(h.component.showSheet, false);
   });
 
+  it('keeps only the microphone on screen, above the page\'s box, while a page takes the words', () => {
+    const claim = { caption: 'plugin', controls: 'mic', clear: 96 };
+    const h = loadVoiceShell({
+      viewerPage: false,
+      voiceStore: { boundSessionId: 'session-a', sheetOpen: false, surfaceClaim: claim },
+    });
+    assert.equal(h.component.showCapsule, true);
+    assert.equal(h.component.showCaption, false);
+    assert.equal(h.component.micOnly, true);
+    assert.equal(h.component.runCapsuleAction('send'), false);
+    assert.equal(h.component.runCapsuleAction('type'), false);
+    const low = h.component._clampCapsulePosition({ x: 300, y: 99999 }, null);
+    assert.equal(low.y + 54, h.component.viewportHeight - 96);
+    claim.clear = 0;
+    assert.equal(h.component._capsuleBottomInset(), 16);
+  });
+
   it('shows the sheet on non-viewer mobile surfaces when the sheet state is open', () => {
     const h = loadVoiceShell({
       viewerPage: false,

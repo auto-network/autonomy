@@ -292,7 +292,8 @@
       var autonomy = window.Autonomy || {};
       var pluginId = autonomy._activePluginId || '';
       var plugins = Array.isArray(autonomy.plugins) ? autonomy.plugins : [];
-      var plugin = plugins.find(function (row) { return row && row.id === pluginId; });
+      var surfaces = Array.isArray(autonomy.voiceSurfaces) ? autonomy.voiceSurfaces : [];
+      var plugin = plugins.concat(surfaces).find(function (row) { return row && row.id === pluginId; });
       return plugin ? { id: pluginId, voice: plugin.voice || {} } : null;
     } catch (_err) {
       return null;
@@ -305,20 +306,30 @@
     var opts = options && typeof options === 'object' ? options : {};
     if (!store || !declaration || declaration.voice.live_transcript !== true) return null;
     if (opts.caption === 'plugin' && declaration.voice.replace_caption !== true) return null;
-    if (opts.controls === 'plugin' && declaration.voice.replace_controls !== true) return null;
+    // 'plugin' hides the capsule; 'mic' leaves it on screen with only its
+    // microphone, so it still shows that it is listening but cannot send.
+    var takesControls = opts.controls === 'plugin' || opts.controls === 'mic';
+    if (takesControls && declaration.voice.replace_controls !== true) return null;
     var claimId = ++_surfaceClaimSeq;
     store.surfaceClaim = {
       claimId: claimId,
       pluginId: declaration.id,
       caption: opts.caption === 'plugin' ? 'plugin' : 'platform',
-      controls: opts.controls === 'plugin' ? 'plugin' : 'platform',
+      controls: takesControls ? opts.controls : 'platform',
+      // Pixels at the bottom of the window the capsule must stay above, so it
+      // never covers the page's own controls (used with 'mic').
+      clear: 0,
     };
     // A plugin that owns the controls must not inherit an already-open platform
     // keyboard sheet underneath its own UI.
-    if (store.surfaceClaim.controls === 'plugin') store.sheetOpen = false;
+    if (takesControls) store.sheetOpen = false;
     var released = false;
     return {
       pluginId: declaration.id,
+      keepClear: function (px) {
+        var claim = store.surfaceClaim;
+        if (claim && claim.claimId === claimId && claim.clear !== px) claim.clear = px;
+      },
       release: function () {
         if (released) return;
         released = true;
@@ -674,6 +685,7 @@
 
       openSheet() {
         if (!this.enabled || !this.boundSessionId) return false;
+        if (this.surfaceClaim && this.surfaceClaim.controls !== 'platform') return false;
         if (this.micMode === 'listening' || this.micMode === 'vad_paused') {
           this.setMicMode('muted');
         }
@@ -802,6 +814,8 @@
       },
 
       async sendBuffer() {
+        // The words belong to the surface that holds the controls.
+        if (this.surfaceClaim && this.surfaceClaim.controls !== 'platform') return false;
         var deliverySessionId = this.deliverySessionId;
         if (!deliverySessionId) {
           this.sheetError = 'Send failed. Session is no longer available.';

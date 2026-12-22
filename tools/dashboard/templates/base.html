@@ -2926,6 +2926,7 @@
         <span class="voice-capsule__icon-wrap" x-html="capsuleIcon('mic')"></span>
       </div>
       <div class="voice-capsule__action voice-capsule__send"
+           x-show="!micOnly"
            role="button"
            tabindex="0"
            :aria-label="voiceoverMode ? 'Ask Voiceover' : 'Send voice buffer'"
@@ -2952,7 +2953,7 @@
               data-testid="voice-buffer-count"></span>
       </div>
       <div class="voice-capsule__action voice-capsule__voiceover"
-           x-show="voiceoverEnabled"
+           x-show="voiceoverEnabled && !micOnly"
            x-cloak
            role="button"
            tabindex="0"
@@ -2969,6 +2970,7 @@
         <span class="voice-capsule__icon-wrap" x-html="capsuleIcon('voiceover')"></span>
       </div>
       <div class="voice-capsule__action voice-capsule__type"
+           x-show="!micOnly"
            role="button"
            tabindex="0"
            aria-label="Open keyboard composer"
