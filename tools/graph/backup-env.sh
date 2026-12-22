@@ -45,7 +45,7 @@ case "$BACKUP_PROVIDER" in
         # No vault rows are defined for these providers' credentials, and
         # no plaintext source remains: refuse by name rather than guess.
         echo "backup-env: provider $BACKUP_PROVIDER has no vault-released" \
-             "credentials (only b2 is defined: plugins/backup/credentials.py)" >&2
+             "credentials (only b2 is supported)" >&2
         return 1 2>/dev/null || exit 1
         ;;
     *)

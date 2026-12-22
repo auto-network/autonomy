@@ -45,32 +45,16 @@ from tools.dashboard.event_bus import event_bus
 # The relay's dashboard service token and its control-plane API key are
 # sealed in the operator's AUDITED vault (personal store, bare names below).
 # The relay container cannot open the vault, so the dashboard RELEASES both
-# into the host's ramfs key cache (tools.dashboard.host_release), whose
-# mcp-relay/ subdirectory compose binds read-only into the relay; and this
-# check compares against that same released copy (no decryption per call).
+# into the host's ramfs key cache (tools.dashboard.host_release, one
+# autonomy.host.release row each: mcp-relay:service-token and
+# mcp-relay:control-plane-api-key), whose mcp-relay/ subdirectory compose
+# binds read-only into the relay; and this check compares against that same
+# released copy (no decryption per call).
 # The plaintext data/services/mcp-relay/relay.env and the MCP_RELAY_SERVICE_
 # TOKEN override are gone. A reboot empties the ramfs: until the vault is
 # unlocked, the relay has no credentials and every call here is a 503.
 RELAY_RELEASE_SUBDIR = "mcp-relay"
 SERVICE_TOKEN_FILE = "service-token"
-CONTROL_PLANE_KEY_FILE = "control-plane-api-key"
-#: audited vault key -> released file name.
-RELAY_VAULT_FILES = {
-    "mcp-relay.service-token": SERVICE_TOKEN_FILE,
-    "mcp-relay.control-plane-api-key": CONTROL_PLANE_KEY_FILE,
-}
-
-
-def release_relay_credentials(*, directory=None, memory_check=None) -> str:
-    """Release both relay values from the audited vault; the status (``ok``,
-    ``vault-cold`` -- released files kept --, ``unsealed`` -- cleared --, or
-    ``release-failed``). Never raises; never logs a value. Decrypts: call
-    off the event loop."""
-    from tools.dashboard import host_release
-
-    return host_release.release_audited(
-        RELAY_RELEASE_SUBDIR, RELAY_VAULT_FILES, directory=directory,
-        memory_check=memory_check, log_name=__name__)
 
 
 def _expected_service_token() -> str:
@@ -87,7 +71,8 @@ def _relay_auth(request: Request) -> JSONResponse | None:
     if not expected:
         return JSONResponse(
             {"error": "MCP relay service token not released: seal "
-                      "mcp-relay.service-token (audited) and unlock the vault"},
+                      "mcp-relay.service-token (audited), declare its "
+                      "autonomy.host.release row and unlock the vault"},
             status_code=503)
     header = request.headers.get("Authorization", "")
     presented = header[7:] if header.startswith("Bearer ") else ""

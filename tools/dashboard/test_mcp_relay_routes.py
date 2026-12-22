@@ -267,43 +267,24 @@ def test_collect_unknown_session_is_empty_not_an_error(client):
     assert r.json() == {"status": "peer_not_linked"}
 
 
-# ── releasing the relay's credentials from the vault (auto-5gdao) ──────────
+# ── the relay's credentials are released from the vault (auto-5gdao) ───────
+# The release itself: tools/dashboard/tests/test_host_release_jobs.py.
 
-def _vault(monkeypatch, *, warm=True, rows=None):
+def test_the_service_token_the_dashboard_released_is_the_one_accepted(
+        client, monkeypatch, tmp_path):
+    from tools.dashboard import host_release
     from tools.graph import settings_ops
 
-    rows = {"mcp-relay.service-token": {"payload": {"value": "svc\n"}},
-            "mcp-relay.control-plane-api-key": {"payload": {"value": "sk-x"}}} \
-        if rows is None else rows
-    monkeypatch.setattr(settings_ops, "personal_delegate_audited_is_warm", lambda: warm)
+    monkeypatch.undo()                       # the client fixture stubs the token
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "mcp_relay.db")
+    monkeypatch.setenv("AUTONOMY_KEYCACHE_MOUNT", str(tmp_path / "keycache"))
+    monkeypatch.setattr(settings_ops, "personal_delegate_audited_is_warm", lambda: True)
     monkeypatch.setattr(settings_ops, "read_set_key",
-                        lambda set_id, key, *, org, peers=None: rows.get(key))
-
-
-def test_release_writes_both_values_for_the_relay(monkeypatch, tmp_path):
-    import stat
-
-    _vault(monkeypatch)
-    d = tmp_path / "mcp-relay"
-    assert routes.release_relay_credentials(directory=d, memory_check=lambda p: None) == "ok"
-    assert (d / "service-token").read_text() == "svc"
-    assert (d / "control-plane-api-key").read_text() == "sk-x"
-    assert all(stat.S_IMODE(f.stat().st_mode) == 0o600 for f in d.iterdir())
-
-
-def test_a_cold_vault_keeps_the_released_values(monkeypatch, tmp_path):
-    _vault(monkeypatch)
-    d = tmp_path / "mcp-relay"
-    routes.release_relay_credentials(directory=d, memory_check=lambda p: None)
-    _vault(monkeypatch, warm=False)
-    assert routes.release_relay_credentials(directory=d, memory_check=lambda p: None) == "vault-cold"
-    assert (d / "service-token").exists()
-
-
-def test_an_unsealed_value_clears_the_release(monkeypatch, tmp_path):
-    _vault(monkeypatch)
-    d = tmp_path / "mcp-relay"
-    routes.release_relay_credentials(directory=d, memory_check=lambda p: None)
-    _vault(monkeypatch, rows={"mcp-relay.service-token": {"payload": {"value": "svc"}}})
-    assert routes.release_relay_credentials(directory=d, memory_check=lambda p: None) == "unsealed"
-    assert list(d.iterdir()) == []
+                        lambda set_id, key, *, org, peers=None: {"payload": {"value": "svc-2\n"}})
+    body = {"openai_session": "v1/chat-released"}
+    bearer = {"Authorization": "Bearer svc-2"}
+    assert client.post("/api/mcp/session/status", headers=bearer, json=body).status_code == 503
+    assert host_release.release_audited(
+        routes.RELAY_RELEASE_SUBDIR, {routes.SERVICE_TOKEN_FILE: "mcp-relay.service-token"},
+        memory_check=lambda p: None) == "ok"
+    assert client.post("/api/mcp/session/status", headers=bearer, json=body).status_code == 200

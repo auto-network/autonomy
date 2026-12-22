@@ -150,8 +150,6 @@ def destinations(runs: list[dict], config: dict,
         "credentials": credentials_status,
         "repo_bytes": (newest_repo.get("offsite_repo_bytes")
                        if newest_repo else None),
-        "vault_rows": ["backup.restic-password", "backup.b2-key-id",
-                       "backup.b2-application-key"],
     }
 
 
@@ -220,8 +218,6 @@ def _summary() -> dict:
     summary = summarize(runs, _rows(DRILL_SET_ID), config)
     try:
         from tools.dashboard.plugins.backup import credentials
-        # The status reads the vault (decryption), so this whole summary
-        # runs off the event loop.
         cred_status = credentials.status(config)
     except Exception:
         cred_status = None
@@ -306,10 +302,13 @@ async def put_config(request: Request) -> JSONResponse:
     except SchemaValidationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     # Provider, bucket or enablement may have changed: re-release what the
-    # host's cron run reads (auto-5gdao).
+    # host's cron run reads (auto-5gdao). It decrypts, so not on this path.
+    import threading
+
     from tools.dashboard.plugins.backup import credentials
 
-    credentials.release_offsite_in_background(merged)
+    threading.Thread(target=credentials.release_now, args=(merged,),
+                     name="backup-credential-release", daemon=True).start()
     return JSONResponse({"ok": True, "config": merged})
 
 

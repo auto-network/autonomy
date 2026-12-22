@@ -138,9 +138,10 @@ def run_drill(trigger: str = "manual", *, timeout_s: float | None = None,
             # runs -- the script states what is missing, which is the honest
             # evidence.
             try:
+                from tools.dashboard import host_release
                 from tools.dashboard.plugins.backup import credentials
-                status = credentials.release_offsite()
-                if status != credentials.STATUS_OK:
+                status = credentials.release_now()
+                if status != host_release.STATUS_OK:
                     logger.info("drill running without released credentials "
                                 "(%s)", status)
             except Exception:

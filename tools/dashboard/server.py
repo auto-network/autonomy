@@ -170,6 +170,7 @@ from tools.dashboard import mailbox_routes
 from tools.dashboard import link_operation_routes
 from tools.dashboard import identity_routes
 from tools.dashboard import fleet_enrollment_routes
+from tools.dashboard import host_release
 from tools.dashboard import unlock_routes
 from tools.dashboard import vault_routes
 from tools.dashboard import api_auth, route_policy
@@ -22026,6 +22027,13 @@ async def api_graph_setting_create(request):
             # keep the org-taint invariant the request-scope linter enforces
             # (never pass a bare request-derived org to a Settings call).
             write_org = org or graph_ops.CALLER_ORG
+        elif _named_org and api_auth.principal_from_request(request).org_bound:
+            # The set declares no org-owned slice, and this caller's bearer IS
+            # the organization (never an ambient page org): keep it, so
+            # ``_assert_home`` refuses the write, as for a machine-homed set.
+            # Discarding it here let an organization session write any
+            # personal-homed set into the operator's own store (auto-dksc1).
+            write_org = org or graph_ops.CALLER_ORG
         else:
             org = write_org = None
     if os.environ.get("DASHBOARD_MOCK"):
@@ -25925,6 +25933,7 @@ routes = [
     # Human unlock gate: passkey assert + password fallback + session
     Route("/unlock", page_unlock),
     *unlock_routes.ROUTES,
+    *host_release.ROUTES,
 
     # Jira broker (issue_tracker capability): host-side reads; writes ride the
     # approval rendezvous as kind=jira_write

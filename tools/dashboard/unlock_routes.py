@@ -1475,25 +1475,27 @@ def _install_personal_audited_delegate(private_hex: str,
     _VAULT_CACHE["audited_delegate"] = private_hex
 
 
+def _release_to_host() -> None:
+    """Release every autonomy.host.release row, then the backup's non-secret
+    offsite.env beside its secrets (last: the cron run needs both). Neither
+    raises."""
+    from tools.dashboard import host_release
+    from tools.dashboard.plugins.backup import credentials as backup_credentials
+
+    host_release.release_all()
+    backup_credentials.release_offsite()
+
+
 def _schedule_vault_releases() -> None:
     """Once the audited delegate is warm, release vault values to the host
     processes that cannot open the vault themselves (auto-5gdao): the
-    backup cron run's offsite credentials, the MCP relay's two values and
-    the host cron jobs in host_release.JOB_RELEASES.
+    autonomy.host.release rows.
     Off the unlock's own path; never fails the unlock."""
     try:
         import threading
 
-        from tools.dashboard import mcp_relay_routes
-        from tools.dashboard.plugins.backup import credentials as backup_credentials
-
-        backup_credentials.release_offsite_in_background()
-        threading.Thread(target=mcp_relay_routes.release_relay_credentials,
-                         name="mcp-relay-credential-release", daemon=True).start()
-        from tools.dashboard import host_release
-
-        threading.Thread(target=host_release.release_jobs,
-                         name="host-job-credential-release", daemon=True).start()
+        threading.Thread(target=_release_to_host,
+                         name="host-credential-release", daemon=True).start()
         from tools.graph import harness_credentials
 
         threading.Thread(target=harness_credentials.fold_where_due,

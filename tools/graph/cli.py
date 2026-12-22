@@ -7264,6 +7264,10 @@ def main():
     from .dropbox_cmd import register as _register_dropbox
     _register_dropbox(sub, resolve_token=_resolve_crosstalk_token)
 
+    # host-release — audited vault values released to host files (auto-f687z)
+    from .host_release_cmd import register as _register_host_release
+    _register_host_release(sub)
+
     # software publish — development builds to dev (auto-fz19l)
     from .software_cmd import register as _register_software
     _register_software(sub)

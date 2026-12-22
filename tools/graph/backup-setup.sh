@@ -10,13 +10,14 @@
 #   1. Installs rclone + restic if missing (sudo apt)
 #   2. Prints the three vault seals to run -- each prompts for its value:
 #        backup.restic-password, backup.b2-key-id, backup.b2-application-key
+#      and the three autonomy.host.release rows that release them
 #   3. Says where provider and bucket are set (the dashboard's /backup page)
 #   4. Prints the crontab state for backup-all.sh
 #
 # The dashboard releases the sealed values into the host's ramfs key cache
 # (/run/autonomy-keycache/backup/) whenever the vault is unlocked, and the
-# hourly/daily cron runs read them from there (backup-env.sh). Only b2 has
-# vault rows defined (tools/dashboard/plugins/backup/credentials.py).
+# hourly/daily cron runs read them from there (backup-env.sh). Only b2's
+# credentials are read (backup-env.sh).
 
 set -euo pipefail
 
@@ -42,6 +43,16 @@ cat <<GUIDE
       graph vault seal backup.restic-password    --tier audited --prompt
       graph vault seal backup.b2-key-id          --tier audited --prompt
       graph vault seal backup.b2-application-key --tier audited --prompt
+
+==> Declare them for release to this host's cron runs (graph host-release
+    shows each one's status):
+
+      graph set add autonomy.host.release#1 --key backup:restic-password \\
+        --inline '{"vault_key":"backup.restic-password","purpose":"Offsite backup: restic repository password"}'
+      graph set add autonomy.host.release#1 --key backup:b2-key-id \\
+        --inline '{"vault_key":"backup.b2-key-id","purpose":"Offsite backup: B2 key id"}'
+      graph set add autonomy.host.release#1 --key backup:b2-application-key \\
+        --inline '{"vault_key":"backup.b2-application-key","purpose":"Offsite backup: B2 application key"}'
 
 ==> Set provider (b2) and bucket on the dashboard's /backup page (or PUT
     /api/backup/config {"offsite_provider": "b2", "offsite_bucket": "..."}).

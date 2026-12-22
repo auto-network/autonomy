@@ -432,6 +432,32 @@ def test_an_org_session_is_refused_by_a_machine_homed_set_with_no_org_slice(
     assert _machine_keys(machine_homed_schema) == []
 
 
+def test_an_org_session_is_refused_by_a_personal_homed_set_with_no_org_slice(
+    graph_db_env,
+):
+    """auto-dksc1: the route used to discard the session's organization and
+    write the row into the operator's own store."""
+    from tools.graph.schemas.registry import home, keyed_per_entity, publication_band
+
+    @home("personal")
+    @publication_band(max="raw")
+    @keyed_per_entity(key_strategy="row_name")
+    class PersonalV1(schemas.SettingSchema):
+        set_id = "autonomy.test.personal-homed"
+        schema_revision = 1
+
+    schemas.register_schema("autonomy.test.personal-homed", 1, PersonalV1)
+    response = _org_bound_setting_request({
+        "set_id": "autonomy.test.personal-homed", "schema_revision": 1,
+        "key": "row-1", "payload": {},
+    }, org="autonomy")
+
+    assert response.status_code == 400, response.body
+    assert b"operator's own database" in response.body
+    assert settings_ops.read_set(
+        "autonomy.test.personal-homed", org="personal", peers=[]).members == []
+
+
 def test_the_operator_still_writes_any_key_of_an_org_sliced_machine_set(
     graph_db_env, client, org_sliced_machine_schema,
 ):

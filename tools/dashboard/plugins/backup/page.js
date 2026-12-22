@@ -215,8 +215,11 @@ function backupPage() {
     credentialsLabel() {
       const status = ((this.summary || {}).destinations || {}).credentials;
       return {
-        ok: 'sealed in the vault · releasable now (vault is unlocked)',
+        ok: 'sealed in the vault · released to this host',
         'vault-cold': 'sealed in the vault · will release when the vault is unlocked',
+        'not-released': 'not released yet · will release at the next vault unlock',
+        'no-rows': 'NO release rows (autonomy.host.release) — offsite cannot authenticate',
+        'release-failed': 'release FAILED — see the dashboard log',
         unsealed: 'NOT sealed yet — offsite cannot authenticate',
         disabled: 'offsite pushes are switched off',
         unconfigured: 'no offsite provider configured',

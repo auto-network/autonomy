@@ -29,7 +29,8 @@ while [ ! -s "$SECRETS_DIR/service-token" ] || [ ! -s "$SECRETS_DIR/control-plan
     if [ "$n" -ge "$WAIT_S" ]; then
         echo "mcp-relay: credentials not released into $SECRETS_DIR after ${WAIT_S}s —" \
              "seal mcp-relay.service-token and mcp-relay.control-plane-api-key" \
-             "(audited) and unlock the vault on the dashboard" >&2
+             "(audited), declare their autonomy.host.release rows" \
+             "(graph host-release shows them) and unlock the vault on the dashboard" >&2
         exit 1
     fi
     sleep 1
