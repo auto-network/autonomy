@@ -105,6 +105,22 @@
   <script src="/static/js/unlock-guard.js?v=__STATIC_VERSION__"></script>
   <script defer src="/static/vendor/alpine-3.15.12.min.js?v=__STATIC_VERSION__"></script>
   <script>
+    // Readings taken before lib/layout-recorder.js loads. Reads only.
+    if (window.navigator.standalone === true) (function () {
+      var early = window.__layoutEarly = [];
+      var note = function (e) {
+        early.push([Math.round(performance.now()), e ? e.type : 'parse', window.innerWidth, window.innerHeight]);
+      };
+      note();
+      window.addEventListener('resize', note);
+      window.addEventListener('pageshow', note);
+      window.__layoutEarlyStop = function () {
+        window.removeEventListener('resize', note);
+        window.removeEventListener('pageshow', note);
+      };
+    })();
+  </script>
+  <script>
     // iOS standalone detection — 100vh is unreliable in PWA mode (fluctuates
     // 787/812/874), so --app-height carries the measured height. It was
     // screen.height while status-bar-style was black-translucent and the page
@@ -3002,6 +3018,7 @@
   <script src="/static/js/lib/voice-shell.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/lifecycle.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/diag-collectors.js?v=__STATIC_VERSION__"></script>
+  <script src="/static/js/lib/layout-recorder.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/session-display.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/session-diff.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/diff-lines.js?v=__STATIC_VERSION__"></script>

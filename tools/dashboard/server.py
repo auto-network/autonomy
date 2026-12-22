@@ -169,6 +169,7 @@ from tools.dashboard import jira_routes
 from tools.dashboard import mailbox_routes
 from tools.dashboard import link_operation_routes
 from tools.dashboard import identity_routes
+from tools.dashboard import layout_recordings
 from tools.dashboard import fleet_enrollment_routes
 from tools.dashboard import host_release
 from tools.dashboard import unlock_routes
@@ -25599,6 +25600,7 @@ routes = [
     # Diag round-trip — file/server/bus/client alignment
     Route("/api/diag/sessions", api_diag_sessions),
     Route("/api/diag/client", api_diag_client, methods=["POST"]),
+    *layout_recordings.routes,
     Route("/api/diag/store-dump", api_diag_store_dump),
     Route("/api/diag/eventbus/snapshot", api_diag_eventbus_snapshot, methods=["POST"]),
     Route("/api/diag/settings", api_diag_settings),
