@@ -70,7 +70,21 @@ class SettingsAskStore:
         settings_ops.write_by_key(ASK_SET_ID, SCHEMA_REVISION, key, row, org=org)
 
 
+def validate_row(schema: type, row: dict) -> None:
+    """What a Settings write checks on a payload: declared fields only, then
+    the schema's own validation. In-memory stores call it so they fail where
+    Settings would."""
+    from tools.graph.schemas.registry import enforce_declared_fields
+    enforce_declared_fields(schema, dict(row))
+    schema.validate(dict(row))
+
+
 class MemoryAskStore:
+    """In-process store for the mock dashboard and tests. It validates every
+    row against the schema exactly as Settings would, so a field the code
+    writes but the schema does not declare fails here too (2026-12-22: six
+    undeclared fields reached the live dashboard because this store did not)."""
+
     def __init__(self) -> None:
         self._rows: dict[tuple[str, str], dict] = {}
         self._lock = threading.Lock()
@@ -86,6 +100,8 @@ class MemoryAskStore:
             return dict(v) if v else None
 
     def write(self, org, key, row):
+        from tools.dashboard.plugins.summary.entrypoints.schemas import SessionAskV1
+        validate_row(SessionAskV1, row)
         with self._lock:
             self._rows[(org, key)] = dict(row)
 

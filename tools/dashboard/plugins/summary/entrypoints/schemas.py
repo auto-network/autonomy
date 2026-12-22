@@ -192,5 +192,12 @@ class SessionAskV1(SettingSchema):
                          description="{option, text, at, by, delivery: pending|delivered|waiting, "
                                      "delivered_at, attempts, to}")
     history: list = field(default_factory=list, description="[{at, state, note}]")
+    look_first: bool = field(default=False, description="First tap opens the full screen; the second answers")
+    dismissed: bool = field(default=False, description="The operator dismissed the card")
+    dismissed_at: str = field(default="", description="ISO-8601, when it was dismissed")
+    reverted: list = field(default_factory=list,
+                           description="Answers the operator took back: [{option, label, at, reverted_at}]")
+    successor: str = field(default="", description="Session the asking session handed its asks over to")
+    adopted_by: str = field(default="", description="Session that took the ask over")
     created_at: str = field(required=True, description="ISO-8601")
     updated_at: str = field(required=True, description="ISO-8601")

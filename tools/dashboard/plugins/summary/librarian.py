@@ -143,6 +143,9 @@ class MemoryStore:
             return [dict(r) for r in self._rev.get((org, session), [])]
 
     def write_revision(self, org, session, row):
+        from tools.dashboard.plugins.summary.entrypoints.schemas import SessionOverviewV1
+        from tools.dashboard.plugins.summary.runtime import validate_row
+        validate_row(SessionOverviewV1, row)      # as Settings would (see runtime.MemoryAskStore)
         with self._lock:
             rows = [r for r in self._rev.setdefault((org, session), []) if r["rev"] != row["rev"]]
             self._rev[(org, session)] = sorted(rows + [dict(row)], key=lambda r: r["rev"])
@@ -152,6 +155,9 @@ class MemoryStore:
             return [dict(r) for r in self._gen.get((org, session), [])]
 
     def write_generation(self, org, session, row):
+        from tools.dashboard.plugins.summary.entrypoints.schemas import SummaryGenerationV1
+        from tools.dashboard.plugins.summary.runtime import validate_row
+        validate_row(SummaryGenerationV1, row)
         with self._lock:
             rows = [r for r in self._gen.setdefault((org, session), []) if r["gen"] != row["gen"]]
             self._gen[(org, session)] = sorted(rows + [dict(row)], key=lambda r: r["gen"])

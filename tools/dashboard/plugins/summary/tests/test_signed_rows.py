@@ -89,3 +89,133 @@ def test_generic_route_refuses_a_session_forging_an_ask_with_the_plugin_enabled(
     assert runtime.own_rows(ORG, ASK_SET_ID) == []
     from tools.graph import settings_ops as so
     assert so.read_set(ASK_SET_ID, org=ORG, peers=[]).members == []
+
+
+def test_the_whole_life_of_questions_through_the_routes_and_signed_settings(org, monkeypatch):  # noqa: F811
+    """Live bug (2026-12-22): POST /api/summary/ask returned 500 — the row
+    carried fields the schema did not declare, and the service tests used an
+    in-memory store that did not validate. Here every step goes through the
+    real route handlers into Settings (declared-field check, schema
+    validation, signing) on a signed organization, and every row is read back:
+    ask, review, shown, answer, progress, done, dismiss, revert, returned
+    twice then shown, withdraw, handover, adopt."""
+    import asyncio
+    import json
+
+    from tools.dashboard import api_auth
+    from tools.dashboard.plugins.summary import asks, librarian
+    from tools.dashboard.plugins.summary.entrypoints import api
+
+    sent = []
+    svc = asks.AskService(runtime.SettingsAskStore(), notify=lambda ref, t: sent.append(t) or True,
+                          deliver=lambda ref, msg, cid: sent.append(msg) or True, reviewer=None)
+    monkeypatch.setattr(runtime, "_ASKS", svc)
+    monkeypatch.setattr(runtime, "PAGE_ORGS", (ORG,))
+    monkeypatch.setattr(runtime, "bind_loop", lambda loop: None)
+    monkeypatch.setattr(runtime, "machine_label", lambda: "SJC")
+    monkeypatch.setattr(runtime, "deliver", lambda ref, text, cid: sent.append(text) or True)
+    monkeypatch.setattr(runtime, "_overview_topic", lambda org, s: {})
+    monkeypatch.setattr(runtime, "session_ended", lambda name: False)
+    monkeypatch.setattr(librarian, "machine_tag", lambda: "tag")
+    monkeypatch.setattr(api, "MOCK", False)
+    monkeypatch.setattr(api, "_session_label", lambda session: "Builder")
+    who = {"session": "s1"}
+    monkeypatch.setattr(api, "_caller_session", lambda request: (who["session"], ORG))
+    operator = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.OPERATOR_COOKIE, subject="sid")
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda request: operator)
+
+    class Req:
+        def __init__(self, body=None, **path):
+            self.body, self.path_params, self.query_params = body or {}, path, {}
+
+        async def json(self):
+            return self.body
+
+    def call(handler, body=None, **path):
+        r = asyncio.run(handler(Req(body, **path)))
+        return r.status_code, json.loads(r.body)
+
+    def row(ask_id, session="s1"):
+        return svc.store.get(ORG, f"{session}@tag:{ask_id}")
+
+    good = {"id": "q1", "ask": "Who puts finished code on master?", "why": "Five sessions stopped to ask.",
+            "default": "coord", "look_first": True,
+            "options": [{"id": "coord", "label": "The coordinator",
+                         "then": {"title": "Telling them", "done": "They know", "steps": ["Tell them", "Check"]}},
+                        {"id": "author", "label": "Whoever wrote it", "then": {"title": "Leaving it", "quiet": True}}],
+            "detail": [{"type": "text", "id": "t", "title": "Why", "body": ["x"]},
+                       {"type": "quotes", "id": "q", "title": "Said", "items": [{"text": "y", "source": "you"}]},
+                       {"type": "facts", "id": "f", "title": "Facts", "items": [{"label": "a", "value": "b"}]}],
+            "peek": {"label": "Why", "block": "t"}}
+
+    # ask → review → shown
+    assert call(api.post_ask, good) == (200, {"status": "review", "ask": "q1"})
+    assert row("q1")["state"] == "review" and row("q1")["look_first"] is True
+    svc.tick(ORG)
+    assert row("q1")["state"] == "shown"
+    st = call(api.get_state)[1]
+    assert st["orgs"][0]["topics"][0]["asks"][0]["look_first"] is True
+
+    # answer → progress → done → dismiss
+    assert call(api.post_answer, {"ask": "s1@tag:q1", "option": "coord"})[1]["delivery"] == "delivered"
+    assert row("q1")["answer"]["work"]["state"] == "queued"
+    assert call(api.post_progress, {"step": 1, "by": "Builder"}, ask_id="q1")[0] == 200
+    assert row("q1")["answer"]["work"]["state"] == "working"
+    assert call(api.post_progress, {"done": True}, ask_id="q1")[0] == 200
+    assert row("q1")["answer"]["work"]["state"] == "done"
+    assert call(api.post_dismiss, {"ask": "s1@tag:q1"})[1]["status"] == "dismissed"
+    assert row("q1")["dismissed"] is True and row("q1")["dismissed_at"]
+
+    # revert (a second question)
+    call(api.post_ask, {**good, "id": "q3"})
+    svc.tick(ORG)
+    call(api.post_answer, {"ask": "s1@tag:q3", "option": "author"})
+    assert call(api.post_revert, {"ask": "s1@tag:q3"})[1]["status"] == "reverted"
+    assert row("q3")["state"] == "shown" and row("q3")["reverted"][0]["option"] == "author"
+
+    # returned twice, then shown
+    bad = {"id": "q2", "ask": "Ok?", "options": []}
+    assert call(api.post_ask, bad)[1]["status"] == "returned"
+    assert call(api.post_ask, bad)[1]["status"] == "returned"
+    assert call(api.post_ask, bad)[1]["status"] == "shown"
+    assert row("q2")["state"] == "shown" and row("q2")["returns"] == 2
+
+    # withdraw
+    call(api.post_ask, {**good, "id": "q4"})
+    assert call(api.post_withdraw, ask_id="q4")[1]["status"] == "withdrawn"
+    assert row("q4")["state"] == "withdrawn"
+
+    # handover → adopt (the old session is still running, so only by name)
+    call(api.post_ask, {**good, "id": "q5"})
+    who["session"] = "s3"
+    assert call(api.post_adopt, {"from": "s1"})[0] == 403
+    who["session"] = "s1"
+    assert call(api.post_handover, {"to": "s2"})[1]["named"] >= 1
+    assert row("q5")["successor"] == "s2"
+    who["session"] = "s2"
+    assert call(api.post_adopt, {"from": "s1"})[1]["status"] == "ok"
+    assert row("q5")["adopted_by"] == "s2" and row("q5")["session_ref"] == "s2@SJC"
+
+    # every row read back through the signed reader validates as stored
+    from tools.dashboard.plugins.summary.entrypoints.schemas import SessionAskV1
+    for _key, payload in runtime.own_rows(ORG, ASK_SET_ID):
+        runtime.validate_row(SessionAskV1, payload)
+
+
+def test_overview_and_generation_rows_validate_in_settings(org, monkeypatch):  # noqa: F811
+    """The same field check for session.overview and session.summary.generation:
+    the librarian's real writes into signed Settings."""
+    from tools.dashboard.plugins.summary import librarian
+    from tools.summaryview.renderers import EchoRenderer
+
+    monkeypatch.setattr(librarian, "machine_tag", lambda: "tag")
+    store = librarian.SettingsStore()
+    monkeypatch.setattr(store, "config", lambda: {**librarian.config_defaults(), "enabled": True,
+                                                  "min_interval_s": 0, "debounce_s": 0})
+    svc = librarian.SummaryService(store, renderers=(EchoRenderer(), EchoRenderer()))
+    import asyncio
+    for md in ("# Doing X\n\n## Plan\n- [ ] a\n", "# Doing X\n\n## Plan\n- [x] a\n"):
+        assert asyncio.run(svc.submit(ORG, "s1", md))["status"] == "stored"
+        assert svc.render_once(ORG, "s1")
+    assert [r["rev"] for r in store.revisions(ORG, "s1")] == [1, 2]
+    assert [g["mode"] for g in store.generations(ORG, "s1")] == ["keyframe", "delta"]
