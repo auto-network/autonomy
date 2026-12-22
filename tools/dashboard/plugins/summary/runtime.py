@@ -15,7 +15,7 @@ from typing import Any
 
 from tools.dashboard.plugins.summary import asks, librarian
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID,
+    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID,
 )
 
 logger = logging.getLogger(__name__)
@@ -1233,3 +1233,118 @@ def build_state(selected: dict | None = None) -> dict:
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
     return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(),
             "selected": {"org": org0["id"], "topic": topic0["id"]}}
+
+
+# --------------------------------------------------------------------------
+# Reviews of waiting sessions (waiting.py): shadow only, off until switched on
+
+_WAITING = None
+
+
+def waiting_mode() -> str:
+    """off | shadow. Needs the start limits every kind of unattended work
+    shares (agents.use_gate); without them it is off."""
+    import importlib.util
+    mode = str(librarian.service().store.config().get("waiting_mode") or "off")
+    return "shadow" if mode == "shadow" and importlib.util.find_spec("agents.use_gate") else "off"
+
+
+_waiting_load, _waiting_save = _records(WAITING_SET_ID)
+
+
+def _sessions_everywhere() -> dict[str, dict]:
+    """``{name@machine: status row}`` of every machine, as the sessions list
+    shows them: activity, context tokens and transcript."""
+    from tools.dashboard import server, session_presence
+    from tools.dashboard.dao import sessions as dao_sessions
+    here = machine_label()
+    out = {f"{r['tmux_name']}@{here}": r for r in dao_sessions.get_session_status_rows(None)}
+    held = server._remote_subscriptions
+    for r in session_presence.status_rows(session_presence.remote_status_rows(), session_presence.org_status_rows(),
+                                          held.latest() if held else {}):
+        out[r["tmux_name"]] = r
+    return out
+
+
+def _waiting_items(org: str) -> list[dict]:
+    """Sessions of *org* with a question the operator has not answered."""
+    live = _sessions_everywhere()
+    out = []
+    for key, row in ask_service().view(org):            # with the operator's answers, which have their own rows
+        if row.get("state") != "shown" or row.get("dismissed"):
+            continue
+        s = live.get(row["session_ref"]) or {}
+        out.append({"session_ref": row["session_ref"], "session": row["session_ref"].split("@", 1)[0],
+                    "ask_key": key, "ask_changed_at": row.get("updated_at"), "question": row["ask"],
+                    "asked_at": row["created_at"], "label": s.get("label") or row.get("session_label", ""),
+                    "last_activity": s.get("last_activity"), "context_tokens": s.get("context_tokens"),
+                    "busy": s.get("attention") not in (None, "", "idle"), "source": s.get("graph_source_id")})
+    return out
+
+
+def _turns(org: str, source: str | None) -> list[dict]:
+    """A transcript in *org*'s own store; another organization's reads as none."""
+    if not source:
+        return []
+    from tools.graph import ops
+    got = ops.read_source_full(source, max_chars=0, org=org, peers=[])
+    return list((got or {}).get("entries") or [])
+
+
+def _bead_text(org: str, bead: str) -> str:
+    from tools.dashboard.dao import beads as dao_beads
+    b = dao_beads.get_bead(bead, org=org)
+    if not b:
+        return ""
+    return (f"{bead} · {b.get('title')} · {b.get('status')}\n{b.get('description') or ''}\n"
+            f"ACCEPTANCE: {b.get('acceptance_criteria') or 'none written'}")
+
+
+def _waiting_packs(org: str, picked: list[dict]) -> dict[str, str]:
+    import time as _time
+    from tools.dashboard.plugins.summary import waiting
+    sources = {ref.split("@", 1)[0]: r.get("graph_source_id") for ref, r in _sessions_everywhere().items()}
+    out = {}
+    for it in picked:
+        try:
+            turns = _turns(org, it.get("source"))
+            if not turns:
+                continue
+            beads = [t for t in (_bead_text(org, b) for b in waiting.named_beads(turns)) if t]
+            peers = {n: _turns(org, sources.get(n)) for n in waiting.named_sessions(it["session"], turns)}
+            out[it["session_ref"]] = waiting.build_pack(it, turns, now=_time.time(), beads=beads, peers=peers)
+        except Exception:  # noqa: BLE001 — one unreadable session is left out, and looked at next time
+            logger.warning("summary: could not gather %s for a waiting review", it["session_ref"], exc_info=True)
+    return out
+
+
+def _packs_file(key: str):
+    from tools.data_paths import resolve_store
+    return resolve_store("agent_runs") / f"waiting-review-{key}" / "packs.json"
+
+
+def _keep_packs(key: str, packs: dict[str, str]) -> None:
+    import json
+    path = _packs_file(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(packs))
+
+
+def _kept_packs(key: str) -> dict[str, str]:
+    import json
+    try:
+        return json.loads(_packs_file(key).read_text())
+    except (OSError, ValueError):
+        return {}                               # every quote then fails its check: rejected, never sent
+
+
+def waiting_service():
+    global _WAITING
+    if _WAITING is None:
+        from tools.dashboard.plugins.summary import activity, waiting
+        _WAITING = waiting.WaitingService(
+            load=_waiting_load, save=_waiting_save, mode=waiting_mode, owner=_is_status_owner,
+            items=_waiting_items, packs=_waiting_packs, keep=_keep_packs, kept=_kept_packs,
+            launch=lambda org, text: _run(_launch_status_async(org, text, waiting.ACTION), timeout=60),
+            run_state=_run_state, report=activity.record_waiting_review)
+    return _WAITING

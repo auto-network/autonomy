@@ -56,6 +56,7 @@ SCHEMA_REVISION = 1
 MODES = ("keyframe", "delta")
 REVIEW_ON = ("openrouter", "compare", "plan")
 STATUS_MODES = ("off", "manual", "on")
+WAITING_MODES = ("off", "shadow")
 OUTCOMES = ("ok", "escalated", "drift", "error", "rejected")
 
 
@@ -158,6 +159,10 @@ class SummaryConfigV1(SettingSchema):
     status_mode: str = field(default="off", enum=list(STATUS_MODES),
                              description="Project status cards: off; manual = sections are projects, and a status is "
                                          "written only when the operator asks; on = also by itself, within its limits")
+
+    waiting_mode: str = field(default="off", enum=list(WAITING_MODES),
+                              description="Reviews of sessions waiting on the operator: off; shadow = recorded and shown "
+                                          "on Activity, nobody is messaged")
 
     @classmethod
     def validate(cls, payload: dict) -> None:
@@ -436,3 +441,35 @@ class SessionSuccessorV1(SettingSchema):
     tag: str = field(default="", description="Tag of the successor's machine, which writes the cards from then on")
     named_at: str = field(default="", description="ISO-8601, when the old session named it")
     taken_at: str = field(default="", description="ISO-8601, when the successor last took over; empty = not yet")
+
+
+WAITING_SET_ID = "summary.waiting-review"
+WAITING_STATES = ("starting", "open", "done", "failed")
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="started_at")
+@written_by("dashboard")
+class WaitingReviewV1(SettingSchema):
+    """One review of the organization's waiting sessions: which were looked
+    at, what the reader said, and what sending would have done. Shadow only:
+    nothing is sent. Key: the UTC start time, YYYYMMDD-HHMMSS.
+
+    Write rate: two runs a day, a few writes each. One machine writes
+    (waiting.WaitingService)."""
+
+    set_id = WAITING_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    state: str = field(required=True, enum=list(WAITING_STATES), description="starting → open → done | failed")
+    started_at: float = field(required=True, description="Epoch seconds; counted before the job starts")
+    running_at: float = field(default=0.0, description="Epoch seconds: the job left the queue")
+    finished_at: float = field(default=0.0, description="Epoch seconds")
+    run_id: str = field(default="", description="The job; only the session named by it may write verdicts")
+    posts: int = field(default=0, description="How many times the job sent its verdicts")
+    reason: str = field(default="", description="Why it failed")
+    sessions: list = field(default_factory=list,
+                           description="[{session_ref, ask_key, question, fingerprint, context_tokens, pack_chars, "
+                                       "verdict, why, evidence, message, unblocks, risk, question, value, "
+                                       "would: send|hold|silent|rejected, would_why}]")

@@ -563,7 +563,7 @@ async def _job_writes(request: Request, service) -> JSONResponse:
     session, org = who
     rt = _asks()
     if org not in rt.PAGE_ORGS:
-        return _err("only the job started for a project may write its status", 403)
+        return _err("only the job started for this may write it", 403)
     try:
         body = await request.json()
     except ValueError:
@@ -579,6 +579,32 @@ async def post_overview_status(request: Request) -> JSONResponse:
     """The overview's job sends its overview; found from its own identity, as
     post_project_status."""
     return await _job_writes(request, lambda rt: rt.overview_service())
+
+
+async def post_waiting_verdicts(request: Request) -> JSONResponse:
+    """The waiting-session reader's verdicts; its run is found from its own
+    identity, as post_project_status. Nothing is sent to anyone."""
+    return await _job_writes(request, lambda rt: rt.waiting_service())
+
+
+async def get_waiting_reviews(request: Request) -> JSONResponse:
+    """The organization's reviews of waiting sessions, newest first, and how
+    long ago one last finished: a review that stopped running shows here."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    _session, org = who
+    rt = _asks()
+    if org not in rt.PAGE_ORGS:
+        return _err("not available for this organization yet", 404)
+
+    def read():
+        svc = rt.waiting_service()
+        rows, last = svc.load(org), svc.last_finished(org)
+        return {"mode": svc.mode(), "last_finished": last or None,
+                "hours_ago": round((time.time() - last) / 3600, 1) if last else None,
+                "reviews": [{"key": k, **rows[k]} for k in sorted(rows, reverse=True)[:60]]}
+    return JSONResponse(await asyncio.to_thread(read))
 
 
 async def _operator_project_call(request: Request, call) -> JSONResponse:
@@ -925,6 +951,8 @@ async def ask_librarian_loop() -> None:
                               lambda o=org: runtime.status_service().tick(o))
                     await run(f"the overview of {org}", "overview tick failed",
                               lambda o=org: runtime.overview_service().tick(o))
+                    await run(f"waiting sessions of {org}", "waiting review tick failed",
+                              lambda o=org: runtime.waiting_service().tick(o))
             if status_due:
                 status_at = time.monotonic()
             # On failure the marks stay held for the next pass.
@@ -963,6 +991,8 @@ routes: list[Route] = [
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
     Route("/api/summary/project/status", post_project_status, methods=["POST"]),
     Route("/api/summary/overview/status", post_overview_status, methods=["POST"]),
+    Route("/api/summary/waiting", get_waiting_reviews, methods=["GET"]),
+    Route("/api/summary/waiting/verdicts", post_waiting_verdicts, methods=["POST"]),
     Route("/api/summary/project/run", post_project_run, methods=["POST"]),
     Route("/api/summary/project/run/local", post_project_run_local, methods=["POST"]),
     Route("/api/summary/project/reset", post_project_reset, methods=["POST"]),

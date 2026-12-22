@@ -37,6 +37,7 @@
     'review_report': 'Experience Review',
     'ask_review': 'Question review',
     'use_stopped': 'Stopped itself',
+    'waiting_review': 'Waiting sessions',
   };
 
   function _reviewCollapsedLabel(review) {

@@ -56,6 +56,7 @@
   const _LIB_NAMES = {
     'review_report': 'Experience Review',
     'mission_curate': 'Mission Curation',
+    'waiting_review': 'Waiting sessions',
   };
 
   // Build collapsed review label from librarian_review payload.

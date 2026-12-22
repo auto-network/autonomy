@@ -50,7 +50,7 @@ def record_plan_call(res, *, started: float) -> None:
     token_ledger.record_call(asks.call_record(res, started=started), use=COMPARE_USE)
 
 
-def _write_run(*, run: dict, title: str, status: str = "DONE") -> str | None:
+def _write_run(*, run: dict, title: str, status: str = "DONE", librarian_type: str = LIBRARIAN_TYPE) -> str | None:
     from tools.dashboard import token_ledger
     for index, call in enumerate(run.get("calls") or ()):
         token_ledger.record_call(call, use=run["use"], org=run.get("org") or "", run_id=run["run_id"], index=index)
@@ -64,7 +64,7 @@ def _write_run(*, run: dict, title: str, status: str = "DONE") -> str | None:
         run_id=run["run_id"], bead_id="", started_at=run["started_at"],
         completed_at=run["started_at"] + run["duration_ms"] / 1000, status=status, reason=title[:300],
         decision=None, commit_hash="", branch="", branch_base="", image="", container_name="", exit_code=0,
-        output_dir=str(out_dir), librarian_type=LIBRARIAN_TYPE, kind="librarian")
+        output_dir=str(out_dir), librarian_type=librarian_type, kind="librarian")
     return run["run_id"]
 
 
@@ -200,6 +200,54 @@ def record_status_limit(org: str, project: str, what: str) -> str | None:
             title=f"Status of \u201c{project}\u201d stopped for today: {what}")
     except Exception:  # noqa: BLE001 — Activity is a view; the limit holds either way
         logger.warning("summary: could not record a status limit on Activity", exc_info=True)
+        return None
+
+
+WAITING_TYPE = "waiting_review"
+
+
+def _tokens_of(run_id: str) -> int | None:
+    """Tokens of a job by the calls recorded for its session; None when none are yet."""
+    try:
+        from tools.dashboard.dao import dashboard_db
+        got = dashboard_db.get_conn().execute(
+            "SELECT SUM(input_tokens + cache_creation_tokens + cache_read_tokens + output_tokens) "
+            "FROM token_usage WHERE tmux_name = ?", (run_id,)).fetchone()[0]
+        return int(got) if got else None
+    except Exception:  # noqa: BLE001 — said as "not recorded"
+        logger.warning("summary: tokens of %s unreadable", run_id, exc_info=True)
+        return None
+
+
+def record_waiting_review(org: str, key: str, row: dict) -> str | None:
+    """One Activity entry for a finished review of waiting sessions, also
+    when it found nothing: silence must be visible."""
+    try:
+        sessions, ok = row.get("sessions") or [], row["state"] == "done"
+        advice = [s for s in sessions if s.get("would") in ("send", "hold")]
+        if not ok:
+            title = f"Waiting sessions: the review failed: {row.get('reason', '')}"
+        elif not sessions:
+            title = "Waiting sessions: checked, nothing has changed since the last review"
+        else:
+            title = (f"Waiting sessions: looked at {len(sessions)}, "
+                     + (f"{len(advice)} could keep working" if advice else "none has work it could do meanwhile"))
+        tokens = _tokens_of(row["run_id"]) if row.get("run_id") else None
+        cost = "" if not row.get("run_id") else f" Tokens: {tokens:,}." if tokens else " Tokens: not recorded yet."
+        return _write_run(librarian_type=WAITING_TYPE, status="DONE" if ok else "FAILED", title=title, run={
+            "run_id": f"waiting-review-{key}", "started_at": row["started_at"],
+            "duration_ms": int((row["finished_at"] - row["started_at"]) * 1000),
+            "use": "summary.waiting-review", "org": org, "machine": _machine(), "for_session": None,
+            "trigger": {"kind": "schedule", "ref": "twice a day"}, "outcome": "ok" if ok else "failed",
+            "reason": title, "calls": [], "status": "done", "kind": WAITING_TYPE, "job": row.get("run_id", ""),
+            "extracted": [{"type": "work" if s in advice else "pitfall",
+                           "description": f"{s['session_ref']} \u2014 {(s.get('verdict') or 'no verdict').lower()}, "
+                                          f"would {s.get('would') or 'do nothing'}",
+                           "reason": s.get("message") or s.get("why") or s.get("would_why") or ""} for s in sessions],
+            "notes": f"Shadow mode: nobody was messaged. Read {sum(s.get('pack_chars', 0) for s in sessions):,} "
+                     f"characters about {len(sessions)} sessions.{cost}"})
+    except Exception:  # noqa: BLE001 — Activity is a view; the review itself is stored
+        logger.warning("summary: could not record a waiting review on Activity", exc_info=True)
         return None
 
 
