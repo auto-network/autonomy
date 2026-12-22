@@ -157,7 +157,7 @@ class SummaryConfigV1(SettingSchema):
 
 
 ASK_SET_ID = "session.ask"
-ASK_STATES = ("review", "returned", "shown", "answered", "withdrawn")
+ASK_STATES = ("review", "returned", "shown", "answered", "withdrawn", "decided")
 
 
 @publication_band(min="raw", max="raw")
@@ -199,6 +199,9 @@ class SessionAskV1(SettingSchema):
     reverted: list = field(default_factory=list,
                            description="Answers the operator took back: [{option, label, at, reverted_at}]")
     successor: str = field(default="", description="Session the asking session handed its asks over to")
+    worth_returned: bool = field(default=False, description="The worth test sent it back once; a resend goes through")
+    decided: dict = field(default_factory=dict,
+                          description="Decided without the operator: {option, label, at, by, reason}")
     adopted_by: str = field(default="", description="Session that took the ask over")
     created_at: str = field(required=True, description="ISO-8601")
     updated_at: str = field(required=True, description="ISO-8601")

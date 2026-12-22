@@ -64,7 +64,7 @@ def record_review(*, row: dict, verdict: str, notes: list[str], by: str, org: st
         calls = list(calls or [])
         started = started_at or now
         shown = state == "shown"
-        head = "shown in the librarian's words" if edited else {"ok": "shown", "return": "sent back"}.get(
+        head = "shown in the librarian's words" if edited else {"ok": "shown", "return": "sent back", "decided": "go with the default; decided without the operator"}.get(
             verdict, verdict)
         notes = list(notes)
         if limited:

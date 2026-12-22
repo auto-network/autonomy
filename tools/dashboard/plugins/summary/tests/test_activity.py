@@ -175,3 +175,42 @@ def test_reviews_from_other_machines_are_merged_and_labelled(monkeypatch):
     monkeypatch.setattr(api_auth, "principal_from_request", lambda request: session)
     assert c.get("/api/summary/reviews").status_code == 403
     assert c.get("/api/summary/reviews/local").status_code == 403
+
+
+def _reviewer(**verdict):
+    from tools.summaryview.contract import RenderResult
+
+    class R:
+        def render(self, req):
+            out = {"verdict": "ok", "notes": [], "cleaned": {}, **verdict}
+            return RenderResult(output=json.dumps(out), renderer="r", model="m", latency_ms=3, cost_usd=0.0002)
+    return R()
+
+
+def test_worth_test_keeps_a_reversible_default_from_the_operator_once():
+    e = Env(review=_reviewer(needs_operator=False, risk="none", notes=["it can be undone"]))
+    e.now = time.time()
+    seen = []
+    e.svc.on_review = lambda **kw: seen.append(kw["verdict"])
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    row = e.store.get("autonomy", "s1@tag:q1")
+    assert row["state"] == "decided" and row["decided"]["option"] == "coord" and row["worth_returned"]
+    assert "Go with your default" in e.notes[-1] and seen == ["decided"]
+    e.submit(GOOD)                                  # the session resends: it goes through
+    e.svc.tick("autonomy")
+    assert e.store.get("autonomy", "s1@tag:q1")["state"] == "shown"
+
+
+def test_high_stakes_questions_always_reach_the_operator():
+    for risk in ("security", "money", "public", "irreversible"):
+        e = Env(review=_reviewer(needs_operator=False, risk=risk))
+        e.now = time.time()
+        e.submit(GOOD)
+        e.svc.tick("autonomy")
+        assert e.store.get("autonomy", "s1@tag:q1")["state"] == "shown", risk
+
+
+def test_the_review_primer_allows_product_names_and_catches_bare_this():
+    assert "Autonomy, and the names of organizations are fine" in asks.REVIEW_PRIMER
+    assert 'never "this" or "it" without saying what' in asks.REVIEW_PRIMER
