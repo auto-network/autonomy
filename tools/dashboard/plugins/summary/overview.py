@@ -80,16 +80,19 @@ def material(org: str, rec: dict, *, records: dict[str, dict], rows: list[tuple[
 
 def plan_from(goal: dict, epic: dict | None, org: str) -> dict | None:
     """What the organization is working towards now, and its parts as the task
-    tracker holds them. ``goal`` is the operator's setting {text, epic}. A part
-    labelled for another organization is left out."""
+    tracker holds them. ``goal`` is the operator's setting {text, epic}. Only a
+    task labelled for *org* counts, the goal's own too: organizations without a
+    tracker of their own share one."""
     text = " ".join(str(goal.get("text") or "").split())[:300]
     if not text:
         return None
-    parts = []
-    for b in (epic or {}).get("children") or []:
+
+    def ours(b: dict) -> bool:
         labels = b.get("labels") or []
-        labels = labels.split(",") if isinstance(labels, str) else labels
-        if any(x.startswith("org:") and x != f"org:{org}" for x in labels):
+        return f"org:{org}" in (labels.split(",") if isinstance(labels, str) else labels)
+    parts = []
+    for b in (epic.get("children") or []) if epic and ours(epic) else []:
+        if not ours(b):
             continue
         parts.append({"ref": b.get("id") or "", "part": b.get("title") or "", "kind": b.get("issue_type") or "task",
                       "state": {"closed": "finished", "in_progress": "someone is on it"}.get(b.get("status"), "not finished"),
@@ -214,20 +217,24 @@ def check(raw: Any, *, org: str, asks: set[str], sessions: set[str], topics: Cal
     for name, most in LISTS.items():
         given = raw.get(name) if isinstance(raw.get(name), list) else []
         out[name] = [x for x in (line(it, f"{name}[{i}]", TEXT_MAX) for i, it in enumerate(given[:most + 3])) if x][:most]
-    under_way = []
+    under_way, moved = [], {"waiting": [], "next": []}
     for x in out["now"]:
         if not x.get("by") or not all(idle(s) for s in x["by"]):
             under_way.append(x)
             continue
         to = "waiting" if x.get("ask") else "next"
         dropped.append(f"now: \u201c{x['text']}\u201d is not under way: nobody has worked on it lately; it is in {to} instead")
-        out[to].append(x)
+        moved[to].append(x)
     out["now"] = under_way
+    for to, xs in moved.items():
+        out[to] = xs + out[to]                          # first: it was important enough to be called under way
     for x in out["waiting"]:
         if not x.get("ask"):
             dropped.append(f"waiting: \u201c{x['text']}\u201d has no open question behind it")
-    out["waiting"] = [x for x in out["waiting"] if x.get("ask")][:LISTS["waiting"]]
-    out["next"] = out["next"][:LISTS["next"]]
+    out["waiting"] = [x for x in out["waiting"] if x.get("ask")]
+    for name in ("waiting", "next"):
+        dropped += [f"{name}: \u201c{x['text']}\u201d is left out: the list holds {LISTS[name]}" for x in out[name][LISTS[name]:]]
+        out[name] = out[name][:LISTS[name]]
     for name in ("now", "done", "next"):
         for x in out[name]:
             x.pop("ask", None)

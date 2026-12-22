@@ -928,22 +928,43 @@ def _live_sessions(org: str) -> list[dict]:
 
 def last_activity(org: str) -> dict[str, float]:
     """When each live session of *org* last did something (epoch seconds), on
-    every machine that says so. One that isn't here is unknown, not idle."""
+    every machine that says so. One that isn't here is unknown, not idle. One
+    in the middle of a long tool run or thought writes nothing for a while:
+    it is doing something now."""
+    import time as _time
     from tools.dashboard import server
     from tools.dashboard.dao import dashboard_db
     ours = {s["session"] for s in live_session_rows(org)}
     found: dict[str, float] = {}
     try:
-        seen = [(r.get("tmux_name"), r.get("last_activity")) for r in dashboard_db.get_live_sessions()]
+        seen = [(r.get("tmux_name"), r.get("last_activity"), r.get("activity_state")) for r in dashboard_db.get_live_sessions()]
         streams = server._remote_subscriptions
-        seen += [(address.partition("@")[0], d.get("last_activity")) for address, d in (streams.latest() if streams else {}).items()]
+        seen += [(address.partition("@")[0], d.get("last_activity"), d.get("activity")) for address, d in (streams.latest() if streams else {}).items()]
     except Exception:  # noqa: BLE001 — then nobody is known to be idle
         logger.warning("summary: activity of sessions unreadable", exc_info=True)
         return {}
-    for name, at in seen:
+    for name, at, doing in seen:
+        if doing in ("thinking", "tool_running"):
+            at = _time.time()
         if name in ours and isinstance(at, (int, float)) and at > 0:
             found[name] = max(at, found.get(name, 0))
     return found
+
+
+def idle_sessions(org: str, rows: list[tuple[str, dict]], quiet_s: float):
+    """``idle(name)``: that session, or the one that carries on its work, is
+    known to have done nothing for *quiet_s*, or has ended. Unknown is no."""
+    import time as _time
+    live, active, now = {s["session"] for s in live_session_rows(org)}, last_activity(org), _time.time()
+
+    def idle(name: str) -> bool:
+        if name not in live:
+            heir = session_to_ask(org, [name], rows)
+            if heir is None:
+                return bool(live)                       # no live row at all: they couldn't be read
+            name = heir["ref"].partition("@")[0]
+        return name in active and now - active[name] >= quiet_s
+    return idle
 
 
 def plan_of(org: str) -> dict | None:
@@ -1002,9 +1023,7 @@ def _check_overview(raw, *, org: str, asks: set[str], sessions: set[str]):
     from tools.dashboard.plugins.summary import asks as asks_mod
     from tools.dashboard.plugins.summary import overview
     from tools.dashboard import server
-    import time as _time
     rows = ask_service().view(org)
-    active, now = last_activity(org), _time.time()
     open_ = {k: k for k, r in rows if asks_mod.card_state(r) == "ask" and r["state"] == "shown"}
     by_session = {str(r["session_ref"]).partition("@")[0]: k for k, r in rows if k in open_}
     names = {s["session"] for s in _live_sessions(org)} | {r["session"] for _k, r in rows}
@@ -1013,7 +1032,7 @@ def _check_overview(raw, *, org: str, asks: set[str], sessions: set[str]):
     return overview.check(raw, org=org, asks=asks, sessions=names, topics=lambda: {f"p-{k}" for k in _projects_load(org)},
                           changed=lambda: {k: asks_mod.updated_at(r) for k, r in rows},
                           who=lambda kind, ref: overview.who_did(kind, ref, askers, persona),
-                          idle=lambda s: s in active and now - active[s] >= overview.WORKING_S,
+                          idle=idle_sessions(org, rows, overview.WORKING_S),
                           asking=lambda kind, ref: open_.get(ref, "") if kind == "ask" else
                           by_session.get(ref.partition("@")[0], "") if kind == "session" else "")
 

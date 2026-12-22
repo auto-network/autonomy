@@ -236,25 +236,27 @@ def test_under_way_is_only_what_somebody_works_on():
                        asking=lambda k, r: KEY if r in (S % 2, KEY) else "")
     got = {k: [x["text"] for x in out[k]] for k in overview.LISTS}
     assert got["now"] == ["Repairing the scales", "The new desk"]
-    assert got["waiting"] == ["Prices for members", "The spring sale"] and {x["ask"] for x in out["waiting"]} == {KEY}
-    assert got["next"] == ["Opening on Sundays", "Photos of each tool"]
+    assert got["waiting"] == ["The spring sale", "Prices for members"] and {x["ask"] for x in out["waiting"]} == {KEY}
+    assert got["next"] == ["Photos of each tool", "Opening on Sundays"]
     assert not any("ask" in x for k in ("now", "done", "next") for x in out[k])
     assert len(dropped) == 3 and any("The van" in d and "no open question" in d for d in dropped)
 
 
 def test_a_moved_line_never_overfills_a_list():
     raw = {**RAW, "now": [ln(f"Idle {i}") for i in range(4)], "next": [ln(f"Next {i}") for i in range(3)]}
-    out, _ = chk(raw, sessions={S % 1}, who=lambda k, r: r, idle=lambda s: True)
-    assert out["now"] == [] and [x["text"] for x in out["next"]] == ["Next 0", "Next 1", "Next 2"]
+    out, dropped = chk(raw, sessions={S % 1}, who=lambda k, r: r, idle=lambda s: True)
+    assert out["now"] == [] and [x["text"] for x in out["next"]] == ["Idle 0", "Idle 1", "Idle 2"]
+    assert {d.split("\u201d")[0].split("\u201c")[1] for d in dropped if "left out" in d} == {"Idle 3", "Next 0", "Next 1", "Next 2"}
 
 
 def test_the_goal_and_its_parts_come_from_the_setting_and_the_tracker(monkeypatch):
     from types import SimpleNamespace
 
     from tools.dashboard.dao import beads
-    epic = {"children": [{"title": "Lending desk", "status": "closed", "issue_type": "task", "description": "a  b", "labels": ["org:autonomy"]},
+    epic = {"labels": ["org:autonomy"], "children": [{"title": "Lending desk", "status": "closed", "issue_type": "task", "description": "a  b", "labels": ["org:autonomy"]},
                          {"title": "Sunday opening", "status": "in_progress", "labels": "org:autonomy,x"},
-                         {"id": "auto-van", "title": "Van", "status": "open"}, {"title": "Someone else's", "status": "open", "labels": ["org:other"]}]}
+                         {"id": "auto-van", "title": "Van", "status": "open", "labels": ["org:autonomy"]},
+                         {"title": "No label", "status": "open"}, {"title": "Someone else's", "status": "open", "labels": ["org:other"]}]}
     cfg = {"aims": {"autonomy": {"text": "x", "goal": {"text": " Open by  June ", "epic": "t-1"}}, "plain": {"text": "x"}}}
     monkeypatch.setattr(runtime.librarian, "service", lambda: SimpleNamespace(store=SimpleNamespace(config=lambda: cfg)))
     asked = []
@@ -267,6 +269,8 @@ def test_the_goal_and_its_parts_come_from_the_setting_and_the_tracker(monkeypatc
     out, _ = chk({**RAW, "next": [ln("A van that brings tools", "bead", "auto-van")]},
                  resolve=lambda kind, ref, **kw: ("See the task", f"/bead/{ref}") if ref == "auto-van" else ("See the question", "/summary"))
     assert out["next"][0]["refs"][0]["href"] == "/bead/auto-van"
+    epic["labels"] = ["org:other"]
+    assert runtime.plan_of("autonomy")["parts"] == []
     assert runtime.plan_of("plain") is None and runtime.plan_of("nobody") is None
 
     def away(*_a, **_k):
@@ -284,8 +288,26 @@ def test_activity_is_read_on_every_machine_and_only_of_our_sessions(monkeypatch)
     monkeypatch.setattr(server, "_remote_subscriptions", SimpleNamespace(latest=lambda: {
         "there@pub": {"last_activity": 70.0}, "silent@pub": {}, "secret@pub": {"last_activity": 9.0}}))
     assert runtime.last_activity("autonomy") == {"here": 50.0, "there": 70.0}
+    now = __import__("time").time()                             # a 25-minute test run writes nothing meanwhile
+    monkeypatch.setattr(dashboard_db, "get_live_sessions", lambda: [{"tmux_name": "here", "last_activity": 50.0, "activity_state": "tool_running"}])
+    monkeypatch.setattr(server, "_remote_subscriptions", SimpleNamespace(latest=lambda: {
+        "there@pub": {"last_activity": 70.0, "activity": "thinking"}, "silent@pub": {"last_activity": 60.0, "activity": "idle"}}))
+    got = runtime.last_activity("autonomy")
+    assert got["here"] >= now and got["there"] >= now and got["silent"] == 60.0
     monkeypatch.setattr(dashboard_db, "get_live_sessions", lambda: 1 / 0)
     assert runtime.last_activity("autonomy") == {}
+
+
+def test_ended_is_idle_unless_somebody_carries_on(monkeypatch):
+    import time
+    live = [{"session": s, "title": s, "ref": f"{s}@SJC"} for s in ("busy", "quiet", "unknown", "heir")]
+    monkeypatch.setattr(runtime, "live_session_rows", lambda org: live)
+    monkeypatch.setattr(runtime, "last_activity", lambda org: {"busy": time.time(), "quiet": time.time() - 9e3, "heir": time.time()})
+    monkeypatch.setattr(runtime, "session_to_ask", lambda org, names, rows: {"ref": "heir@SJC"} if names == ["old"] else None)
+    idle = runtime.idle_sessions("autonomy", [], 1200)
+    assert [idle(s) for s in ("busy", "quiet", "unknown", "ended", "old")] == [False, True, False, True, False]
+    live.clear()                                                # presence couldn't be read: nobody is called idle
+    assert not runtime.idle_sessions("autonomy", [], 1200)("ended")
 
 
 def test_the_real_check_knows_who_is_idle_and_what_is_open(world, monkeypatch):
@@ -295,6 +317,7 @@ def test_the_real_check_knows_who_is_idle_and_what_is_open(world, monkeypatch):
     rows = [(KEY, {"session": S % 1, "session_ref": S % 1 + "@SJC", "state": "shown", "ask": "Which price?", "updated_at": "2026-12-22T20:00:00Z"})]
     monkeypatch.setattr(runtime, "ask_service", lambda: type("A", (), {"view": staticmethod(lambda org: rows)}))
     monkeypatch.setattr(runtime, "_live_sessions", lambda org: [{"session": s, "title": s} for s in (S % 1, S % 2, S % 3)])
+    monkeypatch.setattr(runtime, "live_session_rows", lambda org: [{"session": S % i, "title": "x", "ref": S % i + "@SJC"} for i in (1, 2, 3)])
     monkeypatch.setattr(runtime, "_projects_load", lambda org: {})
     monkeypatch.setattr(server, "_org_operator_persona", lambda org: "p")
     old, new = time.time() - 3 * 3600, time.time() - 60
