@@ -1,8 +1,10 @@
-"""A session reaches only its own organization's worktrees, uploads and output."""
+"""A session reaches only its own organization's sessions: their worktrees,
+uploads and output, and every route that changes one."""
 from __future__ import annotations
 
 import io
 from types import SimpleNamespace
+from urllib.parse import unquote
 
 import pytest
 from starlette.applications import Starlette
@@ -68,7 +70,7 @@ def test_every_worktree_route_is_closed_to_another_organization(client, route):
 def test_the_guard_covers_a_route_added_later_and_lets_the_owner_and_operator_in(client):
     async def reached(request):
         return srv.JSONResponse({"reached": request.path_params["session"]})
-    routes = srv._guard_session_files([Route("/api/worktrees/{session}/{repo}/new", reached, methods=["POST"])])
+    routes = srv._guard_sessions([Route("/api/worktrees/{session}/{repo}/new", reached, methods=["POST"])])
     assert client(ALPHA, routes).post("/api/worktrees/auto-b/r/new").status_code == 404
     assert client(ALPHA, routes).post("/api/worktrees/auto-1/r/new").json() == {"reached": "auto-1"}
     assert client(OPERATOR, routes).post("/api/worktrees/auto-b/r/new").json() == {"reached": "auto-b"}
@@ -78,7 +80,7 @@ def test_a_session_always_reaches_itself(client, monkeypatch):
     async def reached(request):
         return srv.JSONResponse({"reached": True})
     monkeypatch.setattr(dashboard_db, "get_session", lambda name: None)      # not registered yet
-    routes = srv._guard_session_files([Route("/api/worktrees/{session}/{repo}/x", reached)])
+    routes = srv._guard_sessions([Route("/api/worktrees/{session}/{repo}/x", reached)])
     assert client(ALPHA, routes).get("/api/worktrees/auto-1/r/x").json() == {"reached": True}
     assert client(ALPHA, routes).get("/api/worktrees/auto-b/r/x").status_code == 404
 
@@ -219,3 +221,86 @@ def test_an_attachment_of_another_organizations_store_reads_as_missing(client, m
     c.get("/api/attachment/abc123?org=alpha")
     client(OPERATOR).get("/api/attachment/abc123?org=beta")
     assert asked == ["alpha", "beta"]
+
+
+CONTROL_ROUTES = [r for r in srv.routes if isinstance(r, Route) and srv._ONE_SESSION.match(r.path)
+                  and set(r.methods or ()) - {"GET", "HEAD"}]
+
+
+def test_the_control_routes_are_the_ones_known():
+    """Fails when one is added or removed, so that someone looks at it. A new
+    one is already closed; this list is only for the reader."""
+    assert sorted({r.path.rsplit("/", 1)[1] for r in CONTROL_ROUTES}) == [
+        "background", "dispatch-nag", "group", "input", "interrupt", "kill", "label", "nag", "rename",
+        "request-identity-refresh", "restart", "resume", "retry", "role", "topics", "upload", "uploads"]
+
+
+@pytest.mark.parametrize("route", CONTROL_ROUTES, ids=lambda r: f"{sorted(r.methods)[-1]} {r.path}")
+def test_no_session_changes_another_organizations(client, route):
+    c = client(ALPHA)
+    method = next(m for m in route.methods if m not in ("GET", "HEAD"))
+    theirs, never = (c.request(method, srv._ONE_SESSION.sub(f"/api/x/{s}/", route.path).replace(
+        "/api/x/", "/api/terminal/" if "/terminal/" in route.path else "/api/session/"), json={"label": "x"})
+        for s in ("auto-b", "auto-none"))
+    assert (theirs.status_code, theirs.json()) == (404, {"error": "no such session"})
+    assert never.content == theirs.content
+
+
+def test_the_operator_and_the_same_organization_still_reach_the_control_routes(client):
+    async def reached(request):
+        return srv.JSONResponse({"reached": True})
+    routes = srv._guard_sessions([Route("/api/session/{tmux_name}/label", reached, methods=["PUT"]),
+                                  Route("/api/session/{tmux_name}/tail", reached)])
+    assert client(OPERATOR, routes).put("/api/session/auto-b/label").json() == {"reached": True}
+    assert client(ALPHA, routes).put("/api/session/auto-1/label").json() == {"reached": True}
+    assert client(ALPHA, routes).put("/api/session/auto-b/label").status_code == 404
+
+
+@pytest.fixture
+def typed(monkeypatch):
+    lines = []
+
+    async def send(name, message):
+        lines.append(name)
+    monkeypatch.setattr(srv, "tmux_send", send)
+    monkeypatch.setattr(srv, "_tmux_session_exists", lambda name: name != "auto-none")
+    return lines
+
+
+SEND = ["/api/session/send", "/api/session/p/s/send"]
+
+
+@pytest.mark.parametrize("path", SEND)
+@pytest.mark.parametrize("form", THIS_MACHINE.values(), ids=THIS_MACHINE)
+def test_text_is_typed_only_into_the_callers_organizations_sessions(fleet, typed, path, form):
+    def send(who, session):
+        return fleet(who).post(path, json={"tmux_session": unquote(form).format(session), "message": "hello"})
+    theirs, never = send(ALPHA, "auto-b"), send(ALPHA, "auto-none")
+    assert (theirs.status_code, theirs.json()) == (404, {"error": "no such session"})
+    assert never.content == theirs.content and typed == []
+    assert send(ALPHA, "auto-1").status_code == 200
+    assert send(OPERATOR, "auto-b").status_code == 200
+    assert typed == ["auto-1", "auto-b"] and fleet.sent == []
+
+
+@pytest.mark.parametrize("path", SEND)
+def test_a_send_that_names_no_session_or_another_machines_types_nothing(fleet, typed, path):
+    c = fleet(ALPHA)
+    for body in ({"message": "x"}, {"tmux_session": ["auto-b"], "message": "x"}, {"tmux_session": None}, [], "auto-b",
+                 {"tmux_session": "auto-b@Home", "message": "x"}, {"tmux_session": " auto-b ", "message": "x"}):
+        assert c.post(path, json=body).status_code in (403, 404), body
+    assert c.post(path, content=b"{").status_code == 404
+    assert typed == [] and fleet.sent == []
+
+
+@pytest.mark.parametrize("form", THIS_MACHINE.values(), ids=THIS_MACHINE)
+def test_a_session_is_not_stopped_by_another_organization_in_any_form(fleet, monkeypatch, form):
+    stopped = []
+
+    async def kill(request):
+        stopped.append(request.path_params["id"])
+        return srv.JSONResponse({"ok": True})
+    routes = srv._guard_sessions([Route("/api/terminal/{id}/kill", kill, methods=["POST"])])
+    assert fleet(ALPHA, routes).post(f"/api/terminal/{form.format('auto-b')}/kill").status_code == 404
+    assert stopped == []
+    assert fleet(ALPHA, routes).post(f"/api/terminal/{form.format('auto-1')}/kill").status_code == 200

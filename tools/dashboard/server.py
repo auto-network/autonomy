@@ -4859,16 +4859,22 @@ def _only_own_organization(handler, field: str, absent: dict, status: int = 404)
     that machine checks the session."""
     rule = remote_api.rule_of(handler)
 
-    def hidden(request) -> bool:
-        if not api_auth.principal_from_request(request).org_bound:
-            return False
-        name = remote_api.name_run_here(str(request.path_params.get(field) or ""), rule)
+    def hidden(request, address: str) -> bool:
+        name = remote_api.name_run_here(address, rule)
         return name is not None and _session_not_the_callers(request, name)
 
     @functools.wraps(handler)
     async def guarded(request):
-        if await asyncio.to_thread(hidden, request):
-            return JSONResponse(absent, status_code=status)
+        if api_auth.principal_from_request(request).org_bound:
+            address = request.path_params.get(field)
+            if address is None:                 # named in the JSON body
+                try:
+                    address = (await request.json()).get(field)
+                except (ValueError, AttributeError):
+                    address = None
+            # An address that is no text names no session, so it is refused.
+            if not isinstance(address, str) or await asyncio.to_thread(hidden, request, address.strip()):
+                return JSONResponse(absent, status_code=status)
         return await handler(request)
     return guarded
 
@@ -4881,10 +4887,19 @@ _UPLOAD_ROUTES = {
 }
 
 
-def _guard_session_files(routes: list) -> list:
-    """Close every worktree route that names a session, and the upload routes,
-    to other organizations. Applied to the whole list, so a worktree route
-    added later is closed without being named here."""
+#: A route whose path begins with one session's name. Any of them that changes
+#: something is closed to other organizations.
+#: These name the session in the body. Their text arrives as if the operator
+#: had typed it; a session writes to another organization's with CrossTalk,
+#: which names the sender.
+_SEND_ROUTES = ("/api/session/send", "/api/session/{project}/{session_id}/send")
+_ONE_SESSION = re.compile(r"/api/(?:session|terminal)/\{(tmux_name|id)\}/")
+
+
+def _guard_sessions(routes: list) -> list:
+    """Close to other organizations every worktree route that names a session,
+    the upload routes, and every route that changes a session. Applied to the
+    whole list, so a route added later is closed without being named here."""
     out = []
     for r in routes:
         path, guard = getattr(r, "path", ""), None
@@ -4893,6 +4908,11 @@ def _guard_session_files(routes: list) -> list:
         elif isinstance(r, Route):
             found = next((_UPLOAD_ROUTES[(path, m)] for m in r.methods or () if (path, m) in _UPLOAD_ROUTES), None)
             guard = ("tmux_name", *found) if found else None
+            one = _ONE_SESSION.match(path)
+            if guard is None and one and set(r.methods or ()) - {"GET", "HEAD"}:
+                guard = (one[1], {"error": "no such session"})
+            elif path in _SEND_ROUTES:
+                guard = ("tmux_session", {"error": "no such session"})
         out.append(r if guard is None else Route(
             path, _only_own_organization(r.endpoint, *guard), methods=list(r.methods), name=r.name))
     return out
@@ -26192,7 +26212,7 @@ if os.environ.get("DASHBOARD_MOCK"):
 # the fail-open-then-enforce guard, which stands down while the human gate is
 # not enforced so a fresh install can bootstrap; the PUBLIC_EXCEPTIONS in
 # route_policy are the pre-enrolment routes served without a credential.
-routes = route_policy.apply_default_deny(_guard_session_files(routes))
+routes = route_policy.apply_default_deny(_guard_sessions(routes))
 
 # Background task handles — captured during startup, cancelled during shutdown
 _dispatch_watcher_task: asyncio.Task | None = None
