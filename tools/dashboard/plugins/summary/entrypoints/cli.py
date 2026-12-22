@@ -6,6 +6,7 @@ can only ever write its own overview.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import ssl
@@ -149,6 +150,25 @@ def _build_ask(args) -> dict:
     return body
 
 
+def _print_progress(ask_id: str, out: dict) -> None:
+    w, words = out.get("work") or {}, out.get("words") or {}
+    print(f"card: {w.get('state')} — {w.get('title', '')}"
+          + "".join(f"\n  [{x['state']}] {x['text']}" for x in w.get("steps") or []))
+    st = words.get("status")
+    if st == "returned":
+        print("The state changed, but the words were sent back (once):")
+        for n in words.get("notes", []):
+            print("  - " + n)
+        print("For example:")
+        for k, v in (words.get("example") or {}).items():
+            print(f"  --{k} \"{v}\"")
+        print(f"Resend just the words: graph ask progress {ask_id} --headline \"…\" --detail \"…\"")
+    elif st == "review":
+        print("words: with the librarian; they show in a moment, or come back to you once")
+    elif st == "shown":
+        print("words: on the card")
+
+
 def cmd_ask(args) -> None:
     api = _api()
     verb = args.words[0] if args.words and args.words[0] in ASK_VERBS else None
@@ -174,7 +194,9 @@ def cmd_ask(args) -> None:
         return
     if verb == "progress":
         if len(args.words) < 2:
-            print("graph ask progress ID [--step N] [--done] [--failed WHY] [--note TEXT] [--by TEXT]", file=sys.stderr)
+            print("graph ask progress ID [--step N | --done --result TITLE | --failed WHY] --headline TEXT "
+                  "--detail TEXT [--link LABEL=URL] [--title TEXT --plan STEP ...] [--by TEXT] [--yours]",
+                  file=sys.stderr)
             raise SystemExit(2)
         body = {"done": bool(args.done), "failed": args.failed or "", "yours": bool(args.yours)}
         if args.step:
@@ -183,12 +205,16 @@ def cmd_ask(args) -> None:
             except ValueError:
                 print("graph ask progress: --step takes the step number (1-based)", file=sys.stderr)
                 raise SystemExit(2)
-        for k in ("note", "by"):
+        for k in ("note", "by", "headline", "detail", "result", "title"):
             if getattr(args, k) is not None:
                 body[k] = getattr(args, k)
+        if args.plan:
+            body["steps"] = args.plan
+        if args.link:
+            label, _, href = args.link.partition("=")
+            body["link"] = {"label": label.strip(), "href": href.strip()}
         out = api("POST", f"/api/summary/ask/{urllib.parse.quote(args.words[1])}/progress", body)
-        w = out.get("work") or {}
-        print(f"card: {w.get('state')} — " + "; ".join(f"{x['text']} [{x['state']}]" for x in w.get("steps") or []))
+        _print_progress(args.words[1], out)
         return
     out = api("POST", "/api/summary/ask", _build_ask(args))
     st = out.get("status")
@@ -223,6 +249,7 @@ def register(sub) -> None:
         "ask", help="Ask the operator one question; it appears as a card on their summary page",
         description=("graph ask \"QUESTION?\" --why TEXT --option ID=LABEL [--then ID=TITLE --step ID=TEXT …] "
                      "--default ID   |   graph ask list | withdraw ID | progress ID --step N/--done/--failed WHY "
+                     "--headline TEXT --detail TEXT "
                      "| adopt OLD-SESSION | handover NEW-SESSION"))
     a.add_argument("words", nargs="*", help="the question, or list / withdraw ID / progress ID / adopt SESSION")
     a.add_argument("--why", help="what the answer unblocks: two short lines (≤140 characters)")
@@ -237,13 +264,20 @@ def register(sub) -> None:
     a.add_argument("--final", action="append", metavar="ID", help="cannot be taken back once started")
     a.add_argument("--default", help="option id you act on without an answer")
     a.add_argument("--peek", metavar="LABEL=BLOCK", help="link on the card that opens a detail block")
-    a.add_argument("--detail", metavar="FILE", help="JSON list of detail blocks (text, quotes, facts)")
+    a.add_argument("--detail", metavar="FILE|TEXT",
+                   help="JSON list of detail blocks (text, quotes, facts); with progress: a light paragraph, "
+                        "120-400 characters: what you found or did, what it means for them, what's next")
+    a.add_argument("--headline", help="progress: what is true now, one or two sentences (≤120 characters)")
+    a.add_argument("--result", help="progress --done: the card's new title, saying what the operator got")
+    a.add_argument("--link", metavar="LABEL=URL", help="progress: something to open (a dashboard path, or https)")
+    a.add_argument("--title", help="progress: what the work is, for an answer in the operator's own words")
+    a.add_argument("--plan", action="append", metavar="STEP", help="progress: a step of that work (repeat)")
     a.add_argument("--look-first", action="store_true", help="first tap opens the detail, second answers")
     a.add_argument("--id", help="stable ask id (to resend a returned ask)")
     a.add_argument("--from", dest="from_file", metavar="FILE", help="the whole ask as JSON")
     a.add_argument("--done", action="store_true", help="progress: the work is finished")
     a.add_argument("--failed", metavar="WHY", help="progress: the work stopped, and why")
-    a.add_argument("--note", help="progress: a note on the card")
+    a.add_argument("--note", help=argparse.SUPPRESS)      # now --detail
     a.add_argument("--by", help="progress: who is working on it")
     a.add_argument("--yours", action="store_true", help="progress: this step waits on the operator")
     a.set_defaults(func=cmd_ask)

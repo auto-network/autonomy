@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -35,6 +36,7 @@ REVIEWS_PER_DAY = 100     # model reviews per organization per UTC day
 REVIEW_DEADLINE_S = 120
 RETURN_GRACE_S = 15 * 60
 DELIVERY_RETRY_S = 60
+ANSWER_MAX = 20_000        # an answer is stored whole; past this it is refused, never cut
 BLOCK_TYPES = ("text", "quotes", "facts")         # slice 1; the page also draws the rest
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
@@ -204,7 +206,11 @@ def page_ask(row: dict, key: str) -> dict:
     ans = row.get("answer") or {}
     if row.get("state") == "answered" and ans:
         out["answer"] = {"option": ans.get("option"), "label": ans.get("label") or ans.get("text", ""),
+                         "text": ans.get("text", ""),
                          "at": ans.get("at"), "work": shown_work(row)}
+        if ans.get("delivery") == "waiting":
+            out["answer"]["undelivered"] = True
+    out["asked_at"] = row.get("created_at", "")
     return out
 
 
@@ -224,6 +230,8 @@ def shown_work(row: dict, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     ans = row.get("answer") or {}
     w = dict(ans.get("work") or {})
+    for k in ("pending", "plan_needed", "result_given"):      # between the session and the librarian
+        w.pop(k, None)
     w["steps"] = [dict(x) for x in w.get("steps") or []]
     own = w.get("note") or ""
     extra = ""
@@ -278,25 +286,33 @@ def call_record(res, *, started: float, paid_by: str = "api", account: str = "")
             "cost_usd": res.cost_usd}
 
 
-def librarian_review(a: dict, renderer, *, account: str = "") -> dict:
-    """Ask the model. Returns {verdict, notes, cleaned, call}. The call is
-    recorded before the reply is parsed: a reply that fails to parse was
-    still billed. Raises only when no reply came back at all."""
+def ask_model(primer: str, version: str, card: dict, renderer, *, account: str = ""):
+    """One review call: ``(reply or None if unreadable, result, call)``. The
+    call is recorded before the reply is parsed: a reply that fails to parse
+    was still billed. Raises only when no reply came back at all."""
     from tools.summaryview import catalog
     from tools.summaryview.contract import RenderRequest
-    # Only what the card shows: each option's "then" (the receipt) and "text"
-    # (what the session receives) are required and not the reviewer's to judge.
-    card = {"section": a.get("section", ""), "ask": a["ask"], "why": a["why"], "default": a["default"],
-            "options": [{"id": o["id"], "label": o["label"]} for o in a["options"]]}
     req = RenderRequest(mode="keyframe", new_markdown=json.dumps(card, ensure_ascii=False),
-        kit_version="ask-review", primer_version="ask-review-1", primer=REVIEW_PRIMER)
+                        kit_version="ask-review", primer_version=version, primer=primer)
     started = time.time()
     res = renderer.render(req)
     call = call_record(res, started=started, account=account)
     try:
         out = catalog.parse_json(res.output)
-    except ValueError as exc:
-        return {"verdict": "error", "notes": [f"unreadable reply: {exc}"], "cleaned": {}, "call": call,
+    except ValueError:
+        out = None
+    return (out if isinstance(out, dict) else None), res, call
+
+
+def librarian_review(a: dict, renderer, *, account: str = "") -> dict:
+    """Ask the model. Returns {verdict, notes, cleaned, call}."""
+    # Only what the card shows: each option's "then" (the receipt) and "text"
+    # (what the session receives) are required and not the reviewer's to judge.
+    card = {"section": a.get("section", ""), "ask": a["ask"], "why": a["why"], "default": a["default"],
+            "options": [{"id": o["id"], "label": o["label"]} for o in a["options"]]}
+    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-1", card, renderer, account=account)
+    if out is None:
+        return {"verdict": "error", "notes": ["unreadable reply"], "cleaned": {}, "call": call,
                 "model": res.model, "cost_usd": res.cost_usd, "latency_ms": res.latency_ms}
     verdict = out.get("verdict") if out.get("verdict") in ("ok", "return") else "ok"
     cleaned = out.get("cleaned") if isinstance(out.get("cleaned"), dict) else {}
@@ -337,18 +353,23 @@ class AskService:
     def __init__(self, store, *, notify: Callable[[str, str], bool], deliver: Callable[[str, str, str], bool],
                  reviewer: Callable[[], Any] | None = None, clock: Callable[[], float] = time.time,
                  on_review: Callable[..., Any] | None = None,
-                 reserve: Callable[[str], tuple[bool, str]] | None = None) -> None:
+                 reserve: Callable[..., tuple[bool, str]] | None = None) -> None:
         self.store, self.notify, self.deliver, self.reviewer, self.clock = store, notify, deliver, reviewer, clock
         self.on_review = on_review or (lambda **kw: None)
+        #: Held while an answered row is read, changed and written: a session's
+        #: report, the librarian's reply and a delivery receipt can land
+        #: together, and none may overwrite another. Never held across a model
+        #: call or a delivery.
+        self._rows = threading.RLock()
         #: Takes one model review from the organization's daily budget BEFORE
         #: the call, or says why not (activity.ReviewBudget, fails closed).
-        self.reserve = reserve or (lambda org: (True, ""))
+        self.reserve = reserve or (lambda org, keep=0: (True, ""))
 
-    def _reviewer_within_budget(self, org: str):
+    def _reviewer_within_budget(self, org: str, **keep):
         renderer = self.reviewer() if self.reviewer else None
         if renderer is None:
             return None, ""
-        ok, why = self.reserve(org)
+        ok, why = self.reserve(org, **keep)
         return (renderer, "") if ok else (None, why)
 
     # ---- session side --------------------------------------------------
@@ -446,6 +467,8 @@ class AskService:
             elif st == "answered" and row["answer"].get("delivery") == "waiting" and \
                     now - _ts(row["answer"].get("last_attempt_at", "")) >= DELIVERY_RETRY_S:
                 self._try_deliver(org, key, row)
+            if st == "answered" and ((row["answer"].get("work") or {}).get("pending")):
+                self._review_update(org, key, row)
 
     def _review(self, org, key, row, *, overdue: bool) -> None:
         renderer, limited = self._reviewer_within_budget(org)
@@ -545,17 +568,23 @@ class AskService:
         if row["state"] == "answered":
             return {"status": "answered", "delivery": row["answer"].get("delivery")}
         opt = next((o for o in row["options"] if o["id"] == option), None)
-        label = (opt["label"] if opt else text or "").strip()[:300]
-        text = ((opt.get("text") or opt["label"]) if opt else (text or "")).strip()[:2000]
+        from tools.dashboard.plugins.summary import updates
+        text = ((opt.get("text") or opt["label"]) if opt else (text or "")).strip()
         if not text:
             return {"status": "rejected", "error": "empty answer"}
-        th = (opt or {}).get("then") or {"title": "Reading your answer",
-                                         "steps": ["The session works out what to do", "It tells you here"]}
+        if len(text) > ANSWER_MAX:
+            return {"status": "rejected", "error": f"that answer is over {ANSWER_MAX} characters; nothing was sent"}
+        # The card's face quotes the label; an answer in the operator's own
+        # words is kept whole in "text".
+        label = opt["label"] if opt else updates.clip(" ".join(text.split()), 300)
+        th = (opt or {}).get("then") or {"title": updates.WAITING_TITLE}
         work = {"state": "done" if th.get("quiet") else "queued", "quiet": bool(th.get("quiet")),
                 "final": bool(th.get("final")),
-                "title": th.get("title", ""), "done_title": th.get("done") or th.get("title", ""),
+                "title": th.get("title", ""), "done_title": th.get("done") or ("" if not opt else th.get("title", "")),
                 "note": th.get("note", ""), "by": "",
                 "steps": [{"text": x, "state": "next"} for x in th.get("steps") or []]}
+        if not opt:
+            work["plan_needed"] = True          # the session's first report names the work and its steps
         row["answer"] = {"option": option, "label": label, "text": text, "at": now_iso(), "by": by,
                          "delivery": "pending", "attempts": 0, "to": row["session_ref"], "work": work}
         row["dismissed"] = False
@@ -569,40 +598,62 @@ class AskService:
         ans["attempts"] = int(ans.get("attempts") or 0) + 1
         ans["last_attempt_at"] = now_iso()
         w = ans.get("work") or {}
-        follow = "" if w.get("quiet") else (
-            f"\nThe operator's card now says \u201c{w.get('title', '')}\u201d"
-            + (" with steps: " + "; ".join(x["text"] for x in w.get("steps") or []) if w.get("steps") else "")
-            + f". Report as you go: `graph ask progress {row['ask_id']} --step N` … `--done`"
-              " (or `--failed \"why\"`). The card only moves when you report.")
+        pid = f"graph ask progress {row['ask_id']}"
+        if w.get("quiet"):
+            follow = ""
+        elif w.get("plan_needed"):
+            follow = ("\nThis answer is in the operator's own words, so their card has no plan: it says only that you "
+                      f"haven't read it yet. Within a few minutes, report `{pid} --title \"the work\" --plan \"step\" "
+                      "--plan \"step\" --headline \"what is true now\" --detail \"a light paragraph\"`.")
+        else:
+            follow = (f"\nThe operator's card now says \u201c{w.get('title', '')}\u201d"
+                      + (" with steps: " + "; ".join(x["text"] for x in w.get("steps") or []) if w.get("steps") else "")
+                      + f". Report as you go: `{pid} --step N --headline \"what is true now\" "
+                        "--detail \"a light paragraph\"`.")
+        if follow:
+            follow += (f" Finish with `{pid} --done --result \"what they got\" --headline ... --detail ...` (or "
+                       "`--failed \"why\"`). Each report says what you found or did, what it means for them, and "
+                       "what's next. The card only moves when you report.")
         msg = (f"Answer from the operator to your question \u201c{row['ask']}\u201d: {ans['text']}\n"
                f"(ask {row['ask_id']}; option {ans['option']})" + follow)
         try:
             ok = bool(self.deliver(row["session_ref"], msg, f"ask-{key}"))
         except Exception:  # noqa: BLE001
             ok = False
-        if ok:
-            ans["delivery"], ans["delivered_at"], ans["to"] = "delivered", now_iso(), row["session_ref"]
-            row["history"].append({"at": now_iso(), "state": "answered", "note": f"delivered to {row['session_ref']}"})
-        elif ans.get("delivery") != "waiting":
-            ans["delivery"] = "waiting"
-            row["history"].append({"at": now_iso(), "state": "answered",
-                                   "note": f"{row['session_ref']} not reachable; held for delivery"})
-        row["updated_at"] = now_iso()
-        self.store.write(org, key, row)
+        with self._rows:
+            # The session may already have reported, or the operator taken the
+            # answer back, while it was being delivered: update what is there now.
+            row = self.store.get(org, key) or row
+            now_ans = row.get("answer") or {}
+            if row["state"] != "answered" or now_ans.get("at") != ans.get("at"):
+                return ok
+            now_ans["attempts"], now_ans["last_attempt_at"] = ans["attempts"], ans["last_attempt_at"]
+            ans = now_ans
+            if ok:
+                ans["delivery"], ans["delivered_at"], ans["to"] = "delivered", now_iso(), row["session_ref"]
+                row["history"].append({"at": now_iso(), "state": "answered",
+                                       "note": f"delivered to {row['session_ref']}"})
+            elif ans.get("delivery") != "waiting":
+                ans["delivery"] = "waiting"
+                row["history"].append({"at": now_iso(), "state": "answered",
+                                       "note": f"{row['session_ref']} not reachable; held for delivery"})
+            row["updated_at"] = now_iso()
+            self.store.write(org, key, row)
         return ok
 
     def revert(self, org: str, key: str) -> dict:
         """The operator took the answer back: the ask is open again, and the
         session is told to stop or undo."""
-        row = self.store.get(org, key)
-        if not row or row["state"] != "answered":
-            return {"status": "missing" if not row else row["state"]}
-        was = row["answer"]
-        row.setdefault("reverted", []).append({**{k: was.get(k) for k in ("option", "label", "at")},
-                                               "reverted_at": now_iso()})
-        row["answer"] = {}
-        self._set(row, "shown", f"answer {was.get('option')} taken back by the operator")
-        self.store.write(org, key, row)
+        with self._rows:
+            row = self.store.get(org, key)
+            if not row or row["state"] != "answered":
+                return {"status": "missing" if not row else row["state"]}
+            was = row["answer"]
+            row.setdefault("reverted", []).append({**{k: was.get(k) for k in ("option", "label", "at")},
+                                                   "reverted_at": now_iso()})
+            row["answer"] = {}
+            self._set(row, "shown", f"answer {was.get('option')} taken back by the operator")
+            self.store.write(org, key, row)
         delivered = was.get("delivery") == "delivered"
         if delivered:
             try:
@@ -615,59 +666,181 @@ class AskService:
         return {"status": "reverted", "told_session": delivered}
 
     def dismiss(self, org: str, key: str) -> dict:
-        row = self.store.get(org, key)
-        if not row:
-            return {"status": "missing"}
-        row["dismissed"], row["dismissed_at"] = True, now_iso()
-        row["history"].append({"at": now_iso(), "state": row["state"], "note": "dismissed by the operator"})
-        self.store.write(org, key, row)
+        with self._rows:
+            row = self.store.get(org, key)
+            if not row:
+                return {"status": "missing"}
+            row["dismissed"], row["dismissed_at"] = True, now_iso()
+            row["history"].append({"at": now_iso(), "state": row["state"], "note": "dismissed by the operator"})
+            self.store.write(org, key, row)
         return {"status": "dismissed"}
 
     def progress(self, org: str, key: str, *, step: int | None = None, done: bool = False,
-                 failed: str = "", note: str | None = None, by: str | None = None,
-                 steps: list[str] | None = None, yours: bool = False) -> dict:
+                 failed: str = "", by: str | None = None, steps: list[str] | None = None,
+                 yours: bool = False, title: str = "", headline: str = "", detail: str = "",
+                 result: str = "", link: dict | None = None) -> dict:
         """The session reports on the work its answer started. Only this moves
-        the receipt forward or turns it green."""
-        row = self.store.get(org, key)
-        if not row or row["state"] != "answered":
-            return {"status": "missing" if not row else "not answered"}
-        w = row["answer"].setdefault("work", {"state": "queued", "steps": []})
-        if steps:
-            w["steps"] = [{"text": str(x)[:90], "state": "next"} for x in steps[:8]]
-        n = len(w.get("steps") or [])
-        if done:
-            w["state"] = "done"
-            for x in w.get("steps") or []:
-                x["state"] = "done"
-            w["by"] = ""
+        the receipt forward or turns it green.
+
+        The state applies at once, whatever the words say. The words wait for
+        their review and may go back once (updates.py). A report with words
+        alone leaves the state as it is, so words can be resent on their own."""
+        from tools.dashboard.plugins.summary import updates
+        words = updates.normalize(headline, detail, result, link)
+        title = redact(" ".join(str(title or "").split()))
+        plan = [redact(" ".join(str(x).split())) for x in steps or [] if str(x).strip()][:8]
+        with self._rows:
+            row = self.store.get(org, key)
+            if not row or row["state"] != "answered":
+                return {"status": "missing" if not row else "not answered"}
+            w = row["answer"].setdefault("work", {"state": "queued", "steps": []})
+            t = now_iso()
+            moves = bool(done or failed or yours or plan or step is not None)
+            if plan:
+                w["steps"] = [{"text": updates.clip(x, 90), "state": "next"} for x in plan]
+                step = 1 if step is None else step
+            if title:
+                w["title"] = updates.clip(title, 80)
+            if done:
+                w["state"], w["by"] = "done", ""
+                for x in w.get("steps") or []:
+                    x["state"] = "done"
+            elif moves or w.get("state") == "queued":
+                w["state"] = "working"
+                n = len(w.get("steps") or [])
+                if step is not None and n:
+                    k = max(1, min(n, int(step)))
+                    for i, x in enumerate(w["steps"]):
+                        x["state"] = "done" if i < k - 1 else "active" if i == k - 1 else "next"
+            if failed:
+                w["state"], w["note"] = "failed", updates.clip("Stopped: " + redact(failed), 300)
+                for x in w.get("steps") or []:
+                    if x["state"] == "active":
+                        x["state"] = "next"
+            elif moves and str(w.get("note") or "").startswith("Stopped:"):
+                w["note"] = ""
+            if by is not None:
+                w["by"] = by[:80]
+            # A step that waits on the operator never says someone else is on it.
+            if moves:
+                w["yours"] = bool(yours) and not done
+            if w.get("yours"):
+                w["by"] = "Waiting on you"
+            elif w.get("by") == "Waiting on you":
+                w["by"] = ""
+            # An own-words answer has no plan until the session gives one. It
+            # needs none once the work is over.
+            plan_missing = False
+            if w.get("plan_needed"):
+                if title and (plan or done or failed):
+                    w["plan_needed"] = False
+                elif not (done or failed):
+                    plan_missing = True
+                if w.get("title") == updates.WAITING_TITLE:
+                    w["title"] = updates.READ_TITLE
+            w["at"] = row["answer"]["reported_at"] = row["updated_at"] = t
+            said = self._take_words(row, words, title=title, plan=plan, plan_missing=plan_missing)
+            row["history"] = (row["history"] + [{
+                "at": t, "state": "answered",
+                "note": ("progress: " + ("done" if done else f"failed: {failed}" if failed
+                                         else f"step {step}" if step else "working")
+                         + (f"; \u201c{words['headline']}\u201d" if words["headline"] else ""))[:400]}])[-40:]
+            self.store.write(org, key, row)
+        if said["status"] == "returned" or said.get("resent"):
+            self.on_review(org=org, row=row, verdict="return" if said["status"] == "returned" else "ok",
+                           notes=said.get("notes") or ["resent; shown as sent"], by="fixed checks",
+                           state=said["status"], key=key, update=words["headline"] or "(no words)")
+        shown = {k: v for k, v in w.items() if k not in ("pending", "plan_needed", "result_given")}
+        return {"status": "ok", "work": shown, "words": said}
+
+    # ---- the words of a report -----------------------------------------
+    def _take_words(self, row: dict, words: dict, *, title: str, plan: list[str], plan_missing: bool) -> dict:
+        """Check a report's words: shown, waiting for the librarian, or sent
+        back once. Changes *row* in memory; the caller writes it."""
+        from tools.dashboard.plugins.summary import updates
+        w = row["answer"]["work"]
+        was = w.pop("pending", None) or {}
+        if was.get("state") == "returned":
+            # One return only: what comes next shows as it is.
+            if not words["result"] and w.get("state") == "done":
+                words["result"] = (was.get("words") or {}).get("result", "")
+            if not words["headline"]:
+                words = was.get("words") or words
+            self._publish(row, words)
+            return {"status": "shown" if words["headline"] else "none", "resent": True}
+        notes = updates.checks(words, work=w, title=title, steps=plan, plan_missing=plan_missing)
+        w["pending"] = {"at": now_iso(), "id": f"{time.time_ns():x}", "words": words,
+                        "state": "returned" if notes else "review"}
+        if notes:
+            return {"status": "returned", "notes": notes, "example": updates.example_for(w)}
+        return {"status": "review"}
+
+    @staticmethod
+    def _publish(row: dict, words: dict) -> None:
+        """Put the words on the card, and keep the last few as its trail."""
+        from tools.dashboard.plugins.summary import updates
+        w, t = row["answer"]["work"], now_iso()
+        w.pop("pending", None)
+        if words.get("result") and w.get("state") == "done":
+            w["done_title"], w["result_given"] = updates.clip(words["result"], updates.RESULT_MAX), True
+        if words.get("headline"):
+            w["update"] = updates.published(words, t)
+            w["updates"] = (list(w.get("updates") or []) + [w["update"]])[-updates.KEPT:]
+        w["at"] = row["updated_at"] = t
+
+    def _review_update(self, org: str, key: str, row: dict) -> None:
+        """The librarian reads one waiting update. Whatever happens here (no
+        reviewer, a failure, a slow one) the words show; at worst they go back
+        once first."""
+        from tools.dashboard.plugins.summary import updates
+        p = row["answer"]["work"]["pending"]
+        age = self.clock() - _ts(p["at"])
+        words, r, why, started = p["words"], None, "", self.clock()
+        if p["state"] == "returned":
+            if age < updates.RETURN_GRACE_S:
+                return
+            why = "not resent; shown as it was"
+        elif age >= REVIEW_DEADLINE_S:
+            why = "shown on the fixed checks: review overdue"
         else:
-            w["state"] = "working"
-            if step is not None and n:
-                k = max(1, min(n, int(step)))
-                for i, x in enumerate(w["steps"]):
-                    x["state"] = "done" if i < k - 1 else "active" if i == k - 1 else "next"
-        if failed:
-            w["note"] = ("Stopped: " + failed)[:300]
-            for x in w.get("steps") or []:
-                if x["state"] == "active":
-                    x["state"] = "next"
-        elif note is not None:
-            w["note"] = note[:300]
-        if by is not None:
-            w["by"] = by[:80]
-        # A step that waits on the operator never says someone else is on it.
-        w["yours"] = bool(yours) and not done
-        if w["yours"]:
-            w["by"] = "Waiting on you"
-        elif w.get("by") == "Waiting on you":
-            w["by"] = ""
-        row["answer"]["reported_at"] = now_iso()
-        row["history"].append({"at": now_iso(), "state": "answered",
-                               "note": "progress: " + ("done" if done else f"failed: {failed}" if failed
-                                                       else f"step {step}" if step else "working")})
-        row["updated_at"] = now_iso()
-        self.store.write(org, key, row)
-        return {"status": "ok", "work": w}
+            renderer, limited = self._reviewer_within_budget(org, keep=updates.QUESTIONS_KEEP)
+            if renderer is None:
+                why = "shown on the fixed checks: " + (limited or "no reviewer")
+            else:
+                try:
+                    r = updates.review(row, words, renderer)
+                except Exception as exc:  # noqa: BLE001 — a failed review must not hide the words
+                    logger.warning("summary: update review failed for %s: %s", key, exc)
+                    r = {"verdict": "error", "notes": [type(exc).__name__], "call": None}
+        returned = bool(r) and r["verdict"] == "return"
+        with self._rows:
+            row = self.store.get(org, key)
+            w = ((row or {}).get("answer") or {}).get("work") or {}
+            current = bool(row) and row["state"] == "answered" and (w.get("pending") or {}).get("id") == p["id"]
+            if current:                 # else a newer report, or a taken-back answer, replaced it meanwhile
+                if returned:
+                    w["pending"] = {**p, "state": "returned", "at": now_iso()}
+                else:
+                    self._publish(row, words)
+                self.store.write(org, key, row)
+        row = row or {"ask": "", "ask_id": ""}
+        if r is None:
+            notes = [why]
+        elif r["verdict"] == "error":
+            notes = [f"the librarian failed ({' '.join(r['notes'])}); shown on the fixed checks"]
+        else:
+            notes = list(r["notes"])
+        if not current:
+            notes.append("a newer report replaced it")
+        self.on_review(org=org, row=row, verdict="return" if returned else "ok", notes=notes,
+                       by="librarian" if r and r["verdict"] != "error" else "fixed checks",
+                       state="returned" if returned else "shown" if current else "replaced",
+                       started_at=started, calls=[r["call"]] if r and r.get("call") else [],
+                       outcome="failed" if r and r["verdict"] == "error" else "ok", key=key,
+                       update=words["headline"] or "(no words)")
+        if returned and current:
+            self.notify(row["session_ref"], updates.return_text(row, r["notes"],
+                                                                r["example"] or updates.example_for(w)))
 
     # ---- helpers -------------------------------------------------------
     @staticmethod

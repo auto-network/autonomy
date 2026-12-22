@@ -39,15 +39,30 @@ graph ask "Should overdue tools block new checkouts?" --section "Lending rules" 
   cleaned-up version. Nothing is ever dropped.
 
 **The answer** arrives in your session as an operator message. Then report
-on the card as you work; it only moves when you do:
+on the card as you work; it only moves when you do. **Every report carries an
+update worth reading**, not "working on it":
 
 ```bash
-graph ask progress ID --step 1          # step 1 under way
-graph ask progress ID --step 2 --by "Builder"
-graph ask progress ID --done            # turns the card green
-graph ask progress ID --failed "tests fail on master"
-graph ask progress ID --step 3 --yours   # this step waits on the operator
+graph ask progress ID --step 1 \
+  --headline "Four members have overdue tools, and two of them share one drill." \
+  --detail "I checked every loan since October. Blocking all four would also stop the Saturday workshop, so I'm adding a one-day grace period first. Next I turn the block on at the desk."
+graph ask progress ID --done --result "Overdue tools now block checkouts" \
+  --link "See the rule=/graph/NOTE-ID" --headline "…" --detail "…"   # turns the card green
+graph ask progress ID --failed "two returns were never scanned" --headline "…" --detail "…"
+graph ask progress ID --step 3 --yours --headline "…" --detail "…"   # this step waits on the operator
 ```
+
+- `--headline`: what is true now, one or two sentences, at most 120
+  characters. `--detail`: a light paragraph of 120 to 400 characters: what you
+  found or did, what it means for them, what's next. Plain words, no ids.
+- `--done` also needs `--result`: the card's new title, saying what they got.
+  Add `--link LABEL=URL` when there is something to open.
+- **An answer in their own words has no plan.** Until your first report the
+  card says you haven't read it. Within a few minutes, report with `--title
+  "what the work is"` and `--plan "step"` once per step.
+- The state always changes at once. The librarian reads only the words:
+  generic ones come back once with an example. Resend just the words
+  (`graph ask progress ID --headline … --detail …`) and they show as sent.
 
 If the operator takes the answer back you get a message: stop, and undo
 what you can. `graph ask list` shows your asks; `graph ask withdraw ID`;

@@ -107,7 +107,7 @@ def test_receipt_moves_only_on_the_sessions_word_and_says_when_quiet():
     assert w["state"] == "working" and [s["state"] for s in w["steps"]] == ["done", "active"]
     e.svc.progress("autonomy", "s1@tag:q1", failed="tests fail")
     w = e.store.get("autonomy", "s1@tag:q1")["answer"]["work"]
-    assert w["state"] != "done" and w["note"] == "Stopped: tests fail"
+    assert w["state"] == "failed" and w["note"] == "Stopped: tests fail"
     e.svc.progress("autonomy", "s1@tag:q1", done=True)
     assert e.store.get("autonomy", "s1@tag:q1")["answer"]["work"]["state"] == "done"
 

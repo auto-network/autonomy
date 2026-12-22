@@ -439,14 +439,26 @@ async def post_progress(request: Request) -> JSONResponse:
         return _err("body must be JSON", 400)
     rt = _asks()
     key = await asyncio.to_thread(_own_key, rt, org, session, request.path_params["ask_id"])
-    step = body.get("step")
+    if not isinstance(body, dict):
+        return _err("body must be an object", 400)
+
+    def text(name: str) -> str:
+        return body[name] if isinstance(body.get(name), str) else ""
+
+    try:
+        step = int(body["step"]) if body.get("step") is not None else None
+    except (TypeError, ValueError):
+        return _err("step must be a number", 400)
     out = await asyncio.to_thread(
-        rt.ask_service().progress, org, key, step=int(step) if step is not None else None,
-        done=bool(body.get("done")), failed=str(body.get("failed") or ""),
-        note=body.get("note") if isinstance(body.get("note"), str) else None,
+        rt.ask_service().progress, org, key, step=step, done=bool(body.get("done")), failed=text("failed"),
         by=body.get("by") if isinstance(body.get("by"), str) else None,
         steps=body.get("steps") if isinstance(body.get("steps"), list) else None,
-        yours=bool(body.get("yours")))
+        yours=bool(body.get("yours")), title=text("title"), headline=text("headline"),
+        # "note" is what sessions briefed before updates existed still send.
+        detail=text("detail") or text("note"), result=text("result"),
+        link=body.get("link") if isinstance(body.get("link"), dict) else None)
+    if (out.get("words") or {}).get("status") == "review":
+        _kick()
     return JSONResponse(out, status_code=200 if out.get("status") == "ok" else 404)
 
 

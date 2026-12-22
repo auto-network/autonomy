@@ -25,6 +25,7 @@ import uuid
 logger = logging.getLogger(__name__)
 LIBRARIAN_TYPE = "ask_review"
 USE = "summary.question-review"
+UPDATE_USE = "summary.update-review"        # the words of a progress report; same rows, same daily limit
 
 
 def _machine() -> str:
@@ -56,7 +57,8 @@ def _new_id(now: float) -> str:
 
 def record_review(*, row: dict, verdict: str, notes: list[str], by: str, org: str = "", key: str = "",
                   calls: list[dict] | None = None, started_at: float | None = None, edited: bool = False,
-                  state: str = "", limited: bool = False, outcome: str = "ok", **_ignored) -> str | None:
+                  state: str = "", limited: bool = False, outcome: str = "ok", update: str = "",
+                  **_ignored) -> str | None:
     """One Activity run for one review decision. Never raises: a failed
     entry is logged and the review goes on."""
     try:
@@ -66,6 +68,9 @@ def record_review(*, row: dict, verdict: str, notes: list[str], by: str, org: st
         shown = state == "shown"
         head = "shown in the librarian's words" if edited else {"ok": "shown", "return": "sent back", "decided": "go with the default; decided without the operator"}.get(
             verdict, verdict)
+        what = f"\u201c{row.get('ask', '')}\u201d"
+        if update:
+            what = f"Update on {what}: \u201c{update}\u201d"
         notes = list(notes)
         if limited:
             notes.append("The librarian's daily limit is reached; reviewed on the fixed checks only.")
@@ -76,24 +81,24 @@ def record_review(*, row: dict, verdict: str, notes: list[str], by: str, org: st
         meta = " · ".join(x for x in (
             by, (calls[0].get("provider") if calls else ""), (calls[0].get("model") if calls else ""),
             f"{tokens} tokens" if calls else "no model call", f"${cost:.4f}" if calls else "") if x)
-        reason = (f"\u201c{row.get('ask', '')}\u201d \u2014 {head}."
+        reason = (f"{what} \u2014 {head}."
                   + (" Reasons: " + " ".join(notes) if notes else ""))
         run = {
             "run_id": _new_id(now), "started_at": started, "duration_ms": int((now - started) * 1000),
-            "use": USE, "org": org, "machine": _machine(), "for_session": row.get("session_ref") or None,
+            "use": UPDATE_USE if update else USE, "org": org, "machine": _machine(), "for_session": row.get("session_ref") or None,
             "trigger": {"kind": "ask", "ref": key},
             "outcome": outcome, "reason": reason,
             "calls": calls,
             # What Activity's open card shows (its librarian notes field):
             "status": "done", "kind": LIBRARIAN_TYPE,
             "extracted": [{"type": "work" if shown else "pitfall",
-                           "description": f"\u201c{row.get('ask', '')}\u201d \u2014 {head}",
+                           "description": f"{what} \u2014 {head}",
                            "reason": "; ".join(notes)[:600]}],
             "notes": f"{reason} Asked by {row.get('session_ref', '')}. {meta}",
             "ask": row.get("ask", ""), "verdict": verdict, "edited": edited, "state": state,
             "returns": row.get("returns", 0), "by": by,
         }
-        return _write_run(run=run, title=f"\u201c{row.get('ask', '')}\u201d \u2014 {head}")
+        return _write_run(run=run, title=f"{what} \u2014 {head}")
     except Exception:  # noqa: BLE001 — Activity is a view; a failure never blocks the review
         logger.warning("summary: could not record a question review on Activity", exc_info=True)
         return None
@@ -169,7 +174,9 @@ class ReviewBudget:
         self._taken: dict[tuple[str, str], int] = {}
         self._lock = threading.Lock()
 
-    def reserve(self, org: str) -> tuple[bool, str]:
+    def reserve(self, org: str, keep: int = 0) -> tuple[bool, str]:
+        """Take one review from today's budget. ``keep`` leaves that many for
+        more important reviews (updates leave some for questions)."""
         day = time.strftime("%Y-%m-%d", time.gmtime(self.clock()))
         try:
             stored = self.stored(org)
@@ -178,6 +185,8 @@ class ReviewBudget:
         with self._lock:
             taken = self._taken.get((org, day), 0)
             used = max(taken, stored)
+            if self.limit > used >= self.limit - keep:
+                return False, f"today's last {keep} reviews are kept for questions; fixed checks only"
             if used >= self.limit:
                 return False, f"daily review limit reached ({used}/{self.limit}); fixed checks only"
             self._taken[(org, day)] = used + 1
