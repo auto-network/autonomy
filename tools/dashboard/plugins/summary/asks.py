@@ -240,8 +240,11 @@ def librarian_review(a: dict, renderer) -> dict:
     """Ask the model. Returns {verdict, notes, cleaned} or raises."""
     from tools.summaryview import catalog
     from tools.summaryview.contract import RenderRequest
-    req = RenderRequest(mode="keyframe", new_markdown=json.dumps(
-        {k: a[k] for k in ("ask", "why", "options", "default")}, ensure_ascii=False),
+    # Only what the card shows: each option's "then" (the receipt) and "text"
+    # (what the session receives) are required and not the reviewer's to judge.
+    card = {"ask": a["ask"], "why": a["why"], "default": a["default"],
+            "options": [{"id": o["id"], "label": o["label"]} for o in a["options"]]}
+    req = RenderRequest(mode="keyframe", new_markdown=json.dumps(card, ensure_ascii=False),
         kit_version="ask-review", primer_version="ask-review-1", primer=REVIEW_PRIMER)
     res = renderer.render(req)
     out = catalog.parse_json(res.output)
