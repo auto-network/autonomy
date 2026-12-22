@@ -1,0 +1,305 @@
+"""An answer is never lost between two machines (found 2026-12-22).
+
+Two dashboards, each with its own copy of every row. As the sync engine does,
+a sync keeps, for each row, the write with the newest timestamp of its
+author's clock. The session and its card live on SJC; the operator answers on
+Home."""
+import itertools
+import random
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from tools.dashboard.plugins.summary import answers, asks, messages, runtime, updates
+from tools.dashboard.plugins.summary.tests.test_asks import GOOD, OPEN
+
+KEY = "s1@sjc:q1"
+WORDS = updates.EXAMPLE["working"]
+T0 = datetime(2026, 12, 22, 20, 0, 0, tzinfo=timezone.utc)
+
+
+class Copy:
+    """One machine's copy of one set: each row with its author's timestamp."""
+
+    def __init__(self, machine, schema):
+        self.m, self.schema, self.rows_, self.stamp = machine, schema, {}, {}
+
+    def rows(self, org, prefix=None):
+        return [(k, dict(v)) for k, v in sorted(self.rows_.items()) if prefix is None or k.startswith(prefix + ":")]
+
+    def all(self, org):
+        return dict(self.rows(org))
+
+    def get(self, org, key):
+        return dict(self.rows_[key]) if key in self.rows_ else None
+
+    def write(self, org, key, row):
+        from tools.dashboard.plugins.summary.entrypoints import schemas
+        runtime.validate_row(getattr(schemas, self.schema), row)
+        self.rows_[key], self.stamp[key] = dict(row), (self.m.now(), self.m.name)
+        self.m.writers.setdefault((self.schema, key), set()).add(self.m.name)
+
+
+class Machine:
+    def __init__(self, world, name, skew=0):
+        self.world, self.name, self.skew, self.writers, self.heard = world, name, skew, world.writers, []
+        self.asks, self.ops = Copy(self, "SessionAskV1"), Copy(self, "AskAnswerV1")
+        self.msgs, self.replies = Copy(self, "SessionMessageV1"), Copy(self, "SessionMessageReplyV1")
+        self.svc = asks.AskService(self.asks, notify=lambda *a: True, deliver=self.deliver, clock=lambda: self.now().timestamp(),
+                                   answers=self.ops, tag=lambda: name)
+        self.mail = messages.MessageService(self.msgs, self.replies, deliver=self.deliver, clock=lambda: self.now().timestamp(),
+                                            tag=lambda: name)
+
+    def now(self):
+        return self.world.t + timedelta(seconds=self.skew)
+
+    def deliver(self, ref, text, cid):
+        self.world.heard.append((ref, text))
+        return self.world.session_runs
+
+
+class World:
+    def __init__(self, monkeypatch, home_skew=0, sjc_skew=0):
+        self.t, self.writers, self.heard, self.session_runs = T0, {}, [], True
+        self.home, self.sjc = Machine(self, "home", home_skew), Machine(self, "sjc", sjc_skew)
+        self.on = self.sjc
+        monkeypatch.setattr(asks, "now_iso", lambda: self.on.now().strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.at(self.sjc).submit("autonomy", "s1", "s1@SJC", "B", GOOD, subject="s1@sjc")
+        self.at(self.sjc).tick("autonomy")
+        self.sync()
+
+    def at(self, machine):
+        """Do the next thing on *machine*, a second later."""
+        self.t += timedelta(seconds=1)
+        self.on = machine
+        return machine.svc
+
+    def sync(self):
+        for name in ("asks", "ops", "msgs", "replies"):
+            a, b = getattr(self.home, name), getattr(self.sjc, name)
+            for k in set(a.rows_) | set(b.rows_):
+                src, dst = (a, b) if a.stamp.get(k, (datetime.min.replace(tzinfo=timezone.utc), "")) >= \
+                    b.stamp.get(k, (datetime.min.replace(tzinfo=timezone.utc), "")) else (b, a)
+                dst.rows_[k], dst.stamp[k] = dict(src.rows_[k]), src.stamp[k]
+
+    def settle(self):
+        for _ in range(3):
+            self.sync()
+            self.t += timedelta(seconds=70)
+            self.at(self.sjc).tick("autonomy")
+            self.at(self.home).tick("autonomy")
+        self.sync()
+
+    def card(self, m):
+        return m.svc.card("autonomy", KEY)
+
+    def one_writer_each(self):
+        return {k: v for k, v in self.writers.items() if len(v) > 1} == {}
+
+
+SKEWS = [(0, 0), (-60, 0), (60, 0), (0, -60)]
+
+
+@pytest.mark.parametrize("home,sjc", SKEWS)
+@pytest.mark.parametrize("told", [True, False])
+def test_an_answer_survives_whatever_the_other_machine_writes_and_in_either_order(monkeypatch, home, sjc, told):
+    """Before: the session's machine wrote the card before the answer synced,
+    and the answer was gone."""
+    for order in itertools.permutations(["answer", "resend", "sync"]):
+        w = World(monkeypatch, home, sjc)
+        for what in order:
+            if what == "answer":
+                out = w.at(w.home).answer("autonomy", KEY, "coord", "", "op")
+                assert out["status"] == "answered" and w.card(w.home)["state"] == "answered"
+                if told:                                             # the other machine hears of it before the sync
+                    w.at(w.sjc).apply("autonomy", KEY, out["op"])
+            elif what == "resend":                                   # any write of the card by its own machine
+                w.at(w.sjc).submit("autonomy", "s1", "s1@SJC", "B", {**GOOD, "why": "Reworded."}, subject="s1@sjc")
+                w.at(w.sjc).tick("autonomy")
+            else:
+                w.sync()
+        w.settle()
+        for m in (w.home, w.sjc):
+            c = w.card(m)
+            assert (c["state"], c["answer"]["option"], c["answer"]["delivery"]) == ("answered", "coord", "delivered"), (order, m.name)
+        assert sum("Answer from the operator" in t for _r, t in w.heard) == 1, order
+        assert w.one_writer_each()
+
+
+@pytest.mark.parametrize("home,sjc", SKEWS)
+def test_reports_and_the_answer_meet(monkeypatch, home, sjc):
+    w = World(monkeypatch, home, sjc)
+    early = w.at(w.sjc).progress("autonomy", KEY, step=1, **WORDS)
+    assert early["status"] == "no answer yet" and "try again" in early["error"]
+    w.at(w.home).answer("autonomy", KEY, "coord", "", "op")
+    w.sync()
+    assert w.at(w.sjc).progress("autonomy", KEY, step=1, **WORDS)["status"] == "ok"    # before its loop came round
+    w.settle()
+    for m in (w.home, w.sjc):
+        a = w.card(m)["answer"]
+        assert a["work"]["state"] == "working" and a["work"]["update"]["headline"] == WORDS["headline"]
+        assert a["work"]["at"] > a["at"]                                              # so it shows as new, whatever the clock
+    assert w.at(w.home).progress("autonomy", KEY, step=2)["status"] == "elsewhere" and w.one_writer_each()
+
+
+def test_the_session_machine_is_away_when_they_answer(monkeypatch):
+    w = World(monkeypatch)
+    w.at(w.home).answer("autonomy", KEY, "own-words", "Block them, but not the drill.", "op")
+    page = asks.page_ask(w.card(w.home), KEY)
+    assert page["state"] == "sent" and page["answer"]["text"] == "Block them, but not the drill."
+    w.t += timedelta(minutes=30)                                                      # nothing syncs
+    page = asks.page_ask(w.card(w.home), KEY)
+    assert page["state"] == "undelivered" and "saved" in page["answer"]["work"]["note"] and w.heard == []
+    w.settle()                                                                        # it comes back
+    assert "Block them, but not the drill." in w.heard[0][1] and w.card(w.home)["answer"]["delivery"] == "delivered"
+    assert w.one_writer_each()
+
+
+@pytest.mark.parametrize("home,sjc", SKEWS)
+@pytest.mark.parametrize("told", [True, False])
+def test_taken_back_and_answered_again_is_never_the_older_answer(monkeypatch, home, sjc, told):
+    w = World(monkeypatch, home, sjc)
+
+    def tell(out):
+        if told and out.get("op"):
+            w.at(w.sjc).apply("autonomy", KEY, out["op"])
+        return out
+    first = tell(w.at(w.home).answer("autonomy", KEY, "coord", "", "op"))
+    if not told:
+        w.sync()
+        w.at(w.sjc).tick("autonomy")
+    tell(w.at(w.home).revert("autonomy", KEY))
+    assert w.card(w.home)["state"] == "shown"
+    second = tell(w.at(w.home).answer("autonomy", KEY, "own-words", "Only the drill.", "op"))
+    w.at(w.sjc).apply("autonomy", KEY, first["op"])                                   # the older word arrives late, again
+    w.settle()
+    for m in (w.home, w.sjc):
+        a = w.card(m)["answer"]
+        assert a["text"] == "Only the drill." and a["at"] == second["op"]["at"] > first["op"]["at"]
+    said = [t.split(":")[0][:38] for _r, t in w.heard]
+    assert said == ["Answer from the operator to your quest", "The operator took back their answer “B", "Answer from the operator to your quest"]
+    assert w.one_writer_each()
+
+
+def test_taken_back_before_the_session_ever_heard_says_nothing_to_it(monkeypatch):
+    w = World(monkeypatch)
+    w.at(w.home).answer("autonomy", KEY, "coord", "", "op")
+    w.at(w.home).revert("autonomy", KEY)
+    w.settle()
+    assert w.heard == [] and w.card(w.sjc)["state"] == w.card(w.home)["state"] == "shown"
+
+
+def test_put_away_is_the_operators_and_a_new_answer_brings_it_back(monkeypatch):
+    w = World(monkeypatch)
+    w.at(w.home).answer("autonomy", KEY, "coord", "", "op")
+    w.at(w.home).dismiss("autonomy", KEY)
+    w.settle()
+    assert w.card(w.sjc)["dismissed"] and w.card(w.home)["answer"]["delivery"] == "delivered"
+    w.at(w.home).revert("autonomy", KEY)
+    w.at(w.home).answer("autonomy", KEY, "author", "", "op")
+    w.settle()
+    assert not w.card(w.home)["dismissed"] and w.card(w.sjc)["answer"]["option"] == "author"
+
+
+def test_a_card_answered_before_this_keeps_working(monkeypatch):
+    w = World(monkeypatch)
+    row = w.sjc.asks.get("autonomy", KEY)
+    old = {**answers.first_answer(row, {"option": "coord", "label": "Block them", "text": "Block them", "at": "2026-12-22T20:00:30Z",
+                                        "by": "op"}), "delivery": "delivered", "delivered_at": "2026-12-22T20:00:31Z"}
+    w.at(w.sjc)
+    w.sjc.asks.write("autonomy", KEY, {**row, "state": "answered", "answer": old})
+    w.sync()
+    assert w.card(w.home)["answer"]["option"] == "coord"
+    assert w.at(w.home).answer("autonomy", KEY, "author", "", "op")["status"] == "answered"      # already answered
+    assert w.at(w.sjc).progress("autonomy", KEY, step=1, **WORDS)["status"] == "ok"
+    w.at(w.home).dismiss("autonomy", KEY)
+    w.settle()
+    assert w.card(w.sjc)["dismissed"] and w.card(w.sjc)["state"] == "answered"
+    w.at(w.home).revert("autonomy", KEY)
+    w.settle()
+    assert w.card(w.sjc)["state"] == "shown" and "took back" in w.heard[-1][1]
+
+
+def test_a_successor_on_the_other_machine_becomes_the_cards_writer(monkeypatch):
+    w = World(monkeypatch)
+    w.session_runs = False
+    w.at(w.home).answer("autonomy", KEY, "coord", "", "op")
+    w.settle()
+    assert w.card(w.home)["answer"]["delivery"] == "waiting"
+    w.session_runs = True
+    assert w.at(w.home).adopt("autonomy", "s1@sjc", "s2@Home", "s2", allowed=lambda: True)["delivered"] == 1
+    w.sync()
+    before = w.sjc.asks.stamp[KEY]
+    w.settle()
+    assert w.heard[-1][0] == "s2@Home" and w.at(w.home).progress("autonomy", KEY, step=1, **WORDS)["status"] == "ok"
+    assert w.at(w.sjc).progress("autonomy", KEY, step=1)["status"] == "elsewhere" and before[1] == "home"
+
+
+@pytest.mark.parametrize("home,sjc", SKEWS)
+def test_a_message_and_its_reply_never_overwrite_each_other(monkeypatch, home, sjc):
+    w = World(monkeypatch, home, sjc)
+    w.at(w.home)
+    r = w.home.mail.send("autonomy", to="s1@SJC", text="When?", place={"kind": "section", "ref": "a", "about": ""}, by="op",
+                         machine_tag="home")
+    w.at(w.sjc)
+    early = w.sjc.mail.reply("autonomy", r["id"], "s1@SJC", "On Saturday.")
+    assert early["status"] == "missing" and "try again in a minute" in early["error"]
+    w.sync()
+    assert w.sjc.mail.reply("autonomy", r["id"], "s1@SJC", "On Saturday.")["status"] == "ok"
+    w.at(w.home)
+    w.home.mail._try("autonomy", r["key"], w.home.msgs.get("autonomy", r["key"]))        # a write on the other side meanwhile
+    w.settle()
+    for m in (w.home, w.sjc):
+        assert m.mail.for_page("autonomy", {}, lambda ref: "x")[0]["reply"]["text"] == "On Saturday."
+    assert w.one_writer_each()
+
+
+def test_twenty_thousand_random_orders(monkeypatch):
+    """Anything either side can do, in any order, syncing whenever: what the
+    operator last did is what both machines end with."""
+    rnd = random.Random(20261222)
+    for _round in range(200):
+        w = World(monkeypatch, rnd.choice([-60, 0, 60]), rnd.choice([-60, 0, 60]))
+        want = None
+        for _ in range(100):
+            what = rnd.choice(["answer", "back", "resend", "report", "tick", "sync", "sync", "away", "late"])
+            if what == "answer":
+                opt, text = rnd.choice([("coord", ""), ("author", ""), ("own-words", f"Say {rnd.random()}")])
+                if w.card(w.home)["state"] == "shown":
+                    out = w.at(w.home).answer("autonomy", KEY, opt, text, "op")
+                    want = out["op"]
+                    if rnd.random() < .5:
+                        w.at(w.sjc).apply("autonomy", KEY, out["op"])
+            elif what == "back" and w.card(w.home)["state"] == "answered":
+                want = w.at(w.home).revert("autonomy", KEY)["op"]
+            elif what == "resend":
+                w.at(w.sjc).submit("autonomy", "s1", "s1@SJC", "B", {**GOOD, "why": f"Reworded {rnd.randrange(999)} times."}, subject="s1@sjc")
+            elif what == "report":
+                w.at(w.sjc).progress("autonomy", KEY, step=1)
+            elif what == "tick":
+                w.at(w.sjc).tick("autonomy")
+            elif what == "sync":
+                w.sync()
+            elif what == "away":
+                w.at(w.home).dismiss("autonomy", KEY)
+            elif what == "late" and want:
+                w.at(w.sjc).apply("autonomy", KEY, want)
+        w.settle()
+        for m in (w.home, w.sjc):
+            c = w.card(m)
+            if want is None or not answers.stands(want):
+                assert c["state"] == "shown", (_round, m.name)
+            else:
+                assert (c["state"], c["answer"]["at"], c["answer"]["text"], c["answer"]["delivery"]) == (
+                    "answered", want["at"], want["text"], "delivered"), (_round, m.name)
+        assert w.one_writer_each()
+
+
+def test_an_open_question_too(monkeypatch):
+    w = World(monkeypatch)
+    w.at(w.sjc).submit("autonomy", "s1", "s1@SJC", "B", OPEN, subject="s1@sjc")
+    w.at(w.sjc).tick("autonomy")
+    w.sync()
+    w.at(w.home).answer("autonomy", "s1@sjc:feel", "own-words", "Too many taps.", "op")
+    w.settle()
+    assert "Too many taps." in w.heard[-1][1] and "your question \u201cHow does the new checkout" in w.heard[-1][1]

@@ -23,7 +23,7 @@ def m(monkeypatch):
         if e.live:
             e.out.append((ref, text))
         return e.live
-    e.svc = messages.MessageService(runtime.MemoryMessageStore(), deliver=deliver, clock=lambda: e.t)
+    e.svc = messages.MessageService(runtime.MemorySetStore("SessionMessageV1"), runtime.MemorySetStore("SessionMessageReplyV1"), deliver=deliver, clock=lambda: e.t)
     monkeypatch.setattr(runtime, "_MESSAGES", e.svc)
     e.send = lambda text="When does it start?", to="s1@alpha", **place: e.svc.send(
         "autonomy", to=to, text=text, place=messages.place_of(place), by="op", machine_tag="tag")
@@ -97,7 +97,10 @@ def test_it_is_kept_where_it_was_written_whole_and_not_for_ever(m):
     for i in range(5):
         m.send(f"n{i}", topic="p-lending")
     assert sorted(x["place"]["kind"] for x in m.page()) == ["line", "section", "section", "section"]
-    assert m.svc.dismiss("autonomy", m.page()[0]["id"][4:]) and len(m.page()) == 4   # an older one takes its place
+    first = m.page()[0]
+    away = {"away:" + first["id"]: "2099-01-01T00:00:00Z"}
+    left = m.svc.for_page("autonomy", {}, lambda ref: "x", away=away)
+    assert len(left) == 4 and first["id"] not in [x["id"] for x in left]             # an older one takes its place
     m.t += messages.KEEP_S + 60
     assert m.page() == []
 
@@ -149,7 +152,7 @@ def test_messages_live_signed_in_the_organizations_settings(org, monkeypatch):  
     from tools.dashboard.plugins.summary.entrypoints.schemas import MESSAGE_SET_ID
     from tools.graph.schemas.registry import declared_home, declared_writer
     assert declared_home(MESSAGE_SET_ID) == "organization" and declared_writer(MESSAGE_SET_ID) == "dashboard"
-    svc = messages.MessageService(runtime._MessageStore(), deliver=lambda *a: True)
+    svc = messages.MessageService(runtime._SetStore("session.message"), runtime._SetStore("session.message.reply"), deliver=lambda *a: True)
     r = svc.send(ORG, to="s1@alpha", text="When?", place={"kind": "section", "ref": "a", "about": ""}, by="op", machine_tag="tag")
     assert svc.reply(ORG, r["id"], "s1@alpha", "On Saturday.")["status"] == "ok"
     assert len(runtime.own_rows(ORG, MESSAGE_SET_ID)) == 1

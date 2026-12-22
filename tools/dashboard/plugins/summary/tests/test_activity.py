@@ -127,7 +127,7 @@ def test_reviews_today_counts_only_model_reviews_of_the_org(tmp_path, monkeypatc
                            limited=True)
     runs = activity._today_runs()
     assert sum(1 for r in runs if r.get("outcome") == "stopped" and r["org"] == "autonomy") == 1   # once a day
-    r = next(r for r in runs if r.get("calls"))
+    r = next(r for r in runs if r.get("calls") and r["org"] == "autonomy")
     assert r["use"] == "summary.question-review" and r["trigger"] == {"kind": "ask", "ref": "s1@tag:q"}
     assert r["calls"][0]["call_id"] == "gen-1" and r["for_session"] == "s1@alpha"
     monkeypatch.setattr(dispatch_db, "DB_PATH", tmp_path / "nope" / "x" / "dispatch.db")

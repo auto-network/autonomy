@@ -164,7 +164,8 @@ def test_the_whole_life_of_questions_through_the_routes_and_signed_settings(org,
     assert call(api.post_progress, {"done": True}, ask_id="q1")[0] == 200
     assert row("q1")["answer"]["work"]["state"] == "done"
     assert call(api.post_dismiss, {"ask": "s1@tag:q1"})[1]["status"] == "dismissed"
-    assert row("q1")["dismissed"] is True and row("q1")["dismissed_at"]
+    assert svc.card(ORG, "s1@tag:q1")["dismissed"] is True and "q1" not in [
+        a["id"].split(":")[1] for t in call(api.get_state)[1]["orgs"][0]["topics"] for a in t["asks"]]
 
     # revert (a second question)
     call(api.post_ask, {**good, "id": "q3"})

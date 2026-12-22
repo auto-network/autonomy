@@ -27,6 +27,7 @@ from typing import Any, Callable
 
 from tools.dashboard.plugins.summary.entrypoints.schemas import ASK_SET_ID, SCHEMA_REVISION
 from tools.summaryview.redact import redact
+from tools.dashboard.plugins.summary import answers as answers_mod
 
 logger = logging.getLogger(__name__)
 
@@ -365,8 +366,11 @@ def shown_work(row: dict, now: float | None = None) -> dict:
     if ans.get("delivery") == "waiting" and is_dashboards(row):
         extra = "This has not taken effect yet. It is tried again every minute."
     elif ans.get("delivery") == "waiting":
-        extra = ("Not delivered yet: this session isn't running. Your answer is saved and goes through "
+        extra = "Your answer is saved. The session's machine hasn't picked it up yet." if ans.get("away") else (
+                 "Not delivered yet: this session isn't running. Your answer is saved and goes through "
                  "when the session resumes or a successor takes it over.")
+    elif ans.get("delivery") == "pending":
+        extra = ""                              # on its way, for less than two minutes
     elif w.get("state") == "queued" and not w.get("quiet"):
         since = now - _ts(ans.get("delivered_at") or ans.get("at") or "")
         if since >= STALL_QUEUED_S:
@@ -381,7 +385,7 @@ def shown_work(row: dict, now: float | None = None) -> dict:
     if extra and w.get("state") != "done":
         # The card's face shows only "who is working"; when nobody is, it says so.
         w["by"] = ("Not in effect yet" if is_dashboards(row) else
-                   "Not delivered: the session isn't running" if ans.get("delivery") == "waiting"
+                   "On its way to the session" if ans.get("away") else "Not delivered: the session isn't running" if ans.get("delivery") == "waiting"
                    else "No word from the session yet" if w.get("state") == "queued"
                    else "The session has gone quiet")
     return w
@@ -507,12 +511,17 @@ class AskService:
                  reserve: Callable[..., tuple[bool, str]] | None = None,
                  act: Callable[[dict, str | None], None] | None = None,
                  designs: Callable[[str, dict], dict | None] | None = None, here: Callable[[], str] = lambda: "",
+                 answers=None, tag: Callable[[], str] | None = None,
                  ) -> None:
         self.store, self.notify, self.deliver, self.reviewer, self.clock = store, notify, deliver, reviewer, clock
         self.on_review = on_review or (lambda **kw: None)
         #: Carries out the answer to a card the dashboard filed: (action,
         #: option), or (action, None) when the operator takes it back.
         self.act = act or (lambda action, option: None)
+        #: The operator's own rows (answers.py), and this machine's tag. A card is
+        #: written only by the machine that owns it; without a tag, by this one.
+        self.answers = answers if answers is not None else answers_mod.MemoryAnswers()
+        self.tag = tag
         #: Finds a linked design on the operator's machines (previews.Finder.find).
         self.designs, self.here = designs, here
         self._looked: dict[str, float] = {}
@@ -527,6 +536,66 @@ class AskService:
         #: Takes one model review from the organization's daily budget BEFORE
         #: the call, or says why not (activity.ReviewBudget, fails closed).
         self.reserve = reserve or (lambda org, keep=0: (True, ""))
+
+    # ---- one writer per row ----------------------------------------------
+    def owns(self, key: str, row: dict) -> bool:
+        """Whether this machine writes this card's row."""
+        return self.tag is None or (row.get("owner") or key.partition(":")[0].rpartition("@")[2]) == self.tag()
+
+    def view(self, org: str, prefix: str | None = None) -> list[tuple[str, dict]]:
+        """Every card as it is: the ask's row joined with the operator's."""
+        ops, now = self.answers.all(org), self.clock()
+        return [(k, answers_mod.join(r, ops.get(k), now)) for k, r in self.store.rows(org, prefix)]
+
+    def card(self, org: str, key: str) -> dict | None:
+        row = self.store.get(org, key)
+        return answers_mod.join(row, self.answers.get(org, key), self.clock()) if row else None
+
+    def apply(self, org: str, key: str, op: dict | None = None) -> bool | None:
+        """The owner carries out what the operator did: takes up a new answer
+        and delivers it, or undoes one that was taken back. *op* is their row
+        as another machine handed it over, before it has synced. Doing it twice
+        does nothing. Returns whether an answer was delivered; None = nothing
+        to do."""
+        undone, todo = None, False
+        with self._rows:
+            row = self.store.get(org, key)
+            if not row or not self.owns(key, row):
+                return None
+            stored = self.answers.get(org, key)
+            op = max((o for o in (op, stored) if o), key=lambda o: max(o.get("at") or "", o.get("taken_back_at") or ""), default=None)
+            if not op or not op.get("at"):
+                return None
+            held = row.get("answer") or {} if row["state"] == "answered" else {}
+            if held.get("at", "") > max(op["at"], op.get("taken_back_at") or ""):
+                return None                     # an older word than what was carried out
+            stands = answers_mod.stands(op)
+            if held and (not stands or held.get("at") != op["at"]):
+                undone = held
+                row.setdefault("reverted", []).append({**{k: held.get(k) for k in ("option", "label", "at")}, "reverted_at": now_iso()})
+                row["answer"] = {}
+                self._set(row, "shown", f"answer {held.get('option')} taken back by the operator")
+            if stands and held.get("at") != op["at"] and row["state"] == "shown":
+                row["answer"], todo = answers_mod.first_answer(row, op), True
+                self._set(row, "answered", f"answered: {op.get('option')}")
+            if undone or todo:
+                self.store.write(org, key, row)
+        if undone:
+            self._tell_undone(row, undone)
+        return self._try_deliver(org, key, row) if todo else None
+
+    def _tell_undone(self, row: dict, was: dict) -> None:
+        if is_dashboards(row):
+            self._act(row, None)
+        elif was.get("delivery") == "delivered":
+            try:
+                self.deliver(row["session_ref"],
+                             f"The operator took back their answer \u201c{was.get('label')}\u201d to your question "
+                             f"\u201c{row['ask']}\u201d. Stop, and undo what you started for it if you can; "
+                             f"the question is open again on their page. (ask {row['ask_id']})",
+                             f"revert-{row['ask_id']}-{was.get('at')}")
+            except Exception:  # noqa: BLE001
+                pass
 
     def _reviewer_within_budget(self, org: str, **keep):
         renderer = self.reviewer() if self.reviewer else None
@@ -543,7 +612,7 @@ class AskService:
             a["ask_id"] = slug(a["ask"])
         key = f"{subject}:{a['ask_id']}"
         prev = self.store.get(org, key)
-        if prev and prev["state"] == "answered":
+        if prev and self.card(org, key)["state"] == "answered":
             return {"status": "rejected", "error": f"ask {a['ask_id']!r} was already answered; use a new id"}
         t = now_iso()
         row = dict(prev or {"session": session, "session_ref": session_ref, "ask_id": a["ask_id"],
@@ -669,7 +738,7 @@ class AskService:
         row = self.store.get(org, key)
         if not row:
             return {"status": "missing"}
-        if row["state"] == "answered":
+        if self.card(org, key)["state"] == "answered":
             return {"status": "answered"}
         self._set(row, "withdrawn", "withdrawn by the session")
         self.store.write(org, key, row)
@@ -701,21 +770,27 @@ class AskService:
                 row["history"].append({"at": now_iso(), "state": row["state"],
                                        "note": f"adopted by {new_session}"})
                 row["session_ref"], row["adopted_by"] = new_ref, new_session
+                if self.tag is not None:
+                    row["owner"] = self.tag()               # its reports are written here from now on
                 self.store.write(org, key, row)
                 moved += 1
-                if row["state"] == "answered" and self._try_deliver(org, key, row):
+                if self._try_deliver(org, key, row) if row["state"] == "answered" else self.apply(org, key):
                     delivered += 1
         return {"status": "ok", "moved": moved, "delivered": delivered}
 
     # ---- the librarian -------------------------------------------------
     def tick(self, org: str, owner: str | None = None) -> None:
         """Advance every ask that is waiting on time or on the librarian.
-        ``owner`` ("@<machine tag>:") limits it to asks this machine owns, so
-        two machines that both hold the replicated rows never act twice."""
-        now = self.clock()
+        Only for asks this machine owns (``owner``: "@<machine tag>:"), so two
+        machines that both hold the replicated rows never act twice. It also
+        carries out what the operator did on another machine, once it is here."""
+        now, ops = self.clock(), self.answers.all(org)
         for key, row in self.store.rows(org):
-            if owner and owner not in key:
+            if not self.owns(key, row) or owner and owner.strip("@:") != (row.get("owner") or key.partition(":")[0].rpartition("@")[2]):
                 continue
+            if key in ops and self.apply(org, key) is not None:
+                continue                                    # just delivered, or held; next pass sees to the rest
+            row = self.store.get(org, key) or row
             st = row["state"]
             age = now - _ts(row["updated_at"])
             if st == "review":
@@ -822,7 +897,10 @@ class AskService:
 
     # ---- operator side -------------------------------------------------
     def answer(self, org: str, key: str, option: str, text: str, by: str) -> dict:
-        row = self.store.get(org, key)
+        """The operator's answer, in their own row. On the machine that owns
+        the card it is carried out at once; elsewhere ``op`` is handed back, to
+        tell that machine now instead of when it syncs."""
+        row = self.card(org, key)
         if not row:
             return {"status": "missing"}
         if row["state"] == "answered":
@@ -834,24 +912,22 @@ class AskService:
             return {"status": "rejected", "error": "empty answer"}
         if len(text) > ANSWER_MAX:
             return {"status": "rejected", "error": f"that answer is over {ANSWER_MAX} characters; nothing was sent"}
+        was = self.answers.get(org, key) or {}
         # The card's face quotes the label; an answer in the operator's own
         # words is kept whole in "text".
-        label = opt["label"] if opt else updates.clip(" ".join(text.split()), 300)
-        th = (opt or {}).get("then") or {"title": updates.WAITING_TITLE}
-        work = {"state": "done" if th.get("quiet") else "queued", "quiet": bool(th.get("quiet")),
-                "final": bool(th.get("final")),
-                "title": th.get("title", ""), "done_title": th.get("done") or ("" if not opt else th.get("title", "")),
-                "note": th.get("note", ""), "by": "",
-                "steps": [{"text": x, "state": "next"} for x in th.get("steps") or []]}
-        if not opt:
-            work["plan_needed"] = True          # the session's first report names the work and its steps
-        row["answer"] = {"option": option, "label": label, "text": text, "at": now_iso(), "by": by,
-                         "delivery": "pending", "attempts": 0, "to": row["session_ref"], "work": work}
-        row["dismissed"] = False
-        self._set(row, "answered", f"answered: {option}")
-        self.store.write(org, key, row)
-        ok = self._try_deliver(org, key, row)
-        return {"status": "answered", "delivery": "delivered" if ok else "waiting"}
+        op = {"option": option, "label": opt["label"] if opt else updates.clip(" ".join(text.split()), 300), "text": text,
+              "asked": row["ask"], "by": by,
+              "at": answers_mod.after(now_iso(), was.get("at"), was.get("taken_back_at"),
+                                      *(x.get("at") for x in row.get("reverted") or []))}
+        self.answers.write(org, key, op)
+        return self._done_here(org, key, {"status": "answered"}, op)
+
+    def _done_here(self, org: str, key: str, out: dict, op: dict) -> dict:
+        row = self.store.get(org, key)
+        if self.owns(key, row):
+            ok = self.apply(org, key)
+            return {**out, "delivery": "delivered" if ok else "waiting"} if answers_mod.stands(op) else out
+        return {**out, **({"delivery": "pending"} if answers_mod.stands(op) else {}), "op": op}
 
     def _carry_out(self, org, key, row) -> bool:
         """Run a dashboard card's answer. A failure is held and tried again,
@@ -901,10 +977,10 @@ class AskService:
             follow += (f" Finish with `{pid} --done --result \"what they got\" --headline ... --detail ...` (or "
                        "`--failed \"why\"`). Each report says what you found or did, what it means for them, and "
                        "what's next. The card only moves when you report.")
-        msg = (f"Answer from the operator to your question \u201c{row['ask']}\u201d: {ans['text']}\n"
+        msg = (f"Answer from the operator to your question \u201c{ans.get('asked') or row['ask']}\u201d: {ans['text']}\n"
                f"(ask {row['ask_id']}; option {ans['option']})" + follow)
         try:
-            ok = bool(self.deliver(row["session_ref"], msg, f"ask-{key}"))
+            ok = bool(self.deliver(row["session_ref"], msg, f"ask-{key}-{ans.get('at')}"))
         except Exception:  # noqa: BLE001
             ok = False
         with self._rows:
@@ -929,41 +1005,39 @@ class AskService:
         return ok
 
     def revert(self, org: str, key: str) -> dict:
-        """The operator took the answer back: the ask is open again, and the
+        """The operator takes the answer back: the ask is open again, and the
         session is told to stop or undo."""
-        with self._rows:
-            row = self.store.get(org, key)
-            if not row or row["state"] != "answered":
-                return {"status": "missing" if not row else row["state"]}
-            was = row["answer"]
-            row.setdefault("reverted", []).append({**{k: was.get(k) for k in ("option", "label", "at")},
-                                                   "reverted_at": now_iso()})
-            row["answer"] = {}
-            self._set(row, "shown", f"answer {was.get('option')} taken back by the operator")
-            self.store.write(org, key, row)
-        delivered = was.get("delivery") == "delivered"
-        if is_dashboards(row):
-            self.act((row.get("submitted") or {}).get("action") or {}, None)
-            return {"status": "reverted", "told_session": False}
-        if delivered:
-            try:
-                self.deliver(row["session_ref"],
-                             f"The operator took back their answer \u201c{was.get('label')}\u201d to your question "
-                             f"\u201c{row['ask']}\u201d. Stop, and undo what you started for it if you can; "
-                             f"the question is open again on their page. (ask {row['ask_id']})", f"revert-{key}")
-            except Exception:  # noqa: BLE001
-                pass
-        return {"status": "reverted", "told_session": delivered}
+        row = self.card(org, key)
+        if not row or row["state"] != "answered":
+            return {"status": "missing" if not row else row["state"]}
+        was = row["answer"]
+        op = self.answers.get(org, key) or {}
+        if op.get("at") != was["at"]:
+            op = {**answers_mod.of_legacy(was), "asked": row["ask"]}
+        op["taken_back_at"] = answers_mod.after(now_iso(), op["at"], op.get("taken_back_at"))
+        op["dismissed_at"] = ""
+        self.answers.write(org, key, op)
+        mine = self.owns(key, row)
+        return self._done_here(org, key, {"status": "reverted", "told_session": mine and was.get("delivery") == "delivered"
+                                          and not is_dashboards(row)}, op)
 
     def dismiss(self, org: str, key: str) -> dict:
-        with self._rows:
-            row = self.store.get(org, key)
-            if not row:
-                return {"status": "missing"}
-            row["dismissed"], row["dismissed_at"] = True, now_iso()
-            row["history"].append({"at": now_iso(), "state": row["state"], "note": "dismissed by the operator"})
-            self.store.write(org, key, row)
+        """The operator puts the card away; nobody has to be told."""
+        row = self.card(org, key)
+        if not row:
+            return {"status": "missing"}
+        op = self.answers.get(org, key) or {}
+        if not op.get("at") and row["state"] == "answered":
+            op = {**answers_mod.of_legacy(row["answer"]), "asked": row["ask"]}
+        op["dismissed_at"] = answers_mod.after(now_iso(), op.get("at"), op.get("taken_back_at"))
+        self.answers.write(org, key, op)
         return {"status": "dismissed"}
+
+    def _act(self, row: dict, option: str | None) -> None:
+        try:
+            self.act((row.get("submitted") or {}).get("action") or {}, option)
+        except Exception:  # noqa: BLE001
+            logger.exception("summary: %s could not be undone", row.get("ask_id"))
 
     def progress(self, org: str, key: str, *, step: int | None = None, done: bool = False,
                  failed: str = "", by: str | None = None, steps: list[str] | None = None,
@@ -989,12 +1063,18 @@ class AskService:
             except live_sources.BadRef as exc:
                 live_problem = str(exc)
         plan = [redact(" ".join(str(x).split())) for x in steps or [] if str(x).strip()][:8]
+        self.apply(org, key)                                # an answer that is here but not yet taken up
         with self._rows:
             row = self.store.get(org, key)
+            if row and not self.owns(key, row):
+                return {"status": "elsewhere", "error": "this card is written by another machine; report from the session it "
+                                                        "belongs to"}
             if not row or row["state"] != "answered":
-                return {"status": "missing" if not row else "not answered"}
+                return {"status": "missing"} if not row else {
+                    "status": "no answer yet", "error": "The operator's answer to this hasn't arrived on this machine. If you "
+                                                        "were just told it, it is still on its way: try again in a minute."}
             w = row["answer"].setdefault("work", {"state": "queued", "steps": []})
-            t = now_iso()
+            t = answers_mod.after(now_iso(), row["answer"].get("at"), w.get("at"))     # forward, whatever this clock says
             if live_from:
                 w["live_from"] = live_from
             moves = bool(done or failed or yours or plan or step is not None)
@@ -1096,7 +1176,8 @@ class AskService:
     def _publish(row: dict, words: dict) -> None:
         """Put the words on the card, and keep the last few as its trail."""
         from tools.dashboard.plugins.summary import updates
-        w, t = row["answer"]["work"], now_iso()
+        w = row["answer"]["work"]
+        t = answers_mod.after(now_iso(), row["answer"].get("at"), w.get("at"))
         w.pop("pending", None)
         if words.get("result") and w.get("state") == "done":
             w["done_title"], w["result_given"] = updates.clip(words["result"], updates.RESULT_MAX), True

@@ -3,6 +3,8 @@ sessions, the librarian reviewer, and the page state (summary-view/4)."""
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import logging
 import os
 import re
@@ -11,7 +13,7 @@ from typing import Any
 
 from tools.dashboard.plugins.summary import asks, librarian
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ASK_SET_ID, GENERATION_SET_ID, MESSAGE_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION,
+    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION,
 )
 
 logger = logging.getLogger(__name__)
@@ -22,6 +24,24 @@ DELIVER_TIMEOUT_S = 20
 
 # --------------------------------------------------------------------------
 # Store
+
+#: What one page load has read so far, or None outside one. Every read checks
+#: every row's signature, and one load used to read the questions 13 times.
+_LOAD: contextvars.ContextVar[dict | None] = contextvars.ContextVar("summary_page_load", default=None)
+
+
+def one_load(fn):
+    """Each set is read once for the whole call, so the page is also built from
+    one moment. For building the page only: a caller that writes must read anew."""
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        token = _LOAD.set({})
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _LOAD.reset(token)
+    return wrapped
+
 
 #: Fields that repeat the last part of the row's key. The key wins on every
 #: read, so the two can never disagree about which question or revision it is.
@@ -56,6 +76,10 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
     Fails closed: no ledger, no persona, or a bad signature reads as absent.
     With ``strict`` an unreadable store raises instead: a caller that counts
     rows against a limit must not take "unreadable" for "none"."""
+    load = _LOAD.get()
+    memo = (org, set_id, key_prefix, key)
+    if load is not None and memo in load:
+        return [(k, dict(p)) for k, p in load[memo]]
     from tools.dashboard import jobs
     clause, params = "supersedes IS NULL AND excludes IS NULL", ()
     if key is not None:
@@ -77,7 +101,11 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
     for row, persona, _by_persona in rows:
         if operator is not None and persona == operator:
             latest[row["key"]] = key_wins(set_id, row["key"], jobs._payload(row))        # oldest first: the last one wins
-    return sorted(latest.items())
+    out = sorted(latest.items())
+    if load is not None:
+        load[memo] = out
+        return [(k, dict(p)) for k, p in out]
+    return out
 
 
 class SettingsAskStore:
@@ -91,6 +119,21 @@ class SettingsAskStore:
     def write(self, org: str, key: str, row: dict) -> None:
         from tools.graph import settings_ops
         settings_ops.write_by_key(ASK_SET_ID, SCHEMA_REVISION, key, row, org=org)
+
+
+class SettingsAnswers:
+    """The operator's side of each card (answers.py)."""
+
+    def all(self, org: str) -> dict[str, dict]:
+        return dict(own_rows(org, ANSWER_SET_ID))
+
+    def get(self, org: str, key: str) -> dict | None:
+        found = own_rows(org, ANSWER_SET_ID, key=key)
+        return dict(found[0][1]) if found else None
+
+    def write(self, org: str, key: str, row: dict) -> None:
+        from tools.graph import settings_ops
+        settings_ops.write_by_key(ANSWER_SET_ID, SCHEMA_REVISION, key, row, org=org)
 
 
 def validate_row(schema: type, row: dict) -> None:
@@ -276,6 +319,32 @@ def refresh_previews(org: str) -> None:
     ask_service().refresh_previews(org, wanted=lambda r: on_page(r, now))
 
 
+def owner_target(key: str, row: dict) -> tuple[str, str] | None:
+    """The other machine that writes this card, as a remote API target."""
+    from tools.dashboard import remote_api, session_presence
+    tag = row.get("owner") or key.partition(":")[0].rpartition("@")[2]
+    pub = next((p for p, mid in (session_presence._active_roster() or {}).items() if tag and mid.startswith(tag)), None)
+    return (remote_api.FLEET, pub) if pub else None
+
+
+async def tell_owner(org: str, key: str, op: dict) -> bool:
+    """Hand what the operator just did to the machine that owns the card, so it
+    acts now instead of when the row syncs. Best effort: the row is saved, and
+    that machine carries it out when it arrives either way."""
+    from tools.dashboard import remote_api
+    try:
+        row = await asyncio.to_thread(ask_service().store.get, org, key)
+        target = await asyncio.to_thread(owner_target, key, row or {})
+        if target is None:
+            return False
+        status, _data, _record = await remote_api.call_json(
+            target, "POST", "/api/summary/answer/arrived", {"org": org, "ask": key, "op": op}, timeout=DELIVER_TIMEOUT_S)
+        return status == 200
+    except Exception:  # noqa: BLE001
+        logger.info("summary: %s not told now; it syncs", key, exc_info=True)
+        return False
+
+
 def ask_service() -> asks.AskService:
     global _ASKS
     if _ASKS is None:
@@ -285,7 +354,9 @@ def ask_service() -> asks.AskService:
                                 on_review=(lambda **kw: None) if MOCK else activity.record_review,
                                 reserve=_reserve_review(activity.ReviewBudget(asks.REVIEWS_PER_DAY)),
                                 act=_act_on_answer,
-                                designs=None if MOCK else _finder().find, here=machine_label)
+                                designs=None if MOCK else _finder().find, here=machine_label,
+                                answers=None if MOCK else SettingsAnswers(),
+                                tag=None if MOCK else lambda: librarian.machine_tag())
     return _ASKS
 
 
@@ -314,7 +385,7 @@ def mark_seen(key: str, at: str) -> bool:
     import time as _time
     if key.startswith("msg:"):
         for org in PAGE_ORGS:
-            row = message_service().store.get(org, key[4:])
+            row = message_service().message(org, key[4:])
             if row and row.get("replies"):
                 if asks._ts(at):
                     seen_book().mark(key, min(at, row["replies"][-1]["at"]))
@@ -329,7 +400,7 @@ def mark_seen(key: str, at: str) -> bool:
                 return True
         return False
     for org in PAGE_ORGS:
-        row = ask_service().store.get(org, key)
+        row = ask_service().card(org, key)
         if row and on_page(row, _time.time()):
             newest = asks.updated_at(row)
             if asks._ts(at):
@@ -363,7 +434,7 @@ def live_cards(now: float | None = None) -> list[dict]:
     out: list[dict] = []
     latest: dict[str, tuple[str, str, dict]] = {}
     for org in PAGE_ORGS:
-        for key, row in ask_service().store.rows(org):
+        for key, row in ask_service().view(org):
             if not row.get("session_ref") or not on_page(row, now) or asks.card_state(row) != "working":
                 continue
             card = {"key": key, "org": org, "session_ref": row["session_ref"],
@@ -487,7 +558,7 @@ def _member_org(org: str, member: str) -> str | None:
     if (name, machine_id) in _present_sessions(org):
         return org
     prefix = f"{name}@{machine_id[:12]}:"                 # librarian.subject of that machine
-    return org if any(k.startswith(prefix) for k, _r in ask_service().store.rows(org)) else None
+    return org if any(k.startswith(prefix) for k, _r in ask_service().view(org)) else None
 
 
 def _status_inputs(org: str, key: str, rec: dict) -> tuple[dict, str]:
@@ -498,7 +569,7 @@ def _status_inputs(org: str, key: str, rec: dict) -> tuple[dict, str]:
         if o.get("session") in names and int(o.get("rev") or 0) > int(overviews.get(o["session"], {}).get("rev") or 0):
             overviews[o["session"]] = o
     seen = seen_book().all() or {}
-    return projects.material(org, key, rec, rows=ask_service().store.rows(org),
+    return projects.material(org, key, rec, rows=ask_service().view(org),
                              commits=projects.landed_commits(names), overviews=overviews,
                              seen_at=seen.get(STATUS_SEEN + key))
 
@@ -574,24 +645,31 @@ def status_service():
 # ---- messages to a session (messages.py)
 
 _MESSAGES = None
+AWAY = "away:msg:"
 
 
-class _MessageStore:
+class _SetStore:
+    """rows / get / write of one organization set, read only as signed."""
+
+    def __init__(self, set_id: str) -> None:
+        self.set_id = set_id
+
     def rows(self, org: str) -> list[tuple[str, dict]]:
-        return own_rows(org, MESSAGE_SET_ID)
+        return own_rows(org, self.set_id)
 
     def get(self, org: str, key: str) -> dict | None:
-        found = own_rows(org, MESSAGE_SET_ID, key=key)
+        found = own_rows(org, self.set_id, key=key)
         return dict(found[0][1]) if found else None
 
     def write(self, org: str, key: str, row: dict) -> None:
         from tools.graph import settings_ops
-        settings_ops.write_by_key(MESSAGE_SET_ID, SCHEMA_REVISION, key, row, org=org)
+        settings_ops.write_by_key(self.set_id, SCHEMA_REVISION, key, row, org=org)
 
 
-class MemoryMessageStore:
-    def __init__(self) -> None:
+class MemorySetStore:
+    def __init__(self, schema: str) -> None:
         self._rows: dict[tuple[str, str], dict] = {}
+        self._schema = schema
 
     def rows(self, org):
         return [(k, dict(v)) for (o, k), v in sorted(self._rows.items()) if o == org]
@@ -601,8 +679,8 @@ class MemoryMessageStore:
         return dict(v) if v else None
 
     def write(self, org, key, row):
-        from tools.dashboard.plugins.summary.entrypoints.schemas import SessionMessageV1
-        validate_row(SessionMessageV1, row)
+        from tools.dashboard.plugins.summary.entrypoints import schemas
+        validate_row(getattr(schemas, self._schema), row)
         self._rows[(org, key)] = dict(row)
 
 
@@ -610,7 +688,10 @@ def message_service():
     global _MESSAGES
     if _MESSAGES is None:
         from tools.dashboard.plugins.summary import messages
-        _MESSAGES = messages.MessageService(MemoryMessageStore() if MOCK else _MessageStore(), deliver=deliver)
+        _MESSAGES = messages.MessageService(
+            MemorySetStore("SessionMessageV1") if MOCK else _SetStore(MESSAGE_SET_ID),
+            MemorySetStore("SessionMessageReplyV1") if MOCK else _SetStore(MESSAGE_REPLY_SET_ID),
+            deliver=deliver, tag=None if MOCK else lambda: librarian.machine_tag())
     return _MESSAGES
 
 
@@ -622,7 +703,7 @@ def page_messages(org: str, seen: dict[str, str] | None, topics: list[dict]) -> 
         def label(ref: str) -> str:
             title = titles.get(ref) or names.get(ref) or ""
             return title[:60] if title and not SESSION_ID.match(title) else "the session"
-        return message_service().for_page(org, seen, label)
+        return message_service().for_page(org, seen, label, away=seen_book().all() or {})
     except Exception:  # noqa: BLE001
         logger.warning("summary: messages of %s unreadable", org, exc_info=True)
         return []
@@ -685,7 +766,7 @@ def session_to_ask(org: str, names: list[str], rows: list[tuple[str, dict]] | No
     session that took over from it. A label is its working title, never an id."""
     live = {s["session"]: s for s in live_session_rows(org) if s["ref"]}
     took_over: dict[str, str] = {}
-    for _k, r in rows if rows is not None else ask_service().store.rows(org):
+    for _k, r in rows if rows is not None else ask_service().view(org):
         to = r.get("adopted_by") or r.get("successor")
         if to:
             took_over[r["session"]] = to
@@ -706,7 +787,7 @@ def _overview_inputs(org: str, _key: str, rec: dict) -> tuple[dict, str]:
     from tools.dashboard.plugins.summary import overview, projects
     persona = server._org_operator_persona(org)        # one per organization, so a commit's locator names its org
     commits = projects.landed(lambda who, _s: bool(persona) and who == persona, overview.COMMIT_DAYS)
-    return overview.material(org, rec, records=_projects_load(org), rows=ask_service().store.rows(org), commits=commits,
+    return overview.material(org, rec, records=_projects_load(org), rows=ask_service().view(org), commits=commits,
                              sessions=_live_sessions(org), aim=aim_of(org))
 
 
@@ -714,7 +795,7 @@ def _check_overview(raw, *, org: str, asks: set[str], sessions: set[str]):
     from tools.dashboard.plugins.summary import asks as asks_mod
     from tools.dashboard.plugins.summary import overview
     from tools.dashboard import server
-    rows = ask_service().store.rows(org)
+    rows = ask_service().view(org)
     names = {s["session"] for s in _live_sessions(org)} | {r["session"] for _k, r in rows}
     askers = {k: str(r.get("session_ref") or "").partition("@")[0] for k, r in rows}
     persona = server._org_operator_persona(org) or ""
@@ -790,8 +871,19 @@ def flush_seen() -> int:
 
     def gone():
         now = _time.time()
-        return {k for org in PAGE_ORGS for k, r in ask_service().store.rows(org) if not on_page(r, now)}
+        return {k for org in PAGE_ORGS for k, r in ask_service().view(org) if not on_page(r, now)}
     return seen_book().flush(gone)
+
+
+def put_message_away(org: str, key: str) -> bool:
+    """The operator's own mark, beside what they have seen: a message's rows
+    each have one writer already, and this is neither of them."""
+    from tools.dashboard.plugins.summary import answers
+    row = message_service().message(org, key)
+    if not row:
+        return False
+    seen_book().mark(AWAY + key, answers.after(asks.now_iso(), (row["replies"] or [row])[-1]["at"]))
+    return True
 
 
 # --------------------------------------------------------------------------
@@ -895,6 +987,7 @@ def _org_face(org: str) -> dict:
     return out
 
 
+@one_load
 def build_state(selected: dict | None = None) -> dict:
     """summary-view/5: per organization, one topic per session with open
     questions or recent receipts. Answered asks come back as receipts (their
@@ -906,7 +999,7 @@ def build_state(selected: dict | None = None) -> dict:
     orgs = []
     for org in PAGE_ORGS:
         topics: dict[str, dict] = {}
-        rows, projs = svc.store.rows(org), page_projects(org)
+        rows, projs = svc.view(org), page_projects(org)
         for pkey, rec in projs.items():
             from tools.dashboard.plugins.summary import projects, updates
             status = projects.page_status(rec, decided=projects.decided_lines(

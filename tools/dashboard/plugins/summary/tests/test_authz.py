@@ -23,7 +23,7 @@ def client(principal, monkeypatch):
     monkeypatch.setattr(runtime, "_ASKS", e.svc)
     monkeypatch.setattr(runtime, "_overview_topic", lambda org, s: {})
     monkeypatch.setattr(runtime, "deliver", lambda ref, text, cid: True)
-    monkeypatch.setattr(runtime, "_MESSAGES", messages.MessageService(runtime.MemoryMessageStore(), deliver=lambda *x: True))
+    monkeypatch.setattr(runtime, "_MESSAGES", messages.MessageService(runtime.MemorySetStore("SessionMessageV1"), runtime.MemorySetStore("SessionMessageReplyV1"), deliver=lambda *x: True))
     monkeypatch.setattr(api, "MOCK", False)
 
     class Stamp:

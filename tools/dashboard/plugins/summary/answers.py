@@ -1,0 +1,113 @@
+"""The operator's side of a card has a row of its own.
+
+A row is written whole, and on every machine the newest write wins. A card had
+two writers, the machine of its session and whichever dashboard the operator
+used, so a report written before an answer had synced erased the answer
+(reproduced 2026-12-22). Now no row has two:
+
+* ``session.ask.answer``, keyed as the ask: what the operator did, and only
+  that. Written where they act, only when they act.
+* ``session.ask``: the question, and what came of the answer (delivery, work,
+  progress). Written only by the machine that owns the card.
+
+A read joins the two. The owner carries out what it finds in the operator's
+row and records it in its own, naming the answer by its ``at``, so an answer
+taken back or changed is never confused with the one before. ``at`` always
+moves forward on one card, whatever the clocks say.
+
+Cards answered before this kept the answer in the ask's row; it counts until
+the operator's row says otherwise.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+PICKUP_S = 120                  # the session's machine should have it by now
+
+
+def after(now: str, *known: str) -> str:
+    """*now*, or a second past the newest of *known* when this clock is behind."""
+    newest = max([k for k in known if k] or [""])
+    if now > newest:
+        return now
+    t = datetime.strptime(newest, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) + timedelta(seconds=1)
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def of_legacy(answer: dict) -> dict:
+    """The operator's row of a card answered under the old scheme."""
+    return {k: answer.get(k) or "" for k in ("option", "label", "text", "asked", "at", "by")}
+
+
+def stands(op: dict | None) -> bool:
+    """Whether the operator's row holds an answer they have not taken back."""
+    return bool(op and op.get("at") and (op.get("taken_back_at") or "") < op["at"])
+
+
+def first_work(row: dict, op: dict) -> dict:
+    """The receipt as it starts, from the option's own promise."""
+    from tools.dashboard.plugins.summary import updates
+    opt = next((o for o in row.get("options") or [] if o["id"] == op.get("option")), None)
+    th = (opt or {}).get("then") or {"title": updates.WAITING_TITLE}
+    work = {"state": "done" if th.get("quiet") else "queued", "quiet": bool(th.get("quiet")), "final": bool(th.get("final")),
+            "title": th.get("title", ""), "done_title": th.get("done") or ("" if not opt else th.get("title", "")),
+            "note": th.get("note", ""), "by": "",
+            "steps": [{"text": x, "state": "next"} for x in th.get("steps") or []]}
+    if not opt:
+        work["plan_needed"] = True              # the session's first report names the work and its steps
+    return work
+
+
+def first_answer(row: dict, op: dict) -> dict:
+    return {**of_legacy(op), "delivery": "pending", "attempts": 0, "to": row.get("session_ref", ""), "work": first_work(row, op)}
+
+
+def join(row: dict, op: dict | None, now: float | None = None) -> dict:
+    """The card as it is: the operator's row decides whether and what they
+    answered, the ask's row what came of it."""
+    if not op:
+        return row
+    held = row.get("answer") or {}
+    out = dict(row)
+    if (op.get("dismissed_at") or "") > (op.get("at") or ""):
+        out["dismissed"], out["dismissed_at"] = True, op["dismissed_at"]
+    elif op.get("at"):
+        out["dismissed"] = False
+    if held.get("at") and held["at"] > max(op.get("at") or "", op.get("taken_back_at") or ""):
+        return out                              # the owner already heard of a newer answer than has synced here
+    if not op.get("at"):
+        return out
+    if not stands(op):
+        if row.get("state") == "answered":
+            out["state"], out["answer"] = "shown", {}
+        return out
+    if row.get("state") == "answered" and held.get("at") == op["at"]:
+        return out
+    if row.get("state") not in ("shown", "answered"):
+        return out                              # the session took the question back, or is asking it anew
+    from tools.dashboard.plugins.summary import asks
+    ans = first_answer(row, op)
+    if now is not None and now - asks._ts(op["at"]) > PICKUP_S:
+        ans["delivery"], ans["away"] = "waiting", True
+    out["state"], out["answer"] = "answered", ans
+    return out
+
+
+class MemoryAnswers:
+    """In-process store for tests and the mock; validates like Settings."""
+
+    def __init__(self) -> None:
+        self._rows: dict[tuple[str, str], dict] = {}
+
+    def all(self, org: str) -> dict[str, dict]:
+        return {k: dict(v) for (o, k), v in list(self._rows.items()) if o == org}
+
+    def get(self, org: str, key: str) -> dict | None:
+        v = self._rows.get((org, key))
+        return dict(v) if v else None
+
+    def write(self, org: str, key: str, row: dict) -> None:
+        from tools.dashboard.plugins.summary.entrypoints.schemas import AskAnswerV1
+        from tools.dashboard.plugins.summary.runtime import validate_row
+        validate_row(AskAnswerV1, row)
+        self._rows[(org, key)] = dict(row)

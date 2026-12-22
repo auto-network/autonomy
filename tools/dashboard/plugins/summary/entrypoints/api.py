@@ -264,9 +264,9 @@ async def post_ask(request: Request) -> JSONResponse:
 def _own_rows_for(rt, org: str, session: str) -> list[tuple[str, dict]]:
     """The caller's asks: the ones it asked, and the ones it adopted (those
     keep the predecessor's key)."""
-    mine = rt.ask_service().store.rows(org, librarian.subject(session))
+    mine = rt.ask_service().view(org, librarian.subject(session))
     seen = {k for k, _ in mine}
-    adopted = [(k, r) for k, r in rt.ask_service().store.rows(org)
+    adopted = [(k, r) for k, r in rt.ask_service().view(org)
                if r.get("adopted_by") == session and k not in seen]
     return mine + adopted
 
@@ -276,7 +276,7 @@ def _own_key(rt, org: str, session: str, ask_id: str) -> str:
     key = f"{librarian.subject(session)}:{ask_id}"
     if rt.ask_service().store.get(org, key):
         return key
-    for k, r in rt.ask_service().store.rows(org):
+    for k, r in rt.ask_service().view(org):
         if r.get("adopted_by") == session and r.get("ask_id") == ask_id:
             return k
     return key
@@ -385,8 +385,44 @@ async def post_answer(request: Request) -> JSONResponse:
     by = principal.persona_id or principal.subject or "operator"
     org = next((o for o in rt.PAGE_ORGS), "autonomy")
     out = await asyncio.to_thread(rt.ask_service().answer, org, key, option, str(body.get("text") or ""), by)
+    _tell(rt, org, key, out)
     status = 404 if out.get("status") == "missing" else 400 if out.get("status") == "rejected" else 200
     return JSONResponse(out, status_code=status)
+
+
+_TELLING: set[asyncio.Task] = set()
+
+
+def _tell(rt, org: str, key: str, out: dict) -> None:
+    """What the operator did belongs to a card of another machine: tell it now,
+    without keeping the page waiting."""
+    op = out.pop("op", None)
+    if op:
+        task = asyncio.create_task(rt.tell_owner(org, key, op))
+        _TELLING.add(task)
+        task.add_done_callback(_TELLING.discard)
+
+
+# FLEET only: another of the operator's machines passing on what they did.
+@remote_api.remote(remote_api.FLEET)
+async def post_answer_arrived(request: Request) -> JSONResponse:
+    """The operator's row for a card this machine owns, ahead of its sync."""
+    principal = api_auth.principal_from_request(request)
+    if not MOCK and principal.kind is not api_auth.ApiPrincipalKind.REMOTE_MACHINE:
+        return _err("operator authority required", 403)
+    from tools.dashboard.plugins.summary.entrypoints.schemas import AskAnswerV1
+    from tools.graph.schemas.registry import SchemaValidationError
+    rt = _asks()
+    try:
+        body = await request.json()
+        org, key, op = str(body["org"]), str(body["ask"]), dict(body["op"])
+        rt.validate_row(AskAnswerV1, op)
+    except (ValueError, KeyError, TypeError, SchemaValidationError):
+        return _err("org, ask and op required", 400)
+    if org not in rt.PAGE_ORGS:
+        return _err("not an organization of the page", 404)
+    done = await asyncio.to_thread(rt.ask_service().apply, org, key, op)
+    return JSONResponse({"ok": True, "delivered": done})
 
 
 async def post_message(request: Request) -> JSONResponse:
@@ -425,7 +461,7 @@ async def post_message_dismiss(request: Request) -> JSONResponse:
         key = ""
     rt = _asks()
     for org in rt.PAGE_ORGS:
-        if key.startswith("msg:") and await asyncio.to_thread(rt.message_service().dismiss, org, key[4:]):
+        if key.startswith("msg:") and await asyncio.to_thread(rt.put_message_away, org, key[4:]):
             return JSONResponse({"ok": True})
     return _err("no such message", 404)
 
@@ -460,6 +496,7 @@ async def _operator_ask_call(request: Request, method: str) -> JSONResponse:
     rt = _asks()
     org = next((o for o in rt.PAGE_ORGS), "autonomy")
     out = await asyncio.to_thread(getattr(rt.ask_service(), method), org, key)
+    _tell(rt, org, key, out)
     return JSONResponse(out, status_code=404 if out.get("status") == "missing" else 200)
 
 
@@ -508,7 +545,7 @@ async def _job_writes(request: Request, service) -> JSONResponse:
         return _err("body must be JSON", 400)
 
     def write():
-        return service(rt).post(org, session, body, asks={k for k, _r in rt.ask_service().store.rows(org)})
+        return service(rt).post(org, session, body, asks={k for k, _r in rt.ask_service().view(org)})
     status, out = await asyncio.to_thread(write)
     return JSONResponse(out, status_code=status)
 
@@ -657,7 +694,7 @@ async def post_progress(request: Request) -> JSONResponse:
         link=body.get("link") if isinstance(body.get("link"), dict) else None)
     if (out.get("words") or {}).get("status") == "review":
         _kick()
-    return JSONResponse(out, status_code=200 if out.get("status") == "ok" else 404)
+    return JSONResponse(out, status_code={"ok": 200, "missing": 404}.get(out.get("status"), 409))
 
 
 
@@ -892,6 +929,7 @@ routes: list[Route] = [
     Route("/api/summary/state", get_state, methods=["GET"]),
     Route("/api/summary/answer", post_answer, methods=["POST"]),
     Route("/api/summary/message", post_message, methods=["POST"]),
+    Route("/api/summary/answer/arrived", post_answer_arrived, methods=["POST"]),
     Route("/api/summary/message/dismiss", post_message_dismiss, methods=["POST"]),
     Route("/api/summary/message/{message_id}/reply", post_reply, methods=["POST"]),
     Route("/api/summary/revert", post_revert, methods=["POST"]),

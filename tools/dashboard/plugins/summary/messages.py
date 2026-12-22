@@ -16,10 +16,12 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+import threading
 import time
 from typing import Callable
 
 from tools.dashboard.plugins.summary import asks, updates
+from tools.dashboard.plugins.summary.answers import after
 
 logger = logging.getLogger(__name__)
 TEXT_MAX = 20_000               # as an answer: whole, or refused; never cut
@@ -31,11 +33,35 @@ KINDS = ("card", "line", "section")
 
 
 class MessageService:
-    """``store``: rows(org), get(org, key), write(org, key, row); ``deliver``
-    sends text into a session (True when it got there)."""
+    """Two rows for each message, so none has two writers (answers.py says
+    why): ``store`` holds what the operator wrote and its delivery, written
+    where they wrote it; ``answers`` holds the session's replies and who took
+    the message over, written on the session's machine. ``deliver`` sends text
+    into a session (True when it got there)."""
 
-    def __init__(self, store, *, deliver: Callable[[str, str, str], bool], clock: Callable[[], float] = time.time) -> None:
-        self.store, self.deliver, self.clock = store, deliver, clock
+    def __init__(self, store, answers, *, deliver: Callable[[str, str, str], bool], clock: Callable[[], float] = time.time,
+                 tag: Callable[[], str] | None = None) -> None:
+        self.store, self.answers, self.deliver, self.clock, self.tag = store, answers, deliver, clock, tag
+        self._lock, self._last = threading.Lock(), ""
+
+    @staticmethod
+    def _join(row: dict, said: dict | None) -> dict:
+        said = said or {}
+        out = {**row, "to": said.get("to") or row["to"], "replies": said.get("replies") or []}
+        if out["replies"] and row.get("delivery") != "delivered":     # it plainly arrived
+            out["delivery"], out["delivered_at"] = "delivered", out["replies"][0]["at"]
+        return out
+
+    def view(self, org: str) -> list[tuple[str, dict]]:
+        said = dict(self.answers.rows(org))
+        return [(k, self._join(r, said.get(k))) for k, r in self.store.rows(org)]
+
+    def message(self, org: str, key: str) -> dict | None:
+        row = self.store.get(org, key)
+        return self._join(row, self.answers.get(org, key)) if row else None
+
+    def _written_here(self, key: str) -> bool:
+        return self.tag is None or key.partition(":")[0].rpartition("@")[2] == self.tag()
 
     # ---- the operator ---------------------------------------------------
     def send(self, org: str, *, to: str, text: str, place: dict, by: str, machine_tag: str) -> dict:
@@ -46,8 +72,11 @@ class MessageService:
             return {"status": "rejected", "error": f"that message is over {TEXT_MAX} characters; nothing was sent"}
         mid = secrets.token_hex(4)
         key = f"{to.partition('@')[0]}@{machine_tag}:{mid}"
-        row = {"to": to, "text": text, "place": place, "by": by, "at": asks.now_iso(), "delivery": "pending",
-               "attempts": 0, "replies": []}
+        with self._lock:                                    # two in one second still have an order
+            self._last = after(asks.now_iso(), self._last)
+            at = self._last
+        row = {"to": to, "text": text, "place": place, "by": by, "at": at, "delivery": "pending",
+               "attempts": 0}
         self.store.write(org, key, row)
         return {"status": "sent", "id": mid, "key": key, "delivered": self._try(org, key, row)}
 
@@ -57,12 +86,13 @@ class MessageService:
         msg = ("Message from the operator, written on their front page"
                + (f", about \u201c{about}\u201d" if about else "") + f": {row['text']}\n"
                + "Your reply shows there, under what they wrote. One to three plain sentences, no ids or addresses: "
-                 f"graph ask reply {mid} \"...\"")
+                 f"graph ask reply {mid} \"...\"\nIf your graph has no such command, commit your work and run "
+                 "graph worktree sync first.")
         try:
-            ok = bool(self.deliver(row["to"], msg, f"message-{key}"))
+            ok = bool(self.deliver(self._join(row, self.answers.get(org, key))["to"], msg, f"message-{key}"))
         except Exception:  # noqa: BLE001
             ok = False
-        fresh = self.store.get(org, key) or row             # a reply may already have come
+        fresh = self.store.get(org, key) or row
         fresh["attempts"], fresh["last_attempt_at"] = int(fresh.get("attempts") or 0) + 1, asks.now_iso()
         fresh["delivery"] = "delivered" if ok else "waiting"
         if ok:
@@ -70,21 +100,16 @@ class MessageService:
         self.store.write(org, key, fresh)
         return ok
 
-    def dismiss(self, org: str, key: str) -> bool:
-        row = self.store.get(org, key)
-        if row:
-            row["dismissed"] = True
-            self.store.write(org, key, row)
-        return bool(row)
-
     # ---- the session ----------------------------------------------------
     def reply(self, org: str, mid: str, session_ref: str, text: str) -> dict:
         """The session the message went to replies. Its words are checked once,
         by the fixed rules alone: a reply should be quick."""
-        found = next(((k, r) for k, r in self.store.rows(org) if k.rpartition(":")[2] == mid and str(r.get("to")).lower() == session_ref.lower()), None)
+        found = next(((k, r) for k, r in self.view(org) if k.rpartition(":")[2] == mid and str(r.get("to")).lower() == session_ref.lower()), None)
         if not found:
-            return {"status": "missing", "error": "no message with that id was sent to you"}
-        key, row = found
+            return {"status": "missing", "error": "No message with that id for you has reached this machine. If it was only just "
+                                                  "delivered, its record is still on its way: try again in a minute."}
+        key, _row = found
+        said = self.answers.get(org, key) or {}
         text = " ".join((text or "").split())
         problems = []
         if not text:
@@ -95,45 +120,42 @@ class MessageService:
             if pat.search(text):
                 problems.append(f"It contains {what}; say it in words.")
                 break
-        if problems and not row.get("reply_returned"):
-            row["reply_returned"] = True
-            self.store.write(org, key, row)
+        if problems and not said.get("returned"):
+            self.answers.write(org, key, {**said, "returned": True})
             return {"status": "returned", "notes": problems}
-        row["replies"] = (list(row.get("replies") or []) + [{"text": updates.clip(asks.redact(text), REPLY_MAX), "at": asks.now_iso()}])[-3:]
-        row["reply_returned"] = False
-        if row.get("delivery") != "delivered":              # it plainly arrived
-            row["delivery"], row["delivered_at"] = "delivered", asks.now_iso()
-        self.store.write(org, key, row)
+        self.answers.write(org, key, {**said, "returned": False, "replies": (list(said.get("replies") or []) + [
+            {"text": updates.clip(asks.redact(text), REPLY_MAX), "at": asks.now_iso()}])[-3:]})
         return {"status": "ok"}
 
     def adopt(self, org: str, old: str, new_ref: str) -> int:
         """Waiting messages of an ended or handed-over session go to its successor."""
         n = 0
-        for key, row in self.store.rows(org):
-            if row.get("to", "").partition("@")[0] == old and row.get("delivery") == "waiting" and not row.get("dismissed"):
-                row["to"] = new_ref
-                self.store.write(org, key, row)
-                n += self._try(org, key, row)
+        for key, row in self.view(org):
+            if row["to"].partition("@")[0] == old and row.get("delivery") == "waiting":
+                self.answers.write(org, key, {**(self.answers.get(org, key) or {}), "to": new_ref})
+                if self._written_here(key):                 # else the machine it was written on sends it, within a minute
+                    n += self._try(org, key, self.store.get(org, key))
         return n
 
     # ---- the loop and the page ------------------------------------------
     def tick(self, org: str, owner: str) -> None:
         now = self.clock()
         for key, row in self.store.rows(org):
-            if owner in key and row.get("delivery") in ("waiting", "pending") and not row.get("dismissed") \
+            if owner in key and row.get("delivery") in ("waiting", "pending") \
                     and now - asks._ts(row["at"]) < KEEP_S \
                     and now - asks._ts(row.get("last_attempt_at") or row["at"]) >= asks.DELIVERY_RETRY_S:
                 self._try(org, key, row)
 
-    def for_page(self, org: str, seen: dict[str, str] | None, label_of: Callable[[str], str]) -> list[dict]:
+    def for_page(self, org: str, seen: dict[str, str] | None, label_of: Callable[[str], str],
+                 away: dict[str, str] | None = None) -> list[dict]:
         """``org.messages``, newest first, at most three for each place:
         {id, place, to, text, at, state, reply?, updated_at, seen_at?}."""
         now, count, out = self.clock(), {}, []
-        for key, row in sorted(self.store.rows(org), key=lambda kv: kv[1]["at"], reverse=True):
+        for key, row in sorted(self.view(org), key=lambda kv: kv[1]["at"], reverse=True):
             place = row.get("place") or {}
             where = (place.get("kind"), place.get("ref"), place.get("about") if place.get("kind") == "line" else "")
             last = (row.get("replies") or [None])[-1]
-            if row.get("dismissed") or now - asks._ts((last or row)["at"]) > KEEP_S or count.get(where, 0) >= SHOWN:
+            if (away or {}).get(f"away:msg:{key}", "") > (last or row)["at"] or now - asks._ts((last or row)["at"]) > KEEP_S or count.get(where, 0) >= SHOWN:
                 continue
             count[where] = count.get(where, 0) + 1
             state = ("replied" if last else "waiting" if row.get("delivery") != "delivered"

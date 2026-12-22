@@ -222,6 +222,7 @@ class SessionAskV1(SettingSchema):
     decided: dict = field(default_factory=dict,
                           description="Decided without the operator: {option, label, at, by, reason}")
     adopted_by: str = field(default="", description="Session that took the ask over")
+    owner: str = field(default="", description="Tag of the machine that writes this row, when it is no longer the key's")
     created_at: str = field(required=True, description="ISO-8601")
     updated_at: str = field(required=True, description="ISO-8601")
 
@@ -367,6 +368,49 @@ class SessionMessageV1(SettingSchema):
     delivered_at: str = field(default="", description="ISO-8601")
     attempts: int = field(default=0, description="Delivery attempts")
     last_attempt_at: str = field(default="", description="ISO-8601")
-    replies: list = field(default_factory=list, description="The session's last three replies: [{text, at}]")
-    reply_returned: bool = field(default=False, description="Its reply came back once for its words; the next shows")
-    dismissed: bool = field(default=False, description="The operator put it away")
+
+
+ANSWER_SET_ID = "session.ask.answer"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="subject:ask_id")
+@written_by("dashboard")
+class AskAnswerV1(SettingSchema):
+    """What the operator did with one card: their answer, that they took it
+    back, that they put the card away. Keyed as the ask. Written only where
+    they act, so it never shares a writer with the session's machine, which
+    owns the ask's own row (answers.py)."""
+
+    set_id = ANSWER_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    option: str = field(default="", description="Id of the option, or own-words")
+    label: str = field(default="", description="What the card quotes")
+    text: str = field(default="", description="The whole answer the session receives")
+    asked: str = field(default="", description="The question as it read when they answered")
+    at: str = field(default="", description="ISO-8601; names this answer, and always moves forward on one card")
+    by: str = field(default="", description="The operator's identity")
+    taken_back_at: str = field(default="", description="ISO-8601; the answer no longer stands")
+    dismissed_at: str = field(default="", description="ISO-8601; the card is put away until a newer answer")
+
+
+MESSAGE_REPLY_SET_ID = "session.message.reply"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="subject:message")
+@written_by("dashboard")
+class SessionMessageReplyV1(SettingSchema):
+    """The session's side of one message from the operator, keyed as the
+    message and written only by the session's machine; the message's own row is
+    written only where the operator wrote it."""
+
+    set_id = MESSAGE_REPLY_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    replies: list = field(default_factory=list, description="The last three: [{text, at}]")
+    returned: bool = field(default=False, description="A reply came back once for its words; the next shows")
+    to: str = field(default="", description="name@machine of the successor that took the message over")
