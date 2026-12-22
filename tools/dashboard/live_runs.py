@@ -31,6 +31,17 @@ def ended(session: str, run_id: str) -> None:
         _RUNS.pop((session, run_id), None)
 
 
+def of(session: str, run_id: str | None = None, now: float | None = None) -> dict | None:
+    """The session's newest run, or *run_id* of it: {kind, done, total, age}."""
+    now = time.monotonic() if now is None else now
+    with _LOCK:
+        mine = [(r["started"], r) for (s, run), r in _RUNS.items() if s == session and run_id in (None, "", run)]
+        if not mine:
+            return None
+        r = max(mine, key=lambda x: x[0])[1]
+        return {"kind": r["kind"], "done": r["done"], "total": r["total"], "age": max(0.0, now - r["at"])}
+
+
 def current(now: float | None = None) -> dict[str, dict]:
     """``{session: {kind, done, total}}``: the newest run of each session that
     is still reporting."""

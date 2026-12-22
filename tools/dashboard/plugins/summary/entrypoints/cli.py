@@ -190,6 +190,13 @@ def _print_progress(ask_id: str, out: dict) -> None:
         print("words: with the librarian; they show in a moment, or come back to you once")
     elif st == "shown":
         print("words: on the card")
+    live = out.get("live") or {}
+    if live.get("problem"):
+        print("live: " + live["problem"])
+    elif "reads" in live:
+        r = live["reads"]
+        print("live: " + (f"reads {r['done']} of {r['total']} now" if r and r["total"] else "running, no measure yet" if r
+                          else "nothing to read right now; the ring shows as soon as there is"))
 
 
 def cmd_ask(args) -> None:
@@ -228,7 +235,7 @@ def cmd_ask(args) -> None:
             except ValueError:
                 print("graph ask progress: --step takes the step number (1-based)", file=sys.stderr)
                 raise SystemExit(2)
-        for k in ("note", "by", "headline", "detail", "result", "title", "design"):
+        for k in ("note", "by", "headline", "detail", "result", "title", "design", "live"):
             if getattr(args, k) is not None:
                 body[k] = getattr(args, k)
         if args.plan:
@@ -316,6 +323,9 @@ def register(sub) -> None:
     a.add_argument("--link", metavar="LABEL=URL", help="something to open, on the question or on a report (a dashboard path, or https)")
     a.add_argument("--design", metavar="ID", help="a design or deck to show as a picture that opens it, on the question "
                                                  "or on a report: its id or path; the rest comes from the dashboard")
+    a.add_argument("--live", metavar="SOURCE[=REF]",
+                   help="progress: where the card's ring reads how far the work is: tests, tests=RUN-ID, "
+                        "setting=SET/KEY:DONE/TOTAL (two fields of that row, or a number for the total), or none")
     a.add_argument("--open", action="store_true",
                    help="an open question: no options, answered only in the operator's own words")
     a.add_argument("--title", help="progress: what the work is, for an answer in the operator's own words")

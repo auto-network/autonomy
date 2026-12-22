@@ -617,7 +617,7 @@ async def post_progress(request: Request) -> JSONResponse:
         steps=body.get("steps") if isinstance(body.get("steps"), list) else None,
         yours=bool(body.get("yours")), title=text("title"), headline=text("headline"),
         # "note" is what sessions briefed before updates existed still send.
-        detail=text("detail") or text("note"), result=text("result"), design=text("design"),
+        detail=text("detail") or text("note"), result=text("result"), design=text("design"), live=text("live"),
         link=body.get("link") if isinstance(body.get("link"), dict) else None)
     if (out.get("words") or {}).get("status") == "review":
         _kick()
@@ -728,49 +728,47 @@ STATUS_TICK_S = 60
 # FLEET only, as get_reviews_local.
 @remote_api.remote(remote_api.FLEET)
 async def get_live_local(request: Request) -> JSONResponse:
-    """What this machine's sessions are running, by session name."""
+    """The rings of the cards whose session runs on this machine."""
     principal = api_auth.principal_from_request(request)
     if not MOCK and principal.kind not in (api_auth.ApiPrincipalKind.OPERATOR_COOKIE,
                                            api_auth.ApiPrincipalKind.REMOTE_MACHINE):
         return _err("operator authority required", 403)
-    from tools.dashboard import live_runs
-    return JSONResponse({"sessions": live_runs.current()})
+    return JSONResponse({"cards": await asyncio.to_thread(_asks().live_here)})
 
 
 async def get_live(request: Request) -> JSONResponse:
-    """``{cards: {ask: {kind, done, total}}, working: n}``: the cards whose
-    session is running something now. Each session is asked about on the
-    machine it runs on; a machine that does not answer lights nothing."""
+    """``{cards: {ask: {kind, done, total, label}}, working: n}``: what is
+    running now (live_sources.py). Each machine reads the sources of its own
+    sessions' cards; one that does not answer lights nothing."""
     denied = _operator_guard(request)
     if denied:
         return denied
-    from tools.dashboard import live_runs
     rt = _asks()
     cards = await asyncio.to_thread(rt.live_cards_recent)
-    by_machine: dict[str, dict[str, str]] = {}
-    for ref, key in cards.items():
-        name, _, machine = ref.partition("@")
-        by_machine.setdefault(machine, {})[name] = key
+    here = rt.machine_label().lower()
+    expected: dict[str, set[str]] = {}
+    for c in cards:
+        expected.setdefault(c["session_ref"].partition("@")[2], set()).add(c["key"])
 
     async def ask(machine: str) -> dict:
-        target = None if MOCK or not machine else await asyncio.to_thread(remote_api.resolve, machine)
-        if target is None:
-            return live_runs.current()
-        if target[0] != remote_api.FLEET:
+        if MOCK or not machine or machine.lower() == here:
+            return await asyncio.to_thread(rt.live_here)
+        target = await asyncio.to_thread(remote_api.resolve, machine)
+        if not target or target[0] != remote_api.FLEET:
             return {}
         try:
             status, data, _record = await asyncio.wait_for(remote_api.call_json(
                 target, "GET", "/api/summary/live/local", timeout=LIVE_TIMEOUT_S), LIVE_TIMEOUT_S + 1)
         except Exception:  # noqa: BLE001 — not answering is not running
             return {}
-        found = data.get("sessions") if status == 200 and isinstance(data, dict) else None
+        found = data.get("cards") if status == 200 and isinstance(data, dict) else None
         return found if isinstance(found, dict) else {}
 
-    machines = list(by_machine)
+    machines = list(expected)
     out = {}
-    for machine, running in zip(machines, await asyncio.gather(*(ask(m) for m in machines))):
-        out.update({key: running[name] for name, key in by_machine[machine].items() if name in running})
-    return JSONResponse({"cards": out, "working": len(cards)})
+    for machine, found in zip(machines, await asyncio.gather(*(ask(m) for m in machines))):
+        out.update({key: found[key] for key in expected[machine] if key in found})
+    return JSONResponse({"cards": out, "working": len({c["key"] for c in cards})})
 
 
 _KICK: asyncio.Event | None = None

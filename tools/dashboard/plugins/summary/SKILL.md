@@ -79,6 +79,11 @@ graph ask progress ID --step 3 --yours --headline "…" --detail "…"   # this 
 - **An answer in their own words has no plan.** Until your first report the
   card says you haven't read it. Within a few minutes, report with `--title
   "what the work is"` and `--plan "step"` once per step.
+- A ring shows how far running work is, read from data that already exists. A
+  test run lights your card by itself. For anything else that writes its
+  progress to a Setting of your organization: `--live
+  setting=SET-ID/KEY:DONE-FIELD/TOTAL-FIELD`. It goes out when that row has not
+  changed for ten minutes.
 - The state always changes at once. The librarian reads only the words:
   generic ones come back once with an example. Resend just the words
   (`graph ask progress ID --headline … --detail …`) and they show as sent.

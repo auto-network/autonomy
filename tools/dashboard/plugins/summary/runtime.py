@@ -323,10 +323,10 @@ def mark_seen(key: str, at: str) -> bool:
 
 
 LIVE_CARDS_S = 8
-_LIVE_CARDS: tuple[float, dict[str, str]] = (float("-inf"), {})
+_LIVE_CARDS: tuple[float, list[dict]] = (float("-inf"), [])
 
 
-def live_cards_recent() -> dict[str, str]:
+def live_cards_recent() -> list[dict]:
     """live_cards(), read at most every few seconds: the page asks every two
     while something runs, and each read verifies every row's signature."""
     global _LIVE_CARDS
@@ -336,19 +336,44 @@ def live_cards_recent() -> dict[str, str]:
     return _LIVE_CARDS[1]
 
 
-def live_cards(now: float | None = None) -> dict[str, str]:
-    """``{session_ref: card}``: the card a session's running work lights. It
-    is the one the session last reported on, and only while that card says it
-    is working: a run says nothing about an answer the session has not begun."""
+def live_cards(now: float | None = None) -> list[dict]:
+    """``[{key, org, session_ref, live_from}]``: the cards a ring may light.
+
+    Only a card that is ``working``. One that names a source is lit by that.
+    A session's test run says nothing about which answer it is for, so without
+    a named source it lights only the card the session last reported on."""
     import time as _time
     now = _time.time() if now is None else now
-    best: dict[str, tuple[str, str]] = {}
+    out: list[dict] = []
+    latest: dict[str, tuple[str, str, dict]] = {}
     for org in PAGE_ORGS:
         for key, row in ask_service().store.rows(org):
-            if row.get("session_ref") and on_page(row, now) and asks.card_state(row) == "working":
-                mark = (row["answer"].get("reported_at") or "", key)
-                best[row["session_ref"]] = max(best.get(row["session_ref"], ("", "")), mark)
-    return {ref: key for ref, (_at, key) in best.items()}
+            if not row.get("session_ref") or not on_page(row, now) or asks.card_state(row) != "working":
+                continue
+            card = {"key": key, "org": org, "session_ref": row["session_ref"],
+                    "live_from": row["answer"]["work"].get("live_from") or {}}
+            if card["live_from"]:
+                out.append(card)
+            mark = (row["answer"].get("reported_at") or "", key, card)
+            if mark[:2] > latest.get(row["session_ref"], ("", "", {}))[:2]:
+                latest[row["session_ref"]] = mark
+    out += [{**card, "live_from": {"source": "tests", "ref": {}}} for _at, _k, card in latest.values() if not card["live_from"]]
+    return out
+
+
+def live_here() -> dict[str, dict]:
+    """``{card: {kind, done, total, label}}`` of the cards whose session runs on
+    this machine, each read from its source here, where its data is."""
+    from tools.dashboard import live_sources
+    here, out = machine_label().lower(), {}
+    for c in live_cards_recent():
+        name, _, machine = c["session_ref"].partition("@")
+        if machine and machine.lower() != here:
+            continue
+        got = live_sources.reader.read(c["live_from"], c["org"], name)
+        if got:
+            out[c["key"]] = got
+    return out
 
 
 # --------------------------------------------------------------------------

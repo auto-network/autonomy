@@ -351,7 +351,7 @@ def shown_work(row: dict, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     ans = row.get("answer") or {}
     w = dict(ans.get("work") or {})
-    for k in ("pending", "plan_needed", "result_given"):      # between the session and the librarian
+    for k in ("pending", "plan_needed", "result_given", "live_from"):      # between the session and the librarian
         w.pop(k, None)
     for k in ("title", "done_title"):
         w[k] = _title(w.get(k) or "")
@@ -958,7 +958,7 @@ class AskService:
     def progress(self, org: str, key: str, *, step: int | None = None, done: bool = False,
                  failed: str = "", by: str | None = None, steps: list[str] | None = None,
                  yours: bool = False, title: str = "", headline: str = "", detail: str = "",
-                 result: str = "", link: dict | None = None, design: str = "") -> dict:
+                 result: str = "", link: dict | None = None, design: str = "", live: str = "") -> dict:
         """The session reports on the work its answer started. Only this moves
         the receipt forward or turns it green.
 
@@ -971,6 +971,13 @@ class AskService:
         if design:
             words["design"] = design
             words["preview"], words["design_problem"] = self._preview_of(org, {"design": design})
+        live_from, live_problem = None, ""
+        if live:
+            from tools.dashboard import live_sources
+            try:
+                live_from = live_sources.parse_spec(live)
+            except live_sources.BadRef as exc:
+                live_problem = str(exc)
         plan = [redact(" ".join(str(x).split())) for x in steps or [] if str(x).strip()][:8]
         with self._rows:
             row = self.store.get(org, key)
@@ -978,6 +985,8 @@ class AskService:
                 return {"status": "missing" if not row else "not answered"}
             w = row["answer"].setdefault("work", {"state": "queued", "steps": []})
             t = now_iso()
+            if live_from:
+                w["live_from"] = live_from
             moves = bool(done or failed or yours or plan or step is not None)
             if plan:
                 w["steps"] = [{"text": updates.clip(x, 90), "state": "next"} for x in plan]
@@ -1033,10 +1042,16 @@ class AskService:
             self.on_review(org=org, row=row, verdict="return" if said["status"] == "returned" else "ok",
                            notes=said.get("notes") or ["resent; shown as sent"], by="fixed checks",
                            state=said["status"], key=key, update=words["headline"] or "(no words)")
-        shown = {k: v for k, v in w.items() if k not in ("pending", "plan_needed", "result_given")}
+        shown = {k: v for k, v in w.items() if k not in ("pending", "plan_needed", "result_given", "live_from")}
         if shown.get("update"):
             shown["update"] = {k: v for k, v in shown["update"].items() if k != "preview"}
-        return {"status": "ok", "work": shown, "words": said, **self._to_render(words.get("preview"))}
+        out = {"status": "ok", "work": shown, "words": said, **self._to_render(words.get("preview"))}
+        if live_problem:
+            out["live"] = {"problem": live_problem}
+        elif live_from and live_from["source"] != "none":
+            from tools.dashboard import live_sources
+            out["live"] = {"reads": live_sources.reader.read(live_from, org, row["session_ref"].partition("@")[0])}
+        return out
 
     # ---- the words of a report -----------------------------------------
     def _take_words(self, row: dict, words: dict, *, title: str, plan: list[str], plan_missing: bool) -> dict:

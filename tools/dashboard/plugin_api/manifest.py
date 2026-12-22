@@ -90,6 +90,10 @@ class PluginEntrypoints(BaseModel):
     # ``register_action(...)`` side effect at module top-level. No attribute
     # is resolved; the registry is the contract.
     actions: Optional[List[str]] = None
+    # Each entry is a bare module path, imported for its ``@live_source``
+    # registrations (tools/dashboard/live_sources.py): named functions that
+    # turn data the plugin already has into a live percentage.
+    live_sources: Optional[List[str]] = None
 
 
 class PluginSettingDeclaration(BaseModel):

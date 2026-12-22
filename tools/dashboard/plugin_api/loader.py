@@ -303,6 +303,8 @@ def _resolve_entrypoints(
                 )
         if ep.schemas:
             schemas = [_resolve_attr(s) for s in ep.schemas]
+        for spec in ep.live_sources or []:
+            importlib.import_module(spec)       # registers its @live_source functions
         if ep.actions:
             # Bare module paths — importing fires register_action(...) at
             # module top-level. We don't keep handles to the imported
