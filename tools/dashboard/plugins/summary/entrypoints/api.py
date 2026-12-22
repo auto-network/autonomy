@@ -464,7 +464,8 @@ async def post_message(request: Request) -> JSONResponse:
     page = await asyncio.to_thread(rt.build_state, None)
     writable = rt.writable_sessions(page)
     if ref not in writable:                         # a page opened before a handover still names the old session
-        ref = next((r for r in [await asyncio.to_thread(rt.succession().follow, o, ref) for o in rt.PAGE_ORGS] if r in writable), ref)
+        now = [(o, await asyncio.to_thread(rt.succession().follow, o, ref)) for o in rt.PAGE_ORGS]
+        ref = next((r for o, r in now if writable.get(r) == o), ref)
     org = writable.get(ref)
     if not org:
         return _err("that session is not on the summary page", 404)

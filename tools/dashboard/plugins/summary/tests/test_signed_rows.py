@@ -116,6 +116,7 @@ def test_the_whole_life_of_questions_through_the_routes_and_signed_settings(org,
     monkeypatch.setattr(runtime, "deliver", lambda ref, text, cid: sent.append(text) or True)
     monkeypatch.setattr(runtime, "_overview_topic", lambda org, s: {})
     monkeypatch.setattr(runtime, "session_ended", lambda name: False)
+    monkeypatch.setattr(runtime, "session_is_of", lambda org, name: org == ORG and name == "s1")
     monkeypatch.setattr(librarian, "machine_tag", lambda: "tag")
     monkeypatch.setattr(api, "MOCK", False)
     monkeypatch.setattr(api, "_session_label", lambda session: "Builder")

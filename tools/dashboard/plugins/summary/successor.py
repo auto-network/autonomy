@@ -30,28 +30,42 @@ def name_of(ref: str) -> str:
 
 class SuccessionService:
     """``ended(name)`` is True only when this machine knows its session *name*
-    is not running; ``here`` is this machine's name, ``tag`` its key tag."""
+    is not running; ``of_org(org, name)`` when it knows that session as one of
+    *org*'s, whether or not it still runs; ``here`` is this machine's name, ``tag`` its key tag."""
 
-    def __init__(self, store, ask_service, *, ended: Callable[[str], bool], here: Callable[[], str], tag: Callable[[], str]) -> None:
-        self.store, self.asks, self.ended, self.here, self.tag = store, ask_service, ended, here, tag
+    def __init__(self, store, ask_service, *, ended: Callable[[str], bool], of_org: Callable[[str, str], bool],
+                 here: Callable[[], str], tag: Callable[[], str]) -> None:
+        self.store, self.asks, self.ended, self.of_org, self.here, self.tag = store, ask_service, ended, of_org, here, tag
 
     def _key(self, session: str) -> str:
         return f"{session}@{self.tag()}"
 
+    def _unknown(self, org: str, session: str) -> dict | None:
+        """The refusal for a session that isn't *org*'s: the same whether it is
+        another organization's or no session at all."""
+        return None if self.of_org(org, session) else {
+            "status": "refused", "error": f"no session of your organization called {session} is known on that machine"}
+
     # ---- on the old session's machine ------------------------------------
     def name(self, org: str, session: str, successor: str) -> dict:
-        """The old session says who carries on. Nothing moves until the
-        successor takes over."""
+        """The old session says who carries on; the last it names holds. Nothing
+        moves until the successor takes over."""
+        unknown = self._unknown(org, session)
+        if unknown:
+            return unknown
         was = self.store.get(org, self._key(session)) or {}
         if was.get("taken_at") and name_of(was["to"]) != name_of(successor):
             return {"status": "refused", "error": f"{was['to']} has already taken over from this session"}
-        self.store.write(org, self._key(session), {**was, "ref": f"{session}@{self.here()}", "to": was.get("to") or successor,
+        self.store.write(org, self._key(session), {**was, "ref": f"{session}@{self.here()}", "to": was["to"] if was.get("taken_at") else successor,
                                                    "named_at": asks.now_iso()})
         return {"status": "ok", "named": len(self.asks.held_by(org, session))}
 
     def take(self, org: str, session: str, new_ref: str, new_tag: str) -> dict:
         """Hand everything of *session* to *new_ref*: only if it named that
         session, or has ended. Doing it again moves what is new since."""
+        unknown = self._unknown(org, session)
+        if unknown:
+            return unknown
         was = self.store.get(org, self._key(session)) or {}
         if name_of(was.get("to")) != name_of(new_ref) and (was.get("taken_at") or not self.ended(session)):
             return {"status": "refused", "error": f"{was['to']} has already taken over from it" if was.get("taken_at") else

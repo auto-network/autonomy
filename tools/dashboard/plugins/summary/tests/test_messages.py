@@ -162,3 +162,19 @@ def test_messages_live_signed_in_the_organizations_settings(org, monkeypatch):  
     assert len(runtime.own_rows(ORG, MESSAGE_SET_ID)) == 1
     assert svc.for_page(ORG, {}, lambda ref: "x")[0]["reply"]["text"] == "On Saturday."
     assert asks._ts(svc.store.rows(ORG)[0][1]["delivered_at"])
+
+
+def test_a_page_opened_before_a_handover_still_finds_the_session(routes, monkeypatch):
+    """It is followed to its successor, and only within one organization."""
+    m, heirs = routes, {("autonomy", "old@alpha"): "s1@alpha", ("autonomy", "theirs@alpha"): "s9@alpha"}
+
+    class Heirs:
+        def follow(self, org, ref):
+            return heirs.get((org, ref), ref)
+    monkeypatch.setattr(runtime, "succession", lambda: Heirs())
+    monkeypatch.setattr(runtime, "writable_sessions", lambda page: {"s1@alpha": "autonomy", "s9@alpha": "other"})
+    assert m.post("message", {"to": {"ref": "old@alpha"}, "text": "When?"}).status_code == 200 and m.out[-1][0] == "s1@alpha"
+    sent = len(m.out)
+    for ref in ("theirs@alpha", "nobody@alpha"):            # s9 is another organization's
+        assert m.post("message", {"to": {"ref": ref}, "text": "When?"}).status_code == 404
+    assert len(m.out) == sent

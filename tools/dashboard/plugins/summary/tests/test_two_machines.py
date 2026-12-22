@@ -51,7 +51,7 @@ class Machine:
         self.svc = asks.AskService(self.asks, notify=lambda *a: True, deliver=self.deliver, clock=lambda: self.now().timestamp(),
                                    answers=self.ops, tag=lambda: name)
         self.heirs = Copy(self, "SessionSuccessorV1")
-        self.after = successor.SuccessionService(self.heirs, self.svc, ended=lambda n: n in world.ended,
+        self.after = successor.SuccessionService(self.heirs, self.svc, ended=lambda n: n in world.ended, of_org=lambda o, n: n not in world.others,
                                                  here=lambda: {"home": "Home", "sjc": "SJC"}[name], tag=lambda: name)
         self.mail = messages.MessageService(self.msgs, self.replies, deliver=self.deliver, clock=lambda: self.now().timestamp(),
                                             tag=lambda: name, follow=self.after.follow)
@@ -68,7 +68,7 @@ class Machine:
 
 class World:
     def __init__(self, monkeypatch, home_skew=0, sjc_skew=0):
-        self.t, self.writers, self.heard, self.session_runs, self.ended = T0, {}, [], True, set()
+        self.t, self.writers, self.heard, self.session_runs, self.ended, self.others = T0, {}, [], True, set(), set()
         self.home, self.sjc = Machine(self, "home", home_skew), Machine(self, "sjc", sjc_skew)
         self.on = self.sjc
         monkeypatch.setattr(asks, "now_iso", lambda: self.on.now().strftime("%Y-%m-%dT%H:%M:%SZ"))

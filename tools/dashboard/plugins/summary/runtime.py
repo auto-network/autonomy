@@ -726,8 +726,23 @@ def succession():
         from tools.dashboard.plugins.summary import successor
         _SUCCESSION = successor.SuccessionService(
             MemorySetStore("SessionSuccessorV1") if MOCK else _SetStore(SUCCESSOR_SET_ID), ask_service(),
-            ended=lambda name: session_ended(name), here=lambda: machine_label(), tag=lambda: librarian.machine_tag())
+            ended=lambda name: session_ended(name), of_org=lambda org, name: session_is_of(org, name), here=lambda: machine_label(), tag=lambda: librarian.machine_tag())
     return _SUCCESSION
+
+
+def session_is_of(org: str, name: str) -> bool:
+    """Whether this machine knows session *name* as one of *org*'s, by its own
+    record of it, running or ended. Unknown is no."""
+    if MOCK:
+        return True
+    try:
+        from tools.dashboard import session_presence
+        from tools.dashboard.dao import dashboard_db
+        row = dashboard_db.get_session(name)
+        return bool(row) and session_presence.session_org(row) == org
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: the organization of %s is unreadable", name, exc_info=True)
+        return False
 
 
 def machines_of(org: str, session: str) -> set[str]:

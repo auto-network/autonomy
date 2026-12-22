@@ -88,6 +88,38 @@ def test_only_a_session_that_ended_or_named_it(monkeypatch):
     assert after.take(ORG, "s1", "s2@Home", "home")["cards"] == []           # again: nothing new, nothing wrong
 
 
+def test_the_last_one_named_holds_until_someone_takes_over(monkeypatch):
+    w = World(monkeypatch)
+    w.at(w.sjc)
+    after = w.sjc.after
+    assert after.name(ORG, "s1", "s2")["status"] == after.name(ORG, "s1", "s3")["status"] == "ok"      # s2 never started
+    assert after.take(ORG, "s1", "s2@SJC", "sjc")["status"] == "refused" and w.card(w.sjc)["session_ref"] == "s1@SJC"
+    assert after.take(ORG, "s1", "s3@SJC", "sjc")["status"] == "ok" and w.card(w.sjc)["session_ref"] == "s3@SJC"
+    assert after.name(ORG, "s1", "s3")["status"] == "ok" and after.follow(ORG, "s1@SJC") == "s3@SJC"
+
+
+def test_never_a_session_of_another_organization(monkeypatch):
+    """Else a message to that session could be sent to one of this one's."""
+    from tools.dashboard import session_presence
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.plugins.summary import runtime
+    w = World(monkeypatch)
+    w.at(w.sjc)
+    w.others.add("theirs")
+    w.ended.add("theirs")
+    after = w.sjc.after
+    out = after.take(ORG, "theirs", "s2@SJC", "sjc")
+    assert out["status"] == "refused" and after.name(ORG, "theirs", "s2")["status"] == "refused"
+    assert w.sjc.heirs.rows(ORG) == [] and after.follow(ORG, "theirs@SJC") == "theirs@SJC"
+    w.others.add("nobody")                                  # no such session: the same words
+    assert after.take(ORG, "nobody", "s2@SJC", "sjc")["error"] == out["error"].replace("theirs", "nobody")
+
+    monkeypatch.setattr(runtime, "MOCK", False)             # how a dashboard knows: its own record of the session
+    monkeypatch.setattr(dashboard_db, "get_session", lambda n: {"s1": {"o": ORG}, "theirs": {"o": "other"}}.get(n))
+    monkeypatch.setattr(session_presence, "session_org", lambda row: row["o"])
+    assert [runtime.session_is_of(ORG, n) for n in ("s1", "theirs", "nobody")] == [True, False, False]
+
+
 def test_three_in_a_row_and_back(monkeypatch):
     w = World(monkeypatch)
     w.ended.update({"s1", "s2"})

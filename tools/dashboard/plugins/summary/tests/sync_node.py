@@ -73,6 +73,7 @@ def deliver(ref, text, cid):
 to: list[str] = []
 runtime.deliver = deliver
 runtime.session_ended = lambda name: name in ended
+runtime.session_is_of = lambda org, name: True
 runtime.notify = lambda ref, text: True
 runtime.reviewer = lambda: None
 runtime.tell_owner = tell_owner
