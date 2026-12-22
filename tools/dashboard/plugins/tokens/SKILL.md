@@ -34,6 +34,14 @@ happened to this account in the last hours".
 - Calls are recorded only where the session ran; the summary asks every
   active machine and lists any that do not answer.
 
+## What is running
+
+`/api/tokens/running` counts dispatched runs plus sessions in the middle of a
+turn, on every machine. `hours` holds the most at once per hour; entries with
+`estimated: true` are a guess, the median of that weekday and hour over four
+weeks, and `n` is null with under 14 days of history. A component that holds
+work back registers with `running.report_delays` so that it shows as lined up.
+
 ## Session verbs
 
 ```bash
@@ -62,5 +70,7 @@ Operator authority only: an organization session is refused.
 
 ```text
 GET /api/tokens/summary?range=today|48h|7d|30d|90d&bucket=3600|86400&account=&session=
+GET /api/tokens/running                                         # now, last and next 12 hours, lined up, most started today
+GET /api/tokens/running/local?at=                               # one machine; fleet remote route
 GET /api/tokens/local?since=&until=&bucket=&account=&session=   # one machine; fleet remote route
 ```

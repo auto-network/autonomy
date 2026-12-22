@@ -335,6 +335,7 @@ class StatusService:
         self.run_state, self.owner, self.on_limit = run_state, owner, on_limit
         self.check = check or check_status
         self._lock = threading.RLock()          # never held across a launch
+        self._delayed: dict[tuple[str, str], float] = {}
         self.limits = StatusLimits(load=load, save=save, enabled=lambda: self.mode() in ("manual", "on"), clock=clock)
 
     def tick(self, org: str) -> None:
@@ -420,6 +421,9 @@ class StatusService:
         with self._lock:
             before = len(rec.get("runs") or [])
             d = self.limits.decide_and_reserve(org, key, fingerprint)
+            self._delayed.pop((org, key), None)
+            if d.until and not asked:
+                self._delayed[(org, key)] = d.until
             if d.report:
                 self.on_limit(org, rec.get("name", key), d.report)
             if not d.run:
@@ -444,6 +448,10 @@ class StatusService:
             rec["status_run"] = {"id": run_id, "started_at": self.clock(), "state": "open", "posts": 0}
             self.save(org, key, rec)
         return True, run_id
+
+    def delayed(self) -> list[dict]:
+        """The statuses that start by themselves once their 15 minutes are over."""
+        return [{"use": ACTION["use"], "at": at} for at in list(self._delayed.values())]
 
     def post(self, org: str, caller: str, raw: Any, *, asks: set[str]) -> tuple[int, dict]:
         """The job's status. Only the session started for the project may write

@@ -24,7 +24,7 @@ from starlette.routing import Route
 from tools.dashboard import remote_api
 from tools.dashboard.api_auth import principal_from_request
 from tools.dashboard.dao.dashboard_db import USAGE_COMPONENTS
-from tools.dashboard.plugins.tokens import ledger_read
+from tools.dashboard.plugins.tokens import ledger_read, running
 
 logger = logging.getLogger(__name__)
 
@@ -218,11 +218,15 @@ async def _ask(machine: dict, params: dict[str, Any]) -> dict:
         def read():
             return ledger_read.summarize(dashboard_db.get_conn(), **params)
         return {**machine, "data": await asyncio.to_thread(read)}
+    return await _ask_peer(machine, "/api/tokens/local", params)
+
+
+async def _ask_peer(machine: dict, path: str, params: dict[str, Any]) -> dict:
     from urllib.parse import urlencode
     query = urlencode({k: v for k, v in params.items() if v is not None})
     try:
         status, data, record = await asyncio.wait_for(remote_api.call_json(
-            (remote_api.FLEET, machine["machine_pub"]), "GET", "/api/tokens/local",
+            (remote_api.FLEET, machine["machine_pub"]), "GET", path,
             query=query, timeout=PEER_TIMEOUT_S), PEER_TIMEOUT_S + 1)
     except asyncio.TimeoutError:
         return {**machine, "data": None, "error": "timed out"}
@@ -281,7 +285,43 @@ async def get_summary(request: Request) -> JSONResponse:
     return JSONResponse(body)
 
 
+async def _running_here(now: float) -> dict[str, Any]:
+    here, approved = await asyncio.gather(asyncio.to_thread(running.local, now), running.approved())
+    return {**here, "approved": approved}
+
+
+@remote_api.remote(remote_api.FLEET)
+async def get_running_local(request: Request) -> JSONResponse:
+    """GET /api/tokens/running/local?at= -- this machine's part of what is
+    running, as of the asking machine's clock, so that the hours line up."""
+    refused = _refuse_unless_operator(request)
+    if refused is not None:
+        return refused
+    try:
+        now = float(request.query_params["at"])
+    except (KeyError, ValueError):
+        return JSONResponse({"error": "at is a required number"}, status_code=400)
+    return JSONResponse(await _running_here(now))
+
+
+async def get_running(request: Request) -> JSONResponse:
+    """GET /api/tokens/running -- what runs now and where, the last and the
+    coming hours, what is lined up and what started most today."""
+    refused = _refuse_unless_operator(request)
+    if refused is not None:
+        return refused
+    now = time.time()
+
+    async def ask(machine: dict) -> dict:
+        if machine["local"]:
+            return {**machine, "data": await _running_here(now)}
+        return await _ask_peer(machine, "/api/tokens/running/local", {"at": now})
+    return JSONResponse(running.merge(list(await asyncio.gather(*(ask(m) for m in await _machines()))), now=now))
+
+
 routes: list = [
+    Route("/api/tokens/running", get_running, methods=["GET"]),
+    Route("/api/tokens/running/local", get_running_local, methods=["GET"]),
     Route("/api/tokens/summary", get_summary, methods=["GET"]),
     Route("/api/tokens/local", get_local, methods=["GET"]),
 ]

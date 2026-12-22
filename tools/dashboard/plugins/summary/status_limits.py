@@ -36,6 +36,7 @@ class Decision:
     run: bool
     reason: str
     report: str = ""          # non-empty: a limit tripped and should be shown once today
+    until: float = 0.0        # non-zero: it may run from then on
 
 
 def _day(ts: float) -> str:
@@ -86,7 +87,8 @@ class StatusLimits:
         runs = list(rec.get("runs") or [])
         today = _day(now)
         if runs and now - float(runs[-1].get("at") or 0) < FLOOR_S:
-            return Decision(False, "less than 15 minutes since the last run")
+            return Decision(False, "less than 15 minutes since the last run",
+                            until=float(runs[-1].get("at") or 0) + FLOOR_S)
         mine = sum(1 for r in runs if _day(float(r.get("at") or 0)) == today)
         if mine >= PER_PROJECT_PER_DAY:
             what = f"{PER_PROJECT_PER_DAY} runs today for this project"

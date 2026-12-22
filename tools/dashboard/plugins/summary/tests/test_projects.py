@@ -525,3 +525,17 @@ def test_a_machine_that_stands_down_says_why_once(monkeypatch, caplog):
         "summary: this machine does not write project status cards (tunnel-server-unassigned)") == 1
     st.allowed, st.reason = True, "selected"
     assert runtime._is_status_owner() is True and "writes" in caplog.records[-1].message
+
+
+def test_a_status_held_back_says_when_it_will_start(w):
+    w.svc.tick("autonomy")
+    assert w.post()[0] == 200
+    began = w.now
+    w.print = "f2"
+    w.now += 60
+    assert w.svc.start("autonomy", "lending", asked=True)[0] is False and w.svc.delayed() == []   # nothing starts by itself
+    w.svc.tick("autonomy")
+    assert w.svc.delayed() == [{"use": projects.USE, "at": began + status_limits.FLOOR_S}]
+    w.now = began + status_limits.FLOOR_S
+    w.svc.tick("autonomy")
+    assert len(w.launched) == 2 and w.svc.delayed() == []

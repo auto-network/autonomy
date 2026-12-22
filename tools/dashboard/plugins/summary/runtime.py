@@ -663,6 +663,8 @@ def status_service():
             org_of=_member_org, inputs=_status_inputs,
             launch=lambda org, text: _run(_launch_status_async(org, text, projects.ACTION), timeout=60),
             run_state=_run_state, owner=_is_status_owner, on_limit=activity.record_status_limit)
+        from tools.dashboard.plugins.tokens import running
+        running.report_delays("project status", _STATUS.delayed)
     return _STATUS
 
 
