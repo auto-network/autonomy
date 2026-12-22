@@ -175,7 +175,7 @@ def test_lines_need_a_reference_that_resolves(w):
     s = w.rec()["status"]
     assert len(s["changed"]) == 1 and len(s["changed"][0]["text"]) <= 90 and s["changed"][0]["text"].endswith("\u2026")
     assert s["risks"] == [] and "decided" not in s
-    assert s["where_refs"] == [{"label": "question", "href": "/summary"}]     # built here, no ids shown
+    assert s["where_refs"] == [{"label": "See the question", "href": "/summary"}]     # built here, no ids shown
 
 
 def test_a_status_without_a_sound_first_line_changes_nothing(w):
@@ -394,7 +394,7 @@ def test_decided_without_you_comes_from_the_questions(page, w):
     w.svc.start("autonomy", "lending")
     w.post()
     d = page.topics()[0]["status"]["decided"]
-    assert [x["text"] for x in d] == ["Block them: " + GOOD["ask"]] and d[0]["refs"][0]["label"] == "session"
+    assert [x["text"] for x in d] == ["Block them: " + GOOD["ask"]] and d[0]["refs"][0]["label"] == "Open the session"
 
 
 def test_the_route_refuses_an_ordinary_session_and_takes_the_job(page, w, monkeypatch):

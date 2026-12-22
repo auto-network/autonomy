@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 from tools.dashboard.plugins.summary import projects, updates
+from tools.dashboard.plugins.summary.asks import INTERNAL
 
 KEY = "overview"
 USE = "summary.org-overview"
@@ -87,8 +89,49 @@ def when(kind: str, ref: str, changed: dict[str, str]) -> str:
     return changed.get(ref, "") if kind == "ask" else ""
 
 
+def provenance(ref: str) -> tuple[str, str]:
+    """(persona, session) of the commit *ref*, from its own trailer."""
+    try:
+        out = subprocess.run(["git", "-C", str(projects.REPO), "show", "-s",
+                              "--format=%(trailers:key=Autonomy-Provenance,valueonly)", ref],
+                             capture_output=True, text=True, timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "", ""
+    m = re.search(r"autonomy://([^/\s]+)/([^/\s]+)/", out)
+    return (m.group(1), m.group(2)) if m else ("", "")
+
+
+def who_did(kind: str, ref: str, askers: dict[str, str], persona: str) -> str:
+    """The session behind a reference, by code and never by the job's word: a
+    question's asker, a commit's provenance, the session itself. A commit of
+    another organization's persona names nobody."""
+    if kind == "ask":
+        return askers.get(ref, "")
+    if kind == "session":
+        return ref.partition("@")[0]
+    if kind == "commit" and projects.SHA_RE.match(ref):
+        who, session = provenance(ref)
+        return session if persona and who == persona else ""
+    return ""
+
+
+def story(text: Any) -> tuple[str, str]:
+    """(detail, why it was dropped) of a line's paragraph: the same rule as an
+    update's detail. A line without one still stands."""
+    detail = " ".join(str(text or "").split())
+    if not detail:
+        return "", "has no detail"
+    for pat, what in INTERNAL:
+        if pat.search(detail):
+            return "", f"its detail contains {what}"
+    if len(detail) < updates.DETAIL_MIN:
+        return "", f"its detail is under {updates.DETAIL_MIN} characters"
+    return updates.clip(detail, updates.DETAIL_MAX), ""
+
+
 def check(raw: Any, *, org: str, asks: set[str], sessions: set[str], topics: Callable[[], set[str]],
-          changed: Callable[[], dict[str, str]], resolve=projects._resolver, when=when) -> tuple[dict, list[str]]:
+          changed: Callable[[], dict[str, str]], resolve=projects._resolver, when=when,
+          who: Callable[[str, str], str] = lambda kind, ref: "") -> tuple[dict, list[str]]:
     """The overview the page shows, and what was dropped: the same rule as a
     project's status (every line needs a reference that resolves). A line
     points at a section only if it exists, and a finished line's time comes
@@ -99,7 +142,7 @@ def check(raw: Any, *, org: str, asks: set[str], sessions: set[str], topics: Cal
 
     def line(item, where, n):
         item = item if isinstance(item, dict) else {}
-        text, refs, at = " ".join(str(item.get("text") or "").split()), [], ""
+        text, refs, at, by = " ".join(str(item.get("text") or "").split()), [], "", []
         for r in (item.get("refs") or [])[:4] if isinstance(item.get("refs"), list) else []:
             if not isinstance(r, dict):
                 continue
@@ -108,6 +151,9 @@ def check(raw: Any, *, org: str, asks: set[str], sessions: set[str], topics: Cal
             if got:
                 refs.append({"label": got[0], "href": got[1]})
                 at = max(at, when(kind, ref, times))
+                session = who(kind, ref)
+                if session and session not in by:
+                    by.append(session)
         if not text or not refs:
             dropped.append(f"{where}: " + (f"\u201c{text[:60]}\u201d has no reference that resolves" if text else "empty"))
             return None
@@ -116,6 +162,14 @@ def check(raw: Any, *, org: str, asks: set[str], sessions: set[str], topics: Cal
         out["topic"] = topic if topic in known else None
         if at:
             out["at"] = at
+        if by:
+            out["by"] = by                              # resolved to a live session when the page is built
+        if where != "where":
+            detail, problem = story(item.get("detail"))
+            if detail:
+                out["detail"] = detail
+            else:
+                dropped.append(f"{where}: \u201c{text[:60]}\u201d is kept, but {problem}")
         return out
 
     out: dict[str, Any] = {}
@@ -129,14 +183,22 @@ def check(raw: Any, *, org: str, asks: set[str], sessions: set[str], topics: Cal
     return out, dropped
 
 
-def for_page(rec: dict | None, *, aim: str, run: dict | None) -> dict | None:
-    """org.overview: {where, aim, at, now, done, next, run?, note?}."""
+def for_page(rec: dict | None, *, aim: str, run: dict | None,
+             session_of: Callable[[list[str]], dict | None] = lambda names: None) -> dict | None:
+    """org.overview: {where, aim, at, now, done, next, run?, note?}. A line's
+    ``session`` {ref, label} is the one to talk to about it: the first behind
+    its references that is still there, or its successor; left out when there
+    is none."""
     rec = rec or {}
     st = rec.get("status") or {}
     if not st and not run and not aim:
         return None
     out = {"where": st.get("where", ""), "aim": aim, "at": rec.get("status_at") or None,
-           **{k: st.get(k) or [] for k in LISTS}}
+           **{k: [dict(x) for x in st.get(k) or []] for k in LISTS}}
+    for x in (x for k in LISTS for x in out[k]):
+        session = session_of(x.pop("by", None) or [])
+        if session:
+            x["session"] = session
     for x in out["done"]:
         x.setdefault("at", out["at"])
     if run:
@@ -158,12 +220,14 @@ Write:
 - now: up to 4: what is being worked on. Only what the data shows as under way: a question in "working", a project status, or a live session whose title says it.
 - next: up to 3: what comes after.
 
+Give every line of done, now and next a detail: a light paragraph of 120 to 400 characters that opens when they tap the line: what it is, what it means for them, and what remains. Plain words, no ids or addresses, and nothing the data does not show.
+
 Each line is at most 60 characters, in plain words a person outside the code understands: no ids, file names, codenames or commit subjects. Say what it means for them, not that work happened. A commit means it was merged, not that it was tried. Never state more than the data shows; a short list is better than a padded one.
 
 Every line, and where, needs refs: 1 to 3 of {{"kind": "commit" | "ask" | "session", "ref": "..."}}. For commit use the "commit" value; for ask the question's "ref"; for session the "session" value. A line whose refs do not resolve is dropped. For what you take from a project's status, cite one of that project's commits, questions or sessions. Give each line the "topic" of the project it belongs to, or null.
 
 Write it to /tmp/overview.json in this shape:
-{{"where": {{"text": "...", "refs": [...]}}, "done": [{{"text": "...", "topic": "p-...", "refs": [...]}}], "now": [], "next": []}}
+{{"where": {{"text": "...", "refs": [...]}}, "done": [{{"text": "...", "detail": "...", "topic": "p-...", "refs": [...]}}], "now": [], "next": []}}
 
 Then send it once:
 curl -sk -X POST "$GRAPH_API/api/summary/overview/status" -H "Authorization: Bearer $CROSSTALK_TOKEN" -H "Content-Type: application/json" --data @/tmp/overview.json

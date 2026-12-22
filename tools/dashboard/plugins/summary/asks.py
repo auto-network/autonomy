@@ -41,8 +41,10 @@ ANSWER_MAX = 20_000        # an answer is stored whole; past this it is refused,
 BLOCK_TYPES = ("text", "quotes", "facts")         # slice 1; the page also draws the rest
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
+DASHBOARD_PATH = re.compile(r"(?<![\w.])/(?:design|present|session|graph|bead|mission|api|search|summary)/\S")
 #: Internal identifiers the operator should never have to decode on a card.
 INTERNAL = [
+    (DASHBOARD_PATH, "a path"),
     (re.compile(r"\b(?:auto|host)-\d{4}-\d{6}\b"), "a session id"),
     (re.compile(r"\bauto-[a-z0-9]{4,6}(?:\.\d+)?\b"), "a bead id"),
     (re.compile(r"\b[0-9a-f]{7,40}\b"), "a hash"),
@@ -50,7 +52,6 @@ INTERNAL = [
 ]
 
 
-DASHBOARD_PATH = re.compile(r"(?<![\w.])/(?:design|present|session|graph|bead|mission|api|search|summary)/\S")
 SHOW_IT = ("To show a design or a deck, use --design ID: the card shows its picture. For anything else to open, "
            "use --link LABEL=ADDRESS.")
 

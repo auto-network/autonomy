@@ -566,13 +566,52 @@ def aim_of(org: str) -> str:
     return " ".join(str(aim.get("text") or "").split())[:200] if isinstance(aim, dict) else ""
 
 
-def _live_sessions(org: str) -> list[dict]:
-    """The organization's live sessions and their working titles, from its own
-    presence rows (signed for this operator)."""
+_LIVE_SESSIONS: dict[str, tuple[float, list[dict]]] = {}
+
+
+def live_session_rows(org: str) -> list[dict]:
+    """``[{session, title, ref}]`` of the organization's live sessions on the
+    operator's machines, newest first, from its own presence rows (signed for
+    this operator). ``ref`` is name@machine, to write to it."""
+    import time as _time
+    at, rows = _LIVE_SESSIONS.get(org, (float("-inf"), []))
+    if _time.monotonic() - at < PRESENCE_S:
+        return rows
+    from tools.dashboard import session_presence
     from tools.graph.schemas.org_session_presence import ORG_SESSION_PRESENCE_SET_ID
-    rows = [(p.get("since") or 0, k.partition(":")[2], str(p.get("label") or ""))
-            for k, p in own_rows(org, ORG_SESSION_PRESENCE_SET_ID) if p.get("state") == "ACTIVE"]
-    return [{"session": name, "title": title[:120]} for _since, name, title in sorted(rows, reverse=True) if title]
+    names = session_presence._machine_names()
+    found = sorted(((p.get("since") or 0, k.partition(":")[2], p) for k, p in own_rows(org, ORG_SESSION_PRESENCE_SET_ID)
+                    if p.get("state") == "ACTIVE"), key=lambda x: x[:2], reverse=True)
+    rows = [{"session": name, "title": " ".join(str(p.get("label") or "").split())[:120],
+             "ref": f"{name}@{names[p['machine_id']]}" if names.get(p.get("machine_id") or "") else ""}
+            for _since, name, p in found]
+    _LIVE_SESSIONS[org] = (_time.monotonic(), rows)
+    return rows
+
+
+def _live_sessions(org: str) -> list[dict]:
+    return [{"session": s["session"], "title": s["title"]} for s in live_session_rows(org) if s["title"]]
+
+
+def session_to_ask(org: str, names: list[str], rows: list[tuple[str, dict]] | None = None) -> dict | None:
+    """{ref, label} of the first of *names* that is still running, or of the
+    session that took over from it. A label is its working title, never an id."""
+    live = {s["session"]: s for s in live_session_rows(org) if s["ref"]}
+    took_over: dict[str, str] = {}
+    for _k, r in rows if rows is not None else ask_service().store.rows(org):
+        to = r.get("adopted_by") or r.get("successor")
+        if to:
+            took_over[r["session"]] = to
+    for name in names:
+        seen_names: set[str] = set()
+        while name and name not in seen_names:
+            seen_names.add(name)
+            if name in live:
+                title = live[name]["title"]
+                return {"ref": live[name]["ref"],
+                        "label": title[:60] if title and not SESSION_ID.match(title) else "the session that did this"}
+            name = took_over.get(name, "")
+    return None
 
 
 def _overview_inputs(org: str, _key: str, rec: dict) -> tuple[dict, str]:
@@ -587,10 +626,14 @@ def _overview_inputs(org: str, _key: str, rec: dict) -> tuple[dict, str]:
 def _check_overview(raw, *, org: str, asks: set[str], sessions: set[str]):
     from tools.dashboard.plugins.summary import asks as asks_mod
     from tools.dashboard.plugins.summary import overview
+    from tools.dashboard import server
     rows = ask_service().store.rows(org)
     names = {s["session"] for s in _live_sessions(org)} | {r["session"] for _k, r in rows}
+    askers = {k: str(r.get("session_ref") or "").partition("@")[0] for k, r in rows}
+    persona = server._org_operator_persona(org) or ""
     return overview.check(raw, org=org, asks=asks, sessions=names, topics=lambda: {f"p-{k}" for k in _projects_load(org)},
-                          changed=lambda: {k: asks_mod.updated_at(r) for k, r in rows})
+                          changed=lambda: {k: asks_mod.updated_at(r) for k, r in rows},
+                          who=lambda kind, ref: overview.who_did(kind, ref, askers, persona))
 
 
 def overview_service():
@@ -616,7 +659,7 @@ def page_overview(org: str) -> dict | None:
         records = svc.load(org)
         rec = records.get(overview.KEY)
         run = run_info(org, records, overview.KEY, svc) if rec else None
-        return overview.for_page(rec, aim=aim_of(org), run=run)
+        return overview.for_page(rec, aim=aim_of(org), run=run, session_of=lambda names: session_to_ask(org, names))
     except Exception:  # noqa: BLE001
         logger.warning("summary: overview of %s unreadable", org, exc_info=True)
         return None

@@ -101,18 +101,18 @@ def _resolver(kind: str, ref: str, *, org: str, asks: set[str], sessions: set[st
                                 capture_output=True, timeout=5).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             ok = False
-        return ("commit", f"/search?q={ref[:12]}") if ok else None
+        return ("See the change", f"/search?q={ref[:12]}") if ok else None
     if kind == "bead" and BEAD_RE.match(ref):
         try:
             from tools.dashboard.dao import beads as dao_beads
             found = bool(dao_beads.get_bead_title_priority([ref]))
         except Exception:  # noqa: BLE001
             found = False
-        return ("task", f"/bead/{ref}") if found else None
+        return ("See the task", f"/bead/{ref}") if found else None
     if kind == "ask" and ref in asks:
-        return ("question", "/summary")
+        return ("See the question", "/summary")
     if kind == "session" and SESSION_RE.match(ref) and ref.split("@", 1)[0] in sessions:
-        return ("session", f"/session/{ref}")
+        return ("Open the session", f"/session/{ref}")
     note = ref.replace("graph://", "")
     if kind == "note" and NOTE_RE.match(note):
         try:
@@ -120,7 +120,7 @@ def _resolver(kind: str, ref: str, *, org: str, asks: set[str], sessions: set[st
             found = bool(ops.get_source(note, org=org))
         except Exception:  # noqa: BLE001
             found = False
-        return ("note", f"/graph/{note}") if found else None
+        return ("Read the note", f"/graph/{note}") if found else None
     return None
 
 
@@ -200,7 +200,7 @@ def decided_lines(rows: list[tuple[str, dict]], names: set[str], since: float) -
                    if r.get("state") == "decided" and (r.get("decided") or {}).get("at") and r["session"] in names
                    and asks._ts(r["decided"]["at"]) >= since)
     return [{"text": updates.clip(f"{r['decided'].get('label')}: {r['ask']}", LINE_MAX),
-             "refs": [{"label": "session", "href": f"/session/{r['session_ref']}"}]}
+             "refs": [{"label": "Open the session", "href": f"/session/{r['session_ref']}"}]}
             for _at, r in reversed(found[-LIST_MAX:])]
 
 

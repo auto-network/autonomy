@@ -16,9 +16,11 @@ from tools.dashboard.tests.test_jobs import ORG, org  # noqa: F401  (the signed-
 
 KEY = "s1@tag:q1"
 REF = [{"kind": "ask", "ref": KEY}]
+STORY = ("The desk now refuses a checkout while a tool is overdue, and shows which tool it is. A volunteer can still allow one "
+         "more day. What remains is telling everyone who works the desk on Saturdays.")
 RAW = {"where": {"text": "The desk stops overdue tools; the volunteers are next.", "refs": REF},
-       "done": [{"text": "Overdue tools can't be borrowed again", "topic": "p-lending", "refs": REF}],
-       "now": [{"text": "Telling the volunteers", "topic": "p-lending", "refs": REF}], "next": []}
+       "done": [{"text": "Overdue tools can't be borrowed again", "topic": "p-lending", "detail": STORY, "refs": REF}],
+       "now": [{"text": "Telling the volunteers", "topic": "p-lending", "detail": STORY, "refs": REF}], "next": []}
 PROJECTS = {"lending": {"name": "Lending rules", "members": [{"session": "s1@pub"}], "status_at": "2026-12-22T21:00:00Z",
                         "status": {"where": "The block is on.", "changed": [], "next": [], "risks": []}}}
 
@@ -62,7 +64,7 @@ def chk(raw, **kw):
 
 
 def test_lines_are_bounded_sourced_and_point_only_at_real_sections():
-    line = {"text": "Members can now see a tool's whole history on one page, with photos", "refs": REF}
+    line = {"detail": STORY, "text": "Members can now see a tool's whole history on one page, with photos", "refs": REF}
     out, dropped = chk({**RAW, "done": [{**line, "topic": "p-secret"}] * 9, "now": [{"text": "It is all live."}, "x"], "next": "no"})
     assert len(out["done"]) == 5 and all(len(x["text"]) <= 60 and x["topic"] is None for x in out["done"])
     assert out["now"] == [] and out["next"] == [] and len(dropped) == 2 and "It is all live." in dropped[0]
@@ -70,7 +72,7 @@ def test_lines_are_bounded_sourced_and_point_only_at_real_sections():
 
 def test_a_finished_lines_time_comes_from_its_source_and_newest_is_first():
     times = {"a" * 40: "2026-12-22T10:00:00Z", "b" * 40: "2026-12-22T12:00:00Z"}
-    out, _ = chk({**RAW, "done": [{"text": t, "at": "2030-01-01T00:00:00Z", "refs": [{"kind": "commit", "ref": c * 40}]}
+    out, _ = chk({**RAW, "done": [{"text": t, "detail": STORY, "at": "2030-01-01T00:00:00Z", "refs": [{"kind": "commit", "ref": c * 40}]}
                                   for t, c in (("Older", "a"), ("Newer", "b"))]},
                  resolve=lambda kind, ref, **kw: ("commit", "/x"), when=lambda kind, ref, ch: times.get(ref, ""))
     assert [(x["text"], x["at"][11:13]) for x in out["done"]] == [("Newer", "12"), ("Older", "10")]
@@ -154,6 +156,7 @@ def test_only_this_organizations_commits_and_sessions_are_read(org, monkeypatch)
     assert runtime.own_rows(ORG, "autonomy.org.session-presence")
     monkeypatch.setattr(server, "_org_operator_persona", lambda o: "persona-here")
     monkeypatch.setattr(runtime, "aim_of", lambda o: "")
+    monkeypatch.setattr(runtime, "_LIVE_SESSIONS", {})
     monkeypatch.setattr(runtime, "_ASKS", asks_mod.AskService(runtime.SettingsAskStore(), notify=lambda *a: True,
                                                               deliver=lambda *a: True))
     monkeypatch.setattr(projects.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "".join(
@@ -172,3 +175,40 @@ def test_the_prompt_renders_with_the_real_renderer():
     text = server._render_agent_action_prompt(overview.ACTION["prompt_template"], page_context={}, dispatched_by_session="",
                                               member_key=overview.USE, custom_input='{"a": 1}')
     assert '{"a": 1}' in text and '{"kind": "commit"' in text and "{{" not in text and "overview/status" in text
+
+
+@pytest.mark.parametrize("detail,why", [(None, "has no detail"), ("Short.", "under 120"),
+                                        ("See /graph/abc-1 for all of it. " + STORY, "contains a path"),
+                                        ("Fixed in auto-abc12. " + STORY, "contains a bead id")])
+def test_a_line_stands_without_its_paragraph_and_the_job_is_told(detail, why):
+    out, dropped = chk({**RAW, "now": [{"text": "Telling the volunteers", "detail": detail, "refs": REF}]})
+    assert out["now"][0]["text"] and "detail" not in out["now"][0] and why in " ".join(dropped)
+    out, _ = chk({**RAW, "now": [{"text": "Telling the volunteers", "detail": STORY * 4, "refs": REF}]})
+    assert len(out["now"][0]["detail"]) <= 400
+
+
+def test_the_session_behind_a_line_is_found_by_code_never_by_the_job(monkeypatch):
+    monkeypatch.setattr(overview, "provenance", lambda ref: ("persona-here", "s7") if ref[0] == "a" else ("persona-else", "s8"))
+    who = lambda k, r: overview.who_did(k, r, {KEY: "s1"}, "persona-here")  # noqa: E731
+    assert [who("ask", KEY), who("commit", "a" * 40), who("commit", "b" * 40), who("session", "s9@SJC"), who("note", "x")] == [
+        "s1", "s7", "", "s9", ""]
+    assert overview.who_did("commit", "b" * 40, {}, "") == ""                    # no persona known: nobody
+    out, _ = chk({**RAW, "session": "evil", "now": [{"text": "Telling them", "detail": STORY, "session": {"ref": "evil@x"},
+                                                    "by": ["evil"], "refs": REF}]}, who=who)
+    assert out["now"][0]["by"] == ["s1"] and "session" not in out["now"][0]
+    page = overview.for_page({"status": out, "status_at": "x"}, aim="", run=None,
+                             session_of=lambda names: {"ref": names[0] + "@SJC", "label": "Desk check"})
+    assert page["now"][0]["session"] == {"ref": "s1@SJC", "label": "Desk check"} and "by" not in page["now"][0]
+    assert "session" not in overview.for_page({"status": out}, aim="", run=None)["now"][0]
+
+
+def test_the_session_to_talk_to_is_live_or_its_successor(monkeypatch):
+    live = [{"session": "s2", "title": "Lending desk", "ref": "s2@SJC"}, {"session": "s3", "title": "auto-1222-000003", "ref": "s3@Home"},
+            {"session": "s4", "title": "No machine", "ref": ""}]
+    monkeypatch.setattr(runtime, "live_session_rows", lambda org: live)
+    rows = [("k", {"session": "s1", "successor": "s1b"}), ("k2", {"session": "s1b", "adopted_by": "s2"}),
+            ("k3", {"session": "x", "successor": "y"}), ("k4", {"session": "y", "successor": "x"})]
+    ask = lambda *names: runtime.session_to_ask("autonomy", list(names), rows)  # noqa: E731
+    assert ask("s1") == {"ref": "s2@SJC", "label": "Lending desk"}               # handed over twice
+    assert ask("gone", "s3") == {"ref": "s3@Home", "label": "the session that did this"}     # never an id
+    assert ask("gone") is None and ask("s4") is None and ask("x") is None and ask() is None

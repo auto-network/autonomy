@@ -127,6 +127,7 @@ def test_a_link_that_opens_a_design_or_a_deck_is_a_picture_too(env):
 
 @pytest.mark.parametrize("change,where", [
     ({"why": f"See /design/{ID}?machine=SJC."}, "why"),
+    ({"why": "The note is at /graph/abc-1."}, "why"), ({"ask": "Is /present/abc right?"}, "question"),
     ({"detail": [SPEND]}, "What the screen shows"),
     ({"detail": [{"type": "facts", "id": "f", "title": "Facts", "items": [{"label": "Note", "value": "/graph/abc-1"}]}]}, "Facts"),
     ({"detail": [{"type": "quotes", "id": "q", "title": "Said", "items": [{"text": "look at /session/x@SJC", "source": "you"}]}]}, "Said"),

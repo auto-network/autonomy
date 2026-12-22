@@ -80,6 +80,7 @@ def test_good_words_show_after_the_review_and_the_state_moves_before_it():
     ({"headline": "x" * 121, "detail": WORDS["detail"]}, "120 characters"),
     ({"headline": "Fixed in auto-abc12 for everyone", "detail": WORDS["detail"]}, "bead id"),
     ({**WORDS, "link": {"label": "Open", "href": "javascript:alert(1)"}}, "link"),
+    ({"headline": WORDS["headline"], "detail": WORDS["detail"] + " See /graph/abc-1."}, "a path"),
 ])
 def test_words_that_say_nothing_come_back_once_with_an_example(words, why):
     e = answered()
