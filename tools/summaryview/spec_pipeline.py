@@ -171,6 +171,10 @@ def run_delta(renderer: Renderer, req: RenderRequest, row: dict, prev_spec: dict
         return _finish(row, result, None, violations, faith, ops, "drift", "; ".join(ops["failed"])[:500])
     if violations:
         return _finish(row, result, None, violations, faith, ops, "drift", "patched spec fails the catalog")
+    if faith:
+        # A delta that leaves ungrounded content (in practice: stale items the
+        # new overview dropped) is drift; a fresh keyframe replaces it.
+        return _finish(row, result, None, violations, faith, ops, "drift", "patched spec fails faithfulness")
     return _finish(row, result, spec, violations, faith, ops, "ok")
 
 

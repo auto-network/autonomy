@@ -70,3 +70,35 @@ def test_keyframe_delta_and_escalation():
     junk = Stub(lambda req: "not json at all")
     r3 = sp.generate(session="s", new_markdown=V0, overview_rev=1, prev=None, keyframe=junk, delta=junk)
     assert r3[0]["outcome"] == "rejected"
+
+
+def _q(ask, *labels):
+    return {"catalog": "status-catalog/0", "header": {"headline": "h"}, "views": [{"label": "Active", "elements": [
+        {"element": "question-card", "id": "q", "slots": {"ask": ask, "options": [{"label": l} for l in labels]}}]}]}
+
+
+def test_faithfulness_tolerates_point_of_view_word_forms_and_number_words():
+    md = ("1. **Who can call the GPU route:** only your own machines, or org sessions too?\n"
+          "- Either launch one session and check which model it reports.\n"
+          "- The list shows exactly the six expected rows, refreshed every minute or two.\n")
+    _, v = faithfulness.check(_q("Who can call the GPU route?", "Only my machines", "Org sessions too"), md)
+    assert v == []
+    _, v = faithfulness.check(_q("Launch one session and check which model it reports?",
+                                 "Check the reported model"), md)
+    assert v == []
+    spec = _q("Who can call the GPU route?", "Only my machines")
+    spec["header"]["sub"] = "6 rows, every 1–2 minutes, 5–10 sessions"
+    cleaned, v = faithfulness.check(spec, md)
+    assert v == ["header.sub: number(s) 5, 10 not in the overview"]
+    assert cleaned["header"]["sub"] == "6 rows, every 1–2 minutes, …–… sessions"   # no partial-number mangling
+
+
+def test_delta_leaving_stale_content_escalates():
+    kf = Stub(rules_keyframe)
+    r0 = sp.generate(session="s", new_markdown=V0, overview_rev=1, prev=None, keyframe=kf, delta=kf)
+    prev = sp.previous_from(r0[0], 1, V0, 1)
+    stale = Stub(lambda req: json.dumps({"ops": [{"op": "prepend", "view": "Active", "element": {
+        "element": "callout", "id": "c9", "slots": {"tone": "warn", "text": "4711 things broke"}}}]}))
+    rows = sp.generate(session="s", new_markdown=V1, overview_rev=2, prev=prev, keyframe=kf, delta=stale)
+    assert [(r["mode"], r["outcome"]) for r in rows] == [("delta", "escalated"), ("keyframe", "ok")]
+    assert "faithfulness" in rows[0]["error"]

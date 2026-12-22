@@ -23,15 +23,32 @@ import copy
 import re
 
 WORD = re.compile(r"[a-z0-9]+(?:['’-][a-z0-9]+)*")
-NUM = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)*(?:%|k|K|M)?")
+NUM = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)*(?:%|k|K|M)?(?![\w])")
 #: Words that carry no claim on their own (articles, joins). "yes"/"no" are
 #: deliberately NOT here: an answer word must be grounded like any other.
 FILLER = {"a", "an", "the", "to", "of", "and", "or", "it", "this", "that", "with", "for", "on", "in",
           "go", "use", "keep", "do", "is", "be", "as", "by", "at", "now", "later"}
 
 
+#: Point of view flips between the overview (the session speaking to the
+#: operator: "your machines") and an option (the operator answering: "my
+#: machines"); these are the same claim.
+PRONOUNS = {"my": "you", "mine": "you", "your": "you", "yours": "you", "me": "you", "i": "you",
+            "our": "we", "ours": "we", "us": "we"}
+NUMBER_WORDS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7",
+                "eight": "8", "nine": "9", "ten": "10", "eleven": "11", "twelve": "12", "a": "1",
+                "single": "1", "both": "2", "dozen": "12"}
+
+
+def _stem(w: str) -> str:
+    for suf in ("ing", "ed", "es", "s"):
+        if len(w) > len(suf) + 2 and w.endswith(suf):
+            return w[: -len(suf)]
+    return w
+
+
 def words(text: str) -> set[str]:
-    return {w for w in WORD.findall((text or "").lower())}
+    return {_stem(PRONOUNS.get(w, w)) for w in WORD.findall((text or "").lower())}
 
 
 def _lines(markdown: str) -> list[str]:
@@ -73,6 +90,9 @@ def check(spec: dict, markdown: str) -> tuple[dict, list[str]]:
     violations: list[str] = []
     lines = _lines(markdown)
     md_nums = {n.rstrip("%kKM").replace(",", "") for n in NUM.findall(markdown or "")}
+    md_nums |= {d for w, d in NUMBER_WORDS.items() if w != "a" and re.search(rf"\b{w}\b", (markdown or "").lower())}
+    if re.search(r"\ba (?:\w+ )?or two\b|\bone or two\b", (markdown or "").lower()):
+        md_nums |= {"1", "2"}
 
     for view in spec.get("views", []):
         for el in view.get("elements", []):
@@ -101,7 +121,7 @@ def _strip_numbers(node, md_nums: set[str], where: str, violations: list[str]) -
                 if bad:
                     violations.append(f"{where}.{k}: number(s) {', '.join(bad)} not in the overview")
                     for n in bad:
-                        v = re.sub(rf"(?<![\w.]){re.escape(n)}", "…", v)
+                        v = re.sub(rf"(?<![\w.]){re.escape(n)}(?![\w])", "…", v)
                     node[k] = v
             elif isinstance(v, int) and not isinstance(v, bool) and k == "percent":
                 if str(v) not in md_nums:
