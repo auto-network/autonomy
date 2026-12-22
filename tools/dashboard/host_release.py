@@ -67,3 +67,54 @@ def read_file(directory: Path, name: str) -> str:
         return (directory / name).read_text().strip()
     except OSError:
         return ""
+
+
+#: Host cron jobs that read audited vault values: keycache subdir ->
+#: {audited vault key: released file name}. Released on every vault unlock
+#: (unlock_routes._schedule_vault_releases).
+JOB_RELEASES: dict[str, dict[str, str]] = {
+    # American Retirement Plan daily view counts: a Cloudflare token limited
+    # to Account Analytics Read, read by the operator's crontab collector.
+    "ara-analytics": {"cloudflare.auto.network.analytics": "cloudflare-analytics-token"},
+}
+
+
+def release_audited(subdir: str, vault_files: dict[str, str], *,
+                    directory: Path | None = None, memory_check=None,
+                    log_name: str = __name__) -> str:
+    """Release audited vault values into ``<keycache>/<subdir>/``; the status
+    (``ok``, ``vault-cold`` -- released files kept --, ``unsealed`` --
+    cleared --, or ``release-failed``). Never raises; never logs a value.
+    Decrypts: call off the event loop."""
+    from tools.graph import settings_ops
+    from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID
+
+    directory = release_dir(subdir) if directory is None else directory
+    with RELEASE_LOCK:
+        try:
+            if not settings_ops.personal_delegate_audited_is_warm():
+                return "vault-cold"
+            files: dict[str, bytes] = {}
+            for key, name in vault_files.items():
+                row = settings_ops.read_set_key(VAULT_AUDITED_SET_ID, key,
+                                                org=None, peers=[])
+                if row is not None and row.get("vault_error") is not None:
+                    return "vault-cold"
+                value = (((row or {}).get("payload") or {}).get("value") or "").strip()
+                if not value:
+                    clear_files(directory, vault_files.values())
+                    return "unsealed"
+                files[name] = value.encode("utf-8")
+            write_files(directory, files, memory_check=memory_check)
+            return "ok"
+        except Exception:
+            import logging
+
+            logging.getLogger(log_name).exception("%s: credential release failed", subdir)
+            return "release-failed"
+
+
+def release_jobs() -> None:
+    """Release every JOB_RELEASES entry. Never raises."""
+    for subdir, vault_files in JOB_RELEASES.items():
+        release_audited(subdir, vault_files)

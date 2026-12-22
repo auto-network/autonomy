@@ -1478,7 +1478,8 @@ def _install_personal_audited_delegate(private_hex: str,
 def _schedule_vault_releases() -> None:
     """Once the audited delegate is warm, release vault values to the host
     processes that cannot open the vault themselves (auto-5gdao): the
-    backup cron run's offsite credentials and the MCP relay's two values.
+    backup cron run's offsite credentials, the MCP relay's two values and
+    the host cron jobs in host_release.JOB_RELEASES.
     Off the unlock's own path; never fails the unlock."""
     try:
         import threading
@@ -1489,6 +1490,10 @@ def _schedule_vault_releases() -> None:
         backup_credentials.release_offsite_in_background()
         threading.Thread(target=mcp_relay_routes.release_relay_credentials,
                          name="mcp-relay-credential-release", daemon=True).start()
+        from tools.dashboard import host_release
+
+        threading.Thread(target=host_release.release_jobs,
+                         name="host-job-credential-release", daemon=True).start()
         from tools.graph import harness_credentials
 
         threading.Thread(target=harness_credentials.fold_where_due,

@@ -67,34 +67,10 @@ def release_relay_credentials(*, directory=None, memory_check=None) -> str:
     ``release-failed``). Never raises; never logs a value. Decrypts: call
     off the event loop."""
     from tools.dashboard import host_release
-    from tools.graph import settings_ops
-    from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID
 
-    directory = (host_release.release_dir(RELAY_RELEASE_SUBDIR)
-                 if directory is None else directory)
-    with host_release.RELEASE_LOCK:
-        try:
-            if not settings_ops.personal_delegate_audited_is_warm():
-                return "vault-cold"
-            files: dict[str, bytes] = {}
-            for key, name in RELAY_VAULT_FILES.items():
-                row = settings_ops.read_set_key(VAULT_AUDITED_SET_ID, key,
-                                                org=None, peers=[])
-                if row is not None and row.get("vault_error") is not None:
-                    return "vault-cold"
-                value = ((row or {}).get("payload") or {}).get("value") or ""
-                value = value.strip()
-                if not value:
-                    host_release.clear_files(directory, RELAY_VAULT_FILES.values())
-                    return "unsealed"
-                files[name] = value.encode("utf-8")
-            host_release.write_files(directory, files, memory_check=memory_check)
-            return "ok"
-        except Exception:
-            import logging
-
-            logging.getLogger(__name__).exception("mcp relay: credential release failed")
-            return "release-failed"
+    return host_release.release_audited(
+        RELAY_RELEASE_SUBDIR, RELAY_VAULT_FILES, directory=directory,
+        memory_check=memory_check, log_name=__name__)
 
 
 def _expected_service_token() -> str:
