@@ -1,6 +1,6 @@
-<!-- Accepted design a1dfc55a v8 (summary-view/6), served verbatim except three edits made by integrate.py:
-     the mockup's fake-work script is removed, card drags are tracked, and live updates are held
-     while the person is busy. Production supplies window.FIXTURE and window.SUMMARY_TRANSPORT (seam.js). -->
+<!-- Accepted design a1dfc55a v10 (summary-view/6+), served verbatim except four edits made by integrate.py:
+     the mockup's fake-work script is removed, card drags are tracked, live updates are held
+     while the person is busy, and an odd last answer button spans the full width. Production supplies window.FIXTURE and window.SUMMARY_TRANSPORT (seam.js). -->
 <!-- Renders window.FIXTURE (summary-view/6). Production replaces only window.SUMMARY_TRANSPORT and the source of the state. -->
 <style>
 :root{--bg:#0f1012;--ink:#f1f2f3;--soft:#a3a7ad;--line:#25272b}
@@ -74,7 +74,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
 .scroll{cursor:pointer}
 .sheet:before{content:"";position:absolute;z-index:2;left:0;right:0;top:0;height:44px;background:linear-gradient(var(--sheet) 20%,transparent);opacity:0;transition:opacity .2s;pointer-events:none}.sheet.open:before{opacity:1}
 .foot{position:absolute;z-index:2;left:0;right:0;bottom:0;background:linear-gradient(transparent,var(--sheet) 22px);padding:30px 16px calc(14px + env(safe-area-inset-bottom));opacity:0;transform:translateY(20px);transition:.25s .1s}.sheet.open .foot{opacity:1;transform:none}
-.foot>div{max-width:428px;margin:0 auto;display:grid;grid-template-columns:1fr 1fr;gap:9px}.foot form{grid-column:1/-1}
+.foot>div{max-width:428px;margin:0 auto;display:grid;grid-template-columns:1fr 1fr;gap:9px}.foot form{grid-column:1/-1}.foot>div>.opt:nth-last-child(2):nth-child(odd){grid-column:1/-1}
 #sv .foot input{background:var(--raise);height:46px}#sv .foot input::placeholder{color:var(--sub)}
 .bars{display:grid;gap:14px;margin-top:18px}.bars>div{display:grid;grid-template-columns:1fr auto;gap:5px 12px;font-size:15px;color:var(--sub);outline-offset:4px}
 .bars b{font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}.bars .tr{grid-column:1/-1;height:16px}.bars .tr i{display:block;height:100%;border-radius:0 4px 4px 0;background:var(--mute)}.bars .hi{color:var(--ink)}.bars .hi i{background:var(--tint)}
@@ -114,7 +114,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
  var last={};
  function org(){return state.orgs.find(function(o){return o.id===state.selected.org})}
  function topic(){return org().topics.find(function(t){return t.id===state.selected.topic})}
- function cards(t){var o=front[t.id]=front[t.id]||t.asks.map(function(a){return a.id});t.asks.forEach(function(a){if(o.indexOf(a.id)<0)o.unshift(a.id)});return t.asks.filter(function(a){return !a.dismissed}).sort(function(a,b){return o.indexOf(a.id)-o.indexOf(b.id)})}
+ function cards(t){var o=front[t.id]=front[t.id]||t.asks.map(function(a){return a.id});o=front[t.id]=t.asks.map(function(a){return a.id}).filter(function(i){return o.indexOf(i)<0}).concat(o);return t.asks.filter(function(a){return !a.dismissed}).sort(function(a,b){return o.indexOf(a.id)-o.indexOf(b.id)})}
  function open_(t){return t.asks.filter(function(a){return !a.answer&&!a.dismissed})}
  function status(a){return a.answer?(a.answer.work&&a.answer.work.state)||'queued':'ask'}
  function toBack(t,id){var o=front[t.id];o.push(o.splice(o.indexOf(id),1)[0])}

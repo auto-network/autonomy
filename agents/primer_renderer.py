@@ -271,7 +271,7 @@ def _plugin_label(manifest) -> str:
     return manifest.nav.label if manifest.nav else manifest.id
 
 
-def _plugin_skill_blocks(config: WorkspaceV1) -> list[dict]:
+def _plugin_skill_blocks(config: WorkspaceV1, org: str | None = None) -> list[dict]:
     """Agent-facing docs for enabled dashboard plugins that declare ``skill``.
 
     Mirrors :func:`_capability_primer_blocks` for the plugin framework: a
@@ -285,6 +285,9 @@ def _plugin_skill_blocks(config: WorkspaceV1) -> list[dict]:
     for d in _enabled_plugins():
         manifest = d.manifest
         if not manifest.skill:
+            continue
+        if manifest.skill_orgs is not None and \
+                (org if org is not None else getattr(config, "graph_project", None)) not in manifest.skill_orgs:
             continue
         skill_file = d.plugin_dir / manifest.skill
         if not skill_file.is_file():

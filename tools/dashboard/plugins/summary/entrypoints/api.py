@@ -243,6 +243,10 @@ async def post_ask(request: Request) -> JSONResponse:
     if not isinstance(body, dict):
         return _err("body must be an object", 400)
     rt = _asks()
+    if org not in rt.PAGE_ORGS:
+        return _err(f"The operator's summary page does not show the {org} organization yet, so a question asked "
+                    "here would reach no one. Ask in your conversation as before; approvals still go through "
+                    "Central.", 403)
     ref = f"{session}@{rt.machine_label()}"
     out = await asyncio.to_thread(rt.ask_service().submit, org, session, ref, _session_label(session), body,
                                   subject=librarian.subject(session))
@@ -273,7 +277,9 @@ async def post_withdraw(request: Request) -> JSONResponse:
 
 
 async def post_adopt(request: Request) -> JSONResponse:
-    """A successor session takes over another session's asks and undelivered answers."""
+    """A successor session takes over another session's asks and undelivered
+    answers: only when that session has ended, or handed them over by name
+    (`graph ask handover NEW` from the old session)."""
     who = _caller_session(request)
     if isinstance(who, JSONResponse):
         return who
@@ -282,24 +288,47 @@ async def post_adopt(request: Request) -> JSONResponse:
         old = str((await request.json()).get("from") or "").strip()
     except (ValueError, AttributeError):
         old = ""
-    if not old:
+    if not old or old.split("@", 1)[0] == session:
         return _err("from (the session being succeeded) required", 400)
     rt = _asks()
-    prefix = old if "@" in old and old.split("@", 1)[1] == librarian.machine_tag() else librarian.subject(old)
-    out = await asyncio.to_thread(rt.ask_service().adopt, org, prefix, f"{session}@{rt.machine_label()}", session)
+    name = old.split("@", 1)[0]
+    prefix = librarian.subject(name)
+    out = await asyncio.to_thread(rt.ask_service().adopt, org, prefix, f"{session}@{rt.machine_label()}", session,
+                                  allowed=lambda: rt.session_ended(name))
+    status = 403 if out.get("status") == "refused" else 200
+    return JSONResponse(out, status_code=status)
+
+
+async def post_handover(request: Request) -> JSONResponse:
+    """The asking session names its successor for its open asks and answers."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    try:
+        to = str((await request.json()).get("to") or "").strip().split("@", 1)[0]
+    except (ValueError, AttributeError):
+        to = ""
+    if not to:
+        return _err("to (the successor session) required", 400)
+    rt = _asks()
+    out = await asyncio.to_thread(rt.ask_service().handover, org, librarian.subject(session), to)
     return JSONResponse(out)
 
 
 def _operator_guard(request: Request) -> JSONResponse | None:
+    """The summary page acts as the operator: answers are delivered as the
+    operator's words. So only the operator's signed-in browser may use it,
+    exactly as Central's decision route allows (attention_routes._operator_guard).
+    A session bearer, even one in the same organization, is refused."""
     if MOCK:
         return None
-    refused = api_auth.require_authenticated_api_caller(request)
-    if refused is not None:
-        return refused
     principal = api_auth.principal_from_request(request)
-    if principal.org_bound and principal.org not in _asks().PAGE_ORGS:
-        return _err("not found", 404)
-    return None
+    if principal.kind is api_auth.ApiPrincipalKind.OPERATOR_COOKIE:
+        return None
+    if principal.kind is api_auth.ApiPrincipalKind.COMPATIBILITY:
+        return _err("authentication required", 401)
+    return _err("operator authority required", 403)
 
 
 async def get_state(request: Request) -> JSONResponse:
@@ -344,7 +373,11 @@ async def post_message(request: Request) -> JSONResponse:
     if not ref or not text:
         return _err("to.ref and text required", 400)
     rt = _asks()
-    ok = await asyncio.to_thread(rt.deliver, ref, text, "")
+    page = await asyncio.to_thread(rt.build_state, None)
+    on_page = {t["source"]["ref"] for o in page["orgs"] for t in o["topics"] if (t.get("source") or {}).get("ref")}
+    if ref not in on_page:
+        return _err("that session is not on the summary page", 404)
+    ok = await asyncio.to_thread(rt.deliver, ref, "Message from the operator (summary page): " + text, "")
     return JSONResponse({"delivered": ok}, status_code=200 if ok else 409)
 
 
@@ -455,6 +488,7 @@ routes: list[Route] = [
     Route("/api/summary/asks", get_my_asks, methods=["GET"]),
     Route("/api/summary/ask/{ask_id}/withdraw", post_withdraw, methods=["POST"]),
     Route("/api/summary/adopt", post_adopt, methods=["POST"]),
+    Route("/api/summary/handover", post_handover, methods=["POST"]),
     Route("/api/summary/state", get_state, methods=["GET"]),
     Route("/api/summary/answer", post_answer, methods=["POST"]),
     Route("/api/summary/message", post_message, methods=["POST"]),

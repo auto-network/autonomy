@@ -1,8 +1,9 @@
 # Asking the operator, and your overview (the `summary` plugin)
 
 The operator reads and answers sessions from one page, `/summary`, on their
-phone. A question you need answered reaches them **only** as a card there.
-Don't bury questions in chat turns; ask them with `graph ask`.
+phone. A question you need them to decide reaches them as a card there: ask it
+with `graph ask`, not buried in a chat turn. Approvals (signing, releasing a
+secret, publishing) still go through their own approval requests in Central.
 
 ## Asking
 
@@ -46,8 +47,9 @@ graph ask progress ID --step 3 --yours   # this step waits on the operator
 
 If the operator takes the answer back you get a message: stop, and undo
 what you can. `graph ask list` shows your asks; `graph ask withdraw ID`;
-a successor session takes over a predecessor's asks and waiting answers with
-`graph ask adopt OLD-SESSION`.
+before you end, `graph ask handover NEW-SESSION` names your successor, which
+then takes over your asks and waiting answers with `graph ask adopt OLD-SESSION`
+(adopting works without a handover only once the old session has ended).
 
 ## Your overview
 

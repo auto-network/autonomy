@@ -322,10 +322,27 @@ class AskService:
         self.store.write(org, key, row)
         return {"status": "withdrawn"}
 
-    def adopt(self, org: str, old_subject_prefix: str, new_ref: str, new_session: str) -> dict:
-        """A successor takes over a session's asks and undelivered answers."""
+    def handover(self, org: str, subject_prefix: str, successor: str) -> dict:
+        n = 0
+        for key, row in self.store.rows(org, subject_prefix):
+            if row["state"] in ("review", "returned", "shown", "answered"):
+                row["successor"] = successor
+                row["history"].append({"at": now_iso(), "state": row["state"], "note": f"handed over to {successor}"})
+                self.store.write(org, key, row)
+                n += 1
+        return {"status": "ok", "named": n}
+
+    def adopt(self, org: str, old_subject_prefix: str, new_ref: str, new_session: str,
+              allowed: Callable[[], bool] | None = None) -> dict:
+        """A successor takes over a session's asks and undelivered answers:
+        only if that session named it, or has ended (``allowed``)."""
+        rows = self.store.rows(org, old_subject_prefix)
+        named = any(r.get("successor") == new_session for _, r in rows)
+        if not named and not (allowed is not None and allowed()):
+            return {"status": "refused", "error": "that session is still running and has not handed over to you",
+                    "moved": 0, "delivered": 0}
         moved = delivered = 0
-        for key, row in self.store.rows(org, old_subject_prefix):
+        for key, row in rows:
             if row["state"] in ("review", "returned", "shown") or (
                     row["state"] == "answered" and row["answer"].get("delivery") == "waiting"):
                 row["history"].append({"at": now_iso(), "state": row["state"],
@@ -335,7 +352,7 @@ class AskService:
                 moved += 1
                 if row["state"] == "answered" and self._try_deliver(org, key, row):
                     delivered += 1
-        return {"moved": moved, "delivered": delivered}
+        return {"status": "ok", "moved": moved, "delivered": delivered}
 
     # ---- the librarian -------------------------------------------------
     def tick(self, org: str, owner: str | None = None) -> None:

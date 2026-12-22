@@ -57,13 +57,18 @@
       var V = window.SUMMARY_VIEW;
       if (!window.FIXTURE) { window.FIXTURE = s; lastShape = shape(s); lastWork = works(s); return; }
       if (!V) return;
-      var w = works(s);
+      // Updates for one answer apply strictly in order (loads never overlap).
+      // A change to a card the page does not show yet (a held redraw, or a new
+      // section) is not dropped: it rides in the full state handed to replace(),
+      // which the page applies once the person is not busy.
+      var w = works(s), onPage = works(V.state()), needReplace = false;
       Object.keys(w).forEach(function (id) {
-        if (JSON.stringify(w[id]) !== JSON.stringify(lastWork[id])) V.work(id, w[id]);
+        if (JSON.stringify(w[id]) === JSON.stringify(lastWork[id])) return;
+        if (onPage[id]) V.work(id, w[id]); else needReplace = true;
       });
       lastWork = w;
       var sh = shape(s);
-      if (sh !== lastShape) { lastShape = sh; V.replace(s); }
+      if (sh !== lastShape || needReplace) { lastShape = sh; V.replace(s); }
     }).catch(function () { /* keep showing what we have */ })
       .then(function () { inflight = false; });
   }

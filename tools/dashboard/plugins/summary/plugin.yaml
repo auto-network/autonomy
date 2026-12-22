@@ -9,6 +9,9 @@ default_enabled: true
 
 # Agent-facing rule + verbs; embedded into session primers while enabled.
 skill: SKILL.md
+# Only autonomy sessions are told to ask through the page until other
+# organizations are on it (runtime.PAGE_ORGS); elsewhere `graph ask` refuses.
+skill_orgs: [autonomy]
 
 entrypoints:
   api: tools.dashboard.plugins.summary.entrypoints.api:routes

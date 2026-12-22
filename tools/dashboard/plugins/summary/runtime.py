@@ -106,6 +106,26 @@ async def _deliver_async(session_ref: str, message: str, client_id: str) -> bool
     return status is not None and 200 <= status < 300
 
 
+def session_ended(name: str) -> bool:
+    """True only when this machine knows the session is not running. A
+    session this machine cannot see is not assumed to have ended."""
+    if MOCK:
+        try:
+            with open(os.environ.get("SUMMARY_MOCK_LIVE_FILE", "/tmp/summary-mock-live.txt")) as fh:
+                return name not in fh.read().split()
+        except OSError:
+            return True
+    try:
+        from tools.dashboard import tmux_route
+        from tools.dashboard.dao import dashboard_db
+        row = dashboard_db.get_session(name)
+        if row is None:
+            return False
+        return not tmux_route.deliverable(name)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def deliver(session_ref: str, message: str, client_id: str) -> bool:
     if MOCK:
         # Mock dashboard only: sessions listed in this file count as running.
@@ -172,6 +192,8 @@ def _overview_topic(org: str, session: str) -> dict:
             items.append({"text": rules._strip(text)[:90], "state": {"paused": "next", "blocked": "next",
                                                                         "info": "next"}.get(st, st)})
     out = {"now": rules._strip(doc["headline"])[:160]} if doc["headline"] else {}
+    if doc["front"].get("title") or doc["headline"]:
+        out["_title"] = rules._strip(doc["front"].get("title") or doc["headline"])
     if items:
         order = {"done": 0, "active": 1, "next": 2}
         out["progress"] = {"title": doc["front"].get("title", "Plan")[:60] or "Plan",
@@ -179,9 +201,20 @@ def _overview_topic(org: str, session: str) -> dict:
     return out
 
 
-def _label(row: dict) -> str:
-    label = (row.get("session_label") or row["session"]).strip()
-    return re.sub(r"\s*[:—–-]\s.*$", "", label)[:24] or row["session"]
+SESSION_ID = re.compile(r"^(?:auto|host|chat|chatwith)-[\w-]+(?:@[\w.-]+)?$")
+
+
+def _names(row: dict, overview: dict) -> tuple[str, str]:
+    """(short label, title) for a section. Never a session id: the overview's
+    title, else the session's working label, else "Untitled work"."""
+    for cand in (overview.get("_title"), row.get("session_label")):
+        c = (cand or "").strip()
+        if c and not SESSION_ID.match(c):
+            short = re.split(r"\s*[:—–]\s|\s-\s", c)[0].strip() or c
+            if len(short) > 24:
+                short = short[:25].rsplit(" ", 1)[0] if " " in short[:25] else short[:24]
+            return short, c[:80]
+    return "Untitled work", "Untitled work"
 
 
 RECEIPT_DAYS = 7
@@ -206,11 +239,13 @@ def build_state(selected: dict | None = None) -> dict:
             sid = row["session_ref"]
             t = topics.get(sid)
             if t is None:
-                t = topics[sid] = {"id": asks.slug(sid, 48), "label": _label(row),
-                                   "title": row.get("session_label") or row["session"],
+                ov = _overview_topic(org, row["session"])
+                label, title = _names(row, ov)
+                ov.pop("_title", None)
+                t = topics[sid] = {"id": asks.slug(sid, 48), "label": label, "title": title,
                                    "source": {"kind": "session", "ref": sid},
                                    "now": "", "asks": [], "_t": row.get("created_at", "")}
-                t.update(_overview_topic(org, row["session"]))
+                t.update(ov)
             t["asks"].append(asks.page_ask(row, key))
         out = []
         for t in sorted(topics.values(), key=lambda x: (-sum(1 for a in x["asks"] if "answer" not in a), x["_t"])):

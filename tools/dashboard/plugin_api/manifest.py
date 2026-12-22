@@ -152,6 +152,10 @@ class PluginManifest(BaseModel):
     # session while the plugin is enabled, and served at
     # GET /api/plugins/{id}/skill.
     skill: Optional[str] = None
+    # Organizations whose sessions get the skill in their primer; None = all.
+    # For a plugin whose instructions only hold where it is live (the summary
+    # page shows only some organizations).
+    skill_orgs: Optional[List[str]] = None
     # The page (its ``paths`` and its ``/pages/<id>`` fragment) opens for a
     # valid session bearer, not only the operator's cookie, so an agent can
     # point a browser at what it made. Only for a page whose shell carries no

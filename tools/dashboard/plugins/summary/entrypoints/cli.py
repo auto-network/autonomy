@@ -99,7 +99,7 @@ def cmd_log(args) -> None:
 # --------------------------------------------------------------------------
 # graph ask — a question to the operator, answered from the summary page
 
-ASK_VERBS = ("list", "withdraw", "progress", "adopt")
+ASK_VERBS = ("list", "withdraw", "progress", "adopt", "handover")
 
 
 def _pairs(values, flag):
@@ -163,6 +163,11 @@ def cmd_ask(args) -> None:
     if verb == "withdraw":
         print(json.dumps(api("POST", f"/api/summary/ask/{urllib.parse.quote(args.words[1])}/withdraw", {})))
         return
+    if verb == "handover":
+        out = api("POST", "/api/summary/handover", {"to": args.words[1]})
+        print(f"named {args.words[1]} as successor for {out.get('named', 0)} ask(s); it can now run "
+              f"`graph ask adopt {os.environ.get('AUTONOMY_SESSION', 'THIS-SESSION')}`")
+        return
     if verb == "adopt":
         out = api("POST", "/api/summary/adopt", {"from": args.words[1]})
         print(f"took over {out.get('moved', 0)} ask(s); delivered {out.get('delivered', 0)} waiting answer(s)")
@@ -218,7 +223,7 @@ def register(sub) -> None:
         "ask", help="Ask the operator one question; it appears as a card on their summary page",
         description=("graph ask \"QUESTION?\" --why TEXT --option ID=LABEL [--then ID=TITLE --step ID=TEXT …] "
                      "--default ID   |   graph ask list | withdraw ID | progress ID --step N/--done/--failed WHY "
-                     "| adopt OLD-SESSION"))
+                     "| adopt OLD-SESSION | handover NEW-SESSION"))
     a.add_argument("words", nargs="*", help="the question, or list / withdraw ID / progress ID / adopt SESSION")
     a.add_argument("--why", help="what the answer unblocks")
     a.add_argument("--option", action="append", metavar="ID=LABEL", help="an answer button (1–4)")

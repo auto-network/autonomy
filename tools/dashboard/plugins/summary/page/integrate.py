@@ -3,8 +3,9 @@
     python3 -m tools.dashboard.plugins.summary.page.integrate MAIN.html "<design id and version>"
 
 Each new design version is integrated the same way, so the served page stays
-the accepted design verbatim apart from three edits, which this script makes
-and checks:
+the accepted design verbatim apart from four edits, which this script makes
+and checks (the fourth, an odd last answer button spanning the full width of
+the full screen, was asked for in review on 2026-12-22):
 
 1. delete the mockup's fake-work script (the last <script> that fills in
    SUMMARY_TRANSPORT when none is supplied);
@@ -39,6 +40,8 @@ HOLD = """/* live updates never disturb the person (fix to the accepted mockup):
  window.SUMMARY_VIEW={state:function(){return state},work:work,replace:function(s){var j=JSON.stringify(s.orgs);if(j===shown)return;shown=j;queued=JSON.parse(JSON.stringify(s));applyQueued()}};"""
 
 EDITS = [
+    (".foot form{grid-column:1/-1}",
+     ".foot form{grid-column:1/-1}.foot>div>.opt:nth-last-child(2):nth-child(odd){grid-column:1/-1}"),
     ("if(!moved&&Math.abs(dx)>7&&Math.abs(dx)>Math.abs(e.clientY-y0)){moved=true;c.setPointerCapture(e.pointerId)}",
      "if(!moved&&Math.abs(dx)>7&&Math.abs(dx)>Math.abs(e.clientY-y0)){moved=true;dragging=true;c.setPointerCapture(e.pointerId)}"),
     ("function end(e){if(!on)return;on=false;if(!moved)return;",
@@ -60,9 +63,9 @@ def integrate(src: str, label: str) -> str:
         if out.count(old) != 1:
             raise SystemExit(f"integrate: expected exactly one {old[:60]!r}; the design changed shape")
         out = out.replace(old, new)
-    head = (f"<!-- Accepted design {label}, served verbatim except three edits made by integrate.py:\n"
-            "     the mockup's fake-work script is removed, card drags are tracked, and live updates are held\n"
-            "     while the person is busy. Production supplies window.FIXTURE and window.SUMMARY_TRANSPORT (seam.js). -->\n")
+    head = (f"<!-- Accepted design {label}, served verbatim except four edits made by integrate.py:\n"
+            "     the mockup's fake-work script is removed, card drags are tracked, live updates are held\n"
+            "     while the person is busy, and an odd last answer button spans the full width. Production supplies window.FIXTURE and window.SUMMARY_TRANSPORT (seam.js). -->\n")
     return head + out.rstrip("\n") + "\n"
 
 

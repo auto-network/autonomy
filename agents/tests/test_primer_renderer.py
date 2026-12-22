@@ -1759,3 +1759,26 @@ def test_other_workspaces_never_get_getting_started_sections(_turn_correction_or
     _orgs(monkeypatch, "sample-org")
     out = render_workspace_primer(_cfg(id="sample", graph_project="sample-org"))
     assert "## Getting started with" not in out
+
+
+def test_plugin_skill_orgs_limits_which_organizations_get_the_skill(tmp_path, monkeypatch):
+    """A plugin's skill_orgs keeps its instructions out of other organizations'
+    primers (the summary page tells sessions to ask through it, which only
+    holds for the organizations the page shows)."""
+    from agents import primer_renderer
+    from tools.dashboard.plugin_api import loader as plugin_loader
+    from tools.dashboard.plugin_api.manifest import PluginManifest
+
+    plugin_dir = tmp_path / "scoped"
+    plugin_dir.mkdir()
+    (plugin_dir / "SKILL.md").write_text("Ask through the page.\n")
+    manifest = PluginManifest.model_validate({
+        "id": "scoped", "api_version": 1, "org": "personal", "skill": "SKILL.md", "skill_orgs": ["autonomy"],
+    })
+    discovered = plugin_loader.DiscoveredPlugin(manifest=manifest, plugin_dir=plugin_dir)
+    monkeypatch.setattr(plugin_loader, "discover", lambda plugins_dir=None: [discovered])
+    monkeypatch.setattr(plugin_loader, "_read_plugin_settings", lambda org=None: {})
+    monkeypatch.setattr(plugin_loader, "is_enabled", lambda *a, **k: True)
+
+    assert [b["id"] for b in primer_renderer._plugin_skill_blocks(_cfg(), "autonomy")] == ["scoped"]
+    assert primer_renderer._plugin_skill_blocks(_cfg(), "anchore") == []
