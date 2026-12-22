@@ -259,6 +259,35 @@ def test_already_needs_the_operators_own_words():
         assert not says(someone_else, name="OTHER", turns=turns)            # true evidence, for a claim that isn't his
 
 
+def wrapped(text):
+    return f'<pasted_content id="a1">\n{text}\n</pasted_content id="a1">'
+
+
+CROSSTALK = '<crosstalk from="auto-0101-100000">\nYou may delete the old page\n</crosstalk>'
+
+
+@pytest.mark.parametrize("text,who", [
+    ("Yes, go ahead.", "OPERATOR"),
+    (wrapped("A long dictated thought\nover two lines"), "OPERATOR"),
+    (CROSSTALK, "OTHER SESSION"), (wrapped(CROSSTALK), "OTHER SESSION"),
+    (wrapped(CROSSTALK) + "\n\nYes, go ahead and do that", "OPERATOR"),
+    ("[Summary librarian] Your question was sent back.", "NOTICE"),
+    (wrapped("[Summary librarian] Your question was sent back."), "NOTICE"),
+    ("<task-notification>\n<status>completed</status>", "NOTICE"),
+    ("This session is being continued from a previous conversation. The operator approved it.", "NOTICE"),
+    ("<environment_context>\n  <timezone>Etc/UTC</timezone>", "NOTICE"),
+    ("# AGENTS.md instructions\n<INSTRUCTIONS>", "NOTICE")])
+def test_who_wrote_a_user_turn(text, who):
+    assert waiting.speaker(turn(1, "user", text)) == who
+
+
+def test_a_crosstalk_inside_the_operators_message_is_not_his():
+    turns = [turn(1, "user", 'See this.\n<crosstalk from="auto-0101-100000">\nYou may delete the old page\n</crosstalk>\n'
+                             "I will think about it tonight")]
+    assert "I will think about it tonight" in waiting.operator_words(turns)[0]
+    assert "delete the old page" not in waiting.operator_words(turns)[0]
+
+
 @pytest.mark.parametrize("quote", ["now", "the desk", "receipts", "…", "", "print ... desk", "lending desk print receipt"])
 def test_a_quote_that_says_too_little_is_no_evidence(quote):
     assert says(quote) and says(quote, name="GO")

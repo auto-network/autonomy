@@ -47,10 +47,10 @@ VALUE = ("large", "medium", "small", "none")
 
 SESSION_RE = re.compile(r"\b(?:auto|host)-\d{4}-\d{6}(?:-\d+)?\b")
 BEAD_RE = re.compile(r"\bauto-(?!\d{4}-)[a-z0-9]{3,5}(?:\.\d{1,3})?\b")
-_CROSSTALK = re.compile(r"<crosstalk\s+from=", re.I)
 _PASTED_CROSSTALK = re.compile(r"<crosstalk\s.*?(?:</crosstalk>|\Z)", re.I | re.S)
-_NOTICE = re.compile(r"<task-notification|<system-reminder|<environment_context|^Session \S+ (?:started|resumed)\b"
-                     r"|^This session is being continued from a previous", re.I | re.M)
+# Written by the harness into a user turn, and not yet known to ops._is_machine_message.
+_HARNESS = re.compile(r"\s*(?:This session is being continued from a previous|<environment_context|# AGENTS\.md instructions"
+                      r"|<codex_internal_context)")
 
 
 # --------------------------------------------------------------------------
@@ -72,15 +72,18 @@ def turn_no(turn: dict) -> int:
 
 def speaker(turn: dict) -> str:
     """OPERATOR only for words a person typed: relayed messages and automatic
-    notices arrive as user turns too, and must not read as the operator's."""
-    role, text = str(turn.get("role") or ""), str(turn.get("content") or "")[:3000]
+    notices arrive as user turns too, and must not read as the operator's.
+    Their own words after something they pasted are still theirs."""
+    from tools.graph import ops
+    role, text = str(turn.get("role") or ""), str(turn.get("content") or "")
     if role == "injected":
         return "NOTICE"
     if role != "user":
         return "SESSION"
-    if _CROSSTALK.search(text):
-        return "OTHER SESSION"
-    return "NOTICE" if _NOTICE.search(text) else "OPERATOR"
+    inside = ops._unwrap_message(text).lstrip()
+    if ops._is_machine_message(text):
+        return "OTHER SESSION" if inside.startswith("<crosstalk") else "NOTICE"
+    return "NOTICE" if _HARNESS.match(inside) else "OPERATOR"
 
 
 def clip(text: str, n: int) -> str:
