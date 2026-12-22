@@ -572,20 +572,22 @@ def _dind_volume_gc_pass() -> None:
 _RUN_DIR_SUFFIX = r"-\d{8}-\d{6}"
 
 
-def current_run_dir(agent_runs: Path, tmux_name: str) -> Path | None:
-    """*tmux_name*'s current run directory: the newest
-    ``<name>-YYYYMMDD-HHMMSS`` directory under *agent_runs* by modification
-    time, or None. Only the session's own: ``auto-X`` never matches
+def run_dirs_of(agent_runs: Path, tmux_name: str) -> list[Path]:
+    """*tmux_name*'s own run directories, ``<name>-YYYYMMDD-HHMMSS`` under
+    *agent_runs*, newest first by modification time. ``auto-X`` never matches
     ``auto-X-58``'s directory, which the ``<name>-*`` pattern did
-    (auto-2uxol.10). The one rule for it (startup recovery here, the
-    microvm launch and transcript receiver)."""
+    (auto-2uxol.10). The one rule for which files are a session's own."""
     if not agent_runs.exists():
-        return None
+        return []
     own = re.compile(re.escape(tmux_name) + _RUN_DIR_SUFFIX)
-    run_dirs = sorted((p for p in agent_runs.glob(f"{tmux_name}-*")
-                       if p.is_dir() and own.fullmatch(p.name)),
-                      key=lambda p: p.stat().st_mtime, reverse=True)
-    return run_dirs[0] if run_dirs else None
+    return sorted((p for p in agent_runs.glob(f"{tmux_name}-*")
+                   if p.is_dir() and own.fullmatch(p.name)),
+                  key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def current_run_dir(agent_runs: Path, tmux_name: str) -> Path | None:
+    """The newest of :func:`run_dirs_of`, or None."""
+    return next(iter(run_dirs_of(agent_runs, tmux_name)), None)
 
 
 def _send_nag_crosstalk(tmux_name: str, message: str) -> None:

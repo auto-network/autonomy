@@ -178,24 +178,30 @@ def test_a_vm_sessions_sync_base_refreshes_the_clone_and_sends_the_guest_what_it
 
 
 @pytest.mark.parametrize("vm", [False, True])
-def test_another_sessions_sync_base_is_refused_and_fetches_nothing(kinds, route, monkeypatch, vm):
+@pytest.mark.parametrize("org, status", [("own-org", 403), ("other-org", 404)])
+def test_another_sessions_sync_base_is_refused_and_fetches_nothing(kinds, route, monkeypatch, vm, org, status):
     """Security review (auto-fe1rl): a session's own bearer naming another
     session is refused, as fetch-origin refuses it: the sync would use that
-    session's organization's GitHub token and rewrite its managed clone."""
-    from tools.dashboard import api_auth, microvm_worktrees, tmux_route
+    session's organization's GitHub token and rewrite its managed clone. A
+    session of another organization is not even told that it exists."""
+    from tools.dashboard import api_auth, microvm_worktrees, org_identity, tmux_route
+    from tools.dashboard.dao import dashboard_db
+
+    monkeypatch.setattr(dashboard_db, "get_session", lambda name: {"tmux_name": name})
+    monkeypatch.setattr(org_identity, "session_org_slug", lambda row: "own-org")
 
     out, _worktrees, tokens = kinds
     clone, _worktree, advance = out["app"]
     before = _g(clone, "rev-parse", "refs/heads/master")
     advance()
     monkeypatch.setattr(api_auth, "principal_from_request", lambda request: api_auth.ApiPrincipal(
-        api_auth.ApiPrincipalKind.ORG_SESSION, subject="auto-other-session", org="other-org"))
+        api_auth.ApiPrincipalKind.ORG_SESSION, subject="auto-other-session", org=org))
     if vm:
         monkeypatch.setattr(tmux_route, "runtime_host", lambda session: "b4" * 32)
         monkeypatch.setattr(microvm_worktrees, "_host_call",
                             lambda *a, **k: pytest.fail("the host was called"))
     resp = route("app")
-    assert resp.status_code == 403, resp.text
+    assert resp.status_code == status, resp.text
     assert tokens == [] and _g(clone, "rev-parse", "refs/heads/master") == before
 
 

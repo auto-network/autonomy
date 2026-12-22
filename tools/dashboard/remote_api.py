@@ -210,6 +210,22 @@ def resolve(named: str) -> tuple[str, object] | None:
     return "unknown", named
 
 
+def name_run_here(address: str, rule: RemoteRule | None) -> str | None:
+    """The session name a route runs with on THIS machine when its session
+    field holds *address*, or None when the request goes to another machine.
+
+    What :func:`remote`'s wrapper does with ``name@machine``, for a check made
+    before it: a machine that resolves to this one, however it is written, is
+    dropped and the route runs here with the bare name. A route with no *rule*
+    never forwards."""
+    name, _, machine = address.rpartition("@")
+    if not name or not machine:
+        return address
+    if rule is not None and resolve(machine) is not None:
+        return None
+    return name
+
+
 def target_of(request: Request) -> tuple[str, object] | None:
     """Where the request runs, from ``X-Autonomy-Machine`` or ``_machine``
     (see :func:`resolve`); None when it names nothing."""

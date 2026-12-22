@@ -4839,6 +4839,65 @@ def authenticate_service(request) -> "api_auth.ApiPrincipal | None":
     )
 
 
+def _session_not_the_callers(request, tmux_name: str) -> bool:
+    """:func:`_session_hidden_cross_org` for a session known only by name. A
+    session always reaches itself: its token already says who it is."""
+    principal = api_auth.principal_from_request(request)
+    if not principal.org_bound or tmux_name == principal.subject:
+        return False
+    return _session_hidden_cross_org(request, dashboard_db.get_session(tmux_name))
+
+
+def _only_own_organization(handler, field: str, absent: dict, status: int = 404):
+    """*handler*, reached by an organization-bound caller only for a session of
+    its own organization. Any other name -- another organization's session or
+    one that never existed -- gets *absent*, before anything reads or forwards.
+
+    What is checked is the name that ends up running here, however the address
+    was written (remote_api.name_run_here). An address that leads to another
+    machine passes: the route's own remote rule decides who may go there, and
+    that machine checks the session."""
+    rule = remote_api.rule_of(handler)
+
+    def hidden(request) -> bool:
+        if not api_auth.principal_from_request(request).org_bound:
+            return False
+        name = remote_api.name_run_here(str(request.path_params.get(field) or ""), rule)
+        return name is not None and _session_not_the_callers(request, name)
+
+    @functools.wraps(handler)
+    async def guarded(request):
+        if await asyncio.to_thread(hidden, request):
+            return JSONResponse(absent, status_code=status)
+        return await handler(request)
+    return guarded
+
+
+#: Upload routes and what they answer for a session the caller may not know of.
+_UPLOAD_ROUTES = {
+    ("/api/session/{tmux_name}/uploads", "GET"): ({"uploads": []}, 200),   # as a session with none
+    ("/api/session/{tmux_name}/uploads", "POST"): ({"error": "no such session"}, 404),
+    ("/api/session/{tmux_name}/upload", "POST"): ({"error": "no such session"}, 404),
+}
+
+
+def _guard_session_files(routes: list) -> list:
+    """Close every worktree route that names a session, and the upload routes,
+    to other organizations. Applied to the whole list, so a worktree route
+    added later is closed without being named here."""
+    out = []
+    for r in routes:
+        path, guard = getattr(r, "path", ""), None
+        if isinstance(r, Route) and path.startswith("/api/worktrees/{session}"):
+            guard = ("session", {"error": "worktree not found"})
+        elif isinstance(r, Route):
+            found = next((_UPLOAD_ROUTES[(path, m)] for m in r.methods or () if (path, m) in _UPLOAD_ROUTES), None)
+            guard = ("tmux_name", *found) if found else None
+        out.append(r if guard is None else Route(
+            path, _only_own_organization(r.endpoint, *guard), methods=list(r.methods), name=r.name))
+    return out
+
+
 def _session_hidden_cross_org(request, session_row) -> bool:
     """True when an organization-stamped API caller must not see this session
     because it belongs to a different organization (or its org cannot be
@@ -8980,13 +9039,8 @@ def _resolve_session_output(tmux_name: str, rel_path: str) -> "Path | None":
     # sessions had no run dir; their uploads stay readable under
     # data/host-uploads/<name>/, searched the same way (resolve + re-check
     # containment) so their historical tiles still serve.
-    base_dirs = []
-    if AGENT_RUNS_DIR.exists():
-        base_dirs.extend(sorted(
-            (p for p in AGENT_RUNS_DIR.glob(f"{tmux_name}-*") if p.is_dir()),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        ))
+    from tools.dashboard.session_monitor import run_dirs_of
+    base_dirs = run_dirs_of(AGENT_RUNS_DIR, tmux_name)
     host_dir = HOST_UPLOADS_DIR / tmux_name
     if host_dir.is_dir():
         base_dirs.append(host_dir)
@@ -14226,7 +14280,10 @@ async def api_upload(request):
         return JSONResponse({"error": "file field is required"}, status_code=400)
     if form.get("path") is not None:
         return JSONResponse({"error": "path is not accepted"}, status_code=400)
-    return await _store_uploads(uploads, tmux_session=(form.get("tmux_session") or "").strip())
+    tmux_session = (form.get("tmux_session") or "").strip()
+    if tmux_session and await asyncio.to_thread(_session_not_the_callers, request, tmux_session):
+        return JSONResponse({"error": f"no run dir for session {tmux_session!r}"}, status_code=404)
+    return await _store_uploads(uploads, tmux_session=tmux_session)
 
 
 @remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True,
@@ -14256,13 +14313,10 @@ async def _store_uploads(uploads, *, tmux_session: str):
     if tmux_session:
         if not _TMUX_NAME_RE.match(tmux_session):
             return JSONResponse({"error": "invalid tmux_session"}, status_code=400)
-        run_dirs = sorted(
-            (p for p in AGENT_RUNS_DIR.glob(f"{tmux_session}-*") if p.is_dir()),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        ) if AGENT_RUNS_DIR.exists() else []
-        if run_dirs:
-            target_dir = run_dirs[0] / ".uploads"
+        from tools.dashboard.session_monitor import current_run_dir
+        run_dir = current_run_dir(AGENT_RUNS_DIR, tmux_session)
+        if run_dir is not None:
+            target_dir = run_dir / ".uploads"
         else:
             return JSONResponse(
                 {"error": f"no run dir for session {tmux_session!r}"},
@@ -15993,6 +16047,11 @@ def _cleanup_result_json(result) -> dict:
     }
 
 def _org_filter_param(request) -> str:
+    """The organization whose worktrees to list. A session's own, whatever it
+    asks for; the operator's choice, or all of them when it is empty."""
+    principal = api_auth.principal_from_request(request)
+    if principal.org_bound:
+        return principal.org or "-"             # no organization has this slug
     return (request.query_params.get("org") or "").strip()
 
 
@@ -16061,6 +16120,8 @@ async def api_worktrees_orgs(request):
         payload = dao_sessions.get_worktrees()
     else:
         payload = [_worktree_state_json(row) for row in worktree_monitor.get_all()]
+    if api_auth.principal_from_request(request).org_bound:
+        payload = _filter_worktree_payload_by_org(payload, _org_filter_param(request))
     orgs: dict[str, dict] = {}
     for row in payload:
         identity = row.get("org") or {}
@@ -21474,6 +21535,9 @@ def _attachment_serve_org(request) -> "tuple[str | None, bool]":
     org = request.query_params.get("org")
     if org is None or org == "":
         return None, True
+    principal = api_auth.principal_from_request(request)
+    if principal.org_bound and org != principal.org:
+        return None, False                      # as a store this machine does not have
     from tools.graph.cross_org import all_store_slugs
 
     if org == "personal" or org in all_store_slugs():
@@ -26128,7 +26192,7 @@ if os.environ.get("DASHBOARD_MOCK"):
 # the fail-open-then-enforce guard, which stands down while the human gate is
 # not enforced so a fresh install can bootstrap; the PUBLIC_EXCEPTIONS in
 # route_policy are the pre-enrolment routes served without a credential.
-routes = route_policy.apply_default_deny(routes)
+routes = route_policy.apply_default_deny(_guard_session_files(routes))
 
 # Background task handles — captured during startup, cancelled during shutdown
 _dispatch_watcher_task: asyncio.Task | None = None
