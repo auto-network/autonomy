@@ -1,0 +1,143 @@
+"""Setting schemas owned by the ``summary`` plugin.
+
+Designed per How to Write a Setting (graph://d72e25ec-a41):
+
+SCOPE — an overview and its renders describe a session, and a session belongs
+to an organization, so both history sets are organization-homed: they are
+agent-written records of that organization's work, readable by its members,
+and the future cross-session rollup reads them where they already are. They
+never publish beyond the organization (band raw..raw). The renderer config is
+the operator's preference, so it is personal (replicates across the
+operator's machines).
+
+CARDINALITY / KEY — one row per overview revision, keyed
+``<session>@<machine>:<rev>`` (rev zero-padded, so keys sort); one row per
+generation, keyed ``<session>@<machine>:<gen>``. ``read_set(prefix=...)``
+returns one session's history. Rows are written once and never rewritten,
+except that operator feedback is appended to a generation row.
+
+WRITE RATE — the 2026-09-29 flood (4,925 org writes, 20 minutes down) is why
+overview writes are coalesced server-side (at most one revision per
+``min_interval_s`` per session) and renders are change-driven: a render
+happens only when a revision lands, so the generation rate is bounded by the
+revision rate, never by a timer.
+
+No row names a machine-local file: every row carries its content.
+"""
+from __future__ import annotations
+
+from tools.graph.schemas.registry import (
+    SchemaValidationError,
+    SettingSchema,
+    field,
+    home,
+    keyed_per_entity,
+    publication_band,
+    singleton,
+)
+
+OVERVIEW_SET_ID = "session.overview"
+GENERATION_SET_ID = "session.summary.generation"
+CONFIG_SET_ID = "session.summary.config"
+CONFIG_KEY = "default"
+SCHEMA_REVISION = 1
+
+MODES = ("keyframe", "delta")
+OUTCOMES = ("ok", "escalated", "drift", "error", "rejected")
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="subject:rev")
+class SessionOverviewV1(SettingSchema):
+    """One revision of a session's markdown overview — the session's own
+    account of its current state, written with ``graph overview``. The
+    history of revisions is what lets the renderer apply changes rather
+    than rewrite the page."""
+
+    set_id = OVERVIEW_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    session: str = field(required=True, description="tmux name of the session")
+    rev: int = field(required=True, description="Revision number, 1-based, per session")
+    markdown: str = field(required=True, description="The overview, secrets redacted, ≤ 16 KB")
+    sha: str = field(required=True, description="sha256 prefix of the markdown")
+    at: str = field(required=True, description="ISO-8601 time the revision was stored")
+    coalesced: int = field(default=1, description="How many writes this revision absorbed")
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="subject:gen")
+class SummaryGenerationV1(SettingSchema):
+    """One render of an overview revision into the summary page: a dataset
+    row for evaluating and training renderers (contract summary-render/1,
+    tools/summaryview/contract.py). Inputs and outputs are stored inline,
+    secrets redacted, so a row replays without any other row."""
+
+    set_id = GENERATION_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    session: str = field(required=True, description="tmux name of the session")
+    gen: int = field(required=True, description="Generation number, 1-based, per session")
+    at: str = field(required=True, description="ISO-8601 time the generation finished")
+    contract: str = field(required=True, description="Renderer contract version")
+    mode: str = field(required=True, enum=list(MODES), description="keyframe = full page; delta = operations")
+    reason: str = field(default="", description="Why this mode was chosen")
+    outcome: str = field(required=True, enum=list(OUTCOMES),
+                         description="ok = shown; escalated = delta drifted, a keyframe replaced it; "
+                                     "error / rejected = nothing shown from this row")
+    error: str = field(default="", description="Failure detail")
+    renderer: str = field(default="", description="Renderer id")
+    model: str = field(default="", description="Model the provider reports")
+    provider: str = field(default="", description="openrouter | openai-compatible | local | …")
+    latency_ms: int = field(default=0, description="Renderer wall time")
+    usage: dict = field(default_factory=dict, description="input_tokens, output_tokens, cached_tokens")
+    cost_usd: float = field(default=0.0, description="Provider-reported cost; 0 when unknown")
+    kit_version: str = field(default="", description="Kit (css + script + vocabulary) version")
+    primer_version: str = field(default="", description="Primer version")
+    overview_rev: int = field(default=0, description="The overview revision rendered")
+    base_gen: int = field(default=0, description="Delta: the generation it patched")
+    base_rev: int = field(default=0, description="Delta: the overview revision of that generation")
+    deltas_since_keyframe: int = field(default=0, description="0 for a keyframe")
+    input_hashes: dict = field(default_factory=dict, description="sha256 prefixes of every input")
+    inputs: dict = field(default_factory=dict,
+                         description="new_markdown, prev_markdown, diff, prev_html (redacted)")
+    output: dict = field(default_factory=dict, description="raw (renderer reply, redacted), html (sanitized page)")
+    lint: dict = field(default_factory=dict, description="ok, violations, count — the vocabulary lint")
+    ops: dict = field(default_factory=dict, description="Delta: applied, failed")
+    feedback: list = field(default_factory=list,
+                           description="Operator verdicts on this render: {verdict: up|down, note, at, by}")
+
+
+@publication_band(min="raw", max="raw")
+@home("personal")
+@singleton(key=CONFIG_KEY)
+class SummaryConfigV1(SettingSchema):
+    """Which renderer draws each tier, and the keyframe cadence. A renderer
+    is an OpenAI-compatible endpoint + model (OpenRouter today, llama-server
+    on the Home RTX 5080 later), or ``contract:<url>`` for a renderer that speaks
+    the summary-render contract directly."""
+
+    set_id = CONFIG_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    enabled: bool = field(default=True, description="Render overviews at all")
+    keyframe_model: str = field(default="anthropic/claude-sonnet-5.6", description="Keyframe (full page) model")
+    keyframe_endpoint: str = field(default="https://openrouter.ai/api/v1",
+                                   description="OpenAI-compatible base URL; contract:<url> for a renderer speaking summary-render/1; echo for the model-free renderer")
+    delta_model: str = field(default="anthropic/claude-haiku-5.5", description="Delta (operations) model")
+    delta_endpoint: str = field(default="https://openrouter.ai/api/v1", description="As keyframe_endpoint")
+    credential: str = field(default="autonomy:openrouter.api-key",
+                            description="Audited-vault key of the endpoint's API key; empty = none")
+    keyframe_every: int = field(default=10, description="N: a fresh keyframe at least every N generations")
+    min_interval_s: int = field(default=15, description="Overview writes closer together than this coalesce")
+    debounce_s: float = field(default=2.0, description="Wait this long after a revision before rendering")
+
+    @classmethod
+    def validate(cls, payload: dict) -> None:
+        super().validate(payload)
+        if not 1 <= int(payload.get("keyframe_every", 10)) <= 100:
+            raise SchemaValidationError("keyframe_every must be 1-100")
+        if not 0 <= int(payload.get("min_interval_s", 15)) <= 3600:
+            raise SchemaValidationError("min_interval_s must be 0-3600")

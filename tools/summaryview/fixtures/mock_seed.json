@@ -1,0 +1,257 @@
+{
+ "sessions": [
+  {
+   "org": "autonomy",
+   "session": "auto-1222-155510",
+   "revisions": [
+    {
+     "session": "auto-1222-155510",
+     "rev": 1,
+     "markdown": "# Building the session summary view\n\n**Status:** working \u2014 prior-art pass done, starting the renderer core.\n\n## Plan\n- [x] Read the brief and the operator's addendum\n- [x] Prior art: Now board (9b7ffd393), App Frame vocabulary, Present iframe runtime\n- [ ] Renderer core: kit vocabulary, sanitizer, delta operations (now)\n- [ ] Librarian plugin with Settings storage\n- [ ] Viewer: flip on phone, side by side on desktop\n- [ ] Verify on the mock at 390\u00d7844 and 1440 wide\n- [ ] Design Studio review, then landing\n\n## Decisions\n- Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.\n- Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, a fresh keyframe every 10 generations.\n\n## Links\n- Brief: note graph://aca3dd88-50d\n- Coordinating session: auto-1222-055854\n",
+     "sha": "b0508f9eef817e6b",
+     "at": "2026-12-22T16:12:14Z",
+     "coalesced": 1
+    },
+    {
+     "session": "auto-1222-155510",
+     "rev": 2,
+     "markdown": "# Building the session summary view\n\n**Status:** working \u2014 renderer core done, building the librarian plugin.\n\n## Plan\n- [x] Read the brief and the operator's addendum\n- [x] Prior art: Now board (9b7ffd393), App Frame vocabulary, Present iframe runtime\n- [x] Renderer core: kit vocabulary, sanitizer, delta operations\n- [ ] Librarian plugin with Settings storage (now)\n- [ ] Viewer: flip on phone, side by side on desktop\n- [ ] Verify on the mock at 390\u00d7844 and 1440 wide\n- [ ] Design Studio review, then landing\n\n## Results\n- First real run: Sonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n\n## Decisions\n- Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.\n- Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, a fresh keyframe every 10 generations.\n\n## Links\n- Brief: note graph://aca3dd88-50d\n- Coordinating session: auto-1222-055854\n",
+     "sha": "e4f21e23bae81032",
+     "at": "2026-12-22T16:12:19Z",
+     "coalesced": 1
+    },
+    {
+     "session": "auto-1222-155510",
+     "rev": 3,
+     "markdown": "# Building the session summary view\n\n**Status:** waiting on you \u2014 one layout question; work continues meanwhile.\n\n## Needs you\n- On a wide screen, should the summary open beside the turns automatically? Options: Yes, open it by default / No, only when I tap it (default: No). It decides what you see first on desktop.\n\n## Plan\n- [x] Read the brief and the operator's addendum\n- [x] Prior art: Now board (9b7ffd393), App Frame vocabulary, Present iframe runtime\n- [x] Renderer core: kit vocabulary, sanitizer, delta operations\n- [x] Librarian plugin with Settings storage\n- [ ] Viewer: flip on phone, side by side on desktop (now)\n- [ ] Verify on the mock at 390\u00d7844 and 1440 wide\n- [ ] Design Studio review, then landing\n\n## Results\n- First real run: Sonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n- Storage: overview revisions and generation rows in the organization's Settings; writes coalesced to one per 15 s per session.\n\n## Decisions\n- Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.\n- Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, a fresh keyframe every 10 generations.\n\n## Links\n- Brief: note graph://aca3dd88-50d\n- Coordinating session: auto-1222-055854\n",
+     "sha": "86130eb7f99393f0",
+     "at": "2026-12-22T16:12:25Z",
+     "coalesced": 1
+    },
+    {
+     "session": "auto-1222-155510",
+     "rev": 4,
+     "markdown": "# Building the session summary view\n\n**Status:** working \u2014 viewer built, verifying on the mock.\n\n## Needs you\n- On a wide screen, should the summary open beside the turns automatically? Options: Yes, open it by default / No, only when I tap it (default: No). It decides what you see first on desktop.\n\n## Plan\n- [x] Read the brief and the operator's addendum\n- [x] Prior art: Now board (9b7ffd393), App Frame vocabulary, Present iframe runtime\n- [x] Renderer core: kit vocabulary, sanitizer, delta operations\n- [x] Librarian plugin with Settings storage\n- [x] Viewer: flip on phone, side by side on desktop\n- [ ] Verify on the mock at 390\u00d7844 and 1440 wide (now)\n- [ ] Design Studio review, then landing\n\n## Results\n- First real run: Sonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n- Storage: overview revisions and generation rows in the organization's Settings; writes coalesced to one per 15 s per session.\n- Injection test: script, event handlers, styles and links in the overview never reach the page.\n\n## Decisions\n- Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.\n- Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, a fresh keyframe every 10 generations.\n\n## Links\n- Brief: note graph://aca3dd88-50d\n- Coordinating session: auto-1222-055854\n",
+     "sha": "ee075031d7425e4a",
+     "at": "2026-12-22T16:12:32Z",
+     "coalesced": 1
+    }
+   ],
+   "generations": [
+    {
+     "session": "auto-1222-155510",
+     "at": "2026-12-22T16:12:14Z",
+     "contract": "summary-render/1",
+     "mode": "keyframe",
+     "reason": "first render",
+     "kit_version": "kit-b6073facaaa9",
+     "primer_version": "primer-17a4a6fa9ff3",
+     "overview_rev": 1,
+     "base_gen": 0,
+     "base_rev": 0,
+     "input_hashes": {
+      "new_markdown": "b0508f9eef817e6b",
+      "prev_markdown": "",
+      "prev_html": "",
+      "primer": "3f56a60d6c5afcfb",
+      "kit": "kit-b6073facaaa9"
+     },
+     "inputs": {
+      "new_markdown": "# Building the session summary view\n\n**Status:** working \u2014 prior-art pass done, starting the renderer core.\n\n## Plan\n- [x] Read the brief and the operator's addendum\n- [x] Prior art: Now board (9b7ffd393), App Frame vocabulary, Present iframe runtime\n- [ ] Renderer core: kit vocabulary, sanitizer, delta operations (now)\n- [ ] Librarian plugin with Settings storage\n- [ ] Viewer: flip on phone, side by side on desktop\n- [ ] Verify on the mock at 390\u00d7844 and 1440 wide\n- [ ] Design Studio review, then landing\n\n## Decisions\n- Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.\n- Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, a fresh keyframe every 10 generations.\n\n## Links\n- Brief: note graph://aca3dd88-50d\n- Coordinating session: auto-1222-055854\n",
+      "prev_markdown": "",
+      "diff": "",
+      "prev_html": ""
+     },
+     "feedback": [],
+     "renderer": "llm:anthropic/claude-sonnet-5.6",
+     "model": "anthropic/claude-sonnet-5.6",
+     "provider": "openrouter",
+     "latency_ms": 4703,
+     "usage": {
+      "input_tokens": 2373,
+      "output_tokens": 809,
+      "cached_tokens": 0
+     },
+     "cost_usd": 0.013813,
+     "output": {
+      "raw": "<k-page>\n<k-header id=\"header\">\n<k-title>Building the session summary view: starting renderer core</k-title>\n<k-status state=\"working\">Working</k-status>\n<k-sub>Prior-art pass is done; next is the kit vocabulary, sanitizer and delta operations.</k-sub>\n</k-header>\n<k-section id=\"plan-section\" title=\"Plan\">\n<k-list id=\"plan\">\n<k-item id=\"item-brief\" state=\"done\">Read the brief and the operator's addendum</k-item>\n<k-item id=\"item-prior-art\" state=\"done\">Prior art pass<k-detail>Now board (<k-ref kind=\"commit\" ref=\"9b7ffd393\">9b7ffd393</k-ref>), App Frame vocabulary, Present iframe runtime</k-detail></k-item>\n<k-item id=\"item-renderer\" state=\"active\">Renderer core<k-detail>Kit vocabulary, sanitizer, delta operations</k-detail></k-item>\n<k-item id=\"item-plugin\" state=\"next\">Librarian plugin with Settings storage</k-item>\n<k-item id=\"item-viewer\" state=\"next\">Viewer: flip on phone, side by side on desktop</k-item>\n<k-item id=\"item-verify\" state=\"next\">Verify on the mock at 390\u00d7844 and 1440 wide</k-item>\n<k-item id=\"item-review\" state=\"next\">Design Studio review, then landing</k-item>\n</k-list>\n</k-section>\n<k-section id=\"decisions\" title=\"Decisions\">\n<k-card id=\"decision-sandbox\" tone=\"neutral\">Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.</k-card>\n<k-card id=\"decision-models\" tone=\"neutral\">Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, with a fresh keyframe every 10 generations.</k-card>\n</k-section>\n<k-section id=\"links\" title=\"Links\" collapsed>\n<k-facts id=\"link-facts\">\n<k-fact label=\"Brief\"><k-ref kind=\"note\" ref=\"graph://aca3dd88-50d\">graph://aca3dd88-50d</k-ref></k-fact>\n<k-fact label=\"Coordinating session\"><k-ref kind=\"session\" ref=\"auto-1222-055854\">auto-1222-055854</k-ref></k-fact>\n</k-facts>\n</k-section>\n</k-page>",
+      "html": "<k-page>\n<k-header id=\"header\">\n<k-title>Building the session summary view: starting renderer core</k-title>\n<k-status state=\"working\">Working</k-status>\n<k-sub>Prior-art pass is done; next is the kit vocabulary, sanitizer and delta operations.</k-sub>\n</k-header>\n<k-section id=\"plan-section\" title=\"Plan\">\n<k-list id=\"plan\">\n<k-item id=\"item-brief\" state=\"done\">Read the brief and the operator's addendum</k-item>\n<k-item id=\"item-prior-art\" state=\"done\">Prior art pass<k-detail>Now board (<k-ref kind=\"commit\" ref=\"9b7ffd393\">9b7ffd393</k-ref>), App Frame vocabulary, Present iframe runtime</k-detail></k-item>\n<k-item id=\"item-renderer\" state=\"active\">Renderer core<k-detail>Kit vocabulary, sanitizer, delta operations</k-detail></k-item>\n<k-item id=\"item-plugin\" state=\"next\">Librarian plugin with Settings storage</k-item>\n<k-item id=\"item-viewer\" state=\"next\">Viewer: flip on phone, side by side on desktop</k-item>\n<k-item id=\"item-verify\" state=\"next\">Verify on the mock at 390\u00d7844 and 1440 wide</k-item>\n<k-item id=\"item-review\" state=\"next\">Design Studio review, then landing</k-item>\n</k-list>\n</k-section>\n<k-section id=\"decisions\" title=\"Decisions\">\n<k-card id=\"decision-sandbox\" tone=\"neutral\">Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.</k-card>\n<k-card id=\"decision-models\" tone=\"neutral\">Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, with a fresh keyframe every 10 generations.</k-card>\n</k-section>\n<k-section id=\"links\" title=\"Links\" collapsed>\n<k-facts id=\"link-facts\">\n<k-fact label=\"Brief\"><k-ref kind=\"note\" ref=\"graph://aca3dd88-50d\">graph://aca3dd88-50d</k-ref></k-fact>\n<k-fact label=\"Coordinating session\"><k-ref kind=\"session\" ref=\"auto-1222-055854\">auto-1222-055854</k-ref></k-fact>\n</k-facts>\n</k-section>\n</k-page>",
+      "html_sha": "e79ba30f6ce9c04f"
+     },
+     "lint": {
+      "ok": true,
+      "violations": [],
+      "count": 0
+     },
+     "ops": {},
+     "outcome": "ok",
+     "error": "",
+     "deltas_since_keyframe": 0,
+     "gen": 1
+    },
+    {
+     "session": "auto-1222-155510",
+     "at": "2026-12-22T16:12:19Z",
+     "contract": "summary-render/1",
+     "mode": "delta",
+     "reason": "incremental change",
+     "kit_version": "kit-b6073facaaa9",
+     "primer_version": "primer-17a4a6fa9ff3",
+     "overview_rev": 2,
+     "base_gen": 1,
+     "base_rev": 1,
+     "input_hashes": {
+      "new_markdown": "e4f21e23bae81032",
+      "prev_markdown": "b0508f9eef817e6b",
+      "prev_html": "e79ba30f6ce9c04f",
+      "primer": "3f56a60d6c5afcfb",
+      "kit": "kit-b6073facaaa9"
+     },
+     "inputs": {
+      "new_markdown": "# Building the session summary view\n\n**Status:** working \u2014 renderer core done, building the librarian plugin.\n\n## Plan\n- [x] Read the brief and the operator's addendum\n- [x] Prior art: Now board (9b7ffd393), App Frame vocabulary, Present iframe runtime\n- [x] Renderer core: kit vocabulary, sanitizer, delta operations\n- [ ] Librarian plugin with Settings storage (now)\n- [ ] Viewer: flip on phone, side by side on desktop\n- [ ] Verify on the mock at 390\u00d7844 and 1440 wide\n- [ ] Design Studio review, then landing\n\n## Results\n- First real run: Sonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n\n## Decisions\n- Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.\n- Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, a fresh keyframe every 10 generations.\n\n## Links\n- Brief: note graph://aca3dd88-50d\n- Coordinating session: auto-1222-055854\n",
+      "prev_markdown": "# Building the session summary view\n\n**Status:** working \u2014 prior-art pass done, starting the renderer core.\n\n## Plan\n- [x] Read the brief and the operator's addendum\n- [x] Prior art: Now board (9b7ffd393), App Frame vocabulary, Present iframe runtime\n- [ ] Renderer core: kit vocabulary, sanitizer, delta operations (now)\n- [ ] Librarian plugin with Settings storage\n- [ ] Viewer: flip on phone, side by side on desktop\n- [ ] Verify on the mock at 390\u00d7844 and 1440 wide\n- [ ] Design Studio review, then landing\n\n## Decisions\n- Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.\n- Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, a fresh keyframe every 10 generations.\n\n## Links\n- Brief: note graph://aca3dd88-50d\n- Coordinating session: auto-1222-055854\n",
+      "diff": "--- previous\n+++ new\n@@ -2,3 +2,3 @@\n \n-**Status:** working \u2014 prior-art pass done, starting the renderer core.\n+**Status:** working \u2014 renderer core done, building the librarian plugin.\n \n@@ -7,4 +7,4 @@\n - [x] Prior art: Now board (9b7ffd393), App Frame vocabulary, Present iframe runtime\n-- [ ] Renderer core: kit vocabulary, sanitizer, delta operations (now)\n-- [ ] Librarian plugin with Settings storage\n+- [x] Renderer core: kit vocabulary, sanitizer, delta operations\n+- [ ] Librarian plugin with Settings storage (now)\n - [ ] Viewer: flip on phone, side by side on desktop\n@@ -12,2 +12,5 @@\n - [ ] Design Studio review, then landing\n+\n+## Results\n+- First real run: Sonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n \n",
+      "prev_html": "<k-page>\n<k-header id=\"header\">\n<k-title>Building the session summary view: starting renderer core</k-title>\n<k-status state=\"working\">Working</k-status>\n<k-sub>Prior-art pass is done; next is the kit vocabulary, sanitizer and delta operations.</k-sub>\n</k-header>\n<k-section id=\"plan-section\" title=\"Plan\">\n<k-list id=\"plan\">\n<k-item id=\"item-brief\" state=\"done\">Read the brief and the operator's addendum</k-item>\n<k-item id=\"item-prior-art\" state=\"done\">Prior art pass<k-detail>Now board (<k-ref kind=\"commit\" ref=\"9b7ffd393\">9b7ffd393</k-ref>), App Frame vocabulary, Present iframe runtime</k-detail></k-item>\n<k-item id=\"item-renderer\" state=\"active\">Renderer core<k-detail>Kit vocabulary, sanitizer, delta operations</k-detail></k-item>\n<k-item id=\"item-plugin\" state=\"next\">Librarian plugin with Settings storage</k-item>\n<k-item id=\"item-viewer\" state=\"next\">Viewer: flip on phone, side by side on desktop</k-item>\n<k-item id=\"item-verify\" state=\"next\">Verify on the mock at 390\u00d7844 and 1440 wide</k-item>\n<k-item id=\"item-review\" state=\"next\">Design Studio review, then landing</k-item>\n</k-list>\n</k-section>\n<k-section id=\"decisions\" title=\"Decisions\">\n<k-card id=\"decision-sandbox\" tone=\"neutral\">Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.</k-card>\n<k-card id=\"decision-models\" tone=\"neutral\">Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, with a fresh keyframe every 10 generations.</k-card>\n</k-section>\n<k-section id=\"links\" title=\"Links\" collapsed>\n<k-facts id=\"link-facts\">\n<k-fact label=\"Brief\"><k-ref kind=\"note\" ref=\"graph://aca3dd88-50d\">graph://aca3dd88-50d</k-ref></k-fact>\n<k-fact label=\"Coordinating session\"><k-ref kind=\"session\" ref=\"auto-1222-055854\">auto-1222-055854</k-ref></k-fact>\n</k-facts>\n</k-section>\n</k-page>"
+     },
+     "feedback": [],
+     "renderer": "llm:anthropic/claude-haiku-5.5",
+     "model": "anthropic/claude-haiku-5.5",
+     "provider": "openrouter",
+     "latency_ms": 6188,
+     "usage": {
+      "input_tokens": 4040,
+      "output_tokens": 1336,
+      "cached_tokens": 0
+     },
+     "cost_usd": 0.00112085,
+     "output": {
+      "raw": "<k-ops>\n<k-op do=\"replace\" target=\"header\"><k-header id=\"header\">\n<k-title>Building the session summary view: building the librarian plugin</k-title>\n<k-status state=\"working\">Working</k-status>\n<k-sub>Renderer core is done; now building the librarian plugin with Settings storage.</k-sub>\n</k-header></k-op>\n<k-op do=\"replace\" target=\"item-renderer\"><k-item id=\"item-renderer\" state=\"done\">Renderer core<k-detail>Kit vocabulary, sanitizer, delta operations</k-detail></k-item></k-op>\n<k-op do=\"replace\" target=\"item-plugin\"><k-item id=\"item-plugin\" state=\"active\">Librarian plugin with Settings storage</k-item></k-op>\n<k-op do=\"insert-after\" target=\"plan-section\"><k-section id=\"results-section\" title=\"Results\">\n<k-card id=\"result-first-run\" tone=\"neutral\">\n<k-title>First real run</k-title>\nSonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n</k-card>\n</k-section></k-op>\n</k-ops>",
+      "html": "<k-page>\n<k-header id=\"header\">\n<k-title>Building the session summary view: building the librarian plugin</k-title>\n<k-status state=\"working\">Working</k-status>\n<k-sub>Renderer core is done; now building the librarian plugin with Settings storage.</k-sub>\n</k-header>\n<k-section id=\"plan-section\" title=\"Plan\">\n<k-list id=\"plan\">\n<k-item id=\"item-brief\" state=\"done\">Read the brief and the operator's addendum</k-item>\n<k-item id=\"item-prior-art\" state=\"done\">Prior art pass<k-detail>Now board (<k-ref kind=\"commit\" ref=\"9b7ffd393\">9b7ffd393</k-ref>), App Frame vocabulary, Present iframe runtime</k-detail></k-item>\n<k-item id=\"item-renderer\" state=\"done\">Renderer core<k-detail>Kit vocabulary, sanitizer, delta operations</k-detail></k-item>\n<k-item id=\"item-plugin\" state=\"active\">Librarian plugin with Settings storage</k-item>\n<k-item id=\"item-viewer\" state=\"next\">Viewer: flip on phone, side by side on desktop</k-item>\n<k-item id=\"item-verify\" state=\"next\">Verify on the mock at 390\u00d7844 and 1440 wide</k-item>\n<k-item id=\"item-review\" state=\"next\">Design Studio review, then landing</k-item>\n</k-list>\n</k-section><k-section id=\"results-section\" title=\"Results\">\n<k-card id=\"result-first-run\" tone=\"neutral\">\n<k-title>First real run</k-title>\nSonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n</k-card>\n</k-section>\n<k-section id=\"decisions\" title=\"Decisions\">\n<k-card id=\"decision-sandbox\" tone=\"neutral\">Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.</k-card>\n<k-card id=\"decision-models\" tone=\"neutral\">Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, with a fresh keyframe every 10 generations.</k-card>\n</k-section>\n<k-section id=\"links\" title=\"Links\" collapsed>\n<k-facts id=\"link-facts\">\n<k-fact label=\"Brief\"><k-ref kind=\"note\" ref=\"graph://aca3dd88-50d\">graph://aca3dd88-50d</k-ref></k-fact>\n<k-fact label=\"Coordinating session\"><k-ref kind=\"session\" ref=\"auto-1222-055854\">auto-1222-055854</k-ref></k-fact>\n</k-facts>\n</k-section>\n</k-page>",
+      "html_sha": "ce4d714c675f0139"
+     },
+     "lint": {
+      "ok": true,
+      "violations": [],
+      "count": 0
+     },
+     "ops": {
+      "applied": 4,
+      "failed": []
+     },
+     "outcome": "ok",
+     "error": "",
+     "deltas_since_keyframe": 1,
+     "gen": 2
+    },
+    {
+     "session": "auto-1222-155510",
+     "at": "2026-12-22T16:12:25Z",
+     "contract": "summary-render/1",
+     "mode": "delta",
+     "reason": "incremental change",
+     "kit_version": "kit-b6073facaaa9",
+     "primer_version": "primer-17a4a6fa9ff3",
+     "overview_rev": 3,
+     "base_gen": 2,
+     "base_rev": 2,
+     "input_hashes": {
+      "new_markdown": "86130eb7f99393f0",
+      "prev_markdown": "e4f21e23bae81032",
+      "prev_html": "ce4d714c675f0139",
+      "primer": "3f56a60d6c5afcfb",
+      "kit": "kit-b6073facaaa9"
+     },
+     "inputs": {
+      "new_markdown": "# Building the session summary view\n\n**Status:** waiting on you \u2014 one layout question; work continues meanwhile.\n\n## Needs you\n- On a wide screen, should the summary open beside the turns automatically? Options: Yes, open it by default / No, only when I tap it (default: No). It decides what you see first on desktop.\n\n## Plan\n- [x] Read the brief and the operator's addendum\n- [x] Prior art: Now board (9b7ffd393), App Frame vocabulary, Present iframe runtime\n- [x] Renderer core: kit vocabulary, sanitizer, delta operations\n- [x] Librarian plugin with Settings storage\n- [ ] Viewer: flip on phone, side by side on desktop (now)\n- [ ] Verify on the mock at 390\u00d7844 and 1440 wide\n- [ ] Design Studio review, then landing\n\n## Results\n- First real run: Sonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n- Storage: overview revisions and generation rows in the organization's Settings; writes coalesced to one per 15 s per session.\n\n## Decisions\n- Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.\n- Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, a fresh keyframe every 10 generations.\n\n## Links\n- Brief: note graph://aca3dd88-50d\n- Coordinating session: auto-1222-055854\n",
+      "prev_markdown": "# Building the session summary view\n\n**Status:** working \u2014 renderer core done, building the librarian plugin.\n\n## Plan\n- [x] Read the brief and the operator's addendum\n- [x] Prior art: Now board (9b7ffd393), App Frame vocabulary, Present iframe runtime\n- [x] Renderer core: kit vocabulary, sanitizer, delta operations\n- [ ] Librarian plugin with Settings storage (now)\n- [ ] Viewer: flip on phone, side by side on desktop\n- [ ] Verify on the mock at 390\u00d7844 and 1440 wide\n- [ ] Design Studio review, then landing\n\n## Results\n- First real run: Sonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n\n## Decisions\n- Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.\n- Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, a fresh keyframe every 10 generations.\n\n## Links\n- Brief: note graph://aca3dd88-50d\n- Coordinating session: auto-1222-055854\n",
+      "diff": "--- previous\n+++ new\n@@ -2,3 +2,6 @@\n \n-**Status:** working \u2014 renderer core done, building the librarian plugin.\n+**Status:** waiting on you \u2014 one layout question; work continues meanwhile.\n+\n+## Needs you\n+- On a wide screen, should the summary open beside the turns automatically? Options: Yes, open it by default / No, only when I tap it (default: No). It decides what you see first on desktop.\n \n@@ -8,4 +11,4 @@\n - [x] Renderer core: kit vocabulary, sanitizer, delta operations\n-- [ ] Librarian plugin with Settings storage (now)\n-- [ ] Viewer: flip on phone, side by side on desktop\n+- [x] Librarian plugin with Settings storage\n+- [ ] Viewer: flip on phone, side by side on desktop (now)\n - [ ] Verify on the mock at 390\u00d7844 and 1440 wide\n@@ -15,2 +18,3 @@\n - First real run: Sonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n+- Storage: overview revisions and generation rows in the organization's Settings; writes coalesced to one per 15 s per session.\n \n",
+      "prev_html": "<k-page>\n<k-header id=\"header\">\n<k-title>Building the session summary view: building the librarian plugin</k-title>\n<k-status state=\"working\">Working</k-status>\n<k-sub>Renderer core is done; now building the librarian plugin with Settings storage.</k-sub>\n</k-header>\n<k-section id=\"plan-section\" title=\"Plan\">\n<k-list id=\"plan\">\n<k-item id=\"item-brief\" state=\"done\">Read the brief and the operator's addendum</k-item>\n<k-item id=\"item-prior-art\" state=\"done\">Prior art pass<k-detail>Now board (<k-ref kind=\"commit\" ref=\"9b7ffd393\">9b7ffd393</k-ref>), App Frame vocabulary, Present iframe runtime</k-detail></k-item>\n<k-item id=\"item-renderer\" state=\"done\">Renderer core<k-detail>Kit vocabulary, sanitizer, delta operations</k-detail></k-item>\n<k-item id=\"item-plugin\" state=\"active\">Librarian plugin with Settings storage</k-item>\n<k-item id=\"item-viewer\" state=\"next\">Viewer: flip on phone, side by side on desktop</k-item>\n<k-item id=\"item-verify\" state=\"next\">Verify on the mock at 390\u00d7844 and 1440 wide</k-item>\n<k-item id=\"item-review\" state=\"next\">Design Studio review, then landing</k-item>\n</k-list>\n</k-section><k-section id=\"results-section\" title=\"Results\">\n<k-card id=\"result-first-run\" tone=\"neutral\">\n<k-title>First real run</k-title>\nSonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n</k-card>\n</k-section>\n<k-section id=\"decisions\" title=\"Decisions\">\n<k-card id=\"decision-sandbox\" tone=\"neutral\">Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.</k-card>\n<k-card id=\"decision-models\" tone=\"neutral\">Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, with a fresh keyframe every 10 generations.</k-card>\n</k-section>\n<k-section id=\"links\" title=\"Links\" collapsed>\n<k-facts id=\"link-facts\">\n<k-fact label=\"Brief\"><k-ref kind=\"note\" ref=\"graph://aca3dd88-50d\">graph://aca3dd88-50d</k-ref></k-fact>\n<k-fact label=\"Coordinating session\"><k-ref kind=\"session\" ref=\"auto-1222-055854\">auto-1222-055854</k-ref></k-fact>\n</k-facts>\n</k-section>\n</k-page>"
+     },
+     "feedback": [],
+     "renderer": "llm:anthropic/claude-haiku-5.5",
+     "model": "anthropic/claude-haiku-5.5",
+     "provider": "openrouter",
+     "latency_ms": 6414,
+     "usage": {
+      "input_tokens": 4385,
+      "output_tokens": 1438,
+      "cached_tokens": 1954
+     },
+     "cost_usd": 0.00098164,
+     "output": {
+      "raw": "<k-ops>\n<k-op do=\"replace\" target=\"header\"><k-header id=\"header\">\n<k-title>Building the session summary view: building the librarian plugin</k-title>\n<k-status state=\"waiting\">Waiting on you</k-status>\n<k-sub>One layout question is open; work continues on the viewer meanwhile.</k-sub>\n</k-header></k-op>\n<k-op do=\"insert-after\" target=\"header\"><k-question id=\"q-layout\">\n<k-ask>On a wide screen, should the summary open beside the turns automatically?</k-ask>\n<k-why>It decides what you see first on desktop. Default: No.</k-why>\n<k-option value=\"Yes, open it by default\">Yes, open it by default</k-option>\n<k-option value=\"No, only when I tap it\">No, only when I tap it</k-option>\n</k-question></k-op>\n<k-op do=\"replace\" target=\"item-plugin\"><k-item id=\"item-plugin\" state=\"done\">Librarian plugin with Settings storage</k-item></k-op>\n<k-op do=\"replace\" target=\"item-viewer\"><k-item id=\"item-viewer\" state=\"active\">Viewer: flip on phone, side by side on desktop</k-item></k-op>\n<k-op do=\"append\" target=\"results-section\"><k-card id=\"result-storage\" tone=\"neutral\">\n<k-title>Storage</k-title>\nOverview revisions and generation rows in the organization's Settings; writes coalesced to one per 15 s per session.\n</k-card></k-op>\n</k-ops>",
+      "html": "<k-page>\n<k-header id=\"header\">\n<k-title>Building the session summary view: building the librarian plugin</k-title>\n<k-status state=\"waiting\">Waiting on you</k-status>\n<k-sub>One layout question is open; work continues on the viewer meanwhile.</k-sub>\n</k-header><k-question id=\"q-layout\">\n<k-ask>On a wide screen, should the summary open beside the turns automatically?</k-ask>\n<k-why>It decides what you see first on desktop. Default: No.</k-why>\n<k-option value=\"Yes, open it by default\">Yes, open it by default</k-option>\n<k-option value=\"No, only when I tap it\">No, only when I tap it</k-option>\n</k-question>\n<k-section id=\"plan-section\" title=\"Plan\">\n<k-list id=\"plan\">\n<k-item id=\"item-brief\" state=\"done\">Read the brief and the operator's addendum</k-item>\n<k-item id=\"item-prior-art\" state=\"done\">Prior art pass<k-detail>Now board (<k-ref kind=\"commit\" ref=\"9b7ffd393\">9b7ffd393</k-ref>), App Frame vocabulary, Present iframe runtime</k-detail></k-item>\n<k-item id=\"item-renderer\" state=\"done\">Renderer core<k-detail>Kit vocabulary, sanitizer, delta operations</k-detail></k-item>\n<k-item id=\"item-plugin\" state=\"done\">Librarian plugin with Settings storage</k-item>\n<k-item id=\"item-viewer\" state=\"active\">Viewer: flip on phone, side by side on desktop</k-item>\n<k-item id=\"item-verify\" state=\"next\">Verify on the mock at 390\u00d7844 and 1440 wide</k-item>\n<k-item id=\"item-review\" state=\"next\">Design Studio review, then landing</k-item>\n</k-list>\n</k-section><k-section id=\"results-section\" title=\"Results\">\n<k-card id=\"result-first-run\" tone=\"neutral\">\n<k-title>First real run</k-title>\nSonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n</k-card>\n<k-card id=\"result-storage\" tone=\"neutral\">\n<k-title>Storage</k-title>\nOverview revisions and generation rows in the organization's Settings; writes coalesced to one per 15 s per session.\n</k-card></k-section>\n<k-section id=\"decisions\" title=\"Decisions\">\n<k-card id=\"decision-sandbox\" tone=\"neutral\">Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.</k-card>\n<k-card id=\"decision-models\" tone=\"neutral\">Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, with a fresh keyframe every 10 generations.</k-card>\n</k-section>\n<k-section id=\"links\" title=\"Links\" collapsed>\n<k-facts id=\"link-facts\">\n<k-fact label=\"Brief\"><k-ref kind=\"note\" ref=\"graph://aca3dd88-50d\">graph://aca3dd88-50d</k-ref></k-fact>\n<k-fact label=\"Coordinating session\"><k-ref kind=\"session\" ref=\"auto-1222-055854\">auto-1222-055854</k-ref></k-fact>\n</k-facts>\n</k-section>\n</k-page>",
+      "html_sha": "14cdbdfe84e9b4dc"
+     },
+     "lint": {
+      "ok": true,
+      "violations": [],
+      "count": 0
+     },
+     "ops": {
+      "applied": 5,
+      "failed": []
+     },
+     "outcome": "ok",
+     "error": "",
+     "deltas_since_keyframe": 2,
+     "gen": 3
+    },
+    {
+     "session": "auto-1222-155510",
+     "at": "2026-12-22T16:12:32Z",
+     "contract": "summary-render/1",
+     "mode": "delta",
+     "reason": "incremental change",
+     "kit_version": "kit-b6073facaaa9",
+     "primer_version": "primer-17a4a6fa9ff3",
+     "overview_rev": 4,
+     "base_gen": 3,
+     "base_rev": 3,
+     "input_hashes": {
+      "new_markdown": "ee075031d7425e4a",
+      "prev_markdown": "86130eb7f99393f0",
+      "prev_html": "14cdbdfe84e9b4dc",
+      "primer": "3f56a60d6c5afcfb",
+      "kit": "kit-b6073facaaa9"
+     },
+     "inputs": {
+      "new_markdown": "# Building the session summary view\n\n**Status:** working \u2014 viewer built, verifying on the mock.\n\n## Needs you\n- On a wide screen, should the summary open beside the turns automatically? Options: Yes, open it by default / No, only when I tap it (default: No). It decides what you see first on desktop.\n\n## Plan\n- [x] Read the brief and the operator's addendum\n- [x] Prior art: Now board (9b7ffd393), App Frame vocabulary, Present iframe runtime\n- [x] Renderer core: kit vocabulary, sanitizer, delta operations\n- [x] Librarian plugin with Settings storage\n- [x] Viewer: flip on phone, side by side on desktop\n- [ ] Verify on the mock at 390\u00d7844 and 1440 wide (now)\n- [ ] Design Studio review, then landing\n\n## Results\n- First real run: Sonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n- Storage: overview revisions and generation rows in the organization's Settings; writes coalesced to one per 15 s per session.\n- Injection test: script, event handlers, styles and links in the overview never reach the page.\n\n## Decisions\n- Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.\n- Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, a fresh keyframe every 10 generations.\n\n## Links\n- Brief: note graph://aca3dd88-50d\n- Coordinating session: auto-1222-055854\n",
+      "prev_markdown": "# Building the session summary view\n\n**Status:** waiting on you \u2014 one layout question; work continues meanwhile.\n\n## Needs you\n- On a wide screen, should the summary open beside the turns automatically? Options: Yes, open it by default / No, only when I tap it (default: No). It decides what you see first on desktop.\n\n## Plan\n- [x] Read the brief and the operator's addendum\n- [x] Prior art: Now board (9b7ffd393), App Frame vocabulary, Present iframe runtime\n- [x] Renderer core: kit vocabulary, sanitizer, delta operations\n- [x] Librarian plugin with Settings storage\n- [ ] Viewer: flip on phone, side by side on desktop (now)\n- [ ] Verify on the mock at 390\u00d7844 and 1440 wide\n- [ ] Design Studio review, then landing\n\n## Results\n- First real run: Sonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n- Storage: overview revisions and generation rows in the organization's Settings; writes coalesced to one per 15 s per session.\n\n## Decisions\n- Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.\n- Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, a fresh keyframe every 10 generations.\n\n## Links\n- Brief: note graph://aca3dd88-50d\n- Coordinating session: auto-1222-055854\n",
+      "diff": "--- previous\n+++ new\n@@ -2,3 +2,3 @@\n \n-**Status:** waiting on you \u2014 one layout question; work continues meanwhile.\n+**Status:** working \u2014 viewer built, verifying on the mock.\n \n@@ -12,4 +12,4 @@\n - [x] Librarian plugin with Settings storage\n-- [ ] Viewer: flip on phone, side by side on desktop (now)\n-- [ ] Verify on the mock at 390\u00d7844 and 1440 wide\n+- [x] Viewer: flip on phone, side by side on desktop\n+- [ ] Verify on the mock at 390\u00d7844 and 1440 wide (now)\n - [ ] Design Studio review, then landing\n@@ -19,2 +19,3 @@\n - Storage: overview revisions and generation rows in the organization's Settings; writes coalesced to one per 15 s per session.\n+- Injection test: script, event handlers, styles and links in the overview never reach the page.\n \n",
+      "prev_html": "<k-page>\n<k-header id=\"header\">\n<k-title>Building the session summary view: building the librarian plugin</k-title>\n<k-status state=\"waiting\">Waiting on you</k-status>\n<k-sub>One layout question is open; work continues on the viewer meanwhile.</k-sub>\n</k-header><k-question id=\"q-layout\">\n<k-ask>On a wide screen, should the summary open beside the turns automatically?</k-ask>\n<k-why>It decides what you see first on desktop. Default: No.</k-why>\n<k-option value=\"Yes, open it by default\">Yes, open it by default</k-option>\n<k-option value=\"No, only when I tap it\">No, only when I tap it</k-option>\n</k-question>\n<k-section id=\"plan-section\" title=\"Plan\">\n<k-list id=\"plan\">\n<k-item id=\"item-brief\" state=\"done\">Read the brief and the operator's addendum</k-item>\n<k-item id=\"item-prior-art\" state=\"done\">Prior art pass<k-detail>Now board (<k-ref kind=\"commit\" ref=\"9b7ffd393\">9b7ffd393</k-ref>), App Frame vocabulary, Present iframe runtime</k-detail></k-item>\n<k-item id=\"item-renderer\" state=\"done\">Renderer core<k-detail>Kit vocabulary, sanitizer, delta operations</k-detail></k-item>\n<k-item id=\"item-plugin\" state=\"done\">Librarian plugin with Settings storage</k-item>\n<k-item id=\"item-viewer\" state=\"active\">Viewer: flip on phone, side by side on desktop</k-item>\n<k-item id=\"item-verify\" state=\"next\">Verify on the mock at 390\u00d7844 and 1440 wide</k-item>\n<k-item id=\"item-review\" state=\"next\">Design Studio review, then landing</k-item>\n</k-list>\n</k-section><k-section id=\"results-section\" title=\"Results\">\n<k-card id=\"result-first-run\" tone=\"neutral\">\n<k-title>First real run</k-title>\nSonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n</k-card>\n<k-card id=\"result-storage\" tone=\"neutral\">\n<k-title>Storage</k-title>\nOverview revisions and generation rows in the organization's Settings; writes coalesced to one per 15 s per session.\n</k-card></k-section>\n<k-section id=\"decisions\" title=\"Decisions\">\n<k-card id=\"decision-sandbox\" tone=\"neutral\">Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.</k-card>\n<k-card id=\"decision-models\" tone=\"neutral\">Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, with a fresh keyframe every 10 generations.</k-card>\n</k-section>\n<k-section id=\"links\" title=\"Links\" collapsed>\n<k-facts id=\"link-facts\">\n<k-fact label=\"Brief\"><k-ref kind=\"note\" ref=\"graph://aca3dd88-50d\">graph://aca3dd88-50d</k-ref></k-fact>\n<k-fact label=\"Coordinating session\"><k-ref kind=\"session\" ref=\"auto-1222-055854\">auto-1222-055854</k-ref></k-fact>\n</k-facts>\n</k-section>\n</k-page>"
+     },
+     "feedback": [],
+     "renderer": "llm:anthropic/claude-haiku-5.5",
+     "model": "anthropic/claude-haiku-5.5",
+     "provider": "openrouter",
+     "latency_ms": 4913,
+     "usage": {
+      "input_tokens": 4620,
+      "output_tokens": 1030,
+      "cached_tokens": 1954
+     },
+     "cost_usd": 0.00080114,
+     "output": {
+      "raw": "<k-ops>\n<k-op do=\"replace\" target=\"header\"><k-header id=\"header\">\n<k-title>Building the session summary view: viewer built, verifying on the mock</k-title>\n<k-status state=\"working\">Working</k-status>\n<k-sub>The viewer is built and being verified on the mock; one layout question is still open.</k-sub>\n</k-header></k-op>\n<k-op do=\"replace\" target=\"item-viewer\"><k-item id=\"item-viewer\" state=\"done\">Viewer: flip on phone, side by side on desktop</k-item></k-op>\n<k-op do=\"replace\" target=\"item-verify\"><k-item id=\"item-verify\" state=\"active\">Verify on the mock at 390\u00d7844 and 1440 wide</k-item></k-op>\n<k-op do=\"insert-after\" target=\"result-storage\"><k-card id=\"result-injection\" tone=\"neutral\">\n<k-title>Injection test</k-title>\nScript, event handlers, styles and links in the overview never reach the page.\n</k-card></k-op>\n</k-ops>",
+      "html": "<k-page>\n<k-header id=\"header\">\n<k-title>Building the session summary view: viewer built, verifying on the mock</k-title>\n<k-status state=\"working\">Working</k-status>\n<k-sub>The viewer is built and being verified on the mock; one layout question is still open.</k-sub>\n</k-header><k-question id=\"q-layout\">\n<k-ask>On a wide screen, should the summary open beside the turns automatically?</k-ask>\n<k-why>It decides what you see first on desktop. Default: No.</k-why>\n<k-option value=\"Yes, open it by default\">Yes, open it by default</k-option>\n<k-option value=\"No, only when I tap it\">No, only when I tap it</k-option>\n</k-question>\n<k-section id=\"plan-section\" title=\"Plan\">\n<k-list id=\"plan\">\n<k-item id=\"item-brief\" state=\"done\">Read the brief and the operator's addendum</k-item>\n<k-item id=\"item-prior-art\" state=\"done\">Prior art pass<k-detail>Now board (<k-ref kind=\"commit\" ref=\"9b7ffd393\">9b7ffd393</k-ref>), App Frame vocabulary, Present iframe runtime</k-detail></k-item>\n<k-item id=\"item-renderer\" state=\"done\">Renderer core<k-detail>Kit vocabulary, sanitizer, delta operations</k-detail></k-item>\n<k-item id=\"item-plugin\" state=\"done\">Librarian plugin with Settings storage</k-item>\n<k-item id=\"item-viewer\" state=\"done\">Viewer: flip on phone, side by side on desktop</k-item>\n<k-item id=\"item-verify\" state=\"active\">Verify on the mock at 390\u00d7844 and 1440 wide</k-item>\n<k-item id=\"item-review\" state=\"next\">Design Studio review, then landing</k-item>\n</k-list>\n</k-section><k-section id=\"results-section\" title=\"Results\">\n<k-card id=\"result-first-run\" tone=\"neutral\">\n<k-title>First real run</k-title>\nSonnet keyframe 4.9 s, $0.0137; Haiku delta 4.1 s, $0.0008, 3 operations, lint clean.\n</k-card>\n<k-card id=\"result-storage\" tone=\"neutral\">\n<k-title>Storage</k-title>\nOverview revisions and generation rows in the organization's Settings; writes coalesced to one per 15 s per session.\n</k-card><k-card id=\"result-injection\" tone=\"neutral\">\n<k-title>Injection test</k-title>\nScript, event handlers, styles and links in the overview never reach the page.\n</k-card></k-section>\n<k-section id=\"decisions\" title=\"Decisions\">\n<k-card id=\"decision-sandbox\" tone=\"neutral\">Model output becomes markup only inside a sandboxed iframe: opaque origin, no network, kit script only.</k-card>\n<k-card id=\"decision-models\" tone=\"neutral\">Sonnet 5.6 draws keyframes, Haiku 5.5 applies deltas, with a fresh keyframe every 10 generations.</k-card>\n</k-section>\n<k-section id=\"links\" title=\"Links\" collapsed>\n<k-facts id=\"link-facts\">\n<k-fact label=\"Brief\"><k-ref kind=\"note\" ref=\"graph://aca3dd88-50d\">graph://aca3dd88-50d</k-ref></k-fact>\n<k-fact label=\"Coordinating session\"><k-ref kind=\"session\" ref=\"auto-1222-055854\">auto-1222-055854</k-ref></k-fact>\n</k-facts>\n</k-section>\n</k-page>",
+      "html_sha": "82bf0bbc19dd7c90"
+     },
+     "lint": {
+      "ok": true,
+      "violations": [],
+      "count": 0
+     },
+     "ops": {
+      "applied": 4,
+      "failed": []
+     },
+     "outcome": "ok",
+     "error": "",
+     "deltas_since_keyframe": 3,
+     "gen": 4
+    }
+   ]
+  }
+ ]
+}
