@@ -2,10 +2,11 @@
  *
  * The words come from the app's own voice capsule (Autonomy.voice, in the page
  * that hosts this one); there is no second microphone or connection. While a
- * box listens it holds the capsule's controls as "mic": the capsule stays on
- * screen and can pause, but cannot send, so the words go only where this box
- * sends them, and only when the person presses Send. Same contract as Mission
- * Control's answer box (graph://2075c1d3-493).
+ * box listens it holds the capsule's controls and the capsule is off screen, so
+ * there is one microphone to see: this one, red while it listens. It is also
+ * the only sign of listening, so covering it stops it. The words go only where
+ * this box sends them, and only when the person presses Send. Same contract as
+ * Mission Control's answer box (graph://2075c1d3-493).
  *
  * What was said is never lost: every change is in the box at once, the box's
  * draft belongs to its section or question, and drafts are kept on this device
@@ -14,7 +15,7 @@
  */
 (function () {
   'use strict';
-  var STORE = 'autonomy.frontPage.drafts', KEEP_MS = 2 * 864e5, TAIL_MS = 600;
+  var STORE = 'autonomy.frontPage.drafts', KEEP_MS = 2 * 864e5, TAIL_MS = 600, COVERED_MS = 1000;
   var ICON = '<i><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></i>';
   var CSS = '#sv .mic{flex:none;width:48px;height:48px;display:none;place-items:center;border-radius:24px;touch-action:manipulation}'
     + '#sv .can-talk .mic{display:grid}#sv .can-talk .send{margin-left:-6px}'
@@ -91,12 +92,18 @@
     if (on) box.box.dataset.voice = s[0]; else delete box.box.dataset.voice;
   }
 
-  /* The capsule floats above everything, so it is kept above this box. */
-  function clear(c) {
-    if (typeof c.lease.keepClear !== 'function') return;
-    var top = c.box.getBoundingClientRect().top;
-    c.frames.forEach(function (f) { top += f.getBoundingClientRect().top; });
-    c.lease.keepClear(Math.max(0, Math.round(c.root.innerHeight - top + 10)));
+  /* Whether something is over the box's microphone, here or in the app around
+     this page, or it has left the page's window. */
+  function covered(c) {
+    var r = c.box.mic.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (!r.width || x < 0 || y < 0 || x > innerWidth || y > innerHeight) return true;
+    var top = document.elementFromPoint(x, y);
+    if (top && !c.box.contains(top)) return true;
+    return c.frames.some(function (f) {
+      var at = f.getBoundingClientRect(); x += at.left + f.clientLeft; y += at.top + f.clientTop;
+      var over = f.ownerDocument.elementFromPoint(x, y);
+      return !!over && over !== f;                                   // nothing there: the keyboard has moved the window
+    });
   }
 
   // ---- listening ---------------------------------------------------------
@@ -112,13 +119,13 @@
       if (!to || !c.voice.requestBind(to, { isLive: true }).ok) return say('The microphone could not start.');
       bound = true;
     }
-    var lease = c.api.claimSurface({ caption: 'plugin', controls: 'mic' });
+    var lease = c.api.claimSurface({ caption: 'plugin', controls: 'plugin' });
     if (!lease) { if (bound) c.voice.endSession(); return say('Reload the app to use the microphone here.'); }
     var text = box.value;
     capture = c;
     c.box = box; c.key = box.key; c.bound = bound; c.lease = lease; c.claimId = c.voice.surfaceClaim.claimId;
     c.session = c.voice.boundSessionId; c.prefix = text && !/\s$/.test(text) ? text + ' ' : text;
-    c.expected = text; c.revision = -1; c.seen = false; c.cleanups = [];
+    c.expected = text; c.revision = -1; c.seen = false; c.cleanups = []; c.uncovered = Date.now();
     // A phone gives a page the microphone only from inside a tap.
     var ask = c.voice.effectiveState === 'enable_required' || c.voice.connState === 'disconnected'
       ? c.mic.enableFromGesture : c.mic.activateFromGesture;
@@ -137,16 +144,18 @@
       if (capture !== c) return;
       if (!owns(c) || !visible(c) || !c.box.isConnected) return stop(true);
       if (c.voice.connState === 'disconnected') { stop(true); return say('The connection dropped. Your words are kept.'); }
-      if (c.voice.micMode === 'muted') return stop(true);          // paused on the capsule
+      if (c.voice.micMode === 'muted') return stop(true);          // paused elsewhere in the app
+      if (!covered(c)) c.uncovered = Date.now();
+      else if (Date.now() - c.uncovered >= COVERED_MS) return stop(true);
       var why = c.voice.actionRequiredReason;
       if (why) {
         stop(true);
         return say(why === 'mic_denied' ? 'The microphone is blocked for this app. Allow it in your settings.' : 'Tap the microphone again to go on.');
       }
-      clear(c); paint(c.box);
+      paint(c.box);
     }, 200);
     c.cleanups.push(function () { clearInterval(watch); });
-    clear(c); paint(box);
+    paint(box);
   }
 
   function hear(c, snap) {

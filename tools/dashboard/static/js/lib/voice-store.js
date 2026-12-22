@@ -306,30 +306,20 @@
     var opts = options && typeof options === 'object' ? options : {};
     if (!store || !declaration || declaration.voice.live_transcript !== true) return null;
     if (opts.caption === 'plugin' && declaration.voice.replace_caption !== true) return null;
-    // 'plugin' hides the capsule; 'mic' leaves it on screen with only its
-    // microphone, so it still shows that it is listening but cannot send.
-    var takesControls = opts.controls === 'plugin' || opts.controls === 'mic';
-    if (takesControls && declaration.voice.replace_controls !== true) return null;
+    if (opts.controls === 'plugin' && declaration.voice.replace_controls !== true) return null;
     var claimId = ++_surfaceClaimSeq;
     store.surfaceClaim = {
       claimId: claimId,
       pluginId: declaration.id,
       caption: opts.caption === 'plugin' ? 'plugin' : 'platform',
-      controls: takesControls ? opts.controls : 'platform',
-      // Pixels at the bottom of the window the capsule must stay above, so it
-      // never covers the page's own controls (used with 'mic').
-      clear: 0,
+      controls: opts.controls === 'plugin' ? 'plugin' : 'platform',
     };
     // A plugin that owns the controls must not inherit an already-open platform
     // keyboard sheet underneath its own UI.
-    if (takesControls) store.sheetOpen = false;
+    if (store.surfaceClaim.controls === 'plugin') store.sheetOpen = false;
     var released = false;
     return {
       pluginId: declaration.id,
-      keepClear: function (px) {
-        var claim = store.surfaceClaim;
-        if (claim && claim.claimId === claimId && claim.clear !== px) claim.clear = px;
-      },
       release: function () {
         if (released) return;
         released = true;

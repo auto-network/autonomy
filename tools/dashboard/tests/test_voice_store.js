@@ -618,25 +618,22 @@ describe('voice store substrate', () => {
     assert.equal(h.window.Autonomy.voice.claimSurface({ controls: 'plugin' }), null);
   });
 
-  it('lets a surface the app opens take the words while the capsule keeps its microphone', async () => {
+  it('lets a surface the app opens take the words and the controls', async () => {
     const h = loadVoiceStore();
     h.window.Autonomy.plugins = [];
     h.window.Autonomy._activePluginId = 'summary';
-    assert.equal(h.window.Autonomy.voice.claimSurface({ controls: 'mic' }), null);
+    assert.equal(h.window.Autonomy.voice.claimSurface({ controls: 'plugin' }), null);
     h.window.Autonomy.voiceSurfaces = [{
       id: 'summary', voice: { live_transcript: true, replace_caption: true, replace_controls: true },
     }];
-    const lease = h.window.Autonomy.voice.claimSurface({ caption: 'plugin', controls: 'mic' });
-    assert.equal(h.store.surfaceClaim.controls, 'mic');
-    lease.keepClear(80);
-    assert.equal(h.store.surfaceClaim.clear, 80);
+    const lease = h.window.Autonomy.voice.claimSurface({ caption: 'plugin', controls: 'plugin' });
+    assert.equal(h.store.surfaceClaim.controls, 'plugin');
     h.store.bindSession('session-a');
     h.store.setBufferText('for the page only');
     assert.equal(await h.store.sendBuffer(), false);
     assert.equal(h.store.openSheet(), false);
     assert.equal(h.store.bufferText, 'for the page only');
     lease.release();
-    lease.keepClear(10);
     assert.equal(h.store.surfaceClaim, null);
   });
 

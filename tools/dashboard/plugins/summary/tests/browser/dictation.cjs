@@ -37,11 +37,10 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
     for(let n=0;n<60&&!say().classList.contains('can-talk');n++)await wait(50);
     const r=mic(say()).getBoundingClientRect();out.bigEnough=r.width>=48&&r.height>=48;
     out.fits=D.documentElement.scrollWidth<=390;
-    // nothing is listening: it listens for the session this box writes to, and shows it on the capsule
+    // nothing is listening: it listens for the session this box writes to; the box's microphone is the only one
     say().value='Typed first.';mic(say()).click();await wait();
     out.bindsToTheBox=v.boundSessionId==='s1@alpha'&&v.micMode==='listening';
-    out.keepsCapsuleClear=v.surfaceClaim.clear>=innerHeight-F.getBoundingClientRect().top-say().getBoundingClientRect().top;
-    out.capsuleStays=v.surfaceClaim.controls==='mic'&&v.surfaceClaim.pluginId==='summary';
+    out.capsuleAway=v.surfaceClaim.controls==='plugin'&&v.surfaceClaim.pluginId==='summary';
     out.capsuleCannotSend=(v.setBufferText('hello'),await v.sendBuffer())===false&&v.openSheet()===false;
     await wait();out.liveText=say().value==='Typed first. hello';
     v.setBufferText('hello there');await wait();out.rewrites=say().value==='Typed first. hello there';
@@ -71,7 +70,16 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
     out.failedSendKeeps=say().value==='about lending today'&&!v.surfaceClaim;
     D.querySelector('.say .send').click();await wait(60);
     out.sendsOnce=W.sent.length===1&&W.sent[0].text==='about lending today'&&W.sent[0].to.ref==='s1@alpha'&&say().value==='';
-    // pausing on the capsule, clearing there, losing the connection
+    // the only sign of listening is its microphone: covering it stops it, here or in the app around the page
+    for(const [name,doc,css] of [['page',D,'position:fixed;inset:0;z-index:99999'],['app',document,'position:fixed;inset:0;z-index:99999']]){
+      say().value='';mic(say()).click();await wait();v.setBufferText('covered');await wait();
+      const over=doc.createElement('div');over.style.cssText=css;doc.body.append(over);await wait(500);over.remove();await wait(900);
+      out['briefly covered by the '+name]=!!v.surfaceClaim;
+      doc.body.append(over);await wait(1500);over.remove();
+      out['covered by the '+name]=!v.surfaceClaim&&v.micMode==='muted'&&v.boundSessionId==='mine'&&say().value==='covered';
+    }
+    say().value='';
+    // pausing elsewhere in the app, clearing there, losing the connection
     mic(say()).click();await wait();v.setBufferText('one');await wait();v.setMicMode('muted');await wait(260);out.capsulePause=!v.surfaceClaim&&say().value==='one';
     say().value='';mic(say()).click();await wait();v.setBufferText('two');await wait();v.clearBuffer('clear');await wait();out.clearKeeps=!v.surfaceClaim&&say().value==='two';
     say().value='';mic(say()).click();await wait();v.setBufferText('three');await wait();v.connState='disconnected';await wait(260);out.dropKeeps=!v.surfaceClaim&&say().value==='three'&&/kept/.test(D.querySelector('.toast').textContent);v.connState='ok';
