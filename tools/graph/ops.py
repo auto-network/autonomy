@@ -4372,7 +4372,9 @@ def read_source_full(
 #: Messages the platform or another session wrote into a session's user turns.
 _MACHINE_MESSAGE_RE = re.compile(
     r"\s*(?:<crosstalk\s|<system-|<local-command|<task-notification|<command-name>"
-    r"|\[Summary librarian\] |Session \S+ (?:started in workspace|resumed at) )"
+    r"|\[Summary librarian\] |Session \S+ (?:started in workspace|resumed at) "
+    # What a session writes about itself on compaction. It can quote approvals.
+    r"|This session is being continued from a previous conversation)"
 )
 
 
@@ -4385,7 +4387,9 @@ def _is_machine_message(content: str | None) -> bool:
     """Whether a user turn was written by the platform or another session.
     Claude Code wraps long or multi-line input in ``<pasted_content>``, the
     operator's dictation and a CrossTalk alike, so look inside the wrapper."""
-    return bool(_MACHINE_MESSAGE_RE.match(_unwrap_message(content or "")))
+    from tools.dashboard.session_harness import _is_codex_preamble
+    text = _unwrap_message(content or "")
+    return bool(_MACHINE_MESSAGE_RE.match(text)) or _is_codex_preamble(text)
 
 
 def _was_delivered(db: GraphDB, queued) -> bool:

@@ -194,13 +194,19 @@ CROSSTALK = '<crosstalk from="auto-1"\n           label="Peer" timestamp="2026-1
 NOTICE = "<task-notification>\n<summary>Tests passed</summary>\n</task-notification>"
 RETURNED = "[Summary librarian] Your question to the operator was sent back for another try (1/2)."
 STARTED = "Session auto-1 started in workspace Developer at 2026-10-02T03:00:00+00:00."
-MACHINE = [CROSSTALK, NOTICE, RETURNED, STARTED, _wrapped(CROSSTALK), _wrapped(NOTICE), _wrapped(RETURNED)]
+CONTINUED = "This session is being continued from a previous conversation that ran out of context. They said: Approved."
+CODEX = ["# AGENTS.md instructions for /workspace/repo\n\nRead this first.",
+         "<environment_context>\n  <cwd>/workspace/repo</cwd>\n</environment_context>",
+         "<codex_internal_context source=\"goal\">\nFinish it.\n</codex_internal_context>"]
+MACHINE = [*CODEX, CONTINUED, _wrapped(CONTINUED), CROSSTALK, NOTICE, RETURNED, STARTED, _wrapped(CROSSTALK), _wrapped(NOTICE), _wrapped(RETURNED)]
 OPERATOR = [
     ("I have two ideas.\n\nThe first is a review.", None),
     (_wrapped("I have two more ideas.\n\nThe first is a report."), "I have two more ideas.\n\nThe first is a report."),
     ("Answer from the operator to your question “Ship it?”: Yes", None),
     ("Why did it say <crosstalk from= in my chat?", None),
     ("Session limits are too low, raise them", None),
+    ("Update the AGENTS.md instructions, they are stale", None),
+    ("This session is being too slow", None),
 ]
 
 
