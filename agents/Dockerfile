@@ -130,12 +130,15 @@ RUN bd --help > /dev/null 2>&1 || echo "WARN: bd not functional (expected if cro
     && node --version > /dev/null 2>&1 || echo "WARN: node not functional"
 
 # Agent runs as non-root.
-# Claude Code compaction is off (operator direction, 2026-12-09):
-# autoCompactEnabled=false stops compaction when the context fills and idle
-# compaction (2.1.337 checks it first on both paths); a full session then stops
-# with "Context limit reached · /compact or /clear to continue". The precompute
-# flag is separate: the after-turn background summary checks only it, so it is
-# off too. Manual /compact still works.
+# Claude Code compacts at the full 1M window (operator direction, 2026-12-22).
+# Since 2.1.334, the vendor's `auto` window on native-1M models is 400K, so
+# sessions compacted at about 367K. Turning auto-compaction off (2026-12-09)
+# fixed that the wrong way: full sessions then stopped at "Context limit
+# reached". autoCompactWindow=1000000 restores compaction at about 967K for
+# every model (capped at each model's own window). Idle compaction stays off
+# (operator direction, 2026-10-30: it wiped context while a session sat idle).
+# The precompute flag stays off: only the after-turn background summary reads
+# it. Manual /compact still works.
 RUN userdel -r ubuntu 2>/dev/null; useradd -m -s /bin/bash -u 1000 agent \
     && mkdir -p /home/agent/.claude /home/agent/.codex /home/agent/.grok /home/agent/.agents /home/agent/.local/bin \
     # claude is COPYed to /usr/local/bin (above), but .claude.json declares
@@ -156,7 +159,7 @@ RUN userdel -r ubuntu 2>/dev/null; useradd -m -s /bin/bash -u 1000 agent \
        > /home/agent/.ssh/known_hosts && chmod 644 /home/agent/.ssh/known_hosts \
     && echo '{"numStartups":1,"hasCompletedOnboarding":true,"hasSeenTasksHint":true,"hasSeenStashHint":true,"remoteDialogSeen":true,"resumeReturnDismissed":true,"installMethod":"native","autoUpdates":false,"projects":{"/workspace":{"hasTrustDialogAccepted":true,"effortCalloutV2Dismissed":true},"/workspace/repo":{"hasTrustDialogAccepted":true,"effortCalloutV2Dismissed":true}}}' \
        > /home/agent/.claude.json \
-    && echo '{"skipDangerousModePermissionPrompt":true,"autoCompactEnabled":false,"precomputeCompactionEnabled":false,"idleCompaction":false,"effortLevel":"high","disableArtifact":true,"permissions":{"deny":["AskUserQuestion","ExitPlanMode","Artifact","SendFeedback"]}}' \
+    && echo '{"skipDangerousModePermissionPrompt":true,"autoCompactEnabled":true,"autoCompactWindow":1000000,"precomputeCompactionEnabled":false,"idleCompaction":false,"effortLevel":"high","disableArtifact":true,"permissions":{"deny":["AskUserQuestion","ExitPlanMode","Artifact","SendFeedback"]}}' \
        > /home/agent/.claude/settings.json \
     && chown -R agent:agent /home/agent/.claude /home/agent/.codex /home/agent/.grok /home/agent/.agents /home/agent/.claude.json /home/agent/.local /home/agent/.ssh
 
