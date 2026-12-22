@@ -418,8 +418,10 @@
     body.front-page #header-actions,
     body.front-page [data-testid="central-attention-button"] { display: none !important; }
     body.front-page #nav-toggle { background: transparent; border-color: transparent; }
+    body.front-page header[data-app-chrome] > #identity-indicator { margin-left: auto; }
     body.front-page #front-page-status {
-      order: 3; flex: 1 1 0; min-width: 0; min-height: 44px; display: flex;
+      /* Centered on the screen, not between two buttons of different widths. */
+      position: absolute; left: 60px; right: 60px; top: auto; min-width: 0; min-height: 44px; display: flex;
       align-items: center; justify-content: center; gap: 8px;
       font-size: 15px; font-weight: 550; color: #a3a7ad; background: none; border: 0;
     }
