@@ -135,6 +135,7 @@ def test_three_failures_stop_it_until_the_operator_resets(w, how):
         if how == "ended":
             w.state = "DONE"
         elif how == "silent":
+            w.svc.settle("autonomy", "lending")                  # seen running: its 30 minutes start here
             w.now += projects.RUN_TIMEOUT_S + 1
         w.svc.settle("autonomy", "lending")
         w.now += status_limits.FLOOR_S + 1
@@ -159,6 +160,7 @@ def test_only_the_job_started_for_the_project_may_write(w):
     w.print = "f2"
     w.svc.tick("autonomy")
     assert w.post(caller="job-1")[0] == 403                      # the last job's time is over
+    w.svc.settle("autonomy", "lending")
     w.now += projects.RUN_TIMEOUT_S + 1
     assert w.post(caller="job-2")[0] == 409
 
@@ -196,6 +198,71 @@ def test_members_stay_after_the_board_forgets_them_and_other_orgs_never_join(w):
     assert set(w.rows) == {"lending"}
 
 
+def test_a_job_waiting_for_a_slot_is_not_late_and_may_still_write(w):
+    w.state = "QUEUED"
+    w.svc.tick("autonomy")
+    w.now += 3 * projects.RUN_TIMEOUT_S
+    w.svc.tick("autonomy")
+    assert w.rec()["status_run"]["state"] == "open" and not w.rec().get("failures") and len(w.launched) == 1
+    w.state = "RUNNING"
+    w.svc.settle("autonomy", "lending")
+    w.now += projects.RUN_TIMEOUT_S - 60
+    w.svc.settle("autonomy", "lending")
+    assert w.post()[0] == 200
+
+
+def test_the_page_says_why_a_status_cannot_be_asked_for(w):
+    w.on = "manual"
+    w.svc.tick("autonomy")
+
+    def info(fp=None):
+        return w.svc.run_info(w.load("autonomy"), "lending", w.print if fp is None else fp)
+    assert info() == {"state": "idle", "why": ""}
+    assert info("")["why"] == "Its sessions have nothing to report yet"
+    w.svc.start("autonomy", "lending", asked=True)
+    assert info() == {"state": "writing", "why": ""}
+    w.post()
+    assert info()["why"] == "Nothing has changed since it was written"
+    w.print = "f2"
+    w.now += 6 * 60
+    assert info()["why"] == "Written 6 minutes ago"
+    before = dict(w.rows)
+    w.now += status_limits.FLOOR_S
+    assert info()["why"] == "" and w.rows == before               # asking what is possible counts nothing
+
+
+def test_asking_for_a_status_restarts_a_stopped_project(w):
+    w.on = "manual"
+    w.svc.tick("autonomy")
+    w.rows["lending"] = json.dumps({**w.rec(), "failures": 3, "stopped": {"at": 1, "reason": "3 failed runs in a row"}})
+    assert w.svc.run_info(w.load("autonomy"), "lending", "f1")["why"] == ""
+    assert w.svc.start("autonomy", "lending")[0] is False
+    assert w.svc.start("autonomy", "lending", asked=True)[0] is True and not w.rec().get("stopped")
+
+
+def test_an_ask_on_another_machine_is_passed_to_the_one_that_writes(monkeypatch, w):
+    from tools.dashboard import remote_api
+    monkeypatch.setattr(runtime, "_STATUS", w.svc)
+    monkeypatch.setattr(api, "MOCK", False)
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda request: api_auth.ApiPrincipal(
+        api_auth.ApiPrincipalKind.OPERATOR_COOKIE, subject="sid"))
+    monkeypatch.setattr(runtime, "status_owner_target", lambda: (remote_api.FLEET, "pub-b"))
+    seen_calls, up = [], [True]
+
+    async def call_json(target, method, path, body, timeout=0):
+        seen_calls.append((target, method, path, body))
+        return (200, {"started": True, "reason": ""}, {}) if up[0] else (None, None, {"refusal": "unreachable"})
+    monkeypatch.setattr(remote_api, "call_json", call_json)
+    c = TestClient(Starlette(routes=api.routes))
+    assert c.post("/api/summary/project/run", json={"project": "lending"}).json() == {"started": True, "reason": ""}
+    assert seen_calls == [((remote_api.FLEET, "pub-b"), "POST", "/api/summary/project/run/local", {"project": "lending"})]
+    assert w.launched == []                                       # never here as well
+    up[0] = False
+    assert "isn't answering" in c.post("/api/summary/project/run", json={"project": "lending"}).json()["reason"]
+    rule = remote_api.rule_of(api.post_project_run_local)
+    assert rule is not None and rule.kinds == (remote_api.FLEET,)
+
+
 def ask_env(monkeypatch):
     e = Env()
     monkeypatch.setattr(runtime, "_ASKS", e.svc)
@@ -224,6 +291,26 @@ def test_the_fingerprint_follows_the_sessions_work_and_nothing_the_job_does(monk
     assert mat()[1] != first
     nobody = {"name": "Empty", "members": [{"session": "s7@pub"}]}
     assert mat(nobody)[1] == ""
+
+
+def test_time_passing_is_not_a_change(monkeypatch):
+    """Study coordinator's proof: a commit ageing out of the window changed the
+    fingerprint, so a quiet project would have run. The newest ages out too."""
+    e = ask_env(monkeypatch)
+    rec = {"name": "Lending rules", "members": [{"session": "s1@pub"}]}
+
+    def fp(*commits, **more):
+        return projects.material("autonomy", "lending", {**rec, **more}, rows=e.store.rows("autonomy"),
+                                 commits=[{"commit": c} for c in commits], overviews={}, seen_at=None)[1]
+    assert fp("new", "old") == fp("new")
+    assert fp("new") == fp(last_commit="new")                     # even the newest left the window
+    assert fp("newer", "new", last_commit="new") != fp("new")
+
+
+def test_a_quiet_week_starts_nothing(w):
+    w.svc.inputs = lambda org, k, r: ({"landed_commits": [{"commit": "abc"}]}, "f1")
+    w.svc.tick("autonomy")
+    assert w.rec()["last_commit"] == "abc"
 
 
 def test_commits_are_matched_by_the_session_in_their_provenance(monkeypatch):
@@ -274,7 +361,9 @@ def test_the_page_groups_by_project_with_its_status_first_seen_like_a_card(page,
     w.svc.tick("autonomy")
     t = {x["label"]: x for x in e.topics()}
     assert set(t) == {"Lending rules", "Alone"} and len(t["Lending rules"]["asks"]) == 2
-    assert "status" not in t["Lending rules"] and t["Lending rules"]["now"] == "2 questions in this project."
+    first = t["Lending rules"]["status"]                          # nothing written yet: the card can offer the first
+    assert first["where"] == "" and first["at"] is None and first["run"] == {"state": "idle", "why": ""}
+    assert t["Lending rules"]["now"] == "2 questions in this project."
     assert w.svc.start("autonomy", "lending")[0] and w.post()[0] == 200
     s = next(x for x in e.topics() if x["label"] == "Lending rules")
     assert s["id"] == "p-lending" and s["status"]["where"].startswith("The desk") and s["status"]["seen_at"] is None
@@ -308,8 +397,9 @@ def test_the_route_refuses_an_ordinary_session_and_takes_the_job(page, w, monkey
     assert c.post("/api/summary/project/status", json=STATUS).status_code == 403
     who["s"] = "job-1"
     assert c.post("/api/summary/project/status", json=STATUS).status_code == 200
+    monkeypatch.setattr(runtime, "status_owner_target", lambda: None)
     r = c.post("/api/summary/project/run", json={"project": "lending"})
-    assert r.status_code == 409 and r.json()["reason"] == "no change since the last status"
+    assert r.json() == {"started": False, "reason": "no change since the last status"}
     assert c.post("/api/summary/project/reset", json={"project": "lending"}).status_code == 200
 
 

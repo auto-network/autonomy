@@ -62,6 +62,23 @@ class StatusLimits:
         except Exception as exc:  # noqa: BLE001 — unreadable: no run
             return Decision(False, f"run count could not be read ({type(exc).__name__}); not running")
         rec = dict(records.get(project) or {})
+        d = self.check(records, project, fingerprint)
+        if not d.run:
+            return self._tripped(org, project, rec, d.report) if d.report else d
+        rec["runs"] = (list(rec.get("runs") or [])
+                       + [{"at": now, "fingerprint": fingerprint, "outcome": "started"}])[-RUNS_KEPT:]
+        rec["fingerprint_pending"] = fingerprint
+        try:
+            self.save(org, project, rec)
+        except Exception as exc:  # noqa: BLE001 — not counted: no run
+            return Decision(False, f"run could not be counted ({type(exc).__name__}); not running")
+        return Decision(True, "change since the last status")
+
+    def check(self, records: dict, project: str, fingerprint: str) -> Decision:
+        """Whether a run may start now, from *records* alone; changes nothing.
+        ``report`` names a daily limit that is reached."""
+        now = self.clock()
+        rec = records.get(project) or {}
         if rec.get("stopped"):
             return Decision(False, f"stopped: {rec['stopped'].get('reason', '')}")
         if fingerprint and fingerprint == rec.get("fingerprint"):
@@ -72,18 +89,13 @@ class StatusLimits:
             return Decision(False, "less than 15 minutes since the last run")
         mine = sum(1 for r in runs if _day(float(r.get("at") or 0)) == today)
         if mine >= PER_PROJECT_PER_DAY:
-            return self._tripped(org, project, rec, f"{PER_PROJECT_PER_DAY} runs today for this project")
+            what = f"{PER_PROJECT_PER_DAY} runs today for this project"
+            return Decision(False, f"daily limit reached: {what}", report=what)
         org_today = sum(1 for p in records.values() for r in (p.get("runs") or [])
                         if _day(float(r.get("at") or 0)) == today)
         if org_today >= PER_ORG_PER_DAY:
-            return self._tripped(org, project, rec, f"{PER_ORG_PER_DAY} runs today for {org}")
-        runs.append({"at": now, "fingerprint": fingerprint, "outcome": "started"})
-        rec["runs"] = runs[-RUNS_KEPT:]
-        rec["fingerprint_pending"] = fingerprint
-        try:
-            self.save(org, project, rec)
-        except Exception as exc:  # noqa: BLE001 — not counted: no run
-            return Decision(False, f"run could not be counted ({type(exc).__name__}); not running")
+            what = f"{PER_ORG_PER_DAY} runs today for all projects"
+            return Decision(False, f"daily limit reached: {what}", report=what)
         return Decision(True, "change since the last status")
 
     def _tripped(self, org: str, project: str, rec: dict, what: str) -> Decision:

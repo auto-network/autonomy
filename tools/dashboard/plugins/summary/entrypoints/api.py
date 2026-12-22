@@ -483,13 +483,46 @@ async def _operator_project_call(request: Request, call) -> JSONResponse:
     return await asyncio.to_thread(call, rt.status_service(), org, key)
 
 
+def _run_project(svc, org: str, key: str) -> dict:
+    ok, why = svc.start(org, key, asked=True)
+    return {"started": ok, "reason": "" if ok else why}
+
+
 async def post_project_run(request: Request) -> JSONResponse:
-    """The operator asks for a status now. Every limit still applies."""
+    """The operator asks for a status now: ``{started, reason}``. Every limit
+    still applies. One machine writes them, so another passes the ask on."""
     def call(svc, org, key):
-        ok, why = svc.start(org, key)
-        return JSONResponse({"started": True, "run_id": why} if ok else {"started": False, "reason": why},
-                            status_code=202 if ok else 409)
-    return await _operator_project_call(request, call)
+        return None if rt.status_owner_target() else JSONResponse(_run_project(svc, org, key))
+    rt = _asks()
+    done = await _operator_project_call(request, call)
+    if done is not None:
+        return done
+    target = await asyncio.to_thread(rt.status_owner_target)
+    try:
+        status, data, _record = await remote_api.call_json(
+            target, "POST", "/api/summary/project/run/local", {"project": (await request.json())["project"]}, timeout=30)
+    except Exception:  # noqa: BLE001
+        status, data = None, None
+    if status == 200 and isinstance(data, dict):
+        return JSONResponse(data)
+    return JSONResponse({"started": False, "reason": "the machine that writes status cards isn't answering"})
+
+
+# FLEET only: another of the operator's machines passing on the operator's ask.
+@remote_api.remote(remote_api.FLEET)
+async def post_project_run_local(request: Request) -> JSONResponse:
+    principal = api_auth.principal_from_request(request)
+    if not MOCK and principal.kind is not api_auth.ApiPrincipalKind.REMOTE_MACHINE:
+        return _err("operator authority required", 403)
+    try:
+        key = str((await request.json()).get("project") or "")
+    except (ValueError, AttributeError):
+        key = ""
+    if not key:
+        return _err("project required", 400)
+    rt = _asks()
+    org = next((o for o in rt.PAGE_ORGS), "autonomy")
+    return JSONResponse(await asyncio.to_thread(_run_project, rt.status_service(), org, key))
 
 
 async def post_project_reset(request: Request) -> JSONResponse:
@@ -747,6 +780,7 @@ routes: list[Route] = [
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
     Route("/api/summary/project/status", post_project_status, methods=["POST"]),
     Route("/api/summary/project/run", post_project_run, methods=["POST"]),
+    Route("/api/summary/project/run/local", post_project_run_local, methods=["POST"]),
     Route("/api/summary/project/reset", post_project_reset, methods=["POST"]),
     Route("/api/summary/live/local", get_live_local, methods=["GET"]),
     Route("/api/summary/live", get_live, methods=["GET"]),

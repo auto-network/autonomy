@@ -167,16 +167,20 @@ def check_status(raw: Any, *, org: str, asks: set[str], sessions: set[str],
     return out, dropped
 
 
-def page_status(rec: dict, *, decided: list[dict] | None = None) -> dict | None:
+def page_status(rec: dict, *, decided: list[dict] | None = None, run: dict | None = None) -> dict | None:
     """topic.status for the page: where, changed[], next[], risks[],
     decided[], at; each line {text, refs: [{label, href}]}. ``note`` is the
-    plain truth when the job has stopped for this project."""
+    plain truth when the job has stopped for this project. ``run`` says
+    whether a status is being written, or why one can't be asked for now; a
+    project with nothing written yet still has a card when one could be."""
     st = rec.get("status") or {}
     stopped = rec.get("stopped") or {}
-    if not st and not stopped:
+    if not st and not stopped and not run:
         return None
     out = {k: st.get(k) or [] for k in LISTS}
     out.update(where=st.get("where", ""), decided=decided or [], at=rec.get("status_at") or None)
+    if run:
+        out["run"] = run
     if stopped:
         since = f" since {rec['status_at'][:16].replace('T', ' ')} UTC" if rec.get("status_at") else ""
         out["note"] = f"Status hasn't updated{since}: {stopped.get('reason', '')}."
@@ -209,9 +213,10 @@ OVERVIEW_CHARS, OVERVIEWS, COMMITS, ASKS = 3000, 8, 40, 25
 
 
 def landed_commits(names: set[str], days: int = COMMIT_DAYS) -> list[dict]:
-    """Commits on this checkout whose provenance names one of *names*."""
+    """Commits on this checkout whose provenance names one of *names*, the
+    last to land first (whatever their dates say)."""
     out = subprocess.run(
-        ["git", "-C", str(REPO), "log", "-n", "500", f"--since={days} days ago",
+        ["git", "-C", str(REPO), "log", "--topo-order", "-n", "500", f"--since={days} days ago",
          "--format=%H%x1f%cI%x1f%s%x1f%(trailers:key=Autonomy-Provenance,valueonly,separator=%x2C)%x1e"],
         capture_output=True, text=True, timeout=15, check=True).stdout
     found = []
@@ -230,16 +235,19 @@ def material(org: str, key: str, rec: dict, *, rows: list[tuple[str, dict]], com
     """(what the job is given, its fingerprint). The fingerprint covers only
     what the project's own sessions did: landed commits, their questions and
     answers, their overviews. It must never include the job's own status,
-    transcript or run, or every run would cause the next."""
+    transcript or run, or every run would cause the next. Nor may it change
+    because time passed: commits are read from a window, so only the newest
+    counts, and it is remembered on the record for when it leaves the window
+    (study coordinator's review, 2026-12-22)."""
     from tools.dashboard.plugins.summary import asks
     names = member_names(rec)
     mine = sorted(((asks.updated_at(r), k, r) for k, r in rows
                    if r["session"] in names or r["session_ref"].split("@", 1)[0] in names), reverse=True)
     mine = [m for m in mine if m[2]["state"] in ("shown", "answered", "decided")]
-    basis = {"commits": [c["commit"] for c in commits],
+    basis = {"commit": commits[0]["commit"] if commits else rec.get("last_commit") or "",
              "asks": sorted((k, r["state"], at) for at, k, r in mine),
              "overviews": sorted((s, int(o.get("rev") or 0)) for s, o in overviews.items())}
-    empty = not (commits or mine or overviews)
+    empty = not (basis["commit"] or mine or overviews)
     fingerprint = "" if empty else hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()[:24]
     questions = []
     for at, k, r in mine[:ASKS]:
@@ -344,12 +352,38 @@ class StatusService:
             run = rec.get("status_run") or {}
             if run.get("state") != "open":
                 return
-            late = self.clock() - float(run.get("started_at") or 0) > RUN_TIMEOUT_S
             state = self.run_state(run["id"])
+            if state in ("QUEUED", "PREPARING"):
+                return                          # waiting for a slot is not taking long; a lost one is failed at startup
+            if state == "RUNNING" and not run.get("running_at"):
+                rec["status_run"] = {**run, "running_at": self.clock()}
+                self.save(org, key, rec)
+                return
+            late = self._late(run)
             if not late and state not in ("DONE", "FAILED", "BLOCKED"):
                 return
             self._close(org, key, "failed", "no status within 30 minutes" if late and state not in ("DONE", "FAILED")
                         else "the job ended without a status")
+
+    def _late(self, run: dict) -> bool:
+        """Past its 30 minutes, counted from when it began running."""
+        since = run.get("running_at") or run.get("started_at") or 0
+        return self.clock() - float(since) > RUN_TIMEOUT_S
+
+    def run_info(self, records: dict[str, dict], key: str, fingerprint: str) -> dict:
+        """What the page says about asking for a status now: {state: idle |
+        writing, why}. An empty why means it can be asked for."""
+        rec = records.get(key) or {}
+        if (rec.get("status_run") or {}).get("state") == "open":
+            return {"state": "writing", "why": ""}
+        d = self.limits.check({**records, key: {**rec, "stopped": {}}}, key, fingerprint)   # asking resets a stop
+        last = (rec.get("runs") or [{}])[-1]
+        ago = max(1, int((self.clock() - float(last.get("at") or 0)) // 60))
+        why = "" if d.run else (
+            "Nothing has changed since it was written" if d.reason.startswith("no change")
+            else f"{'Written' if last.get('outcome') == 'ok' else 'Tried'} {ago} minute{'s' if ago != 1 else ''} ago"
+            if d.reason.startswith("less than") else "Today's limit is used up; it can be written again tomorrow")
+        return {"state": "idle", "why": why if fingerprint else "Its sessions have nothing to report yet"}
 
     def _close(self, org: str, key: str, state: str, reason: str = "") -> None:
         rec = self.load(org)[key]
@@ -357,8 +391,9 @@ class StatusService:
         self.save(org, key, rec)
         self.limits.finished(org, key, ok=state == "done", reason=reason)
 
-    def start(self, org: str, key: str) -> tuple[bool, str]:
-        """Start one status job if every limit allows it: (started, why)."""
+    def start(self, org: str, key: str, *, asked: bool = False) -> tuple[bool, str]:
+        """Start one status job if every limit allows it: (started, why).
+        ``asked``: the operator asked for it."""
         if not self.owner():
             return False, "another machine writes the status cards"
         with self._lock:
@@ -367,6 +402,8 @@ class StatusService:
                 return False, "no such project"
             if (rec.get("status_run") or {}).get("state") == "open":
                 return False, "a status is being written now"
+            if asked and rec.get("stopped"):
+                self.reset(org, key)            # the operator asking for one is the reset
         given, fingerprint = self.inputs(org, key, rec)
         if not fingerprint:
             return False, "the project's sessions have done nothing to report yet"
@@ -382,6 +419,10 @@ class StatusService:
             if not runs or runs[-1].get("fingerprint") != fingerprint or runs[-1].get("outcome") != "started" \
                     or (len(runs) <= before and before < 40):
                 return False, "the run was not counted; not running"
+            if given.get("landed_commits"):
+                rec = self.load(org)[key]
+                rec["last_commit"] = given["landed_commits"][0]["commit"]
+                self.save(org, key, rec)
         try:
             run_id = self.launch(org, json.dumps(given, ensure_ascii=False))
         except Exception as exc:  # noqa: BLE001 — counted, and failed
@@ -404,7 +445,7 @@ class StatusService:
             if key is None:
                 return 403, {"error": "only the job started for a project may write its status"}
             rec, run = records[key], records[key]["status_run"]
-            if run.get("state") == "failed" or self.clock() - float(run["started_at"]) > RUN_TIMEOUT_S:
+            if run.get("state") == "failed" or (run.get("running_at") and self._late(run)):
                 return 409, {"error": "this job's time is over"}
             if int(run.get("posts") or 0) >= MAX_POSTS:
                 return 409, {"error": f"the status was already sent {MAX_POSTS} times"}

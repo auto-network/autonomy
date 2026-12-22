@@ -26,6 +26,8 @@
     message: function (m) { return post('/api/summary/message', m); },
     revert: function (m) { return post('/api/summary/revert', m); },
     dismiss: function (m) { return post('/api/summary/dismiss', m); },
+    // {topic} -> {started, reason}: write this project's status now.
+    status: function (m) { return post('/api/summary/project/run', { project: String(m.topic || '').replace(/^p-/, '') }); },
     // Nothing on the page depends on the reply, so it neither reloads nor complains.
     seen: function (m) { return post('/api/summary/seen', m, true).catch(function () {}); },
   };
@@ -35,7 +37,7 @@
     return JSON.stringify(s.orgs.map(function (o) {
       return [o.id, o.name, o.topics.map(function (t) {
         return [t.id, t.label, t.title, t.now, t.progress || null,
-          t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided] : null, (t.asks || []).map(function (a) {
+          t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided, t.status.run || null] : null, (t.asks || []).map(function (a) {
           return [a.id, a.ask, a.why, a.options, a.detail, a.answer ? a.answer.option : null,
             !!(a.answer && a.answer.undelivered), !!a.dismissed];
         })];

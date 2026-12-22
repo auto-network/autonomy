@@ -361,6 +361,44 @@ def _status_inputs(org: str, key: str, rec: dict) -> tuple[dict, str]:
                              seen_at=seen.get(STATUS_SEEN + key))
 
 
+FINGERPRINT_S = 60
+_FINGERPRINTS: dict[tuple[str, str], tuple[float, str]] = {}
+
+
+def _recent_fingerprint(org: str, key: str, rec: dict) -> str:
+    """The project's fingerprint, at most a minute old: the page asks often,
+    and each one reads the commit log. A start always computes its own."""
+    import time as _time
+    at, value = _FINGERPRINTS.get((org, key), (float("-inf"), ""))
+    if _time.monotonic() - at >= FINGERPRINT_S:
+        value = status_service().inputs(org, key, rec)[1]
+        _FINGERPRINTS[(org, key)] = (_time.monotonic(), value)
+    return value
+
+
+def run_info(org: str, records: dict[str, dict], key: str) -> dict | None:
+    """status.run for the page; None when there is nothing to say yet."""
+    try:
+        fp = _recent_fingerprint(org, key, records[key])
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: inputs of project %s unreadable", key, exc_info=True)
+        return {"state": "idle", "why": "Its work can't be read right now"}
+    return status_service().run_info(records, key, fp) if fp or records[key].get("status") else None
+
+
+def status_owner_target() -> tuple[str, str] | None:
+    """The other machine that writes status cards, as a remote API target;
+    None when it is this one or cannot be told."""
+    from tools.dashboard import remote_api, session_presence
+    from tools.network import fleet_tunnel_server
+    st = fleet_tunnel_server.state()
+    if st.allowed or not st.selected_machine_id:
+        return None
+    roster = session_presence._active_roster() or {}
+    pub = next((p for p, mid in roster.items() if mid == st.selected_machine_id), None)
+    return (remote_api.FLEET, pub) if pub else None
+
+
 async def _launch_status_async(org: str, text: str) -> str:
     from tools.dashboard import server
     from tools.dashboard.plugins.summary import projects
@@ -521,7 +559,7 @@ def build_state(selected: dict | None = None) -> dict:
         for pkey, rec in projs.items():
             from tools.dashboard.plugins.summary import projects
             status = projects.page_status(rec, decided=projects.decided_lines(
-                rows, projects.member_names(rec), now - RECEIPT_DAYS * 86400))
+                rows, projects.member_names(rec), now - RECEIPT_DAYS * 86400), run=run_info(org, projs, pkey))
             if status is not None and seen is not None:
                 status["seen_at"] = seen.get(STATUS_SEEN + pkey)
             topics["p-" + pkey] = {"id": "p-" + pkey, "label": rec["name"][:24], "title": rec["name"][:80],

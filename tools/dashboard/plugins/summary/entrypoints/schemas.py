@@ -260,11 +260,13 @@ class SummaryProjectV1(SettingSchema):
                          description="{where, where_refs, changed, next, risks}; each line {text, refs: [{label, href}]}")
     status_at: str = field(default="", description="ISO-8601, when the status was written")
     status_run: dict = field(default_factory=dict,
-                             description="The newest job: {id, started_at, state: open|done|failed, posts, dropped}. "
+                             description="The newest job: {id, started_at, running_at, state: open|done|failed, posts, dropped}. "
                                          "Only the session named by id may write the status")
     runs: list = field(default_factory=list, description="Ledger the limits count: [{at, fingerprint, outcome, reason}]")
     failures: int = field(default=0, description="Failed runs in a row; three stop the job")
     stopped: dict = field(default_factory=dict, description="{at, reason} while the job is stopped for this project")
     fingerprint: str = field(default="", description="The inputs the current status was written from")
     fingerprint_pending: str = field(default="", description="The inputs of the run under way")
+    last_commit: str = field(default="", description="The project's newest landed commit a run was given; kept so that "
+                                                      "a commit growing old is not taken for a change")
     limit_reported: str = field(default="", description="UTC day a tripped limit was last put on Activity")
