@@ -28,8 +28,11 @@ WRITERS — the overview, generation and ask sets are @written_by("dashboard"):
 a session cannot write them with `graph set` (which would let it forge an
 "answered" ask, or rewrite another session's question or section title); the
 dashboard writes them in process, from the session's authenticated request.
-Readers also keep only rows signed for this dashboard's operator, so a row
-another member's machine wrote is never acted on (runtime.own_rows).
+This is the only protection against a session on the same dashboard (its
+generic write would be signed by the dashboard's delegate, i.e. as the
+operator). Readers additionally keep only rows signed for this dashboard's
+operator, which protects against rows other members' machines wrote
+(runtime.own_rows).
 """
 from __future__ import annotations
 

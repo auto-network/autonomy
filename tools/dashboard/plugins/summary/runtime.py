@@ -26,10 +26,16 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
     """``[(key, payload)]`` of live base rows of *set_id* in *org* that this
     dashboard's operator signed (its delegate writes them in process).
 
-    The sets are @written_by("dashboard"), so no session can write them
-    through ``graph set``; and org sync replicates rows written on other
-    members' machines, so a row is read only when its signature verifies and
-    resolves to this dashboard's operator (as jobs.py reads its run rows).
+    Two different protections, against two different writers:
+
+    * A session on THIS dashboard: only ``@written_by("dashboard")`` on the
+      sets stops it. A generic Settings write (``graph set add``) is signed
+      with this dashboard's own delegate, which resolves to the operator, so
+      this filter would NOT drop such a row.
+    * Another member's machine: org sync replicates the rows it wrote, signed
+      by that member's delegate; this filter drops them (the jobs.py rule),
+      so they are never shown or delivered here.
+
     Fails closed: no ledger, no persona, or a bad signature reads as absent."""
     from tools.dashboard import jobs
     clause, params = "supersedes IS NULL AND excludes IS NULL", ()
