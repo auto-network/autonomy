@@ -427,6 +427,23 @@ async def post_dismiss(request: Request) -> JSONResponse:
     return await _operator_ask_call(request, "dismiss")
 
 
+async def post_seen(request: Request) -> JSONResponse:
+    """The operator has seen a card: {ask, at}, *at* being the change they saw."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+    body = body if isinstance(body, dict) else {}
+    key, at = str(body.get("ask") or ""), str(body.get("at") or "")
+    if ":" not in key or not at:
+        return _err("ask and at required", 400)
+    ok = await asyncio.to_thread(_asks().mark_seen, key, at)
+    return JSONResponse({"ok": True}) if ok else _err("that card is not on the summary page", 404)
+
+
 async def post_progress(request: Request) -> JSONResponse:
     """The asking session reports progress on the work its answer started."""
     who = _caller_session(request)
@@ -579,6 +596,11 @@ async def ask_librarian_loop() -> None:
                 import logging
                 logging.getLogger(__name__).exception("summary: ask tick failed")
         try:
+            await asyncio.to_thread(runtime.flush_seen)
+        except Exception:  # noqa: BLE001 — the marks stay held for the next pass
+            import logging
+            logging.getLogger(__name__).exception("summary: could not store what the operator has seen")
+        try:
             await asyncio.wait_for(_KICK.wait(), timeout=15)
         except asyncio.TimeoutError:
             pass
@@ -604,6 +626,7 @@ routes: list[Route] = [
     Route("/api/summary/message", post_message, methods=["POST"]),
     Route("/api/summary/revert", post_revert, methods=["POST"]),
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
+    Route("/api/summary/seen", post_seen, methods=["POST"]),
     Route("/api/summary/ask/{ask_id}/progress", post_progress, methods=["POST"]),
     Route("/api/summary/reviews/local", get_reviews_local, methods=["GET"]),
     Route("/api/summary/reviews", get_reviews_fleet, methods=["GET"]),

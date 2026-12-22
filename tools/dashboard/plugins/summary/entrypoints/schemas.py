@@ -205,3 +205,24 @@ class SessionAskV1(SettingSchema):
     adopted_by: str = field(default="", description="Session that took the ask over")
     created_at: str = field(required=True, description="ISO-8601")
     updated_at: str = field(required=True, description="ISO-8601")
+
+
+SEEN_SET_ID = "session.ask.seen"
+
+
+@publication_band(min="raw", max="raw")
+@home("personal")
+@keyed_per_entity(key_strategy="subject:ask")
+@written_by("dashboard")
+class AskSeenV1(SettingSchema):
+    """When the operator last saw one card of their summary page: a card that
+    changed after this shows as new. The operator's own, so personal: it
+    follows them between machines, and no member of the organization reads it.
+    One row per card, keyed as the ask (``<session>@<machine>:<ask_id>``);
+    removed once the card has left the page. Write rate: held in memory and
+    written together, at most one write per card per pass of the asks loop."""
+
+    set_id = SEEN_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    at: str = field(required=True, description="ISO-8601 (UTC, seconds): the card's newest change the operator saw")

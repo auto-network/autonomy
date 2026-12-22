@@ -219,6 +219,49 @@ def ask_service() -> asks.AskService:
     return _ASKS
 
 
+_SEEN = None
+
+
+def seen_book():
+    global _SEEN
+    if _SEEN is None:
+        from tools.dashboard.plugins.summary import seen
+        _SEEN = seen.SeenBook(seen.MemorySeenStore() if MOCK else seen.SettingsSeenStore())
+    return _SEEN
+
+
+def on_page(row: dict, now: float) -> bool:
+    """Open questions, and answered ones until dismissed or a week old."""
+    if row.get("dismissed") or row.get("state") not in ("shown", "answered"):
+        return False
+    return row["state"] == "shown" or now - asks._ts(row.get("answer", {}).get("at", "")) <= RECEIPT_DAYS * 86400
+
+
+def mark_seen(key: str, at: str) -> bool:
+    """The operator saw *key* as it was at *at*. False for a card that is not
+    on the page. Never later than the card's newest change, so a wrong clock
+    or a made-up time cannot hide what comes next."""
+    import time as _time
+    for org in PAGE_ORGS:
+        row = ask_service().store.get(org, key)
+        if row and on_page(row, _time.time()):
+            newest = asks.updated_at(row)
+            if asks._ts(at):
+                seen_book().mark(key, min(at, newest))
+            return True
+    return False
+
+
+def flush_seen() -> int:
+    """Write held marks (the asks loop calls this every few seconds)."""
+    import time as _time
+
+    def gone():
+        now = _time.time()
+        return {k for org in PAGE_ORGS for k, r in ask_service().store.rows(org) if not on_page(r, now)}
+    return seen_book().flush(gone)
+
+
 # --------------------------------------------------------------------------
 # Page state: summary-view/4
 
@@ -273,6 +316,20 @@ def _names(row: dict, overview: dict) -> tuple[str, str]:
 RECEIPT_DAYS = 7
 
 
+def _org_face(org: str) -> dict:
+    """The organization's name, color and icon, from its identity settings."""
+    from tools.dashboard.org_identity import resolve_org_identity
+    try:
+        ident = resolve_org_identity(org)
+    except Exception:  # noqa: BLE001 — unreadable settings: the page draws an initial on its own color
+        logger.warning("summary: identity of %s unreadable", org, exc_info=True)
+        return {"name": org.capitalize()}
+    out = {"name": ident["name"] if ident["name"] != org else org.capitalize(), "color": ident["color"]}
+    if ident.get("favicon"):
+        out["icon"] = ident["favicon"]
+    return out
+
+
 def build_state(selected: dict | None = None) -> dict:
     """summary-view/5: per organization, one topic per session with open
     questions or recent receipts. Answered asks come back as receipts (their
@@ -280,14 +337,12 @@ def build_state(selected: dict | None = None) -> dict:
     import time as _time
     svc = ask_service()
     now = _time.time()
+    seen = seen_book().all()
     orgs = []
     for org in PAGE_ORGS:
         topics: dict[str, dict] = {}
         for key, row in svc.store.rows(org):
-            st = row.get("state")
-            if row.get("dismissed") or st not in ("shown", "answered"):
-                continue
-            if st == "answered" and now - asks._ts(row.get("answer", {}).get("at", "")) > RECEIPT_DAYS * 86400:
+            if not on_page(row, now):
                 continue
             sid = row["session_ref"]
             t = topics.get(sid)
@@ -299,17 +354,22 @@ def build_state(selected: dict | None = None) -> dict:
                                    "source": {"kind": "session", "ref": sid},
                                    "now": "", "asks": [], "_t": row.get("created_at", "")}
                 t.update(ov)
-            t["asks"].append(asks.page_ask(row, key))
+            card = asks.page_ask(row, key)
+            if seen is not None:                # null: never seen; left out: unknown, so nothing glows
+                card["seen_at"] = seen.get(key)
+            t["asks"].append(card)
         out = []
         for t in sorted(topics.values(), key=lambda x: (-sum(1 for a in x["asks"] if "answer" not in a), x["_t"])):
             t.pop("_t")
             t["asks"].sort(key=lambda a: ("answer" in a, (a.get("answer") or {}).get("at") or ""))
             if not t["now"]:
                 n = sum(1 for a in t["asks"] if "answer" not in a)
-                t["now"] = f"{n} question{'s' if n != 1 else ''} from this session." if n else "Working on your answers."
+                told = any(((a.get("answer") or {}).get("work") or {}).get("update") for a in t["asks"])
+                t["now"] = (f"{n} question{'s' if n != 1 else ''} from this session." if n
+                            else "" if told else "Working on your answers.")
             out.append(t)
         stamps = [r.get("updated_at", "") for _, r in svc.store.rows(org)]
-        orgs.append({"id": org, "name": org.capitalize(), "updated_at": max(stamps) if stamps else asks.now_iso(),
+        orgs.append({"id": org, **_org_face(org), "updated_at": max(stamps) if stamps else asks.now_iso(),
                      "topics": out or [{
             "id": "quiet", "label": "All", "title": "Nothing waiting",
             "source": {"kind": "session", "ref": ""}, "now": "No session is waiting on you.", "asks": []}]})

@@ -211,7 +211,46 @@ def page_ask(row: dict, key: str) -> dict:
         if ans.get("delivery") == "waiting":
             out["answer"]["undelivered"] = True
     out["asked_at"] = row.get("created_at", "")
+    out["state"], out["updated_at"] = card_state(row), updated_at(row)
     return out
+
+
+def card_state(row: dict) -> str:
+    """The one state a card is in. The page draws it; nothing else decides it.
+
+    ask          it is the operator's to answer
+    sent         answered and delivered; the session has not reported yet
+    undelivered  answered, but the session could not be reached
+    working      the session reported; ``work.steps`` says how far
+    yours        a step waits on the operator
+    failed       the session said it stopped
+    done         the session said it finished
+    decided      settled: nothing follows this answer"""
+    ans = row.get("answer") or {}
+    if row.get("state") != "answered" or not ans:
+        return "ask"
+    w = ans.get("work") or {}
+    if w.get("quiet"):
+        return "decided"
+    if w.get("state") == "done":
+        return "done"
+    if ans.get("delivery") == "waiting":
+        return "undelivered"
+    if w.get("state") == "failed":
+        return "failed"
+    if w.get("yours"):
+        return "yours"
+    return "working" if w.get("state") == "working" else "sent"
+
+
+def updated_at(row: dict) -> str:
+    """When the card last changed for the operator: it was asked, answered, or
+    its session reported. Retried deliveries, reviews and silence are not
+    changes, so none of them makes a card new again."""
+    ans = row.get("answer") or {}
+    if row.get("state") == "answered" and ans:
+        return (ans.get("work") or {}).get("at") or ans.get("at") or ""
+    return row.get("created_at", "")
 
 
 STALL_QUEUED_S = 10 * 60

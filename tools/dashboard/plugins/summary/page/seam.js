@@ -1,7 +1,7 @@
 /* The summary page's production seam: the only code outside the accepted design.
  *
  * - window.FIXTURE: the first state, from GET /api/summary/state.
- * - window.SUMMARY_TRANSPORT: answer / message / revert / dismiss, each one
+ * - window.SUMMARY_TRANSPORT: answer / message / revert / dismiss / seen, each one
  *   POST to the summary plugin; a non-2xx reply rejects, so the page says
  *   "That didn't send" and puts the question back.
  * - Live updates: the dashboard's event stream (setting.changed for asks and
@@ -14,18 +14,20 @@
   'use strict';
   var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1 };
 
-  function post(path, body) {
+  function post(path, body, quiet) {
     return fetch(path, {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(function (d) { schedule(300); return d; });
+      .then(function (d) { if (!quiet) schedule(300); return d; });
   }
   window.SUMMARY_TRANSPORT = {
     answer: function (m) { return post('/api/summary/answer', m); },
     message: function (m) { return post('/api/summary/message', m); },
     revert: function (m) { return post('/api/summary/revert', m); },
     dismiss: function (m) { return post('/api/summary/dismiss', m); },
+    // Nothing on the page depends on the reply, so it neither reloads nor complains.
+    seen: function (m) { return post('/api/summary/seen', m, true).catch(function () {}); },
   };
 
   // Everything about the cards except the work on answered ones.
@@ -33,7 +35,8 @@
     return JSON.stringify(s.orgs.map(function (o) {
       return [o.id, o.name, o.topics.map(function (t) {
         return [t.id, t.label, t.title, t.now, t.progress || null, (t.asks || []).map(function (a) {
-          return [a.id, a.ask, a.why, a.options, a.detail, a.answer ? a.answer.option : null, !!a.dismissed];
+          return [a.id, a.ask, a.why, a.options, a.detail, a.answer ? a.answer.option : null,
+            !!(a.answer && a.answer.undelivered), !!a.dismissed];
         })];
       })];
     }));
@@ -44,6 +47,21 @@
       if (a.answer && a.answer.work) out[a.id] = a.answer.work;
     }); }); });
     return out;
+  }
+
+  // "Seen" only moves forward, on both sides: a mark this page just made is kept
+  // when an older state arrives, and one made on another device is taken over.
+  function seenBoth(s, page) {
+    var here = {};
+    page.orgs.forEach(function (o) { o.topics.forEach(function (t) { (t.asks || []).forEach(function (a) { here[a.id] = a; }); }); });
+    s.orgs.forEach(function (o) { o.topics.forEach(function (t) { (t.asks || []).forEach(function (a) {
+      var h = here[a.id]; if (!h || a.seen_at === undefined) return;
+      var before = h.seen_at;
+      a.seen_at = h.seen_at = [a.seen_at || '', h.seen_at || ''].sort()[1] || null;
+      if (h.seen_at !== before && a.updated_at <= h.seen_at) {      // seen elsewhere: its dot stops glowing now
+        document.querySelectorAll('.pips [data-id]').forEach(function (d) { if (d.dataset.id === a.id) d.classList.remove('new'); });
+      }
+    }); }); });
   }
 
   var lastShape = null, lastWork = {}, timer = null, inflight = false;
@@ -62,6 +80,7 @@
       // A change to a card the page does not show yet (a held redraw, or a new
       // section) is not dropped: it rides in the full state handed to replace(),
       // which the page applies once the person is not busy.
+      seenBoth(s, V.state());
       var w = works(s), onPage = works(V.state()), needReplace = false;
       Object.keys(w).forEach(function (id) {
         if (JSON.stringify(w[id]) === JSON.stringify(lastWork[id])) return;
