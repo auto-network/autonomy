@@ -86,13 +86,38 @@
         if (JSON.stringify(w[id]) === JSON.stringify(lastWork[id])) return;
         if (onPage[id]) V.work(id, w[id]); else needReplace = true;
       });
-      lastWork = w;
+      lastWork = JSON.parse(JSON.stringify(w));
       var sh = shape(s);
+      Object.keys(live).forEach(function (id) { if (w[id]) w[id].live = live[id]; });   // a full redraw keeps the ring
       if (sh !== lastShape || needReplace) { lastShape = sh; V.replace(s); }
     }).catch(function () { /* keep showing what we have */ })
       .then(function () { inflight = false; });
   }
   function schedule(ms) { clearTimeout(timer); timer = setTimeout(load, ms); }
+
+  // The ring: what a card's session is running right now. Asked for only while
+  // the page is visible and some card is working, more often while something
+  // runs. Two failed asks in a row clear it: not knowing is not running.
+  var live = {}, liveMisses = 0;
+  function setLive(now) {
+    var V = window.SUMMARY_VIEW; if (!V) return;
+    var was = live, on = works(V.state()); live = now;
+    Object.keys(on).forEach(function (id) {
+      var v = on[id].state === 'working' && now[id] || null;
+      if (JSON.stringify(v) !== JSON.stringify(on[id].live || null) && (v || was[id])) V.work(id, { live: v });
+    });
+  }
+  function askLive() {
+    var V = window.SUMMARY_VIEW, on = V ? works(V.state()) : {};
+    var any = Object.keys(on).some(function (id) { return on[id].state === 'working'; });
+    if (document.hidden || !any) { if (!document.hidden) setLive({}); setTimeout(askLive, 3000); return; }
+    fetch('/api/summary/live', { credentials: 'same-origin' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status); return r.json();
+    }).then(function (d) { liveMisses = 0; setLive(d.cards || {}); })
+      .catch(function () { if (++liveMisses >= 2) setLive({}); })
+      .then(function () { setTimeout(askLive, Object.keys(live).length ? 2000 : 5000); });
+  }
+  setTimeout(askLive, 1000);
 
   load();
   setInterval(function () { if (!document.hidden) load(); }, POLL_MS);

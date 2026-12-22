@@ -252,6 +252,35 @@ def mark_seen(key: str, at: str) -> bool:
     return False
 
 
+LIVE_CARDS_S = 8
+_LIVE_CARDS: tuple[float, dict[str, str]] = (float("-inf"), {})
+
+
+def live_cards_recent() -> dict[str, str]:
+    """live_cards(), read at most every few seconds: the page asks every two
+    while something runs, and each read verifies every row's signature."""
+    global _LIVE_CARDS
+    import time as _time
+    if _time.monotonic() - _LIVE_CARDS[0] >= LIVE_CARDS_S:
+        _LIVE_CARDS = (_time.monotonic(), live_cards())
+    return _LIVE_CARDS[1]
+
+
+def live_cards(now: float | None = None) -> dict[str, str]:
+    """``{session_ref: card}``: the card a session's running work lights. It
+    is the one the session last reported on, and only while that card says it
+    is working: a run says nothing about an answer the session has not begun."""
+    import time as _time
+    now = _time.time() if now is None else now
+    best: dict[str, tuple[str, str]] = {}
+    for org in PAGE_ORGS:
+        for key, row in ask_service().store.rows(org):
+            if on_page(row, now) and asks.card_state(row) == "working":
+                mark = (row["answer"].get("reported_at") or "", key)
+                best[row["session_ref"]] = max(best.get(row["session_ref"], ("", "")), mark)
+    return {ref: key for ref, (_at, key) in best.items()}
+
+
 def flush_seen() -> int:
     """Write held marks (the asks loop calls this every few seconds)."""
     import time as _time

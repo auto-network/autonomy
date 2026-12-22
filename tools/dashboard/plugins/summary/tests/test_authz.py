@@ -46,6 +46,8 @@ OPERATOR_ROUTES = [
     ("POST", "/api/summary/revert", {"ask": "s1@tag:q1"}),
     ("POST", "/api/summary/dismiss", {"ask": "s1@tag:q1"}),
     ("POST", "/api/summary/seen", {"ask": "s1@tag:q1", "at": "2026-12-22T21:00:00Z"}),
+    ("GET", "/api/summary/live", None),
+    ("GET", "/api/summary/live/local", None),
     ("GET", "/api/summary/state", None),
 ]
 

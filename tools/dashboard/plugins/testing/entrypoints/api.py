@@ -9,8 +9,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from tools.dashboard import live_runs
 from tools.dashboard.api_auth import (
     organization_scope_from_request,
+    principal_from_request,
     require_authenticated_api_caller,
 )
 from tools.dashboard.plugins.testing.entrypoints import store
@@ -92,6 +94,12 @@ async def telemetry(request: Request) -> JSONResponse:
             percent = max(0, min(100, int(body.get("percent", 0))))
         except (TypeError, ValueError):
             return JSONResponse({"error": "progress counts must be integers"}, status_code=400)
+        # Kept only for the session that sent it: the body's name is a claim.
+        if principal_from_request(request).subject == session:
+            if body.get("status") == "idle":
+                live_runs.ended(session, run_id)
+            else:
+                live_runs.report(session, run_id, "tests", done=completed, total=total)
         await event_bus.broadcast("agent-test:progress", {
             "session_id": session,
             "run_id": run_id,
