@@ -1300,7 +1300,7 @@ def _bead_text(org: str, bead: str) -> str:
             f"ACCEPTANCE: {b.get('acceptance_criteria') or 'none written'}")
 
 
-def _waiting_packs(org: str, picked: list[dict]) -> dict[str, str]:
+def _waiting_packs(org: str, picked: list[dict]) -> dict[str, dict]:
     import time as _time
     from tools.dashboard.plugins.summary import waiting
     sources = {ref.split("@", 1)[0]: r.get("graph_source_id") for ref, r in _sessions_everywhere().items()}
@@ -1312,7 +1312,9 @@ def _waiting_packs(org: str, picked: list[dict]) -> dict[str, str]:
                 continue
             beads = [t for t in (_bead_text(org, b) for b in waiting.named_beads(turns)) if t]
             peers = {n: _turns(org, sources.get(n)) for n in waiting.named_sessions(it["session"], turns)}
-            out[it["session_ref"]] = waiting.build_pack(it, turns, now=_time.time(), beads=beads, peers=peers)
+            out[it["session_ref"]] = {
+                "pack": waiting.build_pack(it, turns, now=_time.time(), beads=beads, peers=peers),
+                "operator": waiting.operator_words(turns, peers)}
         except Exception:  # noqa: BLE001 — one unreadable session is left out, and looked at next time
             logger.warning("summary: could not gather %s for a waiting review", it["session_ref"], exc_info=True)
     return out
@@ -1323,14 +1325,14 @@ def _packs_file(key: str):
     return resolve_store("agent_runs") / f"waiting-review-{key}" / "packs.json"
 
 
-def _keep_packs(key: str, packs: dict[str, str]) -> None:
+def _keep_packs(key: str, packs: dict[str, dict]) -> None:
     import json
     path = _packs_file(key)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(packs))
 
 
-def _kept_packs(key: str) -> dict[str, str]:
+def _kept_packs(key: str) -> dict[str, dict]:
     import json
     try:
         return json.loads(_packs_file(key).read_text())
