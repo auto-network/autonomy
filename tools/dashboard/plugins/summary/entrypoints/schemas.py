@@ -469,6 +469,9 @@ class WaitingReviewV1(SettingSchema):
     run_id: str = field(default="", description="The job; only the session named by it may write verdicts")
     posts: int = field(default=0, description="How many times the job sent its verdicts")
     reason: str = field(default="", description="Why it failed")
+    code: str = field(default="", description="Hash of waiting.py that ran it; a change to the file lifts a stop")
+    stopped: bool = field(default=False, description="This failure was the third in a row: nothing starts after it")
+    cleared: bool = field(default=False, description="The operator reset it after this failure")
     sessions: list = field(default_factory=list,
                            description="[{session_ref, ask_key, question, fingerprint, context_tokens, pack_chars, "
                                        "verdict, why, evidence, message, unblocks, risk, question, value, "

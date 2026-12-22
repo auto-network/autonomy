@@ -225,7 +225,9 @@ def record_waiting_review(org: str, key: str, row: dict) -> str | None:
     try:
         sessions, ok = row.get("sessions") or [], row["state"] == "done"
         advice = [s for s in sessions if s.get("would") in ("send", "hold")]
-        if not ok:
+        if row.get("stopped"):
+            title = f"Waiting sessions: stopped after three failed reviews in a row. The last: {row.get('reason', '')}"
+        elif not ok:
             title = f"Waiting sessions: the review failed: {row.get('reason', '')}"
         elif not sessions:
             title = "Waiting sessions: checked, nothing has changed since the last review"
@@ -244,7 +246,8 @@ def record_waiting_review(org: str, key: str, row: dict) -> str | None:
                            "description": f"{s['session_ref']} \u2014 {(s.get('verdict') or 'no verdict').lower()}, "
                                           f"would {s.get('would') or 'do nothing'}",
                            "reason": s.get("message") or s.get("why") or s.get("would_why") or ""} for s in sessions],
-            "notes": f"Shadow mode: nobody was messaged. Read {sum(s.get('pack_chars', 0) for s in sessions):,} "
+            "notes": ("No review starts again until you reset it or its code changes. " if row.get("stopped") else "")
+                     + f"Shadow mode: nobody was messaged. Read {sum(s.get('pack_chars', 0) for s in sessions):,} "
                      f"characters about {len(sessions)} sessions.{cost}"})
     except Exception:  # noqa: BLE001 — Activity is a view; the review itself is stored
         logger.warning("summary: could not record a waiting review on Activity", exc_info=True)
@@ -310,26 +313,27 @@ class ReviewBudget:
 
 
 def local_entries(cutoff: str | None, limit: int = 200) -> list[dict]:
-    """This machine's question-review runs as Activity timeline entries
-    (the shape /api/timeline gives), newest first."""
+    """This machine's question reviews and waiting-session reviews as
+    Activity timeline entries (the shape /api/timeline gives), newest first."""
     from agents import dispatch_db
     conn = dispatch_db._get_conn()
     try:
-        sql = ("SELECT id, status, reason, started_at, completed_at, duration_secs, output_dir FROM dispatch_runs "
-               "WHERE librarian_type=?" + (" AND completed_at >= ?" if cutoff else "")
+        sql = ("SELECT id, status, reason, started_at, completed_at, duration_secs, output_dir, librarian_type "
+               "FROM dispatch_runs WHERE librarian_type IN (?, ?)" + (" AND completed_at >= ?" if cutoff else "")
                + " ORDER BY completed_at DESC LIMIT ?")
-        params = (LIBRARIAN_TYPE, cutoff, limit) if cutoff else (LIBRARIAN_TYPE, limit)
+        types = (LIBRARIAN_TYPE, WAITING_TYPE)
+        params = (*types, cutoff, limit) if cutoff else (*types, limit)
         rows = conn.execute(sql, params).fetchall()
     finally:
         conn.close()
     out = []
-    for run_id, status, reason, started, completed, duration, out_dir in rows:
+    for run_id, status, reason, started, completed, duration, out_dir, kind in rows:
         try:
             with open(f"{out_dir}/results.json") as fh:
                 review = json.load(fh)
         except (OSError, ValueError):
             review = None
-        out.append({"run_id": run_id, "bead_id": "", "kind": "librarian", "librarian_type": LIBRARIAN_TYPE,
+        out.append({"run_id": run_id, "bead_id": "", "kind": "librarian", "librarian_type": kind,
                     "status": status, "reason": reason, "started_at": started, "completed_at": completed,
                     "duration_secs": duration, "librarian_review": review})
     return out

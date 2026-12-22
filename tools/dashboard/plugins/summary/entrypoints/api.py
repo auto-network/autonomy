@@ -601,10 +601,20 @@ async def get_waiting_reviews(request: Request) -> JSONResponse:
     def read():
         svc = rt.waiting_service()
         rows, last = svc.load(org), svc.last_finished(org)
-        return {"mode": svc.mode(), "last_finished": last or None,
+        return {"mode": svc.mode(), "stopped": svc.stopped(org), "last_finished": last or None,
                 "hours_ago": round((time.time() - last) / 3600, 1) if last else None,
                 "reviews": [{"key": k, **rows[k]} for k in sorted(rows, reverse=True)[:60]]}
     return JSONResponse(await asyncio.to_thread(read))
+
+
+async def post_waiting_reset(request: Request) -> JSONResponse:
+    """The operator lets the reviews run again after three failures stopped them."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    rt = _asks()
+    org = next((o for o in rt.PAGE_ORGS), "autonomy")
+    return JSONResponse({"ok": True, "was_stopped": await asyncio.to_thread(rt.waiting_service().reset, org)})
 
 
 async def _operator_project_call(request: Request, call) -> JSONResponse:
@@ -992,6 +1002,7 @@ routes: list[Route] = [
     Route("/api/summary/project/status", post_project_status, methods=["POST"]),
     Route("/api/summary/overview/status", post_overview_status, methods=["POST"]),
     Route("/api/summary/waiting", get_waiting_reviews, methods=["GET"]),
+    Route("/api/summary/waiting/reset", post_waiting_reset, methods=["POST"]),
     Route("/api/summary/waiting/verdicts", post_waiting_verdicts, methods=["POST"]),
     Route("/api/summary/project/run", post_project_run, methods=["POST"]),
     Route("/api/summary/project/run/local", post_project_run_local, methods=["POST"]),

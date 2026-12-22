@@ -19,6 +19,7 @@ import re
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable
 
 from tools.summaryview.redact import redact
@@ -33,6 +34,8 @@ PACK_BYTES = 45_000                 # one pack
 INPUT_BYTES = 500_000               # the packs together, under the action's 512 KB input
 RUN_TIMEOUT_S = 45 * 60
 MAX_POSTS = 3
+FAILURES_TO_STOP = 3                # in a row; then nothing starts until a reset or a change to this file
+CODE = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
 MESSAGE_WORDS = 90
 WAKE_TOKENS = 400_000               # above it, only a session another one waits on is worth waking
 
@@ -279,6 +282,19 @@ SESSIONS:
 }
 
 
+def failures_in_a_row(rows: dict[str, dict]) -> int:
+    """Failed runs since the last good one, the operator's last reset, or a
+    change to this file. A run under way counts as neither."""
+    n = 0
+    for r in sorted(rows.values(), key=lambda r: -float(r["started_at"])):
+        if r["state"] in ("starting", "open"):
+            continue
+        if r["state"] != "failed" or r.get("cleared") or r.get("code") != CODE:
+            break
+        n += 1
+    return n
+
+
 # --------------------------------------------------------------------------
 # The service
 
@@ -309,12 +325,17 @@ class WaitingService:
         return max((float(r.get("finished_at") or 0) for r in self.load(org).values() if r.get("state") == "done"),
                    default=0.0)
 
+    def stopped(self, org: str) -> bool:
+        return failures_in_a_row(self.load(org)) >= FAILURES_TO_STOP
+
     def start(self, org: str) -> tuple[bool, str]:
         now = self.clock()
         with self._lock:
             rows = self.load(org)
             if any(r["state"] in ("starting", "open") for r in rows.values()):
                 return False, "a run is under way"
+            if failures_in_a_row(rows) >= FAILURES_TO_STOP:
+                return False, f"stopped after {FAILURES_TO_STOP} failed runs in a row"
             for r in rows.values():
                 wait = EVERY_S if r["state"] == "done" else RETRY_S
                 if now - float(r["started_at"]) < wait:
@@ -326,7 +347,7 @@ class WaitingService:
             while len(picked) > 1 and len(_job_input(picked, packs).encode()) > INPUT_BYTES:
                 picked.pop()                    # it is first in line next time
             key = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
-            row = {"state": "starting" if picked else "done", "started_at": now,
+            row = {"state": "starting" if picked else "done", "started_at": now, "code": CODE,
                    "sessions": [{"session_ref": p["session_ref"], "ask_key": p["ask_key"], "question": p["question"],
                                  "fingerprint": fingerprint(p), "context_tokens": int(p.get("context_tokens") or 0),
                                  "pack_chars": len(packs[p["session_ref"]])} for p in picked]}
@@ -371,9 +392,22 @@ class WaitingService:
 
     def _close(self, org: str, key: str, state: str, reason: str = "") -> None:
         with self._lock:
-            row = {**self.load(org)[key], "state": state, "reason": reason[:300], "finished_at": self.clock()}
+            rows = self.load(org)
+            row = rows[key] = {**rows[key], "state": state, "reason": reason[:300], "finished_at": self.clock()}
+            if failures_in_a_row(rows) >= FAILURES_TO_STOP:
+                row["stopped"] = True
             self.save(org, key, row)
         self.report(org, key, row)
+
+    def reset(self, org: str) -> bool:
+        """The operator lets it run again; False when it was not stopped."""
+        with self._lock:
+            rows = self.load(org)
+            if failures_in_a_row(rows) < FAILURES_TO_STOP:
+                return False
+            key = max((k for k, r in rows.items() if r["state"] == "failed"), key=lambda k: float(rows[k]["started_at"]))
+            self.save(org, key, {**rows[key], "cleared": True})
+            return True
 
     def post(self, org: str, caller: str, raw: Any, asks: Any = ()) -> tuple[int, dict]:
         """The job's verdicts. The run is found from the caller, never named

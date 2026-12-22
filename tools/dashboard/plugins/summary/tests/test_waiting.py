@@ -136,6 +136,69 @@ def test_a_refused_start_reviews_nothing_and_tries_again_later(w):
     assert [s["session_ref"] for s in w.launched[0]] == [REF]
 
 
+def fail(w, how, times):
+    for _ in range(times):
+        w.broken = "launch" if how == "refused" else ""
+        w.svc.tick("autonomy")
+        if how == "silent":
+            w.state = "DONE"
+            w.svc.settle("autonomy")
+            w.state = "RUNNING"
+        w.now += waiting.RETRY_S
+    w.broken = ""
+
+
+@pytest.mark.parametrize("how", ["refused", "silent"])
+def test_three_failures_in_a_row_stop_it_until_the_operator_resets(w, how):
+    fail(w, how, 3)
+    assert [r["state"] for r in w.reports] == ["failed"] * 3
+    assert [bool(r.get("stopped")) for r in w.reports] == [False, False, True]     # said once, on the third
+    before = len(w.rows), len(w.launched)
+    for _ in range(48):                                                             # two days of ticks
+        w.svc.tick("autonomy")
+        w.now += waiting.RETRY_S
+    assert (len(w.rows), len(w.launched)) == before and w.svc.stopped("autonomy")
+    assert w.svc.reset("autonomy") and not w.svc.stopped("autonomy") and not w.svc.reset("autonomy")
+    w.svc.tick("autonomy")
+    assert len(w.launched) == before[1] + 1
+
+
+def test_a_reset_gives_three_more_tries_and_no_more(w):
+    fail(w, "refused", 3)
+    w.svc.reset("autonomy")
+    fail(w, "refused", 9)
+    assert len(w.rows) == 6 and w.svc.stopped("autonomy")
+
+
+def test_a_good_run_or_changed_code_starts_the_count_again(w, monkeypatch):
+    fail(w, "refused", 2)
+    w.svc.tick("autonomy")
+    w.finish(verdict())
+    w.now += waiting.EVERY_S
+    w.waiting = [item(ask_changed_at="b")]
+    fail(w, "refused", 2)
+    assert not w.svc.stopped("autonomy")
+    fail(w, "refused", 1)
+    assert w.svc.stopped("autonomy")
+    monkeypatch.setattr(waiting, "CODE", "changed")
+    assert not w.svc.stopped("autonomy")
+    w.svc.tick("autonomy")
+    assert len(w.launched) == 2
+
+
+def test_only_the_operator_resets(monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.testclient import TestClient
+    from tools.dashboard.plugins.summary.entrypoints import api
+    monkeypatch.setattr(runtime, "waiting_service", lambda: type("S", (), {"reset": staticmethod(lambda org: True)})())
+    c = TestClient(Starlette(routes=api.routes))
+    monkeypatch.setattr(api, "_operator_guard", lambda request: JSONResponse({"error": "operator only"}, status_code=403))
+    assert c.post("/api/summary/waiting/reset").status_code == 403
+    monkeypatch.setattr(api, "_operator_guard", lambda request: None)
+    assert c.post("/api/summary/waiting/reset").json() == {"ok": True, "was_stopped": True}
+
+
 def test_a_queued_job_is_waited_for_and_a_silent_one_fails(w):
     w.svc.tick("autonomy")
     w.state, w.now = "QUEUED", w.now + 5 * 86400
@@ -285,4 +348,7 @@ def test_activity_shows_every_run(monkeypatch, w):
                                                      "sessions": [], "reason": "no verdicts in time"})
     assert ["1 could keep working" in wrote[0]["title"], "nothing has changed" in wrote[1]["title"],
             wrote[2]["status"]] == [True, True, "FAILED"]
+    activity.record_waiting_review("autonomy", "k", {"state": "failed", "stopped": True, "started_at": 1.0,
+                                                     "finished_at": 2.0, "sessions": [], "reason": "no workspace"})
+    assert "stopped after three" in wrote[3]["title"] and "until you reset it" in wrote[3]["run"]["notes"]
     assert "nobody was messaged" in wrote[0]["run"]["notes"] and "41,000" in wrote[0]["run"]["notes"]
