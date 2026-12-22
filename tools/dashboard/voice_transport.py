@@ -16,6 +16,23 @@ logger = logging.getLogger("tools.dashboard.server.voice")
 _VOICE_INCOMING_MAX_MESSAGES = 64
 _VOICE_AUDIO_MAX_FRAME_BYTES = 64 * 1024
 
+#: What dictation is called in the token ledger.
+DICTATION_USE = "voice.dictation"
+
+
+def _record_dictation(client) -> None:
+    """One ledger row for a closed WhisperLive connection: how much audio the
+    model on the operator's own machine was sent. Never raises."""
+    try:
+        if not client.audio_sent_ms:
+            return
+        from tools.dashboard import token_ledger
+        token_ledger.record_call_later({"provider": "whisperlive", "paid_by": "local", "model": client.model,
+                                        "duration_ms": client.audio_sent_ms}, use=DICTATION_USE)
+    except Exception:
+        logger.warning("ws_voice: a dictation was not recorded in the token ledger", exc_info=True)
+
+
 async def serve_voice(
     websocket: WebSocket, *, commit_text,
     capture_enabled=lambda: False, open_capture=lambda bind: None,
@@ -414,6 +431,7 @@ async def serve_voice(
                 await old.close()
             except Exception:
                 logger.debug("ws_voice: reset close failed bind=%s", bind)
+            _record_dictation(old)
         # Reopen a fresh session (the idempotent helper re-instantiates since we
         # nulled the ref). Buffer + audio clock are gone at the source.
         await _ensure_whisperlive_connected()
@@ -686,6 +704,7 @@ async def serve_voice(
                 await whisperlive_client.close()
             except Exception:
                 logger.debug("ws_voice: whisperlive close failed bind=%s", bind)
+            _record_dictation(whisperlive_client)
         if superseded_event.is_set():
             # We were kicked by a later connection — that connection
             # already owns the buffer. Don't detach (would clear the

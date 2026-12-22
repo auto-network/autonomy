@@ -1007,3 +1007,23 @@ async def test_send_audio_malformed_frame_routes_to_unavailable():
     assert client.state == vwl.UNAVAILABLE
     assert errors and "send failed" in errors[0]
     assert int(client._audio_sent_ms) == 0  # never advanced past the failure
+
+
+@pytest.mark.asyncio
+async def test_the_audio_sent_is_counted_in_time_and_kept_after_closing(fake_whisperlive):
+    """What the token ledger records for a dictation (auto-4lajv): the length
+    of the audio that was sent, whatever happened to the connection since."""
+    async def on_connect(ws, init, fake):
+        await ws.send(json.dumps({"message": "SERVER_READY"}))
+        async for _msg in ws:
+            pass
+
+    fake = await fake_whisperlive(on_connect)
+    client = _new_client(fake.url)
+    assert client.audio_sent_ms == 0
+    assert await client.send_audio(b"\x00\x00" * 1600) is False         # not connected yet: not sent
+    await client.connect_and_wait_ready(ready_timeout=2.0)
+    for _ in range(15):
+        await client.send_audio(b"\x00\x00" * 1600)                     # a tenth of a second at 16 kHz
+    await client.close()
+    assert client.audio_sent_ms == 1500

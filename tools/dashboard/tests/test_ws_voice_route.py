@@ -41,6 +41,7 @@ class _StubWhisperLiveClient:
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
+        self.model = kwargs["model"]
         self.on_partial = kwargs["on_partial"]
         self.on_final = kwargs["on_final"]
         self.on_error = kwargs["on_error"]
@@ -63,6 +64,10 @@ class _StubWhisperLiveClient:
             self.audio_frames.append(bytes(audio_bytes))
             return True
         return False
+
+    @property
+    def audio_sent_ms(self) -> int:
+        return round(sum(map(len, self.audio_frames)) / 32)
 
     def set_cutoff(self) -> None:
         # Mirrors WhisperLiveClient.set_cutoff (sync no-op for the stub);
@@ -1439,3 +1444,76 @@ class TestVoiceFlowAcknowledgements:
             assert state["type"] == "voice_state"
             assert state["upstream"] == "unavailable"
             ws.send_text(json.dumps({"type": "end"}))
+
+
+# ── in the token ledger (auto-4lajv) ───────────────────────────
+
+
+@pytest.fixture
+def dictated(voice_route_env, monkeypatch):
+    """The ledger's rows for dictation, once everything sent to it is written."""
+    from tools.dashboard import token_ledger
+    from tools.dashboard.dao import dashboard_db
+    rows = []
+    monkeypatch.setattr(dashboard_db, "record_usage_events", rows.extend)
+
+    def read():
+        token_ledger._LATER.submit(lambda: None).result()
+        return [(r["use"], r["paid_by"], r["duration_ms"], r["output_tokens"], r["cost_usd"]) for r in rows]
+    return read
+
+
+SECOND = b"\x00\x01" * 16000
+
+
+@pytest.mark.parametrize("ending", ["end", "drop"])
+def test_a_dictation_is_one_row_as_long_as_the_audio_sent(voice_route_env, dictated, ending):
+    with voice_route_env["client"].websocket_connect("/ws/voice?bind=auto-test-designer") as ws:
+        ws.send_text(json.dumps({"type": "start"}))
+        _receive_voice_state(ws)
+        for _ in range(3):
+            ws.send_bytes(SECOND)
+        if ending == "end":
+            ws.send_text(json.dumps({"type": "end"}))
+        else:
+            for _ in range(3):          # each frame was taken before the line drops
+                if ws.receive_json().get("forwarded") == 3:
+                    break
+                if len(voice_route_env["stub_instances"][0].audio_frames) == 3:
+                    break
+    assert dictated() == [("voice.dictation", "local", 3000, 0, None)]
+
+
+def test_a_reset_ends_one_connection_and_begins_another(voice_route_env, dictated):
+    voice_route_env["flag_state"]["voice.reset_suppression"] = True
+    with voice_route_env["client"].websocket_connect("/ws/voice?bind=auto-test-designer") as ws:
+        ws.send_text(json.dumps({"type": "start"}))
+        _receive_voice_state(ws)
+        ws.send_bytes(SECOND)
+        ws.send_text(json.dumps({"type": "reset"}))
+        while ws.receive_json()["type"] != "buffer_state":
+            pass
+        ws.send_bytes(SECOND * 2)
+        ws.send_text(json.dumps({"type": "end"}))
+    assert [r[2] for r in dictated()] == [1000, 2000]
+
+
+def test_a_connection_that_carried_no_audio_is_no_dictation(voice_route_env, dictated):
+    with voice_route_env["client"].websocket_connect("/ws/voice?bind=auto-test-designer") as ws:
+        ws.send_text(json.dumps({"type": "start"}))
+        ws.send_text(json.dumps({"type": "end"}))
+    assert dictated() == []
+
+
+def test_dictation_gives_its_text_when_the_ledger_cannot_be_written(voice_route_env, monkeypatch):
+    from tools.dashboard import token_ledger
+    from tools.dashboard.dao import dashboard_db
+    monkeypatch.setattr(dashboard_db, "record_usage_events", lambda events: 1 / 0)
+    test_ws_voice_buffer_text_reaches_commit_path(voice_route_env)
+    with voice_route_env["client"].websocket_connect("/ws/voice?bind=auto-test-designer") as ws:
+        ws.send_text(json.dumps({"type": "start"}))
+        _receive_voice_state(ws)
+        ws.send_bytes(SECOND)
+        ws.send_text(json.dumps({"type": "end"}))
+    token_ledger._LATER.submit(lambda: None).result()
+    assert voice_route_env["stub_instances"][-1]._closed is True

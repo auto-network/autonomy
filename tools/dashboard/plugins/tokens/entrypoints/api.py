@@ -146,6 +146,8 @@ def kinds_of_call(answers: list[dict[str, Any]]) -> dict[str, Any]:
         weight = row.pop("weight", 0.0)
         row["share"] = round(weight / whole, 4) if whole else None
     api, local = _merge_uses(answers, "api"), _merge_uses(answers, "local")
+    for row in local:
+        row["minutes"] = round((row.get("duration_ms") or 0) / 60000, 1)
     calls = lambda rows: sum(row.get("calls") or 0 for row in rows)
     return {
         "plan": {"by_use": sorted(plan, key=lambda r: r["share"] or 0, reverse=True), "calls": calls(plan),

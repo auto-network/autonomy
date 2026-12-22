@@ -9,16 +9,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib import error as urllib_error, request as urllib_request
 
+from tools.dashboard.org_identity import session_org_slug
 from tools.dashboard.session_harness import (
     resolve_harness_for_path,
 )
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_MODEL = "llama3.1:8b"
@@ -169,7 +174,24 @@ def _normalize_history(history: Any) -> list[dict[str, str]]:
     return normalized
 
 
-def _ollama_chat_sync(messages: list[dict[str, str]], model: str) -> str:
+#: What a spoken answer is called in the token ledger.
+ANSWERS_USE = "voice.answers"
+
+
+def _record_answer(data: Any, model: str, *, started: float, org: str) -> None:
+    """The model ran whether or not its reply is usable. Never raises."""
+    from tools.dashboard import token_ledger
+    try:
+        token_ledger.record_call_later({
+            "at": started, "provider": "ollama", "paid_by": "local", "model": data.get("model") or model,
+            "input_tokens": data.get("prompt_eval_count"), "output_tokens": data.get("eval_count"),
+            "duration_ms": (data.get("total_duration") or 0) / 1e6,          # Ollama counts nanoseconds
+        }, use=ANSWERS_USE, org=org)
+    except Exception:  # noqa: BLE001
+        logger.warning("voiceover: an answer was not recorded in the token ledger", exc_info=True)
+
+
+def _ollama_chat_sync(messages: list[dict[str, str]], model: str, org: str = "") -> str:
     base_url = os.environ.get("VOICEOVER_OLLAMA_URL", DEFAULT_OLLAMA_URL).rstrip("/")
     payload = json.dumps({
         "model": model,
@@ -183,6 +205,7 @@ def _ollama_chat_sync(messages: list[dict[str, str]], model: str) -> str:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    started = time.time()
     try:
         with urllib_request.urlopen(req, timeout=35) as response:
             data = json.loads(response.read().decode("utf-8"))
@@ -195,6 +218,7 @@ def _ollama_chat_sync(messages: list[dict[str, str]], model: str) -> str:
     except json.JSONDecodeError as exc:
         raise VoiceoverError("invalid_inference_response", "Voiceover returned an invalid response.", 502) from exc
 
+    _record_answer(data, model, started=started, org=org)
     content = ((data.get("message") or {}).get("content") or "") if isinstance(data, dict) else ""
     cleaned = _clean_spoken_reply(str(content))
     if not cleaned:
@@ -232,5 +256,5 @@ async def ask_session(
     messages.extend(_normalize_history(history))
     messages.append({"role": "user", "content": question})
     model = os.environ.get("VOICEOVER_MODEL", DEFAULT_MODEL)
-    text = await asyncio.to_thread(_ollama_chat_sync, messages, model)
+    text = await asyncio.to_thread(_ollama_chat_sync, messages, model, session_org_slug(row) or "")
     return VoiceoverAnswer(text=text, model=model, session_id=session_id)

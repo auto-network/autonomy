@@ -4,6 +4,8 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
+
 
 class _FakeHarness:
     name = "fake"
@@ -75,7 +77,8 @@ def test_ask_session_builds_spoken_first_prompt_and_bounded_history(tmp_path, mo
     monkeypatch.setattr(voiceover, "build_session_context", lambda _row, _path: "SESSION: Tests are passing.")
     captured = {}
 
-    def fake_chat(messages, model):
+    def fake_chat(messages, model, org):
+        captured["org"] = org
         captured["messages"] = messages
         captured["model"] = model
         return "No intervention is needed. The session is finishing its regression pass."
@@ -166,3 +169,63 @@ def test_voiceover_route_is_absent_when_feature_is_disabled(test_client, monkeyp
 
     assert response.status_code == 404
     assert response.json()["code"] == "voiceover_disabled"
+
+
+# ── in the token ledger (auto-4lajv) ───────────────────────────
+
+
+#: The fields of Ollama's /api/chat reply, by its API documentation; the values
+#: are made up. Durations are nanoseconds.
+OLLAMA = {"model": "llama3.1:8b", "created_at": "2026-12-22T23:00:00Z", "done": True, "done_reason": "stop",
+          "message": {"role": "assistant", "content": "The tests pass."}, "total_duration": 2_345_678_901,
+          "load_duration": 31_000_000, "prompt_eval_count": 1204, "prompt_eval_duration": 310_000_000,
+          "eval_count": 37, "eval_duration": 1_900_000_000}
+
+
+@pytest.fixture
+def spoken(tmp_path, monkeypatch):
+    """Asks Ollama for one answer, which replies *reply*; returns the ledger's rows after it."""
+    import io
+
+    from tools.dashboard import token_ledger, voiceover
+    from tools.dashboard.dao import dashboard_db
+    dashboard_db.init_db(tmp_path / "dashboard.db")
+
+    def ask(reply=OLLAMA):
+        monkeypatch.setattr(voiceover.urllib_request, "urlopen", lambda req, timeout: io.BytesIO(json.dumps(reply).encode()))
+        try:
+            return voiceover._ollama_chat_sync([], "llama3.1:8b", "autonomy")
+        finally:
+            token_ledger._LATER.submit(lambda: None).result()
+
+    ask.rows = lambda: [dict(r) for r in dashboard_db.get_conn().execute("SELECT * FROM token_usage")]
+    yield ask
+    dashboard_db.reset_conn()
+
+
+def test_a_spoken_answer_is_one_local_call_with_ollamas_own_counts(spoken):
+    assert spoken() == "The tests pass."
+    row, = spoken.rows()
+    assert (row["use"], row["paid_by"], row["provider"], row["org"], row["model"]) == (
+        "voice.answers", "local", "ollama", "autonomy", "llama3.1:8b")
+    assert (row["input_tokens"], row["output_tokens"], row["duration_ms"], row["cost_usd"]) == (1204, 37, 2345, None)
+    spoken()
+    assert len(spoken.rows()) == 2
+
+
+def test_an_unusable_answer_used_the_model_all_the_same(spoken):
+    from tools.dashboard import voiceover
+    with pytest.raises(voiceover.VoiceoverError):
+        spoken({**OLLAMA, "message": {"content": ""}})
+    assert len(spoken.rows()) == 1
+
+
+@pytest.mark.parametrize("reply", [{**OLLAMA, "total_duration": "long"}, {"message": {"content": "The tests pass."}}])
+def test_an_answer_without_readable_counts_is_still_spoken(spoken, reply):
+    assert spoken(reply) == "The tests pass."
+
+
+def test_a_ledger_that_cannot_be_written_leaves_the_answer(spoken, monkeypatch):
+    from tools.dashboard.dao import dashboard_db
+    monkeypatch.setattr(dashboard_db, "record_usage_events", lambda events: 1 / 0)
+    assert spoken() == "The tests pass."

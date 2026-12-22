@@ -27,11 +27,13 @@ records it with :func:`record_call`.
 from __future__ import annotations
 
 import bisect
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 import logging
 import sqlite3
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -355,6 +357,21 @@ def record_call(call: dict[str, Any], *, use: str, org: str = "", run_id: str = 
     except Exception:  # noqa: BLE001
         logger.exception("token ledger: a call for %s was not recorded", use)
         return False
+
+
+#: Writes for work that must not wait for the database. One thread, in order.
+_LATER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="token-ledger")
+
+
+def record_call_later(call: dict[str, Any], *, use: str, org: str = "") -> None:
+    """:func:`record_call` in the background, for a caller someone is
+    listening to: a busy database must not delay what they hear."""
+    if not call.get("call_id"):
+        call = {**call, "call_id": uuid.uuid4().hex}
+    try:
+        _LATER.submit(record_call, call, use=use, org=org)
+    except RuntimeError:        # the process is shutting down
+        logger.warning("token ledger: a call for %s was not recorded; shutting down", use)
 
 
 def sweep(*, now: float | None = None, conn: Any = None) -> dict[str, int]:

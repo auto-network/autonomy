@@ -58,8 +58,6 @@ def build(summary: dict[str, Any], now_running: dict[str, Any], uses: list[dict[
     for paid_by in _PAYERS:
         amount = _AMOUNT[paid_by]
         for row in summary[paid_by]["by_use"]:
-            if paid_by == "local":
-                row = {**row, "minutes": round((row.get("duration_ms") or 0) / 60000, 1)}
             out.append({"use": row["use"], "label": label_of(row["use"]) if row["use"] else None, "paid_by": paid_by,
                         "runs": row["runs"], amount: row.get(amount),
                         **({"unpriced": row["cost_unknown"]} if row.get("cost_unknown") else {}),

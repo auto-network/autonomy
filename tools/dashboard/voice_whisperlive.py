@@ -482,6 +482,11 @@ class WhisperLiveClient:
             await self._safe_close_ws()
             return False
 
+    @property
+    def audio_sent_ms(self) -> int:
+        """How much audio reached the model over this connection."""
+        return round(self._audio_sent_ms)
+
     async def close(self) -> None:
         """Idempotent teardown. Cancels the recv loop and closes the
         upstream WS. Safe to call multiple times."""
