@@ -77,8 +77,8 @@ class SeenBook:
         return out
 
     def flush(self, gone=None) -> int:
-        """Write the held marks. ``gone()`` names cards that left the page, whose
-        rows are removed; it is asked only when there is something to write."""
+        """Write the held marks. ``gone(stored)`` names the marks of what left the
+        page, whose rows are removed; it is asked only when there is something to write."""
         with self._lock:
             held = dict(self._held)
         if not held:
@@ -92,7 +92,7 @@ class SeenBook:
             for k, at in held.items():
                 if self._held.get(k) == at:
                     del self._held[k]
-        stale = sorted(set(stored) & set(gone() if gone else ()))
+        stale = sorted(set(stored) & set(gone(stored) if gone else ()))
         if stale:
             self.store.remove(stale)
         return n

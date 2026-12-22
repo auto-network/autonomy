@@ -586,7 +586,7 @@ class AskService:
         """The cards this machine writes for *session*: its own, and those it
         took over from others."""
         now = self.clock()
-        return [(k, r) for k, r in self.store.rows(org) if self.owns(k, r) and not is_dashboards(r)
+        return [(k, r) for k, r in self._current_rows(org) if self.owns(k, r) and not is_dashboards(r)
                 and r["session_ref"].partition("@")[0] == session and (
                     r["state"] in ("review", "returned", "shown")
                     or r["state"] == "answered" and now - _ts((r.get("answer") or {}).get("at", "")) <= HANDOVER_DAYS * 86400)]
@@ -620,6 +620,21 @@ class AskService:
         """Every card as it is: the ask's row joined with the operator's."""
         ops, now = self.answers.all(org), self.clock()
         return [(k, answers_mod.join(r, ops.get(k), now)) for k, r in self.store.rows(org, prefix)]
+
+    def _current_rows(self, org: str) -> list[tuple[str, dict]]:
+        read = getattr(self.store, "current", None)
+        return read(org) if read else self.store.rows(org)
+
+    def _ops(self, org: str, keys) -> dict[str, dict]:
+        read = getattr(self.answers, "some", None)
+        return read(org, keys) if read else self.answers.all(org)
+
+    def current(self, org: str) -> list[tuple[str, dict]]:
+        """:meth:`view` without the finished cards older than a week: what the
+        page shows. The jobs that look further back use view."""
+        rows, now = self._current_rows(org), self.clock()
+        ops = self._ops(org, [k for k, _r in rows])
+        return [(k, answers_mod.join(r, ops.get(k), now)) for k, r in rows]
 
     def card(self, org: str, key: str) -> dict | None:
         row = self.store.get(org, key)
@@ -760,7 +775,7 @@ class AskService:
         a picture could erase an answer given on another machine that had not
         synced yet (found 2026-12-22)."""
         from tools.dashboard.plugins.summary import previews
-        for key, row in self.store.rows(org):
+        for key, row in self._current_rows(org):
             if (owner and owner not in key) or not wanted(row):
                 continue
             upd = (((row.get("answer") or {}).get("work") or {}).get("update") or {})
@@ -834,8 +849,9 @@ class AskService:
         Only for asks this machine owns (``owner``: "@<machine tag>:"), so two
         machines that both hold the replicated rows never act twice. It also
         carries out what the operator did on another machine, once it is here."""
-        now, ops = self.clock(), self.answers.all(org)
-        for key, row in self.store.rows(org):
+        now, rows = self.clock(), self._current_rows(org)
+        ops = self._ops(org, [k for k, _r in rows])
+        for key, row in rows:
             if not self.owns(key, row) or owner and owner.strip("@:") != (row.get("owner") or key.partition(":")[0].rpartition("@")[2]):
                 continue
             with self._using(key):

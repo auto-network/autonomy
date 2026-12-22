@@ -25,6 +25,7 @@ def m(monkeypatch):
         return e.live
     e.svc = messages.MessageService(runtime.MemorySetStore("SessionMessageV1"), runtime.MemorySetStore("SessionMessageReplyV1"), deliver=deliver, clock=lambda: e.t)
     monkeypatch.setattr(runtime, "_MESSAGES", e.svc)
+    monkeypatch.setattr(runtime, "_SUCCESSION", None)       # it holds the ask service it was made with
     e.send = lambda text="When does it start?", to="s1@alpha", **place: e.svc.send(
         "autonomy", to=to, text=text, place=messages.place_of(place), by="op", machine_tag="tag")
     e.page = lambda seen=None: e.svc.for_page("autonomy", seen if seen is not None else {}, lambda ref: "Desk check")

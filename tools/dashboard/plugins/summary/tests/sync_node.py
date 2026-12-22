@@ -34,12 +34,13 @@ refused: list[int] = []
 who = {"kind": "operator"}
 
 
-def rows(org, set_id, key_prefix=None, key=None, strict=False):
+def rows(org, set_id, key_prefix=None, key=None, strict=False, only=None):
     """runtime.own_rows without the signature check."""
     db = settings_ops._open_read(org, set_id)
     try:
         found = db.conn.execute("SELECT key, payload FROM settings WHERE set_id=? AND deprecated=0 AND supersedes IS NULL "
-                                "AND excludes IS NULL ORDER BY created_at, rowid", (set_id,)).fetchall()
+                                "AND excludes IS NULL" + (f" AND ({only[0]})" if only else "") + " ORDER BY created_at, rowid",
+                                (set_id, *(only[1] if only else ()))).fetchall()
     finally:
         db.close()
     out = {r[0]: json.loads(r[1]) for r in found if (key is None or r[0] == key)

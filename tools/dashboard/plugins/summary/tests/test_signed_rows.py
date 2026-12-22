@@ -110,6 +110,7 @@ def test_the_whole_life_of_questions_through_the_routes_and_signed_settings(org,
     svc = asks.AskService(runtime.SettingsAskStore(), notify=lambda ref, t: sent.append(t) or True,
                           deliver=lambda ref, msg, cid: sent.append(msg) or True, reviewer=None)
     monkeypatch.setattr(runtime, "_ASKS", svc)
+    monkeypatch.setattr(runtime, "_SUCCESSION", None)
     monkeypatch.setattr(runtime, "PAGE_ORGS", (ORG,))
     monkeypatch.setattr(runtime, "bind_loop", lambda loop: None)
     monkeypatch.setattr(runtime, "machine_label", lambda: "alpha")

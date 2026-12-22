@@ -57,6 +57,14 @@ class MessageService:
         said = dict(self.answers.rows(org))
         return [(k, self._join(org, r, said.get(k))) for k, r in self.store.rows(org)]
 
+    def current(self, org: str) -> list[tuple[str, dict]]:
+        """:meth:`view` without what is too old to show or to send again."""
+        if not hasattr(self.store, "changed"):
+            return self.view(org)
+        rows = self.store.changed(org, self.answers.set_id)
+        said = dict(self.answers.some(org, [k for k, _r in rows]))
+        return [(k, self._join(org, r, said.get(k))) for k, r in rows]
+
     def message(self, org: str, key: str) -> dict | None:
         row = self.store.get(org, key)
         return self._join(org, row, self.answers.get(org, key)) if row else None
@@ -131,13 +139,14 @@ class MessageService:
         now, refs = self.clock(), {r.lower() for r in refs}
         return [{"id": k.rpartition(":")[2], "text": r["text"], "at": r["at"], "about": (r.get("place") or {}).get("about") or "",
                  "delivery": r.get("delivery")}
-                for k, r in sorted(self.view(org), key=lambda kv: kv[1]["at"])
+                for k, r in sorted(self.current(org), key=lambda kv: kv[1]["at"])
                 if r["to"].lower() in refs and not r["replies"] and now - asks._ts(r["at"]) < KEEP_S]
 
     # ---- the loop and the page ------------------------------------------
     def tick(self, org: str, owner: str) -> None:
         now = self.clock()
-        for key, row in self.store.rows(org):
+        rows = self.store.changed(org, self.answers.set_id) if hasattr(self.store, "changed") else self.store.rows(org)
+        for key, row in rows:
             if owner in key and row.get("delivery") in ("waiting", "pending") \
                     and now - asks._ts(row["at"]) < KEEP_S \
                     and now - asks._ts(row.get("last_attempt_at") or row["at"]) >= asks.DELIVERY_RETRY_S:
@@ -148,7 +157,7 @@ class MessageService:
         """``org.messages``, newest first, at most three for each place:
         {id, place, to, text, at, state, reply?, updated_at, seen_at?}."""
         now, count, out = self.clock(), {}, []
-        for key, row in sorted(self.view(org), key=lambda kv: kv[1]["at"], reverse=True):
+        for key, row in sorted(self.current(org), key=lambda kv: kv[1]["at"], reverse=True):
             place = row.get("place") or {}
             where = (place.get("kind"), place.get("ref"), place.get("about") if place.get("kind") == "line" else "")
             last = (row.get("replies") or [None])[-1]

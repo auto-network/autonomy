@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import functools
+import json
 import logging
 import os
 import re
@@ -60,7 +61,7 @@ def key_wins(set_id: str, key: str, payload: dict) -> dict:
 
 
 def own_rows(org: str, set_id: str, key_prefix: str | None = None,
-             key: str | None = None, strict: bool = False) -> list[tuple[str, dict]]:
+             key: str | None = None, strict: bool = False, only: tuple[str, tuple] | None = None) -> list[tuple[str, dict]]:
     """``[(key, payload)]`` of live base rows of *set_id* in *org* that this
     dashboard's operator signed (its delegate writes them in process).
 
@@ -75,10 +76,14 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
       so they are never shown or delivered here.
 
     Fails closed: no ledger, no persona, or a bad signature reads as absent.
+    ``only`` (an SQL condition and its values) leaves rows out before their
+    signatures are checked, which is what a read costs (about 1 ms each). It
+    can only narrow: a row it lets through is checked like any other.
+
     With ``strict`` an unreadable store raises instead: a caller that counts
     rows against a limit must not take "unreadable" for "none"."""
     load = _LOAD.get()
-    memo = (org, set_id, key_prefix, key)
+    memo = (org, set_id, key_prefix, key, only)
     if load is not None and memo in load:
         return [(k, dict(p)) for k, p in load[memo]]
     from tools.dashboard import jobs
@@ -88,6 +93,8 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
     elif key_prefix:
         head = key_prefix + ":"
         clause, params = clause + ' AND substr("key", 1, ?) = ?', (len(head), head)
+    if only is not None:
+        clause, params = f"{clause} AND ({only[0]})", (*params, *only[1])
     try:
         genesis, rows = jobs._read_rows(org, set_id, clause, params)
     except Exception:  # noqa: BLE001 — unreadable or unsigned store: nothing is acted on
@@ -133,7 +140,32 @@ def write_row(set_id: str, revision: int, key: str, row: dict, *, org: str) -> N
             time.sleep(0.1)
 
 
+#: What the page can show and the loop can act on is at most this old, or still
+#: open: a week, and a day for clocks and late syncs.
+CURRENT_DAYS = 8
+
+
+def _changed_since(days: float = CURRENT_DAYS) -> str:
+    """The oldest time that counts, by the hour, so one load asks one question."""
+    return time.strftime("%Y-%m-%dT%H:00:00Z", time.gmtime(time.time() - days * 86400))
+
+
+def _among(keys) -> tuple[str, tuple]:
+    return '"key" IN (SELECT value FROM json_each(?))', (json.dumps(sorted(keys)),)
+
+
 class SettingsAskStore:
+    def current(self, org: str) -> list[tuple[str, dict]]:
+        """The cards that are open, unfinished, or changed within the week on
+        either side. The database passes over the finished ones before that, at
+        about 10 microseconds each where reading one takes a millisecond. Only
+        what is known to be finished: a card in any other shape is read."""
+        since = _changed_since()
+        return own_rows(org, ASK_SET_ID, only=(
+            "updated_at >= ? OR json_extract(payload, '$.state', '$.answer.delivery', '$.answer.work.pending')"
+            """ NOT IN ('["answered","delivered",null]', '["withdrawn",null,null]', '["decided",null,null]')"""
+            ' OR "key" IN (SELECT "key" FROM settings WHERE set_id = ? AND updated_at >= ?)', (since, ANSWER_SET_ID, since)))
+
     def rows(self, org: str, prefix: str | None = None) -> list[tuple[str, dict]]:
         return own_rows(org, ASK_SET_ID, key_prefix=prefix)
 
@@ -150,6 +182,9 @@ class SettingsAnswers:
 
     def all(self, org: str) -> dict[str, dict]:
         return dict(own_rows(org, ANSWER_SET_ID))
+
+    def some(self, org: str, keys) -> dict[str, dict]:
+        return dict(own_rows(org, ANSWER_SET_ID, only=_among(keys)))
 
     def get(self, org: str, key: str) -> dict | None:
         found = own_rows(org, ANSWER_SET_ID, key=key)
@@ -600,18 +635,35 @@ def _status_inputs(org: str, key: str, rec: dict) -> tuple[dict, str]:
 
 FINGERPRINT_S = 60
 _FINGERPRINTS: dict[tuple[str, str], tuple[float, str]] = {}
+_RENEWING: set[tuple[str, str]] = set()
 
 
 def _recent_fingerprint(org: str, key: str, rec: dict, svc) -> str:
-    """The project's fingerprint, at most a minute old: the page asks often,
-    and each one reads the commit log. A start always computes its own."""
+    """The project's fingerprint, about a minute old: the page asks often, and
+    each one reads the commit log and every question there ever was. So the page
+    takes the last one, and a new one is made beside it. A start always
+    computes its own."""
     import time as _time
     memo = (org, f"{type(svc).__name__}:{key}")
-    at, value = _FINGERPRINTS.get(memo, (float("-inf"), ""))
-    if _time.monotonic() - at >= FINGERPRINT_S:
+    kept = _FINGERPRINTS.get(memo)
+
+    def anew() -> str:
         value = svc.inputs(org, key, rec)[1]
         _FINGERPRINTS[memo] = (_time.monotonic(), value)
-    return value
+        return value
+    if kept is None:
+        return anew()
+    if _time.monotonic() - kept[0] >= FINGERPRINT_S and memo not in _RENEWING:
+        def renew():
+            try:
+                anew()
+            except Exception:  # noqa: BLE001 — the next load tries again
+                logger.warning("summary: inputs of %s unreadable", key, exc_info=True)
+            finally:
+                _RENEWING.discard(memo)
+        _RENEWING.add(memo)
+        threading.Thread(target=renew, name="summary-fingerprint", daemon=True).start()
+    return kept[1]
 
 
 def run_info(org: str, records: dict[str, dict], key: str, svc=None) -> dict | None:
@@ -682,6 +734,15 @@ class _SetStore:
 
     def rows(self, org: str) -> list[tuple[str, dict]]:
         return own_rows(org, self.set_id)
+
+    def some(self, org: str, keys) -> list[tuple[str, dict]]:
+        return own_rows(org, self.set_id, only=_among(keys))
+
+    def changed(self, org: str, beside: str) -> list[tuple[str, dict]]:
+        """Rows changed within the week, here or under the same key in *beside*."""
+        since = _changed_since()
+        return own_rows(org, self.set_id, only=(
+            'updated_at >= ? OR "key" IN (SELECT "key" FROM settings WHERE set_id = ? AND updated_at >= ?)', (since, beside, since)))
 
     def get(self, org: str, key: str) -> dict | None:
         found = own_rows(org, self.set_id, key=key)
@@ -931,7 +992,7 @@ def page_overview(org: str) -> dict | None:
         records = svc.load(org)
         rec = records.get(overview.KEY)
         run = run_info(org, records, overview.KEY, svc) if rec else None
-        return overview.for_page(rec, aim=aim_of(org), run=run, session_of=lambda names: session_to_ask(org, names))
+        return overview.for_page(rec, aim=aim_of(org), run=run, session_of=lambda names: session_to_ask(org, names, ask_service().current(org)))
     except Exception:  # noqa: BLE001
         logger.warning("summary: overview of %s unreadable", org, exc_info=True)
         return None
@@ -973,9 +1034,14 @@ def flush_seen() -> int:
     """Write held marks (the asks loop calls this every few seconds)."""
     import time as _time
 
-    def gone():
-        now = _time.time()
-        return {k for org in PAGE_ORGS for k, r in ask_service().view(org) if not on_page(r, now)}
+    def gone(stored: dict[str, str]):
+        """Of the marks *stored*, those of cards and messages no longer on the
+        page. One whose card isn't among the current ones goes once the mark is
+        as old as they are: the card may only not have arrived here yet."""
+        now, old = _time.time(), _changed_since()
+        cards = {k: r for org in PAGE_ORGS for k, r in ask_service().current(org)}
+        return {k for k, at in stored.items() if not k.startswith(STATUS_SEEN) and (
+            not on_page(cards[k], now) if k in cards else at < old)}
     return seen_book().flush(gone)
 
 
@@ -1103,7 +1169,7 @@ def build_state(selected: dict | None = None) -> dict:
     orgs = []
     for org in PAGE_ORGS:
         topics: dict[str, dict] = {}
-        rows, projs = svc.view(org), page_projects(org)
+        rows, projs = svc.current(org), page_projects(org)
         for pkey, rec in projs.items():
             from tools.dashboard.plugins.summary import projects, updates
             status = projects.page_status(rec, decided=projects.decided_lines(
