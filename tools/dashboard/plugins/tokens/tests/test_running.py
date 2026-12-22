@@ -228,3 +228,24 @@ def test_every_machine_is_asked_about_the_same_moment(world, monkeypatch):
     body = json.loads(asyncio.run(api.get_running(_request())).body)
     assert asked == [("/api/tokens/running/local", body["at"])]
     assert body["running"] == 3 and body["where"] == "3 at SJC" and body["complete"] is True
+
+
+def test_this_machines_own_fault_leaves_the_others(world, monkeypatch):
+    from types import SimpleNamespace
+
+    async def machines():
+        return [{"machine_pub": "h", "local": True, "label": "Home"}, {"machine_pub": "s", "local": False, "label": "SJC"}]
+
+    async def call_json(*a, **kw):
+        return 200, {**local(NOW, sessions=[]), "running": 3, "approved": []}, {}
+
+    async def approved():
+        return []
+    local = running.local
+    monkeypatch.setattr(api, "principal_from_request", lambda r: SimpleNamespace(global_authority=True))
+    monkeypatch.setattr(api, "_machines", machines)
+    monkeypatch.setattr(api.remote_api, "call_json", call_json)
+    monkeypatch.setattr(running, "approved", approved)
+    monkeypatch.setattr(running, "local", lambda now: 1 / 0)
+    body = json.loads(asyncio.run(api.get_running(_request())).body)
+    assert (body["running"], body["complete"], body["machines"][0]["error"]) == (3, False, "ZeroDivisionError")

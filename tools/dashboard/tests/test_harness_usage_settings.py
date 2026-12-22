@@ -1044,12 +1044,12 @@ def test_schema_migration_declarative_field_metadata():
     expected_fields = {
         "harness", "identity_id", "identity_label", "alias", "account_id",
         "status", "source", "updated_at", "plan_type", "tier", "limit_id",
-        "limit_name", "rate_limit_reached_type", "note", "windows",
+        "limit_name", "rate_limit_reached_type", "note", "windows", "spend",
     }
     assert set(meta.keys()) == expected_fields
     # Required fields carry descriptions.
     assert meta["harness"]["required"] is True
-    assert meta["harness"]["enum"] == ["claude", "codex", "grok"]
+    assert meta["harness"]["enum"] == ["claude", "codex", "grok", "openrouter"]
     assert "Harness this row reports for" in meta["harness"]["description"]
     # ``alias`` is optional with a None default so the launcher can omit it
     # for legacy compat paths.

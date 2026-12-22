@@ -92,6 +92,9 @@ def cmd_tokens(args) -> int:
     for row in (data.get("local") or {}).get("by_use") or ():
         print(f"  {row['use'] or 'not recorded':34s} {row['runs']:6d} {row['calls']:7d}  "
               f"{row['duration_ms'] / 60000:.0f} min on your own machine")
+    if data.get("openrouter"):
+        from tools.dashboard.openrouter_usage import words
+        print(f"\n  {words(data['openrouter'])}")
     print("\n  SESSION                    MACHINE  ACCOUNT        OUTPUT  CALLS")
     for s in (data.get("sessions") or ())[:args.limit]:
         account = ",".join(_alias(accounts, a) for a in s.get("accounts") or ()) or "unattributed"

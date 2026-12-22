@@ -218,6 +218,8 @@ def cmd_harness_status(args) -> None:
             (m.get("payload") or {}).get("alias") or "")):
         payload = member.get("payload") or {}
         harness = payload.get("harness") or "?"
+        if harness == "openrouter":
+            continue                            # charged per call; told below in dollars
         alias = payload.get("alias") or payload.get("identity_label") or "—"
         windows = payload.get("windows") or {}
         state = _verdict(payload, now)
@@ -240,6 +242,12 @@ def cmd_harness_status(args) -> None:
                 and credential.get("last_refresh_error")):
             print(f"  {'':8s} └─ refresh error: "
                   f"{str(credential['last_refresh_error'])[:70]}")
+
+    from tools.dashboard import openrouter_usage
+    for member in usage_rows:
+        reading = openrouter_usage.report(member.get("payload"), [None])
+        if reading:
+            print(f"\n  {openrouter_usage.words(reading)}")
 
     # A session whose launch recorded no credential cannot be attributed to
     # an account. Say so rather than let its absence read as an idle account.

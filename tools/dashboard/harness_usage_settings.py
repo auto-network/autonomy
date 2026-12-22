@@ -156,9 +156,13 @@ SYNOPSIS = {
 }
 
 
-_VALID_HARNESSES = ("claude", "codex", "grok")
+#: Every figure of an account that is charged per call, in dollars.
+_SPEND_NUMBERS = ("usage_daily", "usage_monthly", "limit", "limit_remaining", "balance")
+_SPEND_TEXTS = ("limit_reset", "limit_by", "resets_at")
+
+_VALID_HARNESSES = ("claude", "codex", "grok", "openrouter")
 _VALID_STATUSES = ("ok", "unavailable")
-_VALID_SOURCES = ("oauth_usage", "transcript", "probe_headers")
+_VALID_SOURCES = ("oauth_usage", "transcript", "probe_headers", "key_api")
 
 
 #: The operator's own store. Observed: every stored row lives there
@@ -223,7 +227,7 @@ class DashboardHarnessUsageV1(SettingSchema):
             "Data origin: 'probe_headers' for Claude (rate-limit headers of a "
             "one-token /v1/messages probe on the setup token); 'oauth_usage' "
             "for the legacy Claude /api/oauth/usage bundle path; 'transcript' "
-            "for Codex."
+            "for Codex; 'key_api' for OpenRouter's own account of the key."
         ),
     )
     updated_at: str = field(
@@ -259,6 +263,17 @@ class DashboardHarnessUsageV1(SettingSchema):
         description=(
             "{short, long} → {used_percent, window_minutes, resets_at}. "
             "Empty dict when status='unavailable'."
+        ),
+    )
+    spend: dict = field(
+        default_factory=dict,
+        description=(
+            "For an account charged per call, in dollars: usage_daily, "
+            "usage_monthly, the cap that refuses first (limit, "
+            "limit_remaining, limit_reset, resets_at, and limit_by: key, "
+            "workspace or guardrail) and the prepaid "
+            "balance left. limit is null when nothing caps it. Empty for "
+            "an account on a plan."
         ),
     )
 
@@ -339,12 +354,30 @@ class DashboardHarnessUsageV1(SettingSchema):
             )
         for window_name, window in windows.items():
             _validate_window(cls.__name__, window_name, window)
+        _validate_spend(cls.__name__, payload.get("spend"))
 
         extra = set(payload) - set(cls._field_metadata)
         if extra:
             raise SchemaValidationError(
                 f"{cls.__name__}: unknown field(s): {sorted(extra)}"
             )
+
+
+def _validate_spend(schema_name: str, spend: Any) -> None:
+    if spend is None:
+        return
+    if not isinstance(spend, dict):
+        raise SchemaValidationError(f"{schema_name}: 'spend' must be a dict")
+    extra = sorted(set(spend) - {*_SPEND_NUMBERS, *_SPEND_TEXTS})
+    if extra:
+        raise SchemaValidationError(f"{schema_name}: 'spend' has unknown field(s): {extra}")
+    for name in _SPEND_NUMBERS:
+        value = spend.get(name)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            raise SchemaValidationError(f"{schema_name}: spend {name!r} must be numeric or null")
+    for name in _SPEND_TEXTS:
+        if spend.get(name) is not None and not isinstance(spend[name], str):
+            raise SchemaValidationError(f"{schema_name}: spend {name!r} must be a string or null")
 
 
 def _validate_window(schema_name: str, window_name: str, window: Any) -> None:

@@ -263,3 +263,15 @@ def test_a_model_id_finds_its_price_however_it_is_written():
     for name in ("claude-opus-5-6[1m]", "anthropic/claude-opus-5.6", "claude-opus-5-6", "claude-opus-5-6-20261220"):
         assert model_key(name) == "claude-opus-5-6"
     assert weight("claude-opus-5-6", (0, 0, 0, 1_000_000)) == 20.0 and weight("x", (1, 1, 1, 1)) is None
+
+
+def test_openrouters_calls_are_summed_for_the_day_of_the_reading(db):
+    def call(key, at, cost, provider="openrouter"):
+        dashboard_db.record_usage_events([{"event_key": key, "tmux_name": "", "at": at, "use": "summary.page",
+                                           "paid_by": "api", "provider": provider, "cost_usd": cost}])
+    for key, at, cost in (("before", T0 - 1, 9), ("a", T0, 0.1), ("b", T0 + 60, 0.2), ("c", T0 + 70, None), ("after", T0 + 101, 9)):
+        call(key, at, cost)
+    call("else", T0 + 5, 9, provider="other")
+    out = ledger_read.summarize(db, since=T0, until=T0 + HOUR, bucket=HOUR, now=T0, openrouter_at=T0 + 100)
+    assert out["openrouter"] == {"cost_usd": pytest.approx(0.3), "cost_unknown": 1}
+    assert "openrouter" not in _summary(db)

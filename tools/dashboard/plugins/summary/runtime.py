@@ -352,7 +352,9 @@ def _reserve_review(budget):
 
 def _act_on_answer(action: dict, option: str | None) -> None:
     """Carry out the operator's answer to a card the dashboard filed."""
-    from tools.dashboard import use_control
+    from tools.dashboard import openrouter_usage, use_control
+    if action.get("kind") == openrouter_usage.CARD_ACTION:
+        return                                  # done on OpenRouter's site; the next reading shows it
     use_control.on_card_answer(action, option)
 
 

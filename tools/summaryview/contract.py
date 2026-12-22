@@ -101,3 +101,8 @@ class Renderer(Protocol):
 
 class RenderError(RuntimeError):
     """A renderer failed to produce output (transport, quota, refusal)."""
+
+
+class SpendLimitReached(RenderError):
+    """The provider refuses every call for now because of money: asking again,
+    or asking for another model, gets the same answer."""

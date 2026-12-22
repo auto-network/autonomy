@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from tools.summaryview import kit, vocabulary
-from tools.summaryview.contract import CONTRACT, RenderError, RenderRequest, RenderResult, Renderer
+from tools.summaryview.contract import CONTRACT, RenderError, RenderRequest, RenderResult, Renderer, SpendLimitReached
 from tools.summaryview.redact import redact
 
 MAX_MARKDOWN = 16_000
@@ -170,6 +170,8 @@ def run_keyframe(renderer: Renderer, req: RenderRequest, row: dict) -> dict:
 def run_delta(renderer: Renderer, req: RenderRequest, row: dict) -> dict:
     try:
         result = renderer.render(req)
+    except SpendLimitReached:
+        raise
     except RenderError as exc:
         return _finish(row, None, "", None, None, "error", str(exc))
     except Exception as exc:  # noqa: BLE001
@@ -203,7 +205,12 @@ def generate(*, session: str, new_markdown: str, overview_rev: int, prev: Previo
     rows: list[dict] = []
     if mode == "delta":
         req = _request("delta", session, new_markdown, prev)
-        row = run_delta(delta, req, _base_row(req, reason, prev, overview_rev, session))
+        base = _base_row(req, reason, prev, overview_rev, session)
+        try:
+            row = run_delta(delta, req, base)
+        except SpendLimitReached as exc:        # a keyframe would be refused as well
+            return [{**_finish(base, None, "", None, None, "error", str(exc)),
+                     "deltas_since_keyframe": prev.deltas_since_keyframe if prev else 0}]
         row["deltas_since_keyframe"] = (prev.deltas_since_keyframe + 1) if prev else 0
         rows.append(row)
         if row["outcome"] == "ok":

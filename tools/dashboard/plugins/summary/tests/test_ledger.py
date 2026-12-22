@@ -150,3 +150,22 @@ def test_the_plans_half_of_a_comparison_is_recorded_when_the_other_half_fails(le
     assert done.wait(5)
     row, = ledger()
     assert row["use"] == activity.COMPARE_USE
+
+
+def test_a_review_refused_at_the_limit_is_a_stopped_run(ledger):
+    from tools.summaryview.contract import SpendLimitReached
+
+    class Capped:
+        id, n = "capped", 0
+
+        def render(self, req):
+            self.n += 1
+            raise SpendLimitReached("OpenRouter's spending limit of $5 is reached")
+    renderer, seen = Capped(), []
+    svc = _service(renderer)
+    svc.on_review = lambda **kw: seen.append((kw["outcome"], kw["notes"], kw["state"]))
+    svc.submit("autonomy", "s1", "s1@SJC", "", ASK, subject="s1")
+    svc.tick("autonomy")
+    svc.tick("autonomy")
+    assert seen == [("stopped", ["OpenRouter's spending limit of $5 is reached; shown on the fixed checks"], "shown")]
+    assert renderer.n == 1 and ledger() == []

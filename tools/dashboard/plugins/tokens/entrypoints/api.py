@@ -21,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from tools.dashboard import remote_api
+from tools.dashboard import openrouter_usage, remote_api
 from tools.dashboard.api_auth import principal_from_request
 from tools.dashboard.dao.dashboard_db import USAGE_COMPONENTS
 from tools.dashboard.plugins.tokens import ledger_read, running
@@ -88,6 +88,8 @@ async def get_local(request: Request) -> JSONResponse:
         since = float(request.query_params["since"])
         until = float(request.query_params["until"])
         bucket = int(request.query_params["bucket"])
+        read_at = request.query_params.get("openrouter_at")
+        read_at = float(read_at) if read_at else None
     except (KeyError, ValueError):
         return JSONResponse({"error": "since, until and bucket are required numbers"},
                             status_code=400)
@@ -99,7 +101,7 @@ async def get_local(request: Request) -> JSONResponse:
 
     def read():
         return ledger_read.summarize(dashboard_db.get_conn(), since=since, until=until,
-                                     bucket=bucket, account=account, session=session)
+                                     bucket=bucket, account=account, session=session, openrouter_at=read_at)
     return JSONResponse(await asyncio.to_thread(read))
 
 
@@ -265,6 +267,14 @@ def _accounts() -> dict[str, dict[str, Any]]:
     return out
 
 
+def _openrouter_reading() -> dict[str, Any] | None:
+    try:
+        return openrouter_usage.stored()
+    except Exception:  # noqa: BLE001 — the rest of the page does not need it
+        logger.warning("tokens: OpenRouter's figures could not be read", exc_info=True)
+        return None
+
+
 async def get_summary(request: Request) -> JSONResponse:
     """GET /api/tokens/summary?range=&account=&session= -- the fleet's spend."""
     refused = _refuse_unless_operator(request)
@@ -275,10 +285,12 @@ async def get_summary(request: Request) -> JSONResponse:
         return window
     since, until, bucket, name = window
     account, session = _filters(request)
-    params = {"since": since, "until": until, "bucket": bucket,
+    reading = await asyncio.to_thread(_openrouter_reading)
+    params = {"openrouter_at": openrouter_usage.reading_epoch(reading), "since": since, "until": until, "bucket": bucket,
               "account": account, "session": session}
     machines = await asyncio.gather(*(_ask(m, params) for m in await _machines()))
     body = merge(list(machines))
+    body["openrouter"] = openrouter_usage.report(reading, [(m.get("data") or {}).get("openrouter") for m in machines])
     body.update({"range": name, "since": since, "until": until, "bucket": bucket,
                  "account": account, "session": session,
                  "accounts": await asyncio.to_thread(_accounts)})
@@ -314,7 +326,11 @@ async def get_running(request: Request) -> JSONResponse:
 
     async def ask(machine: dict) -> dict:
         if machine["local"]:
-            return {**machine, "data": await _running_here(now)}
+            try:
+                return {**machine, "data": await _running_here(now)}
+            except Exception as exc:  # noqa: BLE001 — as a machine that did not answer: the others still show
+                logger.exception("tokens: what runs here could not be read")
+                return {**machine, "data": None, "error": type(exc).__name__}
         return await _ask_peer(machine, "/api/tokens/running/local", {"at": now})
     return JSONResponse(running.merge(list(await asyncio.gather(*(ask(m) for m in await _machines()))), now=now))
 

@@ -24,7 +24,7 @@ import urllib.request
 from html import escape
 from typing import Callable
 
-from tools.summaryview.contract import RenderError, RenderRequest, RenderResult, Usage
+from tools.summaryview.contract import RenderError, RenderRequest, RenderResult, SpendLimitReached, Usage
 
 DEFAULT_TIMEOUT_S = 120
 
@@ -91,6 +91,14 @@ class LLMRenderer:
             body["usage"] = {"include": True}
         return body
 
+    def _stop_at_limit(self, status: int | None, body, retry_after: str | None) -> None:
+        if self.provider != "openrouter":
+            return
+        from tools.inference.openrouter import limit_reached
+        reason = limit_reached(status, body, retry_after)
+        if reason:
+            raise SpendLimitReached(reason) from None
+
     def render(self, req: RenderRequest) -> RenderResult:
         headers = {"Content-Type": "application/json"}
         key = self._api_key()
@@ -112,14 +120,16 @@ class LLMRenderer:
         except urllib.error.HTTPError as exc:
             detail = ""
             try:
-                detail = exc.read().decode(errors="replace")[:300]
+                detail = exc.read().decode(errors="replace")
             except Exception:  # noqa: BLE001
                 pass
-            raise RenderError(f"{self.provider} HTTP {exc.code}: {detail}") from None
+            self._stop_at_limit(exc.code, detail, (exc.headers or {}).get("Retry-After"))
+            raise RenderError(f"{self.provider} HTTP {exc.code}: {detail[:300]}") from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise RenderError(f"{self.provider} unreachable: {exc}") from None
         latency_ms = int((time.monotonic() - t0) * 1000)
         if payload.get("error"):
+            self._stop_at_limit(None, payload, None)
             raise RenderError(f"{self.provider} error: {str(payload['error'])[:300]}")
         choices = payload.get("choices") or []
         msg = (choices[0].get("message") or {}) if choices else {}

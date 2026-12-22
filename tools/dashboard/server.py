@@ -19588,6 +19588,8 @@ def _publish_harness_usage_snapshot() -> None:
     _expire_cold_codex_usage_row(
         dashboard_db.get_live_sessions(), updated_at=updated_at,
     )
+    from tools.dashboard import openrouter_usage
+    openrouter_usage.tick(updated_at=updated_at, upsert_by_key=graph_ops.upsert_by_key)
 
 
 def _fleet_usage_maintenance_allowed() -> tuple[bool, str]:

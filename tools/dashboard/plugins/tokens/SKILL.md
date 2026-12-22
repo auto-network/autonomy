@@ -62,6 +62,10 @@ Operator authority only: an organization session is refused.
   one "tokens" number when the question is spend.
 - Dollars appear only for `api` calls, and only as the provider reported
   them. A call it gave no cost for is counted in `cost_unknown`, never as $0.
+- `openrouter` in the summary is OpenRouter's own account of the key: today's
+  spend, the cap that refuses first, the balance left, and `unexplained`, the
+  part of today that no recorded call accounts for. It is null when a machine
+  did not answer. Sessions can call OpenRouter directly, so it is rarely zero.
 - A plan has no dollar figure: nobody is billed per call. What a kind of work
   used is a **share** of the plan's use, estimated with published prices
   (`tools/dashboard/model_prices.py`). Never add plan, api and local together.

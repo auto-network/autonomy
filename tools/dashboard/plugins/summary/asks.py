@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from tools.dashboard.plugins.summary.entrypoints.schemas import ASK_SET_ID, SCHEMA_REVISION
+from tools.summaryview.contract import SpendLimitReached
 from tools.summaryview.redact import redact
 from tools.dashboard.plugins.summary import answers as answers_mod
 
@@ -894,14 +895,15 @@ class AskService:
                 raise ValueError(r["notes"][0])
         except Exception as exc:  # noqa: BLE001 — a failed review must not hide the ask
             failed_calls = [r["call"]] if "r" in locals() and isinstance(r, dict) and r.get("call") else []
+            stopped = isinstance(exc, SpendLimitReached)
             logger.warning("summary: ask review failed for %s: %s", key, exc)
             row["review"] = {"by": "fixed checks", "at": now_iso(), "verdict": "ok", "notes": ["review failed"]}
             self._set(row, "shown", "librarian failed; shown on the fixed checks alone")
             self.store.write(org, key, row)
-            self.on_review(org=org, row=row, verdict="ok", notes=[f"the librarian failed ({type(exc).__name__}); "
+            self.on_review(org=org, row=row, verdict="ok", notes=[f"{exc if stopped else f'the librarian failed ({type(exc).__name__})'}; "
                                                          "shown on the fixed checks"],
                            by="fixed checks", state="shown", started_at=started, calls=failed_calls,
-                           outcome="failed", key=key)
+                           outcome="stopped" if stopped else "failed", key=key)
             return
         meta = {"started_at": started, "calls": [r["call"]], "key": key}
         row["review"] = {"by": r["model"], "at": now_iso(), "verdict": r["verdict"], "notes": r["notes"],
@@ -1287,7 +1289,8 @@ class AskService:
                     r = updates.review(row, words, renderer, on_call=lambda call: self.on_call(call, org=org, update=True))
                 except Exception as exc:  # noqa: BLE001 — a failed review must not hide the words
                     logger.warning("summary: update review failed for %s: %s", key, exc)
-                    r = {"verdict": "error", "notes": [type(exc).__name__], "call": None}
+                    r = {"verdict": "error", "notes": [type(exc).__name__], "call": None,
+                         "stopped": str(exc) if isinstance(exc, SpendLimitReached) else ""}
         returned = bool(r) and r["verdict"] == "return"
         with self._rows:
             row = self.store.get(org, key)
@@ -1303,7 +1306,7 @@ class AskService:
         if r is None:
             notes = [why]
         elif r["verdict"] == "error":
-            notes = [f"the librarian failed ({' '.join(r['notes'])}); shown on the fixed checks"]
+            notes = [f"{r.get('stopped') or 'the librarian failed (' + ' '.join(r['notes']) + ')'}; shown on the fixed checks"]
         else:
             notes = list(r["notes"])
         if not current:
@@ -1312,7 +1315,7 @@ class AskService:
                        by="librarian" if r and r["verdict"] != "error" else "fixed checks",
                        state="returned" if returned else "shown" if current else "replaced",
                        started_at=started, calls=[r["call"]] if r and r.get("call") else [],
-                       outcome="failed" if r and r["verdict"] == "error" else "ok", key=key,
+                       outcome="ok" if not r or r["verdict"] != "error" else "stopped" if r.get("stopped") else "failed", key=key,
                        update=words["headline"] or "(no words)")
         if returned and current:
             self.notify(row["session_ref"], updates.return_text(row, r["notes"],

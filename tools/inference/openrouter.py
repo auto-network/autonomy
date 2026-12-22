@@ -53,6 +53,36 @@ def api_key() -> str:
     return key
 
 
+class LimitReached(SystemExit):
+    """OpenRouter refuses every call for now because of money."""
+
+
+def limit_reached(status: int | None, body: dict | str, retry_after: str | None = None) -> str | None:
+    """Why a refusal is final, in words, or None when it is something else.
+
+    OpenRouter's pages give a spent budget as 403 in one place and 402 in
+    another, so ``limit_source`` decides, whatever the status. The exception is
+    the budget for calls in flight, which frees itself. A 402 without a source
+    is a balance that does not cover the call; with ``Retry-After`` it is not.
+    """
+    try:
+        error = (json.loads(body) if isinstance(body, str) else body).get("error")
+        error = error if isinstance(error, dict) else {}
+    except (ValueError, AttributeError):
+        error = {}
+    meta = error.get("metadata") if isinstance(error.get("metadata"), dict) else {}
+    source = meta.get("limit_source")
+    if source == "openrouter_in_flight_budget":
+        return None
+    if source and source != "openrouter_credits":
+        limit, resets = meta.get("limit_usd"), meta.get("resets_at")
+        return ("OpenRouter's spending limit" + (f" of ${limit}" if limit is not None else "") + " is reached"
+                + (f"; it opens again at {resets}" if resets else ""))
+    if source or ((status or error.get("code")) == 402 and not retry_after):
+        return "OpenRouter's balance does not cover this call"
+    return None
+
+
 def request(method: str, path: str, body: dict | None = None, timeout: float = 120.0) -> dict:
     headers = {"Authorization": f"Bearer {api_key()}", "Content-Type": "application/json", **APP_HEADERS}
     data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -61,8 +91,11 @@ def request(method: str, path: str, body: dict | None = None, timeout: float = 1
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:  # never echo headers (they carry the key)
-        detail = exc.read().decode("utf-8", "replace")[:800]
-        sys.exit(f"openrouter: HTTP {exc.code} on {path}: {detail}")
+        detail = exc.read().decode("utf-8", "replace")
+        final = limit_reached(exc.code, detail, (exc.headers or {}).get("Retry-After"))
+        if final:
+            raise LimitReached(f"openrouter: {final}. Do not try again; ask the operator. [HTTP {exc.code}]") from None
+        sys.exit(f"openrouter: HTTP {exc.code} on {path}: {detail[:800]}")
     except urllib.error.URLError as exc:
         sys.exit(f"openrouter: network error on {path}: {exc.reason}")
 
@@ -72,15 +105,25 @@ def chat(model: str, prompt: str, system: str | None = None, max_tokens: int = 2
     messages = ([{"role": "system", "content": system}] if system else []) + [
         {"role": "user", "content": prompt}
     ]
-    body: dict = {"model": model, "messages": messages, "max_tokens": max_tokens}
+    body: dict = {"model": model, "messages": messages, "max_tokens": max_tokens,
+                  "usage": {"include": True}}
     if temperature is not None:
         body["temperature"] = temperature
     if extra:
         body.update(extra)  # e.g. {"reasoning": {"effort": "low"}} for reasoning models
     t0 = time.monotonic()
     out = request("POST", "/chat/completions", body)
+    if out.get("error"):                        # an error can also arrive with HTTP 200
+        final = limit_reached(None, out)
+        raise (LimitReached(f"openrouter: {final}. Do not try again; ask the operator.") if final
+               else SystemExit(f"openrouter: {str(out['error'])[:800]}"))
     out["_latency_s"] = round(time.monotonic() - t0, 2)
     return out
+
+
+def cost_of(completion: dict) -> str:
+    cost = (completion.get("usage") or {}).get("cost")
+    return "cost not reported" if cost is None else f"cost ${float(cost):.6f}"
 
 
 def text_of(completion: dict) -> str:
@@ -121,12 +164,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(text_of(out))
             u = out.get("usage") or {}
-            print(f"\n[{out.get('model')} · {out['_latency_s']}s · tokens in={u.get('prompt_tokens')} out={u.get('completion_tokens')}]", file=sys.stderr)
+            print(f"\n[{out.get('model')} · {out['_latency_s']}s · tokens in={u.get('prompt_tokens')} out={u.get('completion_tokens')} · {cost_of(out)}]", file=sys.stderr)
         return 0
     if a.cmd == "smoke":
         out = chat(SMOKE_MODEL, "Reply with the single word: ready", max_tokens=8, temperature=0)
         u = out.get("usage") or {}
-        print(f"openrouter ok · model={out.get('model')} · reply={text_of(out).strip()!r} · {out['_latency_s']}s · tokens in={u.get('prompt_tokens')} out={u.get('completion_tokens')}")
+        print(f"openrouter ok · model={out.get('model')} · reply={text_of(out).strip()!r} · {out['_latency_s']}s · tokens in={u.get('prompt_tokens')} out={u.get('completion_tokens')} · {cost_of(out)}")
         return 0
     return 1
 

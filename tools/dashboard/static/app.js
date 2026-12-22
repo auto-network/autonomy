@@ -798,6 +798,7 @@ function freshHarnessUsageSettings(members) {
   (Array.isArray(members) ? members : []).forEach(member => {
     const payload = member && member.payload;
     if (!payload || typeof payload !== 'object') return;
+    if (payload.harness === 'openrouter') return;   // no sessions run on it; its spend is in Tokens
     const updatedAt = member.updated_at || payload.updated_at;
     items.push({ ...payload, updated_at: updatedAt });
   });
