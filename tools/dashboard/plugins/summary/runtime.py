@@ -22,7 +22,7 @@ DELIVER_TIMEOUT_S = 20
 # Store
 
 def own_rows(org: str, set_id: str, key_prefix: str | None = None,
-             key: str | None = None) -> list[tuple[str, dict]]:
+             key: str | None = None, strict: bool = False) -> list[tuple[str, dict]]:
     """``[(key, payload)]`` of live base rows of *set_id* in *org* that this
     dashboard's operator signed (its delegate writes them in process).
 
@@ -36,7 +36,9 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
       by that member's delegate; this filter drops them (the jobs.py rule),
       so they are never shown or delivered here.
 
-    Fails closed: no ledger, no persona, or a bad signature reads as absent."""
+    Fails closed: no ledger, no persona, or a bad signature reads as absent.
+    With ``strict`` an unreadable store raises instead: a caller that counts
+    rows against a limit must not take "unreadable" for "none"."""
     from tools.dashboard import jobs
     clause, params = "supersedes IS NULL AND excludes IS NULL", ()
     if key is not None:
@@ -47,9 +49,13 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
     try:
         genesis, rows = jobs._read_rows(org, set_id, clause, params)
     except Exception:  # noqa: BLE001 — unreadable or unsigned store: nothing is acted on
+        if strict:
+            raise
         logger.warning("summary: %s in %s unreadable as signed rows", set_id, org, exc_info=True)
         return []
     operator = jobs.operator_persona(genesis)
+    if strict and operator is None:
+        raise RuntimeError(f"no operator persona to verify {set_id} in {org} against")
     latest: dict[str, dict] = {}
     for row, persona, _by_persona in rows:
         if operator is not None and persona == operator:
@@ -242,6 +248,14 @@ def mark_seen(key: str, at: str) -> bool:
     on the page. Never later than the card's newest change, so a wrong clock
     or a made-up time cannot hide what comes next."""
     import time as _time
+    if key.startswith(STATUS_SEEN):
+        for org in PAGE_ORGS:
+            newest = (page_projects(org).get(key[len(STATUS_SEEN):]) or {}).get("status_at")
+            if newest:
+                if asks._ts(at):
+                    seen_book().mark(key, min(at, newest))
+                return True
+        return False
     for org in PAGE_ORGS:
         row = ask_service().store.get(org, key)
         if row and on_page(row, _time.time()):
@@ -279,6 +293,133 @@ def live_cards(now: float | None = None) -> dict[str, str]:
                 mark = (row["answer"].get("reported_at") or "", key)
                 best[row["session_ref"]] = max(best.get(row["session_ref"], ("", "")), mark)
     return {ref: key for ref, (_at, key) in best.items()}
+
+
+# --------------------------------------------------------------------------
+# Projects and their status cards (projects.py); off until switched on
+
+STATUS_SEEN = "status:p-"              # the page's id for a project's status card
+_STATUS = None
+
+
+def status_mode() -> str:
+    """off | manual | on. "on" (unattended) also needs the start limits every
+    kind of unattended work shares (agents.use_gate, auto-mxvol); without
+    them it means "manual"."""
+    import importlib.util
+    mode = str(librarian.service().store.config().get("status_mode") or "off")
+    if mode == "on" and importlib.util.find_spec("agents.use_gate") is None:
+        return "manual"
+    return mode if mode in ("manual", "on") else "off"
+
+
+def _projects_load(org: str) -> dict[str, dict]:
+    from tools.dashboard.plugins.summary.entrypoints.schemas import PROJECT_SET_ID
+    return {k: dict(p) for k, p in own_rows(org, PROJECT_SET_ID, strict=True)}
+
+
+def _projects_save(org: str, key: str, rec: dict) -> None:
+    from tools.dashboard.plugins.summary.entrypoints.schemas import PROJECT_SET_ID
+    from tools.graph import settings_ops
+    settings_ops.write_by_key(PROJECT_SET_ID, SCHEMA_REVISION, key, rec, org=org)
+
+
+def _is_status_owner() -> bool:
+    """One machine of the fleet writes the status cards: the one elected for
+    work that must not run twice. Unsure is no."""
+    try:
+        from tools.network import fleet_tunnel_server
+        return bool(fleet_tunnel_server.state().allowed)
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: cannot tell which machine writes status cards", exc_info=True)
+        return False
+
+
+def _member_org(org: str, member: str) -> str | None:
+    """*org* when the board's session works for it: this machine knows, or the
+    session has asked or written an overview there. Unknown is not a member."""
+    name = member.split("@", 1)[0]
+    if any(name == r.get("session") for _k, r in ask_service().store.rows(org)):
+        return org
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.org_identity import session_org_slug
+    row = dashboard_db.get_session(name)
+    return session_org_slug(row) if row else None
+
+
+def _status_inputs(org: str, key: str, rec: dict) -> tuple[dict, str]:
+    from tools.dashboard.plugins.summary import projects
+    from tools.dashboard.plugins.summary.entrypoints.schemas import OVERVIEW_SET_ID
+    names = projects.member_names(rec)
+    overviews: dict[str, dict] = {}
+    for _k, o in own_rows(org, OVERVIEW_SET_ID):
+        if o.get("session") in names and int(o.get("rev") or 0) > int(overviews.get(o["session"], {}).get("rev") or 0):
+            overviews[o["session"]] = o
+    seen = seen_book().all() or {}
+    return projects.material(org, key, rec, rows=ask_service().store.rows(org),
+                             commits=projects.landed_commits(names), overviews=overviews,
+                             seen_at=seen.get(STATUS_SEEN + key))
+
+
+async def _launch_status_async(org: str, text: str) -> str:
+    from tools.dashboard import server
+    from tools.dashboard.plugins.summary import projects
+    status, body = await server.dispatch_scheduled_agent_action(
+        target_org=org, member_key=projects.USE, custom_input=text, dispatched_by_session="", account="pool",
+        action=projects.ACTION)
+    if status != 202 or not body.get("run_id"):
+        raise RuntimeError(str(body.get("error") or f"HTTP {status}"))
+    return body["run_id"]
+
+
+def _run_state(run_id: str) -> str:
+    from agents import dispatch_db
+    return str((dispatch_db.get_run(run_id) or {}).get("status") or "")
+
+
+def status_service():
+    global _STATUS
+    if _STATUS is None:
+        from tools.dashboard import session_board_settings
+        from tools.dashboard.plugins.summary import activity, projects
+        _STATUS = projects.StatusService(
+            load=_projects_load, save=_projects_save, mode=status_mode, groups=session_board_settings.list_groups,
+            org_of=_member_org, inputs=_status_inputs,
+            launch=lambda org, text: _run(_launch_status_async(org, text), timeout=60),
+            run_state=_run_state, owner=_is_status_owner, on_limit=activity.record_status_limit)
+    return _STATUS
+
+
+def page_projects(org: str) -> dict[str, dict]:
+    """The projects the page groups by; none while switched off or unreadable
+    (the page then shows one section per session, as before)."""
+    if MOCK and _STATUS is None:
+        return {}
+    svc = status_service()
+    if svc.mode() == "off":
+        return {}
+    try:
+        return svc.load(org)
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: projects of %s unreadable; sections by session", org, exc_info=True)
+        return {}
+
+
+def _member_ref(rec: dict) -> str:
+    """name@machine of the project's most recently seen session, for a message
+    to a project none of whose questions are on the page."""
+    members = sorted(rec.get("members") or [], key=lambda m: float(m.get("last_seen") or 0))
+    if not members:
+        return ""
+    name, _, pub = members[-1]["session"].partition("@")
+    if not pub:
+        return f"{name}@{machine_label()}"
+    try:
+        from tools.dashboard import fleet_machines
+        _local, roster, names, _last = fleet_machines._context()
+        return f"{name}@{fleet_machines._label(pub, roster, names)}"
+    except Exception:  # noqa: BLE001
+        return members[-1]["session"]
 
 
 def flush_seen() -> int:
@@ -345,6 +486,12 @@ def _names(row: dict, overview: dict) -> tuple[str, str]:
 RECEIPT_DAYS = 7
 
 
+def asks_first(rec: dict) -> str:
+    """Sort key: projects order among themselves by age, like sections do."""
+    from tools.dashboard.plugins.summary import projects
+    return projects.iso(rec.get("created_at"))
+
+
 def _org_face(org: str) -> dict:
     """The organization's name, color and icon, from its identity settings."""
     from tools.dashboard.org_identity import resolve_org_identity
@@ -370,10 +517,24 @@ def build_state(selected: dict | None = None) -> dict:
     orgs = []
     for org in PAGE_ORGS:
         topics: dict[str, dict] = {}
-        for key, row in svc.store.rows(org):
+        rows, projs = svc.store.rows(org), page_projects(org)
+        for pkey, rec in projs.items():
+            from tools.dashboard.plugins.summary import projects
+            status = projects.page_status(rec, decided=projects.decided_lines(
+                rows, projects.member_names(rec), now - RECEIPT_DAYS * 86400))
+            if status is not None and seen is not None:
+                status["seen_at"] = seen.get(STATUS_SEEN + pkey)
+            topics["p-" + pkey] = {"id": "p-" + pkey, "label": rec["name"][:24], "title": rec["name"][:80],
+                                   "source": {"kind": "session", "ref": ""}, "now": "", "asks": [],
+                                   "_t": asks_first(rec), **({"status": status} if status else {})}
+        for key, row in rows:
             if not on_page(row, now):
                 continue
             sid = row["session_ref"]
+            if projs:
+                from tools.dashboard.plugins.summary import projects
+                proj = projects.project_of(projs, sid)
+                sid = "p-" + proj if proj else sid
             t = topics.get(sid)
             if t is None:
                 ov = _overview_topic(org, row["session"])
@@ -387,6 +548,12 @@ def build_state(selected: dict | None = None) -> dict:
             if seen is not None:                # null: never seen; left out: unknown, so nothing glows
                 card["seen_at"] = seen.get(key)
             t["asks"].append(card)
+        # A project with neither a question nor a status has nothing to show.
+        topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status")}
+        for k, t in topics.items():
+            if k.startswith("p-"):              # a message goes to the session the operator heard from last
+                refs = sorted((a["updated_at"], a["ref"]["ref"]) for a in t["asks"])
+                t["source"]["ref"] = refs[-1][1] if refs else _member_ref(projs[k[2:]])
         out = []
         for t in sorted(topics.values(), key=lambda x: (-sum(1 for a in x["asks"] if "answer" not in a), x["_t"])):
             t.pop("_t")
@@ -394,10 +561,10 @@ def build_state(selected: dict | None = None) -> dict:
             if not t["now"]:
                 n = sum(1 for a in t["asks"] if "answer" not in a)
                 told = any(((a.get("answer") or {}).get("work") or {}).get("update") for a in t["asks"])
-                t["now"] = (f"{n} question{'s' if n != 1 else ''} from this session." if n
-                            else "" if told else "Working on your answers.")
+                t["now"] = (f"{n} question{'s' if n != 1 else ''} {'in this project' if t['id'].startswith('p-') else 'from this session'}." if n
+                            else "" if told or t.get("status") else "Working on your answers.")
             out.append(t)
-        stamps = [r.get("updated_at", "") for _, r in svc.store.rows(org)]
+        stamps = [r.get("updated_at", "") for _, r in rows]
         orgs.append({"id": org, **_org_face(org), "updated_at": max(stamps) if stamps else asks.now_iso(),
                      "topics": out or [{
             "id": "quiet", "label": "All", "title": "Nothing waiting",

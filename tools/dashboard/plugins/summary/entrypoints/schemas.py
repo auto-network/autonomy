@@ -54,6 +54,7 @@ CONFIG_KEY = "default"
 SCHEMA_REVISION = 1
 
 MODES = ("keyframe", "delta")
+STATUS_MODES = ("off", "manual", "on")
 OUTCOMES = ("ok", "escalated", "drift", "error", "rejected")
 
 
@@ -146,6 +147,9 @@ class SummaryConfigV1(SettingSchema):
     keyframe_every: int = field(default=10, description="N: a fresh keyframe at least every N generations")
     min_interval_s: int = field(default=15, description="Overview writes closer together than this coalesce")
     debounce_s: float = field(default=2.0, description="Wait this long after a revision before rendering")
+    status_mode: str = field(default="off", enum=list(STATUS_MODES),
+                             description="Project status cards: off; manual = sections are projects, and a status is "
+                                         "written only when the operator asks; on = also by itself, within its limits")
 
     @classmethod
     def validate(cls, payload: dict) -> None:
@@ -226,3 +230,41 @@ class AskSeenV1(SettingSchema):
     schema_revision = SCHEMA_REVISION
 
     at: str = field(required=True, description="ISO-8601 (UTC, seconds): the card's newest change the operator saw")
+
+
+PROJECT_SET_ID = "summary.project"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="slug")
+@written_by("dashboard")
+class SummaryProjectV1(SettingSchema):
+    """One project of the organization, as the front page shows it: which
+    sessions work on it, its status card, and the run record the status
+    librarian's limits count. Seeded from the Session Board's groups, and kept
+    when the board forgets an ended session. Key: the project's slug.
+
+    Write rate: membership at most hourly; the status job at most 8 runs a day
+    per project, a few writes each. One machine writes (projects.StatusService)."""
+
+    set_id = PROJECT_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    name: str = field(required=True, description="Plain name, shown as the section")
+    members: list = field(default_factory=list, description="[{session: name@machine_pub, first_seen, last_seen}]")
+    board_groups: list = field(default_factory=list, description="Session Board groups it was seeded from")
+    created_at: float = field(default=0.0, description="Epoch seconds")
+    last_active: float = field(default=0.0, description="Epoch seconds: membership last changed or refreshed")
+    status: dict = field(default_factory=dict,
+                         description="{where, where_refs, changed, next, risks}; each line {text, refs: [{label, href}]}")
+    status_at: str = field(default="", description="ISO-8601, when the status was written")
+    status_run: dict = field(default_factory=dict,
+                             description="The newest job: {id, started_at, state: open|done|failed, posts, dropped}. "
+                                         "Only the session named by id may write the status")
+    runs: list = field(default_factory=list, description="Ledger the limits count: [{at, fingerprint, outcome, reason}]")
+    failures: int = field(default=0, description="Failed runs in a row; three stop the job")
+    stopped: dict = field(default_factory=dict, description="{at, reason} while the job is stopped for this project")
+    fingerprint: str = field(default="", description="The inputs the current status was written from")
+    fingerprint_pending: str = field(default="", description="The inputs of the run under way")
+    limit_reported: str = field(default="", description="UTC day a tripped limit was last put on Activity")

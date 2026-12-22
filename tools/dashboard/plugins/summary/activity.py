@@ -135,11 +135,28 @@ def _today_runs() -> list[dict]:
     return out
 
 
+def record_status_limit(org: str, project: str, what: str) -> str | None:
+    """A project's status job met a daily limit: one ``stopped`` run. The
+    caller asks once per project per day (status_limits)."""
+    try:
+        now = time.time()
+        reason = f"daily limit reached: {what}"
+        return _write_run(run={
+            "run_id": _new_id(now), "started_at": now, "duration_ms": 0, "use": "summary.project-status", "org": org,
+            "machine": _machine(), "for_session": None, "trigger": {"kind": "limit", "ref": f"project {project}"},
+            "outcome": "stopped", "reason": reason, "calls": [], "status": "done", "kind": LIBRARIAN_TYPE,
+            "notes": f"The status of \u201c{project}\u201d is not updated again today (UTC): {what}."},
+            title=f"Status of \u201c{project}\u201d stopped for today: {what}")
+    except Exception:  # noqa: BLE001 — Activity is a view; the limit holds either way
+        logger.warning("summary: could not record a status limit on Activity", exc_info=True)
+        return None
+
+
 def _stopped_once(*, org: str, reason: str) -> None:
     """One ``stopped`` run per organization per day when the limit trips,
     never one per refused review (a loop must not flood its own record)."""
     try:
-        if any(r.get("outcome") == "stopped" and r.get("org") == org for r in _today_runs()):
+        if any(r.get("outcome") == "stopped" and r.get("org") == org and r.get("use") == USE for r in _today_runs()):
             return
     except CountUnreadable:
         pass

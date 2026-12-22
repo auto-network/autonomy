@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from datetime import datetime, timezone
 
 from starlette.requests import Request
@@ -396,6 +397,7 @@ async def post_message(request: Request) -> JSONResponse:
     rt = _asks()
     page = await asyncio.to_thread(rt.build_state, None)
     on_page = {t["source"]["ref"] for o in page["orgs"] for t in o["topics"] if (t.get("source") or {}).get("ref")}
+    on_page |= {a["ref"]["ref"] for o in page["orgs"] for t in o["topics"] for a in t["asks"]}
     if ref not in on_page:
         return _err("that session is not on the summary page", 404)
     ok = await asyncio.to_thread(rt.deliver, ref, "Message from the operator (summary page): " + text, "")
@@ -442,6 +444,59 @@ async def post_seen(request: Request) -> JSONResponse:
         return _err("ask and at required", 400)
     ok = await asyncio.to_thread(_asks().mark_seen, key, at)
     return JSONResponse({"ok": True}) if ok else _err("that card is not on the summary page", 404)
+
+
+async def post_project_status(request: Request) -> JSONResponse:
+    """The status librarian's job sends its status. The project comes from the
+    caller's own identity: any other session is refused."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    rt = _asks()
+    if org not in rt.PAGE_ORGS:
+        return _err("only the job started for a project may write its status", 403)
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+
+    def write():
+        return rt.status_service().post(org, session, body, asks={k for k, _r in rt.ask_service().store.rows(org)})
+    status, out = await asyncio.to_thread(write)
+    return JSONResponse(out, status_code=status)
+
+
+async def _operator_project_call(request: Request, call) -> JSONResponse:
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+    key = str(body.get("project") or "") if isinstance(body, dict) else ""
+    if not key:
+        return _err("project required", 400)
+    rt = _asks()
+    org = next((o for o in rt.PAGE_ORGS), "autonomy")
+    return await asyncio.to_thread(call, rt.status_service(), org, key)
+
+
+async def post_project_run(request: Request) -> JSONResponse:
+    """The operator asks for a status now. Every limit still applies."""
+    def call(svc, org, key):
+        ok, why = svc.start(org, key)
+        return JSONResponse({"started": True, "run_id": why} if ok else {"started": False, "reason": why},
+                            status_code=202 if ok else 409)
+    return await _operator_project_call(request, call)
+
+
+async def post_project_reset(request: Request) -> JSONResponse:
+    """The operator lets a project's status run again after it stopped."""
+    def call(svc, org, key):
+        return JSONResponse({"ok": True}) if svc.reset(org, key) else _err("no such project", 404)
+    return await _operator_project_call(request, call)
 
 
 async def post_progress(request: Request) -> JSONResponse:
@@ -576,6 +631,7 @@ async def get_reviews_fleet(request: Request) -> JSONResponse:
 # What is running right now, for the ring around a card's dot
 
 LIVE_TIMEOUT_S = 2
+STATUS_TICK_S = 60
 
 
 # FLEET only, as get_reviews_local.
@@ -642,6 +698,7 @@ async def ask_librarian_loop() -> None:
     _KICK = asyncio.Event()
     svc = runtime.ask_service()
     mine = "@" + librarian.machine_tag() + ":"
+    status_at = float("-inf")
     while True:
         for org in runtime.PAGE_ORGS:
             try:
@@ -649,6 +706,14 @@ async def ask_librarian_loop() -> None:
             except Exception:  # noqa: BLE001
                 import logging
                 logging.getLogger(__name__).exception("summary: ask tick failed")
+            if not MOCK and time.monotonic() - status_at >= STATUS_TICK_S:
+                try:
+                    await asyncio.to_thread(runtime.status_service().tick, org)
+                except Exception:  # noqa: BLE001 — unreadable means no run; said in the log, tried again
+                    import logging
+                    logging.getLogger(__name__).exception("summary: project status tick failed")
+        if time.monotonic() - status_at >= STATUS_TICK_S:
+            status_at = time.monotonic()
         try:
             await asyncio.to_thread(runtime.flush_seen)
         except Exception:  # noqa: BLE001 — the marks stay held for the next pass
@@ -680,6 +745,9 @@ routes: list[Route] = [
     Route("/api/summary/message", post_message, methods=["POST"]),
     Route("/api/summary/revert", post_revert, methods=["POST"]),
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
+    Route("/api/summary/project/status", post_project_status, methods=["POST"]),
+    Route("/api/summary/project/run", post_project_run, methods=["POST"]),
+    Route("/api/summary/project/reset", post_project_reset, methods=["POST"]),
     Route("/api/summary/live/local", get_live_local, methods=["GET"]),
     Route("/api/summary/live", get_live, methods=["GET"]),
     Route("/api/summary/seen", post_seen, methods=["POST"]),

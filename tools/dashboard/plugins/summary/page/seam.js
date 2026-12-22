@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1 };
+  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1 };
 
   function post(path, body, quiet) {
     return fetch(path, {
@@ -34,7 +34,8 @@
   function shape(s) {
     return JSON.stringify(s.orgs.map(function (o) {
       return [o.id, o.name, o.topics.map(function (t) {
-        return [t.id, t.label, t.title, t.now, t.progress || null, (t.asks || []).map(function (a) {
+        return [t.id, t.label, t.title, t.now, t.progress || null,
+          t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided] : null, (t.asks || []).map(function (a) {
           return [a.id, a.ask, a.why, a.options, a.detail, a.answer ? a.answer.option : null,
             !!(a.answer && a.answer.undelivered), !!a.dismissed];
         })];
@@ -52,9 +53,12 @@
   // "Seen" only moves forward, on both sides: a mark this page just made is kept
   // when an older state arrives, and one made on another device is taken over.
   function seenBoth(s, page) {
-    var here = {};
-    page.orgs.forEach(function (o) { o.topics.forEach(function (t) { (t.asks || []).forEach(function (a) { here[a.id] = a; }); }); });
-    s.orgs.forEach(function (o) { o.topics.forEach(function (t) { (t.asks || []).forEach(function (a) {
+    var here = {}, status = {};
+    page.orgs.forEach(function (o) { o.topics.forEach(function (t) { if (t.status) status[t.id] = t.status; (t.asks || []).forEach(function (a) { here[a.id] = a; }); }); });
+    s.orgs.forEach(function (o) { o.topics.forEach(function (t) {
+      var was = status[t.id];
+      if (t.status && was && t.status.seen_at !== undefined) t.status.seen_at = [t.status.seen_at || '', was.seen_at || ''].sort()[1] || null;
+      (t.asks || []).forEach(function (a) {
       var h = here[a.id]; if (!h || a.seen_at === undefined) return;
       var before = h.seen_at;
       a.seen_at = h.seen_at = [a.seen_at || '', h.seen_at || ''].sort()[1] || null;
