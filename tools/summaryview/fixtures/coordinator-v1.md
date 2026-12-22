@@ -1,53 +1,53 @@
 ---
-session: auto-1222-055854@SJC
-title: Launch 2027 — research → plan → handoff
-updated: 2026-12-22T19:15Z
+session: lantern-0412@alpha
+title: Lantern — tool library app, research → plan → handoff
+updated: 2031-04-12T16:05Z
 phase: handing-off
-context: 955K / ~1M (compaction off — predates the fix)
-model: claude-opus-5-5 → restart onto 5.6
+context: 610K / 1M
+model: example-model-2 → restart onto example-model-3
 ---
 
-# Research done. Handoff ready. Waiting for a restart onto Opus 5.6.
+# Research done. Handoff ready. Waiting for a restart onto the newer model.
 
 ## ❓ Waiting on you (3)
-1. **Who lands code?** The coordinator, or the author? · default: coordinator (clears 5 stalled sessions)
-3. **Security yes?** Removed passkeys still sign in · E13 · P0 auto-80b38 · default: yes
-3. **Pause visual work on the summary view?** A new screen is being drawn for you to react to · default: yes
+1. **Who approves new members?** The volunteers, or the board? · default: volunteers (clears 4 waiting requests)
+3. **Late fees on?** Overdue drills block the queue · ticket L-17 · default: yes
+3. **Pause work on the lending screen's look?** A new screen is being drawn for you to react to · default: yes
 
 ## ▶ Now
-- ✅ Handoff folder committed (gen 15) → /opt/autonomy-developer/launch-2027/AGENTS.md
-- ⏸ Restart this session onto Opus 5.6 — your action
+- ✅ Handoff notes saved (version 9) → /notes/lantern/handoff
+- ⏸ Restart this session onto the newer model — your action
 
 ## ✅ Done today
-- 16 research dossiers · 9 design packets, each tested twice by fresh agents
-- Your inputs categorized: OD-01…OD-43 → graph 1af280d8-a6a
-- Agreement written: product, rulings, requirements, acceptance, next steps
-- Compaction at the full window — landed `427d834ed`
-- Opus 5.6 default in 12 workspaces across 5 orgs — `2282a079d` (via host)
-- Summary view first slice built — `650eef38a`; design rejected, not landing
-- Constitution v2 drafted · primer audit: 17 errors, 6.5K words to cut
-- Epic auto-3rq0u created
+- 12 interviews with volunteers · 6 design sketches, each reviewed twice
+- Your requests grouped into 31 themes
+- Agreement written: scope, rules, acceptance, next steps
+- Reservation calendar fixed — release 2.3.1
+- Barcode scanner works on 9 phone models
+- Lending screen first draft built; design rejected, not shipping
+- Volunteer guide drafted · checkout steps: 11 cut to 6
+- Project board created
 
 ## 🔄 Running elsewhere
-- 🔨 [Summary view builder](/session/auto-1222-155510@SJC) — waiting on your design acceptance
-- 🔎 [Model-upgrade research](/session/auto-1222-160306@SJC) — has the host's step log
-- 🧭 [Merge coordinator](/session/host-1016-223939@Home) — idle
+- 🔨 [Lending screen builder](/session/lantern-0413@alpha) — waiting on your design acceptance
+- 🔎 [Inventory import](/session/lantern-0414@alpha) — has the supplier's file
+- 🧭 [Release helper](/session/lantern-0400@beta) — idle
 
 ## ⏭ Next (successor)
-1. ⏳ Create the 8 child beads under auto-3rq0u (started)
-2. Fold OD-36…43 into graph note 1af280d8-a6a
-3. After your acceptance: land the summary view, then rollups
-4. Watchman librarian W1–W3 with a heartbeat
+1. ⏳ Create the 8 tasks on the project board (started)
+2. Fold themes 25–31 into the requests map
+3. After your acceptance: ship the lending screen, then reminders
+4. Overdue checker with a daily report
 
 ## 🔍 Found today
-- 14 sessions waiting on your answers · median 17 days
-- Librarians ran Apr–Sep, then died silently
-- Public `dev` carries 140 unreleased commits, with no review before each push
-- 4 of 5 "active" published links return 503
+- 9 members waiting on approval · median 6 days
+- Reminder emails stopped in March, unnoticed
+- The public site still lists 140 retired tools
+- 3 of 4 partner links return errors
 
 ## ↩ Corrected today
-- Compaction was a wrong fix, not a misdiagnosis
-- The storage clause doesn't cover your own setup
-- The tags exist (substring-count bug)
-- The image updater never stopped (stale local copy of master)
-- Cross-org reading needs an org-less reader
+- The calendar bug was a time zone slip, not a data loss
+- The size limit doesn't apply to donated items
+- The categories exist (a counting bug hid them)
+- The import never stopped (an old copy of the list)
+- Partner shops need their own login

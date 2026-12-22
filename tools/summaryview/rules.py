@@ -1,7 +1,7 @@
 """Approach C: typed overview (schema v0) → page spec by fixed rules. No model.
 
-Schema v0 is the status markdown the coordinator wrote on 2026-12-22
-(fixtures/coordinator-v0.md): optional front matter, one ``# headline``, then
+Schema v0 is a session's status markdown (example: fixtures/coordinator-v0.md, an
+invented session): optional front matter, one ``# headline``, then
 sections recognised by their heading words:
 
   Waiting on you / Needs you / Asks  → question-card per item     → Active

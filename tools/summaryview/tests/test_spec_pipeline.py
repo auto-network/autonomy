@@ -26,7 +26,7 @@ def rules_keyframe(req):
 
 def test_faithfulness_drops_an_invented_option_only():
     spec = rules.to_spec(V0)
-    q = next(e for e in spec["views"][0]["elements"] if "passkeys" in e["slots"]["ask"].lower())
+    q = next(e for e in spec["views"][0]["elements"] if "late fees" in e["slots"]["ask"].lower())
     q["slots"]["options"] = [{"label": "Yes"}, {"label": "No"}]
     spec["header"]["sub"] = "about 99 things"
     cleaned, v = faithfulness.check(spec, V0)

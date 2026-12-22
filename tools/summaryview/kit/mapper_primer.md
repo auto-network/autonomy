@@ -22,7 +22,7 @@ Choose by the kind of information:
 - a plan or steps with states → `checklist`, or `progress-ladder` when it is a fixed sequence of stages;
 - several peer items of equal weight the operator may skim (results, findings) → `card-stack`;
 - statements of fact (found, corrected) → `note-list`;
-- other sessions → `session-list` (`name` is the session id, e.g. `auto-1222-155510@SJC`);
+- other sessions → `session-list` (`name` is the session id, e.g. `auto-0101-090000@alpha`);
 - key/value facts → `fact-grid`; the goal → `goal-summary`; one critical fact → `callout`; links → `link-list`.
 
 # Rules

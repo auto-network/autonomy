@@ -6,13 +6,13 @@ import pytest
 from tools.dashboard.plugins.summary import asks, runtime
 from tools.dashboard.plugins.summary.page import integrate
 
-GOOD = {"id": "q1", "ask": "Who puts finished code on master?", "why": "Five sessions stopped to ask.",
+GOOD = {"id": "q1", "ask": "Should overdue tools block new checkouts?", "why": "Four members have overdue tools.",
         "default": "coord",
-        "options": [{"id": "coord", "label": "The coordinator", "then": {"title": "Telling them", "steps": ["a", "b"]}},
-                    {"id": "author", "label": "Whoever wrote it", "then": {"title": "Leaving it", "quiet": True}}],
+        "options": [{"id": "coord", "label": "Block them", "then": {"title": "Turning the block on", "steps": ["a", "b"]}},
+                    {"id": "author", "label": "Allow them", "then": {"title": "Leaving checkouts open", "quiet": True}}],
         "detail": [{"type": "facts", "id": "f", "title": "Facts", "items": [{"label": "x", "value": "y"}]}],
         "peek": {"label": "See", "block": "f"}}
-BAD = {"id": "q2", "ask": "Check auto-3rq0u? And more?", "options": [{"id": "y", "label": "Yes"}], "default": "y"}
+BAD = {"id": "q2", "ask": "Check auto-abc12? And more?", "options": [{"id": "y", "label": "Yes"}], "default": "y"}
 
 
 class Env:
@@ -29,7 +29,7 @@ class Env:
         return self.live
 
     def submit(self, raw):
-        return self.svc.submit("autonomy", "s1", "s1@SJC", "Builder", raw, subject="s1@tag")
+        return self.svc.submit("autonomy", "s1", "s1@alpha", "Builder", raw, subject="s1@tag")
 
 
 def test_fixed_checks_return_with_reasons_then_show_after_two():
@@ -88,9 +88,9 @@ def test_successor_adopts_and_receives_waiting_answer():
     e.svc.tick("autonomy")
     e.svc.answer("autonomy", "s1@tag:q1", "coord", "", "op")
     e.live = True
-    out = e.svc.adopt("autonomy", "s1@tag", "s2@SJC", "s2", allowed=lambda: True)   # s1 has ended
+    out = e.svc.adopt("autonomy", "s1@tag", "s2@alpha", "s2", allowed=lambda: True)   # s1 has ended
     assert out == {"status": "ok", "moved": 1, "delivered": 1}
-    assert e.store.get("autonomy", "s1@tag:q1")["answer"]["to"] == "s2@SJC"
+    assert e.store.get("autonomy", "s1@tag:q1")["answer"]["to"] == "s2@alpha"
 
 
 def test_receipt_moves_only_on_the_sessions_word_and_says_when_quiet():
@@ -131,12 +131,12 @@ def test_state_shows_questions_and_receipts_until_dismissed(monkeypatch):
     e.svc.tick("autonomy")
     s = runtime.build_state()
     t = s["orgs"][0]["topics"][0]
-    assert s["version"] == "summary-view/6" and t["source"]["ref"] == "s1@SJC" and t["label"] == "Builder"
+    assert s["version"] == "summary-view/6" and t["source"]["ref"] == "s1@alpha" and t["label"] == "Builder"
     a = t["asks"][0]
     assert a["id"] == "s1@tag:q1" and a["peek"]["block"] == "f" and a["options"][0]["then"]["title"]
     e.svc.answer("autonomy", "s1@tag:q1", "coord", "", "op")
     a = runtime.build_state()["orgs"][0]["topics"][0]["asks"][0]
-    assert a["answer"]["option"] == "coord" and a["answer"]["work"]["title"] == "Telling them"
+    assert a["answer"]["option"] == "coord" and a["answer"]["work"]["title"] == "Turning the block on"
     e.svc.dismiss("autonomy", "s1@tag:q1")
     assert runtime.build_state()["orgs"][0]["topics"][0]["id"] == "quiet"
 
@@ -163,19 +163,19 @@ def test_a_step_waiting_on_the_operator_never_names_someone_else():
 def test_adopt_needs_an_ended_session_or_a_handover():
     e = Env()
     e.submit(GOOD)
-    out = e.svc.adopt("autonomy", "s1@tag", "s3@SJC", "s3", allowed=lambda: False)
-    assert out["status"] == "refused" and e.store.get("autonomy", "s1@tag:q1")["session_ref"] == "s1@SJC"
+    out = e.svc.adopt("autonomy", "s1@tag", "s3@alpha", "s3", allowed=lambda: False)
+    assert out["status"] == "refused" and e.store.get("autonomy", "s1@tag:q1")["session_ref"] == "s1@alpha"
     e.svc.handover("autonomy", "s1@tag", "s3")
-    assert e.svc.adopt("autonomy", "s1@tag", "s3@SJC", "s3", allowed=lambda: False)["moved"] == 1
-    assert e.svc.adopt("autonomy", "s1@tag", "s4@SJC", "s4", allowed=lambda: True)["moved"] == 1
+    assert e.svc.adopt("autonomy", "s1@tag", "s3@alpha", "s3", allowed=lambda: False)["moved"] == 1
+    assert e.svc.adopt("autonomy", "s1@tag", "s4@alpha", "s4", allowed=lambda: True)["moved"] == 1
 
 
 def test_section_names_are_never_session_ids(monkeypatch):
     e = Env()
     monkeypatch.setattr(runtime, "_ASKS", e.svc)
     monkeypatch.setattr(runtime, "_overview_topic", lambda org, s: {})
-    e.svc.submit("autonomy", "auto-1222-155510", "auto-1222-155510@SJC", "auto-1222-155510", GOOD,
-                 subject="auto-1222-155510@tag")
+    e.svc.submit("autonomy", "auto-0101-000000", "auto-0101-000000@alpha", "auto-0101-000000", GOOD,
+                 subject="auto-0101-000000@tag")
     e.svc.tick("autonomy")
     t = runtime.build_state()["orgs"][0]["topics"][0]
     assert (t["label"], t["title"]) == ("Untitled work", "Untitled work")

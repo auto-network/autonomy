@@ -2,9 +2,9 @@
 
 A session keeps a markdown **overview** of its own state
 (`graph overview set FILE`). A librarian renders each revision into a
-**summary page** the operator reads instead of the turn transcript: flipped
-with the turns on a phone, beside them on a wide screen
-(`static/js/components/session-summary.js`). Brief: graph://aca3dd88-50d.
+**summary page**. The front page that shipped (the `summary` plugin's
+`/summary`) uses asks and the deterministic spec path; the markup renderer
+here is kept for comparison and the eval corpus.
 
 This package is the storage-free core. The dashboard side (Settings, the
 render worker, routes, CLI, primer rule) is the `summary` plugin,

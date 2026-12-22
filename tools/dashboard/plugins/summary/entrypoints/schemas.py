@@ -1,6 +1,6 @@
 """Setting schemas owned by the ``summary`` plugin.
 
-Designed per How to Write a Setting (graph://d72e25ec-a41):
+Designed per How to Write a Setting:
 
 SCOPE — an overview and its renders describe a session, and a session belongs
 to an organization, so both history sets are organization-homed: they are

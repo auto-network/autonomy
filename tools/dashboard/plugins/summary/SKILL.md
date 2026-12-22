@@ -11,13 +11,13 @@ One plain question per card, with the answers as buttons, what each answer
 leads to, and the default you will act on if nobody answers.
 
 ```bash
-graph ask "Who puts finished code on master?" \
-  --why "Five finished pieces of work stopped to ask. Their instructions say both." \
-  --option coordinator="The coordinator, always" \
-     --then coordinator="Telling the five sessions" --done-title coordinator="The five sessions know" \
-     --step coordinator="Update the landing rule" --step coordinator="Tell the waiting sessions" \
-  --option author="Whoever wrote it" --then author="Leaving it to authors" --quiet author \
-  --default coordinator
+graph ask "Should overdue tools block new checkouts?" \
+  --why "Four members have overdue drills; the volunteers disagree on the rule." \
+  --option block="Block them" \
+     --then block="Turning the block on" --done-title block="Overdue tools block checkouts" \
+     --step block="Add the check at the desk" --step block="Tell the volunteers" \
+  --option allow="Allow them" --then allow="Leaving checkouts open" --quiet allow \
+  --default block
 ```
 
 - `--then ID=TITLE` is required for every option: the card turns into a

@@ -2,7 +2,7 @@ id: summary
 api_version: 1
 org: personal
 
-# The session summary view (brief aca3dd88-50d): each session keeps a markdown
+# The session summary view: each session keeps a markdown
 # overview; the librarian renders it into a sandboxed page shown beside the
 # turn view. Enabled by default so every session's primer carries the rule.
 default_enabled: true

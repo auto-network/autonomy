@@ -2,7 +2,7 @@
 rows as the mock dashboard's seed (and a small eval corpus).
 
     python3 -m tools.summaryview.fixtures.make_seed \
-        --session auto-1222-155510 --out tools/summaryview/fixtures/mock_seed.json
+        --session lantern-0413 --out tools/summaryview/fixtures/mock_seed.json
 
 Uses OPENROUTER_API_KEY from the environment. Overviews are the numbered
 markdown files in fixtures/overviews/, applied in order.
@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--session", default="auto-1222-155510")
+    ap.add_argument("--session", default="lantern-0413")
     ap.add_argument("--org", default="autonomy")
     ap.add_argument("--keyframe-model", default="anthropic/claude-sonnet-5.6")
     ap.add_argument("--delta-model", default="anthropic/claude-haiku-5.5")

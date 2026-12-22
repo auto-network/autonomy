@@ -12,7 +12,7 @@ drop is reported as a lint violation. Dangerous containers (script, style,
 iframe, svg, ...) are dropped together with their content; any other undeclared
 element is unwrapped so its text survives.
 
-The vocabulary names follow the App Frame block kinds (graph://2ba76c6c-0df) so
+The vocabulary names follow the App Frame block kinds so
 the two can converge.
 """
 from __future__ import annotations

@@ -24,7 +24,7 @@ Content blocks:
 - `<k-table id>` wrapping a plain `<table>` with `thead/tbody/tr/th/td`, for small tables (≤ 8 rows) only.
 - `<k-code>` for a short command or identifier block.
 
-Inline: `p b strong i em code small span br ul ol li`, `<k-chip tone="…">label</k-chip>`, and `<k-ref kind="session|bead|note|design|commit|file|url" ref="identifier">label</k-ref>` for anything the overview names that the operator may want to open (a bead id like `auto-x1y2`, a note id like `graph://abc123`, a session like `auto-1222-155510@SJC`, a commit hash, a design id).
+Inline: `p b strong i em code small span br ul ol li`, `<k-chip tone="…">label</k-chip>`, and `<k-ref kind="session|bead|note|design|commit|file|url" ref="identifier">label</k-ref>` for anything the overview names that the operator may want to open (a bead id like `auto-x1y2`, a note id like `graph://abc123`, a session like `auto-0101-090000@alpha`, a commit hash, a design id).
 
 # Ids
 

@@ -16,7 +16,7 @@ from tools.dashboard.tests.test_jobs import ORG, org  # noqa: F401 — the signe
 from tools.graph import settings_ops
 from tools.graph.schemas.registry import declared_writer
 
-ASK = {"session": "s1", "session_ref": "s1@SJC", "ask_id": "q1", "state": "answered", "ask": "Ship it?",
+ASK = {"session": "s1", "session_ref": "s1@alpha", "ask_id": "q1", "state": "answered", "ask": "Ship it?",
        "options": [], "created_at": "2026-12-22T00:00:00Z", "updated_at": "2026-12-22T00:00:00Z",
        "answer": {"text": "forged", "delivery": "waiting"}}
 OVERVIEW = {"session": "s1", "rev": 1, "markdown": "# x", "sha": "x", "at": "2026-12-22T00:00:00Z"}
@@ -112,7 +112,7 @@ def test_the_whole_life_of_questions_through_the_routes_and_signed_settings(org,
     monkeypatch.setattr(runtime, "_ASKS", svc)
     monkeypatch.setattr(runtime, "PAGE_ORGS", (ORG,))
     monkeypatch.setattr(runtime, "bind_loop", lambda loop: None)
-    monkeypatch.setattr(runtime, "machine_label", lambda: "SJC")
+    monkeypatch.setattr(runtime, "machine_label", lambda: "alpha")
     monkeypatch.setattr(runtime, "deliver", lambda ref, text, cid: sent.append(text) or True)
     monkeypatch.setattr(runtime, "_overview_topic", lambda org, s: {})
     monkeypatch.setattr(runtime, "session_ended", lambda name: False)
@@ -138,11 +138,11 @@ def test_the_whole_life_of_questions_through_the_routes_and_signed_settings(org,
     def row(ask_id, session="s1"):
         return svc.store.get(ORG, f"{session}@tag:{ask_id}")
 
-    good = {"id": "q1", "ask": "Who puts finished code on master?", "why": "Five sessions stopped to ask.",
+    good = {"id": "q1", "ask": "Should overdue tools block new checkouts?", "why": "Four members have overdue tools.",
             "default": "coord", "look_first": True,
-            "options": [{"id": "coord", "label": "The coordinator",
-                         "then": {"title": "Telling them", "done": "They know", "steps": ["Tell them", "Check"]}},
-                        {"id": "author", "label": "Whoever wrote it", "then": {"title": "Leaving it", "quiet": True}}],
+            "options": [{"id": "coord", "label": "Block them",
+                         "then": {"title": "Turning the block on", "done": "Overdue tools block checkouts", "steps": ["Tell them", "Check"]}},
+                        {"id": "author", "label": "Allow them", "then": {"title": "Leaving checkouts open", "quiet": True}}],
             "detail": [{"type": "text", "id": "t", "title": "Why", "body": ["x"]},
                        {"type": "quotes", "id": "q", "title": "Said", "items": [{"text": "y", "source": "you"}]},
                        {"type": "facts", "id": "f", "title": "Facts", "items": [{"label": "a", "value": "b"}]}],
@@ -194,7 +194,7 @@ def test_the_whole_life_of_questions_through_the_routes_and_signed_settings(org,
     assert row("q5")["successor"] == "s2"
     who["session"] = "s2"
     assert call(api.post_adopt, {"from": "s1"})[1]["status"] == "ok"
-    assert row("q5")["adopted_by"] == "s2" and row("q5")["session_ref"] == "s2@SJC"
+    assert row("q5")["adopted_by"] == "s2" and row("q5")["session_ref"] == "s2@alpha"
 
     # the successor sees, and reports on, what it adopted (the row keeps s1's key)
     assert "q5" in [a["ask_id"] for a in call(api.get_my_asks)[1]["asks"]]
