@@ -44,7 +44,7 @@
     host.textContent = '';
     const svg = node('svg', { viewBox: '0 0 26 26', width: 26, height: 26, 'aria-hidden': 'true' }, host);
     svg.style.overflow = 'visible';
-    const edge = node('path', { fill: 'none', stroke: '#fff', 'stroke-opacity': 0.2, 'stroke-width': 1.3,
+    const edge = node('path', { fill: 'none', style: 'stroke:var(--fp-ink,#fff)', 'stroke-opacity': 0.2, 'stroke-width': 1.3,
       'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
     const dots = node('g', {}, svg);
     const marker = node('circle', { r: 3.1 }, svg);
@@ -112,14 +112,14 @@
 
     function dress(p, item) {
       p.item = item;
-      p.dot.setAttribute('fill', item.hollow ? '#0f1012' : item.color);
-      p.dot.setAttribute('stroke', item.color);
+      p.dot.style.fill = (item.hollow ? 'var(--fp-bg,#0f1012)' : item.color);
+      p.dot.style.stroke = item.color;
       const r = item.ring;
       p.ring.style.display = r ? '' : 'none';
       if (!r) return;
       const known = r.part != null;
-      p.ring.firstChild.setAttribute('stroke', r.color);
-      p.arc.setAttribute('stroke', r.color);
+      p.ring.firstChild.style.stroke = r.color;
+      p.arc.style.stroke = r.color;
       p.arc.setAttribute('stroke-dasharray',
         (LOOP * (known ? Math.max(0.04, Math.min(1, r.part)) : 0.3)).toFixed(2) + ' ' + LOOP.toFixed(2));
       p.arc.setAttribute('class', known ? 'fill' : 'spin');
@@ -128,9 +128,9 @@
     function build(item, x, y) {
       const el = node('g', {}, dots);
       const ring = node('g', {}, el);
-      node('circle', { r: RING, fill: '#0f1012', 'stroke-opacity': 0.28, 'stroke-width': 1.5 }, ring);
+      node('circle', { r: RING, style: 'fill:var(--fp-bg,#0f1012)', 'stroke-opacity': 0.28, 'stroke-width': 1.5 }, ring);
       const arc = node('circle', { r: RING, fill: 'none', 'stroke-width': 1.5, 'stroke-linecap': 'round' }, ring);
-      node('circle', { r: 2.5, fill: '#0f1012' }, el);      // the line stops short of the corner
+      node('circle', { r: 2.5, style: 'fill:var(--fp-bg,#0f1012)' }, el);      // the line stops short of the corner
       const dot = node('circle', { r: 1.75, 'stroke-width': 1.1 }, el);
       return { id: item.id, x, y, vx: 0, vy: 0, el, ring, arc, dot, item };
     }

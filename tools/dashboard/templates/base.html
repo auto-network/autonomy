@@ -410,19 +410,21 @@
     /* Front page: menu, status, profile, on the page's own black. The header is
        also what iOS reads to color the strip behind the clock. */
     #front-page-status { display: none; }
-    body.front-page header[data-app-chrome] { background: #0f1012; border-color: transparent; }
+    /* The front page has a mood of its own; the header around it follows (FRONT_PAGE_LOOK in app.js). */
+    body.front-page { --fp-bg: #0f1012; --fp-ink: #f1f2f3; --fp-soft: color-mix(in oklab, var(--fp-ink) 66%, var(--fp-bg)); --fp-panel: color-mix(in oklab, var(--fp-bg) 93%, var(--fp-ink)); }
+    body.front-page header[data-app-chrome] { background: var(--fp-bg); border-color: transparent; }
     body.front-page #global-search-control,
     body.front-page #app-topbar-slot,
     body.front-page #page-title,
     body.front-page #agent-actions-slot,
     body.front-page #header-actions,
     body.front-page [data-testid="central-attention-button"] { display: none !important; }
-    body.front-page #nav-toggle { display: inline-flex; background: transparent; border-color: transparent; }
+    body.front-page #nav-toggle { display: inline-flex; background: transparent; border-color: transparent; color: var(--fp-soft); }
     /* The menu on the front page: a panel that opens under its button. */
     body.front-page #sidebar {
       position: fixed; inset: calc(env(safe-area-inset-top, 0px) + 62px) auto auto 12px; z-index: 60;
       width: min(320px, calc(100vw - 24px)); max-height: calc(100dvh - 86px); padding: 10px;
-      background: #191b1ff5; border: 0; border-radius: 26px; box-shadow: 0 0 0 1px #ffffff14, 0 24px 70px #000b;
+      background: var(--fp-panel); border: 0; border-radius: 26px; box-shadow: 0 0 0 1px color-mix(in oklab, var(--fp-ink) 9%, transparent), 0 24px 70px rgb(0 0 0 / var(--fp-shade, .7));
       -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px);
       transform: translateY(-10px) scale(.97); transform-origin: 24px 0; opacity: 0; visibility: hidden;
       transition: transform .24s cubic-bezier(.22,.9,.28,1), opacity .16s, visibility 0s .24s;
@@ -434,21 +436,21 @@
     body.front-page #sidebar .sidebar-main { gap: 0; }
     body.front-page #sidebar-plugins { margin-top: 10px; }
     body.front-page #sidebar .space-y-1 > * { margin: 0; }
-    body.front-page #sidebar .nav-link { min-height: 44px; padding: 0 14px; border-radius: 15px; font-size: 17px; font-weight: 550; letter-spacing: -.01em; color: #b9bdc3; }
-    body.front-page #sidebar .nav-link:hover { background: #ffffff12; color: #f1f2f3; }
-    body.front-page #sidebar .nav-link.active { background: none; color: #f1f2f3; font-weight: 680; }
-    body.front-page #sidebar .nav-badge, body.front-page #sidebar .dispatch-badges span { background: #2a2d33; color: #c9ccd1; }
+    body.front-page #sidebar .nav-link { min-height: 44px; padding: 0 14px; border-radius: 15px; font-size: 17px; font-weight: 550; letter-spacing: -.01em; color: var(--fp-soft); }
+    body.front-page #sidebar .nav-link:hover { background: color-mix(in oklab, var(--fp-ink) 7%, transparent); color: var(--fp-ink); }
+    body.front-page #sidebar .nav-link.active { background: none; color: var(--fp-ink); font-weight: 680; }
+    body.front-page #sidebar .nav-badge, body.front-page #sidebar .dispatch-badges span { background: color-mix(in oklab, var(--fp-ink) 14%, transparent); color: var(--fp-ink); }
     body.front-page header[data-app-chrome] > #identity-indicator { margin-left: auto; }
     body.front-page #front-page-status {
       /* Centered on the screen, not between two buttons of different widths. */
       position: absolute; left: 60px; right: 60px; top: auto; min-width: 0; min-height: 44px; display: flex;
       align-items: center; justify-content: center; gap: 8px;
-      font-size: 15px; font-weight: 550; color: #a3a7ad; background: none; border: 0;
+      font-size: 15px; font-weight: 550; color: var(--fp-soft); background: none; border: 0;
     }
     #front-page-status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #front-page-status i { flex: none; width: 26px; height: 26px; }
     #front-page-status svg { display: block; }
-    body.front-page #front-page-status:is([data-tone="needs"], [data-tone="fresh"], [data-tone="off"]) { color: #f1f2f3; }
+    body.front-page #front-page-status:is([data-tone="needs"], [data-tone="fresh"], [data-tone="off"]) { color: var(--fp-ink); }
     #front-page-status .spin { transform-origin: 0 0; animation: front-page-turn 1.5s linear infinite; }
     #front-page-status .fill { transform: rotate(-90deg); transition: stroke-dasharray .6s cubic-bezier(.22,.9,.28,1); }
     @keyframes front-page-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }

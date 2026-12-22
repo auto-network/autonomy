@@ -2129,7 +2129,8 @@ function navigateTo(path) {
 // (StatusShape, which has at most five): its color is what it is, and it has a
 // ring only while something is really running.
 const FRONT_PAGE_COLORS = {
-  needs: 'oklch(.80 .115 245)', work: 'oklch(.80 .115 245)', good: 'oklch(.76 .145 152)', bad: 'oklch(.74 .135 32)', dim: '#5d626a',
+  needs: 'oklch(var(--fp-dot, .8) .13 245)', work: 'oklch(var(--fp-dot, .8) .13 245)', good: 'oklch(calc(var(--fp-dot, .8) - .03) .15 152)',
+  bad: 'oklch(calc(var(--fp-dot, .8) - .05) .15 32)', dim: 'color-mix(in oklab, var(--fp-ink) 38%, var(--fp-bg))',
 };
 
 function _frontPageStatus(frame) {
@@ -2154,7 +2155,8 @@ function _frontPageStatus(frame) {
       : v.count > 1 ? v.count + ' running now'
         : v.words + (v.total ? ' \u00b7 ' + v.done + ' of ' + v.total : '');
     out.push({ id: 'working', text, tone: 'busy', go: 'working', hollow: !v,
-      color: v ? v.color : FRONT_PAGE_COLORS.work, ring: v ? { color: v.color, part: v.part } : null });
+      color: v ? v.color.replace('--dot', '--fp-dot') : FRONT_PAGE_COLORS.work,
+      ring: v ? { color: v.color.replace('--dot', '--fp-dot'), part: v.part } : null });
   }
   return out.length ? out : [{ id: 'clear', text: 'All clear', tone: 'clear', color: FRONT_PAGE_COLORS.good }];
 }
@@ -2238,6 +2240,14 @@ function renderSummaryFragment() {
       frame.contentWindow.SUMMARY_NEXT(status.dataset.go);
     }
   };
+  // The page says what it looks like now, and the header around it matches.
+  window.FRONT_PAGE_LOOK = ({ bg, ink, day }) => {
+    document.body.style.setProperty('--fp-bg', bg);
+    document.body.style.setProperty('--fp-ink', ink);
+    document.body.style.setProperty('--fp-dot', day ? '.6' : '.8');
+    document.body.style.setProperty('--fp-shade', day ? '.22' : '.7');
+    host.style.background = bg;
+  };
   document.body.classList.add('front-page');
   window.closeSidebar();
   window.dispatchEvent(new Event('resize'));   // navigation and profile button move to the header
@@ -2261,6 +2271,8 @@ function renderSummaryFragment() {
       vv.removeEventListener('scroll', place);
     }
     window.closeSidebar();
+    delete window.FRONT_PAGE_LOOK;
+    ['--fp-bg', '--fp-ink', '--fp-dot', '--fp-shade'].forEach((k) => document.body.style.removeProperty(k));
     document.body.classList.remove('front-page');
     window.dispatchEvent(new Event('resize'));
   }, { once: true });
