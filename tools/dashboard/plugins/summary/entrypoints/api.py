@@ -554,6 +554,41 @@ async def post_project_reset(request: Request) -> JSONResponse:
     return await _operator_project_call(request, call)
 
 
+async def _change_look(request: Request, by: str) -> JSONResponse:
+    from tools.dashboard.plugins.summary import look
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+    book = _asks_runtime().look_book()
+    try:
+        out = await asyncio.to_thread(book.undo) if isinstance(body, dict) and body.get("undo") is True \
+            else await asyncio.to_thread(book.change, body, by)
+    except look.BadLook as exc:
+        return _err(str(exc), 400)
+    return JSONResponse({"look": out})
+
+
+async def post_look(request: Request) -> JSONResponse:
+    """The page: {voice?, light?, warmth?, weight?} or {undo: true}."""
+    denied = _operator_guard(request)
+    return denied if denied else await _change_look(request, "")
+
+
+async def session_look(request: Request) -> JSONResponse:
+    """A session changing it for the operator (`graph look`), or reading it."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, _org = who
+    rt = _asks_runtime()
+    if not await asyncio.to_thread(rt.may_change_look, session):
+        return _err("only the operator's own sessions may change how their page looks", 403)
+    if request.method == "GET":
+        return JSONResponse({"look": await asyncio.to_thread(rt.page_look)})
+    return await _change_look(request, f"{session}@{rt.machine_label()}")
+
+
 async def post_progress(request: Request) -> JSONResponse:
     """The asking session reports progress on the work its answer started."""
     who = _caller_session(request)
@@ -831,6 +866,8 @@ routes: list[Route] = [
     Route("/api/summary/project/reset", post_project_reset, methods=["POST"]),
     Route("/api/summary/live/local", get_live_local, methods=["GET"]),
     Route("/api/summary/live", get_live, methods=["GET"]),
+    Route("/api/summary/look", post_look, methods=["POST"]),
+    Route("/api/summary/look/session", session_look, methods=["GET", "POST"]),
     Route("/api/summary/seen", post_seen, methods=["POST"]),
     Route("/api/summary/ask/{ask_id}/progress", post_progress, methods=["POST"]),
     Route("/api/summary/reviews/local", get_reviews_local, methods=["GET"]),

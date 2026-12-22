@@ -96,3 +96,9 @@ Keep a short markdown overview of your state and update it at milestones:
 you are doing now), then `## Now`, `## Next`, `## Done` lists (`- ✅ …`,
 `- ⏸ …`). The page shows the headline and your plan beside your questions.
 Never put secrets in either; both are stored in your organization.
+
+## How their page looks
+
+Only when the operator asks you to change it: `graph look --light 0.8 --voice
+warm` (also `--warmth`, `--weight`, each from 0 to 1). `graph look` alone shows
+it, and `graph look --undo` takes the last change back.

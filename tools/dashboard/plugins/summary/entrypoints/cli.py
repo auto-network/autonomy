@@ -251,7 +251,26 @@ def cmd_ask(args) -> None:
     _make_picture(out.get("render"))
 
 
+def cmd_look(args) -> None:
+    api = _api()
+    body = {k: getattr(args, k) for k in ("voice", "light", "warmth", "weight") if getattr(args, k) is not None}
+    if args.undo:
+        body = {"undo": True}
+    out = api("POST", "/api/summary/look/session", body) if body else api("GET", "/api/summary/look/session")
+    look = out.get("look") or {}
+    print("the front page: " + (", ".join(f"{k} {look[k]}" for k in ("voice", "light", "warmth", "weight") if k in look)
+                                or "its own look") + (" · graph look --undo takes the last change back" if look.get("undo") else ""))
+
+
 def register(sub) -> None:
+    k = sub.add_parser("look", help="Show or change how the operator's front page looks (when they ask you to)")
+    k.add_argument("--voice", choices=["warm", "clear", "lively"], help="the typeface of the headlines")
+    k.add_argument("--light", type=float, metavar="0-1", help="0 dark, 1 light")
+    k.add_argument("--warmth", type=float, metavar="0-1", help="0 cool, 1 warm")
+    k.add_argument("--weight", type=float, metavar="0-1", help="0 light type, 1 heavy type")
+    k.add_argument("--undo", action="store_true", help="take the last change back")
+    k.set_defaults(func=cmd_look)
+
     p = sub.add_parser("overview", help="Your session's markdown overview → its summary view (summary plugin)")
     p.set_defaults(func=lambda _a: p.print_help())
     s = p.add_subparsers(dest="overview_subcmd")

@@ -691,6 +691,33 @@ def _names(row: dict, overview: dict) -> tuple[str, str]:
 
 
 RECEIPT_DAYS = 7
+_LOOK = None
+
+
+def look_book():
+    global _LOOK
+    if _LOOK is None:
+        from tools.dashboard.plugins.summary import look
+        _LOOK = look.Look(look.MemoryLook() if MOCK else look.SettingsLook())
+    return _LOOK
+
+
+def page_look() -> dict:
+    try:
+        return look_book().for_page()
+    except Exception:  # noqa: BLE001 — the page's own look
+        logger.warning("summary: the page's look is unreadable", exc_info=True)
+        return {}
+
+
+def may_change_look(session: str) -> bool:
+    """A session of the operator's own: this dashboard runs it, and it was not
+    started for another member of an organization."""
+    if MOCK:
+        return True
+    from tools.dashboard.dao import dashboard_db
+    row = dashboard_db.get_session(session)
+    return bool(row) and not row.get("owner_persona")
 
 
 def asks_first(rec: dict) -> str:
@@ -785,5 +812,5 @@ def build_state(selected: dict | None = None) -> dict:
     sel = selected or {}
     org0 = next((o for o in orgs if o["id"] == sel.get("org")), orgs[0])
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
-    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs,
+    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(),
             "selected": {"org": org0["id"], "topic": topic0["id"]}}

@@ -49,6 +49,7 @@ OPERATOR_ROUTES = [
     ("POST", "/api/summary/project/run", {"project": "p"}),
     ("POST", "/api/summary/project/run/local", {"project": "p"}),
     ("POST", "/api/summary/project/reset", {"project": "p"}),
+    ("POST", "/api/summary/look", {"voice": "warm"}),
     ("GET", "/api/summary/live", None),
     ("GET", "/api/summary/live/local", None),
     ("GET", "/api/summary/state", None),

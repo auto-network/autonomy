@@ -301,3 +301,36 @@ class SummaryOverviewV1(_StatusRecord):
 
     set_id = OVERVIEW_ORG_SET_ID
     schema_revision = SCHEMA_REVISION
+
+
+LOOK_SET_ID = "summary.look"
+LOOK_KEY = "look"
+VOICES = ("warm", "clear", "lively")
+DIALS = ("light", "warmth", "weight")          # numbers from 0 to 1; add a name here to add a slider
+
+
+@publication_band(min="raw", max="raw")
+@home("personal")
+@singleton(key=LOOK_KEY)
+@written_by("dashboard")
+class SummaryLookV1(SettingSchema):
+    """How the operator likes their front page to look: the voice of its
+    headlines and a few dials. Theirs, so personal: it follows them between
+    devices. One row, with the last few looks so that a change, above all one a
+    session made for them, can be taken back."""
+
+    set_id = LOOK_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    voice: str = field(default="", enum=["", *VOICES], description="Typeface of the headlines; empty = the page's own")
+    dials: dict = field(default_factory=dict, description="{light | warmth | weight: 0..1}; a missing one = the page's own")
+    by: str = field(default="", description="Who made the last change: empty = the operator, else name@machine")
+    at: str = field(default="", description="ISO-8601, the last change")
+    before: list = field(default_factory=list, description="Earlier looks, newest last: [{voice, dials, by, at}]")
+
+    @classmethod
+    def validate(cls, payload: dict) -> None:
+        super().validate(payload)
+        for name, v in (payload.get("dials") or {}).items():
+            if name not in DIALS or isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1:
+                raise SchemaValidationError(f"dials: {name!r} must be one of {', '.join(DIALS)}, from 0 to 1")

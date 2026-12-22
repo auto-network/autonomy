@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1, 'summary.overview': 1 };
+  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1, 'summary.overview': 1, 'summary.look': 1 };
 
   function post(path, body, quiet) {
     return fetch(path, {
@@ -30,13 +30,15 @@
     status: function (m) { return post('/api/summary/project/run', { project: String(m.topic || '').replace(/^p-/, '') }); },
     // {org} -> {started, reason}: write the organization's overview now.
     overview: function () { return post('/api/summary/project/run', { project: '@overview' }); },
+    // {voice?, light?, warmth?, weight?}, or {undo: true} for the last change. Call it when a slider is let go.
+    prefer: function (m) { return post('/api/summary/look', m); },
     // Nothing on the page depends on the reply, so it neither reloads nor complains.
     seen: function (m) { return post('/api/summary/seen', m, true).catch(function () {}); },
   };
 
   // Everything about the cards except the work on answered ones.
   function shape(s) {
-    return JSON.stringify(s.orgs.map(function (o) {
+    return JSON.stringify([s.look || null, s.orgs.map(function (o) {
       return [o.id, o.name, o.overview || null, o.topics.map(function (t) {
         return [t.id, t.label, t.title, t.now, t.progress || null,
           t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided, t.status.run || null] : null, (t.asks || []).map(function (a) {
@@ -44,7 +46,7 @@
             !!(a.answer && a.answer.undelivered), !!a.dismissed];
         })];
       })];
-    }));
+    })]);
   }
   function works(s) {
     var out = {};
