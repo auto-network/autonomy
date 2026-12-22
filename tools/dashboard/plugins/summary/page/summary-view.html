@@ -55,9 +55,13 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
 .plan ul{margin-top:20px}.plan li{list-style:none;display:flex;align-items:center;gap:12px;min-height:38px}.plan li span{color:var(--ink)}.plan li.rest span{color:var(--soft)}.plan li em{font-style:normal;margin-left:auto;color:var(--p-done);white-space:nowrap}.plan li.rest{color:var(--soft)}
 
 .say{position:fixed;z-index:5;left:0;right:0;bottom:0;padding:12px 16px calc(14px + env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--bg) 35%)}
-.say form{max-width:428px;margin:0 auto}
-#sv input{display:block;width:100%;height:48px;border-radius:24px;border:0;background:#24262a;color:var(--ink);font:inherit;padding:0 20px;outline-offset:2px}
-#sv input::placeholder{color:var(--soft)}
+.say>.ed{max-width:428px;margin:0 auto}
+#sv .ed{display:flex;align-items:flex-end;gap:4px;border-radius:24px;background:#24262a;box-shadow:inset 0 0 0 1px transparent;transition:box-shadow .15s}#sv .ed:focus-within{box-shadow:inset 0 0 0 1px #565b63}
+#sv .tx{flex:1;min-width:0;min-height:48px;max-height:min(38vh,260px);overflow-y:auto;overscroll-behavior:contain;padding:12px 0 12px 20px;font-size:17px;line-height:24px;color:var(--ink);outline:none;white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;cursor:text;text-align:left}
+#sv .tx:empty:before{content:attr(data-hint);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--soft);pointer-events:none}
+#sv .send{flex:none;width:52px;height:48px;display:grid;place-items:center;border-radius:24px;touch-action:manipulation}#sv .send i{width:36px;height:36px;border-radius:36px;display:grid;place-items:center;background:#3a3d43;color:#8b9098;transition:background .15s,color .15s,transform .1s}#sv .send svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+#sv .has .send i{background:var(--ink);color:#17191c}#sv .has .send:active i{transform:scale(.9)}#sv .sending{opacity:.6}
+.kb .say{padding-bottom:8px}.kb .foot{padding-bottom:8px}
 .toast{position:fixed;z-index:30;left:50%;bottom:calc(78px + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;pointer-events:none;transition:.2s;background:var(--ink);color:#17191c;border-radius:14px;display:flex;align-items:center;gap:6px;padding:0 18px;min-height:48px;width:max-content;max-width:calc(100vw - 32px);font-size:15px;font-weight:500}
 .sheet.open~.toast{bottom:calc(150px + env(safe-area-inset-bottom))}.toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 .sheet{position:fixed;z-index:20;inset:0;background:var(--sheet);clip-path:inset(var(--t) var(--r) var(--b) var(--l) round 24px);transition:clip-path .38s cubic-bezier(.2,.85,.25,1),background .38s;background-color:var(--card);visibility:hidden}
@@ -75,8 +79,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
 .scroll{cursor:pointer}
 .sheet:before{content:"";position:absolute;z-index:2;left:0;right:0;top:0;height:44px;background:linear-gradient(var(--sheet) 20%,transparent);opacity:0;transition:opacity .2s;pointer-events:none}.sheet.open:before{opacity:1}
 .foot{position:absolute;z-index:2;left:0;right:0;bottom:0;background:linear-gradient(transparent,var(--sheet) 22px);padding:30px 16px calc(14px + env(safe-area-inset-bottom));opacity:0;transform:translateY(20px);transition:.25s .1s}.sheet.open .foot{opacity:1;transform:none}
-.foot>div{max-width:428px;margin:0 auto;display:grid;grid-template-columns:1fr 1fr;gap:9px}.foot form{grid-column:1/-1}.foot>div>.opt:nth-last-child(2):nth-child(odd){grid-column:1/-1}
-#sv .foot input{background:var(--raise);height:46px}#sv .foot input::placeholder{color:var(--sub)}
+.foot>div{max-width:428px;margin:0 auto;display:grid;grid-template-columns:1fr 1fr;gap:9px}.foot .ed{grid-column:1/-1}.foot>div>.opt:nth-last-child(2):nth-child(odd){grid-column:1/-1}
+#sv .foot .ed{background:var(--raise)}#sv .foot .tx:empty:before{color:var(--sub)}#sv .foot .send i{background:oklch(.40 .04 var(--h));color:var(--sub)}#sv .foot .has .send i{background:var(--ink);color:#17191c}
 .bars{display:grid;gap:14px;margin-top:18px}.bars>div{display:grid;grid-template-columns:1fr auto;gap:5px 12px;font-size:15px;color:var(--sub);outline-offset:4px}
 .bars b{font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}.bars .tr{grid-column:1/-1;height:16px}.bars .tr i{display:block;height:100%;border-radius:0 4px 4px 0;background:var(--mute)}.bars .hi{color:var(--ink)}.bars .hi i{background:var(--tint)}
 .cols{position:relative;margin-top:22px}.read{min-height:42px;font-size:15px;color:var(--sub)}.read b{display:block;color:var(--ink);font-size:20px;line-height:1.2;font-weight:650}
@@ -96,7 +100,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
 @media(prefers-reduced-motion:reduce){#sv *{transition-duration:.01ms!important}}
 </style>
 <div id="sv"><div class="orgs" role="tablist" aria-label="Organizations"></div><div class="topics" role="tablist" aria-label="Topics"></div><div class="stack"></div><div class="under"></div>
-<div class="say"><form><input name="m" autocomplete="off"></form></div>
+<div class="say"></div>
 <div class="sheet" tabindex="-1" role="dialog" aria-modal="true"><div class="scroll"><div class="body"></div></div><button class="x">Back to the cards</button><div class="foot"><div></div></div></div>
 <div class="toast" role="status"><span></span></div></div>
 <script>
@@ -168,6 +172,23 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
  function under_(c){var t=topic();toBack(t,c.dataset.id);pile.splice(pile.indexOf(c),1);pile.push(c);rank();buzz()}
  /* cards keep their present depth when the pile changes, then ease to the new one */
  function shifted(change){var was=new Map();pile.forEach(function(c,i){was.set(c,i+body_(c).o)});change();pile.forEach(function(c,i){if(was.has(c)){var m=body_(c);m.o=was.get(c)-i}});rank();calm.matches?(pile.forEach(function(c){body_(c).o=0}),paint()):run()}
+ /* ---- a text box that grows with what is said, scrolls past its limit, and sends only on its button ---- */
+ var drafts={};
+ function editor(onsend){var box=el('div','ed'),tx=el('div','tx'),b=el('button','send'),k='';b.type='button';b.setAttribute('aria-label','Send');b.innerHTML='<i><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V3M4 8l5-5 5 5"/></svg></i>';
+   tx.contentEditable='true';tx.setAttribute('role','textbox');tx.setAttribute('aria-multiline','true');
+   function text(){return tx.innerText.replace(/\u00a0/g,' ').replace(/\n$/,'')}
+   function sync(){var has=!!text().trim();if(!has&&tx.innerHTML&&!tx.textContent)tx.textContent='';box.classList.toggle('has',has);b.disabled=!has;if(k)drafts[k]=text()}
+   /* writing at the end keeps the end in view; editing higher up stays where it is */
+   function atEnd(){var g=getSelection();if(!g.rangeCount||!tx.contains(g.anchorNode))return true;var a=g.getRangeAt(0).cloneRange();a.selectNodeContents(tx);a.setStart(g.focusNode,g.focusOffset);return !a.toString().trim()}
+   function send(){var v=text().trim();if(!v||box.classList.contains('sending'))return;box.classList.add('sending');Promise.resolve(onsend(v)).then(function(ok){box.classList.remove('sending');if(ok!==false){box.value='';tx.blur()}})}
+   tx.addEventListener('input',function(){sync();if(atEnd())tx.scrollTop=tx.scrollHeight});
+   tx.addEventListener('paste',function(e){e.preventDefault();document.execCommand('insertText',false,(e.clipboardData||window.clipboardData).getData('text/plain'))});
+   tx.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.isComposing&&(e.metaKey||e.ctrlKey||(!e.shiftKey&&matchMedia('(hover:hover) and (pointer:fine)').matches))){e.preventDefault();send()}});
+   b.addEventListener('pointerdown',function(e){e.preventDefault()});b.addEventListener('click',function(e){e.stopPropagation();send()});
+   Object.defineProperty(box,'value',{get:text,set:function(v){tx.textContent=v||'';sync();tx.scrollTop=tx.scrollHeight}});
+   Object.defineProperty(box,'placeholder',{set:function(v){tx.dataset.hint=v;tx.setAttribute('aria-label',v)}});
+   /* what was typed stays with the section or question it was typed for */
+   box.draft=function(key){if(key===k)return;k='';box.value=drafts[key]||'';k=key};box.box=tx;add(box,tx,b);sync();return box}
  function face(c,a){var w=a.answer&&a.answer.work,st=status(a);c.textContent='';c.className='card '+(a.answer&&w&&w.quiet?'quiet':st);c.setAttribute('aria-label',a.answer?title(a):a.ask);var acts=el('div','acts');
    if(a.answer){var d=el('button','opt'+(st==='done'?' go':''),'Dismiss');d.onclick=function(e){e.stopPropagation();dismiss(a)};
      add(c,el('p','was',a.ask),el('h2',null,title(a)),said(a),steps(a),w&&w.by&&st!=='done'?el('p','by',w.by):null,add(acts,d));return}
@@ -207,7 +228,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
      m.setAttribute('role','img');m.setAttribute('aria-label',n.done+' done, '+n.now+' under way, '+n.rest+' to go');
      ['done','now'].forEach(function(g){if(n[g]){var f=el('i',g);f.style.width=100*n[g]/I.length+'%';m.appendChild(f)}});
      [['done','done'],['now','under way'],['rest','to go']].forEach(function(g){k.appendChild(add(el('span'),el('i','d '+g[0]),document.createTextNode(n[g[0]]+' '+g[1])))});add(p,h,m,k,ul);under.appendChild(p)}
-   $('.say').hidden=!t.source;if(!t.source)return;var ln=el('a',null,'Open the session');ln.href='/session/'+t.source.ref;ln.target='_top';under.appendChild(ln);$('.say input').placeholder=t.title.length>20?'Say something':'Say something about '+t.title}
+   $('.say').hidden=!t.source;if(!t.source)return;var ln=el('a',null,'Open the session');ln.href='/session/'+t.source.ref;ln.target='_top';under.appendChild(ln);sayBox.draft('t:'+org().id+'/'+t.id);sayBox.placeholder=t.title.length>20?'Say something':'Say something about '+t.title}
  function draw(){root.style.setProperty('--h',PAL[org().topics.indexOf(topic())%PAL.length]);drawStack();drawUnder()}
 
  /* ---- detail blocks: one renderer per type ---- */
@@ -226,14 +247,14 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
     if(b.reference){var f=el('div','ref');f.style.bottom=100*b.reference.value/m+'%';f.appendChild(el('span',null,b.reference.label+' '+b.reference.value));p.appendChild(f)}
     add(s,add(c,rd,p,tk));show(b.rows.find(function(r){return r.id===b.highlight})||b.rows[0])}};
  function blocks(a){a.detail.forEach(function(b){if(!B[b.type])return;var s=el('section','block');s.id='b-'+b.id;s.appendChild(el('h3',null,b.title));if(b.note)s.appendChild(el('p','note',b.note));B[b.type](b,s,a);body.appendChild(s)})}
- function fill(a){body.textContent='';foot.textContent='';sheet.classList.toggle('done',status(a)==='done'&&!a.answer.work.quiet);var f=el('form'),i=el('input');i.name='m';i.autocomplete='off';f.appendChild(i);
+ function fill(a){body.textContent='';foot.textContent='';sheet.classList.toggle('done',status(a)==='done'&&!a.answer.work.quiet);var onsend,f=editor(function(v){return onsend(v)});f.draft('q:'+a.id+(a.answer?':after':''));
    if(a.answer){var w=a.answer.work||{},st=status(a);add(body,el('p','was',a.ask),el('h2','q',title(a)),said(a),steps(a),w.by?el('p','by',w.by):null,w.note?el('p','why',w.note):null);
      var k=el('section','back'),b=el('button','opt','Change my answer');b.onclick=function(){revert(a)};
      if(!(w.final&&st!=='queued'))add(k,el('h3',null,'Changed your mind?'),el('p',null,w.quiet?'Nothing was changed. You’ll get the question back.':st==='done'?'The session will undo what it did, and you’ll get the question back.':st==='working'?'The session stops, puts things back, and you’ll get the question back.':'Nothing has changed yet. You’ll get the question back.'),b),add(body,k);
      var d=el('button','opt wide'+(st==='done'?' go':''),'Dismiss');d.onclick=function(){collapse();setTimeout(function(){dismiss(a)},calm.matches?0:300)};foot.appendChild(d);
-     i.placeholder='Say something about this';f.onsubmit=function(e){e.preventDefault();var v=i.value.trim();if(v)wire('message',{to:a.ref,ask:a.id,text:v}).then(function(){i.value='';say('Sent')},function(){say('That didn’t send.')})}}
+     f.placeholder='Say something about this';onsend=function(v){return wire('message',{to:a.ref,ask:a.id,text:v}).then(function(){say('Sent')},function(){say('That didn’t send. Your message is still here.');return false})}}
    else{add(body,el('h2','q',a.ask),el('p','why',a.why));blocks(a);a.options.filter(function(o){return !o.detail_only}).forEach(function(o){foot.appendChild(optButton(a,o))});
-     i.placeholder='Or answer in your own words';f.onsubmit=function(e){e.preventDefault();var v=i.value.trim();if(v)answer(a,{id:'own-words',label:v,then:{title:'Reading your answer',steps:['The session works out what to do','It tells you here']}})}}
+     f.placeholder='Or answer in your own words';onsend=function(v){answer(a,{id:'own-words',label:v,then:{title:'Reading your answer',steps:['The session works out what to do','It tells you here']}})}}
    if(a.ref)foot.appendChild(f)}
  function expand(a,c,block){openAsk=a;var r=c.getBoundingClientRect(),W=innerWidth,H=innerHeight,h=c.firstElementChild.getBoundingClientRect();
    openCard=c;fill(a);
@@ -246,7 +267,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
  (function(){var x,y,far;scroll.addEventListener('pointerdown',function(e){x=e.clientX;y=e.clientY;far=false});scroll.addEventListener('pointermove',function(e){if(Math.abs(e.clientX-x)+Math.abs(e.clientY-y)>10)far=true});
    scroll.addEventListener('click',function(e){if(far||e.target.closest('.opt')||String(getSelection()))return;collapse()})})();
  addEventListener('keydown',function(e){if(e.key==='Escape')collapse();
-   if(e.key==='Tab'&&openAsk){var f=[].filter.call(sheet.querySelectorAll('button,input'),function(x){return x.offsetParent}),i=f.indexOf(document.activeElement);if(e.shiftKey&&i<=0){e.preventDefault();f[f.length-1].focus()}else if(!e.shiftKey&&i===f.length-1){e.preventDefault();f[0].focus()}}});
+   if(e.key==='Tab'&&openAsk){var f=[].filter.call(sheet.querySelectorAll('button,.tx'),function(x){return x.offsetParent}),i=f.indexOf(document.activeElement);if(e.shiftKey&&i<=0){e.preventDefault();f[f.length-1].focus()}else if(!e.shiftKey&&i===f.length-1){e.preventDefault();f[0].focus()}}});
  (function(){var y0=null;scroll.addEventListener('touchstart',function(e){y0=scroll.scrollTop<=0?e.touches[0].clientY:null},{passive:true});scroll.addEventListener('touchend',function(e){if(y0!=null&&e.changedTouches[0].clientY-y0>90)collapse();y0=null},{passive:true})})();
 
  /* ---- answering: the card turns over and becomes the receipt ---- */
@@ -262,12 +283,12 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
  function dismiss(a){a.dismissed=true;var c=cardOf(a),t=topic();buzz();wire('dismiss',{ask:a.id});
    if(c){shifted(function(){pile.splice(pile.indexOf(c),1)});c.inert=true;c.style.zIndex=60;c.style.transition='transform 300ms cubic-bezier(.4,.1,.8,.6),opacity 300ms';c.style.transform='translateY(-70%) scale(.9) rotate(-3deg)';c.style.opacity=0;setTimeout(function(){c.remove();if(topic()===t&&!pile.length)drawStack()},300)}
    counts()}
- function refresh(a){var c=cardOf(a);if(c)face(c,a);if(openAsk===a){var y=scroll.scrollTop,v=$('.foot input')?$('.foot input').value:'',f=document.activeElement===$('.foot input');fill(a);scroll.scrollTop=y;var i=$('.foot input');if(!i)return;i.value=v;if(f)i.focus({preventScroll:true})}}
+ function refresh(a){var c=cardOf(a);if(c)face(c,a);if(openAsk===a){var y=scroll.scrollTop,o=$('.foot .ed'),f=o&&document.activeElement===o.box;if(f)return;fill(a);scroll.scrollTop=y}}
  /* finished cards leave by themselves when a section runs out of room: oldest first, never the one in view */
  function tidy(t){var l=cards(t),k;while(l.length>ROOM&&(k=l.filter(function(a){return status(a)==='done'&&a!==openAsk&&!(pile[0]&&pile[0].dataset.id===a.id)}).sort(function(x,y){return x.answer.at<y.answer.at?-1:1})[0])){dismiss(k);l=cards(t)}}
  function find(id){var x=null;state.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(a.id===id)x={t:t,a:a}})})});return x}
  function work(id,w){var x=find(id);if(!x||!x.a.answer||x.a.dismissed)return;Object.assign(x.a.answer.work,w);refresh(x.a);counts();tidy(x.t)}
- $('.say form').onsubmit=function(e){e.preventDefault();var i=this.m,v=i.value.trim();if(!v)return;wire('message',{to:topic().source,text:v}).then(function(){i.value='';say('Sent to '+topic().title)},function(){say('That didn’t send.')})};
+ var sayBox=editor(function(v){var t=topic();return wire('message',{to:t.source,text:v}).then(function(){say('Sent to '+t.title)},function(){say('That didn’t send. Your message is still here.');return false})});$('.say').appendChild(sayBox);
 
  /* ---- run a finger along the topics ---- */
  function scrub(row,items,current,choose){var on=false,x=0,raf;
@@ -289,7 +310,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
  root.addEventListener('pointerdown',function(){down++},true);
  addEventListener('pointerup',function(){down=0},true);addEventListener('pointercancel',function(){down=0},true);
  root.addEventListener('click',function(){acted=Date.now()},true);
- function busy(){var i=$('.say input'),j=$('.foot input');return !!openAsk||dragging||down>0||Date.now()-acted<900||!!(i&&i.value.trim())||!!(j&&j.value.trim())}
+ function busy(){var i=$('.say .ed'),j=$('.foot .ed');return !!openAsk||dragging||down>0||Date.now()-acted<900||!!(i&&i.value.trim())||!!(j&&j.value.trim())}
  function applyQueued(){if(!queued||busy())return;var s=queued;queued=null;var sel=state.selected,o=s.orgs.find(function(x){return x.id===sel.org}),gone={};
    state.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(a.dismissed)gone[a.id]=1})})});
    s.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(gone[a.id])a.dismissed=true})})});

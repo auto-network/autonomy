@@ -30,7 +30,7 @@ HOLD = """/* live updates never disturb the person (fix to the accepted mockup):
  root.addEventListener('pointerdown',function(){down++},true);
  addEventListener('pointerup',function(){down=0},true);addEventListener('pointercancel',function(){down=0},true);
  root.addEventListener('click',function(){acted=Date.now()},true);
- function busy(){var i=$('.say input'),j=$('.foot input');return !!openAsk||dragging||down>0||Date.now()-acted<900||!!(i&&i.value.trim())||!!(j&&j.value.trim())}
+ function busy(){var i=$('.say .ed'),j=$('.foot .ed');return !!openAsk||dragging||down>0||Date.now()-acted<900||!!(i&&i.value.trim())||!!(j&&j.value.trim())}
  function applyQueued(){if(!queued||busy())return;var s=queued;queued=null;var sel=state.selected,o=s.orgs.find(function(x){return x.id===sel.org}),gone={};
    state.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(a.dismissed)gone[a.id]=1})})});
    s.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(gone[a.id])a.dismissed=true})})});
@@ -40,8 +40,8 @@ HOLD = """/* live updates never disturb the person (fix to the accepted mockup):
  window.SUMMARY_VIEW={state:function(){return state},work:work,busy:busy,replace:function(s){var j=JSON.stringify(s.orgs);if(j===shown)return;shown=j;queued=JSON.parse(JSON.stringify(s));applyQueued()}};"""
 
 EDITS = [
-    (".foot form{grid-column:1/-1}",
-     ".foot form{grid-column:1/-1}.foot>div>.opt:nth-last-child(2):nth-child(odd){grid-column:1/-1}"),
+    (".foot .ed{grid-column:1/-1}",
+     ".foot .ed{grid-column:1/-1}.foot>div>.opt:nth-last-child(2):nth-child(odd){grid-column:1/-1}"),
     ("window.SUMMARY_VIEW={state:function(){return state},work:work,busy:function(){return dragging||!!openAsk},replace:function(s){state=JSON.parse(JSON.stringify(s));drawTopics();draw()}};",
      HOLD),
 ]

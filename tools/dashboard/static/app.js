@@ -2164,11 +2164,21 @@ function renderSummaryFragment() {
   const frame = document.getElementById('summary-frame');
   const header = document.querySelector('header[data-app-chrome]');
   const status = document.getElementById('front-page-status');
+  // With the keyboard up, the page fills exactly what is left above it: iOS
+  // shrinks only the visual viewport, and pans it, so follow that.
+  const vv = window.visualViewport;
   const place = () => {
     const r = header.getBoundingClientRect();
-    host.style.top = r.bottom + 'px';
+    const keyboard = !!vv && vv.height < window.screen.height * 0.75 && window.innerWidth < 768;
+    const above = keyboard ? vv.offsetTop : 0;
+    host.style.top = Math.max(r.bottom, above) + 'px';
     host.style.left = r.left + 'px';
+    host.style.bottom = keyboard
+      ? Math.max(0, document.documentElement.clientHeight - above - vv.height) + 'px' : '0';
+    const doc = frame.contentDocument;
+    if (doc && doc.documentElement) doc.documentElement.classList.toggle('kb', keyboard);
   };
+  const follow = () => { place(); requestAnimationFrame(place); };
   const paint = () => {
     const s = _frontPageStatus(frame);
     status.dataset.tone = s.tone;
@@ -2188,11 +2198,19 @@ function renderSummaryFragment() {
   const sized = new ResizeObserver(place);
   sized.observe(header);
   window.addEventListener('resize', place);
+  if (vv) {
+    vv.addEventListener('resize', follow);
+    vv.addEventListener('scroll', place);
+  }
   const timer = setInterval(paint, 700);
   window.addEventListener('app:navigating', () => {
     clearInterval(timer);
     sized.disconnect();
     window.removeEventListener('resize', place);
+    if (vv) {
+      vv.removeEventListener('resize', follow);
+      vv.removeEventListener('scroll', place);
+    }
     document.body.classList.remove('front-page');
   }, { once: true });
 }
