@@ -42,12 +42,6 @@ HOLD = """/* live updates never disturb the person (fix to the accepted mockup):
 EDITS = [
     (".foot form{grid-column:1/-1}",
      ".foot form{grid-column:1/-1}.foot>div>.opt:nth-last-child(2):nth-child(odd){grid-column:1/-1}"),
-    ("if(!moved&&Math.abs(dx)>7&&Math.abs(dx)>Math.abs(e.clientY-y0)){moved=true;c.setPointerCapture(e.pointerId)}",
-     "if(!moved&&Math.abs(dx)>7&&Math.abs(dx)>Math.abs(e.clientY-y0)){moved=true;dragging=true;c.setPointerCapture(e.pointerId)}"),
-    ("function end(e){if(!on)return;on=false;if(!moved)return;",
-     "function end(e){if(!on)return;on=false;dragging=false;if(!moved)return;"),
-    ("var state=JSON.parse(JSON.stringify(window.FIXTURE)),front={},openAsk=null,openCard=null;",
-     "var state=JSON.parse(JSON.stringify(window.FIXTURE)),front={},openAsk=null,openCard=null,dragging=false;"),
     ("window.SUMMARY_VIEW={state:function(){return state},work:work,replace:function(s){state=JSON.parse(JSON.stringify(s));drawTopics();draw()}};",
      HOLD),
 ]

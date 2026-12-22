@@ -132,16 +132,42 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
  function tab(b,id,on,label){b.dataset.id=id;b.setAttribute('role','tab');b.setAttribute('aria-selected',on);b.tabIndex=on?0:-1;b.setAttribute('aria-label',label)}
  function mark(row,id){[].forEach.call(row.children,function(b){var s=b.dataset.id===id;b.setAttribute('aria-selected',s);b.tabIndex=s?0:-1;
    if(s){var l=b.offsetLeft-20,r=b.offsetLeft+b.offsetWidth+44;if(l<row.scrollLeft)row.scrollLeft=l;else if(r>row.scrollLeft+row.clientWidth)row.scrollLeft=r-row.clientWidth}})}
- function selectTopic(id){if(id===state.selected.topic)return;state.selected.topic=id;buzz();mark(topicsEl,id);draw()}
- function selectOrg(id){if(id===state.selected.org)return;last[state.selected.org]=state.selected.topic;var o=state.orgs.find(function(x){return x.id===id});
-   state.selected={org:id,topic:last[id]||(o.topics.find(function(t){return open_(t).length})||o.topics[0]).id};buzz();mark(orgsEl,id);drawTopics2();draw()}
+ function slide(d){if(!calm.matches)stack.animate([{transform:'translateX('+26*d+'px)',opacity:.2},{transform:'none',opacity:1}],{duration:260,easing:EASE})}
+ function selectTopic(id){if(id===state.selected.topic)return;var T=org().topics,d=T.findIndex(function(t){return t.id===id})>T.indexOf(topic())?1:-1;state.selected.topic=id;buzz();mark(topicsEl,id);draw();slide(d)}
+ function selectOrg(id){if(id===state.selected.org)return;last[state.selected.org]=state.selected.topic;var od=state.orgs.findIndex(function(x){return x.id===id})>state.orgs.indexOf(org())?1:-1,o=state.orgs.find(function(x){return x.id===id});
+   state.selected={org:id,topic:last[id]||(o.topics.find(function(t){return open_(t).length})||o.topics[0]).id};buzz();mark(orgsEl,id);drawTopics2();draw();slide(od)}
  function drawTopics2(){drawTopics(true);topicsEl.scrollLeft=0;mark(topicsEl,state.selected.topic)}
  function optButton(a,o){var b=el('button','opt'+(o.id===a.default?' go':''),o.label);b.onclick=function(e){e.stopPropagation();if(a.look_first&&!openAsk&&!(o.then&&o.then.quiet))expand(a,cardOf(a));else answer(a,o)};return b}
- /* ---- the pile: every card is a complete card, posed by its depth ---- */
- var pile=[],EASE='cubic-bezier(.22,.9,.28,1)',calm=matchMedia('(prefers-reduced-motion:reduce)');
- function pose(c,d,ms){d=Math.max(0,d);c.style.transition=ms&&!calm.matches?'transform '+ms+'ms '+EASE+',filter '+ms+'ms '+EASE+',opacity '+ms+'ms':'none';
-   c.style.transform='translateY('+14*Math.min(d,2)+'px) scale('+(1-.055*Math.min(d,2.6))+')';c.style.filter='brightness('+(1-.27*Math.min(d,2))+')';c.style.opacity=d>2?Math.max(0,3-d):1}
- function settle(ms){mark_(0);pile.forEach(function(c,i){c.style.zIndex=50-i;c.inert=i>0;c.tabIndex=i?-1:0;pose(c,i,ms)})}
+ /* ---- the pile: every card is a complete card with its own motion ----
+    One loop moves everything. A card has a position x and a speed v; letting go
+    changes only where it is heading, never where it is or how fast it moves, so
+    a swipe completes or springs back from exactly where the finger left it, and
+    a moving card can be caught again. */
+ var pile=[],EASE='cubic-bezier(.22,.9,.28,1)',calm=matchMedia('(prefers-reduced-motion:reduce)'),raf=0,lastT=0,moving=new Set();
+ function clearAt(){return Math.min(innerWidth*.94,440)}
+ function body_(c){return c._m||(c._m={x:0,v:0,go:'rest',lean:1,o:0,ov:0})}
+ function progress(){var c=pile[0];return c&&pile.length>1?Math.min(1,Math.abs(body_(c).x)/clearAt()):0}
+ function place(c,i,p){var m=body_(c),far=Math.min(1,Math.abs(m.x)/clearAt()),d=i===0?m.o:(i-p+m.o)*(m.go==='back'?1-far:1);d=Math.max(0,d);
+   c.style.transform='translate('+m.x.toFixed(2)+'px,'+(14*Math.min(d,2)+Math.abs(m.x)*.03).toFixed(2)+'px) scale('+(1-.055*Math.min(d,2.6)).toFixed(4)+') rotate('+(m.x*.034*m.lean).toFixed(3)+'deg)';
+   c.style.filter=d>.004?'brightness('+(1-.27*Math.min(d,2)).toFixed(3)+')':'';c.style.opacity=d>2?Math.max(0,3-d):1}
+ function paint(){var p=progress();pile.forEach(function(c,i){place(c,i,p)});mark_(p)}
+ function rank(){pile.forEach(function(c,i){c.style.zIndex=50-i;c.inert=i>0;c.tabIndex=i?-1:0})}
+ /* semi-implicit spring, in px and ms */
+ function pull(m,to,k,z,dt){var w=Math.sqrt(k)/1000;m.v+=(-w*w*(m.x-to)-2*z*w*m.v)*dt;m.x+=m.v*dt}
+ function frame(t){var dt=Math.min(34,t-lastT||16);lastT=t;var busy_=false,n=Math.max(1,Math.ceil(dt/4)),h=dt/n;
+   pile.slice().forEach(function(c){var m=body_(c);for(var s=0;s<n;s++){
+       if(m.go==='home')pull(m,0,330,.78,h);
+       else if(m.go==='out'){m.v+=m.dir*.011*h;m.x+=m.v*h;if(m.x*m.dir>=clearAt()){m.go='back';under_(c)}}
+       else if(m.go==='back')pull(m,0,105,1,h);
+       if(m.o){var w=Math.sqrt(300)/1000;m.ov+=(-w*w*m.o-2*w*m.ov)*h;m.o+=m.ov*h;if(Math.abs(m.o)<.002&&Math.abs(m.ov)<.0002)m.o=m.ov=0}}
+     if((m.go==='home'||m.go==='back')&&Math.abs(m.x)<.25&&Math.abs(m.v)<.012){m.x=m.v=0;m.go='rest'}
+     if(m.go!=='rest'||m.o)busy_=true});
+   paint();dragging=busy_;raf=busy_?requestAnimationFrame(frame):0}
+ function run(){dragging=true;if(!raf){lastT=performance.now();raf=requestAnimationFrame(frame)}}
+ /* the thrown card is clear of the pile: it goes to the bottom while still moving */
+ function under_(c){var t=topic();toBack(t,c.dataset.id);pile.splice(pile.indexOf(c),1);pile.push(c);rank();buzz()}
+ /* cards keep their present depth when the pile changes, then ease to the new one */
+ function shifted(change){var was=new Map();pile.forEach(function(c,i){was.set(c,i+body_(c).o)});change();pile.forEach(function(c,i){if(was.has(c)){var m=body_(c);m.o=was.get(c)-i}});rank();calm.matches?(pile.forEach(function(c){body_(c).o=0}),paint()):run()}
  function face(c,a){var w=a.answer&&a.answer.work,st=status(a);c.textContent='';c.className='card '+(a.answer&&w&&w.quiet?'quiet':st);c.setAttribute('aria-label',a.answer?title(a):a.ask);var acts=el('div','acts');
    if(a.answer){var d=el('button','opt'+(st==='done'?' go':''),'Dismiss');d.onclick=function(e){e.stopPropagation();dismiss(a)};
      add(c,el('p','was',a.ask),el('h2',null,title(a)),said(a),steps(a),w&&w.by&&st!=='done'?el('p','by',w.by):null,add(acts,d));return}
@@ -154,22 +180,24 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
  function drawStack(){var t=topic(),l=cards(t);stack.textContent='';pile=[];
    if(!l.length){stack.appendChild(add(el('div','clear'),el('h2',null,'Nothing needs you'),el('p','why',t.title)));return}
    l.forEach(function(a){var c=el('article','card');c.dataset.id=a.id;face(c,a);
-     c.onkeydown=function(e){if(e.target!==c)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();expand(a,c)}else if(e.key==='ArrowRight'&&pile.length>1){toss(c,1,0,t);pile[0].focus()}};
-     handle(c,a,t);stack.appendChild(c);pile.push(c)});
-   settle(0)}
- function toss(c,dir,v,t){var W=innerWidth,ms=Math.max(150,Math.min(300,240-Math.abs(v)*60));toBack(t,c.dataset.id);pile.push(pile.shift());mark_(0);buzz();
-   c.inert=true;c.style.transition='transform '+ms+'ms cubic-bezier(.3,.6,.6,1)';c.style.transform='translateX('+dir*Math.min(W*.94,440)+'px) rotate('+dir*11+'deg)';
-   pile.forEach(function(k,i){if(k===c)return;k.style.zIndex=50-i;k.inert=i>0;k.tabIndex=i?-1:0;pose(k,i,340)});
-   setTimeout(function(){var i=pile.indexOf(c);if(i<0)return;c.style.zIndex=50-i;c.inert=i>0;c.tabIndex=i?-1:0;pose(c,i,380)},calm.matches?0:ms)}
- function handle(c,a,t){var x0,y0,dx=0,on=false,moved=false,lx,lt,v=0,lean=1;
-   c.addEventListener('pointerdown',function(e){if(e.button||pile[0]!==c)return;x0=lx=e.clientX;y0=e.clientY;lt=e.timeStamp;v=dx=0;on=true;moved=false;var r=c.getBoundingClientRect();lean=e.clientY>r.top+r.height/2?-1:1});
-   c.addEventListener('pointermove',function(e){if(!on)return;dx=e.clientX-x0;
-     if(!moved&&Math.abs(dx)>7&&Math.abs(dx)>Math.abs(e.clientY-y0)){moved=true;dragging=true;c.setPointerCapture(e.pointerId)}
-     if(!moved)return;var dt=e.timeStamp-lt;if(dt>0){v=.6*v+.4*(e.clientX-lx)/dt;lx=e.clientX;lt=e.timeStamp}
-     var many=pile.length>1,m=many?dx:dx*.22,p=many?Math.min(1,Math.abs(dx)/240):0;c.style.transition='none';c.style.transform='translate('+m+'px,'+Math.abs(m)*.03+'px) rotate('+m*.034*lean+'deg)';
-     for(var i=1;i<pile.length;i++)pose(pile[i],i-p);mark_(p)});
-   function end(e){if(!on)return;on=false;dragging=false;if(!moved)return;if(e.timeStamp-lt>90)v=0;
-     if(e.type==='pointerup'&&pile.length>1&&(Math.abs(dx)>90||(Math.abs(v)>.45&&v*dx>0)))toss(c,dx>0?1:-1,v,t);else settle(320)}
+     c.onkeydown=function(e){if(e.target!==c)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();expand(a,c)}else if(e.key==='ArrowRight'&&pile.length>1){toss(c,1,0)}};
+     handle(c,a);stack.appendChild(c);pile.push(c)});
+   rank();paint()}
+ function toss(c,dir,v){if(pile.length<2)return;if(calm.matches){under_(c);paint();return}var m=body_(c);m.dir=dir;m.v=dir*Math.abs(v||0);m.go='out';run()}
+ function handle(c,a){var x0,y0,grab=0,on=false,moved=false,trail=[],m=body_(c);
+   c.addEventListener('pointerdown',function(e){if(e.button||pile[0]!==c)return;x0=e.clientX;y0=e.clientY;on=true;moved=false;trail=[[e.timeStamp,e.clientX]];
+     if(m.go==='home'||m.go==='out'){m.go='held';m.v=0;moved=true;grab=m.x;c.setPointerCapture(e.pointerId)}
+     else{grab=0;var r=c.getBoundingClientRect();m.lean=e.clientY>r.top+r.height/2?-1:1}});
+   c.addEventListener('pointermove',function(e){if(!on)return;var dx=e.clientX-x0;
+     if(!moved&&Math.abs(dx)>6&&Math.abs(dx)>Math.abs(e.clientY-y0)){moved=true;x0=e.clientX;dx=0;c.setPointerCapture(e.pointerId)}
+     if(!moved)return;trail.push([e.timeStamp,e.clientX]);while(trail.length>2&&e.timeStamp-trail[0][0]>90)trail.shift();
+     m.go='held';m.x=grab+(pile.length>1?dx:dx*.22);run()});
+   function end(e){if(!on)return;on=false;if(!moved)return;
+     var f=trail[0],l=trail[trail.length-1],v=l[0]>f[0]&&e.timeStamp-l[0]<70?(l[1]-f[1])/(l[0]-f[0]):0;if(pile.length<2)v*=.22;m.v=v;
+     /* where the swipe would coast to decides: past a third of the card it goes, otherwise it returns */
+     var coast=m.x+v*170,go=pile.length>1&&Math.abs(coast)>c.offsetWidth*.34&&coast*m.x>0;
+     if(go){m.dir=m.x>0?1:-1;m.go='out'}else m.go='home';
+     if(calm.matches){m.x=m.v=0;if(go)under_(c);m.go='rest';paint()}else run()}
    c.addEventListener('pointerup',end);c.addEventListener('pointercancel',end);
    c.addEventListener('click',function(e){if(moved){moved=false;e.stopPropagation();e.preventDefault()}},true);
    c.addEventListener('click',function(){if(pile[0]===c)expand(a,c)})}
@@ -232,7 +260,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);height:100%;o
    buzz();turn(a);counts();wire('answer',{ask:a.id,option:o.id,text:o.label,to:a.ref}).catch(function(){delete a.answer;refresh(a);counts();say('That didn’t send. The question is back.')})}
  function revert(a){var was=a.answer;delete a.answer;buzz();turn(a);counts();wire('revert',{ask:a.id,option:was.option,to:a.ref}).catch(function(){a.answer=was;refresh(a);counts();say('That didn’t send.')})}
  function dismiss(a){a.dismissed=true;var c=cardOf(a),t=topic();buzz();wire('dismiss',{ask:a.id});
-   if(c){pile.splice(pile.indexOf(c),1);c.inert=true;c.style.zIndex=60;c.style.transition='transform 300ms cubic-bezier(.4,.1,.8,.6),opacity 300ms';c.style.transform='translateY(-70%) scale(.9) rotate(-3deg)';c.style.opacity=0;settle(360);setTimeout(function(){c.remove();if(topic()===t&&!pile.length)drawStack()},300)}
+   if(c){shifted(function(){pile.splice(pile.indexOf(c),1)});c.inert=true;c.style.zIndex=60;c.style.transition='transform 300ms cubic-bezier(.4,.1,.8,.6),opacity 300ms';c.style.transform='translateY(-70%) scale(.9) rotate(-3deg)';c.style.opacity=0;setTimeout(function(){c.remove();if(topic()===t&&!pile.length)drawStack()},300)}
    counts()}
  function refresh(a){var c=cardOf(a);if(c)face(c,a);if(openAsk===a){var y=scroll.scrollTop,v=$('.foot input')?$('.foot input').value:'',f=document.activeElement===$('.foot input');fill(a);scroll.scrollTop=y;var i=$('.foot input');if(!i)return;i.value=v;if(f)i.focus({preventScroll:true})}}
  /* finished cards leave by themselves when a section runs out of room: oldest first, never the one in view */
