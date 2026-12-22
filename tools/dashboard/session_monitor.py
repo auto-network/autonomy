@@ -1324,6 +1324,9 @@ class SessionMonitor:
         # when the session leaves the live set. This is the permanent
         # poller contract for the FSM worker's wait-for-composer step.
         self._screen_poll_armed: set[str] = set()
+        # Armed sessions the poller's last read of the live rows did not list.
+        # An arm takes its session out again (see _prune_screen_poll_armed).
+        self._screen_poll_missing: set[str] = set()
         # Consecutive authoritative liveness misses per session — the reap
         # gate (_LIVENESS_MISS_THRESHOLD). Probe failures don't count.
         self._liveness_misses: dict[str, int] = {}
@@ -1576,12 +1579,24 @@ class SessionMonitor:
         minus the death itself, which its host reported."""
         await self._finalize_session_end(tmux_name, (row or {}).get("jsonl_path"))
 
+    def _prune_screen_poll_armed(self, live_names: set[str]) -> None:
+        """Stop watching armed sessions that two reads in a row did not list.
+
+        One read is not enough: it runs in a thread, and a launch armed while
+        it is under way is missing from it. Dropping that launch meant nobody
+        ever read its screen, not even the grace fallback, and it was torn
+        down after 60 s however well it worked (auto-xztgt)."""
+        missing = self._screen_poll_armed - live_names
+        self._screen_poll_armed -= missing & self._screen_poll_missing
+        self._screen_poll_missing = missing & self._screen_poll_armed
+
     def arm_screen_poll(self, tmux_name: str) -> None:
         """Have the pane poller read *tmux_name* (composer detection for its
         launch) without entering LAUNCHING again: for a microvm session's
         start job, whose arming at create a Home restart lost. Arming an
         armed session changes nothing."""
         self._screen_poll_armed.add(tmux_name)
+        self._screen_poll_missing.discard(tmux_name)
 
     async def arm_startup_state(self, tmux_name: str, state: str) -> bool:
         """Explicit FSM entry: put a session INTO the LAUNCHING state.
@@ -1600,7 +1615,7 @@ class SessionMonitor:
         # Arm the pane-poller alongside the FSM entry regardless of the row
         # write outcome — composer detection must run for this launch even if
         # the row was already in the proposed state.
-        self._screen_poll_armed.add(tmux_name)
+        self.arm_screen_poll(tmux_name)
         # Reset the poller's per-launch timers with the arm. These describe
         # the PREVIOUS attempt's pane; nothing clears them when an attempt
         # fails, and a grace timer left expired by attempt N makes attempt
@@ -4429,8 +4444,7 @@ class SessionMonitor:
                 rows = await asyncio.to_thread(get_live_sessions)
                 # Drop armed entries whose session left the live set (died
                 # mid-launch, killed, failed) so the set can't leak.
-                live_names = {r["tmux_name"] for r in rows}
-                self._screen_poll_armed &= live_names
+                self._prune_screen_poll_armed({r["tmux_name"] for r in rows})
                 for row in rows:
                     tmux_name = row["tmux_name"]
                     # Watch exactly the sessions armed for composer

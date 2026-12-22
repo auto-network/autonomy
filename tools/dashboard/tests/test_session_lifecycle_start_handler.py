@@ -1208,3 +1208,77 @@ def test_pane_command_records_the_sessions_exit_code_in_its_run_dir(tmp_path):
     assert subprocess.run(["sh", "-c", cmd]).returncode == 3
     code, at = (tmp_path / ".exit").read_text().split()
     assert code == "3" and at.endswith("Z")
+
+
+# ── a session that works before the poller sees its prompt (auto-xztgt) ──
+
+def _working_session(server, monkeypatch, tmp_path, *, turn_at, exists=True):
+    """A project launch whose screen never shows the idle prompt. Its
+    transcript shows a turn at *turn_at* seconds from now (None: none)."""
+    from datetime import datetime, timedelta, timezone
+
+    calls = SimpleNamespace(injected=[], cleaned=[])
+    _init_db(tmp_path)
+    dashboard_db.insert_session(tmux_name="auto-life", session_type="container",
+                                project="blindhash-operations", harness="claude")
+    if turn_at is not None:
+        at = (datetime.now(timezone.utc) + timedelta(seconds=turn_at)).isoformat().replace("+00:00", "Z")
+        dashboard_db.update_tail_state("auto-life", harness_state=json.dumps({"last_user_message_at": at}))
+    monkeypatch.setenv("DASHBOARD_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(server, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda _id: _project())
+    monkeypatch.setattr(server.workspace_settings, "materialize_startup_script", lambda _p, _r: None)
+    monkeypatch.setattr(server, "render_workspace_primer", lambda _proj, **_kw: "primer")
+    monkeypatch.setattr(server, "prepare_session_mounts", lambda *_a, **_kw: {})
+    monkeypatch.setattr(server, "launch_session", lambda **_kw: "echo launched")
+    monkeypatch.setattr(server.subprocess, "run", lambda cmd, **kw: SimpleNamespace(returncode=0, stderr=b""))
+    monkeypatch.setattr(server, "_wait_for_setup_complete", lambda **_kwargs: None)
+    monkeypatch.setattr(server, "_verify_container_started", lambda **_kwargs: None)
+    monkeypatch.setattr(server, "_container_exists", lambda _name: exists)
+    monkeypatch.setattr(server, "_run_tmux_capture", lambda *_a, **_kw: "Working (esc to interrupt)")
+    monkeypatch.setattr(server, "_LIFECYCLE_WAITING_READY_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(server.time, "sleep", lambda _s, _real=server.time.sleep: _real(0.01))
+    monkeypatch.setattr(server, "_inject_echo_verified", lambda **kw: calls.injected.append(kw["message"]))
+    monkeypatch.setattr(server, "_cleanup_after_lifecycle_failure", lambda **_kw: calls.cleaned.append(1) or [])
+    return calls
+
+
+def _start(server):
+    server._run_project_session_start(
+        LifecycleJob("start", "auto-life", {"project_id": "blindhash-operations"}), SessionLifecycleStateWriter())
+    return dashboard_db.get_session("auto-life")
+
+
+def test_a_session_busy_from_the_start_is_kept_and_gets_its_first_message_once(monkeypatch, tmp_path):
+    from tools.dashboard import server
+
+    calls = _working_session(server, monkeypatch, tmp_path, turn_at=5)
+    row = _start(server)
+    assert (row["state"], row["startup_state"]) == ("ACTIVE", None)
+    assert len(calls.injected) == 1 and calls.cleaned == []
+
+
+@pytest.mark.parametrize("turn_at", [None, -3600])
+def test_no_turn_in_this_launch_still_fails_with_its_reason(monkeypatch, tmp_path, turn_at):
+    """No turn, or only turns from before a resume: the harness never came up."""
+    from tools.dashboard import server
+
+    calls = _working_session(server, monkeypatch, tmp_path, turn_at=turn_at)
+    row = _start(server)
+    assert row["state"] == "FAILED" and calls.cleaned == [1] and calls.injected == []
+    assert "waiting_ready timed out" in json.loads(row["lifecycle_detail"])["reason"]
+
+
+@pytest.mark.parametrize("exists, kept", [(True, True), (None, True), (False, False)])
+def test_a_failed_first_message_removes_no_working_session(monkeypatch, tmp_path, exists, kept):
+    from tools.dashboard import server
+
+    calls = _working_session(server, monkeypatch, tmp_path, turn_at=5, exists=exists)
+
+    def unseen(**_kw):
+        raise TimeoutError("injecting timed out: paste echo was not visible")
+
+    monkeypatch.setattr(server, "_inject_echo_verified", unseen)
+    row = _start(server)
+    assert row["state"] == ("ACTIVE" if kept else "FAILED")
+    assert calls.cleaned == ([] if kept else [1])

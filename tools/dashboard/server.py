@@ -10256,11 +10256,24 @@ def _read_harness_state(tmux_name: str) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _ran_a_turn(tmux_name: str, since: float) -> bool:
+    """Whether the session's own transcript shows a turn after *since* (epoch
+    seconds). The transcript tailer records it, so it holds whatever the pane
+    poller saw. Turns from before a resume are older and do not count."""
+    raw = _read_harness_state(tmux_name).get("last_user_message_at")
+    try:
+        at = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return at.tzinfo is not None and at.timestamp() > since
+
+
 def _wait_for_prompt(
     *,
     tmux_name: str,
     deadline: float,
     writer: SessionLifecycleStateWriter | None = None,
+    since: float | None = None,
 ) -> None:
     """Wait for the pane-poller's durable composer_ready signal.
 
@@ -10278,11 +10291,20 @@ def _wait_for_prompt(
     the poller only reports ``confirming_trust_prompt`` in harness_state,
     and the worker — the single state writer — mirrors it into the
     ``confirming_trust``/``waiting_ready`` states as it flips.
+
+    The signal proves "idle at the prompt". A session that was given work
+    before the poller saw its prompt may not be idle for minutes, so a turn
+    in its transcript after *since*, when this launch began, is accepted as
+    proof too: a harness that runs turns takes input (auto-xztgt).
     """
     in_trust = False
     while time.monotonic() < deadline:
         state = _read_harness_state(tmux_name)
         if state.get("composer_ready"):
+            return
+        if since is not None and _ran_a_turn(tmux_name, since):
+            logger.warning(
+                "session_lifecycle: ready by its transcript, not its screen tmux=%s", tmux_name)
             return
         if writer is not None:
             trust_now = bool(state.get("confirming_trust_prompt"))
@@ -10660,6 +10682,22 @@ def _capture_startup_failure_screen(tmux_name: str, *, phase: str, reason: str) 
     return path
 
 
+def _keep_working_session(
+    writer: SessionLifecycleStateWriter, tmux_name: str, *, phase: str, reason: str, since: float | None,
+) -> bool:
+    """A launch step gave up on a session that has run a turn since the launch
+    began: it works, so it stays (auto-xztgt). True when it was kept."""
+    if since is None or phase not in ("waiting_ready", "injecting") or not _ran_a_turn(tmux_name, since):
+        return False
+    if tmux_route.runtime_host(tmux_name) is None and _container_exists(tmux_name) is False:
+        return False
+    _capture_startup_failure_screen(tmux_name, phase=phase, reason=f"kept, it is working: {reason}")
+    logger.warning(
+        "session_lifecycle: %s; the session has run a turn, so it is kept tmux=%s", reason, tmux_name)
+    writer.set_state(tmux_name, "running")
+    return True
+
+
 def _fail_lifecycle_start_with_cleanup(
     *,
     writer: SessionLifecycleStateWriter,
@@ -10669,7 +10707,10 @@ def _fail_lifecycle_start_with_cleanup(
     attempt: int,
     loop: asyncio.AbstractEventLoop | None,
     cleanup_worktrees: bool = True,
+    since: float | None = None,
 ) -> None:
+    if _keep_working_session(writer, tmux_name, phase=phase, reason=reason, since=since):
+        return
     # Before anything tears the session down: the pane is the only record of
     # what the harness was showing when we decided it had failed.
     _capture_startup_failure_screen(tmux_name, phase=phase, reason=reason)
@@ -10821,6 +10862,7 @@ def _await_composer_and_inject(
     primer_text: str | None,
     harness: str | None,
     progress: dict,
+    since: float,
 ) -> None:
     """The start job's last steps, for a container and a microvm session
     alike (§5.2: unchanged): wait for the screen poll's composer_ready (the
@@ -10834,6 +10876,7 @@ def _await_composer_and_inject(
         tmux_name=tmux_name,
         deadline=wait_deadline,
         writer=writer,
+        since=since,
     )
 
     writer.set_state(tmux_name, "composer_ready")
@@ -10874,6 +10917,7 @@ def _run_microvm_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
     tmux_name = job.tmux_name
     cfg = job.config
     progress: dict = {"phase": "waiting_ready"}
+    since = time.time()
     try:
         try:
             proj = workspace_settings.get_workspace(cfg.get("project") or "")
@@ -10883,10 +10927,13 @@ def _run_microvm_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             writer, tmux_name=tmux_name, proj=proj,
             primer_url=cfg.get("primer_url") if isinstance(cfg.get("primer_url"), str) else None,
             primer_text=cfg.get("primer_text"), harness=cfg.get("harness"),
-            progress=progress,
+            progress=progress, since=since,
         )
     except TimeoutError as exc:
-        writer.fail(tmux_name, phase=(str(exc).split() or [progress["phase"]])[0],
+        phase = (str(exc).split() or [progress["phase"]])[0]
+        if _keep_working_session(writer, tmux_name, phase=phase, reason=str(exc), since=since):
+            return
+        writer.fail(tmux_name, phase=phase,
                     reason=str(exc), attempt=int(cfg.get("attempt") or 1))
         _stop_given_up_vm(tmux_name)
     except Exception as exc:
@@ -11035,6 +11082,7 @@ async def api_jobs_note(request):
 def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateWriter) -> None:
     """Worker-thread implementation of workspace prepare/launch/tmux/register."""
     tmux_name = job.tmux_name
+    since = time.time()
     project_id = str(job.config["project_id"])
     primer_url = job.config.get("primer_url")
     attempt = int(job.config.get("attempt", 1))
@@ -11290,7 +11338,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             writer, tmux_name=tmux_name, proj=proj,
             primer_url=primer_url if isinstance(primer_url, str) else None,
             primer_text=job.config.get("primer_text"), harness=resolved_harness,
-            progress=progress,
+            progress=progress, since=since,
         )
     except TimeoutError as exc:
         phase = progress.get("phase", phase)
@@ -11302,6 +11350,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             reason=str(exc),
             attempt=attempt,
             loop=loop,
+            since=since,
         )
     except (WorkspaceError, workspace_settings.WorkspaceMountError, RuntimeError, subprocess.SubprocessError) as exc:
         phase = progress.get("phase", phase)
@@ -11312,6 +11361,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             reason=f"{type(exc).__name__}: {exc}",
             attempt=attempt,
             loop=loop,
+            since=since,
         )
     except Exception as exc:
         phase = progress.get("phase", phase)
@@ -11322,6 +11372,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             reason=f"{type(exc).__name__}: {exc}",
             attempt=attempt,
             loop=loop,
+            since=since,
         )
 
 
@@ -11403,6 +11454,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
     """
     tmux_name = job.tmux_name
     cfg = job.config
+    since = time.time()
     kind = cfg.get("kind") or "container"
     attempt = int(cfg.get("attempt", 1))
     loop = cfg.get("event_loop")
@@ -11616,6 +11668,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             tmux_name=tmux_name,
             deadline=time.monotonic() + _LIFECYCLE_WAITING_READY_TIMEOUT_S,
             writer=writer,
+            since=since,
         )
 
         writer.set_state(tmux_name, "composer_ready")
@@ -11643,6 +11696,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             attempt=attempt,
             loop=loop,
             cleanup_worktrees=False,
+            since=since,
         )
     except Exception as exc:
         _fail_lifecycle_start_with_cleanup(
@@ -11653,6 +11707,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             attempt=attempt,
             loop=loop,
             cleanup_worktrees=False,
+            since=since,
         )
 
 
@@ -11677,6 +11732,7 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
     """
     tmux_name = job.tmux_name
     cfg = job.config
+    since = time.time()
     kind = cfg.get("kind") or "container"
     attempt = int(cfg.get("attempt", 1))
     loop = cfg.get("event_loop")
@@ -11764,6 +11820,7 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             tmux_name=tmux_name,
             deadline=time.monotonic() + _LIFECYCLE_WAITING_READY_TIMEOUT_S,
             writer=writer,
+            since=since,
         )
 
         writer.set_state(tmux_name, "composer_ready")
@@ -11787,6 +11844,7 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             attempt=attempt,
             loop=loop,
             cleanup_worktrees=False,
+            since=since,
         )
     except Exception as exc:
         _fail_lifecycle_start_with_cleanup(
@@ -11797,6 +11855,7 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             attempt=attempt,
             loop=loop,
             cleanup_worktrees=False,
+            since=since,
         )
 
 

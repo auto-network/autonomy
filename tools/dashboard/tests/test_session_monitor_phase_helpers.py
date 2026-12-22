@@ -255,3 +255,70 @@ async def test_arm_stamps_last_activity(db, monitor):
     row = dashboard_db.get_session("auto-test")
     assert row["last_activity"] > _time.time() - 5
 
+
+
+# ── the poller's watch list against a launch that begins during its read ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during_the_read", [False, True])
+async def test_a_launch_is_watched_whenever_it_begins(monitor, monkeypatch, during_the_read):
+    """The live rows are read in a thread. A launch armed meanwhile is missing
+    from that read, and used to be dropped and never looked at (auto-xztgt)."""
+    import asyncio
+    import json
+
+    from tools.dashboard import session_monitor as sm, tmux_send
+
+    row = {"tmux_name": "new", "startup_state": "harness_starting", "harness_state": "{}",
+           "harness": "claude", "type": "container"}
+    live, saved, reads = [], [], []
+
+    def read_rows():
+        listed = list(live)
+        reads.append(1)
+        if during_the_read and len(reads) == 3:
+            live.append(row)
+            monitor.arm_screen_poll("new")
+        return listed
+
+    async def busy_screen(*_a, **_kw):
+        return "Working on it (esc to interrupt)"
+
+    monkeypatch.setattr(sm, "get_live_sessions", read_rows)
+    monkeypatch.setattr(sm, "update_tail_state", lambda _name, **kw: saved.append(kw))
+    monkeypatch.setattr(tmux_send, "capture_screen_async", busy_screen)
+    monkeypatch.setattr(monitor, "SCREEN_POLL_INTERVAL_S", 0.01)
+    monkeypatch.setattr(monitor, "HARNESS_READY_GRACE_S", 0.05)
+    if not during_the_read:
+        live.append(row)
+        monitor.arm_screen_poll("new")
+
+    def ready():
+        return any(json.loads(s["harness_state"])["composer_ready"] for s in saved)
+
+    task = asyncio.create_task(monitor._screen_poll_loop())
+    try:
+        for _ in range(200):
+            if ready():
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+    assert ready()
+
+
+def test_a_session_that_ended_leaves_the_watch_list(monitor):
+    monitor.arm_screen_poll("gone")
+    monitor._prune_screen_poll_armed(set())
+    assert "gone" in monitor._screen_poll_armed
+    monitor._prune_screen_poll_armed(set())
+    assert "gone" not in monitor._screen_poll_armed
+
+
+def test_a_relaunch_during_the_read_is_still_watched(monitor):
+    monitor.arm_screen_poll("again")
+    monitor._prune_screen_poll_armed(set())     # it had ended
+    monitor.arm_screen_poll("again")            # launched again while the next read was under way
+    monitor._prune_screen_poll_armed(set())
+    assert "again" in monitor._screen_poll_armed
