@@ -478,6 +478,9 @@ def _range_cutoff(range_str: str | None) -> str | None:
     return _t.strftime("%Y-%m-%d %H:%M:%S", _t.gmtime(_t.time() - secs)) if secs else None
 
 
+# FLEET only: another of the operator's machines may read it; another
+# member's machine (ORG) never may.
+@remote_api.remote(remote_api.FLEET)
 async def get_reviews_local(request: Request) -> JSONResponse:
     """This machine's question reviews (the operator, or another of the
     operator's machines asking on their behalf through the remote API)."""
@@ -517,9 +520,19 @@ async def get_reviews_fleet(request: Request) -> JSONResponse:
             return m, [], str((record or {}).get("refusal") if status is None else f"HTTP {status}")
         return m, data.get("entries") or [], None
 
+    import time as _t
     entries, machines = [], []
     for m, rows, error in await asyncio.gather(*(ask(m) for m in peers)):
         machines.append({"label": m["label"], "reachable": error is None, "error": error})
+        if error is not None:
+            # Never leave a machine out silently: say it on the feed.
+            entries.append({
+                "run_id": f"unreachable@{m['label']}", "bead_id": "", "kind": "librarian",
+                "librarian_type": "ask_review", "status": "FAILED", "machine": m["label"],
+                "reason": f"{m['label']} isn't answering, so its question reviews aren't shown ({error})",
+                "completed_at": _t.strftime("%Y-%m-%d %H:%M:%S", _t.gmtime()), "duration_secs": 0,
+                "librarian_review": {"status": "done", "notes": f"{m['label']} isn't answering ({error}). "
+                                     "Its question reviews will appear when it is reachable again."}})
         for e in rows:
             e["machine"] = m["label"]
             e["run_id"] = f"{e.get('run_id')}@{m['label']}"

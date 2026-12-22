@@ -167,7 +167,10 @@ def test_reviews_from_other_machines_are_merged_and_labelled(monkeypatch):
     monkeypatch.setattr(remote_api, "call_json", call_json)
     c = TestClient(Starlette(routes=api.routes))
     body = c.get("/api/summary/reviews?range=1d").json()
-    assert [e["run_id"] for e in body["entries"]] == ["ask-review-1@SJC"]
+    assert sorted(e["run_id"] for e in body["entries"]) == ["ask-review-1@SJC", "unreachable@GONE"]
+    gone = next(e for e in body["entries"] if e["run_id"] == "unreachable@GONE")
+    assert gone["reason"].startswith("GONE isn't answering") and gone["status"] == "FAILED"
+    body["entries"] = [e for e in body["entries"] if e["run_id"] != "unreachable@GONE"]
     assert body["entries"][0]["reason"].endswith("(on SJC)")
     assert body["entries"][0]["librarian_review"]["notes"].startswith("On SJC.")
     assert {m["label"]: m["reachable"] for m in body["machines"]} == {"GONE": False, "SJC": True}
@@ -214,3 +217,22 @@ def test_high_stakes_questions_always_reach_the_operator():
 def test_the_review_primer_allows_product_names_and_catches_bare_this():
     assert "Autonomy, and the names of organizations are fine" in asks.REVIEW_PRIMER
     assert 'never "this" or "it" without saying what' in asks.REVIEW_PRIMER
+
+
+
+def test_local_reviews_route_is_open_to_the_fleet_and_closed_to_org_members():
+    """Review finding: the remote API is opt-in per route; without the marker
+    Home's request to SJC is refused and Activity silently shows Home alone.
+    Ask the remote registry itself."""
+    import asyncio
+
+    from tools.dashboard import remote_api
+    from tools.dashboard.plugins.summary.entrypoints import api
+
+    rule = remote_api.rule_of(api.get_reviews_local)
+    assert rule is not None and rule.kinds == (remote_api.FLEET,)
+    fleet = remote_api.RemoteCaller(kind=remote_api.FLEET, machine_pub="sjc")
+    assert asyncio.run(remote_api.enforce(rule, None, fleet)) is None
+    member = remote_api.RemoteCaller(kind=remote_api.ORG, machine_pub="other", persona="p", org="autonomy")
+    refused = asyncio.run(remote_api.enforce(rule, None, member))
+    assert refused is not None and refused.status_code == 403
