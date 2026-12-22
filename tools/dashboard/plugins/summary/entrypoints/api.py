@@ -262,24 +262,24 @@ async def post_ask(request: Request) -> JSONResponse:
 
 
 def _own_rows_for(rt, org: str, session: str) -> list[tuple[str, dict]]:
-    """The caller's asks: the ones it asked, and the ones it adopted (those
-    keep the predecessor's key)."""
-    mine = rt.ask_service().view(org, librarian.subject(session))
-    seen = {k for k, _ in mine}
-    adopted = [(k, r) for k, r in rt.ask_service().view(org)
-               if r.get("adopted_by") == session and k not in seen]
-    return mine + adopted
+    """The caller's asks: the ones it asked and still holds, and the ones it
+    carries on for another session (those keep that session's key)."""
+    mine = librarian.subject(session) + ":"
+    return [(k, r) for k, r in rt.ask_service().view(org)
+            if (r.get("adopted_by") == session if r.get("adopted_by") else k.startswith(mine))]
 
 
 def _own_key(rt, org: str, session: str, ask_id: str) -> str:
-    """The key of the caller's ask *ask_id*: its own, else one it adopted."""
-    key = f"{librarian.subject(session)}:{ask_id}"
-    if rt.ask_service().store.get(org, key):
-        return key
-    for k, r in rt.ask_service().view(org):
-        if r.get("adopted_by") == session and r.get("ask_id") == ask_id:
-            return k
-    return key
+    """The key of the caller's ask *ask_id*: its own, else one it carries on
+    (``<session that asked it>:<id>``, or the id alone). Never one that another
+    session has taken over from it."""
+    from tools.dashboard.plugins.summary import asks
+    rows = _own_rows_for(rt, org, session)
+    for match in (lambda k, r: asks.id_for(r) == ask_id, lambda k, r: r["ask_id"] == ask_id):
+        found = next((k for k, r in rows if match(k, r)), None)
+        if found:
+            return found
+    return ""
 
 
 async def get_my_asks(request: Request) -> JSONResponse:
@@ -290,7 +290,8 @@ async def get_my_asks(request: Request) -> JSONResponse:
     rt = _asks()
     rows = await asyncio.to_thread(_own_rows_for, rt, org, session)
     keep = ("ask_id", "state", "ask", "returns", "review", "answer", "updated_at")
-    return JSONResponse({"session": session, "asks": [{k: r.get(k) for k in keep} for _, r in rows]})
+    from tools.dashboard.plugins.summary import asks
+    return JSONResponse({"session": session, "asks": [{**{k: r.get(k) for k in keep}, "ask_id": asks.id_for(r)} for _, r in rows]})
 
 
 async def post_withdraw(request: Request) -> JSONResponse:
@@ -304,9 +305,9 @@ async def post_withdraw(request: Request) -> JSONResponse:
 
 
 async def post_adopt(request: Request) -> JSONResponse:
-    """A successor session takes over another session's asks and undelivered
-    answers: only when that session has ended, or handed them over by name
-    (`graph ask handover NEW` from the old session)."""
+    """The calling session carries on another session's work: its questions, the
+    operator's answers and messages (successor.py). Only when that session has
+    ended, or named the caller (`graph ask handover NEW` from the old one)."""
     who = _caller_session(request)
     if isinstance(who, JSONResponse):
         return who
@@ -318,18 +319,18 @@ async def post_adopt(request: Request) -> JSONResponse:
     if not old or old.split("@", 1)[0] == session:
         return _err("from (the session being succeeded) required", 400)
     rt = _asks()
-    name = old.split("@", 1)[0]
-    prefix = librarian.subject(name)
-    out = await asyncio.to_thread(rt.ask_service().adopt, org, prefix, f"{session}@{rt.machine_label()}", session,
-                                  allowed=lambda: rt.session_ended(name))
-    if out.get("status") == "ok":               # what the operator wrote to it, too
-        out["delivered"] += await asyncio.to_thread(rt.message_service().adopt, org, name, f"{session}@{rt.machine_label()}")
-    status = 403 if out.get("status") == "refused" else 200
-    return JSONResponse(out, status_code=status)
+    if org not in rt.PAGE_ORGS:
+        return _err("not an organization of the page", 404)
+    out = await rt.take_over(org, old, session)
+    if out.get("status") == "ok":
+        me = f"{session}@{rt.machine_label()}"
+        out["messages"] = await asyncio.to_thread(rt.message_service().unanswered, org, me, out.get("ref") or me)
+        _kick()
+    return JSONResponse(out, status_code={"ok": 200, "away": 503}.get(out.get("status"), 403))
 
 
 async def post_handover(request: Request) -> JSONResponse:
-    """The asking session names its successor for its open asks and answers."""
+    """The calling session names the one that will carry on its work."""
     who = _caller_session(request)
     if isinstance(who, JSONResponse):
         return who
@@ -338,11 +339,31 @@ async def post_handover(request: Request) -> JSONResponse:
         to = str((await request.json()).get("to") or "").strip().split("@", 1)[0]
     except (ValueError, AttributeError):
         to = ""
-    if not to:
+    if not to or to == session:
         return _err("to (the successor session) required", 400)
     rt = _asks()
-    out = await asyncio.to_thread(rt.ask_service().handover, org, librarian.subject(session), to)
-    return JSONResponse(out)
+    if org not in rt.PAGE_ORGS:
+        return _err("not an organization of the page", 404)
+    out = await asyncio.to_thread(rt.succession().name, org, session, to)
+    return JSONResponse(out, status_code=200 if out["status"] == "ok" else 403)
+
+
+# FLEET only: the operator's machine a successor runs on asks for what a session of this one held.
+@remote_api.remote(remote_api.FLEET)
+async def post_succeed(request: Request) -> JSONResponse:
+    principal = api_auth.principal_from_request(request)
+    if not MOCK and principal.kind is not api_auth.ApiPrincipalKind.REMOTE_MACHINE:
+        return _err("operator authority required", 403)
+    rt = _asks()
+    try:
+        body = await request.json()
+        org, old, to, tag = (str(body[k]) for k in ("org", "from", "to", "tag"))
+    except (ValueError, KeyError, TypeError):
+        return _err("org, from, to and tag required", 400)
+    if org not in rt.PAGE_ORGS or not all((old, to, tag)):
+        return _err("org, from, to and tag required", 400)
+    out = await asyncio.to_thread(rt.succession().take, org, old, to, tag)
+    return JSONResponse(out, status_code=200 if out["status"] == "ok" else 403)
 
 
 def _operator_guard(request: Request) -> JSONResponse | None:
@@ -441,7 +462,10 @@ async def post_message(request: Request) -> JSONResponse:
     from tools.dashboard.plugins.summary import messages
     rt = _asks()
     page = await asyncio.to_thread(rt.build_state, None)
-    org = rt.writable_sessions(page).get(ref)
+    writable = rt.writable_sessions(page)
+    if ref not in writable:                         # a page opened before a handover still names the old session
+        ref = next((r for r in [await asyncio.to_thread(rt.succession().follow, o, ref) for o in rt.PAGE_ORGS] if r in writable), ref)
+    org = writable.get(ref)
     if not org:
         return _err("that session is not on the summary page", 404)
     principal = api_auth.principal_from_request(request)
@@ -891,6 +915,7 @@ async def ask_librarian_loop() -> None:
             status_due = not MOCK and time.monotonic() - status_at >= STATUS_TICK_S
             for org in runtime.PAGE_ORGS:
                 await run(f"questions of {org}", "ask tick failed", svc.tick, org, owner=mine)
+                await run(f"handovers of {org}", "a handover was not finished", runtime.succession().tick, org)
                 await run(f"messages of {org}", "messages tick failed", runtime.message_service().tick, org, mine)
                 await run(f"designs on the cards of {org}", "could not refresh the cards' designs",
                           runtime.refresh_previews, org)
@@ -926,6 +951,7 @@ routes: list[Route] = [
     Route("/api/summary/ask/{ask_id}/withdraw", post_withdraw, methods=["POST"]),
     Route("/api/summary/adopt", post_adopt, methods=["POST"]),
     Route("/api/summary/handover", post_handover, methods=["POST"]),
+    Route("/api/summary/succeed", post_succeed, methods=["POST"]),
     Route("/api/summary/state", get_state, methods=["GET"]),
     Route("/api/summary/answer", post_answer, methods=["POST"]),
     Route("/api/summary/message", post_message, methods=["POST"]),

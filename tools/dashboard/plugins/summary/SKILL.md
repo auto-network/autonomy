@@ -90,9 +90,18 @@ graph ask progress ID --step 3 --yours --headline "…" --detail "…"   # this 
 
 If the operator takes the answer back you get a message: stop, and undo
 what you can. `graph ask list` shows your asks; `graph ask withdraw ID`;
-before you end, `graph ask handover NEW-SESSION` names your successor, which
-then takes over your asks and waiting answers with `graph ask adopt OLD-SESSION`
-(adopting works without a handover only once the old session has ended).
+
+## When another session carries on your work
+
+1. The new session joins your board group first, so its cards stay in the same
+   section: `graph group join GROUP` (`graph group list` shows them).
+2. You run `graph ask handover NEW-SESSION`. Nothing moves yet.
+3. The new session runs `graph ask adopt OLD-SESSION`, on either machine. It
+   gets your open questions, the answers and messages you never got, and the
+   work you had not finished, and is shown the list. Once a session has ended,
+   step 2 isn't needed.
+4. Ids you handed over read `OLD-SESSION:ID` for the new one. Anything the
+   operator writes to you from then on goes to it.
 
 ## When they write to you
 

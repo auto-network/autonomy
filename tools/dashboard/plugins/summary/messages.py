@@ -3,8 +3,8 @@
 The operator, 2026-12-22: "Where does my message go, and what will I see
 here?" A message is stored before it is sent, so the page can say that it
 arrived, or that it waits because the session is not running; the asks loop
-retries it, and a successor takes it over as it does answers. The session
-answers with ``graph ask reply``: a few plain sentences that appear where the
+retries it, and whoever carries on that session's work gets it (successor.py).
+The session answers with ``graph ask reply``: a few plain sentences that appear where the
 message was written.
 
 A message belongs to the place it was written: a card, a line of the overview,
@@ -35,33 +35,31 @@ KINDS = ("card", "line", "section")
 class MessageService:
     """Two rows for each message, so none has two writers (answers.py says
     why): ``store`` holds what the operator wrote and its delivery, written
-    where they wrote it; ``answers`` holds the session's replies and who took
-    the message over, written on the session's machine. ``deliver`` sends text
-    into a session (True when it got there)."""
+    where they wrote it; ``answers`` holds the session's replies, written on
+    the session's machine. ``deliver`` sends text into a session (True when it
+    got there)."""
 
     def __init__(self, store, answers, *, deliver: Callable[[str, str, str], bool], clock: Callable[[], float] = time.time,
-                 tag: Callable[[], str] | None = None) -> None:
+                 tag: Callable[[], str] | None = None, follow: Callable[[str, str], str] = lambda org, ref: ref) -> None:
         self.store, self.answers, self.deliver, self.clock, self.tag = store, answers, deliver, clock, tag
+        #: Who a session is now: itself, or the one that carries on its work (successor.py).
+        self.follow = follow
         self._lock, self._last = threading.Lock(), ""
 
-    @staticmethod
-    def _join(row: dict, said: dict | None) -> dict:
+    def _join(self, org: str, row: dict, said: dict | None) -> dict:
         said = said or {}
-        out = {**row, "to": said.get("to") or row["to"], "replies": said.get("replies") or []}
+        out = {**row, "to": self.follow(org, said.get("to") or row["to"]), "replies": said.get("replies") or []}
         if out["replies"] and row.get("delivery") != "delivered":     # it plainly arrived
             out["delivery"], out["delivered_at"] = "delivered", out["replies"][0]["at"]
         return out
 
     def view(self, org: str) -> list[tuple[str, dict]]:
         said = dict(self.answers.rows(org))
-        return [(k, self._join(r, said.get(k))) for k, r in self.store.rows(org)]
+        return [(k, self._join(org, r, said.get(k))) for k, r in self.store.rows(org)]
 
     def message(self, org: str, key: str) -> dict | None:
         row = self.store.get(org, key)
-        return self._join(row, self.answers.get(org, key)) if row else None
-
-    def _written_here(self, key: str) -> bool:
-        return self.tag is None or key.partition(":")[0].rpartition("@")[2] == self.tag()
+        return self._join(org, row, self.answers.get(org, key)) if row else None
 
     # ---- the operator ---------------------------------------------------
     def send(self, org: str, *, to: str, text: str, place: dict, by: str, machine_tag: str) -> dict:
@@ -89,7 +87,7 @@ class MessageService:
                  f"graph ask reply {mid} \"...\"\nIf your graph has no such command, commit your work and run "
                  "graph worktree sync first.")
         try:
-            ok = bool(self.deliver(self._join(row, self.answers.get(org, key))["to"], msg, f"message-{key}"))
+            ok = bool(self.deliver(self._join(org, row, self.answers.get(org, key))["to"], msg, f"message-{key}"))
         except Exception:  # noqa: BLE001
             ok = False
         fresh = self.store.get(org, key) or row
@@ -127,15 +125,14 @@ class MessageService:
             {"text": updates.clip(asks.redact(text), REPLY_MAX), "at": asks.now_iso()}])[-3:]})
         return {"status": "ok"}
 
-    def adopt(self, org: str, old: str, new_ref: str) -> int:
-        """Waiting messages of an ended or handed-over session go to its successor."""
-        n = 0
-        for key, row in self.view(org):
-            if row["to"].partition("@")[0] == old and row.get("delivery") == "waiting":
-                self.answers.write(org, key, {**(self.answers.get(org, key) or {}), "to": new_ref})
-                if self._written_here(key):                 # else the machine it was written on sends it, within a minute
-                    n += self._try(org, key, self.store.get(org, key))
-        return n
+    def unanswered(self, org: str, *refs: str) -> list[dict]:
+        """What the operator wrote to the sessions *refs*, or to one they carry
+        on from, that has no reply yet. Oldest first."""
+        now, refs = self.clock(), {r.lower() for r in refs}
+        return [{"id": k.rpartition(":")[2], "text": r["text"], "at": r["at"], "about": (r.get("place") or {}).get("about") or "",
+                 "delivery": r.get("delivery")}
+                for k, r in sorted(self.view(org), key=lambda kv: kv[1]["at"])
+                if r["to"].lower() in refs and not r["replies"] and now - asks._ts(r["at"]) < KEEP_S]
 
     # ---- the loop and the page ------------------------------------------
     def tick(self, org: str, owner: str) -> None:

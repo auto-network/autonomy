@@ -111,3 +111,54 @@ def test_every_answer_arrives_once_over_the_real_engine(tmp_path, skew, count):
     seen, heard = rounds(tmp_path, count, skew=skew)
     assert [ok for ok, _t in seen] == [True] * count, seen
     assert [f"number {i}," in h for i, h in enumerate(heard)] == [True] * count, heard
+
+
+@pytest.mark.parametrize("new_on", ["home", "sjc"])
+def test_a_handover_over_the_real_engine(tmp_path, new_on):
+    """s1 on SJC hands over to s2: an open question, an answer and a message it
+    never got because it had ended, and work under way. Here the old machine is
+    asked by the test; in production, by runtime.take_over."""
+    fleet = HarnessFleet(tmp_path / "fleet", size=2, org_scopes=(ORG,)).build()
+    nodes = []
+    try:
+        fleet.start_all()
+        home, sjc = nodes = [Node(fleet, i, n, 0, REPO) for i, n in enumerate(("home", "sjc"))]
+        new, ref = (home, "s2@home") if new_on == "home" else (sjc, "s2@sjc")
+        for q in ("q1", "open", "going"):
+            assert sjc.post("ask", {**GOOD, "id": q})["status"] == 200
+        sjc("pass")
+
+        def card(node, q):
+            return node("card", key=f"s1@sjc:{q}") or {}
+        assert until(lambda: all(card(home, q).get("state") == "shown" for q in ("q1", "open", "going")))[0]
+        home.post("answer", {"ask": "s1@sjc:going", "option": "coord"})
+        assert until(lambda: sjc("pass") or (card(sjc, "going").get("answer") or {}).get("delivery") == "delivered")[0]
+        assert sjc.post("ask/going/progress", {"step": 1, **updates.EXAMPLE["working"]})["status"] == 200
+        sjc("ended", session="s1")
+        home.post("answer", {"ask": KEY, "option": "coord"})
+        home("write", to="s1@sjc", text="Where are we?")
+        assert until(lambda: sjc("pass") or (card(sjc, "q1").get("answer") or {}).get("delivery") == "waiting")[0]
+
+        r = sjc.post("succeed", {"org": ORG, "from": "s1", "to": ref, "tag": new.name}, **{"as": "machine"})
+        assert r["status"] == 200 and len(r["body"]["cards"]) == 3 and r["body"]["busy"] == 0, r
+
+        def all_there():
+            for n in nodes:
+                n("pass")
+            return all(card(n, q)["session_ref"] == ref for n in nodes for q in ("q1", "open", "going")) and \
+                (card(home, "q1")["answer"] or {}).get("delivery") == "delivered"
+        assert until(all_there)[0]
+        for q in ("q1", "going"):
+            r = new.post(f"ask/s1:{q}/progress", {"step": 2, **updates.EXAMPLE["working"]}, session="s2")
+            assert r["status"] == 200, r
+        assert until(lambda: all(card(n, q)["answer"]["work"]["steps"][1]["state"] == "active" for n in nodes for q in ("q1", "going")))[0]
+        home.post("answer", {"ask": "s1@sjc:open", "option": "author"})
+        assert until(lambda: all_there() and (card(home, "open").get("answer") or {}).get("delivery") == "delivered")[0]
+        # The message is tried again a minute after its last try; the page already names the successor.
+        assert [m["to"]["ref"] for m in home("messages")] == [ref]
+        got = [(to, text) for n in nodes for to, text in zip(n("to"), n("heard")) if text.startswith("Answer from")]
+        assert [to for to, _t in got].count(ref) == 2 and len(got) == 3, got
+    finally:
+        for n in nodes:
+            n.p.kill()
+        fleet.shutdown()

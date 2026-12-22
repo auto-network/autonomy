@@ -217,7 +217,7 @@ class SessionAskV1(SettingSchema):
     dismissed_at: str = field(default="", description="ISO-8601, when it was dismissed")
     reverted: list = field(default_factory=list,
                            description="Answers the operator took back: [{option, label, at, reverted_at}]")
-    successor: str = field(default="", description="Session the asking session handed its asks over to")
+    successor: str = field(default="", description="Before session.successor: the session named to carry on")
     worth_returned: bool = field(default=False, description="The worth test sent it back once; a resend goes through")
     decided: dict = field(default_factory=dict,
                           description="Decided without the operator: {option, label, at, by, reason}")
@@ -413,4 +413,26 @@ class SessionMessageReplyV1(SettingSchema):
 
     replies: list = field(default_factory=list, description="The last three: [{text, at}]")
     returned: bool = field(default=False, description="A reply came back once for its words; the next shows")
-    to: str = field(default="", description="name@machine of the successor that took the message over")
+    to: str = field(default="", description="Before session.successor: name@machine of the successor")
+
+
+SUCCESSOR_SET_ID = "session.successor"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="subject")
+@written_by("dashboard")
+class SessionSuccessorV1(SettingSchema):
+    """Who carries on a session's work. Key: ``<session>@<machine>``, the
+    session that was succeeded; written only by its machine, on a handover and
+    when the successor takes over (successor.py)."""
+
+    set_id = SUCCESSOR_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    ref: str = field(required=True, description="name@machine of the session that was succeeded")
+    to: str = field(required=True, description="The successor: its name when named, name@machine once it has taken over")
+    tag: str = field(default="", description="Tag of the successor's machine, which writes the cards from then on")
+    named_at: str = field(default="", description="ISO-8601, when the old session named it")
+    taken_at: str = field(default="", description="ISO-8601, when the successor last took over; empty = not yet")

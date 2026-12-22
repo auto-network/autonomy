@@ -199,6 +199,37 @@ def _print_progress(ask_id: str, out: dict) -> None:
                           else "nothing to read right now; the ring shows as soon as there is"))
 
 
+def _print_adopted(out: dict) -> None:
+    """What the caller now carries on, in the order to deal with it."""
+    cards = out.get("cards") or []
+    waiting = [c for c in cards if c["state"] == "answered" and c["delivery"] != "delivered"]
+    under_way = [c for c in cards if c["state"] == "answered" and c["delivery"] == "delivered" and c["work"] not in ("done", "failed")]
+    still_open = [c for c in cards if c["state"] != "answered"]
+    finished = len(cards) - len(waiting) - len(under_way) - len(still_open)
+    if waiting:
+        print("answers it never got; each reaches you in a moment, as a message:")
+        for c in waiting:
+            print(f"  {c['id']}  {c['ask']}")
+    if under_way:
+        print("answered, and not finished; carry on and report with graph ask progress ID:")
+        for c in under_way:
+            print(f"  {c['id']}  {c['ask']}\n      they said: {c['answer'][:300]}")
+    if out.get("messages"):
+        print("written to it, and not answered; reply with graph ask reply ID \"...\":")
+        for m in out["messages"]:
+            print(f"  {m['id']}  {m['text'][:300]}")
+    if still_open:
+        print("open on the operator's page; the answers come to you:")
+        for c in still_open:
+            print(f"  {c['id']}  {c['ask']}")
+    if finished:
+        print(f"finished: {finished}. If one is taken back, you are told.")
+    if not cards and not out.get("messages"):
+        print("it had nothing open; what the operator writes to it from now on comes to you")
+    if out.get("busy"):
+        print(f"{out['busy']} more in use just now; they follow within a minute (graph ask list)")
+
+
 def cmd_ask(args) -> None:
     api = _api()
     verb = args.words[0] if args.words and args.words[0] in ASK_VERBS else None
@@ -225,14 +256,17 @@ def cmd_ask(args) -> None:
         else:
             print("your reply is on their page, under their message")
         return
+    if verb in ("handover", "adopt") and len(args.words) < 2:
+        print(f"graph ask {verb} " + ("NEW-SESSION" if verb == "handover" else "OLD-SESSION[@MACHINE]"), file=sys.stderr)
+        raise SystemExit(2)
     if verb == "handover":
         out = api("POST", "/api/summary/handover", {"to": args.words[1]})
-        print(f"named {args.words[1]} as successor for {out.get('named', 0)} ask(s); it can now run "
-              f"`graph ask adopt {os.environ.get('AUTONOMY_SESSION', 'THIS-SESSION')}`")
+        n = out.get("named", 0)
+        print(f"{args.words[1]} can now carry on for you: {n} question{'' if n == 1 else 's'}, and what the operator wrote to you.\n"
+              f"Nothing moves until it runs: graph ask adopt {os.environ.get('AUTONOMY_SESSION', 'THIS-SESSION')}")
         return
     if verb == "adopt":
-        out = api("POST", "/api/summary/adopt", {"from": args.words[1]})
-        print(f"took over {out.get('moved', 0)} ask(s); delivered {out.get('delivered', 0)} waiting answer(s)")
+        _print_adopted(api("POST", "/api/summary/adopt", {"from": args.words[1]}))
         return
     if verb == "progress":
         if len(args.words) < 2:

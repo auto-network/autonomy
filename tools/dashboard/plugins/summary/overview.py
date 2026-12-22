@@ -57,7 +57,7 @@ def material(org: str, rec: dict, *, records: dict[str, dict], rows: list[tuple[
     questions = []
     for at, k, r in known[:QUESTIONS]:
         w = (r.get("answer") or {}).get("work") or {}
-        questions.append({"ref": k, "topic": topic_id(records, r["session_ref"]), "question": r["ask"], "why": r.get("why", ""),
+        questions.append({"ref": k, "topic": topic_id(records, r["session_ref"]) or topic_id(records, r["session"]), "question": r["ask"], "why": r.get("why", ""),
                           "state": "decided without the operator" if r["state"] == "decided" else asks.card_state(r),
                           "changed_at": at, "result": w.get("done_title") if w.get("state") == "done" else "",
                           "work": w.get("title", ""), "last_update": {k2: v for k2, v in (w.get("update") or {}).items()

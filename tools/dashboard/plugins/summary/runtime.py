@@ -14,7 +14,7 @@ from typing import Any
 
 from tools.dashboard.plugins.summary import asks, librarian
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION,
+    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID,
 )
 
 logger = logging.getLogger(__name__)
@@ -712,8 +712,70 @@ def message_service():
         _MESSAGES = messages.MessageService(
             MemorySetStore("SessionMessageV1") if MOCK else _SetStore(MESSAGE_SET_ID),
             MemorySetStore("SessionMessageReplyV1") if MOCK else _SetStore(MESSAGE_REPLY_SET_ID),
-            deliver=deliver, tag=None if MOCK else lambda: librarian.machine_tag())
+            deliver=deliver, tag=None if MOCK else lambda: librarian.machine_tag(),
+            follow=lambda org, ref: succession().follow(org, ref))
     return _MESSAGES
+
+
+_SUCCESSION = None
+
+
+def succession():
+    global _SUCCESSION
+    if _SUCCESSION is None:
+        from tools.dashboard.plugins.summary import successor
+        _SUCCESSION = successor.SuccessionService(
+            MemorySetStore("SessionSuccessorV1") if MOCK else _SetStore(SUCCESSOR_SET_ID), ask_service(),
+            ended=lambda name: session_ended(name), here=lambda: machine_label(), tag=lambda: librarian.machine_tag())
+    return _SUCCESSION
+
+
+def machines_of(org: str, session: str) -> set[str]:
+    """Tags of the machines a session called *session* ran on, as far as this
+    machine knows: from its questions, a handover, and who is running."""
+    from tools.dashboard import remote_api, session_presence
+    found = {r.get("owner") or k.partition(":")[0].rpartition("@")[2] for k, r in ask_service().store.rows(org)
+             if r["session_ref"].partition("@")[0] == session}
+    found |= {k.rpartition("@")[2] for k, _r in own_rows(org, SUCCESSOR_SET_ID) if k.rpartition("@")[0] == session}
+    for s in live_session_rows(org):
+        if s["session"] == session and s["ref"]:
+            at = remote_api.resolve(s["ref"].partition("@")[2])
+            tag = librarian.machine_tag() if at is None else (session_presence._active_roster() or {}).get(at[1], "")[:12] \
+                if at[0] == remote_api.FLEET else ""
+            found |= {tag} - {""}
+    return found
+
+
+async def take_over(org: str, old: str, session: str) -> dict:
+    """*session*, on this machine, carries on the work of *old* (its name, or
+    name@machine). The old session's machine makes the change (successor.py)."""
+    from tools.dashboard import remote_api, session_presence
+    name, _, machine = old.partition("@")
+    me, tag = f"{session}@{machine_label()}", librarian.machine_tag()
+    if machine:
+        target = remote_api.resolve(machine)
+        if target is not None and target[0] != remote_api.FLEET:
+            return {"status": "refused", "error": f"no machine of the operator's is called {machine}"}
+    else:
+        tags = await asyncio.to_thread(machines_of, org, name)
+        if len(tags) > 1:
+            return {"status": "refused", "error": f"sessions called {name} ran on more than one machine; say which: {name}@MACHINE"}
+        pub = None
+        if tags and tags != {tag}:
+            pub = next((p for p, mid in (await asyncio.to_thread(session_presence._active_roster) or {}).items()
+                        if mid.startswith(next(iter(tags)))), None)
+            if pub is None:
+                return {"status": "refused", "error": f"the machine {name} ran on is not one of the operator's machines now"}
+        target = (remote_api.FLEET, pub) if pub else None
+    if target is None:
+        return await asyncio.to_thread(succession().take, org, name, me, tag)
+    status, data, _record = await remote_api.call_json(
+        target, "POST", "/api/summary/succeed", {"org": org, "from": name, "to": me, "tag": tag}, timeout=asks.HANDOVER_WAIT_S + 15)
+    if status == 200 and isinstance(data, dict):
+        return data
+    if status == 403 and isinstance(data, dict):
+        return {"status": "refused", "error": data.get("error") or "refused"}
+    return {"status": "away", "error": f"The machine {name} ran on can't be reached, or runs older code. Its cards are safe; run this again in a while."}
 
 
 def page_messages(org: str, seen: dict[str, str] | None, topics: list[dict]) -> list[dict]:
@@ -787,6 +849,8 @@ def session_to_ask(org: str, names: list[str], rows: list[tuple[str, dict]] | No
     session that took over from it. A label is its working title, never an id."""
     live = {s["session"]: s for s in live_session_rows(org) if s["ref"]}
     took_over: dict[str, str] = {}
+    for _k, r in succession().store.rows(org):
+        took_over[r["ref"].partition("@")[0]] = r["to"].partition("@")[0]
     for _k, r in rows if rows is not None else ask_service().view(org):
         to = r.get("adopted_by") or r.get("successor")
         if to:
@@ -1036,7 +1100,7 @@ def build_state(selected: dict | None = None) -> dict:
             sid = row["session_ref"]
             if projs:
                 from tools.dashboard.plugins.summary import projects
-                proj = projects.project_of(projs, sid)
+                proj = projects.project_of(projs, sid) or projects.project_of(projs, row["session"])
                 sid = "p-" + proj if proj else sid
             t = topics.get(sid)
             if t is None:

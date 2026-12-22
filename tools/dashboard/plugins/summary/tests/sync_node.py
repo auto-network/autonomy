@@ -59,13 +59,26 @@ async def tell_owner(org, key, op):                         # the test decides w
 runtime.own_rows, runtime.PAGE_ORGS, runtime.MOCK, api.MOCK = rows, (ORG,), False, False
 runtime.machine_label = lambda: NAME
 librarian.machine_tag = lambda: NAME
-runtime.deliver = lambda ref, text, cid: heard.append(text) or True
+ended: set[str] = set()                                     # sessions that are not running
+
+
+def deliver(ref, text, cid):
+    if ref.partition("@")[0] in ended:
+        return False
+    heard.append(text)
+    to.append(ref)
+    return True
+
+
+to: list[str] = []
+runtime.deliver = deliver
+runtime.session_ended = lambda name: name in ended
 runtime.notify = lambda ref, text: True
 runtime.reviewer = lambda: None
 runtime.tell_owner = tell_owner
 activity.record_review = lambda **kw: None
 api_auth.principal_from_request = principal
-api._caller_session = lambda request: ("s1", ORG)
+api._caller_session = lambda request: (who.get("session", "s1"), ORG)
 api._session_label = lambda session: "Builder"
 http = TestClient(Starlette(routes=api.routes))
 service = runtime.ask_service()
@@ -76,7 +89,7 @@ asks.now_iso = lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time
 def run(c: dict):
     do = c["do"]
     if do == "post":
-        who["kind"] = c.get("as", "operator")
+        who["kind"], who["session"] = c.get("as", "operator"), c.get("session", "s1")
         r = http.post("/api/summary/" + c["path"], json=c["body"])
         return {"status": r.status_code, "body": r.json()}
     if do == "tick":
@@ -86,6 +99,19 @@ def run(c: dict):
         return read(ORG, c["key"])
     if do == "mine":                                        # the operator's own row, where there is one
         return service.answers.get(ORG, c["key"]) if hasattr(service, "answers") else None
+    if do == "pass":                                        # the asks loop's, in its order (entrypoints/api.py)
+        service.tick(ORG, owner=f"@{NAME}:")
+        runtime.succession().tick(ORG)
+        return runtime.message_service().tick(ORG, f"@{NAME}:")
+    if do == "ended":
+        return ended.add(c["session"])
+    if do == "write":                                       # what post_message does once the page has named the session
+        return runtime.message_service().send(ORG, to=c["to"], text=c["text"], place={"kind": "section", "ref": "a", "about": ""},
+                                              by="op", machine_tag=NAME)
+    if do == "messages":
+        return runtime.message_service().for_page(ORG, {}, lambda ref: ref)
+    if do == "to":
+        return to
     if do == "heard":
         return heard
     if do == "refused":

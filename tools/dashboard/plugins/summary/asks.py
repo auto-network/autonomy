@@ -17,6 +17,7 @@ the session never resends shows as it was after RETURN_GRACE_S.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -341,6 +342,16 @@ def _title(text: str) -> str:
     return clip(text, TITLE_MAX)
 
 
+HANDOVER_WAIT_S = 20                # for a delivery or a review under way
+HANDOVER_DAYS = 7                   # as long as a finished card can stay on the page
+
+
+def id_for(row: dict) -> str:
+    """The id its session uses for this card. One it took over is named with
+    the session that asked it, which may have used an id of the successor's."""
+    return f"{row['session']}:{row['ask_id']}" if row.get("adopted_by") else row["ask_id"]
+
+
 def _mins(seconds: float) -> str:
     m = max(1, int(seconds // 60))
     return f"{m} minute{'s' if m != 1 else ''}" if m < 120 else f"{m // 60} hours"
@@ -533,6 +544,10 @@ class AskService:
         #: together, and none may overwrite another. Never held across a model
         #: call or a delivery.
         self._rows = threading.RLock()
+        #: Cards this machine is in the middle of (a delivery, the librarian),
+        #: with how many times; a handover waits for them (release).
+        self._in_use: dict[str, int] = {}
+        self._freed = threading.Condition(self._rows)
         #: Takes one model review from the organization's daily budget BEFORE
         #: the call, or says why not (activity.ReviewBudget, fails closed).
         self.reserve = reserve or (lambda org, keep=0: (True, ""))
@@ -541,6 +556,54 @@ class AskService:
     def owns(self, key: str, row: dict) -> bool:
         """Whether this machine writes this card's row."""
         return self.tag is None or (row.get("owner") or key.partition(":")[0].rpartition("@")[2]) == self.tag()
+
+    @contextlib.contextmanager
+    def _using(self, key: str):
+        with self._rows:
+            self._in_use[key] = self._in_use.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            with self._rows:
+                self._in_use[key] -= 1
+                if not self._in_use[key]:
+                    del self._in_use[key]
+                self._freed.notify_all()
+
+    # ---- another session carries on (successor.py) -----------------------
+    def held_by(self, org: str, session: str) -> list[tuple[str, dict]]:
+        """The cards this machine writes for *session*: its own, and those it
+        took over from others."""
+        now = self.clock()
+        return [(k, r) for k, r in self.store.rows(org) if self.owns(k, r) and not is_dashboards(r)
+                and r["session_ref"].partition("@")[0] == session and (
+                    r["state"] in ("review", "returned", "shown")
+                    or r["state"] == "answered" and now - _ts((r.get("answer") or {}).get("at", "")) <= HANDOVER_DAYS * 86400)]
+
+    def release(self, org: str, session: str, new_ref: str, new_tag: str, *, asked_by: str = "",
+                wait_s: float = HANDOVER_WAIT_S) -> tuple[list[tuple[str, dict]], int]:
+        """Give the cards of *session* to *new_ref*, whose machine writes them
+        from now on; this is this machine's last write of each. Returns those
+        given, and how many are still in use here (tried again each pass)."""
+        given, busy, until = [], 0, time.monotonic() + wait_s
+        for key, _row in self.held_by(org, session):
+            with self._rows:
+                while self._in_use.get(key) and time.monotonic() < until:
+                    self._freed.wait(max(0.0, until - time.monotonic()))
+                row = self.store.get(org, key)
+                if self._in_use.get(key):
+                    busy += 1
+                    continue
+                if not row or not self.owns(key, row) or row["session_ref"].partition("@")[0] != session \
+                        or asked_by and row["created_at"] > asked_by:
+                    continue
+                row["session_ref"], row["adopted_by"], row["owner"] = new_ref, new_ref.partition("@")[0], new_tag
+                if (row.get("answer") or {}).get("delivery") == "waiting":
+                    row["answer"]["last_attempt_at"] = ""   # the successor is there: not in a minute, now
+                row["history"] = (row["history"] + [{"at": now_iso(), "state": row["state"], "note": f"carried on by {new_ref}"}])[-40:]
+                self.store.write(org, key, row)
+                given.append((key, row))
+        return given, busy
 
     def view(self, org: str, prefix: str | None = None) -> list[tuple[str, dict]]:
         """Every card as it is: the ask's row joined with the operator's."""
@@ -592,7 +655,7 @@ class AskService:
                 self.deliver(row["session_ref"],
                              f"The operator took back their answer \u201c{was.get('label')}\u201d to your question "
                              f"\u201c{row['ask']}\u201d. Stop, and undo what you started for it if you can; "
-                             f"the question is open again on their page. (ask {row['ask_id']})",
+                             f"the question is open again on their page. (ask {id_for(row)})",
                              f"revert-{row['ask_id']}-{was.get('at')}")
             except Exception:  # noqa: BLE001
                 pass
@@ -611,7 +674,13 @@ class AskService:
         if not a["ask_id"]:
             a["ask_id"] = slug(a["ask"])
         key = f"{subject}:{a['ask_id']}"
+        with self._using(key):
+            return self._submit(org, key, session, session_ref, label, a)
+
+    def _submit(self, org: str, key: str, session: str, session_ref: str, label: str, a: dict) -> dict:
         prev = self.store.get(org, key)
+        if prev and prev.get("adopted_by") and prev["adopted_by"] != session_ref.partition("@")[0]:
+            return {"status": "rejected", "error": f"{prev['adopted_by']} carries on ask {a['ask_id']!r} now; use a new id"}
         if prev and self.card(org, key)["state"] == "answered":
             return {"status": "rejected", "error": f"ask {a['ask_id']!r} was already answered; use a new id"}
         t = now_iso()
@@ -740,43 +809,13 @@ class AskService:
             return {"status": "missing"}
         if self.card(org, key)["state"] == "answered":
             return {"status": "answered"}
-        self._set(row, "withdrawn", "withdrawn by the session")
-        self.store.write(org, key, row)
+        with self._rows:
+            row = self.store.get(org, key) or row
+            if not self.owns(key, row):
+                return {"status": "elsewhere"}
+            self._set(row, "withdrawn", "withdrawn by the session")
+            self.store.write(org, key, row)
         return {"status": "withdrawn"}
-
-    def handover(self, org: str, subject_prefix: str, successor: str) -> dict:
-        n = 0
-        for key, row in self.store.rows(org, subject_prefix):
-            if row["state"] in ("review", "returned", "shown", "answered"):
-                row["successor"] = successor
-                row["history"].append({"at": now_iso(), "state": row["state"], "note": f"handed over to {successor}"})
-                self.store.write(org, key, row)
-                n += 1
-        return {"status": "ok", "named": n}
-
-    def adopt(self, org: str, old_subject_prefix: str, new_ref: str, new_session: str,
-              allowed: Callable[[], bool] | None = None) -> dict:
-        """A successor takes over a session's asks and undelivered answers:
-        only if that session named it, or has ended (``allowed``)."""
-        rows = self.store.rows(org, old_subject_prefix)
-        named = any(r.get("successor") == new_session for _, r in rows)
-        if not named and not (allowed is not None and allowed()):
-            return {"status": "refused", "error": "that session is still running and has not handed over to you",
-                    "moved": 0, "delivered": 0}
-        moved = delivered = 0
-        for key, row in rows:
-            if row["state"] in ("review", "returned", "shown") or (
-                    row["state"] == "answered" and row["answer"].get("delivery") == "waiting"):
-                row["history"].append({"at": now_iso(), "state": row["state"],
-                                       "note": f"adopted by {new_session}"})
-                row["session_ref"], row["adopted_by"] = new_ref, new_session
-                if self.tag is not None:
-                    row["owner"] = self.tag()               # its reports are written here from now on
-                self.store.write(org, key, row)
-                moved += 1
-                if self._try_deliver(org, key, row) if row["state"] == "answered" else self.apply(org, key):
-                    delivered += 1
-        return {"status": "ok", "moved": moved, "delivered": delivered}
 
     # ---- the librarian -------------------------------------------------
     def tick(self, org: str, owner: str | None = None) -> None:
@@ -788,21 +827,27 @@ class AskService:
         for key, row in self.store.rows(org):
             if not self.owns(key, row) or owner and owner.strip("@:") != (row.get("owner") or key.partition(":")[0].rpartition("@")[2]):
                 continue
-            if key in ops and self.apply(org, key) is not None:
-                continue                                    # just delivered, or held; next pass sees to the rest
-            row = self.store.get(org, key) or row
-            st = row["state"]
-            age = now - _ts(row["updated_at"])
-            if st == "review":
-                self._review(org, key, row, overdue=age >= REVIEW_DEADLINE_S)
-            elif st == "returned" and age >= RETURN_GRACE_S:
-                self._final_attempt(org, key, row, row.get("review", {}).get("notes") or [],
-                                    note="the session did not resend it")
-            elif st == "answered" and row["answer"].get("delivery") == "waiting" and \
-                    now - _ts(row["answer"].get("last_attempt_at", "")) >= DELIVERY_RETRY_S:
-                self._try_deliver(org, key, row)
-            if st == "answered" and ((row["answer"].get("work") or {}).get("pending")):
-                self._review_update(org, key, row)
+            with self._using(key):
+                self._advance(org, key, now, key in ops)
+
+    def _advance(self, org: str, key: str, now: float, told: bool) -> None:
+        if told and self.apply(org, key) is not None:
+            return                                      # just delivered, or held; next pass sees to the rest
+        row = self.store.get(org, key)
+        if not row or not self.owns(key, row):          # given to a successor since this pass began
+            return
+        st = row["state"]
+        age = now - _ts(row["updated_at"])
+        if st == "review":
+            self._review(org, key, row, overdue=age >= REVIEW_DEADLINE_S)
+        elif st == "returned" and age >= RETURN_GRACE_S:
+            self._final_attempt(org, key, row, row.get("review", {}).get("notes") or [],
+                                note="the session did not resend it")
+        elif st == "answered" and row["answer"].get("delivery") == "waiting" and \
+                now - _ts(row["answer"].get("last_attempt_at", "")) >= DELIVERY_RETRY_S:
+            self._try_deliver(org, key, row)
+        if st == "answered" and ((row["answer"].get("work") or {}).get("pending")):
+            self._review_update(org, key, row)
 
     def _review(self, org, key, row, *, overdue: bool) -> None:
         renderer, limited = self._reviewer_within_budget(org)
@@ -955,13 +1000,18 @@ class AskService:
         return ok
 
     def _try_deliver(self, org, key, row) -> bool:
-        if is_dashboards(row):
-            return self._carry_out(org, key, row)
+        with self._using(key):
+            now_row = self.store.get(org, key)
+            if not now_row or not self.owns(key, now_row) or now_row["session_ref"] != row["session_ref"]:
+                return False                                # given to a successor meanwhile: it is told there
+            return self._carry_out(org, key, row) if is_dashboards(row) else self._deliver_to_session(org, key, row)
+
+    def _deliver_to_session(self, org, key, row) -> bool:
         ans = row["answer"]
         ans["attempts"] = int(ans.get("attempts") or 0) + 1
         ans["last_attempt_at"] = now_iso()
         w = ans.get("work") or {}
-        pid = f"graph ask progress {row['ask_id']}"
+        pid = f"graph ask progress {id_for(row)}"
         if w.get("quiet"):
             follow = ""
         elif w.get("plan_needed"):
@@ -978,7 +1028,7 @@ class AskService:
                        "`--failed \"why\"`). Each report says what you found or did, what it means for them, and "
                        "what's next. The card only moves when you report.")
         msg = (f"Answer from the operator to your question \u201c{ans.get('asked') or row['ask']}\u201d: {ans['text']}\n"
-               f"(ask {row['ask_id']}; option {ans['option']})" + follow)
+               f"(ask {id_for(row)}; option {ans['option']})" + follow)
         try:
             ok = bool(self.deliver(row["session_ref"], msg, f"ask-{key}-{ans.get('at')}"))
         except Exception:  # noqa: BLE001

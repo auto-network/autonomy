@@ -82,17 +82,6 @@ def test_answer_to_ended_session_waits_then_delivers_on_resume():
     assert row["answer"]["delivery"] == "delivered" and "graph ask progress q1" in e.sent[0]
 
 
-def test_successor_adopts_and_receives_waiting_answer():
-    e = Env(live=False)
-    e.submit(GOOD)
-    e.svc.tick("autonomy")
-    e.svc.answer("autonomy", "s1@tag:q1", "coord", "", "op")
-    e.live = True
-    out = e.svc.adopt("autonomy", "s1@tag", "s2@alpha", "s2", allowed=lambda: True)   # s1 has ended
-    assert out == {"status": "ok", "moved": 1, "delivered": 1}
-    assert e.store.get("autonomy", "s1@tag:q1")["answer"]["to"] == "s2@alpha"
-
-
 def test_receipt_moves_only_on_the_sessions_word_and_says_when_quiet():
     e = Env()
     e.submit(GOOD)
@@ -158,16 +147,6 @@ def test_a_step_waiting_on_the_operator_never_names_someone_else():
     assert asks.shown_work(row, now=e.now + 3 * 3600)["by"] == "Waiting on you"
     e.svc.progress("autonomy", "s1@tag:q1", step=2)
     assert e.store.get("autonomy", "s1@tag:q1")["answer"]["work"]["by"] == ""
-
-
-def test_adopt_needs_an_ended_session_or_a_handover():
-    e = Env()
-    e.submit(GOOD)
-    out = e.svc.adopt("autonomy", "s1@tag", "s3@alpha", "s3", allowed=lambda: False)
-    assert out["status"] == "refused" and e.store.get("autonomy", "s1@tag:q1")["session_ref"] == "s1@alpha"
-    e.svc.handover("autonomy", "s1@tag", "s3")
-    assert e.svc.adopt("autonomy", "s1@tag", "s3@alpha", "s3", allowed=lambda: False)["moved"] == 1
-    assert e.svc.adopt("autonomy", "s1@tag", "s4@alpha", "s4", allowed=lambda: True)["moved"] == 1
 
 
 def test_section_names_are_never_session_ids(monkeypatch):

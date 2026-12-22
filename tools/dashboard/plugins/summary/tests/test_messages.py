@@ -64,9 +64,13 @@ def test_a_message_waits_for_its_session_or_its_successor(m):
     m.svc.tick("autonomy", "@tag:")
     assert m.svc.store.rows("autonomy")[0][1]["attempts"] == 2
     m.live = True
-    assert m.svc.adopt("autonomy", "s1", "s2@alpha") == 1 and m.out[-1][0] == "s2@alpha"
+    m.svc.follow = lambda org, ref: "s2@alpha" if ref == "s1@alpha" else ref         # s2 carries on (successor.py)
+    assert [x["id"] for x in m.svc.unanswered("autonomy", "s2@alpha")] == [r["id"]]
+    m.t += 90
+    m.svc.tick("autonomy", "@tag:")
+    assert m.out[-1][0] == "s2@alpha"
     assert m.page()[0]["state"] == "delivered" and m.svc.reply("autonomy", r["id"], "s2@alpha", "I have it.")["status"] == "ok"
-    assert m.svc.adopt("autonomy", "s1", "s3@alpha") == 0
+    assert m.svc.unanswered("autonomy", "s2@alpha") == [] and m.svc.reply("autonomy", r["id"], "s1@alpha", "x")["status"] == "missing"
 
 
 def test_no_answer_for_ten_minutes_is_said(m):

@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from tools.dashboard.plugins.summary import answers, asks, messages, runtime, updates
+from tools.dashboard.plugins.summary import answers, asks, messages, runtime, successor, updates
 from tools.dashboard.plugins.summary.tests.test_asks import GOOD, OPEN
 
 KEY = "s1@sjc:q1"
@@ -36,7 +36,10 @@ class Copy:
     def write(self, org, key, row):
         from tools.dashboard.plugins.summary.entrypoints import schemas
         runtime.validate_row(getattr(schemas, self.schema), row)
-        self.rows_[key], self.stamp[key] = dict(row), (self.m.now(), self.m.name)
+        # Never older than a row this machine has received: the engine refuses
+        # such a write until its clock is past it.
+        newest = max((s[0] for s in self.stamp.values()), default=self.m.now())
+        self.rows_[key], self.stamp[key] = dict(row), (max(self.m.now(), newest + timedelta(microseconds=1)), self.m.name)
         self.m.writers.setdefault((self.schema, key), set()).add(self.m.name)
 
 
@@ -47,20 +50,25 @@ class Machine:
         self.msgs, self.replies = Copy(self, "SessionMessageV1"), Copy(self, "SessionMessageReplyV1")
         self.svc = asks.AskService(self.asks, notify=lambda *a: True, deliver=self.deliver, clock=lambda: self.now().timestamp(),
                                    answers=self.ops, tag=lambda: name)
+        self.heirs = Copy(self, "SessionSuccessorV1")
+        self.after = successor.SuccessionService(self.heirs, self.svc, ended=lambda n: n in world.ended,
+                                                 here=lambda: {"home": "Home", "sjc": "SJC"}[name], tag=lambda: name)
         self.mail = messages.MessageService(self.msgs, self.replies, deliver=self.deliver, clock=lambda: self.now().timestamp(),
-                                            tag=lambda: name)
+                                            tag=lambda: name, follow=self.after.follow)
 
     def now(self):
         return self.world.t + timedelta(seconds=self.skew)
 
     def deliver(self, ref, text, cid):
+        if ref.partition("@")[0] in self.world.ended or not self.world.session_runs:
+            return False
         self.world.heard.append((ref, text))
-        return self.world.session_runs
+        return True
 
 
 class World:
     def __init__(self, monkeypatch, home_skew=0, sjc_skew=0):
-        self.t, self.writers, self.heard, self.session_runs = T0, {}, [], True
+        self.t, self.writers, self.heard, self.session_runs, self.ended = T0, {}, [], True, set()
         self.home, self.sjc = Machine(self, "home", home_skew), Machine(self, "sjc", sjc_skew)
         self.on = self.sjc
         monkeypatch.setattr(asks, "now_iso", lambda: self.on.now().strftime("%Y-%m-%dT%H:%M:%SZ"))
@@ -75,7 +83,7 @@ class World:
         return machine.svc
 
     def sync(self):
-        for name in ("asks", "ops", "msgs", "replies"):
+        for name in ("asks", "ops", "msgs", "replies", "heirs"):
             a, b = getattr(self.home, name), getattr(self.sjc, name)
             for k in set(a.rows_) | set(b.rows_):
                 src, dst = (a, b) if a.stamp.get(k, (datetime.min.replace(tzinfo=timezone.utc), "")) >= \
@@ -86,9 +94,15 @@ class World:
         for _ in range(3):
             self.sync()
             self.t += timedelta(seconds=70)
-            self.at(self.sjc).tick("autonomy")
-            self.at(self.home).tick("autonomy")
+            self.passes()
         self.sync()
+
+    def passes(self):
+        """One pass of the asks loop on each machine (entrypoints/api.py)."""
+        for m in (self.sjc, self.home):
+            self.at(m).tick("autonomy")
+            m.after.tick("autonomy")
+            m.mail.tick("autonomy", f"@{m.name}:")
 
     def card(self, m):
         return m.svc.card("autonomy", KEY)
@@ -218,21 +232,6 @@ def test_a_card_answered_before_this_keeps_working(monkeypatch):
     w.at(w.home).revert("autonomy", KEY)
     w.settle()
     assert w.card(w.sjc)["state"] == "shown" and "took back" in w.heard[-1][1]
-
-
-def test_a_successor_on_the_other_machine_becomes_the_cards_writer(monkeypatch):
-    w = World(monkeypatch)
-    w.session_runs = False
-    w.at(w.home).answer("autonomy", KEY, "coord", "", "op")
-    w.settle()
-    assert w.card(w.home)["answer"]["delivery"] == "waiting"
-    w.session_runs = True
-    assert w.at(w.home).adopt("autonomy", "s1@sjc", "s2@Home", "s2", allowed=lambda: True)["delivered"] == 1
-    w.sync()
-    before = w.sjc.asks.stamp[KEY]
-    w.settle()
-    assert w.heard[-1][0] == "s2@Home" and w.at(w.home).progress("autonomy", KEY, step=1, **WORDS)["status"] == "ok"
-    assert w.at(w.sjc).progress("autonomy", KEY, step=1)["status"] == "elsewhere" and before[1] == "home"
 
 
 @pytest.mark.parametrize("home,sjc", SKEWS)

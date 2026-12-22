@@ -208,6 +208,8 @@ def test_the_session_to_talk_to_is_live_or_its_successor(monkeypatch):
     monkeypatch.setattr(runtime, "live_session_rows", lambda org: live)
     rows = [("k", {"session": "s1", "successor": "s1b"}), ("k2", {"session": "s1b", "adopted_by": "s2"}),
             ("k3", {"session": "x", "successor": "y"}), ("k4", {"session": "y", "successor": "x"})]
+    monkeypatch.setattr(runtime, "_SUCCESSION", None)
+    monkeypatch.setattr(runtime, "MOCK", True)                                   # no rows of session.successor
     ask = lambda *names: runtime.session_to_ask("autonomy", list(names), rows)  # noqa: E731
     assert ask("s1") == {"ref": "s2@SJC", "label": "Lending desk"}               # handed over twice
     assert ask("gone", "s3") == {"ref": "s3@Home", "label": "the session that did this"}     # never an id

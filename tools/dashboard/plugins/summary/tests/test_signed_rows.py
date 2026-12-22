@@ -192,20 +192,24 @@ def test_the_whole_life_of_questions_through_the_routes_and_signed_settings(org,
     assert call(api.post_adopt, {"from": "s1"})[0] == 403
     who["session"] = "s1"
     assert call(api.post_handover, {"to": "s2"})[1]["named"] >= 1
-    assert row("q5")["successor"] == "s2"
+    assert dict(runtime.own_rows(ORG, "session.successor"))["s1@tag"]["to"] == "s2"
     who["session"] = "s2"
     assert call(api.post_adopt, {"from": "s1"})[1]["status"] == "ok"
     assert row("q5")["adopted_by"] == "s2" and row("q5")["session_ref"] == "s2@alpha"
 
     # the successor sees, and reports on, what it adopted (the row keeps s1's key)
-    assert "q5" in [a["ask_id"] for a in call(api.get_my_asks)[1]["asks"]]
+    assert "s1:q5" in [a["ask_id"] for a in call(api.get_my_asks)[1]["asks"]]
     who["session"] = "s1"
     svc.tick(ORG)
     call(api.post_answer, {"ask": "s1@tag:q5", "option": "coord"})
     who["session"] = "s2"
     assert call(api.post_progress, {"step": 2}, ask_id="q5")[0] == 200
     assert row("q5")["answer"]["work"]["state"] == "working"
-    assert call(api.post_progress, {"done": True}, ask_id="q5")[0] == 200
+    who["session"] = "s1"                             # no longer its own to report on, withdraw or resend
+    assert call(api.post_progress, {"done": True}, ask_id="q5")[0] == 404
+    assert call(api.post_withdraw, ask_id="q5")[1]["status"] == "missing" and call(api.post_ask, {**good, "id": "q5"})[0] == 400
+    who["session"] = "s2"
+    assert call(api.post_progress, {"done": True}, ask_id="s1:q5")[0] == 200
     assert row("q5")["answer"]["work"]["state"] == "done"
     call(api.post_ask, {**good, "id": "q6"})          # s2's own question, then one it adopts and withdraws
     assert call(api.post_withdraw, ask_id="q6")[1]["status"] == "withdrawn"
