@@ -19,6 +19,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Protocol
@@ -209,6 +210,25 @@ class _Pending:
     handle: asyncio.TimerHandle | None = None
 
 
+class _Recorded:
+    """A renderer whose every billed call is in the token ledger, before the
+    reply is read: one that turns out unusable was billed all the same."""
+
+    def __init__(self, inner, org: str) -> None:
+        self._inner, self._org, self.id = inner, org, inner.id
+
+    def render(self, req):
+        from agents.use_gate import SUMMARY_PAGE_USE
+        from tools.dashboard import token_ledger
+        from tools.dashboard.plugins.summary import asks
+        started = time.time()
+        res = self._inner.render(req)
+        if res.usage.input_tokens or res.usage.output_tokens or res.cost_usd:
+            token_ledger.record_call(asks.call_record(res, started=started), use=SUMMARY_PAGE_USE, org=self._org,
+                                     run_id=f"summary-page-{uuid.uuid4().hex[:12]}")
+        return res
+
+
 class SummaryService:
     def __init__(self, store: Store, *, renderers=None, admit=None) -> None:
         self.store = store
@@ -352,7 +372,7 @@ class SummaryService:
                 kit_version=str(shown.get("kit_version") or ""),
                 primer_version=str(shown.get("primer_version") or ""),
                 deltas_since_keyframe=int(shown.get("deltas_since_keyframe") or 0))
-        keyframe, delta = self._tiers(cfg)
+        keyframe, delta = (_Recorded(r, org) for r in self._tiers(cfg))
         rows = pipeline.generate(
             session=session, new_markdown=latest["markdown"], overview_rev=int(latest["rev"]),
             prev=prev, keyframe=keyframe, delta=delta,
@@ -361,7 +381,8 @@ class SummaryService:
         next_gen = (int(gens[-1]["gen"]) if gens else 0) + 1
         for row in rows:
             row["gen"] = next_gen
-            row["cost_usd"] = float(row.get("cost_usd") or 0.0)
+            if row.get("cost_usd") is None:
+                row.pop("cost_usd", None)       # not reported: left out, never written as free
             row["ops"] = row.get("ops") or {}
             self.store.write_generation(org, session, row)
             next_gen += 1

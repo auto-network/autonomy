@@ -342,3 +342,182 @@ def test_the_retired_counter_columns_stay_in_an_existing_database(tmp_path):
         dashboard_db.reset_conn()
 
     assert {"usage_input_tokens", "usage_turns", "usage_flushed"} <= columns
+
+
+# ── what a call was for, and who pays (auto-d531a) ─────────────
+
+
+def _meta(sessions, **fields):
+    path = sessions / ".session_meta.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), **fields}))
+
+
+def _work(db, name="auto-1"):
+    return set(map(tuple, db.execute("SELECT use, paid_by FROM token_usage WHERE tmux_name=?", (name,))))
+
+
+@pytest.mark.parametrize("fields, launched_by, expected", [
+    ({"use": "summary.project-status", "type": "agentic", "member_key": "x.y"}, None, ("summary.project-status", "plan")),
+    ({"type": "agentic", "member_key": "bead.review"}, None, ("bead.review", "plan")),
+    ({"type": "librarian", "job_type": "review_report"}, None, ("librarian.review_report", "plan")),
+    ({"type": "dispatch"}, None, ("bead.build", "plan")),
+    ({"type": "terminal"}, None, ("session.work", "plan")),
+    ({"type": "terminal"}, "session:auto-0", ("session.child", "plan")),
+    ({"type": "agentic", "member_key": ["not", "text"]}, None, (None, "plan")),
+    ({"type": "librarian", "job_type": 7}, None, (None, "plan")),
+    ({"type": "something-new"}, None, (None, "plan")),
+])
+def test_a_session_call_carries_its_use_and_payer(db, tmp_path, fields, launched_by, expected):
+    sessions, project = _run_dir(tmp_path)
+    _meta(sessions, **fields)
+    jsonl = project / "s.jsonl"
+    jsonl.write_text(_claude_line("msg_1") + "\n")
+    _register(db, "auto-1", project, jsonl=jsonl)
+    db.execute("UPDATE tmux_sessions SET launched_by=?", (launched_by,))
+    db.commit()
+    token_ledger.sweep(conn=db)
+    assert _work(db) == {expected}
+
+
+def test_calls_recorded_before_uses_existed_are_named_once(db, tmp_path):
+    sessions, project = _run_dir(tmp_path)
+    _meta(sessions, type="agentic", member_key="bead.review")
+    jsonl = project / "s.jsonl"
+    jsonl.write_text(_claude_line("msg_1") + "\n")
+    _register(db, "auto-1", project, jsonl=jsonl)
+    token_ledger.sweep(conn=db)
+    before = _totals(db)
+    db.execute("UPDATE token_usage SET use=NULL")
+    db.execute("UPDATE tmux_sessions SET last_activity=0")      # no longer swept for new bytes
+    db.execute("DELETE FROM token_usage_files WHERE path='uses:v1'")
+    db.commit()
+    token_ledger.sweep(conn=db)
+    assert _work(db) == {("bead.review", "plan")} and _totals(db) == before
+    db.execute("UPDATE token_usage SET use=NULL")
+    db.commit()
+    token_ledger.sweep(conn=db)
+    assert _work(db) == {(None, "plan")}                        # and not looked for again
+
+
+CALL = {"call_id": "gen-1", "at": 1_800_000_000.0, "duration_ms": 900, "model": "anthropic/claude-haiku-5.5",
+        "provider": "openrouter", "paid_by": "api", "account": "autonomy:openrouter.api-key", "input_tokens": 700,
+        "cache_creation_tokens": 0, "cache_read_tokens": 40, "output_tokens": 60, "cost_usd": 0.0006}
+
+
+def test_a_direct_call_is_recorded_once_by_the_providers_own_id(db):
+    for run in ("run-1", "run-1-again"):
+        assert token_ledger.record_call(CALL, use="summary.question-review", org="autonomy", run_id=run)
+    row, = map(dict, db.execute("SELECT * FROM token_usage"))
+    assert (row["use"], row["paid_by"], row["cost_usd"], row["org"], row["tmux_name"]) == (
+        "summary.question-review", "api", 0.0006, "autonomy", "")
+    assert row["event_key"] == "call:openrouter:gen-1" and row["duration_ms"] == 900
+
+
+def test_an_unreported_cost_stays_unknown(db):
+    token_ledger.record_call({**CALL, "cost_usd": None}, use="summary.page")
+    assert db.execute("SELECT cost_usd FROM token_usage").fetchone()[0] is None
+    token_ledger.record_call(CALL, use="summary.page")          # reported later: kept
+    assert db.execute("SELECT cost_usd FROM token_usage").fetchone()[0] == 0.0006
+
+
+def test_calls_without_an_id_of_their_own_are_told_apart_by_their_run(db):
+    for index in (0, 1, 1):
+        token_ledger.record_call({**CALL, "call_id": ""}, use="summary.page", run_id="r", index=index)
+    assert db.execute("SELECT COUNT(*) FROM token_usage").fetchone()[0] == 2
+
+
+def test_a_call_that_cannot_be_recorded_does_not_stop_the_work(db, monkeypatch):
+    monkeypatch.setattr(dashboard_db, "record_usage_events", lambda events: 1 / 0)
+    assert token_ledger.record_call(CALL, use="summary.page") is False
+
+
+def test_an_existing_ledger_gains_the_columns_and_reads_as_plan(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    dashboard_db.init_db(path)
+    dashboard_db.reset_conn()
+    conn = sqlite3.connect(path)
+    for column in ("use", "paid_by", "provider", "run_id", "duration_ms", "cost_usd"):
+        conn.execute(f"ALTER TABLE token_usage DROP COLUMN {column}")
+    conn.execute("INSERT INTO token_usage (event_key, tmux_name, at, output_tokens) VALUES ('k', 's', 1.0, 7)")
+    conn.commit()
+    conn.close()
+    dashboard_db.init_db(path)
+    try:
+        row = dashboard_db.get_conn().execute("SELECT use, paid_by, cost_usd, output_tokens FROM token_usage").fetchone()
+        assert tuple(row) == (None, "plan", None, 7)
+    finally:
+        dashboard_db.reset_conn()
+
+
+def _grok(db, tmp_path):
+    sessions, project = _run_dir(tmp_path, "grok-1", harness="grok")
+    fixture = (Path(__file__).parent / "fixtures" / "grok" / "updates.jsonl").read_text()
+    transcript = project / "sid" / "updates.jsonl"
+    transcript.parent.mkdir()
+    transcript.write_text(next(l for l in fixture.splitlines() if "turn_completed" in l) + "\n")
+    _register(db, "grok-1", project, jsonl=transcript, harness="grok")
+    return sessions
+
+
+@pytest.mark.parametrize("with_meta", [True, False])
+def test_a_grok_call_is_paid_by_the_call(db, tmp_path, with_meta):
+    sessions = _grok(db, tmp_path)
+    if not with_meta:
+        (sessions / ".session_meta.json").unlink()
+    token_ledger.sweep(conn=db)
+    assert {paid for _use, paid in _work(db, "grok-1")} == {"api"}
+
+
+def test_grok_calls_recorded_before_payers_were_named_keep_their_figures(db, tmp_path):
+    _grok(db, tmp_path)
+    token_ledger.sweep(conn=db)
+    db.execute("UPDATE token_usage SET use=NULL, paid_by='plan'")        # as the older code recorded them
+    db.execute("DELETE FROM token_usage_files WHERE path='uses:v1'")
+    db.execute("UPDATE token_usage_files SET offset=0")                  # and the file is read again
+    db.commit()
+    token_ledger.sweep(conn=db)
+    (use, paid), = _work(db, "grok-1")
+    assert use and paid == "plan"
+
+
+def test_a_message_repeated_in_another_sessions_transcript_stays_the_first_ones(db, tmp_path):
+    for name, kind in (("auto-1", {"type": "dispatch"}), ("auto-2", {"type": "terminal"})):
+        sessions, project = _run_dir(tmp_path, name)
+        _meta(sessions, **kind)
+        jsonl = project / "s.jsonl"
+        jsonl.write_text(_claude_line("msg_1") + "\n")
+        _register(db, name, project, jsonl=jsonl)
+        token_ledger.sweep(conn=db)
+    assert _work(db, "auto-1") == {("bead.build", "plan")} and _work(db, "auto-2") == set()
+
+
+def test_a_busy_database_costs_one_call_not_the_ones_after_it(db):
+    import sqlite3
+    path = db.execute("PRAGMA database_list").fetchone()[2]
+    db.execute("PRAGMA busy_timeout=50")
+    other = sqlite3.connect(path)
+    other.execute("BEGIN IMMEDIATE")
+    assert token_ledger.record_call(CALL, use="summary.page") is False
+    assert not db.in_transaction
+    other.rollback()
+    other.close()
+    assert token_ledger.record_call(CALL, use="summary.page") is True
+
+
+def test_one_session_that_cannot_be_named_stops_neither_the_rest_nor_the_sweep(db, tmp_path, monkeypatch):
+    for name in ("auto-1", "auto-2"):
+        sessions, project = _run_dir(tmp_path, name)
+        jsonl = project / "s.jsonl"
+        jsonl.write_text(_claude_line(f"msg_{name}") + "\n")
+        _register(db, name, project, jsonl=jsonl)
+    token_ledger.sweep(conn=db)
+    db.execute("UPDATE token_usage SET use=NULL")
+    db.execute("DELETE FROM token_usage_files WHERE path='uses:v1'")
+    db.commit()
+    real = token_ledger.use_of
+    monkeypatch.setattr(token_ledger, "use_of",
+                        lambda meta, row: 1 / 0 if row["tmux_name"] == "auto-1" else real(meta, row))
+    token_ledger.sweep(conn=db)
+    assert _work(db, "auto-1") == {(None, "plan")} and _work(db, "auto-2") != {(None, "plan")}
+    assert db.execute("SELECT 1 FROM token_usage_files WHERE path='uses:v1'").fetchone()

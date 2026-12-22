@@ -121,6 +121,41 @@ def _merge_keyed(lists: list[list[dict]], key_fields: tuple[str, ...]) -> list[d
     return list(merged.values())
 
 
+def _merge_uses(answers: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
+    """Each kind of work across the machines. Every field but its name is a
+    number that adds up. A machine still running older code sends none."""
+    merged: dict[Any, dict[str, Any]] = {}
+    for m in answers:
+        for row in (m["data"].get(kind) or {}).get("by_use") or ():
+            into = merged.setdefault(row.get("use"), {"use": row.get("use")})
+            for name, value in row.items():
+                if name != "use":
+                    into[name] = into.get(name, 0) + value
+    return list(merged.values())
+
+
+def kinds_of_call(answers: list[dict[str, Any]]) -> dict[str, Any]:
+    """``plan``, ``api`` and ``local``, each on its own terms: a share of what
+    the plans used (always an estimate), dollars, and time. No field adds one
+    to another."""
+    plan = _merge_uses(answers, "plan")
+    whole = sum(row.get("weight") or 0.0 for row in plan)
+    for row in plan:
+        weight = row.pop("weight", 0.0)
+        row["share"] = round(weight / whole, 4) if whole else None
+    api, local = _merge_uses(answers, "api"), _merge_uses(answers, "local")
+    calls = lambda rows: sum(row.get("calls") or 0 for row in rows)
+    return {
+        "plan": {"by_use": sorted(plan, key=lambda r: r["share"] or 0, reverse=True), "calls": calls(plan),
+                 "estimated": True, "unweighted": sum(r.get("unweighted") or 0 for r in plan)},
+        "api": {"by_use": sorted(api, key=lambda r: r.get("cost_usd") or 0, reverse=True), "calls": calls(api),
+                "cost_usd": sum(r.get("cost_usd") or 0.0 for r in api),
+                "cost_unknown": sum(r.get("cost_unknown") or 0 for r in api)},
+        "local": {"by_use": sorted(local, key=lambda r: r.get("duration_ms") or 0, reverse=True),
+                  "calls": calls(local), "duration_ms": sum(r.get("duration_ms") or 0 for r in local)},
+    }
+
+
 def merge(machines: list[dict[str, Any]]) -> dict[str, Any]:
     """One fleet view from each reachable machine's ``summarize`` answer.
     Each machine's sessions and refusals carry its label."""
@@ -153,6 +188,7 @@ def merge(machines: list[dict[str, Any]]) -> dict[str, Any]:
         "totals": totals, "buckets": buckets, "by_account": by("by_account"),
         "by_org": by("by_org"), "by_model": by("by_model"), "sessions": sessions,
         "limits": limits,
+        **kinds_of_call(answers),
         "account_history": sorted(
             (h for m in answers for h in m["data"].get("account_history") or ()),
             key=lambda h: h["since"]),

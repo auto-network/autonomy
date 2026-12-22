@@ -170,7 +170,13 @@ CREATE TABLE IF NOT EXISTS token_usage (
     cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
     cache_read_tokens     INTEGER NOT NULL DEFAULT 0,
     output_tokens         INTEGER NOT NULL DEFAULT 0,
-    detail                TEXT
+    detail                TEXT,
+    use                   TEXT,
+    paid_by               TEXT NOT NULL DEFAULT 'plan',
+    provider              TEXT,
+    run_id                TEXT,
+    duration_ms           INTEGER,
+    cost_usd              REAL
 );
 CREATE INDEX IF NOT EXISTS idx_token_usage_at ON token_usage(at);
 CREATE INDEX IF NOT EXISTS idx_token_usage_session ON token_usage(tmux_name, at);
@@ -594,6 +600,16 @@ def init_db(db_path: Path | None = None) -> None:
             _conn.execute(f"SELECT {column} FROM tmux_sessions LIMIT 0")
         except sqlite3.OperationalError:
             _conn.execute(f"ALTER TABLE tmux_sessions ADD COLUMN {column} TEXT")
+            _conn.commit()
+    # Migrate: what each call was for, who pays, and the price the provider
+    # reported (auto-d531a). A row written by the previous worker during a hot
+    # reload names none of them and reads as a plan call.
+    for column, declared in (("use", "TEXT"), ("paid_by", "TEXT NOT NULL DEFAULT 'plan'"), ("provider", "TEXT"),
+                             ("run_id", "TEXT"), ("duration_ms", "INTEGER"), ("cost_usd", "REAL")):
+        try:
+            _conn.execute(f"SELECT {column} FROM token_usage LIMIT 0")
+        except sqlite3.OperationalError:
+            _conn.execute(f"ALTER TABLE token_usage ADD COLUMN {column} {declared}")
             _conn.commit()
     logger.info("dashboard_db: initialised at %s", path)
 
@@ -1511,23 +1527,31 @@ def persist_tail_state(
 
 _USAGE_EVENT_COLUMNS = (
     "event_key", "tmux_name", "at", "kind", "harness", "account", "org",
-    "model", *USAGE_COMPONENTS, "detail",
+    "model", *USAGE_COMPONENTS, "detail", "use", "paid_by", "provider", "run_id", "duration_ms", "cost_usd",
 )
 
 
 def _insert_usage_events(conn: sqlite3.Connection, events: list[dict[str, Any]]) -> None:
     """Record billed calls once each. A key already present keeps the larger
     of each component: Claude Code repeats a message's usage on every content
-    block's line, and a block written mid-stream can carry a partial count."""
+    block's line, and a block written mid-stream can carry a partial count.
+
+    What the call was for and who pays stay as first recorded: another
+    session's transcript can repeat the message, and a figure already shown
+    does not move to another payer. What was unknown is filled in, the use
+    only by the session the call belongs to."""
     cols = ", ".join(_USAGE_EVENT_COLUMNS)
     marks = ", ".join("?" for _ in _USAGE_EVENT_COLUMNS)
-    keep_max = ", ".join(f"{c}=MAX({c}, excluded.{c})" for c in USAGE_COMPONENTS)
+    keep_max = ", ".join([*(f"{c}=MAX({c}, excluded.{c})" for c in USAGE_COMPONENTS),
+                          "use=CASE WHEN tmux_name=excluded.tmux_name THEN COALESCE(use, excluded.use) ELSE use END",
+                          "run_id=COALESCE(run_id, excluded.run_id)",
+                          "cost_usd=COALESCE(excluded.cost_usd, cost_usd)"])
     conn.executemany(
         f"INSERT INTO token_usage ({cols}) VALUES ({marks}) "
         f"ON CONFLICT(event_key) DO UPDATE SET {keep_max}",
         [tuple(int(e.get(c) or 0) if c in USAGE_COMPONENTS else e.get(c)
                for c in _USAGE_EVENT_COLUMNS)
-         for e in [{"kind": "usage", **e} for e in events]],
+         for e in [{"kind": "usage", "paid_by": "plan", **e} for e in events]],
     )
 
 
@@ -1554,8 +1578,12 @@ def record_usage_events(events: list[dict[str, Any]]) -> None:
     if not events:
         return
     conn = get_conn()
-    _insert_usage_events(conn, events)
-    conn.commit()
+    try:
+        _insert_usage_events(conn, events)
+        conn.commit()
+    except Exception:
+        conn.rollback()         # else every later write on this connection fails too
+        raise
 
 
 def increment_entry_count(

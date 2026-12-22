@@ -15,6 +15,14 @@ bill the account the session runs on.
 Each call is charged to the account of the session's launch before it
 (``session_accounts``). A call from before the earliest launch on record is
 left unattributed rather than guessed.
+
+Each call also names its use, the kind of work it was for (agents/use_gate.py),
+from what the launcher wrote for the session, and who pays: a ``plan``, a
+priced ``api`` account, or nobody because the model is ``local``. The three are
+never added together. Grok runs on an API key, so its calls are ``api``; those
+recorded before calls named their payer stay ``plan``, because a day that has
+closed keeps its figures. A direct call has no transcript; the code that makes it
+records it with :func:`record_call`.
 """
 from __future__ import annotations
 
@@ -22,6 +30,7 @@ import bisect
 from datetime import datetime
 import json
 import logging
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -81,30 +90,66 @@ def transcript_files(row: dict[str, Any]) -> list[Path]:
     return sorted(files)
 
 
-def read_launch_account(resolution_dir: Path) -> tuple[str, float] | None:
-    """The account the launcher's meta file names and when it was chosen
-    (epoch seconds), or None. The time is the selection's own, which a resume
-    rewrites, else the original launch's."""
+def read_launch_meta(resolution_dir: Path) -> dict[str, Any]:
+    """What the launcher wrote about this session's launch, or {}."""
     for path in (resolution_dir / ".session_meta.json",
                  resolution_dir.parent / ".session_meta.json"):
         try:
             doc = json.loads(path.read_text())
         except (OSError, ValueError, TypeError):
             continue
-        if not isinstance(doc, dict):
-            continue
-        token = doc.get("harness_token")
-        if not isinstance(token, str) or not token.strip():
-            return None
-        selection = doc.get("account_selection") or {}
-        for raw in (selection.get("at"), doc.get("launched_at")):
-            try:
-                return token.strip(), datetime.fromisoformat(
-                    str(raw).replace("Z", "+00:00")).timestamp()
-            except ValueError:
-                continue
-        return token.strip(), time.time()
+        if isinstance(doc, dict):
+            return doc
+    return {}
+
+
+def use_of(meta: dict[str, Any], row: dict[str, Any]) -> str | None:
+    """The kind of work a session was launched for: what its launch says, or
+    for one launched before launches said so, what its type implies. None when
+    neither tells."""
+    from agents import use_gate
+
+    def said(name: str) -> str | None:
+        value = meta.get(name)
+        return value if isinstance(value, str) and value else None
+
+    if said("use"):
+        return said("use")
+    kind = said("type") or str(row.get("type") or "")
+    if kind == "agentic":
+        return said("member_key")
+    if kind == "librarian":
+        return use_gate.librarian_use(said("job_type")) if said("job_type") else None
+    if kind == "dispatch":
+        return use_gate.BEAD_USE
+    if kind in ("terminal", "container", "host", "chatwith"):
+        by_session = str(row.get("launched_by") or "").startswith("session:")
+        return use_gate.CHILD_SESSION_USE if by_session else use_gate.SESSION_USE
     return None
+
+
+def paid_by_of(harness: str) -> str:
+    """Grok runs on an API key, its own or a gateway's, so its calls are
+    priced. Claude and Codex sessions run on a plan's sign-in."""
+    return "api" if harness == "grok" else "plan"
+
+
+def read_launch_account(resolution_dir: Path) -> tuple[str, float] | None:
+    """The account the launcher's meta file names and when it was chosen
+    (epoch seconds), or None. The time is the selection's own, which a resume
+    rewrites, else the original launch's."""
+    doc = read_launch_meta(resolution_dir)
+    token = doc.get("harness_token")
+    if not isinstance(token, str) or not token.strip():
+        return None
+    selection = doc.get("account_selection") or {}
+    for raw in (selection.get("at"), doc.get("launched_at")):
+        try:
+            return token.strip(), datetime.fromisoformat(
+                str(raw).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+    return token.strip(), time.time()
 
 
 def _account_history(conn: Any, row: dict[str, Any]) -> list[tuple[float, str]]:
@@ -178,6 +223,9 @@ def sweep_session(conn: Any, row: dict[str, Any]) -> int:
     name = row["tmux_name"]
     org = session_org_slug(row)
     history = _account_history(conn, row)
+    res = row.get("resolution_dir")
+    meta = read_launch_meta(Path(res)) if res else {}
+    use = use_of(meta, row)
     offsets = dict(conn.execute(
         "SELECT path, offset FROM token_usage_files WHERE tmux_name = ?", (name,),
     ))
@@ -195,7 +243,7 @@ def sweep_session(conn: Any, row: dict[str, Any]) -> int:
                 break
             harness = harness or resolve_harness_for_path(path).harness
             count, model = _record_lines(conn, path, data, start, offset, harness=harness,
-                                         model=model, name=name, org=org, history=history)
+                                         model=model, name=name, org=org, history=history, use=use)
             read += count
             time.sleep(_YIELD_S)
     return read
@@ -203,7 +251,7 @@ def sweep_session(conn: Any, row: dict[str, Any]) -> int:
 
 def _record_lines(conn: Any, path: Path, data: bytes, start: int, next_offset: int, *,
                   harness: Any, model: str | None, name: str, org: str,
-                  history: list[tuple[float, str]]) -> tuple[int, str | None]:
+                  history: list[tuple[float, str]], use: str | None) -> tuple[int, str | None]:
     """Record one chunk's calls and the file's new offset in one commit.
     Returns the calls read and the model in effect at the chunk's end."""
     from tools.dashboard.dao.dashboard_db import _insert_usage_events
@@ -236,6 +284,8 @@ def _record_lines(conn: Any, path: Path, data: bytes, start: int, next_offset: i
             "account": _account_at(history, at),
             "org": org,
             "model": event.get("model") or model,
+            "use": use,
+            "paid_by": paid_by_of(harness.name),
         })
     _insert_usage_events(conn, events)
     conn.execute(
@@ -245,6 +295,66 @@ def _record_lines(conn: Any, path: Path, data: bytes, start: int, next_offset: i
     )
     conn.commit()
     return len(events), model
+
+
+#: A row under this path says the calls recorded before calls named their use
+#: have been given one.
+_USES_MARKER = "uses:v1"
+
+
+def _name_earlier_calls(conn: Any) -> None:
+    """Once per machine: give each session's earlier calls their use. Their
+    payer stays as it was, so no figure of a day that has closed changes."""
+    if conn.execute("SELECT 1 FROM token_usage_files WHERE path = ?", (_USES_MARKER,)).fetchone():
+        return
+    rows = conn.execute(
+        "SELECT s.tmux_name, s.type, s.resolution_dir, s.launched_by FROM tmux_sessions s WHERE EXISTS "
+        "(SELECT 1 FROM token_usage u WHERE u.tmux_name = s.tmux_name AND u.use IS NULL)").fetchall()
+    for row in map(dict, rows):
+        try:
+            res = row.get("resolution_dir")
+            meta = read_launch_meta(Path(res)) if res else {}
+            conn.execute("UPDATE token_usage SET use = ? WHERE tmux_name = ? AND use IS NULL",
+                         (use_of(meta, row), row["tmux_name"]))
+            conn.commit()       # one session at a time: other writers get their turn
+        except sqlite3.OperationalError:
+            conn.rollback()     # the database is busy: the next sweep goes on from here
+            logger.warning("token ledger: naming earlier calls waits for the next sweep", exc_info=True)
+            return
+        except Exception:
+            conn.rollback()
+            logger.exception("token ledger: the earlier calls of %s keep no use", row["tmux_name"])
+        time.sleep(_YIELD_S)
+    conn.execute("INSERT OR IGNORE INTO token_usage_files (path, tmux_name, offset) VALUES (?, '', 0)",
+                 (_USES_MARKER,))
+    conn.commit()
+    logger.info("token ledger: named the earlier calls of %d sessions", len(rows))
+
+
+def record_call(call: dict[str, Any], *, use: str, org: str = "", run_id: str = "", index: int = 0) -> bool:
+    """Record one call that leaves no transcript, in the terms agreed for a
+    run's ``calls`` (graph://660e51cc-9db §3). Its identity is the provider's
+    own id, so recording it again counts it once. ``cost_usd`` is what the
+    provider reported, and stays null when it reported nothing.
+
+    Never raises: the work the call was for goes on without its record."""
+    from tools.dashboard.dao import dashboard_db
+    try:
+        provider = str(call.get("provider") or "unknown")
+        own = str(call.get("call_id") or "")
+        cost = call.get("cost_usd")
+        dashboard_db.record_usage_events([{
+            "event_key": f"call:{provider}:{own}" if own else f"run:{run_id}:{index}",
+            "tmux_name": "", "at": float(call.get("at") or time.time()),
+            "account": call.get("account") or None, "org": org or None, "model": call.get("model") or None,
+            **{name: max(0, int(call.get(name) or 0)) for name in dashboard_db.USAGE_COMPONENTS},
+            "use": use, "paid_by": call.get("paid_by") or "api", "provider": provider, "run_id": run_id or None,
+            "duration_ms": int(call.get("duration_ms") or 0), "cost_usd": None if cost is None else float(cost),
+        }])
+        return True
+    except Exception:  # noqa: BLE001
+        logger.exception("token ledger: a call for %s was not recorded", use)
+        return False
 
 
 def sweep(*, now: float | None = None, conn: Any = None) -> dict[str, int]:
@@ -257,7 +367,7 @@ def sweep(*, now: float | None = None, conn: Any = None) -> dict[str, int]:
         "SELECT 1 FROM token_usage_files WHERE path = ?", (_BACKFILL_MARKER,),
     ).fetchone() is not None
     query = ("SELECT tmux_name, project, type, harness, harness_token, model, "
-             "created_at, jsonl_path, curr_jsonl_file, resolution_dir, session_uuids "
+             "created_at, jsonl_path, curr_jsonl_file, resolution_dir, session_uuids, launched_by "
              "FROM tmux_sessions")
     args: tuple = ()
     if backfilled:
@@ -269,6 +379,7 @@ def sweep(*, now: float | None = None, conn: Any = None) -> dict[str, int]:
             calls += sweep_session(conn, dict(row))
             sessions += 1
         except Exception:
+            conn.rollback()
             logger.exception("token ledger: sweep failed for %s", row["tmux_name"])
     if not backfilled:
         conn.execute(
@@ -277,4 +388,5 @@ def sweep(*, now: float | None = None, conn: Any = None) -> dict[str, int]:
         )
         conn.commit()
         logger.info("token ledger: backfill read %d calls from %d sessions", calls, sessions)
+    _name_earlier_calls(conn)
     return {"sessions": sessions, "calls": calls}

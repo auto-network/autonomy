@@ -17,6 +17,15 @@ happened to this account in the last hours".
 - A call is charged to the account of the session's launch before it
   (`session_accounts`). A call older than the earliest launch on record is
   **unattributed** — a real bucket, never coalesced into an account.
+- A call names its **use**, the kind of work it was for, and **who pays**:
+  `plan` (a subscription), `api` (an account charged per call) or `local` (a
+  model on our own hardware). Everything on the page is about plan calls; the
+  summary returns the other two beside them, in `api` and `local`.
+- Question reviews and session summaries leave no transcript. They are
+  recorded where they are made, as soon as the reply arrives.
+- Grok sessions run on an API key, so their calls are `api`. Those recorded
+  before calls named their payer (December 2026) stay counted as `plan`: the
+  figures of a day that has closed do not change.
 - A `limit` row is the provider refusing a call for usage (HTTP 429, "out of
   usage credits", "hit your weekly limit"). It is the evidence that an account
   was spent, even when its weekly reading said otherwise.
@@ -43,8 +52,11 @@ Operator authority only: an organization session is refused.
 - Token counts are components, not a total: input, cache write, cache read
   and output are priced an order of magnitude apart. Do not add them up into
   one "tokens" number when the question is spend.
-- No dollar figures yet: the accounts are subscriptions, and an API-price
-  estimate would be a number nobody pays.
+- Dollars appear only for `api` calls, and only as the provider reported
+  them. A call it gave no cost for is counted in `cost_unknown`, never as $0.
+- A plan has no dollar figure: nobody is billed per call. What a kind of work
+  used is a **share** of the plan's use, estimated with published prices
+  (`tools/dashboard/model_prices.py`). Never add plan, api and local together.
 
 ## HTTP surface
 

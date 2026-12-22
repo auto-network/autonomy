@@ -184,3 +184,82 @@ def test_the_summary_asks_every_machine(db, monkeypatch):
     assert asked == [(("fleet", "pub-sjc"), "/api/tokens/local")]
     assert body["totals"]["calls"] == 1
     assert [m["reachable"] for m in body["machines"]] == [True, False]
+
+
+# ── plan, priced and local calls (auto-d531a) ──────────────────
+
+
+def _kind(key, *, paid_by="plan", use=None, model="claude-opus-5-6", out=10, cost=None, ms=0, run="", session=""):
+    dashboard_db.record_usage_events([{
+        "event_key": key, "tmux_name": session, "at": T0 + 5, "account": "acct-A", "org": "autonomy", "model": model,
+        "input_tokens": 0, "cache_creation_tokens": 0, "cache_read_tokens": 0, "output_tokens": out, "use": use,
+        "paid_by": paid_by, "cost_usd": cost, "duration_ms": ms, "run_id": run or None}])
+
+
+def _summary(db):
+    return ledger_read.summarize(db, since=T0, until=T0 + HOUR, bucket=HOUR, now=T0)
+
+
+def test_priced_and_local_calls_leave_every_plan_figure_as_it_was(db):
+    _call("p", at=T0 + 5)
+    before = _summary(db)
+    _kind("a", paid_by="api", use="summary.page", cost=0.5)
+    _kind("l", paid_by="local", use="voice.dictation", ms=60_000)
+    after = _summary(db)
+    old = ("totals", "buckets", "by_account", "by_org", "by_model", "sessions", "limits")
+    assert {k: after[k] for k in old} == {k: before[k] for k in old}
+    assert after["plan"] == before["plan"]
+
+
+def test_a_direct_call_does_not_make_transcript_tracking_look_alive(db):
+    _kind("a", paid_by="api", use="summary.page", cost=0.5)
+    _kind("p", paid_by="plan", use="summary.question-review")
+    health = _summary(db)["health"]
+    assert (health["last_call_at"], health["calls_today"]) == (None, 0)
+    _kind("g", paid_by="api", use="session.work", session="grok-1")      # a priced call, from a transcript
+    health = _summary(db)["health"]
+    assert (health["last_call_at"], health["calls_today"]) == (T0 + 5, 1)
+
+
+def test_a_summary_leaves_nothing_behind_even_when_it_fails(db, monkeypatch):
+    _call("p", at=T0 + 5)
+    monkeypatch.setattr(ledger_read, "_by_use", lambda *a: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        _summary(db)
+    assert db.execute("SELECT COUNT(*) FROM sqlite_temp_master").fetchone()[0] == 0 and not db.in_transaction
+
+
+def test_each_kind_is_told_on_its_own_terms(db):
+    _kind("p1", use="session.work", session="s1", out=300)
+    _kind("p2", use="session.work", session="s1", out=100, model="claude-sonnet-5-6")   # half the price of Opus
+    _kind("p3", use="bead.review", session="s2", out=50)
+    _kind("p4", use="bead.review", session="s2", model="never-heard-of-it")
+    _kind("a1", paid_by="api", use="summary.question-review", cost=0.25, run="r1")
+    _kind("a2", paid_by="api", use="summary.question-review", run="r1")
+    _kind("l1", paid_by="local", use="voice.dictation", ms=90_000, run="d1")
+    out = api.merge([_answer(db, "Home", "pub-home", local=True)])
+    work, review = out["plan"]["by_use"]
+    assert (work["use"], work["runs"], work["calls"], work["share"]) == ("session.work", 1, 2, 0.875)
+    assert (review["share"], review["unweighted"]) == (0.125, 1) and out["plan"]["estimated"] is True
+    priced, = out["api"]["by_use"]
+    assert (priced["cost_usd"], priced["cost_unknown"], priced["runs"], priced["calls"]) == (0.25, 1, 1, 2)
+    assert out["local"]["by_use"][0]["duration_ms"] == out["local"]["duration_ms"] == 90_000
+    assert "cost_usd" not in out["plan"] and "cost_usd" not in work and "share" not in out["api"]
+
+
+def test_shares_are_worked_out_after_the_machines_are_added(db):
+    _kind("p1", use="session.work", session="s1", out=100)
+    home = _answer(db, "Home", "pub-home", local=True)
+    db.execute("DELETE FROM token_usage")
+    _kind("p2", use="bead.review", session="s2", out=300)
+    older = {"label": "Old", "machine_pub": "pub-old", "local": False,
+             "data": {k: v for k, v in _summary(db).items() if k not in ("plan", "api", "local")}}
+    out = api.merge([home, _answer(db, "SJC", "pub-sjc"), older])       # one still runs older code
+    assert [(r["use"], r["share"]) for r in out["plan"]["by_use"]] == [("bead.review", 0.75), ("session.work", 0.25)]
+
+
+def test_a_model_id_finds_its_price_however_it_is_written():
+    from tools.dashboard.model_prices import model_key, weight
+    for name in ("claude-opus-5-6[1m]", "anthropic/claude-opus-5.6", "claude-opus-5-6", "claude-opus-5-6-20261220"):
+        assert model_key(name) == "claude-opus-5-6"
+    assert weight("claude-opus-5-6", (0, 0, 0, 1_000_000)) == 20.0 and weight("x", (1, 1, 1, 1)) is None

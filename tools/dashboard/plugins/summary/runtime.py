@@ -298,7 +298,8 @@ def reviewer():
     from tools.dashboard.plugins.summary import activity, plan_review
     if on == "plan":
         return plan_review.PlanFirst(plan_review.PlanRenderer(), openrouter)
-    return plan_review.SideBySide(openrouter, plan_review.PlanRenderer(), activity.record_comparison) if openrouter else None
+    return plan_review.SideBySide(openrouter, plan_review.PlanRenderer(), activity.record_comparison,
+                                  on_plan=activity.record_plan_call) if openrouter else None
 
 
 def _reserve_review(budget):
@@ -375,6 +376,7 @@ def ask_service() -> asks.AskService:
         from tools.dashboard.plugins.summary import activity
         _ASKS = asks.AskService(store, notify=notify, deliver=deliver, reviewer=reviewer,
                                 on_review=(lambda **kw: None) if MOCK else activity.record_review,
+                                on_call=None if MOCK else activity.record_call,
                                 reserve=_reserve_review(activity.ReviewBudget(asks.REVIEWS_PER_DAY)),
                                 act=_act_on_answer,
                                 designs=None if MOCK else _finder().find, here=machine_label,

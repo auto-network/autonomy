@@ -109,19 +109,23 @@ class PlanFirst:
 
 class SideBySide:
     """The first decides, exactly as if alone; the plan reviews the same text
-    meanwhile, and ``on_both(req, decided, plan or None, problem)`` gets both."""
+    meanwhile, and ``on_both(req, decided, plan or None, problem)`` gets both.
+    ``on_plan(result, started=)`` gets the plan's reply at once: it was used
+    whether or not there is anything to compare it with."""
 
-    def __init__(self, decides, plan, on_both: Callable[..., Any]) -> None:
+    def __init__(self, decides, plan, on_both: Callable[..., Any], on_plan: Callable[..., Any] | None = None) -> None:
         self.decides, self.plan, self.on_both = decides, plan, on_both
+        self.on_plan = on_plan or (lambda res, **kw: None)
 
     def render(self, req) -> RenderResult:
         got: dict[str, Any] = {}
         decided = threading.Event()
 
         def other() -> None:
-            res, problem = None, ""
+            res, problem, started = None, "", time.time()
             try:
                 res = self.plan.render(req)
+                self.on_plan(res, started=started)
             except Exception as exc:  # noqa: BLE001
                 problem = str(exc)[:200]
             decided.wait(180)

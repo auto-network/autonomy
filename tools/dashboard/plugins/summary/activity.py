@@ -36,7 +36,24 @@ def _machine() -> str:
         return ""
 
 
+def record_call(call: dict, *, org: str, update: bool) -> None:
+    """A review's model call, as soon as its reply is here. The review's own
+    entry names the same call again, which adds its run and counts nothing."""
+    from tools.dashboard import token_ledger
+    token_ledger.record_call(call, use=UPDATE_USE if update else USE, org=org)
+
+
+def record_plan_call(res, *, started: float) -> None:
+    """The plan's half of a review done twice, as soon as its reply is here."""
+    from tools.dashboard import token_ledger
+    from tools.dashboard.plugins.summary import asks
+    token_ledger.record_call(asks.call_record(res, started=started), use=COMPARE_USE)
+
+
 def _write_run(*, run: dict, title: str, status: str = "DONE") -> str | None:
+    from tools.dashboard import token_ledger
+    for index, call in enumerate(run.get("calls") or ()):
+        token_ledger.record_call(call, use=run["use"], org=run.get("org") or "", run_id=run["run_id"], index=index)
     from agents import dispatch_db
     from tools.data_paths import resolve_store
 

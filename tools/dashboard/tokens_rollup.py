@@ -69,6 +69,14 @@ ENTRY_COUNTERS = (
     "turns",
 )
 
+#: Who pays for a call. Entries of different payers are never added together.
+PAYERS = ("plan", "api", "local")
+
+#: Days rewritten in one pass, newest first. When a change touches every past
+#: day, as naming the use of earlier calls did, they are sent over hours, not
+#: all at once: each is a replicated write.
+MAX_DAYS_PER_PASS = 20
+
 #: Calls from sessions whose launch recorded no credential. They are counted
 #: under their own bucket rather than attributed to an account that may not
 #: have served them.
@@ -118,8 +126,13 @@ class DashboardTokensRollupV1(SettingSchema):
     entries: list = field(
         required=True,
         description=(
-            "Flat records of spend, one per (organization, account, model) "
-            "seen that day. Organization, account and model are content, not "
+            "Flat records of spend, one per (organization, account, model, "
+            "use, payer) seen that day. 'use' is the kind of work, and is left "
+            "out when no call said. 'paid_by' is plan, api or local; an entry "
+            "without it is from before the others were recorded and is plan. "
+            "An api entry has 'cost_usd', what the provider reported, and "
+            "'cost_unknown', its calls that reported none. Never add entries "
+            "of different payers into one number. Organization, account and model are content, not "
             "addressing: no read fetches one account's single day directly, "
             "and lifting them into the key would multiply the row count for a "
             "lookup nobody performs. NOTE for readers: account may be the "
@@ -159,6 +172,16 @@ class DashboardTokensRollupV1(SettingSchema):
                         f"{cls.__name__}: entries[{index}].{name} must be a "
                         f"non-negative integer"
                     )
+            if entry.get("paid_by", "plan") not in PAYERS:
+                raise SchemaValidationError(
+                    f"{cls.__name__}: entries[{index}].paid_by must be one of {list(PAYERS)}")
+            if "use" in entry and (not isinstance(entry["use"], str) or not entry["use"]):
+                raise SchemaValidationError(
+                    f"{cls.__name__}: entries[{index}].use must be a non-empty string")
+            cost = entry.get("cost_usd", 0.0)
+            if isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost < 0:
+                raise SchemaValidationError(
+                    f"{cls.__name__}: entries[{index}].cost_usd must be a number, not negative")
             if "sessions" in entry:
                 value = entry["sessions"]
                 if not isinstance(value, int) or isinstance(value, bool) or value < 1:
@@ -179,7 +202,7 @@ def day_of(moment: datetime) -> str:
 
 def closed_day_entries(today: str, *, conn: Any) -> dict[str, list[dict[str, Any]]]:
     """Every closed UTC day's entries from ``token_usage``: one record per
-    (organization, account, model), in a stable order."""
+    (organization, account, model, use, payer), in a stable order."""
     rows = conn.execute(
         "SELECT date(at, 'unixepoch') AS day,"
         "       COALESCE(org, 'unknown') AS org,"
@@ -187,19 +210,23 @@ def closed_day_entries(today: str, *, conn: Any) -> dict[str, list[dict[str, Any
         "       COALESCE(NULLIF(model, ''), 'unknown') AS model,"
         "       SUM(input_tokens), SUM(cache_creation_tokens),"
         "       SUM(cache_read_tokens), SUM(output_tokens),"
-        "       COUNT(*), COUNT(DISTINCT tmux_name)"
+        "       COUNT(*), COUNT(DISTINCT NULLIF(tmux_name, '')),"
+        "       COALESCE(use, '') AS use, paid_by, SUM(cost_usd), SUM(cost_usd IS NULL)"
         "  FROM token_usage"
         " WHERE kind = 'usage' AND at < strftime('%s', ?)"
-        " GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4",
+        " GROUP BY 1, 2, 3, 4, use, paid_by ORDER BY 1, 2, 3, 4, 11, 12",
         (UNATTRIBUTED_ACCOUNT, today),
     ).fetchall()
     days: dict[str, list[dict[str, Any]]] = {}
-    for day, org, account, model, inp, cw, cr, out, turns, sessions in rows:
+    for (day, org, account, model, inp, cw, cr, out, turns, sessions, use, paid_by, cost,
+         unknown) in rows:
         days.setdefault(day, []).append({
             "org": org, "account": account, "model": model,
             "input_tokens": int(inp), "cache_creation_tokens": int(cw),
             "cache_read_tokens": int(cr), "output_tokens": int(out),
-            "turns": int(turns), "sessions": int(sessions),
+            "turns": int(turns), **({"sessions": int(sessions)} if sessions else {}),
+            **({"use": use} if use else {}), "paid_by": paid_by,
+            **({"cost_usd": round(float(cost or 0.0), 6), "cost_unknown": int(unknown)} if paid_by == "api" else {}),
         })
     return days
 
@@ -256,10 +283,12 @@ def promote_closed_days(
     flushed_at = now.astimezone(timezone.utc).replace(
         microsecond=0).isoformat().replace("+00:00", "Z")
     written: list[str] = []
-    for day, entries in closed_day_entries(day_of(now), conn=conn).items():
+    for day, entries in sorted(closed_day_entries(day_of(now), conn=conn).items(), reverse=True):
         digest = _digest(entries)
         if settled.get(day) == digest:
             continue
+        if len(written) == MAX_DAYS_PER_PASS:
+            break
         upsert_by_key(
             TOKENS_ROLLUP_SET_ID,
             TOKENS_ROLLUP_SCHEMA_REVISION,

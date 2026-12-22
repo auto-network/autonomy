@@ -167,7 +167,7 @@ def test_each_call_lands_on_the_day_it_was_made(db):
 
     days, _ = _settle(db)
 
-    assert days == ["2026-09-06", "2026-09-07"]
+    assert days == ["2026-09-07", "2026-09-06"]                 # newest first
 
 
 def test_today_is_not_settled(db):
@@ -233,3 +233,45 @@ def test_nothing_is_settled_without_a_machine_identity(db, monkeypatch):
     monkeypatch.setattr(tr, "machine_identity", lambda: None)
 
     assert tr.promote_closed_days(now=NOW, conn=db, upsert_by_key=None) == []
+
+
+# ── uses and payers (auto-d531a) ───────────────────────────────
+
+
+def _kind(db, key, *, use=None, paid_by="plan", cost=None, day="2026-09-07"):
+    at = datetime.fromisoformat(f"{day}T12:00:00+00:00").timestamp()
+    dashboard_db.record_usage_events([{
+        "event_key": key, "tmux_name": "s1" if paid_by == "plan" else "", "at": at, "org": "autonomy", "account": "a",
+        "model": "m", "input_tokens": 1, "cache_creation_tokens": 0, "cache_read_tokens": 0, "output_tokens": 1,
+        "use": use, "paid_by": paid_by, "cost_usd": cost}])
+
+
+def test_plan_and_priced_calls_settle_in_separate_entries(db):
+    _kind(db, "p", use="session.work")
+    _kind(db, "a1", use="summary.page", paid_by="api", cost=0.25)
+    _kind(db, "a2", use="summary.page", paid_by="api")
+    _, (write,) = _settle(db)
+    api, plan = sorted(write["payload"]["entries"], key=lambda e: e["paid_by"])
+    assert plan["use"] == "session.work" and "cost_usd" not in plan and plan["sessions"] == 1
+    assert (api["cost_usd"], api["cost_unknown"], api["turns"]) == (0.25, 1, 2) and "sessions" not in api
+    tr.DashboardTokensRollupV1.validate(write["payload"])
+
+
+def test_an_entry_from_before_payers_still_validates():
+    tr.DashboardTokensRollupV1.validate({"flushed_at": "2026-09-08T00:00:00Z", "entries": [_entry()]})
+
+
+@pytest.mark.parametrize("bad", [{"paid_by": "free"}, {"use": ""}, {"cost_usd": -1}, {"cost_usd": True}])
+def test_a_malformed_use_payer_or_cost_is_refused(bad):
+    with pytest.raises(schema_registry.SchemaValidationError):
+        tr.DashboardTokensRollupV1.validate({"flushed_at": "x", "entries": [_entry(**bad)]})
+
+
+def test_many_changed_days_are_sent_over_several_passes_newest_first(db):
+    from datetime import timedelta
+    days = [(NOW - timedelta(days=n)).strftime("%Y-%m-%d") for n in range(1, 46)]
+    for day in days:
+        _kind(db, day, day=day)
+    sent = [_settle(db)[0] for _ in range(4)]
+    assert [len(s) for s in sent] == [20, 20, 5, 0]
+    assert sum(sent, []) == days

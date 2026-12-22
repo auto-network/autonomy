@@ -23,6 +23,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -429,10 +430,13 @@ Reply with JSON only:
 
 def call_record(res, *, started: float, account: str = "") -> dict:
     """One billed model request, in the ledger's terms (agreed with the agent
-    spend work, 2026-12-22): input excludes cached tokens."""
+    spend work, 2026-12-22): input excludes cached tokens. A reply without an
+    id of its own is given one, so recording it twice counts it once."""
+    if not res.call_id:
+        res.call_id = f"own-{uuid.uuid4().hex}"
     u = res.usage
     cached = int(getattr(u, "cached_tokens", 0) or 0)
-    return {"call_id": res.call_id or "", "at": started, "duration_ms": int(res.latency_ms or 0),
+    return {"call_id": res.call_id, "at": started, "duration_ms": int(res.latency_ms or 0),
             "model": res.model, "provider": res.provider or "",
             "paid_by": getattr(res, "paid_by", "api"), "account": account or getattr(res, "account", ""),
             "input_tokens": max(0, int(u.input_tokens or 0) - cached), "cache_creation_tokens": int(getattr(res, "cache_creation_tokens", 0) or 0),
@@ -440,10 +444,11 @@ def call_record(res, *, started: float, account: str = "") -> dict:
             "cost_usd": res.cost_usd}
 
 
-def ask_model(primer: str, version: str, card: dict, renderer, *, account: str = ""):
-    """One review call: ``(reply or None if unreadable, result, call)``. The
-    call is recorded before the reply is parsed: a reply that fails to parse
-    was still billed. Raises only when no reply came back at all."""
+def ask_model(primer: str, version: str, card: dict, renderer, *, account: str = "",
+              on_call: Callable[[dict], Any] | None = None):
+    """One review call: ``(reply or None if unreadable, result, call)``.
+    ``on_call`` gets the call before the reply is parsed: whatever becomes of
+    the review, it was billed. Raises only when no reply came back at all."""
     from tools.summaryview import catalog
     from tools.summaryview.contract import RenderRequest
     req = RenderRequest(mode="keyframe", new_markdown=json.dumps(card, ensure_ascii=False),
@@ -451,6 +456,8 @@ def ask_model(primer: str, version: str, card: dict, renderer, *, account: str =
     started = time.time()
     res = renderer.render(req)
     call = call_record(res, started=started, account=account)
+    if on_call is not None:
+        on_call(call)
     try:
         out = catalog.parse_json(res.output)
     except ValueError:
@@ -458,7 +465,7 @@ def ask_model(primer: str, version: str, card: dict, renderer, *, account: str =
     return (out if isinstance(out, dict) else None), res, call
 
 
-def librarian_review(a: dict, renderer, *, account: str = "") -> dict:
+def librarian_review(a: dict, renderer, *, account: str = "", on_call: Callable[[dict], Any] | None = None) -> dict:
     """Ask the model. Returns {verdict, notes, cleaned, call}."""
     # Only what the card shows: each option's "then" (the receipt) and "text"
     # (what the session receives) are required and not the reviewer's to judge.
@@ -470,7 +477,7 @@ def librarian_review(a: dict, renderer, *, account: str = "") -> dict:
         card["link"] = a["link"].get("label", "")
     elif a.get("design"):
         card["link"] = "the design, shown as a picture that opens it"
-    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-5", card, renderer, account=account)
+    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-5", card, renderer, account=account, on_call=on_call)
     if out is None:
         return {"verdict": "error", "notes": ["unreadable reply"], "cleaned": {}, "call": call,
                 "model": res.model, "cost_usd": res.cost_usd, "latency_ms": res.latency_ms}
@@ -499,7 +506,8 @@ def apply_cleaned(a: dict, cleaned: dict) -> dict:
             continue                                # its own version obeys the rule too
         if isinstance(v, str) and v.strip():
             out[k] = redact(v.strip())[:300]
-    copts = {str(o.get("id")): o for o in cleaned.get("options") or [] if isinstance(o, dict)}
+    given = cleaned.get("options")
+    copts = {str(o.get("id")): o for o in (given if isinstance(given, list) else []) if isinstance(o, dict)}
     if set(copts) == set(ids):
         out["options"] = [{**o, "label": str(copts[o["id"]].get("label") or o["label"])[:80]} for o in a["options"]]
     return out
@@ -523,9 +531,12 @@ class AskService:
                  act: Callable[[dict, str | None], None] | None = None,
                  designs: Callable[[str, dict], dict | None] | None = None, here: Callable[[], str] = lambda: "",
                  answers=None, tag: Callable[[], str] | None = None,
-                 ) -> None:
+                 on_call: Callable[..., Any] | None = None) -> None:
         self.store, self.notify, self.deliver, self.reviewer, self.clock = store, notify, deliver, reviewer, clock
         self.on_review = on_review or (lambda **kw: None)
+        #: Gets every billed model call as soon as its reply is here:
+        #: (call, org=, update=whether it was about a progress report).
+        self.on_call = on_call or (lambda call, **kw: None)
         #: Carries out the answer to a card the dashboard filed: (action,
         #: option), or (action, None) when the operator takes it back.
         self.act = act or (lambda action, option: None)
@@ -862,7 +873,7 @@ class AskService:
             return
         started = self.clock()
         try:
-            r = librarian_review(row["submitted"], renderer)
+            r = librarian_review(row["submitted"], renderer, on_call=lambda call: self.on_call(call, org=org, update=False))
             if r["verdict"] == "error":
                 raise ValueError(r["notes"][0])
         except Exception as exc:  # noqa: BLE001 — a failed review must not hide the ask
@@ -920,7 +931,7 @@ class AskService:
         calls = []
         if renderer is not None:
             try:
-                r = librarian_review(row["submitted"], renderer)
+                r = librarian_review(row["submitted"], renderer, on_call=lambda call: self.on_call(call, org=org, update=False))
                 calls.append(r["call"])
                 if r["verdict"] == "error":
                     raise ValueError("unreadable reply")
@@ -1257,7 +1268,7 @@ class AskService:
                 why = "shown on the fixed checks: " + (limited or "no reviewer")
             else:
                 try:
-                    r = updates.review(row, words, renderer)
+                    r = updates.review(row, words, renderer, on_call=lambda call: self.on_call(call, org=org, update=True))
                 except Exception as exc:  # noqa: BLE001 — a failed review must not hide the words
                     logger.warning("summary: update review failed for %s: %s", key, exc)
                     r = {"verdict": "error", "notes": [type(exc).__name__], "call": None}

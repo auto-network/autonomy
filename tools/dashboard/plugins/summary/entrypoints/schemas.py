@@ -108,7 +108,7 @@ class SummaryGenerationV1(SettingSchema):
     provider: str = field(default="", description="openrouter | openai-compatible | local | …")
     latency_ms: int = field(default=0, description="Renderer wall time")
     usage: dict = field(default_factory=dict, description="input_tokens, output_tokens, cached_tokens")
-    cost_usd: float = field(default=0.0, description="Provider-reported cost; 0 when unknown")
+    cost_usd: float = field(default=0.0, description="Provider-reported cost; left out when it reported none")
     kit_version: str = field(default="", description="Kit (css + script + vocabulary) version")
     primer_version: str = field(default="", description="Primer version")
     overview_rev: int = field(default=0, description="The overview revision rendered")

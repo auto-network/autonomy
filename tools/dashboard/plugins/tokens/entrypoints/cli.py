@@ -81,6 +81,17 @@ def cmd_tokens(args) -> int:
         print(f"  {_alias(accounts, row['key']):18s} {_n(row['output_tokens']):>8s} "
               f"{_n(row['cache_read_tokens']):>12s} {row['calls']:6d}  "
               f"{'' if weekly is None else f'{weekly:.0f}%'}")
+    print("\n  WHAT FOR                            RUNS   CALLS")
+    for row in (data.get("plan") or {}).get("by_use") or ():
+        share = "" if row.get("share") is None else f"about {100 * row['share']:.0f}% of plan use"
+        print(f"  {row['use'] or 'not recorded':34s} {row['runs']:6d} {row['calls']:7d}  {share}")
+    for row in (data.get("api") or {}).get("by_use") or ():
+        unknown = f" ({row['cost_unknown']} calls without a price)" if row.get("cost_unknown") else ""
+        print(f"  {row['use'] or 'not recorded':34s} {row['runs']:6d} {row['calls']:7d}  "
+              f"${row['cost_usd']:.4f} paid per call{unknown}")
+    for row in (data.get("local") or {}).get("by_use") or ():
+        print(f"  {row['use'] or 'not recorded':34s} {row['runs']:6d} {row['calls']:7d}  "
+              f"{row['duration_ms'] / 60000:.0f} min on your own machine")
     print("\n  SESSION                    MACHINE  ACCOUNT        OUTPUT  CALLS")
     for s in (data.get("sessions") or ())[:args.limit]:
         account = ",".join(_alias(accounts, a) for a in s.get("accounts") or ()) or "unattributed"
