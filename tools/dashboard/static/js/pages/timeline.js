@@ -57,6 +57,7 @@
     'review_report': 'Experience Review',
     'mission_curate': 'Mission Curation',
     'waiting_review': 'Waiting sessions',
+    'attention_review': 'Attention review',
   };
 
   // Build collapsed review label from librarian_review payload.

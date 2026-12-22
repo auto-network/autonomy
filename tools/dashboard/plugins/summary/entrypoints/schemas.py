@@ -57,6 +57,7 @@ MODES = ("keyframe", "delta")
 REVIEW_ON = ("openrouter", "compare", "plan")
 STATUS_MODES = ("off", "manual", "on")
 WAITING_MODES = ("off", "shadow")
+ATTENTION_MODES = ("off", "shadow")
 OUTCOMES = ("ok", "escalated", "drift", "error", "rejected")
 
 
@@ -164,6 +165,9 @@ class SummaryConfigV1(SettingSchema):
     waiting_mode: str = field(default="off", enum=list(WAITING_MODES),
                               description="Reviews of sessions waiting on the operator: off; shadow = recorded and shown "
                                           "on Activity, nobody is messaged")
+    attention_mode: str = field(default="off", enum=list(ATTENTION_MODES),
+                                description="Reviews of whether what the operator said was dealt with: off; shadow = "
+                                            "recorded, nobody is messaged")
 
     @classmethod
     def validate(cls, payload: dict) -> None:
@@ -477,3 +481,39 @@ class WaitingReviewV1(SettingSchema):
                            description="[{session_ref, ask_key, question, fingerprint, context_tokens, pack_chars, "
                                        "verdict, why, evidence, message, unblocks, risk, question, value, "
                                        "would: send|hold|silent|rejected, would_why}]")
+
+
+ATTENTION_SET_ID = "summary.attention"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="subject")
+@written_by("dashboard")
+class AttentionRecordV1(SettingSchema):
+    """What the attention review knows about one session: up to where the
+    operator's messages were looked at, what was still open, and the flags it
+    would have raised. Shadow only: nothing is sent.
+
+    In the session's organization, because it quotes what was said there, as
+    the operator's messages to it are (SessionMessageV1). Key:
+    ``<session>@<machine>``.
+
+    Write rate: a handful of writes a run, at most 40 runs a day in an
+    organization. One machine writes (attention_review.AttentionService)."""
+
+    set_id = ATTENTION_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    session_ref: str = field(required=True, description="name@machine")
+    reviewed_to: float = field(default=0.0, description="Epoch seconds: the operator's messages up to here were looked at")
+    open: list = field(default_factory=list,
+                       description="Not finished at the last look: [{id, turn, what, kind, state, evidence, quote, since, "
+                                   "looked_at, looks}]")
+    flags: list = field(default_factory=list,
+                        description="[{id, at, turn, quote, why, reminder, permission, verdict}]; verdict is the judge's")
+    runs: list = field(default_factory=list,
+                       description="Newest last: [{id, kind, state: starting|open|done|failed, started_at, running_at, "
+                                   "finished_at, run_id, to, messages, bytes, more, posts, items, states, flags, dropped, "
+                                   "reason, code, cleared, result}]. Only the session named by run_id may write its result, "
+                                   "which stays here until the run is settled")

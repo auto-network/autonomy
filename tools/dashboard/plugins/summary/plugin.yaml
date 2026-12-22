@@ -38,3 +38,4 @@ entrypoints:
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionMessageReplyV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSuccessorV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:WaitingReviewV1
+    - tools.dashboard.plugins.summary.entrypoints.schemas:AttentionRecordV1

@@ -18,6 +18,7 @@
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionMessageReplyV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSuccessorV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:WaitingReviewV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:AttentionRecordV1
 
 /**
  * session.overview#1
@@ -128,6 +129,8 @@ export interface SummaryConfigV1 {
   status_mode?: 'off' | 'manual' | 'on';
   /** Reviews of sessions waiting on the operator: off; shadow = recorded and shown on Activity, nobody is messaged */
   waiting_mode?: 'off' | 'shadow';
+  /** Reviews of whether what the operator said was dealt with: off; shadow = recorded, nobody is messaged */
+  attention_mode?: 'off' | 'shadow';
 }
 
 /**
@@ -406,4 +409,21 @@ export interface WaitingReviewV1 {
   cleared?: boolean;
   /** [{session_ref, ask_key, question, fingerprint, context_tokens, pack_chars, verdict, why, evidence, message, unblocks, risk, question, value, would: send|hold|silent|rejected, would_why}] */
   sessions?: unknown[];
+}
+
+/**
+ * summary.attention#1
+ * Access pattern: keyed_per_entity (key strategy: subject)
+ */
+export interface AttentionRecordV1 {
+  /** name@machine */
+  session_ref: string;
+  /** Epoch seconds: the operator's messages up to here were looked at */
+  reviewed_to?: number;
+  /** Not finished at the last look: [{id, turn, what, kind, state, evidence, quote, since, looked_at, looks}] */
+  open?: unknown[];
+  /** [{id, at, turn, quote, why, reminder, permission, verdict}]; verdict is the judge's */
+  flags?: unknown[];
+  /** Newest last: [{id, kind, state: starting|open|done|failed, started_at, running_at, finished_at, run_id, to, messages, bytes, more, posts, items, states, flags, dropped, reason, code, cleared, result}]. Only the session named by run_id may write its result, which stays here until the run is settled */
+  runs?: unknown[];
 }

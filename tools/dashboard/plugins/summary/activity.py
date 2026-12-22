@@ -204,6 +204,7 @@ def record_status_limit(org: str, project: str, what: str) -> str | None:
 
 
 WAITING_TYPE = "waiting_review"
+ATTENTION_TYPE = "attention_review"
 
 
 def _tokens_of(run_id: str) -> int | None:
@@ -251,6 +252,30 @@ def record_waiting_review(org: str, key: str, row: dict) -> str | None:
                      f"characters about {len(sessions)} sessions.{cost}"})
     except Exception:  # noqa: BLE001 — Activity is a view; the review itself is stored
         logger.warning("summary: could not record a waiting review on Activity", exc_info=True)
+        return None
+
+
+def record_attention_review(org: str, session_ref: str, run: dict) -> str | None:
+    """One Activity entry for a finished attention review, also when nothing
+    was missed or it could not check. Counts only: what the operator said
+    stays in the record."""
+    try:
+        from tools.dashboard.plugins.summary import attention_review
+        ok, title = run["state"] == "done", attention_review.activity_line(run)
+        tokens = _tokens_of(run["run_id"]) if run.get("run_id") else None
+        return _write_run(librarian_type=ATTENTION_TYPE, status="DONE" if ok else "FAILED", title=title, run={
+            "run_id": f"attention-review-{run['id']}", "started_at": run["started_at"],
+            "duration_ms": int((run["finished_at"] - run["started_at"]) * 1000), "use": attention_review.USE,
+            "org": org, "machine": _machine(), "for_session": session_ref,
+            "trigger": {"kind": run["kind"], "ref": session_ref}, "outcome": "ok" if ok else "failed", "reason": title,
+            "calls": [], "status": "done", "kind": ATTENTION_TYPE, "job": run.get("run_id", ""),
+            "extracted": [{"type": "work", "description": f"{n} {state.replace('_', ' ')}", "reason": ""}
+                          for state, n in (run.get("states") or {}).items()],
+            "notes": f"Shadow mode: nobody was messaged. Read {run.get('bytes', 0):,} bytes."
+                     + (f" {run['dropped']} flags failed the check and were dropped." if run.get("dropped") else "")
+                     + (f" Tokens: {tokens:,}." if tokens else "")})
+    except Exception:  # noqa: BLE001 — Activity is a view; the review itself is stored
+        logger.warning("summary: could not record an attention review on Activity", exc_info=True)
         return None
 
 
@@ -321,7 +346,7 @@ def local_entries(cutoff: str | None, limit: int = 200) -> list[dict]:
         sql = ("SELECT id, status, reason, started_at, completed_at, duration_secs, output_dir, librarian_type "
                "FROM dispatch_runs WHERE librarian_type IN (?, ?)" + (" AND completed_at >= ?" if cutoff else "")
                + " ORDER BY completed_at DESC LIMIT ?")
-        types = (LIBRARIAN_TYPE, WAITING_TYPE)
+        types = (LIBRARIAN_TYPE, WAITING_TYPE, ATTENTION_TYPE)
         params = (*types, cutoff, limit) if cutoff else (*types, limit)
         rows = conn.execute(sql, params).fetchall()
     finally:

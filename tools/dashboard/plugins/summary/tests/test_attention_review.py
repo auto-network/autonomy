@@ -1,0 +1,454 @@
+"""Attention reviews: every operator message is looked at and none is cut, a
+flag must quote the operator, no reminder invents a permission, a failed run
+is never "nothing missed", and nobody is messaged."""
+import inspect
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from tools.dashboard.plugins.summary import activity, attention_review as ar, runtime
+from tools.dashboard.plugins.summary.entrypoints.schemas import ATTENTION_SET_ID, AttentionRecordV1
+from tools.dashboard.tests.test_jobs import ORG, org  # noqa: F401 — the signed-organization fixture
+from tools.graph import settings_ops
+from tools.graph.schemas.registry import declared_home, declared_writer
+
+NOW = datetime(2027, 1, 14, 21, 0, tzinfo=timezone.utc).timestamp()
+REF = "auto-0114-190000@Desk"
+
+
+def turn(n, role, text, at="20:00"):
+    return {"turn_number": n, "role": role, "content": text, "created_at": f"2027-01-14T{at}:00Z"}
+
+
+ASK = "Please make the lending desk print receipts, and tell me why the door light blinks."
+TURNS = [
+    turn(1, "user", "The desk opens at nine on Saturdays.", "19:40"),
+    turn(2, "claude", "Noted.", "19:41"),
+    turn(3, "user", ASK, "20:05"),
+    turn(4, "claude", "Receipts print now. Should I also record the door light?", "20:20"),
+    turn(5, "user", '<crosstalk from="auto-0114-200000" label="Door">\nIt blinks when open.\n</crosstalk>', "20:21"),
+    turn(6, "user", "Ok", "20:30"),
+    turn(6, "claude", "Thanks.", "20:31"),
+]
+
+
+def item(n, state="handled", what="receipts", **kw):
+    return {"turn": n, "open": "", "what": what, "kind": "action", "state": state, "evidence": "t4", **kw}
+
+
+def flag(**kw):
+    return {"turn": 3, "quote": "tell me why the door light blinks", "why": "never answered",
+            "reminder": 'The operator asked to "tell me why the door light blinks". No answer or record exists.',
+            "permission": "", **kw}
+
+
+def result(*items, flags=()):
+    return {"items": list(items) or [item(3), item(3, "unanswered_offer", "door light"), item(6)], "raise": list(flags)}
+
+
+class World:
+    def __init__(self):
+        self.rows, self.now, self.on, self.mine, self.broken = {}, NOW, "shadow", True, ""
+        self.turns, self.launched, self.reports, self.files, self.state = list(TURNS), [], [], {}, "RUNNING"
+        self.limit = ar.MATERIAL_BYTES
+        self.svc = ar.AttentionService(
+            load=self.load, save=self.save, mode=lambda: self.on, owner=lambda: self.mine, gather=self.gather,
+            keep=lambda k, p: self.files.__setitem__(k, json.dumps(p)), kept=lambda k: json.loads(self.files.get(k, "{}")),
+            launch=self.launch, run_state=lambda run: self.state,
+            report=lambda org, ref, run: self.reports.append(run), clock=lambda: self.now)
+
+    def load(self, org):
+        if self.broken == "read":
+            raise OSError("database is locked")
+        return {k: json.loads(v) for k, v in self.rows.items()}
+
+    def save(self, org, ref, rec):
+        if self.broken == "lost":
+            return
+        runtime.validate_row(AttentionRecordV1, rec)
+        self.rows[ref] = json.dumps(rec)
+
+    def gather(self, org, ref, rec, now, whole):
+        parts = ar.build_material(ref, self.turns, scope_from=0.0 if whole else float(rec.get("reviewed_to") or 0),
+                                  now=now, open_items=rec.get("open") or [], limit=self.limit)
+        said = [t["content"] for t in ar.operator_messages(self.turns)]
+        return [{**p, "said": said} for p in parts]
+
+    def launch(self, org, text):
+        if self.broken == "launch":
+            raise RuntimeError("HTTP 429: attention.review is stopped")
+        self.launched.append(text)
+        return f"job-{len(self.launched)}"
+
+    def rec(self):
+        return json.loads(self.rows[REF])
+
+    def end(self, state="DONE"):
+        self.state = state
+        self.svc.settle("autonomy")
+        self.state = "RUNNING"
+
+    def review(self, raw, kind="asked"):
+        assert self.svc.start("autonomy", REF, kind)[0]
+        got = self.svc.post("autonomy", f"job-{len(self.launched)}", raw)
+        self.end()
+        return got
+
+
+@pytest.fixture
+def w():
+    return World()
+
+
+# ---- the material
+
+def test_the_material_says_who_spoke_and_what_is_in_scope():
+    since = ar.epoch("2027-01-14T20:00:00Z")
+    [part] = ar.build_material(REF, TURNS, scope_from=since, now=NOW)
+    text = part["text"]
+    assert "[t1 19:40] OPERATOR (context only):" in text and "[t3 20:05] OPERATOR (IN SCOPE):" in text
+    assert "[t5 20:21] message from other session:" in text and "[t6 20:30] OPERATOR (IN SCOPE):\nOk" in text
+    assert [m["turn"] for m in part["messages"]] == [3, 6]
+    assert part["to"] == ar.epoch("2027-01-14T20:30:00Z")
+
+
+def test_nothing_said_and_nothing_open_gives_no_material():
+    assert ar.build_material(REF, TURNS, scope_from=NOW, now=NOW) == []
+
+
+def test_a_long_session_is_split_and_no_message_is_lost_or_cut():
+    turns, said = [], []
+    for n in range(1, 121):
+        text = f"Request {n}: " + f"shelf {n} needs a label. " * 40
+        said.append(text.strip())
+        turns += [turn(2 * n, "user", text, f"{10 + n // 20}:{n % 20 * 2:02d}"),
+                  turn(2 * n + 1, "claude", "Working. " * 200 + f"Done {n}?", f"{10 + n // 20}:{n % 20 * 2 + 1:02d}")]
+    parts = ar.build_material(REF, turns, scope_from=0, now=NOW, limit=60_000)
+    assert len(parts) > 2
+    assert [m["text"] for p in parts for m in p["messages"]] == said
+    for p in parts:
+        assert all(m["text"] in p["text"] for m in p["messages"])
+        assert len(p["text"].encode()) <= 62_000
+    assert [p["to"] for p in parts] == sorted(p["to"] for p in parts)
+    assert all("goes on after this part" in p["text"] for p in parts[:-1])
+    assert "goes on after this part" not in parts[-1]["text"]
+    assert "Done 120?" in parts[-1]["text"]                 # a reply keeps its end, where questions sit
+
+
+def test_earlier_talk_never_crowds_out_what_is_to_be_judged():
+    turns = [turn(n, "claude", "An earlier report. " * 100, f"20:{n:02d}") for n in range(1, 25)] + [
+        turn(30, "user", ASK, "20:30"), turn(31, "claude", "On it.", "20:31")]
+    [part] = ar.build_material(REF, turns, scope_from=ar.epoch("2027-01-14T20:29:00Z"), now=NOW, limit=12_000)
+    assert [m["turn"] for m in part["messages"]] == [30] and "On it." in part["text"]
+    assert "[t24 20:24]" in part["text"] and "[t1 20:01]" not in part["text"]
+
+
+def test_one_message_over_the_limit_is_still_whole():
+    long = "Put a label on every shelf in the back room. " * 400
+    parts = ar.build_material(REF, [turn(1, "user", "Hello there, desk", "20:00"), turn(2, "user", long, "20:01"),
+                                    turn(3, "claude", "Done.", "20:02")], scope_from=0, now=NOW, limit=6000)
+    assert [m["turn"] for p in parts for m in p["messages"]] == [1, 2]
+    assert any(long.strip() in p["text"] for p in parts)
+
+
+def test_a_message_stored_twice_is_one_and_a_repeated_ok_is_two():
+    twice = [turn(1, "user", ASK, "20:00"), turn(2, "claude", "On it.", "20:01"), turn(3, "user", ASK, "20:02"),
+             turn(4, "user", "Ok", "20:03"), turn(5, "user", "Ok", "20:04")]
+    assert [t["turn_number"] for t in ar.operator_messages(twice)] == [1, 4, 5]
+
+
+def test_a_copy_across_the_scope_boundary_is_not_a_new_message():
+    twice = [turn(1, "user", ASK, "20:00"), turn(3, "user", ASK, "20:02")]
+    assert ar.build_material(REF, twice, scope_from=ar.epoch("2027-01-14T20:01:00Z"), now=NOW) == []
+
+
+def test_a_session_that_never_started_is_said_to_have_no_turns():
+    [part] = ar.build_material(REF, TURNS, scope_from=0, now=NOW, records=["20:10 task auto-ab12: Door light"],
+                               peers=[{"name": "auto-0114-203000", "alive": False, "turns": 0}])
+    assert "auto-0114-203000: not running, 0 turns (it has not started)" in part["text"]
+    assert "20:10 task auto-ab12: Door light" in part["text"]
+
+
+def test_a_successor_is_shown_with_what_it_was_given():
+    [part] = ar.build_material(REF, TURNS, scope_from=0, now=NOW, successor=(
+        "auto-0114-204500@Desk", [turn(1, "user", "# Handover\nReceipts are done.", "20:45")]))
+    assert "The session that took over: auto-0114-204500@Desk" in part["text"] and "Receipts are done." in part["text"]
+
+
+def test_secrets_are_not_passed_on():
+    key = "sk-ant-" + "a1B2" * 12
+    [part] = ar.build_material(REF, [turn(1, "user", f"Use {key} for the printer", "20:00")], scope_from=0, now=NOW)
+    assert key not in part["text"] and key not in json.dumps(part["messages"])
+
+
+# ---- the check
+
+MESSAGES = [{"turn": 3, "text": ASK}, {"turn": 6, "text": "Ok"}]
+
+
+@pytest.mark.parametrize("change, wrong", [
+    ({"quote": "tell me why the door light flickers"}, "did not say this"),
+    ({"quote": "door light"}, "did not say this"),
+    ({"quote": "It blinks when open."}, "did not say this"),
+    ({"turn": 6}, "did not say this"),
+    ({"turn": 4}, "not an operator message"),
+    ({"turn": "x"}, "not an operator message"),
+    ({"reminder": ""}, "no reminder"),
+    ({"reminder": "word " * 61}, "words; 60 at most"),
+    ({"reminder": "The door light is open. Run graph bead to record it."}, "names a command"),
+    ({"reminder": "The operator asked you about the door light."}, 'says "you"'),
+    ({"reminder": "The door light is open. This session may proceed."}, "permission"),
+    ({"reminder": "The door light is open and needs no further go-ahead."}, "permission"),
+    ({"reminder": "The operator approved this.", "permission": "Yes, go and do it all"}, "did not give this permission"),
+])
+def test_a_flag_that_misquotes_or_misleads_is_refused(change, wrong):
+    _f, bad = ar.check_flag(flag(**change), MESSAGES, [ASK, "Ok"])
+    assert any(wrong in b for b in bad), bad
+
+
+def test_a_good_flag_passes_and_a_permission_in_the_operators_words_may_be_named():
+    assert ar.check_flag(flag(), MESSAGES, [ASK])[1] == []
+    said = "Yes, record every fault you find at the desk"
+    ok = flag(permission=said, reminder=f'The door light has no record. The operator gave permission: "{said}".')
+    assert ar.check_flag(ok, MESSAGES, [ASK, said])[1] == []
+
+
+def test_the_words_whole_message_may_be_short():
+    assert ar.check_flag(flag(turn=6, quote="Ok"), MESSAGES, [ASK])[1] == []
+
+
+def test_a_message_without_an_item_is_reported_and_bad_items_are_left_out():
+    got, problems = ar.check_result(result(item(3), item(9), item(3, "finished")), MESSAGES, [ASK])
+    assert [i["turn"] for i in got["items"]] == [3]
+    assert any("no item for t6" in p for p in problems)
+    assert any("unknown turn" in p for p in problems) and any("unknown state" in p for p in problems)
+
+
+def test_a_dropped_flag_is_counted_and_a_fourth_is_too_many():
+    got, _ = ar.check_result(result(flags=[flag()] * 4 + [flag(quote="something else entirely here")]), MESSAGES, [ASK])
+    assert (len(got["flags"]), len(got["dropped"])) == (3, 2)
+
+
+@pytest.mark.parametrize("raw", [None, [], "x", {"items": "x", "raise": 3}, {"items": [3], "raise": [3]}])
+def test_rubbish_is_not_a_result(raw):
+    got, problems = ar.check_result(raw, MESSAGES, [ASK])
+    assert not got["items"] and not got["flags"] and problems
+
+
+# ---- the runs
+
+def test_a_review_keeps_what_is_open_and_its_flags(w):
+    assert w.review(result(flags=[flag()])) == (200, {"ok": False, "problems": ["no item for t1; a message that asks "
+                                                      "nothing gets one item saying so, state handled"]})
+    rec = w.rec()
+    assert rec["reviewed_to"] == ar.epoch("2027-01-14T20:30:00Z")
+    [left] = rec["open"]
+    assert (left["what"], left["state"], left["quote"]) == ("door light", "unanswered_offer", ASK)
+    assert rec["flags"][0]["verdict"] == "" and rec["runs"][-1]["state"] == "done"
+    assert "result" not in rec["runs"][-1]
+    assert w.reports[-1]["flags"] == 1
+
+
+def test_only_the_job_started_for_it_may_write_a_result(w):
+    w.svc.start("autonomy", REF)
+    assert w.svc.post("autonomy", "auto-0114-190000", result())[0] == 403
+    assert w.svc.post("autonomy", "", result())[0] == 403
+    assert w.svc.post("autonomy", "job-1", result())[0] == 200
+    w.end()
+    assert w.svc.post("autonomy", "job-1", result())[0] == 409
+
+
+def test_a_result_can_be_corrected_twice_and_the_last_one_counts(w):
+    w.svc.start("autonomy", REF)
+    assert w.svc.post("autonomy", "job-1", result(flags=[flag(quote="not what was said at all")]))[1]["problems"]
+    w.svc.post("autonomy", "job-1", result(flags=[flag()]))
+    w.svc.post("autonomy", "job-1", result(flags=[flag()]))
+    assert w.svc.post("autonomy", "job-1", result())[0] == 409
+    w.end()
+    assert len(w.rec()["flags"]) == 1
+
+
+def test_a_second_look_updates_what_was_open_and_sees_later_replies(w):
+    w.review(result())
+    ident = w.rec()["open"][0]["id"]
+    w.now += 3 * 3600
+    w.turns.append(turn(7, "claude", "The door light blinks while the door is open.", "22:00"))
+    assert w.svc.start("autonomy", REF, "second")[0]
+    text = w.launched[-1]
+    assert f"[{ident}] t3 door light (was unanswered_offer" in text and "The door light blinks while" in text
+    w.svc.post("autonomy", "job-2", {"items": [item(3, "handled", open=ident)], "raise": []})
+    w.end()
+    assert w.rec()["open"] == []
+
+
+def test_an_open_item_the_job_skips_stays_open(w):
+    w.review(result())
+    w.turns.append(turn(8, "user", "Please move the returns box closer to the door.", "20:50"))
+    w.review({"items": [item(8)], "raise": []})
+    assert [o["what"] for o in w.rec()["open"]] == ["door light"]
+
+
+def test_nothing_new_and_nothing_open_starts_nothing(w):
+    w.review(result(item(1), item(3), item(6)))
+    assert w.svc.start("autonomy", REF) == (False, "nothing said since the last review, and nothing open")
+
+
+def test_a_split_session_is_reviewed_part_by_part(w):
+    w.limit = 3000
+    w.turns = [turn(n, "user", f"Request {n}: " + "label the shelf now. " * 50, f"20:{n:02d}") for n in range(1, 7)]
+    seen = []
+    while w.svc.start("autonomy", REF)[0]:
+        kept = json.loads(w.files[w.rec()["runs"][-1]["id"]])
+        seen += [m["turn"] for m in kept["messages"]]
+        w.svc.post("autonomy", f"job-{len(w.launched)}", {"items": [item(m["turn"]) for m in kept["messages"]], "raise": []})
+        w.end()
+        w.now += 60
+        assert len(w.launched) < 10
+    assert seen == [1, 2, 3, 4, 5, 6] and len(w.launched) > 1
+
+
+@pytest.mark.parametrize("how", ["ended", "late", "launch"])
+def test_a_failed_run_leaves_its_messages_unreviewed_and_says_so(w, how):
+    w.broken = "launch" if how == "launch" else ""
+    w.svc.start("autonomy", REF)
+    if how == "ended":
+        w.end("FAILED")
+    elif how == "late":
+        w.now += ar.RUN_TIMEOUT_S + 1
+        w.svc.settle("autonomy")                # first seen running
+        w.now += ar.RUN_TIMEOUT_S + 1
+        w.svc.settle("autonomy")
+    rec = w.rec()
+    assert rec["runs"][-1]["state"] == "failed" and not rec.get("reviewed_to")
+    assert "could not check" in ar.activity_line(w.reports[-1])
+    w.broken = ""
+    assert w.svc.start("autonomy", REF)[0]
+
+
+def test_a_result_without_one_usable_item_is_not_nothing_missed(w):
+    w.svc.start("autonomy", REF)
+    assert w.svc.post("autonomy", "job-1", {"items": [], "raise": []})[0] == 400
+    w.end()
+    assert w.rec()["runs"][-1]["state"] == "failed" and not w.rec().get("reviewed_to")
+
+
+def test_a_run_whose_material_is_gone_trusts_nothing(w):
+    w.svc.start("autonomy", REF)
+    w.files.clear()
+    assert w.svc.post("autonomy", "job-1", result())[0] == 409
+
+
+def test_three_failures_stop_this_session_until_it_is_reset(w):
+    for _ in range(3):
+        assert w.svc.start("autonomy", REF)[0]
+        w.end("FAILED")
+    assert w.reports[-1]["stopped"]
+    assert "stopped" in w.svc.start("autonomy", REF)[1]
+    assert w.svc.reset("autonomy", REF) and w.svc.start("autonomy", REF)[0]
+
+
+@pytest.mark.parametrize("change", [{"on": "off"}, {"mine": False}, {"broken": "lost"}])
+def test_nothing_starts_when_off_elsewhere_or_uncounted(w, change):
+    vars(w).update(change)
+    assert not w.svc.start("autonomy", REF)[0] and not w.launched
+
+
+def test_an_unreadable_record_starts_nothing(w):
+    w.broken = "read"
+    with pytest.raises(OSError):
+        w.svc.start("autonomy", REF)
+    assert not w.launched
+
+
+def test_two_reviews_in_one_second_keep_their_own_material(w):
+    w.review(result())
+    w.review({"items": [item(3, open=w.rec()["open"][0]["id"])], "raise": []}, "second")
+    assert len(w.files) == 2 and len({r["id"] for r in w.rec()["runs"]}) == 2
+
+
+def test_one_review_of_a_session_at_a_time(w):
+    assert w.svc.start("autonomy", REF)[0]
+    assert w.svc.start("autonomy", REF)[1] == "a review of this session is under way"
+
+
+# ---- what others see
+
+def test_activity_holds_counts_and_never_the_operators_words(w, monkeypatch):
+    written = []
+    monkeypatch.setattr(activity, "_write_run", lambda **kw: written.append(kw))
+    monkeypatch.setattr(activity, "_tokens_of", lambda run: 31_000)
+    monkeypatch.setattr(activity, "_machine", lambda: "Desk")
+    w.review(result(flags=[flag()]))
+    activity.record_attention_review("autonomy", REF, w.reports[-1])
+    text = json.dumps(written)
+    assert "1 may have been missed" in text and "31,000" in text
+    assert "door light" not in text and "receipts" not in text
+
+
+def test_the_record_stays_in_its_organization_and_only_the_dashboard_writes_it(org):  # noqa: F811
+    """Against real, signed Settings: it quotes what was said in the
+    organization, so it stays there."""
+    assert declared_home(ATTENTION_SET_ID) == "organization" and declared_writer(ATTENTION_SET_ID) == "dashboard"
+    rec = {"session_ref": REF, "reviewed_to": 5.0, "flags": [flag(id="f1", at=1.0, verdict="")]}
+    runtime._attention_save(ORG, REF, rec)
+    assert runtime._attention_load(ORG)[REF]["flags"][0]["quote"] == flag()["quote"]
+    with settings_ops.generic_write(), pytest.raises(settings_ops.ProtectedSettingError):
+        settings_ops.write_by_key(ATTENTION_SET_ID, 1, REF, rec, org=ORG)
+
+
+def test_a_record_another_member_wrote_is_not_acted_on(org):  # noqa: F811
+    org.signer["as"] = org.other.public_hex
+    settings_ops.upsert_by_key(ATTENTION_SET_ID, 1, REF, {"session_ref": REF, "reviewed_to": 9e9}, org=ORG)
+    org.signer["as"] = org.member.public_hex
+    assert runtime._attention_load(ORG) == {}
+
+
+def test_the_module_cannot_message_anyone():
+    for source in (inspect.getsource(ar), inspect.getsource(runtime.attention_service)):
+        for word in ("crosstalk send", "deliver(", "send_message", "session/send", "notify("):
+            assert word not in source
+
+
+def test_the_prompt_takes_material_with_braces():
+    assert '{"a": 1}' in ar.ACTION["prompt_template"].format(custom_input='{"a": 1}')
+
+
+# ---- gathering, one organization at a time
+
+def test_gathering_reads_only_the_sessions_own_organization(monkeypatch):
+    from tools.dashboard.dao import beads as dao_beads
+    from tools.graph import ops
+    asked = []
+    stores = {"autonomy": {"s-1": TURNS + [turn(9, "claude", "Ask auto-0114-201500 and auto-0114-201600.", "20:40")],
+                           "s-2": [turn(1, "claude", "Started.", "20:16")]},
+              "anchore": {"s-3": [turn(1, "claude", "Their private work.", "20:17")]}}
+    names = {"auto-0114-190000": "s-1", "auto-0114-201500": "s-2", "auto-0114-201600": "s-3"}
+
+    def read(source, *, max_chars, org, peers):
+        asked.append((org, peers))
+        return {"entries": stores[org].get(source, [])}
+    monkeypatch.setattr(ops, "read_source_full", read)
+    monkeypatch.setattr(ops, "get_session", lambda name, org: {"id": names[name]} if names.get(name) in stores[org] else None)
+    monkeypatch.setattr(ops, "list_notes", lambda **kw: asked.append((kw["org"], kw["peers"])) or [])
+    monkeypatch.setattr(dao_beads, "get_beads_created_since", lambda since, org: asked.append((org, [])) or [])
+    monkeypatch.setattr(runtime, "_sessions_everywhere", lambda: {
+        REF: {"graph_source_id": "s-1", "state": "idle"},
+        "auto-0114-201600@Desk": {"graph_source_id": "s-3", "state": "idle", "org": "anchore", "label": "Secret plan"}})
+    monkeypatch.setattr(runtime, "succession", lambda: type("S", (), {"follow": lambda self, org, ref: ref})())
+    [part] = runtime._attention_gather("autonomy", REF, {}, NOW, False)
+    assert set(map(str, asked)) == {"('autonomy', [])"}
+    assert "auto-0114-201500: not running, 1 turns" in part["text"]
+    assert "auto-0114-201600:" not in part["text"] and "private work" not in part["text"]
+    assert ASK in part["said"]
+
+
+def test_an_unreadable_task_list_is_said_and_not_taken_for_none(monkeypatch):
+    from tools.dashboard.dao import beads as dao_beads
+    from tools.graph import ops
+
+    def broken(*a, **kw):
+        raise OSError("no tracker")
+    monkeypatch.setattr(dao_beads, "get_beads_created_since", broken)
+    monkeypatch.setattr(ops, "list_notes", lambda **kw: [])
+    assert runtime._records_since("autonomy", NOW) == ["(the list of tasks could not be read)"]

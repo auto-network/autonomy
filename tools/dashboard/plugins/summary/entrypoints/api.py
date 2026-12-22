@@ -587,6 +587,12 @@ async def post_waiting_verdicts(request: Request) -> JSONResponse:
     return await _job_writes(request, lambda rt: rt.waiting_service())
 
 
+async def post_attention_result(request: Request) -> JSONResponse:
+    """The attention review's result; its run is found from its own identity,
+    as post_project_status. Nothing is sent to anyone."""
+    return await _job_writes(request, lambda rt: rt.attention_service())
+
+
 async def get_waiting_reviews(request: Request) -> JSONResponse:
     """The organization's reviews of waiting sessions, newest first, and how
     long ago one last finished: a review that stopped running shows here."""
@@ -1004,6 +1010,7 @@ routes: list[Route] = [
     Route("/api/summary/waiting", get_waiting_reviews, methods=["GET"]),
     Route("/api/summary/waiting/reset", post_waiting_reset, methods=["POST"]),
     Route("/api/summary/waiting/verdicts", post_waiting_verdicts, methods=["POST"]),
+    Route("/api/summary/attention/result", post_attention_result, methods=["POST"]),
     Route("/api/summary/project/run", post_project_run, methods=["POST"]),
     Route("/api/summary/project/run/local", post_project_run_local, methods=["POST"]),
     Route("/api/summary/project/reset", post_project_reset, methods=["POST"]),

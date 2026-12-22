@@ -38,6 +38,7 @@
     'ask_review': 'Question review',
     'use_stopped': 'Stopped itself',
     'waiting_review': 'Waiting sessions',
+    'attention_review': 'Attention review',
   };
 
   function _reviewCollapsedLabel(review) {

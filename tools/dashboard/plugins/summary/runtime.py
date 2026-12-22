@@ -15,7 +15,7 @@ from typing import Any
 
 from tools.dashboard.plugins.summary import asks, librarian
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID,
+    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, ATTENTION_SET_ID,
 )
 
 logger = logging.getLogger(__name__)
@@ -1430,22 +1430,22 @@ def _waiting_packs(org: str, picked: list[dict]) -> dict[str, dict]:
     return out
 
 
-def _packs_file(key: str):
+def _packs_file(key: str, prefix: str = "waiting-review"):
     from tools.data_paths import resolve_store
-    return resolve_store("agent_runs") / f"waiting-review-{key}" / "packs.json"
+    return resolve_store("agent_runs") / f"{prefix}-{key}" / "packs.json"
 
 
-def _keep_packs(key: str, packs: dict[str, dict]) -> None:
+def _keep_packs(key: str, packs: dict[str, dict], prefix: str = "waiting-review") -> None:
     import json
-    path = _packs_file(key)
+    path = _packs_file(key, prefix)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(packs))
 
 
-def _kept_packs(key: str) -> dict[str, dict]:
+def _kept_packs(key: str, prefix: str = "waiting-review") -> dict[str, dict]:
     import json
     try:
-        return json.loads(_packs_file(key).read_text())
+        return json.loads(_packs_file(key, prefix).read_text())
     except (OSError, ValueError):
         return {}                               # every quote then fails its check: rejected, never sent
 
@@ -1460,3 +1460,97 @@ def waiting_service():
             launch=lambda org, text: _run(_launch_status_async(org, text, waiting.ACTION), timeout=60),
             run_state=_run_state, report=activity.record_waiting_review)
     return _WAITING
+
+
+# --------------------------------------------------------------------------
+# Attention reviews (attention_review.py): shadow only, off until switched on,
+# and started by nothing yet (auto-r9by8)
+
+_ATTENTION = None
+ATTENTION_FILES = "attention-review"
+
+
+def attention_mode() -> str:
+    """off | shadow. Needs the start limits, as waiting_mode."""
+    import importlib.util
+    mode = str(librarian.service().store.config().get("attention_mode") or "off")
+    return "shadow" if mode == "shadow" and importlib.util.find_spec("agents.use_gate") else "off"
+
+
+_attention_load, _attention_save = _records(ATTENTION_SET_ID)
+
+
+def _records_since(org: str, since: float) -> list[str]:
+    """Tasks and notes of *org* created after *since*, one line each. What
+    can't be read is said, so the reader doesn't take it for "none"."""
+    import time as _time
+    from tools.dashboard.dao import beads as dao_beads
+    from tools.graph import ops
+    out = []
+    try:
+        rows = dao_beads.get_beads_created_since(_time.strftime("%Y-%m-%d %H:%M:%S", _time.gmtime(since)), org=org)
+        out += [f"{str(b['created_at'])[11:16]} task {b['id']}: {b['title']}" for b in rows]
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: tasks of %s unreadable for an attention review", org, exc_info=True)
+        out.append("(the list of tasks could not be read)")
+    try:
+        rows = ops.list_notes(org=org, peers=[], since=_time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(since)), limit=100)
+        out += [f"{str(n.get('created_at') or '')[11:16]} note {str(n['id'])[:12]}: {str(n.get('title') or '')[:140]}"
+                for n in rows]
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: notes of %s unreadable for an attention review", org, exc_info=True)
+        out.append("(the list of notes could not be read)")
+    return out
+
+
+def _session_turns(org: str, name: str, row: dict | None = None) -> list[dict]:
+    """A session's transcript in *org*'s own store, running or ended."""
+    from tools.graph import ops
+    source = (row or {}).get("graph_source_id") or (ops.get_session(name, org=org) or {}).get("id")
+    return _turns(org, source)
+
+
+def _attention_gather(org: str, session_ref: str, rec: dict, now: float, whole: bool) -> list[dict]:
+    """The material of one session of *org*, from that organization's own
+    store. A session this machine doesn't know as *org*'s gives none."""
+    from tools.dashboard.plugins.summary import attention_review as ar, waiting
+    known = _sessions_everywhere()
+    name = session_ref.split("@", 1)[0]
+    turns = _session_turns(org, name, known.get(session_ref))
+    if not turns:
+        return []
+    by_name = {ref.split("@", 1)[0]: r for ref, r in known.items()}
+    scope_from = 0.0 if whole else float(rec.get("reviewed_to") or 0)
+    fresh = [t for t in ar.operator_messages(turns) if waiting.epoch(t.get("created_at")) > scope_from]
+    since = (waiting.epoch(fresh[0].get("created_at")) if fresh else now) - ar.CONTEXT_S
+    peers = []
+    for n in ar.named_sessions(name, turns, since):
+        r = by_name.get(n)
+        theirs = _session_turns(org, n, r)
+        if not theirs and (r or {}).get("org") != org:
+            continue                             # unknown, or another organization's: nothing is said about it
+        spoke = [t for t in theirs if waiting.speaker(t) == "SESSION"]
+        peers.append({"name": n, "alive": str((r or {}).get("state") or "").lower() not in ("", "dead", "launch", "launching"), "turns": len(spoke),
+                      "last_active": str(spoke[-1].get("created_at") or "")[:16] if spoke else ""})
+    successor = None
+    to = succession().follow(org, session_ref)
+    if to != session_ref:
+        theirs = _session_turns(org, to.split("@", 1)[0], known.get(to))
+        successor = (to, theirs) if theirs else None
+    parts = ar.build_material(session_ref, turns, scope_from=scope_from, now=now, open_items=rec.get("open") or [],
+                              peers=peers, records=_records_since(org, since), successor=successor)
+    said = waiting.operator_words(turns)
+    return [{**p, "said": said} for p in parts]
+
+
+def attention_service():
+    global _ATTENTION
+    if _ATTENTION is None:
+        from tools.dashboard.plugins.summary import activity, attention_review
+        _ATTENTION = attention_review.AttentionService(
+            load=_attention_load, save=_attention_save, mode=attention_mode, owner=_is_status_owner,
+            gather=_attention_gather, keep=lambda k, p: _keep_packs(k, p, ATTENTION_FILES),
+            kept=lambda k: _kept_packs(k, ATTENTION_FILES),
+            launch=lambda org, text: _run(_launch_status_async(org, text, attention_review.ACTION), timeout=60),
+            run_state=_run_state, report=activity.record_attention_review)
+    return _ATTENTION

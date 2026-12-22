@@ -589,6 +589,17 @@ def get_beads_by_label(label: str) -> list[dict]:
         return [_coerce(r) for r in _rows(cur)]
 
 
+def get_beads_created_since(since: str, org: str | None = None, limit: int = 100) -> list[dict]:
+    """``[{id, title, created_at}]`` of beads created after *since* (UTC,
+    ``YYYY-MM-DD HH:MM:SS``), oldest first. Raises when the tracker cannot be
+    read: a caller must not take that for "none"."""
+    conn = _get_conn(org)
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, title, created_at FROM issues WHERE created_at > %s ORDER BY created_at LIMIT %s",
+                    (since, limit))
+        return _rows(cur)
+
+
 @_degrade_when_unreachable(list)
 def get_open_beads(limit: int = 200) -> list[dict]:
     """Return the working set — all beads that are not closed.
