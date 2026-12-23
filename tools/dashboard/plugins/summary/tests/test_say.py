@@ -232,3 +232,17 @@ def test_a_card_has_a_conversation_and_talking_does_not_answer_its_question(p):
     assert t["lines"][-1]["more"] == "I left it out." and t["seen_at"] is None and "answer" not in _card(p, key)
     assert p.post("seen", {"ask": t["seen_key"], "at": t["lines"][-1]["at"]}).status_code == 200 and _card(p, key)["talk"]["seen_at"] == t["lines"][-1]["at"]
     assert "talk" not in {k for m in runtime.build_state()["orgs"][0]["messages"] for k in m}
+
+
+def test_a_status_card_can_be_talked_with_too(p, monkeypatch):
+    monkeypatch.setattr(runtime, "page_projects", lambda o: {"lending": {"name": "Lending", "members": [{"session": "s1", "ref": "s1@alpha"}], "created_at": 1_798_000_000.0,
+                                                                          "status": {"where": "The desk opens on Saturday."}, "status_at": "2026-12-22T01:00:00Z"}})
+    p.submit(GOOD)
+    p.svc.tick(A)
+    t = lambda: next(x for x in runtime.build_state()["orgs"][0]["topics"] if x.get("status"))
+    topic, ref = t()["id"], t()["source"]["ref"]
+    assert ref and "talk" not in t()
+    mid = p.post("message", {"to": {"ref": ref}, "topic": topic, "text": "Will it rain?"}).json()["id"]
+    assert p.post(f"message/{mid}/reply", {"text": "Not on Saturday."}).json()["status"] == "ok"
+    assert [(x["who"], x["text"]) for x in t()["talk"]["lines"]] == [("you", "Will it rain?"), ("them", "Not on Saturday.")]
+    assert t()["talk"]["seen_at"] is None and "still open" not in p.out[-1][1]

@@ -73,18 +73,21 @@
     removeEventListener('pointerup', v.up); removeEventListener('pointercancel', v.up); removeEventListener('keydown', v.key, true); removeEventListener('resize', v.size);
     if (window.SUMMARY_VOICE && SUMMARY_VOICE.stop) SUMMARY_VOICE.stop();
     if (v.root.contains(document.activeElement)) document.activeElement.blur();
+    var x = V().find(v.id); if (x && !x.a.dismissed) V().fresh(x.a);      // its count, and whether something is unread
     if (now) v.root.remove(); else { v.root.classList.add('off'); setTimeout(function () { v.root.remove(); }, 180); }
     if (v.from && v.from.isConnected) v.from.focus({ preventScroll: true });
   }
   /* the question they had in front of them when they began to write */
-  function showing(id) { var x = V().find(id); return x && !x.a.answer ? { ask: id, revision: x.a.updated_at || '' } : undefined; }
+  function showing(id) { var x = V().find(id); return x && !x.a.answer && x.a.kind !== 'info' ? { ask: id, revision: x.a.updated_at || '' } : undefined; }
 
   /* ---- sending: always a message, never an answer ---- */
   function send(v, text, files) {
     var x = V().find(v.id), a = x && x.a; if (!a || !a.ref) return false;
     var m = { id: 'local', who: 'you', text: text || 'A photo', at: new Date().toISOString(), state: 'sending' }, about = v.about || showing(v.id);
     v.about = undefined; v.sending.push(m); draw(true);
-    return Promise.resolve(V().tell({ kind: 'card', ref: a.id, about: clipped(a.ask, 118) }, a.ref, text, { label: who(a), showing: about }, files)).then(function (ok) {
+    /* a status card stands for its section: written there, to the session behind it */
+    var place = a.kind === 'info' ? { kind: 'section', ref: a.topic } : { kind: 'card', ref: a.id, about: clipped(a.ask, 118) };
+    return Promise.resolve(V().tell(place, a.ref, text, { label: who(a), showing: about, topic: a.kind === 'info' ? a.topic : undefined }, files)).then(function (ok) {
       if (ok === false) { v.sending.splice(v.sending.indexOf(m), 1); v.about = about; } else m.state = 'sent';
       if (view === v) draw(true); return ok;
     });
@@ -108,19 +111,19 @@
     drawCard(v, a); drawLines(v, a, mine === true);
   }
   function drawCard(v, a) {
-    var w = a.answer && a.answer.work, wide = innerWidth >= 900, sig = JSON.stringify([a.ask, a.answer || 0, wide]);
+    var w = a.answer && a.answer.work, wide = innerWidth >= 900, told = a.kind === 'info', sig = JSON.stringify([a.ask, a.answer || 0, told ? [a.s, a.run] : 0, wide]);
     if (sig === v.card || v.down) return; v.card = sig;
     var c = v.cardEl, y = v.whole_ ? v.whole_.scrollTop : 0, done = !!w && w.state === 'done' && !w.quiet, top = el('div', 'ct-top'), name = el('button', 'ct-name'), whole = v.whole_ = el('div', 'ct-whole'), acts = el('div', 'ct-acts');
     /* the page's own card, whole, without its text box and its messages: those are beside it now */
-    var full = V().big(a); [].slice.call(full.querySelectorAll('.ed,.th,.talk-in,.to_')).forEach(function (e) { e.remove(); });
+    var full = V().big(a); [].slice.call(full.querySelectorAll('.ed,.th,.talk-w,.talk-in,.bub,.to_')).forEach(function (e) { e.remove(); });
     [].slice.call(full.querySelectorAll('.low > .opt')).forEach(function (b) { acts.appendChild(b); });
     [].slice.call(full.querySelectorAll('.l,.r')).forEach(function (s) { while (s.firstChild) { if (s.firstChild.classList && s.firstChild.classList.contains('low')) s.firstChild.remove(); else whole.appendChild(s.firstChild); } });
     var title = whole.querySelector('h2.q'); name.appendChild(el('b', null, title ? title.textContent : a.ask)); name.insertAdjacentHTML('beforeend', DOWN);
     name.setAttribute('aria-expanded', v.whole); name.onclick = function () { v.whole = c.classList.toggle('all'); name.setAttribute('aria-expanded', v.whole); v.said.scrollTop = v.said.scrollHeight; };
-    c.textContent = ''; c.className = 'ct-card' + (done ? ' done' : a.answer ? ' told' : '') + (v.whole ? ' all' : '');
+    c.textContent = ''; c.className = 'ct-card' + (done ? ' done' : a.answer || told ? ' told' : '') + (v.whole ? ' all' : '');
     if (wide) v.frame.insertBefore(v.back, v.frame.firstChild); else top.appendChild(v.back);
-    add(c, add(top, name), whole, acts, el('p', 'ct-when', a.answer ? '' : 'You can answer whenever you like.'));
-    v.root.setAttribute('aria-label', 'About: ' + a.ask); whole.scrollTop = y;
+    add(c, add(top, name), whole, acts, el('p', 'ct-when', a.answer || told ? '' : 'You can answer whenever you like.'));
+    v.root.setAttribute('aria-label', 'About: ' + (a.ask || title && title.textContent || 'where it stands')); whole.scrollTop = y;
   }
   function drawLines(v, a, mine) {
     var L = linesOf(v, a), n = L[L.length - 1], sig = JSON.stringify(L.map(function (l) { return [l.id, l.text, l.more, l.state]; })) + who(a) + (n && n.who === 'you' ? sentLine(n) : ''); if (sig === v.lines) return;
@@ -154,7 +157,7 @@
     if (l.state === 'sending') return 'Sending';
     var m = Math.max(0, Math.floor((Date.now() - Date.parse(l.at)) / 60000)), h = Math.round(m / 60);
     var when = 'Sent ' + (m < 1 ? 'just now' : m === 1 ? '1 minute ago' : m < 60 ? m + ' minutes ago' : h === 1 ? '1 hour ago' : h < 48 ? h + ' hours ago' : Math.round(h / 24) + ' days ago');
-    return l.state === 'waiting' ? when + '. The session isn\u2019t running; it gets this when it starts.' : when + ', waiting for an answer';
+    return l.state === 'waiting' ? when + '. Not delivered yet; it keeps trying.' : when + ', waiting for an answer';
   }
   /* read once it has been on the screen for a moment */
   function saw(v, a, l) {
@@ -164,6 +167,7 @@
   /* the page holds a new state while this is open; what was said on this card, and an answer given elsewhere, show at once */
   function heard(s) {
     if (!view) return; var x = V().find(view.id); if (!x) return;
+    if (x.a.kind === 'info') { (s.orgs || []).forEach(function (o) { o.topics.forEach(function (t) { if (t.id === x.a.topic && t.status) { x.t.talk = t.talk; x.t.status = t.status; x.t.run = t.run; } }); }); draw(); return; }
     (s.orgs || []).forEach(function (o) { o.topics.forEach(function (t) { t.asks.forEach(function (a) {
       if (a.id !== view.id) return; if (a.talk) x.a.talk = JSON.parse(JSON.stringify(a.talk)); if (a.answer && !x.a.answer) x.a.answer = JSON.parse(JSON.stringify(a.answer));
     }); }); });
