@@ -1822,6 +1822,10 @@ def process_decision(dispatch_result: DispatchResult) -> str:
             f"at {dispatch_result.commit_hash}. Not merged here: this machine follows "
             f"{follows}, so its next update would remove it."
         )
+        if not _tell_merge_coordinator(bead_id, dispatch_result.branch,
+                                       dispatch_result.commit_hash, follows):
+            reason = dispatch_result.reason = (
+                f"{reason} No merge coordinator could be reached: someone must tell them.")
         print(f"  Merge: WAITING — {reason}")
     elif status == "DONE" and dispatch_result.commit_hash and dispatch_result.branch:
         merge_ok, merge_err = merge_branch(
@@ -2031,7 +2035,21 @@ def _notify_dispatch_nag(
         print(f"  WARN: dispatch nag failed: {e}", file=sys.stderr)
 
 
-def _post_dispatch_nag(targets: list[str], message: str) -> dict | None:
+def _tell_merge_coordinator(bead_id: str, branch: str, commit: str, follows: str) -> bool:
+    """Send the live merge coordinator, on any machine, one CrossTalk about a
+    branch that waits for it. Returns whether one was reached."""
+    result = _post_dispatch_nag(
+        ["role:merge-coordinator"],
+        f"{bead_id} is finished and waits for you to land it: {branch} at {commit}. "
+        f"It was not merged here, because this machine follows {follows}.",
+        timeout=30)
+    if result is None:
+        return False
+    _log_dispatch_nag_result(result)
+    return bool(result.get("delivered"))
+
+
+def _post_dispatch_nag(targets: list[str], message: str, *, timeout: float = 5) -> dict | None:
     """POST the nag to the dashboard, which delivers it. Returns the parsed
     response body, or None if the POST itself could not be made.
 
@@ -2061,7 +2079,7 @@ def _post_dispatch_nag(targets: list[str], message: str) -> dict | None:
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
     try:
-        with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
             return _json.loads(resp.read().decode("utf-8"))
     except Exception as exc:
         print(

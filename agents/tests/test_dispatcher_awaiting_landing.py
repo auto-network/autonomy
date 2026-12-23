@@ -44,6 +44,10 @@ def finished(tmp_path, monkeypatch):
     monkeypatch.setattr(dispatcher, "run_bd", lambda args, *a, **k: calls.append(list(args)) or "")
     monkeypatch.setattr(dispatcher, "_retry_bd", lambda args, *a, **k: calls.append(list(args)) or "")
     monkeypatch.setattr(dispatcher, "_maybe_restart_dispatcher", lambda *_a: None)
+    posts: list[tuple[list[str], str]] = []
+    monkeypatch.setattr(dispatcher, "_post_dispatch_nag", lambda targets, message, **_k: (
+        posts.append((targets, message)) or {"delivered": ["host-1@Home"]}))
+    monkeypatch.setattr(dispatcher, "_test_posts", posts, raising=False)
     result = dispatcher.DispatchResult(
         bead_id=BEAD, exit_code=0, decision={"status": "DONE", "reason": "built it"},
         commit_hash=head, branch=BRANCH)
@@ -66,6 +70,22 @@ def test_on_dev_the_bead_waits_and_nothing_moves(finished, monkeypatch):
     assert ["update", BEAD, "-s", "open"] in calls
     assert not any(c[0] == "close" for c in calls)
     assert ["update", BEAD, "--remove-label", "readiness:approved"] in calls
+    assert "could be reached" not in notes
+    [(targets, message)] = dispatcher._test_posts
+    assert targets == ["role:merge-coordinator"]
+    assert BEAD in message and BRANCH in message and head in message
+
+
+@pytest.mark.parametrize("reply", [None, {"delivered": [], "offline": ["role:merge-coordinator"]}])
+def test_the_bead_says_when_no_coordinator_was_told(finished, monkeypatch, reply):
+    _repo, _head, calls, result = finished
+    monkeypatch.setattr(software_update, "_track_branch", lambda: "dev")
+    monkeypatch.setattr(dispatcher, "_post_dispatch_nag", lambda *_a, **_k: reply)
+
+    assert dispatcher.process_decision(result) == dispatcher.AWAITING_LANDING
+
+    notes = " ".join(a for c in calls if "--append-notes" in c for a in c)
+    assert "No merge coordinator could be reached" in notes
 
 
 def test_on_master_the_bead_is_merged_as_before(finished, monkeypatch):
@@ -76,6 +96,7 @@ def test_on_master_the_bead_is_merged_as_before(finished, monkeypatch):
 
     assert _git(repo, "merge-base", "--is-ancestor", head, "master") == ""
     assert any(c[0] == "close" for c in calls)
+    assert dispatcher._test_posts == []
 
 
 def test_a_waiting_run_is_not_a_failure(tmp_path, monkeypatch):

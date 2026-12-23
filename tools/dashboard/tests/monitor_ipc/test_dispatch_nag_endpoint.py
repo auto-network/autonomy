@@ -132,3 +132,70 @@ def test_bad_body_rejected(ipc_env, monkeypatch):
                          json={"targets": ["auto-live-1"], "message": ""})
     assert r1.status_code == 400
     assert r2.status_code == 400
+
+
+def _presence(name, *, role="merge-coordinator", local=False, reachable=True):
+    return {"tmux_name": name, "machine_pub": "ab" * 32, "machine": "Home",
+            "role": role, "local": local, "reachable": reachable}
+
+
+def _post_role(srv):
+    with _client(srv) as client:
+        resp = client.post("/api/monitor/dispatch-nag", json={
+            "targets": ["role:merge-coordinator"], "message": "auto-x waits"})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def test_a_role_reaches_its_holder_on_another_machine(ipc_env, monkeypatch):
+    """The dispatcher names a role, not a session (auto-16gvd)."""
+    from tools.dashboard import member_message_client, session_presence
+
+    sent = []
+
+    async def remote(name, machine, text, **who):
+        sent.append((name, machine, text))
+        return {"ok": True}
+
+    monkeypatch.setattr(session_presence, "read_presence", lambda: [
+        _presence("host-1"), _presence("host-2", role="builder"),
+        _presence("host-3", reachable=False)])
+    monkeypatch.setattr(member_message_client, "remote_crosstalk", remote)
+
+    body = _post_role(ipc_env["server"])
+
+    assert sent == [("host-1", "ab" * 32, "auto-x waits")]
+    assert body == {"delivered": ["host-1@Home"], "failed": [], "offline": []}
+
+
+def test_a_role_held_on_this_machine_is_delivered_here(ipc_env, monkeypatch):
+    from tools.dashboard import session_presence
+
+    srv, sent = ipc_env["server"], []
+
+    async def fake_awaited(target, text):
+        sent.append(target)
+
+    monkeypatch.setattr(session_presence, "read_presence", lambda: [_presence("host-1", local=True)])
+    monkeypatch.setattr(srv, "_tmux_session_exists", lambda name: True)
+    monkeypatch.setattr(srv, "tmux_send_awaited", fake_awaited)
+
+    assert _post_role(srv)["delivered"] == ["host-1"]
+    assert sent == ["host-1"]
+
+
+def test_a_role_nobody_holds_or_that_refuses_is_not_delivered(ipc_env, monkeypatch):
+    from tools.dashboard import member_message_client, session_presence
+
+    async def refuses(*_a, **_k):
+        return {"refusal": "no-such-session"}
+
+    monkeypatch.setattr(session_presence, "read_presence", lambda: [])
+    assert _post_role(ipc_env["server"]) == {
+        "delivered": [], "failed": [], "offline": ["role:merge-coordinator"]}
+
+    monkeypatch.setattr(session_presence, "read_presence", lambda: [_presence("host-1")])
+    monkeypatch.setattr(member_message_client, "remote_crosstalk", refuses)
+    body = _post_role(ipc_env["server"])
+    assert body["delivered"] == []
+    assert body["failed"] == [{"target": "host-1@Home", "error": "no-such-session"}]

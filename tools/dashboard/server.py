@@ -5176,10 +5176,21 @@ async def api_monitor_deregister(request):
     return JSONResponse({"ok": True})
 
 
+def _live_sessions_with_role(role: str) -> list[dict]:
+    """The reachable sessions of the operator's machines whose role (``graph
+    set-role``) is *role*, as session_presence rows."""
+    from tools.dashboard import session_presence
+
+    return [row for row in session_presence.read_presence()
+            if row["reachable"] and str(row.get("role") or "").strip().lower() == role]
+
+
 async def api_monitor_dispatch_nag(request):
     """POST /api/monitor/dispatch-nag — deliver dispatch-completion nags.
 
-    Body: {targets: [tmux_name, ...], message: str}
+    Body: {targets: [tmux_name, ...], message: str}. A target ``role:<role>``
+    is every live session holding that role, on any of the operator's
+    machines (auto-16gvd); with none it is reported ``offline``.
 
     The dispatcher runs in ``autonomy-dispatcher-1``, which has NO access to
     the host tmux server where sessions live. Raw ``tmux paste-buffer`` from
@@ -5226,6 +5237,30 @@ async def api_monitor_dispatch_nag(request):
         if target in seen:
             continue
         seen.add(target)
+        if target.startswith("role:"):
+            from tools.dashboard import member_message_client
+
+            holders = await asyncio.to_thread(
+                _live_sessions_with_role, target[len("role:"):].strip().lower())
+            if not holders:
+                offline.append(target)
+            for row in holders:
+                if row["local"]:
+                    targets.append(row["tmux_name"])
+                    continue
+                address = f"{row['tmux_name']}@{row['machine']}"
+                try:
+                    reply = await member_message_client.remote_crosstalk(
+                        row["tmux_name"], row["machine_pub"], message,
+                        from_session="dispatcher", from_label="Dispatch Notification")
+                except Exception as exc:  # noqa: BLE001 — report, as below
+                    reply = {"detail": str(exc)}
+                if reply.get("ok"):
+                    delivered.append(address)
+                else:
+                    failed.append({"target": address, "error": str(
+                        reply.get("detail") or reply.get("refusal") or "not delivered")})
+            continue
         if not _deliverable(target):
             offline.append(target)
             continue
