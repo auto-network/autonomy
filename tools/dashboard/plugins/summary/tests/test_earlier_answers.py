@@ -88,6 +88,39 @@ def test_when_the_page_heard_nothing_the_second_try_brings_the_message(w):
     assert w.at(w.home).revert(A, KEY, n=n(2), at=first["at"])["status"] == "reverted" and len(w.home.mail.view(A)) == 1
 
 
+@pytest.mark.parametrize("home,sjc", SKEWS)
+@pytest.mark.parametrize("where", ["home", "sjc"])
+def test_a_dashboard_that_ended_in_between_writes_the_message_on_its_next_look(monkeypatch, home, sjc, where):
+    w = wired(monkeypatch, home, sjc)
+    m, other = (w.home, w.sjc) if where == "home" else (w.sjc, w.home)
+    first = answer(w, m, OWN, "It depends.", i=1)
+    w.settle()
+    keep, m.svc.remark = m.svc.remark, lambda *a: 1 / 0
+    with pytest.raises(ZeroDivisionError):
+        w.at(m).revert(A, KEY, n=n(2), at=first["at"])
+    w.settle()                                                                  # it is tried and fails; the other one leaves it alone
+    assert w.card(other)["state"] == "shown" and other.mail.view(A) == [] and told(w) == []
+    m.svc.remark = keep
+    w.settle()
+    w.settle()
+    assert len(told(w)) == len(m.mail.view(A)) == len(other.mail.view(A)) == 1 and w.one_writer_each()
+    m.svc._kept.clear()                                                         # started again
+    w.settle()
+    assert len(told(w)) == len(m.mail.view(A)) == 1
+
+
+def test_an_answer_given_before_that_look_leaves_the_words_there(w):
+    first = answer(w, w.home, OWN, "It depends.", i=1)
+    w.settle()
+    keep, w.home.svc.remark = w.home.svc.remark, lambda *a: 1 / 0
+    with pytest.raises(ZeroDivisionError):
+        w.at(w.home).revert(A, KEY, n=n(2), at=first["at"])
+    w.home.svc.remark = keep
+    answer(w, w.home, "author", i=3)
+    w.settle()
+    assert [r["text"] for _k, r in w.home.mail.view(A)] == ["It depends."] and len(told(w)) == 1 and w.card(w.sjc)["answer"]["option"] == "author"
+
+
 def test_words_that_never_reached_the_session_reach_it_as_a_remark(w):
     w.session_runs = False
     first = answer(w, w.home, OWN, "It depends.", i=1)

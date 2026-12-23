@@ -385,6 +385,8 @@ export interface AskAnswerV1 {
   dismissed_at?: string;
   /** Taken back, and the words went to the session as a message on the card, which says so */
   remark?: boolean;
+  /** Tag of the machine they were at then: it writes that message, now or on its next look */
+  remark_from?: string;
   /** Their earlier answers on this card, for its conversation: [{option, label, at, how: back | changed | '', text?, files?, remark?}], oldest first */
   past?: unknown[];
   /** What they did to this card in the last two days, each under the number their page gave it: [{n, what: answered | reverted | dismissed, of: digest of the answer, at}]; the same number again changes nothing */

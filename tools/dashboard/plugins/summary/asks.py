@@ -41,6 +41,7 @@ REVIEWS_PER_DAY = 100     # model reviews per organization per UTC day
 REVIEW_DEADLINE_S = 120
 RETURN_GRACE_S = 15 * 60
 DELIVERY_RETRY_S = 60
+KEEP_LEFT_S = 2 * 86400
 UNDO_S = 6                 # a dismissal is told to the session only after this: one tap can be a slip
 OLD_S = 2 * 3600          # an answer this old when it arrives may no longer apply; the session is told to check
 ANSWER_MAX = 20_000        # an answer is stored whole; past this it is refused, never cut
@@ -746,6 +747,7 @@ class AskService:
         #: on a card (better.py): (org, key).
         #: remark(org, key, card, op): their own words, taken back as an answer, become a message on the card.
         self.remark: Callable[[str, str, dict, dict], object] | None = None
+        self._kept: set[tuple[str, str, str]] = set()
         self.better_asked: Callable[[str, str], list[str]] = lambda org, key: []
         #: Carries out the answer to a card the dashboard filed: (action,
         #: option), or (action, None) when the operator takes it back.
@@ -1137,6 +1139,7 @@ class AskService:
         carries out what the operator did on another machine, once it is here."""
         now, rows = self.clock(), self._current_rows(org)
         ops = self._ops(org, [k for k, _r in rows])
+        self._keep_left(org, ops)
         for key, row in rows:
             if not self.owns(key, row) or owner and owner.strip("@:") != (row.get("owner") or key.partition(":")[0].rpartition("@")[2]):
                 continue
@@ -1406,6 +1409,8 @@ class AskService:
         if len(text) > ANSWER_MAX:
             return {"status": "rejected", "error": f"that answer is over {ANSWER_MAX} characters; nothing was sent"}, None
         was = self.answers.get(org, key) or {}
+        if was.get("remark"):                   # before these take their place in the row
+            self._keep_words(org, key)
         # The card's face quotes the label; an answer in the operator's own
         # words is kept whole in "text".
         op = {"option": option, "label": opt["label"] if opt else updates.clip(" ".join(text.split()), 300), "text": text,
@@ -1563,6 +1568,22 @@ class AskService:
         op, row = self.answers.get(org, key) or {}, self.card(org, key)
         if self.remark and row and op.get("remark") and not answers_mod.stands(op):
             self.remark(org, key, row, op)
+            self._kept.add((org, key, op["at"]))
+
+    def _here(self) -> str:
+        return (self.tag() if self.tag else "") or ""
+
+    def _keep_left(self, org: str, ops: dict[str, dict]) -> None:
+        """The message was still to be written when the dashboard ended: the
+        machine they were at writes it, so that it is there once. Found again,
+        it is not sent again; each is looked for once in a process."""
+        for key, op in ops.items():
+            if op.get("remark") and op.get("remark_from", "") == self._here() and (org, key, op["at"]) not in self._kept \
+                    and 5 <= self.clock() - _ts(op.get("taken_back_at") or "") < KEEP_LEFT_S:
+                try:
+                    self._keep_words(org, key)
+                except Exception:  # noqa: BLE001 - the next pass tries again
+                    logger.warning("summary: the words taken back on %s are no message yet", key, exc_info=True)
 
     def _revert(self, org: str, key: str, n: str, only: str, at: str) -> tuple[dict, dict | None]:
         again = self._again(org, key, n, "reverted", "")
@@ -1580,7 +1601,7 @@ class AskService:
         op["taken_back_at"] = answers_mod.after(now_iso(), op["at"], op.get("taken_back_at"))
         op["dismissed_at"] = ""
         if self.remark and op.get("option") == answers_mod.OWN_WORDS and not op.get("dismissal") and not is_dashboards(row):
-            op["remark"] = True
+            op["remark"], op["remark_from"] = True, self._here()
         op = answers_mod.with_number(op, op, n, "reverted", "", op["taken_back_at"])
         self.answers.write(org, key, op)
         return {"status": "reverted", "told_session": self.owns(key, row) and was.get("delivery") == "delivered" and not is_dashboards(row)}, op

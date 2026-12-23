@@ -453,6 +453,7 @@ class AskAnswerV1(SettingSchema):
     taken_back_at: str = field(default="", description="ISO-8601; the answer no longer stands")
     dismissed_at: str = field(default="", description="ISO-8601; the card is put away until a newer answer")
     remark: bool = field(default=False, description="Taken back, and the words went to the session as a message on the card, which says so")
+    remark_from: str = field(default="", description="Tag of the machine they were at then: it writes that message, now or on its next look")
     past: list = field(default_factory=list, description="Their earlier answers on this card, for its conversation: [{option, label, at, how: back | changed | '', "
                                                          "text?, files?, remark?}], oldest first")
     did: list = field(default_factory=list, description="What they did to this card in the last two days, each under the number their page gave it: "
