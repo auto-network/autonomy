@@ -4420,8 +4420,8 @@ def _cherry_pick_dry_run(
     return True, "clean"
 
 
-def _worktree_has_commits_ahead_of_base(worktree: Path) -> bool:
-    """Return True if HEAD has commits whose patches are not on the base ref.
+def _worktree_has_commits_ahead_of_base(worktree: Path, ref: str = "HEAD") -> bool:
+    """Return True if *ref* has commits whose patches are not on the base ref.
 
     Uses ``git cherry`` patch-id matching, mirroring the dashboard's
     :func:`_worktree_commits_ahead`. Without this, a commit that has been
@@ -4436,7 +4436,7 @@ def _worktree_has_commits_ahead_of_base(worktree: Path) -> bool:
     """
     base_ref = _repo_integration_base_ref(worktree)
     rc, out, _ = _git_output(
-        ["cherry", base_ref, "HEAD"],
+        ["cherry", base_ref, ref],
         worktree,
         timeout=15,
     )
@@ -4445,8 +4445,55 @@ def _worktree_has_commits_ahead_of_base(worktree: Path) -> bool:
     return any(line.startswith("+ ") for line in out.splitlines())
 
 
+def _reasons_to_preserve(worktree: Path, branch: str) -> tuple[list[str], str | None]:
+    """``(why, checked)``: why cleanup must keep *worktree* and its session's
+    *branch* (empty when nothing in either would be lost; what git can't
+    answer is a reason), and the commit of *branch* that was checked, None
+    when there is no such branch.
+
+    The branch is asked as well as HEAD: a session can end with something else
+    checked out (a detached HEAD, a stopped rebase, another branch), and
+    cleanup deletes the session's branch by name. Any other branch it made
+    stays in the clone.
+    """
+    if _worktree_has_uncommitted_changes(worktree):
+        return ["uncommitted changes"], None
+    # Commits only when the tree is clean: a mid-edit worktree is kept anyway.
+    if _worktree_has_commits_ahead_of_base(worktree):
+        return ["local commits"], None
+    ref = f"refs/heads/{branch}"
+    rc, _, _ = _git_output(["show-ref", "--verify", "--quiet", ref], worktree, timeout=15)
+    if rc == 1:                     # git's own "no such ref"
+        return [], None
+    sha = _git_output(["rev-parse", "--verify", ref], worktree, timeout=15)[1].strip() if rc == 0 else ""
+    if not sha:
+        return [f"{branch} could not be read"], None
+    if _worktree_has_commits_ahead_of_base(worktree, sha):
+        return [f"local commits on {branch}, which is not checked out"], None
+    return [], sha
+
+
+def _delete_checked_branch(clone: Path, branch: str, checked: str | None) -> None:
+    """Delete *branch* only while it still is at *checked*, the commit
+    :func:`_reasons_to_preserve` looked at; anything that came in since stays.
+    As ``git branch -D``, never one that a worktree has checked out."""
+    if checked is None:
+        return
+    ref = f"refs/heads/{branch}"
+    rc, held, _ = _git_output(["for-each-ref", "--format=%(worktreepath)", ref], clone, timeout=15)
+    if rc != 0 or held.strip():
+        logger.warning("workspace cleanup: kept branch %s in %s: %s", branch, clone,
+                       f"checked out at {held.strip()}" if rc == 0 else "it could not be read")
+        return
+    rc, _, err = _git_output(["update-ref", "-d", ref, checked], clone, timeout=15)
+    if rc != 0:
+        logger.warning("workspace cleanup: kept branch %s in %s: no longer at %s, which was checked (%s)",
+                       branch, clone, checked[:12], err.strip())
+
+
 def _delete_branch(clone: Path, branch: str) -> None:
-    """Delete ``branch`` from ``clone``; best-effort, logged on failure."""
+    """Delete ``branch`` from ``clone`` whatever is on it (a forced cleanup);
+    best-effort, logged on failure."""
     rc, _, err = _git_output(["branch", "-D", branch], clone, timeout=15)
     if rc != 0 and "not found" not in err.lower():
         logger.warning(
@@ -4527,9 +4574,9 @@ def cleanup_session_worktrees(
 
     Walks ``data/worktrees/{session_name}/`` and, for each repo subdirectory:
 
-    - If the worktree has uncommitted changes or local commits on its
-      ``session/{session_name}`` branch, preserve it (unless ``force=True``)
-      and record the reason.
+    - If the worktree has uncommitted changes, or local commits on what is
+      checked out or on its ``session/{session_name}`` branch, preserve it
+      (unless ``force=True``) and record the reason.
     - Otherwise run ``git worktree remove --force`` against the managed
       clone, delete the session branch, and prune the clone's worktree
       metadata.
@@ -4547,21 +4594,17 @@ def cleanup_session_worktrees(
         return result
 
     branch = f"{SESSION_BRANCH_PREFIX}{session_name}"
-    clones_touched: set[Path] = set()
+    # Each clone touched, with the commit of the session's branch that was checked.
+    clones_touched: dict[Path, str | None] = {}
 
     for entry in sorted(session_dir.iterdir()):
         if not entry.is_dir():
             continue
+        checked: str | None = None
         clone = _find_managed_clone_for_worktree(entry)
 
         if not force:
-            reasons: list[str] = []
-            if _worktree_has_uncommitted_changes(entry):
-                reasons.append("uncommitted changes")
-            elif _worktree_has_commits_ahead_of_base(entry):
-                # Only check commits when the tree is clean — avoids
-                # treating a mid-edit worktree as "local commits".
-                reasons.append("local commits")
+            reasons, checked = _reasons_to_preserve(entry, branch)
             if reasons:
                 reason = ", ".join(reasons)
                 result.preserved.append((str(entry), reason))
@@ -4597,7 +4640,7 @@ def cleanup_session_worktrees(
             )
 
         result.removed.append(str(entry))
-        clones_touched.add(clone)
+        clones_touched[clone] = checked
 
     # Drop the now-empty session directory (may still hold files if errors)
     if session_dir.exists():
@@ -4615,9 +4658,14 @@ def cleanup_session_worktrees(
     # Delete the session branch and prune stale worktree metadata in each
     # managed clone we touched. Both are best-effort — a failure here does
     # not roll back the removed worktrees.
-    for clone in clones_touched:
-        _delete_branch(clone, branch)
+    for clone, checked in clones_touched.items():
+        # Pruned first: a removed worktree's leftover record would count as
+        # having the branch checked out.
         _worktree_prune(clone)
+        if force:
+            _delete_branch(clone, branch)
+        else:
+            _delete_checked_branch(clone, branch, checked)
 
     # Wipe operator-declared review bindings for this session — they're
     # scoped to the worktree and would dangle otherwise. The
@@ -4652,11 +4700,7 @@ def cleanup_session_worktree(
     clone = _find_managed_clone_for_worktree(entry)
 
     if not force:
-        reasons: list[str] = []
-        if _worktree_has_uncommitted_changes(entry):
-            reasons.append("uncommitted changes")
-        elif _worktree_has_commits_ahead_of_base(entry):
-            reasons.append("local commits")
+        reasons, checked = _reasons_to_preserve(entry, branch)
         if reasons:
             result.preserved.append((str(entry), ", ".join(reasons)))
             logger.warning(
@@ -4690,8 +4734,11 @@ def cleanup_session_worktree(
             )
 
         result.removed.append(str(entry))
-        _delete_branch(clone, branch)
         _worktree_prune(clone)
+        if force:
+            _delete_branch(clone, branch)
+        else:
+            _delete_checked_branch(clone, branch, checked)
 
     if session_dir.exists():
         try:

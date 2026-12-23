@@ -1111,6 +1111,90 @@ def test_cleanup_preserves_worktree_with_local_commits(tmp_path, monkeypatch):
     assert "local commits" == reason
 
 
+def _session_with_unlanded_commit(tmp_path, monkeypatch, session):
+    worktrees_dir, clone, worktree = _make_writable_session_worktree(tmp_path, session, monkeypatch)
+    (worktree / "work.txt").write_text("unlanded\n")
+    _run(["add", "work.txt"], worktree)
+    _run(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "unlanded work"], worktree)
+    return worktrees_dir, clone, worktree, _rev_parse(worktree)
+
+
+def _cleanup(kind, session, worktrees_dir, worktree):
+    if kind == "session":
+        return wm.cleanup_session_worktrees(session, worktrees_dir=worktrees_dir)
+    monkey = wm._live_session_names
+    wm._live_session_names = lambda: set()
+    try:
+        repo = wm._logical_repo_name(worktree.name, session)
+        return wm.cleanup_session_worktree(session, repo, worktrees_dir=worktrees_dir)
+    finally:
+        wm._live_session_names = monkey
+
+
+@pytest.mark.parametrize("kind", ["session", "one repo"])
+@pytest.mark.parametrize("elsewhere", [["--detach", "HEAD~1"], ["-b", "another", "HEAD~1"]])
+def test_cleanup_keeps_unlanded_commits_on_a_branch_not_checked_out(
+        tmp_path, monkeypatch, kind, elsewhere):
+    """A session that ended with something else checked out: its branch was
+    deleted by name, with the commits on it."""
+    session = "sess-elsewhere"
+    worktrees_dir, clone, worktree, sha = _session_with_unlanded_commit(tmp_path, monkeypatch, session)
+    _run(["checkout", "-q", *elsewhere], worktree)
+    result = _cleanup(kind, session, worktrees_dir, worktree)
+    assert result.removed == [] and worktree.exists()
+    assert f"local commits on session/{session}" in result.preserved[0][1]
+    assert _rev_parse(clone, f"session/{session}") == sha
+
+
+def test_cleanup_keeps_a_session_that_ended_in_a_stopped_rebase(tmp_path, monkeypatch):
+    session = "sess-rebase"
+    worktrees_dir, clone, worktree, sha = _session_with_unlanded_commit(tmp_path, monkeypatch, session)
+    # Stopped before its first commit: HEAD is on the base, the tree is clean.
+    monkeypatch.setenv("GIT_SEQUENCE_EDITOR", "sed -i 1ibreak")
+    _run(["-c", "user.name=t", "-c", "user.email=t@t", "rebase", "-q", "-i", "HEAD~1"], worktree)
+    assert _rev_parse(worktree) != sha
+    result = _cleanup("session", session, worktrees_dir, worktree)
+    assert result.removed == [] and _rev_parse(clone, f"session/{session}") == sha
+
+
+@pytest.mark.parametrize("kind", ["session", "one repo"])
+@pytest.mark.parametrize("silent", ["show-ref", "rev-parse", "cherry"])
+def test_cleanup_keeps_what_git_cannot_answer_for(tmp_path, monkeypatch, kind, silent):
+    session = "sess-unread"
+    worktrees_dir, clone, worktree = _make_writable_session_worktree(tmp_path, session, monkeypatch)
+    real = wm._git_output
+
+    def git(args, cwd, **kw):
+        # rev-parse is asked of many refs: only the session branch's fails.
+        if args[0] == silent and (silent != "rev-parse" or args[-1].endswith(session)):
+            return 124, "", "timeout after 15s"
+        return real(args, cwd, **kw)
+
+    monkeypatch.setattr(wm, "_git_output", git)
+    result = _cleanup(kind, session, worktrees_dir, worktree)
+    assert result.removed == [] and len(result.preserved) == 1 and worktree.exists()
+    assert _rev_parse(clone, f"session/{session}")
+
+
+@pytest.mark.parametrize("kind", ["session", "one repo"])
+def test_cleanup_deletes_the_branch_only_at_the_commit_it_checked(tmp_path, monkeypatch, kind):
+    session = "sess-race"
+    worktrees_dir, clone, worktree, sha = _session_with_unlanded_commit(tmp_path, monkeypatch, session)
+    _run(["checkout", "-q", "--detach"], worktree)
+    _run(["update-ref", f"refs/heads/session/{session}", "HEAD~1"], worktree)
+    _run(["checkout", "-q", "--detach", "HEAD~1"], worktree)
+    real = wm._worktree_remove
+
+    def remove_while_a_commit_comes_in(*args):
+        _run(["update-ref", f"refs/heads/session/{session}", sha], clone)
+        return real(*args)
+
+    monkeypatch.setattr(wm, "_worktree_remove", remove_while_a_commit_comes_in)
+    result = _cleanup(kind, session, worktrees_dir, worktree)
+    assert result.removed == [str(worktree)]
+    assert _rev_parse(clone, f"session/{session}") == sha
+
+
 def test_cleanup_removes_worktree_after_cherry_pick(tmp_path, monkeypatch):
     """Cherry-picked commits must not keep a worktree alive forever.
 
