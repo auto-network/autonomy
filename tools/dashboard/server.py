@@ -17,7 +17,6 @@ import re
 import shlex
 import signal
 import sqlite3
-from tools.graph import sqlite_defaults
 import subprocess
 import sys
 import pickle
@@ -59,6 +58,27 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+
+def _code_at_start() -> dict:
+    """The commit this process imported its code from, and when. After a
+    landing the checkout moves at once while the old process keeps answering
+    until the new one is ready (reload_with_notice)."""
+    try:
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=_REPO_ROOT, capture_output=True,
+                                text=True, timeout=5, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        commit = ""
+    return {"commit": commit, "pid": os.getpid(),
+            "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+# Before the first import of our own code. Git moves HEAD after it has written
+# the files, so a HEAD read here has all its files on disk already. Read after
+# the imports, it could be newer than a file imported before git got to it, and
+# /api/software/running would call that live.
+_RUNNING_CODE = _code_at_start()
+
+from tools.graph import sqlite_defaults
 from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT, resolve_store
 from tools.dashboard import tmux_route
 
@@ -15843,22 +15863,6 @@ async def api_software_update_status(request):
     status["auto_check"] = preference["auto_check"]
     status["auto_install"] = preference["auto_install"]
     return JSONResponse(status)
-
-
-def _code_at_start() -> dict:
-    """The commit this process imported its code from, and when. Read once, at
-    import: after a landing the checkout moves at once while the old process
-    keeps answering until the new one is ready (reload_with_notice)."""
-    try:
-        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=_REPO_ROOT, capture_output=True,
-                                text=True, timeout=5, check=True).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        commit = ""
-    return {"commit": commit, "pid": os.getpid(),
-            "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-
-
-_RUNNING_CODE = _code_at_start()
 
 
 @remote_api.remote("fleet", "org", org_scoped=True)

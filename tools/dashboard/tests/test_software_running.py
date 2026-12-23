@@ -106,3 +106,17 @@ def test_an_organizations_session_may_ask_another_machine():
 @pytest.mark.parametrize("principal", [None])
 def test_a_caller_without_identity_is_refused(monkeypatch, principal):
     assert _get(monkeypatch, principal).status_code == 401
+
+
+def test_the_commit_is_read_before_any_of_our_code_is_imported():
+    """Else a process that took an old file could answer with the new commit."""
+    import ast
+    from pathlib import Path
+
+    for node in ast.parse(Path(server.__file__).read_text(encoding="utf-8")).body:
+        names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                 else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+        assert not any(name.split(".")[0] in ("tools", "agents") for name in names), ast.unparse(node)
+        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "_RUNNING_CODE":
+            return
+    raise AssertionError("_RUNNING_CODE is gone")
