@@ -1,0 +1,102 @@
+"""``autonomy.landing.request#1`` and ``autonomy.landing.home#1``: each change
+handed over for landing, and the one machine that keeps these records
+(tools/landing/record.py; the operator's sketch graph://b741f332-a61).
+
+A request is one row, written by one machine, so a hold and the merge it must
+stop are never two copies that have not met. The privacy verdict is not in it:
+it is read where it is (``autonomy.disclosure.verdict``), by each commit's key.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from tools.graph.schemas.registry import (
+    SchemaValidationError,
+    SettingSchema,
+    field,
+    home,
+    keyed_per_entity,
+    publication_band,
+    signer,
+    written_by,
+)
+
+LANDING_REQUEST_SET_ID = "autonomy.landing.request"
+LANDING_REQUEST_REVISION = 1
+LANDING_HOME_SET_ID = "autonomy.landing.home"
+LANDING_HOME_REVISION = 1
+
+STATES = ("waiting", "landed", "withdrawn")
+ID_RE = re.compile(r"\d{8}T\d{6}-[0-9a-f]{10}")
+
+SYNOPSIS = {
+    "summary": (
+        "A change handed over for landing: who asked, its commits, its reviews, "
+        "holds and test results, and where it landed."
+    ),
+    "nouns": ["landing", "landing request", "hold", "review", "finished code"],
+    "related_set_ids": ["autonomy.disclosure.verdict#1"],
+}
+
+_ITEMS = {
+    "commits": {"sha", "key", "title"},
+    "reviews": {"by", "at", "clear", "note"},
+    "holds": {"by", "at", "why", "lifted_by", "lifted_at"},
+    "tests": {"by", "at", "passed", "failed", "note"},
+}
+
+
+@home("organization")
+@publication_band(max="raw")
+@keyed_per_entity(key_strategy="request_id")
+@written_by("dashboard")
+@signer("delegate")
+class LandingRequestV1(SettingSchema):
+    """One change handed over for landing."""
+
+    set_id = LANDING_REQUEST_SET_ID
+    schema_revision = LANDING_REQUEST_REVISION
+
+    author: str = field(required=True, description="The session that wrote it, name@machine.")
+    repo: str = field(required=True, description="The repository's name.")
+    commits: list = field(required=True, description="[{sha, key, title}], oldest first; key names the change.")
+    note: str = field(default="", description="What the author says about it.")
+    requested_at: str = field(required=True, description="ISO-8601, UTC.")
+    state: str = field(required=True, description="waiting, landed or withdrawn.")
+    reviews: list = field(default_factory=list, description="[{by, at, clear, note}], oldest first.")
+    holds: list = field(default_factory=list, description="[{by, at, why, lifted_by, lifted_at}].")
+    tests: list = field(default_factory=list, description="[{by, at, passed, failed, note}]: what a session reported.")
+    landed: list = field(default_factory=list, description="The commits it became on master.")
+    ended_at: str = field(default="", description="When it landed or was withdrawn.")
+
+    @classmethod
+    def validate_member_key(cls, key: str) -> None:
+        if not ID_RE.fullmatch(str(key)):
+            raise SchemaValidationError(f"{cls.__name__}: not a request id: {key!r}")
+
+    @classmethod
+    def validate(cls, payload: Any) -> None:
+        super().validate(payload)
+        if payload.get("state") not in STATES:
+            raise SchemaValidationError(f"{cls.__name__}: 'state' must be one of {list(STATES)}")
+        if not payload.get("commits"):
+            raise SchemaValidationError(f"{cls.__name__}: a request names at least one commit")
+        for name, fields in _ITEMS.items():
+            for item in payload.get(name) or []:
+                if not isinstance(item, dict) or set(item) != fields:
+                    raise SchemaValidationError(f"{cls.__name__}: each of {name!r} has exactly {sorted(fields)}")
+
+
+@home("personal")
+@publication_band(max="raw")
+@keyed_per_entity(key_strategy="org_slug")
+@written_by("dashboard")
+class LandingHomeV1(SettingSchema):
+    """The machine that lands an organization's code and keeps its requests."""
+
+    set_id = LANDING_HOME_SET_ID
+    schema_revision = LANDING_HOME_REVISION
+
+    machine_pub: str = field(required=True, description="That machine's roster key.")

@@ -252,6 +252,7 @@ from tools.dashboard import harness_bootstrap as _harness_bootstrap  # noqa: E40
 from tools.dashboard import session_upload_settings as _session_upload  # noqa: E402, F401
 from tools.dashboard import session_orientation_settings as _session_orientation_settings  # noqa: E402, F401
 from tools.dashboard import software_update_settings as _software_update_settings  # noqa: E402, F401
+from tools.landing import routes as _landing_routes  # noqa: E402
 from tools.dashboard import session_board_settings  # noqa: E402
 from tools.dashboard import voice_transcription_settings as _voice_transcription_settings  # noqa: E402
 from tools.dashboard import worktree_directives as _worktree_directives  # noqa: E402, F401
@@ -26511,6 +26512,9 @@ routes = [
     Route("/api/pinned", api_pinned_beads),
     Route("/api/librarians/jobs", api_librarian_enqueue, methods=["POST"]),
     Route("/api/disclosure/verdict", api_disclosure_verdict, methods=["POST"]),
+    Route("/api/landing", _landing_routes.api_landing_list, methods=["GET"]),
+    Route("/api/landing", _landing_routes.api_landing_request, methods=["POST"]),
+    Route("/api/landing/{request_id}/{action}", _landing_routes.api_landing_act, methods=["POST"]),
     Route("/api/disclosure/verdicts", api_disclosure_verdicts, methods=["POST"]),
     Route("/api/dispatch/pause", api_dispatch_pause_get),
     Route("/api/dispatch/pause", api_dispatch_pause_post, methods=["POST"]),

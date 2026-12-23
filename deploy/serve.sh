@@ -62,10 +62,14 @@ if [ "${DASHBOARD_RELOAD:-on}" != off ]; then
     --reload-dir tools/vault \
     --reload-dir agents \
     --reload-dir tools/summaryview \
+    --reload-dir tools/disclosure \
+    --reload-dir tools/landing \
     --reload-exclude 'tools/dashboard/tests/*' \
     --reload-exclude 'tools/graph/tests/*' \
     --reload-exclude 'tools/vault/tests/*' \
     --reload-exclude 'tools/summaryview/tests/*' \
+    --reload-exclude 'tools/disclosure/tests/*' \
+    --reload-exclude 'tools/landing/tests/*' \
     --reload-exclude 'agents/tests/*' \
     --reload-exclude 'tools/graph/cli.py' \
     --reload-exclude '**/__pycache__/*'

@@ -165,6 +165,7 @@ from . import commit_signing_key  # noqa: F401 — autonomy.commit.signing-key#1
 from . import commit_identity  # noqa: F401 — autonomy.commit.identity#1
 from . import disclosure_verdict  # noqa: F401 — autonomy.disclosure.verdict#1 (auto-o90p7)
 from . import branch_fetch  # noqa: F401 — autonomy.branch_fetch.ended#1
+from . import landing  # noqa: F401 — autonomy.landing.request#1, autonomy.landing.home#1 (auto-6l00j)
 from . import job  # noqa: F401 — autonomy.job.definition#1 + autonomy.job.run#1 (auto-9grfd)
 from . import beads_tracker_home  # noqa: F401 — autonomy.beads.tracker-home#1
 from . import github_credential  # noqa: F401 — autonomy.github.credential#1

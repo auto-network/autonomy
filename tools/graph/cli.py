@@ -7288,6 +7288,10 @@ def main():
     from .disclosure_cmd import register as _register_disclosure
     _register_disclosure(sub)
 
+    # landing — hand finished code over, review it, hold it (auto-6l00j)
+    from .landing_cmd import register as _register_landing
+    _register_landing(sub)
+
     # set — Settings primitive (graph://0d3f750f-f9c)
     from .set_cmd import attach_set_subparser
     attach_set_subparser(sub)
