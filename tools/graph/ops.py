@@ -33,7 +33,7 @@ from typing import Any, Callable, Iterable
 
 from .db import GraphDB, resolve_caller_db_path
 from .duration import parse_duration as _shared_parse_duration
-from . import cross_org, note_suggestions
+from . import cross_org, note_passages, note_suggestions
 from .cross_org import (
     PEER_VISIBLE_STATES,
     chronological_merge,
@@ -2036,6 +2036,48 @@ def _note_body(db, source_id: str, version: int | None = None) -> tuple[str, int
     if row is None:
         raise LookupError(f"note has no version {version}")
     return row["content"], version
+
+
+def note_document(source_id: str, *, org: str | None = None) -> dict | None:
+    """A plain note as something to read and point at: its sentences with
+    their places in the source (:mod:`note_passages`), and the suggestions
+    that are waiting or kept, each with its place in the text as it is now.
+    A note another organization publishes comes without suggestions. None
+    when there is no such note; ValueError for a note with an HTML page."""
+    source = get_source(source_id, org=org)
+    if source is None or source.get("type") != "note":
+        return None
+    home = source.get("org") or _resolve_org(org)
+    own = not home or home == (_resolve_org(org) or "") or _global_scope_active(_resolve_org(org), None)
+    db = _open(home or None) if own else open_peer_db(home)
+    if db is None:
+        return None
+    try:
+        body, version = _note_body(db, source["id"])
+        # Another organization's published note is its text only: what it is
+        # still discussing stays with it.
+        comments = db.get_comments(source["id"], include_integrated=True) if own else []
+    finally:
+        if own:
+            db.close()
+    blocks = note_passages.split(body)
+    words = [["".join(span["t"] for span in s["spans"]) for s in b["sentences"]] for b in blocks]
+    heading = next((w[0] for b, w in zip(blocks, words) if b["kind"] == "heading"), "")
+    prose = next((w for b, w in zip(blocks, words) if b["kind"] in ("paragraph", "item", "quote")), [])
+    suggestions = []
+    for row in comments:
+        try:
+            record = note_suggestions.validate(json.loads(row["anchor_json"] or "null"))
+        except (ValueError, TypeError):
+            continue
+        if record["suggestion"]["state"] not in (note_suggestions.WAITING, note_suggestions.KEPT):
+            continue
+        spot = note_suggestions.place(record, body, version)
+        suggestions.append({"id": row["id"], **note_suggestions.public(record), "said": row["content"],
+                            "at": spot[0] if spot else None, "end": spot[1] if spot else None})
+    return {"note": source["id"], "org": home or "", "version": version,
+            "title": heading or source.get("title") or "", "lines": prose[:3],
+            "blocks": blocks, "suggestions": suggestions}
 
 
 def suggest_wording(

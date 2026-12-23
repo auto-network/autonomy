@@ -20977,6 +20977,28 @@ async def api_graph_note_versions_list(request):
     })
 
 
+async def api_graph_note_document(request):
+    """GET /api/graph/note/<id>/document — a plain note as sentences to point
+    at, with its open and kept suggestions (``graph_ops.note_document``).
+    ``?preview=1`` returns only what a card shows: title and first lines."""
+    source_id = request.path_params["id"]
+    e = _graph_validate_source_id(source_id)
+    if e:
+        return JSONResponse({"error": e}, status_code=400)
+    try:
+        document = await asyncio.to_thread(
+            graph_ops.note_document, source_id, org=api_auth.organization_scope_from_request(request))
+    except ValueError as ex:
+        return JSONResponse({"error": str(ex)}, status_code=400)
+    except LookupError as ex:
+        return JSONResponse({"error": str(ex)}, status_code=404)
+    if document is None:
+        return JSONResponse({"error": "note not found"}, status_code=404)
+    if request.query_params.get("preview"):
+        document = {k: document[k] for k in ("note", "org", "version", "title", "lines")}
+    return JSONResponse(document)
+
+
 async def api_graph_note_version_read(request):
     """GET /api/graph/note/<id>/version/<n> — read a specific version's body.
 
@@ -26479,6 +26501,7 @@ routes = [
     Route("/api/graph/note", api_graph_note, methods=["POST"]),
     Route("/api/graph/note/update", api_graph_note_update, methods=["POST"]),
     Route("/api/graph/note/withdraw", api_graph_note_withdraw, methods=["POST"]),
+    Route("/api/graph/note/{id}/document", api_graph_note_document, methods=["GET"]),
     Route("/api/graph/note/{id}/versions", api_graph_note_versions_list, methods=["GET"]),
     Route("/api/graph/note/{id}/version/{n}", api_graph_note_version_read, methods=["GET"]),
     Route("/api/graph/comment", api_graph_comment, methods=["POST"]),

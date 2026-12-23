@@ -2,6 +2,7 @@
 import pytest
 
 from tools.dashboard.tests.test_api_writes_ops_migration import dashboard_client, orgs_root  # noqa: F401
+from tools.graph.db import GraphDB
 
 H = {"X-Graph-Org": "anchore"}
 
@@ -63,3 +64,45 @@ def test_another_organization_cannot_keep_it(dashboard_client, note):  # noqa: F
     r = dashboard_client.post(f"/api/graph/suggestion/{cid}/keep", headers={"X-Graph-Org": "autonomy"}, json={})
     assert r.status_code in (404, 409)
     assert dashboard_client.get(f"/api/graph/comment/{cid}", headers=H).json()["suggestion"]["state"] == "waiting"
+
+
+def test_a_document_shows_each_suggestion_where_it_is_now(dashboard_client):  # noqa: F811
+    text = "## Closing up\n\nLock up. Sweep the floor.\n\n1. **Go.** Then rest. \n"
+    note = dashboard_client.post("/api/graph/note", json={"content": text}, headers=H).json()["source_id"]
+
+    def document(**params):
+        return dashboard_client.get(f"/api/graph/note/{note}/document", params=params, headers=H).json()
+    d = document()
+    assert (d["title"], d["lines"], d["version"], d["suggestions"]) == (
+        "Closing up", ["Lock up.", "Sweep the floor."], 1, [])
+    sweep, rest = d["blocks"][1]["sentences"][1], d["blocks"][2]["sentences"][1]
+    first = suggest(dashboard_client, note, start=sweep["start"]).json()["comment_id"]
+    second = suggest(dashboard_client, note, before="Then rest.", after="Then go home.", start=rest["start"],
+                     content="Friendlier").json()["comment_id"]
+    act(dashboard_client, first, "keep")
+    d = document()
+    now = {s["id"]: s for s in d["suggestions"]}
+    sweep, rest = d["blocks"][1]["sentences"][1], d["blocks"][2]["sentences"][1]
+    assert (now[first]["state"], now[first]["at"], now[first]["end"]) == ("kept", sweep["start"], sweep["end"])
+    assert (now[second]["state"], now[second]["said"], now[second]["at"]) == ("waiting", "Friendlier", rest["start"])
+    dashboard_client.post("/api/graph/note/update", headers=H, json={"source_id": note, "content": "Gone."})
+    assert {(s["at"], s["end"]) for s in document()["suggestions"]} == {(None, None)}
+    assert set(document(preview=1)) == {"note", "org", "version", "title", "lines"}
+
+
+def test_a_document_of_another_organization_or_of_nothing_is_not_found(dashboard_client, note):  # noqa: F811
+    for path, org in ((note, "autonomy"), ("00000000-0000-4000-8000-000000000000", "anchore")):
+        assert dashboard_client.get(f"/api/graph/note/{path}/document", headers={"X-Graph-Org": org}).status_code == 404
+
+
+def test_a_note_published_to_others_shows_its_text_and_not_its_discussion(dashboard_client, note, orgs_root):  # noqa: F811
+    suggest(dashboard_client, note, content="Not ready to say this outside")
+    db = GraphDB(orgs_root / "anchore.db")
+    db.conn.execute("UPDATE sources SET publication_state = 'published' WHERE id = ?", (note,))
+    db.commit()
+    db.close()
+    mine, theirs = (dashboard_client.get(f"/api/graph/note/{note}/document", headers={"X-Graph-Org": org})
+                    for org in ("anchore", "autonomy"))
+    assert [s["said"] for s in mine.json()["suggestions"]] == ["Not ready to say this outside"]
+    assert theirs.status_code == 200 and theirs.json()["blocks"] == mine.json()["blocks"]
+    assert theirs.json()["suggestions"] == [] and "outside" not in theirs.text

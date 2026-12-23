@@ -1,0 +1,196 @@
+"""A plain markdown note as blocks and sentences that can be pointed at.
+
+The document view (graph://850376e9-3f5) shows a note as text only and lets a
+reader tap a sentence. Each sentence here carries its exact range in the
+markdown source, so new wording for it goes back where it came from. This is
+not a markdown renderer: what it does not recognise as prose (code, tables,
+HTML, pictures, rules) is one block that is chosen whole.
+
+``split(body)`` returns blocks in order::
+
+    {id, kind: heading|paragraph|item|quote|code|table|other|rule,
+     level, marker, sentences: [{id, start, end, lead, spans: [{t, b, i, c}]}]}
+
+``start`` and ``end`` are UTF-16 code units, as a browser counts. Ids hold
+for one version of the note. Everything outside the sentences is blank space
+or markup.
+"""
+from __future__ import annotations
+
+import re
+
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+_HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(?=\S)")
+_ITEM = re.compile(r"([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(?=\S)")
+_RULE = re.compile(r" {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$")
+_QUOTE = re.compile(r" {0,3}>[ \t]?")
+_QUOTE_LEAD = re.compile(r"(?: {0,3}>[ \t]*\r?\n)* {0,3}>[ \t]*")
+_TABLE_LINE = re.compile(r"[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
+_OTHER = re.compile(r" {0,3}(<[A-Za-z/!]|!\[[^\]]*\]\([^)]*\)[ \t]*$)")
+_CODE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.S)
+_LINK = re.compile(r"!?\[((?:[^\[\]]|\[[^\]]*\])*)\]\([^()\s]*(?:\([^()]*\)[^()\s]*)*(?:\s+\"[^\"]*\")?\)")
+_STOP = re.compile(r"[.!?…]+[*_\"'”’)\]]*(?=\s)")
+_NEXT = re.compile(r"\s+[*_\"'“‘(\[]*[A-Z0-9`]|\s+[^\x00-\x7f]")
+_SHORT = re.compile(r"(?:^|[\s(])(?:e\.g|i\.e|etc|vs|cf|approx|Mr|Mrs|Ms|Dr|Prof|St|No|Fig|Inc|Ltd|Jr|Sr|[A-Z])\.$")
+
+
+def split(body: str) -> list[dict]:
+    to_unit = _unit_table(body)
+    out = []
+    for n, (kind, level, marker, start, end) in enumerate(_blocks(body)):
+        whole = kind in ("code", "table", "other", "rule")
+        ranges = [(start, end)] if whole else _sentences(body, start, end)
+        sentences = []
+        for i, (a, b) in enumerate(ranges):
+            spans = [{"t": body[a:b]}] if whole else _spans(_flat(body[a:b], kind))
+            sentences.append({"id": f"{n}.{i}", "start": to_unit(a), "end": to_unit(b), "spans": spans,
+                              "lead": i == 0 and len(ranges) > 1 and all(s.get("b") for s in spans)})
+        out.append({"id": str(n), "kind": kind, "level": level, "marker": marker, "sentences": sentences})
+    return out
+
+
+def _unit_table(body: str):
+    """String index to UTF-16 position."""
+    wide = [i for i, c in enumerate(body) if ord(c) > 0xFFFF]
+    from bisect import bisect_left
+    return lambda i: i + bisect_left(wide, i)
+
+
+def _blocks(body: str) -> list[tuple]:
+    """``(kind, level, marker, start, end)`` with the marker and the
+    surrounding blank space left out of the range."""
+    lines, at = [], 0
+    for raw in body.splitlines(keepends=True):
+        text = raw.rstrip("\r\n")
+        lines.append((at, text))
+        at += len(raw)
+    out, i = [], 0
+
+    def close(start: int, last: int) -> int:
+        """The end of line *last* without its trailing space."""
+        return lines[last][0] + len(lines[last][1].rstrip())
+
+    def opens(k: int) -> bool:
+        text = lines[k][1]
+        return bool(_FENCE.match(text) or _HEADING.match(text) or _ITEM.match(text) or _RULE.match(text)
+                    or _QUOTE.match(text) or _OTHER.match(text))
+
+    while i < len(lines):
+        offset, text = lines[i]
+        if not text.strip():
+            i += 1
+            continue
+        first = i
+        fence = _FENCE.match(text)
+        if fence:
+            i += 1
+            while i < len(lines) and not re.match(rf" {{0,3}}{re.escape(fence.group(1)[0])}{{{len(fence.group(1))},}}[ \t]*$",
+                                                  lines[i][1]):
+                i += 1
+            i = min(i + 1, len(lines))
+            out.append(("code", 0, "", offset, close(offset, i - 1)))
+            continue
+        if _RULE.match(text):
+            out.append(("rule", 0, "", offset, close(offset, i)))
+            i += 1
+            continue
+        heading = _HEADING.match(text)
+        if heading:
+            end = offset + len(re.sub(r"[ \t]+#+[ \t]*$", "", text).rstrip())
+            out.append(("heading", len(heading.group(1)), "", offset + heading.end(), max(end, offset + heading.end())))
+            i += 1
+            continue
+        if "|" in text and i + 1 < len(lines) and "|" in lines[i + 1][1] and _TABLE_LINE.match(lines[i + 1][1]):
+            while i < len(lines) and "|" in lines[i][1]:
+                i += 1
+            out.append(("table", 0, "", offset, close(offset, i - 1)))
+            continue
+        if _OTHER.match(text) or (text.startswith("    ") and not _ITEM.match(text)):
+            code = text.startswith("    ")
+            while i < len(lines) and lines[i][1].strip() and (not code or lines[i][1].startswith("    ")):
+                i += 1
+            out.append(("code" if code else "other", 0, "", offset, close(offset, i - 1)))
+            continue
+        item, quote = _ITEM.match(text), _QUOTE.match(text)
+        kind, level, marker, start = "paragraph", 0, "", offset + len(text) - len(text.lstrip())
+        if quote:
+            kind = "quote"
+            start = _QUOTE_LEAD.match(body, offset).end()
+        elif item:
+            kind, marker = "item", item.group(2)
+            level, start = len(item.group(1).expandtabs(4)) // 2, offset + item.end()
+        i += 1
+        # The lines that belong to it: a quote's own, or plain ones that open nothing new.
+        while i < len(lines) and lines[i][1].strip() and (bool(_QUOTE.match(lines[i][1])) if quote else not opens(i)):
+            i += 1
+        out.append((kind, level, marker, start, close(offset, i - 1)))
+    return [b for b in out if b[4] > b[3]]
+
+
+def _sentences(body: str, start: int, end: int) -> list[tuple[int, int]]:
+    text, out, at = body[start:end], [], 0
+    closed = [(m.start(), m.end()) for m in (*_CODE.finditer(text), *_LINK.finditer(text))]
+    for stop in _STOP.finditer(text):
+        i = stop.end()
+        if any(a < i < b for a, b in closed) or not _NEXT.match(text, i) or not _balanced(text[at:i]):
+            continue
+        if text[stop.start()] == "." and _SHORT.search(text[at:stop.start() + 1]):
+            continue
+        out.append((start + at, start + i))
+        at = i + len(text[i:]) - len(text[i:].lstrip())
+    if text[at:].strip():
+        out.append((start + at, start + len(text.rstrip())))
+    return out
+
+
+def _balanced(text: str) -> bool:
+    """No emphasis or code left open, so a piece of it stands on its own."""
+    bare = _CODE.sub("", text)
+    if "`" in bare:
+        return False
+    stars = re.sub(r"\\.", "", bare)
+    return stars.count("**") % 2 == 0 and stars.replace("**", "").count("*") % 2 == 0 and stars.count("__") % 2 == 0
+
+
+def _flat(text: str, kind: str) -> str:
+    if kind == "quote":
+        text = re.sub(r"\n {0,3}>[ \t]?", "\n", text)
+    return re.sub(r"[ \t]*\n[ \t]*", " ", text)
+
+
+def _spans(text: str, bold: bool = False, italic: bool = False) -> list[dict]:
+    """The words to show, with bold, italic and code. A link shows its words."""
+    out: list[dict] = []
+
+    def put(t: str, b: bool, i: bool, c: bool = False) -> None:
+        if not t:
+            return
+        flags = {k: True for k, on in (("b", b), ("i", i), ("c", c)) if on}
+        if out and {k: v for k, v in out[-1].items() if k != "t"} == flags:
+            out[-1]["t"] += t
+        else:
+            out.append({"t": t, **flags})
+
+    at = 0
+    pattern = re.compile(
+        rf"(?P<esc>\\[\\`*_{{}}\[\]()#+\-.!|>~])|(?P<code>{_CODE.pattern.replace(chr(92) + '1', '(?P=tick)').replace('(`+)', '(?P<tick>`+)', 1)})"
+        rf"|(?P<link>{_LINK.pattern})|(?P<bold>\*\*(?=\S)(?P<bt>.+?)(?<=\S)\*\*|__(?=\S)(?P<bu>.+?)(?<=\S)__)"
+        rf"|(?P<ital>(?<!\w)\*(?=\S)(?P<it>[^*]+?)(?<=\S)\*(?!\w)|(?<!\w)_(?=\S)(?P<iu>[^_]+?)(?<=\S)_(?!\w))", re.S)
+    for m in pattern.finditer(text):
+        put(text[at:m.start()], bold, italic)
+        at = m.end()
+        if m.group("esc"):
+            put(m.group("esc")[1:], bold, italic)
+        elif m.group("code"):
+            put(_CODE.fullmatch(m.group("code")).group(2).strip(), bold, italic, True)
+        elif m.group("link"):
+            for s in _spans(_LINK.fullmatch(m.group("link")).group(1), bold, italic):
+                put(s["t"], bool(s.get("b")), bool(s.get("i")), bool(s.get("c")))
+        elif m.group("bold"):
+            for s in _spans(m.group("bt") or m.group("bu"), True, italic):
+                put(s["t"], True, bool(s.get("i")), bool(s.get("c")))
+        else:
+            for s in _spans(m.group("it") or m.group("iu"), bold, True):
+                put(s["t"], bool(s.get("b")), True, bool(s.get("c")))
+    put(text[at:], bold, italic)
+    return out

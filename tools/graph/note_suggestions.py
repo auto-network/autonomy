@@ -187,6 +187,24 @@ def undo(record: dict, body: str, version: int) -> tuple[str, dict]:
     return out, {**record, "suggestion": {**s, "state": PUT_BACK}}
 
 
+def place(record: dict, body: str, version: int) -> tuple[int, int] | None:
+    """Where the suggestion's wording is in *body* now, in UTF-16 units: the
+    words it would replace, or those it put there. None when that passage has
+    changed since, or once it is put back or replaced."""
+    s = record["suggestion"]
+    if s["state"] == WAITING:
+        old, there = record["quote"]["exact"], {**record["quote"], "version": record["note_version"],
+                                                "start": record["position"]["start"]}
+    elif s["state"] == KEPT:
+        old, there = s["after"], s["kept"]
+    else:
+        return None
+    at = _index(body, there["start"]) if version == there["version"] else None
+    if at is None or not body.startswith(old, at):
+        at = find(body, old, there["prefix"], there["suffix"])
+    return None if at is None else (units(body[:at]), units(body[:at]) + units(old))
+
+
 def public(record: dict) -> dict:
     """What an API reader sees."""
     s = record["suggestion"]
