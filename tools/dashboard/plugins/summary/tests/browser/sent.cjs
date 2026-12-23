@@ -14,10 +14,10 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-sent-' + process.pid);
   const go = async p => { await t.go(url + p, 402, 874); for (let i = 0; i < 60 && !await t.js('!!window.SUMMARY_VIEW'); i++) await t.wait(50); await t.wait(400); };
-  const high = s => t.js(`document.querySelector('.say ${s}').getBoundingClientRect().height`), put = () => t.js(`document.querySelector('.say .th .put:not(.more_)').click()`), gone = () => t.js(`!document.querySelector('.say .th')`);
+  const high = s => t.js(`document.querySelector('.say ${s}').getBoundingClientRect().height`), put = () => t.js(`document.querySelector('.say .th .put:not(.more_):not(.reply_)').click()`), gone = () => t.js(`!document.querySelector('.say .th')`);
   try {
     await go('open');
-    out['the box names who is written to'] = await t.js(`document.querySelector('.say .tx').dataset.hint==='The lending desk'`); out['mine is one line'] = await high('.me') < 50; out['the line below is one line, its name cut, nothing past the edge'] = await high('.st_') < 46 && await t.js(`(p=>p.scrollWidth<=p.clientWidth+1&&p.getBoundingClientRect().right<=402)(document.querySelector('.say .st_'))&&!document.querySelector('.say .st_ i')`); out['the word is Dismiss'] = await t.js(`document.querySelector('.say .th .put').textContent==='Dismiss'`); out['the whole of it stays low'] = await high('.th') < 110;
+    out['the box names who is written to'] = await t.js(`document.querySelector('.say .tx').dataset.hint.replace(/^(Reply to|Message) /,'')==='The lending desk'`); out['mine is one line'] = await high('.me') < 50; out['the line below is one line, its name cut, nothing past the edge'] = await high('.st_') < 46 && await t.js(`(p=>p.scrollWidth<=p.clientWidth+1&&p.getBoundingClientRect().right<=402)(document.querySelector('.say .st_'))&&!document.querySelector('.say .st_ i')`); out['the word is Dismiss'] = await t.js(`document.querySelector('.say .th .put').textContent==='Dismiss'`); out['the whole of it stays low'] = await high('.th') < 110;
     await put(); await t.wait(200); out['dismissed unanswered'] = await gone() && await t.js(`sent.length===1&&sent[0].id==='msg:1'`);
     await go('answered');
     out['answered: one line of mine, three of theirs'] = await high('.me') < 50 && await high('.you p') < 80;
