@@ -130,9 +130,9 @@ describe('remote card actions', () => {
     // Nag, restart and kill are @remote routes (parity board).
     const card = { session_id: 'auto-9@sjc-2', is_live: true, machine: 'sjc-2', nag_enabled: false };
     const r = sheet(card);
-    assert.deepEqual(r.labels, ['Enable Nag (15m)', 'Restart Session', 'Close Session']);
-    await r.shown.actions[1].handler();
+    assert.deepEqual(r.labels, ['Enable Nag (15m)', 'Memory limit…', 'Restart Session', 'Close Session']);
     await r.shown.actions[2].handler();
+    await r.shown.actions[3].handler();
     assert.deepEqual(r.calls.slice(-2).map((c) => c[0]), [
       '/api/session/auto-9%40sjc-2/restart', '/api/terminal/auto-9%40sjc-2/kill']);
   });
@@ -144,7 +144,7 @@ describe('remote card actions', () => {
 
   it('keep nag and restart for a local session', () => {
     const r = sheet({ session_id: 'auto-1', is_live: true, nag_enabled: false });
-    assert.deepEqual(r.labels, ['Enable Nag (15m)', 'Restart Session', 'Close Session']);
+    assert.deepEqual(r.labels, ['Enable Nag (15m)', 'Memory limit…', 'Restart Session', 'Close Session']);
   });
 });
 

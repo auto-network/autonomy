@@ -2396,6 +2396,9 @@ def test_golden_mount_argv_is_byte_identical(
     gmd = tmp_path / "CLAUDE.md"; gmd.write_text("primer")
     startup = tmp_path / "startup.sh"; startup.write_text("#!/bin/sh\n")
     ws_src = tmp_path / "wsmount"; ws_src.mkdir()
+    from agents import session_memory
+    monkeypatch.setattr(session_memory, "resolve",
+                        lambda *_a: session_memory.Limit(12288, "machine"))
 
     session_launcher.launch_session(
         session_type="dispatch", name="test-session", prompt=None, detach=True,
@@ -2417,7 +2420,8 @@ def test_golden_mount_argv_is_byte_identical(
     # must reproduce it byte-for-byte; update only when the launch shape
     # intentionally changes.
     expected = [
-        "docker", "run", "-d", "--init", "--name", "test-session", "--network=host",
+        "docker", "run", "-d", "--init", "--name", "test-session",
+        "--memory", "12288m", "--memory-swap", "12288m", "--network=host",
         "-e", "BD_ACTOR=dispatch:test-session",
         "-e", "AUTONOMY_SESSION=test-session",
         "-e", "BD_READONLY=0",

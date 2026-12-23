@@ -936,12 +936,11 @@ def test_a_limit_docker_refused_is_not_kept(memory_api):
 
 
 def test_an_organizations_session_may_not_change_it(memory_api):
-    from starlette.responses import JSONResponse
-
-    from tools.dashboard import server as srv
+    """The real check, for the caller a session's own token makes."""
+    from tools.dashboard import api_auth
     client, done, monkeypatch = memory_api
-    monkeypatch.setattr(srv, "require_global_api_authority",
-                        lambda request: JSONResponse({"error": "no"}, status_code=403))
-    assert client.put("/api/session/auto-t1/memory",
-                      json={"limit_mib": 8192}).status_code == 403
-    assert done == []
+    caller = api_auth.ApiPrincipal(
+        api_auth.ApiPrincipalKind.ORG_SESSION, subject="auto-t1", org="autonomy")
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda request: caller)
+    resp = client.put("/api/session/auto-t1/memory", json={"limit_mib": 8192})
+    assert resp.status_code == 403 and done == []

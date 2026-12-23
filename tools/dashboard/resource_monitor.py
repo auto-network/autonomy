@@ -826,8 +826,6 @@ class ResourceMonitor:
             if state.kind == "container":
                 cpu_ns = state.reader.read_cpu_ns()
                 mem = state.reader.read_mem_bytes()
-                state.mem_limit_bytes = state.reader.read_mem_limit()
-                self._report_limit_hits(name, state, now)
             else:
                 cpu_ns, mem = _proc_tree_sample(state.pane_pid)
         except OSError:
@@ -835,6 +833,12 @@ class ResourceMonitor:
             self._states[name] = _SessionState(last_container=state.last_container)
             return
         if state.kind == "container":
+            try:
+                state.mem_limit_bytes = state.reader.read_mem_limit()
+                self._report_limit_hits(name, state, now)
+            except (OSError, ValueError) as exc:
+                # The figures above stand without it.
+                logger.debug("resource_monitor: %s: memory limit unreadable: %s", name, exc)
             state.last_container = (state.container_id, state.mem_limit_bytes, now)
         self._apply_sample(state, cpu_ns, mem, now)
 

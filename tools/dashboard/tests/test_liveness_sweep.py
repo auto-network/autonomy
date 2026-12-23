@@ -276,3 +276,23 @@ def test_step_budgets_are_single_sourced():
     assert server._LIFECYCLE_PREPARING_TIMEOUT_S == STEP_TIMEOUTS_S["preparing_workspace"]
     assert server._LIFECYCLE_LAUNCHING_TIMEOUT_S == STEP_TIMEOUTS_S["launching_container"]
     assert server._LIFECYCLE_WAITING_READY_TIMEOUT_S == STEP_TIMEOUTS_S["harness_starting"]
+
+
+@pytest.mark.asyncio
+async def test_a_session_its_memory_limit_ended_keeps_that_reason(db, monitor, monkeypatch):
+    import time
+
+    from tools.dashboard import resource_monitor as rm
+
+    rows = _seed_live("auto-hog", "auto-closed")
+    monkeypatch.setattr(monitor, "_check_tmux", lambda _name: False)
+    monkeypatch.setattr(
+        rm.resource_monitor, "limit_death_reason",
+        lambda name: "Ended at its memory limit of 12 GB" if name == "auto-hog" else None)
+    for _ in range(monitor._LIVENESS_MISS_THRESHOLD):
+        await monitor._sweep_tmux_liveness(rows, time.time())
+    overlay = {r["tmux_name"]: r for r in dashboard_db.get_sessions_overlay()}
+    assert overlay["auto-hog"]["state"] == overlay["auto-closed"]["state"] == "ENDED"
+    assert overlay["auto-hog"]["lifecycle_detail"] == (
+        '{"reason": "Ended at its memory limit of 12 GB"}')
+    assert overlay["auto-closed"]["lifecycle_detail"] is None

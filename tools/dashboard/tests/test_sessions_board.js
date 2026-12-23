@@ -61,7 +61,7 @@ function makeBoard(opts) {
   board.$watch = () => {};
   board._ready = true;   // tests drive the component after the roster would have arrived
   board.rows = (opts.rows || []).map((id) => (typeof id === 'string' ? { id, session_id: id, tmux_session: id, label: 'Label ' + id, is_live: true, topics: [], org: null, session_type: 'interactive', project: 'p' } : id));
-  return { board, logic: window.SessionBoardLogic, localStorage, localValues };
+  return { board, window, logic: window.SessionBoardLogic, localStorage, localValues };
 }
 
 // Values built inside the vm realm have a different Object prototype; compare structure only.
@@ -352,7 +352,7 @@ test('the org glyph opens an inline desktop menu, never the phone action sheet',
   row.is_live = true; row.nag_enabled = false;
   const actions = plain(board.sessionActions(row));
   assert.deepEqual(actions.map((a) => a.label),
-    ['Enable nag (15m)', 'Open full viewer', 'Copy session name', 'Restart session', 'Close session']);
+    ['Enable nag (15m)', 'Open full viewer', 'Copy session name', 'Memory limit…', 'Restart session', 'Close session']);
   assert.ok(actions.every((a) => a.icon), 'every action carries an icon');
   assert.equal(actions[actions.length - 1].style, 'destructive');
   // Toggling: showing the same card's menu twice closes it.
@@ -364,6 +364,18 @@ test('the org glyph opens an inline desktop menu, never the phone action sheet',
   board.showSessionActions(row);
   board.bindDictation({}, 's1');
   assert.equal(board.menuFor, '');
+});
+
+test('the memory limits open in the same inline menu, under what applies now', () => {
+  const { board, window } = makeBoard({ rows: ['s1'] });
+  const row = board.rowFor('s1');
+  row.is_live = true;
+  let asked = null;
+  window.sessionMemoryMenu = (name, show) => { asked = name; show({ title: 'Memory limit: 12 GB', actions: [{ label: '16 GB' }] }); };
+  board.runMenuAction(board.sessionActions(row).find((a) => a.label === 'Memory limit…'));
+  assert.equal(asked, 's1');
+  assert.equal(board.menuFor, 's1');
+  assert.deepEqual(plain(board.menuActions).map((a) => a.label), ['Memory limit: 12 GB', '16 GB']);
 });
 
 test('sparklines share one fleet-wide scale, so a quiet column cannot look as busy as a loud one', () => {

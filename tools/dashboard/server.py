@@ -5191,7 +5191,7 @@ async def api_session_memory_put(request):
     from tools.graph.schemas.registry import SchemaValidationError
     from tools.graph.schemas.session_memory import validate_limit_mib
 
-    denied = require_global_api_authority(request)
+    denied = api_auth.require_global_api_authority(request)
     if denied is not None:
         return denied
     tmux_name = request.path_params["tmux_name"]
