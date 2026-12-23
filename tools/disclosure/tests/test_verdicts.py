@@ -1,0 +1,214 @@
+"""Only the scanner's own job records a verdict, and only a clear verdict of
+this operator's dashboard lets a commit be published (auto-1gmsi)."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+
+import pytest
+
+from agents import dispatch_db
+from agents.librarian_db import list_jobs
+from agents.librarians.disclosure_scanner import primer
+from tools.dashboard import jobs
+from tools.disclosure import verdicts
+from tools.disclosure.scan_key import scan_key
+from tools.graph import settings_ops
+from tools.graph.schemas.registry import SchemaValidationError
+
+sys.path.insert(0, str(primer.SCANNER_DIR))         # as its scripts run: standard library only
+import read_commit  # noqa: E402
+
+ORG, HOLDER, JOB = "autonomy", "librarian-disclosure_scan-7-abcd1234", "abcd1234-0000-4000-8000-000000000000"
+STOP = [{"severity": "BLOCKER", "category": "C7", "location": "a.py:1", "summary": "a real report"}]
+
+
+def _git(repo, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
+                           "-c", "commit.gpgsign=false", *args],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """Two commits, a running scan of the first two, and a verdict store."""
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    shas = []
+    for name in ("a", "b", "c"):
+        (repo / f"{name}.py").write_text("x\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m",
+             f"add {name}\n\nAutonomy-Provenance: autonomy://{'0' * 8}/auto-author-{name}/3")
+        shas.append(_git(repo, "rev-parse", "HEAD"))
+    monkeypatch.setattr(dispatch_db, "DB_PATH", tmp_path / "dispatch.db")
+    dispatch_db.init_db()
+    payload = {"session": "auto-1", "repo": "autonomy", "org": ORG,
+               "commits": [{"sha": s, "key": scan_key(repo, s)} for s in shas[:2]]}
+    conn = dispatch_db._get_conn()
+    conn.execute("INSERT INTO librarian_jobs (id, job_type, payload, status) VALUES (?, 'disclosure_scan', ?, 'running')",
+                 (JOB, json.dumps(payload)))
+    conn.execute("INSERT INTO dispatch_runs (id, container_name, kind, librarian_type, status) VALUES (?, ?, "
+                 "'librarian', 'disclosure_scan', 'RUNNING')",
+                 ("librarian-disclosure_scan-abcd1234-20261223-010000", HOLDER))
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(primer, "clone_of", lambda _values: repo)
+    store: dict[str, dict] = {}
+
+    def upsert(set_id, revision, key, row, *, org):
+        from tools.graph.schemas.registry import validate_payload
+        validate_payload(set_id, revision, row)
+        assert org == ORG
+        store[key] = row
+
+    monkeypatch.setattr(settings_ops, "upsert_by_key", upsert)
+    monkeypatch.setattr(verdicts, "read", lambda keys, org: {k: store[k] for k in keys if k in store})
+    monkeypatch.chdir(repo)
+    return repo, shas, store
+
+
+def _body(sha, verdict="clear", findings=(), **change):
+    pages = read_commit.pages(sha)
+    return {"commit": sha, "verdict": verdict, "findings": list(findings),
+            "codes": [read_commit.code(sha, n, page) for n, page in enumerate(pages, 1)], **change}
+
+
+def test_the_job_records_under_the_key_it_was_given(world):
+    repo, shas, store = world
+    for sha in shas[:2]:
+        assert verdicts.record(HOLDER, ORG, _body(sha)) == scan_key(repo, sha)
+    row = store[scan_key(repo, shas[1])]
+    assert (row["commit"], row["session"], row["verdict"]) == (shas[1], "auto-1", "clear")
+
+
+@pytest.mark.parametrize("holder, org", [
+    ("auto-1", ORG), (HOLDER, "acme"), ("librarian-disclosure_scan-7-ffffffff", ORG), ("", ORG)],
+    ids=["the author", "another organization", "no such job", "nobody"])
+def test_nobody_else_records_one(world, holder, org):
+    _repo, shas, store = world
+    with pytest.raises(verdicts.VerdictRefused):
+        verdicts.record(holder, org, _body(shas[0]))
+    assert store == {}
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE dispatch_runs SET status='DONE'", "UPDATE dispatch_runs SET librarian_type='review_report'",
+    "UPDATE dispatch_runs SET kind='session'", "UPDATE librarian_jobs SET status='done'",
+    "UPDATE librarian_jobs SET job_type='review_report'"])
+def test_a_job_that_ended_or_is_another_kind_records_nothing(world, sql):
+    _repo, shas, store = world
+    conn = dispatch_db._get_conn()
+    conn.execute(sql)
+    conn.commit()
+    conn.close()
+    with pytest.raises(verdicts.VerdictRefused):
+        verdicts.record(HOLDER, ORG, _body(shas[0]))
+    assert store == {}
+
+
+def test_what_the_caller_says_names_no_other_change(world):
+    _repo, shas, store = world
+    for body in (_body(shas[2]), _body(shas[0], commit=shas[1]), _body(shas[0], codes=[]),
+                 _body(shas[0], codes=["--help"]), _body(shas[0], key="x"), _body(shas[0], commit=None), []):
+        with pytest.raises(verdicts.VerdictRefused):
+            verdicts.record(HOLDER, ORG, body)
+    with pytest.raises(SchemaValidationError):
+        verdicts.record(HOLDER, ORG, _body(shas[0], findings=STOP))
+    assert store == {}
+
+
+def test_what_was_stopped_is_not_cleared_by_asking_again(world):
+    repo, shas, store = world
+    verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
+    with pytest.raises(verdicts.VerdictRefused, match="different change"):
+        verdicts.record(HOLDER, ORG, _body(shas[0]))
+    assert store[scan_key(repo, shas[0])]["verdict"] == "blocked"
+
+
+def test_a_session_cannot_write_one_as_a_setting():
+    from tools.graph.schemas.registry import declared_writer
+    assert declared_writer(verdicts.DISCLOSURE_VERDICT_SET_ID) == "dashboard"
+    with settings_ops.generic_write():              # what `graph set add` is, from any session
+        with pytest.raises(settings_ops.ProtectedSettingError, match="written only by the dashboard"):
+            settings_ops.add_setting(verdicts.DISCLOSURE_VERDICT_SET_ID, 1, "empty." + "a" * 64,
+                                     {"verdict": "clear"}, org=ORG)
+
+
+def test_an_ordinary_sessions_token_is_refused_by_the_route(world):
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import api_auth, server
+
+    _repo, shas, store = world
+    caller = {}
+
+    class Identity:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http" and caller.get("is"):
+                scope.setdefault("state", {})["api_principal"] = caller["is"]
+            await self.app(scope, receive, send)
+
+    app = Starlette(routes=[Route("/api/disclosure/verdict", server.api_disclosure_verdict, methods=["POST"])],
+                    middleware=[Middleware(Identity)])
+    kinds = api_auth.ApiPrincipalKind
+    with TestClient(app) as client:
+        for principal in (None, api_auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-1", org=ORG),
+                          api_auth.ApiPrincipal(kinds.OPERATOR_COOKIE)):
+            caller["is"] = principal
+            assert client.post("/api/disclosure/verdict", json=_body(shas[0])).status_code == 403
+        assert store == {}
+        caller["is"] = api_auth.ApiPrincipal(kinds.ORG_SESSION, subject=HOLDER, org=ORG)
+        assert client.post("/api/disclosure/verdict", json=_body(shas[0])).status_code == 200
+        assert client.post("/api/disclosure/verdict", json=_body(shas[1], findings=STOP)).status_code == 400
+
+
+# ── the check before publishing ─────────────────────────────────────────────
+
+
+def _queued():
+    return [json.loads(job["payload"]) for job in list_jobs(status="pending", job_type="disclosure_scan")]
+
+
+def test_clear_commits_may_be_published_and_queue_nothing(world):
+    repo, shas, _store = world
+    for sha in shas[:2]:
+        verdicts.record(HOLDER, ORG, _body(sha))
+    assert verdicts.unclear(repo, "autonomy", shas[:2], ORG, "auto-9") == []
+    assert _queued() == []
+
+
+def test_a_stopped_commit_says_why(world):
+    repo, shas, _store = world
+    verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
+    [line] = verdicts.unclear(repo, "autonomy", shas[:1], ORG, "auto-9")
+    assert shas[0][:12] in line and "BLOCKER C7 at a.py:1: a real report" in line
+
+
+def test_an_unchecked_commit_is_refused_and_its_check_queued_once(world):
+    repo, shas, _store = world
+    for _again in range(2):
+        lines = verdicts.unclear(repo, "autonomy", shas, ORG, "auto-9")
+        assert len(lines) == 3 and all("not checked" in line for line in lines)
+    [job] = _queued()                       # the first two are being scanned already
+    assert [c["sha"] for c in job["commits"]] == [shas[2]]
+    assert (job["session"], job["clone_session"]) == ("auto-author-c", "auto-9")
+    assert primer._checked(job)["clone_session"] == "auto-9"
+
+
+def test_only_this_operators_own_dashboards_verdicts_count(world, monkeypatch):
+    monkeypatch.undo()
+    rows = [({"key": k, "payload": json.dumps({"verdict": "clear"})}, who, False)
+            for k, who in (("ours", "me"), ("theirs", "a co-member"), ("forged", None))]
+    monkeypatch.setattr(jobs, "_read_rows", lambda *_a: ("genesis", rows))
+    monkeypatch.setattr(jobs, "operator_persona", lambda _g: "me")
+    assert set(verdicts.read(["ours", "theirs", "forged"], ORG)) == {"ours"}
+    monkeypatch.setattr(jobs, "operator_persona", lambda _g: None)
+    assert verdicts.read(["ours", "theirs", "forged"], ORG) == {}

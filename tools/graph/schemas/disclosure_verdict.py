@@ -5,6 +5,10 @@ Keyed by ``tools.disclosure.scan_key``: the change's diff and message, not its
 commit id, so the verdict survives the cherry-pick that lands it and lapses
 when the change is edited. A rescan of the same content replaces the row.
 
+Only the dashboard writes it, for the scanner job that calls it
+(tools/disclosure/verdicts.py): a session that could write one could clear its
+own commit.
+
 A finding names the class of the value and where it is, never the value: the
 row replicates to every machine of the organization.
 """
@@ -22,6 +26,7 @@ from tools.graph.schemas.registry import (
     keyed_per_entity,
     publication_band,
     signer,
+    written_by,
 )
 
 DISCLOSURE_VERDICT_SET_ID = "autonomy.disclosure.verdict"
@@ -49,6 +54,7 @@ SYNOPSIS = {
 @home("organization")
 @publication_band(min="raw", max="raw")
 @keyed_per_entity(key_strategy="disclosure_scan_key")
+@written_by("dashboard")
 @signer("delegate")
 class DisclosureVerdictV1(SettingSchema):
     """The verdict of one disclosure scan."""

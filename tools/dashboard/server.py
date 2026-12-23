@@ -1509,6 +1509,30 @@ def _get_pause_reasons() -> dict:
     return reasons
 
 
+async def api_disclosure_verdict(request):
+    """POST /api/disclosure/verdict ``{commit, codes, verdict, findings}`` --
+    a running disclosure scan records its verdict on one of its commits
+    (tools/disclosure/verdicts.py). Who calls is its token's session name, and
+    everything else that names the change is the job's, never the body's."""
+    from tools.disclosure import verdicts
+    from tools.graph.schemas.registry import SchemaValidationError
+
+    principal = api_auth.principal_from_request(request)
+    if principal.kind is not api_auth.ApiPrincipalKind.ORG_SESSION or not principal.subject:
+        return JSONResponse({"error": "only a running disclosure scan records a verdict"}, status_code=403)
+    try:
+        body = json.loads(await request.body() or b"{}")
+    except ValueError:
+        return JSONResponse({"error": "body must be JSON"}, status_code=400)
+    try:
+        key = await asyncio.to_thread(verdicts.record, principal.subject, principal.org, body)
+    except verdicts.VerdictRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except SchemaValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"recorded": key})
+
+
 async def api_librarian_enqueue(request):
     """POST /api/librarians/jobs {job_type, payload} -> {job_id}.
 
@@ -26457,6 +26481,7 @@ routes = [
     Route("/api/bead/{id}/approve", api_bead_approve, methods=["POST"]),
     Route("/api/pinned", api_pinned_beads),
     Route("/api/librarians/jobs", api_librarian_enqueue, methods=["POST"]),
+    Route("/api/disclosure/verdict", api_disclosure_verdict, methods=["POST"]),
     Route("/api/dispatch/pause", api_dispatch_pause_get),
     Route("/api/dispatch/pause", api_dispatch_pause_post, methods=["POST"]),
     *use_control.routes,

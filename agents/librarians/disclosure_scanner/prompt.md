@@ -49,7 +49,7 @@ Give the last one the same care as the first. Then do step 8 once.
    show that something is real, it is not a finding.
 6. Write the verdict to `/tmp/verdict.json` (format below).
 7. Record it, with the code of every page in order:
-   `python3 /opt/disclosure/read_commit.py --record <commit> <verdict key> /tmp/verdict.json /run/secrets/disclosure.denylist <code> <code> ...`.
+   `python3 /opt/disclosure/read_commit.py --record <commit> /tmp/verdict.json /run/secrets/disclosure.denylist <code> <code> ...`.
    It refuses when a page's code is missing, or when the verdict holds a
    private value: read the page, or rewrite the verdict. Record this commit
    before you open the next.
@@ -99,10 +99,7 @@ action.
     {"severity": "MUST-FIX", "category": "C2", "location": "tools/x.py:12",
      "summary": "a client's product name in a test"}
   ],
-  "commit": "<commit>",
-  "session": "<author session>",
-  "rubric": "2026-10-17",
-  "scanned_at": "<now, like 2026-12-23T01:00:00Z>"
+  "commit": "<commit>"
 }
 ```
 

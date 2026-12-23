@@ -1,7 +1,8 @@
 """Primer of the disclosure scanner: which commits, in which clone, for whom.
 
-Payload, all required: ``session`` (the author), ``repo`` (its name), ``org``,
-and ``commits``: 1 to 20 of ``{sha, key}``, oldest first, each key
+Payload, all required but the second: ``session`` (the author), ``clone_session``
+(the session whose managed clone holds the commits; the author by default),
+``repo`` (its name), ``org``, and ``commits``: 1 to 20 of ``{sha, key}``, oldest first, each key
 tools.disclosure.scan_key of its commit. One job judges a whole stack and
 records one verdict for each commit. A job with a commit that is absent, or is
 no longer the change its key names, is refused.
@@ -32,6 +33,10 @@ def _checked(payload: dict) -> dict:
         # These reach a shell command in the prompt.
         if not _NAME.fullmatch(values[name]):
             raise ValueError(f"disclosure_scan: {name} is not a name")
+    clone_session = payload.get("clone_session") or values["session"]
+    if not isinstance(clone_session, str) or not _NAME.fullmatch(clone_session):
+        raise ValueError("disclosure_scan: clone_session is not a name")
+    values["clone_session"] = clone_session
     commits = payload.get("commits")
     if not isinstance(commits, list) or not 1 <= len(commits) <= MAX_COMMITS:
         raise ValueError(f"disclosure_scan payload requires commits: 1 to {MAX_COMMITS} of {{sha, key}}")
@@ -49,7 +54,7 @@ def clone_of(values: dict) -> Path:
     from tools.dashboard.microvm_worktrees import VmWorktreeError, _clone_for
 
     try:
-        return Path(_clone_for(values["session"], values["repo"]))
+        return Path(_clone_for(values.get("clone_session") or values["session"], values["repo"]))
     except VmWorktreeError as exc:
         raise ValueError(f"disclosure_scan: {exc}") from None
 

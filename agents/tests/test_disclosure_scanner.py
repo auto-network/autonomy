@@ -167,7 +167,7 @@ def _verdict(tmp_path, sha, summary="fine"):
 def test_a_verdict_needs_the_code_of_every_page(repo, long_commit, terms, tmp_path):
     _shown, codes = _all_pages(repo, long_commit)
     verdict = _verdict(tmp_path, long_commit)
-    check = lambda *given: _read(repo, "--check", long_commit, "key", verdict, terms, *given)  # noqa: E731
+    check = lambda *given: _read(repo, "--check", long_commit, verdict, terms, *given)  # noqa: E731
     assert check(*codes)[0] == 0
     for given in ([], codes[:-1], ["0" * 10, *codes[1:]], [*codes, codes[0]], list(reversed(codes))):
         assert check(*given)[0] == 1
@@ -176,16 +176,16 @@ def test_a_verdict_needs_the_code_of_every_page(repo, long_commit, terms, tmp_pa
 def test_a_verdict_holding_a_private_term_or_on_another_commit_is_refused(repo, terms, tmp_path):
     sha = _commit(repo, "add", {"b.py": "x\n"})
     _shown, codes = _all_pages(repo, sha)
-    code, out, err = _read(repo, "--check", sha, "key", _verdict(tmp_path, sha, SECRET.lower()), terms, *codes)
+    code, out, err = _read(repo, "--check", sha, _verdict(tmp_path, sha, SECRET.lower()), terms, *codes)
     assert code == 1 and SECRET.lower() not in (out + err).lower()
-    assert _read(repo, "--check", sha, "key", _verdict(tmp_path, "a" * 40), terms, *codes)[0] == 1
+    assert _read(repo, "--check", sha, _verdict(tmp_path, "a" * 40), terms, *codes)[0] == 1
 
 
 def test_a_commit_too_large_for_one_reader_gets_no_verdict(repo, terms, tmp_path):
     sha = _commit(repo, "add", {"big.txt": ("y" * 99 + "\n") * 7000})
     code, _out, err = _read(repo, sha)
     assert code == 3 and "600,000" in err and "split it" in err
-    assert _read(repo, "--check", sha, "key", _verdict(tmp_path, sha), terms)[0] == 3
+    assert _read(repo, "--check", sha, _verdict(tmp_path, sha), terms)[0] == 3
 
 
 def test_what_a_tool_wrote_is_named_with_its_addresses(repo, terms):
@@ -269,6 +269,8 @@ def test_the_container_reads_the_clone_and_runs_the_named_model(job, repo, monke
 def test_the_prompts_example_verdict_is_one_the_schema_accepts():
     prompt = (primer.SCANNER_DIR / "prompt.md").read_text()
     example = json.loads(prompt.split("```json\n")[1].split("```")[0])
+    assert set(example) == {"verdict", "findings", "commit"}        # the dashboard adds the rest
+    example.update(session="auto-1", rubric="2026-12-23", scanned_at="2026-12-23T01:00:00Z")
     validate_payload(DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, example)
     assert all(f"| {name} |" in prompt for name in CATEGORIES)
     assert all(name in prompt for name in SEVERITIES)

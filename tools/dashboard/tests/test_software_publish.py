@@ -379,3 +379,61 @@ def test_the_cli_publishes_head_by_default_and_passes_machine(w, monkeypatch, ca
     out = capsys.readouterr().out
     assert f"published {sha[:12]} to dev (1 new commit(s)" in out
     assert "dashboard SJC-2: started" in out and "host SJC-3: queued" in out
+
+
+# ── The check for private information before anything becomes public ─────────
+
+@pytest.fixture
+def gate(monkeypatch):
+    """The switch, on, and what the check says and was asked."""
+    from tools.dashboard import feature_flags
+    from tools.disclosure import verdicts
+
+    state = SimpleNamespace(on=True, says=[], asked=[])
+    monkeypatch.setattr(feature_flags, "is_enabled",
+                        lambda name, **_k: name == push_signed.DISCLOSURE_GATE_FLAG and state.on)
+    monkeypatch.setattr(verdicts, "unclear", lambda clone, repo, shas, org, session: (
+        state.asked.append((repo, shas, org, session)) or state.says))
+    return state
+
+
+def test_an_unclear_commit_is_not_published(w, gate):
+    first, second = _ours(w, "a"), _ours(w, "b")
+    gate.says = ["b: BLOCKER C7 at x:1: a real report"]
+    with pytest.raises(push_signed.Refused, match="a real report"):
+        _publish(w, second)
+    assert gate.asked == [("app", [first, second], "autonomy", SESSION)]     # every commit it would add
+    assert w.remote_sha("dev") is None
+    assert not any("push" in argv for argv, _env in w.calls)
+
+
+def test_clear_commits_are_published(w, gate):
+    sha = _ours(w, "a")
+    assert _publish(w, sha)["pushed"] and w.remote_sha("dev") == sha and gate.asked
+
+
+def test_a_check_that_fails_publishes_nothing(w, gate, monkeypatch):
+    from tools.disclosure import verdicts
+
+    def broken(*_a):
+        raise RuntimeError("the store cannot be read")
+
+    monkeypatch.setattr(verdicts, "unclear", broken)
+    with pytest.raises(RuntimeError):
+        _publish(w, _ours(w, "a"))
+    assert w.remote_sha("dev") is None
+
+
+def test_with_the_switch_off_nothing_is_asked(w, gate):
+    gate.on = False
+    assert _publish(w, _ours(w, "a"))["pushed"] and gate.asked == []
+
+
+def test_another_repositorys_push_is_not_checked(w, gate):
+    git(w.clone, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+    w.policy = {**w.policy, "push_requirement": "required", "ref_update_permissions": "direct_target_allowed"}
+    _ours(w, "a")
+    assert push_signed.push_signed(SESSION, "app", f"session/{SESSION}", worktrees_dir=w.worktrees,
+                                   org_for=lambda s: "acme-org", token_for=w.token_for,
+                                   policy_for=w.policy_for)["pushed"]
+    assert gate.asked == []

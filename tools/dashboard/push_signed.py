@@ -255,6 +255,12 @@ def push_signed(session: str, repo: str, branch: str, *,
     if refused:
         raise Refused(*refused)
     shas = _new_commits(clone, head)
+    if slug == PUBLISH_REPO and _disclosure_gate_on():
+        from tools.disclosure import verdicts
+
+        unclear = verdicts.unclear(clone, repo, shas, DISCLOSURE_ORG, session)
+        if unclear:
+            raise Refused(*unclear)
     verified = []
     if _requires_gpg(policy["signature_requirement"]):
         verified = _verify(clone, shas, org)
@@ -285,6 +291,17 @@ def push_signed(session: str, repo: str, branch: str, *,
 #: one repository it is published to, the one they build from.
 PUBLISH_BRANCH = "dev"
 PUBLISH_REPO = "auto-network/autonomy"
+#: The organization whose scans judge what goes to PUBLISH_REPO.
+DISCLOSURE_ORG = "autonomy"
+#: On: every commit a push makes public there needs a clear verdict of the
+#: disclosure scan (tools/disclosure/verdicts.py). Off until the scan runs.
+DISCLOSURE_GATE_FLAG = "disclosure.publish_gate"
+
+
+def _disclosure_gate_on() -> bool:
+    from tools.dashboard import feature_flags
+
+    return feature_flags.is_enabled(DISCLOSURE_GATE_FLAG)
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 

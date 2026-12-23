@@ -3,7 +3,7 @@
 
     read_commit.py <sha>                 how many pages it has
     read_commit.py <sha> <page>          one page
-    read_commit.py --record <sha> <key> <verdict.json> <terms-file> <code>...
+    read_commit.py --record <sha> <verdict.json> <terms-file> <code>...
 
 A page holds whole lines: the message, then each file's added lines with their
 numbers. Nothing is cut; a line longer than a page goes on in the next. Only
@@ -11,7 +11,8 @@ files that a tool writes (GENERATED, a rule here, never the reader's choice)
 are named instead of shown, with every address in them. Each
 page ends in a code, and ``--record`` writes the verdict only with the code of
 every page, in order: a verdict on a commit that was skimmed is worth nothing
-(trial of 2026-12-23). ``--check`` instead of ``--record`` writes nothing.
+(trial of 2026-12-23). ``--check`` instead of ``--record`` writes nothing. The
+dashboard writes it, and asks ``--codes <sha> <code>...`` itself.
 
 Exits 1 when it refuses, 2 when it could not read, 3 when the commit is too
 large for one reader: it then gets no verdict. Standard library only.
@@ -21,9 +22,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
-import subprocess
+import ssl
 import sys
+import urllib.error
+import urllib.request
 
 from verify_commit import CannotSearch, _git, added_lines, load_terms
 
@@ -106,18 +110,42 @@ def _pages(sha: str) -> list[str]:
     return found
 
 
-def record(argv: list[str], write: bool) -> int:
-    sha, key, verdict_file, terms_file, *codes = argv
-    sha = _git("rev-parse", "--verify", f"{sha}^{{commit}}").strip()
+def read_whole(sha: str, codes: list[str]) -> bool:
     wanted = [code(sha, n, page) for n, page in enumerate(_pages(sha), 1)]
     missing = [n for n, right in enumerate(wanted, 1) if n > len(codes) or codes[n - 1] != right]
     if missing or len(codes) != len(wanted):
         print(f"refused: {len(wanted)} page(s), and no right code for {missing or 'more than there are'}. "
               "Read those pages.", file=sys.stderr)
+        return False
+    return True
+
+
+def _send(body: dict) -> int:
+    """The dashboard records it, for the job this container's token names."""
+    request = urllib.request.Request(
+        os.environ["GRAPH_API"].rstrip("/") + "/api/disclosure/verdict", method="POST",
+        data=json.dumps(body).encode(), headers={
+            "Content-Type": "application/json", "Authorization": f"Bearer {os.environ['CROSSTALK_TOKEN']}"})
+    context = ssl.create_default_context()      # as the graph command: the node's own address
+    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(request, timeout=150, context=context):
+            print("recorded")
+            return 0
+    except urllib.error.HTTPError as exc:
+        print(f"refused by the dashboard: {exc.read().decode('utf-8', 'replace')[:500]}", file=sys.stderr)
+        return 1
+
+
+def record(argv: list[str], write: bool) -> int:
+    sha, verdict_file, terms_file, *codes = argv
+    sha = _git("rev-parse", "--verify", f"{sha}^{{commit}}").strip()
+    if not read_whole(sha, codes):
         return 1
     with open(verdict_file, encoding="utf-8") as text:
         raw = text.read()
-    if json.loads(raw).get("commit") != sha:
+    verdict = json.loads(raw)
+    if verdict.get("commit") != sha:
         print("refused: the verdict names another commit", file=sys.stderr)
         return 1
     if any(rx.search(raw) for rx in load_terms([terms_file])):
@@ -126,13 +154,14 @@ def record(argv: list[str], write: bool) -> int:
     if not write:
         print("the verdict could be recorded")
         return 0
-    return subprocess.run(["graph", "set", "add", "autonomy.disclosure.verdict#1", "--key", key,
-                           "--from", verdict_file]).returncode and 1
+    return _send({**verdict, "codes": codes})
 
 
 def main(argv: list[str]) -> int:
-    if argv and argv[0] in ("--record", "--check") and len(argv) >= 5:
+    if argv and argv[0] in ("--record", "--check") and len(argv) >= 4:
         return record(argv[1:], argv[0] == "--record")
+    if len(argv) >= 2 and argv[0] == "--codes":
+        return 0 if read_whole(_git("rev-parse", "--verify", f"{argv[1]}^{{commit}}").strip(), argv[2:]) else 1
     if len(argv) not in (1, 2) or argv[0].startswith("-"):
         print(__doc__, file=sys.stderr)
         return 2

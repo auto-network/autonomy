@@ -1,0 +1,177 @@
+"""The verdicts of the disclosure scanner: who may write one, and whether a
+set of commits may be published (graph://af863e80-ae6 §9.5).
+
+Only the dashboard writes a verdict, only for the scanner job that calls it,
+only on a commit of that job, and under the key the job was started with:
+nothing the caller says names another change. A session cannot clear its own
+commit (review of 2026-12-23).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+from tools.disclosure.scan_key import scan_key
+from tools.graph.schemas.disclosure_verdict import (
+    BLOCKING, DISCLOSURE_VERDICT_REVISION, DISCLOSURE_VERDICT_SET_ID)
+
+JOB_TYPE = "disclosure_scan"
+#: The date of the rules in the scanner's prompt.md.
+RUBRIC = "2026-12-23"
+#: Commits one job judges (agents/librarians/disclosure_scanner/primer.py).
+JOB_COMMITS = 20
+_RUN_ID = re.compile(rf"librarian-{JOB_TYPE}-([0-9a-f-]{{8}})-\d{{8}}-\d{{6}}")
+_PROVENANCE = re.compile(r"^Autonomy-Provenance: autonomy://[0-9a-f]+/([A-Za-z0-9-]+)/\d+\s*$", re.MULTILINE)
+
+
+class VerdictRefused(Exception):
+    """This caller may not record this verdict."""
+
+
+# ── recording ───────────────────────────────────────────────────────────────
+
+
+def job_of(holder: str, org: str) -> dict:
+    """The payload of the running disclosure_scan job whose container is
+    *holder* (its token's session name) in *org*. Raises VerdictRefused."""
+    from agents.dispatch_db import _get_conn
+
+    conn = _get_conn()
+    try:
+        conn.row_factory = sqlite3.Row
+        runs = conn.execute(
+            "SELECT id FROM dispatch_runs WHERE container_name=? AND kind='librarian' "
+            "AND librarian_type=? AND status='RUNNING'", (holder, JOB_TYPE)).fetchall()
+        match = _RUN_ID.fullmatch(runs[0]["id"]) if len(runs) == 1 else None
+        jobs = conn.execute(
+            "SELECT payload FROM librarian_jobs WHERE substr(id, 1, 8)=? AND job_type=? AND status='running'",
+            (match[1], JOB_TYPE)).fetchall() if match else []
+    finally:
+        conn.close()
+    payload = json.loads(jobs[0]["payload"]) if len(jobs) == 1 else None
+    if not isinstance(payload, dict) or payload.get("org") != org:
+        raise VerdictRefused("only a running disclosure scan records a verdict")
+    return payload
+
+
+def _read_whole(clone: Path, sha: str, codes: list[str]) -> bool:
+    from agents.librarians.disclosure_scanner.primer import SCANNER_DIR
+
+    return subprocess.run([sys.executable, str(SCANNER_DIR / "read_commit.py"), "--codes", sha, *codes],
+                          cwd=clone, capture_output=True, timeout=120).returncode == 0
+
+
+def record(holder: str, org: str, body: dict) -> str:
+    """Record the calling job's verdict, *body* ``{commit, codes, verdict,
+    findings}``. Returns the key. Raises VerdictRefused, or
+    SchemaValidationError for a verdict that contradicts its findings."""
+    from agents.librarians.disclosure_scanner import primer
+    from tools.graph import settings_ops
+
+    if not isinstance(body, dict) or set(body) != {"commit", "codes", "verdict", "findings"}:
+        raise VerdictRefused("a verdict is {commit, codes, verdict, findings}")
+    payload, sha, codes = job_of(holder, org), body["commit"], body["codes"]
+    keys = {commit["sha"]: commit["key"] for commit in payload["commits"]}
+    if not isinstance(sha, str) or sha not in keys:
+        raise VerdictRefused("that commit is not one this job judges")
+    if not isinstance(codes, list) or not all(isinstance(c, str) and re.fullmatch(r"[0-9a-f]{10}", c) for c in codes):
+        raise VerdictRefused("codes are the codes of the commit's pages")
+    clone = primer.clone_of(payload)
+    if scan_key(clone, sha) != keys[sha]:
+        raise VerdictRefused("that commit is no longer the change this job was given")
+    if not _read_whole(clone, sha, codes):
+        raise VerdictRefused("a page of that commit was not read")
+    # Asked often enough, a judge says yes once. What was stopped stays stopped
+    # until the change itself is different, and then its key is too.
+    if (read([keys[sha]], org).get(keys[sha]) or {}).get("verdict") == "blocked" and body["verdict"] != "blocked":
+        raise VerdictRefused("this change was stopped before; only a different change can be cleared")
+    settings_ops.upsert_by_key(
+        DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, keys[sha],
+        {"verdict": body["verdict"], "findings": body["findings"], "commit": sha,
+         "session": payload["session"], "rubric": RUBRIC,
+         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}, org=org)
+    return keys[sha]
+
+
+# ── the check before publishing ─────────────────────────────────────────────
+
+
+def read(keys: list[str], org: str) -> dict[str, dict]:
+    """``{key: verdict}`` among *keys*: rows of *org* signed by one of this
+    operator's own dashboards, the only ones that count."""
+    from tools.dashboard import jobs
+
+    if not keys:
+        return {}
+    genesis, rows = jobs._read_rows(
+        org, DISCLOSURE_VERDICT_SET_ID,
+        'supersedes IS NULL AND excludes IS NULL AND "key" IN (' + ",".join("?" * len(keys)) + ")", tuple(keys))
+    operator = jobs.operator_persona(genesis)
+    return {row["key"]: jobs._payload(row) for row, persona, _by_persona in rows
+            if operator is not None and persona == operator}
+
+
+def _waiting(org: str) -> set[str]:
+    """The keys a pending or running scan already covers."""
+    from agents.librarian_db import list_jobs
+
+    keys = set()
+    for status in ("pending", "running"):
+        for job in list_jobs(status=status, job_type=JOB_TYPE, limit=1000):
+            payload = json.loads(job["payload"] or "{}")
+            if payload.get("org") == org:
+                keys.update(commit["key"] for commit in payload.get("commits") or [])
+    return keys
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True).stdout.decode(
+        "utf-8", "replace")
+
+
+def scan(repo: Path, repo_name: str, commits: list[tuple[str, str]], org: str, session: str) -> int:
+    """Queue scans of *commits* ``(sha, key)`` that none waits for, one job
+    for each author's run of them. Returns how many jobs."""
+    from agents.librarian_db import enqueue
+
+    waiting, stacks = _waiting(org), []
+    for sha, key in commits:
+        if key in waiting:
+            continue
+        waiting.add(key)
+        named = _PROVENANCE.search(_git(repo, "log", "-1", "--format=%B", sha, "--"))
+        author = named[1] if named else session
+        if not stacks or stacks[-1][0] != author or len(stacks[-1][1]) == JOB_COMMITS:
+            stacks.append((author, []))
+        stacks[-1][1].append({"sha": sha, "key": key})
+    for author, stack in stacks:
+        enqueue(JOB_TYPE, payload=json.dumps(
+            {"session": author, "clone_session": session, "repo": repo_name, "org": org, "commits": stack}))
+    return len(stacks)
+
+
+def unclear(repo: Path, repo_name: str, shas: list[str], org: str, session: str) -> list[str]:
+    """Why *shas* may not be published: a line for each finding that stops
+    one, and for each that has no verdict yet, whose scan is queued. Empty
+    when every one is clear."""
+    keys = [(sha, scan_key(repo, sha)) for sha in shas]
+    verdicts, lines, missing = read([key for _sha, key in keys], org), [], []
+    for sha, key in keys:
+        name = f"{sha[:12]} {_git(repo, 'log', '-1', '--format=%s', sha, '--').strip()[:80]}"
+        verdict = verdicts.get(key)
+        if verdict is None:
+            missing.append((sha, key))
+            lines.append(f"{name}: not checked for private information yet; the check is queued, try again")
+        elif verdict.get("verdict") != "clear":
+            lines += [f"{name}: {finding['severity']} {finding['category']} at {finding['location']}: "
+                      f"{finding['summary']}" for finding in verdict.get("findings") or []
+                      if finding["severity"] in BLOCKING] or [f"{name}: stopped by its check"]
+    if missing:
+        scan(repo, repo_name, missing, org, session)
+    return lines
