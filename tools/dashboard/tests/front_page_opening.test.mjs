@@ -46,8 +46,8 @@ test('a place or colors that cannot be read: the front page as usual', () => {
 test('of two pages opened at once only the last is drawn', async () => {
   const from = app.indexOf('let _routeTurn = 0;'), to = app.indexOf("  const isTerminalPage", from), drawn = [], go = [];
   const window = { location: { pathname: '/beads' }, dispatchEvent() {}, Autonomy: { refreshPlugins: () => new Promise((ok) => go.push(ok)) } };
-  const route = new Function('window', 'CustomEvent', 'closeGlobalSearch', '_checkVersion', '_renderSidebarPlugins', 'draw', app.slice(from, to) + 'draw(path);}\nreturn route;')(
-    window, class {}, () => {}, async () => {}, () => {}, (p) => drawn.push(p));
+  const route = new Function('window', 'CustomEvent', 'closeGlobalSearch', '_checkVersion', '_renderSidebarPlugins', '_drawWayBack', 'draw', 'let _visit = 0;' + app.slice(from, to) + 'draw(path);}\nreturn route;')(
+    window, class {}, () => {}, async () => {}, () => {}, () => {}, (p) => drawn.push(p));
   const first = route(); await null; window.location.pathname = '/summary'; const second = route();
   while (go.length < 2) await new Promise((ok) => setTimeout(ok));
   go.forEach((ok) => ok()); await Promise.all([first, second]);

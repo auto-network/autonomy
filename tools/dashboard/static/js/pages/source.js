@@ -454,7 +454,7 @@
           window: String(this.contextWindow),
         };
         const url = this._scopedPageUrl(contextParams);
-        history.replaceState({}, '', url);
+        history.replaceState({ ...history.state }, '', url);
         try {
           const res = await fetch(
             `/api/graph/${this.id}?turn=${this.targetTurn}&window=${this.contextWindow}`,
@@ -506,6 +506,7 @@
       isAttachment: false,
       attData: null,
 
+      _visit: window.Autonomy && window.Autonomy.visit ? window.Autonomy.visit() : 0,
       async init() {
         const path = window.location.pathname;
         const m = path.match(/^\/(graph|source)\/(.+)$/);
@@ -563,6 +564,7 @@
           }
 
           this.src = data.source || {};
+          window.Autonomy?.nameThisPage?.(this.src.title, null, this._visit);
           this.allEntries = this._keyed(data.entries || []);
           this.edges = (data.edges || []).slice(0, 20).map((e, i) => ({ ...e, _key: `edge-${i}` }));
 

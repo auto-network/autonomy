@@ -407,7 +407,7 @@
         } else {
           url.searchParams.delete('ranker');
         }
-        window.history.replaceState({}, '', url.toString());
+        window.history.replaceState({ ...window.history.state }, '', url.toString());
       },
 
       // Keep the pinned caller org attached when a result opens. Search

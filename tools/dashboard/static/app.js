@@ -1074,6 +1074,12 @@ function _sessionNotice(lines, links, retry) {
     p.textContent = line;
     box.appendChild(p);
   });
+  // The app's header is hidden on a phone's session page, so the way back is here.
+  const way = document.createElement('nav');
+  way.dataset.wayBack = 'page';
+  way.className = 'way-back';
+  way.setAttribute('aria-label', 'Way back');
+  box.prepend(way);
   links.forEach((link) => {
     const a = document.createElement('a');
     a.href = link.href;
@@ -1093,6 +1099,72 @@ function _sessionNotice(lines, links, retry) {
   content.appendChild(box);
 }
 
+// Going back *n* pages, to the very entry. Others add entries too: the profile
+// sheet, and a link inside a design or a deck, which moves only its frame and
+// says nothing here. So each page keeps its number (`step`) and its place in the
+// history (`pos`), and back is the difference between two places. Should a place
+// be off (a browser keeps only so many entries), the number says so, and this
+// goes on from there. The browser goes a moment after it is told to; until then
+// this page is already left.
+let _going = null;                   // on the way: { to, page, state, dir, left, timer }
+let _lengthHere = history.length;
+let _opened = false;                 // by a push: nothing lies ahead of it
+let _visit = 0;                      // each page drawn is one; the profile sheet over it is none
+function _step(state) { return (state && state.step) || 0; }
+function _hereNow(opened) { _lengthHere = history.length; _opened = opened; }
+function _place() {
+  const known = history.state && history.state.pos;
+  // A history that has grown since was added to by a frame, and this is its end.
+  return known === undefined || known === null || _opened || history.length !== _lengthHere ? history.length - 1 : known;
+}
+function _stopGoing() {
+  const was = _going;
+  if (was) clearTimeout(was.timer);
+  _going = null;
+  return was;
+}
+function _historyBack(n) {
+  const to = _step(history.state) - n;
+  if (_going && _going.to === to) return;      // tapped twice: it is on its way
+  _stopGoing();
+  const trail = _trail();
+  const page = trail[trail.length - n];
+  const before = trail.slice(0, trail.length - n);
+  _going = { to, page, left: 8, dir: -1, timer: 0,
+    state: { from: before.length ? before[before.length - 1].path || '' : '', trail: before, step: to, ...(page && page.front ? { front: page.front } : {}) } };
+  _goOn(page && page.pos < _place() ? page.pos - _place() : -n);
+}
+// One go. When no page of ours says that it arrived, the entry was a frame's, and
+// the next lies in the same direction. All of it has one budget, then it ends.
+function _goOn(by) {
+  const g = _going;
+  clearTimeout(g.timer);
+  if (g.left-- <= 0) { _openInstead(); return; }
+  g.dir = by < 0 ? -1 : 1;
+  g.timer = setTimeout(() => { if (_going === g) _goOn(g.dir); }, 300);
+  history.go(by);
+}
+// The page itself, by its address and at its place, in this entry.
+function _openInstead() {
+  const g = _stopGoing();
+  if (!g || !g.page || !g.page.path) return;
+  history.replaceState({ ...g.state, pos: _place() }, '', g.page.path);
+  _hereNow(false);
+  route();
+}
+// Is this entry only one on the way? Then it isn't drawn.
+function _passingBy(state) {
+  if (_going) {
+    const off = _going.to - _step(state);
+    if (off || (state && state.profileSheet)) { _goOn(off || -1); return true; }
+    _stopGoing();
+  }
+  _hereNow(false);
+  return false;
+}
+// Put away in the middle of it, the app doesn't go on jumping when it is back.
+document.addEventListener('visibilitychange', () => { if (document.hidden && _going) _openInstead(); });
+
 async function settleSessionPath(path) {
   pageTitle.textContent = 'Session';
   _sessionNotice(['Opening the session\u2026'], []);
@@ -1105,7 +1177,7 @@ async function settleSessionPath(path) {
       + (machine ? '?machine=' + encodeURIComponent(machine) : ''));
     if (res.ok) data = await res.json();
   } catch (_e) { /* handled below: the viewer says what it can */ }
-  if (window.location.pathname + window.location.search !== asked) return;   // left meanwhile
+  if (_going || window.location.pathname + window.location.search !== asked) return;   // left meanwhile
   const go = (url) => {
     history.replaceState({ ...history.state, sessionKnown: true }, '', url);
     return route();
@@ -1196,6 +1268,7 @@ function _closeSessionOverlayToList() {
     if (window.location.pathname !== basePath) {
       history.replaceState({ scrollY: window.scrollY }, '', basePath);
     }
+    _visit += 1;                     // the list under it is the page now
     pageTitle.textContent = 'Sessions';
     window.dispatchEvent(new CustomEvent('app:navigated', {
       detail: { path: window.location.pathname },
@@ -2188,21 +2261,40 @@ function _frontPagePlace() {
 }
 
 // ``from`` in a page's history entry is the page it was opened from
-// (goBack, goBackTo). *opts.sessionKnown*: the caller took the address from the
+// (goBack). *opts.sessionKnown*: the caller took the address from the
 // Sessions list, so nothing has to be asked; nor for a running session this
 // page lists, whatever link names it. *opts.unasked*: the app opened it
 // by itself, so nothing came before it. *opts.front*: the place to
 // start from on the front page.
+// A session goes by several addresses, a design or a deck also by one that names its machine or a slide.
+function _samePage(a, b) {
+  const address = window.SessionAddress;
+  const work = (p) => (/^\/(?:design|present|presentations)\/([^/?#]+)/.exec(p) || [])[0];
+  return !!a && (a === b || (!!work(a) && work(a) === work(b))
+    || !!(address && address.inPath(a) && address.same(address.inPath(a), address.inPath(b))));
+}
+
 function navigateTo(path, opts) {
   if (path === window.location.pathname + window.location.search) return;
   _recordOperatorActivity();
   const fromPath = window.location.pathname;
   const from = opts && opts.unasked ? '' : fromPath + window.location.search;
-  history.replaceState({ ...history.state, scrollY: window.scrollY, ..._frontPagePlace() }, '');
+  // Going to the page one step up is going back, never one more level.
+  if (from && history.state && _samePage(history.state.from, path)) { _historyBack(1); return; }
+  _stopGoing();                      // they chose something else while it was still on its way back
+  // Where this page is left, its frame as it is now; under the profile sheet, the page itself.
+  const left = history.state && history.state.profileSheet && history.state.pos !== undefined ? history.state.pos : _place();
+  // From the first page of its kind the way starts anew.
+  const trail = opts && opts.unasked ? [] : [...(_belowOf(fromPath) ? _trail() : []), { ..._thisStep(), pos: left, path: fromPath + window.location.search, ..._frontPagePlace() }].slice(-8);
+  history.replaceState({ ...history.state, pos: left, scrollY: window.scrollY, ..._frontPagePlace() }, '');
   const sessionKnown = !!(opts && opts.sessionKnown)
     || (_isSessionPath(path.split(/[?#]/)[0]) && !/[?&]machine=/.test(path)
       && window.SessionAddress.listed(window.SessionAddress.inPath(path)));
-  history.pushState({ from, sessionKnown, ...(opts && opts.front ? { front: opts.front } : {}) }, '', path);
+  const pos = _place() + 1;
+  // A link in the profile sheet leaves the sheet as well.
+  if (window.AutonomyProfileSheet && window.AutonomyProfileSheet.leave) window.AutonomyProfileSheet.leave();
+  history.pushState({ from, trail, step: _step(history.state) + 1, pos, sessionKnown, ...(opts && opts.front ? { front: opts.front } : {}) }, '', path);
+  _hereNow(true);
   // Record the most-recently-viewed session here (not only in route()): the
   // mobile overlay branch below returns BEFORE route() runs, so recording in
   // route() alone misses every session opened from the list on mobile — which
@@ -2212,6 +2304,7 @@ function navigateTo(path, opts) {
     _recordLastSessionView(window.location.pathname);
   }
   if (fromPath === '/sessions' && _sessionKnown() && _sessionOverlayCanHandle(path)) {
+    _visit += 1;                     // drawn over the list, without route()
     _openSessionOverlay(fromPath);
     return;
   }
@@ -2228,29 +2321,91 @@ const _BACK_NAMES = [
   [/^\/(activity|timeline)$/, 'Activity'], [/^\/dispatch(\/|$)/, 'Dispatch'], [/^\/(beads)?$/, 'Beads'],
 ];
 
-// A session's back button (OD-119): one step back to the page it was opened
-// from, which finds its place again; the Sessions list when nothing came before.
-window.Autonomy.backName = function () {
-  const from = history.state && history.state.from;
-  if (!from) return 'Sessions';
-  const path = from.split('?')[0];
-  const name = _BACK_NAMES.find(([match]) => match.test(path));
-  return name ? name[1] : 'the page before';
+// ── The way back (lib/way-back.js) ───────────────────────────
+// Every page below the first of its kind: what it is, and where back leads when
+// nothing came before it (a link, a notification, a reopened app).
+const _BELOW = [
+  [/^\/session\//, 'Session', '/sessions'], [/^\/bead\//, 'Task', '/beads'], [/^\/(graph|source)\//, 'Note', '/search'],
+  [/^\/design\//, 'Design', '/design'], [/^\/(present|presentations)\//, 'Deck', '/presentations'],
+  [/^\/stream\//, 'Stream', '/streams'], [/^\/dispatch\/trace\//, 'Run', '/dispatch'],
+];
+let _pageName = { visit: -1, name: '', home: null };
+
+// A page says what it is called, once it knows; the page after it shows that. *home*,
+// { kind, name, path }: where back leads when nothing came before, if the page knows better.
+// *visit*: visit(), taken when the page was made. What it needs to know its name may
+// arrive after they have gone, and must not name the page they are on then. (Its
+// address wouldn't say: a design and a deck change theirs while they are open.)
+window.Autonomy.visit = function () { return _visit; };
+window.Autonomy.nameThisPage = function (name, home, visit) {
+  if (visit !== undefined && visit !== _visit) return;
+  _pageName = { visit: _visit, name: name || '', home: home || null };
+  _drawWayBack();
 };
 
-window.Autonomy.goBack = function () {
-  if (history.state && history.state.from) history.back();
-  else _closeSessionOverlayToList();
-};
+function _belowOf(path) { return _BELOW.find(([match]) => match.test(path)); }
 
-// Return to session page *path*. When this page was opened from it, that is
-// one step back in the history, to the very page left; else it is opened.
-window.Autonomy.goBackTo = function (path) {
-  const address = window.SessionAddress;
-  const from = (history.state && history.state.from) || '';
-  if (address.same(address.inPath(from), address.inPath(path))) history.back();
-  else navigateTo(path);
-};
+function _kindOf(path) {
+  const below = _belowOf(path);
+  const first = below || _BACK_NAMES.find(([match]) => match.test(path));
+  return first ? first[1] : 'the page before';
+}
+
+// This page as a step: on the front page the section they are in, on Search what they looked for.
+function _thisStep() {
+  const path = window.location.pathname;
+  let name = _pageName.visit === _visit ? _pageName.name : '';
+  try {
+    if (path === '/summary') name = document.getElementById('summary-frame').contentWindow.SUMMARY_VIEW.where();
+    else if (path === '/search') name = new URLSearchParams(window.location.search).get('q') || '';
+  } catch (_e) { /* not there yet: its kind says enough */ }
+  return { kind: _kindOf(path), name: String(name || '').trim().slice(0, 120) };
+}
+
+// The pages left on the way here, first to last. Each is exactly one step in the history.
+function _trail() { return (history.state && Array.isArray(history.state.trail) && history.state.trail) || []; }
+
+function _wayHome() {
+  const path = window.location.pathname;
+  if (_pageName.visit === _visit && _pageName.home) return _pageName.home;
+  const below = _belowOf(path);
+  return { kind: _kindOf(below[2]), name: '', path: below[2] };
+}
+
+function _waySteps() {
+  const below = _belowOf(window.location.pathname);
+  if (!below) return [];                     // the first page of its kind keeps the menu
+  const trail = _trail();
+  return [...(trail.length ? trail : [_wayHome()]), _thisStep()];
+}
+
+function _wayBack(n) {
+  if (_trail().length) { _historyBack(n); return; }
+  if (_isSessionPath(window.location.pathname)) { _closeSessionOverlayToList(); return; }
+  history.replaceState({}, '', _wayHome().path);
+  route();
+}
+
+const _wayWide = window.matchMedia ? window.matchMedia('(min-width: 768px)') : { matches: true };
+
+// Every page is drawn after this, and some name themselves on the way to their
+// content: a fault in the bar leaves out the bar, never the page.
+function _drawWayBack() {
+  try {
+    if (!window.WayBack) return;
+    const steps = _waySteps();
+    document.body.classList.toggle('has-way-back', steps.length > 1);
+    document.querySelectorAll('[data-way-back]').forEach((host) => {
+      // A phone's session page has only the one step, also when it lies on its side.
+      window.WayBack.draw(host, steps, { wide: _wayWide.matches && host.dataset.wayBack !== 'page', back: _wayBack });
+    });
+  } catch (e) { console.error('the way back could not be drawn', e); }
+}
+window.addEventListener('app:navigated', _drawWayBack);
+if (_wayWide.addEventListener) _wayWide.addEventListener('change', _drawWayBack);
+
+window.Autonomy.goBack = function () { _wayBack(1); };
+window.Autonomy.backName = function () { const steps = _waySteps(); return steps.length > 1 ? steps[steps.length - 2].kind : ''; };
 
 // The front page's status, in the app header between the menu and the profile
 // button: what's most worth knowing, most urgent first. With more than one
@@ -2477,6 +2632,8 @@ let _routeTurn = 0;
 
 async function route({ atOnce = false } = {}) {
   const turn = ++_routeTurn;
+  _visit += 1;                       // however the address came to change, the last page's name is not this one's
+  _drawWayBack();                    // at once: a tap already leads from the new address, so the bar says so before the page is here
   // Let a writing surface pause its microphone while its lease still exists.
   // Clearing plugin identity/claims first makes safe owner-checked cleanup too late.
   window.dispatchEvent(new CustomEvent('app:navigating'));
@@ -2785,6 +2942,7 @@ document.addEventListener('click', (e) => {
 });
 
 window.addEventListener('popstate', (e) => {
+  if (_passingBy(e.state)) return;
   // The profile sheet's own history entries step back through the sheet.
   if (window.AutonomyProfileSheet && window.AutonomyProfileSheet.handlePopstate(e)) return;
   if (_handleSessionOverlayPopstate(e)) return;

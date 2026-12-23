@@ -210,28 +210,11 @@
 
 .present-topbar {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.625rem;
   width: 100%;
   min-width: 0;
-}
-
-.present-topbar-back {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  border: 1px solid #374151;
-  border-radius: 0.5rem;
-  color: #d1d5db;
-  background: #111827;
-}
-
-.present-topbar-back:hover {
-  border-color: #64748b;
-  color: #f9fafb;
 }
 
 .present-topbar-title {

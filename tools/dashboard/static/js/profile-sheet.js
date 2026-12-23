@@ -76,6 +76,7 @@
       init: function () {
         var self = this;
         root.AutonomyProfileSheet = { open: function () { self.openProfile(); }, close: function () { self.closeProfile(); },
+          leave: function () { if (self.menuOpen) self.closeNow(); },
           handlePopstate: function (e) { return self.onPopstate(e); } };
         var api = root.AutonomyOrgSettings;
         if (api) {
@@ -97,7 +98,7 @@
       // ‹ and X go through history too, so the two never disagree.
       histDepth: 0,
       pushHistory: function (depth) {
-        try { root.history.pushState({ profileSheet: depth }, ''); this.histDepth = depth; } catch (e) { this.histDepth = 0; }
+        try { root.history.pushState(Object.assign({}, root.history.state, { profileSheet: depth }), ''); this.histDepth = depth; } catch (e) { this.histDepth = 0; }
       },
       onPopstate: function (e) {
         if (!this.menuOpen) return false;

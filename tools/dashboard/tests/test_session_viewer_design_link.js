@@ -117,7 +117,6 @@ function makeLinkedDesignHarness(search = '?from_session=auto-linked', viewport 
     'auto-other': {isLive: true, label: 'Other session'},
   };
   let navigatedTo = '';
-  let returnedTo = '';
   let historyPath = '';
   let captureInits = 0;
   let opened = '';
@@ -186,7 +185,7 @@ function makeLinkedDesignHarness(search = '?from_session=auto-linked', viewport 
     async initDisplayCapture() { captureInits += 1; },
     navigateTo(pathname) { navigatedTo = pathname; },
     SessionAddress: SESSION_ADDRESS,
-    Autonomy: {goBackTo(pathname) { returnedTo = pathname; }},
+    Autonomy: {},
     history: {
       state: {from: '/session/autonomy/auto-linked'},
       replaceState(state, _title, pathname) { this.state = state; historyPath = pathname; },
@@ -236,7 +235,6 @@ function makeLinkedDesignHarness(search = '?from_session=auto-linked', viewport 
     visualViewport,
     viewportListeners,
     get navigatedTo() { return navigatedTo; },
-    get returnedTo() { return returnedTo; },
     get historyPath() { return historyPath; },
     get captureInits() { return captureInits; },
     get opened() { return opened; },
@@ -246,11 +244,10 @@ function makeLinkedDesignHarness(search = '?from_session=auto-linked', viewport 
 }
 
 describe('design viewer presence and sharing', () => {
-  it('returns to the gallery and opens the session picker from the library entry', () => {
+  it('leaves the way back to the app and opens the session picker from the library entry', () => {
     const h = makeLinkedDesignHarness('');
     h.page.init();
-    h.page.returnToGallery();
-    assert.equal(h.navigatedTo, '/design');
+    assert.equal(h.page.wayHome, null);
     let loaded = 0;
     h.page._loadChatSessions = () => { loaded += 1; };
     h.page.openSessionPicker();
@@ -350,8 +347,7 @@ describe('linked Design Studio viewer mode', () => {
     assert.equal(h.bodyClasses.has('route-design-linked'), true);
 
     h.page.design = {org: 'autonomy'};
-    h.page.returnToSession();
-    assert.equal(h.returnedTo, '/session/autonomy/auto-linked');
+    assert.equal(JSON.stringify(h.page.wayHome), JSON.stringify({ kind: 'Session', name: 'Linked session', path: '/session/autonomy/auto-linked' }));
 
     h.page.destroy();
     assert.equal(h.bodyClasses.has('route-design-linked'), false);
@@ -442,11 +438,10 @@ describe('linked Design Studio viewer mode', () => {
     const css = fs.readFileSync(DESIGN_PAGE_CSS, 'utf8');
     assert.match(html, /data-testid="design-toolbar"/);
     assert.match(html, /data-testid="design-presence"/);
-    assert.match(html, /data-testid="design-linked-return"/);
+    assert.match(html, /data-way-back="toolbar"/);
     assert.match(html, /data-testid="design-linked-capture"/);
-    // hamburger (phone), back-to-gallery control, and the chat overlay
-    assert.equal((html.match(/x-if="!linkedSessionMode"/g) || []).length, 3);
-    assert.match(html, /data-testid="design-gallery-return"/);
+    // the chat overlay
+    assert.equal((html.match(/x-if="!linkedSessionMode"/g) || []).length, 1);
     assert.match(css, /body\.route-design-linked #sidebar/);
     // 50a05f29 deliberately stopped hiding the voice capsule on linked pages.
     assert.doesNotMatch(css, /body\.route-design-linked \.voice-capsule/);
@@ -458,17 +453,21 @@ describe('linked Design Studio viewer mode', () => {
 });
 describe('the notch inset on a phone (auto-wlez9)', () => {
   // No CI browser has a safe-area inset (env() is 0 there), so this is the
-  // static control: of the nested pair (.design-toolbar inside
-  // .design-viewer-root, page.html), exactly the toolbar pads the inset.
-  it('pads env(safe-area-inset-top) once: on the toolbar, not its root as well', () => {
+  // static control: exactly the topmost part pads the inset, the way back,
+  // not what is around it or under it as well.
+  it('pads env(safe-area-inset-top) once: on the way back', () => {
     const css = fs.readFileSync(DESIGN_PAGE_CSS, 'utf8');
     const block = (selector) => {
       const m = css.match(new RegExp('(^|\\n)' + selector.replace('.', '\\.') + ' \\{([^}]*)\\}'));
       assert.ok(m, `${selector} rule`);
       return m[2];
     };
-    assert.match(block('.design-toolbar'), /padding-top: env\(safe-area-inset-top/);
+    assert.match(block('.design-way-back'), /padding: env\(safe-area-inset-top/);
+    assert.doesNotMatch(block('.design-toolbar'), /safe-area-inset-top/);
     assert.doesNotMatch(block('.design-viewer-root'), /safe-area-inset-top/);
+    const base = fs.readFileSync(path.resolve(__dirname, '../templates/base.html'), 'utf8');      // a session, the same way
+    assert.match(base, /\.session-viewer > \.way-back \{[^}]*var\(--sat/);
+    assert.match(base, /\.way-back:not\(\[hidden\]\) ~ \.sv-ready \.sv-header-inner \{ padding-top: 0; \}/);
   });
 });
 

@@ -676,11 +676,6 @@
       selectedDrawerTab: 'topics',
       copiedField: '',
       _copyFeedbackTimer: null,
-      // Where it leads is fixed when the session opens (app.js, goBack).
-      backLabel: 'Back to ' + (window.Autonomy && window.Autonomy.backName ? window.Autonomy.backName() : 'Sessions'),
-      goBack() {
-        if (window.Autonomy && window.Autonomy.goBack) window.Autonomy.goBack();
-      },
 
       // Terminal toggle (full-screen xterm.js swaps the chat body)
       showTerminal: false,
@@ -1643,6 +1638,7 @@
 
       // ── Lifecycle ───────────────────────────────────────────────
 
+      _visit: window.Autonomy && window.Autonomy.visit ? window.Autonomy.visit() : 0,
       init() {
         this.refreshViewportWidth();
         // Discovery updates the envelope only. Entering the session must not

@@ -525,7 +525,7 @@
         if (this.fBlocked) p.set('blocked', this.fBlocked);
         if (this.fCreator) p.set('creator', this.fCreator);
         const qs = p.toString();
-        history.replaceState({}, '', window.location.pathname + (qs ? '?' + qs : ''));
+        history.replaceState({ ...history.state }, '', window.location.pathname + (qs ? '?' + qs : ''));
       },
 
       // ── Computed props ─────────────────────────────────────

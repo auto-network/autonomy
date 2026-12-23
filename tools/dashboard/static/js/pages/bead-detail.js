@@ -150,6 +150,7 @@
         }
       },
 
+      _visit: window.Autonomy && window.Autonomy.visit ? window.Autonomy.visit() : 0,
       async init() {
         this.id = _beadIdFromPath();
         this.org = new URLSearchParams(window.location.search).get('org') || '';
@@ -184,6 +185,7 @@
 
           bead.children = window.beadImplementationOrder(bead.children || []);
           this.bead = bead;
+          window.Autonomy?.nameThisPage?.(bead && bead.title, null, this._visit);
           this.isApproved = (bead.labels || []).includes('readiness:approved');
           this.isRunning = (bead.labels || []).some(l =>
             l.startsWith('dispatch:running') ||

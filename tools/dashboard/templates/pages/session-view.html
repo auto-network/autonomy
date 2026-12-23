@@ -1,6 +1,10 @@
 <div x-data="sessionViewerPage()" class="session-viewer" data-mode="page"
      x-effect="$el.setAttribute('data-mode', _mode)">
 
+  <!-- One step back, also while it loads or when it failed (app.js, _drawWayBack). -->
+  <nav class="way-back" data-way-back="page" aria-label="Way back"
+       x-effect="if (_mode === 'page') window.Autonomy?.nameThisPage?.(_label, null, _visit)"></nav>
+
   <!-- Loading. auto-7v712 PART 1: the pre-ready slot renders the same
        phase chip + label as the list card (window.Autonomy.lifecycle.*
        derivation, design rev 63542418). When the registry SSE hasn't
@@ -57,22 +61,7 @@
       <div class="sv-header" data-testid="session-header"
            :class="{ 'open': headerOpen }"
            @click="headerOpen = !headerOpen">
-        <div class="sv-header-inner sv-header-inner--with-back">
-          <button type="button"
-                  class="sv-back-button"
-                  @click.stop="goBack()"
-                  :aria-label="backLabel"
-                  :title="backLabel">
-            <svg viewBox="0 0 24 24"
-                 fill="none"
-                 stroke="currentColor"
-                 stroke-width="2.6"
-                 stroke-linecap="round"
-                 stroke-linejoin="round"
-                 aria-hidden="true">
-              <polyline points="15 18 9 12 15 6"></polyline>
-            </svg>
-          </button>
+        <div class="sv-header-inner">
           <div class="sv-header-content">
           <!-- Header row 1: status dot, HOST badge, New Session badge, plugin badges, terminal toggle, chevron -->
           <div class="sv-header-row1" style="display:flex;align-items:center;gap:12px;margin-top:3px;">

@@ -256,16 +256,19 @@ class TestGridShell:
         )
 
     def test_header_pinned_top(self, h):
-        """Header sits at viewport top (within safe-area)."""
+        """The way back sits at viewport top (within safe-area), the header right under it."""
         rect = ab_eval("""
-            var el = document.querySelector('.sv-header');
-            if (!el) return null;
-            var r = el.getBoundingClientRect();
-            return { top: r.top };
+            var way = document.querySelector('.session-viewer > .way-back'), el = document.querySelector('.sv-header');
+            if (!way || !el) return null;
+            var w = way.getBoundingClientRect();
+            return { way: w.top, height: w.height, gap: el.getBoundingClientRect().top - w.bottom };
         """)
-        assert rect and rect["top"] <= 20, (
-            f".sv-header must be pinned at viewport top (got top={rect and rect['top']})"
-        )
+        assert rect and rect["way"] == 0 and rect["height"] >= 44 and abs(rect["gap"]) < 1, rect
+
+    def test_composer_ends_at_viewport_bottom(self, h):
+        """The way back takes its height from the transcript, never from the composer."""
+        gap = ab_eval("return innerHeight - document.querySelector('.sv-input').getBoundingClientRect().bottom;")
+        assert gap is not None and abs(gap) < 1, gap
 
 
 class TestFullscreenChrome:

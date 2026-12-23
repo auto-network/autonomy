@@ -24,7 +24,8 @@ function slice(from, to) {
 function app(answer, start = '/design') {
   const dom = new JSDOM('<div id="content"></div>', { url: `https://dash.test${start}`, runScripts: 'outside-only' });
   const w = dom.window;
-  Object.assign(w, { asked: [], drawn: [] });
+  Object.assign(w, { asked: [], drawn: [], room: { matches: false } });
+  w.matchMedia = () => w.room;
   w.scrollTo = () => {};
   w.fetch = async (url) => {
     w.asked.push(url);
@@ -44,6 +45,7 @@ function app(answer, start = '/design') {
     function _openSessionOverlay() {}
     function _closeSessionOverlayToList() { drawn.push('the Sessions list'); }
     function route() {
+      _visit += 1;
       const path = window.location.pathname;
       const isSessionViewPage = _isSessionPath(path);
       if (false) {
@@ -53,7 +55,7 @@ function app(answer, start = '/design') {
     function renderSessionViewFragment() { drawn.push('viewer ' + location.pathname + location.search); }
     ${slice('function _sessionKnown() {', '// Keep this media query aligned')}
     ${slice('function _frontPagePlace() {', "// The front page's status,")}
-    window.addEventListener('popstate', () => route());
+    window.addEventListener('popstate', (e) => { if (!_passingBy(e.state)) route(); });
   `);
   w.settle = () => new Promise((r) => setTimeout(r, 30));
   w.text = () => w.document.getElementById('content').textContent;
@@ -170,7 +172,7 @@ describe('back to the session', () => {
     w.history.replaceState({ sessionKnown: true, mark: 1 }, '');
     w.navigateTo('/design/d');
     const depth = w.history.length;
-    w.Autonomy.goBackTo('/session/other/auto-1');
+    w.navigateTo('/session/other/auto-1');
     await w.settle();
     assert.equal(w.history.state.mark, 1);
     assert.equal(w.history.length, depth);
@@ -179,7 +181,7 @@ describe('back to the session', () => {
   it('opens the session when the design was not opened from it', async () => {
     const w = app(found(place('/session/ws/auto-1', { here: true })));
     w.navigateTo('/design/d');
-    w.Autonomy.goBackTo('/session/ws/auto-1');
+    w.navigateTo('/session/ws/auto-1');
     await w.settle();
     assert.equal(w.location.pathname, '/session/ws/auto-1');
   });
@@ -209,14 +211,145 @@ describe('a session\u2019s back button', () => {
   });
 
   it('names every kind of page it can lead to in words', () => {
-    const w = app(found());
     for (const [from, name] of Object.entries({ '/sessions': 'Sessions', '/sessions/board': 'Board',
-      '/session/ws/a': 'the session before', '/design/x?machine=y': 'the design', '/design': 'Design Studio',
-      '/present/x/2': 'the deck', '/graph/x': 'the note', '/bead/x': 'the task', '/search?q=a': 'Search',
+      '/session/ws/a': 'Session', '/design/x?machine=y': 'Design', '/design': 'Design Studio',
+      '/present/x/2': 'Deck', '/graph/x': 'Note', '/bead/x': 'Task', '/search?q=a': 'Search',
       '/missions/x': 'Mission Control', '/mission': 'Mission Control', '/settings': 'the page before' })) {
-      w.history.replaceState({ from }, '');
+      const w = app(found(), from);
+      w.navigateTo('/graph/z');
       assert.equal(w.Autonomy.backName(), name, from);
     }
+  });
+});
+
+describe('the way back', () => {
+  const at = (w) => w.location.pathname + w.location.search;
+  const bar = (w) => {
+    w.eval(fs.readFileSync(path.join(STATIC, 'js/lib/way-back.js'), 'utf8'));
+    w.document.body.insertAdjacentHTML('beforeend', '<nav data-way-back="page"></nav><nav data-way-back="header"></nav>');
+    const seen = () => { w.dispatchEvent(new w.Event('app:navigated')); return w.document.querySelector('[data-way-back="page"] button')?.getAttribute('aria-label') || ''; };
+    return { seen };
+  };
+
+  it('names the page before, as it was called when it was left, and goes there step by step', async () => {
+    const w = app(found(place('/session/ws/auto-1', { here: true })), '/search?q=backups');
+    const { seen } = bar(w);
+    assert.equal(seen(), '');                                   // the first page keeps the menu
+    w.navigateTo('/graph/n1'); assert.equal(seen(), 'Back to Search - backups');
+    w.Autonomy.nameThisPage('How backups work');
+    w.navigateTo('/session/ws/auto-1'); await w.settle(); assert.equal(seen(), 'Back to Note - How backups work');
+    w.Autonomy.nameThisPage('Backup builder'); w.navigateTo('/bead/b1'); assert.equal(seen(), 'Back to Session - Backup builder');
+    w.document.querySelector('[data-way-back="page"] button').click(); await w.settle();
+    assert.equal(at(w), '/session/ws/auto-1'); assert.equal(seen(), 'Back to Note - How backups work');
+    w.document.querySelector('[data-way-back="page"] button').click(); await w.settle(); assert.equal(at(w), '/graph/n1');
+  });
+
+  it('a name that arrives after they have gone names nothing', async () => {
+    const w = app(found(), '/search?q=a'), { seen } = bar(w);
+    w.navigateTo('/graph/n'); const was = w.Autonomy.visit(); w.navigateTo('/bead/b'); w.Autonomy.nameThisPage('The note', null, was);
+    w.navigateTo('/graph/z'); assert.equal(seen(), 'Back to Task'); w.Autonomy.goBack(); await w.settle(); w.Autonomy.nameThisPage('A task', null, w.Autonomy.visit());
+    w.navigateTo('/graph/z'); assert.equal(seen(), 'Back to Task - A task');
+  });
+
+  it('going to the page one step up is going back, not deeper', async () => {
+    const w = app(found(place('/session/ws/auto-1', { here: true })), '/session/ws/auto-1');
+    w.navigateTo('/design/d'); const depth = w.history.length;
+    for (let i = 0; i < 3; i++) { w.navigateTo('/session/ws/auto-1'); await w.settle(); assert.equal(at(w), '/session/ws/auto-1'); w.navigateTo('/design/d'); }
+    assert.equal(w.history.length, depth);
+  });
+
+  it('leads where it says when others have added entries in between', async () => {
+    const w = app(found(place('/session/ws/auto-1', { here: true })), '/graph/n'), { seen } = bar(w), h = w.history;
+    w.navigateTo('/session/ws/auto-1'); await w.settle(); w.Autonomy.nameThisPage('Builder');
+    h.pushState({ ...h.state, profileSheet: 1 }, ''); h.pushState({ ...h.state, profileSheet: 2 }, '');      // the sheet, and a page in it
+    w.navigateTo('/bead/b'); assert.equal(seen(), 'Back to Session - Builder');
+    const drawn = w.drawn.length; w.Autonomy.goBack(); await new Promise((r) => setTimeout(r, 120));
+    assert.equal(at(w), '/session/ws/auto-1'); assert.equal(h.state.profileSheet, undefined); assert.equal(seen(), 'Back to Note'); assert.equal(w.drawn.length, drawn + 1);
+    w.navigateTo('/design/d'); for (let i = 0; i < 3; i++) h.pushState(h.state, '');                        // as a frame's own entries look from here
+    w.Autonomy.goBack(); await new Promise((r) => setTimeout(r, 900)); assert.equal(at(w), '/session/ws/auto-1'); assert.equal(seen(), 'Back to Note');
+  });
+
+  // A browser that does only what the test says: moves are noted, and arriving is told by hand.
+  const slow = async (from = '/graph/n') => {
+    const w = app(found(place('/session/ws/auto-1', { here: true })), from), moves = [], wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    w.navigateTo('/session/ws/auto-1'); await w.settle(); w.navigateTo('/design/d'); w.drawn.length = 0;
+    w.history.go = (n) => { moves.push(n); };
+    const arrive = (state, path) => { w.history.replaceState(state, '', path); w.dispatchEvent(new w.PopStateEvent('popstate', { state })); };
+    return { w, moves, wait, arrive };
+  };
+
+  it('too far, onto an entry of a frame: it goes on in the direction that is left', async () => {
+    const { w, moves, wait, arrive } = await slow();
+    w.Autonomy.goBack(); arrive({ step: 0 }, '/graph/n');                                  // one page too far
+    assert.deepEqual(moves, [-1, 1]); await wait(350); assert.deepEqual(moves, [-1, 1, 1]);   // nobody said that it arrived
+    arrive({ step: 1, sessionKnown: true, trail: [{ kind: 'Note', name: '' }] }, '/session/ws/auto-1');
+    await wait(700); assert.equal(moves.length, 3); assert.deepEqual(w.drawn, ['viewer /session/ws/auto-1']);
+  });
+
+  it('ends: after a few tries the page is opened by its address, at its place', async () => {
+    const w0 = app(found(), '/summary'); w0.history.replaceState({ front: { card: 'q2' } }, ''); w0.document.body.insertAdjacentHTML('beforeend', '<iframe id="summary-frame"></iframe>');
+    w0.document.getElementById('summary-frame').contentWindow.SUMMARY_VIEW = { place: () => ({ card: 'q2' }), where: () => 'Desk' };
+    w0.navigateTo('/bead/b'); const moves = []; w0.history.go = (n) => { moves.push(n); }; w0.drawn.length = 0;
+    w0.Autonomy.goBack(); for (let i = 0; i < 40 && moves.length < 30 && at(w0) === '/bead/b'; i++) { w0.dispatchEvent(new w0.PopStateEvent('popstate', { state: { step: i % 2 ? 3 : -2 } })); }   // it bounces
+    assert.equal(at(w0), '/summary'); assert.equal(moves.length, 8); assert.equal(w0.history.state.front.card, 'q2'); assert.deepEqual(w0.drawn, ['page /summary']); assert.equal(w0.history.state.step, 0);
+  });
+
+  it('they tap something else, or the bar again, while it is on its way', async () => {
+    const { w, moves, wait } = await slow();
+    w.Autonomy.goBack(); w.Autonomy.goBack(); assert.deepEqual(moves, [-1]);
+    w.navigateTo('/bead/b'); await wait(700); assert.deepEqual(moves, [-1]); assert.equal(at(w), '/bead/b');
+  });
+
+  it('put away in the middle of it, the app is on the right page when it is back', async () => {
+    const { w, moves, wait } = await slow();
+    w.Autonomy.goBack(); Object.defineProperty(w.document, 'hidden', { value: true }); w.document.dispatchEvent(new w.Event('visibilitychange'));
+    await wait(700); assert.deepEqual(moves, [-1]); assert.equal(at(w), '/session/ws/auto-1'); assert.equal(w.history.state.trail.length, 1);
+  });
+
+  it('knows a design and a deck by any of their addresses', async () => {
+    for (const [from, link] of [['/design/d?machine=SJC', '/design/d'], ['/present/k/7', '/present/k?machine=Home']]) {
+      const w = app(found(place('/session/ws/auto-1', { here: true })), from); w.navigateTo('/session/ws/auto-1'); await w.settle();
+      const depth = w.history.length; w.navigateTo(link); await w.settle(); assert.deepEqual([at(w), w.history.length], [from, depth]);
+    }
+    const w = app(found(place('/session/ws/auto-1', { here: true })), '/design/d'); w.navigateTo('/session/ws/auto-1'); await w.settle(); w.navigateTo('/design/e'); await w.settle(); assert.equal(at(w), '/design/e');
+  });
+
+  it('any step of the whole way can be taken at once', async () => {
+    const w = app(found(), '/design');
+    const { seen } = bar(w); w.room.matches = true;
+    for (const p of ['/design/d', '/graph/n', '/bead/b']) w.navigateTo(p);
+    seen(); const row = [...w.document.querySelectorAll('[data-way-back="header"] li')].map((x) => x.textContent);
+    assert.deepEqual(row, ['Design Studio', 'Design', 'Note', 'Task']);
+    w.document.querySelectorAll('[data-way-back="header"] button')[1].click(); await w.settle(); assert.equal(at(w), '/design/d');
+  });
+
+  it('opened by a link, it leads to where that kind of page lives', async () => {
+    for (const [from, name, home] of [['/bead/x', 'Beads', '/beads'], ['/graph/x', 'Search', '/search'], ['/design/x', 'Design Studio', '/design'], ['/present/x', 'Slides', '/presentations']]) {
+      const w = app(found(), from), { seen } = bar(w), depth = w.history.length;
+      assert.equal(seen(), 'Back to ' + name); w.Autonomy.goBack(); await w.settle(); assert.deepEqual([at(w), w.history.length, seen()], [home, depth, '']);
+    }
+  });
+
+  it('a page may know a better home than its kind', async () => {
+    const w = app(found(place('/session/ws/auto-1', { here: true })), '/design/x'), { seen } = bar(w);
+    w.Autonomy.nameThisPage('A drawing', { kind: 'Session', name: 'Builder', path: '/session/ws/auto-1' });
+    assert.equal(seen(), 'Back to Session - Builder'); w.Autonomy.goBack(); await w.settle(); assert.equal(at(w), '/session/ws/auto-1');
+  });
+
+  it('the page it leads to by itself is not called by the name of the one before', async () => {
+    const w = app(found(), '/bead/x'), { seen } = bar(w); w.Autonomy.nameThisPage('A task'); w.Autonomy.goBack(); await w.settle(); assert.equal(at(w), '/beads');
+    w.navigateTo('/bead/y'); assert.equal(seen(), 'Back to Beads');
+  });
+
+  it('a fault in the bar leaves out the bar, never a page', async () => {
+    const w = app(found(), '/search?q=a'); bar(w); w.console.error = () => {}; w.WayBack.draw = () => { throw new Error('broken'); };
+    w.navigateTo('/bead/b'); w.Autonomy.nameThisPage('A task'); w.eval('_drawWayBack()'); assert.deepEqual([at(w), w.drawn.at(-1)], ['/bead/b', 'page /bead/b']);
+    w.Autonomy.goBack(); await w.settle(); assert.equal(at(w), '/search?q=a');
+  });
+
+  it('a first page of its kind starts the way anew', () => {
+    const w = app(found(), '/design'), { seen } = bar(w);
+    w.navigateTo('/design/d'); w.navigateTo('/beads'); assert.equal(seen(), ''); w.navigateTo('/bead/b'); assert.equal(seen(), 'Back to Beads'); assert.equal(w.history.state.trail.length, 1);
   });
 });
 

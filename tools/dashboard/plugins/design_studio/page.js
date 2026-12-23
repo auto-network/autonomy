@@ -116,6 +116,10 @@
           var org = (this.design && this.design.org) || 'personal';
           return window.SessionAddress.href(this.linkedSessionId, org);
         },
+        // Opened by a link that names its session: back leads there when nothing came before.
+        get wayHome() {
+          return this.linkedSessionMode ? { kind: 'Session', name: this.linkedSessionLabel, path: this.linkedSessionHref } : null;
+        },
         get linkedSessionStore() {
           if (!this.linkedSessionId || !Alpine.store) return null;
           var sessions = Alpine.store('sessions') || {};
@@ -177,6 +181,7 @@
 
         // ── Lifecycle ─────────────────────────────────────────────────────
 
+        _visit: window.Autonomy && window.Autonomy.visit ? window.Autonomy.visit() : 0,
         init: function () {
           window._designPage = this;
           this._destroyed = false;
@@ -652,15 +657,6 @@
           var revisions = this.design && this.design.revisions;
           if (!revisions || revisions.length === 0) return;
           this._swapRevision(revisions[revisions.length - 1]);
-        },
-
-        returnToSession: function () {
-          if (!this.linkedSessionId) return;
-          window.Autonomy.goBackTo(this.linkedSessionHref);
-        },
-
-        returnToGallery: function () {
-          navigateTo('/design');
         },
 
         // The Chat With picker (PICKER toolbar state) for connecting any live

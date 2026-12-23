@@ -145,9 +145,6 @@
     deck = deck || {};
     var subtitle = deck.subtitle ? '<span>' + escapeHtml(deck.subtitle) + '</span>' : '';
     return '<div class="present-topbar">' +
-      '<a href="/presentations" class="present-topbar-back" title="Slides" aria-label="Back to Slides">' +
-      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>' +
-      '</a>' +
       '<div class="present-topbar-title"><strong>' + escapeHtml(deck.name || 'Untitled deck') + '</strong>' + subtitle + '</div>' +
       '<div class="present-topbar-side">' +
       '<div class="present-topbar-count">' + String(Number(activeSlide || 0) + 1) + ' / ' + String(slideCount || 1) + '</div>' +
@@ -344,6 +341,7 @@
           return Array.from({ length: Math.max(1, this.slideCount) }, function (_, idx) { return idx; });
         },
 
+        _visit: window.Autonomy && window.Autonomy.visit ? window.Autonomy.visit() : 0,
         init: function () {
           if (this._initialized || this._destroyed) return;
           this._initialized = true;
@@ -620,6 +618,7 @@
           if (this._orgPicker) { this._orgPicker.destroy(); this._orgPicker = null; }
           var deckName = (this.deck && this.deck.name) || '';
           document.title = deckName ? deckName + ' · Slides' : 'Slides';
+          if (deckName) window.Autonomy?.nameThisPage?.(deckName, null, this._visit);
           if (!window.Autonomy || typeof window.Autonomy.setTopbar !== 'function') return;
           // The topbar is rebuilt only when the deck it shows changes. A slide
           // change updates the counter in place: rebuilding the HTML on every

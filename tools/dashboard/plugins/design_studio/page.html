@@ -266,6 +266,9 @@
 </style>
 <div x-data="designPage()" class="design-viewer-root" style="display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden">
 
+  <!-- Where they came from (app.js, _drawWayBack), also while it loads or when it failed: the app's own header is hidden here -->
+  <nav class="way-back design-way-back" data-way-back="toolbar" aria-label="Way back" x-effect="window.Autonomy?.nameThisPage?.(design?.title, wayHome, _visit)"></nav>
+
   <!-- Loading state -->
   <template x-if="state === 'loading'">
     <div style="flex:1;display:flex;align-items:center;justify-content:center;color:#9ca3af">Loading design...</div>
@@ -281,9 +284,7 @@
     <div style="display:flex;flex-direction:column;flex:1;min-height:0">
 
       <!-- ═══ ONE TOOLBAR for both entry paths ═══
-           Linked entry (from the session viewer) swaps the hamburger for a
-           back-to-session control; everything else — title, revision
-           navigation, capture, presence + sharing — is the same. -->
+           Title, revision navigation, capture, presence + sharing. -->
       <div data-testid="design-toolbar"
            class="design-toolbar flex flex-wrap items-center px-2 md:px-3 select-none"
            :class="linkedSessionMode ? 'is-linked' : ''"
@@ -291,40 +292,6 @@
 
         <!-- Row 1 -->
         <div class="flex items-center gap-2 w-full h-12">
-
-          <template x-if="linkedSessionMode">
-            <a class="design-linked-return"
-               data-testid="design-linked-return"
-               :href="linkedSessionHref"
-               :title="'Back to ' + linkedSessionLabel"
-               :aria-label="'Back to session ' + linkedSessionLabel"
-               @click.prevent="returnToSession()">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M10.5 3.25 5.75 8l4.75 4.75"></path>
-              </svg>
-              <span>Session</span>
-            </a>
-          </template>
-          <template x-if="!linkedSessionMode">
-            <button data-testid="toolbar-hamburger"
-                    @click="window.toggleSidebar()"
-                    class="md:hidden w-9 h-11 flex items-center justify-center bg-transparent border-none text-gray-500 cursor-pointer rounded-lg flex-shrink-0"
-                    title="Toggle sidebar">
-              <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><line x1="2" y1="4" x2="14" y2="4"/><line x1="2" y1="8" x2="14" y2="8"/><line x1="2" y1="12" x2="14" y2="12"/></svg>
-            </button>
-          </template>
-          <template x-if="!linkedSessionMode">
-            <a class="design-linked-return is-icon"
-               data-testid="design-gallery-return"
-               href="/design"
-               title="Back to Design Studio"
-               aria-label="Back to Design Studio"
-               @click.prevent="returnToGallery()">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M10.5 3.25 5.75 8l4.75 4.75"></path>
-              </svg>
-            </a>
-          </template>
 
           <!-- Design title, with the shown revision and its push time beneath -->
           <span class="design-toolbar-heading flex-1 min-w-0">

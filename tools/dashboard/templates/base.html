@@ -1548,7 +1548,7 @@
     }
     @media (min-width: 768px) {
       body.fullscreen-page main#content { padding: 0 !important; overflow: hidden; }
-      body.fullscreen-page .session-viewer[data-mode="page"] { height: 100%; }
+      body.fullscreen-page .session-viewer[data-mode="page"] { height: var(--app-height, 100dvh); }
     }
 
     /* In landscape, an iPhone notch can occupy the viewer's left edge. The
@@ -1605,7 +1605,10 @@
       flex: 1 1 auto;
       height: auto;
       min-height: 0;
+      display: flex;      /* the way back, when it is here, then the session in what is left */
+      flex-direction: column;
     }
+    .session-viewer[data-mode="page"] > .sv-ready { flex: 1 1 0; height: auto; min-height: 0; }
     @media (max-width: 767px) {
       .session-viewer[data-mode="page"] {
         height: 100dvh;
@@ -1715,12 +1718,6 @@
     .sv-header-inner {
       padding: max(0px, calc(var(--sat) - 5px)) 0.75rem 6px;
     }
-    .sv-header-inner--with-back {
-      display: grid;
-      grid-template-columns: 34px minmax(0, 1fr);
-      column-gap: 4px;
-      align-items: stretch;
-    }
     .sv-header-content {
       min-width: 0;
     }
@@ -1742,35 +1739,34 @@
       color: #94a3b8;
       background: rgba(42, 52, 68, 0.55);
     }
-    .sv-back-button {
-      align-self: stretch;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 34px;
-      min-height: 0;
-      margin: 1px 0 0 -3px;
-      padding: 0;
-      border: 0;
-      background: transparent;
-      color: #d7deeb;
-      cursor: pointer;
-      -webkit-tap-highlight-color: transparent;
-    }
-    .sv-back-button svg {
-      width: 24px;
-      height: 24px;
-      flex: 0 0 auto;
-    }
-    .sv-back-button:hover,
-    .sv-back-button:focus-visible {
-      color: #f8fafc;
-    }
-    .sv-back-button:focus-visible {
-      outline: 2px solid rgba(96, 165, 250, 0.75);
-      outline-offset: 2px;
-      border-radius: 6px;
-    }
+    /* The way back (js/lib/way-back.js): the header's first place below the first
+       page. On a phone's session page the header is hidden and it stands above. */
+    .way-back { min-width: 0; }
+    .way-back[hidden] { display: none; }
+    header .way-back { order: 1; flex: 1 1 auto; }
+    body.has-way-back #nav-toggle, body.has-way-back #page-title { display: none; }
+    @media (max-width: 767px) { body.has-way-back #global-search-control { display: none; } }      /* its room goes to the name */
+    /* A deck fills the header with its own title and count, so on a phone the way back has a row of its own. */
+    @media (max-width: 767px) { body.route-present-deck.has-way-back header[data-app-chrome] { flex-wrap: wrap; row-gap: 0; padding-top: 0; } body.route-present-deck header .way-back { flex: 1 0 100%; } body.route-present-deck.has-way-back #app-topbar-slot { flex: 1 1 0; min-width: 0; } }
+    .way-back button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; text-align: left; -webkit-tap-highlight-color: transparent; }
+    .way-back button:focus-visible { outline: 2px solid rgba(96, 165, 250, 0.75); outline-offset: -2px; border-radius: 8px; }
+    .way-back svg { flex: none; width: 22px; height: 22px; fill: none; stroke: #9ca3af; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+    .way-one { display: flex; align-items: center; gap: 5px; width: 100%; min-height: 44px; padding: 0 8px 0 2px; font-size: 16px; font-weight: 600; color: #e5e7eb; }
+    .way-one span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .way-one:active { background: rgba(148, 163, 184, 0.1); border-radius: 8px; }
+    .way-row { display: flex; align-items: center; margin: 0; padding: 0; list-style: none; overflow-x: auto; scrollbar-width: none; font-size: 14px; }
+    .way-row::-webkit-scrollbar { display: none; }
+    .way-row li { flex: none; display: flex; align-items: center; }
+    .way-row svg { width: 14px; height: 14px; stroke: #6b7280; }
+    .way-row :is(button, span) { min-height: 36px; display: inline-flex; align-items: center; padding: 0 8px; white-space: nowrap; }
+    .way-row button { color: #9ca3af; } .way-row button:hover { color: #f3f4f6; }
+    .way-row span { color: #f3f4f6; font-weight: 600; }
+    .way-row li:first-child button { padding-left: 2px; }
+    .way-row li:last-child { flex: 0 1 auto; min-width: 5rem; } .way-row li:last-child > span { display: block; line-height: 36px; overflow: hidden; text-overflow: ellipsis; }      /* this page's own name gives way first */
+    body.route-present-deck header .way-row li:last-child { display: none; }      /* its title is right beside */
+    .session-viewer[data-mode="page"] > .way-back:not([hidden]) ~ .sv-ready .sv-header-inner { padding-top: 0; }      /* the bar above has cleared the clock */
+    .session-viewer > .way-back { flex: none; padding: max(0px, calc(var(--sat, 0px) - 5px)) 0.5rem 0; background: #111827; }
+    body:not(.fullscreen-page):not(.session-overlay-active) .way-back[data-way-back="page"], .session-viewer[data-mode="overlay"] > .way-back { display: none; }
 
     /* Expanded header — revealed when .sv-header has .open class. Pure CSS
        max-height animation; no x-show fighting the transition. Sections
@@ -2562,6 +2558,7 @@
   <div class="flex-1 flex flex-col overflow-hidden">
     <!-- Header -->
     <header data-app-chrome class="bg-gray-800 border-b border-gray-700 py-3 flex items-center gap-3 md:gap-4">
+      <nav id="way-back" class="way-back" data-way-back="header" aria-label="Way back" hidden></nav>
       <button id="nav-toggle" class="toolbar-icon-button order-1 md:hidden relative z-50 flex-shrink-0"
               type="button" aria-expanded="false" aria-label="Open navigation"
               aria-controls="sidebar" onclick="toggleSidebar()">
@@ -3127,6 +3124,7 @@
   <script src="/static/js/lib/feature-flags.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/haptics.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/status-shape.js?v=__STATIC_VERSION__"></script>
+  <script src="/static/js/lib/way-back.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/front-notices.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/voice-store.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/voice-capture.js?v=__STATIC_VERSION__"></script>
