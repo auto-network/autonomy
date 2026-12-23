@@ -62,6 +62,29 @@ def _operator_only(request: Request) -> JSONResponse | None:
     return JSONResponse({"error": "only the operator's browser records onboarding"}, status_code=403)
 
 
+_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+
+
+def _same_origin(request: Request) -> JSONResponse | None:
+    """The operator's changes' same-origin check (attention_routes), plus the
+    computer's own plain-http door: a person setting up at the computer opens
+    http://localhost, where the shared check (https only) refused every save
+    (fresh-machine run, 2026-12-23). Plain http passes only on the loopback
+    names, and only with an Origin that is exactly this request's own."""
+    from tools.dashboard.attention_routes import _same_origin_guard
+    refused = _same_origin_guard(request)
+    if refused is None:
+        return None
+    origin = request.headers.get("origin") or ""
+    url = request.url
+    host = (url.hostname or "").lower()
+    if url.scheme == "http" and host in _LOOPBACK:
+        own = f"http://{url.netloc}"
+        if origin == own:
+            return None
+    return refused
+
+
 def read_state() -> dict:
     """The recorded state; ``{}`` when onboarding recorded nothing here."""
     from tools.graph import settings_ops
@@ -130,8 +153,7 @@ async def api_onboarding_state(request: Request) -> JSONResponse:
         return refused
     if request.method == "GET":
         return JSONResponse({"ok": True, "state": await asyncio.to_thread(read_state)})
-    from tools.dashboard.attention_routes import _same_origin_guard
-    refused = _same_origin_guard(request)
+    refused = _same_origin(request)
     if refused is not None:
         return refused
     try:

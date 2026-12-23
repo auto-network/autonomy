@@ -162,3 +162,24 @@ def test_gate(monkeypatch, ident, org, row, open_):
     monkeypatch.setattr(server, "_has_collaborative_org", lambda: org)
     monkeypatch.setattr(onboarding_state, "read_state", lambda: dict(row))
     assert server._welcome_gate_open() is open_
+
+
+# ── http://localhost, where a person sets up at the computer ──────────────
+
+def test_plain_http_localhost_with_its_own_origin_may_record(test_client, monkeypatch, store):
+    _as(monkeypatch, OPERATOR)
+    r = test_client.post("http://localhost/api/onboarding/state", json={"org_step": "skipped"},
+                         headers={"Origin": "http://localhost"})
+    assert r.status_code == 200, r.text
+    assert store["org_step"] == "skipped"
+
+
+@pytest.mark.parametrize("url, origin", [
+    ("http://localhost/api/onboarding/state", "http://evil.example"),
+    ("http://localhost/api/onboarding/state", "http://localhost:9999"),
+    ("http://dashboard.example/api/onboarding/state", "http://dashboard.example"),
+], ids=["other-site", "other-port", "plain-http-not-loopback"])
+def test_plain_http_is_refused_anywhere_else(test_client, monkeypatch, store, url, origin):
+    _as(monkeypatch, OPERATOR)
+    assert test_client.post(url, json={"finished": True}, headers={"Origin": origin}).status_code == 403
+    assert store == {}
