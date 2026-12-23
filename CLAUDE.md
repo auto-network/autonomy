@@ -316,6 +316,7 @@ Always tee test output: `pytest ... 2>&1 | tee /tmp/test-results.txt`. Never re-
 
 ## Conventions
 
+- This repository is public, and everything in it is for everybody who installs the software. A script for one person, one site, one account or one machine doesn't belong here, also with nothing private in it: ask your coordinator where it goes
 - Tools live under `tools/<name>/` with a `TOOL.md`
 - Design docs and research go in `musings/`
 - Agent prompt templates go in `agents/`

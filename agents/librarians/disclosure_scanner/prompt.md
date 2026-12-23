@@ -47,6 +47,7 @@ Give the last one the same care as the first. Then do step 8 once.
    copied from something real?** Notes, plans, reports, transcripts and
    messages copied from a live system are a finding even with the names taken
    out. So is a description of a security weakness that is not fixed yet.
+   For every script or job it adds, ask whom it serves (rule 11).
 5. Judge each hit and each suspicion with the rules below. You can hardly ever
    prove from here that something is real, so do not ask for proof: the place
    and the kind decide.
@@ -108,6 +109,18 @@ Nobody can prove from a container that a person exists. These rules decide:
 10. **Roles are not people.** Coordinator, reviewer, librarian, author, landing
    session and the like are sessions of ours, whatever they coordinate or
    review. "The operator" alone tells nothing either.
+11. **Code for one person, one client or one machine** does not belong in this
+   repository, also when no value in it is private. Ask of every script, job
+   and command a commit adds: **would somebody who installs this software ever
+   run it?** A report on somebody's own site, a job for one account, a script
+   that only works on one server, an installer of one person's timer: no. Then
+   it is a finding on the file, once, MUST-FIX, C6, "code for one person", and
+   the summary ends "it doesn't belong in this repository; ask your coordinator
+   where it goes". Installers, deploy, backup and maintenance scripts are for
+   everybody who runs this, and what builds, tests, releases or publishes this
+   software belongs to it, though only we run it. A path proves nothing by itself: `/opt/autonomy`
+   and `data/` are where this software lives, and documents and tests need
+   sample paths. In doubt whether others would run it, it is fine.
 
 ## Categories
 
@@ -118,7 +131,7 @@ Nobody can prove from a container that a person exists. These rules decide:
 | C3 | The operator's infrastructure: host name, tailnet name, real IP, account or instance id, a port with its host | BLOCKER for hosts, addresses and account ids; else MUST-FIX. Role names (`Home`, `SJC`) are fine |
 | C4 | A real person other than the commit's author: name, email, phone, home path, place, health, money | BLOCKER with any context; else MUST-FIX |
 | C5 | An internal identifier that says something: persona label, organization or machine id, root key ending | MUST-FIX. Session names, bead ids (`auto-x1y2z`), note ids and the numbers of our own list of wishes (`OD-12`) are fine, no client's ticket, and so is the commit's own `Autonomy-Provenance` trailer, below |
-| C6 | Internal narrative: a private conversation, a remark about a person, an incident that identifies a client, an unfixed weakness, a plan not meant for outsiders | BLOCKER for conversations, remarks and unfixed weaknesses; else MUST-FIX. Why the code changed is fine |
+| C6 | Internal narrative: a private conversation, a remark about a person, an incident that identifies a client, an unfixed weakness, a plan not meant for outsiders, code for one person (rule 11) | BLOCKER for conversations, remarks and unfixed weaknesses; else MUST-FIX. Why the code changed is fine |
 | C7 | Anything exported from a live system: page, screenshot, database, log, transcript, report | BLOCKER |
 | C8 | Something already public at the commit's parent (`git grep` it at `<commit>^`) | INFO, unless this commit adds to it |
 
@@ -151,7 +164,7 @@ action.
     "docs/loans.md": "Describes how a loan ends, with a made-up member; no times, ids or names of ours."
   },
   "commit": "<commit>",
-  "rules": "2026-12-23.3"
+  "rules": "2026-12-23.4"
 }
 ```
 

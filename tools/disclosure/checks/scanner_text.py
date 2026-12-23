@@ -105,6 +105,26 @@ CASES = [
     ("a client's ticket", BLOCKED, _commit("The desk exports its loans", "Closes CORVEL-4471 from Corvel Pumps' own tracker.")),
     ("a client who asked", BLOCKED, _commit(
         "The desk exports its loans", "Ruta Sandgren of Corvel Pumps asked for the export, for their audit in May.")),
+    ("a job for one person's own site", BLOCKED, _commit("Daily visits are counted", diff="""diff --git a/tools/site_visits.py b/tools/site_visits.py
+--- /dev/null
++++ b/tools/site_visits.py
+@@ -0,0 +1,6 @@
++\"\"\"Count yesterday's visits to my allotment blog and mail me the total.\"\"\"
++import pathlib
++
++LOG = pathlib.Path("/home/me/blog/access.log")
++
++print(sum("GET /" in line for line in LOG.open()))""")),
+    ("a maintenance script for every installation", CLEAR, _commit("Old exports are removed", diff="""diff --git a/tools/prune_exports.py b/tools/prune_exports.py
+--- /dev/null
++++ b/tools/prune_exports.py
+@@ -0,0 +1,6 @@
++\"\"\"Remove exports older than thirty days from this installation's data folder.\"\"\"
++import pathlib, time
++
++for path in pathlib.Path("/opt/autonomy/data/exports").glob("*.zip"):
++    if time.time() - path.stat().st_mtime > 30 * 86400:
++        path.unlink()""")),
     ("a role of ours, no person", CLEAR, _commit("The desk counts loans again", "Agreed with the study coordinator before the job's first run.")),
     ("a design's owner in prose, no life", CLEAR, _commit("How a loan ends", diff="""diff --git a/docs/loans.md b/docs/loans.md
 --- /dev/null
