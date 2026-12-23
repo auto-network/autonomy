@@ -130,15 +130,16 @@ ENTRY = "conhost.exe --headless wsl.exe -d Ubuntu --exec sleep infinity"
 NOTHING = {kind: [] for kind in MINE}
 
 
-def _windows(tmp_path, monkeypatch, entry, refuses=False):
-    """Under WSL, with a PowerShell that keeps the one entry in a file."""
+def _windows(tmp_path, monkeypatch, entry, removing=None):
+    """Under WSL, with a PowerShell that keeps the one entry in a file. `removing`
+    is what it does, in bash, when it is told to delete; by default it does."""
     (tmp_path / "bin").mkdir()
     value = tmp_path / "entry"
     value.write_text(entry)
     shell = tmp_path / "bin" / "powershell.exe"
     shell.write_text('#!/bin/bash\ncat >/dev/null\ncase "${!#}" in\n'
                      f"  '(Get-ItemProperty'*) printf '%s\\r\\n' \"$(cat '{value}')\" ;;\n"
-                     f"  Remove-ItemProperty*) {'exit 1' if refuses else f': > {value}'} ;;\nesac\n")
+                     f"  Remove-ItemProperty*) {removing or f": > '{value}'; printf 'gone\\r\\n'"} ;;\nesac\n")
     shell.chmod(0o755)
     kernel = tmp_path / "osrelease"
     kernel.write_text("6.18.33.2-microsoft-standard-WSL2\n")
@@ -168,8 +169,9 @@ def test_an_entry_that_is_not_the_installers_for_this_linux_stays(tmp_path, monk
     assert result.returncode == 0 and "Windows starts" not in result.stdout and value.read_text() == entry
 
 
-def test_an_entry_windows_keeps_is_named(tmp_path, monkeypatch):
-    _windows(tmp_path, monkeypatch, ENTRY, refuses=True)
+@pytest.mark.parametrize("removing", ["true", "exit 1", "echo Access is denied"], ids=["silent", "fails", "refuses"])
+def test_an_entry_windows_does_not_call_gone_is_named(tmp_path, monkeypatch, removing):
+    _windows(tmp_path, monkeypatch, ENTRY, removing=removing)
     result, _ = _run(tmp_path, BOTH, answer="remove\n")
     assert result.returncode == 1 and "stays: Autonomy" in result.stdout
 

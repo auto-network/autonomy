@@ -62,9 +62,9 @@ startup() {
     [[ "$(windows "(Get-ItemProperty '$RUN_KEY' -ErrorAction SilentlyContinue).Autonomy")" \
         != "conhost.exe --headless wsl.exe -d $distro --exec sleep infinity" ]] || echo Autonomy
 }
-remove_startup() {  # remove_startup <name>; fails when the entry is still there
-    windows "Remove-ItemProperty '$RUN_KEY' '$1'" >/dev/null
-    [[ -z "$(startup)" ]]
+remove_startup() {  # remove_startup <name>; Windows has to say that it is gone, silence is no answer
+    [[ "$(windows "Remove-ItemProperty '$RUN_KEY' '$1' -ErrorAction SilentlyContinue
+        if (-not (Get-ItemProperty '$RUN_KEY' -ErrorAction SilentlyContinue).'$1') { 'gone' }")" == gone ]]
 }
 
 show() { echo; echo "$1"; if [[ -n "$2" ]]; then printf '%s\n' "$2" | sed 's/^/  /'; else echo "  none"; fi; }
