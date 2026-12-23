@@ -1580,14 +1580,6 @@ async def api_librarian_enqueue(request):
         return JSONResponse(
             {"error": "job_type (string) and payload (object) are required"},
             status_code=400)
-    try:
-        from agents.dispatcher import _build_librarian_prompt
-        _build_librarian_prompt(job_type, payload)
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    except Exception:
-        logger.warning("librarian enqueue preflight failed; enqueueing anyway",
-                       exc_info=True)
     # The job runs in the requester's org (auto-2v6ay.2): librarian_jobs has
     # no org column, so it rides in the payload the dispatcher reads back.
     # Any authenticated caller reaches this route, including an org-bound
@@ -1601,6 +1593,15 @@ async def api_librarian_enqueue(request):
         request_org = api_auth.organization_scope_from_request(request)
         if request_org and not payload.get("org"):
             payload = {**payload, "org": request_org}
+    # Validated last, with the organization settled: what is checked is what runs.
+    try:
+        from agents.dispatcher import _build_librarian_prompt
+        _build_librarian_prompt(job_type, payload)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except Exception:
+        logger.warning("librarian enqueue preflight failed; enqueueing anyway",
+                       exc_info=True)
     from agents.librarian_db import enqueue as _enqueue_librarian_job
     job_id = _enqueue_librarian_job(job_type, payload=json.dumps(payload))
     return JSONResponse({"job_id": job_id, "job_type": job_type,

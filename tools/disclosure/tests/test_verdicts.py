@@ -241,3 +241,74 @@ def test_only_this_operators_own_dashboards_verdicts_count(world, monkeypatch):
     assert set(verdicts.read(["ours", "theirs", "forged"], ORG)) == {"ours"}
     monkeypatch.setattr(jobs, "operator_persona", lambda _g: None)
     assert verdicts.read(["ours", "theirs", "forged"], ORG) == {}
+
+
+# ── asking for a scan, through the real route ───────────────────────────────
+
+
+@pytest.fixture
+def dashboard(world, monkeypatch):
+    """The real librarian and verdict routes, as this caller, behind the
+    graph command's own call."""
+    from types import SimpleNamespace
+
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import api_auth, server
+    from tools.graph import cli
+
+    kinds = api_auth.ApiPrincipalKind
+    state = SimpleNamespace(caller=api_auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-landing", org=ORG))
+
+    class Identity:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http":
+                scope.setdefault("state", {})["api_principal"] = state.caller
+            await self.app(scope, receive, send)
+
+    app = Starlette(routes=[
+        Route("/api/librarians/jobs", server.api_librarian_enqueue, methods=["POST"]),
+        Route("/api/disclosure/verdicts", server.api_disclosure_verdicts, methods=["POST"]),
+    ], middleware=[Middleware(Identity)])
+    with TestClient(app) as client:
+        state.post = lambda path, body: client.post(path, json=body)
+        monkeypatch.setattr(cli, "_dashboard_json",
+                            lambda method, path, payload=None, *, timeout=15: client.post(path, json=payload).json())
+        monkeypatch.setattr("agents.capabilities.github.bin.worktree_repo.repo_name", lambda: "autonomy")
+        monkeypatch.setenv("AUTONOMY_SESSION", "auto-landing")
+        yield state
+
+
+def test_graph_disclosure_scan_queues_a_job_that_will_run(world, dashboard):
+    from types import SimpleNamespace
+
+    from agents import dispatcher
+    from tools.graph import disclosure_cmd
+
+    repo, shas, _store = world
+    disclosure_cmd.cmd_scan(SimpleNamespace(commits=[shas[2]], author="auto-author"))
+    [job] = _queued()
+    assert job == {"session": "auto-author", "clone_session": "auto-landing", "repo": "autonomy", "org": ORG,
+                   "commits": [{"sha": shas[2], "key": scan_key(repo, shas[2])}]}
+    assert shas[2] in dispatcher._build_librarian_prompt("disclosure_scan", job)     # as the dispatcher will
+
+
+def test_a_job_runs_as_its_callers_organization_whatever_it_says(world, dashboard):
+    repo, shas, _store = world
+    payload = {"session": "auto-author", "repo": "autonomy", "org": "acme",
+               "commits": [{"sha": shas[2], "key": scan_key(repo, shas[2])}]}
+    assert dashboard.post("/api/librarians/jobs", {"job_type": "disclosure_scan", "payload": payload}).status_code == 201
+    assert _queued()[0]["org"] == ORG
+
+
+def test_a_scan_that_could_not_run_is_refused_when_asked(world, dashboard):
+    payload = {"session": "auto-author", "repo": "autonomy", "commits": [{"sha": "0" * 40, "key": "x"}]}
+    reply = dashboard.post("/api/librarians/jobs", {"job_type": "disclosure_scan", "payload": payload})
+    assert reply.status_code == 400 and "not in the managed clone" in reply.json()["error"]
+    assert _queued() == []
