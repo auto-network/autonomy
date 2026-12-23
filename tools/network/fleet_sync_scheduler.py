@@ -4429,10 +4429,14 @@ class FleetSyncScheduler:
                 cleared += landed
                 if landed == len(rows):
                     arrived.add(digest)
-            failed = [d for d in digests if d not in receiver.adopted]
+            tried = digests
             if broke_off is not None:
-                # Only the one it broke off in; those behind it weren't tried.
-                failed = failed[:1]
+                # The peer sends in the order asked and passes over what it
+                # lacks: tried are those up to the one it broke off in.
+                last = digests.index(receiver.begun) if receiver.begun in digests else -1
+                tried = digests[:last + (1 if receiver.begun not in receiver.adopted else 2)]
+                tried = tried or digests[:1]
+            failed = [d for d in tried if d not in receiver.adopted]
             # One whose row still doesn't take it isn't fetched every round.
             waits.note(arrived, failed + [d for d in receiver.adopted if d not in arrived])
             logger.info(

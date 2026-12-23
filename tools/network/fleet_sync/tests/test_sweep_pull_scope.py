@@ -474,3 +474,41 @@ def test_a_settled_store_completion_path_is_untouched(
         assert read_bootstrap(conn) is None
     finally:
         conn.close()
+
+
+def test_the_file_a_stream_broke_off_in_waits_and_so_does_what_was_skipped_before_it(tmp_path, monkeypatch):
+    """Files are sent in the order asked, one the peer lacks is passed over.
+    So what is behind the break is asked for again at once, the rest later."""
+    import hashlib
+
+    from tools.network.fleet_sync import blob_transport
+    from tools.network.fleet_sync.materialize import production_blob_store
+
+    scheduler, _ = _scheduler(tmp_path, settled=True)
+    here, lacking, broken, behind = (hashlib.sha256(name).hexdigest() for name in (b"here", b"lacking", b"broken", b"behind"))
+    waiting = [SimpleNamespace(digest=digest, size=size) for size, digest in enumerate((here, lacking, broken, behind), 1)]
+    monkeypatch.setattr(scheduler, "_store_for", lambda scope: SimpleNamespace(
+        attachment_backlog=lambda: list(waiting),
+        blob_store_root=lambda: production_blob_store(tmp_path / "files.db"),
+        drain_attachments=lambda rows: sum(waiting.remove(row) is None for row in rows)))
+    channel = _FakeChannel([])
+
+    async def frames():
+        if len(channel.sent) > 1:
+            raise ConnectionError("the stream broke off")
+        yield blob_transport._begin_frame(here, 4, "here", 1), False
+        yield blob_transport._chunk_frame(0, b"here"), False
+        yield blob_transport._begin_frame(broken, 9, "broken", 2), False
+        yield blob_transport._chunk_frame(0, b"bro"), False
+        raise ConnectionError("the stream broke off")
+    channel.recv_message_stream = frames
+
+    async def connect(*args, **kwargs):
+        return channel
+    monkeypatch.setattr(fss, "fleet_direct_connect", connect)
+
+    for _ in range(2):
+        with pytest.raises(ConnectionError):
+            asyncio.run(scheduler._drain_attachment_backlog(PEER, ["peer"]))
+    asked = [blob_transport.decode_blob_request(message) for message in channel.sent]
+    assert asked == [[here, lacking, broken, behind], [behind]]

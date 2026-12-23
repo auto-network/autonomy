@@ -251,6 +251,8 @@ class BlobReceiver:
         self.adopted: dict[str, Path] = {}
         self.missing: list[str] = []
         self.done = False
+        #: The object begun last, whether or not it arrived whole.
+        self.begun: str | None = None
         self._current: dict | None = None
         self._handle = None
         self._temp: Path | None = None
@@ -300,6 +302,7 @@ class BlobReceiver:
             dir=self.store.root, prefix=f".recv-{digest[:16]}.", delete=False
         )
         self._current = value
+        self.begun = digest
         self._handle = handle
         self._temp = Path(handle.name)
         self._received = 0
