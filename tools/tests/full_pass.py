@@ -196,7 +196,7 @@ def report(where: Path) -> int:
         for what, tests in (("NOT LOADED", errors), ("failed", got["failed"]), ("skipped", got["skipped"]), ("gave no test", {f: MAY_GIVE_NONE.get(f, "NOT KNOWN WHY") for f in silent})):
             for test, why in sorted(tests.items()):
                 print(f"  {what}: {test}" + (f"\n      {why}" if why else ""))
-        green = green and run.get("exit_code") == 0 and bool(got["passed"]) and not got["failed"] and not errors
+        green = green and run.get("exit_code") == 0 and bool(got["passed"]) and not got["failed"] and not errors and set(silent) <= set(MAY_GIVE_NONE)
     log = where / "guard" / "log.tsv"
     if log.is_file():
         rows = [line.split("\t") for line in log.read_text().splitlines()]

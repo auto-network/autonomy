@@ -72,3 +72,19 @@ def test_a_file_that_was_not_loaded_is_told_and_one_without_a_test_too(tmp_path)
     errors, silent = full_pass.unloaded(tmp_path, ["a/test_a.py::one", "a/test_b.py", "a/test_c.py"])
     assert errors == {"a/test_b.py": "import file mismatch:"}
     assert silent == ["a/test_c.py"]
+
+
+@pytest.mark.parametrize("silent, exit_code, green", [
+    ("tools/test_guard.py", 0, True), ("a/test_c.py", 0, False), ("tools/test_guard.py", 1, False)])
+def test_only_a_clean_run_without_an_unexplained_silent_file_is_green(tmp_path, monkeypatch, capsys, silent, exit_code, green):
+    (tmp_path / "events").mkdir()
+    (tmp_path / "events" / "events-gw0.ndjson").write_text("\n".join(map(json.dumps, [
+        {"kind": "collection", "nodes": ["a/test_a.py::one"]},
+        {"kind": "report", "nodeid": "a/test_a.py::one", "phase": "call", "outcome": "passed"}])))
+    (tmp_path / "run.json").write_text(json.dumps({"exit_code": exit_code, "selectors": ["a/test_a.py", silent]}))
+    (tmp_path / "pass.json").write_text(json.dumps({"sha": "0" * 40, "base": ""}))
+    monkeypatch.setattr(full_pass.subprocess, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, 0, f"at-1 · passed\nEvidence: {tmp_path}\n", ""))
+    assert full_pass.report(tmp_path) == (0 if green else 1)
+    said = capsys.readouterr().out
+    assert said.strip().endswith("GREEN") and ("NOT GREEN" not in said) == green
+    assert ("NOT KNOWN WHY" in said) == (silent == "a/test_c.py")
