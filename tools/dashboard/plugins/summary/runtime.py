@@ -1406,7 +1406,7 @@ def document_service():
             message_service(), MemorySetStore("DocumentWriterV1") if MOCK else _SetStore(WRITER_SET_ID),
             read=lambda org, note: graph_ops.note_document(note, org=org), suggest=graph_ops.suggest_wording,
             keep=graph_ops.keep_suggestion, undo=graph_ops.undo_suggestion, me=my_persona, ended=_ended_here,
-            starting=lambda ref: _starting(_here(ref)))
+            starting=lambda ref: _starting(_here(ref)), fresh=lambda ref: _for_document(_here(ref)))
     return _DOCUMENTS
 
 
@@ -1426,6 +1426,17 @@ def document_workspace(org: str) -> str:
 FOR_DOCUMENT = "document:"             # in ``launched_by`` of a session started here to talk about one
 DOCUMENT_QUIET_S = 3 * 3600
 ASK_THERE_S = 5
+
+
+def _for_document(name: str) -> bool:
+    """Whether the session *name* of this machine was started to talk about a document."""
+    if MOCK or not name:
+        return False
+    try:
+        from tools.dashboard.dao import dashboard_db
+        return str((dashboard_db.get_session(name) or {}).get("launched_by") or "").startswith(FOR_DOCUMENT)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def end_quiet_documents(now: float | None = None) -> list[str]:

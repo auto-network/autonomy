@@ -448,6 +448,19 @@ def test_who_takes_over_gets_what_nobody_answered_and_what_was_said(d):
     assert d.docs.attend("autonomy", d.note, lambda *_a: "here@a", anew=True)["session"] == "here@a"
 
 
+def test_who_answers_is_said_and_that_session_knows_their_screen(d, monkeypatch):
+    from tools.dashboard.dao import dashboard_db
+    assert "fresh" not in d.view()["writer"]
+    d.docs.fresh = lambda ref: ref == W
+    assert d.view()["writer"]["fresh"] is True
+    screen = d.docs.take("autonomy", d.note, W)["screen"]
+    for part in ("Keep it saves it in the note at once", "Done closes the view, nothing more", "Put it back", "Whole paragraph", "X, or a tap on what is chosen"):
+        assert part in screen
+    assert screen in documents.brief({"note": "n-1", "title": "Tea"}) and "write to nobody unless they ask you to" in documents.brief({"note": "n-1", "title": "Tea"})
+    monkeypatch.setattr(dashboard_db, "get_session", lambda name: {"launched_by": {"a": "document:n", "b": "session:x"}.get(name)})
+    assert [runtime._for_document(n) for n in ("a", "b", "c", "")] == [True, False, False, False]
+
+
 def test_what_is_said_while_it_starts_arrives_once_it_runs(d):
     d.live = False
     mid = d.say("Push hard.", "Softer.")["id"]

@@ -403,6 +403,8 @@ def cmd_document(args) -> None:
     if args.document_verb == "take":
         out = call("POST", f"/api/summary/document/{urllib.parse.quote(args.note)}/take", {})
         print(f"you answer for \u201c{out['title']}\u201d (version {out['version']}); what they say about it comes to you")
+        if out.get("screen"):
+            print("\n" + out["screen"])
         return
     wording = None
     if args.wording is not None:

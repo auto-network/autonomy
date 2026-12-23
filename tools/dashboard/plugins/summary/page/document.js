@@ -44,6 +44,7 @@
     '.dv-tray{position:absolute;left:0;right:0;bottom:0;z-index:3;padding:0 8px calc(8px + env(safe-area-inset-bottom));transform:translateY(110%);touch-action:none;will-change:transform}',
     '.dv-tray>div{max-width:560px;margin:0 auto;background:var(--raise);border-radius:28px;padding:8px 12px 12px;box-shadow:0 -10px 40px rgb(0 0 0/.35),inset 0 1px 0 var(--rule)}',
     '.dv-grab{height:14px;display:grid;place-items:center}.dv-grab:after{content:"";width:38px;height:5px;border-radius:5px;background:var(--mute)}',
+    '.dv-head{display:flex;align-items:center;min-height:44px;margin:-6px -4px 0 0;padding-left:10px;font-size:15px;color:var(--sub)}.dv-head>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#sv .dv-more{min-height:44px;padding:0 10px;font-size:15px;font-weight:550;white-space:nowrap;color:var(--ink);text-decoration:underline;text-decoration-color:var(--tint);text-decoration-thickness:1.5px;text-underline-offset:5px}#sv .dv-x{flex:none;width:44px;height:44px;display:grid;place-items:center}.dv-x svg{width:28px;height:28px;padding:8px;border-radius:28px;background:var(--rule);stroke:currentColor;stroke-width:2;stroke-linecap:round}',
     '.dv-line{padding:6px 10px 10px}.dv-line p{font-size:18px;line-height:1.32;font-weight:550;text-wrap:pretty}.dv-line p+p{margin-top:4px;font-size:15px;font-weight:400;color:var(--sub)}.dv-line:empty{display:none}',
     '.dv-mode{display:flex;align-items:center;gap:9px;padding:4px 10px 8px;font-size:15px;color:var(--sub);min-height:30px}.dv-mode:empty{display:none}.dv-mode.wait:before{content:"";flex:none;width:14px;height:14px;border-radius:14px;border:2px solid var(--mute);border-top-color:var(--tint);animation:dvturn 1.1s linear infinite}@keyframes dvturn{to{transform:rotate(360deg)}}',
     '.dv-fold{display:grid;grid-template-rows:0fr;transition:grid-template-rows .34s cubic-bezier(.22,.9,.28,1)}.dv-fold.on{grid-template-rows:1fr}.dv-fold>div{overflow:hidden;min-height:0;visibility:hidden;transition:visibility 0s .3s}.dv-fold.on>div{visibility:visible;transition:none}.dv-two{display:grid;grid-template-columns:1fr 1fr;gap:9px;padding-top:8px}',
@@ -115,11 +116,12 @@
 
     var root = el('div', 'dv'); root.tabIndex = -1; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true');
     var scroll = el('div', 'dv-scroll'), text = el('div', 'dv-text'), bar = el('div', 'dv-bar'), hint = el('span'), done = el('button', 'dv-done', 'Done');
-    var tray = el('div', 'dv-tray'), now = el('div', 'dv-fold'), old = el('button', 'dv-link'), line = el('div', 'dv-line'), mode = el('div', 'dv-mode'), other = el('button', 'dv-link', 'Get somebody to answer here'), boxAt = el('div');
+    var tray = el('div', 'dv-tray'), head = el('div', 'dv-head'), whom = el('span'), more = el('button', 'dv-more'), shut = el('button', 'dv-x'), now = el('div', 'dv-fold'), old = el('button', 'dv-link'), line = el('div', 'dv-line'), mode = el('div', 'dv-mode'), other = el('button', 'dv-link', 'Get somebody to answer here'), boxAt = el('div');
     var choose = el('div', 'dv-fold'), back = el('button', 'dv-opt', 'Put it back'), keep = el('button', 'dv-opt go', 'Keep it'), toast = el('div', 'dv-toast');
     line.setAttribute('role', 'status'); mode.setAttribute('role', 'status'); tray.inert = true;
     add(scroll, text); add(bar, add(el('div'), hint, done)); add(now, add(el('div'), old)); add(choose, add(el('div'), add(el('div', 'dv-two'), back, keep)));
-    add(tray, add(el('div'), el('div', 'dv-grab'), now, line, mode, other, boxAt, choose)); add(toast, el('span'), el('button'));
+    shut.setAttribute('aria-label', 'Let go of this passage'); shut.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11"/></svg>';
+    add(tray, add(el('div'), el('div', 'dv-grab'), add(head, whom, more, shut), now, line, mode, other, boxAt, choose)); add(toast, el('span'), el('button'));
     add(root, scroll, bar, tray, toast); host.appendChild(root);
 
     /* ---- the server ---- */
@@ -181,13 +183,15 @@
       });
     }
 
-    /* ---- choosing: a tap takes a sentence, a second its paragraph; hold and sweep for several ---- */
+    /* ---- choosing: a tap takes a sentence, a tap on what is chosen lets it go; hold and sweep for several, the tray has the whole paragraph ---- */
     function at(x, y) {
       var e = document.elementFromPoint(x, y); e = e && e.closest && e.closest('.dv-s'); if (e) return units[+e.dataset.u];
       var best = null, near = 22; units.forEach(function (u) { [].forEach.call(u.el.getClientRects(), function (r) { var d = Math.hypot(x < r.left ? r.left - x : x > r.right ? x - r.right : 0, y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0); if (d < near) { near = d; best = u; } }); }); return best;
     }
     function mates(u) { return units.filter(function (v) { return v.block === u.block; }); }
-    var press = null;
+    var press = null, one = null;     // one: the sentence they tapped, for the way back from its whole paragraph
+    more.onclick = function () { if (!sel) return; var u = sel.units[0]; settle(); if (sel.units.length > 1) paint([units.indexOf(one) >= 0 && sel.units.indexOf(one) >= 0 ? one : u]); else { one = u; paint(mates(u)); } start(); };
+    shut.onclick = function () { letGo(); };
     text.addEventListener('pointerdown', function (e) {
       if (e.button || !doc) return; var u = at(e.clientX, e.clientY); press = { x: e.clientX, y: e.clientY, u: u, sweep: false };
       if (u) press.t = setTimeout(function () { if (!press) return; press.sweep = true; buzz(); settle(); paint([u]); }, 300);
@@ -205,17 +209,19 @@
     text.addEventListener('pointercancel', function () { var p = press; press = null; if (p) { clearTimeout(p.t); if (p.sweep) start(); } });
     text.addEventListener('pointerup', function () {
       var p = press; press = null; if (!p) return; clearTimeout(p.t); if (p.sweep) { start(); return; } if (!p.u) { letGo(); return; } buzz();
-      var all = mates(p.u), one = sel && sel.units.length === 1 && sel.units[0] === p.u; if (one && p.u.sug) { aim(p); return; } if (one && all.length === 1) return;
-      settle(); paint(one || (p.u.lead && !p.u.sug) ? all : [p.u]); start();
+      if (sel && sel.units.indexOf(p.u) >= 0) { if (!sel.sug || !aim(p)) letGo(); return; }
+      settle(); one = p.u; paint(p.u.lead && !p.u.sug ? mates(p.u) : [p.u]); start();
     });
-    /* Inside new wording a tap points at one of its sentences: what they say next is about that one. Again, and it's the whole. */
+    /* Inside new wording a tap points at one of its sentences: what they say next is about that one. False when there is
+       nothing new to point at: that sentence again, or wording that is one sentence. */
     function aim(p) {
       settle(); var u = p.u, w = document.elementFromPoint(p.x, p.y), all = [].slice.call(u.el.querySelectorAll('w')), i = all.indexOf(w && w.closest && w.closest('w')), a, b;
-      if (i < 0 || showOld) return;
+      if (i < 0 || showOld) return false;
       function ends(x) { return x.classList.contains('brk') || /[.!?\u2026]["'\u201d\u2019)]*$/.test(x.textContent); }
       for (a = i; a > 0 && !ends(all[a - 1]);) a--; for (b = i; b < all.length - 1 && !ends(all[b]);) b++;
       var part = all.slice(a, b + 1).filter(function (x) { return !x.classList.contains('brk'); }), words = part.map(function (x) { return x.textContent; }).join(' '), off = !words || sel.part === words || part.length === all.length;
-      sel.part = off ? null : words; u.el.classList.toggle('aimed', !off); all.forEach(function (x) { x.classList.toggle('in', !off && part.indexOf(x) >= 0); });
+      if (off) return false;
+      sel.part = words; u.el.classList.add('aimed'); all.forEach(function (x) { x.classList.toggle('in', part.indexOf(x) >= 0); }); return true;
     }
     function paint(list) {
       sel = list.length ? { units: list, start: list[0].start, end: list[list.length - 1].end, sug: list.length === 1 ? list[0].sug : null, version: doc.version, nth: [list[0].nth[0], list[0].nth[1], list[list.length - 1].nth[1]] } : null;
@@ -259,10 +265,13 @@
       mode.className = 'dv-mode' + (open_ && m.state !== 'waiting' && !quiet && doc.writer && !doc.writer.ended ? ' wait' : '');
       var starting = attending === true || doc.writer && doc.writer.starting;
       mode.textContent = attending && !starting ? attending : !doc.writer && !starting ? 'Nobody answers for this document yet.' : open_ && m.state === 'sending' && !starting ? 'Sending'
-        : starting ? (open_ ? 'Whoever answers you is just starting and gets this first.' : 'Whoever answers you is just starting. You can talk already.')
+        : starting ? (open_ ? 'A new session is just starting and gets this first.' : 'A new session is just starting. You can talk already.')
         : doc.writer.ended ? (open_ ? 'Your words are kept, but ' : '') + who + ' isn\u2019t running, so nobody answers right now.'
         : !open_ ? '' : m.state === 'waiting' ? who + ' can\u2019t be reached right now. It gets this as soon as it can.'
         : who + ' has it' + (quiet ? ', but hasn\u2019t answered yet. Your words are kept.' : '');
+      var all = mates(sel.units[0]), w = doc.writer, on = w && !w.ended && !starting;
+      whom.textContent = !on ? '' : w.fresh ? 'A new session answers' : w.label ? w.label + ' answers' : '';
+      more.style.display = !g && all.length > 1 && !all.some(function (u) { return u.sug; }) ? '' : 'none'; more.textContent = sel.units.length > 1 ? 'One sentence' : 'Whole paragraph';
       now.classList.toggle('on', !!(g || keptOne)); choose.classList.toggle('on', !!g); boxAt.style.display = attending && attending !== true && (!doc.writer || doc.writer.ended) ? 'none' : '';
       other.style.display = open_ && !starting && (doc.writer && doc.writer.ended && !attending || Date.now() - Math.max(m.at, anewAt) > ANEW_MS) ? '' : 'none';
       old.textContent = g ? (showOld ? 'See the new wording' : 'See the old wording') : 'Undo the change you kept';
