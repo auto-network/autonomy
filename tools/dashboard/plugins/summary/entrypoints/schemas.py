@@ -168,6 +168,8 @@ class SummaryConfigV1(SettingSchema):
     attention_mode: str = field(default="off", enum=list(ATTENTION_MODES),
                                 description="Reviews of whether what the operator said was dealt with: off; shadow = "
                                             "recorded, nobody is messaged")
+    rechecks: bool = field(default=True, description="Ask sessions whether their open questions still need an answer, and remind "
+                                                     "those whose cards went quiet (recheck.py); false = no session is messaged")
 
     @classmethod
     def validate(cls, payload: dict) -> None:

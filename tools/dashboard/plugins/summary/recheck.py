@@ -168,13 +168,16 @@ class Rechecks:
     whether its machine answers, and when it last reported something; and with
     it when the operator last did anything here, 0 = not known."""
 
-    def __init__(self, service, *, look: Callable[[str, list[str]], tuple[dict[str, dict], float]]) -> None:
-        self.svc, self.look = service, look
+    def __init__(self, service, *, look: Callable[[str, list[str]], tuple[dict[str, dict], float]],
+                 on: Callable[[], bool] = lambda: True) -> None:
+        self.svc, self.look, self.on = service, look, on
         self._last: dict[str, float] = {}
         self._waited: dict[tuple[str, str], float] = {}     # (question, asked_at) -> seconds of the hour that have counted
         self._tried: dict[str, float] = {}
 
     def tick(self, org: str) -> None:
+        if not self.on():                       # and the hour of those already asked stands still
+            return
         now = self.svc.clock()
         step = now - self._last.get(org, float("-inf"))
         self._last[org] = now

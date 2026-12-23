@@ -452,7 +452,8 @@ def rechecks():
     global _RECHECKS
     if _RECHECKS is None:
         from tools.dashboard.plugins.summary import recheck
-        _RECHECKS = recheck.Rechecks(ask_service(), look=_recheck_look)
+        _RECHECKS = recheck.Rechecks(ask_service(), look=_recheck_look,
+                                     on=lambda: librarian.service().store.config().get("rechecks") is not False)
     return _RECHECKS
 
 

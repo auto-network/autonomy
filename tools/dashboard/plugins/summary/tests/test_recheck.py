@@ -299,6 +299,28 @@ def test_an_answer_to_one_out_of_date_reaches_the_session_with_a_warning(w):
     assert "confirmed" not in w.e.sent[-1]
 
 
+def test_the_operators_switch_stops_every_message_and_the_hour(w, monkeypatch):
+    key, other = w.ask(), working(w, "q2")
+    asked(w, key)
+    w.e.sent.clear()
+    on = [False]
+    w.r.on = lambda: on[0]
+    w.acts()
+    w.run(9)
+    assert w.e.sent == [] and w.page(key) is None
+    on[0] = True
+    w.run(1.1)
+    assert w.page(key)["state"] == "silent" and any("no new words" in m for m in w.e.sent)
+    from tools.dashboard.plugins.summary import librarian
+    cfg = librarian.config_defaults()
+    monkeypatch.setattr(runtime, "_RECHECKS", None)
+    monkeypatch.setattr(runtime, "ask_service", lambda: w.e.svc)
+    monkeypatch.setattr(librarian, "service", lambda: SimpleNamespace(store=SimpleNamespace(config=lambda: cfg)))
+    assert runtime.rechecks().on() is True
+    cfg["rechecks"] = False
+    assert runtime.rechecks().on() is False
+
+
 def test_an_answer_during_the_hour_ends_it(w):
     key = w.ask()
     asked(w, key)

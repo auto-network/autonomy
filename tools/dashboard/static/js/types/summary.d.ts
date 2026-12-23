@@ -136,6 +136,8 @@ export interface SummaryConfigV1 {
   waiting_mode?: 'off' | 'shadow';
   /** Reviews of whether what the operator said was dealt with: off; shadow = recorded, nobody is messaged */
   attention_mode?: 'off' | 'shadow';
+  /** Ask sessions whether their open questions still need an answer, and remind those whose cards went quiet (recheck.py); false = no session is messaged */
+  rechecks?: boolean;
 }
 
 /**
