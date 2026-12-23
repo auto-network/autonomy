@@ -291,15 +291,17 @@
     function act(id, what) { return call('/api/graph/suggestion/' + encodeURIComponent(id) + '/' + what, {}, doc.org); }
     function decide(g, yes) { return g.talk ? call('/api/summary/document/' + encodeURIComponent(note) + '/decide', { message: g.id, keep: yes }) : act(g.id, yes ? 'keep' : 'put-back'); }
     function sorry(e) { notice(e.reason === 'passage_changed' ? 'That passage has changed. Have another look.' : 'That didn\u2019t work. Try again.'); refresh(); }
+    /* What was said and answered about these words is settled; what is still on its way, here or elsewhere, is not. */
+    function forget(s) { sents = sents.filter(function (m) { return !m.reply || m.end <= s.start || m.start >= s.end; }); }
     var busy = false;
     keep.onclick = function () {
-      var g = sel && sel.sug; if (!g || busy) return; busy = true; settle(); buzz(); var u = sel.units[0]; showOld = false; tint(u); u.el.classList.add('keep');
+      var g = sel && sel.sug; if (!g || busy) return; busy = true; settle(); buzz(); var u = sel.units[0], at_ = sel; showOld = false; tint(u); u.el.classList.add('keep');
       var id = g.id; decide(g, true).then(function (r) { id = r.comment && r.comment.id || r.comment || g.id; return load(); }).then(function (d) {
-        kept++; sents = []; setTimeout(function () { letGo(); doc = d; render(); notice('Kept', 'Undo', function () { undo(id); }); }, 420);
+        kept++; forget(at_); setTimeout(function () { letGo(); doc = d; render(); notice('Kept', 'Undo', function () { undo(id); }); }, 420);
       }).catch(function (e) { u.el.classList.remove('keep'); sorry(e); }).then(function () { busy = false; });
     };
     back.onclick = function () {
-      var g = sel && sel.sug; if (!g || busy) return; busy = true; settle(); buzz(); showOld = false; sents = sents.filter(function (m) { return !m.reply || !about(sel) || m.end <= sel.start || m.start >= sel.end; });
+      var g = sel && sel.sug; if (!g || busy) return; busy = true; settle(); buzz(); showOld = false; forget(sel);
       decide(g, false).then(load).then(function (d) { swap(function () { doc = d; render(); }); setTimeout(talk, 170); }).catch(sorry).then(function () { busy = false; });
     };
     function undo(id) { if (busy) return; busy = true; toast.classList.remove('on'); act(id, 'undo').then(load).then(function (d) { kept--; swap(function () { doc = d; render(); }); setTimeout(talk, 170); }).catch(sorry).then(function () { busy = false; }); }
