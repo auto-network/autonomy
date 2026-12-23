@@ -145,6 +145,73 @@ def summaries_need() -> str:
 _NEEDS: list[tuple[float, str]] = [(float("-inf"), "")]
 
 
+_HAD_ONE: set[str] = set()
+
+
+def never_a_session(org: str) -> bool:
+    """Whether it is known that no session has ever run for *org*. A session
+    leaves an entry in the organization's store with its transcript, and a
+    record on its machine. A start that failed was none (the rule of
+    dao/sessions._failed_start_row's list: FAILED, and no transcript); one that
+    is starting, or being cleaned up after it failed, is one for now. Unreadable, or another machine of theirs that
+    may have had one, is not "never". One that ran is enough for good, so this
+    is asked no more then."""
+    if MOCK or org in _HAD_ONE:
+        return False
+    from tools.dashboard import session_presence
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
+    from tools.graph import settings_ops
+    from tools.network import fleet_roster
+    try:
+        # No entry at all is a machine that never joined others. The roster says None to that and to an error alike.
+        if fleet_roster.load_entries(org=None) and len(session_presence._active_roster() or ("?", "?")) > 1:
+            return False
+        db = settings_ops._open_read(org)
+        try:
+            had = db.conn.execute("SELECT 1 FROM sources WHERE type='session' LIMIT 1").fetchone() is not None
+        finally:
+            db.close()
+        starting = False
+        for row in () if had else map(dict, dashboard_db.get_conn().execute("SELECT * FROM tmux_sessions")):
+            state, transcript = derive_lifecycle_state(row), row.get("session_uuid") or row.get("jsonl_path")
+            if (session_presence.session_org(row) or PERSONAL) != org or state == "FAILED" and not transcript:
+                continue
+            if transcript or state == "ACTIVE":
+                had = True
+            else:                               # LAUNCHING, or the STOPPING a failed start goes through: it may be none yet
+                starting = True
+    except Exception:  # noqa: BLE001
+        logger.debug("summary: whether %s ever had a session can't be read", org, exc_info=True)
+        return False
+    if had:
+        _HAD_ONE.add(org)
+    return not (had or starting)
+
+
+def no_project_yet(org: str) -> bool:
+    """Whether it is known that *org* has no project: none on record, and no
+    group of the session board, which projects are made from, has a session of
+    it. A session on the board nobody here knows may be one of its own, so then
+    it isn't known; nor when anything can't be read."""
+    if MOCK:
+        return False
+    from tools.dashboard import session_board_settings
+    from tools.dashboard.dao import dashboard_db
+    try:
+        with reading_strictly():
+            if status_service().load(org):
+                return False
+            for member in {m["session"] for g in session_board_settings.list_groups() for m in g.get("members") or [] if m.get("session")}:
+                name = session_board_settings.local_name(member)
+                if _member_org(org, member) == org or not name or dashboard_db.get_session(name) is None:
+                    return False
+    except Exception:  # noqa: BLE001
+        logger.debug("summary: whether %s has a project can't be read", org, exc_info=True)
+        return False
+    return True
+
+
 def own_place() -> str:
     """Where the dashboard files a card about the operator's own account: their
     own space, which no other member reads. Where the page doesn't show that,
@@ -2205,7 +2272,12 @@ def build_state(selected: dict | None = None) -> dict:
                 raise
             logger.warning("summary: %s could not be drawn", org, exc_info=True)
             one = _only_a_line(org, page_orgs.UNREADABLE, "unreadable")
-        one["unattended"] = org in got.unattended
+        if org != PERSONAL:                     # its sessions make no projects, so there is nothing to switch on
+            one["unattended"] = org in got.unattended
+        if "trouble" not in one and never_a_session(org):
+            one["sessions"] = "none"            # else left out: there was one, or it isn't known
+        if "trouble" not in one and one.get("unattended") is False and no_project_yet(org):
+            one["projects"] = "none"            # the same; asked only where summaries could be offered
         # Their own space is there from the start; it shows once there is something in it.
         if org == PERSONAL and orgs and not one.get("messages") and one["topics"][0]["id"] == "quiet" and "trouble" not in one:
             continue

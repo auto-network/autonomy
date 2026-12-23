@@ -1318,6 +1318,8 @@ async def post_unattended(request: Request) -> JSONResponse:
     org = _one_org(_asks(), named)
     if isinstance(org, JSONResponse):
         return org
+    if on and org == page_orgs.PERSONAL:
+        return JSONResponse({"status": "no_projects", "error": "Your own space has no projects to write about."}, status_code=409)
     if on and await asyncio.to_thread(_asks_runtime().summaries_need):
         return JSONResponse({"status": "needs_claude", "error": "This needs a Claude sign-in."}, status_code=409)
     try:

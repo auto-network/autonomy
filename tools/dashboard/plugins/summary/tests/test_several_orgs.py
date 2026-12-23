@@ -564,6 +564,12 @@ def test_summaries_are_not_offered_without_the_sign_in_they_use(page, monkeypatc
     assert page("operator", "POST", "unattended", {"org": ORG, "on": True})[0] == 200
 
 
+def test_their_own_space_has_nothing_to_switch_on(page):
+    assert {o["id"]: o.get("unattended", "left out") for o in page.state()["orgs"]} == {ORG: False, "personal": "left out"}
+    status, said = page("operator", "POST", "unattended", {"org": "personal", "on": True})
+    assert (status, said["status"]) == (409, "no_projects")
+
+
 def test_the_need_is_what_the_accounts_say_and_a_failed_look_says_nothing(org, monkeypatch):  # noqa: F811
     """The settings store itself fails, not the function that lists accounts:
     that one can answer "none" to an error."""
@@ -605,3 +611,116 @@ def test_one_that_cant_be_read_keeps_its_name(monkeypatch):
         monkeypatch.setattr(org_identity, "resolve_org_identity", broken)
         assert runtime._org_face("garden") == {"name": "Garden Club", "color": "#123456"}
         assert runtime._org_face("tools")["name"] == "Tools"
+
+
+# ---- a new person: no session has ever run (state.orgs[].sessions)
+
+@pytest.fixture
+def machine(org, tmp_path, monkeypatch):  # noqa: F811
+    """A machine with an empty record of sessions, alone in its fleet."""
+    from tools.dashboard import session_presence
+    from tools.dashboard.dao import dashboard_db
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(runtime, "_HAD_ONE", set())
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE tmux_sessions (tmux_name TEXT, type TEXT, project TEXT, state TEXT, session_uuid TEXT, jsonl_path TEXT)")
+    monkeypatch.setattr(dashboard_db, "get_conn", lambda: conn)
+    roster = {"a1": "one"}
+    from tools.network import fleet_roster
+    monkeypatch.setattr(session_presence, "_active_roster", lambda: roster)
+    monkeypatch.setattr(fleet_roster, "load_entries", lambda org=None: list(roster))
+    monkeypatch.setattr(session_presence, "session_org", lambda row: row["project"] or None)
+    return SimpleNamespace(conn=conn, roster=roster)
+
+
+def test_never_is_said_only_when_there_was_none(machine):
+    never = runtime.never_a_session
+    assert never(ORG) and never("personal")
+    machine.conn.execute("INSERT INTO tmux_sessions VALUES ('auto-1', 'container', ?, 'ENDED', 'u', NULL)", (ORG,))
+    assert not never(ORG) and never("personal")
+    machine.conn.execute("INSERT INTO tmux_sessions VALUES ('host-1', 'host', '', 'ACTIVE', NULL, NULL)")          # no organization is their own space
+    assert not never("personal")
+    machine.conn.execute("DELETE FROM tmux_sessions")
+    assert not never(ORG) and not never("personal")                                         # one is enough for good
+
+
+def test_a_start_that_failed_was_no_session(machine):
+    """Who comes to the page without one has often just seen it fail."""
+    def row(name, state, uuid=None):
+        machine.conn.execute("INSERT INTO tmux_sessions VALUES (?, 'container', '', ?, ?, NULL)", (name, state, uuid))
+    never = lambda: runtime.never_a_session("personal")
+    row("auto-1", "FAILED")
+    row("auto-2", "FAILED")
+    assert never() and runtime._HAD_ONE == set()
+    row("auto-3", "LAUNCHING")
+    assert not never() and runtime._HAD_ONE == set()        # for now: it may fail as well
+    for state, none in (("FAILED", True), ("STOPPING", False), ("FAILED", True)):       # the way a failed start goes
+        machine.conn.execute("UPDATE tmux_sessions SET state=? WHERE tmux_name='auto-3'", (state,))
+        assert never() is none and runtime._HAD_ONE == set(), state
+    machine.conn.execute("UPDATE tmux_sessions SET session_uuid='u' WHERE tmux_name='auto-3'")
+    assert not never() and runtime._HAD_ONE == {"personal"}  # it ran, and failed later
+
+
+def test_a_session_of_long_ago_is_found_in_the_store(machine):
+    from tools.graph.db import GraphDB
+    db = GraphDB(settings_ops._db_path("personal"))
+    db.conn.execute("INSERT INTO sources (id, type, platform, title, created_at) VALUES ('s-1', 'session', 'claude', 'x', '2026-03-01T00:00:00Z')")
+    db.conn.commit()
+    db.close()
+    assert not runtime.never_a_session("personal") and runtime.never_a_session(ORG)
+
+
+def test_what_isnt_known_is_not_never(machine, monkeypatch):
+    machine.roster["b2"] = "two"                            # it may have had one there
+    assert not runtime.never_a_session("personal")
+    del machine.roster["b2"]
+    assert runtime.never_a_session("personal")
+    from tools.dashboard import session_presence
+    from tools.network import fleet_roster
+    with monkeypatch.context() as m:
+        m.setattr(session_presence, "_active_roster", lambda: None)         # what it says to an error, too
+        assert not runtime.never_a_session("personal")
+        m.setattr(fleet_roster, "load_entries", lambda org=None: [])        # never joined any other
+        assert runtime.never_a_session("personal")
+        m.setattr(fleet_roster, "load_entries", lambda org=None: 1 / 0)
+        assert not runtime.never_a_session("personal")
+    with monkeypatch.context() as m:
+        m.setattr(settings_ops, "_open_read", lambda *a: 1 / 0)
+        assert not runtime.never_a_session("personal")
+    machine.conn.execute("DROP TABLE tmux_sessions")
+    assert not runtime.never_a_session("personal")
+    assert runtime._HAD_ONE == set()                        # and that is no answer to keep
+
+
+def test_the_page_says_it_for_each_and_nothing_where_one_has_run(page, monkeypatch):
+    monkeypatch.setattr(runtime, "never_a_session", lambda o: o == "personal")
+    assert {o["id"]: o.get("sessions", "left out") for o in page.state()["orgs"]} == {ORG: "left out", "personal": "none"}
+    page.orgs = page_orgs.Orgs(shown=(ORG,), members=(ORG, "personal"), unattended=(ORG,), unreadable=("busy",))
+    monkeypatch.setattr(runtime, "never_a_session", lambda o: False)            # the operator's page, as it was
+    monkeypatch.setattr(runtime, "no_project_yet", lambda o: 1 / 0)             # not even asked where summaries are on
+    assert all("sessions" not in o and "projects" not in o for o in page.state()["orgs"])
+
+
+def test_no_project_is_said_only_when_the_board_was_read_and_has_none(machine, page, monkeypatch):
+    from tools.dashboard import session_board_settings as board
+    from tools.dashboard.dao import dashboard_db
+    known = {"auto-1": {"project": ORG}, "host-1": {"project": ""}}
+    monkeypatch.setattr(dashboard_db, "get_session", known.get)
+    monkeypatch.setattr(board, "local_name", lambda ref: ref.partition("@")[0] if ref.endswith("@here") else None)
+    monkeypatch.setattr(runtime, "status_service", lambda: SimpleNamespace(load=lambda o: records.get(o) or {}, mode=lambda: "off"))
+    groups, records = [], {}
+    monkeypatch.setattr(board, "list_groups", lambda: groups)
+    assert runtime.no_project_yet(ORG) and {o["id"]: o.get("projects") for o in page.state()["orgs"]} == {ORG: "none", "personal": None}
+    groups.append({"slug": "g", "members": [{"session": "host-1@here"}]})
+    assert runtime.no_project_yet(ORG)                      # somebody else's group
+    groups.append({"slug": "h", "members": [{"session": "auto-1@here"}]})
+    assert not runtime.no_project_yet(ORG)
+    groups[:] = [{"slug": "i", "members": [{"session": "auto-9@here"}]}]
+    assert not runtime.no_project_yet(ORG)                  # nobody here knows that one
+    groups[:] = []
+    records[ORG] = {"desk": {"name": "Desk"}}
+    assert not runtime.no_project_yet(ORG)                  # on record, though its group has gone
+    records.clear()
+    monkeypatch.setattr(board, "list_groups", lambda: 1 / 0)
+    assert not runtime.no_project_yet(ORG) and "projects" not in page.state()["orgs"][0]
