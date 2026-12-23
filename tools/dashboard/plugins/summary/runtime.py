@@ -61,6 +61,33 @@ def key_wins(set_id: str, key: str, payload: dict) -> dict:
         return payload                      # not a key this plugin writes
 
 
+PERSONAL = "personal"
+
+
+def _personal_rows(set_id: str, clause: str, params: tuple) -> list[dict]:
+    """The rows of *set_id* in the operator's own space, oldest first; for
+    :func:`own_rows` and nothing else.
+
+    Rows there are unsigned by design: the store has no ledger and no other
+    member, and it syncs between the operator's own machines only. What keeps a
+    session from writing one is ``@written_by("dashboard")``, so a set without
+    it is refused here. A signed row is not something this dashboard writes
+    there, and is left out. This is no rule for an organization's store that
+    has no ledger: its rows wait until it is founded."""
+    from tools.graph import settings_ops
+    from tools.graph.schemas.registry import declared_writer
+    if declared_writer(set_id) != "dashboard":
+        raise RuntimeError(f"{set_id} is not written by the dashboard alone, so it isn't read from the operator's own space")
+    db = settings_ops._open_read(PERSONAL, set_id)
+    try:
+        cur = db.conn.execute("SELECT * FROM settings WHERE set_id=? AND deprecated=0 AND signature IS NULL AND " + clause
+                              + " ORDER BY created_at ASC, rowid ASC", (set_id, *params))
+        names = [c[0] for c in cur.description]
+        return [dict(zip(names, row)) for row in cur.fetchall()]
+    finally:
+        db.close()
+
+
 def own_rows(org: str, set_id: str, key_prefix: str | None = None,
              key: str | None = None, strict: bool = False, only: tuple[str, tuple] | None = None) -> list[tuple[str, dict]]:
     """``[(key, payload)]`` of live base rows of *set_id* in *org* that this
@@ -75,6 +102,9 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
     * Another member's machine: org sync replicates the rows it wrote, signed
       by that member's delegate; this filter drops them (the jobs.py rule),
       so they are never shown or delivered here.
+
+    The operator's own space has no ledger and no other member: see
+    :func:`_personal_rows`.
 
     Fails closed: no ledger, no persona, or a bad signature reads as absent.
     ``only`` (an SQL condition and its values) leaves rows out before their
@@ -97,19 +127,23 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
     if only is not None:
         clause, params = f"{clause} AND ({only[0]})", (*params, *only[1])
     try:
-        genesis, rows = jobs._read_rows(org, set_id, clause, params)
+        if org == PERSONAL:
+            ours = _personal_rows(set_id, clause, params)
+        else:
+            genesis, rows = jobs._read_rows(org, set_id, clause, params)
     except Exception:  # noqa: BLE001 — unreadable or unsigned store: nothing is acted on
         if strict:
             raise
         logger.warning("summary: %s in %s unreadable as signed rows", set_id, org, exc_info=True)
         return []
-    operator = jobs.operator_persona(genesis)
-    if strict and operator is None:
-        raise RuntimeError(f"no operator persona to verify {set_id} in {org} against")
+    if org != PERSONAL:                     # not in the try: who the operator is there, unreadable, must not read as "no cards"
+        operator = jobs.operator_persona(genesis)
+        if strict and operator is None:
+            raise RuntimeError(f"no operator persona to verify {set_id} in {org} against")
+        ours = [row for row, persona, _by_persona in rows if operator is not None and persona == operator]
     latest: dict[str, dict] = {}
-    for row, persona, _by_persona in rows:
-        if operator is not None and persona == operator:
-            latest[row["key"]] = key_wins(set_id, row["key"], jobs._payload(row))        # oldest first: the last one wins
+    for row in ours:
+        latest[row["key"]] = key_wins(set_id, row["key"], jobs._payload(row))        # oldest first: the last one wins
     out = sorted(latest.items())
     if load is not None:
         load[memo] = out
@@ -688,6 +722,8 @@ def _present_sessions(org: str) -> set[tuple[str, str]]:
     organization's own store, kept only when signed for this operator."""
     import time as _time
 
+    if org == PERSONAL:
+        return set()                        # machines say it to organizations only
     from tools.graph.schemas.org_session_presence import ORG_SESSION_PRESENCE_SET_ID
     at, found = _PRESENT.get(org, (float("-inf"), set()))
     if _time.monotonic() - at >= PRESENCE_S:
@@ -1331,6 +1367,8 @@ def live_session_rows(org: str) -> list[dict]:
     operator's machines, newest first, from its own presence rows (signed for
     this operator). ``ref`` is name@machine, to write to it."""
     import time as _time
+    if org == PERSONAL:
+        return []                           # as _present_sessions
     at, rows = _LIVE_SESSIONS.get(org, (float("-inf"), []))
     if _time.monotonic() - at < PRESENCE_S:
         return rows
