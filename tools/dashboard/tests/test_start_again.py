@@ -95,3 +95,23 @@ def test_it_is_offered_where_the_choices_are_known(jobs):
     dashboard_db.insert_session("auto-old", "container", "books")
     SessionLifecycleStateWriter().fail("auto-old", phase="preparing", reason="x")
     assert _offered(client, "auto-old") is False
+
+
+@pytest.mark.parametrize("how, state", [("restart", "ACTIVE"), ("retry", "FAILED")])
+def test_a_session_that_was_talked_to_goes_on_with_its_conversation(jobs, monkeypatch, tmp_path, how, state):
+    """Its first note is not sent twice, and the account picked at its start,
+    gone or left meanwhile, neither comes back nor stands in the way."""
+    client, name = _failed(jobs, **CHOSEN)
+    talk = tmp_path / "run" / "sessions" / "-workspace-repo" / "u-1.jsonl"
+    talk.parent.mkdir(parents=True)
+    talk.write_text("{}\n")
+    conn = dashboard_db.get_conn()
+    conn.execute("UPDATE tmux_sessions SET session_uuid='u-1', jsonl_path=?, state=? WHERE tmux_name=?",
+                 (str(talk), state, name))
+    conn.commit()
+    monkeypatch.setattr(harness_accounts, "check_account", lambda *a: (harness_accounts.ACCOUNT_NOT_FOUND, "gone"))
+    answer = client.post(f"/api/session/{name}/{how}")
+    assert answer.status_code == 202, answer.text
+    again = jobs[-1].config
+    assert (jobs[-1].action, again["resume"], again["resume_uuid"]) == (how, True, "u-1")
+    assert not {"primer_url", "primer_text", "account", "account_org", "first_message"} & set(again)
