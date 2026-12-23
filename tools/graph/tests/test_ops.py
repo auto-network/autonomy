@@ -174,6 +174,33 @@ def test_query_attention_includes_claude_platform_sessions(graph_db_env):
     assert rows[0]["content"] == "please check the backfill approval"
 
 
+@pytest.mark.parametrize("meta,theirs", [
+    ({"session_type": "terminal", "container_name": "auto-0719-124323"}, True),
+    ({"container_name": "auto-0719-124323"}, True), ({}, True),              # older rows of people's sessions
+    ({"session_type": "agentic", "container_name": "agentic-project-status-6d5c"}, False),
+    ({"container_name": "agentic-project-status-6d5c"}, False),              # read live, so without its type
+    ({"container_name": "librarian-review_report-9-abcd1234"}, False)])
+def test_what_a_job_was_told_is_not_the_operators(graph_db_env, meta, theirs):
+    """2026-12-23: most of an evening's list was the prompts of status jobs."""
+    db = GraphDB(str(graph_db_env))
+    session = Source(type="session", platform="claude", title="x", metadata={"session_id": "s", **meta})
+    db.insert_source(session)
+    db.insert_thought(Thought(source_id=session.id, content="You write the status card of one project.", role="user", turn_number=1))
+    db.commit()
+    assert bool(ops._query_attention(db)) is theirs
+    db.close()
+
+
+@pytest.mark.parametrize("kind,theirs", [("agentic", False), ("terminal", True)])
+def test_a_source_made_at_once_knows_what_kind_of_session_it_is(graph_db_env, kind, theirs):
+    src = ops.insert_eager_session_source(org="autonomy", file_path="/x/a.jsonl", session_uuid="u", container_name="any", session_type=kind)
+    db = GraphDB(str(graph_db_env))
+    db.insert_thought(Thought(source_id=src["id"], content="Label the shelf, please.", role="user", turn_number=1))
+    db.commit()
+    assert bool(ops._query_attention(db)) is theirs
+    db.close()
+
+
 @pytest.fixture
 def multi_org_env(tmp_path, monkeypatch):
     """Real, separate per-org DBs — needed to exercise the global-scope

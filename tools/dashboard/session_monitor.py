@@ -4064,7 +4064,7 @@ class SessionMonitor:
             return False
 
         try:
-            from tools.graph.ingest import session_target_org, _normalize_session_path
+            from tools.graph.ingest import _load_session_meta, _normalize_session_path, session_target_org
             row = get_session(tmux_name)
             default_org = row.get("project") if row else None
             org = session_target_org(jsonl_path, default=default_org)
@@ -4082,6 +4082,7 @@ class SessionMonitor:
                 session_uuid=transcript_session_uuid(jsonl_path),
                 platform=(row.get("harness") if row else None) or "claude",
                 container_name=tmux_name,
+                session_type=_load_session_meta(Path(jsonl_path)).get("type"),
             )
             from tools.dashboard.dao.dashboard_db import set_graph_source_validated
             set_graph_source_validated(tmux_name, src["id"])

@@ -2500,6 +2500,7 @@ def insert_eager_session_source(
     session_uuid: str,
     platform: str = "claude-code",
     container_name: str | None = None,
+    session_type: str | None = None,
 ) -> dict:
     """Eager-create a zero-turn ``type='session'`` source row (W2).
 
@@ -2548,6 +2549,8 @@ def insert_eager_session_source(
         }
         if container_name:
             metadata["container_name"] = container_name
+        if session_type:                        # what kind of session it is; without it a job reads as a person's
+            metadata["session_type"] = session_type
 
         source = Source(
             type="session",
@@ -4690,6 +4693,12 @@ def _query_attention(
         "t.role = 'user'",
         """(json_extract(s.metadata, '$.session_type') IN ('terminal', 'chatwith', 'host')
             OR json_extract(s.metadata, '$.session_type') IS NULL)""",
+        # Our own jobs: what one was told is never the operator's. Those read
+        # live before 2026-12-23 have no type; the launcher alone names a
+        # session like this (agents/dispatcher.py).
+        """NOT (json_extract(s.metadata, '$.session_type') IS NULL AND (
+            COALESCE(json_extract(s.metadata, '$.container_name'), '') LIKE 'agentic-%'
+            OR COALESCE(json_extract(s.metadata, '$.container_name'), '') LIKE 'librarian-%'))""",
     ]
     params: list = []
 
