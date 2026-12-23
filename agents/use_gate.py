@@ -214,19 +214,13 @@ def _write_stop(conn: sqlite3.Connection, org: str, use: str, *, kind: str, labe
 
 
 def _note_hit(conn: sqlite3.Connection, org: str, use: str, at: float) -> None:
-    # One an hour is enough to know the day, however often it is refused.
-    conn.execute("INSERT INTO use_hits (org, use, at) SELECT ?, ?, ? WHERE NOT EXISTS "
-                 "(SELECT 1 FROM use_hits WHERE org = ? AND use = ? AND at > ? AND at <= ?)", (org, use, at, org, use, at - HOUR_S, at))
-    conn.execute("DELETE FROM use_hits WHERE at < ?", (at - KEEP_S,))
-
-
-def note_hit(use: str, *, org: str, at: float) -> None:
-    """A limit kept elsewhere refused *use*: the day is remembered here."""
-    conn = _connect()
+    """For the Tokens page alone. Nothing reads it to decide what may start,
+    and when it can't be written the stop it stands beside holds all the same."""
     try:
-        _note_hit(conn, org, use, at)
-    finally:
-        conn.close()
+        conn.execute("INSERT INTO use_hits (org, use, at) VALUES (?, ?, ?)", (org, use, at))
+        conn.execute("DELETE FROM use_hits WHERE at < ?", (at - KEEP_S,))
+    except sqlite3.Error:
+        logger.warning("use gate: that %s reached its limit was not remembered", use, exc_info=True)
 
 
 def hits(*, since: float) -> dict[str, list[float]]:

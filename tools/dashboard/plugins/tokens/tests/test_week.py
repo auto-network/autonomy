@@ -221,14 +221,29 @@ def test_a_limit_that_was_reached_is_remembered_after_it_runs_again(tmp_path, mo
     monkeypatch.setattr(use_gate, "limits", lambda org, use, kind: (2, 9))
     assert [use_gate.admit("x", org="acme", now=NOW + i).allowed for i in range(4)] == [True, True, False, False]
     use_gate.resume("x", org="acme", by="operator", now=NOW + 9)
-    for at in (NOW + 20, NOW + 30, NOW + 4000):
-        use_gate.note_hit("y", org="acme", at=at)
-    assert use_gate.hits(since=NOW) == {"x": [NOW + 2], "y": [NOW + 20, NOW + 4000]} and use_gate.hits(since=NOW + 5000) == {}
-    march = midnights(datetime(2026, 11, 3, 12, tzinfo=timezone.utc).timestamp(), "America/Chicago")     # on 1 November a day has 25 hours
-    for at in (march[4] + 60, march[4] + 3 * 3600, march[4] + 24.5 * 3600, march[5] + 60):
-        use_gate.admit("z", org="acme", now=at)
-    hours = use_gate.starts_by_hour(march)["z"]
-    assert [sum(day) for day in hours] == [0, 0, 0, 0, 2, 0, 0] or [sum(day) for day in hours] == [0, 0, 0, 0, 3, 1, 0]
+    assert use_gate.hits(since=NOW) == {"x": [NOW + 2]} and use_gate.hits(since=NOW + 5000) == {}
+    november = midnights(datetime(2026, 11, 3, 12, tzinfo=timezone.utc).timestamp(), "America/Chicago")     # 1 November has 25 hours
+    for at in (november[4] + 60, november[4] + 24.5 * 3600, november[5] + 60, november[7] - 60):
+        use_gate.admit(f"z{at}", org="acme", now=at)
+    hours = [[sum(h) for h in zip(*days)] for days in zip(*use_gate.starts_by_hour(november).values())]
+    assert [sum(day) for day in hours] == [0, 0, 0, 0, 2, 1, 1] and (hours[4][0], hours[4][23], hours[5][0], hours[6][23]) == (1, 1, 1, 1)
+
+
+def test_a_limit_stops_the_work_also_when_the_day_cannot_be_remembered(tmp_path, monkeypatch):
+    """The page's note stands in the same step as the stop: it must never undo it."""
+    import sqlite3
+
+    from agents import dispatch_db
+
+    def store():
+        conn = sqlite3.connect(tmp_path / "dispatch.db")
+        conn.execute("CREATE TABLE IF NOT EXISTS use_hits (wrong TEXT)")
+        return conn
+    monkeypatch.setattr(dispatch_db, "_get_conn", store)
+    monkeypatch.setattr(use_gate, "_setting", lambda *a: None)
+    monkeypatch.setattr(use_gate, "limits", lambda org, use, kind: (1, 9))
+    assert [use_gate.admit("x", org="acme", now=NOW + i).allowed for i in range(3)] == [True, False, False]
+    assert use_gate.is_stopped("x", org="acme") and use_gate.overview(NOW + 9)[0]["by"] == "limit"
 
 
 def _shape(x):
