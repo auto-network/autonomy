@@ -16,6 +16,7 @@
 (function () {
   'use strict';
   var STORE = 'autonomy.frontPage.drafts', KEEP_MS = 2 * 864e5, TAIL_MS = 600, COVERED_MS = 1000;
+  var KEYS = '<i><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M8 14h8"/></svg></i>';
   var ICON = '<i><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></i>';
   var CSS = '#sv .mic{flex:none;width:48px;height:48px;display:none;place-items:center;border-radius:24px;touch-action:manipulation}'
     + '#sv .can-talk .mic{display:grid}#sv .can-talk .send{margin-left:-6px}'
@@ -25,9 +26,18 @@
     + '#sv .talking .mic i{background:oklch(.62 .2 25);color:#fff}'
     + '#sv .talking.waiting .mic i{animation:sv-mic 1s ease-in-out infinite}@keyframes sv-mic{50%{opacity:.45}}'
     + '#sv .tx[data-voice]:empty:before{content:attr(data-voice)}'
+    + '#sv .keys,.grip_,.name_{display:none}#sv .ed:not(.row_) .clip_{flex:1;min-width:0;display:flex}'
+    + '#sv .ed.row_{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto auto;align-items:center;gap:0;cursor:default}'
+    + '#sv .row_ .lost_{grid-row:2;grid-column:1/-1;padding:10px 18px 0}#sv .row_ .strip{grid-row:3;grid-column:1/-1;order:0}#sv .row_ .grip_{display:block;grid-row:1;grid-column:1/-1;height:0;overflow:hidden;touch-action:none;cursor:ns-resize}#sv .row_.words .grip_{height:22px;margin:-10px 0 0}#sv.glide{transition:padding-bottom .16s ease-out}#sv.glide .row_ :is(.clip_,.grip_){transition:height .16s ease-out,margin .16s ease-out}.grip_:before{content:"";display:block;width:38px;height:4px;border-radius:4px;margin:16px auto 0;background:currentColor;opacity:.34}'
+    + '#sv .row_ .clip_{grid-row:4;grid-column:1/-1;overflow:hidden;height:0;touch-action:none}#sv .row_.over .clip_,#sv .row_.typing .clip_{touch-action:pan-y}'
+    + '#sv .row_ .tx{box-sizing:border-box;height:100%;min-height:0;max-height:none;width:100%;padding:4px 18px 0!important;overflow:hidden;user-select:none;-webkit-user-select:none;cursor:default}#sv .row_.over .tx,#sv .row_.typing .tx{overflow-y:auto}#sv .row_.typing .tx{user-select:text;-webkit-user-select:text;cursor:text}#sv .row_ .tx:empty:before{content:none}'
+    + '#sv .row_.cut .tx{-webkit-mask:linear-gradient(transparent,#000 24px);mask:linear-gradient(transparent,#000 24px)}'
+    + '#sv .row_ .pic,#sv .row_ .name_,#sv .row_ .keys,#sv .row_ .mic,#sv .row_ .send{grid-row:5;margin:0}#sv .row_ .pic{grid-column:1}#sv .row_ .name_{grid-column:2;display:block;padding:12px 6px;font-size:16px;line-height:24px;color:var(--sub,var(--soft));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:none;user-select:none;-webkit-user-select:none}'
+    + '#sv .row_ .keys{grid-column:3;display:grid;width:48px;height:48px;place-items:center;touch-action:manipulation}#sv .row_ .mic{grid-column:4}#sv .row_ .send{grid-column:5}#sv .keys i{width:36px;height:36px;border-radius:36px;display:grid;place-items:center;color:var(--soft)}#sv .keys svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}#sv .typing .keys i{background:var(--ink);color:var(--bg)}'
+    + '#sv .row_.waiting:not(.trouble) .mic i{background:none;color:oklch(.72 .17 25);box-shadow:inset 0 0 0 2px oklch(.68 .19 25)}#sv .row_.trouble .mic i{background:oklch(.8 .15 75);color:#1b1406;position:relative;animation:none}#sv .row_.trouble .mic i:after{content:"!";position:absolute;right:-3px;top:-4px;width:16px;height:16px;border-radius:16px;background:#1b1406;color:oklch(.86 .15 75);font:700 12px/16px system-ui;text-align:center}'
     + '@media(prefers-reduced-motion:reduce){#sv .talking.waiting .mic i{animation:none;opacity:.6}}';
 
-  var capture = null, drafts = null, saved = '', say = function () {};
+  var said = null, capture = null, drafts = null, saved = '', say = function () {};
 
   // ---- the app that hosts this page --------------------------------------
   function context() {
@@ -89,6 +99,7 @@
     var on = !!capture && capture.box === box, s = on ? status(capture) : null, b = box.mic;
     box.classList.toggle('talking', on); box.classList.toggle('waiting', on && s[1]);
     b.setAttribute('aria-pressed', on); b.setAttribute('aria-label', on ? 'Pause dictation. ' + s[0] : 'Dictate');
+    if (box.row) { rowPaint(box, on, s); return; }
     if (on) box.box.dataset.voice = s[0]; else delete box.box.dataset.voice;
   }
 
@@ -193,22 +204,135 @@
     c.lease.release(); paint(c.box); save();
   }
 
+  /* ---- the row (OD-144): the words over the full width, and under them one row: a photo, whose session it is, then keyboard, microphone, send.
+     The words are never editable but by the keyboard button, and a tap on them does nothing. The person sets how tall they may get; it is kept on
+     this device, being the size of one screen. Nothing here starts, stops or leaves the microphone. Behind a flag until it was tried on a phone. */
+  var FLAG = 'front_page.words_above', SIZE = 'autonomy.frontPage.boxLines', LINE = 24, PAD = 4, trouble = null;
+  function flagged() { try { var c = context(), f = c && c.root.Alpine.store('flags'); return !!(f && f.get(FLAG) === true); } catch (e) { return false; } }
+  function most(box) { return Math.max(1, Math.min(Math.floor(innerHeight * .5 / LINE), box.most ? box.most(box) : 99)); }
+  function limit(box) { var n = 0; try { n = parseInt(localStorage.getItem(SIZE), 10); } catch (e) { /* the usual size */ } return Math.min(most(box), Math.max(1, n || 5)); }
+  function rowPaint(box, on, s) {
+    // The state is the icon alone; its words are for a screen reader.
+    box.classList.toggle('trouble', on ? capture.voice.connState === 'reconnecting' : trouble === box);
+    if (!on && trouble === box) box.mic.setAttribute('aria-label', 'Dictate. The microphone stopped.');
+  }
+  function rowUse(box, on) {
+    if (on === box.classList.contains('row_')) return;
+    // Its parts are made the first time it is used. Until then the box has no element and no listener of the row. Not under somebody's hands.
+    if (box.make) { if (document.activeElement === box.box || capture && capture.box === box) return; box.make(); }
+    box.classList.toggle('row_', on); box.row = on; typing(box, false);
+    if (!on) { box.box.contentEditable = 'true'; box.clip.style.height = ''; }
+    paint(box); if (on) { delete box.box.dataset.voice; box.named(); size(box); }
+  }
+  function typing(box, on) {
+    var tx = box.box; box.classList.toggle('typing', on); box.keys.setAttribute('aria-pressed', on);
+    if (!box.row) return;
+    if (tx.contentEditable !== String(on)) tx.contentEditable = String(on);
+    if (on) { size(box); tx.focus({ preventScroll: true }); var g = getSelection(), r = document.createRange(); r.selectNodeContents(tx); r.collapse(false); g.removeAllRanges(); g.addRange(r); }
+    else { if (document.activeElement === tx) tx.blur(); size(box); }
+  }
+  // Whole lines, as many as there are, up to the size they set. Pulled by hand, exactly that size until it is empty again.
+  function lines(box) {
+    var tx = box.box, r;
+    if (!box.classList.contains('typing')) { r = document.createRange(); r.selectNodeContents(tx); return Math.max(1, Math.round(r.getBoundingClientRect().height / LINE)); }
+    var h = box.clip.style.height; box.clip.style.height = tx.style.height = 'auto';          // an empty last line counts too
+    var n = Math.max(1, Math.round((tx.scrollHeight - PAD) / LINE)); tx.style.height = ''; box.clip.style.height = h; return n;
+  }
+  function size(box) {
+    if (!box.row || box.held || box.still()) return;                 // under a finger on an answer nothing moves; it comes when that is lifted
+    var some = !!box.box.textContent || box.classList.contains('typing'), was = box.h, had = box.classList.contains('words');
+    if (!some) box.pulled = false;
+    var h = some ? PAD + LINE * (box.pulled ? limit(box) : Math.min(limit(box), lines(box))) : 0;
+    if (h === was && had === some && box.took === box.full()) { newest(box); return; }
+    box.h = h; box.classList.toggle('words', some); box.took = box.full(); box.room(box, 'glide'); tall(box, h); newest(box);
+  }
+  function tall(box, h) { box.h = h; box.clip.style.height = h.toFixed(1) + 'px'; more(box); }
+  function newest(box) { if (!box.away) box.box.scrollTop = box.box.scrollHeight; more(box); }
+  function more(box) { var tx = box.box; box.classList.toggle('over', tx.scrollHeight > tx.clientHeight + 2); box.classList.toggle('cut', tx.scrollTop > 2 && box.h > PAD + LINE * 1.5); }
+  function pull(box, el) {
+    var y0, h0, trail, id = null, raf = 0;
+    el.addEventListener('pointerdown', function (e) {
+      if (!box.row || id !== null || e.button || !box.classList.contains('words') || e.target.closest('button') || el === box.clip && (box.classList.contains('over') || box.classList.contains('typing'))) return;
+      id = e.pointerId; cancelAnimationFrame(raf); box.held = true; y0 = e.clientY; h0 = box.h; trail = [[e.timeStamp, y0]]; el.setPointerCapture(id);
+    });
+    el.addEventListener('pointermove', function (e) {
+      if (e.pointerId !== id) return;
+      trail.push([e.timeStamp, e.clientY]); while (trail.length > 2 && e.timeStamp - trail[0][0] > 90) trail.shift();
+      var h = h0 - (e.clientY - y0), top = PAD + LINE * most(box), low = PAD + LINE; tall(box, h > top ? top + (h - top) * .2 : h < low ? low - Math.min(low, (low - h) * .2) : h); newest(box); box.room(box, 'pull');
+    });
+    function end(e) {
+      if (e.pointerId !== id) return; id = null;
+      var a = trail[0], z = trail[trail.length - 1], v = z[0] > a[0] && e.timeStamp - z[0] < 70 ? -(z[1] - a[1]) / (z[0] - a[0]) : 0;
+      if (Math.abs(box.h - h0) < 4) { box.held = false; tall(box, h0); box.room(box, 'pull'); return; }                 // a tap, not a pull
+      var n = Math.min(most(box), Math.max(1, Math.round((box.h + v * 120 - PAD) / LINE))), to = PAD + LINE * n, x = box.h, last = performance.now();
+      try { localStorage.setItem(SIZE, n); } catch (err) { /* this once only */ }
+      box.pulled = true;
+      (function step(t) {
+        var dt = Math.min(34, Math.max(0, t - last)), w = .026; last = t;
+        for (var i = 0; i < 6; i++) { v += (-w * w * (x - to) - 2 * w * v) * dt / 6; x += v * dt / 6; }
+        if (matchMedia('(prefers-reduced-motion:reduce)').matches || Math.abs(x - to) < .6 && Math.abs(v) < .03) { box.held = false; tall(box, to); newest(box); box.room(box, 'pull'); return; }
+        tall(box, Math.max(0, x)); newest(box); box.room(box, 'pull'); raf = requestAnimationFrame(step);
+      })(last);
+    }
+    el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+    // Else the browser takes a quick pull for a scroll that runs on, and swallows the next tap, on the microphone say, to stop it.
+    el.addEventListener('touchmove', function (e) { if (id !== null && e.cancelable) e.preventDefault(); }, { passive: false });
+  }
+  /* A card drawn anew has a new box for the same words. It takes over the size they were pulled to, also in the middle of a pull,
+     and goes on typing where the old one was. */
+  var latest = {};
+  function taken(box, key) {
+    if (!box.row) return;
+    var old = latest[key]; latest[key] = box;
+    if (!old || old === box || !old.row) { setTimeout(function () { size(box); }, 0); return; }        // in the page by then, so it can be measured
+    if (old.held) { try { localStorage.setItem(SIZE, Math.min(most(box), Math.max(1, Math.round((old.h - PAD) / LINE)))); } catch (e) { /* the usual size */ } }
+    box.pulled = old.pulled || old.held; box.away = old.away; var at = old.box.scrollTop, types = old.classList.contains('typing');
+    size(box);
+    setTimeout(function () { if (old.isConnected || !box.isConnected) return; size(box); if (box.away) box.box.scrollTop = at; if (types && box.value) typing(box, true); }, 0);
+  }
+  function rowMake(box, o) {
+    var k = document.createElement('button'), clip = document.createElement('div'), grip = document.createElement('div'), name = document.createElement('span'), tx = o.tx;
+    k.type = 'button'; k.className = 'keys'; k.innerHTML = KEYS; k.setAttribute('aria-label', 'Keyboard'); clip.className = 'clip_'; grip.className = 'grip_'; name.className = 'name_';
+    if (o.made) o.made();
+    box.keys = k; box.clip = clip; box.h = 0; box.took = 48; box.room = o.room; box.still = o.still; box.most = o.most;
+    box.full = function () { return box.querySelector('.lost_').offsetHeight + box.querySelector('.strip').offsetHeight + (box.classList.contains('words') ? 12 : 0) + box.h + 48; };
+    box.insertBefore(grip, box.firstChild); box.insertBefore(clip, tx); clip.appendChild(tx); box.insertBefore(name, box.mic); box.insertBefore(k, box.mic);
+    box.named = function () { name.textContent = box.who || tx.dataset.hint || ''; }; box.fit = function () { size(box); };
+    box.sent = function () { if (box.row) typing(box, false); };
+    k.addEventListener('pointerdown', function (e) { e.preventDefault(); });                        // so the box keeps its focus until the click
+    k.addEventListener('click', function (e) { e.stopPropagation(); typing(box, !box.classList.contains('typing')); });
+    // The phone put its keyboard away. A card drawn anew takes the box out of the page as well: then the new one types on (taken).
+    tx.addEventListener('blur', function () { setTimeout(function () { if (box.isConnected && document.activeElement !== tx && box.row && box.classList.contains('typing')) typing(box, false); }, 0); });
+    tx.addEventListener('scroll', function () { box.away = tx.scrollHeight - tx.scrollTop - tx.clientHeight > LINE; more(box); }, { passive: true });
+    tx.addEventListener('input', function () { size(box); });
+    box.addEventListener('click', function (e) { if (box.row && !e.target.closest('button')) e.stopPropagation(); });
+    pull(box, grip); pull(box, clip); pull(box, name);
+  }
+
+  // Another box has the same words, and the dictation with them.
+  function taking(box) {
+    var c = capture, was = c.box; c.box = box;
+    if (box.value !== c.expected) box.value = c.expected;
+    c.expected = box.value; paint(was); paint(box);
+  }
+
   // ---- one box -----------------------------------------------------------
   function attach(box, o) {
     if (drafts !== o.drafts) restore(o.drafts);
-    say = o.say;
+    say = function (x) { if (said && said.row && /microphone|connection/i.test(x)) { trouble = said; paint(said); } o.say(x); };
     var b = document.createElement('button'), draft = box.draft;
     b.type = 'button'; b.className = 'mic'; b.innerHTML = ICON; box.mic = b;
     box.insertBefore(b, o.send);
     b.addEventListener('pointerdown', function (e) { e.preventDefault(); });      // the keyboard stays as it is
     b.addEventListener('click', function (e) {
-      e.stopPropagation();
+      e.stopPropagation(); said = box; trouble = null;
       if (capture && capture.box === box) pause(); else { stop(true); start(box); }
     });
     box.draft = function (key) {
       if (capture && capture.box === box && capture.key !== key) stop(true);       // another section: these words stay with theirs
-      draft(key); box.key = key;
+      draft(key); box.key = key; taken(box, key);
       if (capture && capture.key === key && capture.box !== box) {                 // the same question, drawn again
+        if (box.row) { taking(box); return; }
         capture.box = box; if (box.value !== capture.expected) box.value = capture.expected; capture.expected = box.value;
       }
       paint(box);
@@ -217,14 +341,15 @@
     o.tx.addEventListener('input', function () { if (capture && capture.box === box) stop(false); });
     o.send.addEventListener('click', function () { if (capture && capture.box === box) stop(true); }, true);
     o.tx.addEventListener('keydown', function (e) { if (e.key === 'Enter' && capture && capture.box === box) stop(true); }, true);
-    box.classList.toggle('can-talk', available()); paint(box);
+    box.make = function () { box.make = null; rowMake(box, o); };
+    box.classList.toggle('can-talk', available()); rowUse(box, available() && flagged()); paint(box);
   }
 
   var style = document.createElement('style'); style.textContent = CSS; document.head.appendChild(style);
   setInterval(function () {
     save();
-    var can = available();
-    document.querySelectorAll('#sv .ed').forEach(function (x) { if (x.mic) x.classList.toggle('can-talk', can); });
+    var can = available(), row = can && flagged();
+    document.querySelectorAll('#sv .ed').forEach(function (x) { if (x.mic) { x.classList.toggle('can-talk', can); rowUse(x, row); } });
   }, 1000);
   document.addEventListener('visibilitychange', function () { if (document.hidden) { stop(true); save(); } });
   addEventListener('pagehide', save);

@@ -901,3 +901,7 @@ body.sv-cross-session-dictation .voice-capsule__send-fill {
 body.voice-caption-active .sv-entries {
   padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
 }
+
+/* The front page has its own microphone button; the capsule at rest is out of
+   the way there (app.js, _quietCapsuleOnFrontPage). */
+body.front-page.front-capsule-away :is(.voice-capsule, .voice-caption) { display: none !important; }

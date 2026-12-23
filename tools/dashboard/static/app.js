@@ -2462,6 +2462,25 @@ function _frontPageStatus(frame) {
   return out.length ? out : [{ id: 'clear', text: 'All clear', tone: 'clear', color: FRONT_PAGE_COLORS.good }];
 }
 
+// With the front page's own row of buttons (flag front_page.words_above) the
+// capsule doesn't stand over the page. This is looks alone: nothing is claimed,
+// stopped or cleared, and a microphone that is on, or words not sent yet, are
+// never hidden. Returns what undoes it.
+function _quietCapsuleOnFrontPage() {
+  const effect = Alpine.effect(() => {
+    const voice = Alpine.store('voice');
+    const flags = Alpine.store('flags');
+    const atRest = !!voice && !!flags && flags.get('front_page.words_above') === true
+      && voice.micMode !== 'listening' && voice.micMode !== 'vad_paused'
+      && !String(voice.bufferText || '').trim() && !(voice.attachments || []).length && !voice.sheetOpen;
+    document.body.classList.toggle('front-capsule-away', atRest);
+  });
+  return () => {
+    Alpine.release(effect);
+    document.body.classList.remove('front-capsule-away');
+  };
+}
+
 function renderSummaryFragment() {
   // The front page is one standalone document (the summary plugin serves it at
   // /summary), hosted in a same-origin iframe for the reasons given for
@@ -2577,6 +2596,7 @@ function renderSummaryFragment() {
   };
   document.body.classList.add('front-page');
   document.body.classList.remove('opening');
+  const capsuleBack = _quietCapsuleOnFrontPage();
   window.closeSidebar();
   window.dispatchEvent(new Event('resize'));   // navigation and profile button move to the header
   place();
@@ -2606,6 +2626,7 @@ function renderSummaryFragment() {
     clearInterval(timer);
     clearInterval(keeper);
     notices.stop();
+    capsuleBack();
     shape.stop();
     sized.disconnect();
     window.removeEventListener('resize', place);

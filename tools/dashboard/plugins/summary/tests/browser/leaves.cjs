@@ -2,22 +2,25 @@
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
 const page = require('./served.cjs').page;
+// with voice on and the row of buttons (row.cjs), typing starts at the keyboard button
+const voice = `<script>window.Autonomy={_activePluginId:'summary',voice:{}};window.Alpine={store:k=>k==='voice'?{enabled:true}:{get:()=>true}}</script>`;
 const at = '2026-12-22T22:00:00Z', ref = {kind: 'session', ref: 's@a', label: 'The lending desk'};
 const state = {version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: at, messages: [], topics: [{id: 'a', label: 'Desk', title: 'Desk', now: '', source: ref,
   asks: [{id: 'q', ask: 'Block them?', why: 'w', default: 'y', detail: [], ref, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}],
     answer: {option: 'y', label: 'Yes', text: 'Yes', at, work: {state: 'working', title: 'Turning the block on', at, steps: [{text: 'Add the check', state: 'active'}]}}}]}]}]};
 // the server answers after a moment, as it does; "no" refuses
-const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8'); r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state)
-  + `;window.sent=[];window.bad=[];addEventListener('error',e=>bad.push(e.message));window.SUMMARY_TRANSPORT={message:m=>new Promise((ok,no)=>{sent.push(m.text);setTimeout(()=>${q.url === '/no' ? "no(new Error('no'))" : 'ok({ok:true,delivered:true})'},300)})}</script>` + page); });
+const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8'); const row = q.url.includes('row'); r.end('<!doctype html><meta name="viewport" content="width=device-width">' + (row ? voice : '') + '<script>window.FIXTURE=' + JSON.stringify(state)
+  + `;window.sent=[];window.bad=[];addEventListener('error',e=>bad.push(e.message));window.SUMMARY_TRANSPORT={message:m=>new Promise((ok,no)=>{sent.push(m.text);setTimeout(()=>${q.url.startsWith('/no') ? "no(new Error('no'))" : 'ok({ok:true,delivered:true})'},300)})}</script>` + page); });
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-leaves-' + process.pid);
-  const type = (s, x) => t.js(`(()=>{const e=document.querySelector('${s} .tx');e.focus();const g=getSelection();g.selectAllChildren(e);g.collapseToEnd();document.execCommand('insertText',false,${JSON.stringify(x)})})()`);
+  const type = (s, x) => t.js(`(()=>{const e=document.querySelector('${s} .tx'),k=document.querySelector('${s} .row_:not(.typing) .keys');if(k)k.click();e.focus();const g=getSelection();g.selectAllChildren(e);g.collapseToEnd();document.execCommand('insertText',false,${JSON.stringify(x)})})()`);
   const send = s => t.js(`document.querySelector('${s} .send').click()`), box = s => t.js(`(e=>[e.querySelector('.tx').innerText.trim(),e.classList.contains('has')].join())(document.querySelector('${s} .ed'))`);
   const places = {'on the phone, under the cards': [402, '.say', ''], 'on the phone, on an open card': [402, '.ct', `document.querySelector('.stack .card').click()`], 'on a big screen': [1440, '.big[data-id=q]', '']};
   try {
-    for (const [n, [w, s, first]] of Object.entries(places)) {
-      const open = async p => { await t.go(url + p, w, 874); if (await t.js('localStorage.length+sessionStorage.length')) { await t.js('localStorage.clear();sessionStorage.clear()'); await t.go(url + p, w, 874); }        // a card's words are kept wherever its box is: each place starts empty
+    for (const row of ['', '?row']) for (const [place, [w, s, first]] of Object.entries(places)) {
+      const n = place + (row && ', with the row of buttons');
+      const open = async p => { p += row; await t.go(url + p, w, 874); if (await t.js('localStorage.length+sessionStorage.length')) { await t.js('localStorage.clear();sessionStorage.clear()'); await t.go(url + p, w, 874); }        // a card's words are kept wherever its box is: each place starts empty
         await t.wait(300); if (first) { await t.js(first); await t.wait(800); } };
       await open(''); await type(s, 'Card needs an update'); await send(s); await t.wait(1200);
       out[n + ': it leaves the box'] = await box(s) === ',false' || await box(s);
