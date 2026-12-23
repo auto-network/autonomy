@@ -244,6 +244,22 @@
   // Step 2: the WebAuthn dance. Options come base64url-encoded; the
   // browser API wants ArrayBuffers; the verify route wants base64url
   // back. The server pinned challenge/RP ID/origin at options time.
+  // A running passkey attempt can be abandoned: Back and Skip the passkey
+  // end it here, and the page stops waiting after PASSKEY_WAIT_MS itself
+  // (a browser without a passkey device was seen hanging past two minutes,
+  // round 4). Whatever comes back afterwards is ignored, and the attempt
+  // never reaches the server's register call (ceremony/enrollment.js).
+  var _passkeyAttempt = null;
+  var _tuning = { passkeyWaitMs: 60000 };
+  function _abandonPasskey() {
+    var attempt = _passkeyAttempt;
+    if (!attempt) return;
+    _passkeyAttempt = null;
+    attempt.abandoned = true;
+    try { attempt.controller.abort(); } catch (e) { /* nothing to stop */ }
+    attempt.reject(Object.assign(new Error('abandoned'), { abandoned: true }));
+  }
+
   async function _enrollPasskey() {
     if (!_canMakePasskey()) {
       throw new Error('this browser does not support passkeys — ' +
@@ -278,9 +294,26 @@
         opened.seed = null;
       }
     }
+    var attempt = { controller: new AbortController(), abandoned: false, timedOut: false };
+    var stopped = new Promise(function (resolve, reject) { attempt.reject = reject; });
+    _passkeyAttempt = attempt;
+    var timer = setTimeout(function () {
+      if (_passkeyAttempt !== attempt) return;
+      _passkeyAttempt = null;
+      attempt.timedOut = true;
+      try { attempt.controller.abort(); } catch (e) { /* nothing to stop */ }
+      attempt.reject(new Error('enrollment was cancelled or timed out — try again'));
+    }, _tuning.passkeyWaitMs);
     try {
-      return await S.enrollPasskey({ root: root, label: 'This device' });
+      return await Promise.race([
+        S.enrollPasskey({ root: root, label: 'This device', signal: attempt.controller.signal }),
+        stopped,
+      ]);
     } catch (e) {
+      if (attempt.abandoned) throw Object.assign(new Error('abandoned'), { abandoned: true });
+      if (attempt.timedOut || (e && e.name === 'AbortError')) {
+        throw new Error('enrollment was cancelled or timed out — try again');
+      }
       if (e && e.name === 'InvalidStateError') {
         throw new Error('this device is already enrolled');
       }
@@ -289,6 +322,8 @@
       }
       throw e;
     } finally {
+      clearTimeout(timer);
+      if (_passkeyAttempt === attempt) _passkeyAttempt = null;
       _ceremonyRoot = null;  // never outlive the ceremony
       if (ephemeral) root.signingKey = null;
     }
@@ -523,7 +558,10 @@
 
   function _secure(overlay, withPasskey) {
     _busySet(true);
-    _secureRun(overlay, withPasskey).then(_finish).catch(_fail);
+    _secureRun(overlay, withPasskey).then(_finish).catch(function (e) {
+      if (e && e.abandoned) return;   // Back or Skip took over
+      _fail(e);
+    });
   }
 
   function _notNow() {
@@ -752,12 +790,16 @@
   }
 
   function _wire(overlay) {
-    function on(id, fn) {
+    // Busy ignores clicks, except Back and Skip the passkey while a passkey
+    // attempt runs: they end it (round 4, B).
+    function on(id, fn, duringPasskey) {
       var el = overlay.querySelector('#' + id);
-      if (el) el.addEventListener('click', function () { if (O && !O.busy) fn(); });
+      if (el) el.addEventListener('click', function () {
+        if (O && (!O.busy || (duringPasskey && _passkeyAttempt))) fn();
+      });
     }
-    on('onboarding-notnow', _notNow);
-    on('onboarding-close', close);
+    on('onboarding-notnow', function () { _abandonPasskey(); _notNow(); }, true);
+    on('onboarding-close', function () { _abandonPasskey(); close(); }, true);
     var secureForm = overlay.querySelector('#onboarding-secure-form');
     if (secureForm) {
       secureForm.addEventListener('submit', function (event) {
@@ -802,12 +844,13 @@
       primary.disabled = true;
       saved.addEventListener('change', function () { primary.disabled = !saved.checked; });
     }
-    on('onboarding-back', function () { _goto(O.step - 1); });
+    on('onboarding-back', function () { _abandonPasskey(); _goto(O.step - 1); }, true);
     on('onboarding-skip-passkey', function () {
+      _abandonPasskey();
       // The recovery code still has to be saved first, when one is asked.
       if (saved && !saved.checked) { _fail(new Error('Save your recovery code first, then tick the box.')); return; }
       _secure(overlay, false);
-    });
+    }, true);
     on('onboarding-primary', function () {
       if (O.step === 1) {
         var name = (overlay.querySelector('#onboarding-name').value || '').trim();
@@ -856,6 +899,7 @@
       finishSetup: _finishSetup,
       deps: _deps,
       enrollPasskey: _enrollPasskey,
+      tuning: _tuning,
       b64uToBytes: b64uToBytes,
       bytesToB64u: bytesToB64u,
       state: function () { return O; },

@@ -249,7 +249,18 @@ async function enrollPasskey({
   credentials = (typeof navigator !== 'undefined' ? navigator.credentials : null),
   fetchImpl = (typeof fetch !== 'undefined' ? fetch : null),
   now = Date.now(),
+  // Abandoned by the page (Back, Skip, its own time limit): checked before
+  // the one request that registers, so a passkey the device made after all
+  // is never half registered; once that request is sent it completes whole.
+  signal = null,
 }) {
+  const abandoned = () => {
+    if (signal && signal.aborted) {
+      const error = new Error('enrollment was abandoned');
+      error.name = 'AbortError';
+      throw error;
+    }
+  };
   const bracket = globalThis.Autonomy && globalThis.Autonomy.systemAuth;
   const withSystemAuth = (operation) => (
     bracket && typeof bracket.run === 'function' ? bracket.run(operation) : operation()
@@ -272,8 +283,9 @@ async function enrollPasskey({
   const prfInput = newPrfInput();
   pk.extensions = { prf: { eval: { first: prfInput.bytes } } };
 
-  const cred = await withSystemAuth(() => credentials.create({ publicKey: pk }));
+  const cred = await withSystemAuth(() => credentials.create(signal ? { publicKey: pk, signal } : { publicKey: pk }));
   if (!cred) throw new Error('enrollment was cancelled');
+  abandoned();
 
   const prfOutput = await evaluatePrf(cred.getClientExtensionResults(), async () => {
     const asrt = await withSystemAuth(() => credentials.get({
@@ -322,6 +334,7 @@ async function enrollPasskey({
     prfInput: prfInput.hex,
   }, root.signingKey);
 
+  abandoned();
   const result = await (await post('/api/identity/passkey/register', {
     label,
     credential: {

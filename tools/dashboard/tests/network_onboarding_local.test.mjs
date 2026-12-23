@@ -418,6 +418,71 @@ test('skipping without ticking the box says what to do', async () => {
   assert.equal(w.document.querySelector('#onboarding-error').textContent, 'Save your recovery code first, then tick the box.');
 });
 
+// ── a passkey attempt that hangs (round 4, B) ───────────────────────────
+
+function hangingPasskey(w, calls) {
+  // The browser never answers; if it does after all, the late answer is
+  // registered only if the attempt was not abandoned (enrollment.js checks
+  // the signal before its register call).
+  w.AutonomyNetworkSession._internals.enrollPasskey = (opts) => new Promise((resolve) => {
+    calls.lateAnswer = () => {
+      if (opts.signal && opts.signal.aborted) return resolve(null);
+      calls.registered = (calls.registered || 0) + 1;
+      resolve({ ok: true, credential_id: 'late', factor_recipient_public_key: 'fe' });
+    };
+  });
+}
+
+async function startPasskey(w) {
+  const q = s => w.document.querySelector(s);
+  await w.AutonomyOnboarding.open({ step: 2 });
+  q('#onboarding-addkey-password').value = 'correct-horse-battery';
+  q('#onboarding-primary').click();   // Create passkey
+  await settle();
+}
+
+test('Skip the passkey ends a hanging attempt, and a late answer registers nothing', async () => {
+  const { w, calls } = boot();
+  let skipped = 0;
+  w.addEventListener('autonomy:passkey-skipped', () => { skipped += 1; });
+  hangingPasskey(w, calls);
+  await startPasskey(w);
+  w.document.querySelector('#onboarding-skip-passkey').click();
+  for (let i = 0; i < 20 && w.document.querySelector('#network-onboarding'); i++) await settle();
+  assert.equal(w.document.querySelector('#network-onboarding'), null, 'Skip finished the step');
+  assert.equal(skipped, 1);
+  calls.lateAnswer();
+  await settle();
+  assert.equal(calls.registered || 0, 0, 'the abandoned passkey never reached the server');
+});
+
+test('Back (or Not now, where it stands) ends a hanging attempt', async () => {
+  const { w, calls } = boot();
+  hangingPasskey(w, calls);
+  await startPasskey(w);
+  const back = w.document.querySelector('#onboarding-back') || w.document.querySelector('#onboarding-close')
+    || w.document.querySelector('#onboarding-notnow');
+  back.click();
+  await settle();
+  const err = w.document.querySelector('#onboarding-error');
+  assert.equal(err ? err.textContent : '', '', 'no error for an abandoned attempt');
+  calls.lateAnswer();
+  await settle();
+  assert.equal(calls.registered || 0, 0);
+});
+
+test('the page stops waiting after its limit, with the sentence it has for a cancel', async () => {
+  const { w, calls } = boot();
+  w.AutonomyOnboarding._internals.tuning.passkeyWaitMs = 30;
+  hangingPasskey(w, calls);
+  await startPasskey(w);
+  for (let i = 0; i < 20 && !(w.document.querySelector('#onboarding-error') || {}).textContent; i++) await settle();
+  assert.equal(w.document.querySelector('#onboarding-error').textContent, 'enrollment was cancelled or timed out — try again');
+  calls.lateAnswer();
+  await settle();
+  assert.equal(calls.registered || 0, 0);
+});
+
 test('a second tap while the step is opening draws it once, and a failed opening lets the next tap open', async () => {
   const { w } = boot();
   let statusCalls = 0;
