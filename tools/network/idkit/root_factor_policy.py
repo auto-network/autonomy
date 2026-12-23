@@ -1240,6 +1240,25 @@ def emit_armored_envelope(envelope: object) -> str:
     return "\n".join([ARMOR_BEGIN, *textwrap.wrap(encoded, 64), ARMOR_END])
 
 
+def access_passkey_ids(envelope: Mapping[str, Any]) -> frozenset[str]:
+    """The credential ids of the passkeys the signed policy lets into the
+    dashboard. The one answer to that, for every place a passkey opens
+    something: a passkey's enrollment record alone lets nobody in."""
+    access = set(envelope["access"])
+    return frozenset(
+        factor["credential_id"] for factor in envelope["factors"]
+        if factor["type"] == "passkey" and factor["factor_id"] in access)
+
+
+def entering_passkey_ids(envelope: Mapping[str, Any]) -> frozenset[str]:
+    """The credential ids of the passkeys that can sign in at all: those with
+    access, and those of the root policy, which enter with a root proof."""
+    roles = factor_roles(envelope["policy"], envelope["factors"], envelope["access"])
+    return access_passkey_ids(envelope) | frozenset(
+        factor["credential_id"] for factor in envelope["factors"]
+        if factor["type"] == "passkey" and roles[factor["factor_id"]]["root_role"] != "none")
+
+
 def parse_armored_envelope(armor: object) -> dict:
     if not isinstance(armor, str):
         raise RootFactorPolicyError("root-factor armor must be text")

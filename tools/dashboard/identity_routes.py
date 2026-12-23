@@ -84,7 +84,9 @@ from tools.graph.schemas.personal_identity import (  # noqa: F401
     _RP_ID_RE,
 )
 
-logger = logging.getLogger(__name__)
+#: The sets that say who may sign in: the identity with its signed policy, and
+#: the enrolled passkeys.
+SIGN_IN_SET_IDS = frozenset({PERSONAL_IDENTITY_SET_ID, PASSKEY_SET_ID})
 
 RP_NAME = "Autonomy"
 
@@ -321,12 +323,13 @@ async def get_status(request: Request) -> JSONResponse:
     session = session_from_request(request)
     # Which exact credential authenticated this session. The token claims
     # carry only the method; the credential is in the durable session row.
-    session_credential_id = None
+    session_credential_id = session_root_proof = None
     if session is not None:
         from tools.dashboard.dao import identity_sessions
         try:
             row = identity_sessions.get_session(session["sid"], now=time.time())
             session_credential_id = (row or {}).get("credential_id")
+            session_root_proof = identity_sessions.opened_with_root_proof(session["sid"])
         except Exception:
             session_credential_id = None
     identity = None
@@ -380,6 +383,9 @@ async def get_status(request: Request) -> JSONResponse:
         # The passkey credential that opened this session (null for password
         # sessions) — lets factor UIs mark "the one you are".
         "session_credential_id": session_credential_id,
+        # Whether that passkey came with a root proof (null: not known); it
+        # decides which change ends this session (unlock_routes.shut_out).
+        "session_root_proof": session_root_proof,
         "enforced": human_auth_enrolled() and not disabled,
         # DASHBOARD_AUTH kill-switch state — the indicator renders its
         # forced-open marker from this, never from probing the gate.
@@ -558,7 +564,7 @@ async def post_personal(request: Request) -> JSONResponse:
         # Whatever the key cache holds now is an erased dashboard's.
         unlock_routes._clear_vault_snapshot()
     except OSError:
-        logger.warning("the key cache could not be cleared", exc_info=True)
+        _LOG.warning("the key cache could not be cleared", exc_info=True)
     try:
         unlock_routes.attach_session_cookie(
             response, request,
@@ -1197,6 +1203,30 @@ def _retire_passkey_records(credential_ids: set[str]) -> tuple[list[dict], list[
     return removed, failed
 
 
+def _with_sessions_ended(request: Request, body: dict) -> JSONResponse:
+    """The answer to a stored change of who may sign in, the sessions it
+    shuts out ended. The asking browser's own ends after the answer is out."""
+    from starlette.background import BackgroundTask
+
+    from tools.dashboard import unlock_routes
+
+    own = unlock_routes.request_sid(request)
+    said = unlock_routes.end_sessions_not_let_in(own=own)
+    return JSONResponse(
+        {**body, "signed_out": said["own"], "sessions_not_ended": said["failed"]},
+        background=BackgroundTask(unlock_routes.end_passkey_session, own) if said["own"] else None)
+
+
+def _refresh_passkey_gate() -> None:
+    """The passkey gate holds its own copy of the passkeys it admits: write
+    it anew when they or the policy changed, not at the next gateway plan."""
+    try:
+        from tools.dashboard import passkey_gate
+        passkey_gate._rematerialize()
+    except Exception:
+        _LOG.warning("passkey gate not refreshed", exc_info=True)
+
+
 async def post_factor_policy_commit(request: Request) -> JSONResponse:
     """Atomically install one root-authorized factor-policy generation."""
     try:
@@ -1295,10 +1325,11 @@ async def post_factor_policy_commit(request: Request) -> JSONResponse:
         - _policy_credential_ids(projected["factors"]))
     from tools.dashboard import unlock_routes
     unlock_routes.bust_enforce_cache()
+    _refresh_passkey_gate()
     installed = _factor_policy_state(_personal_member())
-    return JSONResponse({"ok": True, **_factor_policy_view(installed),
-                         "removed_passkeys": removed,
-                         "passkeys_not_removed": failed})
+    return _with_sessions_ended(request, {"ok": True, **_factor_policy_view(installed),
+                                          "removed_passkeys": removed,
+                                          "passkeys_not_removed": failed})
 
 
 async def patch_factor_metadata(request: Request) -> JSONResponse:
@@ -1755,13 +1786,7 @@ async def post_register(request: Request) -> JSONResponse:
     # enforce) — make enforcement see it immediately.
     from tools.dashboard import unlock_routes
     unlock_routes.bust_enforce_cache()
-    # The passkey gate admits identity passkeys for its relying party: hand
-    # it the new one now, not at the next gateway plan.
-    try:
-        from tools.dashboard import passkey_gate
-        passkey_gate._rematerialize()
-    except Exception:
-        _LOG.warning("passkey gate not refreshed after enrollment", exc_info=True)
+    _refresh_passkey_gate()
     return JSONResponse({"ok": True, "credential_id": credential_id,
                          "rp_id": pending["rp_id"], "label": label,
                          "transports": transports})
@@ -1836,7 +1861,8 @@ async def delete_passkey(request: Request) -> JSONResponse:
                             status_code=500)
     from tools.dashboard import unlock_routes
     unlock_routes.bust_enforce_cache()
-    return JSONResponse({"ok": True, "credential_id": credential_id})
+    _refresh_passkey_gate()
+    return _with_sessions_ended(request, {"ok": True, "credential_id": credential_id})
 
 
 _CEREMONY_ERR_STACK_MAX = 4000

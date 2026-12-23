@@ -1327,6 +1327,14 @@ def _store_v3_passkey_identity(client, root, *, access):
     return factor
 
 
+def _how_opened(env):
+    """What the session keeps, and what the page is told."""
+    sid = unlock_routes.verify_session_token(env.cookies.get(unlock_routes.SESSION_COOKIE))["sid"]
+    kept = identity_sessions.opened_with_root_proof(sid)
+    assert env.get("/api/identity/status").json()["session_root_proof"] is kept
+    return kept
+
+
 def test_v3_passkey_access_respects_dashboard_membership(env, root):
     _store_v3_passkey_identity(env, root, access=True)
     private_key = _enroll_passkey(env, root)
@@ -1334,6 +1342,7 @@ def test_v3_passkey_access_respects_dashboard_membership(env, root):
     response = _unlock_with_passkey(env, private_key)
     assert response.status_code == 200, response.text
     assert response.json()["root_released"] is False
+    assert _how_opened(env) is False
 
 
 def test_v3_passkey_without_dashboard_access_requires_root_proof(env, root):
@@ -1367,6 +1376,7 @@ def test_v3_passkey_root_proof_can_enter_without_dashboard_membership(env, root)
     })
     assert response.status_code == 200, response.text
     assert response.json()["root_released"] is True
+    assert _how_opened(env) is True
 
 
 # ── password unlock (the floor) ───────────────────────────────────────

@@ -63,6 +63,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
+from typing import NamedTuple
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
@@ -204,7 +205,8 @@ def _request_session_metadata(request: Request | None) -> tuple[str | None, str 
 def mint_session_token(method: str, *, request: Request | None = None,
                        credential_id: str | None = None,
                        grantee: str | None = None, scope=None,
-                       expires_at: int | None = None) -> str:
+                       expires_at: int | None = None,
+                       root_proof: bool | None = None) -> str:
     """Persist and sign a revocable dashboard session token.
 
     The durable row is written before the token can reach a caller.  A valid
@@ -227,7 +229,7 @@ def mint_session_token(method: str, *, request: Request | None = None,
         sid=payload["sid"], method=method, credential_id=credential_id,
         created_at=issued_at, expires_at=expiry, last_activity=_now(),
         user_agent=user_agent, source_ip=source_ip,
-        grantee=grantee, scope=scope,
+        grantee=grantee, scope=scope, root_proof=root_proof,
     )
     return f"{body}.{sig}"
 
@@ -327,6 +329,120 @@ def _plain_loopback(request: Request) -> bool:
 
 def session_from_request(request: Request) -> dict | None:
     return verify_session_token(request.cookies.get(SESSION_COOKIE))
+
+
+# ── sessions of passkeys that are let in no more ──────────────────────
+
+#: Sessions ended in this process. What such a browser still holds open (its
+#: event stream, a terminal) asks here and closes.
+_ended_sids: set[str] = set()
+
+
+def session_ended(sid: str | None) -> bool:
+    return sid is not None and sid in _ended_sids
+
+
+def request_sid(request: Request) -> str | None:
+    """The dashboard session a request carries, None for any other caller."""
+    return (session_from_request(request) or {}).get("sid")
+
+
+class LetIn(NamedTuple):
+    """The passkeys that open the dashboard: by their *access*, and those
+    *entering* at all, the root policy's with a root proof."""
+
+    access: frozenset[str]
+    entering: frozenset[str]
+
+
+def passkeys_let_in() -> LetIn | None:
+    """Who is let in with a passkey now, by the signed policy; for an identity
+    from before the policy, the enrolled ones. None when that is not known: no
+    identity is stored, or that unsigned list is empty or lacks a row that
+    could not be used, and so decides nothing. Raises when it cannot be read."""
+    personal = _personal_member()
+    armor = personal.payload.get("armored_private_key") if personal is not None else None
+    if not armor:
+        return None
+    from tools.network.idkit.armor import armor_version
+
+    if armor_version(armor) == 3:
+        from tools.network.idkit.root_factor_policy import (
+            access_passkey_ids,
+            entering_passkey_ids,
+            parse_armored_envelope,
+        )
+        envelope = parse_armored_envelope(armor)
+        return LetIn(access_passkey_ids(envelope), entering_passkey_ids(envelope))
+    enrolled = settings_ops.read_owned_set(PASSKEY_SET_ID, org=None)
+    ids = [m.payload.get("credential_id") if isinstance(m.payload, dict) else None
+           for m in enrolled.members]
+    if not ids or None in ids or any(
+            count for why, count in enrolled.dropped.items() if why != "deprecated_filtered"):
+        return None
+    return LetIn(frozenset(ids), frozenset(ids))
+
+
+def shut_out(let_in: LetIn, credential_id: str, root_proof: bool | None) -> bool:
+    """Whether a session this passkey opened may not go on. One opened with a
+    root proof goes on while the passkey can enter at all; one opened by
+    access, while it has access. One from before that was kept (None) counts
+    as the first."""
+    return credential_id not in (let_in.access if root_proof is False else let_in.entering)
+
+
+def end_sessions_not_let_in(*, own: str | None = None, say_only: bool = False) -> dict:
+    """End every active passkey session that would not be opened now.
+
+    By state, not by event, so it can run at any time and twice: after a
+    policy commit or a removal, when an identity row arrives by sync, and at
+    a start. Password sessions are not looked at. Nobody is ended when the
+    policy is absent or unreadable, or when a session does not say which
+    passkey opened it. *own*, the session making the change, is reported and
+    left for the caller, whose answer has to go out first. *say_only* ends
+    nothing. Returns ``{ended, own, unknown, before, failed}``: *before*
+    counts sessions left because nothing says how they were opened, of a
+    passkey that has no access any more."""
+    said = {"ended": 0, "own": False, "unknown": 0, "before": 0, "failed": 0}
+    try:
+        let_in = passkeys_let_in()
+        sessions = identity_sessions.active_passkey_sessions(now=_now())
+    except Exception:
+        logger.warning("passkey sessions not checked against the policy; none ended", exc_info=True)
+        return {**said, "failed": 1}
+    if let_in is None:
+        if sessions:
+            logger.warning("who is let in with a passkey is not known here; none of %d "
+                           "passkey sessions ended", len(sessions))
+        return said
+    for sid, credential_id, root_proof in sessions:
+        if credential_id is None:
+            said["unknown"] += 1
+        elif not shut_out(let_in, credential_id, root_proof):
+            if root_proof is None and credential_id not in let_in.access:
+                said["before"] += 1
+        elif sid == own:
+            said["own"] = True
+        elif say_only or end_passkey_session(sid):
+            said["ended"] += 1
+        else:
+            said["failed"] += 1
+    if any(said.values()):
+        logger.warning("passkey sessions %s: %d not let in any more; left: %d of an unknown passkey, "
+                       "%d that do not say how they were opened; %d could not be ended",
+                       "that would end" if say_only else "ended",
+                       said["ended"] + said["own"], said["unknown"], said["before"], said["failed"])
+    return said
+
+
+def end_passkey_session(sid: str) -> bool:
+    try:
+        identity_sessions.revoke_session(sid, reason="passkey_revoked", now=_now())
+    except identity_sessions.SessionStoreError:
+        logger.exception("a passkey session could not be ended")
+        return False
+    _ended_sids.add(sid)
+    return True
 
 
 # ── fail-open-then-enforce ────────────────────────────────────────────
@@ -605,14 +721,12 @@ async def post_unlock_passkey(request: Request) -> JSONResponse:
         if armor_text:
             from tools.network.idkit.armor import armor_version
             if armor_version(armor_text) == 3:
-                from tools.network.idkit.root_factor_policy import parse_armored_envelope
+                from tools.network.idkit.root_factor_policy import (
+                    access_passkey_ids,
+                    parse_armored_envelope,
+                )
                 envelope = parse_armored_envelope(armor_text)
-                matching_ids = {
-                    factor["factor_id"] for factor in envelope["factors"]
-                    if factor["type"] == "passkey"
-                    and factor["credential_id"] == raw_id
-                }
-                access_enabled = bool(matching_ids.intersection(envelope["access"]))
+                access_enabled = raw_id in access_passkey_ids(envelope)
                 if "root_signature" in body:
                     from tools.network.idkit.keys import verify_signature
                     from tools.network.idkit.canonical import canonical_json
@@ -654,6 +768,7 @@ async def post_unlock_passkey(request: Request) -> JSONResponse:
     try:
         token = mint_session_token(
             "passkey", request=request, credential_id=raw_id,
+            root_proof=root_released,
         )
     except (OSError, identity_sessions.SessionStoreError) as exc:
         return JSONResponse({"ok": False, "error": (

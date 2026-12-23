@@ -28,12 +28,15 @@ from tools.network.idkit.root_factor_policy import mint_password_armor, open_arm
 import base64
 import hashlib
 import json
+import os
 import struct
 import shutil
 import subprocess
 from pathlib import Path
 
 import cbor2
+from types import SimpleNamespace
+
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from starlette.applications import Starlette
@@ -1393,6 +1396,73 @@ def test_a_failed_enrollment_removal_is_reported(env, root, monkeypatch):
     assert response.json()["passkeys_not_removed"] == [credential_id]
 
 
+def _gate_admits():
+    from tools.dashboard import passkey_gate
+    return [c["credential_id"] for c in passkey_gate.identity_credentials("localhost")]
+
+
+def test_the_gate_asks_the_policy_not_the_record(env, root, monkeypatch):
+    """The policy no longer names the passkey, its record is left behind on
+    purpose (a failed removal, a row synced back): the gate has none."""
+    credential_id, body = _policy_with_enrolled_passkey(env, root)
+    assert _gate_admits() == [credential_id]
+
+    def refuse(*_a, **_k):
+        raise RuntimeError("store unavailable")
+    monkeypatch.setattr("tools.dashboard.identity_routes.settings_ops.exclude_setting", refuse)
+    assert env.post("/api/identity/factor-policy/commit", json=body).status_code == 200
+    assert _enrolled(env) == [credential_id]
+    assert _gate_admits() == []
+
+
+def test_a_passkey_without_access_does_not_open_the_gate(env, root, monkeypatch):
+    from tools.dashboard import identity_routes
+    from tools.network.idkit.root_factor_policy import access_passkey_ids, parse_armored_envelope
+
+    credential_id, _body = _policy_with_enrolled_passkey(env, root)
+    member = identity_routes._personal_member()
+    envelope = parse_armored_envelope(member.payload["armored_private_key"])
+    assert access_passkey_ids(envelope) == {credential_id}
+    armor = _policy_armor(root, 3, envelope["factors"], ["password.one"], envelope["policy"])
+    monkeypatch.setattr(identity_routes, "_personal_member", lambda: SimpleNamespace(
+        key=member.key, payload={**member.payload, "armored_private_key": armor}))
+    assert _gate_admits() == []
+
+
+def test_a_policy_that_cannot_be_read_opens_no_gate(env, root, monkeypatch):
+    from tools.dashboard import identity_routes
+
+    _policy_with_enrolled_passkey(env, root)
+    member = identity_routes._personal_member()
+    broken = member.payload["armored_private_key"][:-40] + "x" * 40
+    monkeypatch.setattr(identity_routes, "_personal_member", lambda: SimpleNamespace(
+        key=member.key, payload={**member.payload, "armored_private_key": broken}))
+    assert _gate_admits() == []
+
+
+def test_the_gates_copy_follows_a_commit_at_once_and_only_a_stored_one(env, root, monkeypatch):
+    from tools.dashboard import passkey_gate
+
+    _credential_id, body = _policy_with_enrolled_passkey(env, root)
+    written = []
+    monkeypatch.setattr(passkey_gate, "_rematerialize", lambda: written.append(_gate_admits()))
+    refused = env.post("/api/identity/factor-policy/commit", json={**body, "root_signature": "00" * 64})
+    assert refused.status_code in (400, 403) and written == []
+    assert env.post("/api/identity/factor-policy/commit", json=body).status_code == 200
+    assert written == [[]]
+
+
+def test_a_gate_that_cannot_be_written_does_not_undo_the_commit(env, root, monkeypatch):
+    from tools.dashboard import passkey_gate
+
+    _credential_id, body = _policy_with_enrolled_passkey(env, root)
+
+    def broken():
+        raise OSError("read-only")
+    monkeypatch.setattr(passkey_gate, "_rematerialize", broken)
+    assert env.post("/api/identity/factor-policy/commit", json=body).json()["generation"] == 3
+
+
 def test_status_reports_the_session_credential(env, monkeypatch):
     """The exact passkey that opened this session rides on status (null for
     password sessions), so factor UIs can mark "the one you are"."""
@@ -1425,3 +1495,221 @@ def test_options_exclude_only_passkeys_with_their_own_prf_input(env, root):
     excluded = {base64.urlsafe_b64decode(c["id"] + "=" * (-len(c["id"]) % 4))
                 for c in opts.get("excludeCredentials") or []}
     assert excluded == {b"current-credential-1"}
+
+
+# ── sessions of passkeys that are let in no more ──────────────────────────
+
+
+@pytest.fixture
+def signed_in(env, root, tmp_path, monkeypatch):
+    """An enrolled passkey, and one session each: opened with it, with
+    another passkey the policy never named, with a password, and one whose
+    record does not say which passkey opened it."""
+    from tools.dashboard import unlock_routes
+    from tools.dashboard.dao import identity_sessions
+
+    monkeypatch.setenv("DASHBOARD_IDENTITY_SESSION_DB", str(tmp_path / "sessions.db"))
+    monkeypatch.setenv("DASHBOARD_SESSION_SECRET_FILE", str(tmp_path / "session.secret"))
+    identity_sessions.reset_for_tests()
+    monkeypatch.setattr(unlock_routes, "_ended_sids", set())
+    credential_id, body = _policy_with_enrolled_passkey(env, root)
+    tokens = {
+        "passkey": unlock_routes.mint_session_token("passkey", credential_id=credential_id, root_proof=False),
+        "password": unlock_routes.mint_session_token("password"),
+        "unsaid": unlock_routes.mint_session_token("passkey"),
+    }
+    yield SimpleNamespace(env=env, credential_id=credential_id, remove=body, tokens=tokens,
+                          routes=unlock_routes,
+                          alive=lambda: {k for k, t in tokens.items() if unlock_routes.verify_session_token(t)})
+    identity_sessions.reset_for_tests()
+
+
+ALL_IN = {"passkey", "password", "unsaid"}
+NOTHING = {"ended": 0, "own": False, "unknown": 0, "before": 0, "failed": 0}
+
+
+def test_removing_a_passkey_ends_its_sessions_and_no_other(signed_in):
+    assert signed_in.routes.end_sessions_not_let_in() == {**NOTHING, "unknown": 1}
+    assert signed_in.alive() == ALL_IN
+    answer = signed_in.env.post("/api/identity/factor-policy/commit", json=signed_in.remove).json()
+    assert (answer["signed_out"], answer["sessions_not_ended"]) == (False, 0)
+    assert signed_in.alive() == {"password", "unsaid"}
+    assert signed_in.routes.end_sessions_not_let_in() == {**NOTHING, "unknown": 1}  # twice: nothing
+
+
+def test_the_session_that_removes_its_own_passkey_ends_after_the_answer(signed_in):
+    from tools.dashboard import unlock_routes
+
+    signed_in.env.cookies.set(unlock_routes.SESSION_COOKIE, signed_in.tokens["passkey"])
+    answer = signed_in.env.post("/api/identity/factor-policy/commit", json=signed_in.remove)
+    assert answer.status_code == 200 and answer.json()["signed_out"] is True
+    assert signed_in.alive() == {"password", "unsaid"}
+
+
+def test_say_only_ends_nothing(signed_in, monkeypatch):
+    monkeypatch.setattr(signed_in.routes, "passkeys_let_in",
+                        lambda: signed_in.routes.LetIn(frozenset(), frozenset()))
+    assert signed_in.routes.end_sessions_not_let_in(say_only=True) == {**NOTHING, "ended": 1, "unknown": 1}
+    assert signed_in.alive() == ALL_IN
+
+
+def test_an_unreadable_policy_ends_nobody(signed_in, monkeypatch):
+    member = signed_in.routes._personal_member()
+    broken = member.payload["armored_private_key"][:-40] + "x" * 40
+    monkeypatch.setattr(signed_in.routes, "_personal_member", lambda: SimpleNamespace(
+        payload={**member.payload, "armored_private_key": broken}))
+    assert signed_in.routes.end_sessions_not_let_in() == {**NOTHING, "failed": 1}
+    assert signed_in.alive() == ALL_IN
+
+
+def test_no_identity_ends_nobody(signed_in, monkeypatch):
+    monkeypatch.setattr(signed_in.routes, "_personal_member", lambda: None)
+    assert signed_in.routes.end_sessions_not_let_in() == NOTHING
+    assert signed_in.alive() == ALL_IN
+
+
+def test_an_unsigned_list_decides_only_when_it_is_whole(signed_in, monkeypatch, caplog):
+    """An identity from before the policy: the enrolled passkeys, but not when
+    none is here (not arrived yet), nor when a row could not be used: that
+    would end exactly its owner's sessions."""
+    from tools.graph.settings_ops import DropAccounting
+
+    routes, member = signed_in.routes, signed_in.routes._personal_member()
+    monkeypatch.setattr("tools.network.idkit.armor.armor_version", lambda _armor: 2)
+    monkeypatch.setattr(routes, "_personal_member", lambda: member)
+    row = lambda payload: SimpleNamespace(payload=payload)  # noqa: E731
+    other = row({"credential_id": "another"})
+
+    def enrolled(*members, **dropped):
+        monkeypatch.setattr(routes.settings_ops, "read_owned_set", lambda *_a, **_k: SimpleNamespace(
+            members=list(members), dropped=DropAccounting(**dropped)))
+    for case in (((), {}), ((other,), {"schema_invalid": 1}), ((other,), {"no_upconvert_path": 1}),
+                 ((other, row("not an object")), {}), ((other, row({})), {})):
+        enrolled(*case[0], **case[1])
+        assert routes.end_sessions_not_let_in() == NOTHING, case
+    assert signed_in.alive() == ALL_IN and "not known here" in caplog.text
+    # Whole, one removed on purpose among it: a decision.
+    enrolled(other, deprecated_filtered=1)
+    assert routes.end_sessions_not_let_in()["ended"] == 1
+
+
+def test_a_signed_policy_without_passkeys_ends_them(signed_in, root, monkeypatch):
+    from tools.network.idkit.root_factor_policy import parse_armored_envelope
+
+    member = signed_in.routes._personal_member()
+    envelope = parse_armored_envelope(member.payload["armored_private_key"])
+    password = [f for f in envelope["factors"] if f["type"] == "password"]
+    armor = _policy_armor(root, 3, password, ["password.one"], envelope["policy"])
+    monkeypatch.setattr(signed_in.routes, "_personal_member", lambda: SimpleNamespace(
+        payload={**member.payload, "armored_private_key": armor}))
+    assert signed_in.routes.passkeys_let_in() == (frozenset(), frozenset())
+    assert signed_in.routes.end_sessions_not_let_in()["ended"] == 1
+
+
+def test_access_switched_off_for_a_passkey_of_the_root_policy(signed_in, root, monkeypatch):
+    """It still enters with a root proof, so a session opened with one goes
+    on; the one it opened by its access does not."""
+    from tools.network.idkit.root_factor_policy import parse_armored_envelope
+
+    routes, tokens = signed_in.routes, signed_in.tokens
+    for name, proof in (("with the root", True), ("from before", None)):
+        tokens[name] = routes.mint_session_token("passkey", credential_id=signed_in.credential_id, root_proof=proof)
+    member = routes._personal_member()
+    envelope = parse_armored_envelope(member.payload["armored_private_key"])
+    policy = {"op": "and", "children": [
+        {"op": "factor", "factor_id": "passkey.one"}, {"op": "factor", "factor_id": "password.one"}]}
+    armor = _policy_armor(root, 3, envelope["factors"], ["password.one"], policy)
+    monkeypatch.setattr(routes, "_personal_member", lambda: SimpleNamespace(
+        payload={**member.payload, "armored_private_key": armor}))
+    let_in = routes.passkeys_let_in()
+    assert let_in.access == frozenset() and let_in.entering == {signed_in.credential_id}
+    assert routes.end_sessions_not_let_in() == {**NOTHING, "ended": 1, "unknown": 1, "before": 1}
+    assert signed_in.alive() == {"password", "unsaid", "with the root", "from before"}
+
+
+def test_a_sign_in_keeps_how_it_was_opened(signed_in):
+    from tools.dashboard.dao import identity_sessions
+
+    said = {credential: proof for _sid, credential, proof in identity_sessions.active_passkey_sessions(now=1)}
+    assert said == {signed_in.credential_id: False, None: None}
+
+
+def test_the_store_stays_readable_for_the_version_before(signed_in, tmp_path):
+    """It refuses a store of a newer version: going back would lock everybody out."""
+    import sqlite3
+
+    assert sqlite3.connect(tmp_path / "sessions.db").execute("PRAGMA user_version").fetchone() == (2,)
+
+
+def test_an_ending_that_fails_does_not_undo_the_change(signed_in, monkeypatch):
+    from tools.dashboard.dao import identity_sessions
+
+    def busy(*_a, **_k):
+        raise identity_sessions.SessionStoreError("busy")
+    monkeypatch.setattr(identity_sessions, "revoke_session", busy)
+    answer = signed_in.env.post("/api/identity/factor-policy/commit", json=signed_in.remove)
+    assert answer.status_code == 200 and answer.json()["generation"] == 3
+    assert answer.json()["sessions_not_ended"] == 1
+
+
+def test_removed_on_one_machine_ended_on_the_other(signed_in, tmp_path, monkeypatch):
+    """Each machine has its own sessions; the identity row arrives by sync."""
+    from tools.graph import settings_ops
+    from tools.graph.db import GraphDB
+    from tools.graph.schemas.personal_identity import (
+        PERSONAL_IDENTITY_REVISION,
+        PERSONAL_IDENTITY_SET_ID,
+    )
+
+    def store(member):
+        with settings_ops.identity_write_context():
+            settings_ops.upsert_by_key(PERSONAL_IDENTITY_SET_ID, PERSONAL_IDENTITY_REVISION,
+                                       member.key, dict(member.payload), org=None)
+
+    def at(machine):
+        GraphDB.close_all_pooled()
+        monkeypatch.setenv("AUTONOMY_ORGS_DIR", machine)
+
+    here, there = os.environ["AUTONOMY_ORGS_DIR"], tmp_path / "other" / "orgs"
+    there.mkdir(parents=True)
+    before, end = signed_in.routes._personal_member(), signed_in.routes.end_sessions_not_let_in
+    at(str(there))
+    store(before)  # the other machine; the sessions of this test are its own
+    assert end()["ended"] == 0
+    at(here)
+    with monkeypatch.context() as elsewhere:
+        elsewhere.setattr(signed_in.routes, "end_sessions_not_let_in", lambda **_: dict(NOTHING))
+        assert signed_in.env.post("/api/identity/factor-policy/commit", json=signed_in.remove).status_code == 200
+    after = signed_in.routes._personal_member()
+    at(str(there))
+    assert end()["ended"] == 0 and "passkey" in signed_in.alive()
+    store(after)  # the row arrives
+    assert end()["ended"] == 1
+    assert signed_in.alive() == {"password", "unsaid"}
+
+
+def test_what_such_a_browser_holds_open_closes(signed_in, monkeypatch):
+    import asyncio
+
+    from tools.dashboard import terminal_stream
+
+    sid = signed_in.routes._verified_session_payload(signed_in.tokens["passkey"])["sid"]
+    assert signed_in.routes.session_ended(sid) is False and signed_in.routes.session_ended(None) is False
+    signed_in.env.post("/api/identity/factor-policy/commit", json=signed_in.remove)
+    assert signed_in.routes.session_ended(sid) is True
+
+    async def read():
+        master, slave = os.openpty()
+        os.set_blocking(master, False)
+        os.write(slave, b"something secret")
+        att = SimpleNamespace(id="a", read_only=False, master_fd=master,
+                              proc=SimpleNamespace(poll=lambda: None))
+        try:
+            return b"".join([event async for event in terminal_stream.events(
+                att, ended=lambda: signed_in.routes.session_ended(sid))])
+        finally:
+            os.close(slave)
+    closed = []
+    monkeypatch.setattr(terminal_stream, "close", lambda att, wait: closed.append(att.id))
+    out = asyncio.run(asyncio.wait_for(read(), 5))
+    assert b"event: exit" in out and b"event: data" not in out and closed == ["a"]

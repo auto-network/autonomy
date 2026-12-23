@@ -312,6 +312,33 @@ test('describeStagedChanges narrates the staged diff in words', () => {
   assert.ok(lines.some((l) => l.startsWith('Turn on multi-factor — any one password')), lines.join('|'));
 });
 
+test('removing the passkey this browser is signed in with says so before', () => {
+  const said = /You signed in here with this passkey, so you will have to sign in again/;
+  const signedInWith = (credential, change) => {
+    const c = panelFrom(orView());
+    c._viewFactors = orView().factors;
+    c._ownCredential = credential;
+    change(c);
+    return describeStagedChanges(c).join('|');
+  };
+  const own = orView().factors.find((f) => f.type === 'passkey').credential_id;
+  const remove = (c) => c.remove(c.passkeys, c.passkeys[0], null);
+  assert.match(signedInWith(own, remove), said);
+  assert.match(signedInWith(own, (c) => { c.passkeys[0].authority = 'none'; }), said);
+  assert.doesNotMatch(signedInWith(own, (c) => { c.passkeys[0].authority = 'unlock'; }), said);
+  assert.doesNotMatch(signedInWith('another', remove), said);
+  assert.doesNotMatch(signedInWith(null, remove), said); // signed in with a password
+  // Part of the two-factor policy, its own sign-in switched off: a session
+  // opened by access ends, one opened with a root proof goes on.
+  const inPolicyOnly = (byAccess) => (c) => {
+    c._ownByAccess = byAccess;
+    c.inMfaRoot = () => true;
+    c.passkeys[0].signin = false;
+  };
+  assert.match(signedInWith(own, inPolicyOnly(true)), said);
+  assert.doesNotMatch(signedInWith(own, inPolicyOnly(false)), said);
+});
+
 test('narration: a placeholder replaced by its first slot is an enrollment, never a removal', () => {
   // The bug from the first live iPhone screenshot: a recipient-less passkey
   // (one "unpaired" placeholder row) promoted to authority gets its device

@@ -458,7 +458,10 @@ def identity_credentials(rp_id: str, exclude: set | frozenset = frozenset()) -> 
     passkeys. The public key is the one the
     root-signed enrollment statement names, exactly as the dashboard's own
     sign-in checks it: passkey rows sync across the fleet unsigned (R4), so a
-    row whose statement does not verify against the root is left out."""
+    row whose statement does not verify against the root is left out. The
+    signed policy decides, not the row: only a passkey it lets into the
+    dashboard is handed on, as at the sign-in. An identity from before the
+    policy has none to ask; one whose policy cannot be read hands on none."""
     try:
         from tools.dashboard.identity_routes import _passkey_rows, _personal_member
         from tools.network.idkit import enrollment
@@ -467,10 +470,20 @@ def identity_credentials(rp_id: str, exclude: set | frozenset = frozenset()) -> 
         root_pub = personal.payload.get("root_pub") if personal is not None else None
         if not root_pub:
             return []
+        from tools.network.idkit.armor import armor_version
+        from tools.network.idkit.root_factor_policy import (
+            access_passkey_ids,
+            parse_armored_envelope,
+        )
+        armor = personal.payload.get("armored_private_key")
+        admitted = (access_passkey_ids(parse_armored_envelope(armor))
+                    if armor and armor_version(armor) == 3 else None)
         out = []
         for row in _passkey_rows():
             payload = row.payload or {}
             if payload.get("rp_id") != rp_id or payload.get("credential_id") in exclude:
+                continue
+            if admitted is not None and payload.get("credential_id") not in admitted:
                 continue
             try:
                 statement = enrollment.verify(payload.get("statement"), root_pub=root_pub)

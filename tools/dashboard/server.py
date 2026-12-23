@@ -15370,7 +15370,9 @@ async def api_terminal_stream(request):
     await _terminal_prepare(tmux_name)
     att = await asyncio.to_thread(terminal_stream.open_attachment, tmux_name, rows, cols,
                                   read_only=_terminal_read_only(request))
-    return StreamingResponse(terminal_stream.events(att), media_type="text/event-stream",
+    sid = unlock_routes.request_sid(request)
+    return StreamingResponse(terminal_stream.events(att, ended=lambda: unlock_routes.session_ended(sid)),
+                             media_type="text/event-stream",
                              headers={"cache-control": "no-store"})
 
 
@@ -18711,6 +18713,7 @@ async def api_events(request):
         return EventSourceResponse(remote_sessions.peer_events(
             event_bus.subscribe(), unsubscribe=event_bus.unsubscribe))
     client_id = request.query_params.get("client_id") or None
+    sid = unlock_routes.request_sid(request)
     queue = event_bus.subscribe(client_id=client_id)
 
     # Mock-mode fidelity: in production the SessionMonitor keeps a
@@ -18742,8 +18745,12 @@ async def api_events(request):
                 try:
                     topic, data, seq = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_S)
                 except asyncio.TimeoutError:
+                    if unlock_routes.session_ended(sid):
+                        return
                     yield {"event": "heartbeat", "data": "{}"}
                     continue
+                if unlock_routes.session_ended(sid):
+                    return
                 yield {"id": f"{seq}:{current_server_epoch()}", "event": topic, "data": json.dumps(data)}
         except asyncio.CancelledError:
             pass
@@ -27664,6 +27671,11 @@ async def _on_startup():
                 logger.info("checkpoint adoption for %s after membership events: %s",
                             slug, result.get("error"))
 
+    def _sign_in_rules_arrived() -> None:
+        unlock_routes.bust_enforce_cache()
+        identity_routes._refresh_passkey_gate()
+        unlock_routes.end_sessions_not_let_in()
+
     def _schedule_adopt_after_membership_events() -> None:
         if _adopt_pending["handle"] is not None:
             return
@@ -27686,6 +27698,15 @@ async def _on_startup():
                 _materialization_loop.call_soon_threadsafe(_schedule_adopt_after_membership_events)
         except Exception:
             logger.warning("checkpoint adoption scheduling failed", exc_info=True)
+        # Who may sign in changed on another machine: the sessions it shuts
+        # out end here too. Off this thread; run twice it does nothing.
+        try:
+            if gap or any(getattr(a, "set_id", None) in identity_routes.SIGN_IN_SET_IDS
+                          for a in addresses):
+                _materialization_loop.call_soon_threadsafe(
+                    _materialization_loop.run_in_executor, None, _sign_in_rules_arrived)
+        except Exception:
+            logger.warning("passkey session check not scheduled", exc_info=True)
         # A synced presence row changes which sessions the list shows: tell
         # the page, as a local write would (sync applies rows without the
         # settings emit hook).
@@ -27735,6 +27756,8 @@ async def _on_startup():
             logger.warning("shared-folder sync notice failed", exc_info=True)
 
     set_settings_materialization_hook(_settings_sync_materialized)
+    # A machine that was off while a passkey was removed elsewhere.
+    asyncio.get_running_loop().run_in_executor(None, unlock_routes.end_sessions_not_let_in)
     # The scheduler itself starts at ACTIVATION (see _activate_worker): it
     # must never run while the predecessor worker still holds the personal
     # database open.

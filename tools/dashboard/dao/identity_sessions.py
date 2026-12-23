@@ -80,6 +80,18 @@ CREATE INDEX IF NOT EXISTS idx_dashboard_access_grants_expiry
 """
 
 
+#: How a passkey session was opened: with a root proof, or by the passkey's
+#: access alone. A table of its own, made beside any version of the schema:
+#: code that knows only the version before refuses a store with a newer one,
+#: and going back to it would lock everybody out.
+OPENINGS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS passkey_session_openings (
+    sid         TEXT PRIMARY KEY,
+    root_proof  INTEGER NOT NULL
+);
+"""
+
+
 class SessionStoreError(RuntimeError):
     """The durable session decision could not be read or written."""
 
@@ -121,7 +133,10 @@ def _open_pooled(path: Path) -> tuple[sqlite3.Connection, threading.RLock]:
                     conn.executescript(ACCESS_GRANT_SCHEMA)
                     conn.execute(f"PRAGMA user_version = {_SCHEMA_USER_VERSION}")
                     conn.commit()
-                elif version != _SCHEMA_USER_VERSION:
+                if version in (0, 1, _SCHEMA_USER_VERSION):
+                    conn.executescript(OPENINGS_SCHEMA)
+                    conn.commit()
+                else:
                     raise SessionStoreError(
                         "unsupported dashboard session-store schema version "
                         f"{version}; expected {_SCHEMA_USER_VERSION}"
@@ -186,8 +201,10 @@ def create_session(*, sid: str, method: str, created_at: int,
                    user_agent: str | None = None,
                    source_ip: str | None = None,
                    grantee: str | None = None,
-                   scope: Any = None) -> dict:
-    """Persist an active session before its cookie is issued."""
+                   scope: Any = None,
+                   root_proof: bool | None = None) -> dict:
+    """Persist an active session before its cookie is issued. *root_proof*: for
+    a passkey's session, whether it came with a proof of the root."""
     sid = _validate_text(sid, "sid", required=True, limit=128)  # type: ignore[assignment]
     method = _validate_text(method, "method", required=True, limit=64)  # type: ignore[assignment]
     credential_id = _validate_text(credential_id, "credential_id", limit=2048)
@@ -211,6 +228,9 @@ def create_session(*, sid: str, method: str, created_at: int,
                 (sid, method, credential_id, created_at, float(last_activity),
                  user_agent, source_ip, expires_at, grantee, _scope_json(scope)),
             )
+            if root_proof is not None:
+                conn.execute("INSERT INTO passkey_session_openings (sid, root_proof) VALUES (?, ?)",
+                             (sid, int(root_proof)))
     except sqlite3.Error as exc:
         raise SessionStoreError(f"could not create dashboard session: {exc}") from exc
     row = get_session(sid, now=float(created_at))
@@ -328,6 +348,31 @@ def revoke_session(sid: str, *, reason: str = "revoked", now: float) -> bool:
             return cur.rowcount == 1
     except sqlite3.Error as exc:
         raise SessionStoreError(f"could not revoke dashboard session: {exc}") from exc
+
+
+def active_passkey_sessions(*, now: float) -> list[tuple[str, str | None, bool | None]]:
+    """``(sid, credential_id, root_proof)`` of every active session a passkey
+    opened; the last two are None where nothing says so."""
+    try:
+        with _connect() as conn:
+            return [(row["sid"], row["credential_id"] or None,
+                     None if row["root_proof"] is None else bool(row["root_proof"]))
+                    for row in conn.execute(
+                        "SELECT s.sid, s.credential_id, o.root_proof FROM identity_sessions s"
+                        " LEFT JOIN passkey_session_openings o ON o.sid = s.sid"
+                        " WHERE s.status = 'active' AND s.method = 'passkey' AND s.expires_at > ?", (now,))]
+    except sqlite3.Error as exc:
+        raise SessionStoreError(f"could not read passkey sessions: {exc}") from exc
+
+
+def opened_with_root_proof(sid: str) -> bool | None:
+    try:
+        with _connect() as conn:
+            row = conn.execute("SELECT root_proof FROM passkey_session_openings WHERE sid = ?",
+                               (sid,)).fetchone()
+            return None if row is None else bool(row["root_proof"])
+    except sqlite3.Error as exc:
+        raise SessionStoreError(f"could not read how a session was opened: {exc}") from exc
 
 
 def revoke_credential_sessions(credential_id: str, *, now: float,

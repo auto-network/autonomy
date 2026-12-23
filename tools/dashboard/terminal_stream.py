@@ -221,9 +221,10 @@ def _event(name: str, data: str) -> bytes:
     return f"event: {name}\ndata: {data}\n\n".encode()
 
 
-async def events(att: Attachment):
-    """The attachment as server-sent events, until it ends or the reader
-    goes away -- either way the attachment is closed."""
+async def events(att: Attachment, ended=lambda: False):
+    """The attachment as server-sent events, until it ends, the reader goes
+    away or *ended* says that the reader is signed in no more -- each way the
+    attachment is closed."""
     loop = asyncio.get_running_loop()
     output: asyncio.Queue = asyncio.Queue()
 
@@ -243,7 +244,7 @@ async def events(att: Attachment):
     loop.add_reader(att.master_fd, readable)
     try:
         yield _event("attached", json.dumps({"id": att.id, "read_only": att.read_only}))
-        while True:
+        while not ended():
             try:
                 chunk = await asyncio.wait_for(output.get(), KEEPALIVE_S)
             except asyncio.TimeoutError:
@@ -251,7 +252,7 @@ async def events(att: Attachment):
                     break
                 yield b": keepalive\n\n"
                 continue
-            if chunk is None:
+            if chunk is None or ended():
                 break
             yield _event("data", base64.b64encode(chunk).decode("ascii"))
         yield _event("exit", "{}")

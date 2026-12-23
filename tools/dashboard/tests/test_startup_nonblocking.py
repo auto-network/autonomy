@@ -77,3 +77,50 @@ def test_lifespan_startup_does_not_block_on_bootstrap(
     finally:
         release.set()  # safety if an assertion above raised first
     assert gateway_worker["stopped"] is True
+
+
+def test_who_may_sign_in_is_asked_at_a_start_and_when_the_rules_arrive(monkeypatch):
+    """The real startup and the real hook: a row that says who may sign in
+    ends the sessions it shuts out here; any other row asks nothing."""
+    from types import SimpleNamespace
+
+    from tools.dashboard import (
+        identity_routes,
+        link_serving_supervisor,
+        server,
+        service_certificate_manager,
+        unlock_routes,
+        web_gateway_supervisor,
+    )
+    from tools.network import fleet_sync_scheduler
+
+    async def nothing(*_args):
+        return None
+    for module in (web_gateway_supervisor, service_certificate_manager):
+        monkeypatch.setattr(module, "start_worker", nothing)
+        monkeypatch.setattr(module, "stop_worker", nothing)
+    monkeypatch.setattr(link_serving_supervisor, "bootstrap", lambda *a, **k: None)
+    monkeypatch.delenv("DASHBOARD_MOCK", raising=False)
+    asked, gate = [], []
+    monkeypatch.setattr(unlock_routes, "end_sessions_not_let_in", lambda **_: asked.append(1))
+    monkeypatch.setattr(identity_routes, "_refresh_passkey_gate", lambda: gate.append(1))
+
+    def until(count):
+        for _ in range(200):
+            if len(asked) >= count:
+                break
+            time.sleep(0.02)
+        time.sleep(0.05)
+        assert len(asked) == count
+
+    with TestClient(server.app):
+        until(1)  # a machine that was off while a passkey was removed
+        hook = fleet_sync_scheduler._settings_materialization_hook
+        hook(addresses=(SimpleNamespace(set_id="dashboard.session.labels"),), gap=False)
+        until(1)
+        for number, set_id in enumerate(sorted(identity_routes.SIGN_IN_SET_IDS), start=2):
+            hook(addresses=(SimpleNamespace(set_id=set_id),), gap=False)
+            until(number)
+        hook(addresses=(), gap=True)  # something was missed: ask
+        until(4)
+        assert len(gate) == 3

@@ -466,7 +466,22 @@ export function describeStagedChanges(m) {
     } else if (!m.mfaOn && b.on) lines.push('Turn off multi-factor');
     else lines.push('Change the multi-factor selection');
   }
+  if (signsItselfOut(m)) {
+    lines.push('You signed in here with this passkey, so you will have to sign in again');
+  }
   return lines;
+}
+
+// Whether the staged changes leave the passkey this browser is signed in with
+// no way in as it came: the server then ends this session with the others
+// (unlock_routes.shut_out). Opened by access, it needs access; with a root
+// proof, or when that is not known, any part in the policy will do.
+export function signsItselfOut(m) {
+  const own = m._ownCredential;
+  if (!own || !(m._viewFactors || []).some((f) => f.credential_id === own)) return false;
+  const hasAccess = (r) => (m.inMfaRoot(r) ? r.signin !== false : r.authority !== 'none');
+  return !m.passkeys.some((r) => r.credId === own && r.pending !== 'removed'
+    && (hasAccess(r) || (!m._ownByAccess && m.inMfaRoot(r))));
 }
 
 // ── the Alpine component: the design's script, verbatim except the hooks ────
@@ -524,6 +539,9 @@ export function credentialsPanel() {
         this.envelope = await parseFactorPolicyArmor(this.armorText);
         this._committedPolicy = fp.root_policy;
         this._viewFactors = fp.factors || [];
+        // The passkey this browser is signed in with, null with a password.
+        this._ownCredential = st.session_credential_id || null;
+        this._ownByAccess = st.session_root_proof === false;
         this._recovery = fp.recovery || null;
         this.initBaseline();
         this.loading = false;
@@ -862,6 +880,7 @@ export function credentialsPanel() {
       this.committing = true;
       try {
         await this._commitOps(ops, opened);
+        if (this._signedOut) { window.location.assign('/unlock'); return; }
         await this.load();
         this.flash('Committed ' + n + (n === 1 ? ' change' : ' changes'));
       } catch (e) {
@@ -909,6 +928,7 @@ export function credentialsPanel() {
       // The server dropped the records of the passkeys this commit removed;
       // tell this browser's password manager, so its picker drops them too.
       (res.removed_passkeys || []).forEach((k) => signalUnknownPasskey(k.rp_id, k.credential_id));
+      this._signedOut = res.signed_out === true;
       if ((res.passkeys_not_removed || []).length) {
         throw new Error('Your changes were saved, but a removed passkey can still sign in: its record could not be deleted.');
       }
