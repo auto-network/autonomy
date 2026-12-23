@@ -59,6 +59,11 @@ def cmd_show(args) -> None:
     _show(items[0], True)
 
 
+def cmd_home(args) -> None:
+    out = _call("POST", "/api/landing/home", {"reviewers": args.reviewer or []})
+    print(f"  {out['machine']} lands code; reviews that count: {', '.join(out['reviewers']) or 'only the operator'}")
+
+
 def _act(args, **body) -> None:
     text = " ".join(args.text) if getattr(args, "text", None) else ""
     _show(_call("POST", f"/api/landing/{args.id}/{args.landing_command}", {**body, "text": text}), True)
@@ -77,6 +82,9 @@ def register(subparsers) -> None:
     shown = commands.add_parser("show", help="One request in full")
     shown.add_argument("id")
     shown.set_defaults(func=cmd_show)
+    kept = commands.add_parser("home", help="Operator's authority: this machine lands code, and whose review counts")
+    kept.add_argument("--reviewer", action="append", metavar="NAME@MACHINE", help="repeat; replaces the list")
+    kept.set_defaults(func=cmd_home)
     review = commands.add_parser("review", help="Say whether you clear it (never your own)")
     review.add_argument("id")
     answer = review.add_mutually_exclusive_group(required=True)

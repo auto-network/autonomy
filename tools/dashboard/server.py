@@ -26514,6 +26514,7 @@ routes = [
     Route("/api/disclosure/verdict", api_disclosure_verdict, methods=["POST"]),
     Route("/api/landing", _landing_routes.api_landing_list, methods=["GET"]),
     Route("/api/landing", _landing_routes.api_landing_request, methods=["POST"]),
+    Route("/api/landing/home", _landing_routes.api_landing_home, methods=["POST"]),
     Route("/api/landing/{request_id}/{action}", _landing_routes.api_landing_act, methods=["POST"]),
     Route("/api/disclosure/verdicts", api_disclosure_verdicts, methods=["POST"]),
     Route("/api/dispatch/pause", api_dispatch_pause_get),

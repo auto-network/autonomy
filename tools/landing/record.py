@@ -79,20 +79,22 @@ def _open(org: str, request_id: str) -> dict:
 # ── what still stops one ────────────────────────────────────────────────────
 
 
-def missing(record: dict, verdicts: dict[str, dict]) -> list[str]:
+def missing(record: dict, verdicts: dict[str, dict], reviewers: list[str]) -> list[str]:
     """What still stops *record*, a plain sentence each; empty when it may
-    land. *verdicts* are the privacy verdicts by key (disclosure.verdicts.read)."""
+    land. *verdicts* are the privacy verdicts by key (disclosure.verdicts.read);
+    only the review of one of *reviewers*, or the operator's, clears it, and
+    anyone's refusal stops it. Everybody's own latest test report counts, so
+    nobody's hides another's failure."""
     out = [f"On hold by {hold['by']}: {hold['why']}" for hold in record.get("holds") or [] if not hold["lifted_at"]]
     latest = {review["by"]: review for review in record.get("reviews") or []}
     refused = [review for review in latest.values() if not review["clear"]]
     out += [f"{review['by']} reviewed it and did not clear it: {review['note']}" for review in refused]
-    if not latest:
-        out.append("Nobody but its author has reviewed it")
-    tests = (record.get("tests") or [None])[-1]
-    if tests is None:
+    if not any(review["clear"] and by in (OPERATOR, *reviewers) for by, review in latest.items()):
+        out.append("No reviewer has cleared it" if reviewers else "No reviewer has cleared it: none is named yet")
+    tests = {report["by"]: report for report in record.get("tests") or []}
+    out += [f"{by} reported {report['failed']} failed tests" for by, report in tests.items() if report["failed"]]
+    if not any(report["passed"] for report in tests.values()):
         out.append("No test result")
-    elif tests["failed"] or not tests["passed"]:
-        out.append(f"{tests['failed']} tests failed" if tests["failed"] else "No test passed")
     for commit in record["commits"]:
         verdict = verdicts.get(commit["key"])
         if verdict is None:

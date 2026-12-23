@@ -94,9 +94,20 @@ class LandingRequestV1(SettingSchema):
 @keyed_per_entity(key_strategy="org_slug")
 @written_by("dashboard")
 class LandingHomeV1(SettingSchema):
-    """The machine that lands an organization's code and keeps its requests."""
+    """The machine that lands an organization's code and keeps its requests,
+    and whose review counts. Set by the operator's authority on that machine
+    (``graph landing home``); no machine takes the role by itself."""
 
     set_id = LANDING_HOME_SET_ID
     schema_revision = LANDING_HOME_REVISION
 
     machine_pub: str = field(required=True, description="That machine's roster key.")
+    reviewers: list = field(default_factory=list,
+                            description="The sessions whose review counts, name@machine. The operator's always does.")
+
+    @classmethod
+    def validate(cls, payload: Any) -> None:
+        super().validate(payload)
+        if not all(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_-]+@[^@\s]+", name)
+                   for name in payload.get("reviewers") or []):
+            raise SchemaValidationError(f"{cls.__name__}: reviewers are sessions, name@machine")

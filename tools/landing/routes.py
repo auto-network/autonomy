@@ -29,23 +29,19 @@ def _no(text: str, status: int) -> JSONResponse:
     return JSONResponse({"error": text}, status_code=status)
 
 
-def _keeper() -> str | None:
-    """The roster key of the machine that keeps the records. The first that
-    lands code, which follows no moving branch, records itself."""
-    from agents.workspace_manager import moving_branch_followed
-    from tools.dashboard import session_presence
+def _home() -> dict:
+    """``{machine_pub, reviewers}`` as the operator set it, or ``{}``. Never
+    settled by a call: two machines asked at once would each take it."""
     from tools.graph import settings_ops
-    from tools.graph.schemas.landing import LANDING_HOME_REVISION, LANDING_HOME_SET_ID
+    from tools.graph.schemas.landing import LANDING_HOME_SET_ID
 
     members = settings_ops.read_set(LANDING_HOME_SET_ID, org="personal", key_equals=ORG).members
-    if members:
-        return members[0].payload["machine_pub"]
-    local = session_presence.local_machine()
-    if local is None or moving_branch_followed() is not None:
-        return None
-    settings_ops.upsert_by_key(LANDING_HOME_SET_ID, LANDING_HOME_REVISION, ORG,
-                               {"machine_pub": local.machine_pub}, org="personal")
-    return local.machine_pub
+    return dict(members[0].payload) if members else {}
+
+
+def _keeper() -> str | None:
+    """The roster key of the machine that keeps the records."""
+    return _home().get("machine_pub")
 
 
 def _local() -> tuple[str | None, str]:
@@ -96,7 +92,8 @@ async def _run(request: Request, act) -> Response:
         body.pop("by", None)
         keeper = await asyncio.to_thread(_keeper)
         if keeper is None:
-            return _no("no machine lands code yet: this one follows a published branch", 503)
+            return _no("no machine is set to land code yet: graph landing home, on that machine, "
+                       "with the operator's authority", 503)
         if keeper != pub:
             target = (remote_api.FLEET, keeper)
             from urllib.parse import urlencode
@@ -120,8 +117,8 @@ def _shown(records: dict[str, dict]) -> list[dict]:
     from tools.disclosure import verdicts
 
     waiting = [commit["key"] for item in records.values() if item["state"] == "waiting" for commit in item["commits"]]
-    found = verdicts.read(waiting[:500], ORG)
-    return [{"id": key, **item, "missing": record.missing(item, found) if item["state"] == "waiting" else []}
+    found, reviewers = verdicts.read(waiting[:500], ORG), _home().get("reviewers") or []
+    return [{"id": key, **item, "missing": record.missing(item, found, reviewers) if item["state"] == "waiting" else []}
             for key, item in sorted(records.items())]
 
 
@@ -151,6 +148,43 @@ async def api_landing_request(request: Request) -> Response:
         return _shown({request_id: record.read_all(ORG)[request_id]})[0]
 
     return await _run(request, act)
+
+
+async def api_landing_home(request: Request) -> Response:
+    """POST /api/landing/home ``{reviewers}`` -- with the operator's authority:
+    this machine lands the organization's code, and these sessions' reviews
+    count."""
+    denied = api_auth.require_global_api_authority(request)
+    if denied is not None:
+        return denied
+    body = await _body(request)
+    reviewers = body.get("reviewers") if body else None
+    if not isinstance(reviewers, list):
+        return _no("body must be {reviewers: [name@machine]}", 400)
+
+    def act() -> dict:
+        from agents.workspace_manager import moving_branch_followed
+        from tools.graph import settings_ops
+        from tools.graph.schemas.landing import LANDING_HOME_REVISION, LANDING_HOME_SET_ID
+
+        pub, name = _local()
+        branch, keeper = moving_branch_followed(), _keeper()
+        if pub is None or branch is not None:
+            raise record.Refused(f"{name} can't land code: it follows {branch or 'no fleet'}")
+        if keeper not in (None, pub):
+            raise record.Refused("another machine is set to land code; the records are there")
+        settings_ops.upsert_by_key(LANDING_HOME_SET_ID, LANDING_HOME_REVISION, ORG,
+                                   {"machine_pub": pub, "reviewers": reviewers}, org="personal")
+        return {"machine": name, "reviewers": reviewers}
+
+    from tools.graph.schemas.registry import SchemaValidationError
+
+    try:
+        return JSONResponse(await asyncio.to_thread(act))
+    except record.Refused as exc:
+        return _no(str(exc), 409)
+    except SchemaValidationError as exc:
+        return _no(str(exc), 400)
 
 
 @_FLEET_ORG

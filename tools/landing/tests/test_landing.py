@@ -52,9 +52,11 @@ def web(store, monkeypatch):
     """The real routes on a machine: ``pub`` is its key, ``keeper`` who keeps
     the records, ``far`` what another machine answers."""
     state = SimpleNamespace(caller=_session("auto-author"), pub="home", keeper="home", sent=[],
+                            reviewers=["auto-reader@Home", "auto-one@Home", "auto-two@Home"],
                             far=(200, {"id": "x"}, {"ok": True}), scope=None)
     monkeypatch.setattr(routes, "_local", lambda: (state.pub, {"home": "Home", "sjc": "SJC"}[state.pub]))
-    monkeypatch.setattr(routes, "_keeper", lambda: state.keeper)
+    monkeypatch.setattr(routes, "_home", lambda: {"machine_pub": state.keeper, "reviewers": state.reviewers}
+                        if state.keeper else {})
 
     async def call_json(target, method, path, body=None, *, query="", acting_org=None, timeout=0):
         state.sent.append((target, method, path, body, query, acting_org))
@@ -96,10 +98,10 @@ def _ask(web, **change):
 def test_a_change_lands_only_with_a_review_tests_and_a_clear_check(web):
     status, item = _ask(web)
     assert status == 200 and item["author"] == "auto-author@Home"
-    assert item["missing"] == ["Nobody but its author has reviewed it", "No test result"]
+    assert item["missing"] == ["No reviewer has cleared it", "No test result"]
     path = f"/{item['id']}"
     web.post(path + "/tested", {"passed": 9, "failed": 1})
-    assert "1 tests failed" in web.get()[0]["missing"]
+    assert "auto-author@Home reported 1 failed tests" in web.get()[0]["missing"]
     web.post(path + "/tested", {"passed": 10, "failed": 0})
     _s, item = web.post(path + "/review", {"clear": True}, _session("auto-reader"))
     assert item["missing"] == []
@@ -108,9 +110,31 @@ def test_a_change_lands_only_with_a_review_tests_and_a_clear_check(web):
 def test_a_change_the_check_did_not_clear_does_not_land():
     base = {"holds": [], "reviews": [{"by": "r", "at": "", "clear": True, "note": ""}],
             "tests": [{"by": "a", "at": "", "passed": 1, "failed": 0, "note": ""}], "commits": [COMMIT]}
-    assert record.missing(base, CLEAR) == []
-    assert "not checked" in record.missing(base, {})[0]
-    assert "stopped by the check" in record.missing(base, {KEY: {"verdict": "blocked"}})[0]
+    assert record.missing(base, CLEAR, ["r"]) == []
+    assert "not checked" in record.missing(base, {}, ["r"])[0]
+    assert "stopped by the check" in record.missing(base, {KEY: {"verdict": "blocked"}}, ["r"])[0]
+
+
+def test_only_a_named_reviewer_or_the_operator_clears_it_and_anyone_stops_it(web):
+    path = f"/{_ask(web)[1]['id']}"
+    _s, item = web.post(path + "/review", {"clear": True}, _session("auto-started-by-the-author"))
+    assert "No reviewer has cleared it" in item["missing"]
+    _s, item = web.post(path + "/review", {"clear": True}, COOKIE)
+    assert "No reviewer has cleared it" not in item["missing"]
+    _s, item = web.post(path + "/review", {"clear": False, "text": "look here"}, _session("auto-anyone"))
+    assert any("auto-anyone" in why for why in item["missing"])
+    web.reviewers = []
+    assert "none is named yet" in " ".join(
+        record.missing({"commits": [COMMIT], "reviews": [{"by": "x", "clear": True, "note": ""}]}, CLEAR, []))
+
+
+def test_nobodys_report_hides_anothers_failure(web):
+    path = f"/{_ask(web)[1]['id']}"
+    web.post(path + "/tested", {"passed": 5, "failed": 2}, _session("auto-coordinator"))
+    _s, item = web.post(path + "/tested", {"passed": 9, "failed": 0}, _session("auto-author"))
+    assert "auto-coordinator@Home reported 2 failed tests" in item["missing"]
+    _s, item = web.post(path + "/tested", {"passed": 7, "failed": 0}, _session("auto-coordinator"))
+    assert not any("tests" in why for why in item["missing"])
 
 
 def test_its_author_cannot_review_it(web):
@@ -224,6 +248,36 @@ def test_others_have_no_say(web, store, caller):
 def test_with_no_machine_that_lands_code_nothing_is_recorded(web, store):
     web.keeper = None
     assert _ask(web)[0] == 503 and store == {}
+
+
+def test_the_landing_machine_is_set_by_the_operators_authority_only(monkeypatch):
+    import asyncio
+
+    written, state = [], SimpleNamespace(branch=None, home={})
+    monkeypatch.setattr(settings_ops, "upsert_by_key", lambda set_id, rev, key, payload, *, org: (
+        validate_payload(set_id, rev, payload), written.append(payload)))
+    monkeypatch.setattr(routes, "_local", lambda: ("home", "Home"))
+    monkeypatch.setattr(routes, "_home", lambda: state.home)
+    monkeypatch.setattr("agents.workspace_manager.moving_branch_followed", lambda: state.branch)
+
+    def ask(principal, body):
+        monkeypatch.setattr(api_auth, "principal_from_request", lambda _r: principal)
+
+        async def raw():
+            return json.dumps(body).encode()
+
+        request = SimpleNamespace(body=raw, method="POST", url=SimpleNamespace(path="/api/landing/home"))
+        return asyncio.run(routes.api_landing_home(request)).status_code
+
+    names = {"reviewers": ["auto-reader@SJC"]}
+    assert ask(_session("auto-x"), names) == 403
+    assert ask(COOKIE, {"reviewers": ["no machine"]}) == 400 and ask(COOKIE, {}) == 400
+    state.branch = "dev"
+    assert ask(COOKIE, names) == 409
+    state.branch, state.home = None, {"machine_pub": "another"}
+    assert ask(COOKIE, names) == 409 and written == []
+    state.home = {}
+    assert ask(COOKIE, names) == 200 and written == [{"machine_pub": "home", "reviewers": ["auto-reader@SJC"]}]
 
 
 def test_a_session_cannot_write_a_record_as_a_setting():
