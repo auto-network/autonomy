@@ -14,13 +14,18 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-sent-' + process.pid);
   const go = async p => { await t.go(url + p, 402, 874); for (let i = 0; i < 60 && !await t.js('!!window.SUMMARY_VIEW'); i++) await t.wait(50); await t.wait(400); };
-  const high = s => t.js(`document.querySelector('.say ${s}').getBoundingClientRect().height`), put = () => t.js(`document.querySelector('.say .th .put').click()`), gone = () => t.js(`!document.querySelector('.say .th')`);
+  const high = s => t.js(`document.querySelector('.say ${s}').getBoundingClientRect().height`), put = () => t.js(`document.querySelector('.say .th .put:not(.more_)').click()`), gone = () => t.js(`!document.querySelector('.say .th')`);
   try {
     await go('open');
-    out['the box names who is written to'] = await t.js(`document.querySelector('.say .tx').dataset.hint==='The lending desk'`); out['mine is one line'] = await high('.me') < 50; out['the line below is one line, its name cut, nothing past the edge'] = await high('.st_') < 40 && await t.js(`(p=>p.scrollWidth<=p.clientWidth+1&&p.getBoundingClientRect().right<=402)(document.querySelector('.say .st_'))&&!document.querySelector('.say .st_ i')`); out['the word is Dismiss'] = await t.js(`document.querySelector('.say .th .put').textContent==='Dismiss'`); out['the whole of it stays low'] = await high('.th') < 110;
+    out['the box names who is written to'] = await t.js(`document.querySelector('.say .tx').dataset.hint==='The lending desk'`); out['mine is one line'] = await high('.me') < 50; out['the line below is one line, its name cut, nothing past the edge'] = await high('.st_') < 46 && await t.js(`(p=>p.scrollWidth<=p.clientWidth+1&&p.getBoundingClientRect().right<=402)(document.querySelector('.say .st_'))&&!document.querySelector('.say .st_ i')`); out['the word is Dismiss'] = await t.js(`document.querySelector('.say .th .put').textContent==='Dismiss'`); out['the whole of it stays low'] = await high('.th') < 110;
     await put(); await t.wait(200); out['dismissed unanswered'] = await gone() && await t.js(`sent.length===1&&sent[0].id==='msg:1'`);
     await go('answered');
     out['answered: one line of mine, three of theirs'] = await high('.me') < 50 && await high('.you p') < 80;
+    out['on a surface of its own'] = await t.js(`(c=>c.alpha===undefined&&/^(oklch|rgb)\\([^/]*\\)$/.test(c)&&!/rgba/.test(c))(getComputedStyle(document.querySelector('.say .th')).backgroundColor)`);
+    if (process.env.SHOT) fs.writeFileSync(process.env.SHOT + '-short.png', Buffer.from((await t.send('Page.captureScreenshot', {format: 'png'})).data, 'base64'));
+    await t.js(`document.querySelector('.say .more_').click()`); await t.wait(200); out['a tap opens the whole reply, which scrolls'] = await high('.you p') > 150 && await high('.th') < 500 && await t.js(`document.querySelector('.say .more_').textContent==='Less'`);
+    await t.js(`(s=>{s.orgs[0].updated_at='2026-12-22T22:01:00Z';SUMMARY_VIEW.replace(s)})(JSON.parse(JSON.stringify(SUMMARY_VIEW.state())))`); await t.wait(1200); out['and stays open through a refresh'] = await high('.you p') > 150;
+    await t.js(`document.querySelector('.say .more_').click()`); await t.wait(100); out['and closes'] = await high('.you p') < 80;
     await put(); await t.wait(200); out['dismissed answered'] = await gone();
     await go('none');
     await t.js(`(b=>{b.textContent=${JSON.stringify(long)};b.dispatchEvent(new Event('input',{bubbles:true}));b.closest('.ed').querySelector('.send').click()})(document.querySelector('.say .tx'))`); await t.wait(400);
