@@ -172,6 +172,15 @@ test('for someone who said yes before, registering follows in the same unlock', 
   assert.equal(created.setup.registered, true);
 });
 
+test('the page learns when only the registration is left', async () => {
+  const d = await dashboard();
+  let founded = null;
+  await create(d, { register: true, onRegistering: () => { founded = sequence(d.calls); } });
+  assert.deepEqual(founded, ['GET /api/orgs', ...LOCAL], 'said once the organization is there, before asking the registry');
+  const alone = await dashboard();
+  await create(alone, { onRegistering: () => assert.fail('nothing is registered') });
+});
+
 test('a registration that fails takes nothing back', async () => {
   const d = await dashboard({ 'POST /api/network/register': () =>
     reply(502, { ok: false, error: 'could not reach the registry' }) });

@@ -148,7 +148,7 @@ test('set-up steps that did not finish after a complete founding are named',asyn
       setup:{ready:false,failed:[{org:'ember',step:'serve-cert',error:'refused'}]}};};
   await openOrgCreateCentralApproval(item(),{ceremony});q('#primary').click();
   await until(()=>/serve-cert \(refused\)/.test(q('#result-copy')?.textContent||''));
-  assert.match(q('#result-copy').textContent,/created and registered/);
+  assert.match(q('#result-copy').textContent,/Organization created, but these set-up steps did not finish/);
 });
 
 test('it is registered as well only for someone who said yes before',async()=>{

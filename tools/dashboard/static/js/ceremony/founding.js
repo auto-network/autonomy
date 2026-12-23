@@ -912,7 +912,7 @@ const LOCAL_STEPS = [
  */
 async function createOrganization({
   slug, type = 'shared', identity, orgId, approvalId, openRoot, transport, now, resume,
-  register = false,
+  register = false, onRegistering,
 }) {
   if (!transport || typeof transport.fetch !== 'function') {
     throw new Error('transport adapter is missing method fetch');
@@ -935,6 +935,8 @@ async function createOrganization({
   let binding = null;
   let setup = null;
   if (register) {
+    // The organization exists from here on; auto.network may answer slowly.
+    onRegistering?.();
     try {
       ({ binding } = await registerFoundedOrganization({ org: slug, orgId: state.orgId,
         rootSigningKey: state.generated.rootSigningKey, rootPub: state.generated.rootPub, transport,

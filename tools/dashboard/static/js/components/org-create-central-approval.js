@@ -19,14 +19,14 @@ export function foundingFailureText(error) {
   const progress = error?.progress;
   if (!progress) return error?.message || String(error);
   const done = progress.succeeded.length ? progress.succeeded.join(', ') : 'nothing yet';
-  return `Registered on auto.network, but the creation stopped at ${progress.failed.error}. `
+  return `The creation stopped at ${progress.failed.error}. `
     + `Done: ${done}. Authorize again to resume.`;
 }
 
 /* Set-up steps that did not finish after a complete founding, or ''. */
 export function setupFailureText(setup) {
   if (!setup || setup.ready || !setup.failed?.length) return '';
-  return 'Organization created and registered, but these set-up steps did not finish: '
+  return 'Organization created, but these set-up steps did not finish: '
     + setup.failed.map((f) => `${f.step} (${f.error || 'failed'})`).join('; ')
     + '. Every sign-on retries them.';
 }

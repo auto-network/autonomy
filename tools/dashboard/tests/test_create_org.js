@@ -73,12 +73,16 @@ describe('create-org founding failures (auto-awyxd)', () => {
     assert.equal(org.foundingErrorText(new Error('registry refused the registration (503)')),
       'registry refused the registration (503)');
   });
-  it('a founding that stopped part way names what was done and what failed', () => {
-    const text = org.foundingErrorText({ message: 'x', progress: {
-      succeeded: ['store', 'vault-prepare'], failed: { step: 'sealed-key', error: 'sealed-key: disk' } } });
-    assert.match(text, /stopped at sealed-key: disk/);
-    assert.match(text, /Done: store, vault-prepare/);
-    assert.match(text, /Create again to resume/);
+  it('a creation that stopped part way says what that means, and keeps our words under Technical detail', () => {
+    const stopped = { message: 'x', progress: {
+      succeeded: ['store', 'vault-prepare'], failed: { step: 'sealed-key', error: 'sealed-key: disk' } } };
+    assert.equal(org.foundingErrorText(stopped, 'Maple Street'), 'Maple Street was only partly created. '
+      + 'Try again to finish it. If you leave it, the name stays taken on this computer.');
+    assert.equal(org.foundingErrorDetail(stopped), 'sealed-key: disk. Done: store, vault-prepare.');
+  });
+  it('one that stopped before anything was stored leaves no name taken', () => {
+    const first = { progress: { succeeded: [], failed: { step: 'store', error: 'store: disk' } } };
+    assert.equal(org.foundingErrorText(first, 'Maple Street'), 'Maple Street could not be created. Try again.');
   });
 });
 

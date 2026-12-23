@@ -129,15 +129,15 @@
       '<div class="ob-namerow" id="create-org-namerow">' +
       '<span id="create-org-markslot" class="contents">' + _markHtml() + '</span>' +
       '<input id="create-org-name" data-testid="create-org-name" type="text" autocomplete="off" ' +
-      'class="ob-field" value="' + _esc(S.name) + '">' +
+      'class="ob-field" value="' + _esc(S.name) + '"' + (S.founding ? ' readonly' : '') + '>' +
       '<span id="create-org-pickerslot" class="contents">' + (S.pickerOpen ? _pickerHtml() : '') + '</span>' +
       '</div>' +
       '<p id="create-org-error" data-testid="create-org-error" class="ob-error' +
-      (S.error ? '' : ' hidden') + '">' + _esc(S.error || '') + '</p>' +
+      (S.error ? '' : ' hidden') + '">' + _esc(S.error || '') + '</p>' + _detailHtml() +
       '<div class="ob-actions">' +
       '<button type="button" id="create-org-submit" data-testid="create-org-submit" class="ob-btn"' +
       (S.busy || !deriveOrgSlug(S.name) ? ' disabled' : '') + '>' +
-      (S.busy ? 'Creating&hellip;' : 'Create organization') + '</button>' +
+      (S.busy ? 'Creating&hellip;' : S.founding ? 'Try again' : 'Create organization') + '</button>' +
       '<button type="button" id="create-org-dismiss" data-testid="create-org-dismiss" class="ob-link ob-secondary">' +
       (S.entry === 'onboarding' ? 'Later' : 'Not now') + '</button></div>';
   }
@@ -171,18 +171,32 @@
       'class="ob-btn ghost">Connect</button></p></div>';
   }
 
-  // A founding that stopped part way (auto-awyxd). Before registration
-  // nothing exists anywhere, so the plain error stands; after it, say what
-  // succeeded and what did not, and that Create again resumes it.
-  function foundingErrorText(e) {
+  // A creation that stopped: what it means for the person; the step and its
+  // reason are words for us and sit under Technical detail. Once the store
+  // step is done an unfinished organization is there and its name is taken.
+  function _partly(e) {
+    var progress = e && e.progress;
+    return !!progress && progress.succeeded.indexOf('store') >= 0;
+  }
+  function foundingErrorText(e, name) {
     if (e && e.status === 409) {
       return 'That name is already in use here \u2014 organization names need to be unique.';
     }
+    if (_partly(e)) {
+      return (name || 'The organization') + ' was only partly created. Try again to finish it. '
+        + 'If you leave it, the name stays taken on this computer.';
+    }
+    if (e && e.progress) return (name || 'The organization') + ' could not be created. Try again.';
+    return (e && e.message) || 'Could not create the organization.';
+  }
+  function foundingErrorDetail(e) {
     var progress = e && e.progress;
-    if (!progress) return (e && e.message) || 'Could not create the organization.';
-    var done = progress.succeeded.length ? progress.succeeded.join(', ') : 'nothing yet';
-    return 'The creation stopped at ' + progress.failed.error +
-      '. Done: ' + done + '. Create again to resume it; closing this abandons it.';
+    if (!progress) return '';
+    return progress.failed.error + '. Done: ' + (progress.succeeded.join(', ') || 'nothing yet') + '.';
+  }
+  function _detailHtml() {
+    return S.errorDetail ? '<details class="ob-tech" data-testid="create-org-error-detail"><summary>Technical detail</summary><div>' +
+      _esc(S.errorDetail) + '</div></details>' : '';
   }
 
   // What an organization can do (operator, Mac run 4, moved before Create
@@ -312,6 +326,7 @@
     var slug = deriveOrgSlug(S.name);
     if (!slug) return;
     S.busy = true;
+    S.errorDetail = '';
     _setError('');
     var submit = document.getElementById('create-org-submit');
     if (submit) { submit.disabled = true; submit.innerHTML = 'Creating&hellip;'; }
@@ -332,6 +347,7 @@
         // Registered as well only for someone who said yes before; otherwise
         // it stays on this computer until an invitation or a link needs it.
         register: await window.AutonomyRegistry.saidYes(),
+        onRegistering: function () { if (submit) submit.innerHTML = 'Registering&hellip;'; },
       });
       S.founding = null;
       S.setup = created.setup;
@@ -348,7 +364,9 @@
       S.busy = false;
       S.founding = (e && e.founding) || null;
       if (submit) { submit.disabled = false; submit.innerHTML = 'Create organization'; }
-      _setError(foundingErrorText(e));
+      S.errorDetail = foundingErrorDetail(e);
+      S.error = foundingErrorText(e, S.name.trim());
+      _render();
     }
   }
 
@@ -475,6 +493,6 @@
                       deriveOrgInitial: deriveOrgInitial,
                       deriveOrgColor: deriveOrgColor,
                       renderSetupStatus: renderSetupStatus,
-                      foundingErrorText: foundingErrorText };
+                      foundingErrorText: foundingErrorText, foundingErrorDetail: foundingErrorDetail };
   }
 })();
