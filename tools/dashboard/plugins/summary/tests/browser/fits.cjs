@@ -2,7 +2,7 @@
  * room down to the bar, what doesn't fit in a card scrolls inside it, and its buttons stay where they are. Real touches. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const part = f => fs.readFileSync(path.resolve(__dirname, '../../page/' + f), 'utf8'), page = '<script>' + part('card-talk.js') + '</script>' + part('summary-view.html');      // as served: the bubble's row belongs to a card's height
 const src = {kind: 'session', ref: 's1@SJC', label: 'Desk'}, many = 'The drills are checked and the list of names is printed. What is missing is somebody who carries the table over, and a second key for the side door, which the shop has promised for Friday. ';
 const opt = (id, label) => ({id, label, then: {title: 'x', steps: []}});
 const ask = (id, o) => ({id, ask: 'Should late tools be blocked?', why: 'Four are late.', default: 'y', detail: [], ref: src, options: [opt('y', 'Block them'), opt('n', 'Leave them')], ...o});
