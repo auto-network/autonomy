@@ -1,0 +1,34 @@
+/* What was written under the cards on a phone: one line of it, however long it was, and it can be put away before anybody has answered. */
+'use strict';
+const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
+const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const long = 'I do not want to see my whole message filling the screen. '.repeat(20).trim(), at = '2026-12-22T22:00:00Z';
+const msg = (id, more) => ({id: 'msg:' + id, place: {kind: 'section', ref: 'a'}, to: {label: 'The desk'}, text: long, at, updated_at: at, seen_at: at, state: 'delivered', ...more});
+const html = messages => '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify({version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'},
+  orgs: [{id: 'o', name: 'Library', updated_at: at, messages, topics: [{id: 'a', label: 'Desk', title: 'Desk', now: '', source: {kind: 'session', ref: 's@a'},
+    asks: [{id: 'q', ask: 'Block them?', why: 'w', default: 'y', ref: {kind: 'session', ref: 's@a'}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]}]}]}]})
+  + ';window.sent=[];window.SUMMARY_TRANSPORT={dismissMessage:m=>{sent.push(m);return Promise.resolve({ok:true})},message:()=>Promise.resolve({ok:true,delivered:true})}</script>' + page;
+const pages = {open: [msg('1')], answered: [msg('1', {reply: {text: long, at}})], none: []};
+const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8'); r.end(html(pages[q.url.slice(1)] || [])); });
+(async () => {
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-sent-' + process.pid);
+  const go = async p => { await t.go(url + p, 402, 874); for (let i = 0; i < 60 && !await t.js('!!window.SUMMARY_VIEW'); i++) await t.wait(50); await t.wait(400); };
+  const high = s => t.js(`document.querySelector('.say ${s}').getBoundingClientRect().height`), put = () => t.js(`document.querySelector('.say .th .put').click()`), gone = () => t.js(`!document.querySelector('.say .th')`);
+  try {
+    await go('open');
+    out['mine is one line'] = await high('.me') < 50; out['the whole of it stays low'] = await high('.th') < 110;
+    await put(); await t.wait(200); out['put away unanswered'] = await gone() && await t.js(`sent.length===1&&sent[0].id==='msg:1'`);
+    await go('answered');
+    out['answered: one line of mine, three of theirs'] = await high('.me') < 50 && await high('.you p') < 80;
+    await put(); await t.wait(200); out['put away answered'] = await gone();
+    await go('none');
+    await t.js(`(b=>{b.textContent=${JSON.stringify(long)};b.dispatchEvent(new Event('input',{bubbles:true}));b.closest('.ed').querySelector('.send').click()})(document.querySelector('.say .tx'))`); await t.wait(400);
+    out['just sent: one line'] = await high('.me') < 50;
+    await t.js(`(s=>{s.orgs[0].messages=[${JSON.stringify(msg('2'))}];s.orgs[0].messages[0].at=s.orgs[0].messages[0].updated_at=new Date().toISOString();SUMMARY_VIEW.replace(s)})(JSON.parse(JSON.stringify(SUMMARY_VIEW.state())))`); await t.wait(600);
+    await put(); await t.wait(200); out['put away, the copy of this page does not come back'] = await gone();
+    const failed = Object.entries(out).filter(([, ok]) => ok !== true);
+    assert.deepEqual(failed, [], JSON.stringify(out));
+    console.log('PASS front page sent (' + Object.keys(out).length + ' checks)');
+  } finally { await t.close(); server.close(); }
+})().catch(e => { console.error(e); process.exitCode = 1; server.close(); });
