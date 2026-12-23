@@ -9,13 +9,32 @@ from tools.dashboard.plugins.summary.tests import browser
 PAGE = Path(__file__).parents[1] / "page" / "summary-view.html"
 
 
-@pytest.mark.parametrize("name", ["sections", "rows", "overview", "swipe", "place", "cards", "sent", "asked", "fits", "overview_phone", "card_talk", "own", "leaves", "document", "talk", "flip", "gone", "replies", "seen", "recheck", "empty", "silent", "lines", "again"])
+@pytest.mark.parametrize("name", ["sections", "rows", "overview", "swipe", "place", "cards", "sent", "asked", "fits", "overview_phone", "card_talk", "own", "leaves", "document", "talk", "flip", "gone", "replies", "seen", "recheck", "empty", "silent", "lines", "again", "closed", "last_word", "underway"])
 def test_in_chromium(name):
     assert "PASS" in browser.run(name)
 
 
-def test_no_function_of_the_page_is_declared_twice():
+def names_of(line: str) -> list[str]:
+    """The variables a `var` line of the page declares, up to its first semicolon."""
+    depth, parts = 0, [""]
+    for ch in line:
+        depth += (ch in "([{") - (ch in ")]}")
+        if ch == ";" and not depth:
+            break
+        if ch == "," and not depth:
+            parts.append("")
+        else:
+            parts[-1] += ch
+    return [m.group(1) for m in (re.match(r"\s*(\w+)\s*(?:=|$)", x) for x in parts) if m]
+
+
+def test_no_name_of_the_page_is_declared_twice():
     """The later one silently takes the place of the first: a second back_()
-    once took the left arrow key from the pile."""
-    names = re.findall(r"^ function (\w+)\(", PAGE.read_text(), re.M)
-    assert len(names) > 100 and [n for n in set(names) if names.count(n) > 1] == []
+    took the left arrow key from the pile, and a function left_() was the
+    number of that name when it was called."""
+    page = PAGE.read_text()
+    functions = re.findall(r"^ function (\w+)\(", page, re.M)
+    variables = [n for line in re.findall(r"^ var ([^\n]*)", page, re.M) for n in names_of(line)]
+    assert len(functions) > 100 and len(variables) > 50 and names_of("a=1,b=f(2,3),c={x:1,y:[4,5]},d;e=6") == ["a", "b", "c", "d"]
+    names = functions + list(dict.fromkeys(variables))
+    assert [n for n in set(names) if names.count(n) > 1] == []

@@ -166,7 +166,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 .heard{display:grid;gap:3px;margin-top:4px}.heard li{list-style:none;display:grid;grid-template-columns:18px minmax(0,1fr);gap:9px;font-size:15px;line-height:1.4;color:var(--sub)}.heard .pips{height:21px}.heard .pips i{transform:none;opacity:1}#sv .heard .rest_{margin-left:27px;font-size:14px}
 .th{display:grid;gap:10px;margin-top:26px}.th .m{display:grid;gap:8px}.th .me{justify-self:end;max-width:86%;padding:10px 15px;border-radius:18px 18px 5px 18px;background:var(--raise);text-wrap:pretty;overflow-wrap:anywhere;white-space:pre-wrap}.th .st_{justify-self:end;max-width:100%;min-width:0;display:flex;align-items:center;gap:7px;white-space:nowrap;font-size:13.5px;color:var(--sub);margin-right:4px}
 .th .you{justify-self:start;max-width:92%;text-wrap:pretty;line-height:1.45}.th .you small{display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--sub);margin-bottom:3px}.th .new_ small:before{content:"";width:8px;height:8px;border-radius:8px;background:var(--good,oklch(var(--dot) .15 152));box-shadow:0 0 8px var(--good,oklch(var(--dot) .15 152))}
-.unsent_ .link_{margin-left:2px}#sv .unsent_ .link_{min-height:0;position:relative}.unsent_ .link_:after{content:"";position:absolute;inset:-14px -10px}.unsent_{color:var(--ink)}.th .on_{justify-self:end;max-width:86%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px;color:var(--sub);margin:0 4px -3px 0}.say .th .on_{justify-self:start;max-width:100%;margin:0 0 -5px}.th .st_ span{min-width:0;overflow:hidden;text-overflow:ellipsis}.th .st_ .put{flex:none}.th .put{min-height:36px;padding:0 6px;color:var(--sub);font-size:13.5px;text-decoration:underline;text-decoration-color:var(--mute);text-underline-offset:3px}
+.lost_{order:-1;flex:1 0 100%;box-sizing:border-box;min-width:0;padding:10px 16px 0;text-wrap:pretty;font-size:14px;color:var(--sub)}#sv .ed:has(.lost_:not([hidden])){flex-wrap:wrap}#sv .ed:has(.lost_:not([hidden])) .tx{flex:1 1 0}.lost_[hidden]{display:none}.unsent_ .link_{margin-left:2px}#sv .unsent_ .link_{min-height:0;position:relative}.unsent_ .link_:after{content:"";position:absolute;inset:-14px -10px}.unsent_{color:var(--ink)}.th .on_{justify-self:end;max-width:86%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px;color:var(--sub);margin:0 4px -3px 0}.say .th .on_{justify-self:start;max-width:100%;margin:0 0 -5px}.th .st_ span{min-width:0;overflow:hidden;text-overflow:ellipsis}.th .st_ .put{flex:none}.th .put{min-height:36px;padding:0 6px;color:var(--sub);font-size:13.5px;text-decoration:underline;text-decoration-color:var(--mute);text-underline-offset:3px}
 /* on a phone what was said stands between the cards and the text box, on a surface of its own */
 .say .th{max-width:428px;max-height:var(--talk,50vh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;margin:0 auto 10px;padding:12px 16px 4px;border-radius:22px;font-size:15.5px;background:oklch(calc(var(--p) + var(--q)*.27) var(--nc) var(--nh));box-shadow:0 0 0 1px oklch(calc(var(--p) + var(--q)*.36) var(--nc) var(--nh)),0 8px 24px rgb(0 0 0/calc(.4*var(--sh)));--sub:var(--soft)}
 .say .th .m{gap:4px}.say .th .me{display:block;justify-self:stretch;max-width:none;padding:0;border-radius:0;background:none;font-size:14px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -311,7 +311,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    if(idle.length&&live.length){o=o.filter(function(i){return idle.indexOf(i)<0});o.splice(o.indexOf(live[live.length-1])+1,0,...idle)}front[t.id]=o}
  function open_(t){return t.asks.filter(function(a){return !a.answer&&!a.dismissed&&!idle_(a)})}
  /* "since 14:20" today, "since yesterday, 14:20", then the day; never broken over two lines */
- function since_(at){var d=new Date(at),n=new Date(state.generated_at),days=Math.round((new Date(n.getFullYear(),n.getMonth(),n.getDate())-new Date(d.getFullYear(),d.getMonth(),d.getDate()))/864e5),t=('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);
+ /* the time as this device writes it: 14:20 or 2:20 PM */
+ function time_(d){return d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}).replace(/\s/g,'\u00a0')}
+ function since_(at){var d=new Date(at),n=new Date(state.generated_at),days=Math.round((new Date(n.getFullYear(),n.getMonth(),n.getDate())-new Date(d.getFullYear(),d.getMonth(),d.getDate()))/864e5),t=time_(d);
    return ('since '+(days<1?t:days===1?'yesterday, '+t:d.toLocaleDateString('en-GB',days<7?{weekday:'long'}:{day:'numeric',month:'long'}))).replace(/ /g,'\u00a0')}
  function recheck_(a,open){var c=a.recheck,t;if(!c||a.answer)return null;
    if(open)t=c.state==='ended'?'The session that asked has ended.':c.state==='kept'?'The session still needs this. Nothing new '+since_(c.since)+'.':'The session that asked hasn\u2019t confirmed this '+since_(c.since)+'.';
@@ -445,7 +447,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function drawStrips(){root.querySelectorAll('.ed').forEach(function(e){if(e.strip)e.strip()})}
  /* Sent words leave the box at once and stay in the drafts, which are kept on the phone, until the server has them. A page that
     was loaded anew in between finds them there: back into the box, unless the server has them after all. */
- var held={},heldN=0;
+ var held={},heldN=0,boxNow_='',photos_={},lostPhoto_={};
  function hold(at,v){var q='sent '+Date.now()+'.'+(++heldN)+' '+at;held[q]=1;drafts[q]=v;return q}
  function letGo(q){delete held[q];delete drafts[q]}
  function giveBack(at,v){var d=String(drafts[at]||'');if(d.trim()===v)return;drafts[at]=d.trim()?v+'\n\n'+d:v;root.querySelectorAll('.ed').forEach(function(e){if(e.key_&&e.key_()===at)e.value=drafts[at]})}
@@ -463,19 +465,70 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    var after=/:after$/.test(id),x=cardById(id.replace(/:after$/,'')),a=x&&x.a;if(!a)return false;
    if(k==='q'&&!after)return !!a.answer&&is(a.answer.text,a.answer.at);
    return !!a.talk&&(a.talk.lines||[]).some(line)||sent(function(p){return p.kind==='card'&&p.ref===a.id||a.kind==='info'&&p.kind==='section'&&p.ref===a.topic})}
- function recover(at){Object.keys(drafts).forEach(function(q){var m=/^sent (\d+)\.\d+ ([\s\S]*)$/.exec(q);if(!m||m[2]!==at||held[q])return;var v=drafts[q];delete drafts[q];if(!arrived_(at,v,+m[1]))drafts[at]=String(drafts[at]||'').trim()?v+'\n\n'+drafts[at]:v})}
+ function recover(at){Object.keys(drafts).forEach(function(q){var m=/^sent (\d+)\.\d+ ([\s\S]*)$/.exec(q);if(!m||m[2]!==at||held[q])return;var v=drafts[q];if(again_soon_(at,v))return;delete drafts[q];if(!arrived_(at,v,+m[1]))drafts[at]=String(drafts[at]||'').trim()?v+'\n\n'+drafts[at]:v})}
  /* once at the start: what arrived while the page was away needs no box to be opened first */
  function sweep_(){Object.keys(drafts).forEach(function(q){var m=/^sent (\d+)\.\d+ ([\s\S]*)$/.exec(q);if(m&&!held[q]&&arrived_(m[2],drafts[q],+m[1]))delete drafts[q]})}
- function editor(onsend){var box=el('div','ed'),tx=el('div','tx'),b=el('button','send'),k='',pic=el('button','pic'),inp=el('input'),strip=el('div','strip');b.type=pic.type='button';b.setAttribute('aria-label','Send');b.innerHTML='<i><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V3M4 8l5-5 5 5"/></svg></i>';
+ /* ---- closed before it went out (auto-5459p). Words and tapped answers are kept on this device, each under its number, until the server has
+    them. Opened again within the hour they go out by themselves, where they were written and visibly; later, or in any doubt, the words are
+    back in the box and the card says which answer wasn't sent. One page sends what another one left behind, never what another still tries.
+    Every one has an entry of its own: two open pages write the drafts as a whole, and would forget each other's. ---- */
+ var UNSENT='sv.unsent.',PAGE_=Math.random().toString(36).slice(2),HOUR_=36e5,WEEK_=6048e5;
+ function kept__(e){try{localStorage.setItem(UNSENT+e.n,JSON.stringify(e))}catch(x){}}
+ function drop_(n){try{localStorage.removeItem(UNSENT+n)}catch(x){}}
+ /* what is kept of one question, no longer; returned, in case it has to be put back */
+ function forget_(ask,kind){return unsent_().filter(function(e){return e.kind===kind&&e.body.ask===ask}).map(function(e){drop_(e.n);return e})}
+ function unsent_(){var l=[];try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k.indexOf(UNSENT)===0)try{l.push(JSON.parse(localStorage.getItem(k)))}catch(x){}}}catch(x){}return l.filter(function(e){return e&&e.n&&e.body}).sort(function(a,b){return a.at-b.at})}
+ /* what: {place, label, org, at?}. With files it is as before: only their page can send those */
+ function out_(kind,body,what){var at=what.at||Date.now();if(window.SummaryAgain)body.n=body.n||SummaryAgain.number(at);if(body.files||!window.SummaryAgain)return wire(kind,body);
+   kept__({n:body.n,kind:kind,body:Object.assign({},body,{waited:undefined}),what:what,at:at,page:PAGE_});if(what.at)body=Object.assign({written:at},body);
+   return wire(kind,body).then(function(r){if(!(kind==='answer'&&r&&(r.status==='ask'||r.status==='changed')))drop_(body.n);return r},function(e){drop_(body.n);throw e})}
+ function clock_(at){var d=new Date(at),n=new Date(Date.now()),y=new Date(n);y.setDate(n.getDate()-1);return d.toDateString()===n.toDateString()?time_(d):d.toDateString()===y.toDateString()?'yesterday,\u00a0'+time_(d):d.toLocaleDateString('en-GB',{day:'numeric',month:'long'}).replace(' ','\u00a0')}
+ /* while this page is open it holds a lock under its name; one that is left lets go of it */
+ var letGo_=null;function here__(){if(navigator.locks&&!letGo_)navigator.locks.request('sv-page-'+PAGE_,function(){return new Promise(function(r){letGo_=r})})}
+ here__();addEventListener('pageshow',here__);addEventListener('pagehide',function(){if(letGo_)letGo_();letGo_=null});
+ /* the entries of pages that are gone, now this page's own */
+ function orphans_(){function mine(gone){return unsent_().filter(function(e){return gone(e.page)}).map(function(e){e.page=PAGE_;kept__(e);return e})}
+   if(!navigator.locks)return Promise.resolve(mine(function(p){return p!==PAGE_}));
+   return navigator.locks.request('sv-unsent',function(){return navigator.locks.query().then(function(q){var on={};(q.held||[]).forEach(function(l){on[l.name]=1});return mine(function(p){return p!==PAGE_&&!on['sv-page-'+p]})})})}
+ /* it goes out by itself, or another open page is still trying: until that is settled the box doesn't get the words */
+ function again_soon_(box,v){return unsent_().some(function(e){return Date.now()-e.at<=HOUR_&&e.what&&e.what.box===box&&e.body.text===v})}
+ /* the words of *box*, given back once, or (gone) on their way */
+ function words_(box,v,gone){Object.keys(drafts).forEach(function(q){if(/^sent /.test(q)&&!held[q]&&q.slice(-box.length-1)===' '+box&&String(drafts[q]).trim()===v)delete drafts[q]});if(!gone&&String(drafts[box]||'').indexOf(v)<0)giveBack(box,v)}
+ /* only by what the server says now: a page that has heard nothing for a minute doesn't know whether the question still stands */
+ function resume_(){if(window.SUMMARY_OK_AT&&Date.now()-SUMMARY_OK_AT>6e4)return Promise.resolve();return orphans_().then(function(l){var asks={};
+   l.forEach(function(e){try{if(e.kind==='message')resumeMessage_(e);else(asks[e.body.ask]=asks[e.body.ask]||[]).push(e)}catch(x){drop_(e.n)}});Object.keys(asks).forEach(function(k){try{lastWord_(asks[k])}catch(x){asks[k].forEach(function(e){drop_(e.n)})}})})}
+ /* of what they did to one question only the last counts: the newest answer, unless it was taken back; before it the newest taking back,
+    if the very answer it was meant for has arrived after all */
+ function lastWord_(l){var back=l.filter(function(e){return e.kind==='revert'}).pop(),ans=l.filter(function(e){return e.kind==='answer'&&(!back||e.at>=back.at&&l.indexOf(e)>l.indexOf(back))}).pop();
+   l.forEach(function(e){if(e!==back&&e!==ans)drop_(e.n)});var x=l[0]&&cardById(l[0].body.ask),a=x&&x.a;
+   if(back){var stands=a&&!a.dismissed&&a.answer&&Date.now()-back.at<=HOUR_&&(back.body.only?a.answer.option===back.body.option:a.answer.at===back.body.at);
+     if(!stands)drop_(back.n);else revert(a,{n:back.n,at:back.at,meant:back.body.only?{only:back.body.only}:{at:back.body.at}})}
+   if(ans)resumeAnswer_(ans)}
+ function resumeMessage_(e){var w=e.what;if(Date.now()-e.at>HOUR_){drop_(e.n);if(w.box)words_(w.box,e.body.text);return}if(w.box)words_(w.box,e.body.text,true);
+   var over=e.body.overview,m={id:over?'local:'+e.at:'local',who:'you',org:w.org,place:w.place,to:{label:w.label},text:e.body.text,at:new Date(e.at).toISOString(),written:e.at,state:'sending'},list_=over?sent_:sending,draw_=function(){over?drawTalk():showPlace(w.place)},there=late_(m,draw_);
+   list_.push(m);draw_();out_('message',e.body,Object.assign({},w,{at:e.at})).then(function(r){there();m.state=r&&r.delivered===false?'waiting':'delivered';if(over&&r&&r.key)m.key='msg:'+r.key;draw_()},function(){there();list_.splice(list_.indexOf(m),1);draw_();if(w.box)words_(w.box,e.body.text);say('That didn\u2019t send. Your words are back.')})}
+ function resumeAnswer_(e){var x=cardById(e.body.ask),a=x&&x.a,own_=e.body.option==='own-words',o=a&&(own_?{id:'own-words',label:e.body.text,then:{title:'Sent to the session',steps:[]}}:a.options.find(function(o){return o.id===e.body.option}));
+   if(!a||a.answer||a.dismissed||!o||!own_&&Date.now()-e.at>WEEK_){drop_(e.n);if(own_)words_('q:'+e.body.ask,e.body.text);if(a&&a.answer&&!a.dismissed&&(own_?a.answer.text!==e.body.text:a.answer.option!==e.body.option)&&Date.now()-e.at<=HOUR_){a.answer.other=true;refresh(a)}return}
+   var same=a.ask===e.body.asked,late=Date.now()-e.at>HOUR_,grave=a.options.some(function(o){return o.then&&o.then.final});
+   if(own_&&(late||grave||!same)){drop_(e.n);words_('q:'+a.id,e.body.text);return}
+   if(late||grave||!same){a.unsent={n:e.n,at:e.at,option:o,same:same};refresh(a);return}
+   if(own_)words_('q:'+a.id,e.body.text,true);
+   answer(a,o,null,null,{n:e.n,at:e.at,waited:true})}
+ /* on the open question: what they tapped then, and the way to send it now */
+ function unsentLine_(a){var u=a.unsent;if(!u||a.answer)return null;var p=add(el('p','by unsent_'),document.createTextNode('Your answer \u201c'+short(u.option.label,40)+'\u201d from '+clock_(u.at)+' wasn\u2019t sent.'+(u.same?' ':' The question has changed since.')));
+   if(u.same)p.appendChild(link_('Send it now',function(){delete a.unsent;if(openAsk===a)collapse(true);answer(a,u.option,null,null,{n:u.n,at:u.at})}));return p}
+ function editor(onsend){var box=el('div','ed'),tx=el('div','tx'),b=el('button','send'),k='',pic=el('button','pic'),inp=el('input'),strip=el('div','strip'),lost=el('p','lost_','The photo isn\u2019t here any more, please add it again.');lost.hidden=true;b.type=pic.type='button';b.setAttribute('aria-label','Send');b.innerHTML='<i><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V3M4 8l5-5 5 5"/></svg></i>';
    tx.contentEditable='true';tx.setAttribute('role','textbox');tx.setAttribute('aria-multiline','true');
    function text(){return tx.innerText.replace(/\u00a0/g,' ').replace(/\n$/,'')}
    function list(){return added[k]||[]}
-   function sync(){var has=!!text().trim();if(!has&&tx.innerHTML&&!tx.textContent)tx.textContent='';has=has||!!list().length;box.classList.toggle('has',has);b.disabled=!has;if(k)drafts[k]=text()}
+   function sync(){var has=!!text().trim();if(!has&&tx.innerHTML&&!tx.textContent)tx.textContent='';has=has||!!list().length;box.classList.toggle('has',has);b.disabled=!has;if(k)drafts[k]=text();photo_()}
+   /* a file can't be kept over a closing; that there was one can, and is said once */
+   function photo_(){if(!k)return;var p='photo '+k;if(list().length){drafts[p]='1';photos_[k]=1;delete lostPhoto_[k]}else if(photos_[k]){delete drafts[p];delete photos_[k]}else if(drafts[p]){delete drafts[p];lostPhoto_[k]=1}lost.hidden=!lostPhoto_[k]}
    /* writing at the end keeps the end in view; editing higher up stays where it is */
    function atEnd(){var g=getSelection();if(!g.rangeCount||!tx.contains(g.anchorNode))return true;var a=g.getRangeAt(0).cloneRange();a.selectNodeContents(tx);a.setStart(g.focusNode,g.focusOffset);return !a.toString().trim()}
    /* where it goes is settled at once; the files may still be on their way, and the box may show another section by the time they are there */
-   function send(){var v=text().trim(),l=list(),at=k;if(!v&&!l.length||onWay[at]||box.classList.contains('sending'))return;
-     if(!l.length&&at){var q=hold(at,v);box.value='';tx.blur();Promise.resolve(onsend(v,null)).then(function(ok){letGo(q);if(ok===false)giveBack(at,v)});return}
+   function send(){var v=text().trim(),l=list(),at=k;if(!v&&!l.length||onWay[at]||box.classList.contains('sending'))return;delete lostPhoto_[at];
+     if(!l.length&&at){var q=hold(at,v),r_;box.value='';tx.blur();boxNow_=at;try{r_=onsend(v,null)}finally{boxNow_=''}Promise.resolve(r_).then(function(ok){letGo(q);if(ok===false)giveBack(at,v)});return}
      if(at)onWay[at]=1;box.classList.add('sending');
      var files=l.length?uploaded(l,box.to()).then(function(r){if(!r)say((l.length>1?'Not everything':'It')+' uploaded. Nothing was sent; Send tries again.');return r}):null;
      Promise.resolve(onsend(v,files)).then(function(ok){delete onWay[at];box.classList.remove('sending');if(ok===false){drawStrips();return}
@@ -501,7 +554,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    Object.defineProperty(box,'value',{get:text,set:function(v){tx.textContent=v||'';sync();tx.scrollTop=tx.scrollHeight}});
    Object.defineProperty(box,'placeholder',{set:function(v){tx.dataset.hint=v;tx.setAttribute('aria-label',v)}});
    /* what was typed stays with the section or question it was typed for */
-   box.key_=function(){return k};box.draft=function(key){if(key===k)return;recover(key);k='';box.value=drafts[key]||'';k=key;box.strip()};box.box=tx;add(box,pic,inp,strip,tx,b);sync();
+   box.key_=function(){return k};box.draft=function(key){if(key===k)return;recover(key);k='';box.value=drafts[key]||'';k=key;box.strip()};box.box=tx;add(box,pic,inp,lost,strip,tx,b);sync();
    /* dictation (production only): adds a microphone; box.to() says which session the box writes to */
    if(window.SUMMARY_VOICE)window.SUMMARY_VOICE.attach(box,{tx:tx,send:b,drafts:drafts,say:say});return box}
  /* ---- the session behind a question: one small button on the card, its name in the full view ---- */
@@ -538,7 +591,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    a.options.filter(function(o){return !o.detail_only}).forEach(function(o){acts.appendChild(optButton(a,o))});var nv=never_(a);
    var pk=null;if(a.peek){pk=el('button','peek',a.peek.label);pk.onclick=function(e){e.stopPropagation();expand(a,c,a.peek.block)}}
    if(!acts.childNodes.length){var say_=el('button','opt go','Answer');say_.onclick=function(e){e.stopPropagation();expand(a,c)};acts.appendChild(say_)}acts.appendChild(nv);
-   var row=el('div','row');add(row,pk,opens(a),talkIn(a,true),bubble(a));add(c,el('h2',null,a.ask),holds(a),el('p','why',a.why),recheck_(a),preview(a),row.childNodes.length?row:null,acts)}
+   var row=el('div','row');add(row,pk,opens(a),talkIn(a,true),bubble(a));add(c,el('h2',null,a.ask),holds(a),unsentLine_(a),el('p','why',a.why),recheck_(a),preview(a),row.childNodes.length?row:null,acts)}
  function receipt(a,w,st){var row=el('div','row'),t=w&&w.by&&st!=='done'?el('span','by',w.by):null;add(row,t,talkIn(a,true),bubble(a));return row.childNodes.length?row:null}
  /* why this one is first: what stands still until it is answered */
  function holds(a){return a.holds_up&&!a.answer?add(el('p','holds'),el('b',null,'Waiting on this '),document.createTextNode(a.holds_up)):null}
@@ -698,7 +751,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      if(!(w.final&&st!=='queued'))add(k,el('h3',null,'Changed your mind?'),el('p',null,w.quiet?'Nothing was changed. You’ll get the question back.':st==='done'?'The session will undo what it did, and you’ll get the question back.':st==='working'?'The session stops, puts things back, and you’ll get the question back.':'Nothing has changed yet. You’ll get the question back.'),b),add(body,k);
      var d=el('button','opt wide'+(st==='done'?' go':''),'Dismiss');d.onclick=function(){collapse(true);setTimeout(function(){dismiss(a)},calm.matches?0:240)};foot.appendChild(d);
      f.placeholder=a.ref&&a.ref.label||'Say something about this';onsend=function(v,up){return tell({kind:'card',ref:a.id,about:title(a)},a.ref,v,{label:a.ref&&a.ref.label||topicOf(a).title},up)};add(body,thread('card',a.id))}
-   else{add(body,el('h2','q',a.ask),holds(a),el('p','why',a.why),recheck_(a,true),preview(a),opens(a));blocks(a);add(body,talkIn(a),sessionLink(a,'asker',true));a.options.filter(function(o){return !o.detail_only}).forEach(function(o){foot.appendChild(optButton(a,o))});foot.appendChild(never_(a));
+   else{add(body,el('h2','q',a.ask),holds(a),unsentLine_(a),el('p','why',a.why),recheck_(a,true),preview(a),opens(a));blocks(a);add(body,talkIn(a),sessionLink(a,'asker',true));a.options.filter(function(o){return !o.detail_only}).forEach(function(o){foot.appendChild(optButton(a,o))});foot.appendChild(never_(a));
      f.placeholder=a.options.length?'Or answer in your own words':'Your answer';onsend=function(v,up){var asked=a.ask,l=added['q:'+a.id];function go(files){var x=find(a.id),q=x?x.a:a;if(q.answer){say('This question was answered meanwhile. Nothing was sent.');return false}var p_=answer(q,{id:'own-words',label:v,then:{title:'Sent to the session',steps:[]}},files,{asked:asked,added:l});return files?undefined:p_}return up?up.then(function(r){return r?go(r):false}):go()}}
    if(a.ref)foot.appendChild(f)}
  /* ---- the full view: the card itself, grown to fill the screen. In the same loop as the cards: its top edge has a position y
@@ -777,24 +830,26 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    var j=JSON.stringify(JSON.parse(json).orgs);if(j===shown&&!held&&!again)return;shown=j;queued=s;queuedAt=at;applyQueued()}
  /* their own words to a question are back in its box */
  function keepWords_(a,o,was){var k='q:'+a.id;if(!(drafts[k]||'').trim()&&!added[k]){drafts[k]=o.label;if(was&&was.added)added[k]=was.added}}
- function answer(a,o,files,was){var n=o.then||{title:'Passing it on',steps:[]};var w_=o.label||(files&&files.length>1?files.length+' files':'A file');a.answer={option:o.id,label:w_,text:w_,files:files?seenAs(files):undefined,at:new Date().toISOString(),work:{state:n.quiet?'done':'queued',quiet:!!n.quiet,final:!!n.final,title:n.title,title_ours:o.id==='own-words',done_title:n.done,note:n.note||'',by:'',steps:(n.steps||[]).map(function(x){return {text:x,state:'next'}})}};
+ function answer(a,o,files,was,re){delete a.unsent;forget_(a.id,'answer');var n=o.then||{title:'Passing it on',steps:[]};var w_=o.label||(files&&files.length>1?files.length+' files':'A file');a.answer={option:o.id,label:w_,text:w_,files:files?seenAs(files):undefined,at:new Date().toISOString(),work:{state:n.quiet?'done':'queued',quiet:!!n.quiet,final:!!n.final,title:n.title,title_ours:o.id==='own-words',done_title:n.done,note:n.note||'',by:'',steps:(n.steps||[]).map(function(x){return {text:x,state:'next'}})}};
    /* until the server has it, it is not sent; when it takes long, the card says what it waits for */
-   var me=a.answer,t0=Date.now(),slow=setTimeout(function(){me.wait=2;a=cur_(a);if(a.answer===me)refresh(a)},5000);me.wait=1;function has(){clearTimeout(slow);delete me.wait}
-   tapped_(a);buzz();turn(a);counts();if(window.SummaryAgain)me.n=SummaryAgain.number(Date.now());return wire('answer',{ask:a.id,asked:was?was.asked:a.ask,option:o.id,text:o.label,to:a.ref,files:files||undefined,n:me.n}).then(function(r){has();a=cur_(a);if(r&&r.at){me.at=r.at;delete me.n}if(r&&r.status==='other'){if(a.answer===me)stands_(a,r.answer);if(o.id==='own-words')keepWords_(a,o,was);settled_(a);say('That wasn\u2019t sent. Another answer of yours stands.');return false}
+   var me=a.answer,t0=Date.now(),slow=setTimeout(function(){me.wait=2;if(a.answer===me)refresh(a)},5000);me.wait=1;function has(){clearTimeout(slow);delete me.wait}
+   tapped_(a);buzz();turn(a);counts();var body_={ask:a.id,asked:was?was.asked:a.ask,option:o.id,text:o.label,to:a.ref,files:files||undefined,n:re&&re.n,waited:re&&re.waited||undefined},sent__=out_('answer',body_,{at:re&&re.at,box:o.id==='own-words'?'q:'+a.id:undefined});me.n=body_.n;return sent__.then(function(r){has();a=cur_(a);if(r&&r.at){me.at=r.at;delete me.n}if(r&&r.status==='other'){if(a.answer===me)stands_(a,r.answer);if(o.id==='own-words')keepWords_(a,o,was);settled_(a);say('That wasn\u2019t sent. Another answer of yours stands.');return false}
+     if(r&&(r.status==='ask'||r.status==='changed')){if(a.answer===me)delete a.answer;if(o.id==='own-words'){drop_(re.n);words_('q:'+a.id,o.label)}else a.unsent={n:re.n,at:re.at,option:o,same:r.status==='ask'};refresh(a);counts();settled_(a);return false}
      settled_(a);setTimeout(function(){a=cur_(a);if(a.answer===me)refresh(a)},Math.max(0,480-(Date.now()-t0)));return true},function(){has();return new Promise(function(r){setTimeout(r,0)}).then(function(){   /* once the box has emptied itself */
-     me.failed=true;a=cur_(a);var mine=a.answer===me,g=hold_.gone(a.id);if(mine)delete a.answer;if(was){if(g)giveBack('t:'+g.org+'/'+g.topic,o.label);else keepWords_(a,o,was)}if(!mine&&a.answer)a.answer.other=true;refresh(a);counts();settled_(a,true);
-     say(!mine&&cur_(a).answer?'That didn\u2019t send. Your earlier answer stands.':g?'That didn\u2019t send, and the question is no longer there.'+(was?' Your words are in the box below.':''):was?'That didn’t send. The question is back, with your words.':'That didn’t send. The question is back.');return false})})}
+     me.failed=true;a=cur_(a);var mine=a.answer===me,g=hold_.gone(a.id);if(mine)delete a.answer;if(was||o.id==='own-words'){if(g)giveBack('t:'+g.org+'/'+g.topic,o.label);else keepWords_(a,o,was)}if(!mine&&a.answer)a.answer.other=true;refresh(a);counts();settled_(a,true);
+     say(!mine&&cur_(a).answer?'That didn\u2019t send. Your earlier answer stands.':g?'That didn\u2019t send, and the question is no longer there.'+(was||o.id==='own-words'?' Your words are in the box below.':''):was?'That didn’t send. The question is back, with your words.':'That didn’t send. The question is back.');return false})})}
  /* what they did was meant for the open question, and an answer of theirs stands there: that one is on the card, and the way to change it */
  function stands_(a,ans){if(!ans||!ans.at)return false;a.answer=ans;ans.other=true;a.dismissed=false;refresh(a);counts();return true}
  /* which answer is meant: the one given under this number, or the one of this time as the server told it. Taking back and putting away always
     say it, since they may arrive an hour later, after something they did on another device */
  function meant_(u){return u?u.n?{only:u.n}:{at:u.at}:{}}
  function standsLine_(a){var u=a.answer;if(!u||!u.other)return null;return add(el('p','by unsent_'),document.createTextNode('Your answer \u201c'+short(u.label||u.text,40)+'\u201d stands. '),link_('Change my answer',function(){if(openAsk===a)collapse(true);revert(a)}))}
- function revert(a){var was=a.answer,mark;delete a.answer;mark=tapped_(a);buzz();turn(a);counts();wire('revert',Object.assign({ask:a.id,option:was.option,to:a.ref},meant_(was))).then(function(r){a=cur_(a);if(r&&r.status==='changed'&&!a.answer&&hold_.last(a.id,mark))stands_(a,r.answer);settled_(a)},function(){a=cur_(a);if(!was.failed&&hold_.last(a.id,mark)){a.answer=was;refresh(a);counts()}settled_(a,true);if(!was.failed)say('That didn’t send.')})}
+ /* their last word counts: an answer that is still kept goes with it, and the taking back is kept until the server has it, since the answer may have arrived */
+ function revert(a,re){var was=a.answer,mark,old=forget_(a.id,'answer');delete a.answer;mark=tapped_(a);if(!re)buzz();turn(a);counts();return out_('revert',Object.assign({ask:a.id,option:was.option,to:a.ref,n:re&&re.n},re?re.meant:meant_(was)),{at:re&&re.at}).then(function(r){a=cur_(a);if(r&&r.status==='changed'&&!a.answer&&hold_.last(a.id,mark))stands_(a,r.answer);settled_(a)},function(){a=cur_(a);if(!was.failed)old.forEach(kept__);if(!was.failed&&hold_.last(a.id,mark)){a.answer=was;refresh(a);counts()}settled_(a,true);if(!was.failed)say('That didn’t send.')})}
  /* a section whose last card was dismissed is left for the next one that has something, and waits with the quiet ones */
  function leave(t){if(topic()!==t||full(t))return false;settle();if(topic()===t)return false;quietOn=null;drawTopics();if(!wide.matches){draw();slide(1)}return true}
  var undone={};
- function dismiss(a){a.dismissed=true;var c=cardOf(a),t=topic(),open=!a.kind&&!a.answer;buzz();var o=org().id,went=null;setTimeout(function(){went=topic().id},calm.matches?0:320);
+ function dismiss(a){delete a.unsent;if(!a.answer)forget_(a.id,'answer');a.dismissed=true;var c=cardOf(a),t=topic(),open=!a.kind&&!a.answer;buzz();var o=org().id,went=null;setTimeout(function(){went=topic().id},calm.matches?0:320);
    var at_gone,none=setTimeout(function(){back('No answer came. The card is back.')},60000);
    wire('dismiss',stamp_(a)?{ask:a.id,at:stamp_(a)}:open?{ask:a.id,asked:a.ask}:Object.assign({ask:a.id},meant_(a.answer))).then(function(r){clearTimeout(none);at_gone=r&&r.at;if(r&&r.status==='other'){a.answer=Object.assign({other:true},r.answer);back('It wasn\u2019t dismissed. An answer of yours stands.');var x_=find(a.id);if(x_&&x_.a.answer){x_.a.answer.other=true;refresh(x_.a)}}else if(r&&r.changed)back('Something in it has just changed.');else if(open&&r&&r.undo_s)say('Dismissed.',undo,r.undo_s)},function(e){clearTimeout(none);if(!/ 404$/.test(e&&e.message))back('That didn\u2019t work. The card is back.')});
    /* it wasn't dismissed after all: back where it was, once it has left; and so are they, if they have gone nowhere else */
@@ -822,7 +877,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function linesOf(o){var l=talkOf(o).lines;sent_=sent_.filter(function(m){return m.org!==o.id||!l.some(function(x){return x.who==='you'&&(m.key?x.id===m.key:x.text===m.text&&x.at>=m.at.slice(0,16))})});return l.concat(sent_.filter(function(m){return m.org===o.id}))}
  function fresh_(o){var k=talkOf(o),l=k&&k.lines.filter(function(x){return x.who==='them'}),n=l&&l[l.length-1];return !!n&&k.seen_at!==undefined&&!(k.seen_at>=n.at)}
  function tells(o,v,up,files){if(up)return up.then(function(r){return r?tells(o,v,null,r):false});var k=talkOf(o),m={id:'local:'+Date.now(),who:'you',text:v,files:files?seenAs(files):undefined,at:new Date().toISOString(),state:'sending',org:o.id},there=late_(m,function(){drawTalk()});sent_.push(m);drawTalk();
-   return wire('message',{overview:true,org:o.id,to:{kind:'session',ref:k.to.ref},text:v,files:files||undefined}).then(function(r){there();m.state=r&&r.delivered===false?'waiting':'delivered';if(r&&r.key)m.key='msg:'+r.key;drawTalk()},function(){there();sent_.splice(sent_.indexOf(m),1);drawTalk();say('That didn\u2019t send. Your message is still here.');return false})}
+   return out_('message',{overview:true,org:o.id,to:{kind:'session',ref:k.to.ref},text:v,files:files||undefined},{org:o.id,place:{kind:'overview'},label:k.to.label,box:'talk:'+o.id}).then(function(r){there();m.state=r&&r.delivered===false?'waiting':'delivered';if(r&&r.key)m.key='msg:'+r.key;drawTalk()},function(){there();sent_.splice(sent_.indexOf(m),1);drawTalk();say('That didn\u2019t send. Your message is still here.');return false})}
  /* one exchange, for any view; the session opens by its name, never by a speech mark: {you, text, more, fresh, note, busy, ref, label} */
  function lineOf(x){var b=el('div','ex'),a,p,g;
    if(x.you||x.ref){p=x.you?add(el('p','y'),el('b',null,'You'),el('span',null,x.you)):add(el('p','y'),sess(x.ref,x.label||'The session'));if(x.ref&&x.you){a=sess(x.ref,x.label||'The session');a.textContent=short(x.label||'The session',16);p.appendChild(a)}b.appendChild(p)}
@@ -831,7 +886,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    return b}
  function standing(k,z){var n=short(k.to.label,30),mine=z&&z.who==='you';
    if(k.state==='full')return [n+' can\u2019t take in more right now.'+(mine?' Your message waits.':'')];if(k.state==='ended')return [n+' has ended, so nobody reads this now.'];if(k.state==='away')return [n+' can\u2019t be reached right now.'+(mine?' Your message is kept and sent when it\u2019s back.':'')];
-   if(!mine)return k.state==='working'?['Working on it',true]:[];if(z.state==='sending')return ['Sending'];if(z.state==='slow')return ['Waiting for the server.'];if(z.state==='lost')return ['No answer yet. It keeps trying.'];if(z.state!=='delivered')return [z.state==='waiting'?'Not delivered yet; it keeps trying.':'Sent'];
+   if(!mine)return k.state==='working'?['Working on it',true]:[];if(z.written&&/^(sending|slow|lost)$/.test(z.state))return [saysOf(z)];if(z.state==='sending')return ['Sending'];if(z.state==='slow')return ['Waiting for the server.'];if(z.state==='lost')return ['No answer yet. It keeps trying.'];if(z.state!=='delivered')return [z.state==='waiting'?'Not delivered yet; it keeps trying.':'Sent'];
    return k.state==='working'?['It\u2019s finishing something first. Your message is in.',true]:[n+' has it.']}
  function exchange(o){var k=talkOf(o),l=linesOf(o),z=l[l.length-1],i=l.length-1,you=null,s;while(i>=0&&!you){if(l[i].who==='you')you=l[i];i--}
    var them=z&&z.who==='them'?z:null,w=standing(k,z);if(!z&&!w[0])return null;s=lineOf({you:you&&mine_(you).textContent,ref:k.to.ref,label:k.to.label,text:them&&them.text,more:them&&them.more,fresh:fresh_(o),note:w[0],busy:w[1]});if(them&&fresh_(o))noticed(k,s,them.at);return s}
@@ -910,11 +965,11 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* every text box sends through here */
  function seenAs(files){return files.map(function(f){return {name:f.name,image:/^image\//.test(f.mime),href:'/api/session/'+encodeURIComponent(f.session)+'/output/'+f.rel_path.split('/').map(encodeURIComponent).join('/')}})}
  /* a message's own line; without an answer it says so where it stands, and claims nothing it doesn't know */
- function saysOf(m,who){return m.state==='delivered'?'Delivered to '+who:m.state==='sending'?'Sending':m.state==='slow'?'Waiting for the server.':m.state==='lost'?'No answer yet. It keeps trying.':m.state==='waiting'?'Not delivered yet; it keeps trying':'No reply yet'}
+ function saysOf(m,who){if(m.written&&(m.state==='sending'||m.state==='slow'||m.state==='lost'))return 'Written at '+clock_(m.written)+'. '+saysOf({state:m.state},who);return m.state==='delivered'?'Delivered to '+who:m.state==='sending'?'Sending':m.state==='slow'?'Waiting for the server.':m.state==='lost'?'No answer yet. It keeps trying.':m.state==='waiting'?'Not delivered yet; it keeps trying':'No reply yet'}
  function late_(m,then){var l=[[5000,'slow'],[60000,'lost']].map(function(x){return setTimeout(function(){m.state=x[1];if(m.line&&m.line.isConnected)m.line.textContent=saysOf(m,m.to&&m.to.label||'the session');if(then)then(m.state)},x[0])});return function(){l.forEach(clearTimeout)}}
  function tell(place,to,text,extra,up){delete atMsg[place.ref];extra.org=extra.org||org().id;if(up)return up.then(function(r){return r?tell(place,to,text,Object.assign({files:r},extra)):false});
    var m={id:'local',org:extra.org,place:place,to:{label:extra.label},text:text,files:extra.files?seenAs(extra.files):undefined,at:new Date().toISOString(),state:'sending'},there=late_(m,extra.late);sending.push(m);showPlace(place);
-   return wire('message',Object.assign({to:to,text:text,topic:extra.topic||undefined,files:extra.files},place.kind==='card'?{ask:place.ref,about:place.about,showing:extra.showing}:place.kind==='line'?{about:place.about}:{})).then(function(r){there();m.state=r&&r.delivered===false?'waiting':'delivered';showPlace(place)},
+   return out_('message',Object.assign({to:to,text:text,topic:extra.topic||undefined,files:extra.files},place.kind==='card'?{ask:place.ref,about:place.about,showing:extra.showing}:place.kind==='line'?{about:place.about}:{}),{org:extra.org,place:place,label:extra.label,box:boxNow_}).then(function(r){there();m.state=r&&r.delivered===false?'waiting':'delivered';showPlace(place)},
      function(){there();sending.splice(sending.indexOf(m),1);showPlace(place);say('That didn\u2019t send. Your message is still here.');return false})}
  function showPlace(p){setTimeout(function(){if(p.kind==='line'&&(wishThread(p)||!wide.matches))return;if(p.kind==='line'){var r=seat(firstId())&&seat(firstId()).querySelector('.item');if(r&&opened)swapThread(r.querySelector('.talk_'),thread('line',p.ref,p.about))}
    else if(p.kind==='card'){var x=find(p.ref);if(!x)return;if(wide.matches)redo(x.a,false,true);else if(openAsk===x.a){var y=scroll.scrollTop;fill(x.a);scroll.scrollTop=y}}
@@ -1066,9 +1121,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* on top, or right behind the card being read, but never before a question that holds something up */
  function again_(t,id){var o=front[t.id],p=function(i){return t.asks.some(function(a){return a.id===i&&!a.answer&&a.holds_up})},n;if(!o)return;o=o.filter(function(i){return i!==id});n=pile[0]&&!document.hidden&&t.id===topic().id?o.indexOf(pile[0].dataset.id)+1:0;while(p(o[n]))n++;o.splice(n,0,id);front[t.id]=o}
  function applyQueued(){freshStatus();if(!queued||busy())return;var was=reading(),s=queued;queued=null;hold_.over(s,queuedAt);   /* they may have done something since it came */
-   var sel=state.selected,o=s.orgs.find(function(x){return x.id===sel.org}),gone={},on={},other_={};
-   state.orgs.forEach(function(o){o.topics.forEach(function(t){[t._info,t._asked].forEach(function(a){if(a&&a.dismissed)gone[a.id]=stamp_(a)});t.asks.forEach(function(a){if(a.dismissed)gone[a.id]='at '+returned_(a);else on[a.id]=1;if(a.answer&&a.answer.other)other_[a.id]=a.answer.at})})});
-   s.orgs.forEach(function(o){o.topics.forEach(function(t){told_(t).forEach(function(a){if(gone[a.id]&&gone[a.id]===stamp_(a))a.dismissed=true});t.asks.forEach(function(a){if(a.answer&&other_[a.id]===a.answer.at)a.answer.other=true;if(gone[a.id]==='at '+returned_(a))a.dismissed=true;else if(returned_(a)&&!on[a.id])again_(t,a.id)})})});
+   var sel=state.selected,o=s.orgs.find(function(x){return x.id===sel.org}),gone={},on={},un_={},other_={};
+   state.orgs.forEach(function(o){o.topics.forEach(function(t){[t._info,t._asked].forEach(function(a){if(a&&a.dismissed)gone[a.id]=stamp_(a)});t.asks.forEach(function(a){if(a.dismissed)gone[a.id]='at '+returned_(a);else on[a.id]=1;if(a.unsent)un_[a.id]=a;if(a.answer&&a.answer.other)other_[a.id]=a.answer.at})})});
+   s.orgs.forEach(function(o){o.topics.forEach(function(t){told_(t).forEach(function(a){if(gone[a.id]&&gone[a.id]===stamp_(a))a.dismissed=true});t.asks.forEach(function(a){if(a.answer&&other_[a.id]===a.answer.at)a.answer.other=true;var u=un_[a.id];if(u){if(a.answer)drop_(u.unsent.n);else a.unsent=Object.assign({},u.unsent,{same:u.unsent.same&&a.ask===u.ask})}if(gone[a.id]==='at '+returned_(a))a.dismissed=true;else if(returned_(a)&&!on[a.id])again_(t,a.id)})})});
    Object.keys(undone).forEach(function(id){var u=undone[id],n=s.orgs.find(function(x){return x.id===u.o}),t=n&&n.topics.find(function(x){return x.id===u.t});if(Date.now()>u.till||!t||t.asks.some(function(x){return x.id===id}))delete undone[id];else t.asks.push(u.a)});
    var there=o&&o.topics.some(function(t){return t.id===sel.topic}),idle=!quietOn&&!org().topics.some(full);if(o)s.selected={org:sel.org,topic:there?sel.topic:o.topics[0].id};
    state=s;if(!there||idle)settle();drawTopics();draw();glow(was)}
@@ -1083,6 +1138,6 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    var a=p.open&&pile[0]&&pile[0].dataset.id===p.card&&cards(topic()).find(function(a){return a.id===p.card}),r=p.open&&p.line&&overOn()&&lineRow(p.line);if(r){openLine(r.x,r.k,pile[0],r.b);a=openAsk}else if(a)expand(a,pile[0]);else return;view.y.x=view.z.x=0;landed(false);var y=(p.at||[])[0]||0;scroll.scrollTop=y;if(document.fonts&&document.fonts.ready){var set=scroll.scrollTop;document.fonts.ready.then(function(){if(openAsk===a&&scroll.scrollTop===set)scroll.scrollTop=y})}}
  var was_=null;try{was_=window.parent!==window&&window.parent.FRONT_PAGE_PLACE||null}catch(e){}
  window.SUMMARY_VIEW={where:function(){return overOn()||wide.matches&&topId()===firstId()?'Overview':topic().label||''},line:lineOf,editor:editor,tell:tell,find:cardById,fresh:refresh,big:big,ago:ago,say:say,place:place_,look:newLook,state:function(){return state},work:work,busy:busy,held:function(id){return hold_.held(id)},asking:function(){return hold_.asking()},replace:function(s,asked){raw_={s:JSON.stringify(s),at:asked===undefined?hold_.asking():asked};take_(raw_.s,raw_.at)}};
- applyLook();try{goBack(was_)}catch(e){was_=null}if(!quietOn)settle();sweep_();drawTopics();draw();if(was_){mark(topicsEl,tabId());try{goBackIn(was_)}catch(e){}}
+ applyLook();try{goBack(was_)}catch(e){was_=null}if(!quietOn)settle();sweep_();[0,1500,4000].forEach(function(ms){setTimeout(resume_,ms)});setInterval(resume_,15000);drawTopics();draw();if(was_){mark(topicsEl,tabId());try{goBackIn(was_)}catch(e){}}
 })(0);
 </script>

@@ -1,0 +1,30 @@
+/* Yes, taken back, perhaps no, and the page closed before the server heard of it: only their last word counts (auto-5459p). */
+'use strict';
+require('./closed_world.cjs').play('last word', async w => {
+  const {out, t, names, open, fresh, text, box, line, left, type, tap, card, MIN, HOUR} = w;
+    // taken back: their last word counts, whatever has or hasn't arrived
+    const press = words => t.js(`(b=>{b.click();return 1})([...document.querySelectorAll('.sheet.show button,.card[data-id="k:1"] button')].filter(b=>b.offsetParent&&b.textContent.trim()===${JSON.stringify(words)})[0])`), back = async () => { await tap('k:1', 'h2'); await t.wait(700); await press('Change my answer'); await t.wait(700); }, shut = async () => { if (await t.js(`document.querySelector('.sheet').classList.contains('show')`)) { await t.js(`dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`); await t.wait(700); } };
+    const open1 = async () => { const c = await card('k:1'); return /Yes No/.test(c) && !/wasn’t sent/.test(c); }, reopen = async () => { w.tries = []; await open(MIN); w.mode = 'well'; await t.wait(1500); };
+    await fresh(); w.mode = 'away'; await tap('k:1', '.opt'); await t.wait(200); await back(); await shut(); await reopen(); out['yes, taken back: nothing goes out'] = names(w.stored) === '' && !w.tries.some(x => /answer$/.test(x.path)) && await open1() && await left() === 0;
+    await fresh(); w.mode = 'away'; await tap('k:1', '.opt'); await t.wait(200); await back(); await press('No'); await t.wait(300); await shut(); await reopen(); out['yes, taken back, no: only no'] = names(w.stored) === 'answer k:1' && w.stored[0].body.option === 'n' && await left() === 0;
+    await fresh(); w.mode = 'away'; await tap('k:1', '.opt'); await t.wait(200); await back(); await shut(); await tap('k:1', '.never_'); await t.wait(300); await reopen(); out['yes, taken back, dismissed: nothing is answered'] = names(w.stored) === '' && await open1() && await left() === 0;
+    // the yes had arrived, and only its reply was lost
+    const arrived = async () => { await fresh(); w.mode = 'lost, then away'; await tap('k:1', '.opt'); await t.wait(400); };
+    await arrived(); await back(); await shut(); await reopen(); out['the yes had arrived: it is taken back'] = names(w.stored) === 'answer k:1,revert k:1' && w.stored[1].body.only === w.stored[0].body.n && await open1() && await left() === 0;
+    await arrived(); await back(); await press('No'); await t.wait(300); await shut(); await reopen(); out['the yes had arrived: taken back, then no'] = names(w.stored) === 'answer k:1,revert k:1,answer k:1' && w.stored[2].body.option === 'n' && await left() === 0;
+    await arrived(); await back(); await shut(); w.stored.push({path: '/api/summary/revert', body: {ask: 'k:1', n: 'desk-0000000001'}}, {path: '/api/summary/answer', body: {ask: 'k:1', option: 'y', text: 'Yes', n: 'desk-0000000002'}}); await reopen(); out['answered anew elsewhere: that one stays'] = w.stored.length === 3 && /Turning the block on/.test(await card('k:1')) && await left() === 0;
+    // with a photo: it can't be kept over a closing, but it has its name, and is taken back at the first tap
+    const photo = async then => { await fresh(); await tap('k:1', 'h2'); await t.wait(700); await t.js(`(()=>{const i=document.querySelector('.foot .ed input'),d=new DataTransfer();d.items.add(new File([new Uint8Array(9)],'shed.png',{type:'image/png'}));i.files=d.files;i.dispatchEvent(new Event('change'))})()`); await t.wait(500);
+      await type('Like this one.', '.foot'); await t.wait(900); await then(); await press('Take it back'); await t.wait(700); await shut(); };
+    const back1 = () => names(w.stored) === 'answer k:1,revert k:1' && w.stored[0].body.files.length === 1 && [w.stored[0].body.n, '2026-12-22T22:00:00Z' + w.stored[0].body.n].includes(w.stored[1].body.only || w.stored[1].body.at);
+    await photo(async () => {}); await t.wait(500); out['with a photo: the first tap takes it back'] = back1() && await open1();
+    await photo(async () => { w.mode = 'away'; }); await t.wait(500); w.mode = 'well'; await t.wait(1500); out['and so it does without a connection'] = back1() && await open1();
+    // a yes that came from the server has a time for its name: taken back before the closing, and changed on the desk since
+    const known = async () => { await fresh(); await tap('k:1', '.opt'); await t.wait(700); await open(MIN); w.mode = 'away'; await back(); await shut(); };
+    await known(); await reopen(); out['a yes from the server: it is taken back'] = names(w.stored) === 'answer k:1,revert k:1' && !!w.stored[1].body.at && !w.stored[1].body.only && await open1() && await left() === 0;
+    await known(); w.stored.push({path: '/api/summary/revert', body: {ask: 'k:1', n: 'desk-0000000005'}}, {path: '/api/summary/answer', body: {ask: 'k:1', option: 'own-words', text: 'Maybe.', n: 'desk-0000000006'}}); await reopen(); out['changed on the desk since: that one stays'] = w.stored.length === 3 && /Maybe\./.test(await card('k:1')) && await left() === 0;
+    // no, or words of their own, and by then an answer stands that they gave elsewhere
+    const desk = () => w.stored.push({path: '/api/summary/answer', body: {ask: 'k:1', option: 'y', text: 'Yes', n: 'desk-0000000002'}});
+    await fresh(); w.mode = 'away'; await press('No'); await t.wait(200); desk(); await reopen(); out['another answer stands by then: it says so'] = w.stored.length === 1 && /Your answer “Yes” stands\. Change my answer/.test(await card('k:1')) && await left() === 0;
+    await fresh(); w.mode = 'away'; await tap('k:1', 'h2'); await t.wait(700); await type('Only on Saturdays.', '.foot'); await t.wait(400); desk(); await reopen(); const met = await card('k:1'); await tap('k:1', '.unsent_ .link_'); await t.wait(900); await tap('k:1', 'h2'); await t.wait(800); out['and their own words are in its box'] = /“Yes” stands/.test(met) && await text('.foot .tx') === 'Only on Saturdays.';
+}).catch(e => { console.error(e); process.exitCode = 1; });

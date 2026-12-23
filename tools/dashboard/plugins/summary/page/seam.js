@@ -47,7 +47,9 @@
     fetch: function (path, init) { return fetch(path, init); }, now: function () { return Date.now(); },
     later: function (f, ms) { var t = setTimeout(f, ms); return function () { clearTimeout(t); }; },
   });
-  function until(path, m, key, keep, hinge) { return answered(again.send(path, m, key, keep, hinge)).then(function (d) { schedule(300); return d; }); }
+  // written: when it was, for something a closed page left behind; its hour runs from then on
+  function left(m) { return m.written ? Math.max(1000, HOUR - (Date.now() - m.written)) : HOUR; }
+  function until(path, m, key, keep, hinge) { m = Object.assign({}, m); delete m.written; return answered(again.send(path, m, key, keep, hinge)).then(function (d) { schedule(300); return d; }); }
   window.SUMMARY_UNTIL = until;
   addEventListener('online', again.now);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) again.now(); });
@@ -68,9 +70,9 @@
         return { name: f.filename, path: f.path, rel_path: f.rel_path, mime: f.mime, size: f.size, session: ref };
       });
     },
-    answer: function (m) { return until('/api/summary/answer', m, m.ask, HOUR).then(function (d) { return tiles(m, d); }); },
+    answer: function (m) { return until('/api/summary/answer', m, m.ask, left(m)).then(function (d) { return tiles(m, d); }); },
     // {to, text, ask?, about?, topic?}: ask = the card it is written on, about = the line, topic = the section.
-    message: function (m) { return until('/api/summary/message', m, 'to ' + ((m.to || {}).ref || m.org), HOUR).then(function (d) { return tiles(m, d); }); },
+    message: function (m) { return until('/api/summary/message', m, 'to ' + ((m.to || {}).ref || m.org), left(m)).then(function (d) { return tiles(m, d); }); },
     // {id} of one of org.messages
     dismissMessage: function (m) { return post('/api/summary/message/dismiss', m); },
     revert: function (m) { return until('/api/summary/revert', m, m.ask, SOON, true); },
