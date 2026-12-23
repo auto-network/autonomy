@@ -422,6 +422,12 @@ def test_only_a_new_install_is_closed_and_only_the_person_opens_it(script, tmp_p
         [l for l in before.splitlines() if l.startswith("DASHBOARD_PORT=")]
 
 
+def test_compose_passes_on_what_the_installer_found():
+    env = _compose_config({"AUTONOMY_LOCAL_DOOR": "checked"})["services"]["dashboard"]["environment"]
+    assert env["AUTONOMY_LOCAL_DOOR"] == "checked"
+    assert not _compose_config()["services"]["dashboard"]["environment"]["AUTONOMY_LOCAL_DOOR"]
+
+
 def test_the_guides_send_the_first_visit_to_the_local_door():
     guide = (REPO_ROOT / "deploy" / "install" / "INSTALL.md").read_text()
     assert "Open `https://localhost:8080`" not in guide
