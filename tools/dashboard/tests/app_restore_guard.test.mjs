@@ -9,6 +9,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const SessionAddress = createRequire(import.meta.url)('../static/js/lib/session-address.js');
 
 const appSrc = readFileSync(
   path.join(path.dirname(fileURLToPath(import.meta.url)), '../static/app.js'), 'utf8');
@@ -29,7 +32,7 @@ function harness({ pendingKey, live = true, last = '/session/autonomy/auto-123',
     return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
   };
   const sandbox = {
-    window: { location: { pathname: '/' } },
+    window: { location: { pathname: '/' }, SessionAddress },
     localStorage: storage(),
     sessionStorage: storage(),
     fetch: async (url) => { calls.fetched.push(url); return { ok: true, json: async () => ({ is_live: live }) }; },
@@ -53,6 +56,16 @@ test('without a pending enrollment, cold boot resumes the live last session', as
   const { run, calls } = harness({});
   await run();
   assert.equal(calls.navigated, '/session/autonomy/auto-123');
+});
+
+test('a session on another machine resumes, also from a path stored with %40', async () => {
+  const address = 'auto-123@' + 'b'.repeat(64);
+  for (const stored of ['/session/ws/' + address, '/session/ws/' + address.replace('@', '%40')]) {
+    const { run, calls } = harness({ last: stored });
+    await run();
+    assert.deepEqual(calls.fetched, ['/api/session/' + encodeURIComponent(address)]);
+    assert.equal(calls.navigated, stored);
+  }
 });
 
 test('last on the front page: back there, on the same card, without asking about any session', async () => {

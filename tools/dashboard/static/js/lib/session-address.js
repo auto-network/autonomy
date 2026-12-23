@@ -37,8 +37,11 @@
     });
   }
 
+  // The @ stays as it is, as in the server's own addresses: readers of the path
+  // (the last session reopened at start) take the name from it undecoded.
   function href(name, project) {
-    return '/session/' + encodeURIComponent(project || 'session') + '/' + encodeURIComponent(name);
+    return '/session/' + encodeURIComponent(project || 'session') + '/'
+      + encodeURIComponent(name).replace(/%40/g, '@');
   }
 
   // The address in a session page's path, or ''.

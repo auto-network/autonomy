@@ -221,6 +221,12 @@ describe('a session\u2019s back button', () => {
 });
 
 describe('SessionAddress', () => {
+  it('writes the address the way the server does', () => {
+    const { href } = app(found()).SessionAddress;
+    assert.equal(href(`auto-1@${HOME}`, 'my ws'), `/session/my%20ws/auto-1@${HOME}`);
+    assert.equal(href('a/b', ''), '/session/session/a%2Fb');
+  });
+
   it('keys a session by its machine as the sessions store does', () => {
     const w = app(found());
     const store = { [`auto-9@${HOME}`]: { machine: 'Home' }, 'auto-2': { isLive: true } };

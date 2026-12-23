@@ -2150,8 +2150,9 @@ async function _maybeRestoreLastSession() {
     return;
   }
   if (!stored || !_isSessionPath(stored)) return;
-  // Liveness gate: the tmux name is the last path segment.
-  const tmux = stored.split('/').pop();
+  // Liveness gate, by the address in the path: decoded, since a path stored
+  // earlier may have name%40machine.
+  const tmux = window.SessionAddress.inPath(stored);
   try {
     const res = await fetch('/api/session/' + encodeURIComponent(tmux));
     if (!res.ok) return;                       // 404 = pruned/unknown session
