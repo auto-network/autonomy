@@ -68,6 +68,9 @@ DASHBOARD_ONLY = {
     "AUTONOMY_LOCAL_DOOR",
     # Said on the first page of the set-up, by the dashboard alone.
     "AUTONOMY_DASHBOARD_BIND",
+    # Which authority a test machine asks for certificates
+    # (tools/dashboard/service_certificate.py).
+    "AUTONOMY_ACME_SERVER",
 }
 
 

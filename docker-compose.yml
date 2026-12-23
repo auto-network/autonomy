@@ -102,6 +102,8 @@ services:
       AUTONOMY_FIRST_ORG: ${AUTONOMY_FIRST_ORG:-}
       AUTONOMY_FIRST_ORG_NAME: ${AUTONOMY_FIRST_ORG_NAME:-}
       AUTONOMY_FLEET_INVITE: ${AUTONOMY_FLEET_INVITE:-}
+      # A test machine asks another certificate authority (service_certificate.py).
+      AUTONOMY_ACME_SERVER: ${AUTONOMY_ACME_SERVER:-}
       DASHBOARD_DOMAIN: ${DASHBOARD_DOMAIN:-}
       # Said in the set-up text only (first_setup.on_start).
       AUTONOMY_DASHBOARD_BIND: ${DASHBOARD_BIND:-}
