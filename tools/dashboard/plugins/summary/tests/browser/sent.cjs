@@ -1,4 +1,4 @@
-/* What was written under the cards on a phone: one line of it, however long it was, and it can be put away before anybody has answered. */
+/* What was written under the cards on a phone: one line of it, however long it was, and it can be dismissed before anybody has answered. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
 const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
@@ -17,16 +17,16 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
   const high = s => t.js(`document.querySelector('.say ${s}').getBoundingClientRect().height`), put = () => t.js(`document.querySelector('.say .th .put').click()`), gone = () => t.js(`!document.querySelector('.say .th')`);
   try {
     await go('open');
-    out['mine is one line'] = await high('.me') < 50; out['the whole of it stays low'] = await high('.th') < 110;
-    await put(); await t.wait(200); out['put away unanswered'] = await gone() && await t.js(`sent.length===1&&sent[0].id==='msg:1'`);
+    out['mine is one line'] = await high('.me') < 50; out['the word is Dismiss'] = await t.js(`document.querySelector('.say .th .put').textContent==='Dismiss'`); out['the whole of it stays low'] = await high('.th') < 110;
+    await put(); await t.wait(200); out['dismissed unanswered'] = await gone() && await t.js(`sent.length===1&&sent[0].id==='msg:1'`);
     await go('answered');
     out['answered: one line of mine, three of theirs'] = await high('.me') < 50 && await high('.you p') < 80;
-    await put(); await t.wait(200); out['put away answered'] = await gone();
+    await put(); await t.wait(200); out['dismissed answered'] = await gone();
     await go('none');
     await t.js(`(b=>{b.textContent=${JSON.stringify(long)};b.dispatchEvent(new Event('input',{bubbles:true}));b.closest('.ed').querySelector('.send').click()})(document.querySelector('.say .tx'))`); await t.wait(400);
     out['just sent: one line'] = await high('.me') < 50;
     await t.js(`(s=>{s.orgs[0].messages=[${JSON.stringify(msg('2'))}];s.orgs[0].messages[0].at=s.orgs[0].messages[0].updated_at=new Date().toISOString();SUMMARY_VIEW.replace(s)})(JSON.parse(JSON.stringify(SUMMARY_VIEW.state())))`); await t.wait(600);
-    await put(); await t.wait(200); out['put away, the copy of this page does not come back'] = await gone();
+    await put(); await t.wait(200); out['dismissed, the copy of this page does not come back'] = await gone();
     const failed = Object.entries(out).filter(([, ok]) => ok !== true);
     assert.deepEqual(failed, [], JSON.stringify(out));
     console.log('PASS front page sent (' + Object.keys(out).length + ' checks)');
