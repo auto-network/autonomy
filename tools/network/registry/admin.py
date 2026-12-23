@@ -14,6 +14,10 @@ The relay re-reads the table every grants.REFRESH_S; no restart.
 (registry/blocks.py). It is the operator's own act: it needs who and why, and
 refuses inside an agent session.
 
+``totals`` shows the network's hourly totals and names the one organization
+whose signed request may read them (registry/totals.py). ``links retention``
+switches the deletion of old links on or off (registry/retention.py).
+
 ``links in-log`` reads log text from standard input and says how many share
 links it names and which still open (registry/log_links.py)::
 
@@ -72,6 +76,16 @@ def main(argv=None) -> int:
     links = sub.add_parser("links", help="share links").add_subparsers(
         dest="operation", required=True)
     links.add_parser("in-log", help="links named in the log text on standard input")
+    keep = links.add_parser("retention", help="delete links some days after they were revoked or expired")
+    keep.add_argument("switch", choices=("show", "on", "off"))
+    keep.add_argument("--days", type=int, default=30)
+    keep.add_argument("--deletes", type=int,
+                      help="how many links switching it on deletes at once; asked for when missing")
+    totals = sub.add_parser("totals", help="hourly totals of the network").add_subparsers(
+        dest="operation", required=True)
+    totals.add_parser("show").add_argument("--hours", type=int, default=24)
+    totals.add_parser("operator").add_argument("org_uuid", nargs="?",
+                                               help="who may read them; none shows it")
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
     try:
@@ -108,7 +122,9 @@ def main(argv=None) -> int:
                        "-m", "tools.network.registry.admin", "--db", str(path),
                        *_operation_argv(raw_argv)]
             return subprocess.run(command, check=False).returncode
-        if args.command == "links":
+        if args.command == "totals" or args.operation == "retention":
+            result = _switches(path, args)
+        elif args.command == "links":
             from .log_links import links_in_log
             result = links_in_log(path, sys.stdin, now=int(time.time()))
         elif args.command == "block":
@@ -159,6 +175,38 @@ def _operation_argv(argv: list) -> list:
             continue
         out.append(item)
     return out
+
+
+def _switches(path: Path, args) -> dict:
+    from .retention import LINK_DAYS, cutoff
+    from .store import RegistryStore
+    from .totals import HOUR_S, OPERATOR_ORG
+    now = int(time.time())
+    store = RegistryStore(str(path))
+    try:
+        if args.command == "totals":
+            if args.operation == "show":
+                return {"rows": store.network_totals(since=now - args.hours * HOUR_S, until=now + 1)}
+            if args.org_uuid is not None:
+                if store.get_org(args.org_uuid) is None:
+                    raise ValueError(f"no organization {args.org_uuid} is registered here")
+                store.set_network_setting(OPERATOR_ORG, args.org_uuid)
+            return {"operator_org": store.network_setting(OPERATOR_ORG)}
+        if args.switch == "off":
+            store.set_network_setting(LINK_DAYS, None)
+        elif args.switch == "on":
+            if not 1 <= args.days <= 3650:
+                raise ValueError("--days must be 1..3650")
+            due = store.count_dead_links(before=cutoff(args.days, now))
+            if args.deletes != due:
+                raise ValueError(f"this deletes {due} link(s) at once and for good; "
+                                 f"repeat with --deletes {due}")
+            store.set_network_setting(LINK_DAYS, str(args.days))
+        days = store.network_setting(LINK_DAYS)
+        return {"days": None if days is None else int(days),
+                "due_now": store.count_dead_links(before=cutoff(int(days or args.days), now))}
+    finally:
+        store.close()
 
 
 def _block(path: Path, args) -> dict:

@@ -443,6 +443,34 @@ CREATE TABLE IF NOT EXISTS org_blocks (
     blocked_at INTEGER NOT NULL
 );
 
+-- What the people who run the network have switched on (registry/totals.py,
+-- registry/retention.py). No row is off. Written by the administrator CLI only.
+CREATE TABLE IF NOT EXISTS network_settings (
+    name  TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- One row an hour and relay, with nobody in it: no organization, machine,
+-- address or link. Sums over the hour, except *_registered, *_today (distinct
+-- since midnight UTC) and *_peak (most at once in the hour).
+CREATE TABLE IF NOT EXISTS network_totals (
+    hour             INTEGER NOT NULL,
+    relay            TEXT NOT NULL,
+    orgs_registered  INTEGER NOT NULL DEFAULT 0,
+    orgs_today       INTEGER NOT NULL DEFAULT 0,
+    machines_today   INTEGER NOT NULL DEFAULT 0,
+    orgs_peak        INTEGER NOT NULL DEFAULT 0,
+    machines_peak    INTEGER NOT NULL DEFAULT 0,
+    links_opened     INTEGER NOT NULL DEFAULT 0,
+    pages_opened     INTEGER NOT NULL DEFAULT 0,
+    bytes_link       INTEGER NOT NULL DEFAULT 0,
+    bytes_page       INTEGER NOT NULL DEFAULT 0,
+    bytes_machine    INTEGER NOT NULL DEFAULT 0,
+    refused_full     INTEGER NOT NULL DEFAULT 0,
+    minutes_up       INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (hour, relay)
+);
+
 -- Who blocked or unblocked, when and why. Append-only, never shown to the
 -- organization or the public.
 CREATE TABLE IF NOT EXISTS org_block_log (
@@ -816,6 +844,75 @@ class RegistryStore:
         return [dict(row) for row in self._conn.execute(
             "SELECT org_uuid, action, by_whom, reason, at FROM org_block_log"
             " WHERE ? IS NULL OR org_uuid = ? ORDER BY id", (org_uuid, org_uuid))]
+
+    # -- what is switched on, totals, retention ------------------------------
+
+    @_locked
+    def network_setting(self, name: str) -> Optional[str]:
+        row = self._conn.execute(
+            "SELECT value FROM network_settings WHERE name = ?", (name,)).fetchone()
+        return None if row is None else row["value"]
+
+    @_locked
+    def set_network_setting(self, name: str, value: Optional[str]) -> None:
+        if value is None:
+            self._conn.execute("DELETE FROM network_settings WHERE name = ?", (name,))
+        else:
+            self._conn.execute(
+                "INSERT INTO network_settings (name, value) VALUES (?, ?)"
+                " ON CONFLICT(name) DO UPDATE SET value = excluded.value", (name, value))
+        self._conn.commit()
+
+    @_locked
+    def count_registered_orgs(self, *, now: int) -> int:
+        return self._conn.execute(
+            "SELECT COUNT(*) FROM orgs WHERE expires_at >= ?", (now,)).fetchone()[0]
+
+    @_locked
+    def add_network_totals(self, hour: int, relay: str, *, highest: dict, added: dict) -> None:
+        """Raise *highest* columns to at least the given values and add *added*
+        to theirs, in the row of *hour*."""
+        columns = [*highest, *added]
+        updates = [f"{c} = MAX({c}, excluded.{c})" for c in highest] \
+            + [f"{c} = {c} + excluded.{c}" for c in added]
+        self._conn.execute(
+            f"INSERT INTO network_totals (hour, relay, {', '.join(columns)})"
+            f" VALUES ({', '.join('?' * (len(columns) + 2))})"
+            f" ON CONFLICT(hour, relay) DO UPDATE SET {', '.join(updates)}",
+            (hour, relay, *highest.values(), *added.values()))
+        self._conn.commit()
+
+    @_locked
+    def network_totals(self, *, since: int, until: int) -> list[dict]:
+        return [dict(row) for row in self._conn.execute(
+            "SELECT * FROM network_totals WHERE hour >= ? AND hour < ? ORDER BY hour, relay",
+            (since, until))]
+
+    _DEAD_LINKS = (
+        "(revoked_at IS NOT NULL AND revoked_at < :cut)"
+        " OR (expires_at_ms IS NOT NULL AND expires_at_ms < :cut * 1000)"
+        " OR (expires_at_ms IS NULL AND expires_at IS NOT NULL AND expires_at < :cut)")
+
+    @_locked
+    def count_dead_links(self, *, before: int) -> int:
+        """Links revoked or expired before *before*."""
+        return self._conn.execute(
+            f"SELECT COUNT(*) FROM links WHERE {self._DEAD_LINKS}", {"cut": before}).fetchone()[0]
+
+    @_locked
+    def delete_dead_links(self, *, before: int) -> int:
+        """Delete them. An address is random, so none comes up again."""
+        tokens = [row["token"] for row in self._conn.execute(
+            f"SELECT token FROM links WHERE {self._DEAD_LINKS}", {"cut": before})]
+        try:
+            self._conn.executemany(
+                "DELETE FROM link_view_attributions WHERE token = ?", [(t,) for t in tokens])
+            self._conn.executemany("DELETE FROM links WHERE token = ?", [(t,) for t in tokens])
+        except Exception:
+            self._conn.rollback()
+            raise
+        self._conn.commit()
+        return len(tokens)
 
     # -- orgs ---------------------------------------------------------------
 

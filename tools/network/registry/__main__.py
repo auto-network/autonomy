@@ -137,6 +137,11 @@ def main() -> None:
              "Off by default; every other source stays fully limited.",
     )
     parser.add_argument(
+        "--relay-name",
+        default="relay",
+        help="this relay's name in the hourly totals; one for each relay",
+    )
+    parser.add_argument(
         "--log-level",
         default="warning",
         choices=("debug", "info", "warning", "error"),
@@ -159,6 +164,7 @@ def main() -> None:
         metrics_port=args.metrics_port,
         metrics_host=args.metrics_host,
         abuse_exempt_sources=frozenset(args.abuse_exempt_source),
+        relay_name=args.relay_name,
     )
     # Link tokens are bearer credentials and are part of the public route.
     # Uvicorn's HTTP access logger records the full path, while its WebSocket

@@ -782,6 +782,7 @@ def create_app(
     metrics_port: Optional[int] = None,
     metrics_host: str = "127.0.0.1",
     abuse_exempt_sources: frozenset = frozenset(),
+    relay_name: str = "relay",
 ) -> FastAPI:
     """Build the registry app.
 
@@ -833,6 +834,10 @@ def create_app(
     app.state.directed_streams = directed_streams
     metrics.bind_state(hub=hub, host_routes=host_routes, store=store,
                        directed_streams=directed_streams)
+    from . import retention
+    from .totals import HOUR_S, MAX_HOURS, NetworkTotals, OPERATOR_ORG
+    totals = NetworkTotals(hub, store, metrics, now_fn, relay=relay_name)
+    app.state.totals = totals
     app.state.host_routes = host_routes
     app.state.metrics = metrics
     app.state.witness_key = witness_key
@@ -1980,6 +1985,23 @@ def create_app(
             _require_pub(node, "node")
         return {"org": org_uuid, "hints": store.node_hints(org_uuid, now=t, node_pub=node)}
 
+    @app.post("/v1/orgs/{org_uuid}/network-totals/query")
+    async def query_network_totals(org_uuid: str, request: Request):
+        """The hourly totals (totals.py), for the network's operator only.
+        Everybody else, correctly signed or not, reads a plain 404."""
+        operator = store.network_setting(OPERATOR_ORG)
+        if operator is None or operator != org_uuid:
+            raise HTTPException(status_code=404, detail="Not Found")
+        payload, _auth, t = await _hint_gate(request, org_uuid, "node:lookup")
+        _require_fields(payload, allowed=frozenset({"hours"}), required=frozenset(),
+                        what="totals query")
+        hours = payload.get("hours", 48)
+        if type(hours) is not int or not 1 <= hours <= MAX_HOURS:
+            raise _bad_request(f"hours must be an integer in 1..{MAX_HOURS}")
+        this_hour = t // HOUR_S * HOUR_S
+        return {"now": t, "build": build_info, "rows": store.network_totals(
+            since=this_hour - (hours - 1) * HOUR_S, until=this_hour + HOUR_S)}
+
     # -- §6 equivocation witness (F4): signed, append-only head-set log ---------
     #
     # The anti-fork role (L5). Members publish the authority head-set they
@@ -2347,17 +2369,21 @@ def create_app(
                 await server.wait_closed()
 
     @app.on_event("startup")
-    async def _start_block_enforcement():
-        app.state.block_enforcement = asyncio.create_task(
-            enforce_forever(hub, store, host_routes))
+    async def _start_background():
+        app.state.background = [
+            asyncio.create_task(enforce_forever(hub, store, host_routes)),
+            asyncio.create_task(totals.run()),
+            asyncio.create_task(retention.run(store, now_fn)),
+        ]
 
     @app.on_event("shutdown")
-    async def _stop_block_enforcement():
-        task = getattr(app.state, "block_enforcement", None)
-        if task is not None:
+    async def _stop_background():
+        tasks = getattr(app.state, "background", [])
+        for task in tasks:
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        await asyncio.gather(*tasks, return_exceptions=True)
+        with contextlib.suppress(Exception):
+            totals.sample()     # the counts since the last minute
 
     if metrics_port is not None:
         # Private metrics exposition (auto-albp6.9) on its OWN loopback
