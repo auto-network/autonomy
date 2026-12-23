@@ -25,7 +25,7 @@ const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { r
   if (/there\.png$/.test(q.url)) { r.writeHead(200, {'Content-Type': 'image/png'}); return r.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')); }
   if (q.method !== 'POST') return json({}, 404);
   if (/\/upload$/.test(q.url)) { json({files: [{filename: 'shed.png', path: '/x/shed.png', rel_path: 'uploads/shed.png', mime: 'image/png', size: 9}]}); return; }
-  const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss|better|cancel)$/.test(path_)) return json({});
+  const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss|putback|better|cancel)$/.test(path_)) return json({});
   tries.push({path: path_, body, mode}); if (mode === 'hang') return;      // what they do gets no reply, while everything else works
   if (mode === 'away') return tries.length % 2 ? json({}, 503) : q.socket.destroy();
   if (mode === 'answers locked' && !path_.endsWith('answer')) return;      // the message gets no reply

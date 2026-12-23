@@ -398,3 +398,17 @@ def test_unreadable_is_not_nobody(c, monkeypatch):
     monkeypatch.setattr(runtime, "_BOX", {})
     monkeypatch.setattr(c.svc, "people", lambda org: [])
     assert runtime.page_box(ORG) == {"box": None}
+
+
+def test_dismissed_as_the_page_had_it_and_an_answer_after_that_shows(c):
+    """The page names the time it knew, to the second: that is enough to stay away, and what comes later is new."""
+    r = c.write()
+    c.svc.take(ORG, r["key"], "desk@alpha")
+    had = c.page()[0]["updated_at"]
+    seen = {f"away:msg:{r['key']}": had}
+    assert c.page(seen=seen) == []
+    c.t += 5
+    c.msgs.reply(ORG, r["id"], "desk@alpha", "I'll shorten it.")
+    now = c.page(seen=seen)[0]
+    assert now["state"] == "answered" and now["updated_at"] > had
+    assert c.page(seen={f"away:msg:{r['key']}": now["updated_at"]}) == []

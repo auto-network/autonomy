@@ -22,6 +22,21 @@ require('./closed_world.cjs').play('comments first', async w => {
   await t.js(`document.querySelector('.say .reach').click()`); await t.wait(200); out['nor does the list say that somebody works'] = /^Repairs/.test(await text('.who_')) && !/Everybody/.test(await text('.who_')); await t.js(`document.querySelector('.who_ button').click()`);
   boxed = {...BOX, at_work: 1}; await open(); await t.wait(500); out['one is at work: to everybody again'] = await to() === 'To everybody at work';
 
+  // one Dismiss takes what is older, leaves what still looks for its one, and one Undo brings all of it back
+  await clean(); written = {where: 'The desk is ready.', at, now: [], next: [], done: [], waiting: []}; const T = m => `2026-12-22T22:0${m}:00Z`, off = new Set(), L = [
+    {...line({body: {n: 'a', text: 'Oldest, answered.'}}), at: T(1), updated_at: T(4), state: 'answered', who: S[0], can_cancel: false, replies: [{text: 'Done.', at: T(4)}]}, {...line({body: {n: 'b', text: 'Still looking.'}}), at: T(2), updated_at: T(2)},
+    {...line({body: {n: 'c', text: 'Newest, answered.'}}), at: T(3), updated_at: T(5), state: 'answered', who: S[1], can_cancel: false, replies: [{text: 'I have it.', at: T(5)}]}];
+  w.change = s => { world(s); s.orgs[0].talk = {to: null, lines: L.filter(x => !off.has(x.id))}; return s; };
+  w.more = (p, b) => { const l = [b.id, ...Object.keys(b.with || {})]; if (p.endsWith('dismiss')) l.forEach(i => off.add(i)); if (p.endsWith('putback')) l.forEach(i => off.delete(i)); return null; };
+  await open(); await t.wait(500); const under = () => text('.say .th:not(.ghost_)'), press = x => t.js(`[...document.querySelectorAll('.say button')].find(b=>b.offsetParent&&b.textContent==='${x}').click()`), lines = () => t.js(`SUMMARY_VIEW.state().orgs[0].talk.lines.map(l=>l.id).join()`);
+  out['the newest stands under the overview'] = /Newest, answered\./.test(await under()); await press('Dismiss'); await t.wait(700);
+  const told = w.stored.filter(x => x.path.endsWith('dismiss')).map(x => x.body);
+  out['one Dismiss: the older answered one goes along, by name and time'] = told.length === 1 && told[0].id === 'msg:c' && told[0].at === T(5) && JSON.stringify(told[0].with) === JSON.stringify({'msg:a': T(4)});
+  out['the one still looking stays'] = /Still looking\./.test(await under()) && await lines() === 'msg:b';
+  off.clear(); await open(); await t.wait(500); await press('Dismiss'); await t.wait(100);      // the page's waits run twentyfold: six seconds are 0.3
+  out['it is gone at once'] = await lines() === 'msg:b'; await t.js(`document.querySelector('.toast.on button').click()`); await t.wait(700); out['one Undo brings both back, in their order'] = await lines() === 'msg:a,msg:b,msg:c' && /Newest, answered\./.test(await under()) && off.size === 0;
+  await t.wait(2500); await open(); await t.wait(500); out['also when it is opened again'] = await lines() === 'msg:a,msg:b,msg:c';
+
   const gone = () => t.js(`location.pathname`), note = () => text('.say .signed_:not([hidden])');
   await clean(); written = {where: 'The desk is ready.', at, now: [], next: [], done: [], waiting: []}; await open(); await t.wait(500); out['signed in: no word about it'] = await note() === '' && !await t.js(`window.SUMMARY_SIGNED_OUT||SUMMARY_WAITING()`);
   w.mode = 'signed out'; await type('Oil the lathe.'); await t.wait(1500); const said = await note(), words = await box();

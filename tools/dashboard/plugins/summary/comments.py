@@ -311,7 +311,7 @@ class CommentService:
         out, now = [], self.clock()
         for key, row in self.rows(org):
             stands, c, last = state(row), row["comment"], (row.get("replies") or [None])[-1]
-            if stands == "taken_back" or (seen or {}).get(f"away:msg:{key}", "") > (last or row)["at"]:
+            if stands == "taken_back" or (seen or {}).get(f"away:msg:{key}", "") >= (last or row)["at"]:
                 continue
             who = holder_of(row)
             out.append({"kind": "comment", "id": f"msg:{key}", "text": row["text"], "files": attached.for_page(row.get("files")), "at": row["at"],
