@@ -330,7 +330,12 @@ function fill(person,values){
 // fleet-workflow.mjs. Returns the reach summary; with stopAtReach it stops
 // at Reach your dashboard, before a choice is made there.
 function onboardToOrganization(person,{name,password,stopAtReach=false},step=(label,fn)=>fn()){
-  step('begin '+person+' onboarding',()=>tap(person,'[data-testid="welcome-get-started"], [data-testid="welcome-begin"]','#onboarding-name',undefined,30000));
+  // The first page after a cold start can still be loading when the set-up
+  // code is accepted; an evaluation started in it can hang past the browser
+  // tool's own 30 s. The tool's element wait first (twice at most), then the
+  // tap, bounded below that limit.
+  step('wait '+person+' welcome',()=>{const first='[data-testid="welcome-get-started"], [data-testid="welcome-begin"]';try{browser(person,'wait',first);}catch(error){browser(person,'wait',first);}});
+  step('begin '+person+' onboarding',()=>tap(person,'[data-testid="welcome-get-started"], [data-testid="welcome-begin"]','#onboarding-name',undefined,20000));
   step('submit '+person+' identity',()=>{fill(person,{'#onboarding-name':name,'#onboarding-password':password,'#onboarding-password2':password});
     return tap(person,'#onboarding-primary','[data-testid="welcome-reach-local"]','#onboarding-error',60000);});
   if(stopAtReach)return null;
