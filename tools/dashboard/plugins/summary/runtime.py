@@ -447,13 +447,27 @@ def ask_service() -> asks.AskService:
 _RECHECKS = None
 
 
+def rechecks_on() -> bool:
+    """The operator's switch. Read here and not through the store's config(),
+    which answers with the defaults when it can't be read: a switch that is
+    off must not count as on then. Unreadable = nobody is messaged."""
+    from tools.dashboard.plugins.summary.entrypoints.schemas import CONFIG_KEY, CONFIG_SET_ID
+    from tools.graph import settings_ops
+    try:
+        row = settings_ops.read_set_key(CONFIG_SET_ID, CONFIG_KEY, org="personal", peers=[])
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: the switch of the rechecks is unreadable; nobody is asked", exc_info=True)
+        return False
+    return ((row or {}).get("payload") or {}).get("rechecks") is not False
+
+
 def rechecks():
     """Asks the sessions of this machine whether their open questions still need an answer."""
     global _RECHECKS
     if _RECHECKS is None:
         from tools.dashboard.plugins.summary import recheck
         _RECHECKS = recheck.Rechecks(ask_service(), look=_recheck_look,
-                                     on=lambda: librarian.service().store.config().get("rechecks") is not False)
+                                     on=rechecks_on)
     return _RECHECKS
 
 

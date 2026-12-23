@@ -299,7 +299,7 @@ def test_an_answer_to_one_out_of_date_reaches_the_session_with_a_warning(w):
     assert "confirmed" not in w.e.sent[-1]
 
 
-def test_the_operators_switch_stops_every_message_and_the_hour(w, monkeypatch):
+def test_the_operators_switch_stops_every_message_and_the_hour(w):
     key, other = w.ask(), working(w, "q2")
     asked(w, key)
     w.e.sent.clear()
@@ -311,14 +311,22 @@ def test_the_operators_switch_stops_every_message_and_the_hour(w, monkeypatch):
     on[0] = True
     w.run(1.1)
     assert w.page(key)["state"] == "silent" and any("no new words" in m for m in w.e.sent)
-    from tools.dashboard.plugins.summary import librarian
-    cfg = librarian.config_defaults()
-    monkeypatch.setattr(runtime, "_RECHECKS", None)
-    monkeypatch.setattr(runtime, "ask_service", lambda: w.e.svc)
-    monkeypatch.setattr(librarian, "service", lambda: SimpleNamespace(store=SimpleNamespace(config=lambda: cfg)))
-    assert runtime.rechecks().on() is True
-    cfg["rechecks"] = False
-    assert runtime.rechecks().on() is False
+
+
+def test_a_switch_that_cannot_be_read_counts_as_off(monkeypatch):
+    from tools.graph import settings_ops
+    row = {"payload": {"enabled": False}}
+    monkeypatch.setattr(settings_ops, "read_set_key", lambda *a, **k: row)
+    assert runtime.rechecks_on() is True        # nothing said: on
+    row["payload"]["rechecks"] = False
+    assert runtime.rechecks_on() is False
+    monkeypatch.setattr(settings_ops, "read_set_key", lambda *a, **k: None)
+    assert runtime.rechecks_on() is True        # no row at all
+
+    def broken(*a, **k):
+        raise OSError("database is locked")
+    monkeypatch.setattr(settings_ops, "read_set_key", broken)
+    assert runtime.rechecks_on() is False
 
 
 def test_an_answer_during_the_hour_ends_it(w):
