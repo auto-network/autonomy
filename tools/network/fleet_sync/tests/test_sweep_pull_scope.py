@@ -176,7 +176,7 @@ def test_pull_releases_channel(tmp_path, monkeypatch, outcome, pull):
     if pull == "blob":
         digest = "ab" * 32
         scope_store = SimpleNamespace(
-            attachment_backlog=lambda: [SimpleNamespace(digest=digest)],
+            attachment_backlog=lambda: [SimpleNamespace(digest=digest, size=1)],
             blob_store_root=lambda: None,
             drain_attachments=lambda entries: 0,
         )

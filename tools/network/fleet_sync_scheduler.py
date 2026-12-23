@@ -2825,6 +2825,54 @@ class _FollowPager:
                 self._exhausted = True
 
 
+#: Over the relay: the largest file fetched, and how much of files one round
+#: brings. A new organization shares 8 MiB a second there with all its
+#: computers' texts, so a round of files takes a few seconds of it.
+RELAY_FILE_MAX_BYTES = 8 * 1024 * 1024
+RELAY_FILES_ROUND_BYTES = 16 * 1024 * 1024
+#: A file that failed is asked for again after this long, twice as long each
+#: time up to the second, with up to half as much again at random, so that many
+#: computers that failed together don't come back together.
+FILE_RETRY_S = 60.0
+FILE_RETRY_MAX_S = 6 * 3600.0
+
+
+class _AttachmentWaits:
+    """Which files of one scope to ask one peer for now. In memory: after a restart
+    each is simply asked for once more."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic, chance: Callable[[], float] = random.random):
+        self._clock, self._chance = clock, chance
+        self._failed: dict[str, tuple[int, float]] = {}     # digest -> (times, not before)
+
+    def choose(self, entries, *, over_relay: bool) -> list[str]:
+        from tools.network.fleet_sync.blob_transport import MAX_BLOB_REQUEST_DIGESTS
+
+        sizes = {e.digest: int(e.size) for e in entries}
+        for gone in set(self._failed) - set(sizes):
+            del self._failed[gone]
+        now, left, chosen = self._clock(), RELAY_FILES_ROUND_BYTES, []
+        for digest, size in sorted(sizes.items(), key=lambda item: (item[1], item[0])):
+            if len(chosen) == MAX_BLOB_REQUEST_DIGESTS:
+                break
+            if self._failed.get(digest, (0, now))[1] > now:
+                continue
+            if over_relay:
+                if size > RELAY_FILE_MAX_BYTES or size > left:
+                    break                       # sorted: every one behind it is larger
+                left -= size
+            chosen.append(digest)
+        return chosen
+
+    def note(self, arrived: Iterable[str], failed: Iterable[str]) -> None:
+        for digest in arrived:
+            self._failed.pop(digest, None)
+        for digest in failed:
+            times = self._failed.get(digest, (0, 0.0))[0] + 1
+            wait = min(FILE_RETRY_S * 2 ** min(times - 1, 20), FILE_RETRY_MAX_S)
+            self._failed[digest] = (times, self._clock() + wait * (1 + self._chance() / 2))
+
+
 class FleetSyncScheduler:
     """One direct listener plus bounded, roster-filtered outbound pulls."""
 
@@ -2875,6 +2923,10 @@ class FleetSyncScheduler:
         self._stopping = asyncio.Event()
         self._failures: dict[str, int] = {}
         self._next_attempt: dict[str, float] = {}
+        #: Scopes whose files are being fetched, and which of them wait, by peer:
+        #: what one computer lacks another may have.
+        self._fetching_files: set[str] = set()
+        self._file_waits: dict[tuple[str, str], _AttachmentWaits] = {}
         #: (peer, organization) -> reasons its requests were refused for, as said in the log.
         self._refusals_said: dict[tuple[str, str | None], set[str]] = {}
         #: scope -> peer -> wall-clock ns of this process's last sync attempt
@@ -4307,71 +4359,96 @@ class FleetSyncScheduler:
     async def _drain_attachment_backlog(
         self, machine_pub: str, addresses: Sequence[str],
         scope: str = "personal", *, authenticator=None,
+        relay_slot: "tuple[str, str] | None" = None, relay_connector=None,
     ) -> None:
-        """Best-effort post-pull drain of the attachment byte backlog.
-        ``authenticator`` is the one the pull connected with (the org
-        channel for a co-member's machine); default the personal one."""
+        """Fetch files whose rows have arrived, after the pull that brought
+        them, over the road that pull took: the relay slot when one is given,
+        else the first address that answers. ``authenticator`` is the one the
+        pull connected with (the org channel for a co-member's machine);
+        default the personal one.
+
+        Smallest first, one after the other, one fetch for a scope at a time.
+        The relay is everybody's, and texts share it: over it a round is
+        bounded, and a file above the bound waits for a direct road. A file
+        the peer doesn't have, or that breaks off, waits longer each time and
+        never holds up another (``_AttachmentWaits``)."""
         if authenticator is None:
             authenticator = self.authenticator
         from tools.network.fleet_sync.blob_transport import (
             BlobReceiver,
             encode_blob_request,
-            MAX_BLOB_REQUEST_DIGESTS,
         )
 
-        scope_store = await asyncio.to_thread(self._store_for, scope)
-        entries = await asyncio.to_thread(scope_store.attachment_backlog)
-        if not entries:
+        if scope in self._fetching_files:
             return
-        digests = sorted({entry.digest for entry in entries})[
-            :MAX_BLOB_REQUEST_DIGESTS
-        ]
-        store = await asyncio.to_thread(scope_store.blob_store_root)
-        receiver = BlobReceiver(store)
-        channel = None
+        self._fetching_files.add(scope)
+        channel = receiver = None
         try:
-            last_error: Exception | None = None
-            for address in addresses:
-                try:
-                    channel = await fleet_direct_connect(
-                        address,
-                        authenticator=authenticator,
-                        expected_machine_pub=machine_pub,
-                        session=new_session_id(),
-                        timeout=self.config.connect_timeout,
-                    )
-                    break
-                except Exception as exc:
-                    last_error = exc
+            scope_store = await asyncio.to_thread(self._store_for, scope)
+            entries = await asyncio.to_thread(scope_store.attachment_backlog)
+            waits = self._file_waits.setdefault((machine_pub, scope), _AttachmentWaits())
+            digests = waits.choose(entries, over_relay=relay_slot is not None)
+            if not digests:
+                return
+            opened = await open_peer_channel(
+                machine_pub, addresses, authenticator=authenticator,
+                timeout=self.config.connect_timeout,
+                relay_slot=relay_slot, relay_connector=relay_connector,
+            )
+            channel = opened.channel
             if channel is None:
-                assert last_error is not None
-                raise last_error
-            await channel.send_message(encode_blob_request(digests))
-            # Blob serves have no build phase; the inter-frame bound
-            # covers both positions.
-            async for frame, _final in bounded_stream_frames(
-                channel,
-                first_allowance_s=self.config.pull_stream_silence_limit_s,
-                silence_limit_s=self.config.pull_stream_silence_limit_s,
-            ):
-                authenticator.authorize(machine_pub)
-                await asyncio.to_thread(receiver.feed, frame)
-                if receiver.done:
-                    break
-            if not receiver.done:
-                raise FleetSyncProtocolError(
-                    "blob stream ended without terminal frame"
-                )
-            cleared = await asyncio.to_thread(
-                scope_store.drain_attachments, entries
-            )
-            logger.info(
-                "fleet attachment drain: %d adopted, %d cleared, %d missing",
-                len(receiver.adopted), cleared, len(receiver.missing),
-            )
-        finally:
+                raise opened.last_error or FleetSyncPeerUnreachable(
+                    "no address of the peer to fetch files from")
+            store = await asyncio.to_thread(scope_store.blob_store_root)
+            receiver = BlobReceiver(store)
+            broke_off = None
             try:
-                receiver.close()
+                await channel.send_message(encode_blob_request(digests))
+                # Blob serves have no build phase; the inter-frame bound
+                # covers both positions.
+                async for frame, _final in bounded_stream_frames(
+                    channel,
+                    first_allowance_s=self.config.pull_stream_silence_limit_s,
+                    silence_limit_s=self.config.pull_stream_silence_limit_s,
+                ):
+                    authenticator.authorize(machine_pub)
+                    await asyncio.to_thread(receiver.feed, frame)
+                    if receiver.done:
+                        break
+                if not receiver.done:
+                    raise FleetSyncProtocolError(
+                        "blob stream ended without terminal frame"
+                    )
+            except Exception as exc:
+                broke_off = exc
+            # What arrived whole is kept, also when the stream broke off.
+            cleared, arrived = 0, set()
+            for digest in receiver.adopted:
+                rows = [e for e in entries if e.digest == digest]
+                landed = await asyncio.to_thread(scope_store.drain_attachments, rows)
+                cleared += landed
+                if landed == len(rows):
+                    arrived.add(digest)
+            failed = [d for d in digests if d not in receiver.adopted]
+            if broke_off is not None:
+                # Only the one it broke off in; those behind it weren't tried.
+                failed = failed[:1]
+            # One whose row still doesn't take it isn't fetched every round.
+            waits.note(arrived, failed + [d for d in receiver.adopted if d not in arrived])
+            logger.info(
+                "fleet attachment drain: %d adopted, %d cleared, %d missing, "
+                "%d more waiting%s",
+                len(receiver.adopted), cleared, len(receiver.missing),
+                len({e.digest for e in entries}) - len(arrived),
+                " (over the relay)" if relay_slot is not None else "",
+            )
+            if broke_off is not None:
+                raise broke_off
+        finally:
+            self._fetching_files.discard(scope)
+            try:
+                if receiver is not None:
+                    receiver.close()
             finally:
                 if channel is not None:
                     with contextlib.suppress(Exception):
@@ -6213,6 +6290,7 @@ class FleetSyncScheduler:
             try:
                 await self._drain_attachment_backlog(
                     machine_pub, addresses, scope, authenticator=authenticator,
+                    relay_slot=relay_slot, relay_connector=relay_connector,
                 )
             except Exception:
                 logger.warning(
