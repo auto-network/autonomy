@@ -542,6 +542,12 @@ def buffer_overflow_recovered(harness):
 
     # Reconnect
     ab_eval("window._connect(); return 'reconnecting';")
+    # The server listens for this page once the stream is open. A trigger sent
+    # before that reaches nobody, and the notice then never comes.
+    for _ in range(80):
+        if ab_eval("return window._es.readyState === 1;"):
+            break
+        time.sleep(0.25)
 
     # Trigger event arrives with a high seq → client detects gap → buffer
     # can't cover it → _onInterruption fires.
