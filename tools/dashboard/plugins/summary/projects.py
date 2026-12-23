@@ -125,7 +125,8 @@ def _resolver(kind: str, ref: str, *, org: str, asks: set[str], sessions: set[st
 
 
 def check_status(raw: Any, *, org: str, asks: set[str], sessions: set[str],
-                 resolve: Callable[..., tuple[str, str] | None] = _resolver) -> tuple[dict, list[str]]:
+                 resolve: Callable[..., tuple[str, str] | None] = _resolver,
+                 tried: dict[str, list[str]] | None = None) -> tuple[dict, list[str]]:
     """The status the page shows, and what was dropped. Each line must have
     a resolving reference; text is bounded to the card's design limits."""
     dropped: list[str] = []
@@ -136,20 +137,21 @@ def check_status(raw: Any, *, org: str, asks: set[str], sessions: set[str],
             dropped.append(f"{where}: not a line")
             return None
         text = " ".join(str(item.get("text") or "").split())
-        refs, kinds = [], set()
+        refs, cited = [], set()
         for r in (item.get("refs") or [])[:4]:
             if isinstance(r, dict):
                 got = resolve(str(r.get("kind") or ""), str(r.get("ref") or ""), org=org, asks=asks, sessions=sessions)
                 if got:
                     refs.append({"label": got[0], "href": got[1]})
-                    kinds.add(str(r.get("kind")))
+                    if r.get("kind") == "session":
+                        cited.add(str(r["ref"]).partition("@")[0])
         if not text:
             dropped.append(f"{where}: empty")
             return None
         if not refs:
             dropped.append(f"{where}: \u201c{text[:60]}\u201d has no reference that resolves")
             return None
-        problem = updates.untried(text, kinds) if where.startswith("changed") else ""
+        problem = updates.untried(text, item.get("tried"), cited, tried or {}) if where.startswith("changed") else ""
         if problem:
             dropped.append(f"{where}: \u201c{text[:60]}\u201d: {problem}")
             return None
@@ -304,12 +306,12 @@ Write:
 
 An open question (state "ask") has a card of its own beside this one. Never report it here, in any line: not that something awaits their answer, nor what they have to decide. When a project has only open questions to show, say what the work had reached before them.
 
-Each line is at most 90 characters, in plain words a person outside the code understands: no ids, file names, codenames or commit subjects. Say what it means, not that work happened. Never state more than the data shows: an overview that says "building" is not "done". A commit proves that something was built, never that it works for the person. Say that something works, or what they can do now, only when a session or a question in the data says somebody tried it and saw it work; "live" or "landed" there still means only that it runs. Otherwise start the line with "Built:" or leave it out. They will try what you promise.
+Each line is at most 90 characters, in plain words a person outside the code understands: no ids, file names, codenames or commit subjects. Say what it means, not that work happened. Never state more than the data shows: an overview that says "building" is not "done". A commit proves that something was built, never that it works for the person. Say that something works, or what they can do now, only when a session's overview has a line that begins with "Tried:" for it: cite that session and copy the line, word for word, into "tried". "Live" or "landed" there means only that it runs. Otherwise start the line with "Built:" or leave it out. They will try what you promise.
 
 Every line, and where, needs refs: 1 to 3 of {{"kind": "commit" | "ask" | "session" | "bead" | "note", "ref": "..."}}. For commit use the "commit" value; for ask the question's "ref"; for session the "session" value. A line whose refs do not resolve is dropped.
 
 Write the status to /tmp/status.json in this shape:
-{{"where": {{"text": "...", "refs": [...]}}, "about": "...", "changed": [{{"text": "...", "refs": [...]}}], "next": [], "risks": []}}
+{{"where": {{"text": "...", "refs": [...]}}, "about": "...", "changed": [{{"text": "...", "refs": [...], "tried": "only for a promise"}}], "next": [], "risks": []}}
 
 Then send it once:
 curl -sk -X POST "$GRAPH_API/api/summary/project/status" -H "Authorization: Bearer $CROSSTALK_TOKEN" -H "Content-Type: application/json" --data @/tmp/status.json

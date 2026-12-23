@@ -218,11 +218,24 @@ def paragraph(text: Any) -> tuple[str, str]:
 _PROMISE = re.compile(r"\b(now|no longer|any ?more|from now on|you can|can't|cannot|works?|live|returns?|stays?|shows?)\b", re.I)
 
 
-def untried(text: str, kinds: set[str]) -> str:
-    """Why a finished line may not stand, or "". A commit proves that something
-    was built, not that it works for the person: told "coming back now returns
-    you to the exact card", the operator tried it, and it did not (2026-12-23)."""
-    if kinds == {"commit"} and _PROMISE.search(text) and not re.match(r"built\b", text, re.I):
-        return ("only commits stand behind it, and they prove it was built, not that it works. Start it with \"Built:\", or cite the "
-                "session or question that says somebody tried it")
-    return ""
+_TRIED = re.compile(r"^\s*[-*]\s*(?:\u2705\s*)?Tried:\s*(.+?)\s*$", re.I | re.M)
+
+
+def tried_lines(markdown: str) -> list[str]:
+    """What a session says in its overview that somebody has tried, the way the
+    operator would: its lines that begin with "Tried:"."""
+    return [" ".join(m.split()) for m in _TRIED.findall(markdown or "")]
+
+
+def untried(text: str, quote: Any, sessions: set[str], tried: dict[str, list[str]]) -> str:
+    """Why a finished line may not stand, or "". Told "coming back now returns
+    you to the exact card", the operator tried it, and it did not (2026-12-23):
+    a commit stood behind it, and a session whose overview said "live". So a
+    promise needs *quote*, a "Tried:" line, whole, of a session it cites."""
+    if not _PROMISE.search(text) or re.match(r"built\b", text, re.I):
+        return ""
+    said = " ".join(str(quote or "").split()).lower().removeprefix("tried:").strip()
+    if said and any(said == line.lower() for s in sessions for line in tried.get(s, ())):
+        return ""
+    return ("it promises how something works, and no session it cites says that somebody tried it. Start it with \"Built:\", or cite "
+            "the session and put its \"Tried:\" line, word for word, in \"tried\"")

@@ -622,17 +622,35 @@ def _member_org(org: str, member: str) -> str | None:
     return org if any(k.startswith(prefix) for k, _r in ask_service().view(org)) else None
 
 
+def newest_overviews(org: str, names: set[str] | None = None) -> dict[str, dict]:
+    """Each session's newest overview, of *names* or of all."""
+    found: dict[str, dict] = {}
+    for _k, o in own_rows(org, OVERVIEW_SET_ID):
+        s = o.get("session")
+        if s and (names is None or s in names) and int(o.get("rev") or 0) > int(found.get(s, {}).get("rev") or 0):
+            found[s] = o
+    return found
+
+
+def tried_in(org: str, names: set[str] | None = None) -> dict[str, list[str]]:
+    """What sessions say somebody tried (updates.tried_lines), by session."""
+    from tools.dashboard.plugins.summary import updates
+    lines = {s: updates.tried_lines(o.get("markdown") or "") for s, o in newest_overviews(org, names).items()}
+    return {s: x for s, x in lines.items() if x}
+
+
 def _status_inputs(org: str, key: str, rec: dict) -> tuple[dict, str]:
     from tools.dashboard.plugins.summary import projects
     names = projects.member_names(rec)
-    overviews: dict[str, dict] = {}
-    for _k, o in own_rows(org, OVERVIEW_SET_ID):
-        if o.get("session") in names and int(o.get("rev") or 0) > int(overviews.get(o["session"], {}).get("rev") or 0):
-            overviews[o["session"]] = o
     seen = seen_book().all() or {}
     return projects.material(org, key, rec, rows=ask_service().view(org),
-                             commits=projects.landed_commits(names), overviews=overviews,
+                             commits=projects.landed_commits(names), overviews=newest_overviews(org, names),
                              seen_at=seen.get(STATUS_SEEN + key))
+
+
+def _check_status(raw, *, org: str, asks: set[str], sessions: set[str]):
+    from tools.dashboard.plugins.summary import projects
+    return projects.check_status(raw, org=org, asks=asks, sessions=sessions, tried=tried_in(org, sessions))
 
 
 FINGERPRINT_S = 60
@@ -716,7 +734,7 @@ def status_service():
             load=_projects_load, save=_projects_save, mode=status_mode, groups=session_board_settings.list_groups,
             org_of=_member_org, inputs=_status_inputs,
             launch=lambda org, text: _run(_launch_status_async(org, text, projects.ACTION), timeout=60),
-            run_state=_run_state, owner=_is_status_owner, on_limit=activity.record_status_limit)
+            run_state=_run_state, owner=_is_status_owner, on_limit=activity.record_status_limit, check=_check_status)
         from tools.dashboard.plugins.tokens import running
         running.report_delays("project status", _STATUS.delayed)
     return _STATUS
@@ -1041,7 +1059,7 @@ def _overview_inputs(org: str, _key: str, rec: dict) -> tuple[dict, str]:
     return overview.material(org, rec, records=_projects_load(org), rows=ask_service().view(org), commits=commits,
                              sessions=[{**s, "working": _time.time() - active[s["session"]] < overview.WORKING_S
                                         if s["session"] in active else None} for s in _live_sessions(org)],
-                             aim=aim_of(org), plan=plan_of(org))
+                             aim=aim_of(org), plan=plan_of(org), tried=tried_in(org))
 
 
 def _check_overview(raw, *, org: str, asks: set[str], sessions: set[str]):
@@ -1057,7 +1075,7 @@ def _check_overview(raw, *, org: str, asks: set[str], sessions: set[str]):
     return overview.check(raw, org=org, asks=asks, sessions=names, topics=lambda: {f"p-{k}" for k in _projects_load(org)},
                           changed=lambda: {k: asks_mod.updated_at(r) for k, r in rows},
                           who=lambda kind, ref: overview.who_did(kind, ref, askers, persona),
-                          idle=idle_sessions(org, rows, overview.WORKING_S),
+                          idle=idle_sessions(org, rows, overview.WORKING_S), tried=tried_in(org),
                           asking=lambda kind, ref: open_.get(ref, "") if kind == "ask" else
                           by_session.get(ref.partition("@")[0], "") if kind == "session" else "")
 

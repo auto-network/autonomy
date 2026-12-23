@@ -267,25 +267,44 @@ def test_result_and_title_of_the_work_are_titles():
     assert any("The title is the card" in n for n in out["words"]["notes"]) and len(work(e)["title"]) <= 80
 
 
-@pytest.mark.parametrize("text,kinds,ok", [
-    ("Coming back to the page now returns you to the exact card you left", {"commit"}, False),      # the real line, and it was not so
-    ("You can drag the row of tools", {"commit"}, False), ("Late tools no longer leave the desk", {"commit"}, False),
-    ("Built: coming back returns you to the card you left", {"commit"}, True),
-    ("Repaired the scales at the desk", {"commit"}, True),                                          # promises nothing
-    ("You can drag the row of tools", {"commit", "session"}, True), ("You can drag the row of tools", {"ask"}, True)])
-def test_a_commit_alone_never_promises_that_something_works(text, kinds, ok):
-    assert bool(updates.untried(text, kinds)) is not ok
+REAL = "Coming back to the page now returns you to the exact card you left."
+LIVE = "# Page\n## Done\n- Live, after one app restart: coming back to the exact card you left.\n"
+TRIED = "# Page\n## Done\n- ✅ Tried:  the session's back button returns to the card,  on a phone\n* tried: the row drags\n- We tried: nothing\n"
 
 
-def test_both_writers_send_an_untried_promise_back():
+def test_what_a_session_says_somebody_tried():
+    assert updates.tried_lines(TRIED) == ["the session's back button returns to the card, on a phone", "the row drags"]
+    assert updates.tried_lines(LIVE) == [] == updates.tried_lines("")
+
+
+def test_the_promise_the_operator_tried_in_vain_goes_back_with_its_real_references():
+    """The stored line of 2026-12-23, as it was: it cited its commit and the
+    session whose overview said "live"."""
     from tools.dashboard.plugins.summary import overview, projects
-    seen = lambda kind, ref, **kw: ("x", "/x")  # noqa: E731
-    line = {"text": "You can now drag the row", "refs": [{"kind": "commit", "ref": "a" * 40}]}
+    seen = lambda kind, ref, **kw: (kind, "/" + ref)  # noqa: E731
+    refs = [{"kind": "commit", "ref": "f19d81fed639"}, {"kind": "session", "ref": "auto-1222-192551@SJC"}]
     where = {"text": "The desk works.", "refs": [{"kind": "ask", "ref": "k"}]}
-    out, dropped = projects.check_status({"where": where, "changed": [line], "next": [line]}, org="o", asks=set(), sessions=set(), resolve=seen)
-    assert out["changed"] == [] and len(out["next"]) == 1 and any("Built:" in d for d in dropped)     # what comes next promises nothing yet
-    out, dropped = overview.check({"where": where, "done": [line]}, org="o", asks=set(), sessions=set(), topics=set, changed=dict, resolve=seen,
-                                  when=lambda *a: "")
-    assert out["done"] == [] and any("Built:" in d for d in dropped)
+
+    def both(markdown, **more):
+        kw = dict(org="o", asks=set(), sessions=set(), resolve=seen, tried={"auto-1222-192551": updates.tried_lines(markdown)})
+        a = projects.check_status({"where": where, "changed": [{"text": REAL, "refs": refs, **more}]}, **kw)
+        b = overview.check({"where": where, "done": [{"text": REAL[:59], "refs": refs, **more}]}, topics=set, changed=dict, when=lambda *x: "", **kw)
+        return [len(a[0]["changed"]), len(b[0]["done"])], a[1] + b[1]
+    quote = "the session's back button returns to the card, on a phone"
+    for md, more in ((LIVE, {}), (LIVE, {"tried": "coming back to the exact card you left"}), (TRIED, {}), (TRIED, {"tried": "it works"}), (TRIED, {"tried": 7})):
+        kept, dropped = both(md, **more)
+        assert kept == [0, 0] and sum("Built:" in d for d in dropped) == 2
+    assert both(TRIED, tried="Tried: " + quote)[0] == both(TRIED, tried=quote)[0] == [1, 1]
+    refs[1]["ref"] = "auto-1222-000009@SJC"                      # another session's word is not this one's
+    assert both(TRIED, tried=quote)[0] == [0, 0]
+
+
+@pytest.mark.parametrize("text", ["Built: coming back returns you to the card you left", "Repaired the scales at the desk"])
+def test_a_line_that_promises_nothing_stands(text):
+    assert updates.untried(text, None, set(), {}) == ""
+
+
+def test_both_writers_are_told():
+    from tools.dashboard.plugins.summary import overview, projects
     for w in (projects, overview):
-        assert "They will try what you promise" in w.ACTION["prompt_template"]
+        assert "They will try what you promise" in w.ACTION["prompt_template"] and '"tried"' in w.ACTION["prompt_template"]
