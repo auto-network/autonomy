@@ -272,8 +272,8 @@ def test_the_container_reads_the_clone_and_runs_the_named_model(job, repo, monke
 def test_the_prompts_example_verdict_is_one_the_schema_accepts():
     prompt = (primer.SCANNER_DIR / "prompt.md").read_text()
     example = json.loads(prompt.split("```json\n")[1].split("```")[0])
-    assert set(example) == {"verdict", "findings", "commit"}        # the dashboard adds the rest
-    example.update(session="auto-1", rubric="2026-12-23", scanned_at="2026-12-23T01:00:00Z")
+    assert set(example) == {"verdict", "findings", "commit", "rules"}       # the dashboard adds the rest
+    example.update(session="auto-1", rubric=example.pop("rules"), scanned_at="2026-12-23T01:00:00Z")
     validate_payload(DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, example)
     assert all(f"| {name} |" in prompt for name in CATEGORIES)
     assert all(name in prompt for name in SEVERITIES)

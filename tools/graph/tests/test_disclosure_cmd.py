@@ -98,13 +98,14 @@ def test_the_commands_are_registered():
     assert done.returncode == 0 and "clear verdict" in done.stdout
 
 
-def test_scan_asks_again_only_for_what_older_rules_stopped(world, capsys):
-    stopped_today, stopped_before, clear = world.keys
+def test_scan_asks_again_for_what_older_rules_judged(world, capsys):
+    stopped_today, stopped_before, cleared_before = world.keys
     world.verdicts.update({stopped_today: {**STOP, "again": False}, stopped_before: {**STOP, "again": True},
-                           clear: {"verdict": "clear", "again": False}})
+                           cleared_before: {"verdict": "clear", "again": True}})
     disclosure_cmd.cmd_scan(SimpleNamespace(commits=world.shas, author=None))
     [job] = world.jobs
-    assert [c["key"] for c in job["payload"]["commits"]] == [stopped_before]
-    assert "1 of those queued were stopped under older rules" in capsys.readouterr().out
+    assert [c["key"] for c in job["payload"]["commits"]] == [stopped_before, cleared_before]
+    assert "2 of those queued were judged by older rules" in capsys.readouterr().out
     assert _check(*world.shas) == 1                     # until it is judged again, it stays stopped
-    assert capsys.readouterr().out.count("The rules have changed since") == 1
+    out = capsys.readouterr().out
+    assert out.count("The rules have changed since") == 2 and "cleared, but by older rules" in out and "0 of 3 clear" in out

@@ -88,7 +88,7 @@ CASES = [
 def ask(commit: str, model: str, key: str, opener=urllib.request.urlopen) -> str | None:
     """The model's verdict on *commit*; None when its reply can't be read."""
     system = {"type": "text", "text": PROMPT.read_text(encoding="utf-8"), "cache_control": {"type": "ephemeral"}}
-    body = {"model": model, "max_tokens": 2000, "messages": [
+    body = {"model": model, "max_tokens": 6000, "messages": [
         {"role": "system", "content": [system]}, {"role": "user", "content": ASKED.format(commit=commit)}]}
     request = urllib.request.Request(ENDPOINT, data=json.dumps(body).encode(), method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})

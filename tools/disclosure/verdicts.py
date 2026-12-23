@@ -22,14 +22,20 @@ from tools.graph.schemas.disclosure_verdict import (
     BLOCKING, DISCLOSURE_VERDICT_REVISION, DISCLOSURE_VERDICT_SET_ID)
 
 JOB_TYPE = "disclosure_scan"
-#: The version of the rules in the scanner's prompt.md. A new one lets a change
-#: that was stopped under an older one be judged again, once, so it changes when
-#: a rule does and not when a word does (test_the_rules_have_a_version).
-RUBRIC = "2026-12-23.2"
+_RULES = re.compile(r'"rules": "([0-9.-]+)"')
 #: Commits one job judges (agents/librarians/disclosure_scanner/primer.py).
 JOB_COMMITS = 20
 _RUN_ID = re.compile(rf"librarian-{JOB_TYPE}-([0-9a-f-]{{8}})-\d{{8}}-\d{{6}}")
 _PROVENANCE = re.compile(r"^Autonomy-Provenance: autonomy://[0-9a-f]+/([A-Za-z0-9-]+)/\d+\s*$", re.MULTILINE)
+
+
+def rules_version() -> str:
+    """The version of the scanner's rules, as its text names it. Read when
+    asked: a new text needs no new dashboard process. It changes when a rule
+    does and not when a word does (test_the_rules_have_a_version)."""
+    from agents.librarians.disclosure_scanner.primer import SCANNER_DIR
+
+    return _RULES.search((SCANNER_DIR / "prompt.md").read_text(encoding="utf-8"))[1]
 
 
 class VerdictRefused(Exception):
@@ -71,13 +77,16 @@ def _read_whole(clone: Path, sha: str, codes: list[str]) -> bool:
 
 def record(holder: str, org: str, body: dict) -> str:
     """Record the calling job's verdict, *body* ``{commit, codes, verdict,
-    findings}``. Returns the key. Raises VerdictRefused, or
+    findings, rules}``. Returns the key. Raises VerdictRefused, or
     SchemaValidationError for a verdict that contradicts its findings."""
     from agents.librarians.disclosure_scanner import primer
     from tools.graph import settings_ops
 
-    if not isinstance(body, dict) or set(body) != {"commit", "codes", "verdict", "findings"}:
-        raise VerdictRefused("a verdict is {commit, codes, verdict, findings}")
+    if not isinstance(body, dict) or set(body) != {"commit", "codes", "verdict", "findings", "rules"}:
+        raise VerdictRefused("a verdict is {commit, codes, verdict, findings, rules}")
+    # A job that was reading when the rules changed judged by the old ones.
+    if body["rules"] != (rules := rules_version()):
+        raise VerdictRefused("this was judged by other rules than today's; the commit has to be judged again")
     payload, sha, codes = job_of(holder, org), body["commit"], body["codes"]
     keys = {commit["sha"]: commit["key"] for commit in payload["commits"]}
     if not isinstance(sha, str) or sha not in keys:
@@ -97,20 +106,21 @@ def record(holder: str, org: str, body: dict) -> str:
         raise VerdictRefused("this change was stopped before; only a different change, or changed rules, can clear it")
     earlier = [*(before.get("earlier") or []),
                *([{name: before[name] for name in ("verdict", "findings", "rubric", "scanned_at")}]
-                 if judged_by_older_rules(before) else [])]
+                 if before and judged_by_older_rules(before) else [])]
     settings_ops.upsert_by_key(
         DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, keys[sha],
         {"verdict": body["verdict"], "findings": body["findings"], "commit": sha,
-         "session": payload["session"], "rubric": RUBRIC,
+         "session": payload["session"], "rubric": rules,
          "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
          **({"earlier": earlier} if earlier else {})}, org=org)
     return keys[sha]
 
 
 def judged_by_older_rules(verdict: dict) -> bool:
-    """Whether a stopped change may be judged once more: the rules have a new
-    version since. ``graph disclosure scan`` asks for it by itself."""
-    return verdict.get("verdict") == "blocked" and verdict.get("rubric") != RUBRIC
+    """Whether the rules have a new version since *verdict*. Then it says
+    nothing any more: what was stopped may be judged once more, and what was
+    cleared has to be. ``graph disclosure scan`` asks for both by itself."""
+    return verdict.get("rubric") != rules_version()
 
 
 # ── the check before publishing ─────────────────────────────────────────────
@@ -179,9 +189,10 @@ def unclear(repo: Path, repo_name: str, shas: list[str], org: str, session: str)
     for sha, key in keys:
         name = f"{sha[:12]} {_git(repo, 'log', '-1', '--format=%s', sha, '--').strip()[:80]}"
         verdict = verdicts.get(key)
-        if verdict is None:
+        if verdict is None or judged_by_older_rules(verdict):
             missing.append((sha, key))
-            lines.append(f"{name}: not checked for private information yet; the check is queued, try again")
+            lines.append(f"{name}: not checked for private information yet"
+                         + (" by today's rules" if verdict else "") + "; the check is queued, try again")
         elif verdict.get("verdict") != "clear":
             lines += [f"{name}: {finding['severity']} {finding['category']} at {finding['location']}: "
                       f"{finding['summary']}" for finding in verdict.get("findings") or []

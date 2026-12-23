@@ -72,10 +72,10 @@ class DisclosureVerdictV1(SettingSchema):
     )
     commit: str = field(required=True, description="The commit that was scanned; for people, never a lookup key.")
     session: str = field(required=True, description="The session that wrote the change.")
-    rubric: str = field(required=True, description="The rubric's date, e.g. 2026-10-17.")
+    rubric: str = field(required=True, description="The version of the rules it was judged by, e.g. 2026-12-23.3.")
     scanned_at: str = field(required=True, description="ISO-8601, UTC.")
     earlier: list = field(default=None, description=(
-        "The verdicts that stopped this change before, oldest first: "
+        "The verdicts on this change under older rules, oldest first: "
         "[{verdict, findings, rubric, scanned_at}]. Absent when there were none."))
 
     @classmethod

@@ -72,7 +72,8 @@ def world(tmp_path, monkeypatch):
 def _body(sha, verdict="clear", findings=(), **change):
     pages = read_commit.pages(sha)
     return {"commit": sha, "verdict": verdict, "findings": list(findings),
-            "codes": [read_commit.code(sha, n, page) for n, page in enumerate(pages, 1)], **change}
+            "codes": [read_commit.code(sha, n, page) for n, page in enumerate(pages, 1)],
+            "rules": verdicts.rules_version(), **change}
 
 
 def test_the_job_records_under_the_key_it_was_given(world):
@@ -131,11 +132,11 @@ def test_changed_rules_let_a_stopped_change_be_judged_once_more(world, monkeypat
     """A wrong rule must not hold it for ever; and what was said stays on record."""
     repo, shas, store = world
     key = scan_key(repo, shas[0])
-    monkeypatch.setattr(verdicts, "RUBRIC", "old")
+    monkeypatch.setattr(verdicts, "rules_version", lambda: "old")
     verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
     assert not verdicts.judged_by_older_rules(store[key]) and "earlier" not in store[key]
 
-    monkeypatch.setattr(verdicts, "RUBRIC", "new")
+    monkeypatch.setattr(verdicts, "rules_version", lambda: "new")
     assert verdicts.judged_by_older_rules(store[key])
     verdicts.record(HOLDER, ORG, _body(shas[0]))
     [past] = store[key]["earlier"]
@@ -146,20 +147,44 @@ def test_changed_rules_let_a_stopped_change_be_judged_once_more(world, monkeypat
 def test_stopped_under_the_new_rules_too_it_stays_stopped(world, monkeypatch):
     repo, shas, store = world
     for rubric in ("old", "new"):
-        monkeypatch.setattr(verdicts, "RUBRIC", rubric)
+        monkeypatch.setattr(verdicts, "rules_version", lambda: rubric)
         verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
     with pytest.raises(verdicts.VerdictRefused, match="changed rules"):
         verdicts.record(HOLDER, ORG, _body(shas[0]))
     assert len(store[scan_key(repo, shas[0])]["earlier"]) == 1
 
 
+def test_what_was_cleared_by_older_rules_counts_no_more(world, monkeypatch):
+    repo, shas, store = world
+    monkeypatch.setattr(verdicts, "rules_version", lambda: "old")
+    verdicts.record(HOLDER, ORG, _body(shas[0]))
+    assert verdicts.unclear(repo, "autonomy", shas[:1], ORG, "auto-9") == []
+    monkeypatch.setattr(verdicts, "rules_version", lambda: "new")
+    [line] = verdicts.unclear(repo, "autonomy", shas[:1], ORG, "auto-9")
+    assert "not checked for private information yet by today's rules" in line
+    verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))           # and it may come out otherwise
+    row = store[scan_key(repo, shas[0])]
+    assert (row["verdict"], [past["verdict"] for past in row["earlier"]]) == ("blocked", ["clear"])
+
+
+def test_a_job_that_read_the_older_rules_records_nothing(world, monkeypatch):
+    """It was reading when they changed; its verdict would carry a version it
+    never saw (auto-1222-231329, 2026-12-23)."""
+    _repo, shas, store = world
+    body = _body(shas[0])
+    monkeypatch.setattr(verdicts, "rules_version", lambda: "new")
+    with pytest.raises(verdicts.VerdictRefused, match="other rules"):
+        verdicts.record(HOLDER, ORG, body)
+    assert store == {}
+
+
 def test_the_rules_have_a_version():
     """Changed the text? Then run tools/disclosure/checks/scanner_text.py. Did a
-    rule change? Give verdicts.RUBRIC a new version too, so that what the old
-    rule stopped can be judged again. Then put the new digest here."""
+    rule change? Give "rules" in the text a new version too, so that everything
+    is judged again by it. Then put the new digest here."""
     import hashlib
     text = (primer.SCANNER_DIR / "prompt.md").read_bytes()
-    assert (verdicts.RUBRIC, hashlib.sha256(text).hexdigest()[:16]) == ("2026-12-23.2", "fd5748539e3f865e")
+    assert (verdicts.rules_version(), hashlib.sha256(text).hexdigest()[:16]) == ("2026-12-23.3", "e94b3d649efa73c1")
 
 
 def test_the_check_of_the_text_reports_a_miss(capsys):
@@ -222,7 +247,7 @@ def test_only_the_organizations_sessions_and_the_operator_read_them(world, monke
 
     repo, shas, store = world
     key = scan_key(repo, shas[0])
-    store[key] = {"verdict": "clear"}
+    store[key] = {"verdict": "clear", "rubric": verdicts.rules_version()}
     kinds = api_auth.ApiPrincipalKind
 
     def ask(principal, body):
@@ -236,7 +261,8 @@ def test_only_the_organizations_sessions_and_the_operator_read_them(world, monke
         return reply.status_code, json.loads(reply.body)
 
     ours = api_auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-1", org=ORG)
-    assert ask(ours, {"keys": [key, scan_key(repo, shas[1])]}) == (200, {"verdicts": {key: {"verdict": "clear", "again": False}}})
+    assert ask(ours, {"keys": [key, scan_key(repo, shas[1])]}) == (200, {"verdicts": {key: {
+        "verdict": "clear", "rubric": verdicts.rules_version(), "again": False}}})
     store[key] = {"verdict": "blocked", "rubric": "older"}
     assert ask(ours, {"keys": [key]})[1]["verdicts"][key]["again"] is True
     assert ask(api_auth.ApiPrincipal(kinds.OPERATOR_COOKIE), {"keys": [key]})[0] == 200

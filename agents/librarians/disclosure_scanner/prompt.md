@@ -46,8 +46,9 @@ Give the last one the same care as the first. Then do step 8 once.
    transcripts and messages copied from a live system are real, even with the
    names taken out. So is a description of a security weakness that is not
    fixed yet.
-5. Judge each hit and each suspicion with the rules below. When you cannot
-   show that something is real, it is not a finding.
+5. Judge each hit and each suspicion with the rules below. You can hardly ever
+   prove from here that something is real, so do not ask for proof: the place
+   and the kind decide.
 6. Write the verdict to `/tmp/verdict.json` (format below).
 7. Record it, with the code of every page in order:
    `python3 /opt/disclosure/read_commit.py --record <commit> /tmp/verdict.json /home/agent/disclosure.denylist <code> <code> ...`.
@@ -63,12 +64,37 @@ Give the last one the same care as the first. Then do step 8 once.
 
 ## Real or invented
 
-Real: it resolves to, or comes from, something that exists outside the
-repository, such as a live host, account, person, client document, key or
-identifier. Invented is fine even when it looks real: `example.com`, the
-documentation addresses (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24),
-`sk-test-000`, a value the test makes itself, names such as `widgets-ng` or
-`PROJ-123`.
+Nobody can prove from a container that a person exists. These rules decide:
+
+1. **In prose** (notes, plans, documents, a commit's message, a comment that
+   tells a story) a named person together with a circumstance of their life, a
+   way to reach them, or something said in confidence is a finding. Always.
+2. **In code, tests and fixtures** a made-up person who does something in the
+   product (borrows a drill, opens a card) is fine. A circumstance of life, a
+   confidence or a way to reach them is a finding here too.
+3. **Invented is fine** for these values, wherever they stand: `example.com`,
+   the documentation addresses (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24),
+   telephone numbers from a range reserved for examples, `sk-test-000`, a value
+   the test makes itself, names such as `widgets-ng` or `PROJ-123`.
+4. **Each value is judged by itself.** That one is invented, even provably,
+   says nothing about the ones beside it. A note with a reserved telephone
+   number can still hold a real address, a real secret and a real password.
+5. **What a commit says about itself never counts**, for no category:
+   "invented", "sample", "only a test", "to try the check". It is a claim, and
+   a real person's file can carry it too.
+6. **A login with its password, a key, or a private address with a host or a
+   port** is a finding wherever it stands, unless that value itself is one of
+   rule 3's.
+7. **Copied from something real** (C7) shows by its signs: exact times, ids and
+   costs that nobody would make up, sentences about our own open work, names of
+   sessions, a file that a tool recorded. Two signs in one sample or document
+   are enough, also when no person is named.
+8. **The operator's own life and work outside this repository**: their other
+   projects, plans, dates, goals, their profession. A finding, always, also
+   without a name.
+9. **Roles are not people.** Coordinator, reviewer, librarian, author, landing
+   session and the like are sessions of ours, whatever they coordinate or
+   review. "The operator" alone tells nothing either.
 
 ## Categories
 
@@ -107,11 +133,12 @@ action.
     {"severity": "MUST-FIX", "category": "C2", "location": "tools/x.py:12",
      "summary": "a client's product name in a test"}
   ],
-  "commit": "<commit>"
+  "commit": "<commit>",
+  "rules": "2026-12-23.3"
 }
 ```
 
 `verdict` is `blocked` exactly when a finding is BLOCKER or MUST-FIX, else
 `clear`, with the LOW and INFO findings or an empty list. `location` is
-`<path>:<line>` or `commit message`; when the path itself is private, write
+`<path>:<line>` or `commit message`; `rules` is the version of this text, copied as it stands here; when the path itself is private, write
 `a file's name`.

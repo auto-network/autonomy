@@ -16,12 +16,13 @@ from tools.dashboard import api_auth, remote_api
 from tools.graph import settings_ops
 from tools.graph.schemas.landing import LANDING_REQUEST_REVISION, LANDING_REQUEST_SET_ID
 from tools.graph.schemas.registry import validate_payload
+from tools.disclosure.verdicts import rules_version
 from tools.landing import record, routes
 
 KINDS = api_auth.ApiPrincipalKind
 KEY = "a" * 40 + "." + "b" * 64
 COMMIT = {"sha": "c" * 40, "key": KEY, "title": "a change"}
-CLEAR = {KEY: {"verdict": "clear"}}
+CLEAR = {KEY: {"verdict": "clear", "rubric": rules_version()}}
 
 
 def _session(name, org="autonomy"):
@@ -112,7 +113,9 @@ def test_a_change_the_check_did_not_clear_does_not_land():
             "tests": [{"by": "a", "at": "", "passed": 1, "failed": 0, "note": ""}], "commits": [COMMIT]}
     assert record.missing(base, CLEAR, ["r"]) == []
     assert "not checked" in record.missing(base, {}, ["r"])[0]
-    assert "stopped by the check" in record.missing(base, {KEY: {"verdict": "blocked"}}, ["r"])[0]
+    today = {"rubric": rules_version()}
+    assert "stopped by the check" in record.missing(base, {KEY: {"verdict": "blocked", **today}}, ["r"])[0]
+    assert "not checked" in record.missing(base, {KEY: {"verdict": "clear", "rubric": "older"}}, ["r"])[0]
 
 
 def test_only_a_named_reviewer_or_the_operator_clears_it_and_anyone_stops_it(web):

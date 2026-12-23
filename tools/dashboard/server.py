@@ -1533,7 +1533,7 @@ def _get_pause_reasons() -> dict:
 
 
 async def api_disclosure_verdict(request):
-    """POST /api/disclosure/verdict ``{commit, codes, verdict, findings}`` --
+    """POST /api/disclosure/verdict ``{commit, codes, verdict, findings, rules}`` --
     a running disclosure scan records its verdict on one of its commits
     (tools/disclosure/verdicts.py). Who calls is its token's session name, and
     everything else that names the change is the job's, never the body's."""
@@ -1560,7 +1560,7 @@ async def api_disclosure_verdicts(request):
     """POST /api/disclosure/verdicts ``{keys}`` -- ``{verdicts: {key:
     verdict}}``: those that count (signed by this operator's own dashboards),
     for ``graph disclosure check`` and ``scan``. A key without one is absent;
-    ``again`` marks one that was stopped under older rules than today's."""
+    ``again`` marks one that was judged by older rules than today's."""
     from tools.disclosure import verdicts
     from tools.graph.schemas.disclosure_verdict import KEY_RE
 

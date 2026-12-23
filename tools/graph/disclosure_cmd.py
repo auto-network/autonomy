@@ -71,7 +71,7 @@ def cmd_scan(args) -> None:
             _fail(out.get("error") or "the scan was not queued")
     again = sum(key in known for _sha, key in todo)
     print(f"  {len(todo)} commit(s) queued for the check, {len(commits) - len(todo)} already judged"
-          + (f"; {again} of those queued were stopped under older rules" if again else ""))
+          + (f"; {again} of those queued were judged by older rules" if again else ""))
 
 
 def cmd_check(args) -> None:
@@ -81,14 +81,15 @@ def cmd_check(args) -> None:
     known = _verdicts(commits)
     for sha, key, title in commits:
         verdict = known.get(key)
-        if verdict and verdict.get("verdict") == "clear":
+        older = bool(verdict and verdict.get("again"))
+        if verdict and verdict.get("verdict") == "clear" and not older:
             print(f"  ✓ {sha[:12]} {title}")
             continue
         stopped += 1
-        print(f"  ✗ {sha[:12]} {title}: {'stopped' if verdict else 'not judged yet'}")
+        print(f"  ✗ {sha[:12]} {title}: {'not judged yet' if not verdict else 'stopped' if verdict.get('verdict') != 'clear' else 'cleared, but by older rules'}")
         for finding in (verdict or {}).get("findings") or []:
             print(f"      {finding['severity']} {finding['category']} at {finding['location']}: {finding['summary']}")
-        if verdict and verdict.get("again"):
+        if older:
             print("      The rules have changed since: graph disclosure scan has it judged once more.")
     print(f"  {len(commits) - stopped} of {len(commits)} clear" + ("" if not stopped else ": do not publish"))
     raise SystemExit(1 if stopped else 0)
@@ -99,7 +100,7 @@ def register(subparsers) -> None:
     commands = parser.add_subparsers(dest="disclosure_command", required=True)
     scan = commands.add_parser("scan", help="Queue the check for commits that have no verdict under today's rules",
                                description="Queue the check for commits that have no verdict yet, or that were "
-                                           "stopped under older rules than today's. It takes a "
+                                           "judged by older rules than today's. It takes a "
                                            "minute or two and tells the author what it finds.")
     scan.add_argument("commits", nargs="+", help="commit ids, or A..B")
     scan.add_argument("--author", help="the session that wrote them; it is told what was found (default: this one)")
