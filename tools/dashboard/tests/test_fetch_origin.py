@@ -20,7 +20,8 @@ from tools.dashboard import push_signed as ps
 
 TOKEN = "test-token-value-not-a-github-token"
 SESSION = "auto-1026-000002"
-ENV = {**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.test",
+# A session's own git settings (GIT_CONFIG_COUNT: the GitHub redirect under test) are not the dashboard's.
+ENV = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.test",
        "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.test",
        "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
 GITHUB_BIN = Path(__file__).resolve().parents[3] / "agents" / "capabilities" / "github" / "bin"
