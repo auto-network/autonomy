@@ -11,11 +11,40 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from unittest.mock import patch
+import subprocess
+import time
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from tools.dashboard.tmux_send import tmux_send_sync
+
+
+class Only:
+    """A module as tmux_send alone sees it, with some of its functions replaced.
+
+    Patching ``tmux_send.time.sleep`` replaces ``time.sleep`` for the whole
+    process. What an earlier test left running (the dashboard's own threads
+    pace themselves by it) then never pauses, and the mock keeps every call."""
+
+    def __init__(self, real, **own):
+        self.__dict__.update(own)
+        self._real = real
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def no_sleep():
+    return patch("tools.dashboard.tmux_send.time", Only(time, sleep=MagicMock()))
+
+
+def no_async_sleep():
+    return patch("tools.dashboard.tmux_send.asyncio", Only(asyncio, sleep=AsyncMock()))
+
+
+def runs(**kw):
+    return patch("tools.dashboard.tmux_send.subprocess", Only(subprocess, run=MagicMock(**kw)))
 
 
 @pytest.fixture(autouse=True)
@@ -30,14 +59,14 @@ def _mock_subprocess(monkeypatch):
 
     monkeypatch.setattr(tmux_route, "runtime_host", lambda target: None)
     monkeypatch.setattr(tmux_send, "_session_locks", {})
-    with patch("tools.dashboard.tmux_send.subprocess.run") as mock_run:
-        yield mock_run
+    with runs() as mocked:
+        yield mocked.run
 
 
 @pytest.fixture(autouse=True)
 def _mock_sleep():
     """Mock time.sleep so thread-path tests are fast."""
-    with patch("tools.dashboard.tmux_send.time.sleep"):
+    with no_sleep():
         yield
 
 
@@ -112,8 +141,8 @@ def test_plain_thread(_mock_subprocess):
 
 def test_no_silent_failure():
     """If _tmux_paste raises, the exception propagates — not swallowed."""
-    with patch("tools.dashboard.tmux_send.subprocess.run", side_effect=OSError("tmux not found")):
-        with patch("tools.dashboard.tmux_send.time.sleep"):
+    with runs(side_effect=OSError("tmux not found")):
+        with no_sleep():
             with pytest.raises(OSError, match="tmux not found"):
                 tmux_send_sync("test-session", "should fail")
 
@@ -121,7 +150,6 @@ def test_no_silent_failure():
 # ── tmux_send_awaited (S3-5 F1) ────────────────────────────────
 
 
-import subprocess
 from tools.dashboard.tmux_send import tmux_send_awaited, TmuxSendError
 
 
@@ -140,7 +168,7 @@ async def test_tmux_send_awaited_success_runs_full_sequence(_mock_subprocess):
     _mock_subprocess.return_value = subprocess.CompletedProcess(
         args=[], returncode=0, stdout=b"", stderr=b"",
     )
-    with patch("tools.dashboard.tmux_send.asyncio.sleep"):
+    with no_async_sleep():
         await tmux_send_awaited("test-session", "all good")
     calls = _mock_subprocess.call_args_list
     # 3 (paste path: load-buffer / paste-buffer / delete-buffer) +
@@ -163,8 +191,8 @@ async def test_tmux_send_awaited_raises_on_load_buffer_failure():
             return _fail(cmd, stderr=b"no such buffer")
         return _ok(cmd)
 
-    with patch("tools.dashboard.tmux_send.subprocess.run", side_effect=fake_run), \
-         patch("tools.dashboard.tmux_send.asyncio.sleep"):
+    with runs(side_effect=fake_run), \
+         no_async_sleep():
         with pytest.raises(TmuxSendError) as exc_info:
             await tmux_send_awaited("test-session", "fails")
         assert exc_info.value.op == "load-buffer"
@@ -179,8 +207,8 @@ async def test_tmux_send_awaited_raises_on_paste_buffer_failure():
             return _fail(cmd, stderr=b"target session vanished")
         return _ok(cmd)
 
-    with patch("tools.dashboard.tmux_send.subprocess.run", side_effect=fake_run), \
-         patch("tools.dashboard.tmux_send.asyncio.sleep"):
+    with runs(side_effect=fake_run), \
+         no_async_sleep():
         with pytest.raises(TmuxSendError) as exc_info:
             await tmux_send_awaited("test-session", "fails")
         assert exc_info.value.op == "paste-buffer"
@@ -194,8 +222,8 @@ async def test_tmux_send_awaited_raises_on_first_enter_failure():
             return _fail(cmd, stderr=b"can't send keys")
         return _ok(cmd)
 
-    with patch("tools.dashboard.tmux_send.subprocess.run", side_effect=fake_run), \
-         patch("tools.dashboard.tmux_send.asyncio.sleep"):
+    with runs(side_effect=fake_run), \
+         no_async_sleep():
         with pytest.raises(TmuxSendError) as exc_info:
             await tmux_send_awaited("test-session", "fails")
         assert exc_info.value.op == "send-keys"
@@ -217,8 +245,8 @@ async def test_tmux_send_awaited_retry_enter_failure_does_not_raise():
             return _ok(cmd)
         return _ok(cmd)
 
-    with patch("tools.dashboard.tmux_send.subprocess.run", side_effect=fake_run), \
-         patch("tools.dashboard.tmux_send.asyncio.sleep"):
+    with runs(side_effect=fake_run), \
+         no_async_sleep():
         # Must NOT raise even though the retry enter failed.
         await tmux_send_awaited("test-session", "retry-tolerated")
     assert call_count["send-keys"] == 2  # both fired
@@ -234,8 +262,8 @@ async def test_tmux_send_awaited_delete_buffer_failure_does_not_raise():
             return _fail(cmd, stderr=b"no such buffer")
         return _ok(cmd)
 
-    with patch("tools.dashboard.tmux_send.subprocess.run", side_effect=fake_run), \
-         patch("tools.dashboard.tmux_send.asyncio.sleep"):
+    with runs(side_effect=fake_run), \
+         no_async_sleep():
         # Must NOT raise.
         await tmux_send_awaited("test-session", "ok")
 
