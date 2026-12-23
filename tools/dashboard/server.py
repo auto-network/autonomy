@@ -27972,23 +27972,6 @@ async def _on_startup():
     except Exception:
         logger.exception("shared-folder lease host failed to start")
     _mark("shared_folder_lease_host.start")
-    # Plugin background tasks (auto-jjqct): the supervisor reconciles
-    # lifespan-owned tasks against the LIVE enable map, so a plugin
-    # toggled via dashboard.plugin gains/loses its tasks without a
-    # restart, and a crashing task restarts with bounded backoff.
-    global _plugin_background_supervisor
-    try:
-        from tools.dashboard.plugin_api.background import (
-            PluginBackgroundSupervisor,
-        )
-        _plugin_background_supervisor = PluginBackgroundSupervisor(
-            PLUGIN_REGISTRY, _plugin_enabled_map,
-        )
-        await _plugin_background_supervisor.start()
-    except Exception:
-        logger.exception("plugin background supervisor failed to start")
-        _plugin_background_supervisor = None
-    _mark("plugin_background.start")
     # Restore a WARM vault from a graceful hot-reload snapshot before traffic
     # (auto-a1pub). Present only after a graceful shutdown wrote it; a cold boot
     # or a crash finds nothing and the vault stays locked until a human unlock.
@@ -28006,6 +27989,26 @@ async def _on_startup():
             "vault hot-reload restore raised on startup; the vault stays locked"
         )
     _mark("restore_vault_across_hot_reload")
+    # Plugin background tasks (auto-jjqct): the supervisor reconciles
+    # lifespan-owned tasks against the LIVE enable map, so a plugin
+    # toggled via dashboard.plugin gains/loses its tasks without a
+    # restart, and a crashing task restarts with bounded backoff. After the
+    # vault restore above (auto-y5vsm): a plugin's task may write organization
+    # rows in its first moment, and a process whose vault is still locked holds
+    # no key to sign them.
+    global _plugin_background_supervisor
+    try:
+        from tools.dashboard.plugin_api.background import (
+            PluginBackgroundSupervisor,
+        )
+        _plugin_background_supervisor = PluginBackgroundSupervisor(
+            PLUGIN_REGISTRY, _plugin_enabled_map,
+        )
+        await _plugin_background_supervisor.start()
+    except Exception:
+        logger.exception("plugin background supervisor failed to start")
+        _plugin_background_supervisor = None
+    _mark("plugin_background.start")
     # Snapshot the vault the moment SIGTERM arrives (auto-wb6ok). The reload
     # supervisor SIGTERMs this worker before activating its replacement, which
     # restores at activation; writing here, in the signal handler, does not
