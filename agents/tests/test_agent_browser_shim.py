@@ -243,8 +243,15 @@ def test_ps_shows_orphans_and_reap_removes_them(shim):
     log = janitor.read_text() if janitor.exists() else ""
     assert (f"profile={uuid}" in log) == (int(count.group(1)) > 0), (reaped.stdout, log[-2000:])
     assert _counts(shim)["orphans"] == 0
-    assert not Path(profile).exists()
-    assert not any(profile in line for line in subprocess.run(["ps", "-eww", "-o", "args="], capture_output=True, text=True).stdout.splitlines())
+
+    def left():
+        running = subprocess.run(["ps", "-eww", "-o", "args="], capture_output=True, text=True).stdout.splitlines()
+        return Path(profile).exists() or any(profile in line for line in running)
+    # A sweep ends the processes first and deletes the profile after. Ours has
+    # returned, so it is done; one of another test may still be in between.
+    if int(count.group(1)) == 0:
+        _wait(lambda: not left(), 10)
+    assert not left()
 
 
 def test_reap_idle_closes_only_sessions_past_the_limit(shim):
