@@ -29,6 +29,11 @@ async def post_try(request: Request) -> JSONResponse:
     if refused is not None:
         return refused
     state = await asyncio.to_thread(image_build_worker.state)
+    if state.get("renewal"):
+        # Sessions start meanwhile, on the older images.
+        if not image_build_worker.try_now():
+            return JSONResponse({**state, "error": "nothing builds the session images here"}, status_code=503)
+        return JSONResponse({**state, "renewal": {**state["renewal"], "trying": True}}, status_code=202)
     if state["state"] != "ready":
         # "building" can also mean that nothing was tried yet; try_now begins
         # no second build beside a running one.

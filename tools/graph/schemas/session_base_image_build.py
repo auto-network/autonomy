@@ -73,7 +73,7 @@ class SessionBaseImageBuildV1(SettingSchema):
         "tries": {
             "type": "integer",
             "description": (
-                "Failed builds in this series, while a base image is absent"
+                "Failed builds in this series"
             ),
         },
         "next_try_at": {
@@ -81,6 +81,14 @@ class SessionBaseImageBuildV1(SettingSchema):
             "description": (
                 "UTC ISO-8601 time a failed build is tried again by itself; "
                 "absent when it waits for a session or a start"
+            ),
+        },
+        "failed_since": {
+            "type": "string",
+            "description": (
+                "UTC ISO-8601 time of the first failed build for a newer "
+                "version while the older images are there, on which sessions "
+                "go on starting"
             ),
         },
         "waiting_since": {

@@ -25,9 +25,10 @@ The base images (auto-eamj8, graph://11b8d0f1-4b0 §6.7): the four
 the files it builds them from (:data:`BASE_INPUTS`) at the commit this
 machine runs hash differently from the machine-homed
 ``autonomy.session.base-image-build#1`` row, or one is absent. A failed base
-build is not retried until its inputs change, except while a base image is
-absent, when no session can start (auto-4g2yv): then after 1, 5 and 15
-minutes and every hour, and when the dashboard or somebody's session starts.
+build is tried again: while a base image is absent, when no session can start
+(auto-4g2yv), after 1, 5 and 15 minutes and every hour, and when the dashboard
+or somebody's session starts; with the older ones there, on which sessions go
+on starting, a day after the last failure and when somebody asks (auto-u9a6r).
 Each workspace build records
 the image id its Dockerfile's FROM image resolved to (:func:`from_image_id`,
 auto-mun9m), and a workspace image whose FROM image has another id now is
@@ -95,6 +96,8 @@ BASE_BUILD_COMMAND = ["bash", "agents/build.sh", "--core-only"]
 #: While a base image is absent, how long after each failed build the next one
 #: begins; the last value goes on.
 BASE_RETRY_AFTER_S = (60, 300, 900, 3600)
+#: The same with the older images there: nobody waits, and a try is heavy.
+RENEWAL_RETRY_AFTER_S = 24 * 3600
 THERE, ABSENT, UNKNOWN = "there", "absent", "unknown"
 #: How long somebody who starts a session waits for Docker's answer.
 SESSION_LOOK_S = 5
@@ -376,12 +379,14 @@ def next_base_try(last: dict) -> datetime | None:
         return None
 
 
-def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False,
+def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False, asked: bool = False,
                limited: bool = False, background: bool = False) -> BuildResult:
     """Rebuild the base images with build.sh when :func:`base_staleness`
     says so, and record the result. A failed build of the same inputs is not
     retried until they change, except while a base image is absent: then when
-    its next try is due, or at once with *again*, which begins a new series.
+    its next try is due, or at once with *again*, which begins a new series;
+    a renewal, with older images there, only when somebody *asked*: a start of
+    the dashboard is no reason to try it before its day is over.
     *limited*: with a memory limit and only with disk space for it, as the
     dashboard builds; a host that builds goldens from another checkout does
     not ask for it. *background*: see the module's text."""
@@ -399,11 +404,15 @@ def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False,
     if failed_before:
         due = next_base_try(last)
         when = None
-        if again or (due is not None and datetime.now(timezone.utc) >= due):
-            here = images_here(BASE_IMAGES, runner=runner)
+        renewal = bool(last.get("failed_since"))
+        here = images_here(BASE_IMAGES, runner=runner) if renewal else None
+        # The older images are gone since: no session can start, so at once.
+        at_once = here == ABSENT if renewal else again
+        if asked or at_once or (due is not None and datetime.now(timezone.utc) >= due):
+            here = here or images_here(BASE_IMAGES, runner=runner)
             if here == UNKNOWN:
                 when = "Docker did not say whether the images are there"
-            elif here == THERE:
+            elif here == THERE and not renewal:
                 # Somebody built them otherwise: no try is due any more.
                 when = "not retried until its inputs change"
                 if {"tries", "next_try_at"} & set(last):
@@ -418,6 +427,10 @@ def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False,
     if reason is None:
         _waits_no_more(last, _write_base)
         return BuildResult("", "base", image, "skipped", "unchanged")
+    if asked and failed_before and last.get("failed_since"):
+        # Due from now on: a wish that has to wait below is kept until its try.
+        last = {**last, "next_try_at": _now()}
+        _write_base(last)
     absent = images_here(BASE_IMAGES, runner=runner) == ABSENT
     low, overdue = background and not absent, False
     if low:
@@ -446,12 +459,16 @@ def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False,
                "error": detail or "agents/build.sh --core-only failed"}
         # Docker not answering may be why it failed; whether they are absent is
         # asked again before the next try.
-        if images_here(BASE_IMAGES, runner=runner) != THERE:
-            tries = int(last.get("tries") or 0) + 1 if failed_before and not again else 1
+        there = images_here(BASE_IMAGES, runner=runner) == THERE
+        same = failed_before and there == bool(last.get("failed_since"))
+        row["tries"] = tries = int(last.get("tries") or 0) + 1 if same and not (again or asked) else 1
+        if there:
+            wait = RENEWAL_RETRY_AFTER_S
+            row["failed_since"] = last.get("failed_since") or row["built_at"]
+        else:
             wait = BASE_RETRY_AFTER_S[min(tries, len(BASE_RETRY_AFTER_S)) - 1]
-            row["tries"] = tries
-            row["next_try_at"] = (datetime.now(timezone.utc)
-                                  + timedelta(seconds=wait)).isoformat(timespec="seconds")
+        row["next_try_at"] = (datetime.now(timezone.utc)
+                              + timedelta(seconds=wait)).isoformat(timespec="seconds")
         _write_base(row)
         return BuildResult("", "base", image, "failed", detail, tried=True, overdue=overdue)
     _write_base({"content_hash": content_hash, "built_at": _now(), "digest": identity})
@@ -754,13 +771,14 @@ def refresh(
     on_phase=lambda name: None,
     lock_path: Path | None = None,
     again: bool = False,
+    asked: bool = False,
     background: bool = False,
 ) -> list[BuildResult]:
     """The base images, then every workspace image, each rebuilt only when
     stale: the base result first, then the sweep's. One refresh at a time on
     this machine (an flock: the dashboard's worker and the update helper are
     two processes). *on_phase* is told each of :data:`REFRESH_PHASES`.
-    *again*: see :func:`build_base`; *background*: see the module's text. While a base image is absent the
+    *again*, *asked*: see :func:`build_base`; *background*: see the module's text. While a base image is absent the
     workspaces wait: their builds would only fail on it."""
     path = lock_path or _refresh_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -768,7 +786,7 @@ def refresh(
         fcntl.flock(lock, fcntl.LOCK_EX)
         os.utime(path)  # since when, for base_state
         on_phase(REFRESH_PHASES[0])
-        base = build_base(repo_root, runner=runner, again=again,
+        base = build_base(repo_root, runner=runner, again=again, asked=asked,
                           limited=True, background=background)
         if base.action == "failed" and images_here(BASE_IMAGES, runner=runner) == ABSENT:
             return [base]
@@ -801,16 +819,40 @@ _NO_DOWNLOAD = re.compile(
     r"could not resolve|temporary failure|timed? ?out|timeout|connection (refused|reset)|"
     r"network is unreachable|no route to host|TLS handshake|failed to fetch|toomanyrequests|"
     r"rate limit|no such host|failed commit on ref|unable to connect|EOF$", re.I | re.M)
+#: The same of a renewal, while sessions go on starting on the older images.
+_RENEWAL_REASON = {
+    NOT_DOWNLOADED: "Something they need could not be downloaded.",
+    NOT_BUILT: "Building them failed.",
+    NO_ROOM: "This computer has too little free disk space.",
+}
+
+
+def waits_for(why: str) -> str:
+    """*why* a renewal waits (:func:`too_little_space`, :func:`full_test_pass`),
+    as a sentence for the page."""
+    if why.startswith(NO_SPACE):
+        return f"It waits for free disk space:{why.removeprefix(NO_SPACE)}."
+    return "It waits until the tests running on this computer are done."
+
+
+def _why(error: str) -> str:
+    return NO_ROOM if NO_SPACE in error else NOT_DOWNLOADED if _NO_DOWNLOAD.search(error[-600:]) else NOT_BUILT
 
 
 def base_state(repo_root: Path, *, runner=subprocess.run, lock_path: Path | None = None) -> dict:
     """Whether sessions can start here, for the page: ``ready``, ``building``
-    or ``failed``, and what there is to say about it."""
+    or ``failed``, and what there is to say about it. ``renewal``: since when
+    building them for this version has failed while they start on older ones."""
     state = {"state": "ready", "started_at": None, "step": None, "reason": None,
-             "error_end": None, "next_try_at": None, "tries": 0}
+             "error_end": None, "next_try_at": None, "tries": 0, "renewal": None}
     last = _base_row()
     here = images_here(BASE_IMAGES, runner=runner, timeout=SESSION_LOOK_S)
     if here == THERE or (here == UNKNOWN and last.get("digest")):
+        if last.get("failed_since") and last.get("content_hash") == base_inputs_hash(repo_root):
+            state["renewal"] = {
+                "failed_since": last["failed_since"], "reason": _RENEWAL_REASON[_why(str(last["error"]))],
+                "next_try_at": last.get("next_try_at"),
+                "trying": _refresh_running(lock_path or _refresh_lock_path()) is not None}
         return state
     since = _refresh_running(lock_path or _refresh_lock_path())
     if since is not None or not last.get("error") \
@@ -819,9 +861,7 @@ def base_state(repo_root: Path, *, runner=subprocess.run, lock_path: Path | None
                 "started_at": since.isoformat(timespec="seconds") if since else None}
     error = str(last["error"])
     return {**state, "state": "failed", "error_end": error[-600:],
-            "reason": NO_ROOM if NO_SPACE in error
-            else NOT_DOWNLOADED if _NO_DOWNLOAD.search(error[-600:])
-            else NOT_BUILT,
+            "reason": _why(error),
             "next_try_at": last.get("next_try_at"), "tries": int(last.get("tries") or 1)}
 
 

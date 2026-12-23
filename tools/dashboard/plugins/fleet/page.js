@@ -813,6 +813,45 @@ function fleetPage() {
 
 if (window.Alpine) Alpine.data('fleetPage', fleetPage);
 
+/* This computer's session images, only while building them for the present
+ * version goes on failing and sessions start on the older ones (auto-u9a6r). */
+function imagesRenewal() {
+  return {
+    renewal: null, error: '', timer: null,
+    async init() { await this.load(); },
+    destroy() { clearTimeout(this.timer); },
+    show(state) {
+      this.renewal = state.renewal || null;
+      clearTimeout(this.timer);
+      if (this.renewal && (this.renewal.trying || this.renewal.waits)) this.timer = setTimeout(() => this.load(), 15000);
+    },
+    async load() {
+      try {
+        const r = await fetch('/api/session-images', {cache: 'no-store'});
+        if (r.ok) this.show(await r.json());
+      } catch (_) { /* the rest of the page says when the dashboard is away */ }
+    },
+    when(at) {
+      const t = new Date(at);
+      return isNaN(t) ? '' : t.toLocaleString([], {weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit'});
+    },
+    text() {
+      const r = this.renewal, next = this.when(r.next_try_at);
+      return 'Preparing the newer one has failed since ' + this.when(r.failed_since) + '. ' + r.reason +
+        (r.trying ? '' : r.waits ? ' ' + r.waits : next ? ' It tries again by itself on ' + next + '.' : '');
+    },
+    async tryNow() {
+      this.error = '';
+      try {
+        const r = await fetch('/api/session-images/try', {method: 'POST', cache: 'no-store'});
+        if (!r.ok) throw new Error();
+        this.show(await r.json());
+      } catch (_) { this.error = 'It could not be started. Try again.'; }
+    },
+  };
+}
+if (window.Alpine) Alpine.data('imagesRenewal', imagesRenewal);
+
 /* Autonomy's guides, on or off for all of the person's computers (auto-7w46n). */
 function guidesControl() {
   return {

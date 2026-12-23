@@ -68,6 +68,9 @@ def state() -> dict:
     why; sessions start on the present ones meanwhile."""
     now = {**image_builder.base_state(_REPO_ROOT),
            "waiting": [{"image": image, "why": why} for image, why in _waiting.items()]}
+    base = _waiting.get(",".join(image_builder.BASE_IMAGES))
+    if now.get("renewal"):
+        now["renewal"] = {**now["renewal"], "waits": image_builder.waits_for(base) if base else None}
     if now["state"] == "building" and now["started_at"] is None and not (_trying or _asked) \
             and time.monotonic() - _process_started > _STARTING_S:
         return {**now, "state": "failed", "reason": NOBODY}
@@ -148,6 +151,7 @@ async def _run() -> None:
     global _queue, _loop, _trying, _asked
     queue = event_bus.subscribe(client_id="image-build-worker")
     _queue, _loop = queue, asyncio.get_running_loop()
+    asked = False
     wake = again = True   # one sweep at startup reconciles anything missed
     look_again = _SWEEP_FALLBACK_SECONDS
     look_at = 0.0
@@ -159,7 +163,7 @@ async def _run() -> None:
                     _trying, _asked = True, False
                 try:
                     results = await asyncio.to_thread(
-                        image_builder.refresh, repo_root=_REPO_ROOT, again=again, background=True,
+                        image_builder.refresh, repo_root=_REPO_ROOT, again=again, asked=asked, background=True,
                     )
                     for r in results:
                         if r.action in ("skipped", "waiting"):
@@ -179,7 +183,7 @@ async def _run() -> None:
                     logger.warning("session image refresh failed",
                                    exc_info=True)
                 finally:
-                    _trying = again = False
+                    _trying = again = asked = False
                 look_at = time.monotonic() + look_again
             try:
                 # Until a set time: the bus is never quiet for long, and a
@@ -191,7 +195,7 @@ async def _run() -> None:
                 wake = True
                 continue
             if topic == _TRY:
-                wake = again = _asked
+                wake = again = asked = _asked
             elif topic == "setting.changed" and isinstance(data, dict) \
                     and data.get("set_id") == image_builder.PROVISION_SET_ID:
                 wake = True

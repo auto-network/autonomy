@@ -16,7 +16,7 @@ from tools.dashboard.event_bus import event_bus
 async def test_provision_write_triggers_sweep(monkeypatch):
     sweeps = []
 
-    def refresh(*, repo_root, again, background):
+    def refresh(*, repo_root, again, background, **_):
         sweeps.append(repo_root)
         return []
 
@@ -70,9 +70,10 @@ async def test_it_tries_when_due_and_when_asked_and_never_beside_a_running_one(m
     import threading
     import time
 
-    asked, running, most, hold = [], [], [], threading.Event()
+    asked, by_somebody, running, most, hold = [], [], [], [], threading.Event()
 
-    def refresh(*, repo_root, again, background):
+    def refresh(*, repo_root, again, background, **by):
+        by_somebody.append(by["asked"])
         running.append(1)
         most.append(len(running))
         asked.append(again)
@@ -100,6 +101,8 @@ async def test_it_tries_when_due_and_when_asked_and_never_beside_a_running_one(m
         hold.set()
         await asyncio.sleep(0.2)
         assert asked == [True, False, True] and max(most) == 1
+        # A start is nobody's asking: it does not try a renewal before its day.
+        assert by_somebody == [False, False, True]
         # A sweep that only looks is no try: what is asked for meanwhile
         # still comes. One that builds, because it was due, was the try.
         for builds[0], expected in ((False, [False, True]), (True, [False])):
@@ -125,7 +128,7 @@ async def test_a_busy_dashboard_does_not_put_the_next_try_off(monkeypatch):
     second try never came."""
     asked = []
     monkeypatch.setattr(image_build_worker.image_builder, "refresh",
-                        lambda *, repo_root, again, background: asked.append(again) or [])
+                        lambda *, repo_root, again, background, **_: asked.append(again) or [])
     monkeypatch.setattr(image_build_worker, "_seconds_to_next_look", lambda: 0.2)
     await image_build_worker.start_worker()
     try:
@@ -211,6 +214,28 @@ def test_try_now(monkeypatch, client, state, builds, status, answer):
     reply = client.post("/api/session-images/try")
     assert (reply.status_code, reply.json()["state"]) == (status, answer)
     assert bool(asked) is (state != "ready")
+
+
+@pytest.mark.parametrize("image, waits", [
+    (",".join(image_build_worker.image_builder.BASE_IMAGES), "It waits until the tests running on this computer are done."),
+    ("acme/tools", None)])
+def test_a_renewal_says_what_it_waits_for(monkeypatch, image, waits):
+    monkeypatch.setattr(image_build_worker.image_builder, "base_state", lambda root: {
+        "state": "ready", "started_at": None, "renewal": {"trying": False}})
+    monkeypatch.setattr(image_build_worker, "_waiting", {image: "a full test pass is running on this machine"})
+    assert image_build_worker.state()["renewal"]["waits"] == waits
+
+
+@pytest.mark.parametrize("builds, status", [(True, 202), (False, 503)])
+def test_try_now_begins_a_renewal_while_sessions_start(monkeypatch, client, builds, status):
+    asked = []
+    renewal = {"failed_since": "2026-12-23T18:54:32+00:00", "reason": "Building them failed.",
+               "next_try_at": "2026-12-24T18:54:32+00:00", "trying": False}
+    monkeypatch.setattr(image_build_worker, "state", lambda: {"state": "ready", "started_at": None, "renewal": renewal})
+    monkeypatch.setattr(image_build_worker, "try_now", lambda: asked.append(1) or builds)
+    reply = client.post("/api/session-images/try")
+    assert reply.status_code == status and asked == [1]
+    assert reply.json()["state"] == "ready" and reply.json()["renewal"]["trying"] is builds
 
 
 def test_only_the_operator_is_answered(monkeypatch):

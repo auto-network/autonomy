@@ -124,6 +124,14 @@
   </article>
  </template>
 </div>
+<section class="invitation-card" aria-label="Session images" data-testid="fleet-images" x-data="imagesRenewal()" x-show="renewal">
+ <template x-if="renewal"><div>
+  <h2>Sessions on this computer still start on the older version</h2>
+  <p class="activity-caption" data-testid="fleet-images-text" x-text="text()"></p>
+  <div class="invitation-buttons images-try"><button type="button" data-testid="fleet-images-try" :disabled="renewal.trying" @click="tryNow()" x-text="renewal.trying?'Building…':'Try now'"></button></div>
+  <p class="activity-caption" role="alert" x-show="error" x-text="error"></p>
+ </div></template>
+</section>
 <section class="invitation-card" aria-label="Add another computer">
  <div class="invitation-heading"><h2>Add another computer</h2><span class="invitation-status" :class="invitation.status==='active'?'good':'muted'" x-text="invitation.status==='active'?'Active':invitation.status==='publishing'?'Publishing':invitation.status==='awaiting_signature'?'Ready to sign':'Inactive'"></span></div>
  <div class="inv-feats" data-testid="fleet-invite-features">

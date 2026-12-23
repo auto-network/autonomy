@@ -387,18 +387,18 @@ def test_an_absent_base_image_rebuilds_the_base(stores, repo):
     assert image_builder.build_base(repo, runner=docker).action == "built"
 
 
-def test_a_failed_base_build_is_not_retried_until_its_inputs_change(stores, repo):
+def test_a_change_of_its_inputs_is_built_at_once_after_a_failure(stores, repo):
     docker = FakeDocker()
     docker.fail_base = True
     result = image_builder.build_base(repo, runner=docker)
     assert result.action == "failed" and "apt failed" in result.detail
     assert "apt failed" in stores.base["default"]["error"]
     assert "digest" not in stores.base["default"]
-    # Every later refresh of the same inputs: failed, and no build.
+    # Every later refresh of the same inputs within the day: failed, and no build.
     docker.fail_base = False
     docker.calls.clear()
     again = image_builder.build_base(repo, runner=docker)
-    assert again.action == "failed" and "not retried" in again.detail
+    assert again.action == "failed" and "tried again at" in again.detail
     assert image_builder.BASE_BUILD_COMMAND not in [c[:3] for c in docker.calls]
     # A change of its inputs (the fix) is built.
     (repo / "agents/Dockerfile").write_text("fixed\n")
@@ -657,16 +657,124 @@ def test_a_try_that_succeeds_ends_it(stores, repo, monkeypatch):
     assert row["digest"] and not {"error", "tries", "next_try_at"} & set(row)
 
 
-def test_with_the_images_there_a_failed_build_is_never_tried_again(stores, repo, monkeypatch):
-    """A machine in use keeps its images; a late success must not move them."""
+def test_with_older_images_there_it_is_tried_again_a_day_after_the_last_failure(stores, repo, monkeypatch):
+    """auto-u9a6r: one failed download after an update kept a computer on the
+    older images for good. A start of the dashboard is no reason to try."""
     clock, docker = Clock(monkeypatch), FakeDocker()
     docker.fail_base = True
+    began = clock.now_.isoformat()
     image_builder.build_base(repo, runner=docker, again=True)
-    assert "next_try_at" not in stores.base["default"]
-    clock.forward(24 * 3600)
-    for again in (False, True):
-        assert "not retried until" in image_builder.build_base(repo, runner=docker, again=again).detail
-    assert _builds(docker) == 1
+    day = image_builder.RENEWAL_RETRY_AFTER_S
+    assert day == 24 * 3600
+    for tries in (1, 2, 3):
+        row = stores.base["default"]
+        assert (row["tries"], row["failed_since"]) == (tries, began)
+        clock.forward(day - 1)
+        for again in (False, True):
+            assert "tried again at" in image_builder.build_base(repo, runner=docker, again=again).detail
+        assert _builds(docker) == tries
+        clock.forward(1)
+        image_builder.build_base(repo, runner=docker)
+        assert _builds(docker) == tries + 1
+    # Somebody asks: at once, and the day counts from there.
+    clock.forward(60)
+    image_builder.build_base(repo, runner=docker, again=True, asked=True)
+    row = stores.base["default"]
+    assert _builds(docker) == 5 and row["failed_since"] == began
+    assert image_builder.next_base_try(row) == clock.now_ + image_builder.timedelta(seconds=day)
+    # It succeeds: nothing is left of it.
+    docker.fail_base = False
+    clock.forward(day)
+    assert image_builder.build_base(repo, runner=docker).action == "built"
+    assert not {"error", "tries", "next_try_at", "failed_since"} & set(stores.base["default"])
+
+
+FULL_PASS = {"expires_at": 9e12, "selector_count": 10 ** 6}
+
+
+@pytest.mark.parametrize("asked", [True, False], ids=["asked", "due"])
+@pytest.mark.parametrize("obstacle, says", [
+    ({"disk": (1000, 5)}, "It waits for free disk space: 5 GB are free, and building needs"),
+    ({"leases": [FULL_PASS]}, "It waits until the tests running on this computer are done."),
+], ids=["disk", "tests"])
+def test_a_renewals_try_that_has_to_wait_comes_when_the_way_is_clear(
+        stores, repo, machine, monkeypatch, asked, obstacle, says):
+    """Somebody's wish was gone with the look that had to wait."""
+    clock, docker = Clock(monkeypatch), FakeDocker()
+    docker.fail_base = True
+    image_builder.build_base(repo, runner=docker)
+    clock.forward(60 if asked else image_builder.RENEWAL_RETRY_AFTER_S)
+    for name, value in obstacle.items():
+        setattr(machine, name, value)
+    look = dict(runner=docker, limited=True, background=True)
+    waits = image_builder.build_base(repo, again=asked, asked=asked, **look)
+    assert waits.action == "waiting" and image_builder.waits_for(waits.detail).startswith(says)
+    clock.forward(300)
+    assert image_builder.build_base(repo, **look).action == "waiting"
+    assert _builds(docker) == 1 and stores.base["default"]["failed_since"]
+    machine.disk, machine.leases = (1000, 900), []
+    docker.fail_base = False
+    clock.forward(300)
+    assert image_builder.build_base(repo, **look).action == "built"
+
+
+def test_a_newer_version_that_fails_too_keeps_since_when(stores, repo, monkeypatch):
+    """Since then nothing newer could be prepared; that is what the page says."""
+    clock, docker = Clock(monkeypatch), FakeDocker()
+    docker.fail_base = True
+    image_builder.build_base(repo, runner=docker)
+    since = stores.base["default"]["failed_since"]
+    clock.forward(3600)
+    (repo / "agents/Dockerfile").write_text("a newer version\n")
+    image_builder.build_base(repo, runner=docker)
+    assert _builds(docker) == 2 and stores.base["default"]["failed_since"] == since
+    assert stores.base["default"]["tries"] == 1
+
+
+def test_when_the_older_images_go_the_new_machines_tries_begin(stores, repo, monkeypatch):
+    clock, docker = Clock(monkeypatch), FakeDocker()
+    docker.fail_base = True
+    image_builder.build_base(repo, runner=docker)
+    docker.missing.add(ROOT)
+    clock.forward(5)
+    image_builder.build_base(repo, runner=docker)
+    row = stores.base["default"]
+    assert _builds(docker) == 2 and row["tries"] == 1 and "failed_since" not in row
+    assert image_builder.next_base_try(row) == clock.now_ + image_builder.timedelta(seconds=60)
+
+
+def test_images_of_this_version_made_otherwise_end_a_renewals_tries(stores, repo, tmp_path, monkeypatch):
+    docker = FakeDocker()
+    docker.fail_base = True
+    image_builder.build_base(repo, runner=docker)
+    monkeypatch.setattr(image_builder, "built_elsewhere", lambda *a, **k: True)
+    assert image_builder.build_base(repo, runner=docker).action == "skipped"
+    assert stores.base["default"]["digest"] and "failed_since" not in stores.base["default"]
+
+
+def test_the_page_is_told_of_a_renewal_that_goes_on_failing(stores, repo, tmp_path):
+    docker, lock = FakeDocker(), tmp_path / "l" / "lock"
+    docker.fail_base = True
+
+    def state():
+        return image_builder.base_state(repo, runner=docker, lock_path=lock)
+    seen = []
+
+    def building(*args, **kwargs):
+        if args[0][:3] == image_builder.BASE_BUILD_COMMAND:
+            seen.append(state())
+        return docker(*args, **kwargs)
+    assert state()["renewal"] is None
+    image_builder.build_base(repo, runner=docker)
+    row = stores.base["default"]
+    assert state()["state"] == "ready", "sessions start on the older images"
+    assert state()["renewal"] == {"failed_since": row["failed_since"], "reason": "Building them failed.",
+                                  "next_try_at": row["next_try_at"], "trying": False}
+    lock.parent.mkdir()
+    image_builder.refresh(repo_root=repo, runner=building, lock_path=lock, asked=True)
+    assert seen[0]["renewal"]["trying"] is True
+    (repo / "agents/Dockerfile").write_text("a newer version\n")
+    assert state()["renewal"] is None, "that one has not failed"
 
 
 def test_an_old_record_of_a_failure_is_tried_again_at_a_start(stores, repo):
@@ -682,9 +790,14 @@ def test_an_old_record_of_a_failure_is_tried_again_at_a_start(stores, repo):
 def test_the_failed_row_is_accepted_by_its_schema(stores, repo):
     from tools.graph.schemas.session_base_image_build import SessionBaseImageBuildV1
 
-    image_builder.build_base(repo, runner=_new_machine())
-    assert stores.base["default"]["next_try_at"]
-    SessionBaseImageBuildV1.validate(stores.base["default"])
+    older = FakeDocker()
+    older.fail_base = True
+    for docker in (_new_machine(), older):
+        stores.base.clear()
+        image_builder.build_base(repo, runner=docker)
+        assert stores.base["default"]["next_try_at"]
+        assert ("failed_since" in stores.base["default"]) is (docker is older)
+        SessionBaseImageBuildV1.validate(stores.base["default"])
 
 
 def test_the_workspaces_wait_while_a_base_image_is_absent(stores, repo, tmp_path, monkeypatch):
@@ -716,7 +829,7 @@ def test_what_the_page_is_told(stores, repo, tmp_path, monkeypatch):
     assert seen[0]["state"] == "building" and seen[0]["started_at"]
     docker.missing.clear()
     assert state() == {"state": "ready", "started_at": None, "step": None, "reason": None,
-                       "error_end": None, "next_try_at": None, "tries": 0}
+                       "error_end": None, "next_try_at": None, "tries": 0, "renewal": None}
 
 
 def test_images_built_by_hand_meanwhile_end_the_tries(stores, repo, tmp_path, monkeypatch):
