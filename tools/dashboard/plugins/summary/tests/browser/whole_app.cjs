@@ -31,6 +31,7 @@ const FILLED = `document.getElementById('summary-frame').contentWindow.SUMMARY_T
     await new Promise(ok => front.listen(0, '127.0.0.1', ok));
     const at = 'http://127.0.0.1:' + front.address().port;
     const until = async (e, ms = 10000) => { for (const z = Date.now(); Date.now() - z < ms; await t.wait(50)) if (await t.js(`(()=>{try{return !!(${e})}catch(_){return false}})()`).catch(() => false)) return true; return false; };
+    const broken = () => Object.values(out).some(v => v !== true);      // every wait runs out then: the first width says enough, within the time a test has
     const hold = () => { set.held = []; }, release = () => { const l = set.held; set.held = null; l.forEach(f => f()); };
     const slips = async () => { const s = await t.js('window.slips'); if (s.length) console.error('errors in the app:', s); return s.length === 0; };
     const size = async (w, h) => { await t.send('Emulation.setDeviceMetricsOverride', {width: w, height: h, deviceScaleFactor: 1, mobile: w < 900}); };
@@ -49,11 +50,12 @@ const FILLED = `document.getElementById('summary-frame').contentWindow.SUMMARY_T
       out[name + ', left for another page: nothing of it stays'] = await until(`!document.getElementById('summary-frame')&&!document.body.classList.contains('front-page')`) && await slips();
       await t.js(`navigateTo('/summary')`);
       out[name + ', come to by navigation: it stands'] = await until(`${FILLED}&&${STANDS}`) && await slips();
+      if (broken()) break;
     }
     const away = `document.body.classList.contains('front-capsule-away')`;
     out['switched off: the capsule is never put away'] = !await t.js(away);
     set.on = true;
-    for (const [name, w, h] of [['phone', 402, 874], ['wide', 1280, 800]]) {
+    if (!broken()) for (const [name, w, h] of [['phone', 402, 874], ['wide', 1280, 800]]) {
       await size(w, h); hold(); await load('Page.navigate', {url: at + '/summary'});
       out[name + ', switched on: it stands before Alpine is there'] = await until(`!window.Alpine&&${STANDS}`); release();
       out[name + ', and then the capsule is put away'] = await until(`${STARTED}&&${FILLED}&&${STANDS}&&${away}`) && await slips();
@@ -63,6 +65,7 @@ const FILLED = `document.getElementById('summary-frame').contentWindow.SUMMARY_T
       hold(); await load('Page.reload', {ignoreCache: true}); await until(STANDS); await t.js(`navigateTo('/sessions')`);
       const early = await t.js('!window.Alpine'); release(); const started = await until(STARTED); await t.wait(200);
       out[name + ', left before Alpine came: nothing starts'] = early && started && !await t.js(away) && await slips();
+      if (broken()) break;
     }
     for (const [k, v] of Object.entries(out)) if (v !== true) console.error('NOT:', k);
     assert(Object.values(out).every(v => v === true));
