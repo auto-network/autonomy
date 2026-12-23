@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from tools.disclosure.scan_key import scan_key
+from tools.disclosure.verdicts import rules_version
 from tools.landing import record, watch
 from tools.landing.tests.test_landing import store  # noqa: F401 -- the fixture
 
@@ -51,13 +52,14 @@ def world(tmp_path, monkeypatch, store):  # noqa: F811
 
     def ask(shas=tuple(shas)):
         request_id = record.request(ORG, AUTHOR, "autonomy",
-                                    [{"sha": s, "key": scan_key(repo, s), "title": "t"} for s in shas])
+                                    [{"sha": s, "key": scan_key(repo, s), "title": "t"} for s in shas],
+                                    base=git("rev-parse", "HEAD"))
         tick()
         return request_id
 
     def ready(request_id):
         for item in store[request_id]["commits"]:
-            clear.setdefault(item["key"], {"verdict": "clear", "scanned_at": stamp()})
+            clear.setdefault(item["key"], {"verdict": "clear", "rubric": rules_version(), "scanned_at": stamp()})
         act(request_id, AUTHOR, "tested", passed=3, failed=0)
         act(request_id, READER, "review", clear=True)
 
@@ -95,6 +97,16 @@ def test_ready_and_then_stopped_is_the_first_number(world, by, action, body, why
     world.look()
     assert world.rows[request_id]["would_land_at"] == first         # never taken back
     assert record.stopped_after(world.rows[request_id]) == [why]
+    _count(world, too_early=1)
+
+
+def test_withdrawn_before_any_look_is_counted_too(world):
+    ready, never = world.ask(), world.ask(world.shas[:1])
+    world.ready(ready)
+    world.act(ready, AUTHOR, "withdraw")
+    world.act(never, AUTHOR, "withdraw")
+    assert world.look() == [ready] and world.look() == []
+    assert world.rows[never]["would_land_at"] == ""
     _count(world, too_early=1)
 
 
@@ -166,6 +178,69 @@ def test_a_revert_that_was_itself_taken_back_leaves_it_landed(world):
     world.git("revert", "--no-edit", "HEAD")
     world.look()
     assert world.rows[request_id]["state"] == "landed"
+
+
+@pytest.mark.parametrize("revert", ['Revert "add b"', "Revert {b}: it did not work"])
+def test_a_revert_that_only_its_title_names_counts_too(world, revert):
+    """f837cfcbb took 042a7ad9a out with no "This reverts commit" line."""
+    request_id = world.ask()
+    world.land()
+    head = world.git("rev-parse", "HEAD")
+    world.git("rm", "-q", "b")
+    world.git("commit", "-q", "-m", revert.format(b=head[:9]), "-m", "The operator: back to what was there before.")
+    world.look()
+    assert world.rows[request_id]["state"] == "waiting"
+
+
+# ── a fast-forward keeps each commit's own id and time ──────────────────────
+
+
+def _fast_forward(world):
+    world.git("merge", "-q", "--ff-only", "work")
+    at = world.stamp()
+    world.tick()
+    return at
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_fast_forward_is_a_landing_at_the_moment_master_moved(world, kept):
+    """od149: committed 02:27 to 02:29, handed over 02:36, landed 02:49."""
+    request_id = world.ask()
+    if not kept:                                    # a request from before they kept master's commit
+        del world.rows[request_id]["base"]
+    world.act(request_id, AUTHOR, "tested", passed=3, failed=0)
+    at = _fast_forward(world)
+    world.ready(request_id)                         # reviewed and scanned only after it had landed
+    world.commit("later")
+    world.look()
+    row = world.rows[request_id]
+    assert (row["state"], row["landed"], row["ended_at"]) == ("landed", world.shas, at)
+    assert "No reviewer has cleared it" in row["stopped_by"] and "No test result" not in row["stopped_by"]
+    _count(world, refused=1)
+
+
+def test_a_ready_change_landed_by_fast_forward_is_the_same(world):
+    request_id = world.ask()
+    world.ready(request_id)
+    _fast_forward(world)
+    world.look()
+    assert world.rows[request_id]["landed"] == world.shas
+    _count(world, same=1)
+
+
+def test_what_was_on_master_before_the_request_is_not_its_landing(world):
+    _fast_forward(world)
+    request_id = world.ask()
+    world.look()
+    assert world.rows[request_id]["state"] == "waiting"
+
+
+def test_when_git_no_longer_says_when_it_is_the_look_that_saw_it(world):
+    request_id = world.ask()
+    _fast_forward(world)
+    world.git("reflog", "expire", "--expire=all", "--all")
+    world.look()
+    assert (world.rows[request_id]["state"], world.rows[request_id]["ended_at"]) == ("landed", world.stamp())
 
 
 # ── 3. what it is not sure of ───────────────────────────────────────────────

@@ -66,6 +66,7 @@ class LandingRequestV1(SettingSchema):
     commits: list = field(required=True, description="[{sha, key, title}], oldest first; key names the change.")
     note: str = field(default="", description="What the author says about it.")
     requested_at: str = field(required=True, description="ISO-8601, UTC.")
+    base: str = field(default="", description="Master when it was asked for: only what came onto it since can be its landing.")
     state: str = field(required=True, description="waiting, landed, unrecognised or withdrawn.")
     reviews: list = field(default_factory=list, description="[{by, at, clear, note}], oldest first.")
     holds: list = field(default_factory=list, description="[{by, at, why, lifted_by, lifted_at}].")

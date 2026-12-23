@@ -14,7 +14,7 @@ import fcntl
 import re
 import threading
 from datetime import datetime, timezone
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from tools.disclosure.verdicts import cleared, not_judged
 from tools.graph.schemas.landing import (
@@ -144,9 +144,9 @@ def stopped_after(record: dict) -> list[str]:
 # ── what may be done ────────────────────────────────────────────────────────
 
 
-def request(org: str, by: str, repo: str, commits: list[dict], note: str = "") -> str:
-    """Hand *commits* ``[{sha, key, title}]`` over for landing. The same
-    commits asked for twice are one request."""
+def request(org: str, by: str, repo: str, commits: list[dict], note: str = "", base: str = "") -> str:
+    """Hand *commits* ``[{sha, key, title}]`` over for landing, while master
+    is at *base*. The same commits asked for twice are one request."""
     with _locked():
         keys = [commit["key"] for commit in commits]
         for request_id, record in read_all(org).items():
@@ -158,7 +158,7 @@ def request(org: str, by: str, repo: str, commits: list[dict], note: str = "") -
         request_id = f"{at.replace('-', '').replace(':', '')[:15]}-{commits[-1]['sha'][:10]}"
         _write(org, request_id, {
             "author": by, "repo": repo, "commits": commits, "note": note[:4000], "requested_at": at,
-            "state": "waiting", "reviews": [], "holds": [], "tests": [], "landed": [], "ended_at": "",
+            "base": base, "state": "waiting", "reviews": [], "holds": [], "tests": [], "landed": [], "ended_at": "",
             "would_land_at": "", "seen_as": [], "stopped_by": []})
         return request_id
 
@@ -239,29 +239,36 @@ def compare(records: dict[str, dict]) -> dict[str, int]:
             "would_now": sum(1 for item in waiting if item["would_land_at"] and item not in early)}
 
 
-def observe(org: str, request_id: str, master: list[dict], verdicts: dict[str, dict],
-            reviewers: list[str]) -> bool:
-    """What watch mode sees of one request. *master* is ``[{sha, key, at}]``,
-    newest first, without what was reverted. It keeps the first moment the
-    program would have landed it, for good, and closes the request when all
-    its commits came onto master after it was made, with what still stopped it
+def observe(org: str, request_id: str, since: list[dict], arrived: Callable[[list[str]], str],
+            verdicts: dict[str, dict], reviewers: list[str]) -> bool:
+    """What watch mode sees of one request. *since* is ``[{sha, key}]``, oldest
+    first: what came onto master after it was made and still stands there;
+    *arrived* says when master first had all of some commits. It keeps the
+    first moment the program would have landed it, for good, and closes the
+    request when all its commits came onto master, with what still stopped it
     at that moment. When only their messages did, the lines around the changes
     moved or the changes did. That is not certain, so the request stays open
     to holds and reviews, with ``seen_as`` beside it, until a person closes
-    it. Returns whether the record changed."""
+    it. One that ended before any look saw it ready still gets that first
+    moment. Returns whether the record changed."""
     with _locked():
-        record = _open(org, request_id)
-        since = [commit for commit in reversed(master) if commit["at"] >= record["requested_at"]]
-        by_key = {commit["key"]: commit for commit in since}
+        record = read_all(org)[request_id]
+        first = record["would_land_at"] or would_land_at(record, verdicts, reviewers)
+        if record["state"] != "waiting":
+            if record["would_land_at"] or not first or first > record["ended_at"]:
+                return False
+            record["would_land_at"] = first
+            _write(org, request_id, record)
+            return True
+        by_key = {commit["key"]: commit["sha"] for commit in since}
         # A scan key is <patch id>.<message hash>; a session's message names its turn.
-        by_message = {commit["key"].partition(".")[2]: commit for commit in since}
+        by_message = {commit["key"].partition(".")[2]: commit["sha"] for commit in since}
         landed = [by_key.get(commit["key"]) for commit in record["commits"]]
         alike = [by_message.get(commit["key"].partition(".")[2]) for commit in record["commits"]]
-        first = record["would_land_at"] or would_land_at(record, verdicts, reviewers)
-        seen = [commit["sha"] for commit in alike] if all(alike) and not all(landed) else []
+        seen = alike if all(alike) and not all(landed) else []
         if all(landed):
-            at = max(commit["at"] for commit in landed)
-            record.update(state="landed", ended_at=at, landed=[commit["sha"] for commit in landed],
+            at = arrived(landed)
+            record.update(state="landed", ended_at=at, landed=landed,
                           stopped_by=missing(record, verdicts, reviewers, at))
             if first > at:                      # ready only after it had landed: that is no landing of the program
                 first = record["would_land_at"]

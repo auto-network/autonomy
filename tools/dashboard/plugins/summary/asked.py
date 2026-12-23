@@ -25,6 +25,7 @@ from typing import Callable
 
 from tools.dashboard.plugins.summary import asks, updates
 from tools.dashboard.plugins.summary.answers import after
+from tools.git_reverts import undone_by
 
 LINE_MAX, WORDS_MAX, WAITS_MAX, WHY_MAX, RESULT_MAX = 80, 2000, 60, 200, 90
 KEEP_S = 30 * 86400             # on the page at all; what isn't finished stays
@@ -53,10 +54,8 @@ class Code:
     since and is read from disk at each request; which files are,
     software_update decides, for this and for whoever lands code.
 
-    A revert is found by git's own line, "This reverts commit ...", else by its
-    title: on 2026-12-23 the microphone box was taken out by a commit that had
-    no such line and was not its exact reverse. A title is a weak link, but a
-    wrong one here only withholds a "live"."""
+    A revert is found by git's own line, else by its title (git_reverts). A
+    title is a weak link, but a wrong one here only withholds a "live"."""
 
     def __init__(self, git: Callable[..., bytes] = _git, started: Callable[[], str] = _started) -> None:
         self.git, self.started, self._lock = git, started, threading.Lock()
@@ -66,17 +65,6 @@ class Code:
         self._patch: dict[str, str] = {}            # commit -> its patch
         self._title: dict[str, str] = {}            # title -> the newest commit with it
         self._undoes: dict[str, list[str]] = {}     # commit -> the commits it takes out
-
-    def _undone_by(self, title: str, body: str) -> list[str]:
-        named = [c for c in re.findall(r"This reverts commit ([0-9a-f]{40})", body) if c in self._patch]
-        if not named and title.startswith("Revert"):
-            named = [c for h in re.findall(r"\b[0-9a-f]{7,40}\b", title) for c in self._patch if c.startswith(h)]
-        m = re.fullmatch(r'(Revert|Reapply) "(.*)"', title)
-        if named or not m:
-            return named
-        # Written by hand it often leaves out the end of the title, such as "(OD-120)".
-        start = m[2] if m[1] == "Revert" else f'Revert "{m[2]}'
-        return [c for t, c in reversed(self._title.items()) if t.startswith(start)][:1]
 
     def _walk(self, state: tuple[dict, dict, dict], revs: str, waits_for_process: Callable[[str], bool]) -> tuple[dict, dict, dict]:
         """*state* after the commits of *revs*, oldest first."""
@@ -89,7 +77,7 @@ class Code:
             if commit not in patches:
                 continue                            # a merge: it changes nothing of its own
             when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(at)))
-            into, undoes = waiting if waits_for_process(commit) else live, self._undone_by(title, body)
+            into, undoes = waiting if waits_for_process(commit) else live, undone_by(title, body, self._patch, self._title)
             back = [c for u in undoes for c in self._undoes.get(u, [])]         # it undoes a revert
             self._title.pop(title, None)                # so that the newest is last
             self._patch[commit], self._title[title], self._undoes[commit] = patches[commit], commit, undoes

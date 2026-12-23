@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -37,6 +38,14 @@ def _home() -> dict:
 
     members = settings_ops.read_set(LANDING_HOME_SET_ID, org="personal", key_equals=ORG).members
     return dict(members[0].payload) if members else {}
+
+
+def _master() -> str:
+    """The commit this machine's checkout is on."""
+    from agents.workspace_manager import REPO_ROOT
+
+    return subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
+                          capture_output=True, text=True, check=True).stdout.strip()
 
 
 def _keeper() -> str | None:
@@ -145,7 +154,7 @@ async def api_landing_request(request: Request) -> Response:
                 isinstance(c, dict) and set(c) == {"sha", "key", "title"} and all(isinstance(v, str) for v in c.values())
                 and len(c["sha"]) == 40 and KEY_RE.fullmatch(c["key"]) and len(c["title"]) <= 500 for c in commits):
             raise record.Refused("a request names 1 to 100 commits, each {sha, key, title}")
-        request_id = record.request(ORG, by, repo, commits, note)
+        request_id = record.request(ORG, by, repo, commits, note, _master())
         return _shown({request_id: record.read_all(ORG)[request_id]})[0]
 
     return await _run(request, act)
