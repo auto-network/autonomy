@@ -1043,8 +1043,9 @@ def test_startup_org_discovery_covers_every_local_org(env, monkeypatch, tmp_path
     # None beside "personal" ran two connectors for one credential).
     monkeypatch.setattr(
         "tools.graph.org_ops.list_orgs",
-        lambda: [SimpleNamespace(slug="autonomy"), SimpleNamespace(slug="dynbench"),
-                 SimpleNamespace(slug="machine"), SimpleNamespace(slug="personal")],
+        lambda: [SimpleNamespace(slug=slug, type=kind) for slug, kind in (
+            ("autonomy", "shared"), ("dynbench", "shared"), ("machine", "personal"),
+            ("notes-of-others", "followed"), ("personal", "personal"))],
     )
     assert sup._discover_startup_orgs() == ["personal", "autonomy", "dynbench"]
 

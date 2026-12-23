@@ -2344,7 +2344,10 @@ def _discover_startup_orgs() -> list[str]:
     discovered: list[str] = [PERSONAL_SCOPE]
     discovered.extend(
         ref.slug for ref in org_ops.list_orgs()
-        if ref.slug not in LOCAL_STORE_SLUGS
+        # A copy of what another organization published, or of the guides that
+        # come with this software, is nobody's organization here: it serves
+        # nothing and has no members.
+        if ref.slug not in LOCAL_STORE_SLUGS and ref.type != "followed"
     )
     return discovered
 

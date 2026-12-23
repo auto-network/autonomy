@@ -154,7 +154,7 @@ def test_the_name_autonomy_stays_free():
 
 
 def test_nobody_takes_the_name_of_the_guides_store_and_it_is_no_organization():
-    from tools.dashboard import server
+    from tools.dashboard import link_serving_supervisor, server
     from tools.graph import org_ops
 
     guides.install([guide()])
@@ -162,6 +162,7 @@ def test_nobody_takes_the_name_of_the_guides_store_and_it_is_no_organization():
         org_ops.create_org(guides.STORE)
     assert org_ops.local_slug_for_org("Autonomy guides", ID) != guides.STORE
     assert guides.STORE not in {o["org"]["slug"] for o in server._collect_orgs_list()}
+    assert link_serving_supervisor._discover_startup_orgs() == ["personal", "library"]
 
 
 def test_an_organization_that_has_the_name_already_is_left_alone():
