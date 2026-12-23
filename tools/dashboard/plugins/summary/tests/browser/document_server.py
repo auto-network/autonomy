@@ -46,6 +46,7 @@ S = {"live": True, "delay": 0.25}
 
 
 def deliver(_ref, text, cid):
+    S["heard"] = text
     if not S["live"]:
         return False
 
@@ -90,7 +91,8 @@ def front_page():
 async def page(_request):
     return HTMLResponse(
         '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
-        "<script>window.ERR=[];onerror=function(m,s,l){ERR.push(m+':'+l)};window.SUMMARY_TRANSPORT={};window.FIXTURE="
+        "<script>window.ERR=[];onerror=function(m,s,l){ERR.push(m+':'+l)};window.SUMMARY_TRANSPORT={upload:(to,f)=>new Promise(r=>"
+        "setTimeout(()=>r(window.FAIL?Promise.reject(1):{name:f.name,path:'/up/'+f.name,rel_path:'uploads/'+f.name,mime:f.type,session:to}),200))};window.FIXTURE="
         + json.dumps(front_page()) + '</script><script src="/document.js"></script>' + (PAGE / "summary-view.html").read_text())
 
 
@@ -127,7 +129,7 @@ async def control(request):
     if "edit" in q:
         old, new = q["edit"].split("|")
         await asyncio.to_thread(lambda: ops.update_note(S["note"], source().replace(old, new), org="autonomy"))
-    return JSONResponse({"source": source()})
+    return JSONResponse({"source": source(), "heard": S.get("heard")})
 
 
 async def events(_request):

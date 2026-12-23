@@ -661,14 +661,16 @@ async def get_document(request: Request) -> JSONResponse:
 
 
 async def post_document_say(request: Request) -> JSONResponse:
-    """``{start, end, version, text}``: what the operator says about a passage."""
+    """``{start, end, version, text, files?}``: what the operator says about a passage."""
     denied = _operator_guard(request)
     if denied:
         return denied
+    from tools.dashboard.plugins.summary import attached
     try:
         body = await request.json()
         start, end, version, text = (body[k] for k in ("start", "end", "version", "text"))
-    except (ValueError, KeyError, TypeError):
+        files = attached.clean(body.get("files"))
+    except (ValueError, KeyError, TypeError, AttributeError):
         return _err("start, end, version and text are required", 400)
     if any(isinstance(n, bool) or not isinstance(n, int) for n in (start, end, version)) or not isinstance(text, str):
         return _err("start, end and version are whole numbers; text is text", 400)
@@ -679,7 +681,7 @@ async def post_document_say(request: Request) -> JSONResponse:
     def say():
         out = None
         for org in rt.PAGE_ORGS:
-            out = rt.document_service().say(org, note, start=start, end=end, version=version, text=text, by=by,
+            out = rt.document_service().say(org, note, start=start, end=end, version=version, text=text, by=by, files=files,
                                             machine_tag=librarian.machine_tag())
             if out["status"] != "missing":
                 break

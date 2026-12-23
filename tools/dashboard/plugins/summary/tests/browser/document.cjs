@@ -47,6 +47,10 @@ const address = new Promise((ok, no) => { server.stdout.on('data', d => { const 
     await see('Say what'); { const [x, y] = await spot('Say what'), [a, b] = await spot('Someone will'), y0 = await t.js(`document.querySelector('.dv-scroll').scrollTop`);
       await t.touch('touchStart', x, y); await t.wait(380); for (let i = 1; i <= 6; i++) { await t.touch('touchMove', x + (a - x) * i / 6, y + (b - y) * i / 6); await t.wait(20); }
       out['hold and sweep takes several'] = (await chosen()).length === 2; out['without scrolling'] = await t.js(`document.querySelector('.dv-scroll').scrollTop`) === y0; await t.touch('touchEnd'); await t.wait(300); }
+    const photo = n => t.js(`(d=>{d.items.add(new File(['x'],${JSON.stringify(n)},{type:'image/png'}));const i=document.querySelector('.dv-tray input[type=file]');Object.defineProperty(i,'files',{value:d.files,configurable:true});i.dispatchEvent(new Event('change'))})(new DataTransfer())`);
+    await photo('door.png'); await t.wait(60); await t.js(`document.querySelector('.dv-tray .send').click()`); out['a photo alone goes to the writer'] = await until(`/until ten/.test(document.querySelector('.dv-line').textContent)`) && /door\.png/.test((await control('')).heard) && /Say what broke/.test((await control('')).heard);
+    await t.js('window.FAIL=1'); await photo('gone.png'); await t.wait(300); await say('With this.'); await t.wait(500); out['one that did not upload keeps the words'] = await words('.dv-tray .tx') === 'With this.' && !/gone/.test((await control('')).heard) && await t.js(`!document.querySelector('.dv-mode').textContent`);
+    await t.js(`window.FAIL=0;document.querySelector('.dv-tray .strip button').click()`); await t.wait(100);
     await control('live=0'); await say('Warmer.'); out['a writer that is not running'] = await until(`/isn\u2019t running/.test(document.querySelector('.dv-mode').textContent)`);
     await escape(); await t.wait(300);
     await t.js(`(f=>{window.HELD=[];window.fetch=(u,o)=>HELD&&/document\\/[^/]+$/.test(u)?new Promise(r=>HELD.push(()=>r(f(u,o)))):f(u,o)})(window.fetch.bind(window))`);      // no update reaches the page for now

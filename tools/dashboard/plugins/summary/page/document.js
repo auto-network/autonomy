@@ -241,10 +241,17 @@
       old.textContent = g ? (showOld ? 'See the new wording' : 'See the old wording') : 'Undo the change you kept';
     }
     function keptAt(s) { return s && doc.suggestions.filter(function (g) { return g.state === 'kept' && g.at != null && g.at < s.end && s.start < g.end; }).pop(); }
-    function say(words) {
-      words = String(words || '').trim(); if (!words || !sel) return Promise.resolve(false);
-      var m = { start: sel.start, end: sel.end, state: 'sending', text: words }; sents.push(m); settle(); talk();
-      return call('/api/summary/document/' + encodeURIComponent(note) + '/say', { start: m.start, end: m.end, version: doc.version, text: words }).then(function (d) {
+    /* files: from the page's box, a promise of what was uploaded, or of null when something wasn't (the box says so) */
+    function say(words, files) {
+      words = String(words || '').trim(); if (!sel || (!words && !files)) return Promise.resolve(false);
+      var m = { start: sel.start, end: sel.end, state: 'sending', text: words }, version = doc.version; sents.push(m); settle(); talk();
+      return Promise.resolve(files).then(function (up) {
+        if (files && !up) { sents = sents.filter(function (x) { return x !== m; }); talk(); return false; }
+        return post(m, version, up);
+      });
+    }
+    function post(m, version, up) {
+      return call('/api/summary/document/' + encodeURIComponent(note) + '/say', { start: m.start, end: m.end, version: version, text: m.text, files: up || undefined }).then(function (d) {
         m.id = d.id; m.state = d.delivered ? 'delivered' : 'waiting'; talk(); return true;
       }, function (e) {
         sents = sents.filter(function (x) { return x !== m; }); talk(); notice(e.status === 409 ? 'The text has changed. Have another look.' : 'That didn\u2019t send. Your words are still here.'); if (e.status === 409) refresh(); return false;

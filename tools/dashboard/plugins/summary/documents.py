@@ -107,7 +107,8 @@ class DocumentService:
         start = note_suggestions.units(document["source"][:i])
         return start, start + note_suggestions.units(place["source"])
 
-    def say(self, org: str, note: str, *, start, end, version, text: str, by: str, machine_tag: str) -> dict:
+    def say(self, org: str, note: str, *, start, end, version, text: str, by: str, machine_tag: str,
+            files: list[dict] | None = None) -> dict:
         """What the operator said about the passage from *start* to *end* of
         *version*: whole sentences of one paragraph."""
         document = self._own(org, note)
@@ -129,7 +130,7 @@ class DocumentService:
         last = next(((mid, row) for mid, row in self._open(self._remarks(org, document["note"])).items()
                      if self._where(document, row["place"]) == (start, end)), None)
         chosen = " ".join("".join(x["t"] for x in s["spans"]) for s in block["sentences"] if start <= s["start"] < end)
-        return self.messages.send(org, to=ref, text=text, by=by, machine_tag=machine_tag, place={
+        return self.messages.send(org, to=ref, text=text, by=by, machine_tag=machine_tag, files=files, place={
             "kind": "passage", "ref": document["note"], "about": updates.clip(chosen, 120), "title": document["title"][:120],
             "start": start, "end": end, "version": version, "source": passage, "prefix": prefix, "suffix": suffix,
             **({"follows": last[0], "waiting": last[1]["replies"][-1]["wording"]} if last else {})})
@@ -154,7 +155,7 @@ class DocumentService:
                 at = self._where(document, row["place"])
                 if at is None or mid not in self._open(remarks):
                     return {"status": "conflict", "reason": "passage_changed", "error": "this passage has changed since"}
-                exchange = f"{row['text']}\n\n{row['replies'][-1]['text']}"
+                exchange = "\n\n".join(t for t in (row["text"], row["replies"][-1]["text"]) if t)
                 try:
                     comment = self.suggest(document["note"], row["place"]["source"], wording, base_version=document["version"],
                                            start=at[0], content=exchange, persona_id=persona_id, org=org)

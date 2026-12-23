@@ -207,6 +207,16 @@ def test_only_its_writer_answers_and_unclear_words_come_back_once(d):
     assert d.answer(r["id"], "Same.", wording="Push hard.")["status"] == "rejected"
 
 
+def test_a_photo_goes_with_the_words_or_without_any(d):
+    photo = {"name": "door.png", "path": "/up/door.png", "rel_path": "uploads/door.png", "mime": "image/png", "session": W}
+    r = d.say("Push hard.", "", files=[photo])
+    assert r["delivered"] and "door.png" in d.out[-1][1] and "~~~\nPush hard.\n~~~" in d.out[-1][1]
+    d.answer(r["id"], "I see it.", wording="Push gently.")
+    note = d.decide(r["id"], True)
+    assert ops.get_comment(note["comment"], org="autonomy")["content"] == "I see it."
+    assert d.say("Push gently.", "")["status"] == "rejected"
+
+
 def test_no_writer_no_remark_and_another_organizations_note_is_not_there(d):
     other = ops.create_note("Theirs. Really.", org="anchore")["id"]
     assert d.docs.view("autonomy", other, str) is None
