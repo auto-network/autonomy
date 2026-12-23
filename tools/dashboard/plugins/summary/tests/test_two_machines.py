@@ -423,8 +423,9 @@ def test_twenty_thousand_random_orders(monkeypatch):
                 w.at(w.sjc).tick("autonomy")
             elif what == "sync":
                 w.sync()
-            elif what == "away":
-                w.at(w.home).dismiss("autonomy", KEY)
+            elif what == "away":                    # an open question dismissed is their last word on it; an answered one is only put away
+                out = w.at(w.home).dismiss("autonomy", KEY)
+                want = out["op"] if "undo_s" in out else want
             elif what == "late" and want:
                 w.at(w.sjc).apply("autonomy", KEY, want)
         w.settle()
