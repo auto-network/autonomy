@@ -59,36 +59,29 @@ def _operator_cookie_only(request: Request) -> JSONResponse | None:
     )
 
 
+#: The VAPID subject for a device enrolled at the computer's own
+#: http://localhost door. A subject must be an https URL or a mailto
+#: (RFC 8292), and http://localhost is neither; it names whom a push
+#: service can contact, so the project's public address stands in.
+LOCAL_DOOR_VAPID_SUBJECT = "https://auto.network"
+
+
 def _same_origin(request: Request) -> str:
-    supplied_raw = request.headers.get("origin")
-    if not supplied_raw:
+    """The operator's changes' same-origin check (attention_routes), which
+    also admits the computer's own http://localhost door, and the VAPID
+    subject that goes with the origin."""
+    from tools.dashboard.attention_routes import _same_origin_guard
+
+    if _same_origin_guard(request) is not None:
+        raise ValueError("same-origin request required")
+    supplied = urlsplit(request.headers.get("origin") or "")
+    if not supplied.hostname:
         raise ValueError("same-origin Origin header required")
-    supplied = urlsplit(supplied_raw)
-    expected = urlsplit(str(request.base_url))
-    try:
-        supplied_port = supplied.port
-        expected_port = expected.port
-    except ValueError as exc:
-        raise ValueError("same-origin HTTPS request required") from exc
-    if (
-        supplied.scheme != "https"
-        or expected.scheme != "https"
-        or supplied.hostname is None
-        or expected.hostname is None
-        or supplied.hostname.rstrip(".").lower()
-        != expected.hostname.rstrip(".").lower()
-        or supplied_port != expected_port
-        or supplied.username
-        or supplied.password
-        or supplied.path not in ("", "/")
-        or supplied.query
-        or supplied.fragment
-    ):
-        raise ValueError("same-origin HTTPS request required")
+    if supplied.scheme != "https":
+        return LOCAL_DOOR_VAPID_SUBJECT
     host = supplied.hostname.rstrip(".").lower()
-    return f"https://{host}" + (
-        f":{supplied_port}" if supplied_port not in (None, 443) else ""
-    )
+    port = supplied.port
+    return f"https://{host}" + (f":{port}" if port not in (None, 443) else "")
 
 
 async def _json_body(request: Request) -> dict:

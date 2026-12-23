@@ -387,3 +387,53 @@ def test_the_service_worker_is_served_at_the_root_for_push():
     assert r.status_code == 200
     assert r.headers["service-worker-allowed"] == "/"
     assert r.headers["content-type"].startswith("application/javascript")
+
+
+# ── http://localhost, the computer's own door (2026-12-23) ────────────────
+
+@pytest.mark.parametrize("base, origin, allowed", [
+    ("http://localhost:8080", "http://localhost:8080", True),
+    ("http://127.0.0.1:8080", "http://127.0.0.1:8080", True),
+    ("http://localhost:8080", "http://localhost:9999", False),
+    ("http://localhost:8080", "http://evil.test", False),
+    ("http://rebind.evil.test:8080", "http://rebind.evil.test:8080", False),
+    ("http://dashboard.test", "http://dashboard.test", False),
+], ids=["localhost", "127.0.0.1", "other-port", "foreign", "dns-rebinding", "plain-http-not-loopback"])
+def test_a_device_enrolls_at_the_computers_own_door(tmp_path, monkeypatch, base, origin, allowed):
+    """Plain http passes only on loopback names with exactly its own Origin
+    (the shared check); its VAPID subject is still a valid one."""
+    import sqlite3
+
+    db = tmp_path / "web-push.db"
+    keys = tmp_path / "web-push-keys"
+    monkeypatch.setattr(web_push_routes, "DB_PATH", db)
+    monkeypatch.setattr(web_push_routes, "KEY_DIR", keys)
+    monkeypatch.setattr(web_push_routes, "resolve_stable_personal_root_public_key", lambda: ROOT)
+    monkeypatch.setattr(web_push, "DB_PATH", db)
+    monkeypatch.setattr(web_push, "VAPID_DIR", keys)
+    web_push._vapid.clear()
+    with TestClient(_app(), base_url=base) as client:
+        client.cookies.set(COOKIE, "valid")
+        config = _config(client)
+        response = client.put(
+            "/api/web-push/devices/device_1234567890", headers={"Origin": origin},
+            json={"subscription": _subscription(config["vapid"]["key_id"]), "max_detail": "generic"},
+        )
+    if not allowed:
+        assert response.status_code == 422, response.text   # how this module refuses a foreign origin
+        assert "same-origin" in response.json()["error"]
+        return
+    assert response.status_code == 200, response.text
+    with sqlite3.connect(db) as conn:
+        (subject,) = conn.execute("SELECT vapid_subject FROM web_push_subscriptions").fetchone()
+    assert subject == web_push_routes.LOCAL_DOOR_VAPID_SUBJECT
+
+
+def test_an_https_device_keeps_its_own_origin_as_subject(client):
+    import sqlite3
+
+    operator, db = client
+    assert _enroll(operator).status_code == 200
+    with sqlite3.connect(db) as conn:
+        (subject,) = conn.execute("SELECT vapid_subject FROM web_push_subscriptions").fetchone()
+    assert subject == "https://dashboard.test"
