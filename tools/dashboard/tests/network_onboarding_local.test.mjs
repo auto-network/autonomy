@@ -533,3 +533,28 @@ test('a second tap while the step is opening draws it once, and a failed opening
   assert.ok(statusCalls >= 3, 'the next tap after a failure opens again');
   assert.ok(w.document.querySelector('#network-onboarding'));
 });
+
+// A session that didn't start for want of a secret has a button for that one.
+test('one secret is asked for by its vault entry, and the step closes when it is done', async () => {
+  const { w } = boot();
+  const deps = w.AutonomyOnboarding._internals.deps;
+  const asked = [];
+  w.Alpine = { data() {} };
+  deps.load = async () => ({
+    loadOneSecret: async (org, name) => {
+      asked.push([org.slug, name]);
+      if (name === 'nowhere') throw new Error('not described');
+      return { org, only: name, registry: [], provided: [] };
+    },
+    createServer: () => ({}), onboardingSecrets: () => ({}), SECRETS_MARKUP: '<p>the step</p>',
+  });
+  const overlay = () => w.document.querySelector('#network-onboarding');
+  await w.AutonomyOnboarding.openSecret('grokbot:github.token:a');   // a name may hold a colon
+  assert.deepEqual(asked, [['grokbot', 'github.token:a']]);
+  assert.equal(overlay().getAttribute('data-org'), 'grokbot');
+  w.dispatchEvent(new w.CustomEvent('onboarding-secrets:done'));
+  assert.equal(overlay(), null);
+  await assert.rejects(w.AutonomyOnboarding.openSecret('elsewhere:github.token'), /isn.t on this computer/);
+  await assert.rejects(w.AutonomyOnboarding.openSecret('grokbot:nowhere'), /not described/);
+  assert.equal(overlay(), null);
+});

@@ -76,7 +76,8 @@ def test_a_store_that_cannot_be_read_is_not_no_sign_in(monkeypatch):
 
 
 def test_every_sentence_is_plain():
-    for kind, (sentence, needs) in launch_failures.KINDS.items():
+    for kind, (sentence, needs) in [*launch_failures.KINDS.items(),
+                                    *((k, (s, None)) for k, s in launch_failures.NAMED.items())]:
         assert sentence.endswith(".") and needs in (None, launch_failures.NEEDS_ASSISTANT)
         for technical in ("Error", "/", "docker", "launch command", "graph "):
             assert technical not in sentence, kind
@@ -154,6 +155,41 @@ def test_all_three_say_the_same_sentence_and_what_it_needs(db, kind):
     assert [(r["end_reason"], r["end_needs"], r["state"], r["resumable"]) for r in out["list"]] == [
         (sentence, needs, "FAILED", False)]
     assert out["page"] == {"reason": sentence, "needs": needs}
+
+
+ABOUT = {"org": "Lending Library", "secret": "GitHub {token}", "entry": "library:github.token"}
+
+
+@pytest.mark.parametrize("kind", launch_failures.NAMED)
+def test_all_three_name_the_secret_and_its_organization(db, monkeypatch, kind):
+    """The real start: its folder needs a token, and the row, the card and the
+    page say which."""
+    from agents.workspace_manager import SecretNeeded
+
+    def prepare(*_, **__):
+        raise SecretNeeded(f"cannot fetch: {KEY}", kind=kind, about=ABOUT)
+    monkeypatch.setattr(server, "prepare_session_mounts", prepare)
+    monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda _: SimpleNamespace(harness="claude", graph_project="personal"))
+    monkeypatch.setattr(server, "_require_workspace_images", lambda _: None)
+    monkeypatch.setattr(server, "_cleanup_after_lifecycle_failure", lambda **_: [])
+    monkeypatch.setattr(server, "_capture_startup_failure_screen", lambda *a, **k: None)
+    server._run_project_session_start(
+        SimpleNamespace(tmux_name="auto-1", config={"project_id": "p"}), SessionLifecycleStateWriter())
+    out = _everywhere()
+    said = out["page"]["reason"]
+    assert "Lending Library" in said and said.endswith(".") and "log" not in said
+    assert ("GitHub {token}" in said) == (kind != "github-no-token-named")
+    assert out["page"]["needs"] == ("secret:library:github.token" if kind == "secret-missing" else None)
+    assert (out["broadcast"]["end_reason"], out["broadcast"]["end_needs"]) == (said, out["page"]["needs"])
+    assert [(r["end_reason"], r["end_needs"]) for r in out["list"]] == [(said, out["page"]["needs"])]
+    assert KEY not in json.dumps(out, default=str) and KEY in _row()
+
+
+@pytest.mark.parametrize("about", [None, "x", {}, {"org": 3, "secret": "s", "entry": "e"}])
+def test_a_kind_without_its_names_falls_back_to_the_step(db, about):
+    SessionLifecycleStateWriter().fail("auto-1", phase="preparing", reason="x", kind="secret-missing", about=about)
+    assert _everywhere()["page"] == {
+        "reason": "Setting up its folder failed. The details are in the dashboard's log.", "needs": None}
 
 
 def test_a_session_ended_at_its_memory_limit_still_says_so(db):

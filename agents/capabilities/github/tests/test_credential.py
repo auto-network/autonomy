@@ -48,10 +48,10 @@ def _vault(entry, org, value=TOKEN):
     return {(VAULT_AUDITED_SET_ID, entry, org): {"payload": {"value": value}}}
 
 
-def _cold(entry, org):
+def _cold(entry, org, reason="no_key_holder"):
     return {(VAULT_AUDITED_SET_ID, entry, org): {
         "payload": None,
-        "vault_error": {"reason": "locked", "message": "delegate not warm"},
+        "vault_error": {"reason": reason, "message": "delegate not warm"},
     }}
 
 
@@ -130,7 +130,7 @@ def test_cold_vault_names_owner_and_entry_and_fails_closed(store):
     msg = str(err.value)
     assert "'autonomy-sandbox'" in msg
     assert "'autonomy:github.token.autonomy-sandbox'" in msg
-    assert "locked" in msg
+    assert "no_key_holder" in msg
     assert err.value.mapped
     assert err.value.credential == "autonomy:github.token.autonomy-sandbox"
 
@@ -142,6 +142,21 @@ def test_mapped_entry_absent_from_the_vault_names_owner_and_entry(store):
     assert "'anchore'" in str(err.value)
     assert "'anchore:github.token'" in str(err.value)
     assert err.value.mapped
+
+
+@pytest.mark.parametrize("parts, problem", [
+    ([], "unmapped"),
+    ([_map("library", "library:github.token", "library")], "absent"),
+    ([_map("library", "library:github.token", "library"), _cold("library:github.token", "library")], "locked"),
+    # a damaged entry is neither: nobody is told to unlock or to add it
+    ([_map("library", "library:github.token", "library"),
+      _cold("library:github.token", "library", "decryption_failed")], None),
+])
+def test_the_error_says_what_is_the_matter(store, parts, problem):
+    store(*parts)
+    with pytest.raises(wg.GithubCredentialError) as err:
+        wg.github_token_for_owner("library", org="library")
+    assert err.value.problem == problem
 
 
 def test_no_environment_fallback(store, monkeypatch):

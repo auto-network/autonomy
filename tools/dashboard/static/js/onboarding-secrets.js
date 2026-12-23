@@ -56,6 +56,32 @@ async function _error(resp) {
   return body.detail || body.error;
 }
 
+/* {'<org>:<name>': true} for every secret in the member's vault. */
+async function _provided(f) {
+  var provided = {};
+  for (var i = 0; i < VAULT_SETS.length; i++) {
+    var resp = await f('/api/graph/settings/' + VAULT_SETS[i]);
+    if (!resp.ok) throw new Error(await _error(resp));
+    ((await _json(resp)).members || []).forEach(function (m) { provided[m.key] = true; });
+  }
+  return provided;
+}
+
+/* The step for exactly one secret, whether or not onboarding asks for it: a
+   session that didn't start for want of it (launch_failures.NEEDS_SECRET). */
+export async function loadOneSecret(org, name, fetchImpl) {
+  var f = fetchImpl || window.fetch.bind(window);
+  var provided = await _provided(f);
+  var defs = await f('/api/graph/settings/' + DEFINITION_SET, { headers: { 'X-Graph-Org': org.slug } });
+  if (!defs.ok) throw new Error(await _error(defs));
+  var row = ((await _json(defs)).members || []).find(function (m) {
+    return m.key === name && (m.payload || {}).scope === 'member';
+  });
+  if (!row) throw new Error(org.name + ' doesn\u2019t say how its members add this secret.');
+  return { org: org, only: name, registry: [Object.assign({}, row.payload, { name: name })],
+           provided: provided[org.slug + ':' + name] ? [name] : [] };
+}
+
 /* The organizations whose secrets step has something to ask (decision 12):
    each organization with a member-scope, onboard-true definition the member
    has not provided. A provided name is a row under <org>:<name> in either
@@ -63,12 +89,7 @@ async function _error(resp) {
    returns metadata only, never a value. */
 export async function loadOrgSecrets(orgs, fetchImpl) {
   var f = fetchImpl || window.fetch.bind(window);
-  var provided = {};
-  for (var i = 0; i < VAULT_SETS.length; i++) {
-    var resp = await f('/api/graph/settings/' + VAULT_SETS[i]);
-    if (!resp.ok) throw new Error(await _error(resp));
-    ((await _json(resp)).members || []).forEach(function (m) { provided[m.key] = true; });
-  }
+  var provided = await _provided(f);
   var out = [];
   for (var j = 0; j < (orgs || []).length; j++) {
     var org = orgs[j];
@@ -143,15 +164,16 @@ export function createServer(org, fetchImpl) {
 export function onboardingSecrets(input, server) {
   var progress = {};
   (input.provided || []).forEach(function (name) { progress[name] = 'stored'; });
-  var first = requestedDefinitions(input.registry).find(function (d) { return !progress[d.name]; });
+  function asked(registry) { return input.only ? registry : requestedDefinitions(registry); }
+  var first = asked(input.registry).find(function (d) { return !progress[d.name]; });
   var data = {
-    org: input.org, registry: input.registry, phase: 'list', progress: progress,
+    org: input.org, registry: input.registry, only: input.only || '', phase: 'list', progress: progress,
     open: first ? first.name : null, drafts: {}, fileNames: {}, errors: {}, reveal: {},
     busy: null, busyLabel: '',
   };
   var component = {
     linkifyInto: linkifyInto,
-    get requested() { return requestedDefinitions(this.registry); },
+    get requested() { return asked(this.registry); },
     statusOf(name) { return this.progress[name] || 'pending'; },
     get storedCount() { var s = this; return this.requested.filter(function (d) { return s.statusOf(d.name) === 'stored'; }).length; },
     get laterCount() { var s = this; return this.requested.filter(function (d) { return s.statusOf(d.name) === 'later'; }).length; },
@@ -207,7 +229,8 @@ export function onboardingSecrets(input, server) {
     finish() {
       var s = this;
       this.requested.forEach(function (d) { if (s.statusOf(d.name) === 'pending') { s.discard(d); s.progress[d.name] = 'later'; } });
-      this.drafts = {}; this.open = null; this.phase = 'summary';
+      this.drafts = {}; this.open = null;
+      if (this.only) this.leave(); else this.phase = 'summary';
     },
     provideNow(d) { this.phase = 'list'; this.open = d.name; },
     leave() { window.dispatchEvent(new CustomEvent('onboarding-secrets:done')); },
@@ -237,7 +260,7 @@ export var SECRETS_MARKUP = `
       <template x-if="phase === 'list'">
         <div class="flex flex-col flex-1">
           <h1 class="text-2xl md:text-xl font-semibold" data-testid="secrets-title"
-              x-text="'Your secrets for ' + org.name"></h1>
+              x-text="(only ? 'A secret for ' : 'Your secrets for ') + org.name"></h1>
 
           <!-- Empty: no member-scope definition has onboard true -->
           <template x-if="requested.length === 0">
@@ -254,7 +277,8 @@ export var SECRETS_MARKUP = `
           <template x-if="requested.length > 0">
             <div>
               <p class="text-gray-400 text-sm mt-2 leading-relaxed"
-                 x-text="org.name + ' asks each member for these. Each value is checked, then sealed into your personal vault. You can leave any of them for later.'"></p>
+                 x-text="only ? 'A session needs this. The value is checked, then sealed into your personal vault. Then start the session again.'
+                         : org.name + ' asks each member for these. Each value is checked, then sealed into your personal vault. You can leave any of them for later.'"></p>
 
               <!-- Progress: one segment per requested definition -->
               <div class="flex gap-1.5 mt-5" data-testid="secrets-progress">
@@ -335,7 +359,7 @@ export var SECRETS_MARKUP = `
                         <div class="flex items-center gap-2.5 mt-4">
                           <span x-show="busy === d.name" class="text-xs text-gray-500 mr-auto" x-text="busyLabel"></span>
                           <button type="button" class="ml-auto border border-gray-600 text-gray-300 rounded-lg px-4 py-3 md:py-2 text-sm font-semibold disabled:opacity-50"
-                                  :data-testid="'secret-later-' + d.name" :disabled="busy === d.name" @click="later(d)">Later</button>
+                                  :data-testid="'secret-later-' + d.name" x-show="!only" :disabled="busy === d.name" @click="later(d)">Later</button>
                           <button type="button" class="bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg px-5 py-3 md:py-2 text-sm font-semibold disabled:opacity-50 disabled:hover:bg-indigo-600"
                                   :data-testid="'secret-store-' + d.name"
                                   :disabled="busy === d.name || !(drafts[d.name] || '').trim()" @click="store(d)">Store</button>
@@ -346,10 +370,10 @@ export var SECRETS_MARKUP = `
                 </template>
               </div>
 
-              <details class="mt-4">
+              <details class="mt-4" x-show="!only">
                 <summary class="text-xs text-gray-500 cursor-pointer">Technical detail</summary>
                 <div class="mt-2 bg-gray-800 md:bg-gray-900 border border-gray-700 rounded-lg p-3 text-xs text-gray-400 leading-relaxed"
-                     x-text="'This list is every definition in ' + org.name + '’s secret registry with scope member and onboard true. Each value is stored in your personal store. Organization secrets are not asked for here: they are provided once, when the organization defines them.'"></div>
+                     x-text="only ? '' : 'This list is every definition in ' + org.name + '’s secret registry with scope member and onboard true. Each value is stored in your personal store. Organization secrets are not asked for here: they are provided once, when the organization defines them.'"></div>
               </details>
             </div>
           </template>
@@ -357,12 +381,12 @@ export var SECRETS_MARKUP = `
           <div class="mt-auto md:mt-7 pt-6 md:pt-0">
             <div class="flex items-center gap-2.5">
               <span class="text-xs text-gray-500 mr-auto hidden md:inline"
-                    x-show="requested.length > 0" x-text="pendingCount === 0 ? 'Every secret is stored or left for later' : pendingCount + ' not answered yet'"></span>
+                    x-show="requested.length > 0 && !only" x-text="pendingCount === 0 ? 'Every secret is stored or left for later' : pendingCount + ' not answered yet'"></span>
               <button type="button" data-testid="secrets-primary"
                       class="flex-1 md:flex-none md:ml-auto bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg px-5 py-3 md:py-2 text-sm font-semibold disabled:opacity-50"
                       :disabled="!!busy"
                       @click="requested.length === 0 ? leave() : finish()"
-                      x-text="requested.length === 0 || pendingCount === 0 ? 'Continue' : 'Leave the rest for later'"></button>
+                      x-text="only ? (storedCount ? 'Done' : 'Not now') : requested.length === 0 || pendingCount === 0 ? 'Continue' : 'Leave the rest for later'"></button>
             </div>
           </div>
         </div>

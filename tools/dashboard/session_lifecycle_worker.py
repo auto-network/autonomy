@@ -227,6 +227,7 @@ class SessionLifecycleStateWriter:
         only_from: "frozenset[str] | tuple[str, ...] | None" = None,
         end_reason: str | None = None,
         kind: str | None = None,
+        about: dict | None = None,
     ) -> bool:
         """THE transition authority — the only writer of session state.
 
@@ -235,7 +236,8 @@ class SessionLifecycleStateWriter:
         is not kept for an ENDED row: it can carry text from inside a guest.
 
         *kind*: which of launch_failures.KINDS a FAILED start is. People are
-        told its sentence, or one by phase; never *reason*.
+        told its sentence, or one by phase; never *reason*. *about*: the
+        names that sentence has places for (launch_failures.NAMED).
 
         *only_from*: the states this caller may move the row out of, checked
         against the row as it is now (not as the caller last read it). A
@@ -314,6 +316,7 @@ class SessionLifecycleStateWriter:
                     "attempt": int(attempt),
                     "last_progress_at": now,
                     **({"kind": kind} if kind else {}),
+                    **({"about": about} if about else {}),
                 },
                 sort_keys=True,
             )
@@ -397,6 +400,7 @@ class SessionLifecycleStateWriter:
         retryable: bool = True,
         attempt: int = 1,
         kind: str | None = None,
+        about: dict | None = None,
     ) -> None:
         """Worker-step wrapper: internal step name → transition()."""
         to_state, chip = _SESSION_STATE_FOR_LIFECYCLE[state]
@@ -410,6 +414,7 @@ class SessionLifecycleStateWriter:
             retryable=retryable,
             attempt=attempt,
             kind=kind,
+            about=about,
         )
 
     def record_setup_failure(self, tmux_name: str, *, reason: str) -> bool:
@@ -454,11 +459,13 @@ class SessionLifecycleStateWriter:
         retryable: bool = True,
         attempt: int = 1,
         kind: str | None = None,
+        about: dict | None = None,
     ) -> None:
         self.set_state(
             tmux_name,
             "failed",
             kind=kind,
+            about=about,
             phase=phase,
             reason=reason,
             retryable=retryable,

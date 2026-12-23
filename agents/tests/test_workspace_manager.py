@@ -503,6 +503,69 @@ def test_ensure_managed_clone_mapped_owner_unopened_vault_fails_naming_entry(
     assert calls == []
 
 
+# ── what a person is told when the code can't be fetched (seen 2026-12-23) ──
+
+DEFINED = {"title": "GitHub token", "scope": "member", "tier": "audited", "onboard": False}
+
+
+def _needs(monkeypatch, tmp_path, *, rows, definition=DEFINED, git_says=None):
+    """The real fetch for library/widgets over a store of *rows*; the failure."""
+    from tools.graph import org_ops, settings_ops
+    from tools.graph.schemas import vault_definition
+
+    monkeypatch.setattr(settings_ops, "read_set_key", lambda set_id, key, **kw: rows.get(set_id))
+    monkeypatch.setattr(vault_definition, "read_definition", lambda org, name, **kw: (
+        definition if (org, name) == ("library", "github.token") else None))
+    monkeypatch.setattr(org_ops, "show_org", lambda slug: {"identity": {"payload": {"name": "Lending Library"}}})
+
+    def git(args, **kw):
+        if git_says is None or args[0] == "config":
+            return ""
+        raise wm.WorkspaceError(f"git {' '.join(args)} failed (rc=128): {git_says}")
+    monkeypatch.setattr(wm, "_run_git", git)
+    with pytest.raises(wm.WorkspaceError) as err:
+        wm.ensure_managed_clone("git@github.com:library/widgets.git", repos_dir=tmp_path, org="library")
+    return err.value
+
+
+MAPPED = {"autonomy.github.credential": {"payload": {"credential": "library:github.token"}}}
+NAMES = {"org": "Lending Library", "secret": "GitHub token", "entry": "library:github.token"}
+
+
+def test_a_missing_token_is_named_with_its_organization(monkeypatch, tmp_path):
+    failed = _needs(monkeypatch, tmp_path, rows=MAPPED)
+    assert (failed.kind, failed.about) == ("secret-missing", NAMES)
+    assert "library:github.token" in str(failed)  # the log keeps the detail
+
+
+@pytest.mark.parametrize("definition", [None, {**DEFINED, "scope": "organization"}])
+def test_a_token_no_member_can_add_offers_no_step(monkeypatch, tmp_path, definition):
+    assert _needs(monkeypatch, tmp_path, rows=MAPPED, definition=definition).kind == "secret-not-described"
+
+
+def test_a_locked_vault_is_not_a_missing_token(monkeypatch, tmp_path):
+    locked = {"autonomy.vault.audited": {"payload": None, "vault_error": {"reason": "no_key_holder"}}}
+    failed = _needs(monkeypatch, tmp_path, rows={**MAPPED, **locked})
+    assert (failed.kind, failed.about) == ("secret-locked", NAMES)
+
+
+def test_a_damaged_token_keeps_the_general_sentence(monkeypatch, tmp_path):
+    damaged = {"autonomy.vault.audited": {"payload": None, "vault_error": {"reason": "decryption_failed"}}}
+    assert getattr(_needs(monkeypatch, tmp_path, rows={**MAPPED, **damaged}), "kind", None) is None
+
+
+@pytest.mark.parametrize("git_says, kind", [
+    # git's own words, from a private repository without a sign-in
+    ("fatal: could not read Username for 'https://github.com': No such device or address", "github-no-token-named"),
+    ("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+     "github-no-token-named"),
+    ("Host key verification failed.\nfatal: Could not read from remote repository.", "github-no-token-named"),
+    ("fatal: unable to access 'https://github.com/': Could not resolve host: github.com", None),
+])
+def test_no_token_named_is_said_only_when_github_asks_for_one(monkeypatch, tmp_path, git_says, kind):
+    assert getattr(_needs(monkeypatch, tmp_path, rows={}, git_says=git_says), "kind", None) == kind
+
+
 def test_run_git_scrubs_secrets_from_errors(tmp_path):
     with pytest.raises(wm.WorkspaceError) as exc:
         wm._run_git(["fetch", "https://x-access-token:tok-sekrit@127.0.0.1:1/r.git"],

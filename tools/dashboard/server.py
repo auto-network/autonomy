@@ -11386,13 +11386,14 @@ def _fail_lifecycle_start_with_cleanup(
     cleanup_worktrees: bool = True,
     since: float | None = None,
     kind: str | None = None,
+    about: dict | None = None,
 ) -> None:
     if _keep_working_session(writer, tmux_name, phase=phase, reason=reason, since=since):
         return
     # Before anything tears the session down: the pane is the only record of
     # what the harness was showing when we decided it had failed.
     _capture_startup_failure_screen(tmux_name, phase=phase, reason=reason)
-    writer.fail(tmux_name, phase=phase, reason=reason, attempt=attempt, kind=kind)
+    writer.fail(tmux_name, phase=phase, reason=reason, attempt=attempt, kind=kind, about=about)
     writer.set_state(
         tmux_name,
         "cleaning",
@@ -11408,7 +11409,7 @@ def _fail_lifecycle_start_with_cleanup(
     final_reason = reason
     if cleanup_errors:
         final_reason = f"{reason}; cleanup errors: {'; '.join(cleanup_errors)}"
-    writer.fail(tmux_name, phase=phase, reason=final_reason, attempt=attempt, kind=kind)
+    writer.fail(tmux_name, phase=phase, reason=final_reason, attempt=attempt, kind=kind, about=about)
 
 
 def _register_project_session_from_worker(
@@ -12034,7 +12035,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             tmux_name=tmux_name,
             phase=phase,
             reason=launch_failures.raw_reason(exc),
-            kind=getattr(exc, "kind", None),
+            **launch_failures.told(exc),
             attempt=attempt,
             loop=loop,
             since=since,
@@ -12046,7 +12047,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             tmux_name=tmux_name,
             phase=phase,
             reason=launch_failures.raw_reason(exc),
-            kind=getattr(exc, "kind", None),
+            **launch_failures.told(exc),
             attempt=attempt,
             loop=loop,
             since=since,
@@ -12375,7 +12376,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             tmux_name=tmux_name,
             phase=phase,
             reason=launch_failures.raw_reason(exc),
-            kind=getattr(exc, "kind", None),
+            **launch_failures.told(exc),
             attempt=attempt,
             loop=loop,
             cleanup_worktrees=False,
@@ -12528,7 +12529,7 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             tmux_name=tmux_name,
             phase=phase,
             reason=launch_failures.raw_reason(exc),
-            kind=getattr(exc, "kind", None),
+            **launch_failures.told(exc),
             attempt=attempt,
             loop=loop,
             cleanup_worktrees=False,

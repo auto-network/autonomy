@@ -318,6 +318,9 @@
       <div class="sc-when" style="white-space:normal;overflow-wrap:anywhere" data-testid="sc-end-reason">
         <span x-text="s.end_reason"></span>
         <a x-show="s.end_needs === 'assistant-sign-in'" href="/welcome?assistant=1" @click.stop class="text-indigo-400 underline" data-testid="sc-end-sign-in">Sign in to an assistant</a>
+        <button type="button" x-show="(s.end_needs || '').startsWith('secret:')" x-data="{ said: '' }" x-text="said || 'Add it now'"
+                @click.stop.prevent="said = ''; window.AutonomyOnboarding.openSecret(s.end_needs.slice(7)).catch(e => said = e.message + ' Try again')"
+                class="text-indigo-400 underline" data-testid="sc-end-secret"></button>
       </div>
     </template>
 

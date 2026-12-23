@@ -715,12 +715,16 @@ class GithubCredentialError(Exception):
     declared a credential for this owner at all: an unmapped owner is not
     configured for host mode, a mapped one whose entry does not open is a
     failure that must not be papered over with some other credential.
+    ``problem`` names the three a person can do something about: "unmapped",
+    "absent" (not in the vault) and "locked"; None for any other.
     """
 
-    def __init__(self, message: str, *, owner: str, credential: str | None = None):
+    def __init__(self, message: str, *, owner: str, credential: str | None = None,
+                 problem: str | None = None):
         super().__init__(message)
         self.owner = owner
         self.credential = credential
+        self.problem = problem
 
     @property
     def mapped(self) -> bool:
@@ -765,7 +769,7 @@ def github_credential_entry(owner: str, *, org: str | None) -> str:
             f"no GitHub credential is mapped for repository owner {owner!r} "
             f"in organization {org!r}: add {SET_ID} key {owner!r} naming an "
             f"audited vault entry {org}:<name>",
-            owner=owner,
+            owner=owner, problem="unmapped",
         )
     return credential
 
@@ -804,15 +808,16 @@ def github_token_from_entry(credential: str, *, owner: str, org: str | None) -> 
             f"GitHub owner {owner!r} is mapped to audited vault entry "
             f"{credential!r}, which is not in this member's vault for "
             f"organization {org!r}",
-            owner=owner, credential=credential,
+            owner=owner, credential=credential, problem="absent",
         )
     if row.get("vault_error") is not None:
         reason = (row["vault_error"] or {}).get("reason") or "unopened"
+        locked = reason == settings_ops.VAULT_NO_KEY_HOLDER
         raise GithubCredentialError(
             f"GitHub owner {owner!r} is mapped to audited vault entry "
             f"{credential!r}, but the vault did not open it ({reason}); "
             "unlock the vault",
-            owner=owner, credential=credential,
+            owner=owner, credential=credential, problem="locked" if locked else None,
         )
     # Tokens are single-line; a value sealed from a file with a trailing
     # newline would otherwise reach GitHub as "<token>\n".

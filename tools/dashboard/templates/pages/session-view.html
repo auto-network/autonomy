@@ -56,6 +56,11 @@
       <template x-if="errorSignIn">
         <p style="margin:1rem 0 0"><a href="/welcome?assistant=1" class="text-indigo-400 underline" data-testid="sv-error-sign-in">Sign in to an assistant</a></p>
       </template>
+      <template x-if="errorSecret">
+        <p style="margin:1rem 0 0"><button type="button" class="text-indigo-400 underline" data-testid="sv-error-secret"
+             x-data="{ said: '' }" x-text="said || 'Add it now'"
+             @click="said = ''; window.AutonomyOnboarding.openSecret(errorSecret).catch(e => said = e.message + ' Try again')"></button></p>
+      </template>
     </div></div>
   </template>
 

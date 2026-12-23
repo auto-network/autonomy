@@ -421,16 +421,20 @@
     try {
       var orgs = await _fetchJson('/api/orgs');
       if (!O) return;
-      O.orgs = (orgs.orgs || []).map(function (entry) {
-        var id = entry.identity_resolved || {};
-        return { slug: id.slug || (entry.org || {}).slug || '',
-                 name: id.name || (entry.org || {}).slug || '',
-                 initial: id.initial || '?', color: id.color || '#4b5563' };
-      }).filter(function (o) { return o.slug; });
+      O.orgs = _orgList(orgs);
     } catch (e) { /* org list is decorative on step 3 */ }
     if (!O) return;
     _render();
     return O.step;
+  }
+
+  function _orgList(body) {
+    return (body.orgs || []).map(function (entry) {
+      var id = entry.identity_resolved || {};
+      return { slug: id.slug || (entry.org || {}).slug || '',
+               name: id.name || (entry.org || {}).slug || '',
+               initial: id.initial || '?', color: id.color || '#4b5563' };
+    }).filter(function (o) { return o.slug; });
   }
 
   function close() {
@@ -461,6 +465,22 @@
   async function openSecrets(orgs) {
     var mod = await _deps.load('./onboarding-secrets.js');
     var queue = await mod.loadOrgSecrets(orgs || (O && O.orgs) || []);
+    return _showSecrets(mod, queue);
+  }
+
+  // The step for one secret, named '<org>:<name>' as its vault entry is: the
+  // button beside a session that didn't start for want of it. A failure is
+  // the caller's to show.
+  async function openSecret(entry) {
+    var at = entry.indexOf(':');
+    var slug = entry.slice(0, at);
+    var mod = await _deps.load('./onboarding-secrets.js');
+    var org = _orgList(await _fetchJson('/api/orgs')).find(function (o) { return o.slug === slug; });
+    if (!org) throw new Error('This organization isn\u2019t on this computer.');
+    return _showSecrets(mod, [await mod.loadOneSecret(org, entry.slice(at + 1))]);
+  }
+
+  function _showSecrets(mod, queue) {
     if (!queue.length) { close(); return 0; }
     var index = 0;
     function show() {
@@ -917,6 +937,7 @@
     close: close,
     maybeOpen: maybeOpen,
     openSecrets: openSecrets,
+    openSecret: openSecret,
     canCreatePasskey: _canMakePasskey,
     hasRecoveryCode: hasRecoveryCode,
     // Internals exposed for the L2.B sweep; enforcement lives in the

@@ -17,6 +17,7 @@ const { JSDOM } = createRequire(import.meta.url)('jsdom');
 
 const ANCHORE = { slug: 'anchore', name: 'Anchore', initial: 'A', color: '#0EA5E9' };
 const AUTONOMY = { slug: 'autonomy', name: 'Autonomy', initial: 'A', color: '#6C63FF' };
+const LIBRARY = { slug: 'library', name: 'Library', initial: 'L', color: '#7A5CC8' };
 const DONE_ORG = { slug: 'done', name: 'Done', initial: 'D', color: '#111111' };
 
 function def(name, scope, onboard, extra = {}) {
@@ -34,6 +35,11 @@ const REGISTRIES = {
     def('scaleharness.ssh-key', 'organization', true, { tier: 'secured' }),
     def('pagerduty.token', 'organization', false, { kind: 'password' }),
   ],
+  library: [
+    def('github.token', 'member', true, { kind: 'github-token' }),
+    def('door.code', 'member', false, { kind: 'password' }),
+    def('till.code', 'organization', false, { kind: 'password' }),
+  ],
   autonomy: [def('anthropic.org-key', 'organization', true, { kind: 'password' })],
   done: [def('only.one', 'member', true)],
 };
@@ -41,6 +47,7 @@ const VAULT = {
   'autonomy.vault.audited': [{ key: 'anchore:github.token', payload: null }, { key: 'done:only.one', payload: null }],
   'autonomy.vault.secured': [],
 };
+VAULT['autonomy.vault.audited'].push({ key: 'library:github.token', payload: null });
 
 let dom, calls, depositReply, approvalReply, decisionReply, nextApproval, mod;
 
@@ -241,4 +248,49 @@ test('a decline the server refuses is surfaced, not ignored', async () => {
   t('secret-later-git.ssh-key').click();
   const c = dom.window.Alpine.$data(t('onboarding-secrets'));
   await until(() => c.errors['git.ssh-key'] === 'unavailable', 'decline error');
+});
+
+// ── one secret by name: a session that didn't start for want of it ──
+
+const HIDDEN = 'door.code';   // member scope, onboard false
+
+test('one named secret is asked for though onboarding leaves it out', async () => {
+  const entry = await mod.loadOneSecret(LIBRARY, HIDDEN, router);
+  assert.ok(calls.every((c) => c.method === 'GET'));
+  await mount(entry);
+  const rows = [...document.querySelectorAll('[data-testid^="secret-row-"]')].map((r) => r.dataset.testid);
+  assert.deepEqual(rows, ['secret-row-' + HIDDEN]);
+  assert.ok(t('secret-value-' + HIDDEN), 'its field is open');
+  assert.doesNotMatch(document.body.textContent, /asks each member|leave any of them|every definition/);
+  await type(HIDDEN, 'hunter2');
+  t('secret-store-' + HIDDEN).click();
+  await until(() => t('secret-row-' + HIDDEN).dataset.status === 'stored', 'it to be stored');
+  const raised = calls.find((c) => c.url === '/api/approvals');
+  assert.deepEqual([raised.headers['X-Graph-Org'], raised.body.request], ['library', { definition: HIDDEN }]);
+  let done = 0;
+  window.addEventListener('onboarding-secrets:done', () => { done += 1; });
+  assert.equal(t('secrets-primary').textContent.trim(), 'Done');
+  t('secrets-primary').click();
+  assert.equal(done, 1, 'no summary of one');
+});
+
+test('leaving the one secret declines a request a refused value left open', async () => {
+  depositReply = () => reply(400, { detail: 'That is not a password.' });
+  await mount(await mod.loadOneSecret(LIBRARY, HIDDEN, router));
+  await type(HIDDEN, 'x');
+  t('secret-store-' + HIDDEN).click();
+  await until(() => t('secret-error-' + HIDDEN).textContent, 'the refusal');
+  let done = 0;
+  window.addEventListener('onboarding-secrets:done', () => { done += 1; });
+  assert.equal(t('secrets-primary').textContent.trim(), 'Not now');
+  t('secrets-primary').click();
+  await until(() => calls.some((c) => c.url.endsWith('/approval-decision') && c.body.outcome === 'declined'), 'the decline');
+  assert.equal(done, 1);
+});
+
+test('one that is there already shows as stored, and no member is asked for an organization\'s', async () => {
+  await mount(await mod.loadOneSecret(LIBRARY, 'github.token', router));
+  assert.equal(t('secret-row-github.token').dataset.status, 'stored');
+  await assert.rejects(mod.loadOneSecret(LIBRARY, 'till.code', router), /Library/);
+  await assert.rejects(mod.loadOneSecret(LIBRARY, 'nowhere', router), /Library/);
 });

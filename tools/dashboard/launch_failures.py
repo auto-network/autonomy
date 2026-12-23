@@ -36,6 +36,23 @@ KINDS: dict[str, tuple[str, str | None]] = {
                           "this session again.", NEEDS_ASSISTANT),
 }
 
+#: The person can add the missing secret themselves; the page makes a button of
+#: it. What it needs is this and the vault entry: ``secret:<org>:<name>``.
+NEEDS_SECRET = "secret:"
+
+#: kind -> sentence, for a failure that names something: the *about* it was
+#: raised with has the organization's name, the secret's, and its vault entry.
+NAMED = {
+    "secret-missing": "To fetch its code it needs your \u201c{secret}\u201d for {org}, which isn't in your "
+                      "vault yet. Add it, then start this session again.",
+    "secret-not-described": "To fetch its code it needs \u201c{secret}\u201d for {org}, which isn't in your "
+                            "vault. Somebody who manages {org} has to say first how members add it.",
+    "secret-locked": "To fetch its code it needs \u201c{secret}\u201d for {org}, and your vault is locked. "
+                     "Open it with your password, then start this session again.",
+    "github-no-token-named": "GitHub wants a sign-in for its code, and {org} hasn't said which one to use. "
+                             "Somebody who manages {org} has to set that first.",
+}
+
 _IN_THE_LOG = " The details are in the dashboard's log."
 #: the step it failed in -> sentence, for every failure without a kind
 PHASES = {
@@ -57,6 +74,19 @@ class LaunchFailure(RuntimeError):
     def __init__(self, kind: str):
         super().__init__(KINDS[kind][0])
         self.kind = kind
+
+
+def told(exc: BaseException) -> dict:
+    """The *kind* and *about* of a failure, as the state writer takes them."""
+    return {"kind": getattr(exc, "kind", None), "about": getattr(exc, "about", None)}
+
+
+def _named(kind: str, about: object) -> dict | None:
+    names = about if isinstance(about, dict) else {}
+    if not all(isinstance(names.get(k), str) for k in ("org", "secret", "entry")):
+        return None
+    return {"reason": NAMED[kind].format(**names),
+            "needs": NEEDS_SECRET + names["entry"] if kind == "secret-missing" else None}
 
 
 def raw_reason(exc: BaseException) -> str:
@@ -91,5 +121,7 @@ def shown(row: dict, state: str) -> dict:
     if isinstance(kind, str) and kind in KINDS:
         sentence, needs = KINDS[kind]
         return {"reason": sentence, "needs": needs}
+    if isinstance(kind, str) and kind in NAMED and (said := _named(kind, detail.get("about"))):
+        return said
     step = PHASES.get(phase) if isinstance(phase, str) else None
     return {**nothing, "reason": (step or "It didn't start.") + _IN_THE_LOG}

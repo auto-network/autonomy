@@ -93,6 +93,17 @@ class WorkspaceError(RuntimeError):
     """Raised when repo clone, fetch, or worktree operations fail."""
 
 
+class SecretNeeded(WorkspaceError):
+    """The code can't be fetched for want of a secret. The text is for the
+    log; a person is told the sentence of *kind* (launch_failures.NAMED) with
+    the names in *about*."""
+
+    def __init__(self, message: str, *, kind: str, about: dict):
+        super().__init__(message)
+        self.kind = kind
+        self.about = about
+
+
 class WorktreeUnread(WorkspaceError):
     """Git gave no answer about a worktree. Nothing may be concluded from it,
     least of all that it holds nothing (auto-4c4yy)."""
@@ -355,8 +366,59 @@ def _owner_git_auth(url: str, org: str | None) -> dict:
     try:
         token = github_token_for_owner(owner, org=org)
     except GithubCredentialError as exc:
-        raise WorkspaceError(f"cannot fetch {url}: {exc}") from exc
+        message = f"cannot fetch {url}: {exc}"
+        if exc.problem not in ("absent", "locked"):
+            raise WorkspaceError(message) from exc
+        about, can_add = _secret_names(org, exc.credential)
+        kind = ("secret-locked" if exc.problem == "locked"
+                else "secret-missing" if can_add else "secret-not-described")
+        raise SecretNeeded(message, kind=kind, about=about) from exc
     return _token_git_auth(host, token)
+
+
+def _secret_names(org: str, entry: str = "") -> tuple[dict, bool]:
+    """The names a person knows *org* and vault entry *entry* by, and whether
+    each member adds that secret themselves (the organization describes it)."""
+    from tools.graph import org_ops
+    from tools.graph.schemas import vault_definition
+
+    name, definition = entry.removeprefix(f"{org}:"), None
+    try:
+        shown = org_ops.show_org(org) or {}
+        org_name = ((shown.get("identity") or {}).get("payload") or {}).get("name") or org
+    except Exception:  # noqa: BLE001 — the launch fails with the names it has
+        logger.warning("workspace: no name for organization %s", org, exc_info=True)
+        org_name = org
+    try:
+        definition = vault_definition.read_definition(org, name) if name else None
+    except Exception:  # noqa: BLE001
+        logger.warning("workspace: no definition of %s in %s", name, org, exc_info=True)
+    about = {"org": org_name, "secret": (definition or {}).get("title") or name, "entry": entry}
+    return about, entry == f"{org}:{name}" and (definition or {}).get("scope") == "member"
+
+
+#: What git says when GitHub wants a sign-in it wasn't given: over https, over
+#: ssh, and over ssh on a computer that never used GitHub before.
+_SIGN_IN_WANTED = ("could not read Username for 'https://github.com'", "Permission denied (publickey)",
+                   "Host key verification failed")
+
+
+def _without_a_named_token(url: str, org: str | None, exc: WorkspaceError) -> WorkspaceError:
+    """*exc*, or what a person can do about it: GitHub asked for a sign-in, and
+    *org* names no token for the repository's owner."""
+    from agents.capabilities.github.service import GithubCredentialError, github_credential_entry
+
+    if not org or _is_local_url(url) or not any(said in str(exc) for said in _SIGN_IN_WANTED):
+        return exc
+    host, slug = parse_repo_url(url)
+    if not github_host(host) or "/" not in slug:
+        return exc
+    try:
+        github_credential_entry(slug.split("/", 1)[0], org=org)
+    except GithubCredentialError as unnamed:
+        if unnamed.problem == "unmapped":
+            return SecretNeeded(str(exc), kind="github-no-token-named", about=_secret_names(org)[0])
+    return exc
 
 
 def _token_git_auth(host: str, token: str) -> dict:
@@ -395,9 +457,12 @@ def ensure_managed_clone(
     """
     clone_path = managed_clone_path(url, repos_dir=repos_dir)
     auth = _owner_git_auth(url, org)
-    with _clone_lock(clone_path):
-        return _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout,
-                                            auth=auth)
+    try:
+        with _clone_lock(clone_path):
+            return _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout,
+                                                auth=auth)
+    except WorkspaceError as exc:
+        raise (exc if auth else _without_a_named_token(url, org, exc))
 
 
 def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int,

@@ -61,6 +61,7 @@
       errorMsg: '',
       errorTitle: '',     // a session that never started says so above its reason
       errorSignIn: false, // …and leads to the assistants' sign-in
+      errorSecret: '',    // …or to the step that adds this secret (its vault entry)
 
       // ── Session identity ────────────────────────────────────────
       sessionKey: '',       // store key (tmux_name)
@@ -1542,6 +1543,8 @@
               this.errorMsg = (failure && failure.reason) || (e && e.message) || 'Session not found';
               this.errorTitle = failure ? 'This session didn’t start' : '';
               this.errorSignIn = !!failure && failure.needs === 'assistant-sign-in';
+              var needs = String((failure && failure.needs) || '');
+              this.errorSecret = needs.startsWith('secret:') ? needs.slice(7) : '';
               this._lcSetState('error', 'configure: messages fetch failed');
               return;
             }
