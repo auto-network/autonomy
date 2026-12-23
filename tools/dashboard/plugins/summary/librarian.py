@@ -50,11 +50,17 @@ def _parse_iso(value: str) -> float:
 
 
 _MACHINE_TAG: str | None = None
+NO_KEY_YET = "local"
 
 
 def machine_tag() -> str:
     """A short, stable tag for this machine, so two machines' sessions that
-    happen to share a tmux name never share history in a replicated set."""
+    happen to share a tmux name never share history in a replicated set.
+
+    A new dashboard runs before anybody has signed in, and gets its key only
+    then. Until 2026-12-23 it kept "local" up to its next start, and what it
+    had written under that belonged to nobody afterwards: an open question
+    could not be delivered any more. Only the real one is remembered."""
     global _MACHINE_TAG
     if _MACHINE_TAG is None:
         tag = ""
@@ -63,7 +69,9 @@ def machine_tag() -> str:
             tag = str(machine_boot.machine_id(org="machine") or "")[:12]
         except Exception:  # noqa: BLE001
             tag = ""
-        _MACHINE_TAG = tag or "local"
+        if not tag:
+            return NO_KEY_YET
+        _MACHINE_TAG = tag
     return _MACHINE_TAG
 
 
