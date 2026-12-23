@@ -2431,6 +2431,10 @@ function _frontPageStatus(frame) {
   if (_dashboardStore()?.connectionLost || navigator.onLine === false || (w && w.SUMMARY_OK_AT && Date.now() - w.SUMMARY_OK_AT > 75000)) {
     return [{ id: 'off', text: 'Not connected', tone: 'off', color: FRONT_PAGE_COLORS.bad }];
   }
+  // Something they did or the page asked has had no answer for seconds: a count may be old by now.
+  if (w && w.SUMMARY_WAITING && w.SUMMARY_WAITING()) {
+    return [{ id: 'wait', text: 'Waiting for the server', tone: 'clear', hollow: true, color: FRONT_PAGE_COLORS.dim }];
+  }
   const root = document.querySelector('[data-testid="central-attention-root"]');
   const many = (n, one, more) => n + ' ' + (n > 1 ? more : one);
   const out = [];

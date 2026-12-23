@@ -14,11 +14,30 @@
   'use strict';
   var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1, 'summary.overview': 1, 'summary.look': 1, 'session.message': 1, 'session.message.reply': 1, 'session.ask.answer': 1, 'session.say': 1, 'session.answering': 1, 'session.successor': 1 };
 
+  // What THEY did and got no answer to. After WAIT_MS the app header says so
+  // (SUMMARY_WAITING); it stands at least HOLD_MS, so a short restart doesn't make it flicker.
+  // Time the app spent in the background doesn't count: nothing runs there.
+  // The page's own question for the state may take long on a busy evening while all is well, so it
+  // counts only after STATE_MS, or when it failed twice in a row.
+  var WAIT_MS = 5000, STATE_MS = 20000, HOLD_MS = 2000, asked = [], since = Date.now(), said = 0, failed = 0;
+  function answered(request, ms) {
+    var at = { at: Date.now(), ms: ms || WAIT_MS }; asked.push(at);
+    function over() { asked.splice(asked.indexOf(at), 1); }
+    request.then(over, over); return request;
+  }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) since = Date.now(); });
+  window.SUMMARY_WAITING = function () {
+    var now = Date.now(), late = !document.hidden && (failed > 1 || asked.some(function (x) { return now - Math.max(x.at, since) > x.ms; }));
+    if (late) { said = said || now; return true; }
+    if (said && now - said < HOLD_MS) return true;
+    said = 0; return false;
+  };
+
   function post(path, body, quiet) {
-    return fetch(path, {
+    return (quiet ? function (r) { return r; } : answered)(fetch(path, {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    })).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (d) { if (!quiet) schedule(300); return d; });
   }
   // Files go to the session's own machine, over the session viewer's upload; once the words are sent they show in that session as well.
@@ -96,12 +115,12 @@
   var lastShape = null, lastWork = {}, timer = null, inflight = false;
   function load() {
     if (inflight) return; inflight = true;
-    fetch('/api/summary/state', { credentials: 'same-origin' }).then(function (r) {
+    answered(fetch('/api/summary/state', { credentials: 'same-origin' }), STATE_MS).then(function (r) {
       if (r.status === 401) { location.href = '/unlock?next=' + encodeURIComponent('/summary'); throw new Error('auth'); }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (s) {
-      window.SUMMARY_OK_AT = Date.now();       // the app header shows a lost connection from this
+      failed = 0; window.SUMMARY_OK_AT = Date.now();       // the app header shows a lost connection from this
       var V = window.SUMMARY_VIEW;
       if (!window.FIXTURE) { window.FIXTURE = s; lastShape = shape(s); lastWork = works(s); return; }
       if (!V) return;
@@ -119,7 +138,7 @@
       var sh = shape(s);
       Object.keys(live).forEach(function (id) { if (w[id]) w[id].live = live[id]; });   // a full redraw keeps the ring
       if (sh !== lastShape || needReplace) { lastShape = sh; V.replace(s); }
-    }).catch(function () { /* keep showing what we have */ })
+    }).catch(function () { failed++; /* keep showing what we have */ })
       .then(function () { inflight = false; });
   }
   function schedule(ms) { clearTimeout(timer); timer = setTimeout(load, ms); }
