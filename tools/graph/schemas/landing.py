@@ -28,7 +28,9 @@ LANDING_REQUEST_REVISION = 1
 LANDING_HOME_SET_ID = "autonomy.landing.home"
 LANDING_HOME_REVISION = 1
 
-STATES = ("waiting", "landed", "withdrawn")
+#: ``unrecognised``: commits with its messages are on master, but not the
+#: changes it names; nobody can say that what was judged is what landed.
+STATES = ("waiting", "landed", "unrecognised", "withdrawn")
 ID_RE = re.compile(r"\d{8}T\d{6}-[0-9a-f]{10}")
 
 SYNOPSIS = {
@@ -64,7 +66,7 @@ class LandingRequestV1(SettingSchema):
     commits: list = field(required=True, description="[{sha, key, title}], oldest first; key names the change.")
     note: str = field(default="", description="What the author says about it.")
     requested_at: str = field(required=True, description="ISO-8601, UTC.")
-    state: str = field(required=True, description="waiting, landed or withdrawn.")
+    state: str = field(required=True, description="waiting, landed, unrecognised or withdrawn.")
     reviews: list = field(default_factory=list, description="[{by, at, clear, note}], oldest first.")
     holds: list = field(default_factory=list, description="[{by, at, why, lifted_by, lifted_at}].")
     tests: list = field(default_factory=list, description="[{by, at, passed, failed, note}]: what a session reported.")

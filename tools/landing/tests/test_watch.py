@@ -72,7 +72,7 @@ def test_a_landing_the_program_would_have_done_too(world):
     assert (row["state"], row["stopped_by"]) == ("landed", [])
     assert row["landed"] == [_git(repo, "rev-parse", "HEAD~1"), before] and row["landed"] != shas
     assert _git(repo, "rev-parse", "HEAD") == before        # it moved nothing
-    assert record.compare(rows) == {"same": 1, "refused": 0, "would_now": 0}
+    assert record.compare(rows) == {"same": 1, "refused": 0, "unrecognised": 0, "would_now": 0}
 
 
 def test_a_landing_it_would_have_refused_says_why(world):
@@ -82,7 +82,20 @@ def test_a_landing_it_would_have_refused_says_why(world):
     _git(repo, "cherry-pick", *shas)
     _look(repo)
     assert rows[request_id]["stopped_by"] == ["On hold by auto-holder@SJC: not yet"]
-    assert record.compare(rows) == {"same": 0, "refused": 1, "would_now": 0}
+    assert record.compare(rows) == {"same": 0, "refused": 1, "unrecognised": 0, "would_now": 0}
+
+
+def test_a_change_that_landed_in_another_form_is_not_recognised_and_not_counted(world):
+    repo, shas, request_id, ready, rows = world
+    ready()
+    _git(repo, "cherry-pick", *shas)
+    (repo / "b").write_text("x\nchanged while landing\n")
+    _git(repo, "commit", "-q", "-a", "--amend", "--no-edit")
+    assert _look(repo) == [request_id]
+    assert rows[request_id]["state"] == "unrecognised"          # never "still waiting"
+    assert rows[request_id]["landed"][1] == _git(repo, "rev-parse", "HEAD")
+    assert record.compare(rows) == {"same": 0, "refused": 0, "unrecognised": 1, "would_now": 0}
+    assert _look(repo) == []
 
 
 def test_half_a_change_is_not_landed(world):

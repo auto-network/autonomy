@@ -169,12 +169,14 @@ def act(org: str, by: str, request_id: str, action: str, body: dict[str, Any]) -
 
 
 def compare(records: dict[str, dict]) -> dict[str, int]:
-    """Watch mode in three numbers, over what landed: the program would have
-    landed it too; it would have refused; and of those waiting, it would have
-    landed them by now."""
+    """Watch mode in numbers. Over what landed: the program would have landed
+    it too, or refused. Apart from those, because they compare nothing: what
+    reached master in another form. And of those waiting, which it would have
+    landed by now."""
     landed = [item for item in records.values() if item["state"] == "landed"]
     return {"same": sum(1 for item in landed if not item["stopped_by"]),
             "refused": sum(1 for item in landed if item["stopped_by"]),
+            "unrecognised": sum(1 for item in records.values() if item["state"] == "unrecognised"),
             "would_now": sum(1 for item in records.values() if item["state"] == "waiting" and item["ready_at"])}
 
 
@@ -182,15 +184,22 @@ def observe(org: str, request_id: str, master: dict[str, str], verdicts: dict[st
             reviewers: list[str]) -> bool:
     """What watch mode sees of one request: note when nothing stops it, and
     close it when *master* ``{scan key: commit}`` holds all its commits, with
-    what still stopped it then. Returns whether the record changed."""
+    what still stopped it then. When only their messages are there, the lines
+    around the changes moved or the changes did: it is ``unrecognised``.
+    Returns whether the record changed."""
     with _locked():
         record = _open(org, request_id)
         stopped = missing(record, verdicts, reviewers)
         landed = [master.get(commit["key"]) for commit in record["commits"]]
+        # A scan key is <patch id>.<message hash>; a session's message names its turn.
+        messages = {key.partition(".")[2]: sha for key, sha in reversed(master.items())}
+        alike = [messages.get(commit["key"].partition(".")[2]) for commit in record["commits"]]
         before = record["ready_at"]
         record["ready_at"] = "" if stopped else before or _now()
         if all(landed):
             record.update(state="landed", landed=landed, ended_at=_now(), stopped_by=stopped)
+        elif all(alike):
+            record.update(state="unrecognised", landed=alike, ended_at=_now(), stopped_by=stopped)
         elif record["ready_at"] == before:
             return False
         _write(org, request_id, record)

@@ -54,7 +54,10 @@ def _show(item: dict, full: bool = False) -> None:
             print(f"    {'cleared' if review['clear'] else 'NOT cleared'} by {review['by']} {review['at']} {review['note']}")
         for tests in item["tests"]:
             print(f"    {tests['by']} reported {tests['passed']} passed, {tests['failed']} failed {tests['at']}")
-    if item["landed"]:
+    if item["state"] == "unrecognised":
+        print(f"    NOT RECOGNISED: {' '.join(sha[:9] for sha in item['landed'])} on master have its messages, "
+              "but are not the changes it names")
+    elif item["landed"]:
         print(f"    landed as {' '.join(sha[:9] for sha in item['landed'])} at {item['ended_at']}")
         for why in item.get("stopped_by") or []:
             print(f"    the program would not have: {why}")
@@ -88,6 +91,8 @@ def cmd_list(args) -> None:
     if said["same"] or said["refused"]:
         print(f"  Watch mode: of {said['same'] + said['refused']} landed, the program would have landed "
               f"{said['same']} and refused {said['refused']}")
+    if said["unrecognised"]:
+        print(f"  Not recognised, and not counted: {said['unrecognised']}. They reached master in another form")
 
 
 def cmd_show(args) -> None:
