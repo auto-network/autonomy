@@ -22,7 +22,23 @@ Docker or the tmux it finds. In a session those are the session's own. Do not
 run this where docker.sock is a machine's.
 
 No ``graph`` command inside the clone: it creates data/personal.db there, and
-the suite's own guard then ends the run red."""
+the suite's own guard then ends the run red.
+
+A RED TEST means a repair and a new pass. Without a new pass only when all of
+this holds, for at most two red tests, and it is then called "whole pass, 1
+test repaired afterwards", never green:
+
+1. The pass ran on exactly the code that lands, everything else in it was
+   green, and nothing but the repair came after it.
+2. The fault is proven to be the test's: reproduced on purpose, failing in the
+   same way. Green on a second run proves nothing.
+3. The repair changes that one test file, no conftest, harness or helper, and
+   takes away or weakens no assertion.
+4. The whole file is green on the tip, also with the fault provoked.
+5. Both reviewers have read it, and the next pass runs it again.
+
+Never for a test of what is landing, nor for signing, sync, sign-in or the
+vault."""
 from __future__ import annotations
 
 import argparse
