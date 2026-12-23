@@ -265,6 +265,21 @@ def test_status_identity_alone_still_needs_onboarding(env, root):
     assert body["enforced"] is True
 
 
+def test_status_says_when_a_sign_in_comes_first(env, root, monkeypatch):
+    from tools.dashboard import org_sync_channels
+    waiting, asked = ["acorn"], []
+    monkeypatch.setattr(org_sync_channels, "waiting_for_sign_in", lambda: asked.append(1) or waiting)
+    assert "sign_in_first" not in env.get("/api/identity/status").json()        # nobody is here yet
+    _store_identity(env, root)
+    assert env.get("/api/identity/status").json()["sign_in_first"] is True
+    waiting.clear()
+    assert "sign_in_first" not in env.get("/api/identity/status").json()
+    n = len(asked)
+    assert _enroll(env, root).status_code == 200
+    waiting.append("acorn")
+    assert "sign_in_first" not in env.get("/api/identity/status").json() and len(asked) == n     # nothing opens by itself any more
+
+
 def test_status_fully_enrolled(env, root):
     _store_identity(env, root)
     assert _enroll(env, root).status_code == 200

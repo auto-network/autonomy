@@ -321,7 +321,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    h=[{height:0,paddingTop:0,paddingBottom:0,opacity:0},{height:p.offsetHeight+'px',opacity:1}];p.style.overflow='hidden';a=p._a=p.animate(on?h:h.reverse(),{duration:280,easing:EASE});a.onfinish=function(){rest();if(!wide.matches)fit()}}
  function signInAgain_(b){var S=null,n;if(b.disabled)return;try{S=window.parent.AutonomyProfileSheet}catch(x){}if(!S||!S.signInAgain){window.top.location.href='/';return}
    n=++signing_;b.disabled=true;b.textContent='Signing in';function over(){if(n!==signing_)return;b.disabled=false;b.textContent='Sign in'}
-   S.signInAgain().then(function(ok){if(ok)setTimeout(over,15000);else over()},function(e){over();say('That didn\u2019t work. '+(e&&e.message&&!/^\[/.test(e.message)?e.message:'Please try it again.'))})}
+   S.signInAgain().then(function(ok){if(!ok)return over();var k=0,t=setInterval(function(){if(!state.sign_in||++k>7){clearInterval(t);over()}else dispatchEvent(new Event('summary:ask'))},2000);dispatchEvent(new Event('summary:ask'))},function(e){over();say('That didn\u2019t work. '+(e&&e.message&&!/^\[/.test(e.message)?e.message:'Please try it again.'))})}
  /* nobody has ever worked here, and the server knows it: one sentence on what this page is for, and the way to begin. Nothing else on it. */
  var START_='/welcome?start=1';
  function new_(o){return (o.sessions==='none'||o.joining)&&!o.trouble&&!o.topics.some(function(t){return cards(t).length})&&!(o.messages||[]).length}

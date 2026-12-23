@@ -215,6 +215,7 @@
     if (V.state().orgs.some(function (o) { var l = o.talk && o.talk.lines, z = l && l[l.length - 1]; return z && (z.who === 'you' || z.kind === 'comment' && !(z.replies || []).length) && Date.now() - Date.parse(z.at) < 600000; })) load();
   }, 3000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) schedule(100); });
+  addEventListener('summary:ask', function () { schedule(0); });       // the page expects something to have changed
   try {
     var es = new EventSource('/api/events');
     es.addEventListener('setting.changed', function (ev) {

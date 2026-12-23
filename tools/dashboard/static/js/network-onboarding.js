@@ -439,6 +439,7 @@
 
   function close() {
     O = null;
+    _ambient = false;
     _ceremonyRoot = null;  // a closed ceremony keeps no signing key
     // The recovery code is kept while the page lives (see _pendingRecovery).
     _secretsDone = null;
@@ -589,6 +590,14 @@
     close();
   }
 
+  // Opened by itself, and whether somebody asked for a sign-in meanwhile:
+  // two questions for the password never stand on top of each other.
+  var _ambient = false, _gaveWay = false;
+  function makeWay() {
+    _gaveWay = true;
+    if (_ambient && O && !O.busy) close();
+  }
+
   async function maybeOpen() {
     // The welcome shell (bead auto-inpkd) drives onboarding explicitly from
     // its own step-1 "Begin", showing its quest rail first — the ambient
@@ -609,8 +618,12 @@
           try { skipped = localStorage.getItem('autonomy.welcome.passkeySkipped:' + location.host) === '1'; }
           catch (e) { skipped = false; }
           if (skipped) return;
+          // The next page asks again.
+          if (status.sign_in_first || _gaveWay || document.querySelector('[data-testid="open-root"]')) return;
         }
+        _ambient = true;
         await open({ step: status.personal_identity ? 2 : 1 });
+        if (_gaveWay && status.personal_identity) makeWay();
       }
     } catch (e) { /* no server-side identity support → stay quiet */ }
   }
@@ -936,6 +949,7 @@
     open: open,
     close: close,
     maybeOpen: maybeOpen,
+    makeWay: makeWay,
     openSecrets: openSecrets,
     openSecret: openSecret,
     canCreatePasskey: _canMakePasskey,

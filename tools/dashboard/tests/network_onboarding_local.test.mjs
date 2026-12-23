@@ -297,6 +297,45 @@ test('on the new address, the password hint says where the saved password is', a
   assert.equal(w.document.querySelector('[data-testid="onboarding-password-again"]'), null);
 });
 
+// Two questions for the password never stand on top of each other: seen on a
+// second computer, where the front page asked for one more sign-in.
+function ambient(status) {
+  const { w } = boot();
+  delete w.__AUTONOMY_WELCOME_SHELL__;
+  const before = w.fetch;
+  w.fetch = async (url, o) => url === '/api/identity/status'
+    ? reply(200, { personal_identity: { display_name: 'Maya' }, onboarding_needed: true, ...status }) : before(url, o);
+  return { w, stands: () => !!w.document.getElementById('network-onboarding') };
+}
+
+test('by itself it opens where no passkey is, and not where a sign-in comes first', async () => {
+  const plain = ambient({}), first = ambient({ sign_in_first: true });
+  await plain.w.AutonomyOnboarding.maybeOpen();
+  await first.w.AutonomyOnboarding.maybeOpen();
+  assert.deepEqual([plain.stands(), first.stands()], [true, false]);
+  await first.w.AutonomyOnboarding.open({ step: 2 });
+  assert.equal(first.stands(), true);             // asked for, it opens all the same
+});
+
+test('a sign-in is open: it stays away', async () => {
+  const { w, stands } = ambient({});
+  w.document.body.innerHTML = '<div data-testid="open-root"></div>';
+  await w.AutonomyOnboarding.maybeOpen();
+  assert.equal(stands(), false);
+});
+
+test('it opened by itself, then a sign-in is asked for: it makes way, also in the middle of opening', async () => {
+  const there = ambient({}), coming = ambient({}), asked = ambient({});
+  await there.w.AutonomyOnboarding.maybeOpen();
+  there.w.AutonomyOnboarding.makeWay();
+  const opening = coming.w.AutonomyOnboarding.maybeOpen();
+  coming.w.AutonomyOnboarding.makeWay();
+  await opening;
+  await asked.w.AutonomyOnboarding.open({ step: 2 });
+  asked.w.AutonomyOnboarding.makeWay();
+  assert.deepEqual([there.stands(), coming.stands(), asked.stands()], [false, false, true]);
+});
+
 // ── review of landing B (auto-1222-192551, 2026-12-23) ────────────────────
 
 function recoveryStub(made) {

@@ -211,7 +211,7 @@ def without_keys(shown: tuple[str, ...]) -> frozenset:
     return known
 
 
-SIGN_IN_S = {"named": 5, "copying": 10, "": 60}
+SIGN_IN_S = {"named": 2, "copying": 10, "": 60}
 #: when it was asked, of which organizations, why it is asked again when, the answer
 _SIGN_IN: tuple[float, tuple, str, tuple] = (float("-inf"), (), "", ())
 

@@ -84,7 +84,8 @@
           // The same for organizations that came to this computer after the last sign-in here.
           signInAgain: function () { return unlockOnce('Sign in here once more'); } };
         function unlockOnce(title) {
-          var opened = false;
+          var opened = false, setup = root.AutonomyOnboarding;
+          if (setup && setup.makeWay) setup.makeWay();
           return self.runCeremony(title, 'join', false, function () { opened = true; }).then(function () {
             if (self.profError) throw new Error(self.profError);
             return opened;

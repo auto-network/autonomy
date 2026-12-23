@@ -176,12 +176,15 @@ describe('profile sheet model', () => {
 
   it('the front page asks for one unlock: its own title, no restart, and whether it was opened', async () => {
     const s = sheet(win), asked = [];
+    let way = 0;
+    win.AutonomyOnboarding = { makeWay() { way += 1; } };
     s.init();
     s.runCeremony = (title, busy, restore, opened) => { asked.push([title, busy, restore]); if (asked.length !== 2) opened(); s.profError = asked.length === 3 ? 'No connection' : ''; return Promise.resolve(); };
     assert.equal(await win.AutonomyProfileSheet.signInAgain(), true);
     assert.equal(await win.AutonomyProfileSheet.finishJoining('Birch'), false, 'closed without it');
     await assert.rejects(win.AutonomyProfileSheet.signInAgain(), /No connection/);
     assert.deepEqual(asked.slice(0, 2), [['Sign in here once more', 'join', false], ['Finish joining Birch', 'join', false]]);
+    assert.equal(way, 3, 'what had opened by itself makes way first');
   });
 
   it('the sheet\'s own back and X go through history', () => {

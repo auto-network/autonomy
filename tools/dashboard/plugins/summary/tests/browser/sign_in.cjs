@@ -26,7 +26,7 @@ const TEXT = 'Sign in here once more, so your other computers can see this one�
       await t.js(`${B}.click()`); await t.wait(150); out['one tap asks once' + at_] = await t.js(`(${B}.click(),asked)`) === 1 && await t.js(`${B}.textContent`) === 'Signing in';
       await t.js('ok(false)'); await t.wait(150); out['closed without it: it can be tapped again' + at_] = await t.js(`${B}.textContent+${B}.disabled`) === 'Sign infalse';
       await t.js(`${B}.click()`); await t.js(`no(new Error('[object Object]'))`); await t.wait(200); out['it didn’t work: said in words' + at_] = /That didn’t work\. Please try it again\./.test(await t.js(`document.querySelector('.toast').textContent`)) && await t.js(`${B}.disabled`) === false;
-      await t.js(`${B}.click()`); await t.js('ok(true)'); await t.wait(1300); out['signed in: it stands until the server says so' + at_] = await t.js(`${B}.textContent`) === 'Signing in' && /Signing in$/.test(await line());
+      await t.js(`window.again=0;addEventListener('summary:ask',()=>again++);${B}.click()`); await t.js('ok(true)'); await t.wait(1300); out['it asks the server at once' + at_] = await t.js('again') === 1; out['signed in: it stands until the server says so' + at_] = await t.js(`${B}.textContent`) === 'Signing in' && /Signing in$/.test(await line());
       // it goes by itself, and what is below glides
       const from = await below(w); await t.js(`window.way=[];(function f(){way.push(document.querySelector('${w < 900 ? '.stack' : '.wall'}').getBoundingClientRect().top);if(way.length<240)requestAnimationFrame(f)})()`); await replace(false, 'gone'); await t.wait(1600);
       const way = await t.js('way'), steps = way.slice(1).map((y, i) => Math.abs(y - way[i]));

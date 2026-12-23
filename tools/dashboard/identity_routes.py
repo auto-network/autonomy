@@ -366,7 +366,14 @@ async def get_status(request: Request) -> JSONResponse:
             personal_profile.get_effective_profile())
     except Exception:
         profile = None
+    # Asked only where "Secure your account" would open by itself: an
+    # organization here waits for one more sign-in, and that comes first.
+    sign_in_first = False
+    if identity is not None and not rows and session is not None:
+        from tools.dashboard import org_sync_channels
+        sign_in_first = bool(await asyncio.to_thread(org_sync_channels.waiting_for_sign_in))
     return JSONResponse({
+        **({"sign_in_first": True} if sign_in_first else {}),
         "personal_identity": identity,
         "profile": profile,
         "passkeys": rows,
