@@ -26,14 +26,13 @@ def store(monkeypatch):
     from tools.dashboard import tokens_rollup
     from tools.graph import ops, settings_ops
 
-    s = SimpleNamespace(rows={}, disks={"/data": 60, "/": 60}, removed=[])
+    s = SimpleNamespace(rows={}, disks={"/": 60})
     monkeypatch.setattr(tokens_rollup, "machine_identity", lambda: ME)
     monkeypatch.setattr(ops, "upsert_by_key",
                         lambda set_id, rev, key, payload, *, org: s.rows.__setitem__(key, payload))
     monkeypatch.setattr(settings_ops, "read_set", lambda set_id, *, org, peers: SimpleNamespace(
-        members=[SimpleNamespace(key=k, payload=v) for k, v in s.rows.items()]))
-    monkeypatch.setattr(settings_ops, "remove_settings_by_key_prefix",
-                        lambda set_id, *, prefix, org: s.removed.append(prefix))
+        members=[SimpleNamespace(id=k, key=k, payload=v) for k, v in s.rows.items()]))
+    monkeypatch.setattr(settings_ops, "remove_setting", lambda id_, *, org: s.rows.pop(id_))
     monkeypatch.setattr(md, "measure", lambda: (s.disks["/"] * GIB, 1000 * GIB))
     return s
 
@@ -93,11 +92,22 @@ def test_the_margin_uses_the_machines_own_last_answer(store):
     assert md.record(NOW + 3600)["low"] is False
 
 
-def test_days_past_retention_go(store):
+def test_a_machine_removes_only_its_own_old_rows(store):
     store.rows[f"2026-10-01:{ME}"] = _row(83, 500)
+    store.rows[f"2026-10-01:{OTHER}"] = _row(83, 500)
     store.rows[f"2026-12-01:{ME}"] = _row(22, 500)
     md.record(NOW)
-    assert store.removed == ["2026-10-01"]
+    assert sorted(store.rows) == sorted([
+        f"2026-10-01:{OTHER}", f"2026-12-01:{ME}", f"2026-12-23:{ME}"])
+
+
+def test_a_clock_a_year_ahead_harms_no_other_machine_and_leaves_nothing(store):
+    others = {f"2026-12-{d}:{OTHER}": _row(23 - d, 500) for d in (20, 21, 22, 23)}
+    store.rows.update(others)
+    md.record(NOW + 365 * DAY)
+    assert others.items() <= store.rows.items()
+    md.record(NOW)                          # the clock is right again
+    assert store.rows.keys() == others.keys() | {f"2026-12-23:{ME}"}
 
 
 def test_a_machine_without_an_id_records_nothing(store, monkeypatch):

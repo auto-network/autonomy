@@ -11,7 +11,7 @@ import logging
 import os
 import shutil
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from tools.graph.schemas.machine_disk import KEEP_DAYS, SCHEMA_REVISION, SET_ID
 
@@ -63,9 +63,9 @@ def is_low(free: int, total: int, left: float | None, was_low: bool) -> bool:
     return free < share * total or (free < gib * _GIB and left is not None and left < soon)
 
 
-def _rows(machine: str) -> list[dict]:
+def _own_rows(machine: str) -> list:
     from tools.graph import settings_ops
-    return [dict(m.payload) for m in settings_ops.read_set(SET_ID, org=STORE, peers=[]).members
+    return [m for m in settings_ops.read_set(SET_ID, org=STORE, peers=[]).members
             if m.key.partition(":")[2] == machine]
 
 
@@ -79,17 +79,22 @@ def record(now: float | None = None) -> dict | None:
         return None
     at = time.time() if now is None else now
     free, total = measure()
-    earlier = _rows(machine)
-    newest = max(earlier, key=lambda r: r["measured_at"], default=None)
+    # Its own rows only, each by its id: with a wrong clock a machine would
+    # otherwise take the other machines' history with it, on all of them. A
+    # row it wrote itself while its clock was ahead would stay its newest.
+    earlier, gone = [], []
+    for m in _own_rows(machine):
+        age = at - m.payload["measured_at"]
+        (earlier if -INTERVAL_S <= age <= KEEP_DAYS * _DAY_S else gone).append(m)
+    rows = [dict(m.payload) for m in earlier]
+    newest = max(rows, key=lambda r: r["measured_at"], default=None)
     row = {"free_bytes": free, "total_bytes": total, "measured_at": at,
-           "low": is_low(free, total, days_left(free, total, at, earlier),
+           "low": is_low(free, total, days_left(free, total, at, rows),
                          bool(newest and newest["low"] and newest["total_bytes"] == total))}
     today = datetime.fromtimestamp(at, timezone.utc)
     ops.upsert_by_key(SET_ID, SCHEMA_REVISION, f"{today:%Y-%m-%d}:{machine}", row, org=STORE)
-    cut = (today - timedelta(days=KEEP_DAYS)).timestamp()
-    for day in sorted({f"{datetime.fromtimestamp(r['measured_at'], timezone.utc):%Y-%m-%d}"
-                       for r in earlier if r["measured_at"] < cut}):
-        settings_ops.remove_settings_by_key_prefix(SET_ID, prefix=day, org=STORE)
+    for m in gone:
+        settings_ops.remove_setting(m.id, org=STORE)
     return row
 
 
