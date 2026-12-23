@@ -2085,11 +2085,12 @@ function _recordOperatorActivity() {
   } catch (_e) {}
 }
 
-// ── Last-session restore ─────────────────────────────────────
-// Persist the canonical path of the most-recently-viewed session. Keyed on
-// the full /session/<project>/<name> URL so restore is a no-op lookup.
+// ── Restoring the last page ──────────────────────────────────
+// This device's most recently viewed session (its canonical
+// /session/<project>/<name> path) or the front page, whichever came last.
 const _LAST_SESSION_KEY = 'lastSessionPath';
 const _LAST_SESSION_TS_KEY = 'lastSessionTs';
+const _FRONT_PLACE_KEY = 'frontPagePlace';    // where the person is on the front page
 
 function _recordLastSessionView(path) {
   try {
@@ -2098,8 +2099,13 @@ function _recordLastSessionView(path) {
   } catch (_e) { /* private mode / quota — non-fatal */ }
 }
 
+function _storedFrontPlace() {
+  try { return JSON.parse(localStorage.getItem(_FRONT_PLACE_KEY)) || null; } catch (_e) { return null; }
+}
+
 // On a cold app start that lands on the home start_url ('/'), drop straight
-// back into the most-recently-viewed session IF it is still live — mirrors a
+// back into the front page, on the card they were on, or into the
+// most-recently-viewed session IF it is still live — mirrors a
 // native app reopening to its last screen. Runs once per page load (only from
 // the boot path), so client-side nav to the home page never triggers it: no
 // redirect loop, no surprise once you're already using the app.
@@ -2129,6 +2135,10 @@ async function _maybeRestoreLastSession() {
   } catch (_e) { /* storage unavailable — restore normally */ }
   let stored;
   try { stored = localStorage.getItem(_LAST_SESSION_KEY); } catch (_e) { return; }
+  if (stored === '/summary') {
+    navigateTo(stored, { unasked: true, front: _storedFrontPlace() });
+    return;
+  }
   if (!stored || !_isSessionPath(stored)) return;
   // Liveness gate: the tmux name is the last path segment.
   const tmux = stored.split('/').pop();
@@ -2170,7 +2180,8 @@ function _frontPagePlace() {
 // (goBack, goBackTo). *opts.sessionKnown*: the caller took the address from the
 // Sessions list, so nothing has to be asked; nor for a running session this
 // page lists, whatever link names it. *opts.unasked*: the app opened it
-// by itself, so nothing came before it.
+// by itself, so nothing came before it. *opts.front*: the place to
+// start from on the front page.
 function navigateTo(path, opts) {
   if (path === window.location.pathname + window.location.search) return;
   _recordOperatorActivity();
@@ -2180,7 +2191,7 @@ function navigateTo(path, opts) {
   const sessionKnown = !!(opts && opts.sessionKnown)
     || (_isSessionPath(path.split(/[?#]/)[0]) && !/[?&]machine=/.test(path)
       && window.SessionAddress.listed(window.SessionAddress.inPath(path)));
-  history.pushState({ from, sessionKnown }, '', path);
+  history.pushState({ from, sessionKnown, ...(opts && opts.front ? { front: opts.front } : {}) }, '', path);
   // Record the most-recently-viewed session here (not only in route()): the
   // mobile overlay branch below returns BEFORE route() runs, so recording in
   // route() alone misses every session opened from the list on mobile — which
@@ -2283,6 +2294,7 @@ function renderSummaryFragment() {
   pageTitle.textContent = 'Front page';
   // Its text boxes may use the capsule (voice_surfaces in /api/plugins).
   window.Autonomy._activePluginId = 'summary';
+  _recordLastSessionView('/summary');
   window.FRONT_PAGE_PLACE = (history.state && history.state.front) || null;
   _replaceFragment(content,
     '<div id="summary-frame-host" style="position:fixed;right:0;bottom:0;z-index:10;background:#0f1012">'
@@ -2394,13 +2406,16 @@ function renderSummaryFragment() {
   const timer = setInterval(paint, 700);
   // Leaving by the browser's own back or forward gives no moment to note the
   // place, so it is noted as it changes (iOS allows 100 writes in 30 seconds).
-  let noted = JSON.stringify(history.state && history.state.front || null);
+  // The installed app loses its history when it is restarted, so the place is
+  // also kept on the device (_maybeRestoreLastSession).
+  let noted = null;      // so the first look always stores it: they may have stepped back to an older place
   const keeper = setInterval(() => {
     const { front } = _frontPagePlace();
     const now = JSON.stringify(front || null);
     if (!front || now === noted || !document.body.contains(frame)) return;
     noted = now;
     history.replaceState({ ...(history.state || {}), front }, '');
+    try { localStorage.setItem(_FRONT_PLACE_KEY, now); } catch (_e) { /* private mode / quota */ }
   }, 1000);
   window.addEventListener('app:navigating', () => {
     clearInterval(timer);
@@ -2990,7 +3005,12 @@ if (typeof window !== 'undefined') {
     document.body.appendChild(script);
   }
   _renderSidebarPlugins();
+  // The installed app may be started again on the front page itself, with no history.
+  if (window.navigator.standalone === true && window.location.pathname === '/summary'
+      && !(history.state && history.state.front) && _storedFrontPlace()) {
+    history.replaceState({ ...history.state, front: _storedFrontPlace() }, '');
+  }
   route();
-  // After the home page paints, jump back into the last live session (if any).
+  // After the home page paints, go back to the front page or the last live session.
   _maybeRestoreLastSession();
 })();

@@ -22,7 +22,7 @@ function slice(name) {
   return appSrc.slice(start, end + 3);
 }
 
-function harness({ pendingKey, live = true } = {}) {
+function harness({ pendingKey, live = true, last = '/session/autonomy/auto-123', place } = {}) {
   const calls = { navigated: null, fetched: [] };
   const storage = () => {
     const m = new Map();
@@ -33,12 +33,14 @@ function harness({ pendingKey, live = true } = {}) {
     localStorage: storage(),
     sessionStorage: storage(),
     fetch: async (url) => { calls.fetched.push(url); return { ok: true, json: async () => ({ is_live: live }) }; },
-    navigateTo: (p) => { calls.navigated = p; },
+    navigateTo: (p, o) => { calls.navigated = p; calls.opts = o; },
     encodeURIComponent,
   };
-  sandbox.localStorage.setItem('lastSessionPath', '/session/autonomy/auto-123');
+  sandbox.localStorage.setItem('lastSessionPath', last);
+  if (place !== undefined) sandbox.localStorage.setItem('frontPagePlace', place);
   if (pendingKey) sandbox.sessionStorage.setItem(pendingKey, '{"factor_id":"pk.1"}');
-  const src = "const _LAST_SESSION_KEY = 'lastSessionPath';"
+  const src = "const _LAST_SESSION_KEY = 'lastSessionPath', _FRONT_PLACE_KEY = 'frontPagePlace';"
+    + slice('function _storedFrontPlace')
     + slice('function _isSessionPath') + slice('async function _maybeRestoreLastSession')
     + '\n;__run = _maybeRestoreLastSession;';
   const fn = new Function('window', 'localStorage', 'sessionStorage', 'fetch', 'navigateTo',
@@ -51,6 +53,23 @@ test('without a pending enrollment, cold boot resumes the live last session', as
   const { run, calls } = harness({});
   await run();
   assert.equal(calls.navigated, '/session/autonomy/auto-123');
+});
+
+test('last on the front page: back there, on the same card, without asking about any session', async () => {
+  const place = { org: 'o', topic: 'b', card: 'q2', open: true };
+  const { run, calls } = harness({ last: '/summary', place: JSON.stringify(place) });
+  await run();
+  assert.equal(calls.navigated, '/summary');
+  assert.deepEqual(calls.opts, { unasked: true, front: place });
+  assert.equal(calls.fetched.length, 0);
+});
+
+test('a place that cannot be read: the front page as usual', async () => {
+  for (const place of [undefined, '{broken', 'null']) {
+    const { run, calls } = harness({ last: '/summary', place });
+    await run();
+    assert.deepEqual([calls.navigated, calls.opts.front], ['/summary', null]);
+  }
 });
 
 for (const key of ['autonomy.factor.pending-slot', 'autonomy.factor.slot-enrolled', 'autonomy.factor.open-credentials']) {
