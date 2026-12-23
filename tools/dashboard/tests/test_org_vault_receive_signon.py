@@ -29,6 +29,8 @@ def _reload_receiver():
         # Same filesystem fixture as test_vault_hot_reload. Production's RAM
         # guard is tested separately; serialization and restoration are real.
         mp.setattr('tools.network.storagekit.memory_cache.assert_memory_backed', lambda *_: None)
+        # The identity is a fixture in the first process too, never on disk.
+        mp.setattr(unlock_routes, '_personal_member', lambda: object())
         assert unlock_routes.restore_vault_across_hot_reload()
         row = settings_ops.read_set_key('autonomy.network.link-channel-key', data['token'], org=data['org'])
         seed = (row or {}).get('payload', {}) or {}

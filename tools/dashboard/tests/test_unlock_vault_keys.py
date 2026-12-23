@@ -280,6 +280,7 @@ def _snapshot_env(monkeypatch, tmp_path):
     from tools.dashboard import unlock_routes as ur
 
     monkeypatch.setattr(ur, "_keycache_mount", lambda: tmp_path, raising=False)
+    monkeypatch.setattr(ur, "_personal_member", lambda: object())  # set up
     return ur
 
 
@@ -298,7 +299,8 @@ def test_a_successful_restore_consumes_the_snapshot(monkeypatch, tmp_path):
     monkeypatch.setattr(ur, "_install_personal_audited_delegate", lambda *a: None)
     monkeypatch.setattr(ur, "_ensure_sealed_settings_pepper", lambda: None)
     monkeypatch.setattr(
-        ur, "_validate_audited_delegate_pair", lambda a, b: (a, b))
+        ur, "_validate_audited_delegate_pair", lambda a, b: (a, "public"))
+    monkeypatch.setattr(ur, "_published_audited_recipient", lambda: "public")
 
     assert ur.restore_vault_across_hot_reload() is True
     assert len(cleared) == 4, "a consumed snapshot must be cleared, including org keys"

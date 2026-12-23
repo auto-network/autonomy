@@ -84,6 +84,8 @@ from tools.graph.schemas.personal_identity import (  # noqa: F401
     _RP_ID_RE,
 )
 
+logger = logging.getLogger(__name__)
+
 RP_NAME = "Autonomy"
 
 #: A registration ceremony (options → authenticator → verify) is a human
@@ -552,6 +554,11 @@ async def post_personal(request: Request) -> JSONResponse:
     # error there if it persists).
     from tools.dashboard import unlock_routes
     unlock_routes.bust_enforce_cache()
+    try:
+        # Whatever the key cache holds now is an erased dashboard's.
+        unlock_routes._clear_vault_snapshot()
+    except OSError:
+        logger.warning("the key cache could not be cleared", exc_info=True)
     try:
         unlock_routes.attach_session_cookie(
             response, request,

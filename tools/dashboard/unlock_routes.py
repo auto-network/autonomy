@@ -1575,8 +1575,8 @@ def _ensure_sealed_settings_pepper() -> None:
         logger.warning("sealed-settings pepper mint failed", exc_info=True)
 
 
-def _assert_audited_recipient_compatible(public_hex: str) -> None:
-    """Refuse root-recipient drift before any process-warm seam changes."""
+def _published_audited_recipient() -> str | None:
+    """The recipient this dashboard has published, None before the first."""
     from tools.graph.schemas.vault_policy_class import VAULT_POLICY_CLASS_SET_ID
     from tools.vault.errors import VaultError
     from tools.vault.key_holder import _scoped_db
@@ -1584,12 +1584,18 @@ def _assert_audited_recipient_compatible(public_hex: str) -> None:
 
     with VaultStore(_scoped_db(VAULT_POLICY_CLASS_SET_ID, None)) as store:
         try:
-            published = store.get_delegate_audited_recipient()
+            return store.get_delegate_audited_recipient()
         except VaultError as exc:
             if "no audited delegate recipient is published" in str(exc):
-                return
+                return None
             raise
-    if published != public_hex:
+
+
+def _assert_audited_recipient_compatible(public_hex: str) -> None:
+    """Refuse root-recipient drift before any process-warm seam changes."""
+    from tools.vault.errors import VaultError
+
+    if _published_audited_recipient() not in (None, public_hex):
         raise VaultError(
             "the audited delegate recipient belongs to a different root; "
             "root rotation requires explicit re-provisioning"
@@ -1871,6 +1877,15 @@ def restore_vault_across_hot_reload() -> bool:
 
     Consume after successful apply only; retain the snapshot on transient error.
     """
+    if _personal_member() is None:
+        # The key cache outlives the volumes: after a reset it still holds the
+        # erased dashboard's keys. Taken over, they would be published here as
+        # this dashboard's own and refuse every identity created from then on.
+        # Not discarded: "no identity" can also be a row this code cannot read
+        # (an older version, a volume not mounted).
+        if _keycache_read(_HOTRELOAD_AUDITED_DELEGATE):
+            logger.warning("vault snapshot left alone: this dashboard has no identity to open")
+        return False
     audited_raw = _keycache_read(_HOTRELOAD_AUDITED_DELEGATE)
     if not audited_raw:
         logger.warning("vault snapshot NOT restored: missing audited recipient")
@@ -1888,6 +1903,17 @@ def restore_vault_across_hot_reload() -> bool:
         private_hex, public_hex = _validate_audited_delegate_pair(
             audited_private_hex, audited_public_hex
         )
+        published = _published_audited_recipient()
+        if published is None:
+            # _install_personal_audited_delegate stores the recipient before
+            # this process can hold, or save, the key: these are not its own.
+            logger.warning("vault snapshot left alone: this dashboard never stored its recipient")
+            return False
+        if published != public_hex:
+            logger.warning("vault snapshot discarded: its keys belong to another identity than "
+                           "this dashboard's")
+            _clear_vault_snapshot()
+            return False
         _bring_vault_up(generation_keys)
         _install_personal_audited_delegate(private_hex, public_hex)
         _ensure_sealed_settings_pepper()

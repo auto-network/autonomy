@@ -104,6 +104,8 @@ def test_personal_signin_and_reload_without_a_ledger(tmp_path, monkeypatch):
     )
     u._VAULT_CACHE.clear()
     settings_ops.set_personal_delegate_audited_key(None)
+    # Stored at set-up, before any sign-in; this scenario starts at the sign-in.
+    monkeypatch.setattr(u, "_personal_member", lambda: object())
     assert u.restore_vault_across_hot_reload() is True
     assert "delegate" not in u._VAULT_CACHE
     assert personal_object.open_audited_revision(

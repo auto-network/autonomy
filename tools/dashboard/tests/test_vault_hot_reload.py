@@ -28,8 +28,11 @@ def _ramfs(tmp_path, monkeypatch):
         "tools.network.storagekit.memory_cache.assert_memory_backed",
         lambda *a, **k: None,
     )
+    monkeypatch.setattr(u, "_personal_member", lambda: object())  # set up
     u._VAULT_CACHE.clear()
     settings_ops.set_personal_delegate_audited_key(None)
+    with _vault_store() as store:  # as a sign-in with the key "d…" does
+        store.put_delegate_audited_recipient(_public("d" * 64))
     yield
     u._VAULT_CACHE.clear()
     settings_ops.set_personal_delegate_audited_key(None)
@@ -48,6 +51,100 @@ def test_a_signing_key_without_a_personal_recipient_is_not_a_warm_vault(tmp_path
     assert u.save_vault_across_hot_reload() is False
     assert u._keycache_read("vault.hotreload.delegate") is None
     assert u._keycache_read(u._HOTRELOAD_KEM) is None
+
+
+def _snapshot(private_hex="d" * 64):
+    u._VAULT_CACHE["audited_delegate"] = private_hex
+    assert u.save_vault_across_hot_reload() is True
+    u._VAULT_CACHE.clear()  # the process ends
+    settings_ops.set_personal_delegate_audited_key(None)
+
+
+def _vault_store():
+    from tools.graph.schemas.vault_policy_class import VAULT_POLICY_CLASS_SET_ID
+    from tools.vault.key_holder import _scoped_db
+    from tools.vault.store import VaultStore
+
+    return VaultStore(_scoped_db(VAULT_POLICY_CLASS_SET_ID, None))
+
+
+def _public(private_hex):
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    return X25519PrivateKey.from_private_bytes(bytes.fromhex(private_hex)).public_key().public_bytes_raw().hex()
+
+
+def _kept():
+    return u._keycache_read(u._HOTRELOAD_AUDITED_DELEGATE) is not None
+
+
+def test_a_new_dashboard_does_not_take_over_an_erased_ones_keys(monkeypatch, caplog):
+    """The key cache outlives the volumes. After the install guide's reset the
+    new dashboard found the erased one's key there, published it as its own,
+    and refused every identity somebody then tried to create."""
+    _snapshot()
+    with _vault_store() as store, store.db:
+        store.db.execute("DELETE FROM delegate_recipients")
+    monkeypatch.setattr(u, "_personal_member", lambda: None)
+    assert u.restore_vault_across_hot_reload() is False
+    assert "left alone" in caplog.text
+    assert settings_ops._personal_delegate_audited_key is None
+    assert u._published_audited_recipient() is None
+    # An identity without a stored recipient: still not this dashboard's.
+    monkeypatch.setattr(u, "_personal_member", lambda: object())
+    assert u.restore_vault_across_hot_reload() is False
+    assert u._published_audited_recipient() is None and _kept()
+    # Somebody sets it up; the next process finds the old key and discards it.
+    with _vault_store() as store:
+        store.put_delegate_audited_recipient(_public("e" * 64))
+    assert u.restore_vault_across_hot_reload() is False
+    assert "belong to another identity" in caplog.text
+    assert not _kept()
+    assert settings_ops._personal_delegate_audited_key is None
+
+
+def test_the_same_identitys_keys_are_restored():
+    _snapshot()
+    assert u.restore_vault_across_hot_reload() is True
+    assert settings_ops._personal_delegate_audited_key == "d" * 64
+
+
+@pytest.mark.parametrize("revision,payload,restored", [
+    (99, "{}", True),       # written by a newer version: still an identity
+    (1, '"broken"', False),  # looks like none: the keys are not used, and stay
+])
+def test_an_identity_row_this_code_does_not_understand_does_not_cost_the_keys(
+        monkeypatch, revision, payload, restored):
+    import sqlite3
+
+    from tools.dashboard import identity_routes
+    from tools.graph.schemas.personal_identity import PERSONAL_IDENTITY_SET_ID
+
+    monkeypatch.setattr(u, "_personal_member", identity_routes._personal_member)
+    with settings_ops.identity_write_context():
+        settings_ops.upsert_by_key("autonomy.user", 1, "default", {
+            "display_name": "Alex", "updated_at": "2026-12-23T07:40:00Z"}, org=None)
+    db = settings_ops._open_read(None, PERSONAL_IDENTITY_SET_ID)
+    path = db.conn.execute("PRAGMA database_list").fetchone()[2]
+    db.close()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("UPDATE settings SET set_id=?, schema_revision=?, payload=?"
+                            " WHERE set_id='autonomy.user'",
+                            (PERSONAL_IDENTITY_SET_ID, revision, payload)).rowcount == 1
+    assert (identity_routes._personal_member() is not None) is restored
+    _snapshot()
+    assert u.restore_vault_across_hot_reload() is restored
+    assert _kept() is not restored
+
+
+def test_a_store_that_cannot_be_read_does_not_cost_the_keys(monkeypatch):
+    _snapshot()
+
+    def unreadable():
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(u, "_published_audited_recipient", unreadable)
+    assert u.restore_vault_across_hot_reload() is False
+    assert _kept()
 
 
 def test_personal_recipient_alone_survives_reload(tmp_path, monkeypatch, caplog):
