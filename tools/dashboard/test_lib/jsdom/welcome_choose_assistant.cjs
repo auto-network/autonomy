@@ -307,6 +307,16 @@ async function main(){
   assert.equal(navigated,'/');
   assert.ok(calls.filter(c=>c.url==='/api/onboarding/state'&&c.body&&c.body.finished).length>=1);
   state.images=null;
+  // /welcome?assistant=1 opens the sheet again after setup, and is no invitation.
+  sandbox.location.search='?assistant=1';
+  state.scan={harnesses:[],home:'/home/maya'};
+  const appA=factory();appA.$root={dataset:{}};
+  appA.refresh=async function(){this.hasIdentity=true;};
+  await appA.init();
+  await new Promise(r=>setTimeout(r,20));
+  assert.equal(appA.invited,false);
+  assert.equal(appA.assistantOpen,true);
+  sandbox.location.search='';
   console.log('PASS: choose your assistant: scan without import, pick, import only the pick, in-dashboard sign-in, back cancels');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});

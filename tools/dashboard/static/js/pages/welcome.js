@@ -251,7 +251,11 @@ function welcomeApp() {
       this.fleetSync = data.fleetSync === 'true';
       try { this.localStoreSlugs = JSON.parse(data.localStoreSlugs || '[]'); } catch (e) {}
       var q = new URLSearchParams(location.search);
-      this.invited = (location.search.length > 1 || location.hash.length > 1);
+      // /welcome?assistant=1 opens Choose your assistant again: after setup,
+      // when no assistant is signed in yet or a sign-in has run out (the
+      // sentence a session shows then links here). Not an invitation.
+      var wantsAssistant = q.get('assistant') === '1';
+      this.invited = !wantsAssistant && (location.search.length > 1 || location.hash.length > 1);
       var org = q.get('org') || '';
       this.inviteName = org;
       this.inviteInitial = (org.charAt(0) || '?').toUpperCase();
@@ -272,6 +276,10 @@ function welcomeApp() {
       try { this.passkeySkipped = localStorage.getItem(this._skipKey()) === '1'; } catch (e) {}
       try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
       try { if (localStorage.getItem(this._vaultSeenKey()) === '1' && !this.vaultRemote) this.vaultRemote = 'seen'; } catch (e) {}
+      if (wantsAssistant && this.hasIdentity) {
+        this.splashSeen = true;
+        this.goToWorkspace();
+      }
       // The identity overlay asks this page for its count, so both say the
       // same "Step N of M" on either path.
       window.AutonomyWelcomeCount = (n) => 'Step ' + this.displayNo(n) + ' of ' + this.stepTotal();
