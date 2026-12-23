@@ -127,3 +127,52 @@ test('an approval names no ledger position, the admission only the other compute
     admission: { claim: 'wire', approvals: [here], parents: theirs.heads } });
   assert.deepEqual(event.parents, theirs.heads);
 });
+
+// Something is written on the computer that holds the request between its
+// answer and the admission: asked again in the same unlock, at most twice.
+for (const [stale, ends] of [[2, 'admitted'], [9, 'said']]) {
+  test(`the ledger moves on ${stale} times while letting somebody in: ${ends}`, async (t) => {
+    const dom = new JSDOM('<body></body>', { url: 'https://example.test', runScripts: 'outside-only' });
+    t.after(() => dom.window.close());
+    const window = dom.window;
+    let page, unlocks = 0, approvals = 0, admissions = 0, done = false;
+    window.AutonomyOrgSettings = { register: definition => { page = definition; } };
+    window.AutonomyMembershipTestHooks = {
+      openRoot: () => { unlocks += 1; return { seed: new Uint8Array(32).fill(7), rootPub: 'root-pub' }; },
+      claim: {
+        signClaimApproval: async () => ({ approval: 'signed' }),
+        signAdmission: async ({ admission, personalRootSeed }) => { assert.equal(personalRootSeed[0], 7); return { wire: String(admission.parents) }; },
+        submitAdmission: async ({ wire }) => {
+          admissions += 1;
+          assert.equal(wire, 'head-' + admissions); // over the newest answer
+          if (admissions <= stale) throw Object.assign(new Error('admission submit failed with 409: {}'), { body: { status: 'rejected', reason: 'stale-heads' } });
+          done = true;
+          return { status: 'admitted' };
+        },
+      },
+      securedLayer: { reconcileAudiences: async () => {} },
+    };
+    window.fetch = async (url) => {
+      if (url === '/api/orgs/boatlore/membership') return reply(200, { ...VIEW, pending_claims: done ? [] : [{ ...CLAIM, ready: approvals > 0 }] });
+      if (url.endsWith('/join-requests/elsewhere')) return reply(200, { machines: [] });
+      if (url.endsWith('/claim/ck/approval')) { approvals += 1; return reply(200, { status: 'ready', admission: { parents: ['head-' + approvals] } }); }
+      if (url === '/api/orgs') return reply(200, { orgs: [] });
+      throw new Error('Unexpected request ' + url);
+    };
+    window.eval(URL_SOURCE);
+    window.eval(SOURCE);
+    const root = await page.render('boatlore');
+    window.document.body.append(root);
+    const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i++) await new Promise(r => setTimeout(r, 5)); assert.ok(ok(), root.textContent); };
+    root.querySelector('[data-action="approve"]').click();
+    if (ends === 'admitted') await until(() => done && !root.querySelector('[data-claim]'));
+    else {
+      await until(() => /Something else changed there just now. Approve again./.test(root.textContent));
+      // Approved but not in: the button is still there to do it.
+      const again = await page.render('boatlore');
+      assert.match(again.textContent, /Approved, but not let in yet/);
+      assert.ok(again.querySelector('[data-action="approve"]'));
+    }
+    assert.deepEqual([unlocks, approvals, admissions], [1, 3, 3]);
+  });
+}

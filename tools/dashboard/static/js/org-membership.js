@@ -236,8 +236,10 @@
       if (this.approvedElsewhere[claim.claim_key]) return parts.join(' · ');
     }
     if (claim.need > 1) parts.push(claim.have + ' of ' + claim.need + ' approvals');
-    if (this.readyClaims[claim.claim_key] || claim.ready) {
+    if (this.readyClaims[claim.claim_key]) {
       parts.push("Waiting for their machine to finish joining");
+    } else if (claim.ready) {
+      parts.push('Approved, but not let in yet');
     }
     return parts.join(' · ');
   };
@@ -413,7 +415,9 @@
     if (pending.length) {
       html += '<div class="mem-section"><div class="mem-heading"><h2>Join requests</h2></div><div class="mem-list">';
       pending.forEach(function (claim) {
-        var ready = self.readyClaims[claim.claim_key] || claim.ready;
+        // Enough approvals but still here: letting them in didn't finish, and
+        // approving again finishes it.
+        var ready = self.readyClaims[claim.claim_key];
         html += '<article class="mem-row warn" data-claim="' + esc(claim.claim_key) + '">'
           + avatarHtml(claim.introduction || {}, claimantName(claim), false)
           + '<div class="mem-main"><div class="mem-line1"><strong>' + esc(claimantName(claim)) + '</strong></div>'
@@ -1186,6 +1190,7 @@
 
   Controller.prototype.approve = function (claim) {
     var self = this;
+    var opened = null;
     if (this.busy || !claim) return;
     // The computer that holds the request takes the approval and lets them in.
     var there = claim.machine ? { 'X-Autonomy-Machine': claim.machine.pub } : {};
@@ -1195,10 +1200,70 @@
         headers: Object.assign({}, options.headers || {}, there),
       }));
     } };
+    // Something can be written on that computer between its answer and the
+    // admission signed over it: ask again in the same unlock. The same
+    // approval counts once.
+    var letIn = function (entry, attempt) {
+      return request('/api/network/ledger/claim/' + encodeURIComponent(claim.claim_key) + '/approval', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, there),
+        body: JSON.stringify({
+          org: self.slug,
+          invite_ref: claim.invite_ref,
+          persona_pub: claim.persona_pub,
+          approval: entry,
+        }),
+      }).then(function (result) {
+        // This approval completed the threshold: the same open persona admits
+        // the member now, with an admission event carrying the invitee's
+        // signed claim unchanged (no second ceremony on either side).
+        if (!(result && result.status === 'ready' && result.admission && opened)) return result;
+        return self.loadClaim().then(function (claimModule) {
+          var context = {
+            transport: transport,
+            orgSlug: self.slug,
+            genesisId: self.view.genesis_id,
+            heads: result.admission.parents,
+            maxHlc: [Date.now(), 0],
+          };
+          return claimModule.signAdmission({
+            context: context, personalRootSeed: opened.seed, admission: result.admission,
+          }).then(function (signed) {
+            return claimModule.submitAdmission({ context: context, wire: signed.wire });
+          }).then(function (admitted) {
+            // No checkpoint-scoped delegate on this node: publish the
+            // checkpoint that includes the member with the persona that is
+            // open right now (P2 in the approver's window).
+            if (!(admitted && admitted.checkpoint_work && admitted.checkpoint_work.record)) return admitted;
+            return claimModule.signCheckpointRecord({
+              context: context, personalRootSeed: opened.seed, record: admitted.checkpoint_work.record,
+            }).then(function (record) {
+              return claimModule.submitCheckpoint({ context: context, record: record });
+            }).then(function (published) {
+              admitted.checkpoint = { action: 'published', sign_with: 'persona', seq: published && published.seq };
+              return admitted;
+            }).catch(function (error) {
+              admitted.checkpoint = { action: 'refused', reason: (error && error.message) || String(error) };
+              return admitted;
+            });
+          }).then(function (admitted) {
+            // In this same unlock, wrap the newcomer into the secured layer of
+            // every audience I belong to (auto-189ri, §7.2 flow 5). If it does
+            // not complete, a member's next unlock does it (§5.5).
+            return self.loadSecuredLayer().then(function (layer) {
+              return layer.reconcileAudiences({ seed: opened.seed, org: self.slug });
+            }).then(function () { return admitted; }, function () { return admitted; });
+          });
+        });
+      }).catch(function (error) {
+        if (!(error && error.body && error.body.reason === 'stale-heads')) throw error;
+        if (attempt < 3) return letIn(entry, attempt + 1);
+        throw new Error('Something else changed there just now. Approve again.');
+      });
+    };
     this.busy = 'approve:' + claim.claim_key;
     this.error = '';
     this.render();
-    var opened = null;
     Promise.all([
       this.openRoot('Approve ' + claimantName(claim) + ' joining this organization',
         'Unlock your personal root to countersign their request.'),
@@ -1220,59 +1285,7 @@
         personaPub: claim.persona_pub,
       });
     }).then(function (entry) {
-      if (!entry) return null;
-      return request('/api/network/ledger/claim/' + encodeURIComponent(claim.claim_key) + '/approval', {
-        method: 'POST',
-        headers: Object.assign({ 'Content-Type': 'application/json' }, there),
-        body: JSON.stringify({
-          org: self.slug,
-          invite_ref: claim.invite_ref,
-          persona_pub: claim.persona_pub,
-          approval: entry,
-        }),
-      });
-    }).then(function (result) {
-      // This approval completed the threshold: the same open persona admits
-      // the member now, with an admission event carrying the invitee's
-      // signed claim unchanged (no second ceremony on either side).
-      if (!(result && result.status === 'ready' && result.admission && opened)) return result;
-      return self.loadClaim().then(function (claimModule) {
-        var context = {
-          transport: transport,
-          orgSlug: self.slug,
-          genesisId: self.view.genesis_id,
-          heads: result.admission.parents,
-          maxHlc: [Date.now(), 0],
-        };
-        return claimModule.signAdmission({
-          context: context, personalRootSeed: opened.seed, admission: result.admission,
-        }).then(function (signed) {
-          return claimModule.submitAdmission({ context: context, wire: signed.wire });
-        }).then(function (admitted) {
-          // No checkpoint-scoped delegate on this node: publish the
-          // checkpoint that includes the member with the persona that is
-          // open right now (P2 in the approver's window).
-          if (!(admitted && admitted.checkpoint_work && admitted.checkpoint_work.record)) return admitted;
-          return claimModule.signCheckpointRecord({
-            context: context, personalRootSeed: opened.seed, record: admitted.checkpoint_work.record,
-          }).then(function (record) {
-            return claimModule.submitCheckpoint({ context: context, record: record });
-          }).then(function (published) {
-            admitted.checkpoint = { action: 'published', sign_with: 'persona', seq: published && published.seq };
-            return admitted;
-          }).catch(function (error) {
-            admitted.checkpoint = { action: 'refused', reason: (error && error.message) || String(error) };
-            return admitted;
-          });
-        }).then(function (admitted) {
-          // In this same unlock, wrap the newcomer into the secured layer of
-          // every audience I belong to (auto-189ri, §7.2 flow 5). If it does
-          // not complete, a member's next unlock does it (§5.5).
-          return self.loadSecuredLayer().then(function (layer) {
-            return layer.reconcileAudiences({ seed: opened.seed, org: self.slug });
-          }).then(function () { return admitted; }, function () { return admitted; });
-        });
-      });
+      return entry ? letIn(entry, 1) : null;
     }).then(function (result) {
       self.busy = null;
       if (result && (result.status === 'ready' || result.status === 'admitted')) {
