@@ -30,7 +30,7 @@ REPLY_MAX = 400
 KEEP_S = 7 * 86400
 SHOWN = 3                       # per place
 QUIET_S = 10 * 60
-KINDS = ("passage", "card", "line", "section", "overview")
+KINDS = ("passage", "card", "line", "section", "overview", "better")
 
 
 MISSING = {"status": "missing", "error": "No message with that id for you has reached this machine. If it was only just "
@@ -58,7 +58,7 @@ class MessageService:
         #: can answer before the row has synced. {(org, key): row} received so.
         self.hand, self._handed = hand, {}
         #: How a kind of message reads to the session, where it isn't the usual
-        #: words: {kind: (row, id) -> text}.
+        #: words: {kind: (row and its org, id) -> text}. "": it is no longer to be said.
         self.compose: dict[str, Callable[[dict, str], str]] = {}
         self._lock, self._last, self._sending = threading.Lock(), "", threading.Lock()
 
@@ -80,6 +80,10 @@ class MessageService:
         rows = self.store.changed(org, self.answers.set_id)
         said = dict(self.answers.some(org, [k for k, _r in rows]))
         return [(k, self._join(org, r, said.get(k))) for k, r in rows]
+
+    def arrived(self, org: str) -> dict[str, dict]:
+        """:meth:`current`, and what was handed over with its delivery before its row synced."""
+        return {**{k: r for (o, k), r in list(self._handed.items()) if o == org}, **dict(self.current(org))}
 
     def message(self, org: str, key: str) -> dict | None:
         row = self.store.get(org, key)
@@ -134,7 +138,7 @@ class MessageService:
         about = (row.get("place") or {}).get("about") or ""
         said = (row["text"] or "(no words, only what is attached)") + attached.lines(row.get("files"))
         compose = self.compose.get((row.get("place") or {}).get("kind") or "")
-        msg = compose({**row, "text": said}, mid) if compose else (f"{said}\n\n(The operator wrote this on their front page and reads your answer there, not here: graph say \"One "
+        msg = compose({**row, "text": said, "org": org}, mid) if compose else (f"{said}\n\n(The operator wrote this on their front page and reads your answer there, not here: graph say \"One "
                "sentence.\" [--more \"up to three more\"]. Say only what they should know now.)") if (row.get("place") or {}).get("kind") == "overview" else (
                "Message from the operator, written on their front page"
                + (f", about \u201c{about}\u201d" if about else "") + f": {said}\n"
@@ -151,7 +155,7 @@ class MessageService:
         except Exception:  # noqa: BLE001 — the row syncs either way
             logger.info("summary: %s not handed over; it syncs", key, exc_info=True)
         try:
-            ok = bool(self.deliver(to, msg, f"message-{key}"))
+            ok = not msg or bool(self.deliver(to, msg, f"message-{key}"))
         except Exception:  # noqa: BLE001
             ok = False
         fresh = self.store.get(org, key) or row
@@ -217,7 +221,7 @@ class MessageService:
         return [{"id": k.rpartition(":")[2], "text": r["text"], "at": r["at"], "about": (r.get("place") or {}).get("about") or "",
                  "delivery": r.get("delivery")}
                 for k, r in sorted(self.current(org), key=lambda kv: kv[1]["at"])
-                if r["to"].lower() in refs and not r["replies"] and now - asks._ts(r["at"]) < KEEP_S]
+                if (r.get("place") or {}).get("kind") != "better" and r["to"].lower() in refs and not r["replies"] and now - asks._ts(r["at"]) < KEEP_S]
 
     # ---- the loop and the page ------------------------------------------
     def tick(self, org: str, owner: str) -> None:
@@ -238,7 +242,7 @@ class MessageService:
             place = row.get("place") or {}
             if place.get("kind") == "passage":              # it shows in the document (documents.py)
                 continue
-            if place.get("kind") == "overview":             # a conversation of its own (say.py)
+            if place.get("kind") in ("overview", "better"): # a conversation of its own (say.py), or none (better.py)
                 continue
             where = (place.get("kind"), place.get("ref"), place.get("about") if place.get("kind") == "line" else "")
             last = (row.get("replies") or [None])[-1]

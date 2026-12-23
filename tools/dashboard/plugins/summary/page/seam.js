@@ -80,6 +80,8 @@
     dismissMessage: function (m) { return post('/api/summary/message/dismiss', m); },
     revert: function (m) { return until('/api/summary/revert', m, m.ask, SOON, true); },
     dismiss: function (m) { return until('/api/summary/dismiss', m, m.ask, SOON); },
+    // {ask, asked, wrote?} -> {status, better}: its session makes better choices for this question.
+    better: function (m) { return until('/api/summary/better', m, m.ask, SOON); },
     // {topic, org} -> {started, reason}: write this project's status now.
     status: function (m) { return post('/api/summary/project/run', { project: String(orgs.out(m).topic || '').replace(/^p-/, ''), org: m.org }); },
     // {org} -> {started, reason}: write the organization's overview now.

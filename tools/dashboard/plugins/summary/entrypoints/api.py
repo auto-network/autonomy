@@ -1048,6 +1048,34 @@ async def post_revert(request: Request) -> JSONResponse:
     return await _operator_ask_call(request, "revert")
 
 
+async def post_better(request: Request) -> JSONResponse:
+    """The choices of an open question don't fit: its session makes better ones (better.py)."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+        key, asked_as, wrote, named = (str(body.get(k) or "") for k in ("ask", "asked", "wrote", "org"))
+    except (ValueError, AttributeError):
+        return _err("ask required", 400)
+    if ":" not in key:
+        return _err("ask required", 400)
+    n = _number(body)
+    if isinstance(n, JSONResponse):
+        return n
+    rt = _asks()
+    org = await _found(rt.card_org, key, n, named)
+    if isinstance(org, JSONResponse):
+        return org
+    from tools.dashboard.plugins.summary import better
+    principal = api_auth.principal_from_request(request)
+    out = await _act(rt, lambda: better.ask(rt.ask_service(), rt.message_service(), org, key, asked=asked_as, wrote=wrote, n=n,
+                                            by=principal.persona_id or principal.subject or "operator", machine_tag=librarian.machine_tag()))
+    if isinstance(out, JSONResponse):
+        return out
+    return JSONResponse(out, status_code={"missing": 404, "rejected": 400}.get(out["status"], 200))
+
+
 async def post_dismiss(request: Request) -> JSONResponse:
     """The operator dismisses a card: an answered question, a status, or what
     they asked for in a section."""
@@ -1762,6 +1790,7 @@ routes: list[Route] = [
     Route("/api/summary/document/{note}/take", post_document_take, methods=["POST"]),
     Route("/api/summary/document/answer/{message_id}", post_document_answer, methods=["POST"]),
     Route("/api/summary/revert", post_revert, methods=["POST"]),
+    Route("/api/summary/better", post_better, methods=["POST"]),
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
     Route("/api/summary/project/status", post_project_status, methods=["POST"]),
     Route("/api/summary/overview/status", post_overview_status, methods=["POST"]),

@@ -122,12 +122,15 @@ WITHDRAWN = "The session had just taken this question back. Your answer goes to 
 REWORDED = "The session was just putting this question differently. Your answer goes to it anyway."
 
 
-def seen_as(row: dict, asked: str = "") -> dict:
+def seen_as(row: dict, asked: str = "", option: str = "", label: str = "") -> dict:
     """The card as the operator saw it: as it reads now, or as it read before
     its session put it differently, if the new words were not shown yet or
-    *asked*, the question they answered, is the old one."""
+    *asked*, the question they answered, is the old one. Where only the choices
+    changed, the one they tapped tells: *option* with the words *label*."""
     was = row.get("was_shown") or {}
-    if was and (not was.get("replaced") or asked and asked == was["ask"] != row["ask"]):
+    def has(card):
+        return any(o["id"] == option and o["label"] == label for o in card.get("options") or [])
+    if was and (not was.get("replaced") or asked and asked == was["ask"] and (asked != row["ask"] or label and has(was) and not has(row))):
         return {**row, **{k: was[k] for k in FACE if k in was}}
     return row
 
@@ -146,9 +149,9 @@ def taken_up(row: dict, op: dict) -> dict:
     """*row* with the operator's answer *op* on it, whatever became of the
     question since they read it."""
     from tools.dashboard.plugins.summary import asks, updates
-    out = dict(seen_as(row, op.get("asked") or ""))
+    out = dict(seen_as(row, op.get("asked") or "", op.get("option") or "", op.get("label") or ""))
     late = "withdrawn" if row.get("state") == "withdrawn" else "reworded" if row.get("was_shown") and (
-        out["ask"] != row["ask"] or row.get("state") != "shown") else ""
+        out["ask"] != row["ask"] or out.get("options") != row.get("options") or row.get("state") != "shown") else ""
     ans = first_answer(out, op)
     if late == "withdrawn" and asks.is_dashboards(row):         # it was settled another way: nothing is carried out
         ans.update(delivery="delivered", delivered_at=op["at"],

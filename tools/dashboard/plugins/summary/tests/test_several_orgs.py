@@ -122,7 +122,7 @@ def test_the_same_key_in_two_is_refused_until_the_page_says_which(page):
     assert runtime.ask_service().card(ORG, "twin@tag:q9")["state"] == "shown"
 
 
-OPERATORS = {"state", "answer", "message", "message/dismiss", "revert", "dismiss", "seen", "look", "live", "reviews", "waiting/reset", "attention/reset",
+OPERATORS = {"state", "answer", "message", "message/dismiss", "revert", "dismiss", "better", "seen", "look", "live", "reviews", "waiting/reset", "attention/reset",
              "project/run", "project/reset", "document/{note}", "document/{note}/say", "document/{note}/decide", "document/{note}/undo", "unattended"}
 MACHINES = {"succeed", "answer/arrived", "message/arrived", "tasks/local", "live/local", "reviews/local", "project/run/local"}
 
@@ -390,7 +390,7 @@ def test_trouble_in_a_hidden_organization_stops_nothing_on_the_page(page, monkey
     card = {"ask": "p1@tag:q1"}
     for i, (path, body) in enumerate((("seen", {**card, "at": asks.now_iso()}), ("message", {"to": {"ref": "p1@alpha"}, "text": "Hello"}),
                                       ("document/abcdef12-345/say", {"start": 0, "end": 1, "version": 1, "text": "x"}),
-                                      ("answer", {**card, "option": "yes"}), ("dismiss", card))):
+                                      ("better", card), ("answer", {**card, "option": "yes"}), ("dismiss", card))):
         status, said = page("operator", "POST", path, {**body, "n": f"1766500000000.{i}.a7c3e1"})
         assert status == 200, (path, said)
 

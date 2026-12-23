@@ -488,7 +488,7 @@ def updated_at(row: dict) -> str:
     ans = row.get("answer") or {}
     if row.get("state") == "answered" and ans:
         return (ans.get("work") or {}).get("at") or ans.get("at") or ""
-    return row.get("created_at", "")
+    return max(row.get("created_at", ""), (row.get("better") or {}).get("at", ""))      # the new choices they asked for
 
 
 STALL_QUEUED_S = 10 * 60
@@ -731,6 +731,9 @@ class AskService:
         #: Gets every billed model call as soon as its reply is here:
         #: (call, org=, update=whether it was about a progress report).
         self.on_call = on_call or (lambda call, **kw: None)
+        #: The ids of what the operator asked for with "Update these choices"
+        #: on a card (better.py): (org, key).
+        self.better_asked: Callable[[str, str], list[str]] = lambda org, key: []
         #: Carries out the answer to a card the dashboard filed: (action,
         #: option), or (action, None) when the operator takes it back.
         self.act = act or (lambda action, option: None)
@@ -972,8 +975,11 @@ class AskService:
         row.update({k: a[k] for k in ("ask", "why", "default", "options", "peek", "detail", "look_first", "link", "open_question", "design",
                                       "section", "holds_up")})
         row.update({"session_label": label or row.get("session_label", ""), "submitted": a, "updated_at": t})
-        from tools.dashboard.plugins.summary import recheck
+        from tools.dashboard.plugins.summary import better, recheck
         row["recheck"] = recheck.fresh(row, t, "asked again" if prev else "")
+        record = better.met(row, self.better_asked(org, key), t) if prev else {}       # after a second round it is theirs to say
+        if record:
+            row["better"] = record
         problems = fixed_checks(a)
         row["preview"], missing = self._preview_of(org, row)
         problems += missing
@@ -1222,7 +1228,7 @@ class AskService:
         missing one lets a session decide for them. On 2026-12-23 one they had
         answered was called unnecessary 9 times in 60, never twice in a row.
         No second reading, for whatever reason, shows it."""
-        if not stays_off(row, r):
+        if (row.get("better") or {}).get("met") or not stays_off(row, r):      # they asked for it themselves
             return False, []
         renderer, _limited = self._reviewer_within_budget(org)
         if renderer is None:
@@ -1376,7 +1382,7 @@ class AskService:
         else:
             replaces = ""
         before = (row.get("was_shown") or {}).get("ask") or ""
-        row = answers_mod.seen_as(row, before if asked and asked in (before, updates.clip(before, TITLE_MAX)) else "")
+        row = answers_mod.seen_as(row, before if asked and asked in (before, updates.clip(before, TITLE_MAX)) else "", option, text or "")
         opt = None if dismissal else next((o for o in row["options"] if o["id"] == option), None)
         text = ((opt.get("text") or opt["label"]) if opt else (text or "")).strip()
         if not text and files:

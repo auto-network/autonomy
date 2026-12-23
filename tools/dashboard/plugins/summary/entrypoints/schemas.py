@@ -245,6 +245,8 @@ class SessionAskV1(SettingSchema):
     was_shown: dict = field(default_factory=dict,
                             description="The card as the operator last saw it, while its session puts it differently: the question's own "
                                         "fields; replaced = the new words are shown now")
+    better: dict = field(default_factory=dict, description="They asked for better choices: {met: ids of the requests this version answers, "
+                                                            "rounds, at: when it was asked again} (better.py)")
     dismissed: bool = field(default=False, description="The operator dismissed the card")
     dismissed_at: str = field(default="", description="ISO-8601, when it was dismissed")
     reverted: list = field(default_factory=list,
@@ -399,6 +401,7 @@ class SessionMessageV1(SettingSchema):
                                                           "session = name@machine whose run directory holds the file")
     place: dict = field(default_factory=dict,
                         description="Where it was written: {kind: card | line | section, ref: ask key or section id, about}, or "
+                                    "{kind: better, ref: ask key, about, wrote} (better.py), or "
                                     "{kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, "
                                     "waiting, part, decided: {state: kept | put_back, comment}} (documents.py)")
     showing: dict = field(default_factory=dict,

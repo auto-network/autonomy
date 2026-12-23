@@ -719,6 +719,8 @@ def ask_service() -> asks.AskService:
                                 designs=None if MOCK else _finder().find, here=machine_label,
                                 answers=None if MOCK else SettingsAnswers(),
                                 tag=None if MOCK else lambda: librarian.machine_tag())
+        from tools.dashboard.plugins.summary import better
+        _ASKS.better_asked = lambda org, key: [r["id"] for r in better.requests(message_service(), org).get(key, [])]
     return _ASKS
 
 
@@ -762,7 +764,8 @@ def seen_book():
 
 def on_page(row: dict, now: float) -> bool:
     """Open questions, and answered ones until dismissed or a week old."""
-    return row.get("state") in ("shown", "answered") and not asks.gone(row, now, RECEIPT_DAYS)
+    from tools.dashboard.plugins.summary import better
+    return (row.get("state") in ("shown", "answered") or better.being_read(row)) and not asks.gone(row, now, RECEIPT_DAYS)
 
 
 def _newest(org: str, key: str) -> str:
@@ -1137,7 +1140,7 @@ class MemorySetStore:
 def message_service():
     global _MESSAGES
     if _MESSAGES is None:
-        from tools.dashboard.plugins.summary import documents, messages
+        from tools.dashboard.plugins.summary import better, documents, messages
         _MESSAGES = messages.MessageService(
             MemorySetStore("SessionMessageV1") if MOCK else _SetStore(MESSAGE_SET_ID),
             MemorySetStore("SessionMessageReplyV1") if MOCK else _SetStore(MESSAGE_REPLY_SET_ID),
@@ -1146,6 +1149,7 @@ def message_service():
         # Here and not where documents are opened: the loop sends again what
         # waited, also after a restart, before anybody has opened one.
         _MESSAGES.compose["passage"] = documents.compose
+        _MESSAGES.compose[better.KIND] = better.compose(ask_service())
     return _MESSAGES
 
 
@@ -2121,11 +2125,20 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
             t.update(ov)
         return t
 
+    from tools.dashboard.plugins.summary import better
+    try:
+        wanted_better = better.requests(message_service(), org)
+    except Exception:  # noqa: BLE001 — the cards stand without it
+        logger.warning("summary: what was asked of the choices in %s is unreadable", org, exc_info=True)
+        wanted_better = {}
     for key, row in rows:
         if not on_page(row, now):
             continue
         t = section(row)
-        card = asks.page_ask(svc.with_designs(key, row), key)
+        card = asks.page_ask(svc.with_designs(key, better.face(row)), key)
+        said = better.for_page(row, wanted_better.get(key, []), "~" if seen is None else seen.get(key))      # unknown: nothing is new
+        if said:
+            card["better"] = said
         if card["ref"]:                     # its working title, for the link that names it
             title = titles.get(row["session_ref"]) or row.get("session_label") or ""
             if title and not SESSION_ID.match(title):
