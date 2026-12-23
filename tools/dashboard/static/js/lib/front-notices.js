@@ -1,14 +1,14 @@
 // The front page's home for what the app does by itself: a restart, a lost
-// connection. Small icons left of the status, one button for all of them (two
+// connection, agent work that has stopped. Small icons left of the status, one button for all of them (two
 // touch targets do not fit there on a phone), and one panel with the words.
 // Nothing here ever covers or moves the page unasked (auto-9jvnd).
 //
 //   const notices = FrontNotices.mount({ button, panel, actions });
-//   notices.set(FrontNotices.from(Alpine.store('app'), titleOf));
+//   notices.set(FrontNotices.from(Alpine.store('app'), titleOf, dispatcherState));
 //   notices.stop();
 //
 // `from` is what there is to say, most urgent first, and is plain data:
-//   { kind: 'offline', since } · { kind: 'reload' }
+//   { kind: 'offline', since } · { kind: 'paused', why } · { kind: 'reload' }
 //   { kind: 'restart', part, slow, done, expected_ms, what, who: { title, href } }
 (function () {
   const LOOP = 2 * Math.PI * 11.4;
@@ -25,10 +25,13 @@
 
   // How far a restart is, is only time passed against an expected time. So it
   // never claims the end: it stops at nine tenths until the app says it's done.
-  function from(app, titleOf) {
+  // *dispatcher* is its last state as the stream sent it. A pause without a
+  // reason is somebody's own and says nothing here.
+  function from(app, titleOf, dispatcher) {
     const out = [];
     if (!app) return out;
     if (app.connectionLost) out.push({ kind: 'offline', since: app.connectionLost });
+    if (dispatcher && dispatcher.paused && dispatcher.reason) out.push({ kind: 'paused', why: String(dispatcher.reason.reason || '') });
     const s = app.restartStatus;
     if (app.reloadNeeded && !s) out.push({ kind: 'reload' });
     if (s) {
@@ -51,6 +54,7 @@
       return '<defs><mask id="fn-cut"><rect width="26" height="26" fill="#fff"/><path d="M4 3.5l18 19" stroke="#000" stroke-width="5.4"/></mask></defs>'
         + '<g class="bad" mask="url(#fn-cut)"><path d="M2.6 10a15 15 0 0 1 20.8 0M6.6 14.4a9.3 9.3 0 0 1 12.8 0M10.4 18.6a3.8 3.8 0 0 1 5.2 0"/></g><path class="bad" d="M4 3.5l18 19"/>';
     }
+    if (x.kind === 'paused') return '<circle class="wait" cx="13" cy="13" r="10.8"/><path class="wait" d="M10.7 9.6v6.8M15.3 9.6v6.8"/>';
     if (x.kind === 'reload') return '<circle class="work" cx="13" cy="13" r="11.4"/>' + ARROW;
     const tone = x.done ? 'good' : 'work';
     return '<circle class="' + tone + ' faint" cx="13" cy="13" r="11.4"/>'
@@ -67,6 +71,13 @@
     if (x.kind === 'offline') {
       return { title: 'Not connected', text: 'You can read everything here. What you write stays in the box until it can be sent.',
         small: 'Last connected ' + ago(Date.now() - x.since), acts: [['Try now', 'retry', true]] };
+    }
+    if (x.kind === 'paused') {
+      // Only these two are known in words; the stored message is a log line.
+      const why = { auth: 'Signing in to the model\u2019s account failed. Sign in again, then press Resume.',
+        merge_blocked: 'Finished work couldn\u2019t be merged several times in a row. Someone has to look, then press Resume.' }[x.why];
+      return { title: 'Queued agent work has stopped', text: (why || 'It was stopped, and starts again when you press Resume.') + ' The sessions you talk to go on.',
+        acts: [['See what stopped it', 'agents', true]] };
     }
     if (x.kind === 'reload') {
       return { title: 'Updated. Reload to use it', text: 'This page still runs the version from before. The page starts again.',
@@ -96,7 +107,7 @@
     let open = false;
 
     // Everything about an item except how far its ring is.
-    const key = (x) => [x.kind, x.id, x.done, x.slow, x.what, x.who && x.who.title].join('|');
+    const key = (x) => [x.kind, x.id, x.why, x.done, x.slow, x.what, x.who && x.who.title].join('|');
 
     function row(x) {
       const w = words(x);

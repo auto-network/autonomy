@@ -2314,6 +2314,7 @@ function renderSummaryFragment() {
     panel: document.getElementById('front-page-notices-panel'),
     actions: {
       retry: () => window.reconnectEvents(),
+      agents: () => navigateTo('/dispatch'),
       reload: () => window.location.reload(),
       dismissReload: () => { _dashboardStore().dismissReload(); paint(); },
     },
@@ -2327,7 +2328,7 @@ function renderSummaryFragment() {
   let showing = '';
   let turnedAt = Date.now();
   const paint = () => {
-    notices.set(window.FrontNotices.from(_dashboardStore(), titleOf));
+    notices.set(window.FrontNotices.from(_dashboardStore(), titleOf, (window._sseCache || {}).dispatcher_state));
     const items = _frontPageStatus(frame);
     // Hold on to the thing being read, not to its number: others come and go.
     let i = items.findIndex((x) => x.id === showing);
@@ -2966,7 +2967,7 @@ if (typeof window !== 'undefined') {
       } else if (reason.message) {
         msg = 'Dispatcher paused: ' + reason.message;
       }
-      showToast(msg, 'error');
+      if (!document.body.classList.contains('front-page')) showToast(msg, 'error');   // there it is an icon
     }
     _prevPaused = nowPaused;
   });

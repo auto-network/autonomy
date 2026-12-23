@@ -16,7 +16,7 @@ const script = `(async()=>{
   const app=(o={})=>({connectionLost:0,reloadNeeded:'',restartStatus:null,progress:30,restartProgress(){return this.progress},...o});
   const by=(line,href='/session/autonomy/s1')=>({session:'s1',session_href:href,commit_headline:line});
   const run=(o={},line='Front page: the rows move under a finger (OD-105, auto-n2fi2)')=>app({...o,restartStatus:{phase:'restarting',started_at_ms:1,expected_ms:30000,attribution:by(line),...o.restartStatus}});
-  const title=()=>'Front page builder',set=a=>n.set(FrontNotices.from(a,title)),ring=()=>parseFloat(button.querySelector('.fill,.turn').getAttribute('stroke-dasharray'));
+  const title=()=>'Front page builder',set=(a,d)=>n.set(FrontNotices.from(a,title,d)),ring=()=>parseFloat(button.querySelector('.fill,.turn').getAttribute('stroke-dasharray'));
   set(app());out.quiet=button.hidden&&getComputedStyle(button).display==='none';
   set(run());const r1=ring(),el=button.firstChild;set(run({progress:60}));out.ring=ring()>r1*1.9&&button.firstChild===el;
   const box=button.getBoundingClientRect();out.target=box.width>=44&&box.height>=44;
@@ -31,6 +31,8 @@ const script = `(async()=>{
   out.small=[...panel.querySelectorAll('a,button')].filter(b=>b.getBoundingClientRect().height<43).length;
   out.keys=(document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'})),!panel.classList.contains('on'));
   out.lines=['Front page: coming back finds your place (auto-rmea4)','Fix tools/dashboard/server.py','Guard _load_template','Undo 6b87ff8c7','auto-9jvnd: notices','',null,'A decade of defaced walls'].map(FrontNotices.headline);
+  set(run({reloadNeeded:'9'}),{paused:true,reason:{reason:'auth',message:'x'}});out.paused=button.getAttribute('aria-label')+' '+button.children.length;button.click();out.pausedText=panel.querySelector('.fn-row').innerText.replace(/\\n+/g,' | ');button.click();
+  set(app(),{paused:true,reason:{message:'oom at /srv/x'}});out.neverTheLog=!button.hidden&&!/oom/.test(panel.textContent);set(app(),{paused:true,reason:null});out.ownPause=button.hidden;
   set(run({},'Fix server.py'));out.unnamed=!/server.py/.test(panel.textContent);
   n.stop();out.stops=button.hidden;return JSON.stringify(out)})()`;
 (async () => {
@@ -42,10 +44,12 @@ const script = `(async()=>{
   assert.equal(o.link, '/session/autonomy/s1');
   assert.equal(o.order, 'Not connected. The app is updating itself');
   assert.equal(o.icons, 2);
+  assert.equal(o.paused, 'Queued agent work has stopped. The app is updating itself 2');
+  assert.equal(o.pausedText, 'Queued agent work has stopped | Signing in to the model\u2019s account failed. Sign in again, then press Resume. The sessions you talk to go on. | See what stopped it');
   assert.equal(o.moved, 0);
   assert.equal(o.did, 'retry,reload,dismiss');
   assert.equal(o.small, 0);
   assert.deepEqual(o.lines, ['Front page: coming back finds your place', '', '', '', '', '', '', 'A decade of defaced walls']);
-  for (const k of ['quiet', 'ring', 'target', 'neverClaimsTheEnd', 'staysWhileRead', 'goesOnceRead', 'keys', 'unnamed', 'stops']) assert.equal(o[k], true, k);
+  for (const k of ['quiet', 'ring', 'target', 'neverClaimsTheEnd', 'staysWhileRead', 'goesOnceRead', 'keys', 'neverTheLog', 'ownPause', 'unnamed', 'stops']) assert.equal(o[k], true, k);
   console.log('PASS front notices');
 })().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => { await browser('close').catch(() => {}); server.close(); });

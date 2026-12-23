@@ -466,8 +466,9 @@
     body.front-page #front-page-notices:has(> :nth-child(2)) ~ #front-page-status { left: 114px; right: 114px; }
     .fn-icon { flex: none; display: block; width: 26px; height: 26px; }
     .fn-icon :is(path, circle):not(mask *) { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-    .fn-icon :is(.work, .good, .bad, .bad path):not(mask *) { stroke-width: 2.1; }
+    .fn-icon :is(.work, .good, .wait, .bad, .bad path):not(mask *) { stroke-width: 2.1; }
     .fn-icon .work:not(mask *) { stroke: oklch(var(--fp-dot, .8) .13 245); }
+    .fn-icon .wait:not(mask *) { stroke: oklch(var(--fp-dot, .8) .13 80); }
     .fn-icon .good:not(mask *) { stroke: oklch(calc(var(--fp-dot, .8) - .03) .15 152); }
     .fn-icon :is(.bad, .bad path):not(mask *) { stroke: oklch(calc(var(--fp-dot, .8) - .05) .15 32); }
     .fn-icon .faint { stroke-opacity: .26; }
