@@ -149,6 +149,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 .say .th .m{gap:4px}.say .th .me{display:block;justify-self:stretch;max-width:none;padding:0;border-radius:0;background:none;font-size:14px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .say .th .you{justify-self:stretch;max-width:none;display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;column-gap:6px}.say .th .you p{grid-row:1;grid-column:1/-1;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.say .th .you.all p{display:block;max-height:38vh;overflow-y:auto;overscroll-behavior:contain}
 .say .th .you small{grid-column:1;display:block;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.say .th .new_ small:before{display:inline-block;margin-right:7px}.say .th .st_{justify-self:stretch;margin:0;justify-content:space-between}.say .th .put{min-height:44px;justify-self:end!important}.say .th .put:last-child{padding-right:0}
+.th .me img{width:44px;height:44px;margin-right:8px;border-radius:9px;object-fit:cover;vertical-align:middle}.say .th .me img{width:26px;height:26px;border-radius:6px}
 .item .th{margin-top:24px}
 /* ---- a big screen: still one thing at a time. The question and its answers are on the left, and what the phone keeps
    behind a tap is beside them on the right. Scrolling brings the next one. Only what has something to say is listed. ---- */
@@ -558,11 +559,14 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
     A place is a card, a line of the summary, or a section. What was just sent shows at once; the server's own record takes over with the next state. */
  var sending=[];
  function lineLives(o,about){var d=digest(o);return ['now','waiting','done','next'].some(function(k){return d[k].some(function(x){return x.text===about})})}
+ /* what they sent: the pictures small, before the words; without words, what it was */
+ function mine_(m){var p=el('p','me'),f=m.files||[],im=f.filter(function(x){return x.image});im.slice(0,3).forEach(function(x){var i=el('img');i.src=x.href;i.alt=x.name;p.appendChild(i)});
+   p.appendChild(document.createTextNode(m.text||(f.length===1?(im.length?'A photo':f[0].name):f.length+(im.length===f.length?' photos':' files'))));return p}
  function thread(kind,ref,about){var o=org(),l=(o.messages||[]).concat(sending.filter(function(m){return m.org===o.id&&!(o.messages||[]).some(function(x){return x.text===m.text&&x.at>=m.at.slice(0,16)})})).filter(function(m){var p=m.place||{};
      return kind==='line'?p.kind==='line'&&p.about===about:kind==='card'?p.kind==='card'&&p.ref===ref:(p.kind==='section'&&p.ref===ref)||(p.kind==='line'&&p.ref===ref&&!lineLives(o,p.about))});
    if(!l.length)return null;l.sort(function(a,b){return a.at<b.at?-1:1});if(!wide.matches&&kind==='section')l=l.slice(-1);
    var t=el('section','th');t.setAttribute('aria-label','Your messages');l.forEach(function(m){var b=el('div','m'),who=m.to&&m.to.label||'the session',fresh=m.reply&&m.seen_at!==undefined&&!(m.seen_at>=m.updated_at);
-     add(b,el('p','me',m.text));
+     add(b,mine_(m));
      if(m.reply){var y=el('div','you'+(fresh?' new_':''));add(y,el('small',null,who+', '+ago(m.reply.at)),el('p',null,m.reply.text));b.appendChild(y);if(fresh)setTimeout(function(){if(t.isConnected&&!document.hidden){m.seen_at=m.updated_at;wire('seen',{ask:m.id,at:m.updated_at})}},1600)}
      else{var s=el('p','st_');s.appendChild(el('span',null,m.state==='delivered'?'Delivered to '+who:m.state==='sending'?'Sending':m.state==='waiting'?'Waiting: '+who+' isn\u2019t running':'No reply yet'));b.appendChild(s)}
      if(String(m.id).indexOf('msg:')===0){var x=el('button','put','Dismiss');x.style.justifySelf=m.reply?'start':'end';x.onclick=function(e){e.stopPropagation();sending=sending.filter(function(k){return k.text!==m.text});o.messages=o.messages.filter(function(k){return k!==m});wire('dismissMessage',{id:m.id});var h=b.closest('.th');b.remove();if(h&&!h.children.length)h.remove();if(!wide.matches)drawUnder()};(m.reply&&(wide.matches||kind!=='section')?b:b.lastChild).appendChild(x);

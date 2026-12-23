@@ -8,7 +8,7 @@ const html = messages => '<!doctype html><meta name="viewport" content="width=de
   orgs: [{id: 'o', name: 'Library', updated_at: at, messages, topics: [{id: 'a', label: 'Desk', title: 'Desk', now: '', source: {kind: 'session', ref: 's@a', label: 'The lending desk'},
     asks: [{id: 'q', ask: 'Block them?', why: 'w', default: 'y', ref: {kind: 'session', ref: 's@a'}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]}]}]}]})
   + ';window.sent=[];window.SUMMARY_TRANSPORT={dismissMessage:m=>{sent.push(m);return Promise.resolve({ok:true})},message:()=>Promise.resolve({ok:true,delivered:true})}</script>' + page;
-const pages = {open: [msg('1')], answered: [msg('1', {reply: {text: long, at}})], none: []};
+const pages = {open: [msg('1')], answered: [msg('1', {reply: {text: long, at}})], none: [], photo: [msg('1', {text: '', files: [{name: 'shed.png', href: '/shed.png', image: true}]})], file: [msg('1', {text: '', files: [{name: 'drills.pdf', href: '/d', image: false}]})]};
 const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8'); r.end(html(pages[q.url.slice(1)] || [])); });
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -27,6 +27,9 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     await t.js(`(s=>{s.orgs[0].updated_at='2026-12-22T22:01:00Z';SUMMARY_VIEW.replace(s)})(JSON.parse(JSON.stringify(SUMMARY_VIEW.state())))`); await t.wait(1200); out['and stays open through a refresh'] = await high('.you p') > 150;
     await t.js(`document.querySelector('.say .more_').click()`); await t.wait(100); out['and closes'] = await high('.you p') < 80;
     await put(); await t.wait(200); out['dismissed answered'] = await gone();
+    await go('photo');
+    out['only a photo: it shows, and says so, on one line'] = await high('.me') < 50 && await t.js(`(p=>p.textContent==='A photo'&&p.querySelector('img').getAttribute('src')==='/shed.png')(document.querySelector('.say .me'))`);
+    await go('file'); out['only a file: its name'] = await t.js(`document.querySelector('.say .me').textContent==='drills.pdf'`);
     await go('none');
     await t.js(`(b=>{b.textContent=${JSON.stringify(long)};b.dispatchEvent(new Event('input',{bubbles:true}));b.closest('.ed').querySelector('.send').click()})(document.querySelector('.say .tx'))`); await t.wait(400);
     out['just sent: one line'] = await high('.me') < 50;

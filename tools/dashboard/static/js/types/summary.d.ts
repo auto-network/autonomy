@@ -316,8 +316,10 @@ export interface SummaryLookV1 {
 export interface SessionMessageV1 {
   /** name@machine of the session it is for; its successor's after a handover */
   to: string;
-  /** What the operator wrote, whole */
+  /** What the operator wrote, whole; empty when they sent only files */
   text: string;
+  /** Photos and files added to it: [{name, path, rel_path, mime, session}]; session = name@machine whose run directory holds the file */
+  files?: unknown[];
   /** Where it was written: {kind: card | line | section, ref: ask key or section id, about} */
   place?: Record<string, unknown>;
   /** The question on the card when they began to write: {ask: its key, revision: when it was last worded}, so that an answer that crosses a new question belongs to what they saw */
@@ -347,6 +349,8 @@ export interface AskAnswerV1 {
   label?: string;
   /** The whole answer the session receives */
   text?: string;
+  /** Photos and files added to it: [{name, path, rel_path, mime, session}]; session = name@machine whose run directory holds the file */
+  files?: unknown[];
   /** The question as it read when they answered */
   asked?: string;
   /** ISO-8601; names this answer, and always moves forward on one card */
