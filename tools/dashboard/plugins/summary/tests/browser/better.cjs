@@ -22,6 +22,8 @@ require('./closed_world.cjs').play('better', async w => {
   const says = async b => { await fresh(); w.change = s => { s.orgs[0].topics[0].asks[0].better = b; return s; }; await open(); await t.wait(400); };
   await says({fresh: true}); out['the new ones are marked'] = await line() === 'New choices' && await link() === 'link: Update these choices';
   await says({over: true, fresh: true}); out['after two rounds no link, and Dismiss stays'] = await link() === '' && await line() === 'New choices' && await t.js(`!!document.querySelector('.card[data-id="k:1"] .never_')`);
+  await says({late: true}); out['none came: it says so, and they can ask again'] = await line() === 'No new choices yet. These still count.' && await link() === 'link: Update these choices';
+  await t.wait(800); await press(); await t.wait(700); out['asked again: one more request'] = names(w.stored) === 'better k:1';
   await says({state: 'waiting'}); out['a session that isn\'t running is said'] = /isn.t running\. Whoever carries on its work/.test(await line()) && await link() === 'Asked for better choices';
 
   await fresh(); await t.wait(800); w.mode = 'refuse'; await press(); await t.wait(900); w.mode = 'well'; out['refused: the link is back, and it is said'] = await link() === 'link: Update these choices' && /These choices stand/.test(await t.js(`document.querySelector('.toast').textContent`)) && w.stored.length === 0;

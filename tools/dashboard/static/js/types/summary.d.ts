@@ -350,6 +350,8 @@ export interface SessionMessageV1 {
   attempts?: number;
   /** ISO-8601 */
   last_attempt_at?: string;
+  /** ISO-8601, when its session was reminded of it (better.py) */
+  reminded_at?: string;
 }
 
 /**

@@ -273,12 +273,12 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
     passed the session hears nothing; the server counts them (answered by "undo_s"). */
  function never_(a){var b=link_('Dismiss',function(){if(!wide.matches&&openAsk!==a&&Date.now()-top_.at<700)return;if(openAsk===a){collapse(true);setTimeout(function(){dismiss(a)},calm.matches?0:240)}else dismiss(a)});b.classList.add('never_');return b}
  /* the choices don't fit: one tap asks its session for better ones, on the same card. Nothing opens and nothing is asked back; the choices stay, since one
-    of them may fit after all. What the server says of it is a.better: {state: asked | waiting, over: no more rounds, fresh: these are the new ones} */
+    of them may fit after all. What the server says of it is a.better: {state: asked | waiting, late: none came, over: it can't be asked for again, fresh: these are the new ones} */
  var asking_={};
  function betterNow_(a){return asking_[a.id]?{state:'asked'}:a.better||{}}
  function better_(a){var x=betterNow_(a),b;if(a.answer||!a.ref||!a.ref.ref||!a.options.some(function(o){return !o.detail_only}))return null;if(x.state)return el('span','better_ asked_',x.state==='waiting'?'Asked for better choices':'New choices are on the way');if(x.over)return null;
    b=link_('Update these choices',function(){if(!wide.matches&&openAsk!==a&&Date.now()-top_.at<700)return;askBetter_(a)});b.classList.add('better_');return b}
- function betterLine_(a){var x=betterNow_(a);if(a.answer||x.state!=='waiting'&&(x.state||!x.fresh))return null;return el('p','by better-line_'+(x.state?'':' fresh_'),x.state?'The session that asked isn\u2019t running. Whoever carries on its work makes the new choices.':'New choices')}
+ function betterLine_(a){var x=betterNow_(a);if(a.answer||x.state!=='waiting'&&(x.state||!x.fresh&&!x.late))return null;return el('p','by better-line_'+(x.fresh?' fresh_':''),x.late?'No new choices yet. These still count.':x.state?'The session that asked isn\u2019t running. Whoever carries on its work makes the new choices.':'New choices')}
  /* what they had begun to write goes along, and stays in the box */
  function askBetter_(a){var w=['q:'+a.id,'talk:'+a.id].map(function(k){return String(drafts[k]||'').trim()}).filter(Boolean),n=window.SummaryAgain?SummaryAgain.number(Date.now()):undefined;if(asking_[a.id])return;asking_[a.id]=1;buzz();refresh(a);
    function now(){delete asking_[a.id];a=cur_(a);return a}

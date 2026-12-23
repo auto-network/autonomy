@@ -1150,6 +1150,7 @@ def message_service():
         # waited, also after a restart, before anybody has opened one.
         _MESSAGES.compose["passage"] = documents.compose
         _MESSAGES.compose[better.KIND] = better.compose(ask_service())
+        _MESSAGES.remind[better.KIND] = (better.REMIND_S, better.remind(ask_service()))
     return _MESSAGES
 
 
@@ -2136,7 +2137,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
             continue
         t = section(row)
         card = asks.page_ask(svc.with_designs(key, better.face(row)), key)
-        said = better.for_page(row, wanted_better.get(key, []), "~" if seen is None else seen.get(key))      # unknown: nothing is new
+        said = better.for_page(row, wanted_better.get(key, []), "~" if seen is None else seen.get(key), now=now)      # "~", unknown: nothing is new
         if said:
             card["better"] = said
         if card["ref"]:                     # its working title, for the link that names it

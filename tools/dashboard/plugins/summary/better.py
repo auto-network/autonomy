@@ -18,6 +18,8 @@ from tools.dashboard.plugins.summary.answers import seen_as
 
 KIND = "better"
 ROUNDS = 2                      # after that only their own words help
+REMIND_S = 30 * 60              # without a new version: its session is reminded, once
+LATE_S = 2 * 3600               # then the card says that none has come, and they may ask again; that is no round
 WROTE_MAX = 4000
 NOTHING_WRITTEN = "Update these choices"
 _ONE = threading.Lock()
@@ -28,7 +30,8 @@ def requests(messages, org: str) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     for key, row in sorted(messages.arrived(org).items(), key=lambda kv: kv[1]["at"]):
         if (row.get("place") or {}).get("kind") == KIND:
-            out.setdefault(row["place"]["ref"], []).append({"id": key.rpartition(":")[2], "delivery": row.get("delivery")})
+            out.setdefault(row["place"]["ref"], []).append({"id": key.rpartition(":")[2], "delivery": row.get("delivery"),
+                                                              "since": row.get("delivered_at") or row["at"]})
     return out
 
 
@@ -55,20 +58,25 @@ def may(row: dict) -> bool:
     return bool(row.get("options")) and not asks.is_dashboards(row) and not asks.high_stakes(row)
 
 
-def for_page(row: dict, asked: list[dict], seen_at: str | None = None) -> dict | None:
+def for_page(row: dict, asked: list[dict], seen_at: str | None = None, *, now: float) -> dict | None:
     """What the card says of it, as the page has it: {state: asked | waiting},
+    {late}: asked, and no new choices within two hours,
     {over}: it can't be asked for (again), {fresh}: they haven't looked at the
     new choices yet. *row*: as it is stored."""
     if row.get("state") not in ("shown", "review", "returned"):
         return None
     rec = row.get("better") or {}
-    if being_read(row):
+    if being_read(row):                         # sent back and left there, it is shown after a while all the same
         return {"state": "asked"}
+    open_ = [r for r in asked if r["id"] not in (rec.get("met") or [])]
     if not may(row):
         return {"over": True}
-    open_ = [r for r in asked if r["id"] not in (rec.get("met") or [])]
+    if open_ and open_[-1]["delivery"] == "waiting":
+        return {"state": "waiting"}
     if open_:
-        return {"state": "waiting" if open_[-1]["delivery"] == "waiting" else "asked"}
+        if now - asks._ts(open_[-1]["since"]) < LATE_S:
+            return {"state": "asked"}
+        return {"late": True, **({"over": True} if int(rec.get("rounds") or 0) >= ROUNDS else {})}
     out = {**({"over": True} if int(rec.get("rounds") or 0) >= ROUNDS else {}),
            **({"fresh": True} if rec.get("at") and (seen_at or "") < rec["at"] else {})}
     return out or None
@@ -84,7 +92,7 @@ def ask(svc, messages, org: str, key: str, *, asked: str, wrote: str, by: str, m
         if not row:
             return {"status": "missing", "error": "that question is not on the page"}
         was = requests(messages, org).get(key, [])
-        now = for_page(row, was)
+        now = for_page(row, was, now=svc.clock())
         if row["state"] == "answered" or row["state"] not in ("shown", "review", "returned"):
             return {"status": "changed"}
         shown = face(row)
@@ -102,14 +110,33 @@ def ask(svc, messages, org: str, key: str, *, asked: str, wrote: str, by: str, m
         return {"status": "asked", "better": {"state": "asked" if out["delivered"] else "waiting"}}
 
 
+def _unmet(svc, row: dict, mid: str) -> dict | None:
+    """The card of the request *mid*, while it is open and no new version of it answers the request."""
+    card = svc.card(row["org"], row["place"]["ref"])
+    met_ = ((card or {}).get("better") or {}).get("met") or []
+    return card if card and card["state"] in ("shown", "review", "returned") and mid not in met_ else None
+
+
+def remind(svc):
+    """What the session gets when it was asked and nothing has come; "" when there is nothing to remind it of."""
+    def text(row: dict, mid: str) -> str:
+        card = _unmet(svc, row, mid)
+        if not card:
+            return ""
+        cid = asks.id_for(card)
+        return (f"The operator still waits for better choices for your question \u201c{row['place'].get('about') or card['ask']}\u201d: they said that these don't "
+                f"fit. Ask it again under the same id: graph ask \"...\" --id {cid} --option ... (all of it anew), or withdraw it if it isn't "
+                f"needed any more: graph ask withdraw {cid}. You are reminded only this once. (ask {cid})")
+    return text
+
+
 def compose(svc):
     """What the session gets; "" when they have answered meanwhile, or
     it is gone: a request that waited must not follow their answer. The
     question is named as they saw it, for its session may just have reworded it."""
     def text(row: dict, mid: str) -> str:
-        place = row["place"]
-        card = svc.card(row["org"], place["ref"])
-        if not card or card["state"] not in ("shown", "review", "returned") or mid in ((card.get("better") or {}).get("met") or []):
+        place, card = row["place"], _unmet(svc, row, mid)
+        if not card:
             return ""
         cid = asks.id_for(card)
         wrote = f" They wrote: \u201c{row['text']}\u201d." if place.get("wrote") else ""

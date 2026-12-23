@@ -414,6 +414,7 @@ class SessionMessageV1(SettingSchema):
     delivered_at: str = field(default="", description="ISO-8601")
     attempts: int = field(default=0, description="Delivery attempts")
     last_attempt_at: str = field(default="", description="ISO-8601")
+    reminded_at: str = field(default="", description="ISO-8601, when its session was reminded of it (better.py)")
 
 
 ANSWER_SET_ID = "session.ask.answer"

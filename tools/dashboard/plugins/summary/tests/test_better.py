@@ -20,7 +20,7 @@ def n(i):
 
 def wire(w):
     for m in (w.home, w.sjc):
-        m.mail.compose[better.KIND] = better.compose(m.svc)
+        m.mail.compose[better.KIND], m.mail.remind[better.KIND] = better.compose(m.svc), (better.REMIND_S, better.remind(m.svc))
         m.svc.better_asked = lambda org, key, m=m: [r["id"] for r in better.requests(m.mail, org).get(key, [])]
     return w
 
@@ -36,7 +36,7 @@ def ask(w, m, i=1, wrote="", asked=GOOD["ask"]):
 
 
 def says(w, m, seen=None):
-    return better.for_page(w.card(m), better.requests(m.mail, ORG).get(KEY, []), seen)
+    return better.for_page(w.card(m), better.requests(m.mail, ORG).get(KEY, []), seen, now=w.t.timestamp())
 
 
 def again(w, tick=True, **kw):
@@ -70,6 +70,69 @@ def test_one_tap_one_message_and_the_new_choices_on_the_same_card(monkeypatch, h
         assert [o["label"] for o in c["options"]] == ["After three days", "After a fortnight"] and says(w, x) == {"fresh": True}
         assert says(w, x, asks.updated_at(c)) is None and asks.updated_at(c) > c["created_at"]            # looked at: said once
     assert len(told(w)) == 1 and w.one_writer_each()
+
+
+def reminded(w):
+    return [t for _r, t in w.heard if "still waits for better choices" in t]
+
+
+def later(w, minutes, rounds=2):
+    w.t += timedelta(minutes=minutes)
+    for _ in range(rounds):
+        w.settle()
+
+
+@pytest.mark.parametrize("where", ["home", "sjc"])
+def test_nothing_comes_the_session_is_reminded_once(w, where):
+    ask(w, getattr(w, where))
+    later(w, 15)
+    assert not reminded(w)
+    later(w, 15)
+    assert len(reminded(w)) == 1 and "--id" in reminded(w)[0] and says(w, w.home) == {"state": "asked"}
+    later(w, 60)
+    assert len(reminded(w)) == 1 and len(told(w)) == 1 and w.one_writer_each()
+
+
+def test_no_reminder_while_its_machine_is_away_nor_when_there_is_nothing_to_remind_of(w):
+    ask(w, w.home)
+    w.session_runs = False
+    later(w, 40)
+    assert not reminded(w)
+    w.session_runs = True
+    later(w, 1)
+    assert len(reminded(w)) == 1
+    again(w)
+    w.settle()
+    ask(w, w.home, 2)
+    w.at(w.home).answer(ORG, KEY, NEW[0]["id"], NEW[0]["label"], "op", asked=GOOD["ask"], n=n(3))
+    later(w, 40)
+    assert len(reminded(w)) == 1
+
+
+def test_after_two_hours_the_card_says_so_and_they_can_ask_again(w):
+    ask(w, w.home)
+    later(w, 100)
+    assert says(w, w.home) == {"state": "asked"}
+    later(w, 20)
+    assert says(w, w.home) == says(w, w.sjc) == {"late": True}
+    assert ask(w, w.home, 2)["better"] == {"state": "asked"}
+    w.settle()
+    assert len(told(w)) == 2 and says(w, w.home) == {"state": "asked"}
+    later(w, 121)
+    assert says(w, w.home) == {"late": True} and ask(w, w.home, 3)["better"] == {"state": "asked"}
+    w.settle()
+    again(w)
+    w.settle()
+    assert says(w, w.home) == {"fresh": True} and w.card(w.sjc)["better"]["rounds"] == 1       # three requests, one round
+
+
+def test_a_new_version_that_was_sent_back_and_left_there_is_shown_all_the_same(w):
+    ask(w, w.sjc)
+    w.settle()
+    out = again(w, tick=False, ask="Check auto-abc12? And more?")
+    assert out["status"] == "returned" and says(w, w.sjc) == {"state": "asked"} and runtime.on_page(w.card(w.sjc), w.t.timestamp())
+    later(w, 121)
+    assert says(w, w.sjc) == {"fresh": True} and w.card(w.sjc)["state"] == "shown"
 
 
 def test_after_two_rounds_only_their_own_words_help(w):
@@ -182,6 +245,7 @@ def test_through_the_route_and_on_the_page(w, monkeypatch):
     monkeypatch.setattr(api, "MOCK", True)
     monkeypatch.setattr(runtime, "_ASKS", w.at(w.sjc))
     monkeypatch.setattr(runtime, "_MESSAGES", w.sjc.mail)
+    monkeypatch.setattr("time.time", lambda: w.t.timestamp())
     c = TestClient(Starlette(routes=api.routes))
     page = lambda: next(a for o in runtime.build_state()["orgs"] for t in o["topics"] for a in t["asks"] if a["id"] == KEY)       # noqa: E731
     assert "better" not in page()

@@ -60,6 +60,9 @@ class MessageService:
         #: How a kind of message reads to the session, where it isn't the usual
         #: words: {kind: (row and its org, id) -> text}. "": it is no longer to be said.
         self.compose: dict[str, Callable[[dict, str], str]] = {}
+        #: The same for a kind whose session is reminded once: {kind: (after how
+        #: many seconds, (row and its org, id) -> text)}.
+        self.remind: dict[str, tuple[int, Callable[[dict, str], str]]] = {}
         self._lock, self._last, self._sending = threading.Lock(), "", threading.Lock()
 
     def _join(self, org: str, row: dict, said: dict | None) -> dict:
@@ -232,6 +235,26 @@ class MessageService:
                     and now - asks._ts(row["at"]) < KEEP_S \
                     and now - asks._ts(row.get("last_attempt_at") or row["at"]) >= asks.DELIVERY_RETRY_S:
                 self._try(org, key, row)
+            elif owner in key and row.get("delivery") == "delivered" and not row.get("reminded_at"):
+                self._remind(org, key, row, now)
+
+    def _remind(self, org: str, key: str, row: dict, now: float) -> None:
+        """Once, and only when it gets there: a machine that is away is not reminded, it is asked later."""
+        after_s, text = self.remind.get((row.get("place") or {}).get("kind") or "", (0, None))
+        since = asks._ts(row.get("delivered_at") or row["at"])
+        if not text or not after_s <= now - since < KEEP_S or now - asks._ts(row.get("last_attempt_at") or row["at"]) < asks.DELIVERY_RETRY_S:
+            return
+        self.ready(org)
+        msg = text({**row, "org": org}, key.rpartition(":")[2])
+        if not msg:
+            return
+        to = self._join(org, row, self.answers.get(org, key))["to"]
+        try:
+            ok = bool(self.deliver(to, msg, f"message-{key}-reminder"))
+        except Exception:  # noqa: BLE001
+            ok = False
+        fresh = self.store.get(org, key) or row
+        self.store.write(org, key, {**fresh, "last_attempt_at": asks.now_iso(), **({"reminded_at": asks.now_iso()} if ok else {})})
 
     def for_page(self, org: str, seen: dict[str, str] | None, label_of: Callable[[str], str],
                  away: dict[str, str] | None = None) -> list[dict]:
