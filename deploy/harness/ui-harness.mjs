@@ -350,9 +350,8 @@ function onboardToOrganization(person,{name,password,stopAtReach=false},step=(la
 }
 // Step 6 of the onboarding, Software updates, ends the set-up: "Go to your
 // dashboard without a session" (no assistant is signed in here). It leads to
-// the front page; until /summary is served as the whole app (auto-1222-233934's
-// repair) that page has no header, so the dashboard is opened at /beads, as
-// a person would type it.
+// the front page, which is the whole app with its header; a front page
+// without one is the fault a new person would meet, so the run fails on it.
 function finishSetup(person){
   tap(person,'[data-testid="welcome-step6-skip"]',null);
   for(let i=0;i<40;i++){
@@ -360,7 +359,7 @@ function finishSetup(person){
     try{if(js(person,'location.pathname')!=='/welcome')break;}catch{/* between two pages */}
   }
   try{waitFor(person,'[data-testid="identity-trigger"]','#onboarding-error, .mem-error',8000);}
-  catch(error){browser(person,'open',js(person,'location.origin')+'/beads');}
+  catch(error){throw new Error('the page after the set-up has no header ('+js(person,'location.href')+'): '+error.message);}
 }
 function openFirstTime(compose,person,port){
   const code=compose('exec','-T','-u','autonomy',person,'python3','-m','tools.dashboard.first_setup').trim();
