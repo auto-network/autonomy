@@ -204,29 +204,36 @@ def _sentinel_is_sleeping(shim, name: str) -> bool:
     return any(line.split(None, 1) == [spid, "sleep 600"] for line in procs.splitlines())
 
 
-def test_ps_shows_orphans_and_reap_removes_them(shim):
+def _orphan(shim, session: str) -> str | None:
+    """Leave one orphaned Chrome tree and return its profile as `ps` lists it,
+    or None when another session's sentinel took it away first: orphan sweeps
+    are machine-wide by design, and in a full run other browser tests close
+    theirs at any moment."""
     # A sentinel that polls slowly stays out of the way so `reap` is what acts.
-    assert shim("--session", "orph", "open", "about:blank", AGENT_BROWSER_SENTINEL_POLL_S="600").returncode == 0
-    daemon = _daemon_pid(shim, "orph")
+    assert shim("--session", session, "open", "--new", "about:blank", AGENT_BROWSER_SENTINEL_POLL_S="600").returncode == 0
+    daemon = _daemon_pid(shim, session)
     # The sentinel checks the daemon once before its first sleep; killing the
     # daemon before then lets the sentinel sweep the orphan itself (seen under
     # load). Kill only once it is parked in its 600 s poll.
-    assert _wait(lambda: _sentinel_is_sleeping(shim, "orph"), 10)
+    assert _wait(lambda: _sentinel_is_sleeping(shim, session), 10)
     os.kill(daemon, signal.SIGKILL)
-    assert _wait(lambda: _counts(shim)["orphans"] == 1, 10)
-
+    if not _wait(lambda: _counts(shim)["orphans"] >= 1, 10):
+        return None
     listing = shim("ps").stdout
-    assert "Orphaned Chrome trees" in listing and "/tmp/agent-browser-chrome-" in listing
-    profile = next(
-        tok for line in listing.splitlines() for tok in line.split() if tok.startswith("/tmp/agent-browser-chrome-")
-    )
-    assert Path(profile).is_dir()
+    profile = next((tok for line in listing.splitlines() for tok in line.split() if tok.startswith("/tmp/agent-browser-chrome-")), None)
+    if profile is None or not Path(profile).is_dir():
+        return None
+    assert "Orphaned Chrome trees" in listing
+    return profile
+
+
+def test_ps_shows_orphans_and_reap_removes_them(shim):
+    profile = next((p for p in (_orphan(shim, f"orph{n}") for n in range(3)) if p), None)
+    assert profile, "three orphans in a row were not listed by ps"
 
     reaped = shim("reap")
     assert reaped.returncode == 0
-    # Orphan sweeps are machine-wide by design: any other agent-browser
-    # session's sentinel (a browser test on a parallel worker closing its
-    # session, say) can reap this tree between `ps` and `reap`. So the count
+    # Another session's sentinel can reap this tree between `ps` and `reap` as well. So the count
     # may be 0, but only when this state dir's janitor log shows our reap did
     # not touch the profile; either way the tree must be gone.
     count = re.search(r"reaped (\d+) orphaned Chrome tree", reaped.stdout)
