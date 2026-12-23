@@ -126,6 +126,7 @@ from . import machine_collect  # noqa: F401 — autonomy.machine.collect-run#1
 from . import machine_disk  # noqa: F401 — autonomy.machine.disk#1
 from . import capability_impl  # noqa: F401 — autonomy.capability.impl#1
 from . import host_install_state  # noqa: F401 — dashboard.capability.host_install_state#1
+from . import onboarding_state  # noqa: F401 — dashboard.onboarding.state#1
 from . import org_capability_install  # noqa: F401 — autonomy.org.capability.install#1
 from . import workspace_capability_enable  # noqa: F401 — autonomy.workspace.capability.enable#1
 from . import commit_policy  # noqa: F401 — autonomy.commit.policy#1 + operation_policy#1

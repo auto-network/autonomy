@@ -916,6 +916,11 @@ async def api_vault_status(request):
         "locked": bool(has_vault and not warm),
     })
 
+async def _onboarding_state_route(request):
+    from tools.dashboard.onboarding_state import api_onboarding_state
+    return await api_onboarding_state(request)
+
+
 async def api_vault_organizations(request):
     """Per-organization live worker state (tools/dashboard/live_state.py):
     which keys THIS process holds, delegate status, membership commitment,
@@ -16228,9 +16233,19 @@ def _welcome_gate_open() -> bool:
 
     Any read error fails OPEN (gate closed) so a substrate hiccup never
     traps the dashboard behind onboarding.
+
+    Without an organization the operator may finish anyway ("Just me for
+    now", then Getting started): the finish recorded in
+    ``dashboard.onboarding.state`` closes the gate too. It only ever closes
+    it; a machine with no such row is judged exactly as before.
     """
     try:
-        return not (_has_personal_identity() and _has_collaborative_org())
+        if not _has_personal_identity():
+            return True
+        if _has_collaborative_org():
+            return False
+        from tools.dashboard import onboarding_state
+        return not onboarding_state.finished()
     except Exception:
         logger.exception("welcome gate check failed; not gating")
         return False
@@ -26793,6 +26808,7 @@ routes = [
     Route("/api/ping", api_ping),
     Route("/api/health", api_health),
     Route("/api/vault/status", api_vault_status),
+    Route("/api/onboarding/state", _onboarding_state_route, methods=["GET", "POST"]),
     Route("/api/vault/organizations", api_vault_organizations),
     Route("/api/operator/active", api_operator_active, methods=["POST"]),
     Route("/api/voice/diag", api_voice_diag, methods=["POST"]),
