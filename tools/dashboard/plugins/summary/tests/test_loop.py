@@ -29,6 +29,7 @@ def loop_env(monkeypatch, caplog):
     monkeypatch.setattr(runtime, "message_service", lambda: SimpleNamespace(tick=lambda org, owner: None))
     monkeypatch.setattr(runtime, "waiting_service", lambda: SimpleNamespace(tick=lambda org: env.waiting()))
     monkeypatch.setattr(runtime, "attention_service", lambda: SimpleNamespace(tick=lambda org: env.attention()))
+    monkeypatch.setattr(runtime, "rechecks", lambda: SimpleNamespace(tick=lambda org: calls.append("recheck")))
     monkeypatch.setattr(runtime, "flush_seen", lambda: env.seen())
     monkeypatch.setattr(runtime, "asked_service", lambda: SimpleNamespace(refresh_tasks=lambda org: calls.append("tasks")))
     monkeypatch.setattr(api.asked, "RUNNING", SimpleNamespace(read=lambda: calls.append("code")))
@@ -45,7 +46,7 @@ def loop_env(monkeypatch, caplog):
 
 def test_it_says_that_it_started_and_a_quick_pass_says_nothing_more(loop_env):
     loop_env.run(0.4)
-    assert loop_env.calls == ["ask", "status", "waiting", "attention", "tasks", "code", "seen"]
+    assert loop_env.calls == ["ask", "recheck", "status", "waiting", "attention", "tasks", "code", "seen"]
     assert loop_env.lines() == ["summary: the asks loop has started (status cards: manual)"]
 
 
@@ -74,7 +75,7 @@ def test_a_failing_step_never_stops_the_others(loop_env, caplog):
         raise OSError("database is locked")
     loop_env.ask = loop_env.status = loop_env.waiting = loop_env.attention = broken
     loop_env.run(0.1)
-    assert loop_env.calls == ["tasks", "code", "seen"]
+    assert loop_env.calls == ["recheck", "tasks", "code", "seen"]
     text = caplog.text
     assert "ask tick failed" in text and "project status tick failed" in text and "waiting review tick failed" in text
     assert "attention review tick failed" in text

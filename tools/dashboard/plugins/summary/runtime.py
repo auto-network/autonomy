@@ -444,6 +444,18 @@ def ask_service() -> asks.AskService:
     return _ASKS
 
 
+_RECHECKS = None
+
+
+def rechecks():
+    """Asks the sessions of this machine whether their open questions still need an answer."""
+    global _RECHECKS
+    if _RECHECKS is None:
+        from tools.dashboard.plugins.summary import recheck
+        _RECHECKS = recheck.Rechecks(ask_service(), look=_recheck_look)
+    return _RECHECKS
+
+
 _SEEN = None
 
 
@@ -1862,7 +1874,7 @@ def build_state(selected: dict | None = None) -> dict:
         def held(t: dict) -> str:
             return min((a["asked_at"] for a in t["asks"] if a.get("holds_up")), default="~")
         for t in sorted(topics.values(), key=lambda x: (not x["asks"] and not x.get("status"), held(x),
-                                                        -sum(1 for a in x["asks"] if "answer" not in a), x["_t"])):
+                                                        -sum(1 for a in x["asks"] if "answer" not in a and (a.get("recheck") or {}).get("counts", True)), x["_t"])):
             t.pop("_t")
             t.pop("_said", None)
             # What holds something up, then a card that came back and that they haven't seen since, then the rest.
@@ -2136,6 +2148,33 @@ def _attention_look(org: str, refs: list[str], since: float) -> dict[str, dict]:
         out[ref] = {"source": sources.get(ref, ""), "times": sorted(times.get(ref, [])), "ended": ended,
                     "to": "" if to == ref else to}
     return out
+
+
+def _recheck_look(org: str, refs: list[str]) -> tuple[dict[str, dict], float]:
+    """What recheck.Rechecks asks of each session, and when the operator last
+    did something here: answered, took back, dismissed or wrote. Not what they
+    saw: a page nobody touches marks its top card as seen by itself."""
+    import time as _time
+    from tools.dashboard.plugins.summary import projects
+    found = _attention_look(org, refs, _time.time() - 2 * 86400)
+    here = machine_label().lower()
+    up = {here} | {ref.partition("@")[2].lower() for ref in _sessions_everywhere()}
+    projs = _projects_load(org)
+    said: dict[str, list[float]] = {}
+    for ref, f in found.items():
+        said.setdefault(projects.project_of(projs, ref) or ref, []).extend(f["times"])
+    changed: dict[str, float] = {}
+    for _k, r in ask_service().current(org):
+        at = asks._ts(((r.get("answer") or {}).get("work") or {}).get("at") or "")
+        changed[r["session_ref"]] = max(at, changed.get(r["session_ref"], 0.0))
+    overviews = newest_overviews(org, {r.partition("@")[0] for r in refs})
+    acts = [asks._ts(op.get(k) or "") for op in ask_service().answers.all(org).values() for k in ("at", "taken_back_at", "dismissed_at")]
+    acts += [asks._ts(r.get("at") or "") for _k, r in message_service().current(org)]
+    acts += [t for f in found.values() for t in f["times"]]
+    return {ref: {"times": sorted(said.get(projects.project_of(projs, ref) or ref, [])), "ended": found[ref]["ended"],
+                  "up": ref.partition("@")[2].lower() in up,
+                  "changed": max(changed.get(ref, 0.0), asks._ts((overviews.get(ref.partition("@")[0]) or {}).get("at") or ""))}
+            for ref in refs if ref in found}, max(acts, default=0.0)
 
 
 def attention_service():

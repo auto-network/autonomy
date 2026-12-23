@@ -49,13 +49,13 @@ def material(org: str, rec: dict, *, records: dict[str, dict], rows: list[tuple[
     fingerprint must not change because time passed or because the job ran;
     which sessions are live, and how far the plan's parts are, is given but is
     not a change: a part moves with a commit or an answer."""
-    from tools.dashboard.plugins.summary import asks
+    from tools.dashboard.plugins.summary import asks, recheck
     known = sorted(((asks.updated_at(r), k, r) for k, r in rows if r["state"] in ("shown", "answered", "decided")),
                    reverse=True)
     written = {k: r.get("status_at") for k, r in records.items() if r.get("status")}
     commit = commits[0]["commit"] if commits else rec.get("last_commit") or ""
     empty = not (commit or known or written)
-    basis = {"commit": commit, "asks": sorted((k, r["state"], at) for at, k, r in known), "projects": sorted(written.items())}
+    basis = {"commit": commit, "asks": sorted((k, recheck.state_of(r), at) for at, k, r in known), "projects": sorted(written.items())}
     questions = []
     for at, k, r in known[:QUESTIONS]:
         a = r.get("answer") or {}

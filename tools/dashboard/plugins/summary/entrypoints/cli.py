@@ -100,7 +100,7 @@ def cmd_log(args) -> None:
 # --------------------------------------------------------------------------
 # graph ask — a question to the operator, answered from the summary page
 
-ASK_VERBS = ("list", "withdraw", "progress", "adopt", "handover", "reply", "took")
+ASK_VERBS = ("list", "withdraw", "keep", "progress", "adopt", "handover", "reply", "took")
 
 
 def _pairs(values, flag):
@@ -285,6 +285,13 @@ def cmd_ask(args) -> None:
     if verb == "withdraw":
         print(json.dumps(api("POST", f"/api/summary/ask/{urllib.parse.quote(args.words[1])}/withdraw", {})))
         return
+    if verb == "keep":
+        if len(args.words) < 3:
+            print('graph ask keep ID "what still waits for the answer"', file=sys.stderr)
+            raise SystemExit(2)
+        out = api("POST", f"/api/summary/ask/{urllib.parse.quote(args.words[1])}/keep", {"reason": " ".join(args.words[2:])})
+        print(out.get("note") or ("kept; the operator's page stays as it is" if out["status"] == "kept" else f"not kept: it is {out['status']}"))
+        return
     if verb == "took":
         return cmd_took(api, args)
     if verb == "reply":
@@ -467,10 +474,10 @@ def register(sub) -> None:
     a = sub.add_parser(
         "ask", help="Ask the operator one question; it appears as a card on their summary page",
         description=("graph ask \"QUESTION?\" --why TEXT --option ID=LABEL [--then ID=TITLE --step ID=TEXT …] "
-                     "--default ID   |   graph ask list | withdraw ID | progress ID --step N/--done/--failed WHY "
+                     "--default ID   |   graph ask list | withdraw ID | keep ID REASON | progress ID --step N/--done/--failed WHY "
                      "--headline TEXT --detail TEXT "
                      "| reply MESSAGE-ID TEXT [--took LINE ...] | took LINE --words TEXT | adopt OLD-SESSION | handover NEW-SESSION"))
-    a.add_argument("words", nargs="*", help="the question, or list / withdraw ID / progress ID / adopt SESSION")
+    a.add_argument("words", nargs="*", help="the question, or list / withdraw ID / keep ID REASON / progress ID / adopt SESSION")
     a.add_argument("--why", help="what the answer unblocks: two short lines (≤140 characters)")
     a.add_argument("--section", help="the page section it belongs to: two or three plain words, e.g. \"Front page\"")
     a.add_argument("--holds-up", metavar="SENTENCE", help="what stands still until this is answered (puts it first; one question at a time)")

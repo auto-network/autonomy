@@ -240,6 +240,9 @@ class SessionAskV1(SettingSchema):
     decided: dict = field(default_factory=dict,
                           description="Not put to the operator: {option, label, at, by, reason}; option empty = nothing was set")
     adopted_by: str = field(default="", description="Session that took the ask over")
+    recheck: dict = field(default_factory=dict,
+                          description="Whether its session still stands by it (recheck.py): {since, asked_at, why, delivered_at, waited, kept_at, "
+                                      "waits_for, keeps, new_at, state: silent|ended|kept, log}; none = asked before rechecks existed")
     owner: str = field(default="", description="Tag of the machine that writes this row, when it is no longer the key's")
     created_at: str = field(required=True, description="ISO-8601")
     updated_at: str = field(required=True, description="ISO-8601")

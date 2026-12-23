@@ -301,13 +301,13 @@ def material(org: str, key: str, rec: dict, *, rows: list[tuple[str, dict]], com
     because time passed: commits are read from a window, so only the newest
     counts, and it is remembered on the record for when it leaves the window
     (study coordinator's review, 2026-12-22)."""
-    from tools.dashboard.plugins.summary import asks
+    from tools.dashboard.plugins.summary import asks, recheck
     names = member_names(rec)
     mine = sorted(((asks.updated_at(r), k, r) for k, r in rows
                    if r["session"] in names or r["session_ref"].split("@", 1)[0] in names), reverse=True)
     mine = [m for m in mine if m[2]["state"] in ("shown", "answered", "decided")]
     basis = {"commit": commits[0]["commit"] if commits else rec.get("last_commit") or "",
-             "asks": sorted((k, r["state"], at) for at, k, r in mine),
+             "asks": sorted((k, recheck.state_of(r), at) for at, k, r in mine),
              "overviews": sorted((s, int(o.get("rev") or 0)) for s, o in overviews.items())}
     empty = not (basis["commit"] or mine or overviews)
     fingerprint = "" if empty else hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()[:24]

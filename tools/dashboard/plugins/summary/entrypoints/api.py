@@ -302,6 +302,23 @@ async def get_my_asks(request: Request) -> JSONResponse:
                                                       for _, r in rows]})
 
 
+async def post_keep(request: Request) -> JSONResponse:
+    """The session still needs the answer to its question, and says for what."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    try:
+        reason = (await request.json()).get("reason")
+    except Exception:  # noqa: BLE001
+        return _err("bad request", 400)
+    from tools.dashboard.plugins.summary import recheck
+    rt = _asks()
+    key = await asyncio.to_thread(_own_key, rt, org, session, request.path_params["ask_id"])
+    out = await asyncio.to_thread(recheck.keep, rt.ask_service(), org, key, reason)
+    return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
+
+
 async def post_withdraw(request: Request) -> JSONResponse:
     who = _caller_session(request)
     if isinstance(who, JSONResponse):
@@ -1365,6 +1382,7 @@ async def ask_librarian_loop() -> None:
                 await run(f"designs on the cards of {org}", "could not refresh the cards' designs",
                           runtime.refresh_previews, org)
                 if status_due:                      # unreadable means no run; tried again next time
+                    await run(f"rechecks of {org}", "could not ask about open questions", lambda o=org: runtime.rechecks().tick(o))
                     await run(f"status cards of {org}", "project status tick failed",
                               lambda o=org: runtime.status_service().tick(o))
                     await run(f"the overview of {org}", "overview tick failed",
@@ -1402,6 +1420,7 @@ routes: list[Route] = [
     Route("/api/summary/ask", post_ask, methods=["POST"]),
     Route("/api/summary/asks", get_my_asks, methods=["GET"]),
     Route("/api/summary/ask/{ask_id}/withdraw", post_withdraw, methods=["POST"]),
+    Route("/api/summary/ask/{ask_id}/keep", post_keep, methods=["POST"]),
     Route("/api/summary/adopt", post_adopt, methods=["POST"]),
     Route("/api/summary/handover", post_handover, methods=["POST"]),
     Route("/api/summary/succeed", post_succeed, methods=["POST"]),

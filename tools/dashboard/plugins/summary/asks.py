@@ -59,7 +59,7 @@ INTERNAL = [
 
 
 #: `graph ask` commands an older graph sends here as a question's words.
-NEWER_VERB = re.compile(r"took(?:\s+(?:list|[0-9a-f]{8}))?")
+NEWER_VERB = re.compile(r"took(?:\s+(?:list|[0-9a-f]{8}))?|keep\s+[a-z0-9][a-z0-9-]{0,47}(?:\s.*)?")
 
 #: Never kept from the operator, whatever the librarian says: money, publishing,
 #: deleting, who may get in, and what can't be undone (coordinator, 2026-12-23).
@@ -362,6 +362,10 @@ def page_ask(row: dict, key: str) -> dict:
         out["open"] = True
     if row.get("holds_up") and card_state(row) == "ask":
         out["holds_up"] = row["holds_up"]
+    from tools.dashboard.plugins.summary import recheck
+    stale = recheck.for_page(row)
+    if stale:
+        out["recheck"] = stale
     from tools.dashboard.plugins.summary import previews
     preview = previews.for_page(row.get("preview"))
     if preview:
@@ -471,6 +475,9 @@ def told_state(row: dict) -> str:
     dismissal is no decision, and must not read as one."""
     if (row.get("answer") or {}).get("dismissal"):
         return DISMISSED_STATE
+    from tools.dashboard.plugins.summary import recheck
+    if recheck.uncounted(row):
+        return recheck.UNCOUNTED_STATE
     return "decided without the operator" if row["state"] == "decided" else card_state(row)
 
 
@@ -799,6 +806,9 @@ class AskService:
                         or asked_by and row["created_at"] > asked_by:
                     continue
                 row["session_ref"], row["adopted_by"], row["owner"] = new_ref, new_ref.partition("@")[0], new_tag
+                if row.get("recheck"):                      # who takes it over stands by it
+                    from tools.dashboard.plugins.summary import recheck
+                    row["recheck"] = recheck.fresh(row, now_iso(), "taken over")
                 if (row.get("answer") or {}).get("delivery") == "waiting":
                     row["answer"]["last_attempt_at"] = ""   # the successor is there: not in a minute, now
                 row["history"] = (row["history"] + [{"at": now_iso(), "state": row["state"], "note": f"carried on by {new_ref}"}])[-40:]
@@ -913,7 +923,7 @@ class AskService:
     def submit(self, org: str, session: str, session_ref: str, label: str, raw: dict,
                *, subject: str) -> dict:
         a = normalize(raw)
-        if NEWER_VERB.fullmatch(a["ask"]) and not a["options"]:
+        if NEWER_VERB.fullmatch(a["ask"]) and not a["options"] and not a["open_question"]:
             return {"status": "rejected", "error": "Nothing was asked: your graph is older than this command and took it for a "
                                                    "question. Commit your work, run `graph worktree sync`, and try again."}
         taken = sorted({o["id"] for o in a["options"]} & set(answers_mod.RESERVED))
@@ -959,6 +969,8 @@ class AskService:
         row.update({k: a[k] for k in ("ask", "why", "default", "options", "peek", "detail", "look_first", "link", "open_question", "design",
                                       "section", "holds_up")})
         row.update({"session_label": label or row.get("session_label", ""), "submitted": a, "updated_at": t})
+        from tools.dashboard.plugins.summary import recheck
+        row["recheck"] = recheck.fresh(row, t, "asked again" if prev else "")
         problems = fixed_checks(a)
         row["preview"], missing = self._preview_of(org, row)
         problems += missing
@@ -1088,6 +1100,9 @@ class AskService:
             if not self.owns(key, row):
                 return {"status": "elsewhere"}
             self._set(row, "withdrawn", "withdrawn by the session")
+            from tools.dashboard.plugins.summary import recheck
+            if recheck.waiting(row):
+                recheck.note(row["recheck"], now_iso(), "withdrawn")
             self.store.write(org, key, row)
         return {"status": "withdrawn"}
 
@@ -1391,6 +1406,8 @@ class AskService:
         if late == "reworded":
             follow = ("\nThey answered this while you were putting it differently; the question above is as they saw it. The new "
                       "wording is not on their page. If you still need it answered, ask it under a new id.") + follow
+        from tools.dashboard.plugins.summary import recheck
+        follow = recheck.warning(row) + follow
         ago = self.clock() - _ts(ans.get("at") or "")
         if ago >= OLD_S:
             follow = (f"\nTHIS REACHES YOU LATE: they answered at {ans['at'][:16].replace('T', ' ')} UTC, {_mins(ago)} ago. "

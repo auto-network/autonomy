@@ -205,6 +205,8 @@ export interface SessionAskV1 {
   decided?: Record<string, unknown>;
   /** Session that took the ask over */
   adopted_by?: string;
+  /** Whether its session still stands by it (recheck.py): {since, asked_at, why, delivered_at, waited, kept_at, waits_for, keeps, new_at, state: silent|ended|kept, log}; none = asked before rechecks existed */
+  recheck?: Record<string, unknown>;
   /** Tag of the machine that writes this row, when it is no longer the key's */
   owner?: string;
   /** ISO-8601 */

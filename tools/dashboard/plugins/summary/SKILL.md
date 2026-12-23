@@ -110,6 +110,17 @@ command says so.
 If the operator takes the answer back you get a message: stop, and undo
 what you can. `graph ask list` shows your asks; `graph ask withdraw ID`;
 
+**You may be asked whether an open question still needs an answer**, in one
+message for all of yours. Reply within the hour for each: `graph ask keep ID
+"what still waits for the answer"`, `graph ask withdraw ID`, or ask it again
+with `--id ID` when the words no longer fit. Without a reply their page says
+it may be out of date. After a third keep in a row with nothing new it stays
+there, but no longer counts among their open questions.
+
+**A card with work under way never goes an hour without words** while they are
+about: report whenever something changes for them, and if nothing did, say what
+it waits for. You are reminded once when it has gone quiet.
+
 **A question they dismiss is not needed any more.** You are told once. No
 answer comes: start nothing because of it, and don't go on with your default,
 because a dismissal is no permission. Don't ask it again, in other words or
