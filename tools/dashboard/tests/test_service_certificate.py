@@ -233,12 +233,12 @@ def test_failed_certbot_run_surfaces_real_cause_and_preserves_attempt(monkeypatc
     monkeypatch.setattr(certs.asyncio, "create_subprocess_exec", fake_exec)
 
     with pytest.raises(certs.ServiceCertificateError) as excinfo:
-        asyncio.run(certs.obtain("autonomy", "jeremy-77827e972ba4c37d4215"))
+        asyncio.run(certs.obtain("autonomy", "dana-0a1b2c3d4e5f60718293"))
     message = str(excinfo.value)
     assert "hook unavailable: FileNotFoundError" in message
     assert "Creating" not in message and "See the logfile" not in message
     attempts = list((data_root / "service-certs" / "attempts").iterdir())
-    assert len(attempts) == 1 and attempts[0].name.endswith("-jeremy-77827e972ba4c37d4215")
+    assert len(attempts) == 1 and attempts[0].name.endswith("-dana-0a1b2c3d4e5f60718293")
     assert "attempt kept at" in message and attempts[0].name in message
     assert (attempts[0] / "output.txt").read_bytes().count(b"--- stdout ---") == 1
     assert (attempts[0] / "logs" / "letsencrypt.log").read_text() == "hook says: refused\n"
@@ -268,11 +268,11 @@ def test_dns01_preflight_refuses_a_label_the_relay_did_not_bind_before_any_acme_
     client = _FakeDns01Client("persona-66687aadf862bd776c8f")
     waited = []
     with pytest.raises(certs.ServiceCertificateError) as excinfo:
-        certs._dns01_preflight(client, "jeremy-77827e972ba4c37d4215.serve.auto.network",
+        certs._dns01_preflight(client, "dana-0a1b2c3d4e5f60718293.serve.auto.network",
                                wait=lambda name, value: waited.append(name))
     msg = str(excinfo.value)
     assert "bound serving label is 'persona-66687aadf862bd776c8f'" in msg
-    assert "'jeremy-77827e972ba4c37d4215'" in msg and "No ACME order was placed" in msg
+    assert "'dana-0a1b2c3d4e5f60718293'" in msg and "No ACME order was placed" in msg
     assert waited == []  # never waited on a name ACME will not query
     assert len(client.cleaned) == 1 and client.cleaned[0] == client.presented[0]
 
@@ -302,7 +302,7 @@ def test_obtain_runs_the_preflight_before_starting_certbot(monkeypatch, tmp_path
 
     monkeypatch.setattr(certs.asyncio, "create_subprocess_exec", fake_exec)
     with pytest.raises(certs.ServiceCertificateError, match="DNS-01 preflight"):
-        asyncio.run(certs.obtain("autonomy", "jeremy-77827e972ba4c37d4215"))
+        asyncio.run(certs.obtain("autonomy", "dana-0a1b2c3d4e5f60718293"))
     assert started == []
 
 
@@ -317,7 +317,7 @@ def test_obtain_runs_the_preflight_before_starting_certbot(monkeypatch, tmp_path
 # the same wildcard zone home already held.
 
 
-def _record(org="autonomy", identity="autonomy.taplink.net", serial="ab"):
+def _record(org="autonomy", identity="autonomy.toolroom.example", serial="ab"):
     return {
         "org": org, "zone": identity, "apex": identity,
         "sans": [identity, f"*.{identity}"],
@@ -340,7 +340,7 @@ def test_another_machines_certificate_is_found_instead_of_reissued(monkeypatch):
 
     monkeypatch.setattr(certs.settings_ops, "read_set_key", _read)
 
-    got = certs.certificate_metadata("autonomy", "autonomy.taplink.net")
+    got = certs.certificate_metadata("autonomy", "autonomy.toolroom.example")
 
     assert got is not None and got["serial"] == "ab"
     assert None in reads, "the fleet store must be consulted"
@@ -364,12 +364,12 @@ def test_a_legacy_machine_row_is_promoted_so_other_machines_can_see_it(
         certs.settings_ops, "read_set_key", lambda *a, **kw: None)
     monkeypatch.setattr(
         certs, "_legacy_machine_rows",
-        lambda: {"autonomy:autonomy.taplink.net": _record(serial="cd")})
+        lambda: {"autonomy:autonomy.toolroom.example": _record(serial="cd")})
     monkeypatch.setattr(
         certs.settings_ops, "write_by_key",
         lambda *a, **kw: writes.append({"org": kw.get("org"), "payload": a[3]}))
 
-    got = certs.certificate_metadata("autonomy", "autonomy.taplink.net")
+    got = certs.certificate_metadata("autonomy", "autonomy.toolroom.example")
 
     assert got["serial"] == "cd", "the legacy row must still answer"
     assert len(writes) == 1
@@ -425,7 +425,7 @@ def test_the_legacy_read_does_not_go_through_the_redirected_api(monkeypatch):
         lambda *a, **kw: seen.append(kw.get("org")) or None)
     monkeypatch.setattr(certs, "_legacy_machine_rows", lambda: {})
 
-    assert certs.certificate_metadata("autonomy", "autonomy.taplink.net") is None
+    assert certs.certificate_metadata("autonomy", "autonomy.toolroom.example") is None
     assert "machine" not in seen, (
         "the legacy read must not pass org='machine' to a resolver that "
         "discards it — that argument is why the migration silently did nothing"

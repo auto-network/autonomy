@@ -27,17 +27,17 @@ from tools.graph.schemas.registry import SchemaValidationError
 from tools.graph.schemas.service_certificate import ServiceCertificateV1
 from tools.network.registry import relay
 
-ZONE = "autonomy.taplink.net"
+ZONE = "autonomy.toolroom.example"
 PERSONA = "persona-66687aadf862bd776c8f"
 
 
 # --- schemas ---------------------------------------------------------------
 
 def test_zone_value_is_normalized_and_bounded_like_the_registry():
-    assert sz.validate_zone_value(" Autonomy.TapLink.net. ") == ZONE
+    assert sz.validate_zone_value(" Autonomy.ToolRoom.example. ") == ZONE
     assert sz.validate_zone_value("anchore.serve.auto.network") == "anchore.serve.auto.network"
     assert relay.validate_org_zone("anchore.serve.auto.network", allow_managed=True) == "anchore.serve.auto.network"
-    for bad in ("taplink.net", "x.y.serve.auto.network", "y.auto.network", "a..b.c", "-a.b.c", 7):
+    for bad in ("toolroom.example", "x.y.serve.auto.network", "y.auto.network", "a..b.c", "-a.b.c", 7):
         with pytest.raises(SchemaValidationError):
             sz.validate_zone_value(bad)
         with pytest.raises(relay.ZoneValidationError):
@@ -83,13 +83,13 @@ def test_reservation_schema_accepts_zone_rows_without_persona_label():
     with pytest.raises(SchemaValidationError):  # neither
         nr.NamespaceReservationV1.validate(base)
     with pytest.raises(SchemaValidationError):  # not normalized
-        nr.NamespaceReservationV1.validate({**base, "zone": "Autonomy.taplink.net"})
+        nr.NamespaceReservationV1.validate({**base, "zone": "Autonomy.toolroom.example"})
 
 
 def test_serve_zone_schema_key_and_payload():
     sz.ServeZoneV1.validate_member_key(ZONE)
     with pytest.raises(SchemaValidationError):
-        sz.ServeZoneV1.validate_member_key("Autonomy.taplink.net")
+        sz.ServeZoneV1.validate_member_key("Autonomy.toolroom.example")
     good = {"binding_kind": "parent-txt", "state": "active", "verified_at": 1,
             "claimed_at": "x", "updated_at": "x"}
     sz.ServeZoneV1.validate(good)
@@ -147,7 +147,7 @@ def test_reserve_origin_under_a_zone_requires_the_claimed_zone(monkeypatch):
         sp.settings_ops, "upsert_by_key",
         lambda set_id, rev, key, payload, **kw: written.update({"key": key, "payload": payload}),
     )
-    projection, created = sp.reserve_origin("autonomy", "themes", "Autonomy.TapLink.net.")
+    projection, created = sp.reserve_origin("autonomy", "themes", "Autonomy.ToolRoom.example.")
     assert created and written["key"] == relay.zone_reservation_id(ZONE, "themes")
     assert written["payload"]["zone"] == ZONE and "persona_label" not in written["payload"]
     assert projection["origin"] == f"https://themes.{ZONE}"
@@ -168,7 +168,7 @@ def test_claim_zone_records_only_the_registry_verdict(monkeypatch):
         sp.settings_ops, "upsert_by_key",
         lambda set_id, rev, key, payload, **kw: written.update({"set": set_id, "key": key, "payload": payload}),
     )
-    projection, created = sp.claim_zone("autonomy", "Autonomy.taplink.net", "parent-txt", control=control)
+    projection, created = sp.claim_zone("autonomy", "Autonomy.toolroom.example", "parent-txt", control=control)
     assert calls == [("autonomy", "serve.zone.claim", {"zone": ZONE, "binding_kind": "parent-txt"})]
     assert created and written["set"] == sz.SERVE_ZONE_SET_ID and written["key"] == ZONE
     assert written["payload"]["state"] == "active" and written["payload"]["verified_at"] == 1757000000
@@ -419,9 +419,9 @@ def test_reservation_post_accepts_a_zone_and_zone_routes_exist(monkeypatch):
         Route("/api/network/serve-zones/{zone}", network_routes.delete_serve_zone, methods=["DELETE"]),
     ])
     with TestClient(app) as client:
-        r = client.post("/api/network/service-reservations", json={"app_label": "themes", "zone": "Autonomy.taplink.net"})
+        r = client.post("/api/network/service-reservations", json={"app_label": "themes", "zone": "Autonomy.toolroom.example"})
         assert r.status_code == 201 and seen["reserve"] == ("autonomy", "themes", ZONE)
-        r = client.post("/api/network/service-reservations", json={"app_label": "themes", "zone": "taplink.net"})
+        r = client.post("/api/network/service-reservations", json={"app_label": "themes", "zone": "toolroom.example"})
         assert r.status_code == 400 and r.json()["error"] == "zone_invalid" and r.json()["detail"]
         r = client.post("/api/network/service-reservations", json={"app_label": "themes", "other": 1})
         assert r.status_code == 400 and r.json()["error"] == "unknown_fields"

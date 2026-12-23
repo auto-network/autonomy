@@ -80,7 +80,7 @@ and user display names or emails resolve to an `accountId`. For example:
 ```bash
 printf '%s\n' 'Widgets 6.2.0' |
   jira-update PROJ-8853 --field 'Fix versions'
-printf '%s\n' 'Jeremy Spilman' |
+printf '%s\n' 'Dana Miller' |
   jira-update PROJ-8853 --field Assignee
 ```
 

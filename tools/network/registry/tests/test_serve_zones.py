@@ -1,10 +1,10 @@
 """Organization-owned delegated zones (custom domains, auto-h6hte).
 
-A zone such as ``autonomy.taplink.net`` is claimed by an org tunnel, verified
+A zone such as ``autonomy.toolroom.example`` is claimed by an org tunnel, verified
 against the PARENT zone (delegation to our name servers + a binding record),
 served authoritatively by the responder, and hosts services DIRECTLY under
-it: ``themes.autonomy.taplink.net``, one wildcard per zone, challenge at
-``_acme-challenge.autonomy.taplink.net``. No persona label layer.
+it: ``themes.autonomy.toolroom.example``, one wildcard per zone, challenge at
+``_acme-challenge.autonomy.toolroom.example``. No persona label layer.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from .test_dns_responder import RELAY_IP, ask
 from tools.network.idkit import KeyPair
 
 BASE = "serve.auto.network"
-ORG_ZONE = "autonomy.taplink.net"
+ORG_ZONE = "autonomy.toolroom.example"
 OTHER_ORG = "11111111-2222-3333-4444-555555555555"
 
 
@@ -37,10 +37,10 @@ def _state(zones, challenges=None):
 
 
 def test_match_zone_prefers_the_longest_suffix():
-    zones = (BASE, ORG_ZONE, "taplink.net")
-    assert match_zone("themes.autonomy.taplink.net", zones) == ORG_ZONE
-    assert match_zone("autonomy.taplink.net", zones) == ORG_ZONE
-    assert match_zone("api.taplink.net", zones) == "taplink.net"
+    zones = (BASE, ORG_ZONE, "toolroom.example")
+    assert match_zone("themes.autonomy.toolroom.example", zones) == ORG_ZONE
+    assert match_zone("autonomy.toolroom.example", zones) == ORG_ZONE
+    assert match_zone("api.toolroom.example", zones) == "toolroom.example"
     assert match_zone("app.worker-aa.serve.auto.network", zones) == BASE
     assert match_zone("evil.example", zones) is None
 
@@ -73,7 +73,7 @@ def test_zone_direct_challenge_txt_and_base_zone_untouched():
 
 def test_unknown_suffix_is_refused_even_next_to_an_org_zone():
     state = _state([BASE, ORG_ZONE])
-    assert ask(state, "api.taplink.net", "A")["rcode"] == 5  # REFUSED: parent is not ours
+    assert ask(state, "api.toolroom.example", "A")["rcode"] == 5  # REFUSED: parent is not ours
     assert ask(state, "evil.example", "A")["rcode"] == 5
 
 
@@ -164,8 +164,8 @@ def test_token_zone_feed_and_responder_answer_the_token_name_servers(app, client
 
 
 def test_validate_org_zone_bounds():
-    assert relay_mod.validate_org_zone("Autonomy.TapLink.net.") == ORG_ZONE
-    for bad in ("taplink.net", "serve.auto.network", "x.serve.auto.network", "foo.auto.network", "bad_label.example.com"):
+    assert relay_mod.validate_org_zone("Autonomy.ToolRoom.example.") == ORG_ZONE
+    for bad in ("toolroom.example", "serve.auto.network", "x.serve.auto.network", "foo.auto.network", "bad_label.example.com"):
         with pytest.raises(relay_mod.ZoneValidationError):
             relay_mod.validate_org_zone(bad)
 

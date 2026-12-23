@@ -660,8 +660,8 @@ def bound_persona_label(org: str, persona_pub: str) -> str | None:
     host registration (relay design §3.2) and refuses every other label as
     invalid. A later display-name change must therefore not mint a new apex:
     the first reservation's label wins here exactly as it does at the relay.
-    Observed 2026-09-07: a display name of "Jeremy" produced
-    jeremy-<suffix> while the registry held persona-<suffix>; the gateway never
+    Observed 2026-09-07: a display name of "Dana" produced
+    dana-<suffix> while the registry held persona-<suffix>; the gateway never
     advertised the route and five DNS-01 challenges were published under the
     bound label while ACME validated the new one, tripping the rate limit.
     """

@@ -33,16 +33,16 @@ def _sha(text: str) -> str:
 
 def test_metrics_accepts_long_dictation_cleanup():
     raw = (
-        "It worked and updated live. Congratulations I think the future is finally almost landed.\n\n"
-        "Now the next thing to do is product conversation, which means primers which explain the command "
-        "and explain when it should be used, which we want to biased towards using it aggressively I would "
-        "not be angry if almost every single one of my messages got a correction if it meant cleaning up the log."
+        "The shelf is up and holds. Well done I think the lending room is nearly ready to open.\n\n"
+        "Now the next thing to do is the label printer, which means signs which name every tool "
+        "and say how long it can be kept, which we want to leaned towards printing far too many I would "
+        "not mind if almost every single drawer in the room had a sign if it meant finding the right drill."
     )
     corrected = (
-        "It worked and updated live. Congratulations. I think the future is finally almost landed.\n\n"
-        "Now the next thing to do is product conversation, which means primers that explain the command and "
-        "explain when it should be used. We want to be biased toward using it aggressively. I would not be "
-        "angry if almost every single one of my messages got a correction if it meant cleaning up the log."
+        "The shelf is up and holds. Well done. I think the lending room is nearly ready to open.\n\n"
+        "Now the next thing to do is the label printer, which means signs that name every tool and "
+        "say how long it can be kept. We want to lean toward printing far too many. I would not "
+        "mind if almost every single drawer in the room had a sign if it meant finding the right drill."
     )
     metrics = tc.correction_metrics(raw, corrected)
     assert metrics["acceptable"] is True
@@ -52,8 +52,8 @@ def test_metrics_accepts_long_dictation_cleanup():
 def test_metrics_rejects_unrelated_message():
     raw = "Proceed"
     corrected = (
-        "It worked and updated live. Congratulations. I think the future is finally almost landed.\n\n"
-        "Now the next thing to do is product conversation, which means primers that explain the command."
+        "The shelf is up and holds. Well done. I think the lending room is nearly ready to open.\n\n"
+        "Now the next thing to do is the label printer, which means signs that name every tool."
     )
     metrics = tc.correction_metrics(raw, corrected)
     assert metrics["acceptable"] is False
@@ -61,17 +61,17 @@ def test_metrics_rejects_unrelated_message():
 
 
 def test_metrics_rejects_weak_recent_overlap():
-    raw = "Try it see if it works to repro the issue."
-    corrected = "Ok so what’s current state and next steps?"
+    raw = "Open it see if the hinge is what squeaks."
+    corrected = "Right so who’s on the desk and until when?"
     metrics = tc.correction_metrics(raw, corrected)
     assert metrics["acceptable"] is False
     assert metrics["char_similarity"] < 0.55
 
 
 def test_metrics_prefers_related_long_message_over_unrelated_short_one():
-    good_raw = "I’m gonna write a message which you can away a correction to."
-    bad_raw = "So now try to apply the correction and we’ll see if it can match it"
-    corrected = "I’m gonna write a message which you can apply a correction to."
+    good_raw = "I’m gonna hang up a drill which you can away a label to."
+    bad_raw = "So now go and print the label and we’ll see if it sticks to it"
+    corrected = "I’m gonna hang up a drill which you can apply a label to."
     good = tc.correction_metrics(good_raw, corrected)
     bad = tc.correction_metrics(bad_raw, corrected)
     assert good["score_key"] < bad["score_key"]
@@ -144,13 +144,13 @@ def test_correction_metrics_trailing_whitespace_is_not_an_edit():
 
 
 def test_host_exported_correction_with_only_punctuation_delta_flags_only_punctuation_ops():
-    """Use a real correction sample that differs by a slash/spacing style edit."""
+    """Use a correction that differs by a slash/spacing style edit."""
     # Host-exported pending row:
-    # raw: "... capture /current tmux state?"
-    # corrected: "... capture / current tmux state?"
+    # raw: "... number /current shelf?"
+    # corrected: "... number / current shelf?"
     frags = tc.diff_fragments(
-        "Is there an API you can use to see the tmux screen capture /current tmux state?",
-        "Is there an API you can use to see the tmux screen capture / current tmux state?",
+        "Is there a list we can look at to see the drawer number /current shelf?",
+        "Is there a list we can look at to see the drawer number / current shelf?",
     )
     assert frags, "expected diff fragments to be computed"
     punctuation_only_ops = all(

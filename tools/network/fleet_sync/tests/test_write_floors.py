@@ -701,17 +701,17 @@ def test_other_decline_reasons_warn_when_they_appear_or_change_then_repeat_slowl
     scheduler, clock = _decline_scheduler(monkeypatch)
     with caplog.at_level(logging.DEBUG, logger="tools.network.fleet_sync_scheduler"):
         for _ in range(5):
-            scheduler._log_seal_decline("beta", "no position held for roster machine(s) 571d62ab69c5")
+            scheduler._log_seal_decline("beta", "no position held for roster machine(s) 5a1c7e90b3d2")
         scheduler._log_seal_decline("beta", "this process holds no org sync channel: neither installed")
         scheduler._log_seal_decline("beta", "this process holds no org sync channel: neither installed")
         clock["mono"] += fss.SEAL_DECLINE_REPEAT_S + 1
         scheduler._log_seal_decline("beta", "this process holds no org sync channel: neither installed")
         # Another scope is its own signal.
-        scheduler._log_seal_decline("gamma", "no position held for roster machine(s) 571d62ab69c5")
+        scheduler._log_seal_decline("gamma", "no position held for roster machine(s) 5a1c7e90b3d2")
     warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert [w.split(": ", 1)[0] for w in warned] == [
         "fleet sync scope 'beta'", "fleet sync scope 'beta'", "fleet sync scope 'beta'", "fleet sync scope 'gamma'"]
-    assert warned[0].endswith("no position held for roster machine(s) 571d62ab69c5")
+    assert warned[0].endswith("no position held for roster machine(s) 5a1c7e90b3d2")
     assert warned[1].endswith("no org sync channel: neither installed")
 
 

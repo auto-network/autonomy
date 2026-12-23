@@ -183,7 +183,7 @@ def test_ws_voice_accepts_a_session_on_another_machine(voice_route_env):
     session list, and dictation must still connect while viewing it.
     """
     client = voice_route_env["client"]
-    with client.websocket_connect("/ws/voice?bind=auto-elsewhere%40571d62ab") as ws:
+    with client.websocket_connect("/ws/voice?bind=auto-elsewhere%405a1c7e90") as ws:
         ws.send_text(json.dumps({"type": "start"}))
         _receive_voice_state(ws)
         ws.send_text(json.dumps({"type": "end"}))

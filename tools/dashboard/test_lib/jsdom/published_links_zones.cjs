@@ -12,7 +12,7 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 const failNext = { value: null };
 function zoneCard2Publisher(root) { return root.querySelector('[data-service="r-zone"] .pl-publisher').textContent; }
 
-const ZONE = 'autonomy.taplink.net';
+const ZONE = 'autonomy.toolroom.example';
 const PERSONA = 'persona-66687aadf862bd776c8f';
 const DATA = {
   services: [

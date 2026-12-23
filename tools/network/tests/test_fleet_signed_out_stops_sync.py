@@ -502,5 +502,5 @@ def test_a_peer_on_code_from_before_the_discovery_field_is_reason_unknown(monkey
         return {"ok": True, "result": {"machine": "SJC-2"}}
 
     monkeypatch.setattr(fleet_machines, "remote_status", older_peer)
-    answer = asyncio.run(fleet_pause_watch._ask("571d62ab69c5" + "0" * 52))
+    answer = asyncio.run(fleet_pause_watch._ask("5a1c7e90b3d2" + "0" * 52))
     assert answer["ok"] is True and answer["refusal"] is None

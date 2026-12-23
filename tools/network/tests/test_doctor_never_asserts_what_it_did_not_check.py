@@ -185,13 +185,13 @@ def test_per_channel_lines_carry_their_ages_and_errors(monkeypatch, capsys):
     now = time.time_ns()
     hour = 3_600_000_000_000
     rows = [
-        {"peer": "3996513b6b23" + "0" * 52, "scope": "dynbench", "channel": "direct",
+        {"peer": "3b8e40f7d1c6" + "0" * 52, "scope": "dynbench", "channel": "direct",
          "direction": "pull", "payload": {
              "last_outcome": "success", "last_started_at_ns": now - 32 * hour,
              "last_success_at_ns": now - 32 * hour, "last_bytes_received": 418,
              "last_mutation_frames": 0, "last_bytes_sent": 1219,
              "total_bytes_received": 33_218_751}},
-        {"peer": "3996513b6b23" + "0" * 52, "scope": "personal", "channel": "direct",
+        {"peer": "3b8e40f7d1c6" + "0" * 52, "scope": "personal", "channel": "direct",
          "direction": "pull", "payload": {
              "last_outcome": "failed", "last_started_at_ns": now - 20_000_000_000,
              "last_success_at_ns": now - 30 * hour, "last_bytes_received": 0,

@@ -23,7 +23,7 @@ _PAGE_JS = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "page.js",
 )
 
-ORIGIN = "https://dashboard.jeremy-66687aadf862bd776c8f.serve.auto.network"
+ORIGIN = "https://dashboard.dana-0123456789abcdef0123.serve.auto.network"
 LIVE = {"mode": "autonomy", "origin": ORIGIN, "recorded": True, "certificate": "ok",
         "advertised": True, "gate": "up", "gateway_state": "healthy", "enrollment": "closed",
         "enrolled": 1, "gate_passkeys": [{"credential_id": "Y3JlZC0x", "created_at": "2026-09-27T10:00:00.000Z",

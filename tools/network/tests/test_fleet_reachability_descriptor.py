@@ -238,7 +238,7 @@ class TestSelfReachableCandidates:
 
     Observed 2026-09-09 -- sjc-2 dialled toward home, reached itself, and the
     fleet handshake refused it 24 times between 19:35:47Z and 20:00:21Z:
-    'expected 3996513b6b233afd, got 571d62ab69c59f83', the second being
+    'expected 3b8e40f7d1c69a25, got 5a1c7e90b3d2f468', the second being
     sjc-2's own key. The refusal is correct and it is not free.
     """
 

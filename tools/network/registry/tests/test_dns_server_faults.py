@@ -42,8 +42,8 @@ def test_service_answers_a_for_any_zone_name_with_the_relay_ip(monkeypatch):
     async def no_refresh():
         return None
     monkeypatch.setattr(service._cache, "refresh_if_stale", no_refresh)
-    monkeypatch.setattr(service.state, "zones", lambda: ["serve.auto.network", "autonomy.taplink.net"])
-    for name in ("themes.autonomy.taplink.net", "probe.serve.auto.network"):
+    monkeypatch.setattr(service.state, "zones", lambda: ["serve.auto.network", "autonomy.toolroom.example"])
+    for name in ("themes.autonomy.toolroom.example", "probe.serve.auto.network"):
         query, _ = _build_query(name, 1, recursive=False)
         reply = asyncio.run(service.answer(query, "203.0.113.9", tcp=False))
         assert reply is not None and reply[3] & 0xF == 0

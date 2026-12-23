@@ -268,7 +268,7 @@ def test_issuance_failure_reason_shows_the_cause_not_the_preamble(monkeypatch):
     """Certbot's first line is 'Requesting a certificate for …'; the cause is
     last. The operator-facing reason must show the tail and the state must
     carry the whole detail (auto-0iwrd)."""
-    identity = ("autonomy", "jeremy-77827e972ba4c37d4215")
+    identity = ("autonomy", "dana-0a1b2c3d4e5f60718293")
     monkeypatch.setattr(certs, "certificate_metadata", lambda *_args: None)
     lifecycle = manager.ServiceCertificateManager(
         now=lambda: 100, desired_fn=lambda: {identity},
@@ -292,7 +292,7 @@ def test_rate_limited_failure_holds_until_the_named_retry_time(monkeypatch):
     """An ACME 429 names its retry time; the manager must honour it instead of
     retrying every 60 s into the limit, and say so in the reason (auto-0iwrd)."""
     import asyncio
-    identity = ("autonomy", "jeremy-77827e972ba4c37d4215")
+    identity = ("autonomy", "dana-0a1b2c3d4e5f60718293")
     monkeypatch.setattr(certs, "certificate_metadata", lambda *_args: None)
     monkeypatch.setattr(manager, "_import_legacy_pair", lambda *_args: None)
     calls = []
@@ -422,7 +422,7 @@ async def test_a_shared_record_prevents_any_acme_order(monkeypatch):
 
     lifecycle = manager.ServiceCertificateManager(
         now=lambda: 1000,
-        desired_fn=lambda: {("autonomy", "autonomy.taplink.net")},
+        desired_fn=lambda: {("autonomy", "autonomy.toolroom.example")},
     )
 
     healthy = await lifecycle.reconcile_once()
@@ -451,12 +451,12 @@ async def test_an_expiring_shared_record_is_still_renewed(monkeypatch):
 
     lifecycle = manager.ServiceCertificateManager(
         now=lambda: 1000,
-        desired_fn=lambda: {("autonomy", "autonomy.taplink.net")},
+        desired_fn=lambda: {("autonomy", "autonomy.toolroom.example")},
     )
 
     await lifecycle.reconcile_once()
 
-    assert ordered == [("autonomy", "autonomy.taplink.net")]
+    assert ordered == [("autonomy", "autonomy.toolroom.example")]
 
 
 @pytest.mark.asyncio
