@@ -9,7 +9,7 @@ from tools.dashboard.plugins.summary.tests import browser
 PAGE = Path(__file__).parents[1] / "page" / "summary-view.html"
 
 
-@pytest.mark.parametrize("name", ["sections", "rows", "overview", "swipe", "glide", "glide_touch", "glide_row", "place", "cards", "sent", "asked", "fits", "foot", "overview_phone", "card_talk", "own", "leaves", "document", "document_answers", "talk", "flip", "gone", "replies", "seen", "recheck", "empty", "silent", "lines", "again", "closed", "last_word", "underway", "underway_talk", "locked", "box_owner", "kept_for", "kept_back", "edit", "better", "comments", "comments_more", "comments_spoken", "comments_first", "answer_shown", "picked", "inside", "tap_opens", "one_dismiss", "orgs", "first_session", "row", "clear", "clear_engine", "send_last", "send_touched", "final", "quiet", "sign_in", "wide_words", "areas", "look_again"])
+@pytest.mark.parametrize("name", ["sections", "rows", "overview", "swipe", "glide", "glide_touch", "glide_row", "place", "cards", "sent", "asked", "fits", "foot", "overview_phone", "card_talk", "own", "leaves", "document", "document_answers", "talk", "flip", "gone", "replies", "seen", "recheck", "empty", "silent", "lines", "again", "closed", "last_word", "underway", "underway_talk", "locked", "box_owner", "kept_for", "kept_back", "edit", "better", "comments", "comments_more", "comments_spoken", "comments_first", "answer_shown", "picked", "inside", "tap_opens", "one_dismiss", "orgs", "first_session", "row", "clear", "clear_engine", "send_last", "send_touched", "final", "quiet", "sign_in", "wide_words", "areas", "look_again", "line_chat"])
 def test_in_chromium(name):
     assert "PASS" in browser.run(name)
 

@@ -31,7 +31,8 @@ KEEP_S = 7 * 86400
 SHOWN = 3                       # per place
 BEHIND = 200                    # how many older ones it names
 QUIET_S = 10 * 60
-KINDS = ("passage", "card", "line", "section", "overview", "better")
+KINDS = ("passage", "card", "line", "section", "overview", "better", "check", "closed")
+UNSAID = ("better", "check", "closed")     # no line of a conversation, and nobody replies to them (better.py, lines.py)
 
 
 MISSING = {"status": "missing", "error": "No message with that id for you has reached this machine. If it was only just "
@@ -115,10 +116,13 @@ class MessageService:
 
     # ---- the operator ---------------------------------------------------
     def send(self, org: str, *, to: str, text: str, place: dict, by: str, machine_tag: str,
-             showing: dict | None = None, files: list[dict] | None = None, n: str = "", comment: dict | None = None) -> dict:
+             showing: dict | None = None, files: list[dict] | None = None, n: str = "", comment: dict | None = None, later: bool = False) -> dict:
         """*n*: the number their page gave it (answers.NUMBER). It names the
         message, so the same one again finds it and nothing is sent twice.
-        *comment*: it looks for its one, and goes to nobody yet (comments.py)."""
+        *comment*: it looks for its one, and goes to nobody yet (comments.py).
+        *later*: the loop sends it, DELIVERY_RETRY_S from now; until then it can be undone."""
+        if place.get("kind") and place["kind"] not in KINDS:         # it would lie there and be read by nobody (_known_kind)
+            raise ValueError(f"a message of the kind {place['kind']!r}: name it in KINDS")
         text = (text or "").strip()
         if not text and not files:
             return {"status": "rejected", "error": "empty message"}
@@ -135,7 +139,7 @@ class MessageService:
                 at = self._last
             row = {**self._row(to, text, place, by, at, showing, files), **({"comment": comment} if comment else {})}
             self.store.write(org, key, row)
-        if comment and not comment.get("handed_at"):
+        if later or comment and not comment.get("handed_at"):
             return {"status": "sent", "id": mid, "key": key, "delivered": False}
         return {"status": "sent", "id": mid, "key": key, "delivered": self._try(org, key, row)}
 
@@ -175,6 +179,7 @@ class MessageService:
             return bool(row) and self._known_kind(row) and row.get("delivery") != "delivered" and self._try(org, key, row)
 
     def _try(self, org: str, key: str, row: dict) -> bool:
+        from tools.dashboard.plugins.summary import lines
         self.ready(org)                                 # what can't be noted as delivered would go out again
         mid = key.rpartition(":")[2]
         about = (row.get("place") or {}).get("about") or ""
@@ -190,7 +195,7 @@ class MessageService:
                   if (row.get("showing") or {}).get("ask") and row["showing"]["ask"] == (row.get("place") or {}).get("ref") else "")
                + "Your reply shows there, under what they wrote. One to three plain sentences, no ids or addresses: "
                  f"graph ask reply {mid} \"...\"\nIf they ask for something, name each thing in their words, so that they see it "
-                 "was heard: --took \"A button to add a photo\" (once for each).\nIf your graph has no such command, commit your work and run "
+                 "was heard: --took \"A button to add a photo\" (once for each)." + lines.about(row.get("place") or {}) + "\nIf your graph has no such command, commit your work and run "
                  "graph worktree sync first.")
         to = self._join(org, row, self.answers.get(org, key))["to"]
         try:
@@ -235,7 +240,11 @@ class MessageService:
         found = found or self.mine(org, mid, session_ref)
         if not found:
             return dict(MISSING)
-        key, _row = found
+        key, row = found
+        if (row.get("place") or {}).get("kind") == "check":
+            return {"status": "rejected", "error": f"A check is answered with graph ask checked {row['place']['ref']} \"...\" and --still, what changed, or --no-longer."}
+        if (row.get("place") or {}).get("kind") == "closed":
+            return {"status": "rejected", "error": "There is nothing to answer: they dismissed it."}
         said = self.answers.get(org, key) or {}
         text = " ".join((text or "").split())
         problems = []
@@ -292,7 +301,7 @@ class MessageService:
         return [{"id": k.rpartition(":")[2], "text": r["text"], "at": r["at"], "about": (r.get("place") or {}).get("about") or "",
                  "delivery": r.get("delivery")}
                 for k, r in sorted(self.current(org), key=lambda kv: kv[1]["at"])
-                if (r.get("place") or {}).get("kind") != "better" and r["to"].lower() in refs and not r["replies"] and now - asks._ts(r["at"]) < KEEP_S]
+                if (r.get("place") or {}).get("kind") not in UNSAID and r["to"].lower() in refs and not r["replies"] and now - asks._ts(r["at"]) < KEEP_S]
 
     # ---- the loop and the page ------------------------------------------
     def tick(self, org: str, owner: str) -> None:
@@ -337,7 +346,7 @@ class MessageService:
             place = row.get("place") or {}
             if place.get("kind") == "passage":              # it shows in the document (documents.py)
                 continue
-            if place.get("kind") in ("overview", "better"): # a conversation of its own (say.py), or none (better.py)
+            if place.get("kind") in ("overview", *UNSAID):  # a conversation of its own (say.py), or none
                 continue
             where = (place.get("kind"), place.get("ref"), place.get("about") if place.get("kind") == "line" else "")
             last = (row.get("replies") or [None])[-1]

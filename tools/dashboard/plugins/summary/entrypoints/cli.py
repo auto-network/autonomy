@@ -124,7 +124,7 @@ def cmd_log(args) -> None:
 # --------------------------------------------------------------------------
 # graph ask — a question to the operator, answered from the summary page
 
-ASK_VERBS = ("list", "withdraw", "keep", "progress", "adopt", "handover", "reply", "took")
+ASK_VERBS = ("list", "withdraw", "keep", "progress", "adopt", "handover", "reply", "took", "checked")
 
 
 def _pairs(values, flag):
@@ -281,18 +281,33 @@ def cmd_took(api, args) -> None:
         return
     if len(args.words) != 2:
         print('graph ask took "short line" --words "the operator\'s sentence" [--message ID] [--for SESSION] [--bead ID] [--begun] [--waits-for TEXT] [--commit SHA]\n'
-              "graph ask took ID [--bead ID | --no-task] [--begun] [--waits-for TEXT] [--commit SHA [--instead]] [--for SESSION] [--same-as ID] [--done --result TEXT] [--declined WHY]\ngraph ask took list", file=sys.stderr)
+              "graph ask took ID [--bead ID | --no-task] [--begun] [--waits-for TEXT] [--commit SHA [--instead]] [--for SESSION] [--same-as ID] [--done --result TEXT] [--declined WHY | --no-longer WHY]\ngraph ask took list", file=sys.stderr)
         raise SystemExit(2)
     if bool(args.done) != bool(args.result):
         print("graph ask took: --done and --result go together: what did they get?", file=sys.stderr)
         raise SystemExit(2)
-    body = {"result": args.result or "", "bead": args.bead or "", "waits_for": args.waits_for or "", "declined": args.declined or "", "begun": bool(args.begun), "instead": bool(args.instead), "no_task": bool(args.no_task), "session": args.for_session or "",
-            "said_at": args.said_at or "", "same_as": args.same_as or "", "commits": [_patch(c) for c in args.commit or []]}
+    body = _took_body(args)
     if re.fullmatch(r"[0-9a-f]{8}", args.words[1]):
         out = api("POST", f"/api/summary/took/{args.words[1]}", {**body, "line": args.title or ""})
     else:
         out = api("POST", "/api/summary/took", {**body, "line": args.words[1], "words": args.quote or "", "message": args.message or ""})
     print(f"{out['id']}  {out['line']}: {out['state']}" + (f"\n{out['note']}" if out.get("note") else ""))
+
+
+def cmd_checked(api, args) -> None:
+    """graph ask checked: they asked whether a line is still right. One sentence for them, and one of three."""
+    if len(args.words) != 3 or bool(args.done) != bool(args.result):
+        print('graph ask checked ID "one plain sentence for them" --still\n'
+              'graph ask checked ID "..." (--commit SHA | --begun | --waits-for TEXT | --done --result TEXT)    what has changed\n'
+              'graph ask checked ID "..." --no-longer "why, in a few words"', file=sys.stderr)
+        raise SystemExit(2)
+    out = api("POST", f"/api/summary/took/{urllib.parse.quote(args.words[1])}/checked", {**_took_body(args), "line": args.title or "", "text": args.words[2], "still": bool(args.still)})
+    print(f"{out['id']}  {out['line']}: {out['state']}\nyour sentence is on their page, and the check is done")
+
+
+def _took_body(args) -> dict:
+    return {"result": args.result or "", "bead": args.bead or "", "waits_for": args.waits_for or "", "declined": args.declined or "", "no_longer": args.no_longer or "", "begun": bool(args.begun), "instead": bool(args.instead), "no_task": bool(args.no_task), "session": args.for_session or "",
+            "said_at": args.said_at or "", "same_as": args.same_as or "", "commits": [_patch(c) for c in args.commit or []]}
 
 
 def cmd_ask(args) -> None:
@@ -318,6 +333,8 @@ def cmd_ask(args) -> None:
         return
     if verb == "took":
         return cmd_took(api, args)
+    if verb == "checked":
+        return cmd_checked(api, args)
     if verb == "reply":
         if len(args.words) < 3:
             print('graph ask reply MESSAGE-ID "one to three plain sentences"', file=sys.stderr)
@@ -564,6 +581,8 @@ def register(sub) -> None:
     a.add_argument("--said-at", metavar="TIME", help="took: when they said it, in UTC, if that was a while ago (a message knows its own time)")
     a.add_argument("--same-as", metavar="ID", help="took ID: it repeats that other request and is not shown on its own")
     a.add_argument("--declined", metavar="WHY", help="took: why it will not be done")
+    a.add_argument("--no-longer", metavar="WHY", help="took ID, checked: they don't need it any more, and why; it leaves their list and stays closed")
+    a.add_argument("--still", action="store_true", help="checked: the line is right as it stands")
     a.add_argument("--done", action="store_true", help="progress: the work is finished; took, with --result: done, for what needed no code and no task")
     a.add_argument("--failed", metavar="WHY", help="progress: the work stopped, and why")
     a.add_argument("--note", help=argparse.SUPPRESS)      # now --detail

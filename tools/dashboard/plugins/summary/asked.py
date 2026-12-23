@@ -181,17 +181,22 @@ def says(v: dict) -> str:
     pieces = "" if not v["pieces"] else " \u00b7 one piece live" if v["pieces"] == 1 else f" \u00b7 {v['pieces']} pieces live"
     return {"heard": "Heard" + waits, "undone": "Taken out again" + waits, "making": "Live" + waits if v["whole"] and waits else "Being built" + pieces + waits,
             "closed": "Done, not confirmed as built", "built": "Built \u00b7 not on this machine yet", "live": "Live",
-            "done": f"Done \u00b7 {v['result']}", "declined": f"Not doing it: {v['why']}"}[v["state"]]
+            "done": f"Done \u00b7 {v['result']}", "declined": "You dismissed this" if v["over"] == "you" else
+            f"{'No longer needed' if v['over'] else 'Not doing it'}: {v['why']}"}[v["state"]]
 
 
 class AskedService:
     """``store`` holds the rows (session.request); ``code`` says what runs;
     ``tasks`` the statuses of linked tasks; ``known(org, ref)`` the full
     name@machine of a running session of the organization, or ""; ``message(org, id)`` the
-    operator's message row; ``follow`` who a session is now."""
+    operator's message row; ``follow`` who a session is now; ``closed()`` the
+    lines the operator dismissed, {id: when}; ``about(org, id)`` the sessions they
+    wrote to about a line, which may say more about it than any other."""
 
     def __init__(self, store, *, code, tasks: Tasks, message: Callable[[str, str], dict | None],
-                 follow: Callable[[str, str], str] = lambda org, ref: ref, known: Callable[[str, str], str] = lambda org, ref: ref, clock: Callable[[], float] = time.time) -> None:
+                 follow: Callable[[str, str], str] = lambda org, ref: ref, known: Callable[[str, str], str] = lambda org, ref: ref, clock: Callable[[], float] = time.time,
+                 closed: Callable[[], dict[str, str]] = dict, about: Callable[[str, str], set] = lambda org, rid: set()) -> None:
+        self.closed, self.about = closed, about
         self.store, self.code, self.tasks, self.message, self.follow, self.known, self.clock = store, code, tasks, message, follow, known, clock
         self._lock, self._last = threading.Lock(), ""
 
@@ -201,7 +206,7 @@ class AskedService:
         out = []
         if len(line) > LINE_MAX:
             out.append(f"Keep the line to {LINE_MAX} characters.")
-        for name, text in (("line", line), ("--waits-for", waits), ("--declined", declined), ("--result", result)):
+        for name, text in (("line", line), ("--waits-for", waits), ("--declined or --no-longer", declined), ("--result", result)):
             bad = next((what for pat, what in asks.INTERNAL if pat.search(text)), None)
             if bad:
                 out.append(f"The {name} contains {bad}; say it in words. A task goes in --bead, a commit in --commit.")
@@ -227,15 +232,42 @@ class AskedService:
         with self._lock:                        # two named in one second still have an order
             self._last = now = after(asks.now_iso(), self._last)
         rid = secrets.token_hex(4)
+        if links.pop("no_longer", ""):
+            return {"status": "rejected", "error": "--no-longer goes with the id of a request."}
         new = {"session_ref": ref, "named_by": ref, "line": line, "words": asks.redact(words)[:WORDS_MAX], "message": message, "at": now, "updated_at": now}
         return self._save(org, f"{ref.partition('@')[0]}@{tag}:{rid}", new, holder=holder, said_at=said_at, **links)
 
     def update(self, org: str, ref: str, rid: str, **links) -> dict:
-        found = next(((k, r) for k, r in self.store.rows(org) if k.rpartition(":")[2] == rid
-                      and ref.lower() in {self.follow(org, r[w]).lower() for w in ("session_ref", "named_by") if r.get(w)}), None)
-        if not found:
+        found = self._theirs(org, ref, rid)
+        return found if isinstance(found, dict) else self._save(org, found[0], {**found[1], "updated_at": asks.now_iso()}, **links)
+
+    def still(self, org: str, ref: str, rid: str) -> dict:
+        """It is right as it stands (lines.py)."""
+        found = self._theirs(org, ref, rid)
+        if isinstance(found, dict):
+            return found
+        v = self.one(org, rid)
+        return {"status": "ok", "id": rid, "state": v["state"], "line": v["line"]}
+
+    def _theirs(self, org: str, ref: str, rid: str) -> tuple[str, dict] | dict:
+        """(key, row) of the line, when *ref* may say more about it; else why not."""
+        found = self._row(org, rid)
+        if not found or ref.lower() not in {self.follow(org, found[1][w]).lower() for w in ("session_ref", "named_by") if found[1].get(w)} | self.about(org, rid):
             return {"status": "missing", "error": "You have taken no request with that id (graph ask took list)."}
-        return self._save(org, found[0], {**found[1], "updated_at": asks.now_iso()}, **links)
+        if found[1].get("over") or rid in self.closed():
+            return {"status": "rejected", "error": "The operator doesn't need this any more, so it stays closed. If they ask for it again, name it anew."}
+        return found
+
+    def _row(self, org: str, rid: str) -> tuple[str, dict] | None:
+        return next(((k, r) for k, r in self.store.rows(org) if k.rpartition(":")[2] == rid), None)
+
+    def one(self, org: str, rid: str) -> dict | None:
+        """The line *rid* as :meth:`view` has it, however old it is."""
+        found = self._row(org, rid)
+        if not found:
+            return None
+        v = self._view(*found, self._code(), self._statuses(org, [found[1]]), self.closed().get(rid, ""))
+        return {**v, "ref": self.follow(org, v["ref"])}
 
     def _code(self) -> tuple[dict, dict, dict]:
         try:
@@ -245,9 +277,13 @@ class AskedService:
 
     def _save(self, org: str, key: str, row: dict, *, line: str = "", bead: str = "", waits_for: str = "", declined: str = "",
               begun: bool = False, commits: list | None = None, holder: str = "", said_at: str = "", same_as: str = "", result: str = "",
-              instead: bool = False, no_task: bool = False) -> dict:
-        line, waits_for, declined, result = (" ".join(x.split()) for x in (line, waits_for, declined, result))
-        problems = self._problems(line or row["line"], waits_for, declined, result)
+              instead: bool = False, no_task: bool = False, no_longer: str = "", must_change: bool = False) -> dict:
+        """*no_longer*: they don't need it any more, and why. *must_change*: refused when the line would say what it said before."""
+        line, waits_for, declined, result, no_longer = (" ".join(x.split()) for x in (line, waits_for, declined, result, no_longer))
+        old = row
+        problems = self._problems(line or row["line"], waits_for, no_longer or declined, result)
+        if no_longer and (declined or result or commits or begun or waits_for):
+            problems.append("--no-longer closes it; it goes alone.")
         if no_task and bead or instead and not commits:
             problems.append("--no-task goes without --bead, and --instead only with --commit.")
         if no_task:
@@ -271,7 +307,7 @@ class AskedService:
             problems.append("--commit takes a commit that exists where you run this and changes something.")
         if problems:
             return {"status": "rejected", "error": " ".join(problems)}
-        row = {**row, **{k: v for k, v in (("line", line), ("bead", bead), ("waits_for", waits_for), ("declined", declined[:WHY_MAX]),
+        row = {**row, **{k: v for k, v in (("line", line), ("bead", bead), ("waits_for", waits_for), ("declined", (no_longer or declined)[:WHY_MAX]),
                                              ("said_at", said_at), ("same_as", same_as), ("result", result), ("session_ref", has if holder else "")) if v}}
         if waits_for or begun or links:         # what it waited for before it was built is over
             row["waits_now"] = bool(waits_for)
@@ -287,8 +323,13 @@ class AskedService:
         if links:
             known = {c["patch"] for c in links}
             row["commits"] = ([c for c in row.get("commits") or [] if c["patch"] not in known] + links)[-COMMITS_MAX:]
+        if no_longer:
+            row["over"] = True
+        status = self._statuses(org, [old, row])
+        view = self._view(key, row, code, status)
+        if must_change and (view["line"], says(view)) == (old["line"], says(self._view(key, old, code, status))):
+            return {"status": "rejected", "error": f"That leaves the line as it was: \u201c{says(view)}\u201d. Say what is different, or --still."}
         self.store.write(org, key, row)
-        view = self._view(key, row, code, self._statuses(org, [row]))
         out = {"status": "ok", "id": view["id"], "state": view["state"], "line": view["line"]}
         if view["bare"]:
             out["note"] = "The operator sees only that you heard it. Say what it waits for (--waits-for), or link its task (--bead)."
@@ -306,10 +347,15 @@ class AskedService:
         return self.tasks.known(org, ids)
 
     @staticmethod
-    def _view(key: str, row: dict, code: tuple, status: dict) -> dict:
+    def _view(key: str, row: dict, code: tuple, status: dict, closed: str = "") -> dict:
+        """*closed*: when the operator dismissed it. ``over``: "you" did, or
+        "it" is no longer needed; what was finished before still says so."""
         state, since = stands(row, code, status.get(row["bead"], UNKNOWN) if row.get("bead") else None)
+        over = "you" if closed else "it" if row.get("over") else ""
+        if closed and state not in DONE:
+            state, since = "declined", closed
         waits = row.get("waits_for") or ""
-        return {"id": key.rpartition(":")[2], "key": key, "line": row["line"], "words": row["words"], "state": state,
+        return {"id": key.rpartition(":")[2], "key": key, "over": over, "line": row["line"], "words": row["words"], "state": state,
                 "at": row.get("said_at") or row["at"], "named": row["at"],
                 "since": since, "waits_for": waits if state in ("heard", "undone") or state == "making" and row.get("waits_now") else "", "why": row.get("declined") or "", "result": row.get("result") or "",
                 "pieces": sum(c["patch"] in code[0] for c in row.get("commits") or []) if state == "making" else 0,
@@ -325,21 +371,22 @@ class AskedService:
         """Every request, newest first."""
         now = self.clock()
         rows = [(k, r) for k, r in self.store.rows(org) if not r.get("same_as")]
-        code, status = self._code(), self._statuses(org, [r for _k, r in rows])
-        out = [{**v, "ref": self.follow(org, v["ref"])} for v in (self._view(k, r, code, status) for k, r in rows)]
+        code, status, closed = self._code(), self._statuses(org, [r for _k, r in rows]), self.closed()
+        out = [{**v, "ref": self.follow(org, v["ref"])} for v in (self._view(k, r, code, status, closed.get(k.rpartition(":")[2], "")) for k, r in rows)]
         return sorted((v for v in out if v["state"] not in DONE or now - asks._ts(v["since"]) < KEEP_S or now - asks._ts(v["at"]) < KEEP_S),
                       key=lambda v: (v["at"], v["named"]), reverse=True)
 
     def for_page(self, items: list[dict], label_of: Callable[[str], str]) -> dict:
         """One section's card: what isn't live yet, what is being built before
-        what waits; what went live within a day; and the rest. ``at`` changes
-        when a line is added or changes state, and for nothing else."""
+        what waits; what went live within a day; and the rest, with what they
+        dismissed or don't need any more. ``at`` changes when a line is added or
+        changes state, and for nothing else."""
         out, now = {"open": [], "today": [], "earlier": []}, self.clock()
         for v in items:
-            part = "open" if v["state"] not in DONE else "today" if now - asks._ts(v["since"]) < 86400 else "earlier"
+            part = "open" if v["state"] not in DONE else "today" if not v["over"] and now - asks._ts(v["since"]) < 86400 else "earlier"
             if part == "earlier" and len(out[part]) >= EARLIER_MAX:
                 continue
-            out[part].append({**{k: v[k] for k in ("id", "line", "words", "state", "at", "since")}, "stands": says(v),
+            out[part].append({**{k: v[k] for k in ("id", "line", "words", "state", "at", "since")}, "stands": says(v), **({"over": v["over"]} if v["over"] else {}),
                               "ref": {"kind": "session", "ref": v["ref"], "label": label_of(v["ref"])}})
         out["open"].sort(key=lambda x: x["state"] not in ("making", "built"))        # each still newest first
         out["at"] = hashlib.sha256("|".join(sorted(f"{v['id']}:{v['state']}" for v in items)).encode()).hexdigest()[:16]

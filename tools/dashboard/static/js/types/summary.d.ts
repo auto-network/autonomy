@@ -358,7 +358,7 @@ export interface SessionMessageV1 {
   text: string;
   /** Photos and files added to it: [{name, path, rel_path, mime, session}]; session = name@machine whose run directory holds the file */
   files?: unknown[];
-  /** Where it was written: {kind: card | line | section, ref: ask key or section id, about}, with inside where they saw it stand when they sent it; on a card with taken_back: the time of the answer these words were, and withdrawn; or {kind: better, ref: ask key, about, wrote} (better.py), or {kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, waiting, part, decided: {state: kept | put_back, comment}} (documents.py); everything: true, with an empty passage, when it is about the whole document */
+  /** Where it was written: {kind: card | line | section, ref: ask key or section id, about}, with inside where they saw it stand when they sent it; on a card with taken_back: the time of the answer these words were, and withdrawn; or {kind: better, ref: ask key, about, wrote} (better.py), or {kind: line, ref, about, line: request id, of: the session it was with, if that has ended}, {kind: check | closed, ref: request id, about, of, back} (lines.py), or {kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, waiting, part, decided: {state: kept | put_back, comment}} (documents.py); everything: true, with an empty passage, when it is about the whole document */
   place?: Record<string, unknown>;
   /** The question on the card when they began to write: {ask: its key, revision: when it was last worded}, so that an answer that crosses a new question belongs to what they saw */
   showing?: Record<string, unknown>;
@@ -422,7 +422,7 @@ export interface AskAnswerV1 {
  * Access pattern: keyed_per_entity (key strategy: subject:message)
  */
 export interface SessionMessageReplyV1 {
-  /** The last three: [{text, at}]; about a passage also {sub, wording, over} */
+  /** The last three: [{text, at}]; about a passage also {sub, wording, over}; to a check {found: still | changed | over} (lines.py) */
   replies?: unknown[];
   /** A reply came back once for its words; the next shows */
   returned?: boolean;
@@ -578,7 +578,7 @@ export interface SessionRequestV1 {
   waits_now?: boolean;
   /** Why it will not be done */
   declined?: string;
-  /** Written by a later version: declined because the operator doesn't need it any more. Kept as it is */
+  /** declined because the operator doesn't need it any more; it stays closed */
   over?: boolean;
   /** What they got, for a request that needed no code and no task; done with it */
   result?: string;

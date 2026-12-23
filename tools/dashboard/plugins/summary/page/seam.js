@@ -86,6 +86,8 @@
     putBack: function (m) { return until('/api/summary/putback', m, m.ask, SOON, true); },
     // {ask, asked, wrote?} -> {status, better}: its session makes better choices for this question.
     better: function (m) { return until('/api/summary/better', m, m.ask, SOON); },
+    // {line, topic, do: check | dismiss | undo}: one line of "You asked for". A message about one goes with the others, with its line.
+    line: function (m) { return until('/api/summary/line', m, 'line ' + m.line, SOON); },
     // {topic, org} -> {started, reason}: write this project's status now.
     status: function (m) { return post('/api/summary/project/run', { project: String(orgs.out(m).topic || '').replace(/^p-/, ''), org: m.org }); },
     // {org, text} -> {key}: a session of it, started with their sentence.

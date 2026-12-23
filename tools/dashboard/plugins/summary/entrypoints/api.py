@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
+import re
 import time
 from datetime import datetime, timezone
 
@@ -590,6 +591,8 @@ async def post_message(request: Request) -> JSONResponse:
         files = attached.clean(body.get("files"))
     except ValueError as exc:
         return _err(str(exc), 400)
+    if body.get("line") and (text.strip() or files):
+        return await _line_call(request, body, "say", text, files)
     if not (ref or body.get("overview") is True) or not (text.strip() or files):
         return _err("to.ref and text required", 400)
     rt, n = _asks(), _number(body)
@@ -819,7 +822,7 @@ async def _session_body(request: Request):
 
 
 def _links(body: dict) -> dict:
-    return {**{k: str(body.get(k) or "") for k in ("bead", "waits_for", "declined", "said_at", "same_as", "result")},
+    return {**{k: str(body.get(k) or "") for k in ("bead", "waits_for", "declined", "said_at", "same_as", "result", "no_longer")},
             **{k: body.get(k) is True for k in ("begun", "instead", "no_task")}, "commits": body["commits"][:asked.COMMITS_MAX] if isinstance(body.get("commits"), list) else []}
 
 
@@ -863,8 +866,74 @@ async def get_took(request: Request) -> JSONResponse:
         return _not_shown(rt, org)
     ref = f"{session}@{rt.machine_label()}".lower()
     items = await asyncio.to_thread(rt.asked_service().view, org)
-    return JSONResponse({"requests": [{**{k: v[k] for k in ("id", "line", "words", "state", "at", "bare")}, "stands": asked.says(v)}
+    return JSONResponse({"requests": [{**{k: v[k] for k in ("id", "line", "words", "state", "at", "bare")}, "stands": "The operator dismissed this" if v["over"] == "you" else asked.says(v)}
                                       for v in items if ref in (v["ref"].lower(), v["named_by"].lower())]})
+
+
+async def post_checked(request: Request) -> JSONResponse:
+    """The calling session has looked a request up for the operator (`graph ask checked`, lines.py)."""
+    got = await _session_body(request)
+    if isinstance(got, JSONResponse):
+        return got
+    caller, org, body = got
+    from tools.dashboard.plugins.summary import lines
+    rt = _asks()
+    out = await asyncio.to_thread(lambda: lines.answer(
+        rt.asked_service(), rt.message_service(), org, f"{caller}@{rt.machine_label()}", request.path_params["request_id"], str(body.get("text") or ""),
+        still=body.get("still") is True, line=str(body.get("line") or ""), holder=str(body.get("session") or ""), **_links(body)))
+    return JSONResponse(out, status_code={"missing": 404, "rejected": 400}.get(out["status"], 200))
+
+
+async def _line_call(request: Request, body: dict, what: str, text: str = "", files: list | None = None) -> JSONResponse:
+    """What the operator does with one line of "You asked for" (lines.py):
+    ``say``, ``check``, ``dismiss`` or ``undo``. Who gets it is worked out here, never taken from the page."""
+    from tools.dashboard.plugins.summary import lines
+    rid, topic = str(body.get("line") or ""), str(body.get("topic") or "")[:60]
+    n = _number(body)
+    if isinstance(n, JSONResponse):
+        return n
+    if not re.fullmatch(r"[0-9a-f]{8}", rid):
+        return _err("line required", 400)
+    rt = _asks()
+    org = await _found(rt.line_org, rid, str(body.get("org") or ""))
+    if isinstance(org, JSONResponse):
+        return org
+    principal = api_auth.principal_from_request(request)
+    who = {"by": principal.persona_id or principal.subject or "operator", "machine_tag": librarian.machine_tag(), "n": n}
+
+    def do() -> dict:
+        v, mail = rt.asked_service().one(org, rid), rt.message_service()
+        if what == "undo":
+            return lines.undo(mail, rt.seen_book(), org, v, **who)
+        again = mail.sent(org, n, text) if n and what == "say" else None
+        if again:                               # sent already, whatever has become of its session since
+            return again
+        to = rt.line_to(org, rid, topic)
+        if what == "dismiss":
+            return lines.dismiss(mail, rt.seen_book(), org, v, to=to, **who)
+        if not to:
+            return {"status": "nobody", "error": "nobody is there to read it; nothing was sent"}
+        if what == "check":
+            return lines.check(mail, org, v, topic=topic, to=to, **who)
+        return lines.say(mail, org, v, topic=topic, to=to, text=text, files=files, **who)
+    out = await _act(rt, do)
+    if isinstance(out, JSONResponse):
+        return out
+    return JSONResponse(out, status_code={"rejected": 400, "nobody": 409}.get(out["status"], 200))
+
+
+async def post_line(request: Request) -> JSONResponse:
+    """The operator has a line of "You asked for" checked, dismisses it, or takes that back: {line, topic, do}."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or body.get("do") not in ("check", "dismiss", "undo"):
+        return _err("line and do required", 400)
+    return await _line_call(request, body, body["do"])
 
 
 async def post_reply(request: Request) -> JSONResponse:
@@ -2057,6 +2126,7 @@ routes: list[Route] = [
     Route("/api/summary/took", get_took, methods=["GET"]),
     Route("/api/summary/took", post_took, methods=["POST"]),
     Route("/api/summary/took/{request_id}", post_took_more, methods=["POST"]),
+    Route("/api/summary/took/{request_id}/checked", post_checked, methods=["POST"]),
     Route("/api/summary/say/seen", get_say_seen, methods=["GET"]),
     Route("/api/summary/message/dismiss", post_message_dismiss, methods=["POST"]),
     Route("/api/summary/message/putback", post_message_put_back, methods=["POST"]),
@@ -2075,6 +2145,7 @@ routes: list[Route] = [
     Route("/api/summary/document/answer/{message_id}", post_document_answer, methods=["POST"]),
     Route("/api/summary/revert", post_revert, methods=["POST"]),
     Route("/api/summary/better", post_better, methods=["POST"]),
+    Route("/api/summary/line", post_line, methods=["POST"]),
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
     Route("/api/summary/putback", post_put_back, methods=["POST"]),
     Route("/api/summary/project/status", post_project_status, methods=["POST"]),

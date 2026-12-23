@@ -46,7 +46,7 @@ def test_a_message_arrives_is_answered_and_the_reply_is_news(m):
     assert m.page()[0]["reply"]["text"] == "It started."
 
 
-@pytest.mark.parametrize("kind", ["check", "closed", "something-later"])
+@pytest.mark.parametrize("kind", ["later", "something-later"])
 def test_a_kind_of_a_later_version_is_left_alone(m, kind, caplog):
     """Two machines run different versions for a while at every update, and a way back meets what the newer one wrote."""
     wrote = {i: {"to": "s1@alpha", "text": "Dismissed", "by": "op", "at": asks.now_iso(), "delivery": state, "attempts": 0,
@@ -65,6 +65,13 @@ def test_a_kind_of_a_later_version_is_left_alone(m, kind, caplog):
     assert m.svc.arrived("autonomy") == {} and m.svc.mine("autonomy", "0000001d", "s1@alpha") is None
     assert m.out == [] and dict(m.svc.store.rows("autonomy")) == {f"op@tag:{i}": row for i, row in wrote.items()}       # the newer one still has to send it
     assert sum(kind in r.getMessage() for r in caplog.records) == 1                                                    # said once
+
+
+def test_a_kind_nobody_named_cannot_be_written(m):
+    """It would lie there and nobody would ever see it."""
+    with pytest.raises(ValueError, match="KINDS"):
+        m.svc.send("autonomy", to="s1@alpha", text="Hello", place={"kind": "forgotten", "ref": "a"}, by="op", machine_tag="tag")
+    assert m.svc.store.rows("autonomy") == []
 
 
 @pytest.mark.parametrize("place", [*({"kind": k, "ref": "a", "about": "x"} for k in messages.KINDS), {}])

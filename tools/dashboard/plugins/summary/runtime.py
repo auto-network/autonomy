@@ -1287,7 +1287,7 @@ class MemorySetStore:
 def message_service():
     global _MESSAGES
     if _MESSAGES is None:
-        from tools.dashboard.plugins.summary import better, documents, messages
+        from tools.dashboard.plugins.summary import better, documents, lines, messages
         _MESSAGES = messages.MessageService(
             MemorySetStore("SessionMessageV1") if MOCK else _SetStore(MESSAGE_SET_ID),
             MemorySetStore("SessionMessageReplyV1") if MOCK else _SetStore(MESSAGE_REPLY_SET_ID),
@@ -1298,6 +1298,8 @@ def message_service():
         _MESSAGES.section_name = section_name
         _MESSAGES.compose["passage"] = documents.compose
         _MESSAGES.compose[better.KIND] = better.compose(ask_service())
+        _MESSAGES.compose[lines.CHECK] = lines.compose_check(asked_service, message_service)
+        _MESSAGES.compose[lines.CLOSED] = lines.compose_closed(asked_service)
         _MESSAGES.remind[better.KIND] = (better.REMIND_S, better.remind(ask_service()))
     return _MESSAGES
 
@@ -1913,13 +1915,76 @@ def _read_task_statuses(org: str, ids: list[str]) -> dict[str, str]:
 def asked_service():
     global _ASKED
     if _ASKED is None:
-        from tools.dashboard.plugins.summary import asked
+        from tools.dashboard.plugins.summary import asked, lines
         _ASKED = asked.AskedService(
             MemorySetStore("SessionRequestV1") if MOCK else _SetStore(REQUEST_SET_ID), code=asked.RUNNING,
             tasks=asked.Tasks((lambda org, ids: dict.fromkeys(ids, "open")) if MOCK else _read_task_statuses),
             message=lambda org, mid: next((r for k, r in message_service().current(org) if k.rpartition(":")[2] == mid), None),
-            follow=lambda org, ref: succession().follow(org, ref), known=_running_ref)
+            follow=lambda org, ref: succession().follow(org, ref), known=_running_ref,
+            closed=lambda: lines.closed_marks(seen_book().all()), about=lambda org, rid: lines.asked_about(message_service(), org, rid))
     return _ASKED
+
+
+def line_org(rid: str, named: str = "") -> str:
+    """The organization of the page that has the line *rid* of "You asked for"."""
+    return org_holding(lambda o: asked_service()._row(o, rid), named)
+
+
+def _over_and_out(ref: str) -> bool:
+    """Whether *ref* is known to have ended, wherever it runs."""
+    from tools.dashboard import remote_api
+    name, _, machine = ref.partition("@")
+    here = MOCK or not machine or machine.lower() == machine_label().lower() or remote_api.resolve(machine) is None
+    return session_ended(name) if here else session_state(ref) == "ended"
+
+
+def line_to(org: str, rid: str, topic: str) -> str:
+    """Who gets what they say about the line *rid*, which their page has in the
+    section *topic* (lines.first); '' when nobody is there."""
+    from tools.dashboard.plugins.summary import lines
+    v = asked_service().one(org, rid)
+    if not v:
+        return ""
+    if not _over_and_out(v["ref"]):
+        return v["ref"]
+    behind = [(t.get("source") or {}).get("ref") for o in build_state(None)["orgs"] if o["id"] == org for t in o["topics"] if t["id"] == topic]
+    return lines.first(_over_and_out, *behind, who_answers(org))
+
+
+def with_line_talks(org: str, topics: list[dict], seen: dict[str, str] | None, label_of) -> None:
+    """Each line of "You asked for" gets who is written to about it (``to``;
+    left out: nobody is there), what was said of it (``talk``), and its ``check``."""
+    from tools.dashboard.plugins.summary import lines
+    every = [(t, x) for t in topics for k in ("open", "today", "earlier") for x in (t.get("asked") or {}).get(k) or []]
+    if not every:
+        return
+    ended, here = {}, None
+
+    def gone_(ref: str) -> bool:                # the page is drawn often: only what this machine knows, once for each
+        if ref not in ended:
+            ended[ref] = _ended_here(ref)
+        return ended[ref]
+    try:
+        said = lines.said_of(message_service().current(org), {x["id"]: (t["id"], x["line"]) for t, x in every})
+    except Exception:  # noqa: BLE001 — the lines stand without it
+        logger.warning("summary: what was said of the requests of %s is unreadable", org, exc_info=True)
+        said = {}
+    for t, x in every:
+        to = lines.first(gone_, x["ref"]["ref"], (t.get("source") or {}).get("ref") or "")
+        if not to:
+            here = who_answers(org) if here is None else here
+            to = lines.first(gone_, here)
+        if to:
+            x["to"] = {"ref": to, "label": x["ref"]["label"] if to == x["ref"]["ref"] else label_of(to)}
+        of = said.get(x["id"])
+        if not of:
+            continue
+        check = lines.for_page(of, message_service().clock())
+        if check:
+            x["check"] = check
+        talk = [y for k, r in of for y in _said(k, r)[r["place"]["kind"] == lines.CHECK:]]      # the tap itself is no line
+        if talk:
+            x["talk"] = _talk(sorted(talk, key=lambda y: (y["at"], y["who"] == "them"))[-50:], seen)
 
 
 def _running_ref(org: str, name: str) -> str:
@@ -2456,7 +2521,8 @@ def flush_seen() -> int:
         if not got.complete:                    # the cards of one that can't be read now would count as gone
             return set()
         cards = {k: r for org in got.members for k, r in ask_service().current(org)}
-        requests = {ASKED_AWAY + k.rpartition(":")[2] for org in got.members for k, _r in asked_service().store.rows(org)}
+        from tools.dashboard.plugins.summary import lines
+        requests = {mark + k.rpartition(":")[2] for org in got.members for k, _r in asked_service().store.rows(org) for mark in (ASKED_AWAY, lines.AWAY)}
         return {k for k, at in stored.items() if not k.startswith((STATUS_SEEN, STATUS_AWAY)) and k not in requests and (
             not on_page(cards[k], now) if k in cards else at < old)}
     return seen_book().flush(gone)
@@ -2525,11 +2591,11 @@ ASKED, ASKED_AWAY = "asked:", "away:asked:"
 
 def asked_is_away(items: list[dict], seen: dict[str, str] | None) -> bool:
     """Dismissed, and nothing on it is new since. What was finished over a day
-    ago is no news either way."""
+    ago, or what they don't need any more, is no news either way."""
     import time as _time
     from tools.dashboard.plugins.summary import asked
     known = [(seen or {}).get(ASKED_AWAY + v["id"], "").rpartition("/")[2] == v["state"] for v in items]
-    old = [v["state"] in asked.DONE and _time.time() - asks._ts(v["since"]) >= 86400 for v in items]
+    old = [bool(v.get("over")) or v["state"] in asked.DONE and _time.time() - asks._ts(v["since"]) >= 86400 for v in items]
     return any(known) and all(k or o for k, o in zip(known, old))
 
 
@@ -2848,11 +2914,13 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
     for v in wanted:
         t = asked_section(v)
         requests.setdefault(t["id"], (t, []))[1].append(v)
+    def named(ref: str) -> str:
+        title = titles.get(ref)
+        return title if title and not SESSION_ID.match(title) else "the session"
     for t, items in requests.values():
         if asked_is_away(items, seen):
             continue
-        t["asked"] = asked_service().for_page(items, lambda ref: next(
-            (x for x in (titles.get(ref), ) if x and not SESSION_ID.match(x)), "the session"))
+        t["asked"] = asked_service().for_page(items, named)
     # A project with neither a question nor a status is sent only when a
     # status could be written: the page keeps it among its quiet sections.
     topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status") or t.get("run") or t.get("asked") or t.pop("_said", False)}
@@ -2895,6 +2963,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
             from tools.dashboard.plugins.summary import projects
             name_links(org, [x for k in (*projects.LISTS, "decided") for x in t["status"].get(k) or []], (t["source"] or {}).get("ref") or "")
         out.append(t)
+    with_line_talks(org, out, seen, named)
     stamps = [r.get("updated_at", "") for _, r in rows]
     shown = [a for t in out for a in t["asks"] if a.get("ref")]
     talks = card_talks(org, {a["id"]: a["ref"]["ref"] for a in shown}, seen)

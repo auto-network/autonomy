@@ -433,6 +433,8 @@ class SessionMessageV1(SettingSchema):
                                     "with inside where they saw it stand when they sent it; "
                                     "on a card with taken_back: the time of the answer these words were, and withdrawn; or "
                                     "{kind: better, ref: ask key, about, wrote} (better.py), or "
+                                    "{kind: line, ref, about, line: request id, of: the session it was with, if that has ended}, "
+                                    "{kind: check | closed, ref: request id, about, of, back} (lines.py), or "
                                     "{kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, "
                                     "waiting, part, decided: {state: kept | put_back, comment}} (documents.py); "
                                     "everything: true, with an empty passage, when it is about the whole document")
@@ -504,7 +506,8 @@ class SessionMessageReplyV1(SettingSchema):
     set_id = MESSAGE_REPLY_SET_ID
     schema_revision = SCHEMA_REVISION
 
-    replies: list = field(default_factory=list, description="The last three: [{text, at}]; about a passage also {sub, wording, over}")
+    replies: list = field(default_factory=list, description="The last three: [{text, at}]; about a passage also {sub, wording, over}; "
+                                                           "to a check {found: still | changed | over} (lines.py)")
     returned: bool = field(default=False, description="A reply came back once for its words; the next shows")
     to: str = field(default="", description="Before session.successor: name@machine of the successor")
 
@@ -537,7 +540,7 @@ class SessionRequestV1(SettingSchema):
     waits_for: str = field(default="", description="What comes first, in words")
     waits_now: bool = field(default=False, description="waits_for was said after the newest commit, so it is true of what is built too")
     declined: str = field(default="", description="Why it will not be done")
-    over: bool = field(default=False, description="Written by a later version: declined because the operator doesn't need it any more. Kept as it is")
+    over: bool = field(default=False, description="declined because the operator doesn't need it any more; it stays closed")
     result: str = field(default="", description="What they got, for a request that needed no code and no task; done with it")
     at: str = field(required=True, description="ISO-8601, when the session named it")
     said_at: str = field(default="", description="ISO-8601, when the operator said it, where that is known and earlier")

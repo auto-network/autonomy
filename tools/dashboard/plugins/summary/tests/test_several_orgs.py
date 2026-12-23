@@ -122,7 +122,7 @@ def test_the_same_key_in_two_is_refused_until_the_page_says_which(page):
     assert runtime.ask_service().card(ORG, "twin@tag:q9")["state"] == "shown"
 
 
-OPERATORS = {"state", "answer", "message", "message/dismiss", "message/putback", "putback", "message/cancel", "revert", "dismiss", "better", "seen", "look", "live", "reviews", "waiting/reset", "attention/reset",
+OPERATORS = {"line", "state", "answer", "message", "message/dismiss", "message/putback", "putback", "message/cancel", "revert", "dismiss", "better", "seen", "look", "live", "reviews", "waiting/reset", "attention/reset",
              "project/run", "project/reset", "document/{note}", "document/{note}/attend", "document/{note}/say", "document/{note}/decide", "document/{note}/undo", "unattended", "start"}
 MACHINES = {"succeed", "answer/arrived", "message/arrived", "comment/decide", "tasks/local", "live/local", "reviews/local", "project/run/local"}
 
@@ -155,7 +155,7 @@ def test_no_route_gives_a_session_anothers_or_lets_it_write_there(page, who, oth
 def test_every_route_is_a_sessions_the_operators_or_a_machines():
     """A new one has to be put into its place above."""
     known = {"overview", "ask", "asks", "ask/{ask_id}/withdraw", "ask/{ask_id}/keep", "ask/{ask_id}/progress", "adopt", "handover", "say", "say/seen", "answers",
-             "took", "took/{request_id}", "message/{message_id}/reply", "message/{message_id}/file/{number:int}", "document/{note}/take", "document/answer/{message_id}", "project/status",
+             "took", "took/{request_id}", "took/{request_id}/checked", "message/{message_id}/reply", "message/{message_id}/file/{number:int}", "document/{note}/take", "document/answer/{message_id}", "project/status",
              "overview/status", "waiting", "waiting/verdicts", "attention", "attention/result", "look/session"}
     paths = {r.path.removeprefix("/api/summary/") for r in api.routes if r.path.startswith("/api/summary/")}
     assert {p for p in paths if not p.startswith("session/")} == known | OPERATORS | MACHINES
