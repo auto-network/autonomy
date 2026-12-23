@@ -138,6 +138,8 @@ export interface SummaryConfigV1 {
   attention_mode?: 'off' | 'shadow';
   /** Ask sessions whether their open questions still need an answer, and remind those whose cards went quiet (recheck.py); false = no session is messaged */
   rechecks?: boolean;
+  /** The only organizations the front page shows and takes questions from, by slug; empty = every one the operator belongs to, and personal */
+  page_orgs?: unknown[];
 }
 
 /**

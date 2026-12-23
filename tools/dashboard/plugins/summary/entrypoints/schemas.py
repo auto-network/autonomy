@@ -36,6 +36,7 @@ operator, which protects against rows other members' machines wrote
 """
 from __future__ import annotations
 
+from tools.graph.db import is_org_slug
 from tools.graph.schemas.registry import (
     SchemaValidationError,
     SettingSchema,
@@ -170,12 +171,17 @@ class SummaryConfigV1(SettingSchema):
                                             "recorded, nobody is messaged")
     rechecks: bool = field(default=True, description="Ask sessions whether their open questions still need an answer, and remind "
                                                      "those whose cards went quiet (recheck.py); false = no session is messaged")
+    page_orgs: list = field(default_factory=list, description="The only organizations the front page shows and takes questions from, by slug; "
+                                                              "empty = every one the operator belongs to, and personal")
 
     @classmethod
     def validate(cls, payload: dict) -> None:
         super().validate(payload)
         if not 1 <= int(payload.get("keyframe_every", 10)) <= 100:
             raise SchemaValidationError("keyframe_every must be 1-100")
+        orgs = payload.get("page_orgs", [])
+        if not isinstance(orgs, list) or not all(isinstance(o, str) and is_org_slug(o) and o != "machine" for o in orgs):
+            raise SchemaValidationError("page_orgs is a list of organization slugs")
         if not 0 <= int(payload.get("min_interval_s", 15)) <= 3600:
             raise SchemaValidationError("min_interval_s must be 0-3600")
 
