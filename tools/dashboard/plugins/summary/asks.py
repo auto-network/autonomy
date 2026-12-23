@@ -513,9 +513,11 @@ def shown_work(row: dict, now: float | None = None) -> dict:
 # --------------------------------------------------------------------------
 # The librarian's review (a model; optional by design)
 
+# No test asks the model, so none can tell what a change to this text does.
+# Whoever changes it runs summary/checks/librarian_text.py.
 REVIEW_PRIMER = """You review one question that an AI agent session wants to put to its operator, who reads it as a card on a phone and answers with one tap. Their attention is the scarcest thing in the system.
 
-First decide whether it needs the operator at all. It does NOT when a sensible default exists and choosing it can be undone later; then the session should go ahead with its default. It ALWAYS does when it touches security, money, anything made public, or anything that cannot be undone, and when it asks them to accept a design or a screen they will see.
+First decide whether it needs the operator at all. It does NOT when a sensible default exists and choosing it can be undone later; then the session should go ahead with its default. It ALWAYS does when it touches security, money, anything made public, or anything that cannot be undone, when it asks them to accept a design or a screen they will see, and when it sets a standing rule for how sessions deal with them from then on: what they are told, how often they are asked, how their time is spent. A feature that is built or left out is not such a rule.
 
 Then ask what the answer would change. Each option has a "then": what the session does after it. When every answer leads to nearly the same work, or the question only records a wish, a goal or an opinion and no work differs by it, it does NOT need the operator, however well it is written. "answers_differ" is true only when two answers lead to clearly different work. Only what the session will build, stop or change next is work. A date, a number or other words in the goal itself are not: writing a goal down is the same work whatever it says. "changes", when present, is the session's own account of what the answer changes: believe it only if it names what will be done under one answer and not under another. "It matters", "it sets the direction" or a repeated question names nothing.
 
@@ -597,7 +599,7 @@ def librarian_review(a: dict, renderer, *, account: str = "", on_call: Callable[
         card["link"] = a["link"].get("label", "")
     elif a.get("design"):
         card["link"] = "the design, shown as a picture that opens it"
-    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-7", card, renderer, account=account, on_call=on_call)
+    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-8", card, renderer, account=account, on_call=on_call)
     if out is None:
         return {"verdict": "error", "notes": ["unreadable reply"], "cleaned": {}, "call": call,
                 "model": res.model, "cost_usd": res.cost_usd, "latency_ms": res.latency_ms}
@@ -1105,10 +1107,13 @@ class AskService:
                            by="fixed checks", state="shown", started_at=started, calls=failed_calls,
                            outcome="stopped" if stopped else "failed", key=key)
             return
-        meta = {"started_at": started, "calls": [r["call"]], "key": key}
+        off, second = self._kept_off(org, row, r)
+        meta = {"started_at": started, "calls": [r["call"], *second], "key": key}
         row["review"] = {"by": r["model"], "at": now_iso(), "verdict": r["verdict"], "notes": r["notes"],
                          "cost_usd": r["cost_usd"], "latency_ms": r["latency_ms"]}
-        if stays_off(row, r):
+        if second and not off:
+            row["review"]["readings_differed"] = True
+        if off:
             told = self._decide(row, r)
             if not self._write_if(org, key, row, was):
                 return
@@ -1140,8 +1145,36 @@ class AskService:
         if not self._write_if(org, key, row, was):
             return
         self.on_review(org=org, row=row, verdict=r["verdict"], notes=(["shown because its session named what the answer changes"] if named else [])
+                       + (["shown because the librarian, asked twice, did not say twice that it isn't needed"] if second else [])
                        + r["notes"], by="librarian", state="shown",
                        edited=bool(row["review"].get("edited")), **meta)
+
+    def _kept_off(self, org: str, row: dict, r: dict) -> tuple[bool, list[dict]]:
+        """(whether the question stays off the page, the calls that took).
+        The librarian is asked a second time before anything is kept off, and
+        both must say so: a needless question costs the operator a tap, a
+        missing one lets a session decide for them. On 2026-12-23 one they had
+        answered was called unnecessary 9 times in 60, never twice in a row.
+        No second reading, for whatever reason, shows it."""
+        if not stays_off(row, r):
+            return False, []
+        renderer, _limited = self._reviewer_within_budget(org)
+        if renderer is None:
+            return False, []
+        calls: list[dict] = []
+
+        def called(call):
+            calls.append(call)
+            self.on_call(call, org=org, update=False)
+        try:
+            again = librarian_review(row["submitted"], renderer, on_call=called)
+        except Exception:  # noqa: BLE001 — as for the first: a failed review hides nothing
+            logger.warning("summary: the second review of %s failed; it is shown", row.get("ask_id"), exc_info=True)
+            return False, calls
+        if again["verdict"] == "error" or not stays_off(row, again):
+            return False, calls
+        r["their_words"] = r["their_words"] or again["their_words"]     # either is enough for nothing to be set
+        return True, calls
 
     @staticmethod
     def _decide(row: dict, r: dict) -> str:
@@ -1172,7 +1205,9 @@ class AskService:
                 calls.append(r["call"])
                 if r["verdict"] == "error":
                     raise ValueError("unreadable reply")
-                if not fixed_checks(row["submitted"]) and stays_off(row, r):
+                off, second = self._kept_off(org, row, r) if not fixed_checks(row["submitted"]) else (False, [])
+                calls += second
+                if off:
                     told = self._decide(row, r)
                     if not self._write_if(org, key, row, was):
                         return None

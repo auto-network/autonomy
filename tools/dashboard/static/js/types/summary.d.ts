@@ -169,7 +169,7 @@ export interface SessionAskV1 {
   submitted?: Record<string, unknown>;
   /** How many times the librarian sent it back */
   returns?: number;
-  /** {by, at, verdict, notes, edited, named_difference}; the last = called unnecessary, sent again with --changes and shown */
+  /** {by, at, verdict, notes, edited, named_difference, readings_differed}; the last = called unnecessary, sent again with --changes and shown */
   review?: Record<string, unknown>;
   /** {option, text, at, by, delivery: pending|delivered|waiting, delivered_at, attempts, to, late}; late: withdrawn | reworded, what the session was doing to the question as they answered; old = that was found out hours later */
   answer?: Record<string, unknown>;

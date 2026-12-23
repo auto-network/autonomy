@@ -249,6 +249,75 @@ def test_what_is_never_decided_without_them_is_shown_whatever_the_librarian_says
     assert e.store.get("autonomy", "s1@tag:q1")["state"] == "shown"
 
 
+class Readings:
+    """A librarian whose readings differ: each call takes the next."""
+
+    def __init__(self, *needs):
+        self.needs, self.asked = list(needs), 0
+
+    def render(self, req):
+        self.asked += 1
+        n = self.needs.pop(0)
+        if n is None:
+            raise TimeoutError("slow")
+        return _reviewer(needs_operator=n, risk="none", answers_differ=False, notes=["it can be undone"]).render(req)
+
+
+@pytest.mark.parametrize("readings,state,asked", [
+    ((False, False), "decided", 2), ((False, True), "shown", 2), ((True,), "shown", 1), ((False, None), "shown", 2)])
+def test_a_question_is_kept_off_only_when_two_readings_agree(readings, state, asked):
+    """One the operator had answered was called unnecessary 9 times in 60,
+    never twice in a row (2026-12-23)."""
+    librarian, seen, calls = Readings(*readings), [], []
+    e = Env(review=librarian)
+    e.now = time.time()
+    e.svc.on_review, e.svc.on_call = lambda **kw: seen.append(kw), lambda call, **kw: calls.append(call)
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    assert (e.store.get("autonomy", "s1@tag:q1")["state"], librarian.asked) == (state, asked)
+    assert bool(e.store.get("autonomy", "s1@tag:q1")["review"].get("readings_differed")) == (readings == (False, True))       # to be counted
+    billed = sum(r is not None for r in readings)
+    assert len(calls) == len(seen[-1]["calls"]) == billed                # every call that was billed is counted, the second too
+    assert any("asked twice" in n for n in seen[-1]["notes"]) == (readings == (False, True))
+
+
+@pytest.mark.parametrize("first,second", [(False, True), (True, False), (True, True), (False, False)])
+def test_nothing_is_set_when_either_reading_calls_it_theirs(first, second):
+    said = [first, second]
+
+    class R:
+        def render(self, req):
+            return _reviewer(needs_operator=False, risk="none", answers_differ=False, their_words=said.pop(0)).render(req)
+    e = Env(review=R())
+    e.now = time.time()
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    decided = e.store.get("autonomy", "s1@tag:q1")["decided"]
+    if first or second:
+        assert (decided["option"], decided["label"]) == ("", "Nothing was set") and "leave it unset" in e.notes[-1]
+    else:
+        assert decided["option"] == "coord" and "Go with your default" in e.notes[-1]
+
+
+def test_without_the_budget_for_a_second_reading_it_is_shown():
+    librarian, left = Readings(False, False), [1]
+    e = Env(review=librarian)
+    e.now = time.time()
+    e.svc.reserve = lambda org, **keep: (bool(left) and bool(left.pop()), "the daily limit")
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    assert e.store.get("autonomy", "s1@tag:q1")["state"] == "shown" and librarian.asked == 1
+
+
+def test_the_check_of_the_librarians_text_says_when_a_case_misses(capsys):
+    from tools.dashboard.plugins.summary.checks import librarian_text
+    assert librarian_text.main(["--runs", "2"], renderer=_reviewer(needs_operator=True, risk="none")) == 1
+    out = capsys.readouterr().out
+    assert out.count("MISSED") == sum(want for _n, want, _c in librarian_text.CASES) == 4
+    librarian_text.main(["--runs", "2"], renderer=_reviewer(needs_operator=False, risk="none", answers_differ=False))
+    assert "a goal, whose answers are different work" in capsys.readouterr().out
+
+
 def test_a_librarian_that_does_not_say_or_fails_keeps_nothing_off():
     e = Env(review=_reviewer(needs_operator=False, risk="none"))
     e.now = time.time()

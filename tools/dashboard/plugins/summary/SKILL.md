@@ -119,6 +119,10 @@ the card as its why: they see what you say their answer changes. A goal or a wis
 is never set from your default. Money, publishing, deleting, access and what
 can't be undone are always shown.
 
+The librarian's text is `REVIEW_PRIMER` in `asks.py`. No test asks the model,
+so whoever changes a word of it runs
+`python3 -m tools.dashboard.plugins.summary.checks.librarian_text` and compares.
+
 ## When another session carries on your work
 
 Before anything moves, follow the handoff protocol, `graph://1b8a93af-0fd`.

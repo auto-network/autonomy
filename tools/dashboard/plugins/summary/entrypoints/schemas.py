@@ -209,7 +209,7 @@ class SessionAskV1(SettingSchema):
     detail: list = field(default_factory=list, description="Detail blocks: text | quotes | facts (slice 1)")
     submitted: dict = field(default_factory=dict, description="The ask exactly as the session last sent it")
     returns: int = field(default=0, description="How many times the librarian sent it back")
-    review: dict = field(default_factory=dict, description="{by, at, verdict, notes, edited, named_difference}; the last = called unnecessary, sent "
+    review: dict = field(default_factory=dict, description="{by, at, verdict, notes, edited, named_difference, readings_differed}; the last = called unnecessary, sent "
                                                             "again with --changes and shown")
     answer: dict = field(default_factory=dict,
                          description="{option, text, at, by, delivery: pending|delivered|waiting, "
