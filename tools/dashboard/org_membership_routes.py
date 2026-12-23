@@ -441,6 +441,54 @@ async def get_hosts(request: Request) -> JSONResponse:
 
 
 
+def _network_usage(slug: str, days: int) -> dict:
+    """What *slug*'s relay answers about the organization's use, asked as this
+    machine's member. ``state``: ``ok`` with the relay's answer in ``usage``;
+    ``unknown`` when this relay doesn't know the question; ``unreachable``;
+    ``refused``; ``none`` when the organization is on no relay."""
+    from urllib.parse import urlsplit
+
+    from tools.dashboard.network_routes import (
+        NETWORK_BINDING_SET_ID, _first_member, _membership_read_signer,
+    )
+    from tools.network.registry.membership_read import MembershipReadError
+    from tools.network.registry.usage_read import read_usage
+
+    member = _first_member(NETWORK_BINDING_SET_ID, slug)
+    binding = member.payload if member is not None else None
+    url, org_uuid = (binding.get(k) if isinstance(binding, dict) else None
+                     for k in ("registry_url", "org_uuid"))
+    if not isinstance(url, str) or not isinstance(org_uuid, str):
+        return {"state": "none", "relay": None, "usage": None}
+    relay = urlsplit(url).hostname or ""
+    signer = _membership_read_signer(slug)
+    if signer is None:
+        return {"state": "refused", "relay": relay, "usage": None}
+    key, cert, proof = signer
+    try:
+        usage = read_usage(url, org_uuid, key, cert, proof=proof, days=days, timeout=8.0)
+    except MembershipReadError as exc:
+        return {"state": "refused" if exc.status else "unreachable", "relay": relay,
+                "usage": None}
+    return {"state": "unknown" if usage is None else "ok", "relay": relay, "usage": usage}
+
+
+async def get_network_usage(request: Request) -> JSONResponse:
+    """GET /api/orgs/{slug}/network-usage?days=: the relay the organization
+    uses and what it sent through it by UTC day, for the Network screen."""
+    refusal = api_auth.require_global_api_authority(request)
+    if refusal is not None:
+        return refusal
+    try:
+        days = int(request.query_params.get("days", "31"))
+    except ValueError:
+        days = 0
+    if not 1 <= days <= 400:
+        return JSONResponse({"error": "days must be 1 to 400"}, status_code=400)
+    slug = request.path_params.get("slug") or ""
+    return JSONResponse(await asyncio.to_thread(_network_usage, slug, days))
+
+
 async def get_host_usage(request: Request) -> JSONResponse:
     """GET /api/orgs/{slug}/hosts/{machine_pub}/usage: what that host's disk,
     memory and CPU are used by, as the organization sees it (auto-6ojyn;
@@ -819,6 +867,7 @@ async def delete_org_icon(request: Request) -> JSONResponse:
 ROUTES = [
     Route("/api/orgs/{slug}/membership", get_membership, methods=["GET"]),
     Route("/api/orgs/{slug}/hosts", get_hosts, methods=["GET"]),
+    Route("/api/orgs/{slug}/network-usage", get_network_usage, methods=["GET"]),
     Route("/api/orgs/{slug}/hosts/{machine_pub}/usage", get_host_usage, methods=["GET"]),
     Route("/api/orgs/{slug}/hosts/{machine_pub}/history", host_history, methods=["GET"]),
     Route("/api/orgs/{slug}/hosts/{machine_pub}/reclaim", host_reclaim, methods=["GET", "POST"]),
