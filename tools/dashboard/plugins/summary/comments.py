@@ -89,7 +89,7 @@ class CommentService:
         """``org.box`` of the page, None when no session runs. ``looks``: a
         comment to everybody would look for its one, else it goes to the named
         one at once. ``at_work``: how many would read it at once; when nobody
-        would, one session is woken for it. ``now_names``: whom they could
+        would, ``one`` is the session that gets it. ``now_names``: whom they could
         choose, who works first."""
         people = self.people(org)
         if not people:
@@ -97,7 +97,13 @@ class CommentService:
         around = sorted(self.around(org, people), key=lambda p: not self.reached(p))
         who = self._named(org, people)
         named = {"ref": who, "label": next((p["label"] for p in people if p["ref"].lower() == who.lower()), "")}
-        return {"looks": bool(around), "at_work": sum(map(self.reached, around)), "now_names": [{"ref": p["ref"], "label": p["label"]} for p in around[:NAMES]], "named": named, "holder": named}
+        at_work = sum(map(self.reached, around))
+        one = None if at_work else self._idle_one(around, who) or named
+        return {"looks": bool(around), "at_work": at_work, "one": one and {"ref": one["ref"], "label": one["label"]}, "now_names": [{"ref": p["ref"], "label": p["label"]} for p in around[:NAMES]], "named": named, "holder": named}
+
+    def _idle_one(self, left: list[dict], named: str) -> dict | None:
+        """The one worth waking: the named one, or else the last active."""
+        return next(iter(sorted((p for p in left if self.wakes(p["ref"])), key=lambda p: p["ref"].lower() != named.lower())), None)
 
     def _named(self, org: str, people: list[dict]) -> str:
         """The chosen one while it runs, else the one last active."""
@@ -221,9 +227,9 @@ class CommentService:
             to = [p["ref"] for p in left if self.reached(p)]
             fields = {}
             if not c.get("idle_at") and (not to and not had or now - asks._ts(row["at"]) >= IDLE_AFTER_S):
-                idle = sorted((p for p in left if p["ref"] not in to and self.wakes(p["ref"])), key=lambda p: p["ref"].lower() != row["named"].lower())
+                idle = self._idle_one([p for p in left if p["ref"] not in to], row["named"])
                 if idle:
-                    to.append(idle[0]["ref"])
+                    to.append(idle["ref"])
                     fields["idle_at"] = iso(now)
             if to:
                 self._change(org, key, offered=[*(c.get("offered") or []), *({"ref": r, "at": iso(now), "sent": False} for r in to)], **fields)
