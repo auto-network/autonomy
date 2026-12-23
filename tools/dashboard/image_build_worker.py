@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -52,13 +53,21 @@ _process_started = time.monotonic()
 
 
 NOBODY = "Nothing is preparing them."
-_KIND_OF_REASON = {image_builder.NOT_DOWNLOADED: "images-no-download", NOBODY: "images-nobody"}
+_KIND_OF_REASON = {image_builder.NOT_DOWNLOADED: "images-no-download", NOBODY: "images-nobody",
+                   image_builder.NO_SPACE: "images-no-space"}
+
+#: How soon to look again at a build that waits (image_builder: a full test
+#: pass, too little disk space), and those that wait: image -> why.
+_WAITING_LOOK_S = 300
+_waiting: dict[str, str] = {}
 
 
 def state() -> dict:
     """image_builder.base_state, except that images nobody prepares are not
-    said to be building."""
-    now = image_builder.base_state(_REPO_ROOT)
+    said to be building. ``waiting`` names the images whose renewal waits, and
+    why; sessions start on the present ones meanwhile."""
+    now = {**image_builder.base_state(_REPO_ROOT),
+           "waiting": [{"image": image, "why": why} for image, why in _waiting.items()]}
     if now["state"] == "building" and now["started_at"] is None and not (_trying or _asked) \
             and time.monotonic() - _process_started > _STARTING_S:
         return {**now, "state": "failed", "reason": NOBODY}
@@ -97,6 +106,24 @@ def require_session_images(image: str, dockerfile: str | None = None) -> None:
         _KIND_OF_REASON.get(now["reason"], "images-not-built"))
 
 
+def renew_for_start(org: str, workspace_id: str) -> None:
+    """Build a workspace's own image, stale or absent, for a session that
+    starts on it. When the disk has no space for it, or the build's memory
+    limit killed it, the session starts on the present image. Any other
+    failure raises: no other stale image starts silently."""
+    result = image_builder.build_workspace(org, workspace_id, repo_root=_REPO_ROOT, starting=True)
+    if result is not None and result.action == "waiting":
+        _waiting[result.image] = result.detail
+        logger.warning("a session starts on the present image %s, which is not renewed: %s",
+                       result.image, result.detail)
+    elif result is None or result.action not in ("built", "skipped"):
+        raise RuntimeError(
+            f"workspace image {org}/{workspace_id} could not be built: "
+            f"{result.detail if result else 'no dockerfile resolved'}"
+            f" (full build status: autonomy.workspace.image-build"
+            f" row {org}:{workspace_id}, machine store)")
+
+
 def _seconds_to_next_look() -> float:
     due = image_builder.next_base_try(image_builder._base_row())
     if due is None:
@@ -104,6 +131,17 @@ def _seconds_to_next_look() -> float:
     wait = (due - datetime.now(timezone.utc)).total_seconds() + 1
     # Due already, right after a look: that look did not act on it.
     return min(wait, _SWEEP_FALLBACK_SECONDS) if wait > 0 else 60
+
+
+def _note_waiting(results) -> bool:
+    """Keep what waits for :func:`state`; the log hears of it once."""
+    global _waiting
+    before, _waiting = _waiting, {r.image: r.detail for r in results if r.action == "waiting"}
+    for image, why in _waiting.items():
+        # The free space differs at every look.
+        if re.sub(r"\d+", "", before.get(image, "")) != re.sub(r"\d+", "", why):
+            logger.warning("session image build waits: %s: %s", image, why)
+    return bool(_waiting)
 
 
 async def _run() -> None:
@@ -121,19 +159,21 @@ async def _run() -> None:
                     _trying, _asked = True, False
                 try:
                     results = await asyncio.to_thread(
-                        image_builder.refresh, repo_root=_REPO_ROOT, again=again,
+                        image_builder.refresh, repo_root=_REPO_ROOT, again=again, background=True,
                     )
                     for r in results:
-                        if r.action == "skipped":
+                        if r.action in ("skipped", "waiting"):
                             continue
                         log = logger.info if r.action == "built" \
                             else logger.warning
                         log("session image %s: %s %s",
-                            # Its end says why; a build's start is notices.
+                            # Its end says why; a build's output begins with notices.
                             r.action, r.image, r.detail[-600:])
-                    if any(r.tried for r in results):
+                    if any(r.tried for r in results[:1]):   # the base
                         _asked = False  # what was asked for meanwhile has run
                     look_again = await asyncio.to_thread(_seconds_to_next_look)
+                    if _note_waiting(results):
+                        look_again = min(look_again, _WAITING_LOOK_S)
                 except Exception:
                     look_again = _SWEEP_FALLBACK_SECONDS
                     logger.warning("session image refresh failed",

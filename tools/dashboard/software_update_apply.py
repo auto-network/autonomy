@@ -55,7 +55,8 @@ def run(actions: list[str], span: dict, *, runner=subprocess.run) -> bool:
             return False
     # auto-eamj8's staleness check, after the actions, every time
     # (graph://2018893a-478 §3.3 step 2, last row).
-    results = image_builder.refresh(repo_root=su._REPO_ROOT,
+    # What waits (auto-r26li) the dashboard's worker builds later.
+    results = image_builder.refresh(repo_root=su._REPO_ROOT, background=True,
                                     on_phase=lambda name: su.record_phase(name, **span))
     failed = [r for r in results if r.action in ("failed", "collision")]
     if failed:

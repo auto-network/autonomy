@@ -835,7 +835,7 @@ def test_a_helper_that_cannot_start_is_an_error(fleet, monkeypatch):
 def _refresh(monkeypatch, results, seen):
     from agents.image_builder import REFRESH_PHASES
 
-    def refresh(*, repo_root, on_phase):
+    def refresh(*, repo_root, on_phase, background):
         for name in REFRESH_PHASES:
             on_phase(name)
             seen.append(su.phase()["phase"])

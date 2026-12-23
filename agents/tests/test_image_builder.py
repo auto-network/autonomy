@@ -13,6 +13,8 @@ from types import SimpleNamespace
 import pytest
 
 from agents import image_builder, workspace_settings
+from tools.graph.schemas.session_base_image_build import SessionBaseImageBuildV1
+from tools.graph.schemas.workspace_image_build import WorkspaceImageBuildV1
 
 SHA_OF = lambda text: __import__("hashlib").sha256(text.encode()).hexdigest()
 #: The id FakeDocker gives an image it was told nothing about.
@@ -33,10 +35,14 @@ class FakeDocker:
         self.missing: set[str] = set()
         self.fail_base = False
         self.base_builds = 0
+        self.needs_gb = 0
+        self.build_help = "  -m, --memory bytes   Memory limit"
 
     def __call__(self, cmd, capture_output, text, timeout=None, cwd=None):
+        if cmd[1:] == ["build", "--help"]:
+            return SimpleNamespace(returncode=0, stdout=self.build_help, stderr="")
         self.calls.append(cmd)
-        if cmd == image_builder.BASE_BUILD_COMMAND:
+        if cmd[:3] == image_builder.BASE_BUILD_COMMAND:
             if self.fail_base:
                 return SimpleNamespace(returncode=1, stdout="", stderr="apt failed")
             self.base_builds += 1
@@ -44,6 +50,10 @@ class FakeDocker:
                 self.ids[name] = f"sha256:{name}-{self.base_builds}"
                 self.missing.discard(name)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if cmd[1] == "build" and self.needs_gb > next(
+                (int(a[9:-1]) for a in cmd if a.startswith("--memory=")), 1000):
+            return SimpleNamespace(returncode=137, stdout="Step 2/2 : RUN lake build\n",
+                                   stderr="The command returned a non-zero code: 137")
         if cmd[1] == "build" and self.fail_build:
             return SimpleNamespace(returncode=1, stdout="Step 3/9 : RUN git clone x\nfatal: unable to access x\n",
                                    stderr="pull access denied")
@@ -91,6 +101,29 @@ def stores(monkeypatch):
     for mod in (workspace_settings.ops, image_builder.ops):
         monkeypatch.setattr(mod, "read_set_key", read_set_key)
     monkeypatch.setattr(image_builder.ops, "upsert_by_key", upsert_by_key)
+    return state
+
+
+@pytest.fixture(autouse=True)
+def machine(monkeypatch):
+    """A machine with room, on which no tests run: ``leases`` and ``disk``
+    (total and free GB) are the test's to change."""
+    from tools.graph.schemas.agent_test_capacity import LEASE_SET_ID
+
+    state = SimpleNamespace(leases=[], disk=(1000, 900), slept=[])
+    real = image_builder.ops.read_set
+
+    def read_set(set_id, **kwargs):
+        if set_id == LEASE_SET_ID:
+            assert kwargs == {"org": "machine", "peers": []}
+            return SimpleNamespace(members=[SimpleNamespace(payload=p) for p in state.leases])
+        return real(set_id, **kwargs)
+
+    monkeypatch.setattr(image_builder.ops, "read_set", read_set)
+    monkeypatch.setattr(image_builder, "_disk",
+                        lambda runner: tuple(n * image_builder._GIB for n in state.disk))
+    monkeypatch.setattr(image_builder.time, "sleep", state.slept.append)
+    monkeypatch.setattr(image_builder, "half_memory_gb", lambda: 23)
     return state
 
 
@@ -328,7 +361,7 @@ def test_unchanged_base_inputs_rebuild_nothing(stores, repo):
     image_builder.build_base(repo, runner=docker)
     docker.calls.clear()
     assert image_builder.build_base(repo, runner=docker).action == "skipped"
-    assert image_builder.BASE_BUILD_COMMAND not in docker.calls
+    assert image_builder.BASE_BUILD_COMMAND not in [c[:3] for c in docker.calls]
 
 
 def test_a_pin_change_rebuilds_the_base(stores, repo):
@@ -362,7 +395,7 @@ def test_a_failed_base_build_is_not_retried_until_its_inputs_change(stores, repo
     docker.calls.clear()
     again = image_builder.build_base(repo, runner=docker)
     assert again.action == "failed" and "not retried" in again.detail
-    assert image_builder.BASE_BUILD_COMMAND not in docker.calls
+    assert image_builder.BASE_BUILD_COMMAND not in [c[:3] for c in docker.calls]
     # A change of its inputs (the fix) is built.
     (repo / "agents/Dockerfile").write_text("fixed\n")
     assert image_builder.build_base(repo, runner=docker).action == "built"
@@ -494,8 +527,8 @@ def test_refresh_after_a_pin_change_rebuilds_the_base_then_every_workspace(orgs,
     assert phases == list(image_builder.REFRESH_PHASES)
     assert [(r.workspace_id, r.action) for r in results] == [
         ("base", "built"), ("a", "built"), ("b", "built")]
-    builds = [c for c in docker.calls if c == image_builder.BASE_BUILD_COMMAND or c[1] == "build"]
-    assert builds[0] == image_builder.BASE_BUILD_COMMAND and len(builds) == 3
+    builds = [c for c in docker.calls if c[:3] == image_builder.BASE_BUILD_COMMAND or c[1] == "build"]
+    assert builds[0][:3] == image_builder.BASE_BUILD_COMMAND and len(builds) == 3
 
 
 def test_refresh_with_unchanged_inputs_builds_nothing(orgs, repo, tmp_path):
@@ -506,7 +539,7 @@ def test_refresh_with_unchanged_inputs_builds_nothing(orgs, repo, tmp_path):
     docker.calls.clear()
     results = image_builder.refresh(repo_root=repo, runner=docker, lock_path=lock)
     assert [r.action for r in results] == ["skipped", "skipped"]
-    assert [c for c in docker.calls if c == image_builder.BASE_BUILD_COMMAND or c[1] == "build"] == []
+    assert [c for c in docker.calls if c[:3] == image_builder.BASE_BUILD_COMMAND or c[1] == "build"] == []
 
 
 def test_refreshes_run_one_at_a_time(orgs, repo, tmp_path):
@@ -532,6 +565,8 @@ def test_refreshes_run_one_at_a_time(orgs, repo, tmp_path):
     (["built", "failed"], 2),
     (["skipped", "collision"], 2),
     (["failed", "skipped"], 1),
+    (["waiting"], 1),
+    (["built", "waiting"], 2),
 ])
 def test_the_refresh_command_exits_by_what_failed(monkeypatch, capsys, actions, rc):
     """agents/auto-update-image.sh commits its pin bump on 0 and 2."""
@@ -581,7 +616,7 @@ def _new_machine():
 
 
 def _builds(docker):
-    return docker.calls.count(image_builder.BASE_BUILD_COMMAND)
+    return [c[:3] for c in docker.calls].count(image_builder.BASE_BUILD_COMMAND)
 
 
 def test_a_new_machine_tries_after_one_five_and_fifteen_minutes_then_every_hour(stores, repo, monkeypatch):
@@ -610,7 +645,7 @@ def test_a_try_that_succeeds_ends_it(stores, repo, monkeypatch):
 
     def builds(*args, **kwargs):
         done = original(*args, **kwargs)
-        if args[0] == image_builder.BASE_BUILD_COMMAND:
+        if args[0][:3] == image_builder.BASE_BUILD_COMMAND:
             docker.missing.clear()
         return done
     assert image_builder.build_base(repo, runner=builds).action == "built"
@@ -670,7 +705,7 @@ def test_what_the_page_is_told(stores, repo, tmp_path, monkeypatch):
     seen = []
 
     def building(*args, **kwargs):
-        if args[0] == image_builder.BASE_BUILD_COMMAND:
+        if args[0][:3] == image_builder.BASE_BUILD_COMMAND:
             seen.append(state())
         return docker(*args, **kwargs)
     image_builder.refresh(repo_root=repo, runner=building, lock_path=lock, again=True)
@@ -718,7 +753,7 @@ def test_a_docker_that_does_not_answer_refuses_no_session_and_begins_no_build(
     clock, docker, builds = Clock(monkeypatch), FakeDocker(), []
 
     def runner(cmd, **kwargs):
-        if cmd == image_builder.BASE_BUILD_COMMAND:
+        if cmd[:3] == image_builder.BASE_BUILD_COMMAND:
             builds.append(cmd)
         return silent(cmd, **kwargs)
     assert image_builder.absent_base("autonomy-session-platform", None, runner=runner) is False
@@ -759,3 +794,219 @@ def test_a_session_waits_a_few_seconds_at_most_for_docker():
 def test_only_a_session_on_a_base_image_waits_for_them(image, dockerfile, waits):
     assert image_builder.absent_base(image, dockerfile, runner=_new_machine()) is waits
     assert image_builder.absent_base(image, dockerfile, runner=FakeDocker()) is False
+
+
+# ── gentle builds (auto-r26li) ────────────────────────────────────────────
+
+def a_run(**fields):
+    return {"expires_at": image_builder.time.time() + 60, "estimated_seconds": 20.0, "selector_count": 3, **fields}
+
+
+FULL = {"estimated_high_seconds": 3600.0}
+
+
+@pytest.fixture
+def stale(stores, repo, machine, monkeypatch):
+    """A machine whose base and two workspace images are there and stale."""
+    docker = FakeDocker()
+    image_builder.build_base(repo, runner=docker)
+    stores.provision.update({("autonomy", "a"): {"dockerfile": "FROM autonomy-session"},
+                             ("autonomy", "b"): {"dockerfile": "FROM autonomy-session"}})
+    (repo / "agents/Dockerfile").write_text("changed")
+    monkeypatch.setattr(image_builder, "sweep", _sweep_of(monkeypatch, ["a", "b"]))
+    docker.calls.clear()
+    return docker
+
+
+def _sweep_of(monkeypatch, names):
+    real_sweep, inner = image_builder.sweep, image_builder.ops.read_set
+
+    def read_set(set_id, **kwargs):
+        if set_id == image_builder.PROVISION_SET_ID:
+            return SimpleNamespace(members=[SimpleNamespace(key=n) for n in names])
+        return inner(set_id, **kwargs)
+
+    monkeypatch.setattr(image_builder.ops, "read_set", read_set)
+    monkeypatch.setattr(image_builder.cross_org, "list_org_slugs", lambda: ["autonomy"])
+    return real_sweep
+
+
+def builds(docker):
+    return [c for c in docker.calls if c[0] == "bash" or c[1] == "build"]
+
+
+def refresh(repo, docker, **kwargs):
+    return image_builder.refresh(repo_root=repo, runner=docker, lock_path=repo / "lock", **kwargs)
+
+
+def test_a_renewal_nobody_waits_for_is_small_and_low_with_a_pause_between_two(stale, repo, machine, caplog):
+    caplog.set_level("INFO")
+    results = refresh(repo, stale, background=True)
+    assert [r.action for r in results] == ["built"] * 3
+    base, one, two = builds(stale)
+    assert any(a.startswith("--limit=--memory=") for a in base) and "--limit=--cpu-shares=128" in base
+    assert f"--pause={image_builder.PAUSE_S}" in base
+    for command in (one, two):
+        assert any(a.startswith("--memory=") for a in command) and "--cpu-shares=128" in command
+    assert machine.slept == [image_builder.PAUSE_S] * 2
+    begins = [r.getMessage() for r in caplog.records if "build begins" in r.getMessage()]
+    assert len(begins) == 3
+    assert "base Dockerfiles changed" in begins[0] and "autonomy-session" in begins[0]
+    assert "autonomy/a" in begins[1]
+
+
+def test_a_new_machine_is_not_slowed_down(stores, repo, machine):
+    docker = FakeDocker(image_missing=True)
+    docker.missing = set(image_builder.BASE_IMAGES)
+    stores.provision[("autonomy", "a")] = {"dockerfile": "FROM autonomy-session"}
+    machine.leases = [a_run(**FULL)]
+    assert image_builder.build_base(repo, runner=docker, limited=True, background=True).action == "built"
+    image_builder.build_workspace("autonomy", "a", repo_root=repo, runner=docker, background=True, pause=20)
+    assert len(builds(docker)) == 2 and not machine.slept
+    for command in builds(docker):
+        assert any("--memory=" in a for a in command)
+        assert not any("cpu-shares" in a or "--pause" in a for a in command)
+
+
+@pytest.mark.parametrize("run, waits", [
+    (a_run(**FULL), True), (a_run(estimated_seconds=900.0), True), (a_run(selector_count=400), True),
+    (a_run(), False), ({**a_run(**FULL), "expires_at": 1.0}, False)])
+def test_a_renewal_waits_for_a_full_test_pass_only(stale, repo, machine, run, waits):
+    machine.leases = [run]
+    results = refresh(repo, stale, background=True)
+    assert [r.action for r in results] == (["waiting"] if waits else ["built"] * 3)
+    assert bool(builds(stale)) != waits
+    machine.leases = []
+    assert refresh(repo, stale, background=True)[0].action == ("built" if waits else "skipped")
+
+
+def test_a_pass_that_begins_meanwhile_holds_the_workspaces_left(stale, repo, machine):
+    def begins(seconds):
+        machine.leases = [a_run(**FULL)]
+    image_builder.time.sleep = begins   # undone with the machine fixture's patch
+    assert [r.action for r in refresh(repo, stale, background=True)] == ["built", "waiting", "waiting"]
+
+
+def test_a_started_session_does_not_wait_for_the_tests(stale, repo, machine):
+    machine.leases = [a_run(**FULL)]
+    result = image_builder.build_workspace("autonomy", "a", repo_root=repo, runner=stale, starting=True)
+    assert result.action == "built"
+    assert not any("cpu-shares" in a for a in builds(stale)[0])
+
+
+def test_no_renewal_begins_without_disk_space_for_it(stale, repo, machine):
+    machine.disk = (1000, 50)   # 6 to write, a twentieth of the disk to stay
+    result, = refresh(repo, stale, background=True)
+    assert result.action == "waiting" and result.detail.startswith(image_builder.NO_SPACE)
+    assert "50 GB are free" in result.detail and "56 GB" in result.detail
+    assert not builds(stale)
+    result = image_builder.build_workspace("autonomy", "a", repo_root=repo, runner=stale, starting=True)
+    assert result.action == "waiting" and not builds(stale)
+    stale.image_missing = True      # nothing to start on
+    machine.disk = (1000, 7)
+    result = image_builder.build_workspace("autonomy", "a", repo_root=repo, runner=stale, starting=True)
+    assert result.action == "failed" and not builds(stale)
+
+
+def test_a_new_machine_without_disk_space_says_so_and_tries_again(stores, repo, machine):
+    docker = FakeDocker()
+    docker.missing = set(image_builder.BASE_IMAGES)
+    machine.disk = (40, 7)
+    assert refresh(repo, docker, background=True)[0].action == "failed"
+    assert not builds(docker)
+    said = image_builder.base_state(repo, runner=docker, lock_path=repo / "lock")
+    assert (said["state"], said["reason"]) == ("failed", image_builder.NO_SPACE)
+    assert said["next_try_at"]
+    machine.disk = (40, 8)
+    assert refresh(repo, docker, background=True, again=True)[0].action == "built"
+
+
+def test_the_limits_are_in_the_words_of_the_builder_that_is_there():
+    docker = FakeDocker()
+    assert [a.split("=")[0] for a in image_builder.build_limits(low=True, runner=docker)] == \
+        ["--memory", "--memory-swap", "--cpu-shares"]
+    docker.build_help = "      --resource stringArray   Resource limits"
+    assert "--resource=cpu-shares=128" in image_builder.build_limits(low=True, runner=docker)
+    docker.build_help = ""
+    assert image_builder.build_limits(low=True, runner=docker) == []
+
+
+def test_a_killed_step_names_the_memory_limit():
+    proc = SimpleNamespace(stdout="Step 2\n", stderr="returned a non-zero code: 137")
+    assert "memory limit" in image_builder._failure(proc, 4000)
+    proc.stderr = "returned a non-zero code: 1"
+    assert "memory limit" not in image_builder._failure(proc, 4000)
+
+
+def test_build_sh_hands_the_limits_to_every_build_and_pauses_between(tmp_path):
+    import os
+    import subprocess
+
+    for name in ("docker", "sleep"):
+        (tmp_path / name).write_text(f'#!/bin/sh\necho {name} "$@" >> "$SAID"\n')
+        (tmp_path / name).chmod(0o755)
+    (tmp_path / "agents").mkdir()
+    for rel in (*image_builder.BASE_INPUTS, "agents/build.sh"):
+        (tmp_path / rel).write_bytes((REPO / rel).read_bytes())
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "SAID": str(tmp_path / "said")}
+    subprocess.run(["bash", "agents/build.sh", "--core-only", "--limit=--memory=2g",
+                    "--limit=--cpu-shares=128", "--pause=20"], cwd=tmp_path, env=env, check=True)
+    said = [line for line in (tmp_path / "said").read_text().splitlines() if "docker images" not in line]
+    assert [line.split()[0] for line in said] == ["docker", "sleep"] * 3 + ["docker"]
+    assert all("build --memory=2g --cpu-shares=128 " in line for line in said[::2])
+
+
+def test_a_build_killed_at_its_limit_is_tried_once_with_half_of_the_memory(stale, repo, stores):
+    def build(**kwargs):
+        stale.calls.clear()
+        result = image_builder.build_workspace("autonomy", "a", repo_root=repo, runner=stale, **kwargs)
+        return result.action, [next(a for a in c if a.startswith("--memory=")) for c in builds(stale)]
+    stale.needs_gb = 12
+    assert build(background=True) == ("built", ["--memory=8g", "--memory=23g"])
+    assert stores.status["autonomy:a"]["memory_gb"] == 23
+    assert build(force=True) == ("built", ["--memory=23g"])      # it begins with what it needed
+    stale.needs_gb = 40
+    assert build(force=True) == ("waiting", ["--memory=23g"])
+    assert image_builder.KILLED in stores.status["autonomy:a"]["error"]
+    assert build(background=True) == build(starting=True) == ("waiting", [])
+    stale.image_missing = True      # nothing to start on: tried, and refused
+    assert build(starting=True) == ("failed", ["--memory=23g"])
+    WorkspaceImageBuildV1.validate(stores.status["autonomy:a"])
+
+
+def test_the_pause_does_not_hold_the_images_lock(stale, repo, machine):
+    free = []
+    image_builder.time.sleep = lambda s: free.append(not image_builder._lock_for("autonomy/a").locked())
+    image_builder.build_workspace("autonomy", "a", repo_root=repo, runner=stale, background=True, pause=20)
+    assert free == [True] and len(builds(stale)) == 1
+
+
+def test_tests_that_cannot_be_read_hold_nothing(stale, repo, monkeypatch, caplog):
+    inner = image_builder.ops.read_set
+
+    def read_set(set_id, **kwargs):
+        if set_id == image_builder.PROVISION_SET_ID:
+            return inner(set_id, **kwargs)
+        raise OSError("disk")
+    monkeypatch.setattr(image_builder.ops, "read_set", read_set)
+    assert [r.action for r in refresh(repo, stale, background=True)] == ["built"] * 3
+    assert "could not be read" in caplog.text
+
+
+def test_after_a_day_of_waiting_a_renewal_goes_ahead_once(stale, repo, machine, stores, caplog):
+    caplog.set_level("INFO")
+    machine.leases = [a_run(**FULL)]
+    assert [r.action for r in refresh(repo, stale, background=True)] == ["waiting"]
+    row = stores.base["default"]
+    SessionBaseImageBuildV1.validate(row)
+    since = row["waiting_since"]
+    assert refresh(repo, stale, background=True)[0].action == "waiting"
+    assert stores.base["default"]["waiting_since"] == since
+    row = stores.base["default"]
+    row["waiting_since"] = (image_builder.datetime.now(image_builder.timezone.utc)
+                            - image_builder.WAIT_AT_MOST).isoformat()
+    assert [r.action for r in refresh(repo, stale, background=True)] == ["built"] * 3
+    assert "waited for a day" in caplog.text
+    assert "waiting_since" not in stores.base["default"]
+    (repo / "agents/Dockerfile").write_text("changed again")
+    assert [r.action for r in refresh(repo, stale, background=True)] == ["waiting"]

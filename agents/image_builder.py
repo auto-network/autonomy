@@ -37,6 +37,14 @@ stale, so a rebuilt base rebuilds every workspace image built on it.
 refresh at a time on this machine. The dashboard's worker runs it, and the
 software update runs it after every update (graph://2018893a-478 §3.3).
 
+Builds are gentle (auto-r26li): each has a memory limit, and none begins when
+too little disk space would be left. Those nobody waits for, ``background``
+ones that renew an image that is there, also run at low priority, with a pause
+between two, and not beside a full test pass, for a day at most. ``waiting``
+is a renewal that has not happened while the present image is there: sessions
+start on that one meanwhile. A workspace build killed at its limit is tried
+once more with half of the machine's memory.
+
 Runs host-side only (the dashboard worker, the update helper, or
 ``agents/build.sh --from-settings`` → ``python -m agents.image_builder``).
 """
@@ -46,12 +54,15 @@ from __future__ import annotations
 import argparse
 import fcntl
 import hashlib
+import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -97,9 +108,130 @@ class BuildResult:
     org: str
     workspace_id: str
     image: str
-    action: str          # built | failed | skipped | collision
+    action: str          # built | failed | skipped | collision | waiting
     detail: str = ""
-    tried: bool = False  # a base build ran, whatever came of it
+    tried: bool = False  # a build ran, whatever came of it
+    overdue: bool = False  # it went ahead beside a full test pass
+
+
+logger = logging.getLogger(__name__)
+
+_GIB = 1024 ** 3
+#: The pause between two background builds.
+PAUSE_S = 20
+#: How long a renewal waits for full test passes to end.
+WAIT_AT_MOST = timedelta(days=1)
+#: A build's memory limit in GB, where half of the machine's memory is more.
+MEMORY_GB = 8
+#: Agent Test runs this long, or of this many selectors, are a full pass.
+FULL_PASS_S, FULL_PASS_SELECTORS = 600, 100
+#: What a build is taken to write when its present image says less.
+BUILD_WRITES = 6 * _GIB
+NO_SPACE = "There is too little free disk space."
+
+
+KILLED = "A step was killed; it probably reached the build's memory limit"
+
+
+def half_memory_gb() -> int:
+    """Half of the machine's memory, at least 2 GB."""
+    return max(2, os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // _GIB // 2)
+
+
+def build_limits(*, low: bool, memory_gb: int | None = None, runner=subprocess.run) -> list[str]:
+    """The ``docker build`` arguments that keep a build small, in the words the
+    builder here knows: *memory_gb*, or half of the machine's memory and
+    :data:`MEMORY_GB` at most, and with *low* an eighth of the usual share of
+    the processors."""
+    memory = f"{memory_gb or min(MEMORY_GB, half_memory_gb())}g"
+    limits = {"memory": memory, "memory-swap": memory}
+    if low:
+        limits["cpu-shares"] = "128"
+    known = _docker(["build", "--help"], runner=runner, timeout=60).stdout or ""
+    if "--memory " in known:
+        return [f"--{name}={value}" for name, value in limits.items()]
+    if "--resource " in known:
+        return [f"--resource={name}={value}" for name, value in limits.items()]
+    logger.warning("this machine's docker build knows no limits; building without")
+    return []
+
+
+def full_test_pass() -> str | None:
+    """That a full test pass runs on this machine, in words, or None."""
+    from tools.graph.schemas.agent_test_capacity import LEASE_SET_ID
+
+    try:
+        runs = [m.payload for m in ops.read_set(LEASE_SET_ID, org="machine", peers=[]).members]
+    except Exception:
+        logger.warning("the running tests could not be read; building beside them", exc_info=True)
+        return None
+    for run in runs:
+        if float(run.get("expires_at") or 0) <= time.time():
+            continue
+        takes = float(run.get("estimated_high_seconds") or run.get("estimated_seconds") or 0)
+        if takes >= FULL_PASS_S or int(run.get("selector_count") or 0) >= FULL_PASS_SELECTORS:
+            return "a full test pass is running on this machine"
+    return None
+
+
+def _wait_for_tests(row: dict, write) -> tuple[str | None, bool]:
+    """``(why, overdue)``: why a renewal waits now, and whether it goes ahead
+    beside a full pass, having waited :data:`WAIT_AT_MOST`. Since when it waits
+    is in its status *row*, which the build's own record replaces."""
+    why = full_test_pass()
+    if why is None:
+        return None, False
+    if not row.get("waiting_since"):
+        if row:
+            write({**row, "waiting_since": _now()})
+        return why, False
+    if datetime.now(timezone.utc) - datetime.fromisoformat(row["waiting_since"]) < WAIT_AT_MOST:
+        return why, False
+    return None, True
+
+
+_OVERDUE = "it has waited for a day and goes ahead beside a full test pass"
+
+
+def _disk(runner) -> tuple[int, int] | None:
+    """Total and free bytes of the disk Docker writes to, or None. Inside a
+    container that is the one its own root lies on."""
+    root = "/"
+    if not Path("/.dockerenv").exists():
+        info = _docker(["info", "--format", "{{.DockerRootDir}}"], runner=runner, timeout=60)
+        root = (info.stdout or "").strip()
+    try:
+        usage = shutil.disk_usage(root)
+    except OSError:
+        return None
+    return usage.total, usage.free
+
+
+def too_little_space(images, *, absent: bool, runner=subprocess.run) -> str | None:
+    """Why building *images* would leave too little free disk space, or None.
+    10 GB or a twentieth of the disk stays free; 2 GB when they are *absent*,
+    because without them nothing starts."""
+    disk = _disk(runner)
+    if disk is None:
+        return None
+    total, free = disk
+    sizes = _docker(["image", "inspect", "--format", "{{.Size}}", *images],
+                    runner=runner, timeout=60).stdout or ""
+    writes = max([BUILD_WRITES, *(int(n) for n in sizes.split() if n.isdigit())])
+    stays = 2 * _GIB if absent else max(10 * _GIB, total // 20)
+    if free >= writes + stays:
+        return None
+    return (f"{NO_SPACE} {free / _GIB:.0f} GB are free, "
+            f"and building needs {(writes + stays) / _GIB:.0f} GB")
+
+
+def _failure(proc, limit: int) -> str:
+    """The end of a failed build's output. A failed step's output is on stdout,
+    the reason on stderr's last lines: the end of both says which and why."""
+    said = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    if re.search(r"(code|status):? 137\b", said[-limit:]):
+        said += f"\n{KILLED}."
+    return said[-limit:]
 
 
 def _status_row(org: str, workspace_id: str) -> dict:
@@ -207,11 +339,15 @@ def next_base_try(last: dict) -> datetime | None:
         return None
 
 
-def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False) -> BuildResult:
+def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False,
+               limited: bool = False, background: bool = False) -> BuildResult:
     """Rebuild the base images with build.sh when :func:`base_staleness`
     says so, and record the result. A failed build of the same inputs is not
     retried until they change, except while a base image is absent: then when
-    its next try is due, or at once with *again*, which begins a new series."""
+    its next try is due, or at once with *again*, which begins a new series.
+    *limited*: with a memory limit and only with disk space for it, as the
+    dashboard builds; a host that builds goldens from another checkout does
+    not ask for it. *background*: see the module's text."""
     image = ",".join(BASE_IMAGES)
     last = _base_row()
     content_hash = base_inputs_hash(repo_root)
@@ -237,12 +373,30 @@ def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False) -
     reason = base_staleness(repo_root, runner=runner)
     if reason is None:
         return BuildResult("", "base", image, "skipped", "unchanged")
-    proc = runner(BASE_BUILD_COMMAND, cwd=str(repo_root), capture_output=True, text=True)
+    absent = images_here(BASE_IMAGES, runner=runner) == ABSENT
+    low, overdue = background and not absent, False
+    if low:
+        held, overdue = _wait_for_tests(last, _write_base)
+        if held:
+            return BuildResult("", "base", image, "waiting", held)
+    command, no_space = list(BASE_BUILD_COMMAND), None
+    if limited:
+        no_space = too_little_space(BASE_IMAGES, absent=absent, runner=runner)
+        if no_space and not absent:
+            return BuildResult("", "base", image, "waiting", no_space)
+        command += [f"--limit={arg}" for arg in build_limits(low=low, runner=runner)]
+    if low:
+        command.append(f"--pause={PAUSE_S}")
+    if no_space:
+        # No session can start: a failure like another, tried again.
+        proc = subprocess.CompletedProcess(command, 1, "", no_space)
+    else:
+        logger.info("session image build begins: %s, because %s: %s", image,
+                    f"{reason}; {_OVERDUE}" if overdue else reason, " ".join(command))
+        proc = runner(command, cwd=str(repo_root), capture_output=True, text=True)
     identity = base_identity(runner=runner) if proc.returncode == 0 else None
     if identity is None:
-        # A failed step's output is on stdout, the reason on stderr's last
-        # lines: the end of both says which step and why.
-        detail = ((proc.stdout or "") + (proc.stderr or "")).strip()[-2000:]
+        detail = _failure(proc, 2000)
         row = {"content_hash": content_hash, "built_at": _now(),
                "error": detail or "agents/build.sh --core-only failed"}
         # Docker not answering may be why it failed; whether they are absent is
@@ -254,9 +408,10 @@ def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False) -
             row["next_try_at"] = (datetime.now(timezone.utc)
                                   + timedelta(seconds=wait)).isoformat(timespec="seconds")
         _write_base(row)
-        return BuildResult("", "base", image, "failed", detail, tried=True)
+        return BuildResult("", "base", image, "failed", detail, tried=True, overdue=overdue)
     _write_base({"content_hash": content_hash, "built_at": _now(), "digest": identity})
-    return BuildResult("", "base", image, "built", f"{reason}: {identity}", tried=True)
+    return BuildResult("", "base", image, "built", f"{reason}: {identity}", tried=True,
+                       overdue=overdue)
 
 
 #: Open files for a workspace build's steps. Docker's default limit failed a
@@ -324,20 +479,36 @@ def build_workspace(
     repo_root: Path,
     force: bool = False,
     runner=subprocess.run,
+    background: bool = False,
+    pause: float = 0,
+    starting: bool = False,
+    beside_tests: bool = False,
 ) -> BuildResult | None:
     """Build one workspace's image if its resolved dockerfile changed.
 
     Returns None when the workspace has no dockerfile content at all.
+    *background*: nobody waits for it, see the module's text; *pause*: how
+    long to wait before a build begins; *starting*: a session starts on it,
+    so a failed build is tried again, but not one its memory limit killed
+    while the present image is there; *beside_tests*: do not wait for them.
     """
     dockerfile = resolve_provision(workspace_id, org=org).get("dockerfile")
     if not dockerfile:
         return None
     image = derive_image_name(org, workspace_id)
-    with _lock_for(image):
-        return _build_locked(
-            org, workspace_id, image, dockerfile,
-            repo_root=repo_root, force=force, runner=runner,
-        )
+    while True:
+        with _lock_for(image):
+            result = _build_locked(
+                org, workspace_id, image, dockerfile,
+                repo_root=repo_root, force=force, runner=runner,
+                background=background, pause=bool(pause), starting=starting,
+                beside_tests=beside_tests,
+            )
+        if result is not None:
+            return result
+        # Not in the lock: a session may start on this image meanwhile.
+        time.sleep(pause)
+        pause = 0
 
 
 def _build_locked(
@@ -349,7 +520,12 @@ def _build_locked(
     repo_root: Path,
     force: bool,
     runner,
-) -> BuildResult:
+    background: bool,
+    pause: bool,
+    starting: bool,
+    beside_tests: bool,
+) -> BuildResult | None:
+    """None: a build would begin, after the *pause* asked for."""
     disk = repo_root / "agents" / "projects" / workspace_id / "Dockerfile"
     if disk.exists():
         detail = (
@@ -366,11 +542,18 @@ def _build_locked(
     content_hash = hashlib.sha256(dockerfile.encode()).hexdigest()
     last = _status_row(org, workspace_id)
     base_before = from_image_id(dockerfile, runner=runner)
+
+    def is_absent() -> bool:
+        return images_here([image], runner=runner) == ABSENT
+
     if not force and last.get("content_hash") == content_hash \
             and last.get("base") == base_before:
-        if last.get("digest"):
+        if KILLED in (last.get("error") or "") and last.get("build_flags") == BUILD_NOFILE \
+                and not is_absent():
+            return BuildResult(org, workspace_id, image, "waiting", KILLED)
+        if last.get("digest") and not (starting and is_absent()):
             return BuildResult(org, workspace_id, image, "skipped", "unchanged")
-        if last.get("error") and last.get("build_flags") == BUILD_NOFILE:
+        if last.get("error") and last.get("build_flags") == BUILD_NOFILE and not starting:
             # A failed build of the same recipe on the same base is not
             # retried: every attempt rebuilt the whole recipe and failed
             # the same way (SJC-2, 2026-11-29: 14 attempts of a 13 GB
@@ -379,30 +562,56 @@ def _build_locked(
             return BuildResult(org, workspace_id, image, "skipped",
                                "failed before with these inputs")
 
-    with tempfile.TemporaryDirectory(prefix="wsimg-") as ctx:
-        (Path(ctx) / "Dockerfile").write_text(dockerfile)
-        # --force-rm: a failed step's container is removed too. The legacy
-        # builder keeps it otherwise, and each kept a recipe's whole layer
-        # (12.5 GB each on SJC-2, which filled its disk).
-        proc = _docker(
-            ["build", "--force-rm", "--ulimit", BUILD_NOFILE,
-             "-t", image, "-f", str(Path(ctx) / "Dockerfile"), ctx],
-            runner=runner,
-        )
+    absent = is_absent()
+    low, overdue = background and not absent, False
+    if low and pause:
+        return None
+    if low and not beside_tests:
+        held, overdue = _wait_for_tests(last, lambda row: _write_status(org, workspace_id, row))
+        if held:
+            return BuildResult(org, workspace_id, image, "waiting", held)
+    no_space = too_little_space([image], absent=absent, runner=runner)
+    if no_space:
+        return BuildResult(org, workspace_id, image, "failed" if absent else "waiting", no_space)
+    reason = ("it is absent here" if absent else "it was asked for" if force
+              else "its Dockerfile changed" if last.get("content_hash") != content_hash
+              else "the image it is built on changed" if last.get("base") != base_before
+              else "its last build failed") + (f"; {_OVERDUE}" if overdue else "")
+    # What an earlier build of it needed, or the usual limit, then once half
+    # of the memory.
+    half = half_memory_gb()
+    memory = min(half, max(MEMORY_GB, int(last.get("memory_gb") or 0)))
+    while True:
+        limits = build_limits(low=low, memory_gb=memory, runner=runner)
+        logger.info("session image build begins: %s, because %s: %s", image, reason, " ".join(limits))
+        with tempfile.TemporaryDirectory(prefix="wsimg-") as ctx:
+            (Path(ctx) / "Dockerfile").write_text(dockerfile)
+            # --force-rm: a failed step's container is removed too. The legacy
+            # builder keeps it otherwise, and each kept a recipe's whole layer
+            # (12.5 GB each on SJC-2, which filled its disk).
+            proc = _docker(
+                ["build", "--force-rm", "--ulimit", BUILD_NOFILE, *limits,
+                 "-t", image, "-f", str(Path(ctx) / "Dockerfile"), ctx],
+                runner=runner, timeout=BUILD_TIMEOUT_S * (2 if low else 1),
+            )
+        killed = proc.returncode != 0 and KILLED in _failure(proc, 4000)
+        if not (killed and limits and memory < half):
+            break
+        reason, memory = f"it was killed at its limit of {memory} GB", half
     if proc.returncode != 0:
-        # The step's own output is on stdout (the legacy builder prints each
-        # step there); stderr holds only the final "returned a non-zero
-        # code" line. Keep the end of both, so the record says why.
-        detail = ((proc.stdout or "") + (proc.stderr or "")).strip()[-4000:]
+        detail = _failure(proc, 4000)
         _write_status(org, workspace_id, {
             "content_hash": content_hash,
             "base": base_before,
             # How it was built: a change to the build itself retries it.
             "build_flags": BUILD_NOFILE,
             "built_at": _now(),
+            "memory_gb": memory,
             "error": detail or "docker build failed",
         })
-        return BuildResult(org, workspace_id, image, "failed", detail)
+        return BuildResult(org, workspace_id, image,
+                           "waiting" if killed and not absent else "failed",
+                           KILLED if killed and not absent else detail, tried=True)
 
     inspect = _docker(
         ["image", "inspect", "--format", "{{.Id}}", image],
@@ -419,16 +628,17 @@ def _build_locked(
             "built_at": _now(),
             "error": detail,
         })
-        return BuildResult(org, workspace_id, image, "failed", detail)
+        return BuildResult(org, workspace_id, image, "failed", detail, tried=True)
     _write_status(org, workspace_id, {
         "content_hash": content_hash,
         "built_at": _now(),
         "digest": digest,
         "base": base,
+        "memory_gb": memory,
     })
     return BuildResult(
         org, workspace_id, image, "built",
-        digest + _image_drift(org, workspace_id, image),
+        digest + _image_drift(org, workspace_id, image), tried=True,
     )
 
 
@@ -453,6 +663,9 @@ def sweep(
     orgs: list[str] | None = None,
     force: bool = False,
     runner=subprocess.run,
+    background: bool = False,
+    after_a_build: bool = False,
+    beside_tests: bool = False,
 ) -> list[BuildResult]:
     """Build every changed workspace image across the given orgs.
 
@@ -467,9 +680,12 @@ def sweep(
             result = build_workspace(
                 org, member.key,
                 repo_root=repo_root, force=force, runner=runner,
+                background=background, pause=PAUSE_S if after_a_build else 0,
+                beside_tests=beside_tests,
             )
             if result is not None:
                 results.append(result)
+                after_a_build = after_a_build or result.tried
     return results
 
 
@@ -489,12 +705,13 @@ def refresh(
     on_phase=lambda name: None,
     lock_path: Path | None = None,
     again: bool = False,
+    background: bool = False,
 ) -> list[BuildResult]:
     """The base images, then every workspace image, each rebuilt only when
     stale: the base result first, then the sweep's. One refresh at a time on
     this machine (an flock: the dashboard's worker and the update helper are
     two processes). *on_phase* is told each of :data:`REFRESH_PHASES`.
-    *again*: see :func:`build_base`. While a base image is absent the
+    *again*: see :func:`build_base`; *background*: see the module's text. While a base image is absent the
     workspaces wait: their builds would only fail on it."""
     path = lock_path or _refresh_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -502,11 +719,16 @@ def refresh(
         fcntl.flock(lock, fcntl.LOCK_EX)
         os.utime(path)  # since when, for base_state
         on_phase(REFRESH_PHASES[0])
-        base = build_base(repo_root, runner=runner, again=again)
+        base = build_base(repo_root, runner=runner, again=again,
+                          limited=True, background=background)
         if base.action == "failed" and images_here(BASE_IMAGES, runner=runner) == ABSENT:
             return [base]
         on_phase(REFRESH_PHASES[1])
-        return [base, *sweep(repo_root=repo_root, runner=runner)]
+        if base.action == "waiting":
+            # Built on the present base they would be built twice.
+            return [base]
+        return [base, *sweep(repo_root=repo_root, runner=runner, background=background,
+                             after_a_build=base.tried, beside_tests=base.overdue)]
 
 
 def _refresh_running(path: Path) -> datetime | None:
@@ -545,7 +767,8 @@ def base_state(repo_root: Path, *, runner=subprocess.run, lock_path: Path | None
                 "started_at": since.isoformat(timespec="seconds") if since else None}
     error = str(last["error"])
     return {**state, "state": "failed", "error_end": error[-600:],
-            "reason": NOT_DOWNLOADED if _NO_DOWNLOAD.search(error[-600:])
+            "reason": NO_SPACE if NO_SPACE in error
+            else NOT_DOWNLOADED if _NO_DOWNLOAD.search(error[-600:])
             else "Building them failed.",
             "next_try_at": last.get("next_try_at"), "tries": int(last.get("tries") or 1)}
 
@@ -583,9 +806,9 @@ def main(argv: list[str] | None = None) -> int:
         results = refresh(repo_root=repo_root)
         for r in results:
             print(f"{r.action:9s} {r.image}  {r.detail[:100]}")
-        if results[0].action == "failed":
+        if results[0].action in ("failed", "waiting"):
             return 1
-        return 2 if any(r.action in ("failed", "collision") for r in results[1:]) else 0
+        return 2 if any(r.action in ("failed", "collision", "waiting") for r in results[1:]) else 0
     if args.workspace:
         if not args.org:
             parser.error("--workspace requires --org")
@@ -604,7 +827,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     for r in results:
         print(f"{r.action:9s} {r.image}  {r.detail[:100]}")
-    return 1 if any(r.action in ("failed", "collision") for r in results) else 0
+    return 1 if any(r.action in ("failed", "collision", "waiting") for r in results) else 0
 
 
 if __name__ == "__main__":

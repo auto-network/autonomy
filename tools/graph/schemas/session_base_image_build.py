@@ -83,6 +83,13 @@ class SessionBaseImageBuildV1(SettingSchema):
                 "absent when it waits for a session or a start"
             ),
         },
+        "waiting_since": {
+            "type": "string",
+            "description": (
+                "UTC ISO-8601 time since when the renewal waits for full test "
+                "passes to end; the next build's record has none"
+            ),
+        },
     }
 
     @classmethod

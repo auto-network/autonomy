@@ -3,6 +3,10 @@
 # Assembles a small build context, then builds; nothing comes from this host.
 #
 # Usage: ./agents/build.sh [--no-cache] [--pull] [--core-only] [--from-settings]
+#                          [--limit=ARG]... [--pause=SECONDS]
+#
+# --limit=ARG hands ARG to every docker build, --pause waits between two of
+# them: how the dashboard keeps its own builds small (agents/image_builder.py).
 #
 # --from-settings skips the base family entirely and builds the
 # per-workspace <org>/<workspace-id> images from their
@@ -22,11 +26,15 @@ BUILD_DIR="$SCRIPT_DIR/.build"
 NO_CACHE=""
 PULL=""
 BUILD_PROJECTS=1
+LIMITS=()
+PAUSE=0
 for arg in "$@"; do
     case "$arg" in
         --no-cache) NO_CACHE="--no-cache" ;;
         --pull) PULL="--pull" ;;
         --core-only) BUILD_PROJECTS=0 ;;
+        --limit=*) LIMITS+=("${arg#--limit=}") ;;
+        --pause=*) PAUSE="${arg#--pause=}" ;;
         --from-settings)
             exec "$REPO_ROOT/.venv/bin/python" -m agents.image_builder ;;
         *) echo "Unknown flag: $arg"; exit 1 ;;
@@ -69,7 +77,7 @@ CLAUDE_ARG=()
 if [[ -n "${CLAUDE_VERSION:-}" ]]; then
     CLAUDE_ARG=(--build-arg "CLAUDE_VERSION=${CLAUDE_VERSION}")
 fi
-docker build $NO_CACHE $PULL "${SOURCE_LABEL[@]}" "${CLAUDE_ARG[@]}" \
+docker build "${LIMITS[@]}" $NO_CACHE $PULL "${SOURCE_LABEL[@]}" "${CLAUDE_ARG[@]}" \
     -t autonomy-session context/
 echo "==> Done. Image: autonomy-session"
 docker images autonomy-session --format "  Size: {{.Size}}"
@@ -78,28 +86,31 @@ docker images autonomy-session --format "  Size: {{.Size}}"
 # Always built: api_session_create launches autonomy-session-platform for
 # terminal-container sessions. When the base is unchanged, this is a cached
 # no-op; otherwise it's one thin pip-install layer on top of the base.
+sleep "$PAUSE"
 echo ""
 echo "==> Building dashboard variant (Python deps layered on base)..."
 # No --pull: these variants build FROM the local autonomy-session just built.
-docker build $NO_CACHE "${SOURCE_LABEL[@]}" -f "$SCRIPT_DIR/Dockerfile.platform" -t autonomy-session-platform context/
+docker build "${LIMITS[@]}" $NO_CACHE "${SOURCE_LABEL[@]}" -f "$SCRIPT_DIR/Dockerfile.platform" -t autonomy-session-platform context/
 echo "==> Done. Image: autonomy-session-platform"
 docker images autonomy-session-platform --format "  Size: {{.Size}}"
 
 # ── Host terminal variant ─────────────────────────────────────────
 # The operator's in-node host terminal: base + docker CLI and compose plugin
 # against the host socket (graph://89d3c8df-544 §2).
+sleep "$PAUSE"
 echo ""
 echo "==> Building host-terminal variant (docker CLI + compose plugin)..."
-docker build $NO_CACHE "${SOURCE_LABEL[@]}" -f "$SCRIPT_DIR/Dockerfile.host-terminal" -t autonomy-host-terminal context/
+docker build "${LIMITS[@]}" $NO_CACHE "${SOURCE_LABEL[@]}" -f "$SCRIPT_DIR/Dockerfile.host-terminal" -t autonomy-host-terminal context/
 echo "==> Done. Image: autonomy-host-terminal"
 docker images autonomy-host-terminal --format "  Size: {{.Size}}"
 
 # ── DinD intermediate variant ─────────────────────────────────────
 # Adds Docker CE + the shared startup-wrapper entrypoint. Project images
 # that need Docker-in-Docker (enterprise, widgets-ng) extend this.
+sleep "$PAUSE"
 echo ""
 echo "==> Building dind variant (Docker CE + entrypoint wrapper)..."
-docker build $NO_CACHE "${SOURCE_LABEL[@]}" -f "$SCRIPT_DIR/Dockerfile.dind" -t autonomy-session-dind context/
+docker build "${LIMITS[@]}" $NO_CACHE "${SOURCE_LABEL[@]}" -f "$SCRIPT_DIR/Dockerfile.dind" -t autonomy-session-dind context/
 echo "==> Done. Image: autonomy-session-dind"
 docker images autonomy-session-dind --format "  Size: {{.Size}}"
 
@@ -125,7 +136,7 @@ elif [[ -d "$PROJECTS_DIR" ]]; then
         image_tag="session-$project_name"
         echo ""
         echo "==> Building $image_tag (from $dockerfile)..."
-        docker build $NO_CACHE "${SOURCE_LABEL[@]}" \
+        docker build "${LIMITS[@]}" $NO_CACHE "${SOURCE_LABEL[@]}" \
             -f "context/projects/$project_name/Dockerfile" \
             -t "$image_tag" \
             context/

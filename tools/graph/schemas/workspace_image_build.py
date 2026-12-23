@@ -95,6 +95,17 @@ class WorkspaceImageBuildV1(SettingSchema):
                 "auto-eamj8). Present on every success since then"
             ),
         },
+        "memory_gb": {
+            "type": "integer",
+            "description": "The build's memory limit in GB; the next one begins with it",
+        },
+        "waiting_since": {
+            "type": "string",
+            "description": (
+                "UTC ISO-8601 time since when its renewal waits for full test "
+                "passes to end; the next build's record has none"
+            ),
+        },
     }
 
     @classmethod

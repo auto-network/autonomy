@@ -22,6 +22,8 @@ KINDS: dict[str, tuple[str, str | None]] = {
                          "minutes. Start this one again then.", None),
     "images-no-download": ("Your sessions could not be prepared: something they need could not be "
                            "downloaded." + _TRY_LATER, None),
+    "images-no-space": ("Your sessions could not be prepared: this computer has too little free disk "
+                        "space. Free some, then start this session again.", None),
     "images-not-built": ("Your sessions could not be prepared: building them failed." + _TRY_LATER, None),
     "images-nobody": ("Nothing was preparing your sessions." + _TRY_LATER, None),
     "assistant-none": ("No assistant is signed in on this computer yet. Sign in to one, then start "

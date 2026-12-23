@@ -11802,15 +11802,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
                 logger.info(
                     "session_lifecycle: building_image tmux=%s image=%s (%s)",
                     tmux_name, proj.image, staleness)
-                build = image_builder.build_workspace(
-                    proj.graph_project, proj.id,
-                    repo_root=_REPO_ROOT, force=True)
-                if build is None or build.action != "built":
-                    raise RuntimeError(
-                        f"workspace image {proj.image} could not be built: "
-                        f"{build.detail if build else 'no dockerfile resolved'}"
-                        f" (full build status: autonomy.workspace.image-build"
-                        f" row {proj.graph_project}:{proj.id}, machine store)")
+                image_build_worker.renew_for_start(proj.graph_project, proj.id)
 
         phase = "launching"
         writer.set_state(tmux_name, "launching")
@@ -12135,17 +12127,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                     logger.info(
                         "session_lifecycle: building_image tmux=%s image=%s (%s)",
                         tmux_name, proj.image, staleness)
-                    build = image_builder.build_workspace(
-                        proj.graph_project, proj.id,
-                        repo_root=_REPO_ROOT, force=True)
-                    if build is None or build.action != "built":
-                        raise RuntimeError(
-                            f"workspace image {proj.image} could not be "
-                            f"built: "
-                            f"{build.detail if build else 'no dockerfile resolved'}"
-                            f" (full build status: autonomy.workspace."
-                            f"image-build row {proj.graph_project}:{proj.id},"
-                            f" machine store)")
+                    image_build_worker.renew_for_start(proj.graph_project, proj.id)
         else:
             proj = None
             mounts = None

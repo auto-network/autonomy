@@ -16,7 +16,7 @@ from tools.dashboard.event_bus import event_bus
 async def test_provision_write_triggers_sweep(monkeypatch):
     sweeps = []
 
-    def refresh(*, repo_root, again):
+    def refresh(*, repo_root, again, background):
         sweeps.append(repo_root)
         return []
 
@@ -72,7 +72,7 @@ async def test_it_tries_when_due_and_when_asked_and_never_beside_a_running_one(m
 
     asked, running, most, hold = [], [], [], threading.Event()
 
-    def refresh(*, repo_root, again):
+    def refresh(*, repo_root, again, background):
         running.append(1)
         most.append(len(running))
         asked.append(again)
@@ -125,7 +125,7 @@ async def test_a_busy_dashboard_does_not_put_the_next_try_off(monkeypatch):
     second try never came."""
     asked = []
     monkeypatch.setattr(image_build_worker.image_builder, "refresh",
-                        lambda *, repo_root, again: asked.append(again) or [])
+                        lambda *, repo_root, again, background: asked.append(again) or [])
     monkeypatch.setattr(image_build_worker, "_seconds_to_next_look", lambda: 0.2)
     await image_build_worker.start_worker()
     try:
@@ -270,3 +270,36 @@ def test_images_nobody_prepares_are_not_said_to_be_building(monkeypatch):
     monkeypatch.setattr(image_build_worker, "_asked", False)
     now["started_at"] = "2026-12-23T08:00:00+00:00"  # whoever builds them
     assert image_build_worker.state()["state"] == "building"
+
+
+def test_a_renewal_that_waits_is_logged_once_and_shown(monkeypatch, caplog):
+    monkeypatch.setattr(image_build_worker, "_waiting", {})
+    monkeypatch.setattr(image_build_worker.image_builder, "base_state", lambda root: {"state": "ready"})
+    def waits(why):
+        return [image_build_worker.image_builder.BuildResult("o", "w", "o/w", "waiting", why)]
+    assert image_build_worker._note_waiting(waits("50 GB are free")) and image_build_worker._note_waiting(waits("49 GB are free"))
+    assert len(caplog.records) == 1
+    assert image_build_worker.state() == {"state": "ready", "waiting": [{"image": "o/w", "why": "49 GB are free"}]}
+    assert not image_build_worker._note_waiting([])
+    assert image_build_worker.state()["waiting"] == []
+
+
+@pytest.mark.parametrize("action, detail, starts", [
+    ("built", "", True), ("skipped", "unchanged", True),
+    ("waiting", image_build_worker.image_builder.NO_SPACE, True),
+    ("waiting", image_build_worker.image_builder.KILLED, True),
+    ("failed", "fatal: unable to access x", False), ("collision", "two sources", False)])
+def test_a_session_starts_on_the_present_image_only_without_space_or_memory(
+        monkeypatch, caplog, action, detail, starts):
+    monkeypatch.setattr(image_build_worker, "_waiting", {})
+    monkeypatch.setattr(image_build_worker.image_builder, "build_workspace",
+                        lambda org, wid, **kw: image_build_worker.image_builder.BuildResult(
+                            org, wid, f"{org}/{wid}", action, detail))
+    if not starts:
+        with pytest.raises(RuntimeError, match=detail):
+            image_build_worker.renew_for_start("o", "w")
+        return
+    image_build_worker.renew_for_start("o", "w")
+    present = action == "waiting"
+    assert image_build_worker._waiting == ({"o/w": detail} if present else {})
+    assert ("starts on the present image o/w" in caplog.text) is present
