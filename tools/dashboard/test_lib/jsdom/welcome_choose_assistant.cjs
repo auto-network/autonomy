@@ -350,6 +350,25 @@ async function main(){
   await appSt2.init();await new Promise(r=>setTimeout(r,20));appSt2.assistantBack();
   assert.equal(navigated,'/summary');
   state.sessionView=null;
+  // start=1 while the images are prepared: no create yet; ready -> exactly one.
+  sandbox.location.search='?start=1';
+  state.images={state:'building',started_at:'2026-12-23T12:00:00Z',step:null,reason:null,error_end:null,next_try_at:null,tries:1};
+  state.sessionView={state:'ACTIVE',start_failure:null};
+  const appW=factory();appW.$root={dataset:{setup:'done'}};appW.refresh=async function(){this.hasIdentity=true;};
+  await appW.init();await new Promise(r=>setTimeout(r,20));
+  const cW=calls.filter(c=>c.url==='/api/session/create').length;
+  appW.assistantConnected('claude');await new Promise(r=>setTimeout(r,30));clearTimeout(appW.imagesTimer);
+  assert.equal(appW.launchWhenReady,true);
+  assert.equal(calls.filter(c=>c.url==='/api/session/create').length,cW,'no create while building');
+  state.images={state:'ready',started_at:null,step:null,reason:null,error_end:null,next_try_at:null,tries:0};
+  await appW.loadImages();await new Promise(r=>setTimeout(r,30));
+  assert.equal(calls.filter(c=>c.url==='/api/session/create').length,cW+1,'exactly one create once ready');
+  // the operator's own /welcome after set-up records no finish
+  const fW=calls.filter(c=>c.body&&c.body.finished).length;
+  assert.equal(appW.setupOpen,false);
+  await appW.recordFinished();
+  assert.equal(calls.filter(c=>c.body&&c.body.finished).length,fW);
+  state.images=null;state.sessionView=null;
   sandbox.location.search='';
   // A launch that needs a sign-in reopens the sheet with its sentence.
   state.createNeedsSignin=true;

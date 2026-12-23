@@ -119,6 +119,11 @@ def apply(body: dict) -> dict:
         return state
 
 
+def _setup_open() -> bool:
+    from tools.dashboard import server
+    return server._welcome_gate_open()
+
+
 def _has_personal_identity() -> bool:
     from tools.dashboard import server
     return server._has_personal_identity()
@@ -147,5 +152,12 @@ async def api_onboarding_state(request: Request) -> JSONResponse:
         if not signed_in or not await asyncio.to_thread(_has_personal_identity):
             return JSONResponse({"ok": False, "error": "the vault answer needs the signed-in operator"},
                                 status_code=403)
+    if "finished" in body and not await asyncio.to_thread(_setup_open):
+        # Only an onboarding in progress records a finish: the operator's own
+        # /welcome on a machine set up long ago never writes one (it would
+        # change where their '/' leads).
+        body = {k: v for k, v in body.items() if k != "finished"}
+        if not body:
+            return JSONResponse({"ok": True, "state": await asyncio.to_thread(read_state)})
     state = await asyncio.to_thread(apply, body)
     return JSONResponse({"ok": True, "state": state})

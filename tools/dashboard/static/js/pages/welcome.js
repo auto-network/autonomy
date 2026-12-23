@@ -135,6 +135,7 @@ function welcomeApp() {
     // Getting started finishes onboarding on the dashboard, so the Welcome
     // page stops opening by itself (best effort).
     async recordFinished() {
+      if (!this.setupOpen) return;
       try {
         await fetch('/api/onboarding/state', {
           method: 'POST', cache: 'no-store', credentials: 'same-origin',
@@ -250,6 +251,9 @@ function welcomeApp() {
       try { this.fleetEnrollment = JSON.parse(data.fleetEnrollment || 'null'); } catch (e) {}
       this.fleetSync = data.fleetSync === 'true';
       try { this.localStoreSlugs = JSON.parse(data.localStoreSlugs || '[]'); } catch (e) {}
+      // A finish is recorded only while set-up is open: the operator's own
+      // /welcome (start=1, assistant=1) never writes one.
+      this.setupOpen = data.setup !== 'done';
       var q = new URLSearchParams(location.search);
       // /welcome?assistant=1 opens Choose your assistant again: after setup,
       // when no assistant is signed in yet or a sign-in has run out (the
@@ -918,8 +922,11 @@ function welcomeApp() {
     imagesTimer: null,
     imagesBusy: false,
     imagesTryNote: '',       // "Try now" couldn't start a build (503)
-    assistantReturn: false,
-    assistantStart: false,   // /welcome?start=1: once chosen, the session starts  // opened by /welcome?assistant=1 after setup: leave to the front page
+    assistantReturn: false,  // opened by /welcome?assistant=1 after setup: leave to the front page
+    assistantStart: false,   // /welcome?start=1: once chosen, the session starts
+    setupOpen: true,         // the server's gate (data-setup): only then is a finish recorded
+    imagesChecked: false,    // GET /api/session-images has answered (or isn't there)
+    launchWhenReady: false,  // asked to start while the images are prepared: starts by itself
     firstSession: null,      // {name, since, misses} while the first session starts
     firstTimer: null,
     firstSlow: false,        // a minute, or no answer: "longer than usual" and the way out
@@ -1131,12 +1138,19 @@ function welcomeApp() {
       var self = this;
       try {
         var r = await fetch('/api/session-images', { cache: 'no-store', credentials: 'same-origin' });
-        if (r.status === 404) { this.images = null; return; }   // no such route here: launch as before
-        if (r.ok) this.images = await r.json();
+        if (r.status === 404) {   // no such route here: launch as before
+          this.images = null;
+          this.imagesChecked = true;
+          if (this.launchWhenReady) { this.launchWhenReady = false; this.launchFirstSession(); }
+          return;
+        }
+        if (r.ok) { this.images = await r.json(); this.imagesChecked = true; }
       } catch (e) { /* a lost reply: asked again below while it was still working */ }
       clearTimeout(this.imagesTimer);
       this.imagesTimer = null;
       var st = this.images && this.images.state;
+      // Asked for a session while they were prepared: it starts by itself now.
+      if (st === 'ready' && this.launchWhenReady) { this.launchWhenReady = false; this.launchFirstSession(); }
       // While the last thing known is building or failed, keep asking, also
       // after a lost reply: otherwise "being prepared" could stay for ever.
       if (st === 'building' || st === 'failed') {
@@ -1147,6 +1161,7 @@ function welcomeApp() {
     // a session and open the dashboard (the menu is hidden until then).
     async goOnWithoutSession() {
       this.forgetFirstSession();
+      this.launchWhenReady = false;
       clearTimeout(this.imagesTimer);
       this.imagesTimer = null;
       await this.recordFinished();
@@ -1179,7 +1194,16 @@ function welcomeApp() {
       this.loadImages();
     },
     async launchFirstSession() {
-      if (this.startBusy || !this.assistantReady || !this.imagesReady()) return;
+      if (this.startBusy || !this.assistantReady) return;
+      // Not known yet (null before the first answer) is not ready: ask first.
+      if (!this.imagesChecked) await this.loadImages();
+      if (!this.imagesReady()) {
+        // "Start a session" while the images are still prepared: say so, and
+        // start by itself once they are ready (the person has asked already).
+        this.launchWhenReady = true;
+        if (!this.imagesTimer) this.loadImages();
+        return;
+      }
       this.startBusy = true;
       this.startError = '';
       try {

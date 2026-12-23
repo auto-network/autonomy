@@ -549,7 +549,8 @@
       <div x-init="loadImages()" data-testid="welcome-images" x-show="images && images.state !== 'ready'" style="margin:1.2rem 0 0">
         <template x-if="images && images.state === 'building'">
           <p class="reach-state" data-testid="welcome-images-building"><span class="spin"></span>
-            <span>Your sessions are being prepared. The first one takes about ten minutes.</span></p>
+            <span x-text="launchWhenReady ? 'Your sessions are still being prepared. Yours starts by itself as soon as they are ready.'
+              : 'Your sessions are being prepared. The first one takes about ten minutes.'"></span></p>
         </template>
         <template x-if="images && images.state === 'failed'">
           <div data-testid="welcome-images-failed">
@@ -559,19 +560,19 @@
             <p class="reach-error" x-show="imagesTryNote" x-text="imagesTryNote" data-testid="welcome-images-try-note"></p>
           </div>
         </template>
-        <p style="margin:.6rem 0 0"><a href="/" data-testid="welcome-images-skip" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
+        <p style="margin:.9rem 0 0"><a href="/" data-testid="welcome-images-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="goOnWithoutSession()" x-text="launchWhenReady ? 'Go to your dashboard' : 'Go to your dashboard without a session'"></a></p>
       </div>
       <p x-show="assistantReady" x-text="assistantReady ? (assistantNames[assistantReady] + ' is connected.') : ''" data-testid="welcome-assistant-connected" style="margin:1.2rem 0 0"></p>
-      <button style="margin-top:1.2rem" data-testid="welcome-open-workspace" :disabled="startBusy || (!!assistantReady && !imagesReady())" @click="assistantReady ? launchFirstSession() : goToWorkspace()"
+      <button style="margin-top:1.2rem" data-testid="welcome-open-workspace" x-show="!firstFailure" :disabled="startBusy || (!!assistantReady && !imagesReady())" @click="assistantReady ? launchFirstSession() : goToWorkspace()"
               x-text="startBusy ? (assistantReady ? 'Starting your first session…' : 'Checking…') : assistantReady ? 'Launch your first session' : 'Get started'"></button>
       <div x-show="firstSession && firstSlow" data-testid="welcome-first-slow">
-        <p class="reach-state">This is taking longer than usual.</p>
-        <p style="margin:.4rem 0 0"><a href="/" data-testid="welcome-first-slow-skip" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
+        <p class="reach-state" style="margin-top:.9rem">This is taking longer than usual.</p>
+        <p style="margin:.9rem 0 0"><a href="/" data-testid="welcome-first-slow-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
       </div>
       <div x-show="firstFailure" data-testid="welcome-first-failed" style="margin-top:.8rem">
         <p class="reach-error" x-text="firstFailure"></p>
-        <button type="button" class="secondary" data-testid="welcome-first-retry" @click="retryFirstSession()">Try again</button>
-        <p style="margin:.6rem 0 0"><a href="/" data-testid="welcome-first-skip" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
+        <button type="button" data-testid="welcome-first-retry" @click="retryFirstSession()">Try again</button>
+        <p style="margin:.9rem 0 0"><a href="/" data-testid="welcome-first-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
       </div>
       <p class="sub" x-show="startError" x-text="startError" data-testid="welcome-start-error" style="color:#fca5a5"></p>
       <ul class="sub" x-show="startDetails.length" data-testid="welcome-start-details" style="margin:.3rem 0 0 1.1rem;font-size:.85em;opacity:.85">
@@ -585,7 +586,7 @@
   <template x-if="assistantOpen">
     <div class="assistant-sheet" role="dialog" aria-modal="true" aria-labelledby="assistant-title" data-testid="welcome-assistant">
       <div class="assistant-card">
-        <p class="sub" style="margin:0 0 10px" data-testid="welcome-assistant-count" x-text="stepCount()"></p>
+        <p class="sub" style="margin:0 0 10px" data-testid="welcome-assistant-count" x-show="!assistantReturn" x-text="stepCount()"></p>
         <h2 id="assistant-title" class="assistant-title" x-text="!signin ? 'Choose your assistant'
             : signin.state === 'connected' ? 'Starting ' + signinName() + '\u2026'
             : signin.state === 'expired' ? 'That sign-in expired'

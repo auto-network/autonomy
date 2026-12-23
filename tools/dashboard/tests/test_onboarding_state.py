@@ -36,6 +36,7 @@ def store(monkeypatch):
     monkeypatch.setattr(onboarding_state, "read_state", lambda: dict(row))
     monkeypatch.setattr(onboarding_state, "_write", write)
     monkeypatch.setattr(onboarding_state, "_has_personal_identity", lambda: True)
+    monkeypatch.setattr(onboarding_state, "_setup_open", lambda: True)
     monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: True)
     return row
 
@@ -183,3 +184,15 @@ def test_plain_http_is_refused_anywhere_else(test_client, monkeypatch, store, ur
     _as(monkeypatch, OPERATOR)
     assert test_client.post(url, json={"finished": True}, headers={"Origin": origin}).status_code == 403
     assert store == {}
+
+
+def test_a_machine_set_up_long_ago_never_records_a_finish(test_client, monkeypatch, store):
+    """The operator's own /welcome (start=1, assistant=1) with the gate closed:
+    'finished' is dropped, so their '/' never changes; other fields still record."""
+    monkeypatch.setattr(onboarding_state, "_setup_open", lambda: False)
+    _as(monkeypatch, OPERATOR)
+    r = test_client.post(URL, json={"finished": True}, headers=SAME_ORIGIN)
+    assert r.status_code == 200
+    assert "finished_at" not in store
+    r = test_client.post(URL, json={"finished": True, "org_step": "skipped"}, headers=SAME_ORIGIN)
+    assert r.status_code == 200 and store.get("org_step") == "skipped" and "finished_at" not in store
