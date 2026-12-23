@@ -82,6 +82,13 @@ def test_a_file_no_process_imports_is_live_at_once(monkeypatch, checkout, path):
     assert (body["commit"], body["checkout"], body["live"]) == (started_on, landed, True)
 
 
+def test_a_plugins_manifest_waits_for_a_restart(monkeypatch, checkout):
+    _started_on, land = checkout
+    land("tools/dashboard/plugins/summary/plugin.yaml")
+    body = _get(monkeypatch, SESSION).json()
+    assert (body["live"], body["waiting_for"]) == (False, ["tools/dashboard/plugins/summary/plugin.yaml"])
+
+
 def test_unknown_is_not_reported_as_live(monkeypatch, checkout):
     monkeypatch.setattr(server, "_RUNNING_CODE", {"commit": ""})
     assert _get(monkeypatch, SESSION).json()["live"] is None

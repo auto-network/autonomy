@@ -488,9 +488,13 @@ def change_set(old: str, new: str) -> list[str]:
 
 def needs_new_process(path: str) -> bool:
     """Whether a changed repository *path* reaches the dashboard only through
-    a new process: the Python it imports. Pages, scripts and styles are read
-    from disk at each request. Tests and the graph command-line tool are never
+    a new process: the Python it imports, and a plugin's manifest, which it
+    reads at start. The reload watches only Python, so a changed manifest
+    waits until someone restarts the dashboard. Pages, scripts and styles are
+    read from disk at each request. Tests and the graph command-line tool are never
     imported by it (deploy/serve.sh excludes them from the reload)."""
+    if path.startswith("tools/dashboard/plugins/") and path.endswith("/plugin.yaml"):
+        return True
     return (path.endswith(".py") and path.startswith(("tools/", "agents/"))
             and "/tests/" not in path and path != "tools/graph/cli.py")
 
