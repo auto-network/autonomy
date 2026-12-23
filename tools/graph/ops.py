@@ -29,11 +29,11 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from .db import GraphDB, resolve_caller_db_path
 from .duration import parse_duration as _shared_parse_duration
-from . import cross_org
+from . import cross_org, note_suggestions
 from .cross_org import (
     PEER_VISIBLE_STATES,
     chronological_merge,
@@ -1933,13 +1933,18 @@ def _public_comment(comment: dict) -> dict:
     """Return the stable API shape and hide the storage representation."""
     out = dict(comment)
     raw_anchor = out.pop("anchor_json", None)
-    anchor = None
+    anchor = suggestion = None
     if isinstance(raw_anchor, str) and raw_anchor:
         try:
-            anchor = _validated_comment_anchor(json.loads(raw_anchor))
+            stored = json.loads(raw_anchor)
+            if isinstance(stored, dict) and stored.get("v") == 2:
+                suggestion = note_suggestions.public(note_suggestions.validate(stored))
+            else:
+                anchor = _validated_comment_anchor(stored)
         except (ValueError, TypeError, json.JSONDecodeError):
-            anchor = None
+            anchor = suggestion = None
     out["anchor"] = anchor
+    out["suggestion"] = suggestion
     return out
 
 
@@ -1977,6 +1982,179 @@ def add_comment(
             anchor_json=anchor_json,
         )
         return _public_comment(comment)
+    finally:
+        db.close()
+
+
+# ── Suggested wording ────────────────────────────────────────
+
+
+def _suggestion_row(db, comment_id: str) -> tuple[dict, dict]:
+    """``(comment row, stored record)``; LookupError when it isn't one."""
+    row = db.conn.execute(
+        "SELECT * FROM note_comments WHERE id = ?", (comment_id,)).fetchone()
+    if row is None:
+        raise LookupError(f"comment not found: {comment_id}")
+    try:
+        record = note_suggestions.validate(json.loads(row["anchor_json"] or "null"))
+    except (ValueError, TypeError):
+        raise LookupError(f"comment {comment_id} is not a suggestion") from None
+    return dict(row), record
+
+
+def _write_suggestion(db, comment_id: str, was: str, record: dict) -> None:
+    """Move a suggestion from state *was* to *record*, without committing. It
+    also stops counting as an open comment: nobody has to act on it again."""
+    _row, stored = _suggestion_row(db, comment_id)
+    if stored["suggestion"]["state"] != was:
+        raise note_suggestions.NoteConflict(
+            "suggestion_state", f"this suggestion is already {stored['suggestion']['state']}",
+            state=stored["suggestion"]["state"])
+    db.conn.execute(
+        "UPDATE note_comments SET anchor_json = ?, integrated = 1 WHERE id = ?",
+        (json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":")), comment_id))
+
+
+def _note_body(db, source_id: str, version: int | None = None) -> tuple[str, int]:
+    """``(body, version)`` of a plain note, now or at *version*. An old note
+    may have no version rows yet; its text is then version 1."""
+    source = db.get_source(source_id)
+    if source is None or source.get("type") != "note":
+        raise LookupError(f"note not found: {source_id}")
+    meta = source.get("metadata") or {}
+    if isinstance(meta, str):
+        meta = json.loads(meta or "{}")
+    if meta.get("rich_content"):
+        raise ValueError("suggestions work on plain notes, not on ones with an HTML page")
+    current = max(1, db.get_max_note_version(source["id"]))
+    if version is None or version == current:
+        thoughts = db.get_thoughts_by_source(source["id"])
+        if not thoughts:
+            raise LookupError(f"note has no text: {source_id}")
+        return thoughts[0]["content"], current
+    row = db.get_note_version(source["id"], version)
+    if row is None:
+        raise LookupError(f"note has no version {version}")
+    return row["content"], version
+
+
+def suggest_wording(
+    source_id: str,
+    before: str,
+    after: str,
+    *,
+    base_version: int,
+    start: int | None = None,
+    content: str = "",
+    replaces: str | None = None,
+    actor: str = "user",
+    persona_id: str | None = None,
+    session_id: str | None = None,
+    org: str | None = None,
+) -> dict:
+    """Suggest *after* in place of *before*, as it reads in *base_version* of
+    a note. Returns the comment that carries it.
+
+    ``start`` is where *before* begins, in UTF-16 units of the markdown
+    source; without it *before* must appear once. ``content`` is what was
+    said about it. ``replaces`` names a waiting suggestion this one is a
+    better version of.
+    """
+    db = _open(_write_org_for_source(source_id, org=org))
+    try:
+        body, version = _note_body(db, source_id, base_version)
+        record = note_suggestions.build(body, version, before, after, start)
+        note_id = db.get_source(source_id)["id"]
+        if replaces is not None:
+            old_row, old = _suggestion_row(db, replaces)
+            if old_row["source_id"] != note_id:
+                raise ValueError("the suggestion to replace is on another note")
+            _write_suggestion(db, replaces, note_suggestions.WAITING, {
+                **old, "suggestion": {**old["suggestion"], "state": note_suggestions.REPLACED}})
+        # Commits both writes.
+        return _public_comment(db.insert_comment(
+            note_id, content or "Suggested wording", actor=actor, persona_id=persona_id, session_id=session_id,
+            anchor_json=json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))))
+    finally:
+        db.close()
+
+
+def _apply_suggestion(comment_id: str, change, was: str, done: str, *, integrate=(),
+                      persona_id=None, session_id=None, org=None) -> dict:
+    """Write the version that *change* (keep or undo) makes, on whatever the
+    note says now, and move the suggestion with it in one transaction."""
+    _assert_own_comment(comment_id, org=org)
+    home = _comment_home(comment_id, org=org)
+    for _attempt in range(5):
+        db = _open(home)
+        try:
+            row, record = _suggestion_row(db, comment_id)
+            state = record["suggestion"]["state"]
+            if state == done:
+                return {"comment": _public_comment(row), "changed": False, "new_version": None}
+            if state != was:
+                raise note_suggestions.NoteConflict(
+                    "suggestion_state", f"this suggestion is already {state}", state=state)
+            body, version = _note_body(db, row["source_id"])
+        finally:
+            db.close()
+        new_body, new_record = change(record, body, version)
+        try:
+            result = update_note(
+                row["source_id"], new_body, expected_version=version,
+                integrate_comments=[c for c in integrate if c != comment_id],
+                persona_id=persona_id, session_id=session_id, org=home,
+                before_commit=lambda tx, _v: _write_suggestion(tx, comment_id, was, new_record))
+        except note_suggestions.NoteConflict as conflict:
+            if conflict.reason != "stale_version":
+                raise
+            continue        # someone saved in between: place it on their text
+        return {"comment": get_comment(comment_id, org=home), "changed": True,
+                "new_version": result["new_version"]}
+    raise note_suggestions.NoteConflict("stale_version", "the note keeps changing; try again")
+
+
+def _comment_home(comment_id: str, *, org: str | None) -> str | None:
+    """The organization whose store holds the comment. With *org* given,
+    :func:`_assert_own_comment` has already refused any other."""
+    if _resolve_org(org):
+        return org
+    comment = get_comment(comment_id, org=org)
+    if comment is None:
+        raise LookupError(f"comment not found: {comment_id}")
+    return _write_org_for_source(comment["source_id"], org=org)
+
+
+def keep_suggestion(comment_id: str, *, integrate: Iterable[str] = (), persona_id: str | None = None,
+                    session_id: str | None = None, org: str | None = None) -> dict:
+    """Put a waiting suggestion into the note as a new version. *integrate*
+    names the comments that led to it. Keeping it twice changes nothing.
+    NoteConflict ``passage_changed`` when the wording it replaces is gone."""
+    return _apply_suggestion(comment_id, note_suggestions.keep, note_suggestions.WAITING, note_suggestions.KEPT,
+                             integrate=integrate, persona_id=persona_id, session_id=session_id, org=org)
+
+
+def undo_suggestion(comment_id: str, *, persona_id: str | None = None, session_id: str | None = None,
+                    org: str | None = None) -> dict:
+    """Take back a kept suggestion with a further version. Every other change
+    to the note stays."""
+    return _apply_suggestion(comment_id, note_suggestions.undo, note_suggestions.KEPT, note_suggestions.PUT_BACK,
+                             persona_id=persona_id, session_id=session_id, org=org)
+
+
+def put_back_suggestion(comment_id: str, *, org: str | None = None) -> dict:
+    """Turn down a waiting suggestion. The note does not change."""
+    _assert_own_comment(comment_id, org=org)
+    db = _open(_comment_home(comment_id, org=org))
+    try:
+        row, record = _suggestion_row(db, comment_id)
+        changed = record["suggestion"]["state"] != note_suggestions.PUT_BACK
+        if changed:
+            _write_suggestion(db, comment_id, note_suggestions.WAITING, {
+                **record, "suggestion": {**record["suggestion"], "state": note_suggestions.PUT_BACK}})
+            db.commit()
+            row, _ = _suggestion_row(db, comment_id)
+        return {"comment": _public_comment(row), "changed": changed, "new_version": None}
     finally:
         db.close()
 
@@ -3326,8 +3504,17 @@ def update_note(
     persona_id: str | None = None,
     session_id: str | None = None,
     org: str | None = None,
+    expected_version: int | None = None,
+    before_commit: Callable[[Any, int], None] | None = None,
 ) -> dict:
     """Update a note's body and/or metadata.
+
+    ``expected_version`` is the version the new body was written from. When
+    the note has moved past it, nothing is written and
+    :class:`note_suggestions.NoteConflict` (``stale_version``) names the
+    current one. The check and the write are one transaction. Without it the
+    last writer wins, as before. ``before_commit(db, new_version)`` runs in
+    that same transaction; raising undoes the whole update.
 
     Cross-org resolves ``source_id``; refuses peer-origin targets with
     :class:`CrossOrgWriteError`. At least one of ``content``, ``title``,
@@ -3408,6 +3595,9 @@ def update_note(
                 "integrate_comments requires a body update "
                 "(content cannot be None)"
             )
+
+    if (expected_version is not None or before_commit is not None) and not has_body_change:
+        raise ValueError("expected_version applies to a body update")
 
     if title is not None and not title.strip():
         raise ValueError("title cannot be empty when set explicitly")
@@ -3492,6 +3682,17 @@ def update_note(
     not_found: list[str] = []
     next_version: int | None = None
     try:
+        if expected_version is not None:
+            # Take the write lock before reading the version, so no other
+            # writer can save between the check and this write.
+            db.conn.execute("BEGIN IMMEDIATE")
+            current = max(1, db.get_max_note_version(src_id))
+            if current != expected_version:
+                raise note_suggestions.NoteConflict(
+                    "stale_version",
+                    f"the note is at version {current}, not {expected_version}",
+                    current_version=current,
+                )
         # Defence in depth: the write target must own the actual data,
         # not just a source row. A bare source row without thoughts is
         # a corrupt/orphaned state (moved-stub leak, half-finished
@@ -3603,7 +3804,7 @@ def update_note(
                     (cid, f"{cid}%", src_id),
                 ).fetchone()
                 if row:
-                    db.integrate_comment(row["id"])
+                    db.integrate_comment(row["id"], commit=False)
                     integrated.append(row["id"])
                 else:
                     not_found.append(cid)
@@ -3639,6 +3840,8 @@ def update_note(
                 (keywords, src_id),
             )
 
+        if before_commit is not None:
+            before_commit(db, next_version)
         db.commit()
     finally:
         db.close()

@@ -21061,6 +21061,7 @@ async def api_graph_note_update(request):
     content_type = request.headers.get("content-type", "")
     org = api_auth.organization_scope_from_request(request)
     persona_id, session_id = _graph_write_identity(request)
+    expected_version = None
 
     if "multipart/form-data" in content_type:
         try:
@@ -21071,6 +21072,8 @@ async def api_graph_note_update(request):
         e = _graph_validate_source_id(source_id)
         if e:
             return JSONResponse({"error": e}, status_code=400)
+        if form.get("expected_version") is not None:
+            return JSONResponse({"error": "expected_version is accepted in JSON updates only"}, status_code=400)
         content_raw = form.get("content")
         if content_raw is None or content_raw == "":
             content = None
@@ -21123,6 +21126,10 @@ async def api_graph_note_update(request):
         integrate_ids = [str(x) for x in body.get("integrate_ids") or []]
         short_description = body.get("short_description")
         keywords = body.get("keywords")
+        expected_version = body.get("expected_version")
+        if expected_version is not None and (isinstance(expected_version, bool)
+                                             or not isinstance(expected_version, int)):
+            return JSONResponse({"error": "expected_version must be a whole number"}, status_code=400)
         tmp_paths = []
         upload_names = []
         html_path = None
@@ -21142,9 +21149,12 @@ async def api_graph_note_update(request):
             persona_id=persona_id,
             session_id=session_id,
             org=org,
+            expected_version=expected_version,
         )
     except graph_ops.CrossOrgWriteError as e:
         return _cross_org_error_response(e)
+    except graph_ops.note_suggestions.NoteConflict as e:
+        return _note_conflict_response(e)
     except LookupError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     except ValueError as e:
@@ -21323,6 +21333,83 @@ async def api_graph_comment(request):
         "source_id": resolved["id"],
         "comment": comment,
     })
+
+
+def _note_conflict_response(conflict):
+    """409 with a ``reason`` a page can act on: ``stale_version``,
+    ``passage_changed`` or ``suggestion_state``."""
+    return JSONResponse({"ok": False, "error": str(conflict), "reason": conflict.reason, **conflict.facts},
+                        status_code=409)
+
+
+async def _suggestion_call(func, *args, **kwargs):
+    try:
+        result = await asyncio.to_thread(func, *args, **kwargs)
+    except graph_ops.CrossOrgWriteError as ex:
+        return None, _cross_org_error_response(ex)
+    except graph_ops.note_suggestions.NoteConflict as ex:
+        return None, _note_conflict_response(ex)
+    except LookupError as ex:
+        return None, JSONResponse({"error": str(ex)}, status_code=404)
+    except ValueError as ex:
+        return None, JSONResponse({"error": str(ex)}, status_code=400)
+    _checkpoint_graph()
+    return result, None
+
+
+async def api_graph_suggest(request):
+    """POST /api/graph/suggestion ``{source_id, before, after, base_version,
+    start?, content?, replaces?}``: suggest wording on a passage of a note."""
+    body = await request.json()
+    source_id = body.get("source_id", "")
+    e = _graph_validate_source_id(source_id)
+    if e:
+        return JSONResponse({"error": e}, status_code=400)
+    base = body.get("base_version")
+    if isinstance(base, bool) or not isinstance(base, int) or base < 1:
+        return JSONResponse({"error": "base_version must be a whole number, 1 or more"}, status_code=400)
+    content = body.get("content") or ""
+    if not isinstance(content, str) or len(content) > _GRAPH_MAX_CONTENT:
+        return JSONResponse({"error": "content must be text within the note limit"}, status_code=400)
+    replaces = body.get("replaces")
+    if replaces is not None and (not isinstance(replaces, str) or _graph_validate_source_id(replaces)):
+        return JSONResponse({"error": "malformed replaces"}, status_code=400)
+    persona_id, session_id = _graph_write_identity(request)
+    comment, failed = await _suggestion_call(
+        graph_ops.suggest_wording, source_id, body.get("before"), body.get("after"), base_version=base,
+        start=body.get("start"), content=content, replaces=replaces, persona_id=persona_id,
+        session_id=session_id, org=api_auth.organization_scope_from_request(request))
+    return failed or JSONResponse({"ok": True, "comment_id": comment["id"], "comment": comment})
+
+
+async def api_graph_suggestion_act(request):
+    """POST /api/graph/suggestion/<comment id>/keep|put-back|undo. ``keep``
+    accepts ``{integrate: [comment id]}``, the discussion that led to it.
+    Repeating an action that already happened succeeds with ``changed: false``."""
+    comment_id, action = request.path_params["id"], request.path_params["action"]
+    if _graph_validate_source_id(comment_id):
+        return JSONResponse({"error": "malformed comment id"}, status_code=400)
+    persona_id, session_id = _graph_write_identity(request)
+    who = {"persona_id": persona_id, "session_id": session_id}
+    org = api_auth.organization_scope_from_request(request)
+    if action == "keep":
+        raw = await request.body()
+        try:
+            integrate = (json.loads(raw) if raw else {}).get("integrate") or []
+        except (ValueError, AttributeError):
+            return JSONResponse({"error": "invalid JSON"}, status_code=400)
+        if not isinstance(integrate, list) or any(
+                not isinstance(c, str) or _graph_validate_source_id(c) for c in integrate):
+            return JSONResponse({"error": "integrate must be a list of comment ids"}, status_code=400)
+        call = _suggestion_call(graph_ops.keep_suggestion, comment_id, integrate=integrate, org=org, **who)
+    elif action == "undo":
+        call = _suggestion_call(graph_ops.undo_suggestion, comment_id, org=org, **who)
+    elif action == "put-back":
+        call = _suggestion_call(graph_ops.put_back_suggestion, comment_id, org=org)
+    else:
+        return JSONResponse({"error": f"unknown action: {action}"}, status_code=404)
+    result, failed = await call
+    return failed or JSONResponse({"ok": True, **result})
 
 
 async def api_graph_comment_integrate(request):
@@ -25401,6 +25488,7 @@ async def api_graph_resolve(request):
             "created_at": comment.get("created_at", ""),
             "integrated": bool(comment.get("integrated", 0)),
             "anchor": comment.get("anchor"),
+            "suggestion": comment.get("suggestion"),
             "redirect": f"/graph/{comment['source_id'][:12]}?highlight={comment['id'][:12]}",
         })
     body = await asyncio.to_thread(_graph_not_found_body, id, org)
@@ -26395,6 +26483,8 @@ routes = [
     Route("/api/graph/note/{id}/version/{n}", api_graph_note_version_read, methods=["GET"]),
     Route("/api/graph/comment", api_graph_comment, methods=["POST"]),
     Route("/api/graph/comment/integrate", api_graph_comment_integrate, methods=["POST"]),
+    Route("/api/graph/suggestion", api_graph_suggest, methods=["POST"]),
+    Route("/api/graph/suggestion/{id}/{action}", api_graph_suggestion_act, methods=["POST"]),
     Route("/api/graph/comment/{id}", api_graph_comment_get, methods=["GET"]),
     Route("/api/graph/turn/{source_id}", api_graph_turn_content, methods=["GET"]),
     Route("/api/graph/bead", api_graph_bead, methods=["POST"]),

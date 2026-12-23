@@ -3322,12 +3322,13 @@ class GraphDB:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def integrate_comment(self, comment_id: str) -> bool:
+    def integrate_comment(self, comment_id: str, *, commit: bool = True) -> bool:
         cur = self.conn.execute(
             "UPDATE note_comments SET integrated = 1 WHERE id = ? AND integrated = 0",
             (comment_id,),
         )
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
         return cur.rowcount > 0
 
     # ── Note Versions ─────────────────────────────────────
