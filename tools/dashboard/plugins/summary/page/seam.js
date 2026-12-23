@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1, 'summary.overview': 1, 'summary.look': 1, 'session.message': 1 };
+  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1, 'summary.overview': 1, 'summary.look': 1, 'session.message': 1, 'session.message.reply': 1, 'session.ask.answer': 1, 'session.say': 1, 'session.answering': 1, 'session.successor': 1 };
 
   function post(path, body, quiet) {
     return fetch(path, {
@@ -42,7 +42,7 @@
   // Everything about the cards except the work on answered ones.
   function shape(s) {
     return JSON.stringify([s.look || null, s.orgs.map(function (o) {
-      return [o.id, o.name, o.overview || null, o.messages || null, o.topics.map(function (t) {
+      return [o.id, o.name, o.overview || null, o.messages || null, o.talk || null, o.topics.map(function (t) {
         return [t.id, t.label, t.title, t.now, t.progress || null,
           t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided] : null, t.run || null, (t.asks || []).map(function (a) {
           return [a.id, a.ask, a.why, a.options, a.detail, a.link || null, a.preview || null, a.answer ? a.answer.option : null,

@@ -75,6 +75,9 @@ to: list[str] = []
 runtime.deliver = deliver
 runtime.session_ended = lambda name: name in ended
 runtime.session_is_of = lambda org, name: True
+runtime.my_persona = lambda org: "me"
+runtime.session_state = lambda ref: "idle"
+runtime.live_session_rows = lambda org: []
 runtime.notify = lambda ref, text: True
 runtime.reviewer = lambda: None
 runtime.tell_owner = tell_owner
@@ -112,6 +115,10 @@ def run(c: dict):
                                               by="op", machine_tag=NAME)
     if do == "messages":
         return runtime.message_service().for_page(ORG, {}, lambda ref: ref)
+    if do == "answers":                                     # who answers here, as an approval would write it
+        return runtime.answering_store().write(ORG, "me", {"session": c["ref"], "at": asks.now_iso()})
+    if do == "talk":
+        return runtime.page_talk(ORG)
     if do == "to":
         return to
     if do == "heard":

@@ -372,7 +372,7 @@ def test_the_page_groups_by_project_with_its_status_first_seen_like_a_card(page,
     assert set(t) == {"Lending rules", "Alone"} and len(t["Lending rules"]["asks"]) == 2
     first = t["Lending rules"]                                    # nothing written yet: no card, only that one can be asked for
     assert "status" not in first and first["run"] == {"state": "idle", "why": ""}
-    assert t["Lending rules"]["now"] == "2 questions in this project."
+    assert t["Lending rules"]["now"] == ""                        # its marks say how many there are
     assert w.svc.start("autonomy", "lending")[0] and w.post()[0] == 200
     s = next(x for x in e.topics() if x["label"] == "Lending rules")
     assert s["run"]["state"] == "idle" and s["id"] == "p-lending" and s["status"]["where"].startswith("The desk") and s["status"]["seen_at"] is None

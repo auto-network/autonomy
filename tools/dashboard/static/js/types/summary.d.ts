@@ -19,6 +19,9 @@
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSuccessorV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:WaitingReviewV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:AttentionRecordV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayReadV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionAnsweringV1
 
 /**
  * session.overview#1
@@ -315,6 +318,8 @@ export interface SessionMessageV1 {
   text: string;
   /** Where it was written: {kind: card | line | section, ref: ask key or section id, about} */
   place?: Record<string, unknown>;
+  /** The question on the card when they began to write: {ask: its key, revision: when it was last worded}, so that an answer that crosses a new question belongs to what they saw */
+  showing?: Record<string, unknown>;
   /** The operator's identity */
   by?: string;
   /** ISO-8601, when it was written */
@@ -432,4 +437,43 @@ export interface AttentionRecordV1 {
   flags?: unknown[];
   /** Newest last: [{id, kind, state: starting|open|done|failed, started_at, running_at, finished_at, run_id, to, messages, bytes, more, posts, items, states, flags, dropped, skipped, let_go, reason, code, cleared, left, unread, result}]. Only the session named by run_id may write its result, which stays here until the run is settled */
   runs?: unknown[];
+}
+
+/**
+ * session.say#1
+ * Access pattern: keyed_per_entity (key strategy: subject)
+ */
+export interface SessionSayV1 {
+  /** name@machine of the session */
+  ref: string;
+  /** [{n, id, text, more, at, on, read_on?}], oldest first; n counts up by one; on = overview, or the key of a card; read_on = there is a long text, in session.say.read */
+  lines?: unknown[];
+  /** How many lines it has said: the number of the newest */
+  n?: number;
+  /** Where a line came back once for its words; the next shows as it is */
+  returned?: string;
+}
+
+/**
+ * session.say.read#1
+ * Access pattern: keyed_per_entity (key strategy: subject:line)
+ */
+export interface SessionSayReadV1 {
+  /** Markdown, up to 20,000 characters */
+  text: string;
+  /** ISO-8601 */
+  at: string;
+}
+
+/**
+ * session.answering#1
+ * Access pattern: keyed_per_entity (key strategy: persona)
+ */
+export interface SessionAnsweringV1 {
+  /** name@machine of the session; empty = nobody, and the box is not shown */
+  session: string;
+  /** ISO-8601 */
+  at: string;
+  /** The session that asked for it, when it came from an approval */
+  by?: string;
 }

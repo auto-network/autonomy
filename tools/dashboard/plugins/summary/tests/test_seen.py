@@ -136,7 +136,7 @@ def test_unreadable_marks_make_nothing_glow(page, monkeypatch):
 def test_nothing_is_said_under_a_pile_whose_cards_have_updates(page):
     def now():
         return runtime.build_state()["orgs"][0]["topics"][0]["now"]
-    assert now().startswith("1 question")
+    assert now() == ""                                            # the marks say how many there are
     page.svc.answer("autonomy", KEY, "coord", "", "op")
     assert now() == "Working on your answers."
     page.svc.progress("autonomy", KEY, step=1, **WORDS)

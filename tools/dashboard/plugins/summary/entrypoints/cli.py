@@ -315,7 +315,37 @@ def cmd_look(args) -> None:
                                 or "its own look") + (" · graph look --undo takes the last change back" if look.get("undo") else ""))
 
 
+def cmd_say(args) -> None:
+    api = _api()
+    body = {"text": args.text, "more": args.more or "", "on": args.on or "", "how": "instead" if args.instead else ""}
+    if args.read:
+        with (sys.stdin if args.read == "-" else open(args.read, encoding="utf-8")) as fh:
+            body["read"] = fh.read()
+    seen = api("GET", "/api/summary/say/seen" + (f"?on={urllib.parse.quote(args.on)}" if args.on else "")).get("seen")
+    if seen is False and not (args.instead or args.also):
+        print("not said yet: they haven't seen your last line. Say it again with\n  --instead  if this replaces it\n  --also     if both matter")
+        raise SystemExit(1)
+    out = api("POST", "/api/summary/say", body)
+    if out.get("status") == "returned":
+        print("not said yet; put it differently (once):")
+        for n in out.get("notes", []):
+            print("  - " + n)
+        raise SystemExit(1)
+    print("on their page; " + ("they had seen your last line" if seen else "it replaces your last line" if seen is False and args.instead
+                               else "your last line is still unseen above it" if seen is False else "it's your first there"))
+
+
 def register(sub) -> None:
+    y = sub.add_parser("say", help="Say one sentence to the operator on their front page")
+    y.add_argument("text", help="one sentence, about 90 characters, never more than 120: one thing they should know now")
+    y.add_argument("--more", help="a subtitle, about 140 characters, never more than 280")
+    y.add_argument("--read", metavar="FILE", help="a long text in markdown behind it, opened with Read on ('-' = stdin)")
+    y.add_argument("--on", metavar="CARD-ID", help="on a card of yours instead of the overview")
+    g = y.add_mutually_exclusive_group()
+    g.add_argument("--instead", action="store_true", help="replace your last line, which they haven't seen")
+    g.add_argument("--also", action="store_true", help="add it although they haven't seen your last line")
+    y.set_defaults(func=cmd_say)
+
     k = sub.add_parser("look", help="Show or change how the operator's front page looks (when they ask you to)")
     k.add_argument("--voice", choices=["warm", "clear", "lively"], help="the typeface of the headlines")
     k.add_argument("--light", type=float, metavar="0-1", help="0 dark, 1 light")

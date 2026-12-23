@@ -371,6 +371,9 @@ class SessionMessageV1(SettingSchema):
     text: str = field(required=True, description="What the operator wrote, whole")
     place: dict = field(default_factory=dict,
                         description="Where it was written: {kind: card | line | section, ref: ask key or section id, about}")
+    showing: dict = field(default_factory=dict,
+                          description="The question on the card when they began to write: {ask: its key, revision: when it was last "
+                                      "worded}, so that an answer that crosses a new question belongs to what they saw")
     by: str = field(default="", description="The operator's identity")
     at: str = field(required=True, description="ISO-8601, when it was written")
     delivery: str = field(default="pending", enum=["pending", "delivered", "waiting"],
@@ -522,3 +525,65 @@ class AttentionRecordV1(SettingSchema):
                                    "skipped, let_go, reason, code, cleared, left, unread, result}]. Only the session named by "
                                    "run_id may write its result, "
                                    "which stays here until the run is settled")
+
+
+SAY_SET_ID = "session.say"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="subject")
+@written_by("dashboard")
+class SessionSayV1(SettingSchema):
+    """What one session said to the operator on their front page (say.py): its
+    last 50 lines. Key: ``<session>@<machine>``; written only by that machine,
+    on ``graph say``. The operator's side is ``session.message``."""
+
+    set_id = SAY_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    ref: str = field(required=True, description="name@machine of the session")
+    lines: list = field(default_factory=list, description="[{n, id, text, more, at, on, read_on?}], oldest first; n counts up by one; on = overview, or the key of a card; "
+                                                           "read_on = there is a long text, in session.say.read")
+    n: int = field(default=0, description="How many lines it has said: the number of the newest")
+    returned: str = field(default="", description="Where a line came back once for its words; the next shows as it is")
+
+
+SAY_READ_SET_ID = "session.say.read"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="subject:line")
+@written_by("dashboard")
+class SessionSayReadV1(SettingSchema):
+    """The long text behind one line, opened with "Read on". Key:
+    ``<session>@<machine>:<line id>``; written once, with its line."""
+
+    set_id = SAY_READ_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    text: str = field(required=True, description="Markdown, up to 20,000 characters")
+    at: str = field(required=True, description="ISO-8601")
+
+
+ANSWERING_SET_ID = "session.answering"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="persona")
+@written_by("dashboard")
+class SessionAnsweringV1(SettingSchema):
+    """Which session answers one person who writes to the organization from their
+    front page. Key: that person's persona in the organization; written only by
+    them, or through an approval of theirs, and naming only a session of theirs.
+    Another member's row is not read here: rows count only when signed for this
+    dashboard's operator."""
+
+    set_id = ANSWERING_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    session: str = field(required=True, description="name@machine of the session; empty = nobody, and the box is not shown")
+    at: str = field(required=True, description="ISO-8601")
+    by: str = field(default="", description="The session that asked for it, when it came from an approval")

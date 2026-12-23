@@ -162,3 +162,37 @@ def test_a_handover_over_the_real_engine(tmp_path, new_on):
         for n in nodes:
             n.p.kill()
         fleet.shutdown()
+
+
+def test_what_a_session_says_on_one_machine_is_read_on_the_other(tmp_path, count=4):
+    """The conversation on the overview: the session is on SJC, the operator on
+    Home. Every line of both arrives, in order, on both. How long it takes is
+    in ``took`` (seconds from the command to the other machine)."""
+    fleet = HarnessFleet(tmp_path / "fleet", size=2, org_scopes=(ORG,)).build()
+    nodes, took = [], []
+    try:
+        fleet.start_all()
+        home, sjc = nodes = [Node(fleet, i, n, 0, REPO) for i, n in enumerate(("home", "sjc"))]
+        home("answers", ref="s1@sjc")
+        assert until(lambda: sjc("talk"))[0]
+
+        def lines(node):
+            return [(x["who"], x["text"]) for x in node("talk")["lines"]]
+        want = []
+        for i in range(count):
+            assert sjc.post("say", {"text": f"Line {i}."})["body"]["status"] == "said"
+            want.append(("them", f"Line {i}."))
+            ok, t = until(lambda: lines(home) == want)
+            assert ok, lines(home)
+            took.append(round(t, 2))
+            time.sleep(1.05)                                # stamps are whole seconds
+            assert home.post("message", {"overview": True, "to": {}, "text": f"And {i}?"})["body"]["delivered"] is True
+            want.append(("you", f"And {i}?"))
+            assert until(lambda: lines(sjc) == want)[0], lines(sjc)
+            time.sleep(1.05)
+        test_what_a_session_says_on_one_machine_is_read_on_the_other.took = took
+        assert max(took) < 5, took
+    finally:
+        for n in nodes:
+            n.p.kill()
+        fleet.shutdown()

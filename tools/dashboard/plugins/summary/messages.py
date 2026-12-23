@@ -29,7 +29,7 @@ REPLY_MAX = 400
 KEEP_S = 7 * 86400
 SHOWN = 3                       # per place
 QUIET_S = 10 * 60
-KINDS = ("card", "line", "section")
+KINDS = ("card", "line", "section", "overview")
 
 
 class MessageService:
@@ -70,7 +70,8 @@ class MessageService:
         return self._join(org, row, self.answers.get(org, key)) if row else None
 
     # ---- the operator ---------------------------------------------------
-    def send(self, org: str, *, to: str, text: str, place: dict, by: str, machine_tag: str) -> dict:
+    def send(self, org: str, *, to: str, text: str, place: dict, by: str, machine_tag: str,
+             showing: dict | None = None) -> dict:
         text = (text or "").strip()
         if not text:
             return {"status": "rejected", "error": "empty message"}
@@ -82,14 +83,16 @@ class MessageService:
             self._last = after(asks.now_iso(), self._last)
             at = self._last
         row = {"to": to, "text": text, "place": place, "by": by, "at": at, "delivery": "pending",
-               "attempts": 0}
+               "attempts": 0, **({"showing": showing} if showing else {})}
         self.store.write(org, key, row)
         return {"status": "sent", "id": mid, "key": key, "delivered": self._try(org, key, row)}
 
     def _try(self, org: str, key: str, row: dict) -> bool:
         mid = key.rpartition(":")[2]
         about = (row.get("place") or {}).get("about") or ""
-        msg = ("Message from the operator, written on their front page"
+        msg = (f"{row['text']}\n\n(The operator wrote this on their front page and reads your answer there, not here: graph say \"One "
+               "sentence.\" [--more \"up to three more\"]. Say only what they should know now.)") if (row.get("place") or {}).get("kind") == "overview" else (
+               "Message from the operator, written on their front page"
                + (f", about \u201c{about}\u201d" if about else "") + f": {row['text']}\n"
                + "Your reply shows there, under what they wrote. One to three plain sentences, no ids or addresses: "
                  f"graph ask reply {mid} \"...\"\nIf your graph has no such command, commit your work and run "
@@ -159,6 +162,8 @@ class MessageService:
         now, count, out = self.clock(), {}, []
         for key, row in sorted(self.current(org), key=lambda kv: kv[1]["at"], reverse=True):
             place = row.get("place") or {}
+            if place.get("kind") == "overview":             # a conversation of its own (say.py)
+                continue
             where = (place.get("kind"), place.get("ref"), place.get("about") if place.get("kind") == "line" else "")
             last = (row.get("replies") or [None])[-1]
             if (away or {}).get(f"away:msg:{key}", "") > (last or row)["at"] or now - asks._ts((last or row)["at"]) > KEEP_S or count.get(where, 0) >= SHOWN:
@@ -182,5 +187,15 @@ def place_of(body: dict) -> dict:
     ask, about = str(body.get("ask") or ""), " ".join(str(body.get("about") or "").split())[:120]
     if ask and re.fullmatch(r"[\w.@-]+:[\w.-]+", ask):
         return {"kind": "card", "ref": ask, "about": about}
+    if body.get("overview") is True:            # to the session that answers for the organization
+        return {"kind": "overview", "ref": "", "about": ""}
     topic = str(body.get("topic") or "")[:60]
     return {"kind": "line", "ref": topic, "about": about} if about else {"kind": "section", "ref": topic, "about": ""}
+
+
+def showing_of(body: dict) -> dict:
+    """The question they were looking at when they began to write, as the page
+    says it: {ask, revision}. Empty when there was none."""
+    s = body.get("showing") if isinstance(body.get("showing"), dict) else {}
+    ask, revision = str(s.get("ask") or ""), str(s.get("revision") or "")[:40]
+    return {"ask": ask, "revision": revision} if re.fullmatch(r"[\w.@-]+:[\w.-]+", ask) else {}

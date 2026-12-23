@@ -26993,6 +26993,16 @@ async def _on_startup():
                     False)
         except Exception:
             logger.warning("presence sync notice failed", exc_info=True)
+        # The operator's front page: a session on another machine asked,
+        # answered or said something. Without this an open page would show it
+        # only at its next poll, 20 seconds later.
+        try:
+            from tools.dashboard.plugins.summary import runtime as _summary
+            for _set in _summary.page_sets(addresses, gap):
+                _materialization_loop.call_soon_threadsafe(
+                    event_bus.broadcast_sync, "setting.changed", {"set_id": _set, "operation": "sync"}, False)
+        except Exception:
+            logger.warning("front page sync notice failed", exc_info=True)
         # A shared account's usage reading taken by another member: open
         # launch choosers update live (auto-elxua).
         try:

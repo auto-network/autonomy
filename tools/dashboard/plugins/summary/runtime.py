@@ -15,7 +15,7 @@ from typing import Any
 
 from tools.dashboard.plugins.summary import asks, librarian
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, ATTENTION_SET_ID,
+    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, ATTENTION_SET_ID,
 )
 
 logger = logging.getLogger(__name__)
@@ -451,6 +451,17 @@ def mark_seen(key: str, at: str) -> bool:
             if row and row.get("replies"):
                 if asks._ts(at):
                     seen_book().mark(key, min(at, row["replies"][-1]["at"]))
+                return True
+        return False
+    if key.startswith("say:"):
+        session, _, on = key[4:].partition(":")
+        for org in PAGE_ORGS:
+            row = say_service().store.get(org, session) or {}
+            place = "overview" if on == "overview" else on.partition("/")[2]
+            newest = next((x["at"] for x in reversed(row.get("lines") or []) if x["on"] == place), "")
+            if newest:
+                if asks._ts(at):
+                    seen_book().mark(key, min(at, newest))
                 return True
         return False
     if key.startswith(STATUS_SEEN):
@@ -902,8 +913,104 @@ def writable_sessions(page: dict) -> dict[str, str]:
         refs = [(t.get("source") or {}).get("ref") for t in o["topics"]]
         refs += [(a.get("ref") or {}).get("ref") for t in o["topics"] for a in t["asks"]]
         refs += [(x.get("session") or {}).get("ref") for k in ("now", "done", "next") for x in over.get(k) or []]
+        refs.append(((o.get("talk") or {}).get("to") or {}).get("ref"))
         out.update({r: o["id"] for r in refs if r})
     return out
+
+
+# ---- the conversation on the overview (say.py)
+
+_SAY = None
+_ANSWERING = None
+
+
+def answering_store():
+    global _ANSWERING
+    if _ANSWERING is None:
+        _ANSWERING = MemorySetStore("SessionAnsweringV1") if MOCK else _SetStore(ANSWERING_SET_ID)
+    return _ANSWERING
+
+
+def page_sets(addresses, gap: bool) -> list[str]:
+    """Which sets of the page the synced *addresses* touched; all after a gap."""
+    ours = {ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, ANSWERING_SET_ID, SUCCESSOR_SET_ID, PROJECT_SET_ID, OVERVIEW_ORG_SET_ID}
+    return sorted(ours if gap else ours & {getattr(a, "set_id", None) for a in addresses})
+
+
+def my_persona(org: str) -> str:
+    """This dashboard's operator in *org*; their row says who answers them."""
+    if MOCK:
+        return "me"
+    from tools.dashboard import server
+    return server._org_operator_persona(org) or ""
+
+
+def who_answers(org: str) -> str:
+    """name@machine of the session that answers this dashboard's operator in
+    *org*, or whoever carries on its work; '' when nobody does."""
+    me = my_persona(org)
+    row = answering_store().get(org, me) if me else None
+    return succession().follow(org, row["session"]) if row and row.get("session") else ""
+
+
+def say_service():
+    global _SAY
+    if _SAY is None:
+        from tools.dashboard.plugins.summary import say
+        _SAY = say.SayService(MemorySetStore("SessionSayV1") if MOCK else _SetStore(SAY_SET_ID),
+                              MemorySetStore("SessionSayReadV1") if MOCK else _SetStore(SAY_READ_SET_ID),
+                              seen=lambda key: (seen_book().all() or {}).get(key, ""), answers=lambda org: who_answers(org),
+                              tag=lambda: librarian.machine_tag())
+    return _SAY
+
+
+def session_state(ref: str) -> str:
+    """What the session can do with a message now: working, idle, full (it reads
+    nothing until it is compacted), ended, or away (its machine doesn't answer)."""
+    from tools.dashboard import remote_api, server
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
+    name, _, machine = ref.partition("@")
+    at = remote_api.resolve(machine) if machine else None
+    if at is None:
+        row = dashboard_db.get_session(name)
+        if not row or derive_lifecycle_state(row) in ("ENDED", "FAILED"):
+            return "ended"
+        doing, blocked = row.get("attention"), row.get("blocked")
+    else:
+        streams = server._remote_subscriptions
+        d = (streams.latest() if streams else {}).get(f"{name}@{at[1]}") if at[0] == remote_api.FLEET else None
+        if d is None:
+            return "away" if not (streams and at[0] == remote_api.FLEET and streams.connected(at[1])) else "ended"
+        doing, blocked = d.get("activity"), d.get("blocked")
+    return "full" if blocked == "full" else "working" if doing in ("thinking", "tool_running") else "idle"
+
+
+def page_talk(org: str) -> dict | None:
+    """org.talk: the conversation with the session that answers here: {to: {ref,
+    label}, state, lines: [{id, who: you|them, text, more?, at, state?}],
+    seen_key?, seen_at?}. None when nobody answers: then there is no box."""
+    try:
+        ref = who_answers(org)
+        if not ref:
+            return None
+        records = succession().records(org)
+        refs = {ref.lower()} | {old for old in records if succession().follow(org, old, records).lower() == ref.lower()}
+        written = [{"id": f"msg:{k}", "text": r["text"], "at": r["at"], "state": r.get("delivery")}
+                   for k, r in message_service().current(org) if (r.get("place") or {}).get("kind") == "overview"]
+        lines = say_service().thread(org, refs, written)
+        title = "" if MOCK else next((s["title"] for s in live_session_rows(org) if s["ref"].lower() == ref.lower()), "")
+        out = {"to": {"ref": ref, "label": title if title and not SESSION_ID.match(title) else "the session that answers here"},
+               "state": "idle" if MOCK else session_state(ref), "lines": lines}
+        last = next((x for x in reversed(lines) if x["who"] == "them"), None)
+        for x in lines:
+            key = x.pop("seen_key", None)
+            if x is last:
+                out.update(seen_key=key, seen_at=(seen_book().all() or {}).get(key) or None)
+        return out
+    except Exception:  # noqa: BLE001 — the page stands without it
+        logger.warning("summary: the conversation of %s is unreadable", org, exc_info=True)
+        return None
 
 
 # ---- the organization's overview (overview.py)
@@ -1343,15 +1450,15 @@ def build_state(selected: dict | None = None) -> dict:
             if not t["now"]:
                 n = sum(1 for a in t["asks"] if "answer" not in a)
                 told = any(((a.get("answer") or {}).get("work") or {}).get("update") for a in t["asks"])
-                t["now"] = ("" if t["source"] is None else f"{n} question{'s' if n != 1 else ''} {'in this project' if t['id'].startswith('p-') else 'from this session'}." if n
-                            else "" if told or t.get("status") or not t["asks"] else "Working on your answers.")
+                t["now"] = "" if t["source"] is None or n or told or t.get("status") or not t["asks"] else "Working on your answers."
             if t.get("status"):
                 from tools.dashboard.plugins.summary import projects
                 name_links(org, [x for k in (*projects.LISTS, "decided") for x in t["status"].get(k) or []], (t["source"] or {}).get("ref") or "")
             out.append(t)
         stamps = [r.get("updated_at", "") for _, r in rows]
         over = page_overview(org)
-        orgs.append({"id": org, **_org_face(org), **({"overview": over} if over else {}), "updated_at": max(stamps) if stamps else asks.now_iso(),
+        talk = page_talk(org)
+        orgs.append({"id": org, **_org_face(org), **({"overview": over} if over else {}), **({"talk": talk} if talk else {}), "updated_at": max(stamps) if stamps else asks.now_iso(),
                      "messages": page_messages(org, seen, out),
                      "topics": out or [{
             "id": "quiet", "label": "All", "title": "Nothing waiting",

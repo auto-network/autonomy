@@ -457,12 +457,16 @@ async def post_message(request: Request) -> JSONResponse:
     body = body if isinstance(body, dict) else {}
     to = body.get("to") if isinstance(body.get("to"), dict) else {}
     ref, text = str(to.get("ref") or ""), str(body.get("text") or "")
-    if not ref or not text.strip():
+    if not (ref or body.get("overview") is True) or not text.strip():
         return _err("to.ref and text required", 400)
     from tools.dashboard.plugins.summary import messages
     rt = _asks()
-    page = await asyncio.to_thread(rt.build_state, None)
-    writable = rt.writable_sessions(page)
+    if body.get("overview") is True:                # who answers here is this dashboard's to say, never the page's
+        org = str(body.get("org") or next(iter(rt.PAGE_ORGS)))
+        ref = await asyncio.to_thread(rt.who_answers, org) if org in rt.PAGE_ORGS else ""
+        writable = {ref: org} if ref else {}
+    else:
+        writable = rt.writable_sessions(await asyncio.to_thread(rt.build_state, None))
     if ref not in writable:                         # a page opened before a handover still names the old session
         now = [(o, await asyncio.to_thread(rt.succession().follow, o, ref)) for o in rt.PAGE_ORGS]
         ref = next((r for o, r in now if writable.get(r) == o), ref)
@@ -472,7 +476,8 @@ async def post_message(request: Request) -> JSONResponse:
     principal = api_auth.principal_from_request(request)
     out = await asyncio.to_thread(
         rt.message_service().send, org, to=ref, text=text, place=messages.place_of(body),
-        by=principal.persona_id or principal.subject or "operator", machine_tag=librarian.machine_tag())
+        by=principal.persona_id or principal.subject or "operator", machine_tag=librarian.machine_tag(),
+        showing=messages.showing_of(body))
     return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
 
 
@@ -502,9 +507,57 @@ async def post_reply(request: Request) -> JSONResponse:
     except (ValueError, AttributeError):
         text = ""
     rt = _asks()
+    said_to = next((r for k, r in await asyncio.to_thread(rt.message_service().current, org) if k.rpartition(":")[2] == request.path_params["message_id"]), {})
+    if (said_to.get("place") or {}).get("kind") == "overview":      # the same thing as graph say
+        out = await asyncio.to_thread(rt.say_service().say, org, session, f"{session}@{rt.machine_label()}", text)
+        return JSONResponse({**out, "status": "ok"} if out["status"] == "said" else out, status_code={"refused": 403, "rejected": 400}.get(out["status"], 200))
     out = await asyncio.to_thread(rt.message_service().reply, org, request.path_params["message_id"],
                                   f"{session}@{rt.machine_label()}", text)
     return JSONResponse(out, status_code={"missing": 404, "rejected": 400}.get(out["status"], 200))
+
+
+async def post_say(request: Request) -> JSONResponse:
+    """The calling session says one sentence on the operator's front page
+    (`graph say`): on the overview, or on a card of its own."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+    body = body if isinstance(body, dict) else {}
+    rt = _asks()
+    if org not in rt.PAGE_ORGS:
+        return _err(f"The front page does not show the {org} organization yet", 403)
+    from tools.dashboard.plugins.summary import say
+    on, how = say.OVERVIEW, "instead" if body.get("how") == "instead" else ""
+    if body.get("on"):
+        on = await asyncio.to_thread(_own_key, rt, org, session, str(body["on"]))
+        if not on:
+            return _err("no card of yours with that id (graph ask list)", 404)
+    out = await asyncio.to_thread(rt.say_service().say, org, session, f"{session}@{rt.machine_label()}", body.get("text"), body.get("more"), on=on, how=how,
+                                  read=body.get("read") if isinstance(body.get("read"), str) else "")
+    return JSONResponse(out, status_code={"refused": 403, "rejected": 400}.get(out["status"], 200))
+
+
+async def get_say_seen(request: Request) -> JSONResponse:
+    """Has the operator seen the calling session's own newest line? One yes or
+    no. Whose line is the bearer's to say, never the request's, and nothing
+    else is told: no time, no device, no other line."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    rt = _asks()
+    from tools.dashboard.plugins.summary import say
+    on = say.OVERVIEW
+    if request.query_params.get("on"):
+        on = await asyncio.to_thread(_own_key, rt, org, session, request.query_params["on"])
+    if org not in rt.PAGE_ORGS or not on:
+        return JSONResponse({"seen": None})
+    return JSONResponse(await asyncio.to_thread(rt.say_service().seen_last, org, session, on))
 
 
 async def _operator_ask_call(request: Request, method: str) -> JSONResponse:
@@ -1034,6 +1087,8 @@ routes: list[Route] = [
     Route("/api/summary/answer", post_answer, methods=["POST"]),
     Route("/api/summary/message", post_message, methods=["POST"]),
     Route("/api/summary/answer/arrived", post_answer_arrived, methods=["POST"]),
+    Route("/api/summary/say", post_say, methods=["POST"]),
+    Route("/api/summary/say/seen", get_say_seen, methods=["GET"]),
     Route("/api/summary/message/dismiss", post_message_dismiss, methods=["POST"]),
     Route("/api/summary/message/{message_id}/reply", post_reply, methods=["POST"]),
     Route("/api/summary/revert", post_revert, methods=["POST"]),
