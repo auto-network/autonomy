@@ -264,11 +264,11 @@
         : !open_ ? '' : m.state === 'waiting' ? who + ' can\u2019t be reached right now. It gets this as soon as it can.'
         : who + ' has it' + (quiet ? ', but hasn\u2019t answered yet. Your words are kept.' : '');
       now.classList.toggle('on', !!(g || keptOne)); choose.classList.toggle('on', !!g); boxAt.style.display = attending && attending !== true && (!doc.writer || doc.writer.ended) ? 'none' : '';
-      other.style.display = open_ && !starting && Date.now() - Math.max(m.at, anewAt) > ANEW_MS ? '' : 'none';
+      other.style.display = open_ && !starting && (doc.writer && doc.writer.ended && !attending || Date.now() - Math.max(m.at, anewAt) > ANEW_MS) ? '' : 'none';
       old.textContent = g ? (showOld ? 'See the new wording' : 'See the old wording') : 'Undo the change you kept';
     }
     /* Somebody to talk to. attending: true while one is found, or why there is none. What is said goes out at once all the same: the server keeps it for who comes. */
-    var attending = '', asked = false, anewAt = 0;
+    var attending = '', asked = false, anewAt = 0, alone = false;
     function attend(anew) {
       var none = !doc.writer || doc.writer.ended; if (attending === true || !anew && asked && !none) return;
       asked = true; if (none || anew) attending = true; if (anew) anewAt = Date.now();
@@ -285,7 +285,7 @@
       var told = files ? '' : words.toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
       if (ON.test(told)) { if (sel.sug) spoken(sel.sug.id, true); else goOn(sel.end); return Promise.resolve(true); }
       if (BACK.test(told) && sel.sug) { spoken(sel.sug.id, false); return Promise.resolve(true); }
-      var m = { start: sel.start, end: sel.end, part: sel.part, state: 'sending', text: words, at: Date.now() }, version = doc.version; sents.push(m); settle(); talk();
+      var m = { start: sel.start, end: sel.end, part: sel.part, state: 'sending', text: words, at: Date.now() }, version = doc.version; sents.push(m); alone = false; settle(); talk();
       return Promise.resolve(files).then(function (up) {
         if (files && !up) { sents = sents.filter(function (x) { return x !== m; }); talk(); return false; }
         return post(m, version, up);
@@ -311,6 +311,7 @@
     }
     function arrived(d) {
       if (closed) return; var was = doc, m = null; doc = d;
+      if (was && !attending && !alone && d.writer && d.writer.ended && sents.some(function (x) { return !x.reply; })) { alone = true; attend(); }      // it ended while they talked: once by itself for each remark, then it is theirs to ask
       if (!was) { waitingFrom(d); render(); return; }
       m = hear(d);
       if (m) {
@@ -386,6 +387,16 @@
     function notice(words, label, fn) { toast.firstChild.textContent = words; var b = toast.lastChild; b.style.display = label ? '' : 'none'; b.textContent = label || ''; b.onclick = function () { toast.classList.remove('on'); if (fn) fn(); }; toast.style.bottom = sel ? tray.offsetHeight + lift + 12 + 'px' : ''; toast.classList.add('on'); clearTimeout(tt); tt = setTimeout(function () { toast.classList.remove('on'); }, 5000); }
 
     /* ---- the text box: the page's own when it has one ---- */
+    /* Opened by its address the document can be here before the page is. A plain box stands there at once, and the
+       page's own, with the microphone, takes its place with whatever was typed. */
+    function putBox() {
+      var b = box(), own = !!(window.SUMMARY_VIEW && window.SUMMARY_VIEW.editor), n = 0; boxAt.appendChild(b); if (own) return;
+      (function wait() {
+        if (closed) return; var tx = b.firstChild; if (!(window.SUMMARY_VIEW && window.SUMMARY_VIEW.editor) || b.lastChild.disabled) { if (n++ < 1200) setTimeout(wait, 50); return; }
+        var words = tx.textContent, at = document.activeElement === tx, mine = box(); boxAt.replaceChild(mine, b); if (words) mine.value = words;
+        if (at) { mine.box.focus(); getSelection().selectAllChildren(mine.box); getSelection().collapseToEnd(); } if (sel) bring();
+      })();
+    }
     function box() {
       var make = window.SUMMARY_VIEW && window.SUMMARY_VIEW.editor;
       if (make) { var own = make(say); own.to = function () { return (doc.writer || {}).ref; }; own.placeholder = 'What do you think?'; own.draft('document:' + note); return own; }
@@ -407,7 +418,7 @@
     function keys(e) { if (e.key === 'Escape') { if (sel) letGo(); else self.close(); } }
     document.addEventListener('keydown', keys); done.onclick = function () { self.close(); };
     shapeFrom(); root.getBoundingClientRect(); requestAnimationFrame(function () { root.classList.add('open'); root.focus({ preventScroll: true }); });
-    load().then(function (d) { if (closed) return; doc = d; waitingFrom(d); render(); boxAt.appendChild(box()); if (!touched) hint.textContent = 'Tap any sentence to talk about it'; if (sents.some(function (m) { return !m.reply; })) attend(); },
+    load().then(function (d) { if (closed) return; doc = d; waitingFrom(d); render(); putBox(); if (!touched) hint.textContent = 'Tap any sentence to talk about it'; if (sents.some(function (m) { return !m.reply; })) attend(); },
       function (e) { text.appendChild(el('p', null, e.status === 404 ? 'This document isn\u2019t here any more.' : 'This document didn\u2019t open. Go back and try again.')); });
     this.state = function () { return { doc: doc, sel: sel, sents: sents, writing: !!writing }; };
   }

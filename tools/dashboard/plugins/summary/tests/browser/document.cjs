@@ -1,4 +1,5 @@
-/* A document opened from a card, on a phone, with real touches: choose a sentence, talk, get new wording, push back, keep, undo. */
+/* A document opened from a card, on a phone, with real touches: choose a sentence, talk, get new wording, push back, keep, undo. Who answers has its own
+ * run, started by document_answers.cjs: nobody yet, somebody starting, somebody who ended. */
 'use strict';
 const assert = require('assert/strict'), path = require('path'), {spawn} = require('child_process'), fs = require('fs');
 const server = spawn(process.env.PYTHON || 'python3', [path.join(__dirname, 'document_server.py')], {stdio: ['ignore', 'pipe', 'inherit']});
@@ -15,6 +16,7 @@ const address = new Promise((ok, no) => { server.stdout.on('data', d => { const 
   const control = q => t.js(`fetch('/control?${q}').then(r=>r.json())`), source = async () => (await control('')).source, escape = () => t.js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`);
   const still = `!document.querySelector('w.del')&&!DocumentView.current().state().writing`;
   try {
+    if (process.env.DOCUMENT_PART !== 'answers') {
     await t.go(url, 402, 874); await t.wait(300); await t.tap('.card a[href*="document="]');
     out['a card opens it'] = await until(`document.querySelectorAll('.dv-s').length>10`); await t.wait(480);
     out['reading starts nobody'] = (await control('')).asked === 0;
@@ -70,6 +72,21 @@ const address = new Promise((ok, no) => { server.stdout.on('data', d => { const 
     await photo('door.png'); await t.wait(60); await t.js(`document.querySelector('.dv-tray .send').click()`); out['a photo alone goes to the writer'] = await until(`/until ten/.test(document.querySelector('.dv-line').textContent)`) && /door\.png/.test((await control('')).heard) && /Say what broke/.test((await control('')).heard);
     await t.js('window.FAIL=1'); await photo('gone.png'); await t.wait(300); await say('With this.'); await t.wait(500); out['one that did not upload keeps the words'] = await words('.dv-tray .tx') === 'With this.' && !/gone/.test((await control('')).heard) && await t.js(`!document.querySelector('.dv-mode').textContent`);
     await t.js(`window.FAIL=0;document.querySelector('.dv-tray .strip button').click()`); await t.wait(100);
+    await escape(); await t.wait(300);
+    await t.js(`(f=>{window.HELD=[];window.fetch=(u,o)=>HELD&&/document\\/[^/]+$/.test(u)?new Promise(r=>HELD.push(()=>r(f(u,o)))):f(u,o)})(window.fetch.bind(window))`);      // no update reaches the page for now
+    await see('Then try'); await tap('Then try'); await control('live=1&edit=' + encodeURIComponent('Then try it again.|Then go home.')); await say('Shorter.');
+    out['a page that is behind says so'] = await until(`/has changed/.test(document.querySelector('.dv-toast').textContent)`); out['and keeps their words'] = await words('.dv-tray .tx') === 'Shorter.'; await t.js(`(h=>{HELD=null;h.forEach(g=>g())})(HELD)`); out['and catches up'] = await until(s('Then go home.')); await t.wait(200); out['with the same sentence chosen'] = (await chosen()).join() === 'Then go home.';
+    out['the notice is above the tray'] = await t.js(`document.querySelector('.dv-toast').getBoundingClientRect().bottom<=document.querySelector('.dv-tray').getBoundingClientRect().top+2`);
+    if (process.env.SHOT) fs.writeFileSync(process.env.SHOT, Buffer.from((await t.send('Page.captureScreenshot', {format: 'png'})).data, 'base64'));
+    await escape(); await t.wait(400); await t.tap('.dv-done'); out['done goes back to the card'] = await until(`!document.querySelector('.dv')`);
+    } else {
+    const {note} = await (await fetch(url + '/control?')).json(); await t.go(url, 402, 874); await t.send('Page.navigate', {url: url + '/summary?late=1&document=' + note});
+    out['opened by its address, before the page is there: a box all the same'] = await until(`document.querySelectorAll('.dv-s').length>10&&document.querySelector('.dv-tray .dv-tx')&&!window.SUMMARY_VIEW`);
+    await t.js(`(b=>{b.textContent='Half a';b.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector('.dv-tx'))`);
+    out['then the page\u2019s own takes its place, with what was typed'] = await until(`document.querySelector('.dv-tray .ed .pic')`) && await t.js(`!document.querySelector('.dv-tx')&&document.querySelectorAll('.dv-tray .ed').length===1&&document.querySelector('.dv-tray .tx').textContent==='Half a'`);
+    await t.js(`(b=>{b.textContent='';b.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector('.dv-tray .tx'))`);
+    await t.go(url, 402, 874); await t.wait(300); await t.tap('.card a[href*="document="]');
+    await until(`document.querySelectorAll('.dv-s').length>10`); await t.wait(480); await see('Say what'); await tap('Say what'); await t.wait(300);
     await control('live=0'); await say('Warmer.'); out['a writer that is not running'] = await until(`/can\u2019t be reached/.test(document.querySelector('.dv-mode').textContent)`);
     await t.tap('.dv-grab').catch(() => {}); await escape(); await t.wait(400); await t.tap('.dv-done'); await until(`!document.querySelector('.dv')`); await control('gone=1&cannot=1'); await t.tap('.card a[href*="document="]'); await until(s('Say what')); await t.wait(500); await see('Say what'); await tap('Say what');
     out['nobody can be started: it says why, and the text is there'] = await until(`document.querySelector('.dv-mode').textContent==='No session can answer you here.'`);
@@ -84,16 +101,16 @@ const address = new Promise((ok, no) => { server.stdout.on('data', d => { const 
     out['no answer: at first nothing is offered'] = !await t.js(`${other}.offsetHeight`); await t.js(`(n=>{Date.now=()=>n()+130000})(Date.now)`);
     out['after two minutes, somebody here'] = await until(`${other}.offsetHeight>0`); await t.js(`${other}.click()`); await until(`/just starting/.test(document.querySelector('.dv-mode').textContent)`); await control('runs=1');
     out['who gets what the other never answered'] = await until(`document.querySelector('.dv-fold.on .go')`); await say('Put it back.'); await t.wait(400);
-    await escape(); await t.wait(300);
-    await t.js(`(f=>{window.HELD=[];window.fetch=(u,o)=>HELD&&/document\\/[^/]+$/.test(u)?new Promise(r=>HELD.push(()=>r(f(u,o)))):f(u,o)})(window.fetch.bind(window))`);      // no update reaches the page for now
-    await see('Then try'); await tap('Then try'); await control('live=1&edit=' + encodeURIComponent('Then try it again.|Then go home.')); await say('Shorter.');
-    out['a page that is behind says so'] = await until(`/has changed/.test(document.querySelector('.dv-toast').textContent)`); out['and keeps their words'] = await words('.dv-tray .tx') === 'Shorter.'; await t.js(`(h=>{HELD=null;h.forEach(g=>g())})(HELD)`); out['and catches up'] = await until(s('Then go home.')); await t.wait(200); out['with the same sentence chosen'] = (await chosen()).join() === 'Then go home.';
-    out['the notice is above the tray'] = await t.js(`document.querySelector('.dv-toast').getBoundingClientRect().bottom<=document.querySelector('.dv-tray').getBoundingClientRect().top+2`);
-    if (process.env.SHOT) fs.writeFileSync(process.env.SHOT, Buffer.from((await t.send('Page.captureScreenshot', {format: 'png'})).data, 'base64'));
-    await escape(); await t.wait(400); await t.tap('.dv-done'); out['done goes back to the card'] = await until(`!document.querySelector('.dv')`);
+    const had = (await control('live=0&gone=1')).starts; await say('Who answers?'); let now_ = had; for (let i = 0; i < 60 && now_ === had; i++) { await t.wait(100); now_ = (await control('')).starts; }
+    await control('runs=1'); out['it ended while they talked: the next one is started without another tap'] = now_ === had + 1 && await until(`/until ten/.test(document.querySelector('.dv-line').textContent)`);
+    const then = (await control('live=0&gone=1&dies=1')).starts; await say('Who answers?'); await until(`${other}.offsetHeight>0&&/isn\u2019t running/.test(document.querySelector('.dv-mode').textContent)`, 9000); await t.wait(5000);
+    out['each one ends at once: one start by itself, then it is offered'] = (await control('')).starts === then + 1 && await t.js(`${other}.offsetHeight>0`);
+    await t.js(`${other}.click()`); await t.wait(2500); out['asked for, one more and no other'] = (await control('')).starts === then + 2;
+    await control('dies=0'); await t.js(`${other}.click()`); await until(`/just starting/.test(document.querySelector('.dv-mode').textContent)`); await control('runs=1'); out['and then somebody stays and answers'] = await until(`/until ten/.test(document.querySelector('.dv-line').textContent)`);
+    }
     out['no errors'] = (await t.js('ERR')).length === 0;
     const failed = Object.entries(out).filter(([, ok]) => ok !== true);
     assert.deepEqual(failed, [], JSON.stringify(out));
-    console.log('PASS front page document (' + Object.keys(out).length + ' checks)');
+    console.log('PASS front page document' + (process.env.DOCUMENT_PART ? ', who answers' : '') + ' (' + Object.keys(out).length + ' checks)');
   } finally { await t.close(); server.kill(); }
 })().catch(e => { console.error(e); process.exitCode = 1; server.kill(); });

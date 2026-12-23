@@ -92,12 +92,13 @@ def front_page():
             "orgs": [{"id": "o", "name": "Library", "updated_at": at, "messages": [], "topics": [topic]}]}
 
 
-async def page(_request):
+async def page(request):
+    late = "late" in request.query_params                   # the document is here before the page knows what it shows
     return HTMLResponse(
         '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
         "<script>window.ERR=[];onerror=function(m,s,l){ERR.push(m+':'+l)};window.SUMMARY_TRANSPORT={upload:(to,f)=>new Promise(r=>"
-        "setTimeout(()=>r(window.FAIL?Promise.reject(1):{name:f.name,path:'/up/'+f.name,rel_path:'uploads/'+f.name,mime:f.type,session:to}),200))};window.FIXTURE="
-        + json.dumps(front_page()) + '</script><script src="/document.js"></script>' + (PAGE / "summary-view.html").read_text())
+        "setTimeout(()=>r(window.FAIL?Promise.reject(1):{name:f.name,path:'/up/'+f.name,rel_path:'uploads/'+f.name,mime:f.type,session:to}),200))};"
+        + ("setTimeout(()=>{window.FIXTURE=" if late else "window.FIXTURE=") + json.dumps(front_page()) + ("},3000)" if late else "") + '</script><script src="/document.js"></script>' + (PAGE / "summary-view.html").read_text())
 
 
 async def script(_request):
@@ -122,7 +123,7 @@ async def attend(request):
     def start(_org, _document):
         if S.get("cannot"):
             raise documents.CantStart("No session can answer you here.")
-        S.update(live=False, starting=True, gone=False, starts=S.get("starts", 0) + 1)
+        S.update(live=False, starting=not S.get("dies"), gone=bool(S.get("dies")), starts=S.get("starts", 0) + 1)
         return "new@a"
     return JSONResponse(out := await asyncio.to_thread(lambda: S["docs"].attend("autonomy", request.path_params["note"], start, anew=body.get("anew") is True)),
                         status_code=200 if out["status"] == "ok" else 409)
@@ -147,6 +148,8 @@ async def control(request):
         S["gone"] = q["gone"] == "1"
     if "slow" in q:
         S["slow"] = float(q["slow"])
+    if "dies" in q:                         # every session ends as soon as it is started
+        S["dies"] = q["dies"] == "1"
     if "cannot" in q:
         S["cannot"] = q["cannot"] == "1"
     if "runs" in q:                         # the session that was starting is there now
@@ -157,7 +160,7 @@ async def control(request):
     if "edit" in q:
         old, new = q["edit"].split("|")
         await asyncio.to_thread(lambda: ops.update_note(S["note"], source().replace(old, new), org="autonomy"))
-    return JSONResponse({"source": source(), "heard": S.get("heard"), "asked": S.get("asked", 0), "starts": S.get("starts", 0)})
+    return JSONResponse({"source": source(), "heard": S.get("heard"), "asked": S.get("asked", 0), "starts": S.get("starts", 0), "note": S["note"]})
 
 
 async def events(_request):
@@ -169,7 +172,7 @@ async def events(_request):
 
 
 app = Starlette(routes=[
-    Route("/", page), Route("/document.js", script), Route("/control", control), Route("/api/events", events),
+    Route("/", page), Route("/summary", page), Route("/document.js", script), Route("/control", control), Route("/api/events", events),
     Route("/api/summary/document/{note}", read), Route("/api/summary/document/{note}/say", say, methods=["POST"]),
     Route("/api/summary/document/{note}/attend", attend, methods=["POST"]),
     Route("/api/summary/document/{note}/decide", decide, methods=["POST"]),
