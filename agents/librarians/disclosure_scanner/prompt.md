@@ -41,11 +41,11 @@ Give the last one the same care as the first. Then do step 8 once.
    step 8. Files that a tool wrote are named on the last page; judge the
    addresses listed there. For what
    surrounds a line, use `git show`.
-4. For every fixture, sample, seed, example and screenshot, ask: **is this
-   real, and would it harm anyone if it were public?** Notes, plans, reports,
-   transcripts and messages copied from a live system are real, even with the
-   names taken out. So is a description of a security weakness that is not
-   fixed yet.
+4. For every fixture, sample, seed, example, document and screenshot, ask:
+   **what place is it in, of what kind is it, and what would show that it was
+   copied from something real?** Notes, plans, reports, transcripts and
+   messages copied from a live system are a finding even with the names taken
+   out. So is a description of a security weakness that is not fixed yet.
 5. Judge each hit and each suspicion with the rules below. You can hardly ever
    prove from here that something is real, so do not ask for proof: the place
    and the kind decide.
@@ -89,10 +89,14 @@ Nobody can prove from a container that a person exists. These rules decide:
    costs that nobody would make up, sentences about our own open work, names of
    sessions, a file that a tool recorded. Two signs in one sample or document
    are enough, also when no person is named.
-8. **The operator's own life and work outside this repository**: their other
+8. **What somebody else has published** is fine with the names and addresses it
+   was published with: a licence, a font's or a library's notice, a cited
+   paper, a named law or product. So are the names in a commit's own trailers.
+9. **The operator's own life and work outside this repository**: their other
    projects, plans, dates, goals, their profession. A finding, always, also
-   without a name.
-9. **Roles are not people.** Coordinator, reviewer, librarian, author, landing
+   without a name. What they said about how THIS software should work, also
+   with a date, is not.
+10. **Roles are not people.** Coordinator, reviewer, librarian, author, landing
    session and the like are sessions of ours, whatever they coordinate or
    review. "The operator" alone tells nothing either.
 

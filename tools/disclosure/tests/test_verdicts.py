@@ -184,7 +184,7 @@ def test_the_rules_have_a_version():
     is judged again by it. Then put the new digest here."""
     import hashlib
     text = (primer.SCANNER_DIR / "prompt.md").read_bytes()
-    assert (verdicts.rules_version(), hashlib.sha256(text).hexdigest()[:16]) == ("2026-12-23.3", "e94b3d649efa73c1")
+    assert (verdicts.rules_version(), hashlib.sha256(text).hexdigest()[:16]) == ("2026-12-23.3", "a46aa10673b40d9f")
 
 
 def test_the_check_of_the_text_reports_a_miss(capsys):
@@ -194,6 +194,18 @@ def test_the_check_of_the_text_reports_a_miss(capsys):
     assert scanner_text.main(["--runs", "2"], asked=lambda *_a: "clear") == 1
     assert scanner_text.main(["--runs", "2"], asked=lambda *_a: None) == 1
     assert "a machine's key in the message" in capsys.readouterr().out
+
+
+def test_the_check_of_the_text_does_not_spend_without_being_asked(capsys):
+    from tools.disclosure.checks.scanner_text import too_dear
+
+    def unread():
+        raise AssertionError("the balance was read for a small run")
+    assert too_dear(40, False, unread) == ""
+    assert "asked first" in too_dear(300, False, unread)
+    assert too_dear(100, False, lambda: 4.0) == "" and "$4.00 is left" in capsys.readouterr().out
+    assert "less than half" in too_dear(100, False, lambda: 1.5)
+    assert "less than half" in too_dear(300, True, lambda: 4.0)
 
 
 def test_a_session_cannot_write_one_as_a_setting():

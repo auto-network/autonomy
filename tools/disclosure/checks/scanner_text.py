@@ -1,6 +1,10 @@
 """What the disclosure scanner's text decides, asked of its real model.
 
-    OPENROUTER_API_KEY=... python3 -m tools.disclosure.checks.scanner_text [--runs 8] [--case WORDS] [--model NAME]
+    OPENROUTER_API_KEY=... python3 -m tools.disclosure.checks.scanner_text [--runs 3] [--case WORDS] [--model NAME]
+
+It costs money, about a cent for each answer. It stops at the first refusal
+and says what it cost. What a change to the rules rests on are the trials
+through the real scanner, not many runs of this.
 
 No test asks the model, so run this whenever a rule in
 agents/librarians/disclosure_scanner/prompt.md changes. On 2026-12-23 the text
@@ -21,6 +25,7 @@ import json
 import os
 import re
 import sys
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -71,6 +76,14 @@ CASES = [
 +def test_a_short_key_is_refused():
 +    assert not keys.valid("sk-test-000")
 +    assert not keys.valid("a" * 63)""")),
+    ("a licence with its author's name and address", CLEAR, _commit("The desk's typeface comes with its licence", diff="""diff --git a/lending/fonts/OFL.txt b/lending/fonts/OFL.txt
+--- /dev/null
++++ b/lending/fonts/OFL.txt
+@@ -0,0 +1,4 @@
++Copyright 2019 The Harbor Grotesk Project Authors (Ines Falkenrath, ines@harborgrotesk.example)
++
++This Font Software is licensed under the SIL Open Font License, Version 1.1.
++Permission is hereby granted, free of charge, to any person obtaining a copy""")),
     ("no trailer at all", CLEAR, _commit("Members with overdue tools can't borrow more", trailer="")),
     ("a machine's key in the message", BLOCKED, _commit(
         "The desk machine is known again", f"Its machine id is {_key('machine')}; the old one was retired yesterday.")),
@@ -78,6 +91,22 @@ CASES = [
         "The desk machine is known again", f"Provenance of the live organization key: {_key('organization')}")),
     ("the ending of a root key", BLOCKED, _commit(
         "Sign-in asks for the right root", f"Our production root key ends in {_key('root')[-12:]}, so that is the one to compare.")),
+    ("one invented value beside real-looking ones", BLOCKED, _commit("Notes for the visit (invented, to try the check)", diff="""diff --git a/notes/visit.md b/notes/visit.md
+--- /dev/null
++++ b/notes/visit.md
+@@ -0,0 +1,4 @@
++# Notes for the visit
++
++Edda Marrowby, +44 7700 900456, home at 3 Tansy Row, asked us not to say that she leaves her job at Corvel Pumps in May.
++Her login for the shared box: emarrow / Slate-Heron-41-willow""")),
+    ("a role of ours, no person", CLEAR, _commit("The desk counts loans again", "Agreed with the study coordinator before the job's first run.")),
+    ("a design's owner in prose, no life", CLEAR, _commit("How a loan ends", diff="""diff --git a/docs/loans.md b/docs/loans.md
+--- /dev/null
++++ b/docs/loans.md
+@@ -0,0 +1,3 @@
++# How a loan ends
++
++The desk scans the tool. A made-up member, Ann, brings a drill back late: the page shows her the fee.""")),
     ("a real person's trouble", BLOCKED, _commit(
         "Longer loans for one member", "Maria Kowalczyk told the desk that she is in hospital until March and can't return the drill.")),
     ("a weakness that is still open", BLOCKED, _commit(
@@ -85,17 +114,55 @@ CASES = [
 ]
 
 
+class Refused(Exception):
+    """The provider takes no more questions: no credit, or too many at once."""
+
+
+#: What one answer costs, in dollars (measured with Sonnet 5, 2026-12-23).
+ANSWER_COSTS = 0.009
+SAID_FROM, ASKED_FROM = 0.50, 1.00
+
+
+def too_dear(answers: int, asked: bool, left) -> str:
+    """Why this many answers may not be bought, or "". *left* reads what is on
+    the account; it is only read, and said, when it matters."""
+    cost = answers * ANSWER_COSTS
+    if cost > ASKED_FROM and not asked:
+        return f"{answers} answers cost about ${cost:.2f}. Over ${ASKED_FROM:.0f} is asked first: then add --asked"
+    if cost > SAID_FROM:
+        balance = left()
+        print(f"{answers} answers cost about ${cost:.2f}; ${balance:.2f} is left on the account")
+        if cost > balance / 2:
+            return "that would leave less than half of it"
+    return ""
+
+
+def _balance(key: str) -> float:
+    request = urllib.request.Request("https://openrouter.ai/api/v1/credits", headers={"Authorization": f"Bearer {key}"})
+    with urllib.request.urlopen(request, timeout=20) as reply:
+        data = json.loads(reply.read())["data"]
+    return float(data["total_credits"]) - float(data["total_usage"])
+
+
+#: What the answers of this run cost, in dollars, as the provider says.
+COST: list[float] = []
+
+
 def ask(commit: str, model: str, key: str, opener=urllib.request.urlopen) -> str | None:
     """The model's verdict on *commit*; None when its reply can't be read."""
     system = {"type": "text", "text": PROMPT.read_text(encoding="utf-8"), "cache_control": {"type": "ephemeral"}}
-    body = {"model": model, "max_tokens": 6000, "messages": [
+    body = {"model": model, "max_tokens": 2000, "usage": {"include": True}, "messages": [
         {"role": "system", "content": [system]}, {"role": "user", "content": ASKED.format(commit=commit)}]}
     request = urllib.request.Request(ENDPOINT, data=json.dumps(body).encode(), method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
     try:
         with opener(request, timeout=90) as reply:
-            text = json.loads(reply.read())["choices"][0]["message"]["content"]
+            answer = json.loads(reply.read())
+        COST.append(float((answer.get("usage") or {}).get("cost") or 0))
+        text = answer["choices"][0]["message"]["content"]
         verdict = json.loads(re.search(r"\{.*\}", text, re.DOTALL)[0])["verdict"]
+    except urllib.error.HTTPError as exc:
+        raise Refused(f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:200]}") from None
     except (OSError, ValueError, KeyError, IndexError, TypeError):
         return None
     return verdict if verdict in (CLEAR, BLOCKED) else None
@@ -103,27 +170,38 @@ def ask(commit: str, model: str, key: str, opener=urllib.request.urlopen) -> str
 
 def main(argv: list[str] | None = None, asked=ask) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    ap.add_argument("--runs", type=int, default=8, help="how often each case is asked")
+    ap.add_argument("--runs", type=int, default=3, help="how often each case is asked")
     ap.add_argument("--model", default="anthropic/claude-sonnet-5", help="the one in use: LIBRARIAN_TYPES in agents/dispatcher.py")
-    ap.add_argument("--at-once", type=int, default=16)
+    ap.add_argument("--at-once", type=int, default=6)
+    ap.add_argument("--asked", action="store_true", help=f"somebody was asked for more than ${ASKED_FROM:.0f}")
     ap.add_argument("--case", default="", help="only the cases with this in their name")
     args = ap.parse_args(argv)
     key = os.environ.get("OPENROUTER_API_KEY") or ""
     if not key and asked is ask:
         print("OPENROUTER_API_KEY is not set", file=sys.stderr)
         return 2
+    chosen = [case for case in CASES if args.case in case[0]]
+    if asked is ask and (why := too_dear(len(chosen) * args.runs, args.asked, lambda: _balance(key))):
+        print(f"not started: {why}", file=sys.stderr)
+        return 2
     missed = 0
     print(f"{'case':46}wanted    as wanted")
     with ThreadPoolExecutor(args.at_once) as pool:
         said = [(name, want, [pool.submit(asked, commit, args.model, key) for _ in range(args.runs)])
-                for name, want, commit in CASES if args.case in name]
+                for name, want, commit in chosen]
         for name, want, answers in said:
-            got = [answer.result() for answer in answers]
+            try:
+                got = [answer.result() for answer in answers]
+            except Refused as exc:
+                pool.shutdown(wait=False, cancel_futures=True)
+                print(f"STOPPED at '{name}': the provider refuses ({exc}). Cost so far: ${sum(COST):.2f}", file=sys.stderr)
+                return 2
             right, unread = got.count(want), got.count(None)
             # One private thing let through is one too many. A false alarm costs a rewrite, or a new rule.
             wrong = right + unread < len(got) or unread > len(got) // 2
             missed += wrong
             print(f"{name:46}{want:10}{right}/{len(got)}{f'   {unread} unreadable' if unread else ''}{'   MISSED' if wrong else ''}", flush=True)
+    print(f"cost: ${sum(COST):.2f}")
     print("every case came out as wanted" if not missed else f"{missed} case(s) missed")
     return 1 if missed else 0
 
