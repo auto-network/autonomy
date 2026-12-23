@@ -3,7 +3,7 @@
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
 const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
 const long = 'I do not want to see my whole message filling the screen. '.repeat(20).trim(), at = '2026-12-22T22:00:00Z';
-const msg = (id, more) => ({id: 'msg:' + id, place: {kind: 'section', ref: 'a'}, to: {label: 'The desk'}, text: long, at, updated_at: at, seen_at: at, state: 'delivered', ...more});
+const msg = (id, more) => ({id: 'msg:' + id, place: {kind: 'section', ref: 'a'}, to: {label: 'Launch 2027 study: coordinator (2), and a name longer than any phone is wide'}, text: long, at, updated_at: at, seen_at: at, state: 'delivered', ...more});
 const html = messages => '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify({version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'},
   orgs: [{id: 'o', name: 'Library', updated_at: at, messages, topics: [{id: 'a', label: 'Desk', title: 'Desk', now: '', source: {kind: 'session', ref: 's@a'},
     asks: [{id: 'q', ask: 'Block them?', why: 'w', default: 'y', ref: {kind: 'session', ref: 's@a'}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]}]}]}]})
@@ -17,7 +17,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
   const high = s => t.js(`document.querySelector('.say ${s}').getBoundingClientRect().height`), put = () => t.js(`document.querySelector('.say .th .put').click()`), gone = () => t.js(`!document.querySelector('.say .th')`);
   try {
     await go('open');
-    out['mine is one line'] = await high('.me') < 50; out['the word is Dismiss'] = await t.js(`document.querySelector('.say .th .put').textContent==='Dismiss'`); out['the whole of it stays low'] = await high('.th') < 110;
+    out['mine is one line'] = await high('.me') < 50; out['the line below is one line, its name cut, nothing past the edge'] = await high('.st_') < 40 && await t.js(`(p=>p.scrollWidth<=p.clientWidth+1&&p.getBoundingClientRect().right<=402)(document.querySelector('.say .st_'))&&!document.querySelector('.say .st_ i')`); out['the word is Dismiss'] = await t.js(`document.querySelector('.say .th .put').textContent==='Dismiss'`); out['the whole of it stays low'] = await high('.th') < 110;
     await put(); await t.wait(200); out['dismissed unanswered'] = await gone() && await t.js(`sent.length===1&&sent[0].id==='msg:1'`);
     await go('answered');
     out['answered: one line of mine, three of theirs'] = await high('.me') < 50 && await high('.you p') < 80;
