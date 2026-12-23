@@ -1250,7 +1250,7 @@ class TestWorktreePage:
         assert "renderWorktreesFragment" in app_js
         assert "fetch('/pages/worktrees')" in app_js
         assert "path === '/worktrees'" in app_js
-        assert "async function route()" in app_js
+        assert "async function route(" in app_js
         assert "await _checkVersion();" in app_js
         assert "data-hard-reload" in app_js
         assert "_watchWorktreesBoot" not in app_js
