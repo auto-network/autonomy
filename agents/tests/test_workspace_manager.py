@@ -538,6 +538,13 @@ def test_a_missing_token_is_named_with_its_organization(monkeypatch, tmp_path):
     assert "library:github.token" in str(failed)  # the log keeps the detail
 
 
+def test_it_is_named_as_this_computer_calls_the_organization(monkeypatch, tmp_path):
+    """So its button opens the step of an organization that is here."""
+    elsewhere = {"autonomy.github.credential": {"payload": {"credential": "harbor:github.token"}}}
+    failed = _needs(monkeypatch, tmp_path, rows=elsewhere)
+    assert (failed.kind, failed.about) == ("secret-missing", NAMES)
+
+
 @pytest.mark.parametrize("definition", [None, {**DEFINED, "scope": "organization"}])
 def test_a_token_no_member_can_add_offers_no_step(monkeypatch, tmp_path, definition):
     assert _needs(monkeypatch, tmp_path, rows=MAPPED, definition=definition).kind == "secret-not-described"

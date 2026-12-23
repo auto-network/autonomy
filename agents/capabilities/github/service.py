@@ -745,7 +745,7 @@ def github_credential_entry(owner: str, *, org: str | None) -> str:
     named or the organization has no row for this owner.
     """
     from tools.graph import settings_ops
-    from tools.graph.schemas.github_credential import SET_ID
+    from tools.graph.schemas.github_credential import SET_ID, entry_here
 
     if not org:
         raise GithubCredentialError(
@@ -771,7 +771,7 @@ def github_credential_entry(owner: str, *, org: str | None) -> str:
             f"audited vault entry {org}:<name>",
             owner=owner, problem="unmapped",
         )
-    return credential
+    return entry_here(credential, org)
 
 
 def github_token_for_owner(owner: str, *, org: str | None) -> str:

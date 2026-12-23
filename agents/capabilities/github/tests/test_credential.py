@@ -159,6 +159,20 @@ def test_the_error_says_what_is_the_matter(store, parts, problem):
     assert err.value.problem == problem
 
 
+def test_the_organization_may_have_another_name_on_this_computer(store):
+    """The row is everybody's and names the entry by its writer's name for the
+    organization; here it is this computer's own name (seen 2026-12-23)."""
+    fake = store(_map("library", "library:github.token", "harbor-library"),
+                 _vault("harbor-library:github.token", "harbor-library", "here"),
+                 _vault("library:github.token", "harbor-library", "another's"))
+    assert wg.github_token_for_owner("library", org="harbor-library") == "here"
+    assert (VAULT_AUDITED_SET_ID, "library:github.token", "harbor-library", []) not in fake.reads
+    with pytest.raises(wg.GithubCredentialError) as err:
+        store(_map("library", "library:github.token", "harbor-library"))
+        wg.github_token_for_owner("library", org="harbor-library")
+    assert (err.value.problem, err.value.credential) == ("absent", "harbor-library:github.token")
+
+
 def test_no_environment_fallback(store, monkeypatch):
     """A token in the environment never stands in for the vault, and no set
     but the mapping and the vault is consulted."""

@@ -51,6 +51,19 @@ SYNOPSIS = {
 }
 
 
+def entry_here(credential: str, org: str) -> str:
+    """The vault entry a row's *credential* names on THIS computer.
+
+    The row is shared by every member, and an organization may be called
+    differently on each computer; the part before the colon is its writer's
+    name for it and always means the organization the row belongs to (its
+    module's rule). A personal store's entries have no such part."""
+    from .workspace import _UNPREFIXED_VAULT_STORES
+
+    _, colon, name = credential.partition(":")
+    return f"{org}:{name}" if colon and org not in _UNPREFIXED_VAULT_STORES else credential
+
+
 @home("organization")
 @publication_band(max="raw")
 @keyed_per_entity(key_strategy="owner")

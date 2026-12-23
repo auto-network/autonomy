@@ -238,7 +238,7 @@ def repository_credential_findings(repos, org: str, *, read, exists=None) -> lis
     local repository needs no credential. Settings reads and an existence
     probe only -- no network, nothing decrypted.
     """
-    from .github_credential import SET_ID as GITHUB_CREDENTIAL_SET_ID
+    from .github_credential import SET_ID as GITHUB_CREDENTIAL_SET_ID, entry_here
     from .vault_credential import VAULT_AUDITED_SET_ID
 
     from tools.graph.git_hosts import github_host
@@ -291,6 +291,7 @@ def repository_credential_findings(repos, org: str, *, read, exists=None) -> lis
                       f"--tier audited)"),
             ))
             continue
+        entry = entry_here(entry, org)
         present, unreadable = probe_audited_entry(
             entry, exists, field=where, name=slug)
         if unreadable is not None:

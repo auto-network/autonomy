@@ -131,3 +131,18 @@ def test_a_local_repository_yields_nothing(store):
     assert row.ready
     assert not [f for f in (*row.blocking, *row.advisory)
                 if f.kind.endswith("repository_credential")]
+
+
+def test_an_entry_named_by_another_computers_name_for_the_organization_is_this_ones(store):
+    """The mapping row is everybody's; its writer may call the organization
+    otherwise. Looked for, and named, is the entry a member here can add."""
+    settings_ops.add_setting(
+        "autonomy.github.credential", 1, "operator-gh", {"credential": "harbor:github-pat"},
+        org=ORG, state="raw")
+    _workspace("ops", OPERATOR_GH_REPOS)
+    [thing] = _things_missing(org_readiness(ORG))
+    assert thing["subject"] == ENTRY and "harbor" not in str(thing)
+    store.add("harbor:github-pat")
+    assert not org_readiness(ORG)[0].ready
+    store.add(ENTRY)
+    assert org_readiness(ORG)[0].ready
