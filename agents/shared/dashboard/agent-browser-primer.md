@@ -167,7 +167,7 @@ When validating a UI bead that references a Design Studio design:
 - If the design has multi-state fixtures, validate every named state
 - Use device preview (390px viewport) to verify mobile breakpoints
 
-See the full Design Studio guide: graph://225a4af7-ee5
+The `design-studio` skill has the rest.
 
 ## Command Reference
 

@@ -650,18 +650,6 @@ def _vm_unavailable(capability_blocks: list[dict], org_mounts: list) -> tuple[li
     return kept, rows
 
 
-def _platform_guides() -> str:
-    """Autonomy's own notes on this computer: "here", "coming" (switched on,
-    not fetched yet) or "off". Unknown counts as here: the warning is for a
-    computer that is known not to have them."""
-    from tools.graph import platform_guides
-
-    try:
-        return platform_guides.presence()
-    except Exception:
-        return "here"
-
-
 def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
                             where: dict | None = None, microvm: bool = False) -> str:
     """Render the workspace runtime primer for a given project config.
@@ -784,6 +772,5 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
         turn_correction=turn_correction,
         commit_policy=commit_policy,
         operator_dashboard_url=_operator_dashboard_url(),
-        platform_guides=_platform_guides(),
         primer_customization_note=PRIMER_CUSTOMIZATION_NOTE,
     )

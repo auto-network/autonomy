@@ -178,9 +178,3 @@ attachment is served as `image/svg+xml`, so the SVG from `mermaid-render`
 works as is; no PNG is needed. When the document also lives in a
 repository, keep the Mermaid source there (GitHub renders it) and use the
 rendered files only in the note.
-
-## Architecture reference
-
-For the full architectural model — schema chain, package_root layout,
-how the workspace primer surfaces this capability — read
-`graph://47b55d8d-491` (canonical signpost).

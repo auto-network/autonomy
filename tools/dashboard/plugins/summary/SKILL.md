@@ -152,8 +152,9 @@ so whoever changes a word of it runs
 
 ## When another session carries on your work
 
-Before anything moves, follow the handoff protocol, `graph://1b8a93af-0fd`.
-The new session asks you what you lost track of, not only what you were
+Before anything moves, write down the goal in the operator's own words, every
+part of the work with what you can vouch for and what you only read about, and
+what you promised in chat. The new session asks you what you lost track of, not only what you were
 doing; it reviews the whole effort against its original goal; and it gives
 the operator that overview. They may prefer to split the work instead: then
 skip the steps below.

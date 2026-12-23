@@ -62,7 +62,7 @@ video-convert --frames '<glob>' <out.{mp4,gif}> [--fps N]
 Exit code 3 with "not provisioned", or `agent-browser record stop` reporting
 that ffmpeg is unavailable, means the host-install has not run on this host or
 the workspace did not enable `video_tooling`. The pinned ffmpeg is populated by
-the Capability Host-Install Runner (protocol graph://149705db-a39), never by
+the Capability Host-Install Runner, never by
 sessions.
 Report it; do not install ffmpeg yourself. On the host, an operator runs
 the runner on demand with `graph capability host-install autonomy/video`

@@ -465,6 +465,9 @@ def _require_read(source_id_prefix: str, label: str):
         return
     marker_dir = Path.home() / ".graph" / "reads"
     if not marker_dir.exists() or not any(marker_dir.glob(f"{source_id_prefix}*")):
+        if get_client().get_source(source_id_prefix) is None:
+            print(f"(The guide {source_id_prefix} is not on this computer; going on without it.)", file=sys.stderr)
+            return
         print(f"REQUIRED READING: {label}", file=sys.stderr)
         print(f"Run:  graph read {source_id_prefix}", file=sys.stderr)
         sys.exit(1)

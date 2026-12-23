@@ -416,5 +416,9 @@ def cmd_follow_remove(args) -> None:
             except Exception as exc:  # noqa: BLE001
                 print(f"  (could not remove {candidate.name}: {exc})",
                       file=sys.stderr)
+    # Autonomy's guides stood in that mirror: back to those of the software.
+    from tools.graph import platform_guides
+    if slug == platform_guides._autonomy()[0]:
+        platform_guides.install_quietly()
     print(f"✓ stopped following {slug}" + (
         " and removed its mirror" if with_removed else ""))

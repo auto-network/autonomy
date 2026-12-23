@@ -100,6 +100,15 @@ bd_run() {
 # override flag: reading the short guide is the intended cost.
 BEAD_GUIDE_NOTE="294ae4a8"
 
+# Nobody is held up by a guide this computer doesn't have. Asked with a home of
+# its own, so that asking doesn't count as having read it.
+_guide_is_here() {
+    _h="$(mktemp -d)" || return 0
+    HOME="$_h" graph read "$BEAD_GUIDE_NOTE" --max-chars 1 >/dev/null 2>&1; _r=$?
+    rm -rf "$_h"
+    [ "$_r" -eq 0 ]
+}
+
 if [ -n "$BEAD_GUIDE_NOTE" ]; then
     _needs_guide=0
     case "${1:-}" in
@@ -118,7 +127,8 @@ if [ -n "$BEAD_GUIDE_NOTE" ]; then
             done ;;
     esac
     if [ "$_needs_guide" -eq 1 ] \
-        && ! ls "$HOME/.graph/reads/$BEAD_GUIDE_NOTE"* >/dev/null 2>&1; then
+        && ! ls "$HOME/.graph/reads/$BEAD_GUIDE_NOTE"* >/dev/null 2>&1 \
+        && _guide_is_here; then
         echo "bd guide gate: REQUIRED READING before writing bead text" >&2
         echo "  Read the bead writing guide first:" >&2
         echo "      graph read $BEAD_GUIDE_NOTE" >&2

@@ -374,7 +374,7 @@ Screens resolve keys through the org member directory
 (`autonomy.org.member-profile`: display name, avatar — the name the
 member chose FOR THIS ORG) — so a rename re-labels history and an
 unmapped key renders truncated, never as raw hex. When the
-signed-settings envelope lands (design `graph://21a0da9e-1c2`), rows
+signed-settings envelope lands, rows
 carry the writer's membership identity by construction and the stamp
 becomes redundant. Never store a resolved display name.
 

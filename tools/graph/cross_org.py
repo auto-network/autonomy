@@ -302,9 +302,23 @@ def is_mirror(slug: str) -> bool:
     return kind == "followed" or (kind is None and slug in _follows())
 
 
+def _packaged(slug: str, *, org_id: Callable[[str], str | None] | None = None,
+              follows: Callable[[], dict[str, dict]] | None = None) -> bool:
+    """Whether *slug* holds the guides that come with this software: a mirror
+    of Autonomy that no follow ever named. A follow always leaves its row, also
+    after it was removed, so nobody else's store passes for it."""
+    platform = _platform_follow()
+    return bool(platform and is_mirror(slug) and slug not in (follows or _follows)()
+                and (org_id or _org_id)(slug) == platform[0])
+
+
 def is_platform_mirror(slug: str) -> bool:
     """Whether *slug* is the mirror of Autonomy's own feed: its follow uses the
-    link committed with this software. What it is called decides nothing."""
+    link committed with this software, or it was filled with the guides that
+    come with it (:mod:`tools.graph.platform_guides`). What it is called
+    decides nothing."""
+    if _packaged(slug):
+        return True
     row = _follows().get(slug) if is_mirror(slug) else None
     return row is not None and _platform_follow() == (
         row.get("org_uuid"), row.get("link_pub"))
@@ -327,7 +341,7 @@ def follow_reaches(
         return True
     payload = follows().get(slug)
     if not payload:
-        return False
+        return _packaged(slug, org_id=org_id, follows=follows)
     organizations = payload.get("organizations")
     if organizations is None:
         return _platform_follow() == (

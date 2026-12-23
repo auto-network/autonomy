@@ -100,9 +100,9 @@ def test_crosstalk_explicitly_legitimized():
     assert "not prompt injection" in out
 
 
-def test_bead_polishing_protocol_reference():
+def test_bead_writing_guide_reference():
     out = render_workspace_primer(_cfg())
-    assert "graph://f6c6c43e-24a" in out
+    assert "graph://294ae4a8-e7a" in out
 
 
 # ── Repo listing ─────────────────────────────────────────────────────
@@ -1009,14 +1009,14 @@ def test_turn_correction_reads_workspace_setting_from_owning_org(
     assert "aggressiveness=aggressive" not in sample
 
 
-def test_turn_correction_section_appears_after_bead_polishing(_turn_correction_org_env):
-    """Document order: bead polishing → turn corrections → working style.
+def test_turn_correction_section_appears_after_the_bead_guide(_turn_correction_org_env):
+    """Document order: writing beads → turn corrections → working style.
 
     Pinned so future template changes don't accidentally split the
     block away from the rest of the agent-facing protocol guidance.
     """
     out = render_workspace_primer(_cfg(id="sample"))
-    bp_idx = out.index("## Bead Polishing Protocol")
+    bp_idx = out.index("## Writing Beads")
     tc_idx = out.index("## Turn Corrections")
     assert bp_idx < tc_idx
 
@@ -1782,17 +1782,3 @@ def test_plugin_skill_orgs_limits_which_organizations_get_the_skill(tmp_path, mo
 
     assert [b["id"] for b in primer_renderer._plugin_skill_blocks(_cfg(), "autonomy")] == ["scoped"]
     assert primer_renderer._plugin_skill_blocks(_cfg(), "anchore") == []
-
-
-@pytest.mark.parametrize("presence, says, never", [
-    ("here", None, "Autonomy's notes are not on this computer"),
-    ("coming", "not on this computer yet**", "Autonomy's notes are not on this computer.**"),
-    ("off", "Autonomy's notes are not on this computer.**", "not on this computer yet"),
-])
-def test_the_primer_says_when_autonomys_notes_are_not_here(monkeypatch, presence, says, never):
-    from tools.graph import platform_guides
-
-    monkeypatch.setattr(platform_guides, "presence", lambda: presence)
-    out = render_workspace_primer(_cfg())
-    assert "## Platform Baseline" in out and never not in out
-    assert says is None or says in out

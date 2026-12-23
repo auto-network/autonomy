@@ -106,7 +106,7 @@ For a host file outside the operator's home, mount it through a throwaway
 container: `docker run --rm -v /:/host:ro alpine cat /host/etc/os-release`.
 
 Without `-u autonomy`, `docker exec` runs as root and leaves root-owned files
-in trees the node's services own (graph://6b998890-3ce).
+in trees the node's services own.
 
 ## Not Reachable From Here
 
@@ -119,8 +119,7 @@ in trees the node's services own (graph://6b998890-3ce).
 
 ## Fleet Diagnostics
 
-For any question about fleet setup, network, connectivity or sync, read the
-signpost `graph read 99009c9f-422`, then run
+For any question about fleet setup, network, connectivity or sync, run
 `python3 -m tools.network.fleet_doctor` from `/workspace/repo` before
 hand-reading logs or SQL.
 

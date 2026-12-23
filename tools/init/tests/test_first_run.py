@@ -201,8 +201,8 @@ def test_invalid_first_org_slug_rejected(tmp_path):
         initialize(tmp_path, first_org="../evil", tls=False)
 
 
-def test_first_run_does_not_answer_for_the_person_about_the_guides(tmp_path):
-    """No follow of Autonomy without a yes (tools/graph/platform_guides.py)."""
+def test_first_run_follows_nobody(tmp_path):
+    """Autonomy's guides come with the software (tools/graph/platform_guides.py)."""
     report = initialize(tmp_path, tls=False)
     conn = sqlite3.connect(str(tmp_path / "data" / "personal.db"))
     try:

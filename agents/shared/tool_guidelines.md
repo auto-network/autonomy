@@ -59,7 +59,7 @@ graph set-nag --dispatch          # Enable dispatch completion nag (--off to dis
 3. `graph dispatch status` — check overall queue at any time
 4. `graph dispatch status <bead-id>` — inspect a completed run's results
 
-**Working with settings (`graph set`):** read the Setting Primitive signpost `graph://0d3f750f-f9c` and the rubric `graph://4d88c2ad-625` (crib `graph://8cd0ded4-7d9`) first. **You MUST read the rubric when deciding the org scope or publication state of a new setting** — the wrong org or state silently misfiles it or leaks it.
+**Working with settings (`graph set`):** read who can see what you write, `graph://8cf067e3-ca3`, first. **You MUST read it when deciding the org scope or publication state of a new setting** — the wrong org or state silently misfiles it or leaks it.
 
 ## Prior-art gate
 
@@ -215,15 +215,14 @@ real run first:
 1. **The ref must be a concrete token** — six or more ref-safe characters
    matching `[A-Za-z0-9/][A-Za-z0-9/_.:-]{5,}`. `functional-proof: abcdef`,
    `functional-proof: /workspace/output/run/functional_check.log`, and
-   `functional-proof: edf85f2c-5bf` all satisfy it.
+   `functional-proof: run-2026-01-31.log` all satisfy it.
 2. **Literal angle-bracket examples do NOT satisfy the gate.** Quoting the
    syntax — `functional-proof: <ref>`, `functional-proof: <graph attachment
    id | output path>` — is documentation, not proof, and is rejected. This
    exclusion caught a real false-positive: the gate's own first red run sailed
    through because the bead description quoted the contract.
 
-The exact refusal you will see if you try to close without proof (verbatim
-from the fleet-proof transcript, graph attachment `edf85f2c-5bf`):
+The exact refusal you will see if you try to close without proof (verbatim):
 
 ```
 bd-close gate: REFUSING to close <id>
@@ -298,7 +297,7 @@ is authoritative.
 UI beads MUST be implemented from a Design Studio design, not from prose descriptions.
 
 Before implementing any UI bead:
-1. Read the Design Studio guide: graph://225a4af7-ee5
+1. Read the `design-studio` skill
 2. Fetch the design: `curl -sk https://localhost:8080/api/design/{design_id}/full`
 3. Extract the HTML from `variants[last].html`
 4. Copy the HTML + CSS directly into the template — do NOT rewrite or improvise

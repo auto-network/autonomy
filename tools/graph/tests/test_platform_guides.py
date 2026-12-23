@@ -1,147 +1,190 @@
-"""Autonomy's guides are fetched only after a yes (auto-7w46n)."""
+"""Autonomy's guides come with the software and are read without fetching anything (auto-7w46n)."""
 from __future__ import annotations
 
-import base64
+import re
+import sqlite3
+from pathlib import Path
 
 import pytest
 
-from tools.graph import platform_guides as guides
-from tools.graph.curation import allowlist
-from tools.graph.db import GraphDB
+from tools.graph import cross_org, ops, platform_guides as guides, settings_ops
+from tools.graph.db import FollowedOrgReadOnly, GraphDB, _org_db_path
+from tools.graph.schemas.org_follow import ORG_FOLLOW_REVISION, ORG_FOLLOW_SET_ID
 
-UUID = "2d4b90cb-1e89-452b-82cb-68ca44fd8e52"
-LINK = {"org_uuid": UUID, "rendezvous": "https://relay.test/l/" + "ab" * 16, "link_pub": "cd" * 32}
+REPO = Path(__file__).resolve().parents[3]
+SLUG, UUID = guides._autonomy()
+ID = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"
 
 
-@pytest.fixture
-def commit(tmp_path, monkeypatch):
-    """A person's store, and ``commit(**follow)``: the link committed with the software."""
+def guide(text="# Lending\n\nzebrafish", version=1, id=ID):
+    return guides.Guide(id=id, version=version, created="2026-01-02T03:04:05Z", tags=("howto",), text=text)
+
+
+@pytest.fixture(autouse=True)
+def stores(tmp_path, monkeypatch):
+    """A new computer: the person's store and one organization of theirs."""
     orgs = tmp_path / "orgs"
     orgs.mkdir()
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs))
     for name in ("GRAPH_DB", "GRAPH_API", "GRAPH_ORG"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cross_org, "_FOLLOWS", None)
     GraphDB.close_all_pooled()
     GraphDB.create_org_db("personal", type_="personal").close()
-
-    def write(**follow):
-        path = tmp_path / "allowlist.yaml"
-        lines = ["org: autonomy", "version: 1", "canonical:", "  - e2c81892-0fb  # a prefix",
-                 "published:", "  - 497cdc20-d43  # a prefix"]
-        if follow:
-            lines += ["follow:"] + [f'  {key}: "{value}"' for key, value in follow.items()]
-        path.write_text("\n".join(lines) + "\n")
-        monkeypatch.setattr(allowlist, "DEFAULT_AUTONOMY_PATH", path)
-
-    write(**LINK)
-    yield write
+    GraphDB.create_org_db("library").close()
+    yield
     GraphDB.close_all_pooled()
 
 
-def followed() -> list[str]:
-    from tools.network.fleet_sync_scheduler import _enabled_follow_rows
-
-    return [slug for slug, _payload in _enabled_follow_rows()]
-
-
-def test_nothing_is_fetched_before_a_yes_and_after_a_no(commit):
-    assert guides.state() == {"on": False, "answered": False, "available": True}
-    assert followed() == []
-    assert guides.switch(False) == {"on": False, "answered": True, "available": True}
-    assert followed() == []
-    assert guides.switch(True)["on"] is True
-    assert followed() == ["autonomy"]
-    assert guides.switch(False)["on"] is False
-    assert followed() == []
+def follow(enabled=True):
+    settings_ops.write_by_key(ORG_FOLLOW_SET_ID, ORG_FOLLOW_REVISION, SLUG, {
+        "org_uuid": UUID, "rendezvous": "https://relay.test/l/" + "ab" * 16, "link_pub": "cd" * 32,
+        "enabled": enabled, "added_at": "2026-01-01T00:00:00Z"}, org=None)
 
 
-def test_the_answer_survives_a_restart(commit):
-    guides.switch(True)
-    GraphDB.close_all_pooled()
-    assert guides.state()["on"] is True
+def text_of(org="library"):
+    full = ops.read_source_full(ID[:12], org=org, max_chars=0)
+    return [e["content"] for e in full["entries"]] if full else None
 
 
-def test_the_row_is_the_committed_link_and_fits_the_schema(commit):
-    from tools.graph import schemas
-    from tools.graph.schemas.org_follow import ORG_FOLLOW_REVISION, ORG_FOLLOW_SET_ID
-
-    raw = bytes(range(32))   # the fragment as it stands in the published address
-    commit(**{**LINK, "link_pub": base64.urlsafe_b64encode(raw).decode().rstrip("="),
-              "registry_url": "https://relay.test"})
-    guides.switch(True)
-    row = guides._row("autonomy")
-    schemas.validate_payload(ORG_FOLLOW_SET_ID, ORG_FOLLOW_REVISION, row)
-    assert (row["org_uuid"], row["rendezvous"], row["link_pub"], row["registry_url"]) == (
-        UUID, LINK["rendezvous"], raw.hex(), "https://relay.test")
+def test_every_organization_reads_and_finds_them():
+    assert guides.install([guide()]) == "1 guides"
+    for org in ("library", "personal"):
+        assert text_of(org) == ["# Lending\n\nzebrafish"]
+        assert [r["source_id"] for r in ops.search("zebrafish", org=org)] == [ID]
+    with ops.agent_reading():
+        assert 'platform-documentation="yes"' in text_of()[0].split("\n", 1)[0]
 
 
-def test_a_yes_takes_the_link_as_it_is_now_and_keeps_the_rest(commit):
-    guides.switch(True)
-    before = guides._row("autonomy")
-    commit(**{**LINK, "link_pub": "ef" * 32})
-    guides.switch(True)
-    after = guides._row("autonomy")
-    assert after["link_pub"] == "ef" * 32 and after["added_at"] == before["added_at"]
+def test_nothing_is_followed_and_nobody_writes_there():
+    from tools.network.fleet_sync_scheduler import _enabled_follow_rows, materialize_follow_scopes
+
+    guides.install([guide()])
+    assert _enabled_follow_rows() == [] and materialize_follow_scopes() == []
+    with pytest.raises(FollowedOrgReadOnly):
+        ops.create_note("mine", org=SLUG)
 
 
-@pytest.mark.parametrize("follow, why", [
-    ({}, "not published yet"),
-    ({"org_uuid": UUID}, "not published yet"),
-    ({**LINK, "rendezvous": "<placeholder>"}, "not published yet"),
-    ({**LINK, "link_pub": "AAAA"}, "not a channel key"),
-])
-def test_without_a_usable_link_there_is_nothing_to_switch(commit, follow, why):
-    commit(**follow)
-    assert guides.state() == {"on": False, "answered": False, "available": False}
-    with pytest.raises(guides.GuidesUnavailable, match=why):
-        guides.switch(True)
+def test_an_update_brings_the_newer_text_once_and_takes_out_what_is_gone():
+    other = guide("# Old\n\nx", id="1" + ID[1:])
+    guides.install([guide(), other])
+    assert guides.install([guide(), other]) == "unchanged"
+    guides.install([guide("# Lending\n\nquokka", 2)])
+    assert text_of() == ["# Lending\n\nquokka"]
+    assert ops.search("zebrafish", org="library") == []
+    assert ops.read_source_full(other.id, org="library") is None
 
 
-def test_the_computer_that_holds_the_organization_does_not_follow_itself(commit):
-    GraphDB.create_org_db("autonomy", type_="shared", org_id=UUID).close()
-    assert guides.state()["available"] is False
-    with pytest.raises(guides.GuidesUnavailable, match="holds the organization"):
-        guides.switch(True)
+def test_who_follows_keeps_the_live_notes():
+    follow()
+    assert guides.install([guide()]).startswith("followed")
+    assert not _org_db_path(SLUG).exists()
 
 
-def test_presence_goes_by_the_copy_not_by_the_switch(commit):
-    from tools.network.fleet_sync_scheduler import materialize_follow_scopes
+def test_followed_later_the_live_text_replaces_ours():
+    from tools.network.fleet_sync.follow_mirror import prune_to_generation
 
-    assert guides.presence() == "off"
-    guides.switch(True)
-    assert guides.presence() == "coming"
-    materialize_follow_scopes()
-    assert guides.presence() == "here"
-    guides.switch(False)
-    assert guides.presence() == "here", "what was fetched stays"
-
-
-def test_the_copy_a_yes_made_does_not_take_the_switch_away(commit):
-    from tools.network.fleet_sync_scheduler import materialize_follow_scopes
-
-    guides.switch(True)
-    materialize_follow_scopes()
-    assert guides.state() == {"on": True, "answered": True, "available": True}
+    guides.install([guide()])
+    conn = sqlite3.connect(_org_db_path(SLUG))
+    conn.execute("INSERT INTO thoughts(id, source_id, content, turn_number) VALUES ('live', ?, 'the live text', 1)", (ID,))
+    conn.commit()
+    prune_to_generation(conn, {ID})
+    assert conn.execute("SELECT id FROM thoughts").fetchall() == [("live",)]
+    conn.close()
 
 
-def test_after_a_yes_every_organization_reads_the_guides(commit, monkeypatch):
-    """The committed link's key says so (cross_org.follow_reaches); a follow of
-    anybody else that names no organization reaches nobody."""
-    from tools.graph import cross_org
-    from tools.network.fleet_sync_scheduler import materialize_follow_scopes
+def test_who_stops_following_has_the_guides_again(monkeypatch):
+    from argparse import Namespace
 
-    monkeypatch.setattr(cross_org, "_PLATFORM_FOLLOW", None)
-    GraphDB.create_org_db("garden-club").close()
-    guides.switch(True)
-    materialize_follow_scopes()
-    assert "organizations" not in guides._row("autonomy")
-    assert cross_org.follow_reaches("autonomy", "garden-club") is True
-    other = {"autonomy": {**guides._row("autonomy"), "link_pub": "ef" * 32}}
-    assert cross_org.follow_reaches("autonomy", "garden-club", follows=lambda: other) is False
+    from tools.graph.follow_cmd import cmd_follow_remove
+
+    monkeypatch.setattr(cross_org, "_PLATFORM_FOLLOW", (UUID, "cd" * 32))   # the link of follow()
+    monkeypatch.setattr(guides, "load", lambda: [guide()])
+    guides.install()
+    follow()
+    cmd_follow_remove(Namespace(target=SLUG, keep_mirror=False))
+    assert text_of() == ["# Lending\n\nzebrafish"]
+    assert cross_org.is_platform_mirror(SLUG)
 
 
-def test_the_link_in_this_repository_can_be_followed(commit):
-    from pathlib import Path
+@pytest.mark.parametrize("kind", ["shared", "followed"])
+def test_an_organization_of_that_name_is_left_alone(kind):
+    GraphDB.create_org_db(SLUG, type_=kind).close()
+    assert "organization of its own" in guides.install([guide()])
+    assert text_of() is None
+    assert not cross_org.is_platform_mirror(SLUG)
 
-    slug, fields = guides._committed(Path(allowlist.__file__).with_name("autonomy-bootstrap-allowlist.yaml"))
-    assert slug == "autonomy" and fields["org_uuid"] == UUID and len(fields["link_pub"]) == 64
+
+def test_a_fault_never_stops_the_start(monkeypatch):
+    monkeypatch.setattr(guides, "load", lambda: 1 / 0)
+    assert guides.install_quietly().startswith("not put in place")
+
+
+# ── The folder ───────────────────────────────────────────────
+
+
+def test_only_a_published_text_that_was_read_is_written(tmp_path):
+    good, folder = guide(), tmp_path
+    (folder / "gone.md").write_text("x")
+    (folder / guides.READ).write_text(f"# read by two\n{good.digest} {ID[:12]}\n")
+    for state, now, says in (("curated", good, "not published"), ("published", guide("# Lending\n\nedited"), "edited after")):
+        with pytest.raises(guides.GuidesError, match=f"{ID[:12]}.*{says}"):
+            guides.write(folder, fetch=lambda note: (state, now))
+        assert (folder / "gone.md").exists()
+    guides.write(folder, fetch=lambda note: ("published", good))
+    assert [p.name for p in folder.glob("*.md")] == [f"{ID[:12]}.md"]
+    assert guides.load(folder) == [good]
+
+
+def test_the_folder_holds_exactly_what_was_read():
+    held = {g.id[:12]: g.digest for g in guides.load()}
+    assert held and held == guides.read_digests()
+    for g in guides.load():
+        assert g.text.startswith("# ") and guides.parse(g.dump()) == g
+
+
+NOTE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{3}\b")
+
+
+def named() -> dict[str, str]:
+    """Every note an agent on a new computer is sent to, and where it is named."""
+    from agents.primer_renderer import PRIMER_CUSTOMIZATION_NOTE
+
+    said = {PRIMER_CUSTOMIZATION_NOTE: "the primer"}
+    texts = [*(REPO / "agents/primers").glob("*.j2"), *(REPO / "agents/shared").rglob("*.md"),
+             *(REPO / "agents/capabilities").glob("*/*.md"), *(REPO / "tools/dashboard/plugins").glob("*/SKILL.md"),
+             *(REPO / "tools/dashboard/plugins").glob("*/settings/*.json"), *(REPO / "tools/graph/guides").glob("*.md")]
+    for path in texts:
+        text = path.read_text("utf-8")
+        if path.parent.name == "guides":
+            text = guides.parse(text).text
+        said.update({note: path.name for note in NOTE.findall(text)})
+    return said
+
+
+def demanded() -> set[str]:
+    """What a command wants read before it goes on."""
+    cli = (REPO / "tools/graph/cli.py").read_text("utf-8")
+    asked = set(re.findall(r'_require_read\(\s*"([0-9a-f]{8})"', cli))
+    asked |= set(re.findall(r'^BEAD_WRITING_GUIDE_NOTE = "([0-9a-f]{8})"', cli, re.M))
+    return asked | set(re.findall(r'^BEAD_GUIDE_NOTE="([0-9a-f]{8})"', (REPO / "tools/beads/bd").read_text("utf-8"), re.M))
+
+
+def test_no_agent_is_sent_to_a_note_that_is_not_there():
+    held = {g.id[:12] for g in guides.load()}
+    assert {note: where for note, where in named().items() if note not in held} == {}
+    assert len(demanded()) == 3 and demanded() <= {note[:8] for note in held}
+
+
+def test_nobody_is_held_up_by_a_guide_the_computer_does_not_have(tmp_path, monkeypatch, capsys):
+    from tools.graph import cli
+
+    here = [{"id": ID}]
+    monkeypatch.setattr(cli, "_in_container", lambda: True)
+    monkeypatch.setattr(cli.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(cli, "get_client", lambda: type("C", (), {"get_source": lambda self, note: here[0]})())
+    with pytest.raises(SystemExit):
+        cli._require_read("0f0f0f0f", "Read it.")
+    here[0] = None
+    cli._require_read("0f0f0f0f", "Read it.")
+    assert "not on this computer" in capsys.readouterr().err

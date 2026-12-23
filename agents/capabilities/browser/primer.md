@@ -30,4 +30,3 @@ for private headless browsing instead.
   bypass a challenge.
 
 Full contract, schema, outcomes and troubleshooting: the `browser` skill.
-Runbook: graph://12bf59f5-813.

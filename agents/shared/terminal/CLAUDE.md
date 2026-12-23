@@ -105,7 +105,6 @@ Three zoom levels — make each readable on its own:
 
 **See also:**
 - Activity surface: `/activity` (Attention tab)
-- Architecture note: `graph://f069c902-d65`
 
 ### bd — Beads Issue Tracker
 Work tracking. Dolt-backed, read-write in this session.
@@ -145,9 +144,9 @@ See `agents/shared/dashboard/agent-browser-primer.md` for dashboard-specific pat
 - **beads** track work: `graph bead`
 - **Local `~/.claude/`** is ephemeral — wiped when this container exits. Never save memories here.
 
-## Bead Polishing Protocol
-When formulating or refining beads, read the protocol directly:
-`graph://f6c6c43e-24a`  (resolves to: `graph read f6c6c43e-24a`)
+## Writing Beads
+Before you write a bead's text, read the guide; `graph bead` stops until you have:
+`graph://294ae4a8-e7a`  (resolves to: `graph read 294ae4a8-e7a`)
 
 ## Session identity — set these as soon as you understand your task
 

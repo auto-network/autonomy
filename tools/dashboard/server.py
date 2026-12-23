@@ -28131,6 +28131,10 @@ async def _on_startup():
         )
     _vault_release_sweeper_task = asyncio.create_task(_vault_release_sweeper())
     _mark("vault_release_sweeper.reconcile_on_startup")
+    # Autonomy's guides, as they come with this version of the software.
+    from tools.graph import platform_guides as _platform_guides
+    await asyncio.to_thread(_platform_guides.install_quietly)
+    _mark("platform_guides.install")
     # Shared folders: the lease and commit host for this machine's sessions
     # (graph://0fba493b-78d components 2-3). Holdings whose lease row still
     # names their session here are taken up again; any other writer's copy

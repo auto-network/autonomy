@@ -175,6 +175,10 @@ def prune_to_generation(
             _PUBLIC_STATES,
         )
         pruned = cur.rowcount if cur.rowcount is not None else 0
+        # A guide that came with the software (platform_guides) and now came
+        # live too: its own text goes, or the note would have both.
+        if _table_present(conn, "thoughts"):
+            conn.execute("DELETE FROM thoughts WHERE json_extract(metadata, '$.packaged') IS NOT NULL")
         # Satellites orphaned by the source prune. Done explicitly rather than
         # by ON DELETE CASCADE so the outcome does not depend on the
         # connection's foreign_keys pragma, and so attachments (which declare

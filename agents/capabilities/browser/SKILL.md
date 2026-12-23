@@ -30,7 +30,7 @@ under the owner's own identity, on the owner's own accounts.
 
 Every call: `Authorization: Bearer $CROSSTALK_TOKEN` against `$GRAPH_API`. Your
 organization and workspace come from the token, never from a request field.
-Runbook (enabling, operator view, limits): graph://12bf59f5-813.
+
 
 ```text
 POST   /api/browser/leases                        {"adapter":"chrome-headed","profile":{"kind":"ephemeral"},"ttl_s":1800}
