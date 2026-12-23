@@ -95,6 +95,13 @@ class WorkspaceImageBuildV1(SettingSchema):
                 "auto-eamj8). Present on every success since then"
             ),
         },
+        "build_flags": {
+            "type": "string",
+            "description": (
+                "How a failed build was run; once that changes in a newer "
+                "version, it is tried again"
+            ),
+        },
         "memory_gb": {
             "type": "integer",
             "description": "The build's memory limit in GB; the next one begins with it",

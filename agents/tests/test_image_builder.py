@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from agents import image_builder, workspace_settings
+from tools.graph import schemas
 from tools.graph.schemas.session_base_image_build import SessionBaseImageBuildV1
 from tools.graph.schemas.workspace_image_build import WorkspaceImageBuildV1
 
@@ -95,6 +96,8 @@ def stores(monkeypatch):
 
     def upsert_by_key(set_id, revision, key, payload, *, org):
         assert org == "machine"
+        # As the store does: a row its schema doesn't know is refused.
+        schemas.validate_payload(set_id, revision, payload)
         if set_id == image_builder.BASE_BUILD_SET_ID:
             state.base[key] = payload
             return "id-" + key
