@@ -162,6 +162,12 @@ skip the steps below.
 
 ## When they write to you
 
+A comment "to nobody in particular" is offered to everyone at work. Is it
+about your work, take it with your first sentence: `graph ask reply ID "..."`.
+The first has it; begin nothing before the command says it is yours. Taking
+it permits nothing that needs their yes. If it isn't about your work, do
+nothing and don't mention it.
+
 A message from their front page says so and carries an id. Reply where they
 wrote it, soon, in one to three plain sentences (at most 400 characters):
 `graph ask reply ID "It's live since this morning; the phone test is next."`

@@ -68,6 +68,10 @@ class MessageService:
     def _join(self, org: str, row: dict, said: dict | None) -> dict:
         said = said or {}
         out = {**row, "to": (self.follow_named if (row.get("place") or {}).get("kind") == "overview" else self.follow)(org, said.get("to") or row["to"]), "replies": said.get("replies") or []}
+        if row.get("comment"):                          # whose it is, '' while it looks for its one (comments.py)
+            from tools.dashboard.plugins.summary import comments
+            out["named"] = out["to"]
+            out["to"] = comments.holder_of(out)
         if out["replies"] and row.get("delivery") != "delivered":     # it plainly arrived
             out["delivery"], out["delivered_at"] = "delivered", out["replies"][0]["at"]
         return out
@@ -94,9 +98,10 @@ class MessageService:
 
     # ---- the operator ---------------------------------------------------
     def send(self, org: str, *, to: str, text: str, place: dict, by: str, machine_tag: str,
-             showing: dict | None = None, files: list[dict] | None = None, n: str = "") -> dict:
+             showing: dict | None = None, files: list[dict] | None = None, n: str = "", comment: dict | None = None) -> dict:
         """*n*: the number their page gave it (answers.NUMBER). It names the
-        message, so the same one again finds it and nothing is sent twice."""
+        message, so the same one again finds it and nothing is sent twice.
+        *comment*: it looks for its one, and goes to nobody yet (comments.py)."""
         text = (text or "").strip()
         if not text and not files:
             return {"status": "rejected", "error": "empty message"}
@@ -111,8 +116,10 @@ class MessageService:
             with self._lock:                                # two in one second still have an order
                 self._last = after(asks.now_iso(), self._last)
                 at = self._last
-            row = self._row(to, text, place, by, at, showing, files)
+            row = {**self._row(to, text, place, by, at, showing, files), **({"comment": comment} if comment else {})}
             self.store.write(org, key, row)
+        if comment and not comment.get("handed_at"):
+            return {"status": "sent", "id": mid, "key": key, "delivered": False}
         return {"status": "sent", "id": mid, "key": key, "delivered": self._try(org, key, row)}
 
     def sent(self, org: str, n: str, text: str) -> dict | None:
@@ -142,8 +149,9 @@ class MessageService:
         said = (row["text"] or "(no words, only what is attached)") + attached.lines(row.get("files"))
         compose = self.compose.get((row.get("place") or {}).get("kind") or "")
         msg = compose({**row, "text": said, "org": org}, mid) if compose else (f"{said}\n\n(The operator wrote this on their front page and reads your answer there, not here: graph say \"One "
-               "sentence.\" [--more \"up to three more\"]. Say only what they should know now.)") if (row.get("place") or {}).get("kind") == "overview" else (
-               "Message from the operator, written on their front page"
+               "sentence.\" [--more \"up to three more\"]. Say only what they should know now.)") if (row.get("place") or {}).get("kind") == "overview" and not row.get("comment") else (
+               ("Nobody has answered this comment of the operator's, so it is yours to answer. Written on their front page" if (row.get("comment") or {}).get("offered")
+                else "Message from the operator, written on their front page")
                + (f", about \u201c{about}\u201d" if about else "") + f": {said}\n"
                + ("They are talking about that question, not answering it: it is still open, and its answer comes to you by itself.\n"
                   if (row.get("showing") or {}).get("ask") and row["showing"]["ask"] == (row.get("place") or {}).get("ref") else "")
@@ -170,10 +178,11 @@ class MessageService:
         return ok
 
     # ---- the session ----------------------------------------------------
-    def reply(self, org: str, mid: str, session_ref: str, text: str) -> dict:
+    def reply(self, org: str, mid: str, session_ref: str, text: str, found: tuple[str, dict] | None = None) -> dict:
         """The session the message went to replies. Its words are checked once,
-        by the fixed rules alone: a reply should be quick."""
-        found = self.mine(org, mid, session_ref)
+        by the fixed rules alone: a reply should be quick. *found*: the message,
+        when it is known to be this session's."""
+        found = found or self.mine(org, mid, session_ref)
         if not found:
             return dict(MISSING)
         key, _row = found
@@ -197,12 +206,19 @@ class MessageService:
     def mine(self, org: str, mid: str, session_ref: str) -> tuple[str, dict] | None:
         """The message *mid*, when it is for the session *session_ref*: from its
         row, or as it was handed over with the delivery, before the row synced."""
+        return next(((k, r) for k, r in self._known(org) if session_ref and k.rpartition(":")[2] == mid and str(r.get("to")).lower() == session_ref.lower()), None)
+
+    def _known(self, org: str) -> list[tuple[str, dict]]:
+        """:meth:`view`, and what was handed over and hasn't synced yet."""
         rows = dict(self.view(org))
         for (o, key), row in list(self._handed.items()):
             if o == org and key not in rows:
                 rows[key] = self._join(org, row, self.answers.get(org, key))
-        return next(((k, r) for k, r in rows.items()
-                     if k.rpartition(":")[2] == mid and str(r.get("to")).lower() == session_ref.lower()), None)
+        return list(rows.items())
+
+    def comment(self, org: str, mid: str) -> str:
+        """The key of the message *mid* when it looked, or looks, for its one."""
+        return next((k for k, r in self._known(org) if k.rpartition(":")[2] == mid and r.get("comment")), "")
 
     def handed(self, org: str, key: str, row: dict) -> None:
         """A message for a session here, from the machine it was written on."""
@@ -231,6 +247,8 @@ class MessageService:
         now = self.clock()
         rows = self.store.changed(org, self.answers.set_id) if hasattr(self.store, "changed") else self.store.rows(org)
         for key, row in rows:
+            if row.get("comment") and not row["comment"].get("handed_at"):
+                continue                                # nobody's yet, or taken by its own word (comments.py)
             if owner in key and row.get("delivery") in ("waiting", "pending") \
                     and now - asks._ts(row["at"]) < KEEP_S \
                     and now - asks._ts(row.get("last_attempt_at") or row["at"]) >= asks.DELIVERY_RETRY_S:

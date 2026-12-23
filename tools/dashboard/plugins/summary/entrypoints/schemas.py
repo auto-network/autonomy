@@ -415,6 +415,9 @@ class SessionMessageV1(SettingSchema):
     attempts: int = field(default=0, description="Delivery attempts")
     last_attempt_at: str = field(default="", description="ISO-8601")
     reminded_at: str = field(default="", description="ISO-8601, when its session was reminded of it (better.py)")
+    comment: dict = field(default_factory=dict,
+                          description="Set when it was written to nobody in particular (comments.py): {until, offered: [{ref, at, sent}], "
+                                      "idle_at, taken: {ref, at}, handed_at, cancelled_at}. ``to`` is then who gets it when nobody takes it")
 
 
 ANSWER_SET_ID = "session.ask.answer"

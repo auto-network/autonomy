@@ -1149,6 +1149,75 @@ def message_service():
     return _MESSAGES
 
 
+_COMMENTS = None
+DECIDE_TIMEOUT_S = 8.0
+#: Read a message in the middle of their work. Others count as idle: they are woken for it.
+READS_IN_PASSING = {"claude"}
+NOT_OFFERED = {"", "host", "dispatch", "librarian", "agentic", "agent-run"}
+
+
+def comment_service():
+    global _COMMENTS
+    if _COMMENTS is None:
+        from tools.dashboard.plugins.summary import comments
+        _COMMENTS = comments.CommentService(message_service(), people=people_at_work, named=who_answers, wakes=worth_waking)
+    return _COMMENTS
+
+
+def people_at_work(org: str) -> list[dict]:
+    """The organization's running sessions that can be written to, last active
+    first (comments.CommentService). Host terminals are the operator's own, and
+    a job the dashboard started has one thing to do: neither is among them."""
+    if MOCK:                                    # the sessions the mock's file says are running
+        try:
+            with open(os.environ.get("SUMMARY_MOCK_LIVE_FILE", "/tmp/summary-mock-live.txt")) as fh:
+                return [{"ref": f"{n}@{machine_label()}", "label": n, "active_at": time.time(), "state": "working", "passing": True} for n in fh.read().split()]
+        except OSError:
+            return []
+    active, out = last_activity(org), []
+    for s in live_session_rows(org):
+        if not s["ref"] or s.get("type", "") in NOT_OFFERED:
+            continue
+        doing = session_state(s["ref"])
+        if doing in ("ended", "away"):
+            continue
+        title = s["title"]
+        out.append({"ref": s["ref"], "label": title if title and not SESSION_ID.match(title) else s["session"], "active_at": active.get(s["session"], 0.0),
+                    "state": doing, "passing": s.get("harness") in READS_IN_PASSING})
+    return sorted(out, key=lambda p: p["active_at"], reverse=True)
+
+
+_TOKENS: tuple[float, dict] = (float("-inf"), {})
+
+
+def worth_waking(ref: str) -> bool:
+    """An idle session loads its whole conversation for one message. Unknown is no."""
+    from tools.dashboard.plugins.summary import waiting
+    global _TOKENS
+    if time.monotonic() - _TOKENS[0] > BOX_S:           # reading every session's row, for each of them, adds up
+        _TOKENS = (time.monotonic(), {r: s.get("context_tokens") for r, s in _sessions_everywhere().items()})
+    tokens = _TOKENS[1].get(ref)
+    return bool(tokens) and tokens <= waiting.WAKE_TOKENS
+
+
+def decide_comment(org: str, key: str, what: str, ref: str = "") -> dict:
+    """``take`` or ``look`` (by *ref*), or ``cancel``, on the machine that has the comment's
+    row, which decides. {"status": "undecided"} when it can't be asked."""
+    if MOCK or f"@{librarian.machine_tag()}:" in key:
+        return comment_service().decide(org, key, what, ref)
+    from tools.dashboard import remote_api
+    try:
+        target = owner_target(key, {})
+        if target:
+            status, data, _record = _run(remote_api.call_json(target, "POST", "/api/summary/comment/decide", {"org": org, "key": key, "what": what, "ref": ref},
+                                                              timeout=DECIDE_TIMEOUT_S), DECIDE_TIMEOUT_S + 1)
+            if status == 200 and isinstance(data, dict) and data.get("status"):
+                return data
+    except Exception:  # noqa: BLE001
+        logger.info("summary: comment %s can't be decided now", key, exc_info=True)
+    return {"status": "undecided"}
+
+
 _DOCUMENTS = None
 
 
@@ -1487,13 +1556,14 @@ def page_talk(org: str) -> dict | None:
     from tools.dashboard.plugins.summary import attached
     try:
         ref = who_answers(org)
+        said = page_comments(org)
         if not ref:
-            return None
+            return {"to": None, "lines": said} if said else None
         records = {k: r for k, r in succession().records(org).items() if r.get("by_name")}
         refs = {ref.lower()} | {old for old in records if succession().follow(org, old, records).lower() == ref.lower()}
         written = [{"id": f"msg:{k}", "text": r["text"], "at": r["at"], "state": r.get("delivery"),
                     **({"files": attached.for_page(r["files"])} if r.get("files") else {})}
-                   for k, r in message_service().current(org) if (r.get("place") or {}).get("kind") == "overview"]
+                   for k, r in message_service().current(org) if (r.get("place") or {}).get("kind") == "overview" and not r.get("comment")]
         lines = say_service().thread(org, refs, written)
         title = "" if MOCK else next((s["title"] for s in live_session_rows(org) if s["ref"].lower() == ref.lower()), "")
         out = {"to": {"ref": ref, "label": title if title and not SESSION_ID.match(title) else "Your assistant"},
@@ -1503,10 +1573,37 @@ def page_talk(org: str) -> dict | None:
             key = x.pop("seen_key", None)
             if x is last:
                 out.update(seen_key=key, seen_at=(seen_book().all() or {}).get(key) or None)
+        out["lines"] = sorted(lines + said, key=lambda x: x["at"]) if said else lines
         return out
     except Exception:  # noqa: BLE001 — the page stands without it
         logger.warning("summary: the conversation of %s is unreadable", org, exc_info=True)
         return None
+
+
+def page_comments(org: str) -> list[dict]:
+    """What the operator wrote on the overview to nobody in particular, or to
+    one they chose there (comments.py), as lines of the same conversation."""
+    names = {s["ref"].lower(): s["title"] for s in live_session_rows(org) if s["title"] and not SESSION_ID.match(s["title"])}
+    return comment_service().for_page(org, lambda ref: names.get(ref.lower()) or session_name(ref) or "A session", seen_book().all() or {})
+
+
+_BOX: dict[str, tuple[float, dict]] = {}
+BOX_S = 5.0
+
+
+def page_box(org: str) -> dict:
+    """{"box": who a comment on the overview would go to now, or None when no
+    session runs}; empty when that can't be read: then nothing is said of it."""
+    at, had = _BOX.get(org, (float("-inf"), {}))
+    if time.monotonic() - at < BOX_S:
+        return had
+    try:
+        got = {"box": comment_service().box(org)}
+    except Exception:  # noqa: BLE001 — the page stands without it
+        logger.warning("summary: who is at work in %s is unreadable", org, exc_info=True)
+        got = {}
+    _BOX[org] = (time.monotonic(), got)
+    return got
 
 
 def section_talks(org: str, sections: dict[str, str], seen: dict[str, str] | None) -> dict[str, dict]:
@@ -1600,7 +1697,8 @@ def live_session_rows(org: str) -> list[dict]:
     found = sorted(((p.get("since") or 0, k.partition(":")[2], p) for k, p in own_rows(org, ORG_SESSION_PRESENCE_SET_ID)
                     if p.get("state") == "ACTIVE"), key=lambda x: x[:2], reverse=True)
     rows = [{"session": name, "title": " ".join(str(p.get("label") or "").split())[:120],
-             "ref": f"{name}@{names[p['machine_id']]}" if names.get(p.get("machine_id") or "") else ""}
+             "ref": f"{name}@{names[p['machine_id']]}" if names.get(p.get("machine_id") or "") else "",
+             "type": str(p.get("type") or ""), "harness": str(p.get("harness") or "claude")}
             for _since, name, p in found]
     _LIVE_SESSIONS[org] = (_time.monotonic(), rows)
     return rows
@@ -2248,8 +2346,8 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
         if t["id"] in sections:
             t["talk"] = sections[t["id"]]
     over = page_overview(org)
-    talk = page_talk(org)
-    return ({"id": org, **_org_face(org), **({"overview": over} if over else {}), **({"talk": talk} if talk else {}), "updated_at": max(stamps) if stamps else asks.now_iso(),
+    talk, box = page_talk(org), page_box(org)
+    return ({"id": org, **_org_face(org), **({"overview": over} if over else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
                  "messages": page_messages(org, sent, out),
                  "topics": out or [{
         "id": "quiet", "label": "All", "title": "Nothing waiting",
@@ -2261,6 +2359,19 @@ def _only_a_line(org: str, line: str, why: str) -> dict:
     face = _org_face(org) if org else {"name": "Front page"}
     return {"id": org, **face, "trouble": why, "updated_at": asks.now_iso(), "messages": [], "topics": [{
         "id": "quiet", "label": "All", "title": line, "source": {"kind": "session", "ref": ""}, "now": line, "asks": []}]}
+
+
+def without_comments(state: dict) -> dict:
+    """The state for a page that doesn't know comments (one still open in an
+    older version), as it was before there were any."""
+    for o in state["orgs"]:
+        o.pop("box", None)
+        talk = o.get("talk")
+        if talk:
+            talk["lines"] = [x for x in talk["lines"] if x.get("kind") != "comment"]
+            if not talk["to"]:
+                del o["talk"]
+    return state
 
 
 @one_load

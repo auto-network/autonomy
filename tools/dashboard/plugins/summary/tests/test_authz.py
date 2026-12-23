@@ -45,6 +45,7 @@ OPERATOR_ROUTES = [
     ("POST", "/api/summary/answer", {"ask": "s1@tag:q1", "option": "coord"}),
     ("POST", "/api/summary/message", {"to": {"ref": "s1@alpha"}, "text": "hi"}),
     ("POST", "/api/summary/message/dismiss", {"id": "msg:s1@tag:0"}),
+    ("POST", "/api/summary/message/cancel", {"id": "msg:s1@tag:0"}),
     ("POST", "/api/summary/revert", {"ask": "s1@tag:q1"}),
     ("POST", "/api/summary/dismiss", {"ask": "s1@tag:q1"}),
     ("POST", "/api/summary/better", {"ask": "s1@tag:q1"}),

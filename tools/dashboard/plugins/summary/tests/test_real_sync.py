@@ -6,6 +6,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -266,5 +267,82 @@ def test_a_question_in_the_operators_own_space_goes_between_their_machines_and_n
             here.close(), there.close()
     finally:
         for n in nodes:
+            n.p.kill()
+        fleet.shutdown()
+
+
+def _together(*calls):
+    """Each in a thread of its own, let go at the same moment."""
+    go, got = threading.Barrier(len(calls)), [None] * len(calls)
+
+    def run(i, call):
+        go.wait()
+        got[i] = call()
+    them = [threading.Thread(target=run, args=x) for x in enumerate(calls)]
+    [t.start() for t in them], [t.join() for t in them]
+    return got
+
+
+def test_a_comment_has_exactly_one_taker_on_two_machines(tmp_path, count=20):
+    """Written on Home, offered to one session on each machine, and both take
+    it at the same moment. Then the machine that decides is gone: nothing is
+    decided until it is back; the ten minutes end meanwhile, and it alone
+    gives the comment to the named one."""
+    people = ["s1@sjc", "h1@home"]
+    fleet = HarnessFleet(tmp_path / "fleet", size=2, org_scopes=(ORG,)).build()
+    nodes = {}
+
+    def start(i, name):
+        nodes[name] = Node(fleet, i, name, 0, REPO)
+        for n in nodes.values():
+            n("with", peers={m: x("port") for m, x in nodes.items() if x is not n}, people=people)
+        return nodes[name]
+    try:
+        fleet.start_all()
+        home, sjc = start(0, "home"), start(1, "sjc")
+
+        def write(text):
+            r = home.post("message", {"overview": True, "everybody": True, "org": ORG, "text": text})
+            assert r["status"] == 200 and r["body"]["comment"]["offered"] == 2, r
+            return r["body"]
+
+        def reply(node, session, mid):
+            return node.post(f"message/{mid}/reply", {"text": f"{session} here."}, session=session)
+
+        def line(node, mid):
+            return next((x for x in node("comments") if x["id"].endswith(":" + mid)), {})
+        winners = []
+        for i in range(count):
+            mid = write(f"Comment {i}")["id"]
+            assert until(lambda: sum(f"graph ask reply {mid}" in h for h in home("heard")) == 2)[0]
+            got = _together(lambda: reply(sjc, "s1", mid), lambda: reply(home, "h1", mid))
+            assert sorted(r["status"] for r in got) == [200, 409], got
+            who = people[0] if got[0]["status"] == 200 else people[1]
+            winners.append(who)
+            assert until(lambda: all((x := line(n, mid)).get("state") == "answered" and x["who"]["ref"] == who for n in (home, sjc)))[0], (line(home, mid), line(sjc, mid))
+            assert [r["text"] for r in line(home, mid)["replies"]] == [f"{who.partition('@')[0]} here."]
+        test_a_comment_has_exactly_one_taker_on_two_machines.winners = winners
+
+        for n in (home, sjc):
+            n("looking", seconds=4)
+        mid = write("While you are gone")["id"]
+        assert until(lambda: line(sjc, mid).get("state") == "looking" and sum(mid in h for h in home("heard")) == 2)[0]
+        home.p.kill()
+        home.p.wait()
+        r = reply(sjc, "s1", mid)
+        assert r["status"] == 503 and r["body"]["status"] == "undecided", r
+        r = sjc.post("message/cancel", {"id": line(sjc, mid)["id"], "org": ORG})
+        assert (r["status"], r["body"]) == (503, {"status": "undecided"})
+        time.sleep(4.5)
+        sjc("pass")
+        assert line(sjc, mid)["state"] == "looking" and line(sjc, mid)["replies"] == []     # not this machine's to give away
+        home = start(0, "home")
+        home("pass")
+        assert until(lambda: all(line(n, mid).get("state") == "handed" for n in (home, sjc)))[0], line(home, mid)
+        assert line(sjc, mid)["who"]["ref"] == people[0] and reply(home, "h1", mid)["status"] == 409
+        assert reply(sjc, "s1", mid)["status"] == 200
+        assert until(lambda: line(home, mid)["state"] == "answered")[0]
+    finally:
+        for n in nodes.values():
             n.p.kill()
         fleet.shutdown()

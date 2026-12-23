@@ -50,6 +50,8 @@ def rows(org, set_id, key_prefix=None, key=None, strict=False, only=None):
 
 def principal(request):
     kinds = api_auth.ApiPrincipalKind
+    if request.headers.get("x-other-machine"):              # over the wire, from the other node
+        return api_auth.ApiPrincipal(kinds.REMOTE_MACHINE, subject="x")
     return api_auth.ApiPrincipal({"operator": kinds.OPERATOR_COOKIE, "machine": kinds.REMOTE_MACHINE}[who["kind"]], subject="x")
 
 
@@ -90,7 +92,51 @@ activity.record_review = lambda **kw: None
 api_auth.principal_from_request = principal
 api._caller_session = lambda request: (who.get("session", "s1"), ORG)
 api._session_label = lambda session: "Builder"
-http = TestClient(Starlette(routes=api.routes))
+
+
+# The comments ask the machine that decides, so these two nodes can reach each
+# other: the plugin's own routes on a port, called where production calls the
+# operator's other machine.
+import asyncio  # noqa: E402
+import threading  # noqa: E402
+
+import httpx  # noqa: E402
+import uvicorn  # noqa: E402
+
+from tools.dashboard import remote_api  # noqa: E402
+
+people: list[dict] = []
+peers: dict[str, int] = {}
+
+
+async def call_json(target, method, path, body=None, timeout=5.0, **kw):
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        r = await client.request(method, f"http://127.0.0.1:{peers[target[1]]}{path}", json=body, headers={"x-other-machine": "1"})
+    return r.status_code, r.json() if r.status_code == 200 else None, {}
+
+
+def hand(ref, org, key, row):
+    machine = ref.partition("@")[2]
+    if machine in peers:
+        asyncio.run(call_json(("fleet", machine), "POST", "/api/summary/message/arrived", {"org": org, "key": key, "row": row}))
+
+
+def owner_target(key, row):
+    tag = key.partition(":")[0].rpartition("@")[2]
+    return ("fleet", tag) if tag in peers else None
+
+
+remote_api.call_json, runtime.owner_target, runtime.hand = call_json, owner_target, hand
+runtime._run = lambda coro, timeout=None: asyncio.run(coro)
+runtime.people_at_work = lambda org: [{**p, "active_at": time.time()} for p in people]
+runtime.worth_waking = lambda ref: True
+runtime.who_answers = (lambda real: lambda org: real(org) or (people[0]["ref"] if people else ""))(runtime.who_answers)
+app = Starlette(routes=api.routes)
+wire = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="critical"))
+threading.Thread(target=wire.run, daemon=True).start()
+while not wire.started:
+    time.sleep(0.01)
+http = TestClient(app)
 service = runtime.ask_service()
 now_iso = asks.now_iso
 asks.now_iso = lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()))
@@ -112,7 +158,20 @@ def run(c: dict):
     if do == "pass":                                        # the asks loop's, in its order (entrypoints/api.py)
         service.tick(ORG, owner=f"@{NAME}:")
         runtime.succession().tick(ORG)
+        runtime.comment_service().tick(ORG, f"@{NAME}:")
         return runtime.message_service().tick(ORG, f"@{NAME}:")
+    if do == "port":
+        return wire.servers[0].sockets[0].getsockname()[1]
+    if do == "with":                                        # {machine: port} of the others, and who is at work
+        peers.update(c["peers"])
+        people[:] = [{"ref": r, "label": r, "state": "working", "passing": True} for r in c["people"]]
+        return True
+    if do == "looking":                                     # how long a comment looks for its one
+        from tools.dashboard.plugins.summary import comments
+        comments.LOOKING_S = c["seconds"]
+        return True
+    if do == "comments":
+        return runtime.page_comments(ORG)
     if do == "ended":
         return ended.add(c["session"])
     if do == "write":                                       # what post_message does once the page has named the session

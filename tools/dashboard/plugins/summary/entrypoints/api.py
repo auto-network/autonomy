@@ -476,7 +476,8 @@ async def get_state(request: Request) -> JSONResponse:
         return denied
     rt = _asks()
     sel = {"org": request.query_params.get("org"), "topic": request.query_params.get("topic")}
-    return JSONResponse(await asyncio.to_thread(rt.build_state, sel))
+    state = await asyncio.to_thread(rt.build_state, sel)
+    return JSONResponse(state if request.query_params.get("comments") == "1" else rt.without_comments(state))
 
 
 def _number(body: dict) -> str | JSONResponse:
@@ -604,6 +605,9 @@ async def post_message(request: Request) -> JSONResponse:
         org = _one_org(rt, body.get("org"))
         if isinstance(org, JSONResponse):
             return org
+        chosen = body["to"] if isinstance(body.get("to"), str) else ""      # {ref}, as every page sends it, says nothing here
+        if body.get("everybody") is True or chosen:     # a comment that looks for its one, or for the one they chose
+            return await _comment(rt, request, org, text, files, n, "" if body.get("everybody") is True else chosen)
         again = await before(org)
         if again:
             return again
@@ -655,6 +659,111 @@ async def post_message(request: Request) -> JSONResponse:
     if isinstance(out, JSONResponse):
         return out
     return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
+
+
+async def _comment(rt, request: Request, org: str, text: str, files: list[dict], n: str, to: str) -> JSONResponse:
+    principal = api_auth.principal_from_request(request)
+    out = await _act(rt, lambda: rt.comment_service().send(
+        org, text=text, by=principal.persona_id or principal.subject or "operator", machine_tag=librarian.machine_tag(), files=files, n=n, to=to))
+    if isinstance(out, JSONResponse):
+        return out
+    if out["status"] == "sent":
+        line = next((x for x in await asyncio.to_thread(rt.page_comments, org) if x["id"] == f"msg:{out['key']}"), None)
+        return JSONResponse({**out, "comment": line})
+    return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 409)
+
+
+async def post_comment_cancel(request: Request) -> JSONResponse:
+    """The operator takes a comment back that nobody has taken yet. The machine
+    it was written on decides, so that it can't be taken and cancelled at once."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+        key, named = str(body.get("id") or ""), body.get("org")
+    except (ValueError, AttributeError):
+        key, named = "", ""
+    rt = _asks()
+    if not key.startswith("msg:"):
+        return _err("no such comment", 404)
+    org = await _holder(rt, lambda o: (rt.message_service().message(o, key[4:]) or {}).get("comment"), named)
+    if isinstance(org, JSONResponse):
+        return org
+    out = await _act(rt, lambda: rt.decide_comment(org, key[4:], "cancel"))
+    if isinstance(out, JSONResponse):
+        return out
+    if out["status"] == "taken":
+        out = {"status": "taken", "comment": next((x for x in await asyncio.to_thread(rt.page_comments, org) if x["id"] == key), None)}
+    return JSONResponse(out, status_code={"taken_back": 200, "taken": 409, "undecided": 503}.get(out["status"], 404))
+
+
+# FLEET only: the machine a session or the page is on asks the one that decides.
+@remote_api.remote(remote_api.FLEET)
+async def post_comment_decide(request: Request) -> JSONResponse:
+    """Who has a comment, decided where it was written (comments.py). *ref* was
+    told by the other machine from its session's own token."""
+    principal = api_auth.principal_from_request(request)
+    if not MOCK and principal.kind is not api_auth.ApiPrincipalKind.REMOTE_MACHINE:
+        return _err("operator authority required", 403)
+    rt = _asks()
+    try:
+        body = await request.json()
+        org, key, what, ref = (str(body[k]) for k in ("org", "key", "what", "ref"))
+    except (ValueError, KeyError, TypeError):
+        return _err("org, key, what and ref required", 400)
+    if org not in rt.shown_orgs() or f"@{librarian.machine_tag()}:" not in key:
+        return _err("not decided here", 404)
+    return JSONResponse(await asyncio.to_thread(rt.comment_service().decide, org, key, what, ref))
+
+
+async def get_comment_file(request: Request) -> JSONResponse:
+    """A photo or file on a comment, for a session it is offered to while it
+    looks for its one, and for the one that has it. Opening it takes nothing."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    rt, none = _asks(), _err("no such file for you", 404)
+    if org not in rt.shown_orgs():
+        return none
+    key = await asyncio.to_thread(rt.message_service().comment, org, request.path_params["message_id"])
+    out = await asyncio.to_thread(rt.decide_comment, org, key, "look", f"{session}@{rt.machine_label()}") if key else {}
+    if out.get("status") == "undecided":
+        return _err("this can't be decided right now; try again in a minute", 503)
+    i, files = request.path_params["number"], out.get("files") or []
+    if out.get("status") != "ok" or i >= len(files):
+        return none
+    from starlette.responses import RedirectResponse
+    from tools.dashboard.plugins.summary import attached
+    return RedirectResponse(attached.url(files[i]), status_code=302)
+
+
+async def _take_comment(rt, org: str, key: str, ref: str, text: str) -> JSONResponse:
+    """`graph ask reply` to a comment that looks for its one: the first has it,
+    and only then its sentence is stored."""
+    out = await asyncio.to_thread(rt.decide_comment, org, key, "take", ref)
+    if out["status"] == "taken":
+        return JSONResponse({"status": "taken", "error": f"{await asyncio.to_thread(rt.session_name, out['by']) or 'Another session'} has it already. "
+                                                         "Nothing was sent, and there is nothing for you to do."}, status_code=409)
+    if out["status"] == "cancelled":
+        return JSONResponse({"status": "cancelled", "error": "The operator took this comment back. Nothing was sent, and there is nothing for you to do."},
+                            status_code=409)
+    if out["status"] == "undecided":
+        return JSONResponse({"status": "undecided", "error": "Whether it is yours can't be decided right now. Nothing was sent. Begin nothing, and try "
+                                                             "again in a minute."}, status_code=503)
+    if out["status"] != "yours":
+        from tools.dashboard.plugins.summary import messages
+        return JSONResponse(dict(messages.MISSING), status_code=404)
+    svc, row = rt.message_service(), out["row"]
+    await asyncio.to_thread(svc.handed, org, key, row)
+    said = await asyncio.to_thread(svc.reply, org, key.rpartition(":")[2], ref, text, (key, row))
+    if said["status"] == "ok":
+        from tools.dashboard.plugins.summary import attached
+        said["note"] = "It is yours, and your reply is on their page, under their comment." + attached.lines(row.get("files"))
+    elif said["status"] == "returned":
+        said["notes"] = [*said["notes"], "The comment is yours all the same; say it again in other words."]
+    return JSONResponse(said, status_code={"rejected": 400}.get(said["status"], 200))
 
 
 async def post_message_dismiss(request: Request) -> JSONResponse:
@@ -750,6 +859,9 @@ async def post_reply(request: Request) -> JSONResponse:
     except (ValueError, AttributeError):
         text = ""
     rt = _asks()
+    comment = await asyncio.to_thread(rt.message_service().comment, org, request.path_params["message_id"]) if org in rt.shown_orgs() else ""
+    if comment:
+        return await _take_comment(rt, org, comment, f"{session}@{rt.machine_label()}", text)
     said_to = next((r for k, r in await asyncio.to_thread(rt.message_service().current, org) if k.rpartition(":")[2] == request.path_params["message_id"]), {})
     if (said_to.get("place") or {}).get("kind") == "overview":      # the same thing as graph say
         out = await asyncio.to_thread(rt.say_service().say, org, session, f"{session}@{rt.machine_label()}", text)
@@ -1699,6 +1811,7 @@ async def ask_librarian_loop() -> None:
                 await run(f"questions of {org}", "ask tick failed", svc.tick, org, owner=mine)
                 await run(f"handovers of {org}", "a handover was not finished", runtime.succession().tick, org)
                 await run(f"messages of {org}", "messages tick failed", runtime.message_service().tick, org, mine)
+                await run(f"comments of {org}", "comments tick failed", runtime.comment_service().tick, org, mine)
                 await run(f"designs on the cards of {org}", "could not refresh the cards' designs",
                           runtime.refresh_previews, org)
                 if status_due:                      # by its own setting, wherever the page shows an organization
@@ -1781,6 +1894,9 @@ routes: list[Route] = [
     Route("/api/summary/took/{request_id}", post_took_more, methods=["POST"]),
     Route("/api/summary/say/seen", get_say_seen, methods=["GET"]),
     Route("/api/summary/message/dismiss", post_message_dismiss, methods=["POST"]),
+    Route("/api/summary/message/cancel", post_comment_cancel, methods=["POST"]),
+    Route("/api/summary/comment/decide", post_comment_decide, methods=["POST"]),
+    Route("/api/summary/message/{message_id}/file/{number:int}", get_comment_file, methods=["GET"]),
     Route("/api/summary/message/{message_id}/reply", post_reply, methods=["POST"]),
     Route("/api/summary/message/arrived", post_message_arrived, methods=["POST"]),
     Route("/api/summary/document/{note}", get_document, methods=["GET"]),

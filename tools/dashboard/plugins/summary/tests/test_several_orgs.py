@@ -122,9 +122,9 @@ def test_the_same_key_in_two_is_refused_until_the_page_says_which(page):
     assert runtime.ask_service().card(ORG, "twin@tag:q9")["state"] == "shown"
 
 
-OPERATORS = {"state", "answer", "message", "message/dismiss", "revert", "dismiss", "better", "seen", "look", "live", "reviews", "waiting/reset", "attention/reset",
+OPERATORS = {"state", "answer", "message", "message/dismiss", "message/cancel", "revert", "dismiss", "better", "seen", "look", "live", "reviews", "waiting/reset", "attention/reset",
              "project/run", "project/reset", "document/{note}", "document/{note}/say", "document/{note}/decide", "document/{note}/undo", "unattended"}
-MACHINES = {"succeed", "answer/arrived", "message/arrived", "tasks/local", "live/local", "reviews/local", "project/run/local"}
+MACHINES = {"succeed", "answer/arrived", "message/arrived", "comment/decide", "tasks/local", "live/local", "reviews/local", "project/run/local"}
 
 
 @pytest.mark.parametrize("who, other", [("s1", "p1"), ("p1", "s1")])
@@ -141,7 +141,7 @@ def test_no_route_gives_a_session_anothers_or_lets_it_write_there(page, who, oth
         if not r.path.startswith("/api/summary/") or path.startswith("session/"):
             continue                                        # those name a session: test_authz.py, test_session_files_org_scope.py
         for method in set(r.methods) - {"HEAD"}:
-            at = path
+            at = path.replace("{number:int}", "0")
             for name in ("ask_id", "message_id", "request_id", "note"):
                 at = at.replace("{%s}" % name, f"{other}:q1" if name == "ask_id" else "q1")
             status, said = page(who, method, at + f"?org={theirs}", None if method == "GET" else body)
@@ -155,7 +155,7 @@ def test_no_route_gives_a_session_anothers_or_lets_it_write_there(page, who, oth
 def test_every_route_is_a_sessions_the_operators_or_a_machines():
     """A new one has to be put into its place above."""
     known = {"overview", "ask", "asks", "ask/{ask_id}/withdraw", "ask/{ask_id}/keep", "ask/{ask_id}/progress", "adopt", "handover", "say", "say/seen", "answers",
-             "took", "took/{request_id}", "message/{message_id}/reply", "document/{note}/take", "document/answer/{message_id}", "project/status",
+             "took", "took/{request_id}", "message/{message_id}/reply", "message/{message_id}/file/{number:int}", "document/{note}/take", "document/answer/{message_id}", "project/status",
              "overview/status", "waiting", "waiting/verdicts", "attention", "attention/result", "look/session"}
     paths = {r.path.removeprefix("/api/summary/") for r in api.routes if r.path.startswith("/api/summary/")}
     assert {p for p in paths if not p.startswith("session/")} == known | OPERATORS | MACHINES
@@ -217,6 +217,13 @@ def test_ones_trouble_isnt_the_others(page, monkeypatch):
     monkeypatch.setattr(runtime, "_org_state", lambda o, *a: 1 / 0 if o == "personal" else real(o, *a))
     got = {o["id"]: o.get("trouble") for o in page.state()["orgs"]}
     assert got == {ORG: None, "personal": "unreadable"}
+
+
+def test_a_page_reads_each_set_once_while_it_is_built(page, monkeypatch):
+    real, loads = runtime._org_state, []
+    monkeypatch.setattr(runtime, "_org_state", lambda *a: loads.append(runtime._LOAD.get()) or real(*a))
+    page.state()
+    assert len(loads) == 2 and loads[0] is not None and loads[0] is loads[1] and runtime._LOAD.get() is None      # one memory for the whole page
 
 
 def test_an_empty_own_space_shows_no_tab_beside_an_organization(page):
