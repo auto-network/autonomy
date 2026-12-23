@@ -150,3 +150,30 @@ def test_a_deck_paged_through_and_reopened(start):
         assert way()["back"] == ALPHA
         tap()
         lands(SESSION, "Back to Sessions")
+
+
+def top_edge():
+    """What iOS looks at before it blurs the top of an installed app: 4 points
+    down at the middle, the first fixed or sticky box, nearly as wide as the
+    screen, over 10 points tall and opaque (base.html, WebKit bug 301994)."""
+    return ab_eval("""
+        const wide = document.documentElement.clientWidth;
+        let e = document.elementFromPoint(wide / 2, 4);
+        const hit = e && (e.className || e.tagName);
+        while (e && !['fixed', 'sticky'].includes(getComputedStyle(e).position)) e = e.parentElement;
+        if (!e) return {hit, holds: false};
+        const r = e.getBoundingClientRect(), c = getComputedStyle(e).backgroundColor.match(/[0-9.]+/g).map(Number);
+        const solid = c.length === 3 || c[3] >= 0.75;
+        return {hit, by: e.className || e.tagName, top: r.top, holds: r.width >= wide * 0.9 && r.height > 10 && solid};
+    """)
+
+
+def test_the_top_edge_keeps_ios_from_blurring_it(start):
+    session = top_edge()
+    assert session["holds"] and "way-back" in session["by"] and session["top"] == 0, session
+    go("/design/exp-none")
+    design = top_edge()
+    assert design["holds"] and "way-back" in design["by"], design
+    ab_eval("history.replaceState({}, '', '/sessions'); route(); return true;")
+    ab_eval_until("return !!document.querySelector('[data-testid=\"session-card\"]');", bool)
+    assert top_edge()["holds"], top_edge()

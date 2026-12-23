@@ -1781,6 +1781,11 @@
     /* A phone's session page hides the header: Home stands at the end of the bar. */
     .way-back[data-way-back="page"]:not([hidden]) { display: flex; align-items: center; } .way-back[data-way-back="page"] .way-one { flex: 1; min-width: 0; }
     .way-back .home-button { width: 44px; height: 44px; flex-basis: 44px; border: 0; background: none; } .way-back .home-button svg { width: 22px; height: 22px; stroke-width: 1.9; }
+    /* It stands at the very top edge, above the session's or the design's own
+       header, so it is what iOS looks at there: sticky and opaque, or the top of
+       the page is blurred (see header[data-app-chrome]). Nothing around it
+       scrolls, so it moves nothing. */
+    .session-viewer > .way-back, .design-viewer-root > .way-back { position: sticky; top: 0; z-index: 10; }
     .session-viewer > .way-back { flex: none; padding: max(0px, calc(var(--sat, 0px) - 5px)) 0.5rem 0; background: #111827; }
     body:not(.fullscreen-page):not(.session-overlay-active) .way-back[data-way-back="page"], .session-viewer[data-mode="overlay"] > .way-back { display: none; }
 
