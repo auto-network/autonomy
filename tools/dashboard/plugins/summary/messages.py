@@ -1,7 +1,7 @@
 """What the operator writes to a session from their front page, and the reply.
 
-The operator, 2026-12-22: "Where does my message go, and what will I see
-here?" A message is stored before it is sent, so the page can say that it
+The page says where a message went and shows what came of it.
+A message is stored before it is sent, so the page can say that it
 arrived, or that it waits because the session is not running; the asks loop
 retries it, and whoever carries on that session's work gets it (successor.py).
 The session answers with ``graph ask reply``: a few plain sentences that appear where the

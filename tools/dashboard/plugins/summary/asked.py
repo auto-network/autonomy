@@ -1,8 +1,7 @@
 """What the operator asked for, in their words, and where each stands.
 
-The operator, 2026-12-23 (OD-132): "I just gave you like two items to work on.
-Does that like show up in a card? ... How do I know that you've captured that
-work and are tracking it?" A session that hears a request names it, under a
+Whoever asks a session for work must see that it was heard and is kept track
+of (OD-132). A session that hears a request names it, under a
 reply on the front page or from its own transcript alike (``graph ask took``).
 
 A row holds what was asked and what it is linked to. Where it stands is worked

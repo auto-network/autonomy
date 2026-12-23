@@ -1,4 +1,4 @@
-/* On a phone the page itself never scrolls (the operator, 2026-12-23: "The scroll should happen inside the card"): the pile takes the
+/* On a phone the page itself never scrolls: the pile takes the
  * room down to the bar, what doesn't fit in a card scrolls inside it, and its buttons stay where they are. Real touches. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');

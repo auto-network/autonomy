@@ -283,7 +283,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* a first status is asked for in words, never by a card or a button, and only where a section has nothing else to show */
  function firstStatus(r,kind,what,say_){if(!r||r.why)return null;if(r.state==='writing')return el('p','why','Writing where this stands');var name_=say_||'Write where this stands',b=el('button','plain',name_);
    b.onclick=function(e){e.stopPropagation();b.disabled=true;b.textContent='Starting';wire(kind,what).then(function(d){if(d&&d.started===false){b.disabled=false;b.textContent=name_;say(d.reason||'Not right now');return}r.state='writing';b.replaceWith(firstStatus(r,kind,what,say_))},function(){b.disabled=false;b.textContent=name_;say('That didn’t start.')})};return b}
-/* A section without a card says what is known, never only that nothing needs them (the operator, 2026-12-23: "It's totally dead"): who works
+/* A section without a card says what is known, never only that nothing needs them: an empty screen looks broken. Who works
     there, where it last stood, also when they dismissed that, and when more comes. What the server didn't say isn't guessed. */
  /* an unread answer in the section does need them */
  function needs_(t){var n=news_in(t);return n===1?'An answer for you':n?(FEW[n]||n)+' answers for you':'Nothing needs you'}

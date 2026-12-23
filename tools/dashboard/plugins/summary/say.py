@@ -1,8 +1,7 @@
 """What a session says to the operator on their front page, by command.
 
-The operator, 2026-12-23 (OD-117): the session controls "the one sentence
-that's visible on the screen and maybe a subtitle for that sentence",
-"directly and independently from your session log". So nothing is taken from a
+A session decides itself which one sentence stands there, with a second line
+if it needs one (OD-117). So nothing is taken from a
 transcript: ``graph say`` puts one sentence there.
 
 One row for each session, written only by its own machine: its last lines.

@@ -431,8 +431,7 @@ def with_projects(monkeypatch, **members):
 
 
 def test_sessions_without_a_project_share_one_section_and_none_is_untitled(q, monkeypatch):
-    """The operator, 2026-12-23 (OD-149): "Notice the duplicate untitled
-    categories"."""
+    """Several sections called untitled can't be told apart (OD-149)."""
     with_projects(monkeypatch, desk=["s9"])
     for who in ("s1", "s2", "s3"):
         q.who = who
@@ -522,7 +521,7 @@ def test_only_the_operator_dismisses_it(q, monkeypatch):
 
 
 def test_what_needed_no_code_can_be_done_and_says_what_they_got(q, repo):
-    """2026-12-23: "update that card" was done, and its line stayed at Heard."""
+    """A request that needed no code was done, and its line stayed at Heard."""
     rid = q.took(line="Update the card").json()["id"]
     assert q.post(f"took/{rid}", {"result": "Your card has the new times"}).json()["state"] == "done"
     assert q.card()["open"] == [] and q.card()["today"][0]["stands"] == "Done \u00b7 Your card has the new times"

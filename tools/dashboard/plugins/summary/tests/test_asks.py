@@ -360,7 +360,7 @@ LONG = "Should the Tokens app open on a new Spend screen that shows what is runn
 
 
 def test_a_title_longer_than_80_comes_back_and_is_never_shown_longer():
-    """The operator, about a seven-line title: "offensive to the reader"."""
+    """A title of seven lines asks too much of whoever reads it."""
     e = Env()
     r = e.submit({**GOOD, "ask": LONG})
     assert r["status"] == "returned" and any("never more than 80" in n for n in r["notes"])

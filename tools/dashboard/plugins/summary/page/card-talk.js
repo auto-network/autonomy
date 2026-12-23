@@ -2,8 +2,8 @@
  *
  *   CardTalk.open(cardId, whole)      whole: on a phone, with the card's own text open
  *
- * The operator, 2026-12-23 (OD-146): "a way for me to converse with you next
- * to the card". On a big screen the card is on the left and the conversation on
+ * A card can be talked about while it stays in view (OD-146).
+ * On a big screen the card is on the left and the conversation on
  * the right; on a phone the card is a strip at the top. The conversation is
  * what was written on this card, the replies, and what its session said there
  * (`talk` on the card, from the server): nothing from a transcript.

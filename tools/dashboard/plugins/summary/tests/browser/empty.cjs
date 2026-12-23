@@ -1,4 +1,4 @@
-/* A section without a card says what is known (the operator, 2026-12-23: "It's totally dead. Needs a full refresh?"): who works there, where
+/* A section without a card says what is known, so that it doesn't look broken: who works there, where
  * it last stood, when more comes. Invented library, real touches. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
