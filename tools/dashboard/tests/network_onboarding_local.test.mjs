@@ -265,6 +265,9 @@ test('Secure your account: the password in a form with the name as username', as
   assert.equal(q('[data-testid="onboarding-addkey-username"]').getAttribute('autocomplete'), 'username');
   assert.equal(q('#onboarding-addkey-password').getAttribute('autocomplete'), 'current-password');
   assert.equal(q('[data-testid="onboarding-password-hint"]'), null);   // on localhost
+  // Asked again after step 1: it says why.
+  assert.equal(q('[data-testid="onboarding-password-again"]').textContent,
+    'Your password once more, to make your recovery code.');
 });
 
 test('on the new address, the password hint says where the saved password is', async () => {
@@ -272,6 +275,7 @@ test('on the new address, the password hint says where the saved password is', a
   await w.AutonomyOnboarding.open({ step: 2 });
   assert.equal(w.document.querySelector('[data-testid="onboarding-password-hint"]').textContent,
     'Your password may be saved under localhost. Re-enter it now to save it under your new domain.');
+  assert.equal(w.document.querySelector('[data-testid="onboarding-password-again"]'), null);
 });
 
 // ── review of landing B (auto-1222-192551, 2026-12-23) ────────────────────

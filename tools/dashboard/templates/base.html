@@ -29,6 +29,17 @@
        the identity ceremony deliberately, so the ambient auto-open in
        network-onboarding.js stays quiet on that page. */
     window.__AUTONOMY_WELCOME_SHELL__ = (window.location.pathname === '/welcome');
+    // Until the page says whether set-up is open, its bars stay hidden, so a
+    // newcomer never sees them flash (onboarding.css).
+    // The welcome page takes it away once it has said; any move inside the
+    // app does too, so no later page stands without its bars (review).
+    if (window.__AUTONOMY_WELCOME_SHELL__) {
+      document.documentElement.classList.add('welcome-shell');
+      // Not once: the start-up's own first route fires it too, on /welcome.
+      window.addEventListener('app:navigating', function () {
+        if (window.location.pathname !== '/welcome') document.documentElement.classList.remove('welcome-shell');
+      });
+    }
     window.STATIC_V = (function () {
       var m = document.querySelector('meta[name="autonomy-static-version"]');
       var v = m && m.getAttribute('content');
@@ -41,6 +52,9 @@
   <meta name="apple-mobile-web-app-title" content="Autonomy">
   <link rel="manifest" href="/static/manifest.json?v=__STATIC_VERSION__">
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=__STATIC_VERSION__">
+  <!-- The tab's icon: without one Safari draws the address's first letter. -->
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg?v=__STATIC_VERSION__">
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png?v=__STATIC_VERSION__">
   <title>Autonomy Dashboard</title>
   <link rel="stylesheet" href="/static/tailwind.css?v=__STATIC_VERSION__">
   <link rel="stylesheet" href="/static/css/session-chips.css?v=__STATIC_VERSION__">

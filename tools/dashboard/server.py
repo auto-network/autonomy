@@ -16566,6 +16566,12 @@ async def page_network_join_fragment(request):
     )
 
 
+async def page_favicon(request):
+    """The tab's icon for a browser that asks /favicon.ico whatever the page
+    says (Safari showed the address's first letter: operator, 2026-12-23)."""
+    return RedirectResponse("/static/icon-192.png", status_code=302)
+
+
 async def page_unlock(request):
     """The Unlock screen (mockup d49be06b 'Unlock' state) — the one page
     the human gate never covers. Skips itself when there is nothing to
@@ -27311,6 +27317,9 @@ routes = [
 
     # Human unlock gate: passkey assert + password fallback + session
     Route("/unlock", page_unlock),
+    # Browsers ask for it whatever the page says; without it Safari's tab
+    # shows the address's first letter (operator, on the Mac, 2026-12-23).
+    Route("/favicon.ico", page_favicon),
     *unlock_routes.ROUTES,
     *host_release.ROUTES,
 

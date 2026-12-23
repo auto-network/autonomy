@@ -1200,7 +1200,7 @@ _OPEN_PREFIXES = ("/api/", "/static/", "/missions/")
 def _path_is_gated(path: str) -> bool:
     if path in _GATED_API_PATHS:
         return True
-    if path in {"/unlock", "/service-worker.js"}:
+    if path in {"/unlock", "/service-worker.js", "/favicon.ico"}:
         return False
     return not path.startswith(_OPEN_PREFIXES)
 

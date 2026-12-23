@@ -433,13 +433,38 @@ def test_the_fragment_says_whether_setup_is_open(test_client, monkeypatch, gate_
     assert f'data-setup="{setup}"' in html
 
 
-def test_only_menu_inbox_search_and_the_page_list_are_hidden_while_setup_is_open():
+def test_the_app_bars_are_hidden_while_setup_is_open():
+    # The operator, 2026-12-23, on the Mac: the empty side bar and the
+    # 'Welcome' bar above it should be hidden. Hidden only while the server's
+    # gate is open (data-setup).
     css = (Path(__file__).resolve().parents[1] / "static" / "css" / "onboarding.css").read_text(encoding="utf-8")
     start = css.index("Before setup is finished")
     block = css[start:css.index("}", start) + 1]
-    for hidden in ("#nav-toggle", '[data-testid="central-attention-root"]', "#global-search-control",
-                   "#sidebar .sidebar-main"):
-        assert f'body:has([data-testid="welcome"][data-setup="open"]) ' in block and hidden in block
-    # The name and the way to sign in or out stay.
-    for kept in ("identity-brand", "identity-sidebar-slot", "identity-trigger"):
-        assert kept not in block
+    for hidden in ("#sidebar,", "#sidebar-overlay", "header[data-app-chrome]"):
+        assert f'body:has([data-testid="welcome"][data-setup="open"]) {hidden}' in block, hidden
+    assert "display: none !important" in block
+    # Until the fragment says which, the bars don't flash (base.html marks
+    # /welcome as html.welcome-shell before anything paints).
+    rest = css[css.index("}", start) + 1:]
+    assert 'html.welcome-shell body:not(:has([data-testid="welcome"])) #sidebar' in rest
+    base = (Path(__file__).resolve().parents[1] / "templates" / "base.html").read_text(encoding="utf-8")
+    assert "document.documentElement.classList.add('welcome-shell')" in base
+
+
+def test_every_page_a_newcomer_sees_has_the_icon():
+    # Without one Safari's tab shows the address's first letter.
+    templates = Path(__file__).resolve().parents[1] / "templates"
+    for name in ("base.html", "unlock.html", "bootstrap.html", "first-setup.html"):
+        assert 'rel="icon"' in (templates / name).read_text(encoding="utf-8"), name
+    # Before set-up nothing under /static is served, so that page carries it inline.
+    first = (templates / "first-setup.html").read_text(encoding="utf-8")
+    assert 'rel="icon" type="image/svg+xml" href="data:image/svg+xml,' in first
+
+
+def test_favicon_ico_leads_to_the_icon_without_signing_in(test_client):
+    # Safari asks /favicon.ico whatever the page says (operator, on the Mac).
+    response = test_client.get("/favicon.ico", follow_redirects=False)
+    assert response.status_code == 302
+    assert response.headers["location"] == "/static/icon-192.png"
+    from tools.dashboard import unlock_routes
+    assert unlock_routes._path_is_gated("/favicon.ico") is False

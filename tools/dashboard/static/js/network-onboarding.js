@@ -674,7 +674,9 @@
       '<label class="ob-label" for="onboarding-addkey-password">Your password</label>' +
       '<input type="password" id="onboarding-addkey-password" data-testid="onboarding-addkey-password" autocomplete="current-password" class="ob-field">' +
       (onNewAddress ? '<p class="ob-hint" data-testid="onboarding-password-hint">Your password may be saved under localhost. ' +
-        'Re-enter it now to save it under your new domain.</p>' : '') +
+        'Re-enter it now to save it under your new domain.</p>'
+        // Asked again a minute after step 1: say why (operator's Mac run, 2026-12-23).
+        : '<p class="ob-hint" data-testid="onboarding-password-again">Your password once more, to make your recovery code.</p>') +
       '<button type="submit" class="ob-sr" tabindex="-1" aria-hidden="true">Continue</button></form>';
     var recovery = !(O && O.needsRecovery) ? '' :
       '<div data-testid="onboarding-recovery">' +

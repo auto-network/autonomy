@@ -14947,6 +14947,64 @@ _WELCOME_STEP6_JS = r"""
 """
 
 
+_WELCOME_SHELL_JS = r"""
+(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    for (let i = 0; i < 50 && !document.querySelector('[data-testid=welcome]'); i++) await wait(100);
+    await wait(300);
+    const shown = (sel) => { const e = document.querySelector(sel);
+        return !!e && getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden'; };
+    const r = {};
+    r.loaded_at = location.pathname;
+    r.class_after_fragment = document.documentElement.classList.contains('welcome-shell');
+    r.open_header = shown('header[data-app-chrome]');
+    r.open_sidebar = shown('#sidebar');
+    // The same page opened after set-up: the server says done.
+    document.querySelector('[data-testid=welcome]').setAttribute('data-setup', 'done');
+    await wait(150);
+    r.done_header = shown('header[data-app-chrome]');
+    // Before the fragment has said, the guess hides them; leaving by the
+    // menu takes the guess away even then.
+    document.documentElement.classList.add('welcome-shell');
+    navigateTo('/sessions');
+    await wait(1500);
+    r.after_nav_path = location.pathname;
+    r.after_nav_class = document.documentElement.classList.contains('welcome-shell');
+    r.after_nav_header = shown('header[data-app-chrome]');
+    r.after_nav_sidebar_hidden_by_rule = getComputedStyle(document.querySelector('#sidebar')).visibility === 'hidden';
+    return JSON.stringify(r);
+})()
+"""
+
+
+class TestWelcomeShellBars:
+    """While set-up is open the app's bars are hidden; a page reached after
+    /welcome inside the app has them (review of 6091403c5, 2026-12-23: a
+    class that was never taken away left later pages without header)."""
+
+    @pytest.fixture(scope="class", autouse=True)
+    @classmethod
+    def checks(cls, browser, request):
+        _hard_reset_sweep(browser)
+        open_browser(browser["url"] + "/welcome")   # a full load at /welcome
+        request.cls._r = _run_async_eval(_WELCOME_SHELL_JS)
+
+    def test_hidden_while_open_shown_when_done(self):
+        r = self._r
+        assert r and not r.get("fatal"), r
+        assert r["loaded_at"] == "/welcome"
+        assert r["class_after_fragment"] is False
+        assert r["open_header"] is False and r["open_sidebar"] is False
+        assert r["done_header"] is True
+
+    def test_a_page_reached_from_welcome_has_its_bars(self):
+        r = self._r
+        assert r["after_nav_path"] == "/sessions"
+        assert r["after_nav_class"] is False
+        assert r["after_nav_header"] is True
+        assert r["after_nav_sidebar_hidden_by_rule"] is False
+
+
 class TestOnboardingSurface:
     """L2.B for the Get-started onboarding: step 1 of the Welcome page's four
     (auto-ft7nt) is the name and password; the passkey part opens later, on

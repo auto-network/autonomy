@@ -160,13 +160,13 @@
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 1 && !splashSeen">
     <div class="splash" data-testid="welcome-splash">
       <p class="sub">Welcome to Autonomy</p>
-      <h1 class="splash-title">Autonomy belongs to you.</h1>
+      <h1 class="splash-title"><em>Autonomy</em> belongs to you.</h1>
       <p class="splash-lede">Your own system for life with AI assistants: your information, your knowledge and your private data, under your control.</p>
       <div class="sp-rows">
         <div class="sp-row"><span class="sp-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-6.5 8 6.5V20H4zM9.5 20v-5h5v5"/></svg></span><div><b>On machines you own</b><span>Your dashboard, your assistants and everything they make stay with you.</span></div></div>
-        <div class="sp-row"><span class="sp-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 8a4 4 0 1 0 0-.01M3 20c0-3.3 2.7-6 6-6M17 15a2.5 2.5 0 1 0 0-.01M17 17.5V22M17 20h2"/></svg></span><div><b>You hold the key</b><span>Your identity is a key only you hold.</span></div></div>
-        <div class="sp-row"><span class="sp-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11l3 3v13H5zM9 9h6M9 13h6M9 17h3"/></svg></span><div><b>Knowledge that stays</b><span>What you and your assistants learn is kept, and you can always find it again.</span></div></div>
-        <div class="sp-row"><span class="sp-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9.5 15.5l5-3M9.5 12.5l5 3"/></svg></span><div><b>You decide what’s shared</b><span>Share a link or invite people when you choose, and take it back any time.</span></div></div>
+        <div class="sp-row"><span class="sp-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 8a4 4 0 1 0 0-.01M3 20c0-3.3 2.7-6 6-6M17 15a2.5 2.5 0 1 0 0-.01M17 17.5V22M17 20h2"/></svg></span><div><b>You hold the keys</b><span>Your identity and your vault open only with keys you hold.</span></div></div>
+        <div class="sp-row"><span class="sp-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11l3 3v13H5zM9 9h6M9 13h6M9 17h3"/></svg></span><div><b>Knowledge that grows</b><span>What you and your assistants learn adds up, and you can always find it again.</span></div></div>
+        <div class="sp-row"><span class="sp-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9.5 15.5l5-3M9.5 12.5l5 3"/></svg></span><div><b>Always under your control</b><span>Share a link or invite people when you choose, and take it back any time.</span></div></div>
       </div>
       <button class="splash-go" data-testid="welcome-get-started" @click="getStarted()">Get started</button>
     </div>
@@ -184,7 +184,7 @@
         <button data-testid="welcome-begin" @click="beginIdentity()">Begin</button></div>
       <div class="step locked"><div class="n">2</div><div class="body">
         <h2>Reach your dashboard</h2>
-        <p>How you’ll open it from your phone and your other computers.</p></div></div>
+        <p>It lives on this computer, not on anyone else’s servers. Choose how your phone and your other computers reach it.</p></div></div>
       <div class="step locked"><div class="n" x-text="displayNo(3)"></div><div class="body">
         <h2>Secure your account</h2>
         <p>A recovery code and a passkey.</p></div></div>
@@ -211,7 +211,7 @@
       <div class="step current" style="align-items:flex-start" data-testid="welcome-step-reach"><div class="n">2</div><div class="body">
         <h2>Reach your dashboard</h2>
         <template x-if="!reachChosen()"><div>
-        <p>How you’ll open it from your phone and your other computers.</p>
+        <p>It lives on this computer, not on anyone else’s servers. Choose how your phone and your other computers reach it.</p>
         <div class="reach-options">
           <label class="reach-option" :class="reachChoice === 'autonomy' ? 'selected' : ''">
             <input type="radio" name="reach" value="autonomy" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-autonomy"><span class="tick" aria-hidden="true"></span>
@@ -593,7 +593,8 @@
   <template x-if="assistantOpen">
     <div class="assistant-sheet" role="dialog" aria-modal="true" aria-labelledby="assistant-title" data-testid="welcome-assistant">
       <div class="assistant-card">
-        <p class="sub" style="margin:0 0 10px" data-testid="welcome-assistant-count" x-show="setupOpen" x-text="stepCount()"></p>
+        <!-- No step count here: a second "Step 6 of 6" read as a seventh page
+             (operator, on the Mac, 2026-12-23). -->
         <h2 id="assistant-title" class="assistant-title" x-text="!signin ? 'Choose your assistant'
             : signin.state === 'connected' ? 'Starting ' + signinName() + '\u2026'
             : signin.state === 'expired' ? 'That sign-in expired'

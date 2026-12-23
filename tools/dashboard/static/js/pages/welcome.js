@@ -239,13 +239,18 @@ function welcomeApp() {
     },
 
     async init() {
-      // When a step opens, bring it to the top: on a phone everything
-      // finished above it is tall, and the new step began below the fold.
+      // When a step opens below the fold (on a phone everything finished
+      // above it is tall), bring it to the top. A step that already starts
+      // in view stays put: moving it hid the title and the step before it
+      // (operator, on the Mac, 2026-12-23).
       var self = this;
       if (this.$watch) this.$watch('step', function () {
         setTimeout(function () {
           var el = document.querySelector('[data-testid="welcome"] .step.current');
-          if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+          if (!el || !el.scrollIntoView) return;
+          var top = el.getBoundingClientRect().top;
+          if (top >= 0 && top <= window.innerHeight * 0.6) return;
+          el.scrollIntoView({ block: 'start', behavior: 'smooth' });
         }, 60);
       });
       // Server first-render facts ride on the fragment root (see
@@ -257,6 +262,9 @@ function welcomeApp() {
       // A finish is recorded only while set-up is open: the operator's own
       // /welcome (start=1, assistant=1) never writes one.
       this.setupOpen = data.setup !== 'done';
+      // The page has said whether set-up is open: from here the bars follow
+      // that (onboarding.css), not the before-load guess (base.html).
+      document.documentElement.classList.remove('welcome-shell');
       var q = new URLSearchParams(location.search);
       // /welcome?assistant=1 opens Choose your assistant again: after setup,
       // when no assistant is signed in yet or a sign-in has run out (the
