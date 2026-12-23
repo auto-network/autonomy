@@ -109,6 +109,9 @@
     });
   }
 
+  // Said wherever somebody is let in, beside the request and in the dialog.
+  var WHAT_THEY_GET = 'They get a copy of what this organization has kept, including what was said in its sessions.';
+
   function Controller(slug, root, view) {
     currentSlug = slug;
     this.slug = slug;
@@ -410,7 +413,7 @@
     var html = '';
     var pending = this.pendingClaims();
     if (pending.length) {
-      html += '<div class="mem-section"><div class="mem-heading"><h2>Join requests</h2></div><div class="mem-list">';
+      html += '<div class="mem-section"><div class="mem-heading"><h2>Join requests</h2></div><p class="mem-gets" data-what-they-get>' + esc(WHAT_THEY_GET) + '</p><div class="mem-list">';
       pending.forEach(function (claim) {
         // Enough approvals but still here: letting them in didn't finish, and
         // approving again finishes it.
@@ -1263,7 +1266,7 @@
     this.render();
     Promise.all([
       this.openRoot('Approve ' + claimantName(claim) + ' joining this organization',
-        'Unlock your personal root to countersign their request.'),
+        WHAT_THEY_GET),
       this.loadClaim(),
     ]).then(function (loaded) {
       opened = loaded[0];

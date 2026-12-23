@@ -64,9 +64,10 @@ test('a request on the person\'s other computer is shown here and approved there
   const HOME = 'a'.repeat(64);
   const posts = [];
   let admitted = false;
+  let asked = null;
   window.AutonomyOrgSettings = { register: definition => { page = definition; } };
   window.AutonomyMembershipTestHooks = {
-    openRoot: () => ({ seed: new Uint8Array(32).fill(7), rootPub: 'root-pub' }),
+    openRoot: (said) => { asked = said; return { seed: new Uint8Array(32).fill(7), rootPub: 'root-pub' }; },
     claim: {
       signClaimApproval: async () => ({ approval: 'signed' }),
       signAdmission: async () => ({ wire: 'admission-wire' }),
@@ -108,8 +109,12 @@ test('a request on the person\'s other computer is shown here and approved there
   assert.match(root.textContent, /Laptop doesn't answer. A request may be waiting there./);
   assert.equal(page.count().text, 1);
   assert.match(root.textContent, /To turn somebody down, deactivate the invitation they came with./);
+  // What the newcomer gets is said before the tap and once more in the dialog.
+  const gets = root.querySelector('[data-what-they-get]').textContent;
+  assert.equal(gets, 'They get a copy of what this organization has kept, including what was said in its sessions.');
   root.querySelector('[data-action="approve"]').click();
   await until(() => /· Approved/.test(root.textContent));
+  assert.equal(asked.detail, gets);
   assert.deepEqual(posts, [['/api/network/ledger/claim/ck/approval', HOME], ['/api/network/ledger/admission', HOME]]);
 });
 
