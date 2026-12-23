@@ -200,7 +200,7 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "image_build_worker: the test runs the real image_build_worker "
         "(conftest._no_session_image_builds stubs it everywhere else)")
-    _guard.watch_children = not getattr(config.option, "numprocesses", None) or hasattr(config, "workerinput")
+    _guard.watch_children = not getattr(getattr(config, "option", None), "numprocesses", None) or hasattr(config, "workerinput")
     _guard.start()
     if not os.environ.get("AUTONOMY_SESSION"):
         return

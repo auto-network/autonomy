@@ -49,6 +49,10 @@ LEFT_OUT = {
 #: path -> tests in it that are left out; the file's others are in.
 PARTLY = {SUMMARY + "test_page.py": {"test_in_chromium": "the front page in a browser: run one at a time, beside the pass"}}
 
+#: The runner's own tests: agent-test runs from its installed copy, and beside
+#: that pytest can't load the repository's files of the same name. They run
+#: with the repository's own runner, as a small second run of the same pass.
+RUNNERS = "tools/agent_test/tests/"
 
 #: Stands in for python3: the same user, only the loopback for a network.
 ALONE = """#!/bin/sh
@@ -86,7 +90,7 @@ def test_files(repo: Path) -> list[str]:
 def selectors(repo: Path) -> list[str]:
     picked = []
     for f in test_files(repo):
-        if f in LEFT_OUT:
+        if f in LEFT_OUT or f.startswith(RUNNERS):
             continue
         if f not in PARTLY:
             picked.append(f)
@@ -97,28 +101,38 @@ def selectors(repo: Path) -> list[str]:
     return picked
 
 
+def runs(where: Path) -> list[tuple[str, Path, list[str]]]:
+    """``(name, clone, runner)`` of the pass's two runs."""
+    return [("the pass", where / "repo", ["agent-test"]),
+            ("the runner's own tests", where / "runner", [sys.executable, "-m", "tools.agent_test"])]
+
+
 def start(rev: str, base: str, workers: int) -> int:
     where = Path(tempfile.mkdtemp(prefix="full-pass-"))
     clone, guard = where / "repo", where / "guard"
     guard.mkdir()
     sha = subprocess.run(["git", "-C", str(REPO), "rev-parse", f"{rev}^{{commit}}"], capture_output=True, text=True, check=True).stdout.strip()
-    subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", str(REPO), str(clone)], check=True)
-    subprocess.run(["git", "-C", str(clone), "checkout", "-q", "--detach", sha], check=True)
-    config = clone / "pyproject.toml"
-    text, n = re.subn(r'addopts = "-n \d+ ', f'addopts = "-n {workers} ', config.read_text())
-    if n != 1:
-        print("pyproject.toml has no 'addopts = \"-n N' to set the workers by", file=sys.stderr)
-        return 2
-    config.write_text(text)
     (where / "pass.json").write_text(json.dumps({"sha": sha, "base": base, "workers": workers}))
     python = alone(where)
-    picked = selectors(clone)
     env = {**os.environ, "AUTONOMY_TEST_GUARD_DIR": str(guard), "AUTONOMY_TEST_GUARD_LOG": str(guard / "log.tsv")}
-    done = subprocess.run(["agent-test", "run", "--python", str(python), "--no-coverage", "--force", *picked], cwd=clone, env=env, capture_output=True, text=True)
-    print(f"{sha[:9]}: {len(picked)} selectors from {len(test_files(clone))} test files, {workers} workers")
-    print((done.stdout + done.stderr).strip()[-600:])
-    print(f"When it has ended: python3 -m tools.tests.full_pass report {where}")
-    return done.returncode
+    code = 0
+    for name, clone, runner in runs(where):
+        subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", str(REPO), str(clone)], check=True)
+        subprocess.run(["git", "-C", str(clone), "checkout", "-q", "--detach", sha], check=True)
+        config = clone / "pyproject.toml"
+        text, n = re.subn(r'addopts = "-n \d+ ', f'addopts = "-n {workers} ', config.read_text())
+        if n != 1:
+            print("pyproject.toml has no 'addopts = \"-n N' to set the workers by", file=sys.stderr)
+            return 2
+        config.write_text(text)
+        files = test_files(clone)
+        picked = [f for f in files if f.startswith(RUNNERS)] if runner[0] != "agent-test" else selectors(clone)
+        done = subprocess.run([*runner, "run", "--python", str(python), "--no-coverage", "--force", *picked], cwd=clone, env=env, capture_output=True, text=True)
+        print(f"{sha[:9]}, {name}: {len(picked)} selectors ({len(files)} test files in the repository), {workers} workers")
+        print((done.stdout + done.stderr).strip()[-600:])
+        code = code or done.returncode
+    print(f"When both have ended: python3 -m tools.tests.full_pass report {where}")
+    return code
 
 
 def outcomes(events: Path) -> dict[str, dict[str, str]]:
@@ -140,20 +154,40 @@ def outcomes(events: Path) -> dict[str, dict[str, str]]:
     return found
 
 
+def unloaded(evidence: Path, selected: list[str]) -> tuple[dict[str, str], list[str]]:
+    """Files that were asked for and gave no test: ``(could not be loaded: why, all others)``.
+
+    Neither is in any count: on 2026-12-23 a pass said 0 failed with six files
+    pytest had not been able to load."""
+    gave = set()
+    for path in (evidence / "events").glob("*.ndjson"):
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if '"kind": "collection"' in line:
+                gave |= {n.split("::")[0] for n in json.loads(line).get("nodes") or ()}
+    log = evidence / "pytest.log"
+    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    errors = {m[1]: (m[2] or "").strip() for m in re.finditer(r"^ERROR (\S+\.py)(?: - (.*))?$", text, re.M)}
+    return errors, sorted({s.split("::")[0] for s in selected} - gave - set(errors))
+
+
 def report(where: Path) -> int:
-    clone, meta = where / "repo", json.loads((where / "pass.json").read_text())
-    status = subprocess.run(["agent-test", "status"], cwd=clone, capture_output=True, text=True).stdout.splitlines()
-    head = status[0] if status else ""
-    evidence = next((line.split(": ", 1)[1] for line in status if line.startswith("Evidence: ")), "")
-    print(f"{meta['sha'][:9]}  {head}")
-    if not evidence:
-        print("\n".join(status[1:3]))
-        return 3
-    got = outcomes(Path(evidence) / "events")
-    print(f"{len(got['passed'])} passed, {len(got['failed'])} failed, {len(got['skipped'])} skipped")
-    for what in ("failed", "skipped"):
-        for test, why in sorted(got[what].items()):
-            print(f"  {what}: {test}" + (f"\n      {why}" if why else ""))
+    clone, meta, green = where / "repo", json.loads((where / "pass.json").read_text()), True
+    print(meta["sha"][:9])
+    for name, at, runner in runs(where):
+        status = subprocess.run([*runner, "status"], cwd=at, capture_output=True, text=True).stdout.splitlines()
+        print(f"{name}: {status[0] if status else 'no run'}")
+        evidence = next((Path(line.split(": ", 1)[1]) for line in status if line.startswith("Evidence: ")), None)
+        if evidence is None:
+            print("\n".join(status[1:3]))
+            return 3
+        run = json.loads((evidence / "run.json").read_text())
+        got = outcomes(evidence / "events")
+        errors, silent = unloaded(evidence, run.get("selectors") or [])
+        print(f"{len(got['passed'])} passed, {len(got['failed'])} failed, {len(got['skipped'])} skipped, {len(errors)} files not loaded; exit code {run.get('exit_code')}")
+        for what, tests in (("NOT LOADED", errors), ("failed", got["failed"]), ("skipped", got["skipped"]), ("gave no test", dict.fromkeys(silent, ""))):
+            for test, why in sorted(tests.items()):
+                print(f"  {what}: {test}" + (f"\n      {why}" if why else ""))
+        green = green and run.get("exit_code") == 0 and bool(got["passed"]) and not got["failed"] and not errors
     log = where / "guard" / "log.tsv"
     if log.is_file():
         rows = [line.split("\t") for line in log.read_text().splitlines()]
@@ -171,7 +205,9 @@ def report(where: Path) -> int:
     for path, tests in PARTLY.items():
         for name, why in tests.items():
             print(f"  {path}::{name}: {why}")
-    return 0 if " passed " in f" {head} " and not got["failed"] and node.returncode == 0 else 1
+    green = green and node.returncode == 0
+    print("GREEN" if green else "NOT GREEN")
+    return 0 if green else 1
 
 
 def main() -> int:

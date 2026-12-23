@@ -10,7 +10,9 @@ from tools.tests import full_pass
 def test_every_test_file_is_in_it_or_named_with_a_reason():
     files, picked = full_pass.test_files(full_pass.REPO), {s.split("::")[0] for s in full_pass.selectors(full_pass.REPO)}
     assert len(files) > 1400
-    assert set(files) - picked == set(full_pass.LEFT_OUT)
+    runners = {f for f in files if f.startswith(full_pass.RUNNERS)}
+    assert runners, "the runner's own tests have moved: full_pass runs them by their folder"
+    assert set(files) - picked == set(full_pass.LEFT_OUT) | runners
     assert all(why.strip() for why in full_pass.LEFT_OUT.values())
 
 
@@ -61,3 +63,12 @@ def test_the_report_counts_a_skip_as_a_skip(tmp_path):
         line("a::four", "call", "passed"), line("a::four", "teardown", "failed", "E   left something"), "not json"]))
     assert full_pass.outcomes(tmp_path) == {"passed": {"a::one": ""}, "skipped": {"a::two": ""},
                                             "failed": {"a::three": "assert 1 == 2", "a::four": "left something"}}
+
+
+def test_a_file_that_was_not_loaded_is_told_and_one_without_a_test_too(tmp_path):
+    (tmp_path / "events").mkdir()
+    (tmp_path / "events" / "events-gw0.ndjson").write_text(json.dumps({"kind": "collection", "nodes": ["a/test_a.py::one"]}))
+    (tmp_path / "pytest.log").write_text("x\nERROR a/test_b.py - import file mismatch:\nERROR a/test_a.py::one - at teardown\n")
+    errors, silent = full_pass.unloaded(tmp_path, ["a/test_a.py::one", "a/test_b.py", "a/test_c.py"])
+    assert errors == {"a/test_b.py": "import file mismatch:"}
+    assert silent == ["a/test_c.py"]
