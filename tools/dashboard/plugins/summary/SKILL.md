@@ -96,6 +96,17 @@ graph ask progress ID --step 3 --yours --headline "…" --detail "…"   # this 
 If the operator takes the answer back you get a message: stop, and undo
 what you can. `graph ask list` shows your asks; `graph ask withdraw ID`;
 
+**A question whose answer changes nothing is not shown.** The librarian reads
+what each answer leads to (`--then`). If they lead to the same work, or the
+choice is safe and easy to undo, you are told that it was not shown, and why:
+go on as the message says, no answer will come. Send it again only if the
+answers lead to different work, and say which:
+`--changes "with block I stop the desk today, with allow I only write a note"`.
+A sentence that names no difference keeps it off, and one that does stands on
+the card as its why: they see what you say their answer changes. A goal or a wish in their name
+is never set from your default. Money, publishing, deleting, access and what
+can't be undone are always shown.
+
 ## When another session carries on your work
 
 Before anything moves, follow the handoff protocol, `graph://1b8a93af-0fd`.

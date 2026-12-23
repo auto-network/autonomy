@@ -30,6 +30,7 @@ from tools.dashboard.plugins.summary import updates
 
 WHERE_MAX, LINE_MAX, LIST_MAX = 110, 90, 3
 NEWS = ("changed", "risks")                    # what brings a dismissed card back
+DECIDED_MAX = 260               # the question, what was done and why
 LISTS = ("changed", "next", "risks")          # "decided" comes from the questions themselves, not the job
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 BEAD_RE = re.compile(r"^[a-z][a-z0-9]{1,15}-[a-z0-9]{3,12}(\.[0-9]{1,4})*$")
@@ -242,7 +243,8 @@ def decided_lines(rows: list[tuple[str, dict]], names: set[str], since: float) -
     found = sorted((r["decided"]["at"], r) for _k, r in rows
                    if r.get("state") == "decided" and (r.get("decided") or {}).get("at") and r["session"] in names
                    and asks._ts(r["decided"]["at"]) >= since)
-    return [{"text": updates.clip(f"{r['decided'].get('label')}: {r['ask']}", LINE_MAX),
+    return [{"text": updates.clip(f"{r['ask']} {r['decided'].get('label')}." + (f" {r['decided']['reason']}" if r["decided"].get("reason") else ""),
+                                  DECIDED_MAX),
              "refs": [{"label": "Open the session", "href": f"/session/{r['session_ref']}"}]}
             for _at, r in reversed(found[-LIST_MAX:])]
 

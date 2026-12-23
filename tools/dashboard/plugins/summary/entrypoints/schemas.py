@@ -209,7 +209,8 @@ class SessionAskV1(SettingSchema):
     detail: list = field(default_factory=list, description="Detail blocks: text | quotes | facts (slice 1)")
     submitted: dict = field(default_factory=dict, description="The ask exactly as the session last sent it")
     returns: int = field(default=0, description="How many times the librarian sent it back")
-    review: dict = field(default_factory=dict, description="{by, at, verdict, notes, edited}")
+    review: dict = field(default_factory=dict, description="{by, at, verdict, notes, edited, named_difference}; the last = called unnecessary, sent "
+                                                            "again with --changes and shown")
     answer: dict = field(default_factory=dict,
                          description="{option, text, at, by, delivery: pending|delivered|waiting, "
                                      "delivered_at, attempts, to, late}; late: withdrawn | reworded, what the session was "
@@ -232,9 +233,9 @@ class SessionAskV1(SettingSchema):
     reverted: list = field(default_factory=list,
                            description="Answers the operator took back: [{option, label, at, reverted_at}]")
     successor: str = field(default="", description="Before session.successor: the session named to carry on")
-    worth_returned: bool = field(default=False, description="The worth test sent it back once; a resend goes through")
+    worth_returned: bool = field(default=False, description="The librarian called it unnecessary; sent again, it must name what the answer changes")
     decided: dict = field(default_factory=dict,
-                          description="Decided without the operator: {option, label, at, by, reason}")
+                          description="Not put to the operator: {option, label, at, by, reason}; option empty = nothing was set")
     adopted_by: str = field(default="", description="Session that took the ask over")
     owner: str = field(default="", description="Tag of the machine that writes this row, when it is no longer the key's")
     created_at: str = field(required=True, description="ISO-8601")

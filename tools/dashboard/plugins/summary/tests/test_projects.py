@@ -408,12 +408,12 @@ def test_a_card_of_the_dashboards_own_has_no_session_and_breaks_nothing(page, w,
 def test_decided_without_you_comes_from_the_questions(page, w):
     row = page.store.get("autonomy", "s1@tag:q1")
     page.store.write("autonomy", "s1@tag:q1", dict(row, state="decided", decided={
-        "option": "coord", "label": "Block them", "at": asks.now_iso(), "by": "librarian"}))
+        "option": "coord", "label": "Block them", "at": asks.now_iso(), "by": "librarian", "reason": "It can be undone."}))
     w.svc.tick("autonomy")
     w.svc.start("autonomy", "lending")
     w.post()
     d = page.topics()[0]["status"]["decided"]
-    assert [x["text"] for x in d] == ["Block them: " + GOOD["ask"]] and d[0]["refs"] == []     # its session is the one the card's box writes to
+    assert [x["text"] for x in d] == [GOOD["ask"] + " Block them. It can be undone."] and d[0]["refs"] == []     # its session is the one the card's box writes to
 
 
 def test_the_route_refuses_an_ordinary_session_and_takes_the_job(page, w, monkeypatch):

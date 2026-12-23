@@ -139,7 +139,7 @@ def _build_ask(args) -> dict:
         options.append(item)
     body = {"ask": " ".join(args.words), "why": args.why or "", "default": args.default or "",
             "options": options, "look_first": bool(args.look_first), "section": args.section or "",
-            "open": bool(args.open), "design": args.design or ""}
+            "open": bool(args.open), "design": args.design or "", "changes": args.changes or ""}
     if args.link:
         label, _, href = args.link.partition("=")
         body["link"] = {"label": label.strip(), "href": href.strip()}
@@ -462,6 +462,8 @@ def register(sub) -> None:
     a.add_argument("--quiet", action="append", metavar="ID", help="nothing follows this answer")
     a.add_argument("--final", action="append", metavar="ID", help="cannot be taken back once started")
     a.add_argument("--default", help="option id you act on without an answer")
+    a.add_argument("--changes", metavar="TEXT", help="when a question was not shown because its answer changes nothing: what you do "
+                                                     "under one answer and not under another")
     a.add_argument("--peek", metavar="LABEL=BLOCK", help="link on the card that opens a detail block")
     a.add_argument("--detail", metavar="FILE|TEXT",
                    help="JSON list of detail blocks (text, quotes, facts); with progress: a light paragraph, "

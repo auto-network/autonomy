@@ -169,7 +169,7 @@ export interface SessionAskV1 {
   submitted?: Record<string, unknown>;
   /** How many times the librarian sent it back */
   returns?: number;
-  /** {by, at, verdict, notes, edited} */
+  /** {by, at, verdict, notes, edited, named_difference}; the last = called unnecessary, sent again with --changes and shown */
   review?: Record<string, unknown>;
   /** {option, text, at, by, delivery: pending|delivered|waiting, delivered_at, attempts, to, late}; late: withdrawn | reworded, what the session was doing to the question as they answered; old = that was found out hours later */
   answer?: Record<string, unknown>;
@@ -197,9 +197,9 @@ export interface SessionAskV1 {
   reverted?: unknown[];
   /** Before session.successor: the session named to carry on */
   successor?: string;
-  /** The worth test sent it back once; a resend goes through */
+  /** The librarian called it unnecessary; sent again, it must name what the answer changes */
   worth_returned?: boolean;
-  /** Decided without the operator: {option, label, at, by, reason} */
+  /** Not put to the operator: {option, label, at, by, reason}; option empty = nothing was set */
   decided?: Record<string, unknown>;
   /** Session that took the ask over */
   adopted_by?: string;

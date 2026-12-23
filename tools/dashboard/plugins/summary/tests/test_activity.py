@@ -4,6 +4,8 @@ import json
 import sqlite3
 import time
 
+import pytest
+
 from tools.dashboard.plugins.summary import activity, asks
 from tools.dashboard.plugins.summary.tests.test_asks import BAD, GOOD, Env
 
@@ -199,9 +201,92 @@ def test_worth_test_keeps_a_reversible_default_from_the_operator_once():
     row = e.store.get("autonomy", "s1@tag:q1")
     assert row["state"] == "decided" and row["decided"]["option"] == "coord" and row["worth_returned"]
     assert "Go with your default" in e.notes[-1] and seen == ["decided"]
-    e.submit(GOOD)                                  # the session resends: it goes through
+    assert "NOT shown" in e.notes[-1] and "--changes" in e.notes[-1]
+    e.submit(GOOD)                                  # sent again, naming no difference
+    e.svc.tick("autonomy")
+    assert e.store.get("autonomy", "s1@tag:q1")["state"] == "decided" and "stays off" in e.notes[-1]
+    said = "With block I stop the desk today; with allow I write a note."
+    e.svc.on_review = lambda **kw: seen.append(kw["notes"][0])
+    e.submit({**GOOD, "changes": said})
+    e.svc.tick("autonomy")
+    row = e.store.get("autonomy", "s1@tag:q1")
+    assert row["state"] == "shown" and row["review"]["named_difference"] and "named what the answer changes" in seen[-1]
+    card = asks.page_ask(row, "s1@tag:q1")
+    assert card["why"] == said and card["detail"][0]["body"] == [GOOD["why"]] and card["peek"] == GOOD["peek"]
+    assert e.submit({**GOOD, "id": "q9", "changes": "x" * 141})["status"] == "returned"
+
+
+@pytest.mark.parametrize("changes", ["", "It matters for the direction."])
+def test_a_question_that_changes_nothing_stays_off_however_often_it_is_sent(changes):
+    """launch-goal, 2026-12-22: called unnecessary twice, shown, and answered
+    with "a question like this should never be asked"."""
+    goal = {"id": "goal", "section": "Launch", "ask": "Is daily use by January the goal of the library?", "why": "Each status is measured against it.",
+            "default": "yes", "options": [{"id": "yes", "label": "Yes, that's it", "then": {"title": "Setting the goal"}},
+                                          {"id": "later", "label": "Yes, no date", "then": {"title": "Setting the goal, no date"}}]}
+    for verdict in ("ok", "return"):                # what it thinks of the wording doesn't matter
+        e = Env(review=_reviewer(verdict=verdict, needs_operator=False, risk="none", answers_differ=False, their_words=True,
+                                 reason="Both answers lead to the same work."))
+        e.now = time.time()
+        for _ in range(4):
+            e.submit({**goal, "changes": changes})
+            e.svc.tick("autonomy")
+        row = e.store.get("autonomy", "s1@tag:goal")
+        assert row["state"] == "decided" and "shown" not in {h["state"] for h in row["history"]}
+        assert row["decided"] == {**row["decided"], "option": "", "label": "Nothing was set", "reason": "Both answers lead to the same work."}
+        assert "leave it unset" in e.notes[-1] and "no answer will come" in e.notes[-1]
+
+
+@pytest.mark.parametrize("change", [
+    {"ask": "Should I pay for the larger plan now?"}, {"why": "It publishes the catalogue."}, {"ask": "Should I delete the old loans?"},
+    {"why": "Decides who can see the member list."}, {"ask": "Should volunteers sign in with a passkey?"},
+    {"options": [{"id": "coord", "label": "Block them", "then": {"title": "Turning it on", "final": True}},
+                 {"id": "author", "label": "Allow them", "then": {"title": "Leaving it"}}]}])
+def test_what_is_never_decided_without_them_is_shown_whatever_the_librarian_says(change):
+    e = Env(review=_reviewer(needs_operator=False, risk="none", answers_differ=False))
+    e.now = time.time()
+    e.submit({**GOOD, **change})
     e.svc.tick("autonomy")
     assert e.store.get("autonomy", "s1@tag:q1")["state"] == "shown"
+
+
+def test_a_librarian_that_does_not_say_or_fails_keeps_nothing_off():
+    e = Env(review=_reviewer(needs_operator=False, risk="none"))
+    e.now = time.time()
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    e.submit({**GOOD, "changes": "With block I stop the desk; with allow I don't."})      # no answers_differ in its reply
+    e.svc.tick("autonomy")
+    assert e.store.get("autonomy", "s1@tag:q1")["state"] == "shown"
+
+    class Broken:
+        def render(self, req):
+            raise TimeoutError("slow")
+    e = Env(review=Broken())
+    e.now = time.time()
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    assert e.store.get("autonomy", "s1@tag:q1")["state"] == "shown"
+
+
+def test_the_librarian_sees_what_each_answer_leads_to():
+    seen = []
+
+    class R:
+        def render(self, req):
+            seen.append(json.loads(req.new_markdown))
+            return _reviewer().render(req)
+    e = Env(review=R())
+    e.now = time.time()
+    e.submit({**GOOD, "changes": "With block I stop the desk."})
+    e.svc.tick("autonomy")
+    assert [o["then"] for o in seen[0]["options"]] == ["Turning the block on", "Leaving checkouts open"] and seen[0]["changes"]
+
+
+def test_a_command_an_older_graph_takes_for_a_question_is_not_asked():
+    e = Env()
+    for words in ("took list", "took 9f2c1a7b", "took"):
+        assert "worktree sync" in e.submit({"ask": words})["error"]
+    assert e.store.rows("autonomy") == [] and e.submit({"id": "x", "ask": "took list of tools?"})["status"] != "rejected"
 
 
 def test_high_stakes_questions_always_reach_the_operator():

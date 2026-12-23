@@ -57,6 +57,19 @@ INTERNAL = [
 ]
 
 
+#: `graph ask` commands an older graph sends here as a question's words.
+NEWER_VERB = re.compile(r"took(?:\s+(?:list|[0-9a-f]{8}))?")
+
+#: Never kept from the operator, whatever the librarian says: money, publishing,
+#: deleting, who may get in, and what can't be undone (coordinator, 2026-12-23).
+#: A word too many only shows a question that could have stayed off.
+HIGH_STAKES = re.compile(
+    r"\b(?:pay(?:ing|ment|s)?|buy|bought|purchas\w*|subscri\w*|spend(?:ing|s)?|budget|billing|invoice\w*|refund\w*|credit card|"
+    r"publish\w*|public(?:ly)?|announc\w*|post(?:ed|ing)? (?:it|this|to|on)|customers?|"
+    r"delet\w*|eras\w*|wip(?:e|es|ed|ing)|destroy\w*|discard\w*|drop the|irreversibl\w*|(?:can(?:'t|\u2019t|not) be|never be) undone|"
+    r"access|permissions?|passwords?|passkeys?|secrets?|credentials?|sign(?:s|ed|ing)?[- ]?in|log(?:s|ged|ging)?[- ]?in|"
+    r"security|encrypt\w*|private keys?|api keys?|revok\w*|see each other|who (?:can|may|sees?))\b|[$\u20ac\u00a3]\s?\d", re.I)
+
 SHOW_IT = ("To show a design or a deck, use --design ID: the card shows its picture. For anything else to open, "
            "use --link LABEL=ADDRESS.")
 
@@ -81,6 +94,26 @@ def _always_theirs(row: dict) -> bool:
     from tools.dashboard.plugins.summary import previews
     return bool(row.get("open_question") or row.get("preview") or previews.named_in(row)
                 or any(h.get("state") == "shown" for h in row.get("history") or []))
+
+
+def high_stakes(row: dict) -> bool:
+    """Whether anything on the card is about what is never decided without the
+    operator, or an answer can't be taken back once started."""
+    opts = row.get("options") or []
+    words = [row.get("ask"), row.get("why"), *(t for o in opts for t in (o.get("label"), o.get("text"), *(
+        [(o.get("then") or {}).get("title"), *((o.get("then") or {}).get("steps") or [])])))]
+    return any((o.get("then") or {}).get("final") for o in opts) or bool(HIGH_STAKES.search("\n".join(str(w) for w in words if w)))
+
+
+def stays_off(row: dict, r: dict) -> bool:
+    """Whether the question stays off the operator's page: the librarian says
+    it doesn't need them, and, when it is sent again, that its session names no
+    difference the answer makes. Until 2026-12-23 sending it again was enough:
+    "Launch goal: ... by mid-January?" was called unnecessary twice, shown, and
+    answered with "a question like this should never be asked"."""
+    if r["needs_operator"] or _always_theirs(row) or high_stakes(row):
+        return False
+    return not (row.get("worth_returned") and (row.get("submitted") or {}).get("changes") and r["answers_differ"])
 
 
 def now_iso() -> str:
@@ -136,6 +169,7 @@ def normalize(raw: dict) -> dict:
         "open_question": bool(raw.get("open") or raw.get("open_question")),
         "link": _link(raw.get("link")),
         "design": str(raw.get("design") or "").strip()[:200],
+        "changes": " ".join(redact(str(raw.get("changes") or "")).split())[:300],
         "section": " ".join(redact(str(raw.get("section") or "")).split())[:40],
     }
     return out
@@ -226,7 +260,9 @@ def fixed_checks(a: dict) -> list[str]:
         out.append("Name the option you will act on if there is no answer (--default).")
     elif a["default"] not in {o["id"] for o in a["options"]}:
         out.append(f"The default {a['default']!r} is not one of the options.")
-    for where, text in ([("question", q), ("why", a["why"]), ("section name", a.get("section", "")),
+    if len(a.get("changes") or "") > WHY_MAX:
+        out.append(f"Keep --changes to {WHY_MAX} characters or fewer: it stands on the card, so that they see what their answer changes.")
+    for where, text in ([("question", q), ("why", a["why"]), ("difference (--changes)", a.get("changes") or ""), ("section name", a.get("section", "")),
                          ("link's label", (a.get("link") or {}).get("label", ""))]
                         + [("option", o["label"]) for o in a["options"]]):
         for pat, what in INTERNAL:
@@ -418,6 +454,10 @@ REVIEW_PRIMER = """You review one question that an AI agent session wants to put
 
 First decide whether it needs the operator at all. It does NOT when a sensible default exists and choosing it can be undone later; then the session should go ahead with its default. It ALWAYS does when it touches security, money, anything made public, or anything that cannot be undone, and when it asks them to accept a design or a screen they will see.
 
+Then ask what the answer would change. Each option has a "then": what the session does after it. When every answer leads to nearly the same work, or the question only records a wish, a goal or an opinion and no work differs by it, it does NOT need the operator, however well it is written. "answers_differ" is true only when two answers lead to clearly different work. "changes", when present, is the session's own account of what the answer changes: believe it only if it names what will be done under one answer and not under another. "It matters", "it sets the direction" or a repeated question names nothing.
+
+"their_words" is true when acting on the default would put a goal, a wish or a decision into the operator's mouth: then nothing is set at all. "reason" is one short plain sentence to the operator, saying why this was not put to them. No session or task names in it.
+
 The question is the card's title: at most 60 characters where it can be, never more than 80. Context belongs in the why. Return a longer one, and keep your own version within it.
 
 Then judge clarity. A good ask: a section name of two or three plain words; one plain question a busy person can answer without context, naming what it is about (never "this" or "it" without saying what); a short "why" saying what the answer unblocks; 1–4 options that are real alternatives, each label short, each a complete answer; a default the session will act on; no internal identifiers (session ids, bead ids, hashes, file paths, codenames) in the question, why or labels. The product's name, Autonomy, and the names of organizations are fine.
@@ -429,7 +469,7 @@ An open question ("open": true) is answered only in the operator's own words, so
 The default is part of the form. Never ask for it to be removed: for a high-stakes question it may simply be to change nothing until there is an answer.
 
 Reply with JSON only:
-{"needs_operator": true | false, "risk": "security" | "money" | "public" | "irreversible" | "none",
+{"needs_operator": true | false, "answers_differ": true | false, "their_words": true | false, "reason": "...", "risk": "security" | "money" | "public" | "irreversible" | "none",
  "verdict": "ok" | "return", "notes": ["what to fix, in plain words, addressed to the session"],
  "cleaned": {"section": "...", "ask": "...", "why": "...", "options": [{"id": "...", "label": "..."}], "default": "<option id>"}}
 
@@ -475,17 +515,20 @@ def ask_model(primer: str, version: str, card: dict, renderer, *, account: str =
 
 def librarian_review(a: dict, renderer, *, account: str = "", on_call: Callable[[dict], Any] | None = None) -> dict:
     """Ask the model. Returns {verdict, notes, cleaned, call}."""
-    # Only what the card shows: each option's "then" (the receipt) and "text"
-    # (what the session receives) are required and not the reviewer's to judge.
+    # What the card shows, and what each answer leads to ("then"), which says
+    # whether the answers differ at all. The wording of "then" and "text" is
+    # required and not the reviewer's to judge.
     card = {"section": a.get("section", ""), "ask": a["ask"], "why": a["why"], "default": a["default"],
-            "options": [{"id": o["id"], "label": o["label"]} for o in a["options"]]}
+            "options": [{"id": o["id"], "label": o["label"], "then": (o.get("then") or {}).get("title", "")} for o in a["options"]]}
+    if a.get("changes"):
+        card["changes"] = a["changes"]
     if a.get("open_question"):
         card["open"] = True
     if a.get("link"):
         card["link"] = a["link"].get("label", "")
     elif a.get("design"):
         card["link"] = "the design, shown as a picture that opens it"
-    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-5", card, renderer, account=account, on_call=on_call)
+    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-6", card, renderer, account=account, on_call=on_call)
     if out is None:
         return {"verdict": "error", "notes": ["unreadable reply"], "cleaned": {}, "call": call,
                 "model": res.model, "cost_usd": res.cost_usd, "latency_ms": res.latency_ms}
@@ -496,7 +539,10 @@ def librarian_review(a: dict, renderer, *, account: str = "", on_call: Callable[
             "cleaned": cleaned, "call": call, "model": res.model, "cost_usd": res.cost_usd,
             "latency_ms": res.latency_ms,
             # Only an explicit "no" counts, and never with a high-stakes risk.
-            "needs_operator": not (out.get("needs_operator") is False and risk == "none"), "risk": risk}
+            "needs_operator": not (out.get("needs_operator") is False and risk == "none"), "risk": risk,
+            # A reply that doesn't say is taken for a difference: silence never keeps a question off.
+            "answers_differ": out.get("answers_differ") is not False, "their_words": out.get("their_words") is True,
+            "reason": redact(" ".join(str(out.get("reason") or "").split()))[:200]}
 
 
 def apply_cleaned(a: dict, cleaned: dict) -> dict:
@@ -722,6 +768,9 @@ class AskService:
     def submit(self, org: str, session: str, session_ref: str, label: str, raw: dict,
                *, subject: str) -> dict:
         a = normalize(raw)
+        if NEWER_VERB.fullmatch(a["ask"]) and not a["options"]:
+            return {"status": "rejected", "error": "Nothing was asked: your graph is older than this command and took it for a "
+                                                   "question. Commit your work, run `graph worktree sync`, and try again."}
         if not a["ask_id"]:
             a["ask_id"] = slug(a["ask"])
         key = f"{subject}:{a['ask_id']}"
@@ -762,7 +811,7 @@ class AskService:
             row = self._final_attempt(org, key, row, problems, was=prev)
             if row is None:
                 return meanwhile
-            return {"status": "shown", "ask": a["ask_id"], "edited": row["review"].get("edited", False)}
+            return {"status": row["state"], "ask": a["ask_id"], "edited": row["review"].get("edited", False)}
         self._set(row, "review", "fixed checks passed")
         if not self._write_if(org, key, row, prev):
             return meanwhile
@@ -943,24 +992,14 @@ class AskService:
         meta = {"started_at": started, "calls": [r["call"]], "key": key}
         row["review"] = {"by": r["model"], "at": now_iso(), "verdict": r["verdict"], "notes": r["notes"],
                          "cost_usd": r["cost_usd"], "latency_ms": r["latency_ms"]}
-        if not r["needs_operator"] and not row.get("worth_returned") and not _always_theirs(row):
-            # The test of worth: a reversible choice with a sensible default is
-            # the session's to make. Sent back once; a resend goes through.
-            label = next((o["label"] for o in row["options"] if o["id"] == row.get("default")), row.get("default"))
-            row["worth_returned"] = True
-            row["decided"] = {"option": row.get("default"), "label": label, "at": now_iso(),
-                              "by": "librarian", "reason": " ".join(r["notes"])[:300]}
-            self._set(row, "decided", f"go with your default ({label}); decided without the operator")
+        if stays_off(row, r):
+            told = self._decide(row, r)
             if not self._write_if(org, key, row, was):
                 return
             self.on_review(org=org, row=row, verdict="decided",
-                           notes=[f"go with your default: {label}"] + r["notes"][:2], by="librarian",
+                           notes=[f"not put to the operator: {row['decided']['label']}"] + r["notes"][:2], by="librarian",
                            state="decided", **meta)
-            self.notify(row["session_ref"],
-                        f"The librarian kept your question \u201c{row['ask']}\u201d from the operator: it has a "
-                        f"sensible default and can be undone. Go with your default ({label}); it is recorded as "
-                        "decided without the operator and will show on your project's status. If it truly needs "
-                        f"them, resend it with `graph ask --id {row['ask_id']} ...` and it will go through.")
+            self.notify(row["session_ref"], told)
             return
         if r["verdict"] == "return" and row["returns"] < MAX_RETURNS:
             row["returns"] += 1
@@ -974,12 +1013,38 @@ class AskService:
             row.update({k: v for k, v in apply_cleaned(row, r["cleaned"]).items()
                         if k in ("ask", "why", "options", "section")})
             row["review"]["edited"] = edited = not row.get("open_question")
-        self._set(row, "shown", "librarian " + ("ok" if r["verdict"] != "return" else "edited it after two returns"
+        named = bool(row.get("worth_returned") and (row.get("submitted") or {}).get("changes"))
+        if named:
+            # They see what the session says their answer changes, and can judge it by that.
+            row["review"]["named_difference"] = True
+            row["detail"] = [{"id": "what-it-is-about", "type": "text", "title": "What it is about", "body": [row["why"]]}] + list(row.get("detail") or [])
+            row["why"] = row["submitted"]["changes"]
+        self._set(row, "shown", ("sent again, naming what the answer changes; " if named else "") + "librarian " + ("ok" if r["verdict"] != "return" else "edited it after two returns"
                                                 if edited else "returned it twice; shown in the session's words"))
         if not self._write_if(org, key, row, was):
             return
-        self.on_review(org=org, row=row, verdict=r["verdict"], notes=r["notes"], by="librarian", state="shown",
+        self.on_review(org=org, row=row, verdict=r["verdict"], notes=(["shown because its session named what the answer changes"] if named else [])
+                       + r["notes"], by="librarian", state="shown",
                        edited=bool(row["review"].get("edited")), **meta)
+
+    @staticmethod
+    def _decide(row: dict, r: dict) -> str:
+        """The question stays off the page; returns what its session is told."""
+        again = bool(row.get("worth_returned"))
+        label = next((o["label"] for o in row["options"] if o["id"] == row.get("default")), row.get("default") or "")
+        row["worth_returned"] = True
+        row["decided"] = {"option": "" if r["their_words"] else row.get("default"), "label": "Nothing was set" if r["their_words"] else label,
+                          "at": now_iso(), "by": "librarian", "reason": r["reason"] or " ".join(r["notes"])[:200]}
+        AskService._set(row, "decided", ("nothing was set" if r["their_words"] else f"go with your default ({label})")
+                        + "; decided without the operator" + (", after it was sent again" if again else ""))
+        do = ("Don't act on a goal or wish they haven't given: leave it unset and go on without it." if r["their_words"]
+              else f"Go with your default ({label}).")
+        return (f"Your question \u201c{row['ask']}\u201d was NOT shown to the operator, and no answer will come. "
+                + (f"Why: {row['decided']['reason']} " if row["decided"]["reason"] else "") + do
+                + " It is listed for them as decided without them. "
+                + ("What you gave as the difference its answer makes names none, so it stays off." if again else
+                   "Only if the answers lead to different work, send it again and say which: "
+                   f"`graph ask --id {row['ask_id']} ... --changes \"with A I do this, with B I do that\"`."))
 
     def _final_attempt(self, org, key, row, problems, note="third failure", *, was: dict | None) -> dict | None:
         renderer, _limited = self._reviewer_within_budget(org)
@@ -991,6 +1056,14 @@ class AskService:
                 calls.append(r["call"])
                 if r["verdict"] == "error":
                     raise ValueError("unreadable reply")
+                if not fixed_checks(row["submitted"]) and stays_off(row, r):
+                    told = self._decide(row, r)
+                    if not self._write_if(org, key, row, was):
+                        return None
+                    self.on_review(org=org, row=row, verdict="decided", notes=[f"not put to the operator: {row['decided']['label']}"]
+                                   + r["notes"][:2], by="librarian", state="decided", calls=calls, key=key)
+                    self.notify(row["session_ref"], told)
+                    return row
                 row.update({k: v for k, v in apply_cleaned(row, r["cleaned"]).items()
                             if k in ("ask", "why", "options", "section")})
                 edited = not row.get("open_question")
