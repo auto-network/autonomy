@@ -16,32 +16,35 @@ const SOURCE = read('static/js/lib/keyboard-room.js');
 function phone({ standalone = true, on = true } = {}) {
   const css = {};
   const listeners = {};
-  const frames = [];
+  const timers = new Map();
+  const history = [];
+  let clock = 0, ids = 0;
   const vv = {
     height: 812, offsetTop: 0, scale: 1,
     addEventListener: (type, cb) => (listeners[type] ||= []).push(cb),
   };
   const window = {
     visualViewport: vv, innerWidth: 402, screen: { width: 402, height: 874 }, __followKeyboard: on,
-    requestAnimationFrame: (cb) => frames.push(cb),
+    setTimeout: (cb, ms) => { timers.set(++ids, { at: clock + ms, cb }); return ids; },
+    clearTimeout: (id) => timers.delete(id),
     document: { documentElement: {
       clientHeight: 812, classList: { contains: (name) => standalone && name === 'ios-standalone' },
-      style: { setProperty: (name, value) => { css[name] = value; } },
+      style: { setProperty: (name, value) => { css[name] = value; history.push(value); } },
     } },
   };
   vm.runInNewContext(SOURCE, { window, Math });
   return {
-    window, listeners, frames,
+    window, listeners, history,
     room: () => ({ ...window.KeyboardRoom.read(window) }),
-    /** iOS reports; the page fits itself in the next frame. */
-    reports(height, offsetTop, more = {}) {
+    /** iOS reports, and then nothing more for `ms`. */
+    reports(height, offsetTop, { ms = 1000, ...more } = {}) {
       Object.assign(vv, { height, offsetTop, scale: 1 }, more.scale ? { scale: more.scale } : {});
       if (more.width) window.innerWidth = more.width;
       (listeners.resize || []).forEach((cb) => cb({}));
       (listeners.scroll || []).forEach((cb) => cb({}));
-      assert.ok(frames.length <= 1, 'one fit for each frame');
-      frames.splice(0).forEach((cb) => cb());
-      return css['--keyboard-cover'];
+      clock += ms;
+      for (const [id, t] of [...timers]) if (t.at <= clock) { timers.delete(id); t.cb(); }
+      return css['--keyboard-cover'] || '0px';
     },
   };
 }
@@ -66,22 +69,48 @@ describe('room above the keyboard', () => {
 });
 
 describe('the session page follows it', () => {
-  it('through the recorded keyboard: open, grown, shrunk, closed', () => {
+  it('a keyboard that grows: one move to what stays covered, and back at once', () => {
     const p = phone();
-    const seen = [[443, 369], [416, 369], [416, 373], [416, 385], [443, 369], [812, 0]].map((r) => p.reports(...r));
-    assert.deepEqual(seen, ['0px', '27px', '23px', '11px', '0px', '0px']);
+    p.reports(443, 369);
+    // As recorded 2026-12-23, 16:23: 27 covered, then iOS moves the page and stops.
+    p.reports(416, 369, { ms: 102 });
+    p.reports(416, 373, { ms: 46 });
+    p.reports(416, 377, { ms: 116 });
+    p.reports(416, 384, { ms: 29 });
+    assert.deepEqual(p.history, [], 'still moving');
+    assert.equal(p.reports(416, 385), '11px');
+    assert.equal(p.reports(443, 369, { ms: 0 }), '0px', 'nothing covered: without waiting');
+    assert.deepEqual(p.history, ['11px', '0px']);
   });
 
-  it('is not thrown by the moment in which the keyboard opens', () => {
+  it('never moves while the keyboard opens', () => {
+    // The first and the last reading are the phone's; it recorded none between
+    // them, so the way from one to the other is filled in, frame by frame.
     const p = phone();
-    assert.equal(p.reports(443, 0), '0px', 'reported before iOS has moved the page');
-    assert.equal(p.reports(443, 369), '0px');
+    for (let pan = 0; pan <= 369; pan += 9) p.reports(443, pan, { ms: 16 });
+    p.reports(443, 369);
+    assert.deepEqual(p.history, []);
+  });
+
+  it('nor when that stops for a moment before iOS has moved the page', () => {
+    const p = phone();
+    p.reports(443, 0, { ms: 600 });
+    p.reports(443, 369);
+    assert.deepEqual(p.history, []);
+  });
+
+  it('closing the keyboard before the wait is over leaves nothing behind', () => {
+    const p = phone();
+    p.reports(416, 385, { ms: 100 });
+    p.reports(812, 0);
+    assert.deepEqual(p.history, []);
   });
 
   it('stays out of browser tabs, and out of the way when switched off', () => {
     for (const how of [{ standalone: false }, { on: false }]) {
       const p = phone(how);
-      assert.equal(p.reports(416, 385), undefined);
+      p.reports(416, 385);
+      assert.deepEqual(p.history, []);
       assert.deepEqual(p.listeners, {});
     }
   });

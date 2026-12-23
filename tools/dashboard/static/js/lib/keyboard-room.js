@@ -13,9 +13,11 @@
 (function () {
   'use strict';
 
-  // While the keyboard opens, iOS reports it before it has moved the page:
-  // for a moment everything below looks covered. That is not a cover to fit.
+  // While the keyboard opens, iOS reports it before it has moved the page: at
+  // first everything below looks covered, then less and less until nothing is.
+  // Only a cover that stays is one to fit, and never one that large.
   var MOST = 120;
+  var STILL_MS = 150;
 
   function read(win) {
     var vv = win.visualViewport;
@@ -31,19 +33,27 @@
   function follow(win) {
     var root = win.document.documentElement;
     if (!win.visualViewport || !root.classList.contains('ios-standalone')) return;
-    var asked = false;
-    function fit() {
-      asked = false;
-      var cover = read(win).cover;
-      root.style.setProperty('--keyboard-cover', (cover <= MOST ? Math.round(cover) : 0) + 'px');
+    var fitted = 0;
+    var waiting = null;       // {cover, timer}: seen, not yet known to stay
+    function now() {
+      var cover = Math.round(read(win).cover);
+      return cover <= MOST ? cover : 0;
     }
-    function ask() {
-      if (asked) return;
-      asked = true;
-      win.requestAnimationFrame(fit);
+    function fit(cover) {
+      if (waiting) { win.clearTimeout(waiting.timer); waiting = null; }
+      if (cover === fitted) return;
+      fitted = cover;
+      root.style.setProperty('--keyboard-cover', cover + 'px');
     }
-    win.visualViewport.addEventListener('resize', ask);
-    win.visualViewport.addEventListener('scroll', ask);
+    function look() {
+      var cover = now();
+      if (cover === 0 || cover === fitted) { fit(cover); return; }      // nothing covered: at once
+      if (waiting && waiting.cover === cover) return;
+      if (waiting) win.clearTimeout(waiting.timer);
+      waiting = { cover: cover, timer: win.setTimeout(function () { waiting = null; fit(now()); }, STILL_MS) };
+    }
+    win.visualViewport.addEventListener('resize', look);
+    win.visualViewport.addEventListener('scroll', look);
   }
 
   window.KeyboardRoom = { read: read, follow: follow };
