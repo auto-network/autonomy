@@ -22,8 +22,10 @@ from tools.graph.schemas.disclosure_verdict import (
     BLOCKING, DISCLOSURE_VERDICT_REVISION, DISCLOSURE_VERDICT_SET_ID)
 
 JOB_TYPE = "disclosure_scan"
-#: The date of the rules in the scanner's prompt.md.
-RUBRIC = "2026-12-23"
+#: The version of the rules in the scanner's prompt.md. A new one lets a change
+#: that was stopped under an older one be judged again, once, so it changes when
+#: a rule does and not when a word does (test_the_rules_have_a_version).
+RUBRIC = "2026-12-23.2"
 #: Commits one job judges (agents/librarians/disclosure_scanner/primer.py).
 JOB_COMMITS = 20
 _RUN_ID = re.compile(rf"librarian-{JOB_TYPE}-([0-9a-f-]{{8}})-\d{{8}}-\d{{6}}")
@@ -88,15 +90,27 @@ def record(holder: str, org: str, body: dict) -> str:
     if not _read_whole(clone, sha, codes):
         raise VerdictRefused("a page of that commit was not read")
     # Asked often enough, a judge says yes once. What was stopped stays stopped
-    # until the change itself is different, and then its key is too.
-    if (read([keys[sha]], org).get(keys[sha]) or {}).get("verdict") == "blocked" and body["verdict"] != "blocked":
-        raise VerdictRefused("this change was stopped before; only a different change can be cleared")
+    # until the change itself is different, and then its key is too, or until
+    # the rules are: a wrong rule must not hold a change for ever.
+    before = read([keys[sha]], org).get(keys[sha]) or {}
+    if before.get("verdict") == "blocked" and body["verdict"] != "blocked" and not judged_by_older_rules(before):
+        raise VerdictRefused("this change was stopped before; only a different change, or changed rules, can clear it")
+    earlier = [*(before.get("earlier") or []),
+               *([{name: before[name] for name in ("verdict", "findings", "rubric", "scanned_at")}]
+                 if judged_by_older_rules(before) else [])]
     settings_ops.upsert_by_key(
         DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, keys[sha],
         {"verdict": body["verdict"], "findings": body["findings"], "commit": sha,
          "session": payload["session"], "rubric": RUBRIC,
-         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}, org=org)
+         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+         **({"earlier": earlier} if earlier else {})}, org=org)
     return keys[sha]
+
+
+def judged_by_older_rules(verdict: dict) -> bool:
+    """Whether a stopped change may be judged once more: the rules have a new
+    version since. ``graph disclosure scan`` asks for it by itself."""
+    return verdict.get("verdict") == "blocked" and verdict.get("rubric") != RUBRIC
 
 
 # ── the check before publishing ─────────────────────────────────────────────

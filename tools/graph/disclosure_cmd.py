@@ -62,14 +62,16 @@ def cmd_scan(args) -> None:
     session = os.environ.get("AUTONOMY_SESSION") or _fail("AUTONOMY_SESSION is not set: run it in a session")
     commits = _commits(args.commits)
     known = _verdicts(commits)
-    todo = [(sha, key) for sha, key, _title in commits if key not in known]
+    todo = [(sha, key) for sha, key, _title in commits if key not in known or known[key].get("again")]
     for start in range(0, len(todo), JOB_COMMITS):
         out = _dashboard_json("POST", "/api/librarians/jobs", {"job_type": "disclosure_scan", "payload": {
             "session": args.author or session, "clone_session": session, "repo": repo_name(),
             "commits": [{"sha": sha, "key": key} for sha, key in todo[start:start + JOB_COMMITS]]}}, timeout=60)
         if not out.get("job_id"):
             _fail(out.get("error") or "the scan was not queued")
-    print(f"  {len(todo)} commit(s) queued for the check, {len(commits) - len(todo)} already judged")
+    again = sum(key in known for _sha, key in todo)
+    print(f"  {len(todo)} commit(s) queued for the check, {len(commits) - len(todo)} already judged"
+          + (f"; {again} of those queued were stopped under older rules" if again else ""))
 
 
 def cmd_check(args) -> None:
@@ -86,6 +88,8 @@ def cmd_check(args) -> None:
         print(f"  ✗ {sha[:12]} {title}: {'stopped' if verdict else 'not judged yet'}")
         for finding in (verdict or {}).get("findings") or []:
             print(f"      {finding['severity']} {finding['category']} at {finding['location']}: {finding['summary']}")
+        if verdict and verdict.get("again"):
+            print("      The rules have changed since: graph disclosure scan has it judged once more.")
     print(f"  {len(commits) - stopped} of {len(commits)} clear" + ("" if not stopped else ": do not publish"))
     raise SystemExit(1 if stopped else 0)
 
@@ -93,8 +97,9 @@ def cmd_check(args) -> None:
 def register(subparsers) -> None:
     parser = subparsers.add_parser("disclosure", help="Check commits for private information before they are public")
     commands = parser.add_subparsers(dest="disclosure_command", required=True)
-    scan = commands.add_parser("scan", help="Queue the check for commits that have no verdict",
-                               description="Queue the check for commits that have no verdict yet. It takes a "
+    scan = commands.add_parser("scan", help="Queue the check for commits that have no verdict under today's rules",
+                               description="Queue the check for commits that have no verdict yet, or that were "
+                                           "stopped under older rules than today's. It takes a "
                                            "minute or two and tells the author what it finds.")
     scan.add_argument("commits", nargs="+", help="commit ids, or A..B")
     scan.add_argument("--author", help="the session that wrote them; it is told what was found (default: this one)")

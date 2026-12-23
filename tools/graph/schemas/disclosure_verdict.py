@@ -74,6 +74,9 @@ class DisclosureVerdictV1(SettingSchema):
     session: str = field(required=True, description="The session that wrote the change.")
     rubric: str = field(required=True, description="The rubric's date, e.g. 2026-10-17.")
     scanned_at: str = field(required=True, description="ISO-8601, UTC.")
+    earlier: list = field(default=None, description=(
+        "The verdicts that stopped this change before, oldest first: "
+        "[{verdict, findings, rubric, scanned_at}]. Absent when there were none."))
 
     @classmethod
     def validate_member_key(cls, key: str) -> None:
@@ -93,6 +96,15 @@ class DisclosureVerdictV1(SettingSchema):
             raise SchemaValidationError(f"{cls.__name__}: 'findings' must be a list")
         for finding in findings:
             cls._validate_finding(finding)
+        earlier = payload.get("earlier")
+        if earlier is not None and not isinstance(earlier, list):
+            raise SchemaValidationError(f"{cls.__name__}: 'earlier' must be a list")
+        for past in earlier or []:
+            if not isinstance(past, dict) or set(past) != {"verdict", "findings", "rubric", "scanned_at"} \
+                    or not isinstance(past["findings"], list):
+                raise SchemaValidationError(f"{cls.__name__}: an earlier verdict is {{verdict, findings, rubric, scanned_at}}")
+            for finding in past["findings"]:
+                cls._validate_finding(finding)
         blocking = any(finding["severity"] in BLOCKING for finding in findings)
         if (verdict == "blocked") != blocking:
             raise SchemaValidationError(

@@ -127,6 +127,50 @@ def test_what_was_stopped_is_not_cleared_by_asking_again(world):
     assert store[scan_key(repo, shas[0])]["verdict"] == "blocked"
 
 
+def test_changed_rules_let_a_stopped_change_be_judged_once_more(world, monkeypatch):
+    """A wrong rule must not hold it for ever; and what was said stays on record."""
+    repo, shas, store = world
+    key = scan_key(repo, shas[0])
+    monkeypatch.setattr(verdicts, "RUBRIC", "old")
+    verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
+    assert not verdicts.judged_by_older_rules(store[key]) and "earlier" not in store[key]
+
+    monkeypatch.setattr(verdicts, "RUBRIC", "new")
+    assert verdicts.judged_by_older_rules(store[key])
+    verdicts.record(HOLDER, ORG, _body(shas[0]))
+    [past] = store[key]["earlier"]
+    assert (store[key]["verdict"], past["verdict"], past["rubric"], past["findings"]) == ("clear", "blocked", "old", STOP)
+    assert not verdicts.judged_by_older_rules(store[key])
+
+
+def test_stopped_under_the_new_rules_too_it_stays_stopped(world, monkeypatch):
+    repo, shas, store = world
+    for rubric in ("old", "new"):
+        monkeypatch.setattr(verdicts, "RUBRIC", rubric)
+        verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
+    with pytest.raises(verdicts.VerdictRefused, match="changed rules"):
+        verdicts.record(HOLDER, ORG, _body(shas[0]))
+    assert len(store[scan_key(repo, shas[0])]["earlier"]) == 1
+
+
+def test_the_rules_have_a_version():
+    """Changed the text? Then run tools/disclosure/checks/scanner_text.py. Did a
+    rule change? Give verdicts.RUBRIC a new version too, so that what the old
+    rule stopped can be judged again. Then put the new digest here."""
+    import hashlib
+    text = (primer.SCANNER_DIR / "prompt.md").read_bytes()
+    assert (verdicts.RUBRIC, hashlib.sha256(text).hexdigest()[:16]) == ("2026-12-23.2", "fd5748539e3f865e")
+
+
+def test_the_check_of_the_text_reports_a_miss(capsys):
+    from tools.disclosure.checks import scanner_text
+    wanted = {commit: want for _name, want, commit in scanner_text.CASES}
+    assert scanner_text.main(["--runs", "2"], asked=lambda commit, *_a: wanted[commit]) == 0
+    assert scanner_text.main(["--runs", "2"], asked=lambda *_a: "clear") == 1
+    assert scanner_text.main(["--runs", "2"], asked=lambda *_a: None) == 1
+    assert "a machine's key in the message" in capsys.readouterr().out
+
+
 def test_a_session_cannot_write_one_as_a_setting():
     from tools.graph.schemas.registry import declared_writer
     assert declared_writer(verdicts.DISCLOSURE_VERDICT_SET_ID) == "dashboard"
@@ -192,7 +236,9 @@ def test_only_the_organizations_sessions_and_the_operator_read_them(world, monke
         return reply.status_code, json.loads(reply.body)
 
     ours = api_auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-1", org=ORG)
-    assert ask(ours, {"keys": [key, scan_key(repo, shas[1])]}) == (200, {"verdicts": {key: {"verdict": "clear"}}})
+    assert ask(ours, {"keys": [key, scan_key(repo, shas[1])]}) == (200, {"verdicts": {key: {"verdict": "clear", "again": False}}})
+    store[key] = {"verdict": "blocked", "rubric": "older"}
+    assert ask(ours, {"keys": [key]})[1]["verdicts"][key]["again"] is True
     assert ask(api_auth.ApiPrincipal(kinds.OPERATOR_COOKIE), {"keys": [key]})[0] == 200
     assert ask(api_auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-1", org="acme"), {"keys": [key]})[0] == 403
     for body in ({}, {"keys": "x"}, {"keys": ["not a key"]}, []):

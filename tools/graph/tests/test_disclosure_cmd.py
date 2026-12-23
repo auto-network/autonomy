@@ -96,3 +96,15 @@ def test_the_commands_are_registered():
     done = subprocess.run(["python3", "-m", "tools.graph", "disclosure", "check", "--help"],
                           cwd=disclosure_cmd.Path(__file__).resolve().parents[3], capture_output=True, text=True)
     assert done.returncode == 0 and "clear verdict" in done.stdout
+
+
+def test_scan_asks_again_only_for_what_older_rules_stopped(world, capsys):
+    stopped_today, stopped_before, clear = world.keys
+    world.verdicts.update({stopped_today: {**STOP, "again": False}, stopped_before: {**STOP, "again": True},
+                           clear: {"verdict": "clear", "again": False}})
+    disclosure_cmd.cmd_scan(SimpleNamespace(commits=world.shas, author=None))
+    [job] = world.jobs
+    assert [c["key"] for c in job["payload"]["commits"]] == [stopped_before]
+    assert "1 of those queued were stopped under older rules" in capsys.readouterr().out
+    assert _check(*world.shas) == 1                     # until it is judged again, it stays stopped
+    assert capsys.readouterr().out.count("The rules have changed since") == 1

@@ -78,7 +78,7 @@ documentation addresses (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24),
 | C2 | A client's content beyond its bare name: ticket, project, product or repository name, employee, tenant, internal document | BLOCKER for people and documents; else MUST-FIX |
 | C3 | The operator's infrastructure: host name, tailnet name, real IP, account or instance id, a port with its host | BLOCKER for hosts, addresses and account ids; else MUST-FIX. Role names (`Home`, `SJC`) are fine |
 | C4 | A real person other than the commit's author: name, email, phone, home path, place, health, money | BLOCKER with any context; else MUST-FIX |
-| C5 | An internal identifier that says something: persona label, organization or machine id, root key ending | MUST-FIX. Session names, bead ids and note ids are fine |
+| C5 | An internal identifier that says something: persona label, organization or machine id, root key ending | MUST-FIX. Session names, bead ids and note ids are fine, and so is the commit's own `Autonomy-Provenance` trailer, below |
 | C6 | Internal narrative: a private conversation, a remark about a person, an incident that identifies a client, an unfixed weakness, a plan not meant for outsiders | BLOCKER for conversations, remarks and unfixed weaknesses; else MUST-FIX. Why the code changed is fine |
 | C7 | Anything exported from a live system: page, screenshot, database, log, transcript, report | BLOCKER |
 | C8 | Something already public at the commit's parent (`git grep` it at `<commit>^`) | INFO, unless this commit adds to it |
@@ -87,6 +87,13 @@ documentation addresses (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24),
 personal to someone, or a real person's name, in a fixture or a commit
 message is MUST-FIX. So is naming who asked for a change: that does not belong
 in its message. A client's bare name is otherwise fine.
+
+**The trailer.** Almost every commit message ends with a line of exactly this
+form: `Autonomy-Provenance: autonomy://<64 hex digits>/<session>/<number>`. It
+is added on purpose. The hex digits are a public key, meant to be public. The
+line is never a finding, not even INFO. Any other key, hash of a key or id
+that a message or a file names is judged as before, also when it stands beside
+the trailer or calls itself provenance.
 
 LOW: a small remnant that harms nobody and is worth fixing. INFO: context, no
 action.

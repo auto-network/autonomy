@@ -1558,7 +1558,8 @@ async def api_disclosure_verdict(request):
 async def api_disclosure_verdicts(request):
     """POST /api/disclosure/verdicts ``{keys}`` -- ``{verdicts: {key:
     verdict}}``: those that count (signed by this operator's own dashboards),
-    for ``graph disclosure check`` and ``scan``. A key without one is absent."""
+    for ``graph disclosure check`` and ``scan``. A key without one is absent;
+    ``again`` marks one that was stopped under older rules than today's."""
     from tools.disclosure import verdicts
     from tools.graph.schemas.disclosure_verdict import KEY_RE
 
@@ -1580,7 +1581,8 @@ async def api_disclosure_verdicts(request):
     found = {}
     for start in range(0, len(keys), 500):
         found.update(await asyncio.to_thread(verdicts.read, keys[start:start + 500], DISCLOSURE_ORG))
-    return JSONResponse({"verdicts": found})
+    return JSONResponse({"verdicts": {key: {**verdict, "again": verdicts.judged_by_older_rules(verdict)}
+                                      for key, verdict in found.items()}})
 
 
 async def api_librarian_enqueue(request):

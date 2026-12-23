@@ -21,11 +21,15 @@ def _payload(**changes):
             "scanned_at": "2026-12-23T01:00:00Z", **changes}
 
 
+PAST = {"verdict": "blocked", "findings": [FINDING], "rubric": "2026-10-16", "scanned_at": "2026-12-22T01:00:00Z"}
+
+
 @pytest.mark.parametrize("payload", [
     _payload(),
     _payload(findings=[{**FINDING, "location": "commit message", "severity": "BLOCKER"}]),
     _payload(verdict="clear", findings=[]),
     _payload(verdict="clear", findings=[{**FINDING, "severity": "LOW"}]),
+    _payload(verdict="clear", findings=[], earlier=[PAST]),
 ])
 def test_accepts(payload):
     validate_payload(DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, payload)
@@ -42,6 +46,9 @@ def test_accepts(payload):
     _payload(findings=[]),
     _payload(findings=[{**FINDING, "severity": "INFO"}]),
     _payload(verdict="unsure"),
+    _payload(earlier={}),
+    _payload(earlier=[{**PAST, "value": "the private value"}]),
+    _payload(earlier=[{**PAST, "findings": [{**FINDING, "value": "the private value"}]}]),
     {k: v for k, v in _payload().items() if k != "commit"},
 ])
 def test_rejects(payload):
