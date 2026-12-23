@@ -80,7 +80,6 @@
     cancel: function (m) { return until('/api/summary/message/cancel', m, m.id, SOON); },
     // {id} of one of org.messages
     dismissMessage: function (m) { return until('/api/summary/message/dismiss', m, m.id, SOON); },
-    putBackMessage: function (m) { return until('/api/summary/message/putback', m, m.id, SOON, true); },
     revert: function (m) { return until('/api/summary/revert', m, m.ask, SOON, true); },
     dismiss: function (m) { return until('/api/summary/dismiss', m, m.ask, SOON); },
     // Undo of a dismissal, right behind it: {ask, at | only, with?}. An open question comes back by revert.

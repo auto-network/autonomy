@@ -1118,7 +1118,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function revert(a,re){var was=a.answer,mark,old=forget_(a.id,'answer'),before_=wasAnswer_(a,was,'back');delete a.answer;mark=tapped_(a);if(!re)buzz();turn(a);counts();return out_('revert',Object.assign({ask:a.id,option:was.option,to:a.ref,n:re&&re.n},re?re.meant:meant_(was)),{at:re&&re.at}).then(function(r){a=cur_(a);if(r&&r.status==='changed'&&!a.answer&&hold_.last(a.id,mark)){stood_(a,before_);stands_(a,r.answer)}settled_(a)},function(e){a=cur_(a);if(!was.failed)old.forEach(kept__);if(!was.failed&&hold_.last(a.id,mark)){a.answer=was;stood_(a,before_);refresh(a);counts()}settled_(a,true);if(!was.failed)say(sorry_(e,'That didn\u2019t send.'))})}
  /* a section whose last card was dismissed is left for the next one that has something, and waits with the quiet ones */
  function leave(t){if(topic()!==t||full(t))return false;settle();if(topic()===t)return false;quietOn=null;drawTopics();if(!wide.matches){draw();slide(1)}return true}
- /* what they dismissed can be undone for UNDO_ seconds, of every kind, also before the server has heard of it; a session hears nothing before that.
+ /* a card they dismissed can be undone for UNDO_ seconds, of every kind, also before the server has heard of it; a session hears nothing before that.
     undone: cards that are back here, which a state from before doesn't know: each is put into its section until the server has it again. */
  var undone={},UNDO_=6;
  function restore_(u,s){var n=s.orgs.find(function(x){return x.id===u.o}),t=n&&n.topics.find(function(x){return x.id===u.t.id}),a=u.a,was;if(!n)return null;
@@ -1211,12 +1211,11 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      (p||[]).forEach(function(f){if(!f.kept||!f.image)return;var i=new Image();i.onerror=function(){var l=added[k_]||[],n=l.indexOf(f);if(n<0)return;l.splice(n,1);lostPhoto_[k_]=1;drawStrips()};i.src=f.url});
      var waits=giveBack('talk:'+o.id,c.text,addr_(ALL_),p);say('Taken back.'+(waits?' Your words come back when this box is free.':'')+(lost?' The photo isn\u2019t here any more, please add it again.':''))},
      function(z){var d=z&&z.data||{};x.disabled=false;if(d.comment){hasComment_(o.id,d.comment);drawTalk();say(short((d.comment.who||{}).label||'A session',30)+' was quicker and has it.')}else say(d.status==='undecided'?'That can\u2019t be decided right now. Your comment stands.':sorry_(z,'That didn\u2019t work. Your comment stands.'))})}}
-/* as for every message: what is older goes along, one that is still looking or waiting stays, and one Undo brings all of it back */
- function commentsAway_(o,m,all){var l=all.filter(function(k){return k===m||/^msg:/.test(k.id)&&moved_(k)<=moved_(m)&&k.state!=='looking'&&k.state!=='waiting'}),ids=l.map(function(k){return k.id}),t=talkOf(o),went_=t.lines.filter(function(x){return ids.indexOf(x.id)>=0}),with_={},line_=function(){},what_;
+/* as for every message: what is older goes along, one that is still looking or waiting stays. Only a whole card says that it was dismissed, and offers an Undo (OD-201) */
+ function commentsAway_(o,m,all){var l=all.filter(function(k){return k===m||/^msg:/.test(k.id)&&moved_(k)<=moved_(m)&&k.state!=='looking'&&k.state!=='waiting'}),ids=l.map(function(k){return k.id}),t=talkOf(o),went_=t.lines.filter(function(x){return ids.indexOf(x.id)>=0}),with_={},what_;
    l.forEach(function(k){if(k!==m)with_[k.id]=moved_(k)});what_={id:m.id,at:moved_(m),with:with_};t.lines=t.lines.filter(function(x){return ids.indexOf(x.id)<0});delete atMsg['@overview'];drawTalk();drawTopics();
    function back_(){var u=undoneM[m.id]={o:o.id,l:went_,talk:true,till:Date.now()+15000};backInto_(state,u);drawTalk();drawTopics()}
-   wire('dismissMessage',what_).then(function(r){if(r&&r.undo_s)line_(r.undo_s)},function(e){line_(0);if(!/ 404$/.test(e&&e.message)){back_();say(sorry_(e,'That didn\u2019t work. It is back.'))}});
-   line_=say('Dismissed.',function(){back_();wire('putBackMessage',what_).then(null,function(e){if(/ 404$/.test(e&&e.message))return;delete undoneM[m.id];say(sorry_(e,'That didn\u2019t work. It is dismissed.'))})},UNDO_)}
+   wire('dismissMessage',what_).then(null,function(e){if(!/ 404$/.test(e&&e.message)){back_();say(sorry_(e,'That didn\u2019t work. It is back.'))}});}
  function lose_(o,c){var t=talkOf(o);if(t)t.lines=t.lines.filter(function(x){return x.id!==c.id});delete atMsg['@overview'];drawTalk();drawTopics()}
  /* the box is always whole: where the words above it need more room than there is, their beginning gives way */
  function lowEnd_(l){if(l.isConnected&&l.scrollHeight>l.clientHeight+1&&getComputedStyle(l).overflowY!=='visible')l.scrollTop=l.scrollHeight}
@@ -1331,7 +1330,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      return kind==='line'?p.kind==='line'&&p.about===about:kind==='card'?p.kind==='card'&&p.ref===ref:in_(o,p,ref)}).sort(function(a,b){return a.at<b.at?-1:1})}
  /* the one that shows when there is room for one: the newest, or the one they went to */
  function shown_(kind,ref,l){return newest_(ref,l||said_(kind,ref))}
- /* messages they dismissed, and undid: back in their places, in a state from before as well, until the server has them again */
+ /* messages whose dismissal failed: back in their places, in a state from before as well, until the server has them again */
  var undoneM={};
  function backInto_(s,u){var o=s.orgs.find(function(x){return x.id===u.o}),l=o&&(u.talk?(o.talk=o.talk||{to:null,lines:[]}).lines:o.messages=o.messages||[]),miss=l&&u.l.filter(function(m){return !l.some(function(k){return k.id===m.id})});if(!miss||!miss.length)return false;
    if(u.talk)o.talk.lines=l.concat(miss).sort(function(a,b){return a.at<b.at?-1:1});else o.messages=l.concat(miss).sort(function(a,b){return moved_(a)<moved_(b)?1:-1});return true}
@@ -1347,9 +1346,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
        /* under the cards it takes along what is older there, so that nothing comes up behind it; what isn't getting through stays */
        var old_=small?all_.filter(function(k){return k===m||moved_(k)<=moved_(m)&&k.state!=='waiting'&&k.state!=='lost'}):[m];var out=sending.filter(function(k){return old_.some(function(y){return y===k||y.text===k.text})}),went_=o.messages.filter(function(k){return old_.indexOf(k)>=0});sending=sending.filter(function(k){return out.indexOf(k)<0});o.messages=o.messages.filter(function(k){return old_.indexOf(k)<0});delete atMsg[ref];
        var had_with={};old_.forEach(function(k){if(k!==m&&/^msg:/.test(k.id))had_with[k.id]=moved_(k);Object.keys(k.behind||{}).forEach(function(i){had_with[i]=k.behind[i]})});
-       var what_=small?{id:m.id,at:moved_(m),with:had_with}:{id:m.id},line_=function(){};
-       wire('dismissMessage',what_).then(function(r){if(r&&r.undo_s)line_(r.undo_s)},function(e){line_(0);if(!/ 404$/.test(e&&e.message)){backAgain_(o.id,went_,out);say(sorry_(e,'That didn\u2019t work. It is back.'))}});var h=b.closest('.th');if(!h||h.parentNode!==$('.say')){b.remove();if(h&&!h.children.length)h.remove()}if(!wide.matches)drawUnder();drawTopics();named_();
-       line_=say('Dismissed.',function(){backAgain_(o.id,went_,out);wire('putBackMessage',what_).then(null,function(e){if(/ 404$/.test(e&&e.message))return;delete undoneM[m.id];say(sorry_(e,'That didn\u2019t work. It is dismissed.'))})},UNDO_)};if(m.comment)overButton_(x,m,small?all_:[m]);(m.reply&&!small?b:b.lastChild).appendChild(x);
+       var what_=small?{id:m.id,at:moved_(m),with:had_with}:{id:m.id};
+       wire('dismissMessage',what_).then(null,function(e){if(!/ 404$/.test(e&&e.message)){backAgain_(o.id,went_,out);say(sorry_(e,'That didn\u2019t work. It is back.'))}});var h=b.closest('.th');if(!h||h.parentNode!==$('.say')){b.remove();if(h&&!h.children.length)h.remove()}if(!wide.matches)drawUnder();drawTopics();named_();};if(m.comment)overButton_(x,m,small?all_:[m]);(m.reply&&!small?b:b.lastChild).appendChild(x);
        if(m.reply&&small){var r_=el('button','put reply_','Reply');r_.hidden=true;r_.setAttribute('aria-label','Reply to '+who+' in the box below');r_.onclick=function(e){e.stopPropagation();light_()};b.lastChild.insertBefore(r_,x);more_(b.lastChild,m.id)}}
      if(m.heard&&m.heard.length)b.appendChild(heard(m));
      t.appendChild(b)});

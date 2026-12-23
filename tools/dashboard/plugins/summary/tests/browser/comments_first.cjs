@@ -22,7 +22,7 @@ require('./closed_world.cjs').play('comments first', async w => {
   await t.js(`document.querySelector('.say .reach').click()`); await t.wait(200); out['nor does the list say that somebody works'] = /^Repairs/.test(await text('.who_')) && !/Everybody/.test(await text('.who_')); await t.js(`document.querySelector('.who_ button').click()`);
   boxed = {...BOX, at_work: 1}; await open(); await t.wait(500); out['one is at work: to everybody again'] = await to() === 'To everybody at work';
 
-  // one Dismiss takes what is older, leaves what still looks for its one, and one Undo brings all of it back
+  // one Dismiss takes what is older, leaves what still looks for its one, and says nothing: only a whole card has an Undo (OD-201)
   await clean(); written = {where: 'The desk is ready.', at, now: [], next: [], done: [], waiting: []}; const T = m => `2026-12-22T22:0${m}:00Z`, off = new Set(), L = [
     {...line({body: {n: 'a', text: 'Oldest, answered.'}}), at: T(1), updated_at: T(4), state: 'answered', who: S[0], can_cancel: false, replies: [{text: 'Done.', at: T(4)}]}, {...line({body: {n: 'b', text: 'Still looking.'}}), at: T(2), updated_at: T(2)},
     {...line({body: {n: 'c', text: 'Newest, answered.'}}), at: T(3), updated_at: T(5), state: 'answered', who: S[1], can_cancel: false, replies: [{text: 'I have it.', at: T(5)}]}];
@@ -34,8 +34,8 @@ require('./closed_world.cjs').play('comments first', async w => {
   out['one Dismiss: the older answered one goes along, by name and time'] = told.length === 1 && told[0].id === 'msg:c' && told[0].at === T(5) && JSON.stringify(told[0].with) === JSON.stringify({'msg:a': T(4)});
   out['the one still looking stays'] = /Still looking\./.test(await under()) && await lines() === 'msg:b';
   off.clear(); await open(); await t.wait(500); await press('Dismiss'); await t.wait(100);      // the page's waits run twentyfold: six seconds are 0.3
-  out['it is gone at once'] = await lines() === 'msg:b'; await t.js(`document.querySelector('.toast.on button').click()`); await t.wait(700); out['one Undo brings both back, in their order'] = await lines() === 'msg:a,msg:b,msg:c' && /Newest, answered\./.test(await under()) && off.size === 0;
-  await t.wait(2500); await open(); await t.wait(500); out['also when it is opened again'] = await lines() === 'msg:a,msg:b,msg:c';
+  out['it is gone at once'] = await lines() === 'msg:b'; out['and nothing is said about it'] = !await t.js(`!!document.querySelector('.toast.on')`);
+  await t.wait(2500); await open(); await t.wait(500); out['it stays away when it is opened again'] = await lines() === 'msg:b' && !w.stored.some(x => x.path.endsWith('putback'));
 
   const gone = () => t.js(`location.pathname`), note = () => text('.say .signed_:not([hidden])');
   await clean(); written = {where: 'The desk is ready.', at, now: [], next: [], done: [], waiting: []}; await open(); await t.wait(500); out['signed in: no word about it'] = await note() === '' && !await t.js(`window.SUMMARY_SIGNED_OUT||SUMMARY_WAITING()`);

@@ -1,4 +1,4 @@
-/* Undo after every Dismiss (auto-cy7da), with real touches: a status, an answered card, what they asked for, two in a row, the last card of a section,
+/* Undo after the Dismiss of a card (auto-cy7da), with real touches: a status, an answered card, what they asked for, two in a row, the last card of a section,
  * before the server has answered, and a page state from before that arrives in between. gone.cjs does the same for an open question. */
 'use strict';
 const http = require('http'), assert = require('assert/strict'), page = require('./served.cjs').page;
@@ -12,7 +12,7 @@ const state = {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {or
 const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8');
   r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state) + `;window.sent=[];window.bad=[];window.slow=[];addEventListener('error',e=>bad.push(e.message));
     const T=k=>m=>{sent.push([k,m]);const r={ok:true,status:k==='dismiss'?'dismissed':'put_back',...(k==='dismiss'?{undo_s:window.secs||6}:{})};return window.away?new Promise(ok=>slow.push(()=>ok(r))):window.fail===k?Promise.reject(new Error('HTTP 500')):Promise.resolve(r)};
-    window.SUMMARY_TRANSPORT={dismiss:T('dismiss'),putBack:T('putBack'),revert:T('revert'),dismissMessage:T('dismiss'),putBackMessage:T('putBack')}</script>` + page); });
+    window.SUMMARY_TRANSPORT={dismiss:T('dismiss'),putBack:T('putBack'),revert:T('revert'),dismissMessage:T('dismiss')}</script>` + page); });
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-undo-' + process.pid);
@@ -59,10 +59,10 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     // the only card of a section, which goes with it
     await go(); await t.tap('.topics button[data-id=b]'); await t.wait(900); await bye('status:b'); await t.wait(900); const on = await ids(); await state_('o=>{o.topics.splice(1,1)}'); await t.wait(1400); await undo(); await t.wait(1200);
     out['the last of a section: both are back'] = !on.includes('status:b') && await ids() === 'status:b' && await t.js(`[...document.querySelectorAll('.topics button[data-id]')].map(b=>b.dataset.id).join()`) === 'a,b,c';
-    // messages: one Dismiss takes the older ones along, and one Undo brings all of them back
-    await go(); await t.tap('.topics button[data-id=c]'); await t.wait(900); const talk = () => t.js(`(document.querySelector('.say .th')||{innerText:''}).innerText`), had = await talk(); await mark('', `[...document.querySelectorAll('.say .th button')].find(b=>b.textContent==='Dismiss')`); await t.tap('[data-hit]'); await t.wait(500); const none = await talk(), ml = await lines(); await state_('o=>{o.messages=[]}'); await t.wait(1400); await undo(); await t.wait(500);
-    const ms = await sent(); out['messages: both gone, both back'] = /newer one/.test(had) && none === '' && ml.length === 1 && await talk() === had && await t.js(`SUMMARY_VIEW.state().orgs[0].messages.map(m=>m.id).join()`) === 'msg:m2,msg:m1' && same(last(ms, 'putBack'), last(ms, 'dismiss')) && same(last(ms, 'putBack').with, {'msg:m1': '2026-12-22T21:40:30Z'});
-    await state_('o=>{o.messages=[]}'); await t.wait(1400); out['a late state does not take them away'] = await talk() === had;
+    // a message is no card: it goes, with the older ones, and nothing is said about it; only that it didn't work would be
+    await go(); await t.tap('.topics button[data-id=c]'); await t.wait(900); const talk = () => t.js(`(document.querySelector('.say .th')||{innerText:''}).innerText`), away = async () => { await mark('', `[...document.querySelectorAll('.say .th button')].find(b=>b.textContent==='Dismiss')`); await t.tap('[data-hit]'); }, had = await talk(); await away(); await t.wait(100); const none = await talk(), ml = await lines(); await t.wait(900);
+    const ms = await sent(); out['messages: both gone, no line, no Undo'] = /newer one/.test(had) && none === '' && ml.length === 0 && (await lines()).length === 0 && same(ms.map(x => x[0]), ['dismiss']) && same(ms[0][1], {id: 'msg:m2', at: '2026-12-22T21:50:30Z', with: {'msg:m1': '2026-12-22T21:40:30Z'}});
+    await go(); await t.tap('.topics button[data-id=c]'); await t.wait(900); await t.js(`fail='dismiss'`); await away(); await t.wait(600); const sad = await lines(); out['it did not work: both are back, and it says so'] = await talk() === had && sad.length === 1 && /It is back\.$/.test(sad[0].t) && sad[0].h === 0;
     // left alone, the line goes and the card stays away; it didn't work: the card stays away and it says so
     await go(); await t.js('secs=1'); await bye(p); await t.wait(1700); out['left alone it stays dismissed'] = (await lines()).length === 0 && !(await ids()).includes(p) && same((await sent()).map(x => x[0]), ['dismiss']);
     // the time runs out under the finger: the press is still the line's, never what lies under it; a moment later it is out of the way
