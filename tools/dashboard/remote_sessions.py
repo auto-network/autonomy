@@ -197,6 +197,7 @@ def fold_latest(latest: dict, pub: str, topic: str, data, *, now: float) -> None
             latest[row["session_id"]] = {
                 "activity": row.get("attention") or row.get("activity_state"),
                 "context_tokens": row.get("context_tokens"),
+                **({"blocked": row["blocked"]} if row.get("blocked") else {}),
                 "last_activity": row.get("last_activity"),
                 "graph_source_id": row.get("graph_source_id"),
                 "topics": row.get("topics"),
@@ -205,6 +206,8 @@ def fold_latest(latest: dict, pub: str, topic: str, data, *, now: float) -> None
         entry = latest.setdefault(data.get("session_id"), {})
         if data.get("activity_state"):
             entry["activity"] = data["activity_state"]
+        if data.get("blocked") is not None:
+            entry["blocked"] = data["blocked"]
         if data.get("context_tokens") is not None:
             entry["context_tokens"] = data["context_tokens"]
         if data.get("entries"):

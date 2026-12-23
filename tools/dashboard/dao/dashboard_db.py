@@ -401,6 +401,13 @@ def init_db(db_path: Path | None = None) -> None:
         _backfill_new_columns(_conn)
     # Migrate: add activity_state column if missing
 
+    # Migrate: add blocked: why the session answers nothing although it runs
+    # (session_monitor.blocked_after); '' while it can.
+    try:
+        _conn.execute("SELECT blocked FROM tmux_sessions LIMIT 0")
+    except sqlite3.OperationalError:
+        _conn.execute("ALTER TABLE tmux_sessions ADD COLUMN blocked TEXT DEFAULT ''")
+        _conn.commit()
     # Migrate: add todos column if missing (Phase 2 — drawer Todos tab)
     try:
         _conn.execute("SELECT todos FROM tmux_sessions LIMIT 0")
@@ -1807,6 +1814,14 @@ def update_activity_state(tmux_name: str, state: str) -> None:
         " WHERE tmux_name=? AND state='ACTIVE'",
         (state, tmux_name),
     )
+    conn.commit()
+
+
+def update_blocked(tmux_name: str, blocked: str) -> None:
+    """Record why a running session answers nothing ("full"), or that it does
+    again (''). Telemetry like attention, with the same guard."""
+    conn = get_conn()
+    conn.execute("UPDATE tmux_sessions SET blocked=? WHERE tmux_name=? AND state='ACTIVE'", (blocked, tmux_name))
     conn.commit()
 
 

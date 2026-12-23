@@ -73,6 +73,7 @@ from tools.dashboard.dao.dashboard_db import (
     mark_dead,
     delete_session,
     update_activity_state,
+    update_blocked,
     update_tail_state,
     update_nag_last_sent,
     update_todos,
@@ -1177,6 +1178,24 @@ def _apply_activity_entries(ts: _TailState, entries: list[dict]) -> str:
     return "idle"
 
 
+def blocked_after(was: str, entries: list[dict]) -> str:
+    """Why the session answers nothing although it runs, after *entries*:
+    "full" once its harness could not send the conversation any more ("Prompt is
+    too long"), until it really says or does something again, or compacts. A
+    message to it changes nothing: that is exactly what it cannot read."""
+    for entry in entries:
+        etype = entry.get("type")
+        if etype == "assistant_text":
+            error = entry.get("api_error")
+            if not error:
+                was = ""
+            elif error == "prompt_too_long":
+                was = "full"
+        elif etype in ("tool_use", "compact_summary"):
+            was = ""
+    return was
+
+
 # Entry kinds that count as operator input — typed user messages and
 # CrossTalk pings (which wake an agent the same way a typed message does).
 _OPERATOR_INPUT_TYPES = frozenset({"user", "crosstalk"})
@@ -1972,6 +1991,7 @@ class SessionMonitor:
                 # registry rows are non-terminal, so the tracker value (or
                 # idle) is the honest answer.
                 "activity_state": s.get("attention") or "idle",
+                "blocked": s.get("blocked") or "",
                 "harness": s.get("harness", "claude"),
                 # Most-recent observed model; the canonical session-card
                 # badge renders its compact form and keeps this raw id in the
@@ -4293,6 +4313,9 @@ class SessionMonitor:
 
         activity_state = _apply_activity_entries(ts, new_entries)
         update_activity_state(tmux_name, activity_state)
+        blocked = blocked_after(row.get("blocked") or "", new_entries)
+        if blocked != (row.get("blocked") or ""):
+            update_blocked(tmux_name, blocked)
 
         # Singleton OperatorActivity row that backs ``OperatorActivity.is_idle()``.
         # Fire-and-forget on a thread so the SSE broadcast below is never
@@ -4396,6 +4419,7 @@ class SessionMonitor:
                         if batch_path is not None and batch_path.exists() else 0
                     ),
                     "activity_state": activity_state,
+                    "blocked": blocked,
                     "pending_tool_ids": sorted(ts.pending_tool_ids),
                     # auto-16g9t: raw byte range this batch was parsed from
                     # — the client's span-contiguity gap detector input.

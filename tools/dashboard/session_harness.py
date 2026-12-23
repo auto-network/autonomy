@@ -1364,6 +1364,9 @@ def parse_claude_log_line(line: str) -> dict | list[dict] | None:
 
     if entry_type == "assistant" and isinstance(content_raw, list):
         blocks: list[dict] = []
+        # A line Claude Code wrote itself because the model could not answer;
+        # apiError says why ("prompt_too_long": the session is full).
+        failed = {"api_error": str(raw.get("apiError") or raw.get("error") or "other")} if raw.get("isApiErrorMessage") else {}
         for block in content_raw:
             btype = block.get("type", "")
             if btype == "text":
@@ -1374,6 +1377,7 @@ def parse_claude_log_line(line: str) -> dict | list[dict] | None:
                         "role": "assistant",
                         "content": text,
                         "timestamp": timestamp,
+                        **failed,
                         **identity,
                     })
             elif btype == "tool_use":
