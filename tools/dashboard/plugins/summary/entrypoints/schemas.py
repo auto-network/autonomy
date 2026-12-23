@@ -468,6 +468,7 @@ class SessionRequestV1(SettingSchema):
                                                             "which landing does not change")
     waits_for: str = field(default="", description="What comes first, in words, while it is only heard")
     declined: str = field(default="", description="Why it will not be done")
+    result: str = field(default="", description="What they got, for a request that needed no code and no task; done with it")
     at: str = field(required=True, description="ISO-8601, when the session named it")
     said_at: str = field(default="", description="ISO-8601, when the operator said it, where that is known and earlier")
     same_as: str = field(default="", description="Id of the request this repeats; it is not shown on its own")

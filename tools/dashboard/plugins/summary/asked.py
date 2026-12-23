@@ -27,12 +27,12 @@ from typing import Callable
 from tools.dashboard.plugins.summary import asks, updates
 from tools.dashboard.plugins.summary.answers import after
 
-LINE_MAX, WORDS_MAX, WAITS_MAX, WHY_MAX = 80, 2000, 60, 200
+LINE_MAX, WORDS_MAX, WAITS_MAX, WHY_MAX, RESULT_MAX = 80, 2000, 60, 200, 90
 KEEP_S = 30 * 86400             # on the page at all; what isn't finished stays
 BARE_S = 86400                  # heard, nothing said since: a fault somebody should see
 COMMITS_MAX, EARLIER_MAX = 20, 50
-STATES = ("heard", "making", "closed", "built", "live", "undone", "declined")
-DONE = ("live", "declined")
+STATES = ("heard", "making", "closed", "built", "live", "done", "undone", "declined")
+DONE = ("live", "done", "declined")
 REPO = Path(__file__).resolve().parents[4]
 WINDOW = "60 days ago"
 _HEX = re.compile(r"[0-9a-f]{40}")
@@ -172,6 +172,8 @@ def stands(row: dict, code: tuple[dict, dict, dict], bead: str | None) -> tuple[
     live, waiting, gone = code
     if row.get("declined"):
         return "declined", row["updated_at"]
+    if row.get("result"):
+        return "done", row["updated_at"]
     patches = [c["patch"] for c in row.get("commits") or []]
     finished = bead == "closed" or bead is None and not row.get("begun")
     if patches and finished and all(p in live for p in patches):
@@ -191,7 +193,7 @@ def says(v: dict) -> str:
     pieces = "" if not v["pieces"] else " \u00b7 one piece live" if v["pieces"] == 1 else f" \u00b7 {v['pieces']} pieces live"
     return {"heard": "Heard" + waits, "undone": "Taken out again" + waits, "making": "Being built" + pieces,
             "closed": "Done, not confirmed as built", "built": "Built \u00b7 not on this machine yet", "live": "Live",
-            "declined": f"Not doing it: {v['why']}"}[v["state"]]
+            "done": f"Done \u00b7 {v['result']}", "declined": f"Not doing it: {v['why']}"}[v["state"]]
 
 
 class AskedService:
@@ -207,14 +209,16 @@ class AskedService:
 
     # ---- the session ----------------------------------------------------
     @staticmethod
-    def _problems(line: str, waits: str, declined: str) -> list[str]:
+    def _problems(line: str, waits: str, declined: str, result: str) -> list[str]:
         out = []
         if len(line) > LINE_MAX:
             out.append(f"Keep the line to {LINE_MAX} characters.")
-        for name, text in (("line", line), ("--waits-for", waits), ("--declined", declined)):
+        for name, text in (("line", line), ("--waits-for", waits), ("--declined", declined), ("--result", result)):
             bad = next((what for pat, what in asks.INTERNAL if pat.search(text)), None)
             if bad:
                 out.append(f"The {name} contains {bad}; say it in words. A task goes in --bead, a commit in --commit.")
+        if len(result) > RESULT_MAX:
+            out.append(f"Keep --result to {RESULT_MAX} characters: what they got, such as \"your card has the new times\".")
         if len(waits) > WAITS_MAX:
             out.append(f"Keep --waits-for to {WAITS_MAX} characters, such as \"after the box\".")
         return out
@@ -252,9 +256,11 @@ class AskedService:
             return {}, {}, {}
 
     def _save(self, org: str, key: str, row: dict, *, line: str = "", bead: str = "", waits_for: str = "", declined: str = "",
-              begun: bool = False, commits: list | None = None, holder: str = "", said_at: str = "", same_as: str = "") -> dict:
-        line, waits_for, declined = (" ".join(x.split()) for x in (line, waits_for, declined))
-        problems = self._problems(line or row["line"], waits_for, declined)
+              begun: bool = False, commits: list | None = None, holder: str = "", said_at: str = "", same_as: str = "", result: str = "") -> dict:
+        line, waits_for, declined, result = (" ".join(x.split()) for x in (line, waits_for, declined, result))
+        problems = self._problems(line or row["line"], waits_for, declined, result)
+        if result and (row.get("commits") or commits or row.get("bead") or bead):
+            problems.append("--done is for what needed no code and no task. This one has some: it says Live, or done, by itself when they are.")
         if holder and not (has := self.known(org, holder)):
             problems.append(f"{holder} is not a running session of this organization.")
         if said_at and (not asks._ts(said_at) or said_at > row["updated_at"]):
@@ -271,7 +277,9 @@ class AskedService:
         if problems:
             return {"status": "rejected", "error": " ".join(problems)}
         row = {**row, **{k: v for k, v in (("line", line), ("bead", bead), ("waits_for", waits_for), ("declined", declined[:WHY_MAX]),
-                                             ("said_at", said_at), ("same_as", same_as), ("session_ref", has if holder else "")) if v}}
+                                             ("said_at", said_at), ("same_as", same_as), ("result", result), ("session_ref", has if holder else "")) if v}}
+        if not result and (begun or links or bead or waits_for):
+            row["result"] = ""                  # there is more to it after all
         code = self._code()
         if begun or links:                      # what was taken out again no longer counts: this is the next try
             row["commits"] = [c for c in row.get("commits") or [] if c["patch"] not in code[2]]
@@ -306,7 +314,7 @@ class AskedService:
         waits = row.get("waits_for") or ""
         return {"id": key.rpartition(":")[2], "key": key, "line": row["line"], "words": row["words"], "state": state,
                 "at": row.get("said_at") or row["at"], "named": row["at"],
-                "since": since, "waits_for": waits if state in ("heard", "undone") else "", "why": row.get("declined") or "",
+                "since": since, "waits_for": waits if state in ("heard", "undone") else "", "why": row.get("declined") or "", "result": row.get("result") or "",
                 "pieces": sum(c["patch"] in code[0] for c in row.get("commits") or []) if state == "making" else 0,
                 "message": row.get("message") or "", "ref": row["session_ref"], "named_by": row.get("named_by") or "",
                 "bare": state == "heard" and not waits and not row.get("bead")}

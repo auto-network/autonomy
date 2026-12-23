@@ -520,6 +520,8 @@ export interface SessionRequestV1 {
   waits_for?: string;
   /** Why it will not be done */
   declined?: string;
+  /** What they got, for a request that needed no code and no task; done with it */
+  result?: string;
   /** ISO-8601, when the session named it */
   at: string;
   /** ISO-8601, when the operator said it, where that is known and earlier */

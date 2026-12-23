@@ -520,7 +520,7 @@ async def _session_body(request: Request):
 
 
 def _links(body: dict) -> dict:
-    return {**{k: str(body.get(k) or "") for k in ("bead", "waits_for", "declined", "said_at", "same_as")},
+    return {**{k: str(body.get(k) or "") for k in ("bead", "waits_for", "declined", "said_at", "same_as", "result")},
             "begun": body.get("begun") is True, "commits": body["commits"][:asked.COMMITS_MAX] if isinstance(body.get("commits"), list) else []}
 
 

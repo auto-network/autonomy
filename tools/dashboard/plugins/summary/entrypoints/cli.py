@@ -251,9 +251,12 @@ def cmd_took(api, args) -> None:
         return
     if len(args.words) != 2:
         print('graph ask took "short line" --words "the operator\'s sentence" [--message ID] [--for SESSION] [--bead ID] [--begun] [--waits-for TEXT] [--commit SHA]\n'
-              "graph ask took ID [--bead ID] [--begun] [--waits-for TEXT] [--commit SHA] [--for SESSION] [--same-as ID] [--declined WHY]\ngraph ask took list", file=sys.stderr)
+              "graph ask took ID [--bead ID] [--begun] [--waits-for TEXT] [--commit SHA] [--for SESSION] [--same-as ID] [--done --result TEXT] [--declined WHY]\ngraph ask took list", file=sys.stderr)
         raise SystemExit(2)
-    body = {"bead": args.bead or "", "waits_for": args.waits_for or "", "declined": args.declined or "", "begun": bool(args.begun), "session": args.for_session or "",
+    if bool(args.done) != bool(args.result):
+        print("graph ask took: --done and --result go together: what did they get?", file=sys.stderr)
+        raise SystemExit(2)
+    body = {"result": args.result or "", "bead": args.bead or "", "waits_for": args.waits_for or "", "declined": args.declined or "", "begun": bool(args.begun), "session": args.for_session or "",
             "said_at": args.said_at or "", "same_as": args.same_as or "", "commits": [_patch(c) for c in args.commit or []]}
     if re.fullmatch(r"[0-9a-f]{8}", args.words[1]):
         out = api("POST", f"/api/summary/took/{args.words[1]}", {**body, "line": args.title or ""})
@@ -469,7 +472,7 @@ def register(sub) -> None:
                    help="JSON list of detail blocks (text, quotes, facts); with progress: a light paragraph, "
                         "120-400 characters: what you found or did, what it means for them, what's next")
     a.add_argument("--headline", help="progress: what is true now, one or two sentences (≤120 characters)")
-    a.add_argument("--result", help="progress --done: the card's new title, saying what the operator got")
+    a.add_argument("--result", help="with --done: what the operator got (progress: the card's new title)")
     a.add_argument("--link", metavar="LABEL=URL", help="something to open, on the question or on a report (a dashboard path, or https)")
     a.add_argument("--design", metavar="ID", help="a design or deck to show as a picture that opens it, on the question "
                                                  "or on a report: its id or path; the rest comes from the dashboard")
@@ -496,7 +499,7 @@ def register(sub) -> None:
     a.add_argument("--said-at", metavar="TIME", help="took: when they said it, in UTC, if that was a while ago (a message knows its own time)")
     a.add_argument("--same-as", metavar="ID", help="took ID: it repeats that other request and is not shown on its own")
     a.add_argument("--declined", metavar="WHY", help="took: why it will not be done")
-    a.add_argument("--done", action="store_true", help="progress: the work is finished")
+    a.add_argument("--done", action="store_true", help="progress: the work is finished; took, with --result: done, for what needed no code and no task")
     a.add_argument("--failed", metavar="WHY", help="progress: the work stopped, and why")
     a.add_argument("--note", help=argparse.SUPPRESS)      # now --detail
     a.add_argument("--by", help="progress: who is working on it")

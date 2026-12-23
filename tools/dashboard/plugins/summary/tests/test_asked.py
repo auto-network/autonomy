@@ -292,6 +292,8 @@ def test_a_command_reaches_the_route_whole(q, monkeypatch, capsys):
     args.func(args)
     rid = capsys.readouterr().out.split()[0]
     assert q.card()["open"][0]["stands"] == "Heard \u00b7 after the box"
+    with pytest.raises(SystemExit):
+        cli.cmd_ask(parser.parse_args(["ask", "took", rid, "--done"]))
     args = parser.parse_args(["ask", "took", rid, "--begun"])
     args.func(args)
     assert q.state(rid) == "making" and "making" in capsys.readouterr().out
@@ -493,6 +495,19 @@ def test_only_the_operator_dismisses_it(q, monkeypatch):
     q.took()
     monkeypatch.setattr(api, "_operator_guard", lambda request: JSONResponse({"error": "operator only"}, status_code=403))
     assert q.post("dismiss", {"ask": "asked:other-work", "at": "x"}).status_code == 403 and q.card()
+
+
+def test_what_needed_no_code_can_be_done_and_says_what_they_got(q, repo):
+    """2026-12-23: "update that card" was done, and its line stayed at Heard."""
+    rid = q.took(line="Update the card").json()["id"]
+    assert q.post(f"took/{rid}", {"result": "Your card has the new times"}).json()["state"] == "done"
+    assert q.card()["open"] == [] and q.card()["today"][0]["stands"] == "Done \u00b7 Your card has the new times"
+    assert q.post(f"took/{rid}", {"begun": True}).json()["state"] == "making"               # there was more to it
+    for more in ({"bead": "auto-abcde"}, {"commits": [repo.link(repo.commit(PAGE, "x"))]}):
+        other = q.took(**more).json()["id"]
+        r = q.post(f"took/{other}", {"result": "It works"})
+        assert r.status_code == 400 and "by itself" in r.json()["error"]                    # no way around Live
+    assert q.took(result="Fixed in auto-ab12c").status_code == 400 and q.took(result="x" * 91).status_code == 400
 
 
 def test_bare_for_a_day_is_overdue_and_anything_said_clears_it(q):
