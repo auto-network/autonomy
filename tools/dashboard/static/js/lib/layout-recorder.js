@@ -38,6 +38,9 @@
   /** Why this row is wrong, or null. Pure, so recordings can be judged in tests. */
   function judge(row, screenHeight) {
     if (!row.vis) return null;
+    // Zoomed in, the window reports the magnified part only: positions say
+    // nothing about the layout, but a zoom that stays is worth knowing about.
+    if (row.vs > 1.05) return 'zoomed-in';
     var keyboard = !!row.kb && row.vh < screenHeight * 0.75;
     // With no top inset the page starts below the status bar, so a window as
     // tall as the whole screen cannot be true.
@@ -176,7 +179,12 @@
         else restHeight[row.iw] = row.ih;
       }
       if (!reason) {
-        if (row.vis && row.ev !== 'heartbeat') { badReason = null; savedReason = null; }
+        if (row.vis && row.ev !== 'heartbeat') {
+          // How it ended is half the evidence: by itself, or never.
+          // (A moved height is accepted once saved, which is not a recovery.)
+          if (savedReason && savedReason !== 'height-moved') save('back-to-normal');
+          badReason = null; savedReason = null;
+        }
         if (!leaving) return;
         reason = badReason;
         if (!reason) return;

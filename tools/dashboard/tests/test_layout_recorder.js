@@ -191,6 +191,25 @@ describe('layout recorder', () => {
     assert.equal(judge({ ...rest, kb: 1, vh: 443, vt: 200, cb: 643 }, 874), null);
   });
 
+  it('calls a pinch zoom a zoom, not a composer fault (recorded on a real iPhone)', () => {
+    const { judge } = phone({ standalone: false }).window.LayoutRecorder;
+    const zoomed = { vis: 1, kb: 0, iw: 122, ih: 246, vh: 246, vt: 275, sy: 275, vs: 3.3, sat: 0, ct: 485, cb: 537 };
+    assert.equal(judge(zoomed, 874), 'zoomed-in');
+    assert.equal(judge({ ...zoomed, vs: 1, iw: 402, ih: 812, vh: 812, vt: 0, sy: 0, ct: 734, cb: 812 }, 874), null);
+  });
+
+  it('records how an episode ended', () => {
+    const p = phone();
+    p.pass(10000);
+    p.state.composerBottom = 874;
+    p.fire('win:resize');
+    p.pass(5000);
+    p.state.composerBottom = 812;
+    p.fire('win:resize');
+    p.pass(5000);
+    assert.deepEqual(p.faults(), ['composer-low', 'back-to-normal']);
+  });
+
   it('measures the front page reply bar inside its frame', () => {
     const p = phone();
     p.state.path = '/summary';

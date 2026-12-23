@@ -50,7 +50,7 @@ PAGES = frozenset({
 })
 REASONS = frozenset({
     "baseline", "window-too-tall", "height-moved", "composer-low", "composer-high",
-    "composer-under-keyboard", "gap-above-keyboard",
+    "composer-under-keyboard", "gap-above-keyboard", "zoomed-in", "back-to-normal",
 })
 
 
