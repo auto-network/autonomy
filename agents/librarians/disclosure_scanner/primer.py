@@ -1,8 +1,10 @@
-"""Primer of the disclosure scanner: which commit, in which clone, for whom.
+"""Primer of the disclosure scanner: which commits, in which clone, for whom.
 
-Payload, all required: ``session`` (the author), ``repo`` (its name), ``sha``,
-``key`` (tools.disclosure.scan_key of that commit) and ``org``. A job whose
-commit is absent, or is no longer the change its key names, is refused.
+Payload, all required: ``session`` (the author), ``repo`` (its name), ``org``,
+and ``commits``: 1 to 20 of ``{sha, key}``, oldest first, each key
+tools.disclosure.scan_key of its commit. One job judges a whole stack and
+records one verdict for each commit. A job with a commit that is absent, or is
+no longer the change its key names, is refused.
 """
 
 from __future__ import annotations
@@ -13,25 +15,32 @@ from pathlib import Path
 
 from tools.disclosure.scan_key import scan_key
 
-_FIELDS = ("session", "repo", "sha", "key", "org")
+_FIELDS = ("session", "repo", "org")
+MAX_COMMITS = 20
 _SHA = re.compile(r"[0-9a-f]{40}")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SCANNER_DIR = Path(__file__).resolve().parent
 
 
-def _checked(payload: dict) -> dict[str, str]:
-    values = {}
+def _checked(payload: dict) -> dict:
+    values: dict = {}
     for name in _FIELDS:
         value = payload.get(name)
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"disclosure_scan payload requires {name}")
         values[name] = value.strip()
-    if not _SHA.fullmatch(values["sha"]):
-        raise ValueError("disclosure_scan: sha must be a full commit id")
-    # These reach a shell command in the prompt.
-    for name in ("session", "repo", "org"):
+        # These reach a shell command in the prompt.
         if not _NAME.fullmatch(values[name]):
             raise ValueError(f"disclosure_scan: {name} is not a name")
+    commits = payload.get("commits")
+    if not isinstance(commits, list) or not 1 <= len(commits) <= MAX_COMMITS:
+        raise ValueError(f"disclosure_scan payload requires commits: 1 to {MAX_COMMITS} of {{sha, key}}")
+    for commit in commits:
+        if not isinstance(commit, dict) or set(commit) != {"sha", "key"} \
+                or not all(isinstance(value, str) for value in commit.values()) \
+                or not _SHA.fullmatch(commit["sha"]):
+            raise ValueError("disclosure_scan: each of commits is {sha, key}, sha a full commit id")
+    values["commits"] = commits
     return values
 
 
@@ -52,17 +61,23 @@ def mounts(payload: dict) -> dict[str, str]:
 
 def build_primer(payload: dict) -> str:
     values = _checked(payload)
-    try:
-        key = scan_key(clone_of(values), values["sha"])
-    except (OSError, subprocess.CalledProcessError):
-        raise ValueError(f"disclosure_scan: {values['sha'][:12]} is not in the managed clone") from None
-    if key != values["key"]:
-        raise ValueError(f"disclosure_scan: {values['sha'][:12]} is not the change that key names")
-    return f"""# The change you judge
+    clone, lines = clone_of(values), []
+    for number, commit in enumerate(values["commits"], 1):
+        sha = commit["sha"]
+        try:
+            key = scan_key(clone, sha)
+        except (OSError, subprocess.CalledProcessError):
+            raise ValueError(f"disclosure_scan: {sha[:12]} is not in the managed clone") from None
+        if key != commit["key"]:
+            raise ValueError(f"disclosure_scan: {sha[:12]} is not the change that key names")
+        lines.append(f"{number}. Commit `{sha}`, verdict key `{key}`")
+    listed = "\n".join(lines)
+    return f"""# What you judge
 
-- Commit: `{values['sha']}`, in the read-only repository `/repo`
+{listed}
+
+- Repository: `/repo`, read-only
 - Written by session: `{values['session']}`
-- Verdict key: `{key}`
 - Organization: `{values['org']}`
 
-Judge this one commit and nothing else."""
+Judge each of these commits by itself, and no other."""

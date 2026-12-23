@@ -6,7 +6,8 @@
 
 Run in the repository. Reads the commit's message and the lines it adds. A
 terms file has one term a line: plain text, ``old==>new`` (its left side), or
-``regex:<python re>``; blank lines and ``#`` lines are skipped.
+``regex:<python re>``; blank lines and ``#`` lines are skipped. Plain text
+matches in capitals or small letters alike; a regex matches as written.
 
 Prints ``rule#<n> <path>:<line>`` or ``rule#<n> commit-message`` for each hit:
 the rule's number in the files, counted together, NEVER the text it matched.
@@ -23,6 +24,10 @@ import sys
 _HUNK = re.compile(r"^@@ -\S+ \+(\d+)")
 
 
+class CannotSearch(Exception):
+    """The search did not happen, which must never read as an answer."""
+
+
 def load_terms(paths: list[str]) -> list[re.Pattern[str]]:
     terms = []
     for path in paths:
@@ -33,12 +38,13 @@ def load_terms(paths: list[str]) -> list[re.Pattern[str]]:
                     continue
                 term = line.split("==>", 1)[0]
                 try:
-                    terms.append(re.compile(term[6:] if term.startswith("regex:") else re.escape(term)))
+                    terms.append(re.compile(term[6:]) if term.startswith("regex:")
+                                 else re.compile(re.escape(term), re.IGNORECASE))
                 except re.error:
                     # The message names the rule by number: the term is private.
-                    raise SystemExit(f"rule#{len(terms) + 1} is not a valid regular expression") from None
+                    raise CannotSearch(f"rule#{len(terms) + 1} is not a valid regular expression") from None
     if not terms:
-        raise SystemExit("the terms files hold no terms")
+        raise CannotSearch("the terms files hold no terms")
     return terms
 
 
@@ -98,6 +104,9 @@ def main(argv: list[str]) -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
-    except (OSError, subprocess.CalledProcessError) as exc:
+    except CannotSearch as exc:
+        print(f"could not search: {exc}", file=sys.stderr)
+        sys.exit(2)
+    except Exception as exc:  # noqa: BLE001 -- a crash exits 1, which means a hit
         print(f"could not search: {type(exc).__name__}", file=sys.stderr)
         sys.exit(2)

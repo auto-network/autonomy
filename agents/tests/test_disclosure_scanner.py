@@ -53,7 +53,8 @@ def _commit(root, message, files):
 def _verify(root, *args):
     done = subprocess.run([sys.executable, "-I", str(VERIFY), *map(str, args)], cwd=root,
                           capture_output=True, text=True)
-    assert SECRET not in done.stdout + done.stderr and HOST not in done.stdout + done.stderr
+    said = (done.stdout + done.stderr).lower()
+    assert SECRET.lower() not in said and HOST not in said
     return done.returncode, done.stdout.split("\n")[:-1]
 
 
@@ -93,17 +94,26 @@ def test_a_text_file_can_be_searched(repo, terms, tmp_path):
     assert _verify(repo, "--text", report, terms) == (1, [f"rule#1 {report}:2"])
 
 
-@pytest.mark.parametrize("content", ["# only a comment\n", "regex:quokka-(\n"])
-def test_unusable_terms_never_read_as_clean(repo, tmp_path, content):
+@pytest.mark.parametrize("content", [b"", b"# only a comment\n", b"regex:quokka-(\n", b"\xff\xfe\n"],
+                         ids=["empty", "comments", "bad regex", "not text"])
+@pytest.mark.parametrize("what", [["HEAD"], ["--text", "a.py"]])
+def test_terms_it_cannot_use_are_neither_clean_nor_a_hit(repo, tmp_path, content, what):
     bad = tmp_path / "bad"
-    bad.write_text(content)
-    code, _out = _verify(repo, "HEAD", bad)
-    assert code != 0
+    bad.write_bytes(content)
+    assert _verify(repo, *what, bad) == (2, [])
 
 
-def test_an_unknown_commit_or_missing_terms_never_read_as_clean(repo, terms, tmp_path):
-    assert _verify(repo, "0" * 40, terms)[0] == 2
-    assert _verify(repo, "HEAD", tmp_path / "absent")[0] == 2
+def test_what_it_cannot_read_is_neither_clean_nor_a_hit(repo, terms, tmp_path):
+    assert _verify(repo, "0" * 40, terms) == (2, [])
+    assert _verify(repo, "HEAD", tmp_path / "absent") == (2, [])
+    assert _verify(repo, "--text", tmp_path / "absent", terms) == (2, [])
+    assert _verify(tmp_path, "HEAD", terms) == (2, [])      # no repository here
+    assert _verify(repo)[0] == 2
+
+
+def test_plain_terms_match_in_any_case_and_a_regex_as_written(repo, terms):
+    sha = _commit(repo, "add", {"zanzibar widgets.py": f"{SECRET.upper()}\nQUOKKA-07\n"})
+    assert _verify(repo, sha, terms) == (1, ["rule#1 a file's name", "rule#1 a file's name, line 1"])
 
 
 # ── the job ─────────────────────────────────────────────────────────────────
@@ -113,27 +123,41 @@ def test_an_unknown_commit_or_missing_terms_never_read_as_clean(repo, terms, tmp
 def job(repo, monkeypatch):
     sha = _commit(repo, "a change", {"b.py": "x\n"})
     monkeypatch.setattr(primer, "clone_of", lambda _values: repo)
-    return {"session": "auto-0101-000000", "repo": "autonomy", "sha": sha,
-            "key": scan_key(repo, sha), "org": "autonomy"}
+    second = _commit(repo, "another", {"c.py": "y\n"})
+    return {"session": "auto-0101-000000", "repo": "autonomy", "org": "autonomy",
+            "commits": [{"sha": s, "key": scan_key(repo, s)} for s in (sha, second)]}
 
 
-def test_the_prompt_names_the_one_commit(job):
+def test_the_prompt_names_each_commit_with_its_own_key(job):
     prompt = dispatcher._build_librarian_prompt("disclosure_scan", job)
-    assert job["sha"] in prompt and job["key"] in prompt and job["session"] in prompt
+    for number, commit in enumerate(job["commits"], 1):
+        assert f"{number}. Commit `{commit['sha']}`, verdict key `{commit['key']}`" in prompt
+    assert job["session"] in prompt
 
 
-@pytest.mark.parametrize("name", ["session", "repo", "sha", "key", "org"])
+@pytest.mark.parametrize("name", ["session", "repo", "org", "commits"])
 def test_a_missing_field_is_refused(job, name):
     with pytest.raises(ValueError, match=name):
         primer.build_primer({**job, name: " "})
 
 
-@pytest.mark.parametrize("change", [
-    {"key": "a" * 40 + "." + "b" * 64}, {"sha": "0" * 40}, {"sha": "HEAD"},
-    {"session": "x; rm -rf /"}, {"repo": "../other"}])
-def test_a_job_that_does_not_name_its_change_is_refused(job, change):
+@pytest.mark.parametrize("change", [{"session": "x; rm -rf /"}, {"repo": "../other"}, {"commits": []}])
+def test_a_job_it_cannot_trust_is_refused(job, change):
     with pytest.raises(ValueError):
         primer.build_primer({**job, **change})
+
+
+@pytest.mark.parametrize("change", [
+    {"key": "a" * 40 + "." + "b" * 64}, {"sha": "0" * 40}, {"sha": "HEAD"}, {"extra": "x"}])
+def test_one_commit_that_is_not_its_change_refuses_the_whole_job(job, change):
+    commits = [job["commits"][0], {**job["commits"][1], **change}]
+    with pytest.raises(ValueError):
+        primer.build_primer({**job, "commits": commits})
+
+
+def test_a_stack_too_long_for_one_job_is_refused(job):
+    with pytest.raises(ValueError, match="1 to 20"):
+        primer.build_primer({**job, "commits": job["commits"][:1] * 21})
 
 
 def test_the_container_reads_the_clone_and_runs_the_named_model(job, repo, monkeypatch):
