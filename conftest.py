@@ -61,6 +61,10 @@ def _hermetic_store_defaults() -> None:
     # refresh lock under the checkout's data/image-build. In-process app
     # boots are stubbed by _no_session_image_builds; subprocesses inherit this.
     os.environ.setdefault("DASHBOARD_IMAGE_BUILD_WORKER", "off")
+    # Without a value, a founding or sign-in a test drives to the end registers
+    # at the live registry (network_routes._registry_url). ".invalid" resolves
+    # nowhere, so a test that stands in no registry of its own fails by name.
+    os.environ["AUTONOMY_NETWORK_REGISTRY_URL"] = "https://registry.invalid"
     # Graph calls must never reach the live dashboard from a test.
     os.environ.pop("GRAPH_API", None)
     os.environ.pop("GRAPH_ORG", None)
