@@ -14,7 +14,7 @@ const fixture = {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {
     {id: 'b', label: 'Desk', title: 'Desk', now: '', source: {kind: 'session', ref: 's2@beta'}, asks: [ask('q2', 's2@beta')]}]}]};
 const inner = '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(fixture)
   + ';window.sent=[];window.SUMMARY_TRANSPORT={message:m=>window.failNext?(window.failNext=0,Promise.reject(1)):(sent.push(m),Promise.resolve()),answer:m=>(sent.push(m),Promise.resolve())};</script><script>'
-  + read(path.join(page, 'dictate.js')) + '</script>' + read(path.join(page, 'summary-view.html'));
+  + read(path.join(page, 'dictate.js')) + '</script><script>' + read(path.join(page, 'card-talk.js')) + '</script>' + read(path.join(page, 'summary-view.html'));
 const outer = `<!doctype html><script>window.Autonomy={_activePluginId:'summary',plugins:[],voiceSurfaces:[{id:'summary',voice:{live_transcript:true,replace_caption:true,replace_controls:true}}]};</script>
   <script src="/voice-store.js"></script><script defer src="/alpine.js"></script><iframe id="f" src="/inner" style="width:390px;height:760px;border:0"></iframe>`;
 const vendor = path.join(dash, 'static/vendor'), alpine = fs.readdirSync(vendor).find(f => /^alpine-.*\.js$/.test(f));
@@ -93,6 +93,16 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
     out.fullScreen=foot().value==='only if it can be undone';
     W.SUMMARY_VIEW.work('nope',{});D.querySelector('.foot .send').click();await wait(100);
     out.answers=W.sent.length===2&&W.sent[1].option==='own-words'&&W.sent[1].text==='only if it can be undone';
+    // talking about a card beside it: the same microphone, and the words are a message about the card, never its answer
+    await wait(900);W.sent.length=0;const open=async()=>{W.CardTalk.open('q1');for(let n=0;n<40&&!(D.querySelector('.ct .ed')&&D.querySelector('.ct .ed').classList.contains('can-talk'));n++)await wait(50)},ct=()=>D.querySelector('.ct .ed');
+    await open();{const q=mic(ct()).getBoundingClientRect();out.talkHasAMicrophone=q.width>=44&&q.height>=44&&D.elementFromPoint(q.left+q.width/2,q.top+q.height/2).closest('.mic')===mic(ct())}
+    out.talkOpensQuietly=!v.surfaceClaim&&v.micMode!=='listening'&&!D.activeElement.closest('.ed');
+    mic(ct()).click();await wait();v.setBufferText('what happens to old loans');await wait();v.captureStatus='live';v.transportStatus='flowing';await wait(1500);out.talkHears=ct().value==='what happens to old loans'&&ct().classList.contains('talking');
+    {const s=JSON.parse(JSON.stringify(W.SUMMARY_VIEW.state()));s.orgs[0].topics[0].asks[0].talk={lines:[{id:'say:s1@t/1',who:'them',text:'Nine are out now.',at:new Date().toISOString(),n:1}],seen_key:'say:s1@t:card/q1',seen_at:null};s.orgs[0].updated_at='z';W.SUMMARY_VIEW.replace(s);await wait(600);v.setBufferText('what happens to old loans then');await wait()}
+    out.aLineArrivingKeepsListening=/Nine are out/.test(D.querySelector('.ct .now_').textContent)&&ct().value==='what happens to old loans then'&&ct().classList.contains('talking')&&!!v.surfaceClaim;
+    D.querySelector('.ct .send').click();await wait(150);out.talkSendsAMessage=W.sent.length===1&&W.sent[0].text==='what happens to old loans then'&&W.sent[0].ask==='q1'&&!W.sent[0].option&&ct().value===''&&!v.surfaceClaim;
+    mic(ct()).click();await wait();v.setBufferText('and one more');await wait();D.querySelector('.ct-back').click();await wait(400);out.leavingTheTalkStops=!v.surfaceClaim&&v.micMode==='muted'&&!D.querySelector('.ct');
+    await open();out.theTalkKeepsUnsentWords=ct().value==='and one more';ct().value='';W.CardTalk.close();await wait(1300);
     // leaving the page in the app
     await wait(500);const box=say();box.value='';mic(box).click();await wait();v.setBufferText('on my way out');await wait();
     window.dispatchEvent(new Event('app:navigating'));await wait();out.leaving=!v.surfaceClaim&&v.micMode==='muted'&&box.value==='on my way out';

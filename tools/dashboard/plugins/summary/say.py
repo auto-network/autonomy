@@ -117,5 +117,5 @@ class SayService:
                 for k, r in self.store.rows(org) if r["ref"].lower() in refs for x in r.get("lines") or [] if x["on"] == on]
         # Between the two sides time decides, there is nothing else; within one
         # session its own count does.
-        out = sorted(said + [{**w, "who": "you"} for w in written], key=lambda x: (x["at"], x["who"] == "them", x.get("n") or 0))
+        out = sorted(said + [{"who": "you", **w} for w in written], key=lambda x: (x["at"], x["who"] == "them", x.get("n") or 0))
         return out[-KEPT:]

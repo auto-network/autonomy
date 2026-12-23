@@ -95,6 +95,8 @@ class MessageService:
                "sentence.\" [--more \"up to three more\"]. Say only what they should know now.)") if (row.get("place") or {}).get("kind") == "overview" else (
                "Message from the operator, written on their front page"
                + (f", about \u201c{about}\u201d" if about else "") + f": {said}\n"
+               + ("They are talking about that question, not answering it: it is still open, and its answer comes to you by itself.\n"
+                  if (row.get("showing") or {}).get("ask") and row["showing"]["ask"] == (row.get("place") or {}).get("ref") else "")
                + "Your reply shows there, under what they wrote. One to three plain sentences, no ids or addresses: "
                  f"graph ask reply {mid} \"...\"\nIf they ask for something, name each thing in their words, so that they see it "
                  "was heard: --took \"A button to add a photo\" (once for each).\nIf your graph has no such command, commit your work and run "

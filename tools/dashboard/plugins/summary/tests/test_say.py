@@ -209,3 +209,26 @@ def test_a_message_says_which_question_was_showing(p):
     p.post("message", {"overview": True, "text": "And this?", "showing": {"ask": "../x"}})
     rows = [r for _k, r in sorted(runtime.message_service().store.rows(A), key=lambda kv: kv[1]["at"])]
     assert rows[0]["showing"] == {"ask": "s1@tag:q1", "revision": "2026-12-23T00:00:01Z"} and "showing" not in rows[1]
+
+
+def _card(p, key="s1@tag:q1"):
+    return next(a for t in runtime.build_state()["orgs"][0]["topics"] for a in t["asks"] if a["id"] == key)
+
+
+def test_a_card_has_a_conversation_and_talking_does_not_answer_its_question(p):
+    p.submit(GOOD)
+    p.svc.tick(A)
+    key = "s1@tag:q1"
+    assert "talk" not in _card(p)
+    question = _card(p, key)["ask"]
+    r = p.post("message", {"to": {"ref": "s1@alpha"}, "ask": key, "about": question, "text": "What happens to old loans?", "showing": {"ask": key, "revision": ""}})
+    assert r.status_code == 200 and "answer" not in _card(p, key)
+    assert question in p.out[-1][1] and "still open" in p.out[-1][1] and "graph ask reply" in p.out[-1][1]
+    mid = r.json()["id"]
+    assert p.post(f"message/{mid}/reply", {"text": "They keep their old date."}).json()["status"] == "ok"
+    assert p.say("One loan has no date at all.", more="I left it out.", on="q1")["status"] == "said"
+    t = _card(p, key)["talk"]
+    assert [(x["who"], x["text"]) for x in t["lines"]] == [("you", "What happens to old loans?"), ("them", "They keep their old date."), ("them", "One loan has no date at all.")]
+    assert t["lines"][-1]["more"] == "I left it out." and t["seen_at"] is None and "answer" not in _card(p, key)
+    assert p.post("seen", {"ask": t["seen_key"], "at": t["lines"][-1]["at"]}).status_code == 200 and _card(p, key)["talk"]["seen_at"] == t["lines"][-1]["at"]
+    assert "talk" not in {k for m in runtime.build_state()["orgs"][0]["messages"] for k in m}

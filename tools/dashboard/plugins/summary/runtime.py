@@ -1055,6 +1055,44 @@ def page_talk(org: str) -> dict | None:
         return None
 
 
+def card_talks(org: str, cards: dict[str, str], seen: dict[str, str] | None) -> dict[str, dict]:
+    """The conversation on each of *cards* ({key: name@machine of its session})
+    that has one: {lines: [{id, who: you|them, text, more?, at, state?, files?}],
+    seen_key?, seen_at?}, oldest first. What the operator wrote on the card, the
+    replies to it, and what the card's session said there (graph say --on)."""
+    try:
+        written: dict[str, list[dict]] = {}
+        for k, r in message_service().current(org):
+            place = r.get("place") or {}
+            if place.get("kind") != "card" or place.get("ref") not in cards:
+                continue
+            mine = {"id": f"msg:{k}", "text": r["text"], "at": r["at"], "state": "replied" if r["replies"] else r.get("delivery")}
+            if r.get("files"):
+                from tools.dashboard.plugins.summary import attached
+                mine["files"] = attached.for_page(r["files"])
+            written.setdefault(place["ref"], []).extend(
+                [{**mine, "who": "you"}] + [{"id": f"msg:{k}/{i}", "who": "them", "text": x["text"], "at": x["at"], "seen_key": f"msg:{k}"}
+                                            for i, x in enumerate(r["replies"])])
+        said = {x["on"] for _k, r in say_service().store.rows(org) for x in r.get("lines") or []}
+        out = {}
+        for key, ref in cards.items():
+            if key not in written and key not in said:
+                continue
+            lines = say_service().thread(org, {ref.lower(), succession().follow(org, ref).lower()}, written.get(key, []), on=key)
+            last = next((x for x in reversed(lines) if x["who"] == "them"), None)
+            talk = {"lines": lines}
+            for x in lines:
+                mark = x.pop("seen_key", None)
+                if x is last and seen is not None:
+                    talk.update(seen_key=mark, seen_at=seen.get(mark) or None)
+            if lines:
+                out[key] = talk
+        return out
+    except Exception:  # noqa: BLE001 — the cards stand without it
+        logger.warning("summary: the conversations on the cards of %s are unreadable", org, exc_info=True)
+        return {}
+
+
 # ---- the organization's overview (overview.py)
 
 _OVERVIEW = None
@@ -1512,6 +1550,11 @@ def build_state(selected: dict | None = None) -> dict:
                 name_links(org, [x for k in (*projects.LISTS, "decided") for x in t["status"].get(k) or []], (t["source"] or {}).get("ref") or "")
             out.append(t)
         stamps = [r.get("updated_at", "") for _, r in rows]
+        shown = [a for t in out for a in t["asks"] if a.get("ref")]
+        talks = card_talks(org, {a["id"]: a["ref"]["ref"] for a in shown}, seen)
+        for a in shown:
+            if a["id"] in talks:
+                a["talk"] = talks[a["id"]]
         over = page_overview(org)
         talk = page_talk(org)
         orgs.append({"id": org, **_org_face(org), **({"overview": over} if over else {}), **({"talk": talk} if talk else {}), "updated_at": max(stamps) if stamps else asks.now_iso(),

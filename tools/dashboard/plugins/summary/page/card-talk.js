@@ -1,0 +1,173 @@
+/* Talking about a card, beside it.
+ *
+ *   CardTalk.open(cardId)
+ *
+ * The operator, 2026-12-23 (OD-146): "a way for me to converse with you next
+ * to the card". On a big screen the card is on the left and the conversation on
+ * the right; on a phone the card is a strip at the top. The conversation is
+ * what was written on this card, the replies, and what its session said there
+ * (`talk` on the card, from the server): nothing from a transcript.
+ *
+ * Talking never answers the question. The answer buttons stay on the card and
+ * do what they always do; this box only sends messages. The box, the sending
+ * and the card itself are the page's own (SUMMARY_VIEW).
+ * Design fc2a497f; states in its STATES.md. Its motion is not here yet.
+ */
+(function () {
+  'use strict';
+  var CSS = [
+    '.ct{position:fixed;inset:0;z-index:28;background:var(--bg);color:var(--ink);outline:none;animation:ct-in .2s ease-out}@keyframes ct-in{from{opacity:0}}.ct.off{opacity:0;transition:opacity .16s;pointer-events:none}',
+    '.ct-in{display:flex;flex-direction:column;height:100%;max-width:460px;margin:0 auto;padding:calc(8px + env(safe-area-inset-top)) 12px 0}',
+    '#sv .ct-back{flex:none;display:flex;align-items:center;gap:4px;width:44px;height:44px;justify-content:center;color:var(--sub);border-radius:14px}.ct-back svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.ct-back span{display:none}',
+    /* the card */
+    '.ct-card{flex:none;display:flex;flex-direction:column;min-height:0;border-radius:20px;background:var(--card);padding:4px 14px 12px 4px}.ct-card.done{--h:152;--card:oklch(calc(var(--p) + var(--q)*.36) .075 152)}.ct-card.told{background:oklch(calc(var(--p) + var(--q)*.25) .02 var(--h))}',
+    '.ct-top{display:flex;align-items:flex-start}#sv .ct-name{flex:1;min-width:0;display:flex;align-items:center;gap:10px;min-height:44px;padding:9px 0 5px;text-align:left}.ct-name b{flex:1;min-width:0;font-size:17px;line-height:1.27;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.ct-name svg{flex:none;width:16px;height:16px;fill:none;stroke:var(--sub);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .2s}.ct-card.all .ct-name svg{transform:rotate(180deg)}.ct-card.all .ct-name b{-webkit-line-clamp:none}',
+    '.ct-whole{display:none;overflow-y:auto;overscroll-behavior:contain;padding:4px 4px 6px 12px;min-height:0}.ct-card.all .ct-whole{display:block;max-height:46vh}.ct-whole>h2:first-of-type{display:none}.ct-whole .opt{width:100%}.ct-whole .back{margin-top:24px}',
+    '.ct-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px 0 0 10px}.ct-acts .opt:nth-child(odd):last-child{grid-column:1/-1}#sv .ct-acts .opt{min-height:48px;padding:6px 10px;font-size:15.5px}.ct-acts:empty{display:none}.ct-when{padding:9px 0 0 10px;font-size:15px;color:var(--sub)}.ct-when:empty{display:none}',
+    /* the conversation stands on the box */
+    '.ct-talk{flex:1;min-height:0;display:flex;flex-direction:column}.ct-lines{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;-webkit-mask:linear-gradient(transparent,#000 22px);mask:linear-gradient(transparent,#000 22px)}.ct-lines::-webkit-scrollbar{display:none}',
+    '.ct-in_{min-height:100%;display:flex;flex-direction:column;justify-content:flex-end;padding:26px 8px 14px}',
+    '.ct-in_ .me{align-self:flex-end;max-width:84%;padding:9px 15px;border-radius:18px 18px 5px 18px;background:oklch(calc(var(--p) + var(--q)*.27) var(--nc) var(--nh));font-size:16.5px;line-height:1.38;margin-top:18px;overflow-wrap:anywhere}.ct-in_ .me span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden;white-space:pre-line;word-break:break-word}.ct-in_ .me.last span{-webkit-line-clamp:3}.ct-in_ .me.open span{display:block}.ct-in_ .me.cut{cursor:pointer}.ct-in_ .me img{height:26px;border-radius:6px;vertical-align:middle;margin-right:7px}.ct-in_ .got{align-self:flex-end;max-width:84%;text-align:right;margin:6px 4px 0;font-size:15px;color:var(--soft)}',
+    '.ct-in_ .ln{margin-top:18px;font-size:18px;font-weight:600;line-height:1.34;color:oklch(calc(var(--p) + var(--q)*.80) .01 80);text-wrap:pretty;overflow-wrap:anywhere}.ct-in_ .sb{margin-top:3px;font-size:15.5px;line-height:1.42;color:var(--soft);text-wrap:pretty;overflow-wrap:anywhere}',
+    '.ct-in_ .now_{margin-top:22px}.ct-in_ .now_ h2{font-family:var(--news);font-weight:calc(var(--nw) + var(--wt,0));letter-spacing:var(--nt);font-size:calc(29px*var(--ns));line-height:1.14;text-wrap:pretty;overflow-wrap:anywhere}.ct-in_ .now_.long h2{font-size:calc(22px*var(--ns));line-height:1.26}.ct-in_ .now_ p{margin-top:9px;font-size:17px;line-height:1.42;color:var(--soft);text-wrap:pretty}.ct-in_ .now_.fresh{animation:ct-line .32s cubic-bezier(.22,.9,.28,1)}@keyframes ct-line{from{opacity:0;transform:translateY(14px)}}',
+    '.ct-who{color:var(--soft);font-size:17px;line-height:1.42;text-wrap:pretty}.ct-box{flex:none;padding:2px 0 calc(12px + env(safe-area-inset-bottom))}',
+    '@media(min-width:900px){.ct-in{--edge:max(48px,calc((100vw - 1240px)/2));max-width:none;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) minmax(0,1.12fr);gap:8px 56px;padding:22px var(--edge) 34px}#sv .ct-back{grid-column:1/-1;justify-self:start;width:auto;padding:0 14px 0 8px;margin-left:-8px;font-size:16px}.ct-back span{display:inline}',
+    '.ct-card,.ct-card.all{border-radius:32px;padding:44px 44px 32px 48px;height:100%;max-height:820px}.ct-top{display:block}.ct-name{display:none!important}.ct-card .ct-whole,.ct-card.all .ct-whole{display:block;flex:1;max-height:none;padding:0 8px 0 0;scrollbar-width:thin;scrollbar-color:var(--rule) transparent}.ct-whole>h2:first-of-type{display:block}.ct-whole h2.q{font-family:var(--news);font-weight:calc(var(--nw) + var(--wt,0));letter-spacing:var(--nt);font-size:calc(clamp(32px,2.9vw,44px)*var(--ns));line-height:1.08;text-wrap:balance}.ct-whole .why{font-size:19px;line-height:1.45;margin-top:18px}.ct-acts{padding:22px 0 0;gap:10px}#sv .ct-acts .opt{min-height:52px;font-size:16px}.ct-when{padding:14px 0 0}',
+    '.ct-talk{max-height:820px}.ct-in_ .me{max-width:76%}.ct-in_ .now_ h2{font-size:calc(36px*var(--ns))}.ct-in_ .now_.long h2{font-size:calc(26px*var(--ns))}.ct-in_ .now_ p{font-size:19px}.ct-box{padding-bottom:0}}',
+    '@media(prefers-reduced-motion:reduce){.ct,.ct *{animation:none!important;transition:none!important}}'].join('\n');
+  var view = null, BACK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>', DOWN = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6 8 10.5 12.5 6"/></svg>';
+
+  function el(t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; }
+  function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
+  function V() { return window.SUMMARY_VIEW; }
+  function hue(from) { return getComputedStyle(from).getPropertyValue('--h'); }
+  function clipped(t, n) { t = String(t || ''); return t.length > n ? t.slice(0, n - 1).replace(/\s+\S*$/, '') + '\u2026' : t; }
+
+  function open(id) {
+    var x = V() && V().find(id); if (!x || !x.a.ref) return;
+    if (view) close(true);
+    if (!document.getElementById('ct-css')) { var st = el('style'); st.id = 'ct-css'; st.textContent = CSS; document.head.appendChild(st); }
+    var root = el('div', 'ct'), v = view = { id: id, root: root, from: document.activeElement, sending: [], down: false, whole: false, opened: {}, lines: '', card: '' };
+    root.tabIndex = -1; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true');
+    var back = el('button', 'ct-back'); back.innerHTML = BACK; back.appendChild(el('span', null, 'Back')); back.setAttribute('aria-label', 'Back to the card'); back.onclick = function () { close(); };
+    v.back = back; v.box = el('div', 'ct-box'); v.said = el('div', 'ct-lines'); v.cardEl = el('div', 'ct-card'); v.said.setAttribute('role', 'log');
+    v.frame = el('div', 'ct-in');
+    v.ed = V().editor(function (text, files) { return send(v, text, files); });
+    v.ed.to = function () { var y = V().find(id); return y && y.a.ref && y.a.ref.ref; };
+    v.ed.draft('talk:' + id); v.ed.placeholder = 'Talk about this'; v.box.appendChild(v.ed);
+    v.ed.box.addEventListener('input', function () { if (!v.about) v.about = showing(id); });
+    add(v.frame, v.cardEl, add(el('div', 'ct-talk'), v.said, v.box)); root.appendChild(v.frame);
+    root.addEventListener('pointerdown', function () { v.down = true; }); v.up = function () { v.down = false; };
+    addEventListener('pointerup', v.up); addEventListener('pointercancel', v.up);
+    root.addEventListener('wheel', function (e) { e.stopPropagation(); }, { passive: true });
+    /* Escape is this view's; every other key goes to the box first, and then no further: the page behind has keys of its own */
+    v.key = function (e) { if (view && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
+    root.addEventListener('keydown', function (e) { e.stopPropagation(); });
+    addEventListener('keydown', v.key, true);
+    v.size = function () { v.card = ''; draw(); v.said.scrollTop = v.said.scrollHeight; }; addEventListener('resize', v.size);
+    document.getElementById('sv').appendChild(root); draw(); v.said.scrollTop = v.said.scrollHeight;
+    v.timer = setInterval(draw, 400); root.focus({ preventScroll: true });
+  }
+  function close(now) {
+    var v = view; if (!v) return; view = null; clearInterval(v.timer);
+    removeEventListener('pointerup', v.up); removeEventListener('pointercancel', v.up); removeEventListener('keydown', v.key, true); removeEventListener('resize', v.size);
+    if (window.SUMMARY_VOICE && SUMMARY_VOICE.stop) SUMMARY_VOICE.stop();
+    if (v.root.contains(document.activeElement)) document.activeElement.blur();
+    if (now) v.root.remove(); else { v.root.classList.add('off'); setTimeout(function () { v.root.remove(); }, 180); }
+    if (v.from && v.from.isConnected) v.from.focus({ preventScroll: true });
+  }
+  /* the question they had in front of them when they began to write */
+  function showing(id) { var x = V().find(id); return x && !x.a.answer ? { ask: id, revision: x.a.updated_at || '' } : undefined; }
+
+  /* ---- sending: always a message, never an answer ---- */
+  function send(v, text, files) {
+    var x = V().find(v.id), a = x && x.a; if (!a || !a.ref) return false;
+    var m = { id: 'local', who: 'you', text: text || 'A photo', at: new Date().toISOString(), state: 'sending' }, about = v.about || showing(v.id);
+    v.about = undefined; v.sending.push(m); draw(true);
+    return Promise.resolve(V().tell({ kind: 'card', ref: a.id, about: clipped(a.ask, 118) }, a.ref, text, { label: who(a), showing: about }, files)).then(function (ok) {
+      if (ok === false) { v.sending.splice(v.sending.indexOf(m), 1); v.about = about; } else m.state = 'sent';
+      if (view === v) draw(true); return ok;
+    });
+  }
+  function who(a) { return a.ref && a.ref.label || 'the session'; }
+
+  /* ---- what the server has, and what was sent just now and isn't there yet ---- */
+  function linesOf(v, a) {
+    var have = a.talk && a.talk.lines || [];
+    v.sending = v.sending.filter(function (m) { return !have.some(function (l) { return l.who === 'you' && l.id !== 'local' && (l.text === m.text || !l.text) && Date.parse(l.at) >= Date.parse(m.at) - 60000 && !m.taken && !l.taken_ && (l.taken_ = m.taken = true); }); });
+    /* an answer in their own words is where the conversation begins */
+    var w = a.answer, first = w && w.option === 'own-words' && (w.text || (w.files || []).length) ? [{ id: 'answer', who: 'you', text: w.text, files: w.files, at: w.at || '', state: w.undelivered ? 'waiting' : 'delivered' }] : [];
+    /* the server's order stands; the answer goes in before the first line that came after it */
+    var i = 0; while (first.length && i < have.length && (have[i].at || '') < first[0].at) i++;
+    return have.slice(0, i).concat(first, have.slice(i), v.sending);
+  }
+  function draw(mine) {
+    var v = view; if (!v) return; var x = V().find(v.id), a = x && x.a;
+    if (!a || a.dismissed) { close(); return; }
+    v.root.style.setProperty('--h', hue(document.getElementById('sv')));
+    drawCard(v, a); drawLines(v, a, mine === true);
+  }
+  function drawCard(v, a) {
+    var w = a.answer && a.answer.work, wide = innerWidth >= 900, sig = JSON.stringify([a.ask, a.answer || 0, wide]);
+    if (sig === v.card || v.down) return; v.card = sig;
+    var c = v.cardEl, y = v.whole_ ? v.whole_.scrollTop : 0, done = !!w && w.state === 'done' && !w.quiet, top = el('div', 'ct-top'), name = el('button', 'ct-name'), whole = v.whole_ = el('div', 'ct-whole'), acts = el('div', 'ct-acts');
+    /* the page's own card, whole, without its text box and its messages: those are beside it now */
+    var full = V().big(a); [].slice.call(full.querySelectorAll('.ed,.th,.talk-in,.to_')).forEach(function (e) { e.remove(); });
+    [].slice.call(full.querySelectorAll('.low > .opt')).forEach(function (b) { acts.appendChild(b); });
+    [].slice.call(full.querySelectorAll('.l,.r')).forEach(function (s) { while (s.firstChild) { if (s.firstChild.classList && s.firstChild.classList.contains('low')) s.firstChild.remove(); else whole.appendChild(s.firstChild); } });
+    var title = whole.querySelector('h2.q'); name.appendChild(el('b', null, title ? title.textContent : a.ask)); name.insertAdjacentHTML('beforeend', DOWN);
+    name.setAttribute('aria-expanded', v.whole); name.onclick = function () { v.whole = c.classList.toggle('all'); name.setAttribute('aria-expanded', v.whole); v.said.scrollTop = v.said.scrollHeight; };
+    c.textContent = ''; c.className = 'ct-card' + (done ? ' done' : a.answer ? ' told' : '') + (v.whole ? ' all' : '');
+    if (wide) v.frame.insertBefore(v.back, v.frame.firstChild); else top.appendChild(v.back);
+    add(c, add(top, name), whole, acts, el('p', 'ct-when', a.answer ? '' : 'You can answer whenever you like.'));
+    v.root.setAttribute('aria-label', 'About: ' + a.ask); whole.scrollTop = y;
+  }
+  function drawLines(v, a, mine) {
+    var L = linesOf(v, a), n = L[L.length - 1], sig = JSON.stringify(L.map(function (l) { return [l.id, l.text, l.more, l.state]; })) + who(a) + (n && n.who === 'you' ? sentLine(n) : ''); if (sig === v.lines) return;
+    var s = v.said, end = s.scrollHeight - s.scrollTop - s.clientHeight < 60, y = s.scrollTop, first = !v.lines, box = el('div', 'ct-in_'), last = L.length - 1, news = last >= 0 && L[last].who === 'them' && L[last].id !== v.newest; v.lines = sig;
+    var mineLast = -1; L.forEach(function (l, i) { if (l.who === 'you') mineLast = i; });
+    L.forEach(function (l, i) {
+      if (l.who === 'you') {
+        var p = el('p', 'me'); (l.files || []).forEach(function (f) { if (f.image) { var g = el('img'); g.src = f.href; g.alt = f.name; p.appendChild(g); } });
+        p.appendChild(el('span', null, l.text || (l.files && l.files[0] ? l.files[0].image ? 'A photo' : l.files[0].name : ''))); p.dataset.key = keyOf(l);
+        if (i === mineLast) p.classList.add('last'); if (v.opened[keyOf(l)]) p.classList.add('open'); box.appendChild(p);
+        if (i === last) box.appendChild(el('p', 'got', sentLine(l)));
+      } else if (i === last) add(box, add(el('div', 'now_' + (l.text.length > 130 ? ' long' : '') + (news && !first ? ' fresh' : '')), el('h2', null, l.text), l.more ? el('p', null, l.more) : null));
+      else add(box, el('p', 'ln', l.text), l.more ? el('p', 'sb', l.more) : null);
+    });
+    if (!L.length) box.appendChild(el('p', 'ct-who', 'Ask ' + clipped(who(a), 60) + ' anything about this.'));
+    s.textContent = ''; s.appendChild(box);
+    [].forEach.call(box.querySelectorAll('.me'), function (p) { opens(v, p); });
+    s.scrollTop = 0; s.scrollTop = end || mine || first ? s.scrollHeight : y;
+    if (last >= 0 && L[last].who === 'them') { v.newest = L[last].id; saw(v, a, L[last]); }
+  }
+  function keyOf(l) { return l.text + '|' + ((l.files || []).length); }     // its id changes when the server has it
+  /* the newest of theirs has up to three lines, an older one has one; a tap on a cut one shows it whole, and again puts it back */
+  function opens(v, p) {
+    var t = p.querySelector('span'), k = p.dataset.key; if (!v.opened[k] && t.scrollHeight <= t.clientHeight + 1) return;
+    p.classList.add('cut'); p.tabIndex = 0; p.setAttribute('role', 'button'); p.setAttribute('aria-expanded', !!v.opened[k]);
+    p.onclick = function () { if (String(getSelection())) return; v.opened[k] = !v.opened[k]; p.classList.toggle('open', v.opened[k]); p.setAttribute('aria-expanded', v.opened[k]); };
+    p.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); p.onclick(); } };
+  }
+  /* one quiet line, the same words as on the card itself (OD-148) */
+  function sentLine(l) {
+    if (l.state === 'sending') return 'Sending';
+    var m = Math.max(0, Math.floor((Date.now() - Date.parse(l.at)) / 60000)), h = Math.round(m / 60);
+    var when = 'Sent ' + (m < 1 ? 'just now' : m === 1 ? '1 minute ago' : m < 60 ? m + ' minutes ago' : h === 1 ? '1 hour ago' : h < 48 ? h + ' hours ago' : Math.round(h / 24) + ' days ago');
+    return l.state === 'waiting' ? when + '. The session isn\u2019t running; it gets this when it starts.' : when + ', waiting for an answer';
+  }
+  /* read once it has been on the screen for a moment */
+  function saw(v, a, l) {
+    var t = a.talk; if (!t || !t.seen_key || t.seen_at >= l.at) return;
+    setTimeout(function () { if (view !== v || document.hidden || t.seen_at >= l.at) return; t.seen_at = l.at; if (window.SUMMARY_TRANSPORT) SUMMARY_TRANSPORT.seen({ ask: t.seen_key, at: l.at }); }, 1400);
+  }
+  /* the page holds a new state while this is open; what was said on this card, and an answer given elsewhere, show at once */
+  function heard(s) {
+    if (!view) return; var x = V().find(view.id); if (!x) return;
+    (s.orgs || []).forEach(function (o) { o.topics.forEach(function (t) { t.asks.forEach(function (a) {
+      if (a.id !== view.id) return; if (a.talk) x.a.talk = JSON.parse(JSON.stringify(a.talk)); if (a.answer && !x.a.answer) x.a.answer = JSON.parse(JSON.stringify(a.answer));
+    }); }); });
+    draw();
+  }
+  window.CardTalk = { open: open, close: close, on: function () { return !!view; }, heard: heard };
+})();

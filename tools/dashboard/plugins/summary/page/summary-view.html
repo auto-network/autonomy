@@ -66,7 +66,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 .card h2,.body h2.q,.big h2.q,.clear h2,.none_ h2{font-family:var(--news);font-weight:calc(var(--nw) + var(--wt,0));letter-spacing:var(--nt);font-optical-sizing:auto;text-wrap:balance}.card h2{font-size:calc(32px*var(--ns));line-height:1.08}
 .why{margin-top:12px;color:var(--sub);text-wrap:pretty}
 .card.snug h2{font-size:calc(27px*var(--ns));line-height:1.1}.card.snugger h2{font-size:calc(23.5px*var(--ns));line-height:1.14}.card.snugger .why,.card.snugger .more{font-size:15px}
-#sv .peek{margin-top:6px;align-self:flex-start;min-height:44px;color:var(--ink);font-weight:550;text-decoration:underline;text-decoration-color:var(--tint);text-decoration-thickness:1.5px;text-underline-offset:5px;text-align:left}
+#sv .talk-in.new_:before{content:"";display:inline-block;width:9px;height:9px;border-radius:9px;margin-right:8px;background:oklch(var(--dot) .15 152)}#sv .peek{margin-top:6px;align-self:flex-start;min-height:44px;color:var(--ink);font-weight:550;text-decoration:underline;text-decoration-color:var(--tint);text-decoration-thickness:1.5px;text-underline-offset:5px;text-align:left}
 .card.info{--card:oklch(calc(var(--p) + var(--q)*.29) .036 var(--h))}.sheet.info{--sheet:oklch(calc(var(--p) + var(--q)*.215) .026 var(--h));--raise:oklch(calc(var(--p) + var(--q)*.275) .034 var(--h))}
 .was.one{display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}.said.short b{display:inline}.said.short{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .news{margin-top:12px}.news .head{font-size:18px;line-height:1.32;font-weight:600;text-wrap:pretty}.news .more{margin-top:8px;color:var(--sub);line-height:1.42;text-wrap:pretty}.body .news .head{font-size:20px}.body .news .more{font-size:17px}.body .news+.said{margin-top:22px}
@@ -75,7 +75,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 .lines.risk li:before{background:oklch(calc(var(--p) + var(--q)*0.765) 0.080 37)}.card .lines+.lines{margin-top:18px}
 .age{color:var(--sub);font-size:15px}
 .body .lines{margin-top:30px;gap:12px}.body .lines h3{font-size:19px;font-weight:600;color:var(--ink);letter-spacing:-.012em}.body .lines li{font-size:17px;color:var(--ink)}.body .lines a{color:var(--sub);font-size:15px;display:inline-flex;align-items:center;min-height:34px;margin-right:14px;text-decoration:underline;text-decoration-color:var(--mute);text-underline-offset:4px}
-.row{display:flex;align-items:center;gap:8px;min-height:44px;margin-top:6px}.row .peek{margin-top:0!important}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:0 18px;min-height:44px;margin-top:6px}.row .peek{margin-top:0!important}
 #sv .who{flex:none;margin-left:auto;margin-right:-10px;width:48px;height:44px;display:grid;place-items:center;color:var(--sub);border-radius:14px;text-decoration:none}.who svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}#sv .who:active{color:var(--ink)}
 #sv .asker{display:flex;align-items:center;gap:10px;min-height:52px;margin-top:30px;color:var(--sub);text-decoration:none}.asker svg{flex:none;width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.asker b{color:var(--ink);font-weight:600}
 .pv{position:relative;display:block;overflow:hidden;border-radius:16px;background:oklch(calc(var(--p) + var(--q)*0.155) var(--nc) var(--nh));box-shadow:0 0 0 1px oklch(calc(var(--p) + var(--q)*1.0) var(--nc) var(--nh)/0.122);color:inherit;text-decoration:none;touch-action:manipulation}
@@ -329,7 +329,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function selectOrg(id){opened=null;if(id!==state.selected.org){allTopics=false;quietOn=null}if(id===state.selected.org){if(wide.matches)goTo(firstId());else selectTopic('@');return}over=true;last[state.selected.org]=state.selected.topic;var od=state.orgs.findIndex(function(x){return x.id===id})>state.orgs.indexOf(org())?1:-1,o=state.orgs.find(function(x){return x.id===id});
    state.selected={org:id,topic:last[id]||(o.topics.find(function(t){return open_(t).length})||o.topics.find(function(t){return cards(t).length})||o.topics[0]).id};buzz();if(wide.matches)delete openIn[id];mark(orgsEl,id);drawTopics2();draw();slide(od)}
  function drawTopics2(){topicsEl._f=topicsEl._t=0;topicsEl.scrollLeft=0;topicsEl._to=0;drawTopics(true);mark(topicsEl,tabId())}
- function optButton(a,o){var b=el('button','opt'+(o.id===a.default?' go':''),o.label);b.onclick=function(e){e.stopPropagation();if(a.look_first&&!openAsk&&!wide.matches&&!(o.then&&o.then.quiet))expand(a,cardOf(a));else answer(a,o)};return b}
+ function optButton(a,o){var b=el('button','opt'+(o.id===a.default?' go':''),o.label);b.onclick=function(e){e.stopPropagation();if(a.look_first&&!talking()&&!openAsk&&!wide.matches&&!(o.then&&o.then.quiet))expand(a,cardOf(a));else answer(a,o)};return b}
  /* ---- the pile: every card is a complete card with its own motion ----
     One loop moves everything. A card has a position x and a speed v; letting go
     changes only where it is heading, never where it is or how fast it moves, so
@@ -416,6 +416,10 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function away(refs){return (refs||[]).filter(function(r){return !/^\/summary\/?$/.test(r.href)})}
  function ago(at){var m=Math.max(0,Math.round((Date.parse(state.generated_at)-Date.parse(at))/6e4));return m<2?'just now':m<60?m+' minutes ago':m<120?'an hour ago':m<2880?Math.round(m/60)+' hours ago':Math.round(m/1440)+' days ago'}
  function lines(title,items,cls,full){if(!items||!items.length)return null;var u=el('ul','lines'+(cls?' '+cls:''));add(u,el('h3',null,title));(full?items:items.slice(0,full===0?1:2)).forEach(function(i){var l=el('li',null,i.text);if(full&&away(i.refs).length){l.appendChild(away(i.refs).length>1?el('br'):document.createTextNode(' '));away(i.refs).forEach(function(r){var k=el('a',null,r.label);k.href=r.href;k.target='_top';k.addEventListener('click',function(e){toSession(e,null,r.href)});l.appendChild(k)})}add(u,l)});return u}
+ /* the way in to talking about a card (card-talk.js); it says when something new was said there */
+ function talking(){return !!(window.CardTalk&&CardTalk.on())}
+ function talkIn(a){if(!window.CardTalk||!a.ref||!a.ref.ref)return null;var t=a.talk,b=el('button','peek talk-in',t&&t.lines.length?'Go on talking':'Talk about this');if(t&&t.seen_key&&!(t.seen_at>=t.lines[t.lines.length-1].at)&&t.lines[t.lines.length-1].who==='them'){b.classList.add('new_');b.textContent='New reply'}
+   b.onclick=function(e){e.stopPropagation();CardTalk.open(a.id)};return b}
  /* everything but the buttons is inside; it keeps its place while the card is here (kept_), and says by a fade that there is more */
  var kept_={};
  function face(c,a){face_(c,a);var i=el('div','in'),k=c.querySelector('.acts');while(c.firstChild&&c.firstChild!==k)i.appendChild(c.firstChild);i.tabIndex=-1;c.insertBefore(i,k);i.addEventListener('scroll',function(){kept_[a.id]=i.scrollTop;fade(i)},{passive:true})}
@@ -428,8 +432,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    a.options.filter(function(o){return !o.detail_only}).forEach(function(o){acts.appendChild(optButton(a,o))});
    var pk=null;if(a.peek){pk=el('button','peek',a.peek.label);pk.onclick=function(e){e.stopPropagation();expand(a,c,a.peek.block)}}
    if(!acts.childNodes.length){var say_=el('button','opt go','Answer');say_.onclick=function(e){e.stopPropagation();expand(a,c)};acts.appendChild(say_)}
-   var row=el('div','row');add(row,pk,opens(a),sessionLink(a,'who'));add(c,el('h2',null,a.ask),el('p','why',a.why),preview(a),row.childNodes.length?row:null,acts)}
- function receipt(a,w,st){var row=el('div','row'),t=w&&w.by&&st!=='done'?el('span','by',w.by):null;add(row,t,sessionLink(a,'who'));return row.childNodes.length?row:null}
+   var row=el('div','row');add(row,pk,opens(a),talkIn(a),sessionLink(a,'who'));add(c,el('h2',null,a.ask),el('p','why',a.why),preview(a),row.childNodes.length?row:null,acts)}
+ function receipt(a,w,st){var row=el('div','row'),t=w&&w.by&&st!=='done'?el('span','by',w.by):null;add(row,t,talkIn(a),sessionLink(a,'who'));return row.childNodes.length?row:null}
  function title(a){var w=a.answer.work||{};return status(a)==='done'?w.done_title||w.title:w.title}
  function said(a,full){var g=a.answer.files&&a.answer.files.filter(function(f){return f.image}).slice(0,3),got=g&&g.length?el('span','got'):null;if(got)g.forEach(function(f){var i=el('img');i.src=f.href;i.alt=f.name;got.appendChild(i)});var t=a.answer.text&&a.answer.option==='own-words'?a.answer.text:a.answer.label;return add(el('p','said'+(full||t.length<60?'':' short'),'You said '),el('b',null,/^[“"]/.test(t)?t:'“'+t+'”'),got)}
  /* what the session last reported: a headline, then a light paragraph */
@@ -539,12 +543,12 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      body.appendChild(thread('section',a.topic)||el('span'));if(w){g=editor(function(v,up){return tell({kind:'section',ref:a.topic},a.ref,v,{topic:a.topic,label:who},up)});g.to=function(){return w};g.draft('s:'+a.id);g.placeholder='Ask '+short(who,26);foot.appendChild(add(low,sess(w,who),s.at?el('span','when','Updated '+ago(s.at)):null));foot.appendChild(g)}
      n=again(a);if(n)body.appendChild(n);return}
    sheet.classList.toggle('done',status(a)==='done'&&!a.answer.work.quiet);var onsend,f=editor(function(v,up){return onsend(v,up)});f.to=function(){return a.ref&&a.ref.ref};f.draft('q:'+a.id+(a.answer?':after':''));
-   if(a.answer){var w=a.answer.work||{},st=status(a);add(body,el('p','was',a.ask),el('h2','q',title(a)),news(a,true),said(a,true),steps(a),running(a),w.by?el('p','by',w.by):null,w.note&&!w.update?el('p','why',w.note):null,trail(a),sessionLink(a,'asker',true));
+   if(a.answer){var w=a.answer.work||{},st=status(a);add(body,el('p','was',a.ask),el('h2','q',title(a)),news(a,true),said(a,true),steps(a),running(a),w.by?el('p','by',w.by):null,w.note&&!w.update?el('p','why',w.note):null,trail(a),talkIn(a),sessionLink(a,'asker',true));
      var k=el('section','back'),b=el('button','opt','Change my answer');b.onclick=function(){revert(a)};
      if(!(w.final&&st!=='queued'))add(k,el('h3',null,'Changed your mind?'),el('p',null,w.quiet?'Nothing was changed. You’ll get the question back.':st==='done'?'The session will undo what it did, and you’ll get the question back.':st==='working'?'The session stops, puts things back, and you’ll get the question back.':'Nothing has changed yet. You’ll get the question back.'),b),add(body,k);
      var d=el('button','opt wide'+(st==='done'?' go':''),'Dismiss');d.onclick=function(){collapse(true);setTimeout(function(){dismiss(a)},calm.matches?0:240)};foot.appendChild(d);
      f.placeholder=a.ref&&a.ref.label||'Say something about this';onsend=function(v,up){return tell({kind:'card',ref:a.id,about:title(a)},a.ref,v,{label:a.ref&&a.ref.label||topicOf(a).title},up)};add(body,thread('card',a.id))}
-   else{add(body,el('h2','q',a.ask),el('p','why',a.why),preview(a),opens(a));blocks(a);add(body,sessionLink(a,'asker',true));a.options.filter(function(o){return !o.detail_only}).forEach(function(o){foot.appendChild(optButton(a,o))});
+   else{add(body,el('h2','q',a.ask),el('p','why',a.why),preview(a),opens(a));blocks(a);add(body,talkIn(a),sessionLink(a,'asker',true));a.options.filter(function(o){return !o.detail_only}).forEach(function(o){foot.appendChild(optButton(a,o))});
      f.placeholder=a.options.length?'Or answer in your own words':'Your answer';onsend=function(v,up){var asked=a.ask,l=added['q:'+a.id];function go(files){var x=find(a.id),q=x?x.a:a;if(q.answer){say('This question was answered meanwhile. Nothing was sent.');return false}answer(q,{id:'own-words',label:v,then:{title:'Sent to the session',steps:[]}},files,{asked:asked,added:l})}return up?up.then(function(r){return r?go(r):false}):go()}}
    if(a.ref)foot.appendChild(f)}
  /* ---- the full view: the card itself, grown to fill the screen. In the same loop as the cards: its top edge has a position y
@@ -690,7 +694,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function seenAs(files){return files.map(function(f){return {name:f.name,image:/^image\//.test(f.mime),href:'/api/session/'+encodeURIComponent(f.session)+'/output/'+f.rel_path.split('/').map(encodeURIComponent).join('/')}})}
  function tell(place,to,text,extra,up){extra.org=extra.org||org().id;if(up)return up.then(function(r){return r?tell(place,to,text,Object.assign({files:r},extra)):false});
    var m={id:'local',org:extra.org,place:place,to:{label:extra.label},text:text,files:extra.files?seenAs(extra.files):undefined,at:new Date().toISOString(),state:'sending'};sending.push(m);showPlace(place);
-   return wire('message',Object.assign({to:to,text:text,topic:extra.topic||undefined,files:extra.files},place.kind==='card'?{ask:place.ref,about:place.about}:place.kind==='line'?{about:place.about}:{})).then(function(r){m.state=r&&r.delivered===false?'waiting':'delivered';showPlace(place)},
+   return wire('message',Object.assign({to:to,text:text,topic:extra.topic||undefined,files:extra.files},place.kind==='card'?{ask:place.ref,about:place.about,showing:extra.showing}:place.kind==='line'?{about:place.about}:{})).then(function(r){m.state=r&&r.delivered===false?'waiting':'delivered';showPlace(place)},
      function(){sending.splice(sending.indexOf(m),1);showPlace(place);say('That didn\u2019t send. Your message is still here.');return false})}
  function showPlace(p){setTimeout(function(){if(p.kind==='line'&&wishThread(p))return;if(p.kind==='line'){var r=seat(firstId())&&seat(firstId()).querySelector('.item');if(r&&opened)swapThread(r.querySelector('.talk_'),thread('line',p.ref,p.about))}
    else if(p.kind==='card'){var x=find(p.ref);if(!x)return;if(wide.matches)redo(x.a,false,true);else if(openAsk===x.a){var y=scroll.scrollTop;fill(x.a);scroll.scrollTop=y}}
@@ -824,7 +828,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  root.addEventListener('pointerdown',function(){down++},true);
  addEventListener('pointerup',function(){down=0},true);addEventListener('pointercancel',function(){down=0},true);
  root.addEventListener('click',function(){acted=Date.now()},true);
- function busy(){var i=$('.say .ed'),j=$('.foot .ed');return !!openAsk||dragging||view.go!=='rest'||rowBusy(topicsEl)||rowBusy(orgsEl)||overOn()&&!!pile[0]&&!!pile[0]._over&&rowBusy(pile[0].querySelector('.in'))||(wide.matches&&!!document.activeElement&&!!document.activeElement.closest('.wall .ed'))||down>0||Date.now()-acted<900||!!(i&&i.classList.contains('has'))||!!(j&&j.classList.contains('has'))}
+ function busy(){var i=$('.say .ed'),j=$('.foot .ed');return talking()||!!openAsk||dragging||view.go!=='rest'||rowBusy(topicsEl)||rowBusy(orgsEl)||overOn()&&!!pile[0]&&!!pile[0]._over&&rowBusy(pile[0].querySelector('.in'))||(wide.matches&&!!document.activeElement&&!!document.activeElement.closest('.wall .ed'))||down>0||Date.now()-acted<900||!!(i&&i.classList.contains('has'))||!!(j&&j.classList.contains('has'))}
  function applyQueued(){freshStatus();if(!queued||busy())return;var was=reading(),s=queued;queued=null;var sel=state.selected,o=s.orgs.find(function(x){return x.id===sel.org}),gone={};
    state.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(a.dismissed)gone[a.id]=1})})});
    s.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(gone[a.id])a.dismissed=true})})});
@@ -840,7 +844,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function goBackIn(p){if(!p||org().id!==p.org)return;if(wide.matches){var c=topId()===p.card&&seat(p.card);if(c)[].forEach.call(c.children,function(x,i){x.scrollTop=(p.at||[])[i]||0});return}
    var a=p.open&&pile[0]&&pile[0].dataset.id===p.card&&cards(topic()).find(function(a){return a.id===p.card});if(!a)return;expand(a,pile[0]);view.y.x=view.z.x=0;landed(false);var y=(p.at||[])[0]||0;scroll.scrollTop=y;if(document.fonts&&document.fonts.ready){var set=scroll.scrollTop;document.fonts.ready.then(function(){if(openAsk===a&&scroll.scrollTop===set)scroll.scrollTop=y})}}
  var was_=null;try{was_=window.parent!==window&&window.parent.FRONT_PAGE_PLACE||null}catch(e){}
- window.SUMMARY_VIEW={place:place_,look:newLook,state:function(){return state},work:work,busy:busy,replace:function(s){newLook(s.look);var j=JSON.stringify(s.orgs);if(j===shown)return;shown=j;queued=JSON.parse(JSON.stringify(s));applyQueued()}};
+ window.SUMMARY_VIEW={editor:editor,tell:tell,find:find,big:big,ago:ago,say:say,place:place_,look:newLook,state:function(){return state},work:work,busy:busy,replace:function(s){if(window.CardTalk)CardTalk.heard(s);newLook(s.look);var j=JSON.stringify(s.orgs);if(j===shown)return;shown=j;queued=JSON.parse(JSON.stringify(s));applyQueued()}};
  applyLook();try{goBack(was_)}catch(e){was_=null}if(!quietOn)settle();drawTopics();draw();if(was_){mark(topicsEl,tabId());try{goBackIn(was_)}catch(e){}}
 })(0);
 </script>
