@@ -188,3 +188,45 @@ def test_through_the_route(w, monkeypatch):
     [m] = [r for _k, r in w.sjc.mail.view("autonomy")]
     assert m["place"]["kind"] == "card" and m["place"]["ref"] == KEY
     assert "My answer is now: Allow them" in (send(5, "author", "Allow them", instead={"only": n(3)}), told(w)[-1])[1]
+
+
+def photo(name):
+    return {"name": name, "path": f"/tmp/{name}", "rel_path": f".uploads/{name}", "mime": "image/png", "session": "s1@alpha"}
+
+
+def test_the_page_can_send_their_photo_once_more(w):
+    first = answer(w, w.sjc, answers.OWN_WORDS, "Like this one.", i=1, files=[photo("shed.png")])
+    [f] = asks.page_ask(w.card(w.sjc), KEY)["answer"]["files"]
+    assert {"name": f["name"], **f["up"]} == photo("shed.png")
+    w.settle()
+    before = len(told(w))
+    answer(w, w.sjc, answers.OWN_WORDS, "But green.", i=2, instead={"at": first["at"]}, files=[{"name": f["name"], **f["up"]}])
+    w.settle()
+    assert len(told(w)) == before + 1 and "But green." in told(w)[-1] and "/tmp/shed.png" in told(w)[-1]
+
+
+@pytest.mark.parametrize("was,now", [(["a.png"], []), ([], ["a.png"]), (["a.png"], ["b.png"])])
+def test_the_same_words_with_another_photo_are_another_answer(w, was, now):
+    first = answer(w, w.sjc, answers.OWN_WORDS, "Like this one.", i=1, files=[photo(x) for x in was])
+    out = answer(w, w.sjc, answers.OWN_WORDS, "Like this one.", i=2, instead={"at": first["at"]}, files=[photo(x) for x in now])
+    assert out["at"] != first["at"] and [f["name"] for f in w.card(w.sjc)["answer"].get("files") or []] == now
+
+
+@pytest.mark.parametrize("words", ["Like this one.", ""])
+def test_the_same_words_and_photo_change_nothing(w, words):
+    first = answer(w, w.sjc, answers.OWN_WORDS, words, i=1, files=[photo("a.png")])
+    assert answer(w, w.sjc, answers.OWN_WORDS, words, i=2, instead={"at": first["at"]}, files=[photo("a.png")])["at"] == first["at"]
+
+
+def test_a_session_at_work_gets_only_the_photo_it_hasn_t(w, monkeypatch):
+    monkeypatch.setattr(api, "MOCK", True)
+    monkeypatch.setattr(runtime, "_ASKS", w.at(w.sjc))
+    monkeypatch.setattr(runtime, "_MESSAGES", w.sjc.mail)
+    c = TestClient(Starlette(routes=api.routes))
+    answer(w, w.sjc, answers.OWN_WORDS, "Like this one.", i=1, files=[photo("a.png")])
+    w.settle()
+    begins(w)
+    r = c.post("/api/summary/answer", json={"ask": KEY, "option": answers.OWN_WORDS, "text": "And this.", "n": n(2), "instead": {"only": n(1)},
+                                            "files": [photo("a.png"), photo("b.png")]})
+    assert r.json()["status"] == "message" and "/tmp/b.png" in told(w)[-1] and "/tmp/a.png" not in told(w)[-1]
+    assert [f["name"] for f in w.card(w.sjc)["answer"]["files"]] == ["a.png"]

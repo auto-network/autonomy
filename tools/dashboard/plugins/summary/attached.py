@@ -42,8 +42,15 @@ def words(files: list[dict]) -> str:
     return f"A {what}" if len(files) == 1 else f"{len(files)} {what}s"
 
 
-def for_page(files: list[dict] | None) -> list[dict]:
-    return [{"name": f["name"], "href": url(f), "image": f["mime"].startswith("image/")} for f in files or []]
+def for_page(files: list[dict] | None, again: bool = False) -> list[dict]:
+    """*again*: with what it takes to send each once more (``up``), for an answer they may edit."""
+    return [{"name": f["name"], "href": url(f), "image": f["mime"].startswith("image/"),
+             **({"up": {k: f[k] for k in ("path", "rel_path", "mime", "session")}} if again else {})} for f in files or []]
+
+
+def places(files: list[dict] | None) -> list[tuple[str, str]]:
+    """Which files these are, whatever they are called."""
+    return [(f["session"], f["rel_path"]) for f in files or []]
 
 
 def lines(files: list[dict] | None) -> str:

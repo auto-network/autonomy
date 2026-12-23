@@ -525,9 +525,10 @@ async def post_answer(request: Request) -> JSONResponse:
     if out.get("status") == "working":          # its session has begun: what they wrote goes to it as a message, under the same number
         text = str(body.get("text") or "")
         said = text if option == answers.OWN_WORDS else f"My answer is now: {text}" if text else ""
+        new = [f for f in files if attached.places([f])[0] not in out["has"]] if said.strip() else files       # it has the others already
         sent = await _act(rt, lambda: rt.message_service().send(
             org, to=out["to"], text=said, place=messages.place_of({"ask": key, "about": out["ask"]}), by=by,
-            machine_tag=librarian.machine_tag(), files=files, n=n))
+            machine_tag=librarian.machine_tag(), files=new, n=n))
         if isinstance(sent, JSONResponse):
             return sent
         return JSONResponse({**sent, "status": "message" if sent["status"] == "sent" else sent["status"], "answer": out["answer"]},

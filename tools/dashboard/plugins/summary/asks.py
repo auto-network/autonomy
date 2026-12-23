@@ -387,7 +387,7 @@ def page_ask(row: dict, key: str) -> dict:
             out["answer"]["back"] = ans["back"]["at"]
         if ans.get("files"):
             from tools.dashboard.plugins.summary import attached
-            out["answer"]["files"] = attached.for_page(ans["files"])
+            out["answer"]["files"] = attached.for_page(ans["files"], again=True)
         if ans.get("delivery") == "waiting":
             out["answer"]["undelivered"] = True
     out["asked_at"] = row.get("created_at", "")
@@ -1362,8 +1362,8 @@ class AskService:
             return {"status": "ask"}, None
         if row["state"] == "answered":
             stands = row["answer"]
-            same = not dismissal and stands.get("option") == option and (option != answers_mod.OWN_WORDS or stands.get("text") == (text or "").strip())
-            if same:
+            same = not dismissal and stands.get("option") == option and (option != answers_mod.OWN_WORDS or stands.get("text") == ((text or "").strip() or (attached.words(files) if files else "")))
+            if same and not (instead and option == answers_mod.OWN_WORDS and attached.places(files) != attached.places(stands.get("files"))):
                 return {"status": "answered", "delivery": stands.get("delivery"), "at": stands["at"]}, None
             if not instead or not self._meant(org, key, row, instead.get("only") or "", instead.get("at") or ""):
                 return self._other(key, row), None
@@ -1371,7 +1371,7 @@ class AskService:
                 if stands.get("delivery") == "delivered" and high_stakes(row):
                     return self._other(key, row), None
             elif answers_mod.under_way(row) or stands.get("delivery") == "delivered" and high_stakes(row):
-                return {**self._other(key, row, "working"), "to": row["session_ref"], "ask": row["ask"]}, None
+                return {**self._other(key, row, "working"), "to": row["session_ref"], "ask": row["ask"], "has": attached.places(stands.get("files"))}, None
             replaces = stands["at"]
         else:
             replaces = ""
