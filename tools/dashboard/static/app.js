@@ -2103,6 +2103,14 @@ function _storedFrontPlace() {
   try { return JSON.parse(localStorage.getItem(_FRONT_PLACE_KEY)) || null; } catch (_e) { return null; }
 }
 
+// The installed app may be started again on the front page itself, with no history.
+function _frontPlaceOfARestart() {
+  if (window.navigator.standalone === true && window.location.pathname === '/summary'
+      && !(history.state && history.state.front) && _storedFrontPlace()) {
+    history.replaceState({ ...history.state, front: _storedFrontPlace() }, '');
+  }
+}
+
 // On a cold app start that lands on the home start_url ('/'), drop straight
 // back into the front page, on the card they were on, or into the
 // most-recently-viewed session IF it is still live — mirrors a
@@ -2121,6 +2129,8 @@ async function _maybeRestoreLastSession() {
   // other page) is left untouched.
   const home = window.location.pathname;
   if (home !== '/' && home !== '/beads') return;
+  // Only a start: a page reached inside the app has a history entry of ours, also when it is reloaded.
+  if (history.state) return;
   // A pending device enrollment OWNS this landing: the unlock flow routed here
   // deliberately so the profile drawer can greet with the enrollment dialog,
   // which immersive session views do not render. Jumping into the last session
@@ -2385,6 +2395,8 @@ function renderSummaryFragment() {
   };
   // The page says what it looks like now, and the header around it matches.
   window.FRONT_PAGE_LOOK = ({ bg, ink, day }) => {
+    // Kept on the device, so the next start has the right colors before the page is there (base.html).
+    try { localStorage.setItem('frontPageLook', JSON.stringify({ bg, ink })); } catch (_e) { /* private mode / quota */ }
     document.body.style.setProperty('--fp-bg', bg);
     document.body.style.setProperty('--fp-ink', ink);
     document.body.style.setProperty('--fp-dot', day ? '.6' : '.8');
@@ -2392,6 +2404,7 @@ function renderSummaryFragment() {
     host.style.background = bg;
   };
   document.body.classList.add('front-page');
+  document.body.classList.remove('opening');
   window.closeSidebar();
   window.dispatchEvent(new Event('resize'));   // navigation and profile button move to the header
   place();
@@ -2456,7 +2469,7 @@ function renderMissionScreenFragment() {
   if (frame) frame.src = src;
 }
 
-async function route() {
+async function route({ atOnce = false } = {}) {
   // Let a writing surface pause its microphone while its lease still exists.
   // Clearing plugin identity/claims first makes safe owner-checked cleanup too late.
   window.dispatchEvent(new CustomEvent('app:navigating'));
@@ -2478,9 +2491,11 @@ async function route() {
       && typeof window.Autonomy.voice.releaseSurfaceClaim === 'function') {
     window.Autonomy.voice.releaseSurfaceClaim();
   }
-  await _checkVersion();
-  await window.Autonomy.refreshPlugins();
-  _renderSidebarPlugins();
+  if (!atOnce) {
+    await _checkVersion();
+    await window.Autonomy.refreshPlugins();
+    _renderSidebarPlugins();
+  }
   const path = window.location.pathname;
   const isTerminalPage = path === '/terminal' || path.startsWith('/terminal/');
   const isSessionViewPage = _isSessionPath(path);
@@ -2993,6 +3008,15 @@ if (typeof window !== 'undefined') {
 // `Alpine.data('<alpine_root>', ...)` factory is registered before the
 // router renders any plugin fragment.
 (async () => {
+  // The front page needs none of the plugins below, so an app that opens on it
+  // draws it now. The menu and the profile button take their places in its
+  // header again once the scripts that draw them have run.
+  const front = window.location.pathname === '/summary';
+  if (front) {
+    _frontPlaceOfARestart();
+    route({ atOnce: true });
+    document.addEventListener('DOMContentLoaded', () => window.dispatchEvent(new Event('resize')), { once: true });
+  }
   const plugins = await window.Autonomy.refreshPlugins();
   for (const p of plugins) {
     const existing = document.querySelector(`script[data-plugin-id="${p.id}"]`);
@@ -3005,11 +3029,8 @@ if (typeof window !== 'undefined') {
     document.body.appendChild(script);
   }
   _renderSidebarPlugins();
-  // The installed app may be started again on the front page itself, with no history.
-  if (window.navigator.standalone === true && window.location.pathname === '/summary'
-      && !(history.state && history.state.front) && _storedFrontPlace()) {
-    history.replaceState({ ...history.state, front: _storedFrontPlace() }, '');
-  }
+  if (front) return;
+  _frontPlaceOfARestart();
   route();
   // After the home page paints, go back to the front page or the last live session.
   _maybeRestoreLastSession();

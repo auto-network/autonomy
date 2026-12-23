@@ -22,7 +22,7 @@ function slice(name) {
   return appSrc.slice(start, end + 3);
 }
 
-function harness({ pendingKey, live = true, last = '/session/autonomy/auto-123', place } = {}) {
+function harness({ pendingKey, live = true, last = '/session/autonomy/auto-123', place, entry = null } = {}) {
   const calls = { navigated: null, fetched: [] };
   const storage = () => {
     const m = new Map();
@@ -43,9 +43,9 @@ function harness({ pendingKey, live = true, last = '/session/autonomy/auto-123',
     + slice('function _storedFrontPlace')
     + slice('function _isSessionPath') + slice('async function _maybeRestoreLastSession')
     + '\n;__run = _maybeRestoreLastSession;';
-  const fn = new Function('window', 'localStorage', 'sessionStorage', 'fetch', 'navigateTo',
+  const fn = new Function('window', 'localStorage', 'sessionStorage', 'fetch', 'navigateTo', 'history',
     'let __run;' + src + 'return __run;');
-  const run = fn(sandbox.window, sandbox.localStorage, sandbox.sessionStorage, sandbox.fetch, sandbox.navigateTo);
+  const run = fn(sandbox.window, sandbox.localStorage, sandbox.sessionStorage, sandbox.fetch, sandbox.navigateTo, { state: entry });
   return { run, calls };
 }
 
@@ -62,6 +62,15 @@ test('last on the front page: back there, on the same card, without asking about
   assert.equal(calls.navigated, '/summary');
   assert.deepEqual(calls.opts, { unasked: true, front: place });
   assert.equal(calls.fetched.length, 0);
+});
+
+test('Beads reached inside the app and reloaded stays Beads, whatever came last', async () => {
+  for (const last of ['/summary', '/session/autonomy/auto-123']) {
+    const { run, calls } = harness({ last, entry: { from: '/summary' } });
+    await run();
+    assert.equal(calls.navigated, null);
+    assert.equal(calls.fetched.length, 0);
+  }
 });
 
 test('a place that cannot be read: the front page as usual', async () => {
