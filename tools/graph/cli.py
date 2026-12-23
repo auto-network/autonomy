@@ -3263,6 +3263,11 @@ def cmd_follow_router(args):
         from .follow_cmd import cmd_follow_status
         cmd_follow_status(args)
         return
+    if verb == "for" and len(rest) == 1:
+        from .follow_cmd import cmd_follow_for
+        args.target = rest[0]
+        cmd_follow_for(args)
+        return
     if verb == "remove" and len(rest) == 1:
         from .follow_cmd import cmd_follow_remove
         args.target = rest[0]
@@ -3271,7 +3276,8 @@ def cmd_follow_router(args):
     print(
         "Error: usage:\n"
         "  graph follow publish [--org slug] [--label text]\n"
-        "  graph follow add <url>\n"
+        "  graph follow add <url> --for <org> [--for <org>]\n"
+        "  graph follow for <slug> --for <org> [--for <org>]\n"
         "  graph follow list\n"
         "  graph follow status\n"
         "  graph follow remove <slug> [--keep-mirror]",
@@ -6670,7 +6676,10 @@ def main():
         "follow",
         help="Follow an org's public surface, or publish the follow link",
         epilog="Follower side (design of record graph://5f2f5a49-00d §10.4):\n"
-               "  graph follow add <url>          follow an org from its link\n"
+               "  graph follow add <url> --for <org>   follow an org from its link\n"
+               "  graph follow for <slug> --for <org>  change who sees it\n"
+               "    --for                         one of your organizations, personal,\n"
+               "                                  or all; repeat it for several\n"
                "  graph follow list               orgs this node follows\n"
                "  graph follow status             last pull, rows, projection\n"
                "  graph follow remove <slug>      stop following (drops mirror)\n"
@@ -6681,11 +6690,14 @@ def main():
                "from; never expires unless revoked (revoke with `graph link revoke`).",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("args_pos", nargs="*", metavar="ARGS",
-                   help="publish | add <url> | list | status | remove <slug>")
+                   help="publish | add <url> | for <slug> | list | status | remove <slug>")
     p.add_argument("--label", help="publish: human label carried on the grant")
     p.add_argument("--as", dest="as_slug", metavar="SLUG",
                    help="add: local slug for the mirror (data/orgs/<slug>.db) "
                         "when the link envelope names no org slug")
+    p.add_argument("--for", dest="for_orgs", action="append", metavar="ORG",
+                   help="add, for: an organization whose sessions see it "
+                        "(repeatable), 'personal', or 'all'")
     p.add_argument("--keep-mirror", dest="keep_mirror", action="store_true",
                    help="remove: keep the read-only mirror, only stop pulling")
     p.add_argument("--org", help="Org slug")

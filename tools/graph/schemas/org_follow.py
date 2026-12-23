@@ -26,6 +26,11 @@ Fields:
   fetched from, kept so ``graph follow add`` can be re-run / re-resolved.
 * ``enabled`` — whether the follow loop pulls this org.
 * ``added_at`` — ISO-8601 timestamp the follow was added.
+* ``organizations`` (optional) — whose reads include what is followed: the
+  ``orgs.id`` of each organization (ids, because a slug may differ between the
+  operator's machines), ``"personal"``, or ``["*"]`` for every one. Absent or
+  empty: nobody's, except on the row of Autonomy's own committed link, which
+  every organization reads (``cross_org.follow_reaches``).
 
 Design of record: graph://5f2f5a49-00d §10.4.
 """
@@ -67,6 +72,11 @@ _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
 
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+
+#: ``organizations`` entry that stands for every organization on the node.
+EVERY_ORGANIZATION = "*"
+_ORG_ID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 def normalize_link_pub(value: str) -> str:
@@ -147,6 +157,13 @@ class OrgFollowV1(SettingSchema):
             "type": "string", "required": True,
             "description": "ISO-8601 timestamp the follow was added.",
         },
+        "organizations": {
+            "type": "array", "items": {"type": "string"}, "required": False,
+            "description": (
+                "Whose reads include it: organization ids, \"personal\", or "
+                "[\"*\"] for every organization. Absent or empty: nobody's."
+            ),
+        },
     }
 
     _ALLOWED = frozenset(_field_metadata)
@@ -191,6 +208,18 @@ class OrgFollowV1(SettingSchema):
             raise SchemaValidationError(
                 f"{cls.__name__}: 'enabled' is required and must be a boolean"
             )
+
+        organizations = payload.get("organizations")
+        if organizations is not None and organizations != [EVERY_ORGANIZATION]:
+            if not isinstance(organizations, list) or not all(
+                isinstance(entry, str)
+                and (entry == "personal" or _ORG_ID_RE.match(entry))
+                for entry in organizations
+            ):
+                raise SchemaValidationError(
+                    f"{cls.__name__}: 'organizations' must be a list of "
+                    f"organization ids and \"personal\", or [\"*\"] alone"
+                )
 
     @classmethod
     def validate_member_key(cls, key: str) -> None:

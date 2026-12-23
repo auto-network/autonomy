@@ -148,9 +148,9 @@ def _resolution_peers(set_id: str, resolved_org: "str | None",
     genuinely differ — the hazard was three copies of the selection, not
     three fetches downstream of one selection.
     """
-    from .cross_org import MACHINE_DB_SLUG, resolve_peers
+    from .cross_org import MACHINE_DB_SLUG, resolve_setting_peers
 
-    resolved = resolve_peers(resolved_org, peers)
+    resolved = resolve_setting_peers(resolved_org, peers)
     if resolved_org is None:
         resolved = [p for p in resolved if p == MACHINE_DB_SLUG]
     if not set(schemas.states_allowed(set_id, 1)) & set(PEER_VISIBLE_STATES):
@@ -3261,7 +3261,7 @@ def shadowed_write(
     # runs per presence heartbeat. The question is per-key, so the query is
     # per-key, which keeps the check cheap enough to always run rather than
     # behind a flag somebody turns off during the bulk write that needs it.
-    from .cross_org import PEER_VISIBLE_STATES, open_peer_db, resolve_peers
+    from .cross_org import PEER_VISIBLE_STATES, open_peer_db, resolve_setting_peers
 
     # Full rows, because the winner must be picked by _rank_candidates — the
     # resolver's OWN six-step ordering (rung, store, SCHEMA REVISION, ...).
@@ -3286,7 +3286,7 @@ def shadowed_write(
             db.close()
 
         placeholders = ",".join("?" for _ in PEER_VISIBLE_STATES)
-        for peer in sorted(resolve_peers(_resolve_settings_caller(org), None)):
+        for peer in sorted(resolve_setting_peers(_resolve_settings_caller(org), None)):
             peer_db = open_peer_db(peer)
             if peer_db is None:
                 continue
@@ -4942,13 +4942,13 @@ def _reject_peer_setting_target(
     returning the row we raise so promote/deprecate/remove fail fast
     with the structured cross-org error rather than a bare LookupError.
     """
-    from .cross_org import open_peer_db, resolve_peers
+    from .cross_org import open_peer_db, resolve_setting_peers
     from .ops import CrossOrgWriteError  # local: avoid import cycle at top
 
     # Internal helper — public callers have already normalized via
     # ``_resolve_org_arg``, so ``org`` is a literal slug-or-None.
     resolved_org = org
-    for peer in sorted(resolve_peers(resolved_org, None)):
+    for peer in sorted(resolve_setting_peers(resolved_org, None)):
         peer_db = open_peer_db(peer)
         if peer_db is None:
             continue
@@ -5492,7 +5492,7 @@ def list_set_ids(
     from .cross_org import (
         PEER_VISIBLE_STATES,
         open_peer_db,
-        resolve_peers,
+        resolve_setting_peers,
     )
 
     org = _resolve_org_arg(org)
@@ -5509,7 +5509,7 @@ def list_set_ids(
         db.close()
 
     resolved_org = org
-    for peer in sorted(resolve_peers(resolved_org, peers)):
+    for peer in sorted(resolve_setting_peers(resolved_org, peers)):
         peer_db = open_peer_db(peer)
         if peer_db is None:
             continue
@@ -5561,7 +5561,7 @@ def resolve_setting_strict(
     from .cross_org import (
         PEER_VISIBLE_STATES,
         open_peer_db,
-        resolve_peers,
+        resolve_setting_peers,
     )
 
     org = _resolve_org_arg(org)
@@ -5587,7 +5587,7 @@ def resolve_setting_strict(
     # 3. Peer scan (public surface only)
     resolved_org = org
     placeholders = ",".join("?" for _ in PEER_VISIBLE_STATES)
-    for peer in sorted(resolve_peers(resolved_org, peers)):
+    for peer in sorted(resolve_setting_peers(resolved_org, peers)):
         peer_db = open_peer_db(peer)
         if peer_db is None:
             continue
@@ -5724,7 +5724,7 @@ def chain_setting(
     from .cross_org import (
         PEER_VISIBLE_STATES,
         open_peer_db,
-        resolve_peers,
+        resolve_setting_peers,
     )
 
     org = _resolve_org_arg(org)
@@ -5888,7 +5888,7 @@ def _fetch_setting_any_org(
     from .cross_org import (
         PEER_VISIBLE_STATES,
         open_peer_db,
-        resolve_peers,
+        resolve_setting_peers,
     )
 
     db = _open_read(org, set_id)
@@ -5902,7 +5902,7 @@ def _fetch_setting_any_org(
         db.close()
 
     resolved_org = _resolve_settings_caller(org)
-    for peer in sorted(resolve_peers(resolved_org, None)):
+    for peer in sorted(resolve_setting_peers(resolved_org, None)):
         peer_db = open_peer_db(peer)
         if peer_db is None:
             continue
@@ -5938,7 +5938,7 @@ def get_setting(
     from .cross_org import (
         PEER_VISIBLE_STATES,
         open_peer_db,
-        resolve_peers,
+        resolve_setting_peers,
     )
 
     org = _resolve_org_arg(org)
@@ -5955,7 +5955,7 @@ def get_setting(
 
     if 'resolved' not in locals():
         resolved = None
-        for peer in sorted(resolve_peers(resolved_org, peers)):
+        for peer in sorted(resolve_setting_peers(resolved_org, peers)):
             peer_db = open_peer_db(peer)
             if peer_db is None:
                 continue
@@ -6589,7 +6589,7 @@ def contested_keys(
     answers with. Slots are the contenders at the winning rung and store
     only; unsigned rows never contest (single writer, one base).
     """
-    from .cross_org import PEER_VISIBLE_STATES, open_peer_db, resolve_peers
+    from .cross_org import PEER_VISIBLE_STATES, open_peer_db, resolve_setting_peers
 
     org = _resolve_org_arg(org)
     resolved_org = org
@@ -6964,7 +6964,7 @@ def read_set(
     from .cross_org import (
         PEER_VISIBLE_STATES,
         open_peer_db,
-        resolve_peers,
+        resolve_setting_peers,
     )
 
     org = _resolve_org_arg(org)

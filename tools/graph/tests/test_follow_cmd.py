@@ -70,7 +70,7 @@ def test_a_published_slug_held_by_another_org_gets_the_uuid_suffix(orgs_env, mon
     written = _stop_at_the_row_write(monkeypatch)
     with pytest.raises(SystemExit):
         follow_cmd.cmd_follow_add(
-            argparse.Namespace(target="https://relay.example/l/tok123#" + "b" * 64))
+            argparse.Namespace(target="https://relay.example/l/tok123#" + "b" * 64, for_orgs=["all"]))
     assert written["key"] == "acme-99999999"
     assert written["payload"]["org_uuid"] == remote_uuid
     assert follow_cmd._local_org_id("acme") == "local-acme-id"
@@ -84,7 +84,7 @@ def test_a_published_reserved_name_never_names_a_local_store(orgs_env, monkeypat
     written = _stop_at_the_row_write(monkeypatch)
     with pytest.raises(SystemExit):
         follow_cmd.cmd_follow_add(
-            argparse.Namespace(target="https://relay.example/l/tok123#" + "b" * 64))
+            argparse.Namespace(target="https://relay.example/l/tok123#" + "b" * 64, for_orgs=["all"]))
     assert written["key"] == f"{published}-99999999"
 
 
@@ -118,7 +118,7 @@ def test_a_follow_after_a_join_lands_on_the_joined_file(orgs_env, monkeypatch):
     written = _stop_at_the_row_write(monkeypatch)
     with pytest.raises(SystemExit):
         follow_cmd.cmd_follow_add(
-            argparse.Namespace(target="https://relay.example/l/tok123#" + "b" * 64))
+            argparse.Namespace(target="https://relay.example/l/tok123#" + "b" * 64, for_orgs=["all"]))
     assert written["key"] == "acme-corp"
 
 
@@ -127,7 +127,7 @@ def test_an_explicit_as_that_collides_is_refused_naming_both_ids(orgs_env, monke
     remote_uuid = "99999999-8888-7777-6666-555555555555"
     monkeypatch.setattr(follow_cmd, "_fetch_envelope",
                         lambda base, token, **kw: _envelope(remote_uuid, "whatever"))
-    args = argparse.Namespace(target="https://relay.example/l/tok123#" + "b" * 64,
+    args = argparse.Namespace(target="https://relay.example/l/tok123#" + "b" * 64, for_orgs=["all"],
                               as_slug="acme")
 
     with pytest.raises(SystemExit) as exc:
@@ -165,7 +165,7 @@ def test_follow_add_allows_matching_id_past_the_collision_guard(
         "tools.network.fleet_sync_scheduler.materialize_follow_scopes",
         lambda: [],
     )
-    args = argparse.Namespace(target="https://relay.example/l/tok123#" + "b" * 64)
+    args = argparse.Namespace(target="https://relay.example/l/tok123#" + "b" * 64, for_orgs=["all"])
 
     follow_cmd.cmd_follow_add(args)  # no SystemExit
     assert "written" in calls
@@ -206,7 +206,7 @@ def test_follow_add_names_the_mirror_with_as_when_the_envelope_has_no_slug(
     url = "https://relay.example/l/tok123#" + "b" * 64
 
     with pytest.raises(SystemExit):
-        follow_cmd.cmd_follow_add(argparse.Namespace(target=url))
+        follow_cmd.cmd_follow_add(argparse.Namespace(target=url, for_orgs=["all"]))
     assert "--as" in capsys.readouterr().err
 
     # Stop right after the guard by refusing the row write.
@@ -220,12 +220,12 @@ def test_follow_add_names_the_mirror_with_as_when_the_envelope_has_no_slug(
     monkeypatch.setattr(settings_ops, "add_setting", stop)
     with pytest.raises(SystemExit):
         follow_cmd.cmd_follow_add(
-            argparse.Namespace(target=url, as_slug="autonomy"))
+            argparse.Namespace(target=url, for_orgs=["all"], as_slug="autonomy"))
     assert written["key"] == "autonomy"
     assert written["payload"]["org_uuid"] == remote_uuid
     assert written["payload"]["link_pub"] == "b" * 64
 
     with pytest.raises(SystemExit):
         follow_cmd.cmd_follow_add(
-            argparse.Namespace(target=url, as_slug="Not A Slug"))
+            argparse.Namespace(target=url, for_orgs=["all"], as_slug="Not A Slug"))
     assert "not a valid org slug" in capsys.readouterr().err

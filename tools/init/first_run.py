@@ -831,6 +831,9 @@ def _seed_follow_defaults(data: Path, report: InitReport) -> None:
         "link_pub": link_pub,
         "enabled": True,
         "added_at": _now_iso(),
+        # Autonomy's surface is the platform's own guidance: every
+        # organization on the node reads it.
+        "organizations": ["*"],
     }
     registry_url = follow.get("registry_url")
     if registry_url and not _is_follow_placeholder(registry_url):

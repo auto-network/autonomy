@@ -1,4 +1,4 @@
-"""``graph follow add|list|status|remove`` — the follower's local management
+"""``graph follow add|for|list|status|remove`` — the follower's local management
 of the organizations this node mirrors read-only.
 
 A follow is a per-operator declaration (``autonomy.org.follow#1``, home
@@ -119,8 +119,63 @@ def _local_org_id(slug: str) -> str | None:
         conn.close()
 
 
+def _organizations_for(names: list[str] | None) -> list[str]:
+    """The follow row's ``organizations`` from what ``--for`` named."""
+    from tools.graph.db import is_followed_org
+
+    if not names:
+        _fail("say which of your organizations see it: --for <org> (repeat it "
+              "for several), --for personal, or --for all")
+    if "all" in names:
+        return ["*"]
+    out: list[str] = []
+    for name in names:
+        entry = name if name == "personal" else _local_org_id(name)
+        if entry is None or is_followed_org(name):
+            _fail(f"{name!r} is not one of your organizations on this machine")
+        if entry not in out:
+            out.append(entry)
+    return out
+
+
+def _organization_names(payload: dict) -> str:
+    """Who sees a followed organization, in words."""
+    from tools.graph.cross_org import _platform_follow, list_org_slugs
+
+    entries = payload.get("organizations")
+    if entries is None and _platform_follow() == (
+            payload.get("org_uuid"), payload.get("link_pub")):
+        entries = ["*"]
+    if not entries:
+        return "nobody (graph follow for <slug> --for <org>)"
+    if "*" in entries:
+        return "every organization"
+    names = {_local_org_id(slug): slug for slug in list_org_slugs()}
+    return ", ".join(names.get(e, e) for e in entries)
+
+
+def cmd_follow_for(args) -> None:
+    """graph follow for <slug> --for <org> — change whose sessions see it."""
+    from tools.graph import settings_ops
+    from tools.graph.schemas.org_follow import (
+        ORG_FOLLOW_REVISION, ORG_FOLLOW_SET_ID,
+    )
+
+    member = next((m for m in _follow_rows() if m.key == args.target), None)
+    if member is None:
+        _fail(f"not following {args.target!r}")
+    payload = {**member.payload,
+               "organizations": _organizations_for(getattr(args, "for_orgs", None))}
+    try:
+        settings_ops.upsert_by_key(
+            ORG_FOLLOW_SET_ID, ORG_FOLLOW_REVISION, args.target, payload, org=None)
+    except Exception as exc:  # noqa: BLE001
+        _fail(f"could not write the follow row: {exc}")
+    print(f"✓ {args.target} is visible to: {_organization_names(payload)}")
+
+
 def cmd_follow_add(args) -> None:
-    """graph follow add <url>
+    """graph follow add <url> --for <org>
 
     Follow an organization's public surface. Fetches the link envelope for the
     org's identity, writes the ``autonomy.org.follow#1`` row, creates the local
@@ -187,7 +242,13 @@ def cmd_follow_add(args) -> None:
             f"collision before following (graph://5f2f5a49-00d D7)."
         )
 
+    from tools.graph.cross_org import _platform_follow
+
+    wanted = getattr(args, "for_orgs", None)
+    if not wanted and _platform_follow() == (org_uuid, link_pub):
+        wanted = ["all"]
     payload = {
+        "organizations": _organizations_for(wanted),
         "org_uuid": org_uuid,
         "rendezvous": rendezvous,
         "link_pub": link_pub,
@@ -214,6 +275,7 @@ def cmd_follow_add(args) -> None:
         print(f"  (mirror creation deferred: {exc})", file=sys.stderr)
 
     print(f"✓ following {slug} ({org_uuid})")
+    print(f"  visible to: {_organization_names(payload)}")
     if slug in created:
         print(f"  created mirror data/orgs/{slug}.db — the follow loop will "
               f"fill it from the org's public surface")
@@ -247,6 +309,7 @@ def cmd_follow_list(args) -> None:
         print(f"    org_uuid: {p.get('org_uuid')}")
         print(f"    rendezvous: {p.get('rendezvous')}")
         print(f"    added: {p.get('added_at')}")
+        print(f"    visible to: {_organization_names(p)}")
 
 
 def _mirror_summary(slug: str) -> dict:

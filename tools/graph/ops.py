@@ -37,6 +37,7 @@ from . import cross_org, note_passages, note_suggestions
 from .cross_org import (
     PEER_VISIBLE_STATES,
     chronological_merge,
+    follow_reaches,
     open_peer_db,
     resolve_peers,
     rrf_merge,
@@ -412,7 +413,7 @@ def search(
                 r.setdefault("org", resolved_org or "")
             return rows
         # Peer-only search — force public-surface states.
-        peer_db = open_peer_db(only_org)
+        peer_db = open_peer_db(only_org) if follow_reaches(only_org, resolved_org) else None
         if peer_db is None:
             return []
         rows = peer_db.search(
@@ -1152,7 +1153,7 @@ def list_sources(
             for r in rows:
                 r.setdefault("org", resolved_org or "")
             return rows
-        peer_db = open_peer_db(only_org)
+        peer_db = open_peer_db(only_org) if follow_reaches(only_org, resolved_org) else None
         if peer_db is None:
             return []
         rows = peer_db.list_sources(

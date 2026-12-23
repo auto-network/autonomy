@@ -72,7 +72,19 @@ def test_session_scoping_to_a_mirror_is_refused(follow_env):
     ops.reset_caller_org(token)
 
 
-def test_a_mirror_is_a_read_peer(follow_env):
+def test_a_mirror_is_a_read_peer_of_the_organizations_it_is_for(follow_env):
+    from tools.graph.schemas.org_follow import (
+        ORG_FOLLOW_REVISION, ORG_FOLLOW_SET_ID,
+    )
+
+    assert SLUG not in cross_org.resolve_peers("localorg", None)
+    settings_ops.add_setting(
+        ORG_FOLLOW_SET_ID, ORG_FOLLOW_REVISION, SLUG,
+        {"org_uuid": ORG_UUID, "rendezvous": "https://relay/l/tok",
+         "link_pub": "ab" * 32, "enabled": True, "organizations": ["*"],
+         "added_at": "2026-09-22T00:00:00Z"},
+        org=None,
+    )
     peers = cross_org.resolve_peers("localorg", None)
     assert SLUG in peers
 
@@ -117,7 +129,7 @@ def test_remove_keep_mirror_leaves_the_readable_cache(follow_env):
     settings_ops.add_setting(
         ORG_FOLLOW_SET_ID, ORG_FOLLOW_REVISION, SLUG,
         {"org_uuid": ORG_UUID, "rendezvous": "https://relay/l/tok",
-         "link_pub": "ab" * 32, "enabled": True,
+         "link_pub": "ab" * 32, "enabled": True, "organizations": ["*"],
          "added_at": "2026-09-22T00:00:00Z"},
         org=None,
     )

@@ -211,13 +211,107 @@ def _read_peer_subscription(caller_slug: str) -> list[str] | None:
     return [p for p in peers if isinstance(p, str) and p]
 
 
+def _platform_follow() -> tuple[str, str] | None:
+    """``(org_uuid, link_pub)`` of the follow link committed for Autonomy, or
+    None. The link's key identifies it; the organization id alone is only what
+    a link's envelope says."""
+    global _PLATFORM_FOLLOW
+    if _PLATFORM_FOLLOW is None:
+        try:
+            from .curation import allowlist
+            from .schemas.org_follow import normalize_link_pub
+
+            block = allowlist.load(allowlist.DEFAULT_AUTONOMY_PATH).follow or {}
+            _PLATFORM_FOLLOW = (
+                str(block["org_uuid"]), normalize_link_pub(block["link_pub"]))
+        except Exception:
+            _PLATFORM_FOLLOW = ()
+    return _PLATFORM_FOLLOW or None
+
+
+_PLATFORM_FOLLOW: tuple | None = None
+
+
+def _follow_payload(slug: str) -> dict | None:
+    """The follow row of mirror *slug*. After ``graph follow remove
+    --keep-mirror`` the row is deprecated and its last list still holds."""
+    from .settings_ops import read_set_key
+
+    try:
+        row = read_set_key(
+            "autonomy.org.follow", slug, org=PERSONAL_DB_SLUG, peers=[])
+        if row is not None:
+            return row["payload"]
+        path = resolve_caller_db_path(PERSONAL_DB_SLUG)
+        if not Path(path).exists():
+            return None
+        db = _pooled_read_handle(path)
+        try:
+            kept = db.conn.execute(
+                "SELECT payload FROM settings WHERE set_id = 'autonomy.org.follow' "
+                "AND key = ? AND supersedes IS NULL AND excludes IS NULL "
+                "ORDER BY updated_at DESC LIMIT 1", (slug,),
+            ).fetchone()
+        finally:
+            db.close()
+        return json.loads(kept["payload"]) if kept else None
+    except Exception:
+        _logger.warning("cross-org: the follow row of %r is unreadable; what it "
+                        "follows stays out of reads", slug, exc_info=True)
+        return None
+
+
+def follow_reaches(slug: str, org: str | None) -> bool:
+    """Whether reads of *org* include store *slug*.
+
+    True for every store that is not a followed mirror. A mirror is included
+    only for the organizations its follow names (``organizations`` of
+    ``autonomy.org.follow#1``); a row that names none reaches nobody, except
+    the row of Autonomy's own committed link. A scopeless caller (``None``,
+    the operator's own surfaces) is not narrowed.
+    """
+    from .db import is_followed_org
+
+    if org is None or org == slug or not is_followed_org(slug):
+        return True
+    payload = _follow_payload(slug)
+    if not payload:
+        return False
+    organizations = payload.get("organizations")
+    if organizations is None:
+        return _platform_follow() == (
+            payload.get("org_uuid"), payload.get("link_pub"))
+    if "*" in organizations:
+        return True
+    if org == PERSONAL_DB_SLUG:
+        return PERSONAL_DB_SLUG in organizations
+    db = open_peer_db(org)
+    row = db.conn.execute("SELECT id FROM orgs LIMIT 1").fetchone() if db else None
+    return row is not None and str(row[0]) in organizations
+
+
+def resolve_setting_peers(
+    org: str | None,
+    explicit_peers: list[str] | None,
+) -> list[str]:
+    """:func:`resolve_peers` for Settings: a followed organization is never one.
+
+    Its notes are material to read. A Setting decides what this node does, so
+    another party's row never takes part, whoever the follow is visible to.
+    """
+    from .db import is_followed_org
+
+    return [p for p in resolve_peers(org, explicit_peers) if not is_followed_org(p)]
+
+
 def resolve_peers(
     org: str | None,
     explicit_peers: list[str] | None,
     *,
     root: Path | str | None = None,
 ) -> list[str]:
-    """Pick the peer slug list for a call.
+    """Pick the peer slug list for a call, without the followed organizations
+    that *org* was not chosen for (:func:`follow_reaches`).
 
     Precedence (highest wins):
 
@@ -236,6 +330,16 @@ def resolve_peers(
     silently; peer opens would fail later otherwise, and the spec says
     the set of org DBs IS the registry.
     """
+    peers = _candidate_peers(org, explicit_peers, root=root)
+    return [p for p in peers if follow_reaches(p, org)]
+
+
+def _candidate_peers(
+    org: str | None,
+    explicit_peers: list[str] | None,
+    *,
+    root: Path | str | None = None,
+) -> list[str]:
     if explicit_peers is not None:
         return _filter_existing_peers(explicit_peers, org, root=root)
 
