@@ -48,6 +48,7 @@ async function main(){
       if(url==='/api/session/auto-1203-000001'){
         state.sessionGets=(state.sessionGets||0)+1;
         if(state.sessionGone)return{ok:false,status:404,json:()=>json({error:'not found'})};
+        if(state.sessionThrow)throw new Error('network');
         const v=state.sessionView||{state:'ACTIVE',start_failure:null};
         return{ok:true,status:200,json:()=>json({session_id:'auto-1203-000001',is_live:v.state!=='FAILED'&&v.state!=='ENDED',...v})};
       }
@@ -343,7 +344,7 @@ async function main(){
   let fb=finishes();const appS=fresh();
   await appS.launchFirstSession();clearTimeout(appS.firstTimer);
   assert.equal(finishes(),fb);assert.equal(navigated,null);assert.equal(appS.startBusy,true);
-  assert.equal(sandbox.localStorage.getItem('autonomy.welcome.firstSession:localhost'),'auto-1203-000001');
+  assert.deepEqual(JSON.parse(sandbox.localStorage.getItem('autonomy.welcome.firstSession:localhost')),{name:'auto-1203-000001',harness:'claude'});
   state.sessionView={state:'STOPPING',start_failure:null};
   await appS.watchFirstSession('auto-1203-000001');clearTimeout(appS.firstTimer);
   assert.equal(finishes(),fb,'STOPPING is not yet');
@@ -354,15 +355,48 @@ async function main(){
   await appS.watchFirstSession('auto-1203-000001');
   assert.equal(finishes(),fb+1);assert.equal(navigated,'/session/auto-1203-000001');
   assert.equal(sandbox.localStorage.getItem('autonomy.welcome.firstSession:localhost'),null);
-  // a reload while starting finds the same session, no second start
+  // a reload while starting: the same session, on step 6, with its assistant;
+  // then it fails and Try again starts exactly one with that assistant
   state.sessionView={state:'LAUNCHING',start_failure:null};
-  sandbox.localStorage.setItem('autonomy.welcome.firstSession:localhost','auto-1203-000001');
+  sandbox.localStorage.setItem('autonomy.welcome.firstSession:localhost',JSON.stringify({name:'auto-1203-000001',harness:'codex'}));
   const createsNow=calls.filter(c=>c.url==='/api/session/create').length;
-  const appR=factory();appR.$root={dataset:{}};appR.refresh=async function(){this.hasIdentity=true;};
+  const appR=factory();appR.$root={dataset:{}};
+  appR.refresh=async function(){Object.assign(this,{hasIdentity:true,userName:'Maya Chen',
+    reach:{recorded:true,mode:'local',origin:'http://localhost'},hasRecovery:true,recoveryRead:true,passkeysForHost:1,
+    vaultRemote:'seen',orgSkipped:true});};
   await appR.init();await new Promise(r=>setTimeout(r,20));clearTimeout(appR.firstTimer);
   assert.equal(appR.firstSession.name,'auto-1203-000001');
-  assert.equal(calls.filter(c=>c.url==='/api/session/create').length,createsNow);
+  assert.equal(appR.step,5,'the reload lands on step 6 (Software updates, where these lines stand)');
+  assert.equal(appR.assistantReady,'codex');
+  assert.equal(calls.filter(c=>c.url==='/api/session/create').length,createsNow,'no second start');
+  state.sessionView={state:'FAILED',start_failure:{reason:'The session\u2019s folder could not be prepared.',needs:null}};
+  await appR.watchFirstSession('auto-1203-000001');
+  assert.equal(appR.firstFailure,'The session\u2019s folder could not be prepared.');
+  state.sessionView={state:'LAUNCHING',start_failure:null};
+  await appR.retryFirstSession();clearTimeout(appR.firstTimer);
+  const creates=calls.filter(c=>c.url==='/api/session/create');
+  assert.equal(creates.length,createsNow+1,'exactly one start');
+  assert.deepEqual(creates[creates.length-1].body,{project:'getting-started',harness:'codex'});
+  assert.equal(appR.firstSlow,false,'a new try is not slow');
   appR.forgetFirstSession();
+  // ended before it could be opened: its sentence and the ways out
+  state.sessionView={state:'ENDED',start_failure:null};
+  const appE=fresh();
+  await appE.launchFirstSession();
+  assert.equal(appE.firstFailure,'Your first session ended before it opened.');
+  assert.equal(appE.startBusy,false);
+  // no answers: after ten the way out stands there
+  state.sessionGone=false;
+  const appM=fresh();state.sessionView={state:'LAUNCHING',start_failure:null};
+  await appM.launchFirstSession();clearTimeout(appM.firstTimer);
+  appM.firstSession.misses=9;state.sessionThrow=true;
+  await appM.watchFirstSession('auto-1203-000001');clearTimeout(appM.firstTimer);
+  assert.equal(appM.firstSlow,true);state.sessionThrow=false;appM.forgetFirstSession();
+  // start_failure without state (f6a18c7c9 live, the state field not yet): as before
+  state.sessionView={start_failure:null};fb=finishes();navigated=null;
+  const appP=fresh();
+  await appP.launchFirstSession();
+  assert.equal(finishes(),fb+1);assert.equal(navigated,'/session/auto-1203-000001');
   // failed for want of a sign-in: the sheet again, its sentence, no finish
   state.sessionView={state:'FAILED',start_failure:{reason:'No assistant is signed in on this computer yet.',needs:'assistant-sign-in'}};
   fb=finishes();navigated=null;const appF2=fresh();

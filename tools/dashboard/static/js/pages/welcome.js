@@ -277,11 +277,13 @@ function welcomeApp() {
       try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
       try { if (localStorage.getItem(this._vaultSeenKey()) === '1' && !this.vaultRemote) this.vaultRemote = 'seen'; } catch (e) {}
       var starting = null;
-      try { starting = localStorage.getItem(this._firstKey()); } catch (e) { /* none */ }
-      if (starting && this.hasIdentity) {
-        // A reload while the first session was starting: the same one again.
+      try { starting = JSON.parse(localStorage.getItem(this._firstKey()) || 'null'); } catch (e) { starting = null; }
+      if (starting && starting.name && this.hasIdentity) {
+        // A reload while the first session was starting: the same one again,
+        // with the assistant it was started with.
         this.splashSeen = true;
-        this.watchFirstSession(starting);
+        if (starting.harness) this.assistantReady = starting.harness;
+        this.watchFirstSession(starting.name);
       }
       if (wantsAssistant && this.hasIdentity) {
         this.splashSeen = true;
@@ -907,12 +909,11 @@ function welcomeApp() {
     images: null,
     imagesTimer: null,
     imagesBusy: false,
-    imagesTryNote: '',
-    firstSession: null,      // {name, since} while the first session starts
+    imagesTryNote: '',       // "Try now" couldn't start a build (503)
+    firstSession: null,      // {name, since, misses} while the first session starts
     firstTimer: null,
-    firstSlow: false,        // more than a minute: "This is taking longer than usual"
+    firstSlow: false,        // a minute, or no answer: "longer than usual" and the way out
     firstFailure: null,      // why it didn't start, in words for people
-       // "Try now" couldn't start a build (503)
     signinTimer: null,
     signinPaste: '',
     assistantIcon(h) {
@@ -1188,7 +1189,11 @@ function welcomeApp() {
       if (!response.ok || !body.tmux_name) {
         throw new Error(body.error || ('Could not start your assistant (HTTP ' + response.status + ').'));
       }
-      try { localStorage.setItem(this._firstKey(), body.tmux_name); } catch (e) { /* a reload starts anew */ }
+      // The name and the assistant: a reload watches the same session, and its
+      // Try again starts one with the same assistant.
+      try { localStorage.setItem(this._firstKey(), JSON.stringify({ name: body.tmux_name, harness: harness })); }
+      catch (e) { /* a reload starts anew */ }
+      this.firstSession = null;
       await this.watchFirstSession(body.tmux_name);
     },
     async needSignIn(reason) {
@@ -1210,7 +1215,8 @@ function welcomeApp() {
       this.startError = '';
       this.firstFailure = null;
       if (!this.firstSession || this.firstSession.name !== name) {
-        this.firstSession = { name: name, since: Date.now() };
+        this.firstSession = { name: name, since: Date.now(), misses: 0 };
+        this.firstSlow = false;
       }
       var r, info = null;
       try {
@@ -1223,7 +1229,7 @@ function welcomeApp() {
         }
         if (r.ok) info = await r.json();
       } catch (e) { /* asked again below */ }
-      if (info && !('state' in info) && !('start_failure' in info)) {
+      if (info && !('state' in info)) {
         // A dashboard without these fields: as before, the session's own
         // page says whether it started.
         this.forgetFirstSession();
@@ -1245,12 +1251,22 @@ function welcomeApp() {
         this.firstFailure = failure.reason || 'Your first session didn\u2019t start.';
         return;
       }
+      if (info && info.state === 'ENDED') {
+        // Ended before it could be opened (closed elsewhere, or it stopped).
+        this.forgetFirstSession();
+        this.startBusy = false;
+        this.firstFailure = 'Your first session ended before it opened.';
+        return;
+      }
       // LAUNCHING, STOPPING (a failure being cleaned up), or no answer: wait.
-      this.firstSlow = Date.now() - this.firstSession.since > 60000;
+      // After a minute, or ten unanswered asks, the way out stands there too.
+      if (!info) this.firstSession.misses += 1;
+      this.firstSlow = Date.now() - this.firstSession.since > 60000 || this.firstSession.misses >= 10;
       this.firstTimer = setTimeout(function () { self.watchFirstSession(name); }, 2000);
     },
     async retryFirstSession() {
       this.firstFailure = null;
+      this.firstSlow = false;
       await this.launchFirstSession();
     },
     // Import only the chosen sign-in, then start the first session with it.
