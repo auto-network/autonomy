@@ -89,8 +89,11 @@ if args[:2] == ["volume", "inspect"]:
     sys.exit(0 if os.path.isdir(code) else 1)
 if args[:2] == ["volume", "create"]:
     os.makedirs(code)
-if args[:1] == ["ps"] and os.path.isdir(code):
-    print("c0ffee")  # the running node's container
+if args[:1] == ["ps"] and os.path.isdir(code):  # the running node: its dashboard, and the terminals
+    print("7e57ab1e" if "label=com.docker.compose.service=tmux" in args else "c0ffee\n7e57ab1e")
+if args[:1] == ["exec"] and "list-sessions" in args:
+    if os.environ.get("T_SESSIONS") == "?": sys.exit("no answer")
+    print(os.environ.get("T_SESSIONS", ""))
 if args[:1] == ["run"] and "--entrypoint" in args and "sh" in args:
     env = dict(os.environ)
     for i, a in enumerate(args):
@@ -436,7 +439,7 @@ def test_an_upgrade_moves_the_code_volume_to_the_release_commit_before_compose_u
     def at(pred) -> int:
         return next(i for i, line in enumerate(lines) if pred(line))
     check = at(lambda line: "AUTONOMY_CODE_STEP=check" in line)
-    stop = at(lambda line: line == "docker stop c0ffee")
+    stop = at(lambda line: line == "docker stop c0ffee 7e57ab1e")
     move = at(lambda line: "AUTONOMY_CODE_STEP=move" in line)
     compose_up = at(_starts_the_node)
     # Checked before anything the node uses changes; moved only once the node
@@ -450,6 +453,19 @@ def test_an_upgrade_moves_the_code_volume_to_the_release_commit_before_compose_u
     assert f"code volume: {n['old']} -> {n['new']}" in result.stdout
     # The fakes never answer /api/ping: a failure after the move says how to finish.
     assert "rerun this same command to finish the upgrade" in result.stderr
+
+
+@pytest.mark.parametrize("sessions,stopped", [
+    ("", "docker stop c0ffee 7e57ab1e"),       # nobody at work: the terminals are renewed with the rest
+    ("auto-1\nauto-2", "docker stop c0ffee"),  # at work: every session would end with them
+    ("?", "docker stop c0ffee"),               # no answer counts as at work
+])
+def test_an_upgrade_leaves_the_terminals_while_a_session_is_at_work(tmp_path, sessions, stopped):
+    n = _node(tmp_path)
+    result, calls = _run(tmp_path, _lock(tmp_path), env_extra={**n["env"], "T_SESSIONS": sessions})
+    assert [line for line in calls.splitlines() if line.startswith("docker stop")] == [stopped]
+    assert _git(n["code"], "rev-parse", "HEAD") == n["new"]
+    assert ("not the terminals: sessions are at work" in result.stdout) == bool(sessions)
 
 
 def _refused(tmp_path: Path, n: dict, result, calls: str) -> None:

@@ -483,7 +483,8 @@ def actions_for(paths: list[str]) -> list[str]:
       ``deploy/recreate.sh``;
     - anything else: none.
 
-    ``deploy/recreate.sh`` restarts every service, so a change set that
+    ``deploy/recreate.sh`` restarts every service (but the terminals while a
+    session is at work in them), so a change set that
     recreates restarts neither the dispatcher nor the dashboard after it.
     """
     needed: set[str] = set()

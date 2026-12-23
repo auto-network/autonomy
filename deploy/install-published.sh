@@ -378,10 +378,19 @@ if [[ $NODE_EXISTS -eq 1 ]]; then
     step "checking the $CODE_VOLUME volume against the release commit"
     code_step check >/dev/null || exit 10
     # Every container of the node's Compose project (name: autonomy in
-    # docker-compose.yml), found by label.
-    running="$(docker ps -q --filter label=com.docker.compose.project=autonomy)"
+    # docker-compose.yml), found by label. But not the terminals while a session
+    # is at work in them: it would end with them. They only run tmux, so new code
+    # beside their old image does them no harm; deploy/recreate.sh asks the same
+    # question and leaves them too.
+    node=label=com.docker.compose.project=autonomy
+    terminals="$(docker ps -q --filter "$node" --filter label=com.docker.compose.service=tmux)"
+    if [[ -n "$terminals" ]] && sessions="$(docker exec -u 1000:1000 "$terminals" tmux list-sessions -F '#{session_name}' 2>/dev/null)" \
+        && [[ -z "$sessions" ]]; then
+        terminals=""  # nobody at work: they stop and are renewed with the rest
+    fi
+    running="$(docker ps -q --filter "$node" | grep -vxF "${terminals:-none}" || true)"
     if [[ -n "$running" ]]; then
-        step "stopping the node's containers"
+        step "stopping the node's containers${terminals:+, but not the terminals: sessions are at work}"
         # shellcheck disable=SC2086
         docker stop $running >/dev/null
     fi
