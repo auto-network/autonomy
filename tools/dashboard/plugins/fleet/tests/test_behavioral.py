@@ -167,8 +167,8 @@ class TestFleetPluginL2B:
         )
         assert identity["present"] is True
         assert identity["visible"] is True
-        # The profile sheet names this screen itself (master: "Machines").
-        assert "Machines" in identity["text"]
+        # One name wherever it is linked (operator, 2026-12-04).
+        assert "Synchronization" in identity["text"]
 
     def test_real_lifecycle_rows_are_visible_without_approval_controls(self):
         _navigate_and_check("/sessions", "", wait_ms=200)

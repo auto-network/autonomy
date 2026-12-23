@@ -189,7 +189,7 @@ function renderReceipt(working,approved){
  receipt.append(name,byline);}
  // Navigation belongs to the PWA, never to a second view inside this dialog.
  if(typeof model.resultHref==='string'&&/^\/(?!\/)/.test(model.resultHref)){
-  const link=document.createElement('a');link.className='receipt-link';link.textContent=(model.kind==='fleet'?'View fleet':entry.link)+' →';
+  const link=document.createElement('a');link.className='receipt-link';link.textContent=(model.kind==='fleet'?'Open Synchronization':entry.link)+' →';
   link.target='_top';link.style.textDecoration='none';
   if(working){link.style.visibility='hidden';link.setAttribute('aria-hidden','true')}else link.href=model.resultHref;
   receipt.append(link);

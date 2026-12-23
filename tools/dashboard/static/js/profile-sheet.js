@@ -311,7 +311,7 @@
       profScreens: function (o) {
         if (o.personal) {
           return [{ id: 'profile', label: 'Profile' }, { id: 'published-links', label: 'Published links' },
-            { id: 'machines', label: 'Machines', link: '/fleet' }];
+            { id: 'machines', label: 'Synchronization', link: '/fleet' }];
         }
         var shipped = ((root.AutonomyOrgSettings && root.AutonomyOrgSettings.screens()) || []).slice()
           .sort(function (a, b) { return (a.order || 0) - (b.order || 0); })

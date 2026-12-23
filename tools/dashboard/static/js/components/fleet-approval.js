@@ -75,7 +75,7 @@ export function openFleetApproval(item, { onResolved, onClose }) {
     execute: decision => decide('granted', decision),
     decline: item.actions.includes('declined') ? () => decide('declined', {}) : null,
     result: { working: 'Adding machine…', success: 'Machine added', copy: '',
-      fact: { name: 'New machine', byline: 'Added to your personal fleet', href: '/fleet', linkLabel: 'View fleet' } },
+      fact: { name: 'New machine', byline: 'Added to your personal fleet', href: '/fleet', linkLabel: 'Open Synchronization' } },
     onClose() { localRuntime = null; onClose(); },
   });
 }
