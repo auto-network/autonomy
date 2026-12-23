@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import ssl
+
 import pytest
 
 from tools.dashboard import service_certificate as certs
+from tools.dashboard import service_status
 
 TEST_SERVICE = "https://acme-staging-v02.api.letsencrypt.org/directory"
 
@@ -32,3 +35,27 @@ def test_anything_but_an_address_is_refused(monkeypatch, value):
     monkeypatch.setenv(certs.ACME_SERVER_ENV, value)
     with pytest.raises(certs.ServiceCertificateError):
         _command()
+
+
+@pytest.mark.parametrize("server, verified", [("", True), (TEST_SERVICE, False)])
+def test_only_a_test_machine_accepts_its_own_unknown_certificate(monkeypatch, server, verified):
+    monkeypatch.setenv(certs.ACME_SERVER_ENV, server)
+    seen = []
+
+    class Connection:
+        def __init__(self, host, port, *, timeout, context):
+            seen.append(context)
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            return type("Answer", (), {"status": 200})()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(service_status.http.client, "HTTPSConnection", Connection)
+    assert service_status.head_public_origin("anna.serve.example") == 200
+    assert (seen[0].verify_mode == ssl.CERT_REQUIRED) is verified
+    assert seen[0].check_hostname is verified

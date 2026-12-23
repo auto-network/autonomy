@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import http.client
+import os
 import re
 import socket
 import ssl
@@ -103,6 +104,12 @@ def head_public_origin(host: str, *, timeout: float = PUBLIC_TIMEOUT_S) -> int:
     if not _HOSTNAME_RE.match(host or ""):
         raise ValueError("invalid public hostname")
     context = ssl.create_default_context()
+    if os.environ.get("AUTONOMY_ACME_SERVER", "").strip():
+        # A test machine whose certificates no public list of authorities
+        # knows (service_certificate.ACME_SERVER_ENV); the probe only asks
+        # whether the app answers, and sends nothing.
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
     connection = http.client.HTTPSConnection(host, 443, timeout=timeout, context=context)
     try:
         connection.request(
