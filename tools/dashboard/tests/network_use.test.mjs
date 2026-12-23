@@ -45,6 +45,7 @@ test('whether anybody uses it comes first, then that it works', async t => {
 test('one, nobody, and a thousand', async t => {
   const say = async extra => (await open(t, { state: 'ok', use: use(extra), parts: parts(), certificates: null })).lines;
   assert.equal((await say({ people_today: 1, new_today: 0 }))[0], '1 person used the network today.');
+  assert.equal((await say({ people_today: 1, new_today: 1 }))[0], '1 person used the network today, for the first time.');
   assert.equal((await say({ people_today: 0, new_today: 0 }))[0], 'Nobody has used the network today yet.');
   const many = await say({ people_today: 1204, new_today: 1000, new_week_before: 40, connected_now: null });
   assert.equal(many[0], '1,204 people used the network today, 1,000 of them new.');
@@ -118,4 +119,17 @@ test('a silent part is said as what it means, and a dead line of our own is not 
   assert.deepEqual(await said(4), ["One of the servers that look up addresses doesn't answer. The other one still does."]);
   assert.deepEqual(await said(3, 4), ["People's addresses can't be looked up right now."]);
   assert.match((await said(0, 1, 2, 3, 4)).join(), /^Nothing answers this computer\. Either/);
+});
+
+test('a part that could not be asked is neither up nor down', async t => {
+  const all = ['The website', 'The registry', 'The relay', 'A name server', 'A name server'];
+  const said = async (...answers) => { const { lines } = await open(t, { state: 'ok', use: use(), certificates: null,
+    parts: all.map((name, i) => ({ name, answers: answers[i] })) }); return lines.slice(5, lines.indexOf('Day by day')); };
+  const unsure = 'Not everything could be checked from this computer.';
+  assert.deepEqual(await said(true, true, true, true, true), ['The network is up.']);
+  assert.deepEqual(await said(true, true, true, null, null), [unsure]);
+  assert.deepEqual(await said(null, null, null, null, null), [unsure]);
+  assert.deepEqual(await said(true, false, true, true, null), ["New people can't register right now.", unsure]);
+  assert.deepEqual(await said(true, true, true, false, null),
+    ["One of the servers that look up addresses doesn't answer.", unsure]);
 });

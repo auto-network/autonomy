@@ -26,6 +26,7 @@
   function headline(use) {
     var n = use.people_today;
     if (n === 0) return 'Nobody has used the network today yet.';
+    if (n === 1 && use.new_today) return '1 person used the network today, for the first time.';
     return count(n) + (n === 1 ? ' person' : ' people') + ' used the network today'
       + (use.new_today ? ', ' + count(use.new_today) + ' of them new.' : '.');
   }
@@ -44,20 +45,24 @@
   };
 
   function works(parts) {
-    var silent = parts.filter(function (p) { return !p.answers; });
-    if (!silent.length) return [el('p', '', 'The network is up.')];
+    // null: it couldn't be asked from here, which says nothing about it.
+    var asked = parts.filter(function (p) { return p.answers !== null; });
+    var unsure = asked.length === parts.length ? []
+      : [el('p', '', 'Not everything could be checked from this computer.')];
+    var silent = asked.filter(function (p) { return !p.answers; });
+    if (!silent.length) return unsure.length ? unsure : [el('p', '', 'The network is up.')];
     if (silent.length === parts.length) {
       return [el('p', 'nu-bad', "Nothing answers this computer. Either the network is down, or this computer's own connection is.")];
     }
     var lines = silent.filter(function (p) { return SILENT[p.name]; }).map(function (p) { return SILENT[p.name]; });
     var servers = parts.filter(function (p) { return p.name === 'A name server'; });
-    var gone = servers.filter(function (p) { return !p.answers; });
+    var gone = servers.filter(function (p) { return p.answers === false; });
     if (gone.length) {
-      lines.push(gone.length < servers.length
-        ? "One of the servers that look up addresses doesn't answer. The other one still does."
-        : "People's addresses can't be looked up right now.");
+      lines.push(gone.length === servers.length ? "People's addresses can't be looked up right now."
+        : "One of the servers that look up addresses doesn't answer."
+          + (servers.some(function (p) { return p.answers; }) ? ' The other one still does.' : ''));
     }
-    return lines.map(function (line) { return el('p', 'nu-bad', line); });
+    return lines.map(function (line) { return el('p', 'nu-bad', line); }).concat(unsure);
   }
 
   var WHY = {

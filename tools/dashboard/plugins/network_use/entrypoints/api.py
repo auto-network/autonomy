@@ -105,6 +105,17 @@ def _name_server_answers(server: str) -> bool:
         return False
 
 
+def _asked(one: tuple) -> bool | None:
+    """Whether a part answers; None when it couldn't be asked from here, which
+    says nothing about the part."""
+    name, ask, what = one
+    try:
+        return ask(what)
+    except Exception:
+        logger.exception("network use: %s couldn't be asked", name)
+        return None
+
+
 def _parts(registry_url: str | None) -> list[dict]:
     from tools.dashboard.acme_dns01 import AUTHORITATIVE_NAMESERVERS
     from tools.graph.schemas.network_identity import NETWORK_PUBLIC_LINK_BASE_URL
@@ -117,7 +128,7 @@ def _parts(registry_url: str | None) -> list[dict]:
         *(("A name server", _name_server_answers, server) for server in AUTHORITATIVE_NAMESERVERS),
     ]
     with ThreadPoolExecutor(len(asked)) as pool:
-        seen = list(pool.map(lambda one: one[1](one[2]), asked))
+        seen = list(pool.map(_asked, asked))
     return [{"name": name, "answers": ok} for (name, _ask, _what), ok in zip(asked, seen)]
 
 

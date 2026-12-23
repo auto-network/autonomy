@@ -124,3 +124,13 @@ def test_the_page_knows_every_part_by_its_name(monkeypatch):
     page = (Path(api.__file__).parents[1] / "page.js").read_text()
     for part in ask()["parts"]:
         assert f"'{part['name']}'" in page
+
+
+def test_a_part_that_cant_be_asked_is_said_as_unknown_and_the_page_stands(monkeypatch):
+    def no_library(server):
+        raise ModuleNotFoundError("dns")
+    answering(monkeypatch, 200, {"now": int(time.time()), "rows": [], "joined": []})
+    monkeypatch.setattr(api, "_name_server_answers", no_library)
+    told = ask()
+    assert told["state"] == "ok"
+    assert [part["answers"] for part in told["parts"]] == [True, True, True, None, None]
