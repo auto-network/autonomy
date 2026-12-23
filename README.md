@@ -92,6 +92,9 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v autonomy-code:/a
 docker volume rm autonomy-code autonomy-data autonomy-orgs
 ```
 
+Then restart the computer (with Docker Desktop: restart Docker). Until then the
+keys Autonomy worked with stay in its memory.
+
 Images and other volumes whose names begin with `autonomy` stay until you
 delete them: `docker images`, `docker volume ls`. If you chose a folder of your
 own for the data, see `deploy/install/INSTALL.md`, "To reset and start fresh".
