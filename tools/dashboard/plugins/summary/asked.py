@@ -256,9 +256,16 @@ class AskedService:
             return {}, {}, {}
 
     def _save(self, org: str, key: str, row: dict, *, line: str = "", bead: str = "", waits_for: str = "", declined: str = "",
-              begun: bool = False, commits: list | None = None, holder: str = "", said_at: str = "", same_as: str = "", result: str = "") -> dict:
+              begun: bool = False, commits: list | None = None, holder: str = "", said_at: str = "", same_as: str = "", result: str = "",
+              instead: bool = False, no_task: bool = False) -> dict:
         line, waits_for, declined, result = (" ".join(x.split()) for x in (line, waits_for, declined, result))
         problems = self._problems(line or row["line"], waits_for, declined, result)
+        if no_task and bead or instead and not commits:
+            problems.append("--no-task goes without --bead, and --instead only with --commit.")
+        if no_task:
+            row = {**row, "bead": ""}
+        if instead:                             # a rebase that had to change the patch: the old one never lands
+            row = {**row, "commits": []}
         if result and (row.get("commits") or commits or row.get("bead") or bead):
             problems.append("--done is for what needed no code and no task. This one has some: it says Live, or done, by itself when they are.")
         if holder and not (has := self.known(org, holder)):

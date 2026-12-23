@@ -510,6 +510,25 @@ def test_what_needed_no_code_can_be_done_and_says_what_they_got(q, repo):
     assert q.took(result="Fixed in auto-ab12c").status_code == 400 and q.took(result="x" * 91).status_code == 400
 
 
+def test_wrong_links_can_be_taken_back(q, repo):
+    """2026-12-23: a conflicting rebase changed a commit's patch, so the first
+    one linked never landed; and a task covered more than was asked."""
+    repo("checkout", "-q", "-b", "session")
+    first = repo.link(repo.commit(PAGE, "before the rebase"))
+    repo("checkout", "-q", "master")
+    second = repo.link(repo.commit(PAGE, "after the rebase"))
+    rid = q.took(bead="auto-abcde", commits=[first]).json()["id"]
+    q.post(f"took/{rid}", {"commits": [second]})
+    q.beads["auto-abcde"] = "closed"
+    assert q.state(rid) == "making"
+    assert q.post(f"took/{rid}", {"instead": True}).status_code == 400 and q.post(f"took/{rid}", {"no_task": True, "bead": "auto-abcde"}).status_code == 400
+    q.post(f"took/{rid}", {"commits": [second], "instead": True})
+    assert q.state(rid) == "live"
+    q.beads["auto-abcde"] = "open"
+    assert q.state(rid) == "making"
+    assert q.post(f"took/{rid}", {"no_task": True}).json()["state"] == "live"
+
+
 def test_bare_for_a_day_is_overdue_and_anything_said_clears_it(q):
     bare, said, done = (q.took(line=x).json() for x in ("One", "Two", "Three"))
     assert "--waits-for" in bare["note"]

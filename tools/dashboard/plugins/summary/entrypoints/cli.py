@@ -251,12 +251,12 @@ def cmd_took(api, args) -> None:
         return
     if len(args.words) != 2:
         print('graph ask took "short line" --words "the operator\'s sentence" [--message ID] [--for SESSION] [--bead ID] [--begun] [--waits-for TEXT] [--commit SHA]\n'
-              "graph ask took ID [--bead ID] [--begun] [--waits-for TEXT] [--commit SHA] [--for SESSION] [--same-as ID] [--done --result TEXT] [--declined WHY]\ngraph ask took list", file=sys.stderr)
+              "graph ask took ID [--bead ID | --no-task] [--begun] [--waits-for TEXT] [--commit SHA [--instead]] [--for SESSION] [--same-as ID] [--done --result TEXT] [--declined WHY]\ngraph ask took list", file=sys.stderr)
         raise SystemExit(2)
     if bool(args.done) != bool(args.result):
         print("graph ask took: --done and --result go together: what did they get?", file=sys.stderr)
         raise SystemExit(2)
-    body = {"result": args.result or "", "bead": args.bead or "", "waits_for": args.waits_for or "", "declined": args.declined or "", "begun": bool(args.begun), "session": args.for_session or "",
+    body = {"result": args.result or "", "bead": args.bead or "", "waits_for": args.waits_for or "", "declined": args.declined or "", "begun": bool(args.begun), "instead": bool(args.instead), "no_task": bool(args.no_task), "session": args.for_session or "",
             "said_at": args.said_at or "", "same_as": args.same_as or "", "commits": [_patch(c) for c in args.commit or []]}
     if re.fullmatch(r"[0-9a-f]{8}", args.words[1]):
         out = api("POST", f"/api/summary/took/{args.words[1]}", {**body, "line": args.title or ""})
@@ -492,6 +492,8 @@ def register(sub) -> None:
     a.add_argument("--bead", metavar="ID", help="took: the task that does it")
     a.add_argument("--commit", action="append", metavar="SHA", help="took: the commit that finishes it (repeat); for work in several pieces link its task too. "
                         "It stays linked when landing gives it a new id")
+    a.add_argument("--instead", action="store_true", help="took --commit: in place of the commits linked before (a rebase with conflicts changes what a commit does)")
+    a.add_argument("--no-task", action="store_true", help="took ID: unlink its task, when that covers more than they asked for")
     a.add_argument("--waits-for", metavar="TEXT", help="took: what comes first, e.g. \"after the box\"")
     a.add_argument("--begun", action="store_true", help="took: it is being worked on, and with --commit: this is only a piece of it. "
                                                              "A task that is in progress says so by itself")

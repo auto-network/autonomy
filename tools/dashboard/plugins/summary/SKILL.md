@@ -148,6 +148,8 @@ graph ask took ID --commit SHA               # the commit that FINISHES it; "liv
 graph ask took ID --commit SHA --begun       # only a piece of it: "Being built · one piece live"
 graph ask took ID --done --result "your card has the new times"   # it needed no code and no task
 graph ask took ID --declined "why not"
+graph ask took ID --commit SHA --instead     # in place of what was linked: a rebase with conflicts made it another change
+graph ask took ID --no-task                  # its task covers more than they asked for
 graph ask took ID --for SESSION              # someone else does it now
 graph ask took ID --same-as OTHER-ID         # it repeats another line; only that one is shown
 graph ask took list
