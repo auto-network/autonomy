@@ -234,8 +234,10 @@ def test_a_group_shows_with_the_members_one_sees(world):
 UNTESTED = {"/api/dispatch/runs", "/api/dispatch/status", "/api/timeline", "/api/timeline/stats", "/api/jira/probe", "/api/diag/settings/sets"}
 
 
-def test_no_route_lists_a_session_that_is_not_seen(world):
+def test_no_route_lists_a_session_that_is_not_seen(world, monkeypatch):
     """Every GET route without a name in its path, asked by a session of alpha."""
+    # /api/bootstrap/probe starts the installed harnesses for real.
+    monkeypatch.setattr(srv._harness_bootstrap, "probe_all", dict)
     c, leaks, failed = world("auto-a"), [], []
     for r in srv.routes:
         if isinstance(r, Route) and r.path.startswith("/api/") and "{" not in r.path and "GET" in r.methods \

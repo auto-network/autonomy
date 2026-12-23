@@ -33,6 +33,7 @@ import re
 import subprocess
 import time
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -223,6 +224,9 @@ def _publish_codex_harness_usage_setting(
     )
 
 
+_TIMESTAMP = re.compile(rb'"timestamp":\s*"([^"]+)"')
+
+
 @dataclass(frozen=True)
 class _CodexRolloutClassification:
     """Identity decision for a rollout candidate.
@@ -295,12 +299,68 @@ def _classify_transcript(path: Path) -> _CodexRolloutClassification:
     return _classify_codex_rollout(path)
 
 
+def _first_line(path: Path) -> dict | None:
+    """The first record of a transcript; None while it is not wholly written."""
+    try:
+        with open(path, "rb") as f:
+            line = f.readline()
+        entry = json.loads(line) if line.endswith(b"\n") else None
+    except (OSError, ValueError):
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def _claude_starter(path: Path) -> str | None:
+    """The session whose shell started this Claude transcript, or None.
+
+    A ``claude`` that runs inside a session (``claude -p``, or a program that
+    calls it) writes its own ``<uuid>.jsonl`` beside the session's, and says so
+    in its first record. A session's own next file does not.
+    """
+    first = _first_line(path) or {}
+    if first.get("type") != "derived-from":
+        return None
+    for origin in first.get("sessions") or []:
+        if isinstance(origin, dict) and origin.get("via") == "subprocess" and isinstance(origin.get("id"), str):
+            return origin["id"]
+    return None
+
+
+def _claude_own_file(path: Path, own: Iterable[str]) -> Path | None:
+    """For a transcript started, at any depth, inside one of the sessions *own*:
+    that session's transcript. None when *path* is not such an inner run."""
+    own, found = set(own), path
+    for _ in range(8):
+        starter = _claude_starter(found)
+        if starter is None or Path(starter).name != starter:
+            return None
+        found = path.with_name(f"{starter}.jsonl")
+        if starter in own and _claude_starter(found) not in own:
+            return found if found.is_file() else None
+    return None
+
+
+def _written_before(path: Path, moment: str) -> int:
+    """Bytes of the complete lines before the first record stamped *moment* or later."""
+    offset = 0
+    with open(path, "rb") as f:
+        for line in f:
+            stamp = _TIMESTAMP.search(line)
+            if not line.endswith(b"\n") or stamp and stamp[1].decode() >= moment:
+                break
+            offset += len(line)
+    return offset
+
+
 def _is_primary_jsonl(jsonl_path: Path) -> bool:
     """True only for a path that is positively identified as a main trace."""
 
     if "subagents" in jsonl_path.parts:
         return False
     if is_grok_sidecar(jsonl_path):
+        return False
+    starter = _claude_starter(jsonl_path)
+    if starter is not None and jsonl_path.with_name(f"{Path(starter).name}.jsonl").is_file():
         return False
     return _classify_transcript(jsonl_path).kind == "main"
 
@@ -2703,6 +2763,8 @@ class SessionMonitor:
         if create_event or path.name.startswith("rollout-") or is_grok_transcript(path):
             track.supersede_candidate = True
         if row.get("jsonl_path") == str(path):
+            if self._return_to_own_file(row, path):
+                return False
             # N5 / N3 refinement: the row's own linked path ALWAYS
             # re-observes as a persisted re-attach, never through the CAS.
             self._promote(track, "persisted")
@@ -2720,12 +2782,51 @@ class SessionMonitor:
         self._classify_and_step(track, source=source)
         return track.state == TRACK_STREAMING
 
+    def _return_to_own_file(self, row: dict, linked: Path) -> bool:
+        """A session linked to an inner Claude run goes back to its own
+        transcript, at the point where the first inner run took over: what came
+        after that was never published."""
+        tmux_name = row["tmux_name"]
+        uuids = json.loads(row.get("session_uuids") or "[]")
+        own = _claude_own_file(linked, uuids)
+        if own is None:
+            return False
+        began = []
+        for path in {linked, *(linked.with_name(f"{u}.jsonl") for u in uuids)}:
+            if path.is_file() and _claude_own_file(path, uuids) == own:
+                with open(path, "rb") as f:
+                    stamp = _TIMESTAMP.search(f.read(65536))
+                began += [stamp[1].decode()] if stamp else []
+        track = self._get_track(tmux_name, own)
+        track.published_up_to = max(track.published_up_to, _written_before(own, min(began)) if began else 0)
+        inner = self._tracks.get((tmux_name, str(linked)))
+        self._link_and_stream(track, "late")
+        if inner is not None:
+            inner.state, inner.close_reason = TRACK_IGNORED, "subagent:started_inside"
+        return True
+
+    def _classify_successor(self, track: _FileTrack, classification: _CodexRolloutClassification) -> _CodexRolloutClassification:
+        """Whether a Claude transcript that appeared beside the linked one is
+        the session's next file. Its first record tells, so it waits for that."""
+        path = Path(track.path)
+        if classification.reason != "not_codex_rollout":
+            return classification
+        row = get_session(track.tmux_name) or {}
+        linked = row.get("jsonl_path")
+        if not linked or linked == track.path or not os.path.exists(linked):
+            return classification
+        if _first_line(path) is None:
+            return _CodexRolloutClassification("unknown", "first_record_not_written", None)
+        if _claude_own_file(path, json.loads(row.get("session_uuids") or "[]")) is not None:
+            return _CodexRolloutClassification("subagent", "started_inside", None)
+        return classification
+
     def _classify_and_step(self, track: _FileTrack, *, source: str = "recheck") -> None:
         """[model: EffClassify + recheck paths] — tri-state, never fails open."""
         if track.state in (TRACK_IGNORED, TRACK_CLOSED, TRACK_STREAMING):
             return
         path = Path(track.path)
-        classification = _classify_transcript(path)
+        classification = self._classify_successor(track, _classify_transcript(path))
         if classification.kind == "unknown":
             # Retain the watch and responsibility; no bytes released.
             track.state = TRACK_CHARACTERIZING
