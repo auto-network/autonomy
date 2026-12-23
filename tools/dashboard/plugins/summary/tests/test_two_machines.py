@@ -224,7 +224,7 @@ def test_a_card_answered_before_this_keeps_working(monkeypatch):
     w.sjc.asks.write("autonomy", KEY, {**row, "state": "answered", "answer": old})
     w.sync()
     assert w.card(w.home)["answer"]["option"] == "coord"
-    assert w.at(w.home).answer("autonomy", KEY, "author", "", "op")["status"] == "answered"      # already answered
+    assert w.at(w.home).answer("autonomy", KEY, "author", "", "op")["status"] == "other"         # already answered, and it says so
     assert w.at(w.sjc).progress("autonomy", KEY, step=1, **WORDS)["status"] == "ok"
     w.at(w.home).dismiss("autonomy", KEY)
     w.settle()

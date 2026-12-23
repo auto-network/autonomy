@@ -105,7 +105,8 @@ def test_let_it_run_again(world):
     use_control.publish_pending()
     key, = world.cards()
     out = world.svc.answer("autonomy", key, "run", "", "operator")
-    assert out == {"status": "answered", "delivery": "delivered"}
+    # with its time: a taking back names the answer it means by it
+    assert out == {"status": "answered", "delivery": "delivered", "at": world.svc.card("autonomy", key)["answer"]["at"]}
     assert world.loop(3) == [True, True, False]         # the same limit still applies
     page = asks.page_ask(world.cards()[key], key)
     assert page["answer"]["work"]["state"] == "done"

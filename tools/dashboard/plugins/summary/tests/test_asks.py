@@ -165,7 +165,8 @@ def test_answer_to_ended_session_waits_then_delivers_on_resume():
     e.submit(GOOD)
     e.svc.tick("autonomy")
     out = e.svc.answer("autonomy", "s1@tag:q1", "coord", "", "op")
-    assert out == {"status": "answered", "delivery": "waiting"}
+    assert out == {
+        "status": "answered", "delivery": "waiting", "at": e.svc.answers.get("autonomy", "s1@tag:q1")["at"]}
     w = asks.shown_work(e.store.get("autonomy", "s1@tag:q1"), now=e.now)
     assert w["by"] == "Not delivered yet; it keeps trying" and w["note"].startswith(w["by"]) and "running" not in w["by"] + w["note"] and w["state"] == "queued"
     e.live, e.now = True, e.now + 10_000

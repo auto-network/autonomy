@@ -429,6 +429,8 @@ class AskAnswerV1(SettingSchema):
     by: str = field(default="", description="The operator's identity")
     taken_back_at: str = field(default="", description="ISO-8601; the answer no longer stands")
     dismissed_at: str = field(default="", description="ISO-8601; the card is put away until a newer answer")
+    did: list = field(default_factory=list, description="What they did to this card in the last two days, each under the number their page gave it: "
+                                                        "[{n, what: answered | reverted | dismissed, of: digest of the answer, at}]; the same number again changes nothing")
 
 
 MESSAGE_REPLY_SET_ID = "session.message.reply"

@@ -415,6 +415,15 @@ async def get_state(request: Request) -> JSONResponse:
     return JSONResponse(await asyncio.to_thread(rt.build_state, sel))
 
 
+def _number(body: dict) -> str | JSONResponse:
+    """The number their page gave this (answers.number), or the refusal of one that is none."""
+    from tools.dashboard.plugins.summary import answers
+    try:
+        return answers.number(body)
+    except answers.BadNumber as exc:
+        return _err(str(exc), 400)
+
+
 async def post_answer(request: Request) -> JSONResponse:
     denied = _operator_guard(request)
     if denied:
@@ -426,6 +435,9 @@ async def post_answer(request: Request) -> JSONResponse:
     key, option = str(body.get("ask") or ""), str(body.get("option") or "")
     if ":" not in key or not option:
         return _err("ask and option required", 400)
+    n = _number(body)
+    if isinstance(n, JSONResponse):
+        return n
     from tools.dashboard.plugins.summary import attached
     try:
         files = attached.clean(body.get("files"))
@@ -435,7 +447,8 @@ async def post_answer(request: Request) -> JSONResponse:
     principal = api_auth.principal_from_request(request)
     by = principal.persona_id or principal.subject or "operator"
     org = next((o for o in rt.PAGE_ORGS), "autonomy")
-    out = await asyncio.to_thread(rt.ask_service().answer, org, key, option, str(body.get("text") or ""), by, str(body.get("asked") or ""), files)
+    out = await asyncio.to_thread(lambda: rt.ask_service().answer(org, key, option, str(body.get("text") or ""), by, str(body.get("asked") or ""), files,
+                                                                  n=n, waited=body.get("waited") is True))
     _tell(rt, org, key, out)
     status = 404 if out.get("status") == "missing" else 400 if out.get("status") == "rejected" else 200
     return JSONResponse(out, status_code=status)
@@ -494,7 +507,13 @@ async def post_message(request: Request) -> JSONResponse:
         return _err(str(exc), 400)
     if not (ref or body.get("overview") is True) or not (text.strip() or files):
         return _err("to.ref and text required", 400)
-    rt = _asks()
+    rt, n = _asks(), _number(body)
+    if isinstance(n, JSONResponse):
+        return n
+    for o in rt.PAGE_ORGS if n else ():             # sent already, whatever has become of its session since
+        again = await asyncio.to_thread(rt.message_service().sent, o, n, text)
+        if again:
+            return JSONResponse(again, status_code=400 if again["status"] == "rejected" else 200)
     if body.get("overview") is True:                # who answers here is this dashboard's to say, never the page's
         org = str(body.get("org") or next(iter(rt.PAGE_ORGS)))
         ref = await asyncio.to_thread(rt.who_answers, org) if org in rt.PAGE_ORGS else ""
@@ -513,7 +532,7 @@ async def post_message(request: Request) -> JSONResponse:
     out = await asyncio.to_thread(
         rt.message_service().send, org, to=ref, text=text, place=messages.place_of(body),
         by=principal.persona_id or principal.subject or "operator", machine_tag=librarian.machine_tag(),
-        showing=messages.showing_of(body), files=files)
+        showing=messages.showing_of(body), files=files, n=n)
     return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
 
 
@@ -862,7 +881,13 @@ async def _operator_ask_call(request: Request, method: str) -> JSONResponse:
         return _err("ask required", 400)
     rt = _asks()
     org = next((o for o in rt.PAGE_ORGS), "autonomy")
-    out = await asyncio.to_thread(getattr(rt.ask_service(), method), org, key)
+    n = _number(body)
+    if isinstance(n, JSONResponse):
+        return n
+    meant = {k: str(body[k]) for k in ("only", "at") if body.get(k)}
+    if n and not meant:                         # it may be an hour old, and take away an answer they gave elsewhere since
+        return _err("say which answer is meant: only (its number) or at (its time); nothing was done", 400)
+    out = await asyncio.to_thread(getattr(rt.ask_service(), method), org, key, n=n, **meant)
     _tell(rt, org, key, out)
     return JSONResponse(out, status_code=404 if out.get("status") == "missing" else 200)
 
@@ -893,7 +918,11 @@ async def post_dismiss(request: Request) -> JSONResponse:
         return _err("ask required", 400)
     principal = api_auth.principal_from_request(request)
     org = next((o for o in rt.PAGE_ORGS), "autonomy")
-    out = await asyncio.to_thread(rt.ask_service().dismiss, org, key, asked_as, principal.persona_id or principal.subject or "operator")
+    n = _number(body)
+    if isinstance(n, JSONResponse):
+        return n
+    out = await asyncio.to_thread(rt.ask_service().dismiss, org, key, asked_as, principal.persona_id or principal.subject or "operator",
+                                  n=n, only=str(body.get("only") or ""), at=at)
     _tell(rt, org, key, out)
     if out.get("undo_s"):                       # a pass right after the time to undo, so that the session hears it soon
         asyncio.get_running_loop().call_later(out["undo_s"] + 0.5, _kick)

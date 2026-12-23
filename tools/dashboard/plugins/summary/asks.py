@@ -752,6 +752,7 @@ class AskService:
         #: together, and none may overwrite another. Never held across a model
         #: call or a delivery.
         self._rows = threading.RLock()
+        self._acts = threading.RLock()          # one thing the operator does at a time: a second try never meets the first
         #: Cards this machine is in the middle of (a delivery, the librarian),
         #: with how many times; a handover waits for them (release).
         self._in_use: dict[str, int] = {}
@@ -1298,18 +1299,64 @@ class AskService:
         return row
 
     # ---- operator side -------------------------------------------------
+    def _again(self, org: str, key: str, n: str, what: str, of: str) -> dict | None:
+        """The first result of what was done under the number *n*, or that the
+        number belongs to something else; None when it is new."""
+        was = answers_mod.did(self.answers.get(org, key), n)
+        if not was:
+            return None
+        if (was["what"], was["of"]) != (what, of):
+            return {"status": "rejected", "error": "that number was used for something else; nothing was sent"}
+        ans = (self.card(org, key) or {}).get("answer") or {}
+        return {"status": what, "repeat": True, **({"delivery": ans["delivery"]} if what == "answered" and ans.get("delivery") else {}),
+                **({"at": was["at"]} if answers_mod.stands_as(self.answers.get(org, key), was) else {})}
+
+    def _other(self, key: str, row: dict, status: str = "other") -> dict:
+        """What they did was meant for an open question, or for another answer
+        ("changed"), and this one stands there: that is no success. *answer* is
+        the one that stands, as the page shows it."""
+        return {"status": status, "answer": page_ask(row, key).get("answer") or {}}
+
+    def _meant(self, org: str, key: str, row: dict, only: str, at: str) -> bool:
+        """Whether the answer on *row* is the one they mean: the one given under
+        the number *only*, or the one of the time *at* as the page got it. A page
+        names one of the two, so that nothing they did elsewhere since is lost."""
+        return not (only and answers_mod.number_of(self.answers.get(org, key)) != only or at and row["answer"].get("at") != at)
+
     def answer(self, org: str, key: str, option: str, text: str, by: str, asked: str = "",
-               files: list[dict] | None = None, dismissal: bool = False) -> dict:
+               files: list[dict] | None = None, dismissal: bool = False, n: str = "", waited: bool = False) -> dict:
+        """The operator's answer (:meth:`_answer`). *n*: its number; the same
+        one again gets the first result and changes nothing. Another answer that
+        stands is not replaced; it is told ("other"). *waited*: it could
+        not be sent when they gave it, so it counts only for the question they
+        saw, only if nothing has happened to it since, and never where an answer
+        can't be undone or is about what is always theirs."""
+        with self._acts:
+            out, op = self._answer(org, key, option, text, by, asked, files, dismissal, n, waited)
+        return self._done_here(org, key, out, op) if op else out
+
+    def _answer(self, org: str, key: str, option: str, text: str, by: str, asked: str,
+                files: list[dict] | None, dismissal: bool, n: str, waited: bool) -> tuple[dict, dict | None]:
         """The operator's answer, in their own row. On the machine that owns
         the card it is carried out at once; elsewhere ``op`` is handed back, to
         tell that machine now instead of when it syncs. *asked*: the question
         as their page showed it, where the page says."""
+        what, of = "dismissed" if dismissal else "answered", "" if dismissal else answers_mod.digest(option, text or "")
+        again = self._again(org, key, n, what, of)
+        if again:
+            return again, None
         row = self.card(org, key)
         if not row:
-            return {"status": "missing"}
-        if row["state"] == "answered":
-            return {"status": "answered", "delivery": row["answer"].get("delivery")}
+            return {"status": "missing"}, None
         from tools.dashboard.plugins.summary import attached, updates
+        if waited and (row["state"] != "shown" or not asked or asked not in (row["ask"], updates.clip(row["ask"], TITLE_MAX))):
+            return {"status": "changed", "state": row["state"]}, None
+        if waited and high_stakes(row):         # never by itself: they send it once more, with a tap
+            return {"status": "ask"}, None
+        if row["state"] == "answered":
+            stands = row["answer"]
+            same = not dismissal and stands.get("option") == option and (option != answers_mod.OWN_WORDS or stands.get("text") == (text or "").strip())
+            return ({"status": "answered", "delivery": stands.get("delivery"), "at": stands["at"]} if same else self._other(key, row)), None
         before = (row.get("was_shown") or {}).get("ask") or ""
         row = answers_mod.seen_as(row, before if asked and asked in (before, updates.clip(before, TITLE_MAX)) else "")
         opt = None if dismissal else next((o for o in row["options"] if o["id"] == option), None)
@@ -1317,9 +1364,9 @@ class AskService:
         if not text and files:
             text = attached.words(files)
         if not text:
-            return {"status": "rejected", "error": "empty answer"}
+            return {"status": "rejected", "error": "empty answer"}, None
         if len(text) > ANSWER_MAX:
-            return {"status": "rejected", "error": f"that answer is over {ANSWER_MAX} characters; nothing was sent"}
+            return {"status": "rejected", "error": f"that answer is over {ANSWER_MAX} characters; nothing was sent"}, None
         was = self.answers.get(org, key) or {}
         # The card's face quotes the label; an answer in the operator's own
         # words is kept whole in "text".
@@ -1327,8 +1374,9 @@ class AskService:
               "asked": row["ask"], "by": by, **({"files": files} if files else {}), **({"dismissal": True} if dismissal else {}),
               "at": answers_mod.after(now_iso(), was.get("at"), was.get("taken_back_at"),
                                       *(x.get("at") for x in row.get("reverted") or []))}
+        op = answers_mod.with_number(op, was, n, what, of, op["at"])
         self.answers.write(org, key, op)
-        return self._done_here(org, key, {"status": "answered"}, op)
+        return {"status": "answered", "at": op["at"]}, op      # its name for the page, which never goes by its own clock
 
     def _done_here(self, org: str, key: str, out: dict, op: dict) -> dict:
         row = self.store.get(org, key)
@@ -1445,45 +1493,70 @@ class AskService:
             self.store.write(org, key, row)
         return ok
 
-    def revert(self, org: str, key: str) -> dict:
+    def revert(self, org: str, key: str, n: str = "", only: str = "", at: str = "") -> dict:
         """The operator takes the answer back: the ask is open again, and the
-        session is told to stop or undo."""
+        session is told to stop or undo. *n*: as in :meth:`answer`. *only*:
+        just the answer given under that number, *at*: just the one of that
+        time, as the page got it; never one they gave elsewhere since."""
+        with self._acts:
+            out, op = self._revert(org, key, n, only, at)
+        return self._done_here(org, key, out, op) if op else out
+
+    def _revert(self, org: str, key: str, n: str, only: str, at: str) -> tuple[dict, dict | None]:
+        again = self._again(org, key, n, "reverted", "")
+        if again:
+            return again, None
         row = self.card(org, key)
         if not row or row["state"] != "answered":
-            return {"status": "missing" if not row else row["state"]}
+            return {"status": "missing" if not row else row["state"]}, None
         was = row["answer"]
         op = self.answers.get(org, key) or {}
+        if not self._meant(org, key, row, only, at):
+            return self._other(key, row, "changed"), None
         if op.get("at") != was["at"]:
             op = {**answers_mod.of_legacy(was), "asked": row["ask"]}
         op["taken_back_at"] = answers_mod.after(now_iso(), op["at"], op.get("taken_back_at"))
         op["dismissed_at"] = ""
+        op = answers_mod.with_number(op, op, n, "reverted", "", op["taken_back_at"])
         self.answers.write(org, key, op)
-        mine = self.owns(key, row)
-        return self._done_here(org, key, {"status": "reverted", "told_session": mine and was.get("delivery") == "delivered"
-                                          and not is_dashboards(row)}, op)
+        return {"status": "reverted", "told_session": self.owns(key, row) and was.get("delivery") == "delivered" and not is_dashboards(row)}, op
 
-    def dismiss(self, org: str, key: str, asked: str = "", by: str = "") -> dict:
+    def dismiss(self, org: str, key: str, asked: str = "", by: str = "", n: str = "", only: str = "", at: str = "") -> dict:
         """The operator dismisses the card. One they had answered is only put
         away, and nobody has to be told. An open question is not needed any
         more: that is an answer (answers.DISMISSED), which its session hears
-        once ``undo_s`` seconds have passed without :meth:`revert`."""
+        once ``undo_s`` seconds have passed without :meth:`revert`. *n*: as in
+        :meth:`answer`; *only*, *at*: the answer on the card they put away, as
+        in :meth:`revert`."""
+        with self._acts:
+            return self._dismiss(org, key, asked, by, n, only, at)
+
+    def _dismiss(self, org: str, key: str, asked: str, by: str, n: str, only: str, at: str) -> dict:
+        again = self._again(org, key, n, "dismissed", "")
+        if again:
+            return again
         row = self.card(org, key)
         if not row:
             return {"status": "missing"}
+        if asked and row["state"] == "answered" and not row["answer"].get("dismissal"):
+            return self._other(key, row)        # they put away an open question, and an answer of theirs stands there
+        if row["state"] == "answered" and not self._meant(org, key, row, only, at):
+            return self._other(key, row)        # and here one that isn't the one they put away
         if row["state"] in ("shown", "review", "returned", "withdrawn"):
-            out = self.answer(org, key, answers_mod.DISMISSED, "Dismissed", by, asked, dismissal=True)
+            out = self.answer(org, key, answers_mod.DISMISSED, "Dismissed", by, asked, dismissal=True, n=n)
             if out["status"] != "answered":
                 return out
             op = out.get("op") or self.answers.get(org, key)
             op = {**op, "dismissed_at": answers_mod.after(now_iso(), op["at"])}
             self.answers.write(org, key, op)
-            return {"status": "dismissed", "undo_s": UNDO_S, **({"op": op} if "op" in out else {})}
+            return {"status": "dismissed", "undo_s": UNDO_S, "at": op["at"], **({"op": op} if "op" in out else {})}
         op = self.answers.get(org, key) or {}
         if not op.get("at") and row["state"] == "answered":
             op = {**answers_mod.of_legacy(row["answer"]), "asked": row["ask"]}
         ans = row.get("answer") or {}               # later than all they could have seen on it, whatever the clocks say
         op["dismissed_at"] = answers_mod.after(now_iso(), op.get("at"), op.get("taken_back_at"), op.get("dismissed_at"),
                                                (ans.get("work") or {}).get("at"), (ans.get("worth") or {}).get("at"))
+        op = answers_mod.with_number(op, op, n, "dismissed", "", op["dismissed_at"])
         self.answers.write(org, key, op)
         return {"status": "dismissed"}
 

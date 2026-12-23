@@ -25,9 +25,60 @@ and decides. Until 2026-12-23 such an answer was stored and nobody heard of it.
 """
 from __future__ import annotations
 
+import hashlib
+import re
 from datetime import datetime, timedelta, timezone
 
 PICKUP_S = 120                  # the session's machine should have it by now
+
+
+#: A thing the operator does has a number, made on their page before the first
+#: try and kept for every other one, so that a try whose reply was lost can be
+#: made again (auto-5459p). It is stored with what it did, in the same write.
+NUMBER = re.compile(r"[A-Za-z0-9._-]{12,64}")
+DID_S, DID_MAX = 2 * 86400, 60          # longer than anything waits on a page; more than anybody does to one card in that time
+
+
+class BadNumber(ValueError):
+    """A number was sent and is none: doing it without one would do it anew
+    with every try, while the page believes it is safe."""
+
+
+def number(body: dict) -> str:
+    """The number in *body*; "" when the page names none. Raises BadNumber."""
+    raw = body.get("n")
+    if raw is None:
+        return ""
+    if not isinstance(raw, str) or not NUMBER.fullmatch(raw):
+        raise BadNumber("n must be 12 to 64 letters, digits, dots, dashes or underscores; nothing was done")
+    return raw
+
+
+def number_of(op: dict | None) -> str:
+    """The number the answer that stands was given under; "" when it had none."""
+    return next((x["n"] for x in reversed((op or {}).get("did") or []) if x["what"] == "answered" and x["at"] == op.get("at")), "")
+
+
+def stands_as(op: dict | None, done: dict) -> bool:
+    """Whether what was *done* (an entry of ``did``) is the answer that stands."""
+    return bool(op) and done["what"] in ("answered", "dismissed") and op.get("at") == done["at"] and stands(op)
+
+
+def digest(*parts: str) -> str:
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:16]
+
+
+def did(op: dict | None, n: str) -> dict | None:
+    """What was done to this card under the number *n*, if anything."""
+    return next((x for x in (op or {}).get("did") or [] if n and x["n"] == n), None)
+
+
+def with_number(op: dict, was: dict | None, n: str, what: str, of: str, now: str) -> dict:
+    """*op* with what was done before, as *was* has it, and this."""
+    from tools.dashboard.plugins.summary import asks
+    kept = [x for x in (was or {}).get("did") or [] if x["n"] != n and asks._ts(now) - asks._ts(x["at"]) < DID_S]
+    kept += [{"n": n, "what": what, "of": of, "at": now}] if n else []
+    return {**{k: v for k, v in op.items() if k != "did"}, **({"did": kept[-DID_MAX:]} if kept else {})}
 
 
 def after(now: str, *known: str) -> str:

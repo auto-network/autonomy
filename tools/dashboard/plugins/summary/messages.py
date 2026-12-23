@@ -13,6 +13,7 @@ or a section. Contract: the front page's message-replies note, approved
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import secrets
@@ -59,7 +60,7 @@ class MessageService:
         #: How a kind of message reads to the session, where it isn't the usual
         #: words: {kind: (row, id) -> text}.
         self.compose: dict[str, Callable[[dict, str], str]] = {}
-        self._lock, self._last = threading.Lock(), ""
+        self._lock, self._last, self._sending = threading.Lock(), "", threading.Lock()
 
     def _join(self, org: str, row: dict, said: dict | None) -> dict:
         said = said or {}
@@ -86,21 +87,42 @@ class MessageService:
 
     # ---- the operator ---------------------------------------------------
     def send(self, org: str, *, to: str, text: str, place: dict, by: str, machine_tag: str,
-             showing: dict | None = None, files: list[dict] | None = None) -> dict:
+             showing: dict | None = None, files: list[dict] | None = None, n: str = "") -> dict:
+        """*n*: the number their page gave it (answers.NUMBER). It names the
+        message, so the same one again finds it and nothing is sent twice."""
         text = (text or "").strip()
         if not text and not files:
             return {"status": "rejected", "error": "empty message"}
         if len(text) > TEXT_MAX:
             return {"status": "rejected", "error": f"that message is over {TEXT_MAX} characters; nothing was sent"}
-        mid = secrets.token_hex(4)
+        mid = message_id(n) if n else secrets.token_hex(4)
         key = f"{to.partition('@')[0]}@{machine_tag}:{mid}"
-        with self._lock:                                    # two in one second still have an order
-            self._last = after(asks.now_iso(), self._last)
-            at = self._last
-        row = {"to": to, "text": text, "place": place, "by": by, "at": at, "delivery": "pending",
-               "attempts": 0, **({"showing": showing} if showing else {}), **({"files": files} if files else {})}
-        self.store.write(org, key, row)
+        with self._sending:                                 # a second try never meets the first
+            again = self.sent(org, n, text)
+            if again:
+                return again
+            with self._lock:                                # two in one second still have an order
+                self._last = after(asks.now_iso(), self._last)
+                at = self._last
+            row = self._row(to, text, place, by, at, showing, files)
+            self.store.write(org, key, row)
         return {"status": "sent", "id": mid, "key": key, "delivered": self._try(org, key, row)}
+
+    def sent(self, org: str, n: str, text: str) -> dict | None:
+        """The message their page gave the number *n*, as :meth:`send` said it
+        the first time, whoever it is for by now; None when there is none."""
+        found = next(((k, r) for k, r in self.current(org) if k.rpartition(":")[2] == message_id(n)), None) if n else None
+        if not found:
+            return None
+        key, row = found
+        if row["text"] != (text or "").strip():
+            return {"status": "rejected", "error": "that number was used for another message; nothing was sent"}
+        return {"status": "sent", "id": message_id(n), "key": key, "delivered": row.get("delivery") == "delivered", "repeat": True}
+
+    @staticmethod
+    def _row(to: str, text: str, place: dict, by: str, at: str, showing: dict | None, files: list[dict] | None) -> dict:
+        return {"to": to, "text": text, "place": place, "by": by, "at": at, "delivery": "pending",
+                "attempts": 0, **({"showing": showing} if showing else {}), **({"files": files} if files else {})}
 
     def _try(self, org: str, key: str, row: dict) -> bool:
         mid = key.rpartition(":")[2]
@@ -230,6 +252,11 @@ class MessageService:
                 m["seen_at"] = seen.get(m["id"]) if last else row["at"]
             out.append(m)
         return out
+
+
+def message_id(n: str) -> str:
+    """A message's id from the number their page gave it."""
+    return hashlib.sha256(n.encode()).hexdigest()[:8]
 
 
 def place_of(body: dict) -> dict:

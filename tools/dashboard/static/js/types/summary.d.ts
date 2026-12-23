@@ -371,6 +371,8 @@ export interface AskAnswerV1 {
   taken_back_at?: string;
   /** ISO-8601; the card is put away until a newer answer */
   dismissed_at?: string;
+  /** What they did to this card in the last two days, each under the number their page gave it: [{n, what: answered | reverted | dismissed, of: digest of the answer, at}]; the same number again changes nothing */
+  did?: unknown[];
 }
 
 /**
