@@ -263,6 +263,9 @@ def test_the_container_reads_the_clone_and_runs_the_named_model(job, repo, monke
                                        "payload": json.dumps(job)})
     assert launched["model"] == dispatcher.MODEL_ALIASES["sonnet-5"]
     assert launched["harness"] == "claude"
+    [terms] = launched["vault_links"]           # handed over at launch: a job is no session
+    assert (terms.key, terms.path) == ("autonomy:disclosure.denylist", "/home/agent/disclosure.denylist")
+    assert terms.path in launched["prompt"] and "graph vault read" not in launched["prompt"]
     assert launched["mounts"] == {str(repo): "/repo:ro", str(primer.SCANNER_DIR): "/opt/disclosure:ro"}
 
 

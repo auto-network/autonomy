@@ -22,10 +22,11 @@ product name", `tools/x.py:12`.
 Do step 1 once, then steps 2 to 7 for each commit before you open the next.
 Give the last one the same care as the first. Then do step 8 once.
 
-1. Get the private terms: `graph vault read disclosure.denylist --org`. They
-   are now in `/run/secrets/disclosure.denylist`. Never print that file. If it
-   cannot be read, stop here and record nothing.
-2. `cd /repo && python3 /opt/disclosure/verify_commit.py <commit> /run/secrets/disclosure.denylist`.
+1. The private terms are in `/home/agent/disclosure.denylist`. Never print that
+   file; `wc -l < /home/agent/disclosure.denylist` shows that it is there. If it
+   is missing or empty, wait ten seconds and look once more, then stop and
+   record nothing.
+2. `cd /repo && python3 /opt/disclosure/verify_commit.py <commit> /home/agent/disclosure.denylist`.
    It prints rule numbers and places, never the terms. Exit 2 means it could
    not search: stop and record nothing.
 3. Read everything the commit makes public. `python3 /opt/disclosure/read_commit.py <commit>`
@@ -49,7 +50,7 @@ Give the last one the same care as the first. Then do step 8 once.
    show that something is real, it is not a finding.
 6. Write the verdict to `/tmp/verdict.json` (format below).
 7. Record it, with the code of every page in order:
-   `python3 /opt/disclosure/read_commit.py --record <commit> /tmp/verdict.json /run/secrets/disclosure.denylist <code> <code> ...`.
+   `python3 /opt/disclosure/read_commit.py --record <commit> /tmp/verdict.json /home/agent/disclosure.denylist <code> <code> ...`.
    It refuses when a page's code is missing, or when the verdict holds a
    private value: read the page, or rewrite the verdict. Record this commit
    before you open the next.
@@ -57,7 +58,7 @@ Give the last one the same care as the first. Then do step 8 once.
    with `graph crosstalk send <session> -c -`: each such commit, and under it
    one line for each finding with severity, category, place and class. Say that BLOCKER and
    MUST-FIX stop the commit from being published, and that a value in the
-   message needs the commit rewritten. Write it to a file first and search that: `python3 /opt/disclosure/verify_commit.py --text <file> /run/secrets/disclosure.denylist` must find nothing. If
+   message needs the commit rewritten. Write it to a file first and search that: `python3 /opt/disclosure/verify_commit.py --text <file> /home/agent/disclosure.denylist` must find nothing. If
    everything is clear and nothing was too large, send nothing.
 
 ## Real or invented

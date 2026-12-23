@@ -55,7 +55,7 @@ from agents.librarian_db import enqueue as enqueue_job, dequeue, complete_job, f
 from agents import use_gate
 from agents.workspace_manager import (WORKTREES_DIR, cleanup_session_worktrees,
                                       moving_branch_followed)
-from agents.workspace_settings import WorkspaceV1, load_workspaces
+from agents.workspace_settings import VaultLink, WorkspaceV1, load_workspaces
 from agents.session_launcher import launch_session, DEFAULT_OPUS_MODEL
 from tools.data_paths import DATA_ROOT
 
@@ -184,12 +184,15 @@ LIBRARIAN_TYPES: dict[str, dict] = {
     },
     # Optional: ``model``, an alias of MODEL_ALIASES, instead of the job's
     # organization's; ``mounts``, True when the primer module's
-    # ``mounts(payload)`` gives the container more to read.
+    # ``mounts(payload)`` gives the container more to read; ``vault``, audited
+    # secrets of the job's organization, name to path, handed over at launch
+    # (a job is no session, so the vault delivers nothing to it on request).
     "disclosure_scan": {
         "prompt_path": LIBRARIAN_DIR / "disclosure_scanner" / "prompt.md",
         "primer_module": "agents.librarians.disclosure_scanner.primer",
         "model": "sonnet-5",
         "mounts": True,
+        "vault": {"disclosure.denylist": "/home/agent/disclosure.denylist"},
     },
 }
 
@@ -2923,6 +2926,8 @@ def start_librarian(job: dict) -> RunningLibrarian | None:
         output_dir=output_dir,
         model=model,
         mounts=mounts,
+        vault_links=tuple(VaultLink(key=f"{librarian_org}:{name}", vault=name, path=path)
+                          for name, path in (config.get("vault") or {}).items()),
     )
     if not container_id:
         return None
