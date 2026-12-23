@@ -287,12 +287,18 @@ class ServiceCertificateManager:
                     )
                 except Exception as exc:
                     self._note_failure(identity, f"{type(exc).__name__}: {exc}")
-                    logger.warning(
-                        "Service certificate reconciliation failed for %s/%s",
-                        org,
-                        persona,
-                        exc_info=True,
-                    )
+                    if self.last_not_ready.get(identity):
+                        # A new address waits a little for its tunnel and its
+                        # registration: normal, and asked again in seconds.
+                        logger.info(
+                            "Service certificate for %s/%s waits for its connection: %s",
+                            org, persona, exc,
+                        )
+                    else:
+                        logger.warning(
+                            "Service certificate reconciliation failed for %s/%s",
+                            org, persona, exc_info=True,
+                        )
                 finally:
                     self.in_progress.discard(identity)
             return not any(identity in self.errors for identity in desired)

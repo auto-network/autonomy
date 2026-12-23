@@ -588,3 +588,29 @@ def test_a_permanent_refusal_opens_the_fast_retry_window_once():
         holds.append(lifecycle.hold_until[ident] - clock["t"])
         clock["t"] = lifecycle.hold_until[ident] + 1
     assert holds == [60.0, 120.0, 240.0]             # normal backoff, no fast-retry cycle
+
+
+def test_the_wait_for_a_new_address_is_one_line_and_a_real_refusal_keeps_its_traceback(
+    monkeypatch, caplog
+):
+    from tools.dashboard.acme_dns01 import Dns01Refused
+
+    async def refused(*_args, **_kwargs):
+        raise Dns01Refused("DNS-01 operation refused")
+
+    clock = {"t": 1_000_000.0}
+    monkeypatch.setattr(certs, "certificate_metadata", lambda *_args: None)
+    monkeypatch.setattr(manager, "_import_legacy_pair", lambda *_args: None)
+    monkeypatch.setattr(certs, "issue", refused)
+    lifecycle = manager.ServiceCertificateManager(
+        now=lambda: clock["t"], desired_fn=lambda: {("personal", "alex-0123")})
+    caplog.set_level("INFO", logger=manager.logger.name)
+    assert asyncio.run(lifecycle.reconcile_once()) is False
+    [waiting] = caplog.records
+    assert (waiting.levelname, waiting.exc_info) == ("INFO", None)
+    assert "waits for its connection" in waiting.getMessage()
+    caplog.clear()
+    clock["t"] += manager.NOT_READY_WINDOW_SECONDS + 1
+    asyncio.run(lifecycle.reconcile_once())
+    [_hold, failed] = caplog.records
+    assert failed.levelname == "WARNING" and failed.exc_info
