@@ -133,6 +133,57 @@ def test_a_transcript_without_a_source_is_skipped(db, tmp_path):
     assert _all(db)["sources"] == []
 
 
+def test_a_subagents_transcript_and_an_agent_action_are_not_missing_sessions(db, tmp_path):
+    sub = tmp_path / "agent-a1.jsonl"
+    sub.write_text("".join(json.dumps({**e, "isSidechain": True}) + "\n" for e in TALK))
+    assert _count(backfill.backfill_file(db, sub, apply=True)) == ("nothing in it", 0, 0)
+    action = Source(type="agentic", platform="dashboard", title="An action", file_path="agentic:one", metadata={})
+    db.insert_source(action)
+    db.commit()
+    (tmp_path / "run").mkdir()
+    done = tmp_path / "run" / "done.jsonl"
+    done.write_text(json.dumps(TALK[1]) + "\n")
+    meta = tmp_path / "run" / ".session_meta.json"
+    meta.write_text(json.dumps({"type": "agentic", "agentic_source_id": action.id}))
+    assert _count(backfill.backfill_file(db, done, apply=True)) == ("agent action", 0, 0)
+    meta.write_text(json.dumps({"type": "agentic", "agentic_source_id": "gone"}))
+    assert _count(backfill.backfill_file(db, done, apply=True)) == ("no source", 0, 0)
+
+
+def _codex(*said) -> str:
+    return "".join(json.dumps({"timestamp": f"2026-09-02T03:{n:02d}:00.000Z", "type": "response_item", "payload": {
+        "type": "message", "role": role, "content": [{"type": "text", "text": text}]}}) + "\n"
+        for n, (role, text) in enumerate(said))
+
+
+def test_a_codex_source_with_ids_from_before_october_is_read_too(db, tmp_path, monkeypatch):
+    """Then an id left out the time, so a text said twice was one stored row."""
+    from tools.dashboard import session_harness
+    path = tmp_path / "rollout-1.jsonl"
+    path.write_text(json.dumps({"timestamp": "2026-09-02T03:00:00.000Z", "type": "session_meta", "payload": {}}) + "\n" + _codex(
+        ("user", "Label the first shelf"), ("assistant", "Shall I label the second?"), ("user", "Yes"),
+        ("assistant", "Both are labelled now."), ("user", "Please go on with it"), ("user", "No"),
+        ("assistant", "I stopped there."), ("user", "Please go on with it"), ("user", "Go")))
+    assert ingest.detect_session_format(path) == "codex"
+    parse, new_id = ingest.parse_codex_session, session_harness.codex_message_id
+    with monkeypatch.context() as m:
+        def old_id(payload, role, text, timestamp=None):
+            return "codex-" + role + ":" + __import__("hashlib").sha1(f"{role}\n{text}".encode()).hexdigest()[:16]
+        m.setattr(session_harness, "codex_message_id", old_id)
+
+        def without_short(p):
+            meta, turns = parse(p)
+            return meta, [t for t in turns if not t.get("shares_number")]
+        m.setattr(ingest, "parse_codex_session", without_short)
+        source_id = ingest.ingest_codex_session(db, path)["source_id"]
+    assert session_harness.codex_message_id is new_id
+    before = _talk(db, source_id)
+    # "No" and "Go" follow the text said twice: nothing says which one, so they are left out.
+    assert _count(backfill.backfill_file(db, path, apply=True)) == ("read", 1, 2)
+    assert sorted(set(_talk(db, source_id)) - set(before)) == [(2, "Yes")]
+    assert _count(backfill.backfill_file(db, path, apply=True)) == ("read", 0, 2)
+
+
 def test_a_source_that_was_never_read_gets_nothing(db, tmp_path, monkeypatch):
     path, _ = _old_read(db, tmp_path, monkeypatch)
     for table in ("edges", "derivations", "thoughts"):

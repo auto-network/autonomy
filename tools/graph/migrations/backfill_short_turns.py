@@ -29,10 +29,16 @@ only, so inside its container pass the same values, or the script refuses:
 
 A transcript whose path matches nothing but whose session id names exactly one
 source is counted apart, and left alone unless --by-id is given.
+
+"No source" means a transcript with something in it that graph never stored.
+Two kinds without a source of their own are expected and counted apart: a
+subagent's transcript has "nothing in it" for the reader, which skips every
+line of one, and an "agent action" is stored under its action's source.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 import time
@@ -44,6 +50,22 @@ from tools.graph.db import GraphDB, resolve_caller_db_path
 
 PARSERS = {"claude": ingest.parse_claude_code_session, "codex": ingest.parse_codex_session,
            "grok": ingest.parse_grok_session}
+
+
+def add_old_ids(turns: list[dict]) -> None:
+    """Give Codex turns the id they had before 2026-10-03, which left out the
+    time (session_harness.codex_message_id). Without it a source stored under
+    that rule shares no id with its own transcript. A text said more than once
+    had one id for all, so it can't say which turn it was and gets none."""
+    old = {}
+    for t in turns:
+        if str(t.get("message_id") or "").startswith("codex-"):
+            role = "user" if t["role"] == "injected" else t["role"]
+            old[id(t)] = f"codex-{role}:" + hashlib.sha1(f"{role}\n{t['content']}".encode()).hexdigest()[:16]
+    said = Counter(old.values())
+    for t in turns:
+        if said[old.get(id(t))] == 1:
+            t["old_id"] = old[id(t)]
 
 
 def missing_short_turns(db: GraphDB, source_id: str, turns: list[dict]) -> tuple[list[dict], int]:
@@ -60,13 +82,13 @@ def missing_short_turns(db: GraphDB, source_id: str, turns: list[dict]) -> tuple
     for turn in turns:
         mid = turn.get("message_id")
         if not turn.get("shares_number"):
-            number = stored.get(mid) if mid else None
-        elif mid and mid not in stored and mid not in seen:
+            number = stored.get(mid, stored.get(turn.get("old_id"))) if mid else None
+        elif mid and mid not in stored and turn.get("old_id") not in stored and mid not in seen:
             seen.add(mid)
             if number is None:
                 unplaced += 1
             else:
-                add.append({**turn, "turn_number": number})
+                add.append({**{k: v for k, v in turn.items() if k != "old_id"}, "turn_number": number})
     return add, unplaced
 
 
@@ -87,6 +109,14 @@ def find_source(db: GraphDB, path: Path) -> tuple[dict | None, str]:
     return None, "ambiguous" if rows else "no source"
 
 
+def _without_source(db: GraphDB, path: Path) -> str:
+    """Which kind of transcript has no source of its own."""
+    action = ingest._load_session_meta(path).get("agentic_source_id")
+    if action and db.get_source(action) is not None:
+        return "agent action"
+    return "no source" if PARSERS[ingest.detect_session_format(path)](path)[1] else "nothing in it"
+
+
 def path_problem(env=os.environ) -> str:
     """Why stored paths can't be matched from this process, or "". The
     container is given AUTONOMY_HOST_DATA_ROOT; deploy/entrypoint.sh derives
@@ -100,21 +130,23 @@ def path_problem(env=os.environ) -> str:
 
 def backfill_file(db: GraphDB, path: Path, *, apply: bool, persona_id: str | None = None, by_id: bool = False) -> dict:
     """One transcript: ``{outcome, by, added, unplaced}``. ``outcome`` is
-    read | id only | no source | ambiguous | nothing stored | not its
-    transcript; only "read" says anything about what is missing."""
+    read | id only | nothing in it | agent action | no source | ambiguous |
+    nothing stored | not its transcript; only "read" says anything about what
+    is missing."""
     source, how = find_source(db, path)
     got = {"outcome": how, "by": "", "added": 0, "unplaced": 0}
     if source is None:
-        return got
+        return {**got, "outcome": _without_source(db, path)} if how == "no source" else got
     if how == "id" and not by_id:
         return {**got, "outcome": "id only"}
     meta, turns = PARSERS[ingest.detect_session_format(path)](path)
+    add_old_ids(turns)
     stored = {r[0] for r in db.conn.execute(
         "SELECT message_id FROM thoughts WHERE source_id = ? UNION SELECT message_id FROM derivations WHERE source_id = ?",
         (source["id"], source["id"]))}
     if not stored:
         return {**got, "outcome": "nothing stored"}
-    if turns and not stored & {t.get("message_id") for t in turns if t.get("message_id")}:
+    if turns and not stored & {i for t in turns for i in (t.get("message_id"), t.get("old_id")) if i}:
         return {**got, "outcome": "not its transcript"}      # not one message in common
     add, unplaced = missing_short_turns(db, source["id"], turns)
     if add and apply:
@@ -129,7 +161,7 @@ def backfill_file(db: GraphDB, path: Path, *, apply: bool, persona_id: str | Non
 
 
 #: Every transcript ends as exactly one of these, so they add up to the total.
-OUTCOMES = ("read", "id only", "no source", "ambiguous", "nothing stored", "not its transcript", "failed", "not reached")
+OUTCOMES = ("read", "id only", "nothing in it", "agent action", "no source", "ambiguous", "nothing stored", "not its transcript", "failed", "not reached")
 
 
 def main(argv: list[str] | None = None) -> int:
