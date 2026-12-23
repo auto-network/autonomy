@@ -25,6 +25,9 @@
 # this script deliberately does not touch it.
 
 set -euo pipefail
+# A step that fails ends the script here; without this line it did so without
+# a word, and a deploy that never restarted the service read as a finished one.
+trap 'echo "DEPLOY FAILED at line $LINENO: the service may still run the OLD code" >&2' ERR
 
 TARGET="${1:?usage: deploy.sh <ssh-target>}"
 
@@ -136,20 +139,37 @@ chmod 0644 /etc/autonomy-serve/serve.env
 systemctl daemon-reload
 systemctl enable --now autonomy-serve-ip.service
 systemctl restart autonomy-serve-ip.service
-ip -4 address show dev eth0 | grep -Fq 5.161.17.217/32
+# Not grep -q: it closes the pipe at the first match, and under pipefail the
+# writer's SIGPIPE then fails this step although the address is there.
+ip -4 address show dev eth0 | grep -F 5.161.17.217/32 >/dev/null || {
+    echo "the serve address is not on eth0 after the binder ran" >&2
+    exit 1
+}
 EOF
 
 echo "==> systemd unit"
 scp -q "$REPO_ROOT/tools/network/registry/deploy/autonomy-registry.service" \
     "$TARGET:/etc/systemd/system/autonomy-registry.service"
-ssh "$TARGET" bash -s <<'EOF'
+ssh "$TARGET" SOURCE_SHA="$SOURCE_SHA" bash -s <<'EOF'
 set -euo pipefail
 systemctl daemon-reload
 systemctl enable --now autonomy-registry
+before=$(systemctl show -p MainPID --value autonomy-registry)
 systemctl restart autonomy-registry
-sleep 1
-curl -fsS http://127.0.0.1:8477/healthz
-echo
+answer=""
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 1
+    answer=$(curl -fsS http://127.0.0.1:8477/versionz) && break || answer=""
+done
+after=$(systemctl show -p MainPID --value autonomy-registry)
+# The RUNNING process answers with the commit it was started from, so this
+# proves the restart took the new code, not only that files were copied.
+case "$answer" in
+*"\"commit\":\"$SOURCE_SHA\""*) ;;
+*) echo "the running service does not report $SOURCE_SHA: ${answer:-no answer}" >&2; exit 1 ;;
+esac
+[ "$before" != "$after" ] || { echo "the service was not restarted (pid $after)" >&2; exit 1; }
+echo "running: $answer (pid $before -> $after)"
 systemctl --no-pager --lines=5 status autonomy-registry
 EOF
 
