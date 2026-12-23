@@ -592,7 +592,7 @@ async def test_an_offer_above_the_default_grant_is_clamped_not_refused(hub, brok
     a, b = tunnel(hub, MACHINE_A, caps=NEW), tunnel(hub, MACHINE_B, caps=NEW)
     pair = await opened(broker, a, b, bytes_=16 * MIB, slots=1024)
     (ready_a,) = a.ws.ctrls(pair.source.channel_id)
-    assert ready_a["window"] == {"bytes": 256 * 1024, "slots": 256}
+    assert ready_a["window"] == {"bytes": 512 * 1024, "slots": 256}
     assert pair.state.may_send(a) and pair.priority_custody == 0
 
 

@@ -26,7 +26,8 @@ from tools.network.registry.tests.test_directed_stream_e2e import (
 )
 from tools.network.relaykit.frames import FRAME_DATA
 from tools.network.relaykit.fleet_stream_wire import (
-    CAP_SESSION_CONTROL, FLEET_STREAM_MAX_MESSAGE, build_fleet_credit, PAIR_CAPS_FOR_CAPABILITY,
+    CAP_MEMBER_MESSAGE, CAP_SESSION_CONTROL, FLEET_STREAM_MAX_MESSAGE, build_fleet_credit,
+    build_fleet_open_ok, PAIR_CAPS_FOR_CAPABILITY,
 )
 
 MIB = 1024 * 1024
@@ -100,8 +101,8 @@ def test_the_places_carry_four_machines_and_bound_what_strangers_make_us_hold():
     for capability, places in PLACES.items():
         _tunnel, process = PAIR_CAPS_FOR_CAPABILITY[capability]
         assert places.per_org >= each_way_between_four
-        held += (process - places.reserved) * 2 * DEFAULT_GRANT.window_bytes
-    assert held <= 208 * MIB
+        held += (process - places.reserved) * 2 * places.window_bytes
+    assert held <= 304 * MIB
 
 
 # -- speed --------------------------------------------------------------------
@@ -198,8 +199,6 @@ async def test_slowed_data_waits_and_steering_and_controls_go_ahead():
 
 
 def ds_open_ok(leg):
-    from tools.network.relaykit.fleet_stream_wire import build_fleet_open_ok
-
     return build_fleet_open_ok(nonce=leg.nonce, bytes_=4 * FRAME, slots=4)
 
 
@@ -260,6 +259,24 @@ async def test_a_wait_ends_by_itself():
 # -- the smaller window -------------------------------------------------------
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capability, granted, window", [
+    (CAP, False, 512), (CAP_SESSION_CONTROL, False, 256), (CAP_MEMBER_MESSAGE, False, 256),
+    (CAP_SESSION_CONTROL, True, 8 * 1024),
+])
+async def test_each_kind_of_pair_has_its_window(capability, granted, window):
+    hub = TunnelHub()
+    broker = _broker(hub, granted={"org-a"} if granted else ())
+    caps = (capability, ds.CAP_FLEET_GRANTS)
+    a, b = (tunnel(hub, machine, org="org-a", caps=caps) for machine in (MACHINE_A, MACHINE_B))
+    pair = broker.pair((await broker.open(a, args(b.machine), capability=capability))["pair_id"])
+    for leg in pair.legs:
+        leg.on_ctrl_raw(build_fleet_open_ok(nonce=leg.nonce, bytes_=16 * MIB, slots=1024))
+    await settle(6)
+    assert {leg.send_window.bytes for leg in pair.legs} == {window * 1024}
+    await broker.close_all()
+
+
 def test_the_largest_message_arrives_whole_through_the_window():
     """A message as large as the window, with its framing larger, both ways at
     once: it goes in pieces and arrives byte for byte."""
@@ -270,7 +287,7 @@ def test_the_largest_message_arrives_whole_through_the_window():
         try:
             left = await a.connector.fleet_streams.open(PERSONA, b.slot)
             right = await asyncio.wait_for(b.connector.fleet_streams.accepted.get(), 5)
-            assert left.send_window.bytes == right.send_window.bytes == 256 * 1024
+            assert left.send_window.bytes == right.send_window.bytes == 512 * 1024
             out, back = ([os.urandom(FLEET_STREAM_MAX_MESSAGE) for _ in range(4)] for _ in "ab")
 
             async def send(end, messages):
@@ -321,7 +338,7 @@ async def _push(port):
             return left, await asyncio.wait_for(b.connector.fleet_streams.accepted.get(), 5)
 
         received = 0
-        # The largest message there is, over a window of the same size.
+        # The largest message there is.
         block = os.urandom(FLEET_STREAM_MAX_MESSAGE)
 
         async def push(end):

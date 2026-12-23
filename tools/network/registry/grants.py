@@ -62,7 +62,7 @@ class Grant:
 #: What an organization without a row gets. Smaller than the wire's default
 #: (FLEET_STREAM_GRANT_BYTES, which the machines read as well): it bounds what
 #: this relay retains for all of them together.
-DEFAULT_GRANT = Grant(256 * 1024, FLEET_STREAM_GRANT_SLOTS, priority=False)
+DEFAULT_GRANT = Grant(512 * 1024, FLEET_STREAM_GRANT_SLOTS, priority=False)
 #: What a priority organization falls back to: past the process's priority
 #: budget, or toward a machine whose code predates grants.
 WIRE_DEFAULT = Grant(FLEET_STREAM_GRANT_BYTES, FLEET_STREAM_GRANT_SLOTS)
@@ -74,14 +74,19 @@ class Places:
     per_org: int
     #: Kept free of them, for the organizations with a grant.
     reserved: int
+    #: The most of DEFAULT_GRANT's window a pair of this kind gets.
+    window_bytes: int = DEFAULT_GRANT.window_bytes
 
 
+#: The window decides how fast ONE pair can go over a distance: it is refilled
+#: once per round trip, machine to machine. Synchronization is one large copy
+#: and gets the whole; steering and messages are small and get half.
 PLACES = {
     CAP_FLEET_DIRECTED_STREAM: Places(per_org=16, reserved=64),
     # A machine holds one connection to each other machine, each direction its
     # own: four machines need twelve.
-    CAP_SESSION_CONTROL: Places(per_org=16, reserved=16),
-    CAP_MEMBER_MESSAGE: Places(per_org=16, reserved=16),
+    CAP_SESSION_CONTROL: Places(per_org=16, reserved=16, window_bytes=256 * 1024),
+    CAP_MEMBER_MESSAGE: Places(per_org=16, reserved=16, window_bytes=256 * 1024),
 }
 
 

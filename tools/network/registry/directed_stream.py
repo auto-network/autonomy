@@ -51,6 +51,7 @@ import contextlib
 import logging
 import secrets
 from collections import deque
+from dataclasses import replace
 from typing import Callable, Dict, Optional, TYPE_CHECKING
 
 from tools.network.relaykit.frames import (
@@ -616,7 +617,11 @@ class DirectedStreamBroker:
             return sum(max(0, leg.offered_bytes - FLEET_STREAM_GRANT_BYTES)
                        for leg in pair.legs)
 
-        clamp(self._grant_of(org))
+        grant = self._grant_of(org)
+        places = self.places.get(pair.capability)
+        if not grant.priority and places is not None:
+            grant = replace(grant, window_bytes=min(grant.window_bytes, places.window_bytes))
+        clamp(grant)
         # A leg whose code predates grants refuses a READY window above the
         # default: never send it one. Its READY carries its peer's offer.
         for leg in pair.legs:
