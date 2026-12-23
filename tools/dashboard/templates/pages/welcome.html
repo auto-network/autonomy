@@ -88,6 +88,7 @@
 <div class="welcome ob-theme" x-data="welcomeApp()" x-init="init()" x-cloak data-testid="welcome"
      data-fleet-enrollment='{{ fleet_enrollment|default(none)|tojson }}'
      data-fleet-sync='{{ fleet_sync|default(false)|tojson }}'
+     data-setup="{{ 'open' if setup_open else 'done' }}"
      data-local-store-slugs='{{ local_store_slugs|tojson }}'>
 
   <template x-if="!ready">
@@ -189,7 +190,7 @@
         <p>A recovery code and a passkey.</p></div></div>
       <div class="step locked" x-show="showVault()"><div class="n" x-text="displayNo('vault')"></div><div class="body">
         <h2>Your vault</h2>
-        <p>How this dashboard reconnects after a restart.</p></div></div>
+        <p>How your secrets are kept.</p></div></div>
       <div class="step locked"><div class="n" x-text="displayNo(4)"></div><div class="body">
         <h2>Create an organization</h2>
         <p>Share your work with family, a team or a company.</p></div></div>
@@ -309,7 +310,7 @@
         <p>A recovery code and a passkey.</p></div></div>
       <div class="step locked" x-show="showVault()"><div class="n" x-text="displayNo('vault')"></div><div class="body">
         <h2>Your vault</h2>
-        <p>How this dashboard reconnects after a restart.</p></div></div>
+        <p>How your secrets are kept.</p></div></div>
       <div class="step locked"><div class="n" x-text="displayNo(4)"></div><div class="body">
         <h2>Create an organization</h2>
         <p>Share your work with family, a team or a company.</p></div></div>
@@ -418,7 +419,7 @@
         <button data-testid="welcome-secure" @click="secureAccount()">Begin</button></div>
       <div class="step locked" x-show="showVault()"><div class="n" x-text="displayNo('vault')"></div><div class="body">
         <h2>Your vault</h2>
-        <p>How this dashboard reconnects after a restart.</p></div></div>
+        <p>How your secrets are kept.</p></div></div>
       <div class="step locked"><div class="n" x-text="displayNo(4)"></div><div class="body">
         <h2>Create an organization</h2>
         <p>Share your work with family, a team or a company.</p></div></div>
@@ -525,7 +526,7 @@
       <div class="step" :class="assistantReady ? 'done' : 'current'" style="display:block" data-testid="welcome-step-workspace">
         <div style="display:flex;align-items:center;gap:1rem"><div class="n" x-html="assistantReady ? '&check;' : displayNo(5)"></div><div class="body">
         <h2>Software updates</h2>
-        <p x-text="assistantReady ? (assistantNames[assistantReady] + ' is connected.') : 'Choose your preferences.'"></p></div></div>
+        <p x-text="assistantReady ? 'Your update choices are saved.' : 'Choose your preferences.'"></p></div></div>
         <div data-testid="welcome-software-updates" style="margin-left:2.9rem">
         <label class="pref">
           <input type="checkbox" data-testid="welcome-update-auto-check"
@@ -545,6 +546,7 @@
         </label>
         <p class="pref-error" x-show="updatePrefError" x-text="updatePrefError" data-testid="welcome-update-pref-error"></p>
         </div></div>
+      <p class="sub" x-show="assistantReady" x-text="assistantReady ? (assistantNames[assistantReady] + ' is connected.') : ''" data-testid="welcome-assistant-connected" style="margin:1.2rem 0 0"></p>
       <button style="margin-top:1.2rem" data-testid="welcome-open-workspace" :disabled="startBusy" @click="assistantReady ? launchFirstSession() : goToWorkspace()"
               x-text="startBusy ? (assistantReady ? 'Starting your first session…' : 'Checking…') : assistantReady ? 'Launch your first session' : 'Get started'"></button>
       <p class="sub" x-show="startError" x-text="startError" data-testid="welcome-start-error" style="color:#fca5a5"></p>

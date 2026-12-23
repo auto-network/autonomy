@@ -64,12 +64,14 @@ function boot({ failed = [], submitThrows = null, passkeys = true, recovery = nu
       parseFactorPolicyArmor: async () => {
         const has = typeof armorHasRecovery === 'function' ? armorHasRecovery() : armorHasRecovery;
         if (has === 'unreadable') throw new Error('armor unreadable');
+        if (has && typeof has === 'object') return { recovery: has };
         return has ? { recovery: { recipient_public_key: 'ef' } } : {};
       },
     },
     './onboarding-secrets.js': { loadOrgSecrets: async () => [] },
     './ceremony/recovery-enrol.js': recovery || undefined,
     './ceremony/passkey-root-factor.js': rootFactor || undefined,
+    './ceremony/recovery.js': { deriveRecoveryFactors: async (code) => ({ recoveryPub: 'pub-' + Array.from(code).join('.') }) },
     './ceremony/signon-phases.js': {
       fetchPreparation: async () => ({ sealed: '00' }),
       prepareSignon: async (seed, enc, session, opts) => { calls.prepareOptions.push(opts); return {}; },
@@ -308,21 +310,31 @@ test('an unreadable armor is neither "has a code" nor "needs one"', async () => 
   assert.equal(w.document.querySelector('[data-testid="onboarding-recovery"]'), null);
 });
 
-test('a lost reply on saving the recovery code: it is saved now, so onboarding goes on', async () => {
-  let saved = false;
-  const { w } = boot({ armorHasRecovery: () => saved, recovery: {
-    newRecoveryCode: async () => ({ code: new Uint8Array([7]), printable: 'CODE-7' }),
-    enrolRecoveryCode: async () => { saved = true; throw new Error('this identity already has a recovery code'); },
-  } });
-  const q = s => w.document.querySelector(s);
-  await w.AutonomyOnboarding.open({ step: 2 });
-  q('#onboarding-addkey-password').value = 'correct-horse-battery';
-  const box = q('#onboarding-recovery-saved'); box.checked = true; box.dispatchEvent(new w.Event('change'));
-  q('#onboarding-skip-passkey').click();
-  for (let i = 0; i < 20 && q('#network-onboarding'); i++) await settle();
-  assert.equal(q('#network-onboarding'), null);
-  assert.equal(q('#onboarding-error'), null);
-});
+for (const [what, stored, goesOn] of [
+  ['the code shown here (its reply was lost)', { recipient_public_key: 'ef', recovery_pub: 'pub-7' }, true],
+  ['a code saved from another device', { recipient_public_key: 'ef', recovery_pub: 'pub-9' }, false],
+]) {
+  test(`a recovery code already stored: ${what}`, async () => {
+    let saved = false;
+    const { w } = boot({ armorHasRecovery: () => (saved ? stored : false), recovery: {
+      newRecoveryCode: async () => ({ code: new Uint8Array([7]), printable: 'CODE-7' }),
+      enrolRecoveryCode: async () => { saved = true; throw new Error('this identity already has a recovery code'); },
+    } });
+    const q = s => w.document.querySelector(s);
+    await w.AutonomyOnboarding.open({ step: 2 });
+    q('#onboarding-addkey-password').value = 'correct-horse-battery';
+    const box = q('#onboarding-recovery-saved'); box.checked = true; box.dispatchEvent(new w.Event('change'));
+    q('#onboarding-skip-passkey').click();
+    for (let i = 0; i < 20 && q('#network-onboarding') && !(q('#onboarding-error') || {}).textContent; i++) await settle();
+    if (goesOn) {
+      assert.equal(q('#network-onboarding'), null);
+    } else {
+      assert.equal(q('#onboarding-error').textContent,
+        'This dashboard already has a recovery code from another device. The one shown here doesn\u2019t work.');
+      assert.equal(q('[data-testid="onboarding-recovery-code"]'), null, 'the shown code goes away');
+    }
+  });
+}
 
 test('a number address can make no passkey: the sentence, not a raw error', async () => {
   const { w } = boot({ url: 'https://192.168.1.20:8080/welcome' });

@@ -307,6 +307,20 @@
     } catch (e) { return null; }
   }
 
+  // Whether *code* is the recovery code the stored identity carries: what
+  // the code derives must be the stored entry's recovery key.
+  async function _recoveryFits(code) {
+    try {
+      var personal = await _fetchJson('/api/identity/personal');
+      var policy = await _deps.load('./ceremony/root-factor-policy.js');
+      var envelope = await policy.parseFactorPolicyArmor(personal.armored_private_key);
+      if (!envelope.recovery || !envelope.recovery.recovery_pub) return false;
+      var derive = await _deps.load('./ceremony/recovery.js');
+      var factors = await derive.deriveRecoveryFactors(code);
+      return factors.recoveryPub === envelope.recovery.recovery_pub;
+    } catch (e) { return false; }
+  }
+
   async function open(opts) {
     opts = opts || {};
     O = {
@@ -435,9 +449,16 @@
       try {
         await recovery.enrolRecoveryCode({ password: password, recoveryCode: _pendingRecovery.code });
       } catch (e) {
-        // The reply to an earlier try may have been lost after the code was
-        // saved: if the identity now carries a recovery code, go on.
-        if (!/already has a recovery code/.test((e && e.message) || '') || (await hasRecoveryCode()) !== true) throw e;
+        if (!/already has a recovery code/.test((e && e.message) || '')) throw e;
+        // A recovery code is stored already. Go on only if it is THIS one
+        // (the reply to an earlier try was lost); one saved from another
+        // device means the code shown here opens nothing.
+        if (!(await _recoveryFits(_pendingRecovery.code))) {
+          _dropRecovery();
+          try { sessionStorage.removeItem(_shownKey()); } catch (e2) { /* nothing to forget */ }
+          if (O) { O.needsRecovery = false; _render(); }
+          throw new Error('This dashboard already has a recovery code from another device. The one shown here doesn\u2019t work.');
+        }
       }
       try { sessionStorage.removeItem(_shownKey()); } catch (e) { /* stale notice at worst */ }
       _dropRecovery();

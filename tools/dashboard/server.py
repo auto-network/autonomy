@@ -16352,6 +16352,10 @@ async def page_welcome_fragment(request):
         {
             "fleet_enrollment": _fleet_enrollment_first_render(),
             "fleet_sync": request.query_params.get("fleet_sync") == "1",
+            # While setup is unfinished the shell hides what leads nowhere yet
+            # (onboarding.css). An unreadable gate reads as not open, so the
+            # menu then stays.
+            "setup_open": await asyncio.to_thread(_welcome_gate_open),
             "local_store_slugs": sorted(LOCAL_STORE_SLUGS),
         },
         headers={"Cache-Control": "no-store"},

@@ -326,3 +326,25 @@ body:has([data-testid="welcome"]) .identity-trigger-bootstrap { display: none !i
   .welcome.ob-theme .step.current { row-gap: 0 !important; }
   .welcome.ob-theme .step.current > .body > h2 { margin-bottom: 10px !important; }
 }
+
+/* Review of landing B (2026-12-23). On a phone the Software updates step is
+   one column: title, then its two choices at full width (it is laid out as
+   a block, not the number/body grid of the other steps). */
+@media (max-width: 600px) {
+  .welcome.ob-theme .step.current[data-testid="welcome-step-workspace"] { display: block !important; }
+  .welcome.ob-theme [data-testid="welcome-software-updates"] { margin-left: 0 !important; margin-top: 10px; }
+  .welcome.ob-theme [data-testid="welcome-software-updates"] .pref-label { overflow-wrap: anywhere; }
+  /* The splash's one button stays in sight at the bottom edge. */
+  .welcome.ob-theme .splash-go { position: sticky; bottom: 14px; width: 100%; z-index: 2;
+    box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+}
+
+/* Before setup is finished, the menu, inbox, search and the page list lead a
+   newcomer nowhere (every page sends them back here), so they are hidden;
+   the name and the way to sign in or out stay. data-setup comes from the
+   server's Welcome gate, so /welcome opened on purpose after setup keeps
+   them (an app on the phone has no other way out). */
+body:has([data-testid="welcome"][data-setup="open"]) #nav-toggle,
+body:has([data-testid="welcome"][data-setup="open"]) header [data-testid="central-attention-root"],
+body:has([data-testid="welcome"][data-setup="open"]) #global-search-control,
+body:has([data-testid="welcome"][data-setup="open"]) #sidebar .sidebar-main { display: none !important; }

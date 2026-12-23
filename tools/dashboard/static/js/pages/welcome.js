@@ -235,6 +235,15 @@ function welcomeApp() {
     },
 
     async init() {
+      // When a step opens, bring it to the top: on a phone everything
+      // finished above it is tall, and the new step began below the fold.
+      var self = this;
+      if (this.$watch) this.$watch('step', function () {
+        setTimeout(function () {
+          var el = document.querySelector('[data-testid="welcome"] .step.current');
+          if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        }, 60);
+      });
       // Server first-render facts ride on the fragment root (see
       // templates/pages/welcome.html); read them before the first refresh.
       var data = (this.$root && this.$root.dataset) || {};
@@ -698,6 +707,9 @@ function welcomeApp() {
     reachPhases() {
       var st = this.reachStatus || this.reach || {};
       if (st.mode !== 'autonomy' || !st.origin) return [];
+      // Once the address is live, the step shows the address and its tick
+      // only (review, 2026-12-23).
+      if (this.reachLive()) return [];
       var rows;
       if (Array.isArray(st.phases) && st.phases.length) {
         rows = st.phases.map(function (p) { return { id: p.id, state: p.state, detail: p.detail || '' }; });

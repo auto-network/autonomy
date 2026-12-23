@@ -416,3 +416,26 @@ def test_collaborative_org_excludes_followed_mirror(monkeypatch):
     monkeypatch.setattr(org_ops, "list_orgs",
                         lambda *a, **k: _orgs("personal", "acme") + [mirror])
     assert server._has_collaborative_org() is True
+
+
+# ── Before setup the shell hides what leads nowhere (review, 2026-12-23) ──
+
+@pytest.mark.parametrize("gate_open, setup", [(True, "open"), (False, "done")],
+                         ids=["fresh-machine", "finished-machine"])
+def test_the_fragment_says_whether_setup_is_open(test_client, monkeypatch, gate_open, setup):
+    from tools.dashboard import server
+    monkeypatch.setattr(server, "_welcome_gate_open", lambda: gate_open)
+    html = test_client.get("/pages/welcome").text
+    assert f'data-setup="{setup}"' in html
+
+
+def test_only_menu_inbox_search_and_the_page_list_are_hidden_while_setup_is_open():
+    css = (Path(__file__).resolve().parents[1] / "static" / "css" / "onboarding.css").read_text(encoding="utf-8")
+    start = css.index("Before setup is finished")
+    block = css[start:css.index("}", start) + 1]
+    for hidden in ("#nav-toggle", '[data-testid="central-attention-root"]', "#global-search-control",
+                   "#sidebar .sidebar-main"):
+        assert f'body:has([data-testid="welcome"][data-setup="open"]) ' in block and hidden in block
+    # The name and the way to sign in or out stay.
+    for kept in ("identity-brand", "identity-sidebar-slot", "identity-trigger"):
+        assert kept not in block
