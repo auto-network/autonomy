@@ -327,3 +327,19 @@ def test_a_vm_host_that_is_silent_leaves_its_rows_marked_not_gone(monkeypatch):
     assert kept.commits_ahead == 2 and kept.unread and not kept.ff_eligible
     failed = microvm_worktrees._row({"session": "vm-1", "repo": "x", "error": "status timed out"})
     assert failed.unread == "status timed out" and failed.is_dirty and not failed.ff_eligible
+
+
+def test_a_row_asks_git_cherry_once(world, monkeypatch):
+    """It compares the content of every commit a branch has: about 90 % of a
+    slow row's time, and it was asked twice."""
+    asked, real = [], wm._git_output
+
+    def git_output(args, cwd, **kw):
+        asked.append(args[0])
+        return real(args, cwd, **kw)
+
+    monkeypatch.setattr(wm, "_git_output", git_output)
+    world.go.set()
+    rows = wtm.scan_all_worktrees()
+    assert [(r.commits_ahead, r.ff_eligible) for r in rows] == [(1, True)] * 2
+    assert asked.count("cherry") == len(rows)

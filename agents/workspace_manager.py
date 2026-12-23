@@ -4130,6 +4130,9 @@ def scan_all_worktrees(
                 raw_commits = _worktree_commits(
                     repo_dir, logical_name, base_ref=base_ref,
                 )
+                # What _worktree_commits_ahead would count: both take git cherry's
+                # "+" lines, and cherry is most of what a row costs.
+                raw_commits_ahead = len(raw_commits)
                 net_empty = bool(raw_commits) and _worktree_net_empty(
                     repo_dir, base_ref=base_ref,
                 )
@@ -4140,7 +4143,6 @@ def scan_all_worktrees(
                     raw_commits = []
                 commits = _workflow_resolved_commits(logical_name, raw_commits)
                 commits_ahead = len(commits)
-                raw_commits_ahead = _worktree_commits_ahead(repo_dir, base_ref=base_ref)
                 rebase_required = _worktree_rebase_required(
                     repo_dir,
                     logical_name,
