@@ -135,7 +135,7 @@ test('Secure your account shows the recovery code, requires saving it, and enrol
   w.addEventListener('autonomy:passkey-skipped', () => { skipped += 1; });
   await w.AutonomyOnboarding.open({ step: 2 });
   const q = s => w.document.querySelector(s);
-  assert.match(q('[data-testid="onboarding-count"]').textContent, /Step 3 of 5/);
+  assert.match(q('[data-testid="onboarding-count"]').textContent, /Step 3 of 6/);
   assert.equal(q('#network-onboarding h1').textContent, 'Secure your account');
   assert.equal(q('[data-testid="onboarding-recovery-code"]').textContent, 'TIDE-HARBOUR-41-LANTERN');
   assert.equal(q('#onboarding-primary').textContent, 'Create passkey');
@@ -177,7 +177,7 @@ test('the name step carries the Welcome page count, asks no recovery code and ha
   const { w } = boot();
   await w.AutonomyOnboarding.open();
   const doc = w.document;
-  assert.match(doc.querySelector('[data-testid="onboarding-count"]').textContent, /Step 1 of 5/);
+  assert.match(doc.querySelector('[data-testid="onboarding-count"]').textContent, /Step 1 of 6/);
   assert.equal(doc.querySelector('[data-testid="onboarding-step-orgs"]'), null);
   assert.equal(doc.querySelector('[data-testid="onboarding-recovery"]'), null);
   assert.doesNotMatch(doc.body.textContent, /of 3|Organizations|already on this machine/);

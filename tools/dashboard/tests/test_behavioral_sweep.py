@@ -14944,7 +14944,7 @@ class TestOnboardingSurface:
     def test_step1_you(self):
         c = self._checks
         assert c["step1_heading"] == "You"
-        assert c["step1_count"] == "Step 1 of 5"
+        assert c["step1_count"] == "Step 1 of 6"
         assert c["step1_inputs"] is True
         assert c["step1_has_password_help"] is True   # password, not passphrase
         assert c["step1_progress"] is True

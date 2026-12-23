@@ -517,16 +517,16 @@
     'stroke="currentColor" stroke-width="3.2" stroke-linejoin="miter"/><path d="M10.6 20 H21.4" ' +
     'stroke="currentColor" stroke-width="2.6"/></svg>';
 
-  // The Welcome page's count (five steps): the name and password are step 1,
+  // The Welcome page's count (six steps): the name and password are step 1,
   // Secure your account is step 3 (auto-ft7nt).
   function _kickerHtml(step) {
     if (!window.__AUTONOMY_WELCOME_SHELL__ && step !== 1) return '';
     var n = step === 2 ? 3 : 1;
     var bars = '';
-    var total = window.AutonomyWelcomeTotal ? window.AutonomyWelcomeTotal() : 5;
+    var total = window.AutonomyWelcomeTotal ? window.AutonomyWelcomeTotal() : 6;
     var at = window.AutonomyWelcomeNo ? window.AutonomyWelcomeNo(n) : n;
     for (var i = 1; i <= total; i++) bars += '<i class="' + (i < at ? 'done' : i === at ? 'on' : '') + '"></i>';
-    var count = window.AutonomyWelcomeCount ? window.AutonomyWelcomeCount(n) : 'Step ' + n + ' of 5';
+    var count = window.AutonomyWelcomeCount ? window.AutonomyWelcomeCount(n) : 'Step ' + n + ' of 6';
     return '<div class="ob-bars" aria-hidden="true">' + bars + '</div>' +
       '<p class="ob-kick" data-testid="onboarding-count">' + count + '</p>';
   }

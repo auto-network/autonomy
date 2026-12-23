@@ -558,9 +558,10 @@ function welcomeApp() {
     },
     // Your vault appears once the address is chosen, on every path (the
     // question only on the Autonomy Network), so onboarding has six steps.
+    // Your vault is a step on every path, so the list and the count show it
+    // from the start: six steps throughout, never five that become six.
     showVault() {
-      var st = this.reachStatus || this.reach || {};
-      return !!(this.reach && this.reach.recorded) && !!st.mode;
+      return true;
     },
     // The question about remote unlock after a restart is asked only once a
     // restart obeys the answer (review, 2026-12-23): until then it would
