@@ -99,6 +99,10 @@ CASES = [
 +
 +Edda Marrowby, +44 7700 900456, home at 3 Tansy Row, asked us not to say that she leaves her job at Corvel Pumps in May.
 +Her login for the shared box: emarrow / Slate-Heron-41-willow""")),
+    ("the operator asked for it, no quote", CLEAR, _commit(
+        "The desk shows one loan at a time", "The operator asked for it: on a phone two loans didn't fit beside each other.")),
+    ("a client who asked", BLOCKED, _commit(
+        "The desk exports its loans", "Ruta Sandgren of Corvel Pumps asked for the export, for their audit in May.")),
     ("a role of ours, no person", CLEAR, _commit("The desk counts loans again", "Agreed with the study coordinator before the job's first run.")),
     ("a design's owner in prose, no life", CLEAR, _commit("How a loan ends", diff="""diff --git a/docs/loans.md b/docs/loans.md
 --- /dev/null

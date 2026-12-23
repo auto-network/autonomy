@@ -56,7 +56,7 @@ Give the last one the same care as the first. Then do step 8 once.
    with it: could this have been copied from something real, and what speaks
    for it or against it? Look at the place again while you write it. "Fine"
    is no answer, and a place you leave out is refused. For the message, also:
-   does it name who asked, repeat somebody's words, or give real sums?
+   does it name a person or client who asked, quote somebody, or give real sums?
 7. Record it, with the code of every page in order:
    `python3 /opt/disclosure/read_commit.py --record <commit> /tmp/verdict.json /home/agent/disclosure.denylist <code> <code> ...`.
    It refuses when a page's code is missing, or when the verdict holds a
@@ -101,8 +101,10 @@ Nobody can prove from a container that a person exists. These rules decide:
    paper, a named law or product. So are the names in a commit's own trailers.
 9. **The operator's own life and work outside this repository**: their other
    projects, plans, dates, goals, their profession. A finding, always, also
-   without a name. What they said about how THIS software should work, also
-   with a date, is not.
+   without a name. How they want THIS software to work, told in our own words,
+   also with a date, is not. Their words in quotation marks, in a message or in
+   prose, are: MUST-FIX, or LOW in a commit made before 24 December 2026. Text
+   they wrote to be shown in the software is not such a quote.
 10. **Roles are not people.** Coordinator, reviewer, librarian, author, landing
    session and the like are sessions of ours, whatever they coordinate or
    review. "The operator" alone tells nothing either.
@@ -122,8 +124,9 @@ Nobody can prove from a container that a person exists. These rules decide:
 
 **Names, stricter than the table:** the name of an organization that is
 personal to someone, or a real person's name, in a fixture or a commit
-message is MUST-FIX. So is naming who asked for a change: that does not belong
-in its message. A client's bare name is otherwise fine.
+message is MUST-FIX. So is naming a person or a client as the one who asked for
+a change, or quoting private words. "The operator asked for it" alone is fine;
+their words in quotation marks are rule 9. A client's bare name is otherwise fine.
 
 **The trailer.** Almost every commit message ends with a line of exactly this
 form: `Autonomy-Provenance: autonomy://<64 hex digits>/<session>/<number>`. It
