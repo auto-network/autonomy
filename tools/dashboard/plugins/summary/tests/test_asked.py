@@ -271,11 +271,10 @@ def test_one_session_hears_it_and_another_does_it(q):
     assert q.post(f"took/{rid}", {"declined": "No."}).status_code == 404
 
 
-def test_a_named_session_is_found_only_when_it_is_ours_and_runs(monkeypatch):
-    rows = {"a@Desk": {"state": "idle"}, "b@Desk": {"state": "idle"}, "b@Home": {"state": "idle"}, "c@Desk": {"state": "dead"},
-            "d@Desk": {"state": "idle", "org": "anchore"}}
-    monkeypatch.setattr(runtime, "_sessions_everywhere", lambda: rows)
-    assert [runtime._running_ref(A, x) for x in ("a", "b", "b@home", "c", "d", "e")] == ["a@Desk", "", "b@Home", "", "", ""]
+def test_a_named_session_is_found_only_when_its_organization_sees_it(monkeypatch):
+    seen_by = {A: ["a@Desk", "b@Desk", "b@Home"], "anchore": ["d@Desk"]}
+    monkeypatch.setattr(runtime, "live_session_rows", lambda org: [{"ref": r, "title": "x"} for r in seen_by[org]] + [{"ref": "", "title": ""}])
+    assert [runtime._running_ref(A, x) for x in ("a", "A@desk", "b", "b@home", "d", "d@Desk", "e", "")] == ["a@Desk", "a@Desk", "", "b@Home", "", "", "", ""]
 
 
 def test_a_command_reaches_the_route_whole(q, monkeypatch, capsys):

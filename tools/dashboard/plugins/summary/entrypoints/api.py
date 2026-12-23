@@ -525,21 +525,29 @@ def _links(body: dict) -> dict:
 
 
 async def post_took(request: Request) -> JSONResponse:
-    """The calling session names something the operator asked it for
-    (`graph ask took`), or, with an id, says more about it."""
+    """The calling session names something the operator asked for (`graph ask
+    took`). *session*: who will do it, one its organization sees running. It
+    is written into the record and nothing reaches that session."""
     got = await _session_body(request)
     if isinstance(got, JSONResponse):
         return got
     session, org, body = got
     rt = _asks()
-    svc, ref, line = rt.asked_service(), f"{session}@{rt.machine_label()}", str(body.get("line") or "")
-    rid = request.path_params.get("request_id")
-    if rid:
-        out = await asyncio.to_thread(lambda: svc.update(org, ref, rid, line=line, **_links(body)))
-    else:
-        out = await asyncio.to_thread(lambda: svc.take(org, ref, librarian.machine_tag(), line=line, words=str(body.get("words") or ""),
-                                                       message=str(body.get("message") or ""), holder=str(body.get("session") or ""),
-                                                       **_links(body)))
+    out = await asyncio.to_thread(lambda: rt.asked_service().take(
+        org, f"{session}@{rt.machine_label()}", librarian.machine_tag(), line=str(body.get("line") or ""), words=str(body.get("words") or ""),
+        message=str(body.get("message") or ""), holder=str(body.get("session") or ""), **_links(body)))
+    return JSONResponse(out, status_code={"missing": 404, "rejected": 400}.get(out["status"], 200))
+
+
+async def post_took_more(request: Request) -> JSONResponse:
+    """The session that does it, or the one that named it, says more."""
+    got = await _session_body(request)
+    if isinstance(got, JSONResponse):
+        return got
+    caller, org, body = got
+    rt = _asks()
+    out = await asyncio.to_thread(lambda: rt.asked_service().update(
+        org, f"{caller}@{rt.machine_label()}", request.path_params["request_id"], line=str(body.get("line") or ""), **_links(body)))
     return JSONResponse(out, status_code={"missing": 404, "rejected": 400}.get(out["status"], 200))
 
 
@@ -1154,7 +1162,7 @@ routes: list[Route] = [
     Route("/api/summary/say", post_say, methods=["POST"]),
     Route("/api/summary/took", get_took, methods=["GET"]),
     Route("/api/summary/took", post_took, methods=["POST"]),
-    Route("/api/summary/took/{request_id}", post_took, methods=["POST"]),
+    Route("/api/summary/took/{request_id}", post_took_more, methods=["POST"]),
     Route("/api/summary/say/seen", get_say_seen, methods=["GET"]),
     Route("/api/summary/message/dismiss", post_message_dismiss, methods=["POST"]),
     Route("/api/summary/message/{message_id}/reply", post_reply, methods=["POST"]),

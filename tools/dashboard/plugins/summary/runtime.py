@@ -979,11 +979,11 @@ def asked_service():
 
 
 def _running_ref(org: str, name: str) -> str:
-    """The full name@machine of a session the caller named, if it is one of
-    *org*'s that runs; a bare name is enough when only one machine has it."""
-    rows = {ref: r for ref, r in _sessions_everywhere().items() if ref.lower() == name.lower() or ref.partition("@")[0] == name}
-    rows = [ref for ref, r in rows.items() if (r.get("org") or org) == org and str(r.get("state") or "").lower() != "dead"]
-    return rows[0] if len(rows) == 1 else ""
+    """The full name@machine of a session the caller named, if *org* may see
+    it running (live_session_rows; unknown is no); a bare name is enough when
+    only one machine has it."""
+    refs = {s["ref"] for s in live_session_rows(org) if s["ref"] and name.lower() in (s["ref"].lower(), s["ref"].partition("@")[0].lower())}
+    return refs.pop() if len(refs) == 1 else ""
 
 
 def asked_for(org: str) -> list[dict]:
