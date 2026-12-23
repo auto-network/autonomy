@@ -127,7 +127,7 @@ async def api_landing_list(request: Request) -> Response:
     state = request.query_params.get("state") or ""
 
     def act(_by, _body):
-        return {"requests": _shown({k: v for k, v in record.read_all(ORG).items() if not state or v["state"] == state})}
+        return {"compared": record.compare(record.read_all(ORG)), "requests": _shown({k: v for k, v in record.read_all(ORG).items() if not state or v["state"] == state})}
 
     return await _run(request, act)
 

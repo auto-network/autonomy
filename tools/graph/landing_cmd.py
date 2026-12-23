@@ -56,10 +56,12 @@ def _show(item: dict, full: bool = False) -> None:
             print(f"    {tests['by']} reported {tests['passed']} passed, {tests['failed']} failed {tests['at']}")
     if item["landed"]:
         print(f"    landed as {' '.join(sha[:9] for sha in item['landed'])} at {item['ended_at']}")
+        for why in item.get("stopped_by") or []:
+            print(f"    the program would not have: {why}")
     for why in item["missing"]:
         print(f"    ✗ {why}")
     if item["state"] == "waiting" and not item["missing"]:
-        print("    ✓ nothing stops it")
+        print("    ✓ nothing stops it" + (f" since {item['ready_at']}" if item.get("ready_at") else ""))
 
 
 def cmd_request(args) -> None:
@@ -76,11 +78,16 @@ def cmd_request(args) -> None:
 
 
 def cmd_list(args) -> None:
-    items = _call("GET", "/api/landing" + ("" if args.all else "?state=waiting"))["requests"]
+    out = _call("GET", "/api/landing" + ("" if args.all else "?state=waiting"))
+    items = out["requests"]
     for item in items:
         _show(item)
     if not items:
         print("  nothing waits to land")
+    said = out["compared"]
+    if said["same"] or said["refused"]:
+        print(f"  Watch mode: of {said['same'] + said['refused']} landed, the program would have landed "
+              f"{said['same']} and refused {said['refused']}")
 
 
 def cmd_show(args) -> None:

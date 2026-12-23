@@ -122,7 +122,8 @@ def request(org: str, by: str, repo: str, commits: list[dict], note: str = "") -
         request_id = f"{at.replace('-', '').replace(':', '')[:15]}-{commits[-1]['sha'][:10]}"
         _write(org, request_id, {
             "author": by, "repo": repo, "commits": commits, "note": note[:4000], "requested_at": at,
-            "state": "waiting", "reviews": [], "holds": [], "tests": [], "landed": [], "ended_at": ""})
+            "state": "waiting", "reviews": [], "holds": [], "tests": [], "landed": [], "ended_at": "",
+            "ready_at": "", "stopped_by": []})
         return request_id
 
 
@@ -165,6 +166,35 @@ def act(org: str, by: str, request_id: str, action: str, body: dict[str, Any]) -
             raise Refused(f"unknown action {action!r}")
         _write(org, request_id, record)
         return record
+
+
+def compare(records: dict[str, dict]) -> dict[str, int]:
+    """Watch mode in three numbers, over what landed: the program would have
+    landed it too; it would have refused; and of those waiting, it would have
+    landed them by now."""
+    landed = [item for item in records.values() if item["state"] == "landed"]
+    return {"same": sum(1 for item in landed if not item["stopped_by"]),
+            "refused": sum(1 for item in landed if item["stopped_by"]),
+            "would_now": sum(1 for item in records.values() if item["state"] == "waiting" and item["ready_at"])}
+
+
+def observe(org: str, request_id: str, master: dict[str, str], verdicts: dict[str, dict],
+            reviewers: list[str]) -> bool:
+    """What watch mode sees of one request: note when nothing stops it, and
+    close it when *master* ``{scan key: commit}`` holds all its commits, with
+    what still stopped it then. Returns whether the record changed."""
+    with _locked():
+        record = _open(org, request_id)
+        stopped = missing(record, verdicts, reviewers)
+        landed = [master.get(commit["key"]) for commit in record["commits"]]
+        before = record["ready_at"]
+        record["ready_at"] = "" if stopped else before or _now()
+        if all(landed):
+            record.update(state="landed", landed=landed, ended_at=_now(), stopped_by=stopped)
+        elif record["ready_at"] == before:
+            return False
+        _write(org, request_id, record)
+        return True
 
 
 @contextlib.contextmanager

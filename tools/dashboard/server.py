@@ -27369,6 +27369,10 @@ _session_presence_writer = None
 _connector_links = None
 
 
+#: What the landing program would do (tools/landing/watch.py); it moves nothing.
+_landing_watch_task: asyncio.Task | None = None
+
+
 async def _software_update_poller() -> None:
     """The scheduled software-update check (software_update.run_poller),
     announced on SSE ``software_update`` when ``behind`` changes."""
@@ -28583,6 +28587,7 @@ async def _on_shutdown():
             _mock_event_watcher_task,
             _harness_usage_poller_task,
             _software_update_poller_task,
+            _landing_watch_task,
             _tokens_rollup_poller_task,
             _host_usage_history_task,
             _node_collect_task,
@@ -28676,7 +28681,7 @@ async def _activate_worker(reason: str) -> None:
     lived inline in ``_on_startup``.
     """
     global _worker_activated
-    global _codex_credentials_refresh_task, _software_update_poller_task
+    global _codex_credentials_refresh_task, _software_update_poller_task, _landing_watch_task
     if _worker_activated:
         return
     _worker_activated = True
@@ -28829,6 +28834,9 @@ async def _activate_worker(reason: str) -> None:
     if _should_run_harness_usage_poller():
         # Fetches origin and may fast-forward the checkout: one worker only,
         # so it starts at activation, like the Codex credentials refresh poller.
+        from tools.landing import watch as _landing_watch
+
+        _landing_watch_task = asyncio.create_task(_landing_watch.run(), name="landing-watch")
         _software_update_poller_task = asyncio.create_task(
             _software_update_poller(), name="software-update-poller")
     if _codex_credentials_refresh.should_run_codex_credentials_refresh_poller():

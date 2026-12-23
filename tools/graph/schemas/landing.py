@@ -69,7 +69,10 @@ class LandingRequestV1(SettingSchema):
     holds: list = field(default_factory=list, description="[{by, at, why, lifted_by, lifted_at}].")
     tests: list = field(default_factory=list, description="[{by, at, passed, failed, note}]: what a session reported.")
     landed: list = field(default_factory=list, description="The commits it became on master.")
-    ended_at: str = field(default="", description="When it landed or was withdrawn.")
+    ended_at: str = field(default="", description="When it landed, or was seen on master, or was withdrawn.")
+    ready_at: str = field(default="", description="Since when nothing stops it: the program would land it then.")
+    stopped_by: list = field(default_factory=list,
+                             description="What still stopped it when it landed; empty: the program would have too.")
 
     @classmethod
     def validate_member_key(cls, key: str) -> None:
