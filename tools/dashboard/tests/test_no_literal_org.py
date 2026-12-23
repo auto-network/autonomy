@@ -35,6 +35,16 @@ ALLOWLIST = {
         "change, applied only where that org exists"),
 }
 
+#: path -> {the exact line: why it is legitimate}. For a file where one line
+#: is right; any other literal in it still fails.
+ALLOWED_LINES = {
+    "tools/dashboard/push_signed.py": {
+        'DISCLOSURE_ORG = "autonomy"': (
+            "the one public repository, PUBLISH_REPO, is that organization's, "
+            "and so are the scans that judge it; never the caller's org"),
+    },
+}
+
 
 def _offenders():
     for root in ROOTS:
@@ -52,6 +62,8 @@ def _offenders():
                 continue
             for lineno, line in enumerate(text.splitlines(), 1):
                 code = line.split("#", 1)[0] if path.suffix == ".py" else line
+                if line.strip() in ALLOWED_LINES.get(rel, ()):
+                    continue
                 if any(p.search(code) for p in PATTERNS):
                     yield f"{rel}:{lineno}: {line.strip()}"
 
@@ -66,3 +78,9 @@ def test_no_code_names_autonomy_as_its_target_org():
 def test_allowlisted_files_still_exist():
     for rel in ALLOWLIST:
         assert (REPO / rel).is_file(), rel
+
+
+def test_allowed_lines_still_exist():
+    for rel, lines in ALLOWED_LINES.items():
+        present = {line.strip() for line in (REPO / rel).read_text(encoding="utf-8").splitlines()}
+        assert set(lines) <= present, rel
