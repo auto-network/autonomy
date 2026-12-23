@@ -339,7 +339,7 @@ fi
 
 echo
 echo "Node is up. Open it:"
-first_visit "$(docker ps -q --filter label=com.docker.compose.project=autonomy \
+first_visit "$(docker ps --format '{{.Names}}' --filter label=com.docker.compose.project=autonomy \
     --filter label=com.docker.compose.service=dashboard)"
 echo "Next, in the operator's browser:"
 case "$ROLE_KIND" in
