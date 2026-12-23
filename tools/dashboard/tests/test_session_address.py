@@ -187,6 +187,7 @@ WRITERS = {
     "plugins/mission/page.html": (1, "a pillar's seat, on any machine"),
     "plugins/mission_control/compose.py": (1, "sessions live here"),
     "plugins/mission_control/viewer/bootstrap.js": (1, "participants, on any machine"),
+    "plugins/summary/answering.py": (1, "the session that asks to answer the operator, as name@machine"),
     "plugins/summary/page/summary-view.html": (4, "the asker, as name@machine"),
     "plugins/summary/projects.py": (2, "the asker, as name@machine"),
     "plugins/summary/runtime.py": (1, "a session the overview names, as name@machine"),
