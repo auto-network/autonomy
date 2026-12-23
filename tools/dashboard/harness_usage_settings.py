@@ -15,6 +15,7 @@ from tools.graph.schemas.registry import (
     cache,
     field,
     keyed_per_entity,
+    singleton,
 )
 
 
@@ -30,6 +31,45 @@ HARNESS_USAGE_ORG = "personal"
 # Keep UI staleness much tighter than the cache TTL, and let cache-gc
 # sweep old rows eventually when identities stop reporting entirely.
 HARNESS_USAGE_CACHE_TTL = timedelta(minutes=15)
+
+USAGE_PROBE_SET_ID = "dashboard.harness.usage_probe"
+USAGE_PROBE_REVISION = 1
+USAGE_PROBE_KEY = "__default__"
+#: The note of a Claude row while the probe is off: "switched off", as
+#: distinct from a reading that is not there yet or failed.
+USAGE_PROBE_OFF_NOTE = "no reading: the usage request to Anthropic is switched off"
+
+
+@home("personal")
+@publication_band(max="raw")
+@singleton(key=USAGE_PROBE_KEY)
+class HarnessUsageProbeV1(SettingSchema):
+    """Whether the operator's dashboards ask Anthropic what is left of a plan.
+
+    The reading comes from the headers of a one-token message sent every 15
+    minutes with each installed Claude account's own sign-in, outside Claude
+    Code. Whether Anthropic's terms allow that is not settled, so without a
+    row it is off: a new installation sends nothing. One personal row, for
+    every machine of the operator.
+    """
+
+    set_id = USAGE_PROBE_SET_ID
+    schema_revision = USAGE_PROBE_REVISION
+
+    claude: bool = field(default=False, description="Send the one-token request to Anthropic that reads each Claude account's remaining usage.")
+
+
+def claude_probe_enabled() -> bool:
+    """The operator's choice; off when unset or unreadable."""
+    try:
+        from tools.graph.settings_ops import read_set_key
+
+        row = read_set_key(USAGE_PROBE_SET_ID, USAGE_PROBE_KEY, org=HARNESS_USAGE_ORG, peers=[])
+    except Exception:
+        return False
+    payload = row.get("payload") if isinstance(row, dict) else getattr(row, "payload", None)
+    return isinstance(payload, dict) and payload.get("claude") is True
+
 
 _publish_lock = threading.RLock()
 _published_payload_fingerprints: dict[str, str] = {}
