@@ -87,21 +87,18 @@ Your assistants contact their makers, and whatever your work asks of them.
 
 ## Removing it
 
-This deletes Autonomy **and everything in it**: notes, sessions, keys. Make a
-backup first ([`DEPLOY.md`](DEPLOY.md), "Portable snapshot and restore").
+This deletes Autonomy **and everything in it**: notes, sessions, keys, also
+assistants that are at work. Make a backup first ([`DEPLOY.md`](DEPLOY.md),
+"Portable snapshot and restore").
 
 ```bash
-docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v autonomy-code:/app -w /app \
-  --entrypoint docker "$(docker inspect -f '{{.Config.Image}}' autonomy-dashboard-1)" compose down
-docker volume rm autonomy-code autonomy-data autonomy-orgs
+curl -fsSLO https://raw.githubusercontent.com/auto-network/autonomy/master/deploy/remove.sh
+bash remove.sh
 ```
 
-Then restart the computer (with Docker Desktop: restart Docker). Until then the
-keys Autonomy worked with stay in its memory.
-
-Images and other volumes whose names begin with `autonomy` stay until you
-delete them: `docker images`, `docker volume ls`. If you chose a folder of your
-own for the data, see `deploy/install/INSTALL.md`, "To reset and start fresh".
+It shows everything it would delete and asks before it does. Then restart the
+computer (with Docker Desktop: restart Docker): until then the keys Autonomy
+worked with stay in its memory.
 
 ## More
 

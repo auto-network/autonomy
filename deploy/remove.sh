@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Remove Autonomy from this computer, with everything in it.
+#
+#   bash remove.sh          shows what would go, asks, then deletes exactly that
+#   bash remove.sh --list   only shows it
+#
+# It takes what is provably this installation's: by the labels Compose and the
+# session launcher set, and by exact names for the rest. Never by the beginning
+# of a name: somebody's own autonomy-something, or a second Autonomy under
+# another project name, stays. It never forces: a volume or an image something
+# else still uses is refused by Docker and stays.
+# Runs on macOS too: bash 3.2, no GNU tools.
+set -uo pipefail
+
+PROJECT=label=com.docker.compose.project=autonomy  # `name:` in docker-compose.yml
+VOLUMES="autonomy-code autonomy-data autonomy-orgs autonomy-tmux autonomy-service-gateway-control autonomy-prometheus-data"
+LEASES=autonomy_leases                              # tools/dashboard/plugins/browser
+IMAGES="autonomy-node autonomy-service-gateway autonomy-session autonomy-session-platform autonomy-session-dind autonomy-host-terminal autonomy-browser autonomy-whisper autonomy-comfyui autonomy-python"
+
+LIST_ONLY=0
+case "${1:-}" in
+    "") ;;
+    --list) LIST_ONLY=1 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+esac
+docker info >/dev/null 2>&1 || { echo "Docker does not answer. Start it, or run this with sudo if your account may not use Docker." >&2; exit 2; }
+
+containers() {  # a session carries no project label: it is known by the volumes it uses
+    local v by=()
+    for v in $VOLUMES; do by+=(--filter "volume=$v"); done
+    { docker ps -a --format '{{.Names}}' --filter "$PROJECT"
+      docker ps -a --format '{{.Names}}' "${by[@]}"
+      docker ps -a --format '{{.Names}}' --filter "network=$LEASES"; } | sed "/^$/d" | sort -u
+}
+volumes() {
+    local v
+    { docker volume ls -q --filter "$PROJECT"
+      docker volume ls -q --filter label=autonomy.session
+      for v in $VOLUMES; do docker volume inspect --format '{{.Name}}' "$v" 2>/dev/null; done; } | sed "/^$/d" | sort -u
+}
+networks() {
+    { docker network ls --format '{{.Name}}' --filter "$PROJECT"
+      docker network inspect --format '{{.Name}}' "$LEASES" 2>/dev/null; } | sed "/^$/d" | sort -u
+}
+images() {
+    docker images --digests --format '{{.Repository}} {{.Tag}} {{.Digest}}' | while read -r repo tag digest; do
+        case " $IMAGES " in *" $repo "*) ;; *) case "$repo" in ghcr.io/auto-network/*) ;; *) continue ;; esac ;; esac
+        if [[ "$tag" != "<none>" ]]; then echo "$repo:$tag"; elif [[ "$digest" != "<none>" ]]; then echo "$repo@$digest"; fi
+    done | sed "/^$/d" | sort -u
+}
+
+show() { echo; echo "$1"; if [[ -n "$2" ]]; then printf '%s\n' "$2" | sed 's/^/  /'; else echo "  none"; fi; }
+C="$(containers)" V="$(volumes)" N="$(networks)" I="$(images)"
+if [[ -z "$C$V$N$I" ]]; then echo "Nothing of Autonomy's is in this Docker."; exit 0; fi
+echo "This is what belongs to Autonomy in this Docker:"
+show "Containers, running assistants included:" "$C"
+show "Volumes, with all notes, sessions and keys:" "$V"
+show "Networks:" "$N"
+show "Images:" "$I"
+echo
+[[ $LIST_ONLY -eq 1 ]] && exit 0
+echo "Check that everything in this list is Autonomy's. It is deleted for good; only a backup brings it back."
+echo "If a second Autonomy is on this computer, stores of its ended sessions and images it does not use right"
+echo "now can be in the list too: they look the same."
+read -r -p 'Type "remove" to delete it: ' answer || answer=""
+[[ "$answer" == remove ]] || { echo "Nothing was deleted."; exit 1; }
+
+gone() {  # gone <docker command...> <names, one per line> ; deletes each, says what stayed
+    local names="$1" name; shift
+    printf '%s\n' "$names" | while read -r name; do
+        [[ -z "$name" ]] || "$@" "$name" >/dev/null || echo "  stays: $name"
+    done
+}
+stays="$(gone "$C" docker rm -f; gone "$V" docker volume rm; gone "$N" docker network rm; gone "$I" docker rmi)"
+if [[ -n "$stays" ]]; then
+    echo "Not everything could be removed:"
+    printf '%s\n' "$stays"
+    echo "Something else uses these, or something started in between. Close what uses them and run this again."
+    exit 1
+fi
+echo "Done. Now restart the computer (with Docker Desktop: restart Docker). Until then the keys"
+echo "Autonomy worked with stay in its memory."
+echo "Still there, if you had them: Docker itself, the installer's file where you downloaded it, images of"
+echo "your own workspaces (docker images), and a folder of your own that you chose for the data."
