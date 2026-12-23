@@ -272,9 +272,9 @@ function openOrganizationSettings(person,organization='simulation-organization')
   // replaces it once /api/identity/status answers; clicking before that
   // lands on a node the re-render discards. Wait for the settled trigger.
   waitFor(person,'[data-testid=\"identity-trigger\"]:not([disabled]):not([data-state=\"loading\"])','#onboarding-error, .mem-error');
-  browser(person,'click','[data-testid=\"identity-trigger\"]');
-  waitFor(person,`[data-testid=\"identity-org-${organization}\"]`,'#onboarding-error, .mem-error');
-  browser(person,'click',`[data-testid=\"identity-org-${organization}\"]`);
+  // The sheet slides in: each control is tapped once it is on top.
+  tap(person,'[data-testid=\"identity-trigger\"]',`[data-testid=\"identity-org-${organization}\"]`,'#onboarding-error, .mem-error');
+  tap(person,`[data-testid=\"identity-org-${organization}\"]`,null,'#onboarding-error, .mem-error');
   // The profile sheet shows the organization's card: one row per screen.
   waitFor(person,'[data-testid=\"identity-org-card\"]','.mem-error, #error:not([hidden])');
 }
@@ -284,7 +284,7 @@ function openOrganizationSettings(person,organization='simulation-organization')
 function openOrganizationScreen(person,screen,success,errorSelector='.mem-error',organization='simulation-organization'){
   const row=`[data-testid="identity-org-screen-${screen}"]`;
   const seen=sel=>js(person,`(()=>{const e=document.querySelector(${JSON.stringify(sel)});return !!e&&!!e.getClientRects().length})()`);
-  for(let i=0;i<3&&!seen(row)&&seen('[data-testid="identity-panel-back"]');i++){browser(person,'click','[data-testid="identity-panel-back"]');command('sleep',['0.3']);}
+  for(let i=0;i<3&&!seen(row)&&seen('[data-testid="identity-panel-back"]');i++){tap(person,'[data-testid="identity-panel-back"]',null);command('sleep',['0.3']);}
   if(!seen(row))openOrganizationSettings(person,organization);
   return tap(person,row,success,errorSelector);
 }
