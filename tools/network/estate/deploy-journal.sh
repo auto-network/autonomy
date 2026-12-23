@@ -6,6 +6,10 @@
 #   deploy-journal.sh <ssh-target>            install and apply
 #   deploy-journal.sh <ssh-target> --erase    also delete every line written so far
 #
+# Installing it deletes every older line at once, --erase or not. Whoever still
+# needs an old line (an open question about a login, a count of links) copies it
+# first.
+#
 # journald alone is restarted; the services keep running and keep logging.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
