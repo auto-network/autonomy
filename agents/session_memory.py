@@ -2,8 +2,10 @@
 
 First that applies wins: the session's own limit (autonomy.session.
 memory-limit), its workspace's (``memory_limit_mib``), this machine's default
-(autonomy.session.memory-default). None is granted more than
-CEILING_PERCENT of the machine's RAM.
+(autonomy.session.memory-default). A workspace's row may be written by a
+session of its organization, so it can lower the limit but not raise it above
+the default; the operator alone gives a session more, at most CEILING_PERCENT
+of the machine's RAM.
 
 The limit covers memory and swap together (``--memory-swap`` equal to
 ``--memory``): limiting memory alone moves a runaway process into swap, which
@@ -79,9 +81,13 @@ def resolve(session: str, workspace_mib: int | None = None) -> Limit | None:
         own = None
     if own:
         return Limit(min(own, ceiling), "session")
-    if workspace_mib:
-        return Limit(min(workspace_mib, ceiling), "workspace")
-    return Limit(default_mib(), "machine")
+    default = default_mib()
+    if workspace_mib and workspace_mib > default:
+        logger.warning("session_memory: %s's workspace asks for %d MiB; it gets this "
+                       "machine's default, %d MiB", session, workspace_mib, default)
+    elif workspace_mib:
+        return Limit(workspace_mib, "workspace")
+    return Limit(default, "machine")
 
 
 def docker_args(limit: Limit | None) -> list[str]:
@@ -94,6 +100,12 @@ def remember(session: str, mib: int) -> None:
     """Keep *mib* as the session's own limit, for its next start too."""
     from tools.graph import ops
     ops.upsert_by_key(LIMIT_SET_ID, SCHEMA_REVISION, session, {"limit_mib": mib},
+                      org="machine")
+
+
+def remember_default(mib: int) -> None:
+    from tools.graph import ops
+    ops.upsert_by_key(DEFAULT_SET_ID, SCHEMA_REVISION, "default", {"limit_mib": mib},
                       org="machine")
 
 

@@ -5143,8 +5143,28 @@ async def api_resources_refresh(request):
     return JSONResponse({"tmux_name": tmux_name, "disk": disk})
 
 
+def _memory_refused(request):
+    """Why this caller may not, or None. Changing a limit is the operator's.
+    Reading is the operator's and, for its own limit, the session's: for any
+    other session it answers as for one that does not exist."""
+    tmux_name = request.path_params["tmux_name"]
+    if request.method != "GET":
+        return api_auth.require_global_api_authority(request)
+    principal = api_auth.principal_from_request(request)
+    if principal.org_bound and principal.subject != tmux_name:
+        return _no_running_container(tmux_name)
+    return None
+
+
+def _no_running_container(tmux_name: str):
+    return JSONResponse({"error": f"no running container: {tmux_name}"}, status_code=404)
+
+
 async def _vm_memory_fixed(request, host):
     """The memory routes' runtime forward for a microvm session."""
+    refused = _memory_refused(request)
+    if refused is not None:
+        return refused
     return JSONResponse(
         {"error": "a microVM session's memory is its machine type, chosen at launch"},
         status_code=409)
@@ -5173,11 +5193,13 @@ def _memory_status(tmux_name: str) -> dict | None:
 async def api_session_memory_get(request):
     """GET /api/session/{tmux_name}/memory: its limit and use, this machine's
     default and the most a session may get here."""
+    refused = _memory_refused(request)
+    if refused is not None:
+        return refused
     tmux_name = request.path_params["tmux_name"]
     status = await asyncio.to_thread(_memory_status, tmux_name)
     if status is None:
-        return JSONResponse(
-            {"error": f"no running container: {tmux_name}"}, status_code=404)
+        return _no_running_container(tmux_name)
     return JSONResponse(status)
 
 
@@ -5191,9 +5213,9 @@ async def api_session_memory_put(request):
     from tools.graph.schemas.registry import SchemaValidationError
     from tools.graph.schemas.session_memory import validate_limit_mib
 
-    denied = api_auth.require_global_api_authority(request)
-    if denied is not None:
-        return denied
+    refused = _memory_refused(request)
+    if refused is not None:
+        return refused
     tmux_name = request.path_params["tmux_name"]
     body = await request.json()
     mib = body.get("limit_mib") if isinstance(body, dict) else None
@@ -5222,6 +5244,31 @@ async def api_session_memory_put(request):
 
     answer, code = await asyncio.to_thread(change)
     return JSONResponse(answer, status_code=code)
+
+
+@remote_api.remote("fleet")
+async def api_machine_session_memory(request):
+    """PUT /api/machine/session-memory {"limit_mib": N}: this machine's default
+    limit, for sessions that start from now on. The operator's to do."""
+    from agents import session_memory
+    from tools.graph.schemas.registry import SchemaValidationError
+    from tools.graph.schemas.session_memory import validate_limit_mib
+
+    denied = api_auth.require_global_api_authority(request)
+    if denied is not None:
+        return denied
+    body = await request.json()
+    mib = body.get("limit_mib") if isinstance(body, dict) else None
+    try:
+        validate_limit_mib("memory", mib)
+    except SchemaValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    ceiling = await asyncio.to_thread(session_memory.ceiling_mib)
+    if mib > ceiling:
+        return JSONResponse({"error": f"this machine gives one session at most "
+                                      f"{ceiling / 1024:.1f} GB"}, status_code=400)
+    await asyncio.to_thread(session_memory.remember_default, mib)
+    return JSONResponse({"default_mib": await asyncio.to_thread(session_memory.default_mib)})
 
 
 async def api_monitor_register(request):
@@ -26826,6 +26873,7 @@ routes = [
     Route("/api/dao/session_status", api_dao_session_status),
     Route("/api/fleet/remote/{machine}/status", api_remote_machine_status),
     Route("/api/machine/status", api_machine_status),
+    Route("/api/machine/session-memory", api_machine_session_memory, methods=["PUT"]),
     Route("/api/machine/collect", api_machine_collect),
     Route("/api/fleet/launch-targets", api_fleet_launch_targets),
     Route("/api/sessions/presence", api_sessions_presence),

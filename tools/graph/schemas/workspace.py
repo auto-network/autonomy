@@ -584,8 +584,9 @@ class WorkspaceV1(SettingSchema):
             "description": (
                 "Memory each session container of this workspace may use, in "
                 "MiB, swap included. Omitted: the default of the machine it "
-                "runs on (autonomy.session.memory-default). A machine never "
-                "grants more than its own ceiling."
+                "runs on (autonomy.session.memory-default), which is also "
+                "the most a workspace gets: only the operator gives a "
+                "session more."
             ),
         },
         "repos": {

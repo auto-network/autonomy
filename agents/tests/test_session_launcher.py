@@ -3337,3 +3337,22 @@ def test_at_the_limit_the_agents_commands_go_before_the_agent(tmp_path, flag):
     out = subprocess.run([str(entrypoint), sys.executable, str(agent), flag],
                          env=env, capture_output=True, text=True, timeout=20)
     assert out.stdout.split() == [own, "500"], out.stderr
+
+
+def test_a_workspaces_own_bash_env_is_read_after_the_sessions(
+    tmp_path, fake_creds, fake_crosstalk, captured_run,
+):
+    theirs = tmp_path / "theirs.sh"
+    theirs.write_text("export FROM_WORKSPACE=yes\n")
+    _run(output_dir=str(tmp_path / "run"), extra_env={"BASH_ENV": str(theirs)})
+    envs = dict(e.split("=", 1) for e in _envs(captured_run[0]))
+    assert [e for e in _envs(captured_run[0]) if e.startswith("BASH_ENV=")] == [
+        "BASH_ENV=/etc/autonomy/cap-bin/oom-first.sh"]
+    # captured_run replaces subprocess.run.
+    bash = subprocess.Popen(
+        ["bash", "-c", "cat /proc/self/oom_score_adj; echo $FROM_WORKSPACE"],
+        env={"PATH": os.environ["PATH"], "SHLVL": envs["SHLVL"],
+             "AUTONOMY_NEXT_BASH_ENV": envs["AUTONOMY_NEXT_BASH_ENV"],
+             "BASH_ENV": str(tmp_path / "run" / "cap-bin" / "oom-first.sh")},
+        stdout=subprocess.PIPE, text=True)
+    assert bash.communicate(timeout=20)[0].split() == ["500", "yes"]

@@ -2382,6 +2382,15 @@ def cmd_session_memory(args):
     if not isinstance(client, HttpClient):
         print("Error: graph session-memory needs the dashboard API", file=sys.stderr)
         sys.exit(1)
+    if args.default is not None:
+        try:
+            s = client._put("/api/machine/session-memory",
+                            {"limit_mib": round(args.default * 1024)})
+        except (ValueError, LookupError, GraphHttpError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Sessions started here from now on get {s['default_mib'] / 1024:.1f} GB")
+        return
     path = f"/api/session/{urllib.parse.quote(args.session or _get_session_name(), safe='@')}/memory"
     try:
         s = (client._put(path, {"limit_mib": round(args.set * 1024)})
@@ -6477,6 +6486,9 @@ def main():
     p.add_argument("session", nargs="?", help="Session name, or name@machine (default: this one)")
     p.add_argument("--set", type=float, metavar="GB",
                    help="New limit, swap included; kept for the session's next start "
+                        "(needs the operator's authority)")
+    p.add_argument("--default", type=float, metavar="GB",
+                   help="This machine's limit for sessions that start from now on "
                         "(needs the operator's authority)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_session_memory)

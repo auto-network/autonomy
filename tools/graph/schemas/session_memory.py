@@ -6,8 +6,12 @@ memory-limit#1``: one session's own limit, which survives its restart.
 
 Both are homed on the machine: how much one session may take is a fact about
 this computer's RAM, and a session's container runs on one machine. What a
-workspace's work needs is the workspace's own field, ``memory_limit_mib``.
+workspace asks for is the workspace's own field, ``memory_limit_mib``.
 :mod:`agents.session_memory` resolves the three.
+
+Written by the dashboard alone, through the memory routes, which ask for the
+operator's authority: a session that could write these rows would raise its
+own limit at its next start.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from .registry import (
     keyed_per_entity,
     publication_band,
     singleton,
+    written_by,
 )
 
 DEFAULT_SET_ID = "autonomy.session.memory-default"
@@ -64,6 +69,7 @@ def validate_limit_mib(owner: str, value: Any) -> None:
 
 
 @publication_band(max="raw")
+@written_by("dashboard")
 @home("machine")
 @singleton(key="default")
 class SessionMemoryDefaultV1(SettingSchema):
@@ -86,6 +92,7 @@ class SessionMemoryDefaultV1(SettingSchema):
 
 
 @publication_band(max="raw")
+@written_by("dashboard")
 @home("machine")
 @keyed_per_entity(key_strategy="session_name")
 class SessionMemoryLimitV1(SettingSchema):

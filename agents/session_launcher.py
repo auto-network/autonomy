@@ -228,7 +228,8 @@ def github_redirect_env(repos, alias_hosts=()) -> dict[str, str]:
 OOM_FIRST_FILE = "oom-first.sh"
 _OOM_FIRST = (
     '[ -z "${BASH_EXECUTION_STRING-}" ] || '
-    "echo 500 2>/dev/null > /proc/self/oom_score_adj || :\n")
+    "echo 500 2>/dev/null > /proc/self/oom_score_adj || :\n"
+    '[ ! -r "${AUTONOMY_NEXT_BASH_ENV-}" ] || . "$AUTONOMY_NEXT_BASH_ENV"\n')
 
 
 def _capability_command_surface(
@@ -3249,6 +3250,9 @@ def prepare_launch(
 
     # Command-surface env (e.g. AUTONOMY_CAPABILITY_BIN) — only present
     # when at least one capability declared ``tool_target.expose_commands``.
+    # Its BASH_ENV leads; a workspace's or capability's own is read after it.
+    env = [("AUTONOMY_NEXT_BASH_ENV" if k == "BASH_ENV" else k, v, secret)
+           for k, v, secret in env]
     for k, v in shim_env.items():
         env.append((k, v, False))
     if shim_env and github_via_dashboard:

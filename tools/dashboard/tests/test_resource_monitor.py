@@ -935,12 +935,51 @@ def test_a_limit_docker_refused_is_not_kept(memory_api):
     assert resp.status_code == 502 and done == []
 
 
-def test_an_organizations_session_may_not_change_it(memory_api):
-    """The real check, for the caller a session's own token makes."""
+def _as_session(monkeypatch, name):
+    """The caller a session's own token makes; the checks stay the real ones."""
     from tools.dashboard import api_auth
-    client, done, monkeypatch = memory_api
     caller = api_auth.ApiPrincipal(
-        api_auth.ApiPrincipalKind.ORG_SESSION, subject="auto-t1", org="autonomy")
+        api_auth.ApiPrincipalKind.ORG_SESSION, subject=name, org="autonomy")
     monkeypatch.setattr(api_auth, "principal_from_request", lambda request: caller)
-    resp = client.put("/api/session/auto-t1/memory", json={"limit_mib": 8192})
-    assert resp.status_code == 403 and done == []
+
+
+def test_a_session_may_change_no_limit_not_even_its_own(memory_api):
+    client, done, monkeypatch = memory_api
+    _as_session(monkeypatch, "auto-t1")
+    assert client.put("/api/session/auto-t1/memory", json={"limit_mib": 8192}).status_code == 403
+    assert client.put("/api/machine/session-memory", json={"limit_mib": 8192}).status_code == 403
+    assert done == []
+
+
+def test_a_session_sees_its_own_limit_and_no_sign_of_another_session(memory_api):
+    client, _done, monkeypatch = memory_api
+    _as_session(monkeypatch, "auto-t1")
+    assert client.get("/api/session/auto-t1/memory").status_code == 200
+    _as_session(monkeypatch, "auto-other")
+    there, gone = (client.get(f"/api/session/{n}/memory") for n in ("auto-t1", "auto-gone"))
+    assert there.status_code == gone.status_code == 404
+    assert there.text.replace("auto-t1", "X") == gone.text.replace("auto-gone", "X")
+
+
+@pytest.mark.asyncio
+async def test_a_microvm_session_of_another_is_as_absent_as_any(monkeypatch):
+    from starlette.requests import Request
+
+    from tools.dashboard import server as srv
+    request = Request({"type": "http", "method": "GET", "headers": [],
+                       "path_params": {"tmux_name": "auto-vm"}})
+    _as_session(monkeypatch, "auto-other")
+    assert (await srv._vm_memory_fixed(request, "host")).status_code == 404
+    _as_session(monkeypatch, "auto-vm")
+    assert (await srv._vm_memory_fixed(request, "host")).status_code == 409
+
+
+def test_the_operator_sets_the_machines_default(memory_api):
+    from agents import session_memory
+    client, done, monkeypatch = memory_api
+    monkeypatch.setattr(session_memory, "remember_default",
+                        lambda mib: done.append(("default", mib)))
+    assert client.put("/api/machine/session-memory", json={"limit_mib": 8192}).status_code == 200
+    assert client.put("/api/machine/session-memory",
+                      json={"limit_mib": 40 * 1024}).status_code == 400
+    assert done == [("default", 8192)]

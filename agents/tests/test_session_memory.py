@@ -13,9 +13,9 @@ GIB = 1024
 
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
-    """A 48 GiB machine; the returned dict is its Settings rows."""
+    """A machine like Home; the returned dict is its Settings rows."""
     meminfo = tmp_path / "meminfo"
-    meminfo.write_text(f"MemTotal:       {48 * GIB * 1024} kB\nMemFree: 1 kB\n")
+    meminfo.write_text(f"MemTotal:       {48171 * 1024} kB\nMemFree: 1 kB\n")
     monkeypatch.setattr(session_memory, "_MEMINFO", meminfo)
     rows: dict = {}
     monkeypatch.setattr(session_memory, "_payload",
@@ -34,18 +34,35 @@ def test_default_is_a_quarter_between_8_and_16_gib(machine_mib, gib):
     assert schema.default_limit_mib(machine_mib) == gib * GIB
 
 
-def test_session_wins_over_workspace_wins_over_machine(machine):
+def test_a_sessions_own_limit_then_its_workspaces_then_the_machines(machine):
     machine[schema.DEFAULT_SET_ID, "default"] = {"limit_mib": 10 * GIB}
     assert session_memory.resolve("s1") == (10 * GIB, "machine")
-    assert session_memory.resolve("s1", 18 * GIB) == (18 * GIB, "workspace")
+    assert session_memory.resolve("s1", 6 * GIB) == (6 * GIB, "workspace")
     machine[schema.LIMIT_SET_ID, "s1"] = {"limit_mib": 20 * GIB}
-    assert session_memory.resolve("s1", 16 * GIB) == (20 * GIB, "session")
-    assert session_memory.resolve("s2", 16 * GIB) == (16 * GIB, "workspace")
+    assert session_memory.resolve("s1", 6 * GIB) == (20 * GIB, "session")
+    assert session_memory.resolve("s2", 6 * GIB) == (6 * GIB, "workspace")
+
+
+def test_a_workspace_cannot_raise_the_limit(machine, caplog):
+    """Its row can be written by a session of its organization."""
+    assert session_memory.resolve("s1", 13 * GIB) == (12 * GIB, "machine")
+    assert "asks for 13312 MiB" in caplog.text
+
+
+@pytest.mark.parametrize("set_id,key", [
+    (schema.LIMIT_SET_ID, "auto-t1"), (schema.DEFAULT_SET_ID, "default")])
+def test_a_generic_settings_write_cannot_raise_a_limit(set_id, key):
+    """`graph set` from any session would otherwise go past the routes."""
+    from tools.graph import settings_ops
+    with settings_ops.generic_write():
+        for write in (settings_ops.upsert_by_key, settings_ops.add_setting):
+            with pytest.raises(settings_ops.ProtectedSettingError,
+                               match="written only by the dashboard"):
+                write(set_id, 1, key, {"limit_mib": 30 * GIB}, org="machine")
 
 
 def test_no_limit_above_the_machines_ceiling(machine):
-    ceiling = 48 * GIB * schema.CEILING_PERCENT // 100
-    assert session_memory.resolve("s1", 500 * GIB).mib == ceiling
+    ceiling = 48171 * schema.CEILING_PERCENT // 100
     machine[schema.LIMIT_SET_ID, "s1"] = {"limit_mib": 500 * GIB}
     assert session_memory.resolve("s1").mib == ceiling
 
