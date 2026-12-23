@@ -37,6 +37,7 @@ from tools.network.fleet_sync_channel import (
     authenticate_fleet_transport,
     serve_fleet_transport,
 )
+from tools.network.fleet_sync_scheduler import FleetSyncScopeRefused
 from tools.network.relaykit.fleet_stream import (
     FleetStreamClosed,
     FleetStreamEndpoint,
@@ -96,6 +97,8 @@ async def _serve_offer(endpoint: FleetStreamEndpoint, scheduler) -> None:
         )
     except (FleetStreamClosed, ConnectionError):
         pass
+    except FleetSyncScopeRefused:
+        pass                # said once, where it was refused
     except Exception:
         logger.warning(
             "relay pair %s: responder ended with an error",

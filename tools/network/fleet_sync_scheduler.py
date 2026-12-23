@@ -226,6 +226,12 @@ class FleetSyncProtocolError(ValueError):
     """A peer sent malformed, inconsistent, or unsupported sync data."""
 
 
+class FleetSyncScopeRefused(FleetSyncProtocolError):
+    """A peer asked for something its connection was not admitted for. The
+    reason is in the log once where it is refused
+    (``FleetSyncScheduler._admitted_scope``), so no caller logs it again."""
+
+
 class FleetSyncPeerUnreachable(FleetSyncProtocolError):
     """No candidate address for this peer accepted a connection.
 
@@ -1270,6 +1276,9 @@ def encode_pull_request(
         }
     return canonical_json(body)
 
+
+#: Different reasons said for one peer before it is served: a peer chooses the names it asks with.
+MAX_REFUSALS_SAID = 8
 
 #: Bound on the per-origin map: a roster, not the world.
 MAX_WATERMARK_ORIGINS = 4096
@@ -2864,6 +2873,8 @@ class FleetSyncScheduler:
         self._stopping = asyncio.Event()
         self._failures: dict[str, int] = {}
         self._next_attempt: dict[str, float] = {}
+        #: (peer, organization) -> reasons its requests were refused for, as said in the log.
+        self._refusals_said: dict[tuple[str, str | None], set[str]] = {}
         #: scope -> peer -> wall-clock ns of this process's last sync attempt
         #: (_sync_scope starting a pull, success or failure), merged with the
         #: durable last success for ranking (last_contact_weights).
@@ -3155,17 +3166,39 @@ class FleetSyncScheduler:
             return mine[0]
         if follow:
             if scope == "personal" or len(mine) != 1:
-                raise FleetSyncProtocolError(
+                raise FleetSyncScopeRefused(
                     f"follow scope confinement: scope {scope!r} is not the "
                     "organization this follow admission names"
                 )
             return mine[0]
         if scope not in mine:
-            raise FleetSyncProtocolError(
+            raise FleetSyncScopeRefused(
                 f"scope {scope!r} is not the organization this connection "
                 "was admitted to"
             )
         return scope
+
+    def _admitted_scope(
+        self, scope: str, admitted_org: str | None, peer_pub: str, *, follow: bool = False
+    ) -> str:
+        """:meth:`_confine_scope` for a request of *peer_pub*. A refusal is
+        said once for each peer and reason, and again only after that peer was
+        served: it asks every round, and the refused side is told nothing."""
+        key = (peer_pub, admitted_org)
+        try:
+            mine = self._confine_scope(scope, admitted_org, follow=follow)
+        except FleetSyncScopeRefused as refusal:
+            said = self._refusals_said.setdefault(key, set())
+            if str(refusal) not in said and len(said) < MAX_REFUSALS_SAID:
+                said.add(str(refusal))
+                logger.warning(
+                    "fleet sync refused %s: %s (organization %s; said once until it is served)",
+                    peer_pub[:12] or "a follower", refusal, str(admitted_org)[:12],
+                )
+            raise
+        if not follow:              # followers come without a name of their own: one served says nothing of another
+            self._refusals_said.pop(key, None)
+        return mine
 
     def follow_frontier(self, org: str) -> int | None:
         """The organization's frontier F this member can serve a follower up
@@ -3550,7 +3583,7 @@ class FleetSyncScheduler:
         # sweep's scope against what it asked for); everything on this side
         # uses this machine's own scope.
         wire_scope = scope
-        scope = self._confine_scope(scope, admitted_org, follow=follow_admission)
+        scope = self._admitted_scope(scope, admitted_org, peer_pub, follow=follow_admission)
         store = await asyncio.to_thread(self._store_for, scope)
         # The peer's frontier arrives here on every pull because the server
         # cannot page a delta without it. Keeping it is what lets the Fleet
@@ -5520,6 +5553,13 @@ class FleetSyncScheduler:
         # hello's, or this node's own channel for the scope on a
         # personal-roster pull of an org scope. None on the personal scope.
         scope_org = org_channel.org if org_channel is not None else None
+        # What this pull calls the scope on the wire. A short name is this
+        # machine's own, and the peer may hold the organization under another
+        # (auto-j1n2k), so a connection admitted for the organization names it
+        # by its identity, which is what the peer compares. Everything on this
+        # side goes on under the short name. The operator's own machines are
+        # admitted for no organization and are asked by name.
+        asked_scope = org_channel.org if org_channel is not None else scope
         if scope_org is None and scope != "personal":
             own_channel = self._org_channels().get(scope)
             scope_org = own_channel.org if own_channel is not None else None
@@ -5703,7 +5743,7 @@ class FleetSyncScheduler:
             )
             request = encode_pull_request(
                 epoch, compat=local_digest, resume=resume_trail,
-                scope=scope, bootstrap=bootstrap, version=protocol_version,
+                scope=asked_scope, bootstrap=bootstrap, version=protocol_version,
                 watermarks=watermarks, personas=known_personas,
             )
             sent += len(request)
@@ -6000,7 +6040,7 @@ class FleetSyncScheduler:
                         # reordered stream fails loudly instead of leaving
                         # rows with no recorded origin.
                         await asyncio.to_thread(
-                            store.record_sweep_begin, control, scope, machine_pub,
+                            store.record_sweep_begin, control, asked_scope, machine_pub,
                         )
                         sweeping = True
                         served_host_sets = parse_host_sets(control)

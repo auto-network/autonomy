@@ -75,8 +75,11 @@ class Member:
     in the organization, a personal database and the org's database."""
 
     def __init__(self, tmp: Path, name: str, persona: KeyPair, members: list[str],
-                 *, org: str = ORG) -> None:
+                 *, org: str = ORG, scope: str = "alpha", seeded: bool = True) -> None:
+        """``scope``: this machine's own short name for the organization.
+        ``seeded`` False: a store with nothing yet, whose first pull is a sweep."""
         self.name = name
+        self.scope = scope
         self.root = KeyPair.generate()
         self.machine = KeyPair.generate()
         self.persona = persona
@@ -89,13 +92,14 @@ class Member:
         self.personal = tmp / name / "personal.db"
         self.orgs_dir = tmp / name / "orgs"
         self.orgs_dir.mkdir(parents=True, exist_ok=True)
-        self.alpha = self.orgs_dir / "alpha.db"
+        self.alpha = self.orgs_dir / f"{scope}.db"
         _prepare(self.personal, self.machine)
         _prepare(self.alpha, self.machine)
         # Authored-then-deleted local state keeps the org scope on the delta
         # path (sweep bootstrap has its own harness coverage).
-        _insert(self.alpha, f"{name}-seed", "delta path")
-        _delete(self.alpha, f"{name}-seed")
+        if seeded:
+            _insert(self.alpha, f"{name}-seed", "delta path")
+            _delete(self.alpha, f"{name}-seed")
         #: This machine's fold of the organization ledger: the member
         #: personas its org hello decides membership from. Mutable: a test
         #: removes a persona here to model a removal folded into the ledger.
@@ -150,8 +154,8 @@ class Member:
             roster_entries=lambda: self.entries,
             peer_addresses=lambda: peers,
             personal_db_path=self.personal,
-            sync_scopes=lambda: {"alpha": self.alpha},
-            org_channels=(lambda: {"alpha": self.channel}) if with_channel else None,
+            sync_scopes=lambda: {self.scope: self.alpha},
+            org_channels=(lambda: {self.scope: self.channel}) if with_channel else None,
             org_peer_addresses=org_peers,
             advertised_addresses=advertised,
             telemetry_recorder=recorder,
