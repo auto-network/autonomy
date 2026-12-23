@@ -3,25 +3,31 @@
 The Welcome page records three things here: the organization step skipped
 ("Just me for now") or done, onboarding finished, and the operator's answer
 to the Your vault question. They live in one machine-homed Setting
-(``dashboard.onboarding.state``, tools/graph/schemas/onboarding_state.py).
+(``dashboard.onboarding.state``, tools/graph/schemas/onboarding_state.py),
+which only the dashboard writes.
 
-The route is the operator's alone, for reading and for writing: their browser,
-or they themselves from another of their machines. An organization's session
-and a host terminal's session are refused, so no agent can answer the vault
-question for them. While nothing is enrolled the human gate is open and the
-operator's browser arrives without a cookie; that is admitted, as
-``require_global_api_authority`` admits it.
+Only the operator's browser reads or writes it. Every other session is
+refused, and so is the operator acting from another machine: the vault
+question guards against a stolen device of theirs, which must not answer it
+for this dashboard. While nothing is enrolled the human gate is open and the
+operator's browser arrives without a cookie; that is admitted for the
+organization step and the finish, as the operator's other changes admit it.
+
+The vault answer is harder to set than a preference: only a signed-in
+operator (a session cookie) on a machine with a personal identity sets it,
+so nobody on the network can set ``allowed`` before the operator enrolls.
 
 Contract (first described by auto-1203-093314, rebuilt here):
 GET → {ok, state}; POST {org_step: skipped|created} and/or {finished: true}
 and/or {vault_remote_unlock: allowed|local_only} → {ok, state}. Unknown
-fields or values are 400.
+fields or values are 400. POST is same-origin only.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from datetime import datetime, timezone
 
 from starlette.requests import Request
@@ -38,20 +44,22 @@ from tools.graph.schemas.onboarding_state import (
 
 logger = logging.getLogger(__name__)
 
-_OPERATOR_KINDS = {
-    api_auth.ApiPrincipalKind.OPERATOR_COOKIE,
-    api_auth.ApiPrincipalKind.REMOTE_MACHINE,
-}
+#: Read, merge and write happen under this lock, so two answers sent at
+#: once (the finish and the vault answer) never wipe each other out.
+_LOCK = threading.Lock()
 
 
-def _refuse_all_but_operator(request: Request) -> JSONResponse | None:
-    refused = api_auth.require_global_api_authority(request)
-    if refused is not None:
-        return refused
+def _operator_only(request: Request) -> JSONResponse | None:
+    from tools.dashboard import unlock_routes
     principal = api_auth.principal_from_request(request)
-    if principal.authenticated and principal.kind not in _OPERATOR_KINDS:
-        return JSONResponse({"error": "only the operator records onboarding"}, status_code=403)
-    return None
+    kind = principal.kind
+    if kind is api_auth.ApiPrincipalKind.OPERATOR_COOKIE:
+        return None
+    if kind is api_auth.ApiPrincipalKind.COMPATIBILITY:
+        if not unlock_routes.gate_enforced():
+            return None
+        return JSONResponse({"error": "authentication required"}, status_code=401)
+    return JSONResponse({"error": "only the operator's browser records onboarding"}, status_code=403)
 
 
 def read_state() -> dict:
@@ -70,26 +78,30 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _merge(state: dict, body: dict) -> dict:
-    """``state`` with ``body`` applied; raises ValueError for anything else."""
+def _check(body: object) -> dict:
+    """``body`` if it is a valid change; raises ValueError otherwise."""
     if not isinstance(body, dict) or not body:
         raise ValueError("send org_step, finished or vault_remote_unlock")
     unknown = set(body) - {"org_step", "finished", "vault_remote_unlock"}
     if unknown:
         raise ValueError(f"unknown field(s): {sorted(unknown)}")
+    if "org_step" in body and body["org_step"] not in ORG_STEPS:
+        raise ValueError(f"org_step must be one of {list(ORG_STEPS)}")
+    if "finished" in body and body["finished"] is not True:
+        raise ValueError("finished can only be true")
+    if "vault_remote_unlock" in body and body["vault_remote_unlock"] not in VAULT_REMOTE_UNLOCK:
+        raise ValueError(f"vault_remote_unlock must be one of {list(VAULT_REMOTE_UNLOCK)}")
+    return body
+
+
+def _merge(state: dict, body: dict) -> dict:
     merged = dict(state)
     now = _now()
     if "org_step" in body:
-        if body["org_step"] not in ORG_STEPS:
-            raise ValueError(f"org_step must be one of {list(ORG_STEPS)}")
         merged["org_step"], merged["org_step_at"] = body["org_step"], now
     if "finished" in body:
-        if body["finished"] is not True:
-            raise ValueError("finished can only be true")
         merged.setdefault("finished_at", now)
     if "vault_remote_unlock" in body:
-        if body["vault_remote_unlock"] not in VAULT_REMOTE_UNLOCK:
-            raise ValueError(f"vault_remote_unlock must be one of {list(VAULT_REMOTE_UNLOCK)}")
         merged["vault_remote_unlock"], merged["vault_remote_unlock_at"] = body["vault_remote_unlock"], now
     return merged
 
@@ -99,19 +111,39 @@ def _write(payload: dict) -> None:
     settings_ops.write_by_key(SET_ID, SCHEMA_REVISION, KEY, payload, org="machine")
 
 
+def apply(body: dict) -> dict:
+    """Record a checked change: read, merge and write as one step."""
+    with _LOCK:
+        state = _merge(read_state(), body)
+        _write(state)
+        return state
+
+
+def _has_personal_identity() -> bool:
+    from tools.dashboard import server
+    return server._has_personal_identity()
+
+
 async def api_onboarding_state(request: Request) -> JSONResponse:
-    refused = _refuse_all_but_operator(request)
+    refused = _operator_only(request)
     if refused is not None:
         return refused
     if request.method == "GET":
         return JSONResponse({"ok": True, "state": await asyncio.to_thread(read_state)})
+    from tools.dashboard.attention_routes import _same_origin_guard
+    refused = _same_origin_guard(request)
+    if refused is not None:
+        return refused
     try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse({"ok": False, "error": "body must be JSON"}, status_code=400)
-    try:
-        state = _merge(await asyncio.to_thread(read_state), body)
+        body = _check(await request.json())
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-    await asyncio.to_thread(_write, state)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "body must be JSON"}, status_code=400)
+    if "vault_remote_unlock" in body:
+        signed_in = api_auth.principal_from_request(request).kind is api_auth.ApiPrincipalKind.OPERATOR_COOKIE
+        if not signed_in or not await asyncio.to_thread(_has_personal_identity):
+            return JSONResponse({"ok": False, "error": "the vault answer needs the signed-in operator"},
+                                status_code=403)
+    state = await asyncio.to_thread(apply, body)
     return JSONResponse({"ok": True, "state": state})

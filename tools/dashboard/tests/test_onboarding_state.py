@@ -1,17 +1,27 @@
-"""/api/onboarding/state: the operator's alone, and it only ever closes the gate."""
+"""/api/onboarding/state: the operator's browser alone, the vault answer only
+from the signed-in operator, and a finish that only ever closes the gate."""
 
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 
-from tools.dashboard import api_auth, onboarding_state
-from tools.graph.schemas.onboarding_state import OnboardingStateV1
+from tools.dashboard import api_auth, onboarding_state, unlock_routes
+from tools.graph import settings_ops
+from tools.graph.schemas.onboarding_state import SET_ID, OnboardingStateV1
 from tools.graph.schemas.registry import SchemaValidationError
 
 K = api_auth.ApiPrincipalKind
 OPERATOR = api_auth.ApiPrincipal(K.OPERATOR_COOKIE, subject="operator")
+NOBODY = api_auth.COMPATIBILITY_PRINCIPAL
 ORG_SESSION = api_auth.ApiPrincipal(K.ORG_SESSION, subject="auto-1", org="autonomy")
 HOST_SESSION = api_auth.ApiPrincipal(K.LOCAL_SESSION, subject="host-1")
+OTHER_MACHINE = api_auth.ApiPrincipal(K.REMOTE_MACHINE, subject="laptop")
+
+URL = "https://testserver/api/onboarding/state"
+SAME_ORIGIN = {"Origin": "https://testserver"}
 
 
 @pytest.fixture
@@ -25,6 +35,8 @@ def store(monkeypatch):
         row.update(payload)
     monkeypatch.setattr(onboarding_state, "read_state", lambda: dict(row))
     monkeypatch.setattr(onboarding_state, "_write", write)
+    monkeypatch.setattr(onboarding_state, "_has_personal_identity", lambda: True)
+    monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: True)
     return row
 
 
@@ -34,11 +46,11 @@ def _as(monkeypatch, principal):
 
 def test_operator_records_each_step(test_client, monkeypatch, store):
     _as(monkeypatch, OPERATOR)
-    assert test_client.get("/api/onboarding/state").json() == {"ok": True, "state": {}}
+    assert test_client.get(URL).json() == {"ok": True, "state": {}}
     for body in ({"org_step": "skipped"}, {"vault_remote_unlock": "local_only"}, {"finished": True}):
-        r = test_client.post("/api/onboarding/state", json=body)
+        r = test_client.post(URL, json=body, headers=SAME_ORIGIN)
         assert r.status_code == 200, r.text
-    state = test_client.get("/api/onboarding/state").json()["state"]
+    state = test_client.get(URL).json()["state"]
     assert state["org_step"] == "skipped"
     assert state["vault_remote_unlock"] == "local_only"
     assert state["finished_at"] and state["org_step_at"] and state["vault_remote_unlock_at"]
@@ -53,18 +65,78 @@ def test_operator_records_each_step(test_client, monkeypatch, store):
 ])
 def test_unknown_fields_and_values_are_refused(test_client, monkeypatch, store, body):
     _as(monkeypatch, OPERATOR)
-    assert test_client.post("/api/onboarding/state", json=body).status_code == 400
+    assert test_client.post(URL, json=body, headers=SAME_ORIGIN).status_code == 400
     assert store == {}
 
 
-@pytest.mark.parametrize("principal", [ORG_SESSION, HOST_SESSION], ids=["org-session", "host-session"])
-def test_a_session_can_neither_read_nor_write(test_client, monkeypatch, store, principal):
+@pytest.mark.parametrize("principal", [ORG_SESSION, HOST_SESSION, OTHER_MACHINE],
+                         ids=["org-session", "host-session", "operator-from-another-machine"])
+def test_only_the_operators_browser_reads_or_writes(test_client, monkeypatch, store, principal):
     store["vault_remote_unlock"] = "local_only"
     _as(monkeypatch, principal)
-    assert test_client.get("/api/onboarding/state").status_code == 403
-    r = test_client.post("/api/onboarding/state", json={"vault_remote_unlock": "allowed"})
+    assert test_client.get(URL).status_code == 403
+    r = test_client.post(URL, json={"vault_remote_unlock": "allowed"}, headers=SAME_ORIGIN)
     assert r.status_code == 403
     assert store == {"vault_remote_unlock": "local_only"}
+
+
+@pytest.mark.parametrize("headers", [{}, {"Origin": "https://evil.example"}], ids=["no-origin", "other-origin"])
+def test_a_cross_site_post_is_refused(test_client, monkeypatch, store, headers):
+    _as(monkeypatch, OPERATOR)
+    assert test_client.post(URL, json={"finished": True}, headers=headers).status_code == 403
+    assert store == {}
+
+
+def test_before_enrolment_nobody_sets_the_vault_answer(test_client, monkeypatch, store):
+    """With the gate open anybody on the network arrives as the operator would;
+    the organization step may be recorded, the vault answer may not."""
+    monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: False)
+    _as(monkeypatch, NOBODY)
+    assert test_client.post(URL, json={"vault_remote_unlock": "allowed"}).status_code == 403
+    assert test_client.post(URL, json={"org_step": "skipped"}).status_code == 200
+    assert "vault_remote_unlock" not in store
+
+
+def test_the_vault_answer_needs_a_personal_identity(test_client, monkeypatch, store):
+    monkeypatch.setattr(onboarding_state, "_has_personal_identity", lambda: False)
+    _as(monkeypatch, OPERATOR)
+    r = test_client.post(URL, json={"vault_remote_unlock": "allowed"}, headers=SAME_ORIGIN)
+    assert r.status_code == 403
+    assert store == {}
+
+
+def test_two_answers_at_once_both_stand(monkeypatch):
+    """The finish and the vault answer, sent at the same moment."""
+    row: dict = {}
+
+    def slow_read():
+        snapshot = dict(row)
+        time.sleep(0.05)
+        return snapshot
+
+    def write(payload):
+        row.clear()
+        row.update(payload)
+    monkeypatch.setattr(onboarding_state, "read_state", slow_read)
+    monkeypatch.setattr(onboarding_state, "_write", write)
+    threads = [threading.Thread(target=onboarding_state.apply, args=(body,))
+               for body in ({"finished": True}, {"vault_remote_unlock": "local_only"})]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert row["finished_at"] and row["vault_remote_unlock"] == "local_only"
+
+
+def test_a_generic_settings_write_is_refused(tmp_path, monkeypatch):
+    """`graph set add` from any session cannot set it past the route."""
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    monkeypatch.delenv("GRAPH_DB", raising=False)
+    monkeypatch.delenv("GRAPH_API", raising=False)
+    with settings_ops.generic_write():
+        with pytest.raises(settings_ops.ProtectedSettingError, match="written only by the dashboard"):
+            settings_ops.write_by_key(SET_ID, 1, "default", {"vault_remote_unlock": "allowed"},
+                                      org="machine")
 
 
 def test_schema_refuses_what_the_route_refuses():

@@ -13,8 +13,14 @@ the restart it governs is this process's. The operator's other machines each
 answer for themselves, so it is not a personal preference.
 
 The field records the operator's choice; it switches nothing on by itself.
-Written only by the operator's own request to ``POST /api/onboarding/state``
-(tools/dashboard/onboarding_state.py).
+Anything that later reads it to act must treat a missing or unreadable value
+as ``local_only``, the stricter answer, or ask the question again; never as
+``allowed``.
+
+Written only by the dashboard, in process, for the operator's own request to
+``POST /api/onboarding/state`` (tools/dashboard/onboarding_state.py):
+``@written_by("dashboard")`` refuses every generic Settings write, so no
+session sets it with ``graph set`` past that route.
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ from .registry import (
     home,
     publication_band,
     singleton,
+    written_by,
 )
 
 SET_ID = "dashboard.onboarding.state"
@@ -50,6 +57,7 @@ SYNOPSIS = {
 _TIMES = ("org_step_at", "finished_at", "vault_remote_unlock_at")
 
 
+@written_by("dashboard")
 @home("machine")
 @publication_band(min="raw", max="raw")
 @singleton(key=KEY)
@@ -66,7 +74,8 @@ class OnboardingStateV1(SettingSchema):
     vault_remote_unlock: str = field(
         required=False, enum=list(VAULT_REMOTE_UNLOCK),
         description="After a restart with the vault cold: remote sign-ins may unlock it "
-                    "(allowed), or only after the operator authenticates here (local_only)")
+                    "(allowed), or only after the operator authenticates here (local_only). "
+                    "A reader acting on it treats missing or unreadable as local_only.")
     vault_remote_unlock_at: str = field(required=False,
                                         description="UTC ISO time the choice was recorded")
 
