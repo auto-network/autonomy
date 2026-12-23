@@ -113,7 +113,7 @@ def test_a_comparison_is_on_activity_and_does_not_use_up_the_days_reviews(tmp_pa
 def test_the_setting_chooses(monkeypatch, on, kind):
     cfg = {"delta_model": "m", "delta_endpoint": "e", "review_on": on}
     monkeypatch.setattr(runtime, "MOCK", False)
-    monkeypatch.setattr(runtime.librarian, "service", lambda: SimpleNamespace(store=SimpleNamespace(config=lambda: cfg)))
+    monkeypatch.setattr(runtime.librarian, "service", lambda: SimpleNamespace(store=SimpleNamespace(config=lambda strict: cfg)))
     monkeypatch.setattr(runtime.librarian, "build_renderer", lambda *a: "openrouter")
     got = runtime.reviewer()
     assert (got if isinstance(got, str) else type(got).__name__) == kind

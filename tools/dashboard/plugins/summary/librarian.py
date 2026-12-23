@@ -79,7 +79,7 @@ class Store(Protocol):
     def write_revision(self, org: str, session: str, row: dict) -> None: ...
     def generations(self, org: str, session: str) -> list[dict]: ...
     def write_generation(self, org: str, session: str, row: dict) -> None: ...
-    def config(self) -> dict: ...
+    def config(self, strict: bool = False) -> dict: ...
 
 
 def config_defaults() -> dict:
@@ -117,15 +117,21 @@ class SettingsStore:
         settings_ops.write_by_key(GENERATION_SET_ID, SCHEMA_REVISION,
                                   f"{subject(session)}:{int(row['gen']):06d}", row, org=org)
 
-    def config(self):
+    def config(self, strict=False):
+        """With *strict* an unreadable setting raises: what decides who may
+        read the operator's words must not take "unreadable" for "never set"."""
         cfg = config_defaults()
         try:
             from tools.graph import settings_ops
-            row = settings_ops.read_set_key(CONFIG_SET_ID, CONFIG_KEY, org="personal", peers=[])
-            payload = (row or {}).get("payload") if isinstance(row, dict) else None
-            if isinstance(payload, dict):
-                cfg.update(payload)
+            got = settings_ops.read_set(CONFIG_SET_ID, key_equals=CONFIG_KEY, org="personal", peers=[])
+            row = got.to_dict().get(CONFIG_KEY)
+            if row is None and any(n for why, n in got.dropped.items() if why != "deprecated_filtered"):
+                raise ValueError(f"the row of {CONFIG_SET_ID} can't be used: {got.dropped.to_dict()}")
+            if row is not None and isinstance(row.payload, dict):
+                cfg.update(row.payload)
         except Exception:  # noqa: BLE001 — an unreadable config falls back to defaults
+            if strict:
+                raise
             logger.debug("summary: config unreadable; defaults", exc_info=True)
         return cfg
 
@@ -163,7 +169,7 @@ class MemoryStore:
             rows = [r for r in self._gen.setdefault((org, session), []) if r["gen"] != row["gen"]]
             self._gen[(org, session)] = sorted(rows + [dict(row)], key=lambda r: r["gen"])
 
-    def config(self):
+    def config(self, strict=False):
         return dict(self._cfg)
 
 

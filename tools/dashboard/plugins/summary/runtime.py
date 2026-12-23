@@ -337,9 +337,16 @@ def notify(session_ref: str, text: str) -> bool:
 
 
 def reviewer():
+    """Who reads a question before it's shown, by ``review_on``. None: the
+    fixed checks alone, also while the setting can't be read: it may say that
+    the text is not for the default provider."""
     if MOCK:
         return None
-    cfg = librarian.service().store.config()
+    try:
+        cfg = librarian.service().store.config(strict=True)
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: who reviews questions is unreadable; no model is asked", exc_info=True)
+        return None
     try:
         openrouter = librarian.build_renderer(str(cfg["delta_model"]), str(cfg["delta_endpoint"]),
                                               str(cfg.get("credential") or ""))

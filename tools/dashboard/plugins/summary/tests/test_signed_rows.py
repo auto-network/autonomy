@@ -267,3 +267,25 @@ def test_a_clock_a_little_behind_delays_a_write_and_never_loses_it(monkeypatch):
     monkeypatch.setattr(settings_ops, "write_by_key", lambda *a, **k: (_ for _ in ()).throw(WatermarkError("still")))
     with pytest.raises(WatermarkError):
         runtime.write_row("s", 1, "k", {}, org="autonomy")
+
+
+def test_who_reviews_unreadable_means_no_model(org, monkeypatch):  # noqa: F811
+    """review_on may say that a question's text is not for the default
+    provider; "can't be read" must not pass for "never set"."""
+    from tools.dashboard.plugins.summary import librarian, plan_review
+    store = librarian.SettingsStore()
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(librarian, "_SERVICE", librarian.SummaryService(store))
+    monkeypatch.setattr(librarian, "build_renderer", lambda *a: "openrouter")
+    assert runtime.reviewer() == "openrouter"                                    # never set: the default
+    settings_ops.write_by_key("session.summary.config", 1, "default", {"review_on": "plan"}, org="personal")
+    assert isinstance(runtime.reviewer(), plan_review.PlanFirst)
+
+    def broken(*a, **k):
+        raise OSError("database is locked")
+    unusable = settings_ops.SetMembers(members=[], dropped=settings_ops.DropAccounting(beyond_window=1))
+    retired = settings_ops.SetMembers(members=[], dropped=settings_ops.DropAccounting(deprecated_filtered=1))
+    for read, who in ((broken, None), (lambda *a, **k: unusable, None), (lambda *a, **k: retired, "openrouter")):
+        monkeypatch.setattr(settings_ops, "read_set", read)
+        assert runtime.reviewer() == who
+        assert store.config()["review_on"] == "openrouter"                       # everything else goes on with the defaults
