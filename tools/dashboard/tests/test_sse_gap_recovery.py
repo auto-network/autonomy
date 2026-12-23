@@ -529,6 +529,17 @@ def buffer_overflow_recovered(harness):
     # Wait for mock event watcher to process all events
     time.sleep(4)
 
+    # The notice clears itself 5 s after it is raised, and this machine may be
+    # slower than that between two looks: the page remembers that it was shown.
+    ab_eval("""
+        window.__interruptedSeen = false;
+        window.__interruptedWatch = setInterval(function () {
+          var shown = Alpine.store('app').sseInterrupted;
+          if (shown) window.__interruptedSeen = shown;
+        }, 50);
+        return 'watching';
+    """)
+
     # Reconnect
     ab_eval("window._connect(); return 'reconnecting';")
 
@@ -536,9 +547,13 @@ def buffer_overflow_recovered(harness):
     # can't cover it → _onInterruption fires.
     trigger = _assistant_entry("Overflow trigger", 60)
     harness.write_gap_events([trigger])
-    time.sleep(4)
-
-    sse_interrupted = ab_eval("return Alpine.store('app').sseInterrupted;")
+    sse_interrupted = None
+    for _ in range(40):
+        sse_interrupted = ab_eval("return window.__interruptedSeen;")
+        if sse_interrupted:
+            break
+        time.sleep(0.5)
+    ab_eval("clearInterval(window.__interruptedWatch); return 'done';")
 
     # Post-overflow event verifies dedup didn't reject fresh events after reset
     fresh_entry = _assistant_entry("Post-overflow event", 61)
