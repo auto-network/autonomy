@@ -334,6 +334,14 @@
     var submit = document.getElementById('create-org-submit');
     if (submit) { submit.disabled = true; submit.innerHTML = 'Creating&hellip;'; }
     try {
+      // Creating registers the organization at auto.network, which needs the
+      // person's yes (graph://dcdba7fe-3f8). Not now: this page as it was. A
+      // founding begun before is already registered and only resumes.
+      if (!S.founding && !(await window.AutonomyRegistry.ensure({ reason: 'organization' }))) {
+        S.busy = false;
+        if (submit) { submit.disabled = false; submit.innerHTML = 'Create organization'; }
+        return;
+      }
       var identity = { name: S.name.trim(), color: S.color, type: 'shared' };
       if (S.icon) identity.favicon = S.icon;
       var ceremony = S.ceremony ? [S.ceremony, S.ceremony] : await Promise.all([

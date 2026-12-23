@@ -142,3 +142,39 @@ test('cancelling the unlock returns to the explanation', async () => {
   assert.equal(await choice, 'declined');
   assert.deepEqual(calls.choices, [{ choice: 'declined', reason: 'link' }]);
 });
+
+function bootEnsure(answer) {
+  const it = boot();
+  const post = it.w.AutonomyRegistry._internals.deps.fetch;
+  it.reads = 0;
+  it.w.AutonomyRegistry._internals.deps.fetch = async (url, opts) => {
+    if (opts && opts.method === 'POST') return post(url, opts);
+    it.reads += 1;
+    return answer();
+  };
+  return it;
+}
+
+test('creating an organization asks only someone who has not said yes', async () => {
+  const yes = bootEnsure(async () => ({ ok: true, json: async () => ({ ok: true, registry: true }) }));
+  assert.equal(await yes.w.AutonomyRegistry.ensure({ reason: 'organization' }), true);
+  assert.equal(yes.w.document.getElementById('registry-offer'), null, 'nothing is shown');
+
+  for (const answer of [async () => ({ ok: true, json: async () => ({ ok: true, registry: false, choice: 'declined' }) }),
+    async () => ({ ok: false, json: async () => ({}) }), async () => { throw new Error('offline'); }]) {
+    const it = bootEnsure(answer);
+    const asked = it.w.AutonomyRegistry.ensure({ reason: 'organization' });
+    await settle();
+    assert.match(it.w.document.body.textContent, /To create an organization/);
+    btn(it.w, 'decline').click();
+    assert.equal(await asked, false);
+    assert.deepEqual(it.calls.choices.map((c) => [c.choice, c.reason]), [['declined', 'invite']]);
+    assert.equal(it.calls.prepared.length, 0, 'nothing is registered');
+  }
+  const it = bootEnsure(async () => ({ ok: true, json: async () => ({ registry: false }) }));
+  const asked = it.w.AutonomyRegistry.ensure({ reason: 'organization' });
+  await settle();
+  btn(it.w, 'register').click();
+  assert.equal(await asked, true);
+  assert.deepEqual(it.calls.choices.map((c) => [c.choice, c.reason]), [['opted_in', 'invite']]);
+});

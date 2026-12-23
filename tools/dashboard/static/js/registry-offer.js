@@ -38,11 +38,13 @@
     invite: 'To invite people from other computers',
     link: 'To share a link other people can open',
     computer: 'To add another of your computers',
+    organization: 'To create an organization',
   };
   // Why it is needed, where the person may have chosen "this computer only".
-  var WHY = { computer: 'Your computers reach each other through auto.network, so adding one needs it.' };
+  var WHY = { computer: 'Your computers reach each other through auto.network, so adding one needs it.',
+    organization: 'For now, creating an organization also registers it with auto.network.' };
   // The reasons the stored choice knows (network_registration_choice.py).
-  var STORED = { reach: 'reach', invite: 'invite', link: 'link', computer: 'invite' };
+  var STORED = { reach: 'reach', invite: 'invite', link: 'link', computer: 'invite', organization: 'invite' };
 
   // What registering provides, each with its icon (merged design ab56bcb8,
   // "Connect beyond this machine").
@@ -115,6 +117,19 @@
     }
     var report = await phases.submitSignon(prepared, window.fetch.bind(window));
     return report.failed.filter(function (f) { return REGISTRY_STEPS.indexOf(f.step) >= 0; });
+  }
+
+  // For something that registers by itself (creating an organization): true
+  // when the person has said yes before, else what they answer now. An answer
+  // that can't be read is no yes, so it asks.
+  async function ensure(opts) {
+    var state = {};
+    try {
+      var response = await deps.fetch('/api/network/registration-choice', { cache: 'no-store', credentials: 'same-origin' });
+      if (response.ok) state = await response.json();
+    } catch (e) { /* asks */ }
+    if (state && state.registry === true) return true;
+    return (await offer(opts)) === 'chosen';
   }
 
   function offer(opts) {
@@ -194,6 +209,6 @@
     });
   }
 
-  window.AutonomyRegistry = { offer: offer,
+  window.AutonomyRegistry = { offer: offer, ensure: ensure,
     _internals: { deps: deps, register: register, recordChoice: recordChoice } };
 })();
