@@ -549,7 +549,7 @@
       <div x-init="loadImages()" data-testid="welcome-images" x-show="images && images.state !== 'ready'" style="margin:1.2rem 0 0">
         <template x-if="images && images.state === 'building'">
           <p class="reach-state" data-testid="welcome-images-building"><span class="spin"></span>
-            <span>Your sessions are being prepared. The first one takes a few minutes.</span></p>
+            <span>Your sessions are being prepared. The first one takes about ten minutes.</span></p>
         </template>
         <template x-if="images && images.state === 'failed'">
           <div data-testid="welcome-images-failed">
