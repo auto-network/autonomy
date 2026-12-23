@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build, publish, and digest-pin the images Autonomy publishes: the node and
-# the Service gateway.
+# the Service gateway, for this machine's processor. A release for two is
+# built once on a machine of each and joined: deploy/join-images.sh.
 #
 # The session images are not published. They contain programs whose makers do
 # not let others pass them on (Claude Code, Google Chrome), so every machine
@@ -121,6 +122,15 @@ if [[ -n "${AUTONOMY_TAILWIND_URL:-}" ]]; then
 fi
 node_build+=("$node_src/repo")
 "${node_build[@]}"
+
+# Every program the image fetched for its processor answers, before anything is
+# pushed: a wrong one would only show on somebody's machine.
+echo "==> Starting the programs of the node image once"
+docker run --rm --network none --entrypoint sh "$node_ref" -ec '
+    python3 -c "import raptorq, cryptography"
+    for program in "bd --version" "dolt version" "desync version" "gh --version" "docker --version" "docker compose version"; do
+        $program >/dev/null 2>&1 || { echo "does not run: $program" >&2; exit 1; }
+    done'
 
 echo "==> Building Service gateway image from deploy/Dockerfile.service-gateway"
 # The dashboard starts this container itself (docker compose --profile

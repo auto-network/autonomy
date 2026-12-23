@@ -267,6 +267,14 @@ AUTONOMY_NODE_IMAGE=registry.example/autonomy/autonomy-node@sha256:...
 AUTONOMY_SERVICE_GATEWAY_IMAGE=registry.example/autonomy/autonomy-service-gateway@sha256:...
 ```
 
+A release for Intel/AMD **and** ARM is built in two halves, each on a machine of
+its processor, from the same commit: `deploy/publish-images.sh` with
+`AUTONOMY_RELEASE_TAG=v1.2.3-amd64` on the one and `v1.2.3-arm64` on the other.
+`deploy/join-images.sh v1.2.3 <lock> <lock>` then joins them under one digest per
+image, checks that both hold the same commit, and writes the lock to sign.
+The halves stay in the registry for good: the joint digest points at them, and
+deleting `v1.2.3-arm64` would break the release for that processor.
+
 `AUTONOMY_PLATFORMS` names the processors the images are for. The installer
 stops on any other before it pulls an image.
 
