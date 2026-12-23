@@ -19,6 +19,7 @@ from tools.dashboard import api_auth  # noqa: E402
 
 CHOOSE = "/api/monitor/dispatch-signins/choose"
 DELIVER = "/api/monitor/dispatch-signins/deliver"
+CHECK = "/api/monitor/dispatch-secrets/check"
 DISPATCHER = api_auth.ApiPrincipal(
     api_auth.ApiPrincipalKind.EXTERNAL_SERVICE, subject="dispatcher-monitor",
     api_capabilities=(("POST", CHOOSE), ("POST", DELIVER)),
@@ -83,7 +84,8 @@ def test_delivery_goes_to_the_named_container_and_only_names_come_back(launcher)
 
 @pytest.mark.parametrize("handler, path", [
     ("api_monitor_dispatch_signin_choose", CHOOSE),
-    ("api_monitor_dispatch_signin_deliver", DELIVER)])
+    ("api_monitor_dispatch_signin_deliver", DELIVER),
+    ("api_monitor_dispatch_secrets_check", CHECK)])
 def test_a_session_bearer_is_refused(launcher, handler, path):
     from tools.dashboard import server
 
@@ -105,7 +107,7 @@ def test_the_dispatcher_token_holds_the_routes_and_no_settings_read(tmp_path, mo
     monkeypatch.setattr(server, "_LEGACY_DISPATCHER_TOKEN_FILE", tmp_path / ".dispatch_token")
     server._ensure_dispatcher_service_token()
     paths = [c["path"] for c in minted["capabilities"]]
-    assert CHOOSE in paths and DELIVER in paths
+    assert {CHOOSE, DELIVER, CHECK} <= set(paths)
     assert not any(p.startswith("/api/graph/settings") for p in paths)
 
 
