@@ -127,6 +127,23 @@ register another organization with the same root key meanwhile; a new key is a
 new organization, and one address registers at most 20 of those at once, then
 one more every 15 minutes.
 
+## A report about a page or a link
+
+```sh
+$admin whose
+Paste the address, then Enter:
+```
+
+Never put a reported address into a command line, a file name or a search: it
+is a stranger's text, and a shell carries out what is hidden in it. That is why
+this command takes none. In a session: write the report to a file with a file
+tool, take the one line out of it, and `$admin whose < that-file`.
+
+It reads only, so a session may run it. It answers with the organization's id,
+whether it is a page or a link, and whether it is blocked already. Then
+`$admin block set <org_uuid> ...` closes that organization's pages and links.
+A page may as well be somebody's own dashboard; the relay can't tell.
+
 ## While you are away, and in an emergency
 
 ```sh

@@ -54,6 +54,7 @@ def test_root_commands_use_existing_service_identity(tmp_path, monkeypatch):
     assert admin.main(["--db", str(path), "domain", "reserve", "anchore.serve.auto.network",
                        "--org", "11111111-1111-4111-8111-111111111111"]) == 0
     assert calls[0][:4] == ["systemd-run", "--pipe", "--wait", "--collect"]
+    assert "--description=registry admin domain" in calls[0]
     assert "User=autonomy-registry" in calls[0]
     assert "DynamicUser=yes" in calls[0]
     assert "StateDirectory=autonomy-registry" in calls[0]

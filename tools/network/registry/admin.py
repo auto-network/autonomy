@@ -18,6 +18,11 @@ refuses inside an agent session.
 brake: nobody without a grant is reached from outside, neither their pages nor
 their own dashboard (registry/switches.py). The same who and why.
 
+``whose`` finds the organization behind a page's address or a shared link
+(registry/whose.py). It asks for the address and takes none on the command
+line: a reported address is a stranger's text, and a shell would carry out what
+is hidden in it. It reads only, so a session may run it.
+
 ``totals`` shows the network's hourly totals and names the one organization
 whose signed request may read them (registry/totals.py). ``links retention``
 switches the deletion of old links on or off (registry/retention.py).
@@ -44,6 +49,8 @@ from .domains import reserve_domain
 
 DEFAULT_DB = "/var/lib/autonomy-registry/registry.db"
 APP_DIR = "/opt/autonomy-registry"
+#: The longest address "whose" takes, in characters.
+MAX_ADDRESS = 2000
 
 
 def main(argv=None) -> int:
@@ -88,6 +95,7 @@ def main(argv=None) -> int:
         act.add_argument("state", choices=("off", "on"))
         act.add_argument("--by", required=True, help="who decided it, for the record")
         act.add_argument("--why", required=True, help="the reason, for the record")
+    sub.add_parser("whose", help="the organization behind a page's address or a link; asks for it")
     links = sub.add_parser("links", help="share links").add_subparsers(
         dest="operation", required=True)
     links.add_parser("in-log", help="links named in the log text on standard input")
@@ -124,8 +132,12 @@ def main(argv=None) -> int:
             remote = [f"{APP_DIR}/venv/bin/python", "-m", "tools.network.registry.admin",
                       "--db", args.db, *_operation_argv(raw_argv)]
             command = f"cd {shlex.quote(APP_DIR)} && exec {shlex.join(remote)}"
-            return subprocess.run(["ssh", "-o", "BatchMode=yes", "--", args.target, command],
-                                  check=False).returncode
+            ssh = ["ssh", "-o", "BatchMode=yes", "--", args.target, command]
+            if args.command == "whose":
+                # Asked for here, handed on as input: never part of a command.
+                return subprocess.run(ssh, check=False, text=True,
+                                      input=_reported_address() + "\n").returncode
+            return subprocess.run(ssh, check=False).returncode
         path = Path(args.db)
         if not path.is_file():
             raise ValueError("registry database does not exist; refusing to create it")
@@ -135,14 +147,20 @@ def main(argv=None) -> int:
         if os.geteuid() == 0 and db_uid != 0:
             # Use the deployed service identity/StateDirectory, not root-owned
             # SQLite sidecars. Starting this transient command requires root.
+            # The journal writes a unit's description, which is the whole
+            # command unless one is given: no argument belongs in there.
             command = ["systemd-run", "--pipe", "--wait", "--collect",
+                       f"--description=registry admin {args.command}",
                        "-p", "User=autonomy-registry", "-p", "DynamicUser=yes",
                        "-p", "StateDirectory=autonomy-registry",
                        f"--working-directory={APP_DIR}", sys.executable,
                        "-m", "tools.network.registry.admin", "--db", str(path),
                        *_operation_argv(raw_argv)]
             return subprocess.run(command, check=False).returncode
-        if args.command == "totals" or args.operation == "retention":
+        if args.command == "whose":
+            from .whose import whose
+            result = whose(path, _reported_address(), now=int(time.time()))
+        elif args.command == "totals" or args.operation == "retention":
             result = _switches(path, args)
         elif args.command == "links":
             from .log_links import links_in_log
@@ -180,6 +198,25 @@ def main(argv=None) -> int:
     except (OSError, sqlite3.Error) as exc:
         print(f"registry operation failed: {exc}", file=sys.stderr)
         return 1
+
+
+def _reported_address() -> str:
+    """One line from standard input: the address as it was pasted, without
+    what follows a "#", which only the visitor's browser needs."""
+    asked = sys.stdin.isatty()
+    if asked:
+        print("Paste the address, then Enter: ", end="", file=sys.stderr, flush=True)
+    line = sys.stdin.readline(MAX_ADDRESS + 1)
+    if asked:
+        # What was pasted behind a line break would reach the shell once this
+        # ends. Wait for the rest of the paste, then throw it away.
+        import termios
+        time.sleep(0.3)
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    address = line.strip().partition("#")[0]
+    if not address or len(line) > MAX_ADDRESS or not address.isprintable() or " " in address:
+        raise ValueError("that isn't an address")
+    return address
 
 
 def _operation_argv(argv: list) -> list:
