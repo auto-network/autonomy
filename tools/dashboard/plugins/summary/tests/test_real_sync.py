@@ -196,3 +196,38 @@ def test_what_a_session_says_on_one_machine_is_read_on_the_other(tmp_path, count
         for n in nodes:
             n.p.kill()
         fleet.shutdown()
+
+
+def test_an_answer_and_a_withdrawal_that_cross_over_the_real_engine(tmp_path):
+    """2026-12-23: a question was replaced 19 seconds before the operator
+    answered the card they had open. In either order, synced or not."""
+    fleet = HarnessFleet(tmp_path / "fleet", size=2, org_scopes=(ORG,)).build()
+    nodes = []
+    try:
+        fleet.start_all()
+        home, sjc = nodes = [Node(fleet, i, n, 0, REPO) for i, n in enumerate(("home", "sjc"))]
+        for q, first in (("a", "withdraw"), ("b", "withdraw-synced"), ("c", "answer")):
+            key, text = f"s1@sjc:{q}", f"My words about {q}."
+            assert sjc.post("ask", {**GOOD, "id": q})["status"] == 200
+            sjc("tick")
+            assert until(lambda: (home("card", key=key) or {}).get("state") == "shown")[0]
+            if first == "answer":
+                assert home.post("answer", {"ask": key, "option": "own-words", "text": text, "asked": GOOD["ask"]})["status"] == 200
+            assert sjc.post(f"ask/{q}/withdraw", {})["status"] == 200
+            if first == "withdraw-synced":
+                assert until(lambda: home("card", key=key)["state"] == "withdrawn")[0]
+            if first != "answer":
+                assert home.post("answer", {"ask": key, "option": "own-words", "text": text})["body"]["status"] == "answered"
+
+            def there():
+                sjc("tick")
+                return all((c := n("card", key=key))["state"] == "answered" and c["answer"]["text"] == text
+                           and c["answer"]["delivery"] == "delivered" for n in nodes)
+            assert until(there)[0], (q, home("card", key=key), sjc("card", key=key))
+        heard = [h for h in sjc("heard") + home("heard") if h.startswith("Answer from the operator")]
+        assert [sum(f"My words about {q}." in h for h in heard) for q in "abc"] == [1, 1, 1] and len(heard) == 3
+        assert home("card", key="s1@sjc:a")["answer"]["late"] == "withdrawn"
+    finally:
+        for n in nodes:
+            n.p.kill()
+        fleet.shutdown()

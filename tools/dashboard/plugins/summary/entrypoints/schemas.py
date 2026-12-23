@@ -212,7 +212,8 @@ class SessionAskV1(SettingSchema):
     review: dict = field(default_factory=dict, description="{by, at, verdict, notes, edited}")
     answer: dict = field(default_factory=dict,
                          description="{option, text, at, by, delivery: pending|delivered|waiting, "
-                                     "delivered_at, attempts, to}")
+                                     "delivered_at, attempts, to, late}; late: withdrawn | reworded, what the session was "
+                                     "doing to the question as they answered")
     history: list = field(default_factory=list, description="[{at, state, note}]")
     section: str = field(default="", description="Plain two- or three-word name of the page section it belongs to")
     link: dict = field(default_factory=dict, description="{label, href}: something to open before answering; "
@@ -223,6 +224,9 @@ class SessionAskV1(SettingSchema):
                                       "picture, since} (previews.py)")
     open_question: bool = field(default=False, description="No options: answered only in the operator's own words")
     look_first: bool = field(default=False, description="First tap opens the full screen; the second answers")
+    was_shown: dict = field(default_factory=dict,
+                            description="The card as the operator last saw it, while its session puts it differently: the question's own "
+                                        "fields; replaced = the new words are shown now")
     dismissed: bool = field(default=False, description="The operator dismissed the card")
     dismissed_at: str = field(default="", description="ISO-8601, when it was dismissed")
     reverted: list = field(default_factory=list,

@@ -17,6 +17,11 @@ moves forward on one card, whatever the clocks say.
 
 Cards answered before this kept the answer in the ask's row; it counts until
 the operator's row says otherwise.
+
+A session can take its question back, or put it differently, while the
+operator has it open. Their answer belongs to what they saw, so it is taken up
+all the same (taken_up): the card says what happened, and the session is told
+and decides. Until 2026-12-23 such an answer was stored and nobody heard of it.
 """
 from __future__ import annotations
 
@@ -58,6 +63,52 @@ def first_work(row: dict, op: dict) -> dict:
     return work
 
 
+#: What of a card the operator reads and answers: kept in ``was_shown`` while
+#: its session puts it differently.
+FACE = ("ask", "why", "default", "options", "peek", "detail", "look_first", "link", "open_question", "design", "preview", "section")
+WITHDRAWN = "The session had just taken this question back. Your answer goes to it anyway."
+REWORDED = "The session was just putting this question differently. Your answer goes to it anyway."
+
+
+def seen_as(row: dict, asked: str = "") -> dict:
+    """The card as the operator saw it: as it reads now, or as it read before
+    its session put it differently, if the new words were not shown yet or
+    *asked*, the question they answered, is the old one."""
+    was = row.get("was_shown") or {}
+    if was and (not was.get("replaced") or asked and asked == was["ask"] != row["ask"]):
+        return {**row, **{k: was[k] for k in FACE if k in was}}
+    return row
+
+
+def taken_up(row: dict, op: dict) -> dict:
+    """*row* with the operator's answer *op* on it, whatever became of the
+    question since they read it."""
+    from tools.dashboard.plugins.summary import asks
+    out = dict(seen_as(row, op.get("asked") or ""))
+    late = "withdrawn" if row.get("state") == "withdrawn" else "reworded" if row.get("was_shown") and (
+        out["ask"] != row["ask"] or row.get("state") != "shown") else ""
+    ans = first_answer(out, op)
+    if late == "withdrawn" and asks.is_dashboards(row):         # it was settled another way: nothing is carried out
+        ans.update(delivery="delivered", delivered_at=op["at"],
+                   work={"state": "done", "quiet": True, "title": "This was already settled; nothing was changed", "steps": []})
+    elif late == "withdrawn":                   # what its options promised no longer holds: the session says what follows
+        ans["work"] = {"state": "queued", "quiet": False, "final": False, "title": "Passing on your answer", "done_title": "", "note": "",
+                       "by": "", "steps": [], "plan_needed": True}
+    if late:
+        ans["late"] = late
+        if not asks.is_dashboards(row):
+            ans["work"]["update"] = {"headline": WITHDRAWN if late == "withdrawn" else REWORDED, "detail": "", "at": op["at"]}
+    out["state"], out["answer"] = "answered", ans
+    out.pop("was_shown", None)
+    return out
+
+
+def untaken(row: dict) -> str:
+    """The state of a card whose answer the operator took back: open again,
+    but never a question its session had withdrawn."""
+    return "withdrawn" if (row.get("answer") or {}).get("late") == "withdrawn" else "shown"
+
+
 def first_answer(row: dict, op: dict) -> dict:
     return {**of_legacy(op), "delivery": "pending", "attempts": 0, "to": row.get("session_ref", ""), "work": first_work(row, op)}
 
@@ -79,17 +130,15 @@ def join(row: dict, op: dict | None, now: float | None = None) -> dict:
         return out
     if not stands(op):
         if row.get("state") == "answered":
-            out["state"], out["answer"] = "shown", {}
+            out["state"], out["answer"] = untaken(row), {}
         return out
     if row.get("state") == "answered" and held.get("at") == op["at"]:
         return out
-    if row.get("state") not in ("shown", "answered"):
-        return out                              # the session took the question back, or is asking it anew
     from tools.dashboard.plugins.summary import asks
-    ans = first_answer(row, op)
-    if now is not None and now - asks._ts(op["at"]) > PICKUP_S:
+    out = {**taken_up(row, op), **{k: out[k] for k in ("dismissed", "dismissed_at") if k in out}}
+    ans = out["answer"]
+    if ans["delivery"] == "pending" and now is not None and now - asks._ts(op["at"]) > PICKUP_S:
         ans["delivery"], ans["away"] = "waiting", True
-    out["state"], out["answer"] = "answered", ans
     return out
 
 

@@ -253,6 +253,108 @@ def test_a_message_and_its_reply_never_overwrite_each_other(monkeypatch, home, s
     assert w.one_writer_each()
 
 
+def took_it_back(w):
+    return w.at(w.sjc).withdraw("autonomy", KEY)
+
+
+@pytest.mark.parametrize("home,sjc", SKEWS)
+@pytest.mark.parametrize("told", [True, False])
+@pytest.mark.parametrize("synced", [True, False])
+def test_an_answer_to_a_question_just_taken_back_reaches_the_session_and_stays_on_the_page(monkeypatch, home, sjc, told, synced):
+    """2026-12-23: replaced at 00:52:14, answered at 00:52:33. The words were
+    stored, the card vanished, and the session was never told."""
+    w = World(monkeypatch, home, sjc)
+    assert took_it_back(w)["status"] == "withdrawn"
+    if synced:                                                       # the withdrawal is on Home already; the open card hides it
+        w.sync()
+    out = w.at(w.home).answer("autonomy", KEY, "own-words", "Show me a sketch of it first.", "op")
+    assert out["status"] == "answered"
+    if told:
+        w.at(w.sjc).apply("autonomy", KEY, out["op"])
+    page = asks.page_ask(w.card(w.home), KEY)
+    assert page["answer"]["text"] == "Show me a sketch of it first." and runtime.on_page(w.card(w.home), w.home.now().timestamp())
+    w.settle()
+    for m in (w.home, w.sjc):
+        c = w.card(m)
+        page = asks.page_ask(c, KEY)
+        assert (page["state"], c["answer"]["late"], c["answer"]["delivery"]) == ("sent", "withdrawn", "delivered")
+        assert page["answer"]["work"]["update"]["headline"] == answers.WITHDRAWN and page["answer"]["work"]["steps"] == []
+        assert runtime.on_page(c, m.now().timestamp())
+    [(ref, text)] = w.heard
+    assert "Show me a sketch of it first." in text and GOOD["ask"] in text and "after you took it back" in text
+    assert w.at(w.sjc).progress("autonomy", KEY, step=1, title="Sketching it", steps=["a", "b"], **WORDS)["status"] == "ok"
+    w.settle()
+    assert asks.page_ask(w.card(w.home), KEY)["answer"]["work"]["title"] == "Sketching it"
+    w.at(w.home).dismiss("autonomy", KEY)                            # like any receipt
+    assert not runtime.on_page(w.card(w.home), w.home.now().timestamp()) and w.one_writer_each()
+
+
+@pytest.mark.parametrize("home,sjc", SKEWS)
+def test_an_answer_from_before_the_withdrawal_reached_the_other_side_counts_too(monkeypatch, home, sjc):
+    w = World(monkeypatch, home, sjc)
+    w.at(w.home).answer("autonomy", KEY, "coord", "", "op")
+    assert took_it_back(w)["status"] == "withdrawn"                  # it had not heard of the answer
+    w.settle()
+    assert len(w.heard) == 1 and w.card(w.home)["answer"]["late"] == "withdrawn"
+    assert took_it_back(w)["status"] == "answered"
+    # The option promised steps; the session had left that plan, so none is promised now.
+    assert w.card(w.home)["answer"]["work"]["title"] == "Passing on your answer" and w.one_writer_each()
+
+
+def test_taking_back_a_late_answer_does_not_bring_the_question_back(monkeypatch):
+    w = World(monkeypatch)
+    took_it_back(w)
+    w.sync()
+    w.at(w.home).answer("autonomy", KEY, "coord", "", "op")
+    w.settle()
+    w.at(w.home).revert("autonomy", KEY)
+    assert w.card(w.home)["state"] == "withdrawn"
+    w.settle()
+    assert w.card(w.home)["state"] == w.card(w.sjc)["state"] == "withdrawn" and "stays withdrawn" in w.heard[-1][1]
+
+
+NEW = {**GOOD, "ask": "Should overdue tools stop every checkout?", "options": [
+    {"id": "all", "label": "Stop them all", "then": {"title": "Stopping all"}}, {"id": "none", "label": "Stop none", "then": {"title": "Going on"}}],
+    "default": "all"}
+
+
+@pytest.mark.parametrize("stage", ["review", "returned", "withdrawn", "shown"])
+@pytest.mark.parametrize("synced", [True, False])
+def test_an_answer_belongs_to_the_question_as_they_saw_it(monkeypatch, stage, synced):
+    w = World(monkeypatch)
+    new = {**NEW, "why": ""} if stage == "returned" else NEW
+    assert w.at(w.sjc).submit("autonomy", "s1", "s1@SJC", "B", new, subject="s1@sjc")["status"] in ("review", "returned")
+    if stage == "shown":
+        w.at(w.sjc).tick("autonomy")
+    if stage == "withdrawn":
+        took_it_back(w)
+    assert w.sjc.asks.get("autonomy", KEY)["state"] == stage
+    if synced:
+        w.sync()
+    out = w.at(w.home).answer("autonomy", KEY, "coord", "Block them", "op", asked=GOOD["ask"])
+    assert (out["op"]["asked"], out["op"]["label"]) == (GOOD["ask"], "Block them")
+    w.settle()
+    for m in (w.home, w.sjc):
+        c = w.card(m)
+        assert (c["state"], c["ask"], c["answer"]["label"]) == ("answered", GOOD["ask"], "Block them"), m.name
+        assert c["answer"]["late"] == ("withdrawn" if stage == "withdrawn" else "reworded")
+    [(_ref, text)] = w.heard
+    assert GOOD["ask"] in text and NEW["ask"] not in text
+    assert w.one_writer_each()
+
+
+def test_the_new_wording_is_answered_as_the_new_wording(monkeypatch):
+    w = World(monkeypatch)
+    w.at(w.sjc).submit("autonomy", "s1", "s1@SJC", "B", NEW, subject="s1@sjc")
+    w.at(w.sjc).tick("autonomy")
+    w.sync()
+    w.at(w.home).answer("autonomy", KEY, "all", "", "op", asked=NEW["ask"])
+    w.settle()
+    c = w.card(w.sjc)
+    assert (c["ask"], c["answer"]["label"], c["answer"].get("late")) == (NEW["ask"], "Stop them all", None)
+    assert c["answer"]["work"]["title"] == "Stopping all"
+
+
 def test_twenty_thousand_random_orders(monkeypatch):
     """Anything either side can do, in any order, syncing whenever: what the
     operator last did is what both machines end with."""

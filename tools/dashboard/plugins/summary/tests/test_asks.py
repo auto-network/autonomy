@@ -1,4 +1,5 @@
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -59,6 +60,55 @@ def test_review_never_hides_an_ask():
     e2.submit(GOOD)
     e2.svc.tick("autonomy")
     assert e2.store.get("autonomy", "s1@tag:q1")["state"] == "shown"
+
+
+@pytest.mark.parametrize("what", ["answer", "withdraw", "resend"])
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_review_that_ends_late_undoes_nothing(what, fails):
+    """The model takes seconds. What happened to the card in them stands."""
+    e = Env()
+    e.now = time.time()
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    key = "s1@tag:q1"
+
+    class Slow:
+        def render(self, req):
+            from tools.summaryview.contract import RenderResult
+            e.svc.reviewer = None
+            if what == "answer":
+                e.svc.answer("autonomy", key, "author", "", "op")
+            elif what == "withdraw":
+                e.svc.withdraw("autonomy", key)
+            else:
+                e.submit({**GOOD, "why": "The newest words."})
+            if fails:
+                raise TimeoutError("slow")
+            return RenderResult(output='{"verdict": "ok", "notes": []}', renderer="r", model="m", latency_ms=3)
+    e.svc.reviewer = lambda: Slow()
+    e.submit({**GOOD, "why": "Newer words."})
+    e.svc.tick("autonomy")
+    row = e.store.get("autonomy", key)
+    assert row["state"] == {"answer": "answered", "withdraw": "withdrawn", "resend": "review"}[what]
+    e.svc.tick("autonomy")
+    row = e.store.get("autonomy", key)
+    if what == "answer":
+        assert len(e.sent) == 1 and row["why"] == GOOD["why"]        # the wording they answered
+    if what == "resend":
+        assert (row["state"], row["why"]) == ("shown", "The newest words.")
+
+
+def test_a_late_answer_to_the_dashboards_own_card_carries_nothing_out():
+    done = []
+    e = Env()
+    e.svc.act = lambda action, option: done.append(option)
+    key = e.svc.file_own("autonomy", "tag", "alpha", {**GOOD, "id": "own"}, {"kind": "x"})
+    e.svc.withdraw("autonomy", key)
+    assert e.svc.answer("autonomy", key, "coord", "", "op")["status"] == "answered"
+    card = asks.page_ask(e.svc.card("autonomy", key), key)
+    assert card["state"] == "decided" and "already settled" in card["answer"]["work"]["title"] and done == []
+    e.svc.revert("autonomy", key)
+    assert done == [] and e.svc.card("autonomy", key)["state"] == "withdrawn"
 
 
 def test_owner_filter_keeps_other_machines_hands_off():

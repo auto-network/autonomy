@@ -405,7 +405,7 @@ async def post_answer(request: Request) -> JSONResponse:
     principal = api_auth.principal_from_request(request)
     by = principal.persona_id or principal.subject or "operator"
     org = next((o for o in rt.PAGE_ORGS), "autonomy")
-    out = await asyncio.to_thread(rt.ask_service().answer, org, key, option, str(body.get("text") or ""), by)
+    out = await asyncio.to_thread(rt.ask_service().answer, org, key, option, str(body.get("text") or ""), by, str(body.get("asked") or ""))
     _tell(rt, org, key, out)
     status = 404 if out.get("status") == "missing" else 400 if out.get("status") == "rejected" else 200
     return JSONResponse(out, status_code=status)

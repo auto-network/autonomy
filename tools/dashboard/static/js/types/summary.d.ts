@@ -169,7 +169,7 @@ export interface SessionAskV1 {
   returns?: number;
   /** {by, at, verdict, notes, edited} */
   review?: Record<string, unknown>;
-  /** {option, text, at, by, delivery: pending|delivered|waiting, delivered_at, attempts, to} */
+  /** {option, text, at, by, delivery: pending|delivered|waiting, delivered_at, attempts, to, late}; late: withdrawn | reworded, what the session was doing to the question as they answered */
   answer?: Record<string, unknown>;
   /** [{at, state, note}] */
   history?: unknown[];
@@ -185,6 +185,8 @@ export interface SessionAskV1 {
   open_question?: boolean;
   /** First tap opens the full screen; the second answers */
   look_first?: boolean;
+  /** The card as the operator last saw it, while its session puts it differently: the question's own fields; replaced = the new words are shown now */
+  was_shown?: Record<string, unknown>;
   /** The operator dismissed the card */
   dismissed?: boolean;
   /** ISO-8601, when it was dismissed */
