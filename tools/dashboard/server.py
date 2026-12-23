@@ -10533,9 +10533,10 @@ async def _resolve_primer(primer: str) -> str | None:
     try:
         # Cap protects the LLM context window — primer text is injected
         # verbatim into the next session's first message.
-        payload = await asyncio.to_thread(
-            graph_ops.read_source_full, graph_id, max_chars=50000,
-        )
+        with graph_ops.agent_reading():
+            payload = await asyncio.to_thread(
+                graph_ops.read_source_full, graph_id, max_chars=50000,
+            )
         if payload is None:
             logger.warning("_resolve_primer: source not found  id=%s", graph_id)
             return None
@@ -10919,7 +10920,8 @@ def _resolve_primer_sync(primer: str, org: str | None = None) -> str | None:
     graph_id = primer.removeprefix("graph://") if primer.startswith("graph://") else primer
     if not graph_id:
         return None
-    payload = graph_ops.read_source_full(graph_id, max_chars=50000, org=org)
+    with graph_ops.agent_reading():
+        payload = graph_ops.read_source_full(graph_id, max_chars=50000, org=org)
     if payload is None:
         return None
     src = payload.get("source") or {}

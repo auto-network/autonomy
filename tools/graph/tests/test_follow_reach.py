@@ -203,3 +203,37 @@ def test_for_changes_it_afterwards(env, monkeypatch, capsys):
     assert _row()["organizations"] == ["*"]
     follow_cmd.cmd_follow_list(argparse.Namespace())
     assert "visible to: every organization" in capsys.readouterr().out
+
+
+# ── a store that can't say what it is ────────────────────────
+
+
+def _forget_type(slug):
+    import sqlite3
+
+    from tools.graph.db import _org_db_path
+
+    conn = sqlite3.connect(_org_db_path(slug))
+    conn.execute("DELETE FROM orgs")
+    conn.commit()
+    conn.close()
+    GraphDB.close_all_pooled()
+    _ORG_TYPE_CACHE.clear()
+
+
+def test_an_own_organization_with_a_damaged_type_stays_readable(env):
+    ops.create_note("wallaby plan", org="other")
+    note = ops.search("wallaby", org="other")[0]["source_id"]
+    ops.promote_source(note, "published", org="other")
+    _forget_type("other")
+    assert ops.search("wallaby", org="other")
+    assert ops.search("wallaby", org="chosen")
+    assert "other" in cross_org.resolve_setting_peers("chosen", None)
+
+
+def test_a_mirror_with_a_damaged_type_stays_out(env):
+    _follow(organizations=[CHOSEN_ID])
+    _forget_type(SLUG)
+    assert not any(_finds("other").values()), _finds("other")
+    assert all(_finds("chosen").values())
+    assert SLUG not in cross_org.resolve_setting_peers("chosen", None)

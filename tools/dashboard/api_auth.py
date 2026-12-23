@@ -470,8 +470,10 @@ class ApiIdentityMiddleware:
             )
             await refusal(scope, receive, send)
             return
+        agent = principal.org_bound or principal.kind is ApiPrincipalKind.LOCAL_SESSION
         try:
-            await self.app(scope, receive, send)
+            with graph_ops.agent_reading(agent):
+                await self.app(scope, receive, send)
         finally:
             graph_ops.reset_caller_org(token)
 

@@ -68,7 +68,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from tools.graph import cross_org, ops
-from tools.graph.db import is_followed_org
 
 from agents.workspace_settings import PROVISION_SET_ID, resolve_provision
 
@@ -723,7 +722,7 @@ def sweep(
     """
     results: list[BuildResult] = []
     for org in (orgs if orgs is not None else cross_org.list_org_slugs()):
-        if is_followed_org(org):
+        if cross_org.is_mirror(org):
             continue
         members = ops.read_set(PROVISION_SET_ID, org=org, peers=[]).members
         for member in members:

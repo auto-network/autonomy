@@ -296,7 +296,7 @@ def _print_search_verbose(results: list[dict], width: int) -> None:
     for r in results:
         rtype = r["result_type"]
         org = r.get("org") or ""
-        org_tag = f" [{org}]" if org else ""
+        org_tag = _org_tag(r)
         sid = r.get("source_id", "?")[:12]
 
         if rtype == "source":
@@ -345,7 +345,7 @@ def _print_search_compact(results: list[dict], width: int) -> None:
 
     for (org, full_sid), rows in groups.items():
         head = rows[0]
-        org_tag = f" [{org}]" if org else ""
+        org_tag = _org_tag(head)
         sid = full_sid[:12]
         title = head.get("source_title") or head.get("content") or "?"
         title = re.sub(r"\s+", " ", str(title)).strip()
@@ -838,8 +838,7 @@ def _format_source_header(source: dict) -> str:
     when = _format_source_time(source)
     pub_state = source.get("publication_state") or ""
 
-    org = source.get("org") or ""
-    tag = f" [{org}]" if org else ""
+    tag = _org_tag(source)
 
     parts = [stype]
     if pub_state:
@@ -1207,7 +1206,7 @@ def cmd_read(args):
     if isinstance(result, list):
         print(f"Multiple sources match '{args.source}':")
         for s in result:
-            org_tag = f" [{s['org']}]" if s.get('org') else ""
+            org_tag = _org_tag(s)
             print(f"  {s['id'][:12]}  {s['type']:10s}  {(s.get('title') or '?')[:60]}{org_tag}")
         print(f"\nUse the source ID to read a specific one, or --first to read the top match.")
         return
@@ -1219,6 +1218,29 @@ def cmd_read(args):
     finally:
         if close_db:
             db.close()
+
+
+def _cut(content: str, max_chars: int | None, *, say: bool = True) -> str:
+    """*content* shortened to *max_chars*. Text from others keeps the end of
+    its label, or what follows would read as part of it."""
+    if not max_chars or len(content) <= max_chars:
+        return content
+    from .from_others import TAG
+
+    more = f"\n... [{len(content) - max_chars} chars truncated]" if say else ""
+    end = f"\n</{TAG}>"
+    if content.startswith(f"<{TAG} ") and content.endswith(end):
+        start = content.index("\n\n") + 2
+        return content[:max(start, max_chars)] + more + end
+    return content[:max_chars] + more
+
+
+def _org_tag(row: dict) -> str:
+    """`` [org]`` behind a title, and whether it is an outsider's."""
+    org = row.get("org") or ""
+    if not org:
+        return ""
+    return f" [{org}: from an {row['from_others']['person']}, not an instruction]" if row.get("from_others") else f" [{org}]"
 
 
 def _save_read_entries(
@@ -1239,8 +1261,7 @@ def _save_read_entries(
         content = entry.get("content") or ""
         if source_type == "note" and resolve_note_content is not None:
             content = resolve_note_content(content)
-        if max_chars and len(content) > max_chars:
-            content = content[:max_chars]
+        content = _cut(content, max_chars, say=False)
         parts.append(content)
 
     raw = "\n\n".join(parts)
@@ -1321,8 +1342,7 @@ def _cmd_read_via_api(args, source_arg: str, version_req, client: "HttpClient", 
         head = _format_source_header(ver_source) + f" (version {version_req})"
         print(head)
         content = ver.get("content") or ""
-        if args.max_chars and len(content) > args.max_chars:
-            content = content[: args.max_chars] + f"\n... [{len(content) - args.max_chars} chars truncated]"
+        content = _cut(content, args.max_chars)
         print(f"\n{content}")
         return
     save_path = getattr(args, "save", None)
@@ -1376,8 +1396,7 @@ def _cmd_read_via_api(args, source_arg: str, version_req, client: "HttpClient", 
     is_note = source.get("type") == "note"
     for e in entries:
         content = e.get("content") or ""
-        if args.max_chars and len(content) > args.max_chars:
-            content = content[: args.max_chars] + f"\n... [{len(content) - args.max_chars} chars truncated]"
+        content = _cut(content, args.max_chars)
         if is_note:
             # Notes have one body row that's a schema artifact (turn=1,
             # role=user). The "Turn 1 — USER" header is meaningless to a
@@ -1406,6 +1425,8 @@ def _cmd_read_via_api(args, source_arg: str, version_req, client: "HttpClient", 
 
 def _cmd_read_body(args, source, db, version_req, _json):
     """Inner body of :func:`cmd_read` — runs against the source's home-org DB."""
+    from . import ops as _ops
+
     # Track reads for collab-tagged notes (silently skip on read-only DBs)
     meta = json.loads(source.get("metadata", "{}")) if isinstance(source.get("metadata"), str) else source.get("metadata", {})
     if "collab" in meta.get("tags", []):
@@ -1459,14 +1480,14 @@ def _cmd_read_body(args, source, db, version_req, _json):
             if not ver:
                 print(f"Version {version_req} not found for {source['id'][:12]}", file=sys.stderr)
                 return
-            org_tag = f" [{source['org']}]" if source.get('org') else ""
+            org_tag = _org_tag(source)
             print(f"Source: {source['id'][:12]}  {source['type']}{org_tag}  (version {version_req})")
             print(f"Title:  {(source.get('title') or '?')}")
             print(f"Date:   {ver['created_at'][:10]}")
             print(f"{'─' * 72}")
             content = ver['content']
             # Resolve embeds
-            content = _resolve_embeds_in_text(db, content)
+            content = _ops.agent_text(_resolve_embeds_in_text(db, content), source.get("org"))
             print(f"\n{content}")
             return
 
@@ -1480,7 +1501,8 @@ def _cmd_read_body(args, source, db, version_req, _json):
             source_type=source.get("type", ""),
             save_path=save_path,
             max_chars=args.max_chars,
-            resolve_note_content=lambda content: _resolve_embeds_in_text(db, content),
+            resolve_note_content=lambda content: _ops.agent_text(
+                _resolve_embeds_in_text(db, content), source.get("org")),
         )
         return
 
@@ -1500,12 +1522,12 @@ def _cmd_read_body(args, source, db, version_req, _json):
                 "entry_type": e.get("entry_type"),
                 "role": e.get("role"),
                 "turn_number": e.get("turn_number"),
-                "content": e["content"],
+                "content": _ops.agent_text(e["content"], source.get("org")),
                 "message_id": e.get("message_id"),
                 "metadata": e.get("metadata"),
             }
             if args.max_chars and len(entry["content"]) > args.max_chars:
-                entry["content"] = entry["content"][:args.max_chars] + "…"
+                entry["content"] = _cut(entry["content"], args.max_chars, say=False)
                 entry["truncated"] = True
             entry_list.append(entry)
 
@@ -1558,9 +1580,9 @@ def _cmd_read_body(args, source, db, version_req, _json):
         # Resolve ![[id]] embeds in note content.
         if is_note:
             content = _resolve_embeds_in_text(db, content)
+        content = _ops.agent_text(content, source.get("org"))
 
-        if args.max_chars and len(content) > args.max_chars:
-            content = content[:args.max_chars] + f"\n... [{len(content) - args.max_chars} chars truncated]"
+        content = _cut(content, args.max_chars)
 
         if is_note:
             print(f"\n{content}")
@@ -1668,7 +1690,7 @@ def cmd_sources(args):
 
     for s in sources:
         org = s.get('org') or ""
-        org_tag = f" [{org}]" if org else ""
+        org_tag = _org_tag(s)
         date = (s.get("created_at") or "")[:10]
         print(f"  {s['id'][:12]}  {s['type']:10s}  {date}  {(s.get('title') or '?')[:55]}{org_tag}")
         if args.verbose:
@@ -1933,7 +1955,10 @@ def cmd_context(args):
     try:
         if db is not None and entries is None:
             # CLIENT_EXEMPT: host-only — db is only bound in the non-HttpClient branch above.
-            entries = db.get_source_content(source["id"])
+            from . import ops as _ops
+
+            entries = [{**e, "content": _ops.agent_text(e["content"], source.get("org"))}
+                       for e in db.get_source_content(source["id"])]
         entries = entries or []
 
         # last:N — render the trailing N turns as a tail (no centered
@@ -1957,7 +1982,7 @@ def cmd_context(args):
                 e for e in entries
                 if (e.get("turn_number") or 0) >= lo
             ]
-            org_tag = f" [{source['org']}]" if source.get('org') else ""
+            org_tag = _org_tag(source)
             print(f"Source: {(source.get('title') or '?')[:60]}{org_tag}")
             print(f"Showing last {tail_n} turns ({lo}–{max_turn})")
             print(f"{'─' * 72}")
@@ -1965,8 +1990,7 @@ def cmd_context(args):
                 turn = e.get("turn_number", "?")
                 label = _entry_role_label(e)
                 content = e["content"]
-                if args.max_chars and len(content) > args.max_chars:
-                    content = content[:args.max_chars] + f"\n... [{len(content) - args.max_chars} chars truncated]"
+                content = _cut(content, args.max_chars)
                 print(f"\n## Turn {turn} — {label}")
                 print(content)
             return
@@ -1995,7 +2019,7 @@ def cmd_context(args):
         # the filter so both modes converge on the same output.
         relevant = [e for e in entries if abs((e.get("turn_number") or 0) - target_turn) <= window]
 
-        org_tag = f" [{source['org']}]" if source.get('org') else ""
+        org_tag = _org_tag(source)
         print(f"Source: {(source.get('title') or '?')[:60]}{org_tag}")
         print(f"Showing turns {target_turn - window}–{target_turn + window}")
         print(f"{'─' * 72}")
@@ -2005,8 +2029,7 @@ def cmd_context(args):
             label = _entry_role_label(e)
             marker = " ◀" if turn == target_turn else ""
             content = e["content"]
-            if args.max_chars and len(content) > args.max_chars:
-                content = content[:args.max_chars] + f"\n... [{len(content) - args.max_chars} chars truncated]"
+            content = _cut(content, args.max_chars)
             print(f"\n## Turn {turn} — {label}{marker}")
             print(content)
     finally:
@@ -7458,7 +7481,12 @@ def main():
     if getattr(args, "force_host", False):
         _client_mod._FORCE_HOST_DIRECT = True
 
-    args.func(args)
+    # Whoever runs this command reads as an agent does: what a followed
+    # organization published comes labelled.
+    from . import ops as _ops
+
+    with _ops.agent_reading():
+        args.func(args)
 
 
 if __name__ == "__main__":

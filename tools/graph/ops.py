@@ -33,7 +33,7 @@ from typing import Any, Callable, Iterable
 
 from .db import GraphDB, resolve_caller_db_path
 from .duration import parse_duration as _shared_parse_duration
-from . import cross_org, note_passages, note_suggestions
+from . import cross_org, from_others, note_passages, note_suggestions
 from .cross_org import (
     PEER_VISIBLE_STATES,
     chronological_merge,
@@ -136,6 +136,7 @@ class CrossOrgWriteError(RuntimeError):
 # ── DB selection ─────────────────────────────────────────────
 
 
+import contextlib as _contextlib
 import contextvars as _ctxvars
 
 # Per-request caller-org context. The dashboard's API identity middleware
@@ -298,6 +299,64 @@ def _union_across_orgs(fn) -> list[dict]:
     return out
 
 
+# ── Text of a followed organization, read by an agent ────────
+
+#: Whether what is read now goes to an agent. The API's identity middleware
+#: sets it for a session's request, the command line for itself, and a caller
+#: that puts a note into a prompt with :func:`agent_reading`.
+_agent_reads_var: "_ctxvars.ContextVar[bool]" = _ctxvars.ContextVar(
+    "graph_agent_reads", default=False)
+
+
+@_contextlib.contextmanager
+def agent_reading(agent: bool = True):
+    """Reads inside label what a followed organization published."""
+    token = _agent_reads_var.set(agent)
+    try:
+        yield
+    finally:
+        _agent_reads_var.reset(token)
+
+
+def _of_an_outsider(row: dict) -> bool:
+    return cross_org.is_mirror(row.get("org") or "")
+
+
+def agent_text(text: str, org: str | None) -> str:
+    """*text* of a source of *org* as an agent gets it."""
+    if not _agent_reads_var.get() or not _of_an_outsider({"org": org}):
+        return text
+    return from_others.label(
+        text, who=org or "", person=from_others.OUTSIDER, org=org or "")
+
+
+def _for_agent(row: dict, *, excerpt: bool = False) -> dict:
+    """*row* as an agent gets it: of a followed organization, its names are
+    reduced to one plain line each and ``from_others`` says so."""
+    if not _agent_reads_var.get() or not _of_an_outsider(row):
+        return row
+    row = dict(row, from_others={"person": from_others.OUTSIDER,
+                                 "who": row["org"], "rule": from_others.RULE})
+    for key in ("title", "source_title", "short_description", "keywords", "filename"):
+        if row.get(key):
+            row[key] = from_others.attribute(row[key], 200)
+    if excerpt and row.get("content"):
+        row["content"] = from_others.attribute(row["content"], len(row["content"]))
+    for key in ("metadata", "source_metadata"):
+        if not row.get(key):
+            continue
+        try:
+            meta = json.loads(row[key]) if isinstance(row[key], str) else row[key]
+            tags = meta.get("tags") if isinstance(meta, dict) else None
+        except ValueError:
+            meta, tags = {}, None
+        plain = {"tags": [from_others.attribute(t, 60) for t in tags or []]}
+        if isinstance(meta, dict) and meta.get("rich_content"):
+            plain["rich_content"] = True
+        row[key] = json.dumps(plain) if isinstance(row[key], str) else plain
+    return row
+
+
 # ── Read paths ───────────────────────────────────────────────
 
 
@@ -355,6 +414,37 @@ def search(
     surface clamp, so a listed peer session that is still raw simply
     yields no hits.
     """
+    return [_for_agent(row, excerpt=True) for row in (
+        _search(q, org=org, peers=peers, only_org=only_org, limit=limit,
+        or_mode=or_mode, tag=tag, states=states, include_raw=include_raw,
+        session_source_ids=session_source_ids,
+        session_author_pattern=session_author_pattern,
+        excluded_source_types=excluded_source_types, order=order,
+        session_type=session_type, source_type=source_type, ranker=ranker,
+        only_source_ids=only_source_ids)
+    )]
+
+
+def _search(
+    q: str,
+    *,
+    org: str | None = None,
+    peers: list[str] | None = None,
+    only_org: str | None = None,
+    limit: int = 25,
+    or_mode: bool = False,
+    tag: str | None = None,
+    states: list[str] | None = None,
+    include_raw: bool = False,
+    session_source_ids: list[str] | None = None,
+    session_author_pattern: str | None = None,
+    excluded_source_types: list[str] | None = None,
+    order: str = "relevance",
+    session_type: list[str] | None = None,
+    source_type: list[str] | None = None,
+    ranker: str = "legacy",
+    only_source_ids: list[str] | None = None,
+) -> list[dict]:
     resolved_org = _resolve_org(org)
     if only_source_ids:
         merged = list(session_source_ids or [])
@@ -486,6 +576,18 @@ def get_source(
     surface filter (``published``/``canonical`` only). First hit wins;
     the returned dict carries an ``org`` field identifying the origin.
     """
+    row = (
+        _get_source(source_id, org=org, peers=peers)
+    )
+    return row if row is None else _for_agent(row)
+
+
+def _get_source(
+    source_id: str,
+    *,
+    org: str | None = None,
+    peers: list[str] | None = None,
+) -> dict | None:
     resolved_org = _resolve_org(org)
 
     if _global_scope_active(resolved_org, None):
@@ -806,6 +908,18 @@ def resolve_source_strict(
     own-surface, no publication_state filter. Scoped callers keep the
     peer-public-surface contract.
     """
+    found = _resolve_source_strict(source_id, org=org, peers=peers)
+    if isinstance(found, list):
+        return [_for_agent(row) for row in found]
+    return found if found is None else _for_agent(found)
+
+
+def _resolve_source_strict(
+    source_id: str,
+    *,
+    org: str | None = None,
+    peers: list[str] | None = None,
+) -> dict | list[dict] | None:
     resolved_org = _resolve_org(org)
 
     if _global_scope_active(resolved_org, None):
@@ -915,6 +1029,18 @@ def get_attachment(
     :func:`_derive_attachment_disk_path`) fixes all of them at once, for
     existing and future rows, with no data migration.
     """
+    found = _get_attachment(attachment_id, org=org, peers=peers)
+    if isinstance(found, list):
+        return [_for_agent(row) for row in found]
+    return found if found is None else _for_agent(found)
+
+
+def _get_attachment(
+    attachment_id: str,
+    *,
+    org: str | None = None,
+    peers: list[str] | None = None,
+) -> dict | None:
     row = _get_attachment_row(attachment_id, org=org, peers=peers)
     if isinstance(row, dict):
         return {**row, "file_path": _derive_attachment_disk_path(row)}
@@ -985,6 +1111,18 @@ def resolve_attachment_strict(
     Visibility mirrors :func:`get_attachment`: the caller's own org has its
     full surface, while peer candidates require a published/canonical parent.
     """
+    found = _resolve_attachment_strict(attachment_id, org=org, peers=peers)
+    if isinstance(found, list):
+        return [_for_agent(row) for row in found]
+    return found if found is None else _for_agent(found)
+
+
+def _resolve_attachment_strict(
+    attachment_id: str,
+    *,
+    org: str | None = None,
+    peers: list[str] | None = None,
+) -> dict | list[dict] | None:
     resolved_org = _resolve_org(org)
 
     def _tag(result, slug: str):
@@ -1115,6 +1253,30 @@ def list_sources(
 
     ``only_org`` pins the listing to a single org (own slug or a peer).
     """
+    return [_for_agent(row) for row in (
+        _list_sources(org=org, peers=peers, only_org=only_org, limit=limit,
+        source_type=source_type, since=since, until=until, author=author, tags=tags,
+        states=states, include_raw=include_raw, session_source_ids=session_source_ids,
+        session_author_pattern=session_author_pattern)
+    )]
+
+
+def _list_sources(
+    *,
+    org: str | None = None,
+    peers: list[str] | None = None,
+    only_org: str | None = None,
+    limit: int = 50,
+    source_type: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    author: str | None = None,
+    tags: list[str] | None = None,
+    states: list[str] | None = None,
+    include_raw: bool = False,
+    session_source_ids: list[str] | None = None,
+    session_author_pattern: str | None = None,
+) -> list[dict]:
     resolved_org = _resolve_org(org)
     per_db_limit = limit + _CROSS_ORG_LIST_SLOP
 
@@ -2078,7 +2240,8 @@ def note_document(source_id: str, *, org: str | None = None) -> dict | None:
                             "at": spot[0] if spot else None, "end": spot[1] if spot else None,
                             "before_spans": note_passages.shown(record["quote"]["exact"]),
                             "after_spans": note_passages.shown(record["suggestion"]["after"])})
-    return {"note": source["id"], "org": home or "", "version": version,
+    return {**({"from_others": source["from_others"]} if source.get("from_others") else {}),
+            "note": source["id"], "org": home or "", "version": version,
             "title": heading or source.get("title") or "", "lines": prose[:3],
             "blocks": blocks, "suggestions": suggestions, "source": body}
 
@@ -4458,6 +4621,28 @@ def read_source_full(
     ``turn_number > max - tail_n`` are selected. The ``max_chars`` cap is
     not applied (live-tail readers must see complete trailing turns).
     """
+    full = (
+        _read_source_full(source_id, max_chars=max_chars, org=org, peers=peers,
+        around_turn=around_turn, window=window, tail_n=tail_n,
+        whole_discussion=whole_discussion)
+    )
+    if full is not None:
+        for entry in full["entries"]:
+            entry["content"] = agent_text(entry["content"], full["source"].get("org"))
+    return full
+
+
+def _read_source_full(
+    source_id: str,
+    *,
+    max_chars: int = 50000,
+    org: str | None = None,
+    peers: list[str] | None = None,
+    around_turn: int | None = None,
+    window: int = 5,
+    tail_n: int | None = None,
+    whole_discussion: bool = False,
+) -> dict | None:
     resolved = _resolve_org(org)
     source = get_source(source_id, org=org, peers=peers)
     if source is None:
