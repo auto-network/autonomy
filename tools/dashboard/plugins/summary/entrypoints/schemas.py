@@ -283,7 +283,8 @@ class AskSeenV1(SettingSchema):
     schema_revision = SCHEMA_REVISION
 
     at: str = field(required=True, description="ISO-8601 (UTC, seconds): the card's newest change the operator saw; for "
-                                               "away:asked:<request>, when it was dismissed and its state then, <time>/<state>")
+                                               "away:asked:<request>, when it was dismissed and its state then, <time>/<state>; for any away: mark that was undone, "
+                                               "<time>/open/<what counts instead, mostly nothing> (seen.py)")
 
 
 PROJECT_SET_ID = "summary.project"
@@ -455,7 +456,7 @@ class AskAnswerV1(SettingSchema):
     past: list = field(default_factory=list, description="Their earlier answers on this card, for its conversation: [{option, label, at, how: back | changed | '', "
                                                          "text?, files?, remark?}], oldest first")
     did: list = field(default_factory=list, description="What they did to this card in the last two days, each under the number their page gave it: "
-                                                        "[{n, what: answered | reverted | dismissed, of: digest of the answer, at}]; the same number again changes nothing")
+                                                        "[{n, what: answered | reverted | dismissed | put_back, of: digest of the answer, at}]; the same number again changes nothing")
 
 
 MESSAGE_REPLY_SET_ID = "session.message.reply"

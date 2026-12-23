@@ -119,7 +119,7 @@ def test_what_finds_another_answer_standing_is_no_success(w, where):
     assert w.at(m).answer("autonomy", KEY, "coord", "", "op", n=n(5)) == {
         "status": "answered", "delivery": w.card(m)["answer"]["delivery"], "at": w.card(m)["answer"]["at"]}         # the same once more is one, by its name
     assert [x["n"] for x in m.ops.get("autonomy", KEY)["did"]] == [n(1)]                  # nothing was done under the others
-    assert w.at(m).dismiss("autonomy", KEY, n=n(6)) == {"status": "dismissed"}           # the receipt, put away as ever
+    assert w.at(m).dismiss("autonomy", KEY, n=n(6)) == {"status": "dismissed", "undo_s": asks.UNDO_S}           # the receipt, put away as ever
     w.settle()
     assert len(told(w)) == 1 and w.card(w.sjc)["answer"]["option"] == "coord"
 

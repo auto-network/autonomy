@@ -425,6 +425,13 @@ def gone(row: dict, now: float, days: int = RECEIPT_DAYS) -> str:
     return "old" if row.get("state") == "answered" and now - _ts(since) > days * 86400 else ""
 
 
+def told_gone(row: dict, now: float) -> str:
+    """:func:`gone`, as its session may hear it: a dismissal that can still be
+    undone is told to nobody."""
+    why = gone(row, now)
+    return "" if why and row.get("dismissed") and now - _ts(row.get("dismissed_at") or "") < UNDO_S else why
+
+
 def new_to_open(row: dict, words: dict) -> list[str]:
     """The link and the design in a report's *words* that its card never had.
     A link to a design is that design."""
@@ -1615,7 +1622,24 @@ class AskService:
                                                (ans.get("work") or {}).get("at"), (ans.get("worth") or {}).get("at"))
         op = answers_mod.with_number(op, op, n, "dismissed", "", op["dismissed_at"])
         self.answers.write(org, key, op)
-        return {"status": "dismissed"}
+        return {"status": "dismissed", "undo_s": UNDO_S}
+
+    def put_back(self, org: str, key: str, n: str = "", only: str = "", at: str = "") -> dict:
+        """The operator undoes the dismissal of a card they had answered. The
+        answer stands as before, and nobody has to be told. An open question
+        comes back by :meth:`revert`: there the dismissal is the answer."""
+        with self._acts:
+            again = self._again(org, key, n, "put_back", "")
+            if again:
+                return again
+            row, op = self.card(org, key), self.answers.get(org, key) or {}
+            if not row:
+                return {"status": "missing"}
+            if row["state"] != "answered" or row["answer"].get("dismissal") or not self._meant(org, key, row, only, at):
+                return self._other(key, row, "changed")
+            op = answers_mod.with_number({**op, "dismissed_at": ""}, op, n, "put_back", "", now_iso())
+            self.answers.write(org, key, op)
+            return {"status": "put_back"}
 
     def _comes_back(self, org: str, key: str, row: dict) -> bool:
         """End the dismissal of an answered card, once per answer, when its
@@ -1753,7 +1777,7 @@ class AskService:
         note = self._where_it_is(card, had_back)
         if note:
             out["note"] = note
-        if said["status"] == "shown" and gone(card, self.clock()):
+        if said["status"] == "shown" and told_gone(card, self.clock()):
             out["words"] = {**said, "status": "unseen"}
         if live_problem:
             out["live"] = {"problem": live_problem}
@@ -1769,7 +1793,7 @@ class AskService:
     def _where_it_is(self, row: dict, had_back: bool) -> str:
         """What a report's session is told when its card is not simply on the
         page: that nobody sees the words, or that the card is back."""
-        ans, why = row["answer"], gone(row, self.clock())
+        ans, why = row["answer"], told_gone(row, self.clock())
         pending = (ans.get("work") or {}).get("pending") or {}
         if why == "dismissed" and new_to_open(row, pending.get("words") or {}):
             return WILL_BE_BACK

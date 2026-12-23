@@ -1,7 +1,7 @@
 /* The summary page's production seam: the only code outside the accepted design.
  *
  * - window.FIXTURE: the first state, from GET /api/summary/state.
- * - window.SUMMARY_TRANSPORT: answer / message / revert / dismiss / seen, each one
+ * - window.SUMMARY_TRANSPORT: answer / message / revert / dismiss / putBack / seen, each one
  *   POST to the summary plugin. What the person does is tried until the server
  *   has it (again.js); a refusal rejects, so the page says "That didn't send"
  *   and puts the question back.
@@ -77,9 +77,12 @@
     // {to, text, ask?, about?, topic?}: ask = the card it is written on, about = the line, topic = the section.
     message: function (m) { return until('/api/summary/message', m, 'to ' + (m.org || '') + ' ' + ((m.to || {}).ref || ''), left(m)).then(function (d) { return tiles(m, d); }); },
     // {id} of one of org.messages
-    dismissMessage: function (m) { return post('/api/summary/message/dismiss', m); },
+    dismissMessage: function (m) { return until('/api/summary/message/dismiss', m, m.id, SOON); },
+    putBackMessage: function (m) { return until('/api/summary/message/putback', m, m.id, SOON, true); },
     revert: function (m) { return until('/api/summary/revert', m, m.ask, SOON, true); },
     dismiss: function (m) { return until('/api/summary/dismiss', m, m.ask, SOON); },
+    // Undo of a dismissal, right behind it: {ask, at | only, with?}. An open question comes back by revert.
+    putBack: function (m) { return until('/api/summary/putback', m, m.ask, SOON, true); },
     // {ask, asked, wrote?} -> {status, better}: its session makes better choices for this question.
     better: function (m) { return until('/api/summary/better', m, m.ask, SOON); },
     // {topic, org} -> {started, reason}: write this project's status now.

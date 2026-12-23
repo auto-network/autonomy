@@ -2125,10 +2125,9 @@ def decided_by_section(rows: list[tuple[str, dict]], projs: dict[str, dict], now
     return {t: projects.decided_lines(rows, names, since) for t, names in {**members, OTHER_ID: rest}.items()}
 
 
-def dismiss_status(key: str, at: str = "", named: str = "") -> bool:
-    """The operator dismissed the status card *key* as written at *at*, the one
-    their page showed: a newer one may be stored that they haven't seen. What
-    was decided without them stands on the same card and goes with it."""
+def _status_of(key: str, named: str) -> tuple[str, str, str] | None:
+    """(organization, when the status *key* was written, when the last thing on
+    it was decided), or None when no organization has it."""
     import time as _time
     section = key[len("status:"):]
 
@@ -2146,10 +2145,27 @@ def dismiss_status(key: str, at: str = "", named: str = "") -> bool:
     except LookupError as exc:
         if type(exc) is not LookupError:        # not "it isn't there": two have it, or it can't be told
             raise
+        return None
+    return (org, *stands(org))
+
+
+def dismiss_status(key: str, at: str = "", named: str = "", n: str = "") -> bool:
+    """The operator dismissed the status card *key* as written at *at*, the one
+    their page showed: a newer one may be stored that they haven't seen. What
+    was decided without them stands on the same card and goes with it."""
+    found = _status_of(key, named)
+    if not found:
         return False
-    written, decided = stands(org)
-    seen_book().mark(section_mark("away:" + key, org), max(min(at or written, written), decided) if written else min(at or decided, decided))
+    org, written, decided = found
+    at = max(min(at or written, written), decided) if written else min(at or decided, decided)
+    seen_book().put_away({section_mark("away:" + key, org): at}, n)
     return True
+
+
+def put_status_back(key: str, named: str = "", n: str = "") -> bool:
+    """Undo :func:`dismiss_status`."""
+    found = _status_of(key, named)
+    return bool(found) and seen_book().take_back([section_mark("away:" + key, found[0])], n)
 
 
 #: "You asked for" of a section, as the page names it when it is dismissed. The
@@ -2168,7 +2184,7 @@ def asked_is_away(items: list[dict], seen: dict[str, str] | None) -> bool:
     return any(known) and all(k or o for k, o in zip(known, old))
 
 
-def dismiss_asked(key: str, at: str, named: str = "") -> bool | None:
+def dismiss_asked(key: str, at: str, named: str = "", n: str = "") -> bool | None:
     """The operator dismissed "You asked for" of the section *key*, as it was at
     *at*. False when it isn't on the page; None when it changed meanwhile, and
     then it stays: they haven't seen that."""
@@ -2182,10 +2198,13 @@ def dismiss_asked(key: str, at: str, named: str = "") -> bool | None:
     if at != asked["at"]:
         return None
     now = asks.now_iso()
-    for part in ("open", "today", "earlier"):
-        for x in asked[part]:
-            seen_book().mark(ASKED_AWAY + x["id"], f"{now}/{x['state']}")
+    seen_book().put_away({ASKED_AWAY + x["id"]: f"{now}/{x['state']}" for part in ("open", "today", "earlier") for x in asked[part]}, n)
     return True
+
+
+def put_asked_back(ids: list[str], n: str = "") -> bool:
+    """Undo :func:`dismiss_asked` for the lines *ids*, all that stood on the card."""
+    return seen_book().take_back([ASKED_AWAY + i for i in ids], n)
 
 
 def _places(org: str) -> dict[str, dict]:
@@ -2197,7 +2216,7 @@ def _places(org: str) -> dict[str, dict]:
         return {}
 
 
-def put_messages_away(org: str, had: dict[str, str]) -> bool:
+def put_messages_away(org: str, had: dict[str, str], n: str = "") -> bool:
     """One "Dismiss" under a card puts away what stood there and all that is
     older in the same place, so that nothing comes up behind it. *had*: {key:
     when it last moved, as the page knew it}, the tapped one first. Each gets
@@ -2205,22 +2224,25 @@ def put_messages_away(org: str, had: dict[str, str]) -> bool:
     an answer that comes later as well as one that was written before and only
     arrives now. The operator's own mark, beside what they have seen: a
     message's rows each have one writer already, and this is neither of them."""
-    svc, found = message_service(), False
-    for key, at in had.items():
-        if asks._ts(at) and svc.message(org, key):
-            seen_book().mark(AWAY + key, at)
-            found = True
-    return found
+    marks = {AWAY + k: at for k, at in had.items() if asks._ts(at) and message_service().message(org, k)}
+    if marks:
+        seen_book().put_away(marks, n)
+    return bool(marks)
 
 
-def put_message_away(org: str, key: str) -> bool:
+def put_message_away(org: str, key: str, n: str = "") -> bool:
     """The same for one, by a page that doesn't say what it had."""
     from tools.dashboard.plugins.summary import answers
     row = message_service().message(org, key)
     if not row:
         return False
-    seen_book().mark(AWAY + key, answers.after(asks.now_iso(), (row["replies"] or [row])[-1]["at"]))
+    seen_book().put_away({AWAY + key: answers.after(asks.now_iso(), (row["replies"] or [row])[-1]["at"])}, n)
     return True
+
+
+def put_messages_back(keys: list[str], n: str = "") -> bool:
+    """Undo of either: all that one tap put away."""
+    return seen_book().take_back([AWAY + k for k in keys], n)
 
 
 # --------------------------------------------------------------------------

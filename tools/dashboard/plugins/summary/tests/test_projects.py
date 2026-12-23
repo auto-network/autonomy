@@ -772,7 +772,7 @@ def test_the_operator_dismisses_a_status_and_its_section_is_quiet(page, w, monke
     c = TestClient(Starlette(routes=api.routes))
     shown = page.topics()[0]["status"]
     assert shown and "last" not in page.topics()[0]
-    assert c.post("/api/summary/dismiss", json={"ask": key}).json() == {"ok": True}
+    assert c.post("/api/summary/dismiss", json={"ask": key}).json() == {"ok": True, "undo_s": asks.UNDO_S}
     assert not page.topics()[0].get("status") and runtime.seen_book().all()[runtime.section_mark(runtime.STATUS_AWAY + "lending", "autonomy")]
     last = page.topics()[0]["last"]                              # an empty section can still say where it stood
     assert last["where"] == shown["where"] and last["at"] == shown["at"] and "seen_at" not in last
@@ -788,7 +788,7 @@ def test_the_operator_dismisses_a_status_and_its_section_is_quiet(page, w, monke
     monkeypatch.setattr(runtime, "_SEEN", None, raising=False)
     book = runtime.seen_book()
     marked = []
-    monkeypatch.setattr(book, "mark", lambda k, t: marked.append(t))
+    monkeypatch.setattr(book, "put_away", lambda marks, n="": marked.extend(marks.values()))
     for sent in ("2020-01-01T00:00:00Z", "2999-01-01T00:00:00Z", ""):
         c.post("/api/summary/dismiss", json={"ask": key, "at": sent})
     assert marked == ["2020-01-01T00:00:00Z", at, at]

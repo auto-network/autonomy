@@ -8,6 +8,12 @@ which belongs to the asking session's machine.
 ``seen_at`` only moves forward. Looking at cards is frequent, so marks are
 held in memory, visible at once on this machine, and written together by the
 asks loop. A mark lost in a restart only makes a card glow once more.
+
+A card the operator put away has a mark of the same kind (``away:``), and Undo
+takes that back. The later of two values wins, here and between machines, so
+an older one can't simply be written again: ``<time>/open/<mark>`` is written
+instead, later than what it takes back, and counts as ``<mark>``, which is what
+stood there before and is mostly nothing. Only this file knows that form.
 """
 from __future__ import annotations
 
@@ -17,6 +23,18 @@ import threading
 from tools.dashboard.plugins.summary.entrypoints.schemas import SCHEMA_REVISION, SEEN_SET_ID, AskSeenV1
 
 logger = logging.getLogger(__name__)
+OPEN = "/open/"
+
+
+def counts_as(value: str) -> str:
+    """The mark a stored value stands for."""
+    return value.partition(OPEN)[2] if OPEN in value else value
+
+
+def later_for(value: str, than: str) -> str:
+    """*value* in the form that wins against *than*, which is stored now."""
+    from tools.dashboard.plugins.summary import answers, asks
+    return f"{answers.after(asks.now_iso(), than.partition('/')[0])}{OPEN}{value}"
 
 
 class SettingsSeenStore:
@@ -58,10 +76,39 @@ class SeenBook:
         self.store = store
         self._held: dict[str, str] = {}
         self._lock = threading.Lock()
+        #: put away here -> (number of the dismissal, the mark before it, number of the Undo)
+        self._before: dict[str, tuple[str, str, str]] = {}
 
     def mark(self, key: str, at: str) -> None:
         with self._lock:
             self._held[key] = max(at, self._held.get(key, ""))
+
+    def put_away(self, marks: dict[str, str], n: str = "") -> None:
+        """The operator dismissed what each key stands for, as it was at its
+        time. *n*: the number their page gave it; the same one again changes
+        nothing."""
+        stored = self.store.all()
+        with self._lock:
+            for key, at in marks.items():
+                if n and self._before.get(key, ("",))[0] == n:
+                    continue
+                now = max(stored.get(key, ""), self._held.get(key, ""))
+                self._before[key] = (n, counts_as(now), "")
+                if at > now or OPEN in now:     # after an Undo, what is put away again may be older than that
+                    self._held[key] = at if at > now else later_for(at, now)
+
+    def take_back(self, keys: list[str], n: str = "") -> bool:
+        """Undo :meth:`put_away`: what counted before counts again. False when
+        none of them was put away."""
+        stored, any_ = self.store.all(), False
+        with self._lock:
+            for key in keys:
+                now, was = max(stored.get(key, ""), self._held.get(key, "")), self._before.get(key, ("", "", ""))
+                if n and was[2] == n:
+                    any_ = True
+                elif counts_as(now):
+                    self._held[key], self._before[key], any_ = later_for(was[1], now), (was[0], was[1], n), True
+        return any_
 
     def all(self) -> dict[str, str] | None:
         """``{ask key: seen_at}``; None when it cannot be read, and then the
@@ -74,7 +121,7 @@ class SeenBook:
         with self._lock:
             for k, at in self._held.items():
                 out[k] = max(at, out.get(k, ""))
-        return out
+        return {k: counts_as(v) for k, v in out.items() if counts_as(v)}
 
     def flush(self, gone=None) -> int:
         """Write the held marks. ``gone(stored)`` names the marks of what left the

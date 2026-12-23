@@ -957,8 +957,25 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    scroll.addEventListener('touchend',end,{passive:false});scroll.addEventListener('touchcancel',end,{passive:false})})();
 
  /* ---- answering: the card turns over and becomes the receipt ---- */
- function say(x,undo,s){var b=toast.querySelector('button');if(b)b.remove();toast.firstElementChild.textContent=x;if(undo){b=el('button',null,'Undo');b.onclick=function(e){e.stopPropagation();toast.classList.remove('on');undo()};toast.appendChild(b)}
-   toast.classList.add('on');clearTimeout(say.t);say.t=setTimeout(function(){toast.classList.remove('on')},undo?s*1000:2600)}
+ /* one line at the bottom. One with an Undo keeps its place until its time is over: what is said meanwhile gets a line of its own.
+    Returns what takes it away, or gives it s seconds from now. */
+ var says_=[toast];
+ /* the lowest place where a line covers no other one and, with an Undo on a phone, no button of the cards in the pile, the one on top and those
+    that come next: several are dismissed one after the other with the finger where it is, and the line doesn't move. If there is no such place,
+    the card on top counts alone. How far above the usual place, in px. */
+ function above_(l,deep){var r=l.getBoundingClientRect(),low=innerHeight-parseFloat(getComputedStyle(l).bottom),m;
+   var full=says_.filter(function(k){return k!==l&&k.classList.contains('on')}).map(function(k){var b=innerHeight-parseFloat(getComputedStyle(k).bottom)-k._up;return {left:0,right:innerWidth,top:b-48,bottom:b}});
+   function clear_(p,top){if(!p)return;var by=top.getBoundingClientRect().bottom-p.getBoundingClientRect().bottom;[].forEach.call(p.querySelectorAll('button,a,[contenteditable]'),function(e){if(!e.offsetHeight)return;var k=e.getBoundingClientRect();full.push({left:k.left,right:k.right,top:k.top+by,bottom:k.bottom+by})})}
+   if(deep&&!wide.matches){pile.slice(0,deep).forEach(function(c){clear_(c,pile[0])});var th=$('.say .th');clear_(th,th)}
+   function hits(m){return full.some(function(k){return k.left<r.right+6&&k.right>r.left-6&&k.top<low-m+8&&k.bottom>low-m-56})}
+   for(m=0;m<=300;m+=4)if(!hits(m))return m;return deep?above_(l,deep>1?1:0):0}
+ function say(x,undo,s){var free=says_.filter(function(l){return !l._undo}),l=(undo?free[0]:free.find(function(k){return k.classList.contains('on')})||free[0]),b,me={};
+   if(!l&&says_.length<3){l=toast.cloneNode(true);l.classList.remove('on');root.insertBefore(l,says_[says_.length-1].nextSibling);says_.push(l)}
+   if(!l)l=says_.slice().sort(function(p,q){return p._at-q._at})[0];
+   b=l.querySelector('button');if(b)b.remove();l.firstElementChild.textContent=x;l._undo=!!undo;l._at=Date.now();l._me=me;function off(){if(l._me!==me)return;clearTimeout(l._t);l._undo=false;l.classList.remove('on')}
+   if(undo){b=el('button',null,'Undo');b.onclick=function(e){e.stopPropagation();if(l._me!==me||!l._undo)return;off();undo()};l.appendChild(b)}
+   function until_(n){if(l._me!==me||!l.classList.contains('on'))return;clearTimeout(l._t);if(n)l._t=setTimeout(off,n*1000);else off()}
+   l._up=above_(l,undo?3:0);l.style.marginBottom=l._up?l._up+'px':'';l.classList.add('on');until_(undo?s:2.6);return until_}
  function cardOf(a){if(wide.matches)return seat(a.id);return pile.find(function(k){return k.dataset.id===a.id})}
  function turn(a,then){var c=cardOf(a),go=function(){if(!c){then&&then();return}if(wide.matches){redo(a,true);return}delete kept_[a.id];if(calm.matches){face(c,a);fit();return}
      var P='perspective(1100px) ';c.animate([{transform:P+'rotateY(0)'},{transform:P+'rotateY(90deg) scale(.96)'}],{duration:170,easing:'ease-in'}).onfinish=function(){face(c,a);fit();c.animate([{transform:P+'rotateY(-90deg) scale(.96)'},{transform:P+'rotateY(0)'}],{duration:300,easing:EASE})}};
@@ -1033,22 +1050,30 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function revert(a,re){var was=a.answer,mark,old=forget_(a.id,'answer'),before_=wasAnswer_(a,was,'back');delete a.answer;mark=tapped_(a);if(!re)buzz();turn(a);counts();return out_('revert',Object.assign({ask:a.id,option:was.option,to:a.ref,n:re&&re.n},re?re.meant:meant_(was)),{at:re&&re.at}).then(function(r){a=cur_(a);if(r&&r.status==='changed'&&!a.answer&&hold_.last(a.id,mark)){stood_(a,before_);stands_(a,r.answer)}settled_(a)},function(e){a=cur_(a);if(!was.failed)old.forEach(kept__);if(!was.failed&&hold_.last(a.id,mark)){a.answer=was;stood_(a,before_);refresh(a);counts()}settled_(a,true);if(!was.failed)say(sorry_(e,'That didn\u2019t send.'))})}
  /* a section whose last card was dismissed is left for the next one that has something, and waits with the quiet ones */
  function leave(t){if(topic()!==t||full(t))return false;settle();if(topic()===t)return false;quietOn=null;drawTopics();if(!wide.matches){draw();slide(1)}return true}
- var undone={};
- function dismiss(a){delete a.unsent;if(!a.answer)forget_(a.id,'answer');a.dismissed=true;var c=cardOf(a),t=topic(),open=!a.kind&&!a.answer;buzz();var o=org().id,went=null;setTimeout(function(){went=topic().id},calm.matches?0:320);
-   var at_gone,none=setTimeout(function(){back('No answer came. The card is back.')},60000);
-   wire('dismiss',stamp_(a)?{ask:a.id,at:stamp_(a)}:open?{ask:a.id,asked:a.ask}:Object.assign({ask:a.id},meant_(a.answer))).then(function(r){clearTimeout(none);at_gone=r&&r.at;if(r&&r.status==='other'){a.answer=Object.assign({other:true},r.answer);back('It wasn\u2019t dismissed. An answer of yours stands.');var x_=find(a.id);if(x_&&x_.a.answer){x_.a.answer.other=true;refresh(x_.a)}}else if(r&&r.changed)back('Something in it has just changed.');else if(open&&r&&r.undo_s)say('Dismissed.',undo,r.undo_s)},function(e){clearTimeout(none);if(!/ 404$/.test(e&&e.message))back(sorry_(e,'That didn\u2019t work. The card is back.'))});
+ /* what they dismissed can be undone for UNDO_ seconds, of every kind, also before the server has heard of it; a session hears nothing before that.
+    undone: cards that are back here, which a state from before doesn't know: each is put into its section until the server has it again. */
+ var undone={},UNDO_=6;
+ function restore_(u,s){var n=s.orgs.find(function(x){return x.id===u.o}),t=n&&n.topics.find(function(x){return x.id===u.t.id}),a=u.a,was;if(!n)return null;
+   if(!t){t=Object.assign({},u.t,{asks:[],status:null,asked:null,_info:null,_asked:null});n.topics.splice(Math.min(u.i,n.topics.length),0,t)}
+   was=a.s?t.status:a.q?t.asked:t.asks.some(function(x){return x.id===a.id});if(was)return null;
+   if(a.s){t.status=a.s;t._info=a}else if(a.q){t.asked=a.q;t._asked=a}else t.asks.push(a);return t}
+ function dismiss(a,self_){delete a.unsent;if(!a.answer)forget_(a.id,'answer');a.dismissed=true;var c=cardOf(a),t=topic(),open=!a.kind&&!a.answer,i_=org().topics.indexOf(t);buzz();var o=org().id,went=null;setTimeout(function(){went=topic().id},calm.matches?0:320);
+   var at_gone,going,which=stamp_(a)?{at:stamp_(a)}:open?{asked:a.ask}:meant_(a.answer),none=setTimeout(function(){back('No answer came. The card is back.')},60000),line_=function(){},lineSaid=false;
+   function showLine(){if(!self_&&!lineSaid){lineSaid=true;line_=say('Dismissed.',undo,UNDO_)}}      /* once the next card is on top: the line keeps clear of its buttons */
+   going=wire('dismiss',Object.assign({ask:a.id},which));
+   going.then(function(r){clearTimeout(none);at_gone=r&&r.at;if(!(r&&r.repeat&&r.status==='dismissed'))line_(!r||r.status==='other'||r.changed?0:r.undo_s||0);if(r&&r.status==='other'){a.answer=Object.assign({other:true},r.answer);back('It wasn\u2019t dismissed. An answer of yours stands.');var x_=find(a.id);if(x_&&x_.a.answer){x_.a.answer.other=true;refresh(x_.a)}}else if(r&&r.changed)back('Something in it has just changed.')},function(e){clearTimeout(none);line_(0);if(!/ 404$/.test(e&&e.message))back(sorry_(e,'That didn\u2019t work. The card is back.'))});
    /* it wasn't dismissed after all: back where it was, once it has left; and so are they, if they have gone nowhere else */
-   /* the page may have got a state without the card meanwhile: it is put back into its section, and stays until the server has it again */
-   function undo(){var n=state.orgs.find(function(x){return x.id===o}),s=n&&n.topics.find(function(x){return x.id===t.id});if(s&&!s.asks.some(function(x){return x.id===a.id}))s.asks.push(a);undone[a.id]={a:a,o:o,t:t.id,till:Date.now()+15000};
-     wire('revert',{ask:a.id,at:at_gone}).then(function(r){if(r&&r.status==='changed'){delete undone[a.id];var x_=find(a.id);stands_(x_?x_.a:a,r.answer)}},function(e){delete undone[a.id];say(sorry_(e,'That didn\u2019t work. The question is dismissed.'));a.dismissed=true;if(wide.matches)drawWall();else if(topic().id===t.id&&!overOn())drawStack();counts()});back('')}
+   function undo(){var u=undone[a.id]={a:a,o:o,t:t,i:i_,till:Date.now()+15000};restore_(u,state);back('');
+     /* only the server knows which dismissal of an open question it was, so that one waits for its answer */
+     (open?going.then(function(r){return r&&(r.status==='other'||r.changed)?null:wire('revert',{ask:a.id,at:at_gone})},function(){}):wire('putBack',Object.assign({ask:a.id},which,a.q?{with:[].concat(a.q.open||[],a.q.today||[],a.q.earlier||[]).map(function(x){return x.id})}:{}))).then(function(r){if(r&&r.status==='changed'&&!a.kind){delete undone[a.id];var x_=find(a.id);stands_(x_?x_.a:a,r.answer)}},function(e){if(/ 404$/.test(e&&e.message))return;delete undone[a.id];say(sorry_(e,'That didn\u2019t work. The '+(open?'question':'card')+' is dismissed.'));a.dismissed=true;if(wide.matches)drawWall();else if(topic().id===t.id&&!overOn())drawStack();counts()})}
    function back(why){if(went==null){setTimeout(function(){back(why)},60);return}var n=state.orgs.find(function(x){return x.id===o}),s=n&&n.topics.find(function(x){return x.id===t.id}),k=s&&told_(s).concat(s.asks).find(function(x){return x.id===a.id});if(!k||!k.dismissed)return;k.dismissed=false;if(why)say(why);
-     if(org()!==n){drawOrgs();return}cards(s);toFront(s,k.id);if(wide.matches){drawWall();counts();return}if(topic()!==s&&topic().id===went&&!openAsk&&!dragging&&!overOn()){drawTopics();selectTopic(s.id)}else{if(topic()===s&&!overOn())drawStack();counts()}}
-   if(wide.matches){if(c)c.animate([{opacity:1,transform:'none'},{opacity:0,transform:'translateY(-30px) scale(.98)'}],{duration:calm.matches?0:240,easing:'ease-in'}).onfinish=function(){var n=c.nextElementSibling||c.previousElementSibling;if(n&&topId()===a.id)openIn[org().id]=n.dataset.id;leave(t);drawWall();counts()};else{leave(t);counts()}return}
+     if(org()!==n){drawOrgs();return}cards(s);if(!wide.matches)toFront(s,k.id);if(wide.matches){drawWall();counts();return}if(topic()!==s&&topic().id===went&&!openAsk&&!dragging&&!overOn()){drawTopics();selectTopic(s.id)}else{if(topic()===s&&!overOn())drawStack();counts()}}
+   if(wide.matches){if(c)c.animate([{opacity:1,transform:'none'},{opacity:0,transform:'translateY(-30px) scale(.98)'}],{duration:calm.matches?0:240,easing:'ease-in'}).onfinish=function(){var n=c.nextElementSibling||c.previousElementSibling;if(n&&topId()===a.id)openIn[org().id]=n.dataset.id;leave(t);drawWall();counts()};else{leave(t);counts()}showLine();return}
    if(c){shifted(function(){pile.splice(pile.indexOf(c),1)});c.inert=true;c.style.zIndex=60;c.style.transition='transform 300ms cubic-bezier(.4,.1,.8,.6),opacity 300ms';c.style.transform='translateY(-70%) scale(.9) rotate(-3deg)';c.style.opacity=0;setTimeout(function(){c.remove();if(topic()===t&&!pile.length&&!leave(t))drawStack()},300)}
-   counts()}
+   counts();showLine()}
  function refresh(a){var c=cardOf(a);if(wide.matches){redo(a);return}if(c){face(c,a);fit()}if(openAsk===a){var y=scroll.scrollTop,o=$('.foot .ed'),f=o&&document.activeElement===o.box;if(f)return;fill(a);scroll.scrollTop=y}}
  /* finished cards leave by themselves when a section runs out of room: oldest first, never the one in view, nor one that came back and is still unread */
- function tidy(t){var l=cards(t),k;while(l.length>ROOM&&(k=l.filter(function(a){return status(a)==='done'&&a!==openAsk&&!(returned_(a)&&unread(a))&&!(pile[0]&&pile[0].dataset.id===a.id)}).sort(function(x,y){return (returned_(x)||x.answer.at)<(returned_(y)||y.answer.at)?-1:1})[0])){dismiss(k);l=cards(t)}}
+ function tidy(t){var l=cards(t),k;while(l.length>ROOM&&(k=l.filter(function(a){return status(a)==='done'&&a!==openAsk&&!(returned_(a)&&unread(a))&&!(pile[0]&&pile[0].dataset.id===a.id)}).sort(function(x,y){return (returned_(x)||x.answer.at)<(returned_(y)||y.answer.at)?-1:1})[0])){dismiss(k,true);l=cards(t)}}
  function find(id){var x=null;state.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(a.id===id)x={t:t,a:a}})})});return x}
  function work(id,w){if(hold_.held(id))return;var x=find(id);if(!x||!x.a.answer||x.a.dismissed)return;var was=reading();Object.assign(x.a.answer.work,w);refresh(x.a);counts();tidy(x.t);if(!down&&!dragging&&view.go==='rest')glow(was)}
  /* ---- the conversation with the session that answers here (OD-117, OD-123): one sentence of theirs, one of its own, nothing earlier.
@@ -1168,6 +1193,12 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      return kind==='line'?p.kind==='line'&&p.about===about:kind==='card'?p.kind==='card'&&p.ref===ref:in_(o,p,ref)}).sort(function(a,b){return a.at<b.at?-1:1})}
  /* the one that shows when there is room for one: the newest, or the one they went to */
  function shown_(kind,ref){return newest_(ref,said_(kind,ref))}
+ /* messages they dismissed, and undid: back in their places, in a state from before as well, until the server has them again */
+ var undoneM={};
+ function backInto_(s,u){var o=s.orgs.find(function(x){return x.id===u.o}),l=o&&(o.messages=o.messages||[]),miss=l&&u.l.filter(function(m){return !l.some(function(k){return k.id===m.id})});if(!miss||!miss.length)return false;
+   o.messages=l.concat(miss).sort(function(a,b){return moved_(a)<moved_(b)?1:-1});return true}
+ function backAgain_(org_,l,out){if(l.length){var u=undoneM[l[0].id]={o:org_,l:l,till:Date.now()+15000};backInto_(state,u)}sending=sending.concat(out.filter(function(k){return sending.indexOf(k)<0}));
+   if(org().id!==org_){drawOrgs();return}if(wide.matches)drawWall();else drawUnder();drawTopics();named_()}
  function thread(kind,ref,about,under_){var small=!wide.matches&&(kind!=='line'||!!under_),o=org(),l=said_(kind,ref,about);if(under_)l=l.filter(below_);
    if(!l.length)return null;var more=[];if(small){var m0=newest_(ref,l),all_=l;more=!under_?[]:replies({messages:l}).filter(function(m){return m!==m0}).sort(function(a,b){return a.updated_at<b.updated_at?1:-1});l=[m0]}
    var t=el('section','th');t.setAttribute('aria-label','Your messages');l.forEach(function(m){var b=el('div','m'),who=m.to&&m.to.label||'the session',fresh=m.reply&&m.seen_at!==undefined&&!(m.seen_at>=m.updated_at);
@@ -1176,9 +1207,11 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      else{var s=el('p','st_');s.appendChild(m.line=el('span',null,saysOf(m,who)));b.appendChild(s)}
      if(String(m.id).indexOf('msg:')===0){var x=el('button','put','Dismiss');x.style.justifySelf=m.reply?'start':'end';x.onclick=function(e){e.stopPropagation();
        /* under the cards it takes along what is older there, so that nothing comes up behind it; what isn't getting through stays */
-       var old_=small?all_.filter(function(k){return k===m||moved_(k)<=moved_(m)&&k.state!=='waiting'&&k.state!=='lost'}):[m];sending=sending.filter(function(k){return !old_.some(function(y){return y===k||y.text===k.text})});o.messages=o.messages.filter(function(k){return old_.indexOf(k)<0});delete atMsg[ref];
-       /* each as this page knew it: what comes later, or only arrives later, still shows */
-       var had_with={};old_.forEach(function(k){if(k!==m&&/^msg:/.test(k.id))had_with[k.id]=moved_(k);Object.keys(k.behind||{}).forEach(function(i){had_with[i]=k.behind[i]})});wire('dismissMessage',small?{id:m.id,at:moved_(m),with:had_with}:{id:m.id});var h=b.closest('.th');b.remove();if(h&&!h.children.length)h.remove();if(!wide.matches)drawUnder();drawTopics();named_()};(m.reply&&!small?b:b.lastChild).appendChild(x);
+       var old_=small?all_.filter(function(k){return k===m||moved_(k)<=moved_(m)&&k.state!=='waiting'&&k.state!=='lost'}):[m];var out=sending.filter(function(k){return old_.some(function(y){return y===k||y.text===k.text})}),went_=o.messages.filter(function(k){return old_.indexOf(k)>=0});sending=sending.filter(function(k){return out.indexOf(k)<0});o.messages=o.messages.filter(function(k){return old_.indexOf(k)<0});delete atMsg[ref];
+       var had_with={};old_.forEach(function(k){if(k!==m&&/^msg:/.test(k.id))had_with[k.id]=moved_(k);Object.keys(k.behind||{}).forEach(function(i){had_with[i]=k.behind[i]})});
+       var what_=small?{id:m.id,at:moved_(m),with:had_with}:{id:m.id},line_=function(){};
+       wire('dismissMessage',what_).then(function(r){if(r&&r.undo_s)line_(r.undo_s)},function(e){line_(0);if(!/ 404$/.test(e&&e.message)){backAgain_(o.id,went_,out);say(sorry_(e,'That didn\u2019t work. It is back.'))}});var h=b.closest('.th');b.remove();if(h&&!h.children.length)h.remove();if(!wide.matches)drawUnder();drawTopics();named_();
+       line_=say('Dismissed.',function(){backAgain_(o.id,went_,out);wire('putBackMessage',what_).then(null,function(e){if(/ 404$/.test(e&&e.message))return;delete undoneM[m.id];say(sorry_(e,'That didn\u2019t work. It is dismissed.'))})},UNDO_)};(m.reply&&!small?b:b.lastChild).appendChild(x);
        if(m.reply&&small){var r_=el('button','put reply_','Reply');r_.hidden=true;r_.setAttribute('aria-label','Reply to '+who+' in the box below');r_.onclick=function(e){e.stopPropagation();light_()};b.lastChild.insertBefore(r_,x);more_(b.lastChild,m.id)}}
      if(m.heard&&m.heard.length)b.appendChild(heard(m));
      t.appendChild(b)});
@@ -1398,7 +1431,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    var sel=state.selected,o=s.orgs.find(function(x){return x.id===sel.org}),gone={},on={},un_={},other_={};
    state.orgs.forEach(function(o){o.topics.forEach(function(t){[t._info,t._asked].forEach(function(a){if(a&&a.dismissed)gone[a.id]=stamp_(a)});t.asks.forEach(function(a){if(a.dismissed)gone[a.id]='at '+returned_(a);else on[a.id]=1;if(a.unsent)un_[a.id]=a;if(a.answer&&a.answer.other)other_[a.id]=a.answer.at})})});
    s.orgs.forEach(function(o){o.topics.forEach(function(t){told_(t).forEach(function(a){if(gone[a.id]&&gone[a.id]===stamp_(a))a.dismissed=true});t.asks.forEach(function(a){if(a.answer&&other_[a.id]===a.answer.at)a.answer.other=true;var u=un_[a.id];if(u){if(a.answer)drop_(u.unsent.n);else a.unsent=Object.assign({},u.unsent,{same:u.unsent.same&&a.ask===u.ask})}if(gone[a.id]==='at '+returned_(a))a.dismissed=true;else if(returned_(a)&&!on[a.id])again_(t,a.id)})})});
-   Object.keys(undone).forEach(function(id){var u=undone[id],n=s.orgs.find(function(x){return x.id===u.o}),t=n&&n.topics.find(function(x){return x.id===u.t});if(Date.now()>u.till||!t||t.asks.some(function(x){return x.id===id}))delete undone[id];else t.asks.push(u.a)});
+   Object.keys(undoneM).forEach(function(k){if(Date.now()>undoneM[k].till||!backInto_(s,undoneM[k]))delete undoneM[k]});
+   Object.keys(undone).forEach(function(id){var u=undone[id];if(Date.now()>u.till||!restore_(u,s))delete undone[id]});
    var there=o&&o.topics.some(function(t){return t.id===sel.topic}),idle=!quietOn&&!org().topics.some(full);if(o)s.selected={org:sel.org,topic:there?sel.topic:o.topics[0].id};
    state=s;if(!there||idle)settle();drawTopics();draw();glow(was)}
  setInterval(applyQueued,400);

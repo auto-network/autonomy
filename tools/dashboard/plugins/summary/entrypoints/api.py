@@ -362,7 +362,7 @@ async def get_my_asks(request: Request) -> JSONResponse:
     keep = ("ask_id", "state", "ask", "returns", "review", "answer", "updated_at")
     from tools.dashboard.plugins.summary import asks
     now = time.time()
-    return JSONResponse({"session": session, "asks": [{**{k: r.get(k) for k in keep}, "ask_id": asks.id_for(r), "gone": asks.gone(r, now)}
+    return JSONResponse({"session": session, "asks": [{**{k: r.get(k) for k in keep}, "ask_id": asks.id_for(r), "gone": asks.told_gone(r, now)}
                                                       for _, r in rows]})
 
 
@@ -768,6 +768,15 @@ async def _take_comment(rt, org: str, key: str, ref: str, text: str) -> JSONResp
 
 async def post_message_dismiss(request: Request) -> JSONResponse:
     """The operator puts away what stood under a card: {id, at, with: {id: at} of what else their page had there, each as it knew it}."""
+    return await _messages_away(request, back=False)
+
+
+async def post_message_put_back(request: Request) -> JSONResponse:
+    """Undo of that, with the same words."""
+    return await _messages_away(request, back=True)
+
+
+async def _messages_away(request: Request, back: bool) -> JSONResponse:
     denied = _operator_guard(request)
     if denied:
         return denied
@@ -776,15 +785,23 @@ async def post_message_dismiss(request: Request) -> JSONResponse:
         key, named, at = str(body.get("id") or ""), body.get("org"), str(body.get("at") or "")
         had = {k[4:]: str(v) for k, v in list(dict(body.get("with") or {}).items())[:200] if k.startswith("msg:")}
     except (ValueError, AttributeError, TypeError):
-        key, named, at, had = "", "", "", {}
+        body, key, named, at, had = {}, "", "", "", {}
     rt = _asks()
     if not key.startswith("msg:"):
         return _err("no such message", 404)
+    n = _number(body)
+    if isinstance(n, JSONResponse):
+        return n
     org = await _holder(rt, lambda o: rt.message_service().message(o, key[4:]), named)
     if isinstance(org, JSONResponse):
         return org
-    done = await _act(rt, lambda: rt.put_messages_away(org, {key[4:]: at, **had}) if at else rt.put_message_away(org, key[4:]))
-    return done if isinstance(done, JSONResponse) else JSONResponse({"ok": True})
+    had = {key[4:]: at, **had}
+    done = await _act(rt, lambda: rt.put_messages_back(list(had), n) if back else rt.put_messages_away(org, had, n) if at else
+                      rt.put_message_away(org, key[4:], n))
+    if isinstance(done, JSONResponse):
+        return done
+    from tools.dashboard.plugins.summary import asks
+    return JSONResponse({"status": "put_back"} if back else {"ok": True, "undo_s": asks.UNDO_S})
 
 
 async def _session_body(request: Request):
@@ -1225,22 +1242,24 @@ async def post_dismiss(request: Request) -> JSONResponse:
         key, at, asked_as, named = (str(body.get(k) or "") for k in ("ask", "at", "asked", "org"))
     except (ValueError, AttributeError):
         key = at = asked_as = named = ""
-    if key.startswith(rt.STATUS_SEEN) or key == "status:" + rt.OTHER_ID:
-        ok = await _act(rt, lambda: rt.dismiss_status(key, at, named))
-        if isinstance(ok, JSONResponse):
-            return ok
-        return JSONResponse({"ok": True}) if ok else _err("that card is not on the summary page", 404)
-    if key.startswith(rt.ASKED):
-        done = await _act(rt, lambda: rt.dismiss_asked(key, at, named))
-        if isinstance(done, JSONResponse):
-            return done
-        return _err("that card is not on the summary page", 404) if done is False else JSONResponse({"ok": True, "changed": done is None})
     if ":" not in key:
         return _err("ask required", 400)
-    principal = api_auth.principal_from_request(request)
     n = _number(body)
     if isinstance(n, JSONResponse):
         return n
+    from tools.dashboard.plugins.summary import asks
+    if key.startswith(rt.STATUS_SEEN) or key == "status:" + rt.OTHER_ID:
+        ok = await _act(rt, lambda: rt.dismiss_status(key, at, named, n))
+        if isinstance(ok, JSONResponse):
+            return ok
+        return JSONResponse({"ok": True, "undo_s": asks.UNDO_S}) if ok else _err("that card is not on the summary page", 404)
+    if key.startswith(rt.ASKED):
+        done = await _act(rt, lambda: rt.dismiss_asked(key, at, named, n))
+        if isinstance(done, JSONResponse):
+            return done
+        return _err("that card is not on the summary page", 404) if done is False else \
+            JSONResponse({"ok": True, "changed": True} if done is None else {"ok": True, "changed": False, "undo_s": asks.UNDO_S})
+    principal = api_auth.principal_from_request(request)
     org = await _found(rt.card_org, key, n, named)
     if isinstance(org, JSONResponse):
         return org
@@ -1249,8 +1268,42 @@ async def post_dismiss(request: Request) -> JSONResponse:
     if isinstance(out, JSONResponse):
         return out
     _tell(rt, org, key, out)
-    if out.get("undo_s"):                       # a pass right after the time to undo, so that the session hears it soon
+    if out.get("undo_s") and out.get("at"):     # an open question: a pass right after the time to undo, so that the session hears it soon
         asyncio.get_running_loop().call_later(out["undo_s"] + 0.5, _kick)
+    return JSONResponse(out, status_code=404 if out.get("status") == "missing" else 200)
+
+
+async def post_put_back(request: Request) -> JSONResponse:
+    """The operator undoes a dismissal: {ask, org}, for an answered card also
+    {only | at} as in the dismissal, for what they asked for {with: [ids of its
+    lines]}. An open question comes back by /revert."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    rt = _asks()
+    try:
+        body = await request.json()
+        key, at, only, named = (str(body.get(k) or "") for k in ("ask", "at", "only", "org"))
+        lines = [str(x) for x in body.get("with") or []][:500]
+    except (ValueError, AttributeError, TypeError):
+        key = at = only = named = ""
+        lines = []
+    if ":" not in key:
+        return _err("ask required", 400)
+    n = _number(body)
+    if isinstance(n, JSONResponse):
+        return n
+    if key.startswith(rt.STATUS_SEEN) or key == "status:" + rt.OTHER_ID or key.startswith(rt.ASKED):
+        ok = await _act(rt, lambda: rt.put_asked_back(lines, n) if key.startswith(rt.ASKED) else rt.put_status_back(key, named, n))
+        if isinstance(ok, JSONResponse):
+            return ok
+        return JSONResponse({"status": "put_back"}) if ok else _err("that card was not dismissed", 404)
+    org = await _found(rt.card_org, key, n, named)
+    if isinstance(org, JSONResponse):
+        return org
+    out = await _act(rt, lambda: rt.ask_service().put_back(org, key, n=n, only=only, at=at))
+    if isinstance(out, JSONResponse):
+        return out
     return JSONResponse(out, status_code=404 if out.get("status") == "missing" else 200)
 
 
@@ -1925,6 +1978,7 @@ routes: list[Route] = [
     Route("/api/summary/took/{request_id}", post_took_more, methods=["POST"]),
     Route("/api/summary/say/seen", get_say_seen, methods=["GET"]),
     Route("/api/summary/message/dismiss", post_message_dismiss, methods=["POST"]),
+    Route("/api/summary/message/putback", post_message_put_back, methods=["POST"]),
     Route("/api/summary/message/cancel", post_comment_cancel, methods=["POST"]),
     Route("/api/summary/comment/decide", post_comment_decide, methods=["POST"]),
     Route("/api/summary/message/{message_id}/file/{number:int}", get_comment_file, methods=["GET"]),
@@ -1940,6 +1994,7 @@ routes: list[Route] = [
     Route("/api/summary/revert", post_revert, methods=["POST"]),
     Route("/api/summary/better", post_better, methods=["POST"]),
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
+    Route("/api/summary/putback", post_put_back, methods=["POST"]),
     Route("/api/summary/project/status", post_project_status, methods=["POST"]),
     Route("/api/summary/overview/status", post_overview_status, methods=["POST"]),
     Route("/api/summary/waiting", get_waiting_reviews, methods=["GET"]),

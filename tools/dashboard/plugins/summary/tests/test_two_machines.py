@@ -404,9 +404,9 @@ def test_twenty_thousand_random_orders(monkeypatch):
     rnd = random.Random(20261222)
     for _round in range(200):
         w = World(monkeypatch, rnd.choice([-60, 0, 60]), rnd.choice([-60, 0, 60]))
-        want = None
+        want, put_away = None, False
         for n in range(100):
-            what = rnd.choice(["answer", "back", "resend", "report", "news", "tick", "sync", "sync", "away", "late"])
+            what = rnd.choice(["answer", "back", "resend", "report", "news", "tick", "sync", "sync", "away", "undo", "late"])
             if what == "answer":
                 opt, text = rnd.choice([("coord", ""), ("author", ""), ("own-words", f"Say {rnd.random()}")])
                 if w.card(w.home)["state"] == "shown":
@@ -428,7 +428,9 @@ def test_twenty_thousand_random_orders(monkeypatch):
                 w.sync()
             elif what == "away":                    # an open question dismissed is their last word on it; an answered one is only put away
                 out = w.at(w.home).dismiss("autonomy", KEY)
-                want = out["op"] if "undo_s" in out else want
+                want, put_away = out.get("op", want), True
+            elif what == "undo" and w.at(w.home).put_back("autonomy", KEY)["status"] == "put_back":
+                put_away = False
             elif what == "late" and want:
                 w.at(w.sjc).apply("autonomy", KEY, want)
         w.settle()
@@ -444,6 +446,7 @@ def test_twenty_thousand_random_orders(monkeypatch):
                 away = (op.get("dismissed_at") or "") > op["at"]
                 assert bool(c.get("dismissed")) == (away and op["dismissed_at"] != back.get("of")), (_round, m.name)
                 assert not (back and want.get("dismissal")), (_round, m.name)
+                assert put_away or not c.get("dismissed"), (_round, m.name)          # what they undid stays undone
         assert w.one_writer_each()
 
 
@@ -703,6 +706,23 @@ def test_an_answered_card_is_only_put_away(monkeypatch):
     w = World(monkeypatch)
     w.at(w.sjc).answer("autonomy", KEY, "coord", "", "op")
     n = len(told(w))
-    assert w.at(w.sjc).dismiss("autonomy", KEY, "", "op") == {"status": "dismissed"}
+    assert w.at(w.sjc).dismiss("autonomy", KEY, "", "op") == {"status": "dismissed", "undo_s": asks.UNDO_S}
     w.settle()
     assert len(told(w)) == n and w.card(w.sjc)["answer"]["option"] == "coord"
+
+
+@pytest.mark.parametrize("synced", [False, True])
+def test_undone_on_the_other_machine_it_is_back_on_both(monkeypatch, synced):
+    w = World(monkeypatch)
+    w.at(w.sjc).answer("autonomy", KEY, "coord", "", "op")
+    w.settle()
+    n = len(told(w))
+    for _ in range(2):                          # and again, after the first Undo
+        w.at(w.home).dismiss("autonomy", KEY)
+        if synced:
+            w.settle()
+            assert w.card(w.sjc)["dismissed"] is True
+        assert w.at(w.sjc if synced else w.home).put_back("autonomy", KEY)["status"] == "put_back"
+        w.settle()
+        assert [w.card(m).get("dismissed") for m in (w.home, w.sjc)] == [False, False] and w.card(w.home)["answer"]["option"] == "coord"
+    assert len(told(w)) == n

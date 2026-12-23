@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from tools.dashboard import server  # noqa: F401  (server first: its import resets the process's signer)
-from tools.dashboard.plugins.summary import asked, runtime
+from tools.dashboard.plugins.summary import asked, asks, runtime
 from tools.dashboard.plugins.summary.entrypoints import cli
 from tools.dashboard.plugins.summary.tests.test_say import A, p  # noqa: F401  (the page over in-memory stores)
 
@@ -464,7 +464,7 @@ def test_dismissed_until_a_line_is_added_or_changes_state(q, monkeypatch):
     at = lambda: sections()["Desk"]["asked"]["at"]  # noqa: E731
     first = at()
     assert q.post("dismiss", {"ask": "asked:p-desk", "at": "something else"}).json() == {"ok": True, "changed": True} and at() == first
-    assert q.post("dismiss", {"ask": "asked:p-desk", "at": first}).json() == {"ok": True, "changed": False}
+    assert q.post("dismiss", {"ask": "asked:p-desk", "at": first}).json() == {"ok": True, "changed": False, "undo_s": asks.UNDO_S}
     assert sections() == {} and "Desk" not in [t["title"] for t in runtime.build_state()["orgs"][0]["topics"]]      # an empty section goes with it
     q.post(f"took/{one}", {"waits_for": "after the box"})                                      # other words are no change
     assert sections() == {}

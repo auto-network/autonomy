@@ -1,0 +1,71 @@
+/* Undo after every Dismiss (auto-cy7da), with real touches: a status, an answered card, what they asked for, two in a row, the last card of a section,
+ * before the server has answered, and a page state from before that arrives in between. gone.cjs does the same for an open question. */
+'use strict';
+const http = require('http'), assert = require('assert/strict'), page = require('./served.cjs').page;
+const src = {kind: 'session', ref: 's1@alpha', label: 'Desk'}, D = '2026-12-22T21:00:00Z';
+const card = (id, st) => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y0', detail: [], ref: src, seen_at: '2026-12-22T21:30:00Z', updated_at: D, options: [{id: 'y0', label: 'Yes', then: {title: 'x', steps: []}}], ...(st ? {state: st, answer: {option: 'y0', label: 'Yes', text: 'Yes', at: D, work: {state: st, title: 'Doing ' + id, done_title: 'Did ' + id, steps: [], at: D}}} : {})});
+const status = where => ({where, at: D, seen_at: D, changed: [], next: [], risks: [], decided: []}), wish = (id, state) => ({id, line: 'Wish ' + id, words: 'w', state, stands: 'Heard', at: D, since: D, ref: src});
+const topic = (id, label, more) => ({id, label, title: label, now: '', source: src, asks: [], ...more});
+const said = (n, min, reply) => ({id: 'msg:' + n, place: {kind: 'section', ref: 'c'}, to: src, text: 'Mine ' + n, at: `2026-12-22T21:${min}:00Z`, seen_at: '2026-12-22T21:59:00Z', state: 'replied', updated_at: `2026-12-22T21:${min}:30Z`, reply: {text: reply, at: `2026-12-22T21:${min}:30Z`}});
+const state = {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: '2026-12-22T22:00:00Z', messages: [said('m2', 50, 'The newer one.'), said('m1', 40, 'The older one.')], topics: [
+  topic('a', 'Desk', {status: status('The desk is open.'), asked: {at: 'k1', open: [wish('o1', 'heard')], today: [wish('t1', 'live')], earlier: [wish('e1', 'live')]}, asks: [card('a1', 'working')]}), topic('b', 'Yard', {status: status('The yard is dry.')}), topic('c', 'Roof', {asks: [card('c1')]})]}]};
+const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8');
+  r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state) + `;window.sent=[];window.bad=[];window.slow=[];addEventListener('error',e=>bad.push(e.message));
+    const T=k=>m=>{sent.push([k,m]);const r={ok:true,status:k==='dismiss'?'dismissed':'put_back',...(k==='dismiss'?{undo_s:window.secs||6}:{})};return window.away?new Promise(ok=>slow.push(()=>ok(r))):window.fail===k?Promise.reject(new Error('HTTP 500')):Promise.resolve(r)};
+    window.SUMMARY_TRANSPORT={dismiss:T('dismiss'),putBack:T('putBack'),revert:T('revert'),dismissMessage:T('dismiss'),putBackMessage:T('putBack')}</script>` + page); });
+(async () => {
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-undo-' + process.pid);
+  const ids = () => t.js(`[...document.querySelectorAll('.stack .card[data-id]')].filter(c=>c.style.opacity!=='0').sort((a,b)=>b.style.zIndex-a.style.zIndex).map(c=>c.dataset.id).join()`), sent = () => t.js('sent');
+  const lines = () => t.js(`[...document.querySelectorAll('.toast.on')].map(e=>{const b=e.querySelector('button'),r=e.getBoundingClientRect(),k=b&&b.getBoundingClientRect();return {t:e.innerText.replace(/\\s+/g,' ').trim(),y:Math.round(r.top),x:Math.round(r.left),h:k?k.height:0,w:k?k.width:0}})`);
+  const until = async (e, ms = 2500) => { for (const z = Date.now(); Date.now() - z < ms; await t.wait(30)) if (await t.js(`(()=>{try{return !!(${e})}catch(_){return false}})()`)) return true; return false; };
+  const mark = (id, sel) => t.js(`(()=>{document.querySelectorAll('[data-hit]').forEach(e=>e.removeAttribute('data-hit'));const e=${sel};e.scrollIntoView({block:'nearest'});e.setAttribute('data-hit','1')})()`);
+  const bye = async id => { await mark(id, `[...document.querySelectorAll('.stack .card[data-id="${id}"] button')].find(b=>b.textContent==='Dismiss')`); await t.tap('[data-hit]'); };
+  const undo = async (n = 0) => { await mark('', `document.querySelectorAll('.toast.on button')[${n}]`); await t.tap('[data-hit]'); };
+  const state_ = f => t.js(`(()=>{const s=JSON.parse(JSON.stringify(window.FIXTURE));s.version='y'+Math.random();s.orgs[0].updated_at=new Date().toISOString();(${f})(s.orgs[0]);SUMMARY_VIEW.replace(s)})()`);
+  const go = async (w = 390, h = 844) => { await t.go(url, w, h); await t.wait(500); }, last = (l, k) => l.filter(x => x[0] === k).map(x => x[1]).pop();
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b), drop = {'status:a': `o=>{o.topics[0].status=null}`, 'asked:a': `o=>{o.topics[0].asked=null}`, a1: `o=>{o.topics[0].asks.shift()}`};
+  const next = async () => { await t.drag([250, 300], [-170, 0], 160); await t.wait(450); };
+  try {
+    await go(); const all = await ids(), order = all.split(',');
+    out['the invented page'] = same([...order].sort(), ['a1', 'asked:a', 'status:a']);
+    // each kind in its turn: gone at once, Undo, and it is where it was, whatever state comes in between and after
+    for (const [id, what] of [['status:a', {at: D}], ['a1', {at: D}], ['asked:a', {at: 'k1', with: ['o1', 't1', 'e1']}]]) {
+      await go(); for (let i = order.indexOf(id); i > 0; i--) await next();
+      const before = await ids(), words = await t.js(`document.querySelector('.card[data-id="${id}"]').innerText`); await bye(id); await t.wait(60); const [l] = await lines(); await t.wait(400);
+      out[id + ': it leaves, with an Undo a finger can hit'] = before.startsWith(id) && !(await ids()).includes(id) && l && l.t === 'Dismissed. Undo' && l.h >= 44 && l.w >= 44;
+      await state_(drop[id]); await t.wait(1400); await undo();
+      out[id + ': undone, it is back in its place'] = await until(`[...document.querySelectorAll('.stack .card')].some(c=>c.dataset.id==='${id}')`) && await ids() === before && await t.js(`document.querySelector('.card[data-id="${id}"]').innerText`) === words && (await lines()).length === 0;
+      await state_(drop[id]); await t.wait(1500); out[id + ': a late state does not take it away'] = await ids() === before;
+      const s = await sent(); out[id + ': the server is told which'] = same(s.map(x => x[0]), ['dismiss', 'putBack']) && same(last(s, 'putBack'), {ask: id, ...what});
+    }
+    // two in a row: a line each, the first stays where it is, and each brings back its own
+    await go(); const [p, q] = order; await bye(p); await t.wait(900); const [one] = await lines(); await bye(q); await t.wait(500); const two = await lines();
+    out['two in a row: two lines, the first where it was'] = two.length === 2 && same([two[0].x, two[0].y], [one.x, one.y]) && two[1].y + 44 <= two[0].y;
+    out['no button of the next card is under them'] = await t.js(`(()=>{const c=[...document.querySelectorAll('.stack .card')].filter(c=>c.style.opacity!=='0').sort((a,b)=>b.style.zIndex-a.style.zIndex)[0],l=[...document.querySelectorAll('.toast.on')].map(e=>e.getBoundingClientRect());return [...c.querySelectorAll('button')].filter(b=>b.offsetHeight).every(b=>{const k=b.getBoundingClientRect();return l.every(r=>k.bottom<=r.top||k.top>=r.bottom||k.right<=r.left||k.left>=r.right)})})()`);
+    if (process.env.SHOT) await t.shot(process.env.SHOT);
+    await undo(0); await t.wait(600); out['the first Undo is the first card\u2019s'] = (await ids()).startsWith(p) && !(await ids()).includes(q) && (await lines()).length === 1 && same((await lines())[0].y, two[1].y);
+    await undo(0); await t.wait(600); out['and the second the second\u2019s'] = same((await ids()).split(',').sort(), [...order].sort()) && same((await sent()).filter(x => x[0] === 'putBack').map(x => x[1].ask), [p, q]);
+    // before the server has answered: the Undo is there, and it goes right behind
+    await go(); await t.js('away=true'); await bye(p); await t.wait(500); const early = await lines(); await undo(); await t.wait(500);
+    out['no answer yet: undone all the same'] = early.length === 1 && await ids() === all && same((await sent()).map(x => x[0]), ['dismiss', 'putBack']); await t.js('away=false;slow.forEach(f=>f())'); await t.wait(500); out['and the late answer changes nothing'] = await ids() === all && (await lines()).length === 0;
+    // the only card of a section, which goes with it
+    await go(); await t.tap('.topics button[data-id=b]'); await t.wait(900); await bye('status:b'); await t.wait(900); const on = await ids(); await state_('o=>{o.topics.splice(1,1)}'); await t.wait(1400); await undo(); await t.wait(1200);
+    out['the last of a section: both are back'] = !on.includes('status:b') && await ids() === 'status:b' && await t.js(`[...document.querySelectorAll('.topics button[data-id]')].map(b=>b.dataset.id).join()`) === 'a,b,c';
+    // messages: one Dismiss takes the older ones along, and one Undo brings all of them back
+    await go(); await t.tap('.topics button[data-id=c]'); await t.wait(900); const talk = () => t.js(`(document.querySelector('.say .th')||{innerText:''}).innerText`), had = await talk(); await mark('', `[...document.querySelectorAll('.say .th button')].find(b=>b.textContent==='Dismiss')`); await t.tap('[data-hit]'); await t.wait(500); const none = await talk(), ml = await lines(); await state_('o=>{o.messages=[]}'); await t.wait(1400); await undo(); await t.wait(500);
+    const ms = await sent(); out['messages: both gone, both back'] = /newer one/.test(had) && none === '' && ml.length === 1 && await talk() === had && await t.js(`SUMMARY_VIEW.state().orgs[0].messages.map(m=>m.id).join()`) === 'msg:m2,msg:m1' && same(last(ms, 'putBack'), last(ms, 'dismiss')) && same(last(ms, 'putBack').with, {'msg:m1': '2026-12-22T21:40:30Z'});
+    await state_('o=>{o.messages=[]}'); await t.wait(1400); out['a late state does not take them away'] = await talk() === had;
+    // left alone, the line goes and the card stays away; it didn't work: the card stays away and it says so
+    await go(); await t.js('secs=1'); await bye(p); await t.wait(1700); out['left alone it stays dismissed'] = (await lines()).length === 0 && !(await ids()).includes(p) && same((await sent()).map(x => x[0]), ['dismiss']);
+    await t.js(`secs=6;fail='putBack'`); await bye(q); await t.wait(500); await undo(); await t.wait(900); out['the Undo failed: it says so'] = /card is dismissed/.test((await lines()).map(l => l.t).join()) && !(await ids()).includes(q);
+    await go(); await t.js(`fail='dismiss'`); await bye(p); await t.wait(1200); out['the dismissal failed: the card is back, without an Undo'] = await ids() === all && /card is back/.test((await lines()).map(l => l.t).join()) && !(await t.js(`!!document.querySelector('.toast.on button')`));
+    // a card that makes room by itself is nothing they tapped
+    await go(); await t.js(`SUMMARY_VIEW.state().orgs[0].topics[0].asks.push(${JSON.stringify(card('a2', 'done'))},...['n1','n2','n3'].map(i=>({...${JSON.stringify(card('n'))},id:i,ask:'Question '+i+'?'})));SUMMARY_VIEW.work('a1',{})`); await t.wait(700); const made = await sent(); out['making room says nothing'] = same(made, [['dismiss', {ask: 'a2', at: D}]]) && (await lines()).length === 0;
+    // less motion; and on a desk, where every card stands in its own place
+    await go(); await t.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: 'reduce'}]}); await bye(p); await t.wait(400); const calm = await lines(); await undo(); await t.wait(400); out['with less motion'] = calm.length === 1 && await ids() === all; await t.send('Emulation.setEmulatedMedia', {features: []});
+    await go(1440, 900); const wall = () => t.js(`[...document.querySelectorAll('.wall .big[data-id]')].map(c=>c.dataset.id).join()`), w = await wall(), mid = w.split(',').find((x, i) => i > 1 && order.includes(x)); await t.js(`(c=>{c.scrollIntoView();[...c.querySelectorAll('button')].find(b=>b.textContent==='Dismiss').click()})(document.querySelector('.wall .big[data-id="${mid}"]'))`); await t.wait(700); const off = await wall(); await t.js(`document.querySelector('.toast.on button').click()`); await t.wait(700);
+    out['on a desk, between the same two'] = !off.includes(mid) && await wall() === w; out['no errors'] = (await t.js('bad')).length === 0;
+    const failed = Object.entries(out).filter(([, ok]) => ok !== true); assert.deepEqual(failed, [], JSON.stringify(failed)); console.log('PASS front page undo (' + Object.keys(out).length + ' checks)');
+  } catch (e) { console.error(JSON.stringify(Object.entries(out).filter(([, ok]) => ok !== true))); throw e; } finally { await t.close(); server.close(); }
+})().catch(e => { console.error(e); process.exitCode = 1; server.close(); });
