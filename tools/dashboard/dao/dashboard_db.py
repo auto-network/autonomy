@@ -318,8 +318,23 @@ def _backfill_last_input_at(conn: sqlite3.Connection) -> None:
         logger.info("dashboard_db: backfilled last_input_at for %d rows", updated)
 
 
+#: Held while the schema is made and its missing columns are added. Two threads
+#: that both found the database unopened added the same column twice, and one
+#: of them got the error; a third read a column that was not there yet.
+_init_lock = threading.RLock()
+_ready = False
+
+
 def init_db(db_path: Path | None = None) -> None:
     """Initialise dashboard.db and create schema. Idempotent."""
+    global _ready
+    with _init_lock:
+        _ready = False
+        _init_db(db_path)
+        _ready = True
+
+
+def _init_db(db_path: Path | None) -> None:
     global _conn, _conn_owner, _active_path
     path = db_path or _DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -782,8 +797,10 @@ def get_conn() -> sqlite3.Connection:
     caller for the rest of the process lifetime.
     """
     global _conn
-    if _conn is None:
-        init_db()
+    if _conn is None or not _ready:
+        with _init_lock:                        # another thread may be at it: wait until it is done
+            if _conn is None:
+                init_db()
         assert _conn is not None
     if threading.get_ident() != _conn_owner:
         # Never hand the shared handle to a different thread — concurrent
