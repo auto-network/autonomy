@@ -49,9 +49,8 @@ An assistant can do the installation for you: give it [`deploy/install/INSTALL.m
 
 **Update:** from the menu; or, if you installed from a release, download
 `install-published.sh` again and run it with the newer release. It keeps your
-data and settings. (An older copy of the installer may refuse a newer release
-and then changes nothing.) The signature covers a release's images; an
-update from the menu takes the newest code from this repository, unsigned.
+data and settings. The signature covers a release's images; an update from the
+menu takes the newest code from this repository, unsigned.
 
 **Remove:** see [Removing it](#removing-it).
 

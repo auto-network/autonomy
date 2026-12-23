@@ -268,8 +268,7 @@ AUTONOMY_SERVICE_GATEWAY_IMAGE=registry.example/autonomy/autonomy-service-gatewa
 ```
 
 `AUTONOMY_PLATFORMS` names the processors the images are for. The installer
-stops on any other before it pulls an image; a lock without the line counts as
-`linux/amd64`.
+stops on any other before it pulls an image.
 
 Set `AUTONOMY_IMAGE_SOURCE=https://github.com/<org>/<repo>` when publishing:
 every image is then stamped `org.opencontainers.image.source`, which is what
@@ -418,10 +417,8 @@ see `deploy/harness/README.md`.
 
 #### Upgrading a node to a new release
 
-Download the installer again and run it with the newer release's lock. An old
-copy may not know the newer lock: the one of 2026.11.29 stops with "lock is
-missing AUTONOMY_SESSION_IMAGE" and changes nothing, because session images are
-no longer published.
+Download the installer again for each update and run it with the newer
+release's lock:
 
 ```bash
 curl -fsSLO <URL of deploy/install-published.sh in the source you chose>

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -25,22 +24,15 @@ def _exe(path: Path, body: str) -> None:
 
 
 def _lock(tmp_path: Path, node_digest: str = GOOD, node_ref: str | None = None,
-          host_terminal: bool = True, service_gateway: bool = True,
-          sessions: bool = True) -> Path:
+          platforms: str = "linux/amd64") -> Path:
     node = node_ref or f"ghcr.io/example/autonomy-node@sha256:{node_digest}"
     lock = tmp_path / "image-lock.env"
     lock.write_text(
         "AUTONOMY_IMAGE_LOCK_VERSION=1\n"
         "AUTONOMY_RELEASE_TAG=test\n"
+        f"AUTONOMY_PLATFORMS={platforms}\n"
         f"AUTONOMY_NODE_IMAGE={node}\n"
-        + (f"AUTONOMY_SESSION_IMAGE=ghcr.io/example/autonomy-session@sha256:{GOOD}\n"
-           f"AUTONOMY_SESSION_PLATFORM_IMAGE=ghcr.io/example/autonomy-session-platform@sha256:{GOOD}\n"
-           f"AUTONOMY_SESSION_DIND_IMAGE=ghcr.io/example/autonomy-session-dind@sha256:{GOOD}\n"
-           if sessions else "")
-        + (f"AUTONOMY_HOST_TERMINAL_IMAGE=ghcr.io/example/autonomy-host-terminal@sha256:{GOOD}\n"
-           if host_terminal else "")
-        + (f"AUTONOMY_SERVICE_GATEWAY_IMAGE=ghcr.io/example/autonomy-service-gateway@sha256:{GOOD}\n"
-           if service_gateway else ""),
+        f"AUTONOMY_SERVICE_GATEWAY_IMAGE=ghcr.io/example/autonomy-service-gateway@sha256:{GOOD}\n",
         encoding="utf-8",
     )
     return lock
@@ -156,54 +148,32 @@ def test_every_image_is_verified_with_the_embedded_key(tmp_path):
     result, calls = _run(tmp_path, _lock(tmp_path))
     assert result.returncode == 5  # fakes never answer /api/ping
     verifies = [line for line in calls.splitlines() if line.startswith("cosign verify")]
-    assert len(verifies) == 6
+    assert len(verifies) == 2
     assert all("--key" in line for line in verifies)
     lines = calls.splitlines()
     last_verify = max(i for i, line in enumerate(lines) if line.startswith("cosign verify"))
     first_pull = min(i for i, line in enumerate(lines) if line.startswith("docker pull"))
     assert last_verify < first_pull
     assert any(_starts_the_node(line) for line in lines)
-    # The launcher starts the host terminal from this local name.
-    assert any(line.startswith("docker tag ") and line.endswith(" autonomy-host-terminal")
-               for line in lines)
 
 
-def test_a_release_lock_without_the_host_terminal_image_still_installs(tmp_path):
-    """deploy/releases/2026.09.26-0d46057.env pins four images; its node
-    predates the in-node host terminal and needs no host-terminal image."""
-    result, calls = _run(tmp_path, _lock(tmp_path, host_terminal=False, service_gateway=False))
-    assert result.returncode == 5, result.stderr  # fakes never answer /api/ping
-    verifies = [line for line in calls.splitlines() if line.startswith("cosign verify")]
-    assert len(verifies) == 4
-    assert not any(line.endswith(" autonomy-host-terminal") for line in calls.splitlines())
-    assert "AUTONOMY_SERVICE_GATEWAY_IMAGE" not in _env_file(tmp_path)
-
-
-def test_a_release_without_session_images_installs_and_leaves_the_machines_own_alone(tmp_path):
+def test_the_machines_own_session_images_are_left_alone(tmp_path):
     """Session images are not published (deploy/publish-images.sh): the
-    dashboard builds them on the machine. The installer verifies and pulls the
-    two images there are and tags no session image, on a first install and on
-    an upgrade of a machine that has some."""
-    lock = _lock(tmp_path, sessions=False, host_terminal=False)
-    result, calls = _run(tmp_path, lock)
+    dashboard builds them on the machine. The installer pulls the two images
+    there are and tags or removes none."""
+    result, calls = _run(tmp_path, _lock(tmp_path))
     assert result.returncode == 5, result.stderr  # fakes never answer /api/ping
     lines = calls.splitlines()
-    assert sum(line.startswith("cosign verify") for line in lines) == 2
     assert sum(line.startswith("docker pull") for line in lines) == 2
     assert not any(line.startswith(("docker tag", "docker rmi")) for line in lines)
-    assert any(_starts_the_node(line) for line in lines)
 
 
-@pytest.mark.parametrize("line,platform,runs", [
-    ("", "linux/amd64", True),  # the releases before the line existed
-    ("", "linux/arm64", False),
-    ("AUTONOMY_PLATFORMS=linux/amd64\n", "linux/arm64", False),
-    ("AUTONOMY_PLATFORMS=linux/amd64 linux/arm64\n", "linux/arm64", True),
+@pytest.mark.parametrize("platforms,platform,runs", [
+    ("linux/amd64", "linux/arm64", False),
+    ("linux/amd64 linux/arm64", "linux/arm64", True),
 ])
-def test_a_release_for_another_processor_is_refused_before_anything_is_pulled(tmp_path, line, platform, runs):
-    lock = _lock(tmp_path)
-    lock.write_text(lock.read_text(encoding="utf-8") + line, encoding="utf-8")
-    result, calls = _run(tmp_path, lock, env_extra={"T_PLATFORM": platform})
+def test_a_release_for_another_processor_is_refused_before_anything_is_pulled(tmp_path, platforms, platform, runs):
+    result, calls = _run(tmp_path, _lock(tmp_path, platforms=platforms), env_extra={"T_PLATFORM": platform})
     if runs:
         assert result.returncode == 5, result.stderr  # fakes never answer /api/ping
         assert "docker pull" in calls
@@ -213,12 +183,13 @@ def test_a_release_for_another_processor_is_refused_before_anything_is_pulled(tm
         assert not any(word in calls for word in ("docker pull", "docker run", "docker volume", "cosign verify"))
 
 
-def test_a_lock_without_the_node_image_is_refused(tmp_path):
+@pytest.mark.parametrize("name", ["AUTONOMY_NODE_IMAGE", "AUTONOMY_PLATFORMS"])
+def test_a_lock_without_what_the_installer_needs_is_refused(tmp_path, name):
     lock = _lock(tmp_path)
     lock.write_text("\n".join(line for line in lock.read_text(encoding="utf-8").splitlines()
-                              if not line.startswith("AUTONOMY_NODE_IMAGE")) + "\n", encoding="utf-8")
+                              if not line.startswith(name)) + "\n", encoding="utf-8")
     result, calls = _run(tmp_path, lock)
-    assert result.returncode == 2 and "lock is missing AUTONOMY_NODE_IMAGE" in result.stderr
+    assert result.returncode == 2 and f"lock is missing {name}" in result.stderr
     assert "docker pull" not in calls
 
 
@@ -232,7 +203,7 @@ def test_a_free_threaded_release_lock_installs_and_names_its_python(tmp_path):
     result, calls = _run(tmp_path, lock)
     assert result.returncode == 5, result.stderr  # fakes never answer /api/ping
     assert "release test (Python 3.14t)" in result.stdout
-    assert sum(line.startswith("cosign verify") for line in calls.splitlines()) == 6
+    assert sum(line.startswith("cosign verify") for line in calls.splitlines()) == 2
 
 
 def test_the_service_gateway_image_is_verified_pulled_and_recorded_for_the_dashboard(tmp_path):
@@ -467,11 +438,10 @@ def test_an_upgrade_moves_the_code_volume_to_the_release_commit_before_compose_u
     check = at(lambda line: "AUTONOMY_CODE_STEP=check" in line)
     stop = at(lambda line: line == "docker stop c0ffee")
     move = at(lambda line: "AUTONOMY_CODE_STEP=move" in line)
-    tag = at(lambda line: line.startswith("docker tag "))
     compose_up = at(_starts_the_node)
     # Checked before anything the node uses changes; moved only once the node
     # is stopped, so its code never changes under a running container.
-    assert check < stop < move < tag < compose_up
+    assert check < stop < move < compose_up
     assert "label=com.docker.compose.project=autonomy" in lines[stop - 1]
     # As the volume's owner, never root, and from the image just verified.
     for i in (check, move):
@@ -482,35 +452,11 @@ def test_an_upgrade_moves_the_code_volume_to_the_release_commit_before_compose_u
     assert "rerun this same command to finish the upgrade" in result.stderr
 
 
-def test_a_node_from_a_release_with_a_cut_off_history_upgrades_to_one_with_all_of_it(tmp_path):
-    """The releases up to 2026.11.29 were built from `git clone --depth 1`, so
-    their nodes hold one commit without its parents. The next release carries
-    the whole history (deploy/publish-images.sh); between two cut-off ones git
-    refuses ("shallow roots are not allowed to be updated"), and every such
-    node was refused every release."""
-    n = _node(tmp_path)
-    older = tmp_path / "older-release"
-    subprocess.run(["git", "clone", "-q", str(n["release"]), str(older)], check=True)
-    _git(older, "reset", "-q", "--hard", n["old"])
-    kept = {name: (n["code"] / name).read_bytes() for name in (".env", "docker-compose.override.yml", "VERSION")}
-    shutil.rmtree(n["code"])
-    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{older}", str(n["code"])], check=True)
-    for name, text in kept.items():
-        (n["code"] / name).write_bytes(text)
-    assert _git(n["code"], "rev-parse", "--is-shallow-repository") == "true"
-
-    _ping_ok(tmp_path)
-    result, _calls = _run(tmp_path, _lock(tmp_path), env_extra=n["env"])
-    assert result.returncode == 0, result.stderr
-    assert _git(n["code"], "rev-parse", "HEAD") == n["new"]
-
-
 def _refused(tmp_path: Path, n: dict, result, calls: str) -> None:
     assert result.returncode == 10, result.stderr
-    # Nothing the running node uses has changed: not its containers, not the
-    # session image tags it launches from, not $DIR.
+    # Nothing the running node uses has changed: not its containers, not
+    # its code, not its settings.
     assert "docker stop" not in calls
-    assert "docker tag" not in calls
     assert "recreate.sh" not in calls
     assert "cat >/app/.env.new" not in calls
     assert _env_file(tmp_path)["AUTONOMY_IMAGE"].endswith("c" * 64)  # .env untouched

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Start an Autonomy node from signed, published images. The dashboard then builds
 # the session images on this machine, in the background: they contain programs
-# only their makers may distribute (Claude Code, Google Chrome). A lock that
-# still names session images (releases up to 2026.11.29) installs with those.
+# only their makers may distribute (Claude Code, Google Chrome).
 #
 #   curl -fsSLO <this file>; bash install-published.sh --lock <image-lock.env URL or path>
 #
@@ -253,7 +252,7 @@ fi
 # bash 3.2 has no associative arrays. IMG_NAMES lists the names, in lock order.
 IMG_NAMES=""
 img() { local v="IMG_$1"; printf '%s' "${!v:-}"; }
-RELEASE_TAG="" PYTHON_FLAVOUR="" PLATFORMS="linux/amd64"  # what a lock without the line was built for
+RELEASE_TAG="" PYTHON_FLAVOUR="" PLATFORMS=""
 while IFS='=' read -r name value; do
     case "$name" in
         AUTONOMY_RELEASE_TAG) RELEASE_TAG="$value" ;;
@@ -267,6 +266,7 @@ while IFS='=' read -r name value; do
     esac
 done <"$TOOLS/image-lock.env"
 [[ -n "$(img AUTONOMY_NODE_IMAGE)" ]] || { echo "lock is missing AUTONOMY_NODE_IMAGE" >&2; exit 2; }
+[[ -n "$PLATFORMS" ]] || { echo "lock is missing AUTONOMY_PLATFORMS" >&2; exit 2; }
 step "release ${RELEASE_TAG:-?}${PYTHON_FLAVOUR:+ (Python $PYTHON_FLAVOUR)}"
 # Docker's processor, not this shell's: Docker Desktop runs its own. Images for
 # another one do not start, or run translated and then build session images
@@ -343,8 +343,7 @@ fi
 # behind), with the volume at a second path: fetch the image's /app commit
 # into the volume's repository, then `git reset --keep`, which never discards
 # a change. It runs twice: first only the checks, so a refusal comes before
-# anything the node uses has changed (its code, its session image tags, its
-# settings);
+# anything the node uses has changed (its code, its settings);
 # then, with the node's containers stopped, the move, because the dashboard
 # hot-reloads from the volume and would otherwise run the new code on the old
 # image until `compose up` recreates it.
@@ -399,20 +398,6 @@ if [[ $NODE_EXISTS -eq 1 ]]; then
     trap 'rc=$?; rm -rf "$TOOLS"
           [[ $rc -eq 0 ]] || echo "the node may be stopped on the new release'"'"'s code: rerun this same command to finish the upgrade" >&2' EXIT
 fi
-
-# The session launcher starts sessions from these local names. A lock that
-# names none leaves them alone: the dashboard builds what is absent or older
-# than its code (agents/image_builder.py).
-for name in AUTONOMY_SESSION_IMAGE AUTONOMY_SESSION_PLATFORM_IMAGE \
-            AUTONOMY_SESSION_DIND_IMAGE AUTONOMY_HOST_TERMINAL_IMAGE; do
-    [[ -n "$(img "$name")" ]] || continue
-    case "$name" in
-        AUTONOMY_SESSION_IMAGE) docker tag "$(img "$name")" autonomy-session ;;
-        AUTONOMY_SESSION_PLATFORM_IMAGE) docker tag "$(img "$name")" autonomy-session-platform ;;
-        AUTONOMY_SESSION_DIND_IMAGE) docker tag "$(img "$name")" autonomy-session-dind ;;
-        AUTONOMY_HOST_TERMINAL_IMAGE) docker tag "$(img "$name")" autonomy-host-terminal ;;
-    esac
-done
 
 # ── 7. Settings into the code volume ─────────────────────────────────────────
 # A first install creates the volume and seeds it from the verified node image
