@@ -6,7 +6,7 @@ const dir = path.resolve(__dirname, '../../page'), page = fs.readFileSync(path.j
 const at = '2026-12-22T22:00:00Z', ask = (id, s) => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: {kind: 'session', ref: s, label: 'Desk ' + id}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]});
 const topic = (id, s) => ({id, label: 'Topic ' + id, title: 'Topic ' + id, now: '', source: {kind: 'session', ref: s, label: 'Session ' + id}, asks: [ask('q' + id, s)]});
 const state = {version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: at, messages: [], topics: [topic('a', 's1@alpha'), topic('b', 's2@beta')]}]};
-const T = `window.sent=[];window.ups=[];window.mode='ok';window.SUMMARY_TRANSPORT={message:m=>{sent.push(m);return Promise.resolve({ok:true,delivered:true})},answer:m=>{sent.push(m);return Promise.resolve({})},
+const T = `window.sent=[];window.ups=[];window.mode='ok';window.SUMMARY_TRANSPORT={message:m=>{sent.push(m);return Promise.resolve({ok:true,delivered:true})},answer:m=>{if(window.lost){lost=0;return Promise.reject(1)}sent.push(m);return Promise.resolve({})},
   upload:(ref,f)=>new Promise((ok,no)=>{const u={ref,name:f.name,ok:()=>ok({name:f.name,path:'/tmp/'+f.name,rel_path:'.uploads/'+f.name,mime:f.type,size:f.size,session:ref}),no:()=>no(new Error('x'))};ups.push(u);if(mode==='ok')u.ok();if(mode==='no')u.no()})};`;
 const html = '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state) + ';' + T + '</script>' + page;
 const got = [], server = http.createServer((q, r) => {
@@ -59,6 +59,11 @@ const got = [], server = http.createServer((q, r) => {
     await t.js(`mode='ok'`); await t.tap('.card h2'); await t.wait(800); await pick(F, 'answer.png'); await shot('card'); await type(F, 'Like this one'); await t.tap('.foot .send'); await t.wait(900);
     out['an answer carries it'] = await t.js(`(m=>m.ask==='qa'&&m.asked==='Question qa?'&&m.option==='own-words'&&m.text==='Like this one'&&m.files[0].session==='s1@alpha')(sent[3])`);
     out['the receipt shows it'] = await t.js(`document.querySelector('.card .said .got img').getAttribute('src')==='/api/session/s1%40alpha/output/.uploads/answer.png'`); await shot('receipt');
+    // an answer that didn't arrive: words and photo are back; and it is given to the wording they saw, also when that changed on the way
+    await t.tap('.topics [data-id=b]'); await t.wait(500); await t.js(`document.querySelector('.say .ed').value=''`); await t.tap('.card h2'); await t.wait(800); await pick(F, 'again.png'); await type(F, 'Not lost'); await t.js(`lost=1`); await t.tap('.foot .send'); await t.wait(1200);
+    await t.tap('.card h2'); await t.wait(800); out['an answer that fails gives words and photo back'] = (s => s.n === 1 && s.words === 'Not lost' && s.send)(await strips(F)) && await t.js(`sent.length===4`);
+    await t.js(`mode='wait';ups=[]`); await pick(F, 'late.png'); await t.tap('.foot .send'); await t.js(`SUMMARY_VIEW.state().orgs[0].topics[1].asks[0].ask='Reworded?';ups[0].ok()`); await t.wait(500);
+    out['an answer names the wording they saw'] = await t.js(`sent.length===5&&sent[4].asked==='Question qb?'&&sent[4].files.length===2`); await t.js(`mode='ok'`);
     // a big screen; and the production seam
     await t.go(url, 1440, 900); await t.wait(300); out['on a desk as well'] = await t.js(`(p=>!!p&&!p.hidden&&p.getBoundingClientRect().width>=44)(document.querySelector('.big .low .pic'))`); await shot('desk');
     await t.send('Page.navigate', {url: url + 'seam'}); await t.wait(500); got.length = 0;
