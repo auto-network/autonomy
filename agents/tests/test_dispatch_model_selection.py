@@ -312,6 +312,9 @@ class TestLaunchSessionDefaultsToOpus:
         # The platform snapshot clones the checkout into data/repos with real
         # git; not this test's subject (test_session_launcher stubs it too).
         monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot", lambda: None)
+        # This docker never says that the container runs, and the delivery
+        # would wait five minutes for that.
+        monkeypatch.setattr(session_launcher, "deliver_signins", lambda *_a, **_k: [])
         fake_dao = SimpleNamespace(auth_db=SimpleNamespace(insert_token=lambda *a, **k: None))
         monkeypatch.setitem(sys.modules, "tools.dashboard.dao", fake_dao)
         return calls
