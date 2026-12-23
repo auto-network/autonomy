@@ -20687,6 +20687,14 @@ async def _node_collect_poller() -> None:
         await asyncio.sleep(collect.COLLECT_INTERVAL_S)
 
 
+async def _machine_disk_poller() -> None:
+    """This machine's free disk, once an hour (auto-rxmfi, machine_disk)."""
+    from tools.dashboard import machine_disk
+    while True:
+        await asyncio.to_thread(machine_disk.tick)
+        await asyncio.sleep(machine_disk.INTERVAL_S)
+
+
 async def _harness_usage_poller() -> None:
     while True:
         try:
@@ -27162,6 +27170,7 @@ async def _software_update_poller() -> None:
 _tokens_rollup_poller_task: asyncio.Task | None = None
 _host_usage_history_task: asyncio.Task | None = None
 _node_collect_task: asyncio.Task | None = None
+_machine_disk_task: asyncio.Task | None = None
 _serving_bootstrap_task: asyncio.Task | None = None
 _event_proxy_task: asyncio.Task | None = None
 _codex_credentials_refresh_task: asyncio.Task | None = None
@@ -27404,7 +27413,7 @@ _fleet_pause_watch_task: asyncio.Task | None = None
 
 async def _on_startup():
     global _dispatch_watcher_task, _mock_event_watcher_task, _harness_usage_poller_task
-    global _tokens_rollup_poller_task, _host_usage_history_task, _node_collect_task
+    global _tokens_rollup_poller_task, _host_usage_history_task, _node_collect_task, _machine_disk_task
     global _codex_credentials_refresh_task
     global _event_loop_watchdog_task
     global _serving_bootstrap_task
@@ -28037,6 +28046,7 @@ async def _on_startup():
         _tokens_rollup_poller_task = asyncio.create_task(_tokens_rollup_poller())
         _host_usage_history_task = asyncio.create_task(_host_usage_history_poller())
         _node_collect_task = asyncio.create_task(_node_collect_poller())
+        _machine_disk_task = asyncio.create_task(_machine_disk_poller())
     if os.environ.get("DASHBOARD_MOCK_EVENTS"):
         from tools.dashboard.dao.mock import mock_event_watcher
         _mock_event_watcher_task = asyncio.create_task(mock_event_watcher())
@@ -28170,7 +28180,7 @@ async def _on_startup():
 async def _on_shutdown():
     global _dispatch_watcher_task, _mock_event_watcher_task
     global _harness_usage_poller_task
-    global _tokens_rollup_poller_task, _host_usage_history_task, _node_collect_task
+    global _tokens_rollup_poller_task, _host_usage_history_task, _node_collect_task, _machine_disk_task
     global _codex_credentials_refresh_task
     global _settings_mediator_started, _serving_bootstrap_task
     global _event_proxy_task
@@ -28318,6 +28328,7 @@ async def _on_shutdown():
             _tokens_rollup_poller_task,
             _host_usage_history_task,
             _node_collect_task,
+            _machine_disk_task,
             _codex_credentials_refresh_task,
             _event_loop_watchdog_task,
             _vault_release_sweeper_task,
@@ -28342,6 +28353,7 @@ async def _on_shutdown():
     _tokens_rollup_poller_task = None
     _host_usage_history_task = None
     _node_collect_task = None
+    _machine_disk_task = None
     _codex_credentials_refresh_task = None
     _vault_release_sweeper_task = None
     _fleet_pause_watch_task = None

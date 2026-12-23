@@ -123,6 +123,7 @@ from . import capability_contract  # noqa: F401 — autonomy.capability.contract
 from . import host_usage  # noqa: F401 — autonomy.host.usage#1
 from . import machine_first_setup  # noqa: F401 — autonomy.machine.first-setup#1
 from . import machine_collect  # noqa: F401 — autonomy.machine.collect-run#1
+from . import machine_disk  # noqa: F401 — autonomy.machine.disk#1
 from . import capability_impl  # noqa: F401 — autonomy.capability.impl#1
 from . import host_install_state  # noqa: F401 — dashboard.capability.host_install_state#1
 from . import org_capability_install  # noqa: F401 — autonomy.org.capability.install#1
