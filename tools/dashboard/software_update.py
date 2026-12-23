@@ -486,6 +486,28 @@ def change_set(old: str, new: str) -> list[str]:
     return [line for line in _git("diff", "--name-only", old, new).splitlines() if line]
 
 
+def needs_new_process(path: str) -> bool:
+    """Whether a changed repository *path* reaches the dashboard only through
+    a new process: the Python it imports. Pages, scripts and styles are read
+    from disk at each request. Tests and the graph command-line tool are never
+    imported by it (deploy/serve.sh excludes them from the reload)."""
+    return (path.endswith(".py") and path.startswith(("tools/", "agents/"))
+            and "/tests/" not in path and path != "tools/graph/cli.py")
+
+
+def running_against_checkout(started_on: str) -> dict[str, Any]:
+    """Whether a process that started on commit *started_on* serves what the
+    checkout holds now: ``{checkout, live, waiting_for}``, the last the
+    changed files that need a new process. ``live`` is None when git cannot
+    say."""
+    try:
+        checkout = _git("rev-parse", "HEAD").strip()
+        waiting = [path for path in change_set(started_on, checkout) if needs_new_process(path)]
+    except (SoftwareUpdateError, subprocess.SubprocessError, OSError):
+        return {"checkout": None, "live": None, "waiting_for": []}
+    return {"checkout": checkout, "live": not waiting, "waiting_for": waiting[:20]}
+
+
 #: How often the poller re-reads the preference. Checks themselves run every
 #: ``interval_minutes``; this only bounds how soon a changed preference acts.
 POLL_TICK_S = 60

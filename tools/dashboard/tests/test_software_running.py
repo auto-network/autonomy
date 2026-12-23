@@ -10,7 +10,7 @@ from starlette.middleware import Middleware
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from tools.dashboard import api_auth, remote_api, server, unlock_routes
+from tools.dashboard import api_auth, remote_api, server, software_update, unlock_routes
 
 
 def _get(monkeypatch, principal):
@@ -34,23 +34,57 @@ def _get(monkeypatch, principal):
 SESSION = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject="auto-1", org="autonomy")
 
 
-def test_it_keeps_the_commit_the_process_started_on(monkeypatch, tmp_path):
+@pytest.fixture
+def checkout(monkeypatch, tmp_path):
+    """A checkout with one commit, and a process that started on it."""
     def git(*args):
         return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=t@t", "-c", "user.name=t",
                                "-c", "commit.gpgsign=false", *args], check=True,
                               capture_output=True, text=True).stdout.strip()
 
+    def land(*paths):
+        for path in paths:
+            (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / path).write_text("changed\n")
+        git("add", "-A")
+        git("commit", "-q", "--allow-empty", "-m", "land")
+        return git("rev-parse", "HEAD")
+
     git("init", "-q")
-    git("commit", "-q", "--allow-empty", "-m", "one")
+    started_on = land()
     monkeypatch.setattr(server, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(software_update, "_REPO_ROOT", tmp_path)
     monkeypatch.setattr(server, "_RUNNING_CODE", server._code_at_start())
-    started_on = git("rev-parse", "HEAD")
-    git("commit", "-q", "--allow-empty", "-m", "landed while it runs")
+    return started_on, land
+
+
+def test_code_is_not_live_until_a_new_process_answers(monkeypatch, checkout):
+    started_on, land = checkout
+    landed = land("tools/dashboard/server.py", "tools/dashboard/static/app.js")
 
     body = _get(monkeypatch, SESSION).json()
+    assert (body["commit"], body["checkout"], body["live"]) == (started_on, landed, False)
+    assert body["waiting_for"] == ["tools/dashboard/server.py"]
 
-    assert body["commit"] == started_on != git("rev-parse", "HEAD")
-    assert set(body) == {"commit", "pid", "started_at"}
+    monkeypatch.setattr(server, "_RUNNING_CODE", server._code_at_start())     # the new process
+    body = _get(monkeypatch, SESSION).json()
+    assert (body["commit"], body["live"], body["waiting_for"]) == (landed, True, [])
+
+
+@pytest.mark.parametrize("path", [
+    "tools/dashboard/static/app.js", "tools/dashboard/plugins/summary/summary-view.html",
+    "tools/dashboard/templates/base.html", "tools/dashboard/tests/test_x.py", "tools/graph/cli.py",
+    "deploy/VOICE.md"])
+def test_a_file_no_process_imports_is_live_at_once(monkeypatch, checkout, path):
+    started_on, land = checkout
+    landed = land(path)
+    body = _get(monkeypatch, SESSION).json()
+    assert (body["commit"], body["checkout"], body["live"]) == (started_on, landed, True)
+
+
+def test_unknown_is_not_reported_as_live(monkeypatch, checkout):
+    monkeypatch.setattr(server, "_RUNNING_CODE", {"commit": ""})
+    assert _get(monkeypatch, SESSION).json()["live"] is None
 
 
 def test_a_checkout_without_git_answers_with_no_commit(monkeypatch, tmp_path):

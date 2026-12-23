@@ -15761,13 +15761,19 @@ _RUNNING_CODE = _code_at_start()
 
 @remote_api.remote("fleet", "org", org_scoped=True)
 async def api_software_running(request):
-    """GET /api/software/running -- ``{commit, pid, started_at}`` of the
-    process that ANSWERS, on this machine or, with X-Autonomy-Machine, on
-    another. What tells whoever landed a change that it is live."""
+    """GET /api/software/running -- the process that ANSWERS, on this machine
+    or, with X-Autonomy-Machine, on another: ``{commit, pid, started_at}`` it
+    started on, and against the checkout now ``{checkout, live, waiting_for}``
+    (software_update.running_against_checkout). A change is live when
+    ``checkout`` contains it and ``live`` is true: a page or script needs no
+    new process, so ``commit`` alone does not say."""
     auth_error = api_auth.require_authenticated_api_caller(request)
     if auth_error is not None:
         return auth_error
-    return JSONResponse(_RUNNING_CODE)
+    from tools.dashboard import software_update
+
+    return JSONResponse({**_RUNNING_CODE, **await asyncio.to_thread(
+        software_update.running_against_checkout, _RUNNING_CODE["commit"])})
 
 
 async def api_software_preference(request):
