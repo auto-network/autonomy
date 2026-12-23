@@ -47,13 +47,17 @@ def _control(row: dict[str, Any], label: str, machine: str) -> dict[str, Any]:
             "last_hour": row["last_hour"], "last_day": row["last_day"]}
 
 
+def controls_of(uses: list[dict[str, Any]], *, label_of: Callable[[str], str], machine: str) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
+    for row in uses:
+        out.setdefault(row["use"], []).append(_control(row, label_of(row["use"]), machine))
+    return out
+
+
 def build(summary: dict[str, Any], now_running: dict[str, Any], uses: list[dict[str, Any]],
           *, label_of: Callable[[str], str]) -> dict[str, Any]:
     """The view state, from the three answers it is made of."""
-    here = next(m["label"] for m in now_running["machines"] if m["local"])
-    controls: dict[str, list[dict[str, Any]]] = {}
-    for row in uses:
-        controls.setdefault(row["use"], []).append(_control(row, label_of(row["use"]), here))
+    controls = controls_of(uses, label_of=label_of, machine=next(m["label"] for m in now_running["machines"] if m["local"]))
     out = []
     for paid_by in _PAYERS:
         amount = _AMOUNT[paid_by]

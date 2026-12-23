@@ -1,0 +1,177 @@
+"""The Spend screen's seven days: what adds up, what is an estimate, what isn't known."""
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from agents import use_gate
+from tools.dashboard import model_prices
+from tools.dashboard.dao import dashboard_db
+from tools.dashboard.plugins.tokens import week
+from tools.dashboard.plugins.tokens.entrypoints import api
+from tools.dashboard.plugins.tokens.tests.test_api import _request
+
+MODEL = "claude-haiku-5-5"
+ONE = model_prices.weight(MODEL, (0, 0, 0, 1_000_000))      # what a million written tokens weigh
+NOW = datetime(2026, 12, 23, 20, tzinfo=timezone.utc).timestamp()
+
+
+def midnights(now, zone):
+    """What the page works out."""
+    today = datetime.fromtimestamp(now, ZoneInfo(zone)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return [(today - timedelta(days=6 - i)).timestamp() for i in range(8)]
+
+
+CHICAGO = midnights(NOW, "America/Chicago")
+WORK, SCAN, REVIEW = use_gate.SESSION_USE, "librarian.disclosure_scanner", use_gate.QUESTION_REVIEW_USE
+label = {WORK: "Sessions", SCAN: "Checks for private information", REVIEW: "Question reviews"}.get
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    monkeypatch.setattr(week, "_days", {})
+    monkeypatch.setattr(use_gate, "hits", lambda *, since: {SCAN: [CHICAGO[3] + 5, CHICAGO[3] + 9]})
+    dashboard_db.init_db(tmp_path / "dashboard.db")
+    n = iter(range(10**6))
+
+    def add(day, millions=0.0, *, use=WORK, name="s1", paid_by="plan", account="a1", hour=12, **more):
+        dashboard_db.record_usage_events([{"event_key": str(next(n)), "tmux_name": name, "at": CHICAGO[day] + hour * 3600, "account": account, "org": "acme",
+                                           "model": MODEL, "output_tokens": int(millions * 1_000_000), "use": use, "paid_by": paid_by, **more}])
+    yield add
+    dashboard_db.reset_conn()
+
+
+def _account(percent=None, *, harness="claude", alias="Work", ends=NOW + 86400, at="2026-12-23T19:00:00Z"):
+    return {"harness": harness, "alias": alias, "reading": {"weekly_used_percent": percent, "weekly_resets_at": ends, "updated_at": at}}
+
+
+def _whole(accounts, *, machines=1):
+    data = week.local(dashboard_db.get_conn(), bounds=CHICAGO, readings=week.readings_of(accounts, NOW), now=NOW)
+    return week.build([{"label": f"m{i}", "data": data} for i in range(machines)], bounds=CHICAGO, accounts=accounts, label_of=label)
+
+
+def test_a_day_is_the_operators_own_also_when_the_clock_changes():
+    assert datetime.fromtimestamp(CHICAGO[6], timezone.utc).isoformat() == "2026-12-23T06:00:00+00:00" and CHICAGO[7] - CHICAGO[6] == 86400
+    march = midnights(datetime(2027, 3, 16, 12, tzinfo=timezone.utc).timestamp(), "America/Chicago")            # changes on the 14th
+    assert week.bounds_of(",".join(map(str, march))) == march
+    for bad in ("", "1,2", "a,b,c,d,e,f,g,h", ",".join(map(str, reversed(march))), ",".join(["nan"] * 8), ",".join(str(i * 3600) for i in range(8))):
+        with pytest.raises(ValueError, match="eight midnights"):
+            week.bounds_of(bad)
+    assert [round((b - a) / 3600) for a, b in zip(march, march[1:])] == [24, 24, 24, 24, 23, 24, 24]
+
+
+def test_a_day_in_hundredths_of_a_week(db):
+    """20 % used for 2 million: a week holds 10, and a day with one of them is 10 %."""
+    db(5, 1), db(6, 1)
+    got = _whole({"a1": _account(20)})
+    assert [d["sessions"] for d in got["days"]] == [0, 0, 0, 0, 0, 10, 10] and got["week_known"] and got["estimated"]
+    db(6, 5, hour=13.9)                                     # after the reading: it doesn't make the week smaller
+    assert _whole({"a1": _account(20)})["days"][6]["sessions"] == 60
+
+
+def test_sessions_background_and_what_nobody_named_are_three(db):
+    db(6, 1), db(6, 2, use=SCAN, name="", run_id="r1"), db(6, 1, use=SCAN, name="", run_id="r1"), db(6, 1, use=SCAN, name="", run_id="r2"), db(6, 1, use=None, name="old")
+    db(5, 1, use=use_gate.CHILD_SESSION_USE, name="s2")
+    got = _whole({"a1": _account(70)})
+    assert got["days"][6] == {"at": CHICAGO[6], "sessions": 10, "background": 40, "unknown": 10} and got["days"][5]["sessions"] == 10
+    (agent,) = got["background"]["agents"]
+    assert (agent["label"], agent["runs"][6], agent["used"][6], agent["cost"], agent["where"]["m0"][6], agent["hit"]) == ("Checks for private information", 2, 40, None, 2, [3])
+
+
+def test_dollars_and_minutes_stay_apart_from_the_plan(db):
+    db(6, 1), db(6, 9, use=REVIEW, name="", paid_by="api", account=None, cost_usd=0.02), db(6, 9, use=REVIEW, name="", paid_by="api", account=None)
+    db(6, use="voice.dictation", name="", paid_by="local", account=None, duration_ms=90_000), db(6, use="session.openrouter", name="s1", paid_by="api", account=None, cost_usd=1.5)
+    got = _whole({"a1": _account(10)})
+    assert got["days"][6]["sessions"] == 10 and got["days"][6]["background"] == 0
+    (agent,) = got["background"]["agents"]
+    assert agent["used"] is None and agent["cost"][6] == 0.02 and agent["unknown"][6] == 1
+    assert [x["minutes"][6] for x in got["local"]] == [1.5]
+    (session,) = got["sessions"]
+    assert session["used"][6] == 10 and session["cost"][6] == 1.5 and session["plan"] == "Work"
+
+
+def test_no_plan_that_can_be_told_means_no_share_and_not_zero(db):
+    db(6, 1)
+    for account in (_account(None), _account(2), _account(50, ends=NOW - 60), _account(50, at="2026-12-01T00:00:00Z"), {"harness": "claude", "alias": "Work"}):
+        got = _whole({"a1": account})
+        assert got["week_known"] is False and got["days"][6]["sessions"] is None and got["sessions"][0]["used"] is None
+    assert _whole({"a1": _account(50, at="")})["week_known"] is False
+
+
+def test_a_plan_that_cannot_be_told_yet_counts_like_the_others_of_its_provider(db):
+    db(6, 1)
+    alone, beside, other = _whole({"a1": _account(10)}), _whole({"a1": _account(10), "a2": _account(1)}), _whole({"a1": _account(10), "x": _account(1, harness="codex")})
+    assert [g["days"][6]["sessions"] for g in (alone, beside, other)] == [10, 5, 10]
+
+
+def test_two_machines_add_up_and_a_session_is_where_it_ran(db):
+    db(6, 1), db(6, 1, use=SCAN, name="", run_id="r1")
+    got = _whole({"a1": _account(40)}, machines=2)
+    assert got["days"][6]["sessions"] == 20 and got["background"]["agents"][0]["runs"][6] == 2 and got["background"]["agents"][0]["where"]["m1"][6] == 1
+    assert [s["id"] for s in got["sessions"]] == ["s1@m0", "s1@m1"]
+
+
+def test_the_named_ones_and_the_others_are_the_whole_day(db, monkeypatch):
+    monkeypatch.setattr(week, "NAMED", 3)
+    for i in range(6):
+        db(6, 1 + i, name=f"b{i}")
+    db(2, 1, name="quiet")                                  # the only one of its day stays named beside a busy one
+    got = _whole({"a1": _account(50)})
+    assert {s["id"] for s in got["sessions"]} == {"b5@m0", "b4@m0", "quiet@m0"} and got["others"]["n"] == 4
+    assert sum(s["used"][6] for s in got["sessions"]) + got["others"]["used"][6] == pytest.approx(got["days"][6]["sessions"], abs=0.05)
+
+
+def test_a_day_that_is_over_is_worked_out_once_in_a_while(db, monkeypatch):
+    db(5, 1), db(6, 1)
+    conn, read = dashboard_db.get_conn(), lambda now: week.local(conn, bounds=CHICAGO, readings={}, now=now)["uses"][0]["weight"]
+    first = read(NOW)
+    db(5, 1), db(6, 1)
+    assert read(NOW + 60)[5:] == [first[5], 2 * first[6]]           # today is always fresh
+    assert read(NOW + 700)[5:] == [2 * first[5], 2 * first[6]]
+
+
+def test_the_address_joins_the_machines_and_names_one_that_does_not_answer(db, monkeypatch):
+    db(6, 1)
+    monkeypatch.setattr(api.time, "time", lambda: NOW)
+    asked = []
+
+    async def machines():
+        return [{"machine_pub": "a", "local": True, "label": "Desk"}, {"machine_pub": "b", "local": False, "label": "Home"}, {"machine_pub": "c", "local": False, "label": "Attic"}]
+
+    async def peer(machine, path, params):
+        asked.append((path, params))
+        if machine["label"] == "Attic":
+            return {**machine, "data": None, "error": "HTTP 404"}   # still runs older code
+        got = await api.get_week_local(_request(("days=" + params["days"] + "&readings=" + params["readings"]).encode()))
+        return {**machine, "data": json.loads(got.body)}
+    monkeypatch.setattr(api, "_machines", machines)
+    monkeypatch.setattr(api, "_ask_peer", peer)
+    monkeypatch.setattr(api, "_accounts", lambda: {"a1": _account(40)})
+    monkeypatch.setattr(api, "_uses", lambda: ([], {}))
+    monkeypatch.setattr(api, "_refuse_unless_operator", lambda request: None)
+    got = json.loads(asyncio.run(api.get_week(_request(("days=" + ",".join(map(str, CHICAGO))).encode()))).body)
+    assert got["machines"] == [{"label": "Desk", "answered": True}, {"label": "Home", "answered": True}, {"label": "Attic", "answered": False}]
+    assert got["days"][6]["sessions"] == 40 and len(asked) == 2     # 40 % in all: both machines' work, on both
+    assert asyncio.run(api.get_week(_request(b"days=1,2"))).status_code == 400
+    assert asyncio.run(api.get_week_local(_request(("days=" + ",".join(map(str, CHICAGO)) + "&readings=[1]").encode()))).status_code == 400
+
+
+def test_only_the_operator_sees_it():
+    for handler in (api.get_week, api.get_week_local):
+        assert asyncio.run(handler(_request(b""))).status_code == 403
+
+
+def test_a_limit_that_was_reached_is_remembered_after_it_runs_again(tmp_path, monkeypatch):
+    import sqlite3
+
+    from agents import dispatch_db
+    monkeypatch.setattr(dispatch_db, "_get_conn", lambda: sqlite3.connect(tmp_path / "dispatch.db"))
+    monkeypatch.setattr(use_gate, "_setting", lambda *a: None)
+    monkeypatch.setattr(use_gate, "limits", lambda org, use, kind: (2, 9))
+    assert [use_gate.admit("x", org="acme", now=NOW + i).allowed for i in range(4)] == [True, True, False, False]
+    use_gate.resume("x", org="acme", by="operator", now=NOW + 9)
+    for at in (NOW + 20, NOW + 30, NOW + 4000):
+        use_gate.note_hit("y", org="acme", at=at)
+    assert use_gate.hits(since=NOW) == {"x": [NOW + 2], "y": [NOW + 20, NOW + 4000]} and use_gate.hits(since=NOW + 5000) == {}

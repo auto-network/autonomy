@@ -13,6 +13,7 @@ refused rather than shown a part of it.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
@@ -24,7 +25,7 @@ from starlette.routing import Route
 from tools.dashboard import openrouter_usage, remote_api
 from tools.dashboard.api_auth import principal_from_request
 from tools.dashboard.dao.dashboard_db import USAGE_COMPONENTS
-from tools.dashboard.plugins.tokens import ledger_read, running, spend_state
+from tools.dashboard.plugins.tokens import ledger_read, running, spend_state, week
 
 logger = logging.getLogger(__name__)
 
@@ -375,7 +376,59 @@ async def get_spend(request: Request) -> JSONResponse:
                                           label_of=lambda use: names.get(use) or use_gate.label_for(use)))
 
 
+def _week_here(bounds: list[float], readings: dict[str, tuple[float, float]]) -> dict[str, Any]:
+    from tools.dashboard.dao import dashboard_db
+    return week.local(dashboard_db.get_conn(), bounds=bounds, readings=readings, now=time.time())
+
+
+@remote_api.remote(remote_api.FLEET)
+async def get_week_local(request: Request) -> JSONResponse:
+    """GET /api/tokens/week/local?days=&readings= -- this machine's part of the seven days."""
+    refused = _refuse_unless_operator(request)
+    if refused is not None:
+        return refused
+    try:
+        bounds = week.bounds_of(request.query_params.get("days") or "")
+        readings = {str(k): (float(a), float(b)) for k, (a, b) in json.loads(request.query_params.get("readings") or "{}").items()}
+    except (ValueError, TypeError, AttributeError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse(await asyncio.to_thread(_week_here, bounds, readings))
+
+
+async def get_week(request: Request) -> JSONResponse:
+    """GET /api/tokens/week?days= -- the Spend screen's seven days (week.py)."""
+    refused = _refuse_unless_operator(request)
+    if refused is not None:
+        return refused
+    try:
+        bounds = week.bounds_of(request.query_params.get("days") or "")
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    from agents import use_gate
+    now = time.time()
+    accounts, (uses, names), machines = await asyncio.gather(asyncio.to_thread(_accounts), asyncio.to_thread(_uses), _machines())
+    readings = week.readings_of(accounts, now)
+
+    async def ask(machine: dict) -> dict:
+        if not machine["local"]:
+            return await _ask_peer(machine, "/api/tokens/week/local", {"days": ",".join(f"{b:.0f}" for b in bounds), "readings": json.dumps(readings)})
+        try:
+            return {**machine, "data": await asyncio.to_thread(_week_here, bounds, readings)}
+        except Exception as exc:  # noqa: BLE001 — as a machine that did not answer: the others still show
+            logger.exception("tokens: the seven days here could not be read")
+            return {**machine, "data": None, "error": type(exc).__name__}
+    answers = await asyncio.gather(*(ask(m) for m in machines))
+    label_of = lambda use: names.get(use) or use_gate.label_for(use)
+    here = next(m["label"] for m in machines if m["local"])
+    return JSONResponse({
+        "at": now, "machines": [{"label": m["label"], "answered": m.get("data") is not None} for m in answers],
+        **week.build([m for m in answers if m.get("data")], bounds=bounds, accounts=accounts, label_of=label_of,
+                     controls=spend_state.controls_of(uses, label_of=label_of, machine=here))})
+
+
 routes: list = [
+    Route("/api/tokens/week", get_week, methods=["GET"]),
+    Route("/api/tokens/week/local", get_week_local, methods=["GET"]),
     Route("/api/tokens/spend", get_spend, methods=["GET"]),
     Route("/api/tokens/running", get_running, methods=["GET"]),
     Route("/api/tokens/running/local", get_running_local, methods=["GET"]),

@@ -103,6 +103,11 @@ CREATE TABLE IF NOT EXISTS use_stops (
     carded       INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (org, use)
 );
+CREATE TABLE IF NOT EXISTS use_hits (
+    org TEXT NOT NULL,
+    use TEXT NOT NULL,
+    at  REAL NOT NULL
+);
 """
 
 
@@ -204,6 +209,37 @@ def _write_stop(conn: sqlite3.Connection, org: str, use: str, *, kind: str, labe
         "at=excluded.at, by=excluded.by, reason=excluded.reason, counted_from=excluded.counted_from, "
         "published=0, carded=0",
         (org, use, " ".join(refs) or secrets.token_hex(8), kind, label, int(stopped), at, by, reason, counted_from))
+    if by == "limit":
+        _note_hit(conn, org, use, at)
+
+
+def _note_hit(conn: sqlite3.Connection, org: str, use: str, at: float) -> None:
+    # One an hour is enough to know the day, however often it is refused.
+    conn.execute("INSERT INTO use_hits (org, use, at) SELECT ?, ?, ? WHERE NOT EXISTS "
+                 "(SELECT 1 FROM use_hits WHERE org = ? AND use = ? AND at > ? AND at <= ?)", (org, use, at, org, use, at - HOUR_S, at))
+    conn.execute("DELETE FROM use_hits WHERE at < ?", (at - KEEP_S,))
+
+
+def note_hit(use: str, *, org: str, at: float) -> None:
+    """A limit kept elsewhere refused *use*: the day is remembered here."""
+    conn = _connect()
+    try:
+        _note_hit(conn, org, use, at)
+    finally:
+        conn.close()
+
+
+def hits(*, since: float) -> dict[str, list[float]]:
+    """When each use reached a limit on this machine. The stop itself is one
+    row that the next resume overwrites."""
+    conn = _connect()
+    try:
+        out: dict[str, list[float]] = {}
+        for row in conn.execute("SELECT use, at FROM use_hits WHERE at >= ? ORDER BY at", (since,)):
+            out.setdefault(row["use"], []).append(row["at"])
+        return out
+    finally:
+        conn.close()
 
 
 def _span(seconds: float) -> str:
