@@ -564,6 +564,38 @@ def test_a_file_only_tests_load_restarts_nothing(path):
     assert su.announcement([path]) == "no restart"
 
 
+def test_no_running_code_imports_a_file_that_only_tests_load():
+    """What makes that rule true: such a file would change without the process
+    that runs it ever taking it up."""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+
+    def imported(path):
+        """The repository files *path* may import, as dotted names say them."""
+        package = path.relative_to(root).parent.parts
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = ".".join(package[:len(package) - node.level + 1]) if node.level else ""
+                module = ".".join(part for part in (base, node.module) if part)
+                names = [module, *(f"{module}.{alias.name}" for alias in node.names)]
+            else:
+                continue
+            for name in names:
+                file = root.joinpath(*name.split(".")).with_suffix(".py")
+                if name.startswith(("tools.", "agents.")) and file.is_file():
+                    yield file.relative_to(root).as_posix()
+
+    files = [f for top in ("tools", "agents") for f in (root / top).rglob("*.py") if "node_modules" not in f.parts]
+    running = [f for f in files if not su._only_tests_load(f.relative_to(root).as_posix())]
+    wrong = {f.relative_to(root).as_posix(): bad for f in running
+             if (bad := sorted({i for i in imported(f) if su._only_tests_load(i)}))}
+    assert len(running) > 300 and not wrong, wrong
+
+
 @pytest.mark.parametrize("paths, said", [
     (["tools/dashboard/static/app.js", "README.md"], "no restart"),
     (["tools/dashboard/server.py", "tools/test_guard.py"], "hand-over"),
