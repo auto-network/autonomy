@@ -1042,8 +1042,15 @@ class ApprovalService:
         except Exception as exc:
             raise ApprovalServiceError("invalid_decision") from exc
         # While a write waits, the other machine's decision may arrive: it stands.
-        written = self._store_write(self.store.append_resolution, approval_id, payload,
-                                    instead=lambda: self.store.get_resolution(approval_id))
+        try:
+            written = self._store_write(self.store.append_resolution, approval_id, payload,
+                                        instead=lambda: self.store.get_resolution(approval_id))
+        except ApprovalServiceError as exc:
+            # Whether it is stored is looked up, never assumed: only a store
+            # that can be read and holds none says that nothing was decided.
+            written = self._store_call(self.store.get_resolution, approval_id)
+            if written is None:
+                raise ApprovalServiceError("not_stored") from exc
         self._wake("resolution", approval_id)
         return written
 

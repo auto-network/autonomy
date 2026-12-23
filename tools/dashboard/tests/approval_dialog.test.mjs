@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const { JSDOM } = createRequire(import.meta.url)('jsdom');
 import { openApprovalDialog, localHref } from '../static/js/components/approval-dialog.js';
-import { setCachedConfirmDelayForTest } from '../static/js/components/approval-experiment.js';
+import { failureWords, setCachedConfirmDelayForTest } from '../static/js/components/approval-experiment.js';
 // A short window keeps the cancel test's real wait small; it still has to
 // outlast the window for the no-authorize assertion to mean anything.
 setCachedConfirmDelayForTest(100);
@@ -159,4 +159,32 @@ test('a machine field holds the editable name, which gates approval and reaches 
   q('#primary').click();
   for (let i = 0; i < 100 && (q('#result').hidden || q('.result-mark').classList.contains('working')); i++) await tick();
   assert.equal(rows(q('#receipt'))[0][1], 'Studio');
+});
+
+const failed = (message, extra = {}) => Object.assign(new Error(message), extra);
+test('a decision the server says it did not store says so, for both answers, and the raw word goes to the console', async () => {
+  const logged = [], was = console.error; console.error = (...a) => logged.push(a);
+  try {
+    for (const button of ['#primary', '#secondary']) {
+      open({ execute: async () => { throw failed('not_stored', { status: 503 }); }, decline: async () => { throw failed('not_stored', { status: 503 }); } });
+      q(button).click(); if (button === '#secondary') q('#primary').click();
+      await new Promise(r => setTimeout(r, 160));
+      assert.equal(q('#result-title').textContent, 'That wasn\u2019t saved');
+      assert.equal(q('#result-copy').textContent, 'Nothing was approved or declined. Open the request again and try once more.');
+      handle.dispose();
+    }
+  } finally { console.error = was; }
+  assert.equal(logged.length, 2);
+  assert.equal(logged[0][1].message, 'not_stored');
+});
+test('when nobody knows whether it was stored, that is what it says', () => {
+  const title = 'We can\u2019t tell whether that was saved';
+  for (const e of [new TypeError('Failed to fetch'), failed('unavailable', { status: 503 }), failed('HTTP 502', { status: 502 }),
+    failed('This request is no longer available.', { status: 502 }), failed('Its own words', { code: 'unavailable' })])
+    assert.deepEqual(failureWords(e), [title, 'Open the request again to see.']);
+});
+test('a refusal with words of its own keeps them', () => {
+  for (const [m, x] of [['the registry refused the link', {}], ['This request is no longer available.', { status: 404 }], ['This request was not completed.', {}]])
+    assert.deepEqual(failureWords(failed(m, x)), ['Could not complete the request', m]);
+  assert.deepEqual(failureWords('unavailable'), ['Could not complete the request', 'unavailable']);   // the outcome's own text, after it was stored
 });

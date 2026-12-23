@@ -922,10 +922,38 @@ def test_a_decision_refused_for_longer_is_no_decision_and_is_logged(monkeypatch,
     wakes = []
     service = _service(store=RefusedAtFirst(10_000), wake=lambda *args: wakes.append(args[0]))
     request = service.create_from_principal("test_kind", _local(), {})
-    with pytest.raises(ApprovalServiceError, match="storage_unavailable"):
+    with pytest.raises(ApprovalServiceError) as said:
         service.decide(request.approval_id, _human(), outcome="granted", decision={})
+    assert said.value.code == "not_stored"                    # looked up, and there is none
     assert wakes == ["request"] and service.get_resolution(request.approval_id) is None
     assert request.approval_id in caplog.text and "was not stored" in caplog.text
+
+
+def test_a_failed_write_says_nothing_was_decided_only_when_that_is_known():
+    class Fails(InMemoryApprovalStore):
+        stores = readable = True
+
+        def append_resolution(self, approval_id, payload):
+            if self.stores:
+                super().append_resolution(approval_id, payload)
+            self.broken = not self.readable
+            raise OSError("the reply got lost")
+
+        def get_resolution(self, approval_id):
+            if getattr(self, "broken", False):
+                raise OSError("disk unavailable")
+            return super().get_resolution(approval_id)
+
+    def decide(store):
+        service = _service(store=store)
+        request = service.create_from_principal("test_kind", _local(), {})
+        return service.decide(request.approval_id, _human(), outcome="granted", decision={})
+    assert decide(Fails()).payload["outcome"] == "granted"    # it is there after all
+    unreadable = Fails()
+    unreadable.readable = False
+    with pytest.raises(ApprovalServiceError) as said:
+        decide(unreadable)
+    assert said.value.code == "storage_unavailable"           # nobody knows
 
 
 def test_a_write_never_waits_on_the_event_loop():

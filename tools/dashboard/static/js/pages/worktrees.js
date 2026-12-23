@@ -2310,7 +2310,9 @@
           });
           const decided = await resp.json().catch(() => ({}));
           if (!resp.ok || !decided.resolution || decided.resolution.outcome !== 'granted') {
-            throw new Error('the dashboard rejected the signature');
+            throw new Error(decided.error === 'not_stored'
+              ? 'That wasn\u2019t saved. Nothing was approved or declined. Try once more.'
+              : 'the dashboard rejected the signature');
           }
           this.signPrompt = false;
           this._markApprovalDecided(sc.attentionId);

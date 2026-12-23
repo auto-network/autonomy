@@ -18,7 +18,7 @@ from tools.dashboard.approval_kind_registry import (
     AuthorityRequirement, DeciderPolicy, ExpiryMode, RequesterPolicy,
 )
 from tools.dashboard.approval_service import (
-    ApprovalService, HumanApprovalActor, InMemoryApprovalStore,
+    ApprovalService, ApprovalServiceError, HumanApprovalActor, InMemoryApprovalStore,
     resolve_human_approval_actor,
 )
 from tools.dashboard.event_bus import EventBus
@@ -379,6 +379,16 @@ class TestAttentionOperatorAPI:
                 lambda _request, kind=kind: api_auth.ApiPrincipal(kind, "agent"),
             )
             assert client.get("/api/attention/items").status_code == 403
+
+    @pytest.mark.parametrize("code,said", [("not_stored", "not_stored"), ("storage_unavailable", "unavailable")])
+    def test_a_decision_not_stored_is_told_apart_from_one_nobody_knows_of(self, route_client, monkeypatch, code, said):
+        client, runtime = route_client
+
+        def fails(*_a, **_k):
+            raise ApprovalServiceError(code)
+        monkeypatch.setattr(runtime.approvals, "decide", fails)
+        answer = _decide(client)
+        assert answer.status_code == 503 and answer.json() == {"error": said}
 
     def test_decided_disabled_and_storage_failure(self, route_client):
         client, runtime = route_client

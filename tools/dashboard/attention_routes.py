@@ -924,6 +924,8 @@ async def api_attention_decision(request: Request):
             return _no_store({"error": "not_found"}, status_code=404)
         if exc.code in {"invalid_decision", "invalid_request"}:
             return _no_store({"error": exc.code}, status_code=422)
+        if exc.code == "not_stored":            # read back: nothing was decided
+            return _no_store({"error": "not_stored"}, status_code=503)
         return _no_store({"error": "unavailable"}, status_code=503)
     public = _safe_resolution(resolution)
     if public is not None and public["outcome"] == "expired":
