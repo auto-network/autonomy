@@ -57,6 +57,20 @@ class LimitReached(SystemExit):
     """OpenRouter refuses every call for now because of money."""
 
 
+def who_may_answer(model: str) -> dict:
+    """The request's ``provider`` field: which companies may get its text.
+
+    OpenRouter runs one model at several companies and picks one for each call.
+    A Claude model is answered by Anthropic alone; if it can't, the call fails
+    and goes to nobody else. Of another model's hosts, those that collect what
+    they are sent are left out. Every request goes out with this.
+    (openrouter.ai/docs/guides/routing/provider-selection, read 2026-12-23.
+    ``zdr`` is not set: it leaves out Anthropic's own servers.)"""
+    if model.removeprefix("~").startswith("anthropic/"):
+        return {"only": ["anthropic"], "allow_fallbacks": False, "data_collection": "deny"}
+    return {"data_collection": "deny"}
+
+
 def limit_reached(status: int | None, body: dict | str, retry_after: str | None = None) -> str | None:
     """Why a refusal is final, in words, or None when it is something else.
 
@@ -111,6 +125,7 @@ def chat(model: str, prompt: str, system: str | None = None, max_tokens: int = 2
         body["temperature"] = temperature
     if extra:
         body.update(extra)  # e.g. {"reasoning": {"effort": "low"}} for reasoning models
+    body["provider"] = {**(body.get("provider") or {}), **who_may_answer(str(body["model"]))}
     t0 = time.monotonic()
     out = request("POST", "/chat/completions", body)
     if out.get("error"):                        # an error can also arrive with HTTP 200

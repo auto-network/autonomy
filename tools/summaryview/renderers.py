@@ -88,7 +88,9 @@ class LLMRenderer:
             "temperature": 0,
         }
         if self.provider == "openrouter":
+            from tools.inference.openrouter import who_may_answer
             body["usage"] = {"include": True}
+            body["provider"] = who_may_answer(self.model)
         return body
 
     def _stop_at_limit(self, status: int | None, body, retry_after: str | None) -> None:
