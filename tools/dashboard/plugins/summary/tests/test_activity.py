@@ -318,6 +318,30 @@ def test_the_check_of_the_librarians_text_says_when_a_case_misses(capsys):
     assert "a goal, whose answers are different work" in capsys.readouterr().out
 
 
+def test_the_librarians_check_says_its_price_and_asks_above_a_dollar(capsys, monkeypatch):
+    from tools.dashboard.plugins.summary.checks import librarian_text
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    asked = []
+
+    class Counts:
+        def __init__(self):
+            self.real = _reviewer(needs_operator=True, risk="none")
+
+        def render(self, req):
+            asked.append(req)
+            return self.real.render(req)
+    few = sum("a goal, whose" in case[0] for case in librarian_text.CASES)
+    librarian_text.main(["--runs", "2", "--case", "a goal, whose"], renderer=Counts())
+    said = capsys.readouterr().out
+    assert said.startswith(f"{2 * few} readings, about $0.00") and "held back at a time" in said and len(asked) == 2 * few > 0
+    for too_much in (["--runs", "200"], ["--at-once", "300", "--runs", "40"]):
+        asked.clear()
+        assert librarian_text.main(too_much, renderer=Counts()) == 2 and asked == []
+        assert "--yes" in capsys.readouterr().err
+    librarian_text.main([*too_much, "--yes"], renderer=Counts())
+    assert len(asked) == 40 * len(librarian_text.CASES)
+
+
 def test_a_librarian_that_does_not_say_or_fails_keeps_nothing_off():
     e = Env(review=_reviewer(needs_operator=False, risk="none"))
     e.now = time.time()

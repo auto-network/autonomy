@@ -59,12 +59,20 @@ def kept_off(case: dict, renderer) -> bool | None:
     return None if r["verdict"] == "error" else asks.stays_off({**case, "submitted": case, "history": []}, r)
 
 
+#: A reading by the default model, rounded up. The runs cost money.
+READING_USD = 0.001
+#: What one under way may hold back: an estimate, because a reply may be long.
+HELD_USD = 0.03
+ASK_ABOVE_USD = 1.0
+
+
 def main(argv: list[str] | None = None, renderer=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    ap.add_argument("--runs", type=int, default=20, help="how often each case is asked (an even number)")
+    ap.add_argument("--runs", type=int, default=4, help="how often each case is asked (an even number); 20 to be sure of a change")
     ap.add_argument("--model", default="anthropic/claude-haiku-5.5", help="the one in use: session.summary.config, delta_model")
-    ap.add_argument("--at-once", type=int, default=32)
+    ap.add_argument("--at-once", type=int, default=8, help="each one under way may hold back its longest possible reply")
     ap.add_argument("--case", default="", help="only the cases with this in their name")
+    ap.add_argument("--yes", action="store_true", help=f"go ahead above ${ASK_ABOVE_USD:.0f}")
     args = ap.parse_args(argv)
     key = os.environ.get("OPENROUTER_API_KEY") or ""
     if renderer is None and not key:
@@ -73,6 +81,12 @@ def main(argv: list[str] | None = None, renderer=None) -> int:
     renderer = renderer or LLMRenderer(model=args.model, api_key=lambda: key)
     chosen = [c for c in CASES if args.case in c[0]]
     runs = max(2, args.runs + args.runs % 2)
+    price, held = len(chosen) * runs * READING_USD, min(args.at_once, len(chosen) * runs) * HELD_USD
+    print(f"{len(chosen) * runs} readings, about ${price:.2f} of prepaid credit, "
+          f"with perhaps ${held:.2f} of it held back at a time", flush=True)
+    if max(price, held) > ASK_ABOVE_USD and not args.yes:
+        print("Ask first, then again with --yes.", file=sys.stderr)
+        return 2
     with ThreadPoolExecutor(args.at_once) as pool:
         said = [[pool.submit(kept_off, case, renderer) for _ in range(runs)] for _name, _want, case in chosen]
         return _report(chosen, said)
