@@ -104,8 +104,12 @@ def cache_note_grant(token: str, note_id: str) -> None:
 
 @pytest.fixture
 def stack(tmp_path, monkeypatch):
+    from tools.dashboard import link_serving
+    from tools.dashboard.scripts import build_relay_note_viewer
     from tools.graph.db import GraphDB
 
+    # The viewer page is generated at the container's start and not in git: a fresh checkout has none.
+    monkeypatch.setattr(link_serving, "_NOTE_VIEWER_CACHE", build_relay_note_viewer.build().encode())
     GraphDB.close_all_pooled()
     # Orgs-tree hermeticity, no GRAPH_DB pin: the code under test
     # resolves explicit orgs, which a pin silently swallows (73bad14e)
