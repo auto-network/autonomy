@@ -1,0 +1,123 @@
+<script>
+/* A page that lost some of its files while it loaded (auto-kh7zk).
+ *
+ * Chrome gives up every request it has not finished when a network interface
+ * of the computer appears or gets its address (net::ERR_NETWORK_CHANGED), and
+ * on a Linux computer Docker makes one for each container: with a session's
+ * start, and with each step while the session images are built. Nothing asks
+ * for those files again, so the page stayed half empty until somebody loaded
+ * it again. This stands inline and first in the head of every page: a file of
+ * its own would be lost with the others.
+ *
+ * While the page loads, a script or a style of ours that is missing loads the
+ * page again after two seconds, and once more after eight if that met the next
+ * container; twice in a minute at most, and never over something typed. Else it
+ * says so with a button. A page in a frame counts for itself. Once the page stands, the file alone is fetched
+ * again. A read (GET) that fails is asked once more; a write never by itself.
+ */
+(function (w, d) {
+  'use strict';
+  if (w.__wholePage) return;
+  var AGAIN_MS = 2000, PAUSES = [AGAIN_MS, 8000], WITHIN_MS = 60000;
+  var KEY = 'autonomy:page-loaded-again' + (w.top === w ? '' : ':' + w.location.pathname);
+  var stands = false, due = false;
+  w.__wholePage = { again: function () { w.location.reload(); } };
+
+  function ours(url) {
+    try { return new URL(url, d.baseURI).origin === w.location.origin; } catch (e) { return false; }
+  }
+  function fileOf(el) {
+    if (!el || !el.tagName) return '';
+    if (el.tagName === 'SCRIPT') return el.src || '';
+    return el.tagName === 'LINK' && /(^|\s)stylesheet(\s|$)/i.test(el.rel || '') ? el.href || '' : '';
+  }
+  function typed() {
+    return Array.prototype.some.call(d.querySelectorAll('input,textarea,[contenteditable="true"]'), function (el) {
+      if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') return !!(el.textContent || '').trim();
+      return !/^(checkbox|radio|hidden|submit|button)$/i.test(el.type) && el.value !== el.defaultValue;
+    });
+  }
+  /* When it was loaded again within the last minute; null where that is not
+     remembered, since it could go round in circles. */
+  function lately() {
+    try {
+      return String(w.sessionStorage.getItem(KEY) || '').split(',').map(Number)
+        .filter(function (at) { return at && Date.now() - at < WITHIN_MS; });
+    } catch (e) { return null; }
+  }
+  function remember(times) {
+    try {
+      w.sessionStorage.setItem(KEY, times.concat(Date.now()).join(','));
+      return true;
+    } catch (e) { return false; }
+  }
+  function say() {
+    if (d.getElementById('page-incomplete')) return;
+    var box = d.createElement('div'), button = d.createElement('button');
+    box.id = 'page-incomplete';
+    box.setAttribute('role', 'alert');
+    box.style.cssText = 'position:fixed;left:12px;right:12px;top:12px;z-index:2147483647;display:flex;flex-wrap:wrap;gap:12px;' +
+      'align-items:center;justify-content:center;padding:12px 16px;border-radius:12px;background:#1f2937;color:#f9fafb;' +
+      'border:1px solid #6b7280;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif';
+    box.appendChild(d.createTextNode('This page didn’t load completely.'));
+    button.type = 'button';
+    button.textContent = 'Load again';
+    button.style.cssText = 'padding:10px 16px;border:0;border-radius:8px;background:#4f46e5;color:#fff;font:inherit;font-weight:600;cursor:pointer';
+    button.addEventListener('click', function () { w.__wholePage.again(); });
+    box.appendChild(button);
+    (d.body || d.documentElement).appendChild(box);
+  }
+  function incomplete() {
+    if (due) return;
+    due = true;
+    var times = lately(), pause = times && PAUSES[times.length];
+    if (!pause) return say();
+    w.setTimeout(function () {
+      if (typed() || !remember(times)) say(); else w.__wholePage.again();
+    }, pause);
+  }
+  /* The one file again; whoever asked for it hears only how that ended. */
+  function fetchFileAgain(el) {
+    el.__again = true;
+    w.setTimeout(function () {
+      var copy = d.createElement(el.tagName);
+      Array.prototype.forEach.call(el.attributes, function (a) { copy.setAttribute(a.name, a.value); });
+      copy.async = el.async;
+      copy.__again = true;
+      ['load', 'error'].forEach(function (type) {
+        copy.addEventListener(type, function () { el.dispatchEvent(new w.Event(type)); });
+      });
+      (el.parentNode || d.head).appendChild(copy);
+    }, AGAIN_MS);
+  }
+  w.addEventListener('error', function (event) {
+    var el = event.target, file = fileOf(el);
+    if (!file || !ours(file)) return;
+    if (!stands) return incomplete();
+    if (el.__again) return;
+    event.stopImmediatePropagation();
+    fetchFileAgain(el);
+  }, true);
+  w.addEventListener('load', function () { stands = true; });
+
+  var fetched = w.fetch;
+  if (typeof fetched !== 'function') return;
+  w.fetch = function (input, init) {
+    var request = input && typeof input === 'object' && 'method' in input ? input : null;
+    var method = String((init && init.method) || (request && request.method) || 'GET').toUpperCase();
+    var signal = (init && init.signal) || (request && request.signal) || null;
+    var first = fetched.call(w, input, init);
+    if (method !== 'GET' || !ours(request ? request.url : String(input))) return first;
+    return first.catch(function (error) {
+      // A network failure is a TypeError; what was stopped on purpose is not.
+      if (!error || error.name !== 'TypeError' || (signal && signal.aborted)) throw error;
+      return new Promise(function (resolve, reject) {
+        var timer = w.setTimeout(function () {
+          fetched.call(w, input, init).then(resolve, reject);
+        }, AGAIN_MS);
+        if (signal) signal.addEventListener('abort', function () { w.clearTimeout(timer); reject(error); }, { once: true });
+      });
+    });
+  };
+})(window, document);
+</script>

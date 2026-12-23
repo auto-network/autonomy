@@ -1657,8 +1657,9 @@ async def summary_page(request: Request):
     from pathlib import Path
     here = Path(__file__).resolve().parents[1] / "page"
     body = (here / "summary-view.html").read_text()
+    whole_page = (here.parents[2] / "templates" / "partials" / "whole-page.html").read_text()
     return HTMLResponse(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" + whole_page +
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">"
         "<meta name=\"theme-color\" content=\"#0f1012\"><meta name=\"apple-mobile-web-app-capable\" content=\"yes\">"
         "<link rel=\"manifest\" href=\"/static/manifest.json\"><title>Autonomy</title>"
