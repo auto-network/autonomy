@@ -457,9 +457,7 @@ def seen_book():
 
 def on_page(row: dict, now: float) -> bool:
     """Open questions, and answered ones until dismissed or a week old."""
-    if row.get("dismissed") or row.get("state") not in ("shown", "answered"):
-        return False
-    return row["state"] == "shown" or now - asks._ts(row.get("answer", {}).get("at", "")) <= RECEIPT_DAYS * 86400
+    return row.get("state") in ("shown", "answered") and not asks.gone(row, now, RECEIPT_DAYS)
 
 
 def mark_seen(key: str, at: str) -> bool:
@@ -1677,7 +1675,7 @@ def _words(text: str) -> set[str]:
     return set(re.findall(r"\w+", text.lower()))
 
 
-RECEIPT_DAYS = 7
+RECEIPT_DAYS = asks.RECEIPT_DAYS
 _LOOK = None
 
 
@@ -1867,7 +1865,9 @@ def build_state(selected: dict | None = None) -> dict:
                                                         -sum(1 for a in x["asks"] if "answer" not in a), x["_t"])):
             t.pop("_t")
             t.pop("_said", None)
-            t["asks"].sort(key=lambda a: ("answer" in a, a["asked_at"] if a.get("holds_up") else "~", (a.get("answer") or {}).get("at") or ""))
+            # What holds something up, then a card that came back and that they haven't seen since, then the rest.
+            t["asks"].sort(key=lambda a: ("answer" in a or not a.get("holds_up"),
+                                          (a.get("answer") or {}).get("back", "") <= (a.get("seen_at") or ""), "answer" in a, a["asked_at"] if a.get("holds_up") else "~", (a.get("answer") or {}).get("at") or ""))
             if not t["now"]:
                 n = sum(1 for a in t["asks"] if "answer" not in a)
                 told = any(((a.get("answer") or {}).get("work") or {}).get("update") for a in t["asks"])

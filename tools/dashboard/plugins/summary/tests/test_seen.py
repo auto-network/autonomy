@@ -167,3 +167,31 @@ def test_the_organization_brings_its_own_color_and_icon(page, monkeypatch):
     ident.update(name="The Library", favicon="data:image/png;base64,AA")
     o = runtime.build_state()["orgs"][0]
     assert (o["name"], o["icon"]) == ("The Library", "data:image/png;base64,AA")
+
+
+@pytest.mark.parametrize("why", [{"yours": True}, {"failed": "It broke."},
+                                 {**WORDS, "headline": "The rule is written down.", "link": {"label": "Read it", "href": "/graph/rule"}}], ids=["yours", "failed", "open"])
+def test_a_returned_card_is_on_top_only_until_they_have_seen_it(page, why):
+    """The page says it saw the card as the card says it changed."""
+    page.svc.answer("autonomy", KEY, "coord", "", "op")
+    page.svc.progress("autonomy", KEY, step=1, **WORDS)
+    page.see()
+    page.svc.dismiss("autonomy", KEY)
+    page.submit(dict(GOOD, id="plain", ask="Should the lamp go to the yard?"))
+    page.submit(dict(GOOD, id="held", ask="Can the workshop be announced?", holds_up="The invitations can't be printed"))
+    page.svc.tick("autonomy")
+    ids = lambda: [a["id"].partition(":")[2] for a in runtime.build_state()["orgs"][0]["topics"][0]["asks"]]  # noqa: E731
+    assert ids() == ["held", "plain"]
+    page.svc.progress("autonomy", KEY, **why)
+    page.svc.tick("autonomy")                   # the librarian lets the words through
+    assert ids() == ["held", "q1", "plain"]
+    card = next(a for a in runtime.build_state()["orgs"][0]["topics"][0]["asks"] if a["id"] == KEY)
+    assert card["updated_at"] == card["answer"]["work"]["at"] >= card["answer"]["back"] > card["seen_at"]
+    assert runtime.mark_seen(KEY, card["answer"]["work"]["at"])
+    assert ids() == ["held", "plain", "q1"]
+
+
+def test_the_seven_days_are_the_pages_own(page):
+    page.svc.answer("autonomy", KEY, "coord", "", "op")
+    late = asks._ts(page.svc.card("autonomy", KEY)["answer"]["at"]) + 9_000 * 86_400
+    assert runtime.on_page(page.svc.card("autonomy", KEY), late)            # the fixture's limit, not today's date

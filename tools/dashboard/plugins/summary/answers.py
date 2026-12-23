@@ -128,6 +128,15 @@ def first_answer(row: dict, op: dict) -> dict:
     return {**of_legacy(op), "delivery": "pending", "attempts": 0, "to": row.get("session_ref", ""), "work": first_work(row, op)}
 
 
+def is_dismissed(row: dict, op: dict) -> bool:
+    """Whether the operator's dismissal *op* holds. One of an answered card
+    ends once, when its session has something for them (AskService._comes_back
+    names the dismissal it ended, so no clock decides); the next one holds."""
+    ans, at = row.get("answer") or {}, op.get("dismissed_at") or ""
+    ended = (ans.get("back") or {}).get("of") if ans.get("at") == op.get("at") else None
+    return at > (op.get("at") or "") and at != ended
+
+
 def join(row: dict, op: dict | None, now: float | None = None) -> dict:
     """The card as it is: the operator's row decides whether and what they
     answered, the ask's row what came of it."""
@@ -135,7 +144,7 @@ def join(row: dict, op: dict | None, now: float | None = None) -> dict:
         return row
     held = row.get("answer") or {}
     out = dict(row)
-    if (op.get("dismissed_at") or "") > (op.get("at") or ""):
+    if is_dismissed(row, op):
         out["dismissed"], out["dismissed_at"] = True, op["dismissed_at"]
     elif op.get("at"):
         out["dismissed"] = False

@@ -99,6 +99,14 @@ graph ask progress ID --step 3 --yours --headline "…" --detail "…"   # this 
   generic ones come back once with an example. Resend just the words
   (`graph ask progress ID --headline … --detail …`) and they show as sent.
 
+**A card that left their page shows nothing you report**: they dismissed it, or
+it was finished and made room for others. `graph ask progress` and `graph ask
+list` say so. It comes back once, by itself, when the work stops
+(`--failed`), a step newly waits on them (`--yours`), or there is something new
+to open (`--link`, `--design`); not for a step, nor for being finished.
+Dismissed again, it stays away. Don't tell them "it's on your card" before the
+command says so.
+
 If the operator takes the answer back you get a message: stop, and undo
 what you can. `graph ask list` shows your asks; `graph ask withdraw ID`;
 

@@ -297,7 +297,9 @@ async def get_my_asks(request: Request) -> JSONResponse:
     rows = await asyncio.to_thread(_own_rows_for, rt, org, session)
     keep = ("ask_id", "state", "ask", "returns", "review", "answer", "updated_at")
     from tools.dashboard.plugins.summary import asks
-    return JSONResponse({"session": session, "asks": [{**{k: r.get(k) for k in keep}, "ask_id": asks.id_for(r)} for _, r in rows]})
+    now = time.time()
+    return JSONResponse({"session": session, "asks": [{**{k: r.get(k) for k in keep}, "ask_id": asks.id_for(r), "gone": asks.gone(r, now)}
+                                                      for _, r in rows]})
 
 
 async def post_withdraw(request: Request) -> JSONResponse:

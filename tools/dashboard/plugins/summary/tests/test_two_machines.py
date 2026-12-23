@@ -404,8 +404,8 @@ def test_twenty_thousand_random_orders(monkeypatch):
     for _round in range(200):
         w = World(monkeypatch, rnd.choice([-60, 0, 60]), rnd.choice([-60, 0, 60]))
         want = None
-        for _ in range(100):
-            what = rnd.choice(["answer", "back", "resend", "report", "tick", "sync", "sync", "away", "late"])
+        for n in range(100):
+            what = rnd.choice(["answer", "back", "resend", "report", "news", "tick", "sync", "sync", "away", "late"])
             if what == "answer":
                 opt, text = rnd.choice([("coord", ""), ("author", ""), ("own-words", f"Say {rnd.random()}")])
                 if w.card(w.home)["state"] == "shown":
@@ -419,6 +419,8 @@ def test_twenty_thousand_random_orders(monkeypatch):
                 w.at(w.sjc).submit("autonomy", "s1", "s1@SJC", "B", {**GOOD, "why": f"Reworded {rnd.randrange(999)} times."}, subject="s1@sjc")
             elif what == "report":
                 w.at(w.sjc).progress("autonomy", KEY, step=1)
+            elif what == "news":                    # something for them: it may end one dismissal, and never a second
+                w.at(w.sjc).progress("autonomy", KEY, **rnd.choice([{"yours": True}, {"failed": "It broke."}, {**WORDS, **link(n)}]))
             elif what == "tick":
                 w.at(w.sjc).tick("autonomy")
             elif what == "sync":
@@ -436,7 +438,153 @@ def test_twenty_thousand_random_orders(monkeypatch):
             else:
                 assert (c["state"], c["answer"]["at"], c["answer"]["text"], c["answer"]["delivery"]) == (
                     "answered", want["at"], want["text"], "delivered"), (_round, m.name)
+                assert bool(c["answer"].get("dismissal")) == bool(want.get("dismissal")), (_round, m.name)
+                op, back = m.ops.get("autonomy", KEY), c["answer"].get("back") or {}
+                away = (op.get("dismissed_at") or "") > op["at"]
+                assert bool(c.get("dismissed")) == (away and op["dismissed_at"] != back.get("of")), (_round, m.name)
+                assert not (back and want.get("dismissal")), (_round, m.name)
         assert w.one_writer_each()
+
+
+# ---- an answered card, dismissed: back once, and only with something for them (auto-43htf)
+
+def link(n):
+    return {"link": {"label": "Read the rule", "href": f"/graph/rule-{n}"}}
+
+
+def said(n):
+    """Words the card doesn't have yet: the same ones twice go back to the session."""
+    return {**WORDS, "headline": f"Loan {n} is overdue, and its tool is with a neighbour."}
+
+
+def here(w, m=None):
+    m = m or w.home
+    return runtime.on_page(w.card(m), m.now().timestamp())
+
+
+def put_away(monkeypatch, home=0, sjc=0, **report):
+    w = World(monkeypatch, home, sjc)
+    w.at(w.home).answer("autonomy", KEY, "coord", "", "op")
+    w.settle()
+    w.at(w.sjc).progress("autonomy", KEY, step=1, **WORDS, **link(0), **report)
+    w.settle()
+    w.at(w.home).dismiss("autonomy", KEY)
+    w.settle()
+    assert not here(w) and not here(w, w.sjc)
+    return w
+
+
+FOR_THEM = {"failed": {"failed": "The scanner is broken."}, "yours": {"step": 1, "yours": True}, "open": {"step": 1, **said(1), **link(1)}}
+
+
+@pytest.mark.parametrize("home,sjc", SKEWS)
+@pytest.mark.parametrize("why", FOR_THEM)
+def test_it_comes_back_once_with_something_for_them_and_never_again(monkeypatch, home, sjc, why):
+    w = put_away(monkeypatch, home, sjc)
+    out = w.at(w.sjc).progress("autonomy", KEY, **FOR_THEM[why])
+    assert ("comes back, once, as soon as" if why == "open" else "on their page again") in out["note"]
+    w.settle()
+    assert here(w) and here(w, w.sjc) and w.card(w.home)["answer"]["back"]["why"] == why
+    ans = w.card(w.home)["answer"]              # what the page sends as seen: never older than the return, or it stays on top
+    assert ans["work"]["at"] >= ans["back"]["at"]
+    w.at(w.sjc).progress("autonomy", KEY, step=1)                    # it stays, whatever comes next
+    w.settle()
+    assert here(w)
+    w.at(w.home).dismiss("autonomy", KEY)
+    w.settle()
+    for n, more in enumerate(FOR_THEM.values()):
+        assert "left their page a second time" in w.at(w.sjc).progress("autonomy", KEY, **{**more, **said(n + 5), **link(n + 5)})["note"]
+        w.settle()
+        assert not here(w) and not here(w, w.sjc)
+    assert w.one_writer_each()
+
+
+@pytest.mark.parametrize("report", [{"step": 2}, {"steps": ["One", "Two"]}, link(0), {"done": True, "result": "The rule is on"},
+                                    {"done": True, "result": "The rule is on", **link(0)}], ids=str)
+def test_a_step_a_known_link_or_being_finished_never_brings_it_back(monkeypatch, report):
+    w = put_away(monkeypatch)
+    for n in (1, 2):
+        out = w.at(w.sjc).progress("autonomy", KEY, **said(n), **report)
+        assert "nobody sees these words" in out["note"] and out["words"]["status"] == "review"
+        w.settle()
+        assert w.card(w.home)["answer"]["work"]["update"]["headline"] == said(n)["headline"]        # they are on it, and it stays away
+        assert not here(w) and not here(w, w.sjc)
+
+
+def test_words_that_were_sent_back_bring_it_back_when_they_are_shown(monkeypatch):
+    for resend in (True, False):
+        w = put_away(monkeypatch)
+        out = w.at(w.sjc).progress("autonomy", KEY, step=1, **WORDS, **link(1))         # the last update's words again
+        assert out["words"]["status"] == "returned" and "comes back, once" in out["note"] and not here(w, w.sjc)
+        if resend:
+            assert "on their page again" in w.at(w.sjc).progress("autonomy", KEY, **said(1), **link(1))["note"]
+        else:
+            pass_time(w, updates.RETURN_GRACE_S)
+        w.settle()
+        assert here(w) and here(w, w.sjc)
+
+
+def test_what_they_had_seen_when_they_dismissed_it_is_nothing_new(monkeypatch):
+    w = put_away(monkeypatch, yours=True)
+    w.at(w.sjc).progress("autonomy", KEY, step=1, yours=True)
+    w.settle()
+    assert not here(w)
+    w = put_away(monkeypatch)
+    w.at(w.sjc).progress("autonomy", KEY, failed="The scanner is broken.")
+    w.settle()
+    w.at(w.home).dismiss("autonomy", KEY)
+    w.at(w.home).revert("autonomy", KEY)                             # taken back and answered anew: a new round
+    w.at(w.home).answer("autonomy", KEY, "author", "", "op")
+    w.at(w.home).dismiss("autonomy", KEY)
+    w.settle()
+    assert not here(w)
+    w.at(w.sjc).progress("autonomy", KEY, failed="Again.")
+    w.settle()
+    assert here(w)
+
+
+def test_dismissed_before_the_news_had_reached_their_machine(monkeypatch):
+    for more, comes in ((None, True), ({"step": 2}, False)):         # what no longer waits on them is no reason
+        w = put_away(monkeypatch)
+        w.at(w.home).revert("autonomy", KEY)
+        w.at(w.home).answer("autonomy", KEY, "coord", "", "op")
+        w.settle()
+        w.at(w.home).dismiss("autonomy", KEY)
+        w.at(w.sjc).progress("autonomy", KEY, step=1, yours=True)    # neither knows of the other
+        if more:
+            w.at(w.sjc).progress("autonomy", KEY, **more)
+        assert here(w, w.sjc) and not here(w)
+        w.settle()
+        assert (here(w), here(w, w.sjc)) == (comes, comes)
+
+
+def test_a_link_to_a_design_the_card_shows_is_nothing_new():
+    d = "0b9d7c52-1111-4222-8333-123456789abc"
+    link_ = {"label": "Open it", "href": f"/design/{d}"}
+    assert asks.new_to_open({"answer": {}}, {**WORDS, "link": link_, "preview": {"id": d}}) == [d]
+    for row in ({"preview": {"id": d}}, {"link": link_}, {"answer": {"opens": [d]}}, {"answer": {"work": {"updates": [{"link": link_}]}}}):
+        assert asks.new_to_open(row, {**WORDS, "link": link_, "preview": {"id": d}}) == []
+    assert asks.new_to_open({}, {**WORDS, "link": {"label": "x", "href": "javascript:alert(1)"}}) == []
+
+
+def test_a_dismissed_open_question_never_comes_back(monkeypatch):
+    w = World(monkeypatch)
+    w.at(w.sjc).dismiss("autonomy", KEY, GOOD["ask"], "op")
+    assert "dismissed this question" in w.at(w.sjc).progress("autonomy", KEY, **FOR_THEM["yours"])["error"]
+    w.settle()
+    for n, more in enumerate(FOR_THEM.values()):
+        assert "dismissed this question" in w.at(w.sjc).progress("autonomy", KEY, **{**more, **link(n)})["note"]
+        w.settle()
+        assert not here(w) and not here(w, w.sjc)
+
+
+def test_a_card_older_than_a_week_is_said_to_be_gone(monkeypatch):
+    w = World(monkeypatch)
+    w.at(w.home).answer("autonomy", KEY, "coord", "", "op")
+    w.settle()
+    assert "note" not in w.at(w.sjc).progress("autonomy", KEY, step=1, **WORDS)
+    pass_time(w, 8 * 86400)
+    assert "no longer on their page" in w.at(w.sjc).progress("autonomy", KEY, step=1)["note"] and not here(w, w.sjc)
 
 
 def test_an_open_question_too(monkeypatch):

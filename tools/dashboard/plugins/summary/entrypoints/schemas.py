@@ -214,7 +214,9 @@ class SessionAskV1(SettingSchema):
     answer: dict = field(default_factory=dict,
                          description="{option, text, at, by, delivery: pending|delivered|waiting, "
                                      "delivered_at, attempts, to, late}; late: withdrawn | reworded, what the session was "
-                                     "doing to the question as they answered; old = that was found out hours later")
+                                     "doing to the question as they answered; old = that was found out hours later; "
+                                     "worth: {at, why} the newest report that is for them; back: {of, at, why} the dismissal "
+                                     "it ended, once; opens: links and designs its reports brought")
     history: list = field(default_factory=list, description="[{at, state, note}]")
     section: str = field(default="", description="Plain two- or three-word name of the page section it belongs to")
     holds_up: str = field(default="", description="What stands still until this is answered, in one sentence; puts it first")

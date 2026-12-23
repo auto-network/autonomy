@@ -173,6 +173,10 @@ def _make_picture(revision: str | None) -> None:
     print("making the design's picture; it shows on the card in a few seconds")
 
 
+GONE = {"question": "  (they dismissed the question: it isn't needed any more)", "dismissed": "  (no longer on their page: they dismissed it, or it was finished and made room)",
+        "for good": "  (left their page twice: it stays away)", "old": "  (more than a week old: no longer on their page)"}
+
+
 def _print_progress(ask_id: str, out: dict) -> None:
     w, words = out.get("work") or {}, out.get("words") or {}
     print(f"card: {w.get('state')} — {w.get('title', '')}"
@@ -186,10 +190,12 @@ def _print_progress(ask_id: str, out: dict) -> None:
         for k, v in (words.get("example") or {}).items():
             print(f"  --{k} \"{v}\"")
         print(f"Resend just the words: graph ask progress {ask_id} --headline \"…\" --detail \"…\"")
-    elif st == "review":
+    elif st == "review" and not out.get("note"):
         print("words: with the librarian; they show in a moment, or come back to you once")
     elif st == "shown":
         print("words: on the card")
+    if out.get("note"):
+        print(out["note"])
     live = out.get("live") or {}
     if live.get("problem"):
         print("live: " + live["problem"])
@@ -274,7 +280,7 @@ def cmd_ask(args) -> None:
             work = ans.get("work") or {}
             tail = (f" → {ans.get('label') or ans.get('text', '')} [{ans.get('delivery')}, work {work.get('state')}]"
                     if a["state"] == "answered" else f" (returned {a['returns']}×)" if a.get("returns") else "")
-            print(f"  {a['ask_id']:<32} {a['state']:<9} {a['ask'][:70]}{tail}")
+            print(f"  {a['ask_id']:<32} {a['state']:<9} {a['ask'][:70]}{tail}" + GONE.get(a.get("gone") or "", ""))
         return
     if verb == "withdraw":
         print(json.dumps(api("POST", f"/api/summary/ask/{urllib.parse.quote(args.words[1])}/withdraw", {})))

@@ -315,3 +315,16 @@ def test_both_writers_are_told():
     from tools.dashboard.plugins.summary import overview, projects
     for w in (projects, overview):
         assert "They will try what you promise" in w.ACTION["prompt_template"] and '"tried"' in w.ACTION["prompt_template"]
+
+
+@pytest.mark.parametrize("out,said,unsaid", [
+    ({"words": {"status": "shown"}}, "words: on the card", "dismissed"),
+    ({"words": {"status": "unseen"}, "note": asks.GONE_NOTES["dismissed"]}, "nobody sees these words", "on the card"),
+    ({"words": {"status": "review"}, "note": asks.GONE_NOTES["dismissed"]}, "nobody sees these words", "they show in a moment"),
+    ({"words": {"status": "review"}}, "with the librarian", "dismissed")])
+def test_the_command_never_says_on_the_card_of_a_dismissed_one(capsys, out, said, unsaid):
+    from tools.dashboard.plugins.summary.entrypoints import cli
+    cli._print_progress("q1", {"work": {"state": "working", "title": "T"}, **out})
+    text = capsys.readouterr().out
+    assert said in text and unsaid not in text
+    assert set(cli.GONE) == set(asks.GONE_NOTES)
