@@ -442,6 +442,8 @@ def _read_one(set_id: str, key: str, org: str | None) -> Any | None:
 #: dispatcher's scoped token holds these routes and no settings read.
 DISPATCH_CHOOSE_PATH = "/api/monitor/dispatch-signins/choose"
 DISPATCH_DELIVER_PATH = "/api/monitor/dispatch-signins/deliver"
+#: Whether a bead's workspace secrets are there, asked before it is started.
+DISPATCH_SECRETS_PATH = "/api/monitor/dispatch-secrets/check"
 
 
 def signins_via_dashboard() -> bool:
@@ -487,15 +489,21 @@ def request_signin_choice(harness: str, account_id: str | None = None) -> dict[s
 
 
 def request_signin_delivery(container_id: str, harness: str, account_id: str,
-                            job_id: str | None = None) -> dict[str, Any]:
+                            run: dict[str, str] | None = None) -> dict[str, Any]:
     """Ask the dashboard to open *account_id* and deliver its sign-ins into
-    the running container *container_id*, with the secrets that librarian job
-    *job_id* is handed. Returns the delivered filenames; RuntimeError when
+    the running container *container_id*, with the secrets that *run* is
+    handed: ``{job_id}`` or ``{bead_id, workspace_id}``. Returns the delivered filenames; RuntimeError when
     nothing was delivered."""
     return _post_dashboard(DISPATCH_DELIVER_PATH, {"container": container_id,
                                                    "harness": harness,
                                                    "account_id": account_id,
-                                                   **({"job_id": job_id} if job_id else {})})
+                                                   **(run or {})})
+
+
+def request_bead_secrets(bead_id: str, workspace_id: str) -> dict[str, Any]:
+    """Ask the dashboard whether *bead_id* can be handed the secrets of its
+    workspace: ``{files}``, ``{waits}`` or ``{refused}`` (agents/run_secrets.py)."""
+    return _post_dashboard(DISPATCH_SECRETS_PATH, {"bead_id": bead_id, "workspace_id": workspace_id})
 
 
 def read_credential(harness: str, account_id: str, *,

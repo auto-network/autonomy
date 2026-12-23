@@ -4878,6 +4878,7 @@ def _ensure_dispatcher_service_token() -> None:
             # a secret, and holds no settings read (auto-u0q28 step 1).
             {"method": "POST", "path": "/api/monitor/dispatch-signins/choose"},
             {"method": "POST", "path": "/api/monitor/dispatch-signins/deliver"},
+            {"method": "POST", "path": "/api/monitor/dispatch-secrets/check"},
         ],
         application_scope="dispatcher-monitor",
         resource_audience="dashboard-local",
@@ -5401,13 +5402,13 @@ async def api_monitor_dispatch_signin_deliver(request):
     """POST /api/monitor/dispatch-signins/deliver — deliver a dispatched launch's sign-ins.
 
     Body: {container: <id docker run returned>, harness: str, account_id: str,
-    job_id?: str}
+    job_id?: str} or, for a bead, {bead_id: str, workspace_id: str} beside them
 
     After ``docker run`` succeeded, the dashboard opens the chosen account
     here and writes its sign-ins into that running container's private
-    ramfs, with the secrets its librarian job is handed, when *job_id* names
-    a running one (auto-atkxk). The reply names the files delivered — never
-    a secret."""
+    ramfs, with the secrets its librarian job (auto-atkxk) or its bead's
+    workspace (auto-sp5wy) is handed. The reply names the files delivered —
+    never a secret."""
     from agents import session_launcher as sl
 
     body = await _dispatch_signin_body(request, "/api/monitor/dispatch-signins/deliver")
@@ -5422,11 +5423,35 @@ async def api_monitor_dispatch_signin_deliver(request):
         if isinstance(handed, str):
             return JSONResponse({"error": handed}, status_code=409)
         payloads = {**payloads, **handed}
+    if body.get("bead_id"):
+        from agents import run_secrets
+
+        try:
+            handed = await asyncio.to_thread(run_secrets.for_container, body["bead_id"],
+                                             body.get("workspace_id") or "", body["container"])
+        except (run_secrets.Refused, run_secrets.Waits) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        payloads = {**payloads, **handed}
     failed = await asyncio.to_thread(sl.deliver_signins, body["container"], payloads)
     if failed:
         return JSONResponse({"error": f"sign-ins not delivered: {', '.join(failed)}"},
                             status_code=502)
     return JSONResponse({"delivered": sorted(payloads)})
+
+
+async def api_monitor_dispatch_secrets_check(request):
+    """POST /api/monitor/dispatch-secrets/check — can a bead be handed its secrets?
+
+    Body: {bead_id: str, workspace_id: str}, the workspace the dispatcher
+    chose. Replies {files: [names]}, {waits: why} or {refused: why}, never a
+    secret, and starts nothing (agents/run_secrets.py)."""
+    from agents import run_secrets
+
+    body = await _dispatch_signin_body(request, "/api/monitor/dispatch-secrets/check")
+    if isinstance(body, JSONResponse):
+        return body
+    return JSONResponse(await asyncio.to_thread(
+        run_secrets.check, str(body.get("bead_id") or ""), str(body.get("workspace_id") or "")))
 
 
 # ── Session groups — the Session Board's columns (auto-q9y6e.2) ──────────
@@ -26833,6 +26858,7 @@ routes = [
     Route("/api/monitor/dispatch-nag", api_monitor_dispatch_nag, methods=["POST"]),
     Route("/api/monitor/dispatch-signins/choose", api_monitor_dispatch_signin_choose,
           methods=["POST"]),
+    Route("/api/monitor/dispatch-secrets/check", api_monitor_dispatch_secrets_check, methods=["POST"]),
     Route("/api/monitor/dispatch-signins/deliver", api_monitor_dispatch_signin_deliver,
           methods=["POST"]),
 

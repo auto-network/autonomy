@@ -838,6 +838,8 @@ def get_consecutive_failures(bead_id: str) -> tuple[int, int]:
                 # Stash pop conflict: host-side merge issue, not agent's fault.
                 # Counts toward merge failures, not agent failures.
                 merge_failures += 1
+            elif fc == "setup":
+                continue                        # it was never started: not the work's failure
             elif status in ("FAILED", "BLOCKED"):
                 agent_failures += 1
             # RUNNING rows are skipped

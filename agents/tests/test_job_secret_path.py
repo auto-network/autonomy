@@ -1,7 +1,7 @@
-"""A job's secret, all the way: the dispatcher's process starts a job, asks the
+"""A job's or a bead's secret, all the way: the dispatcher's process starts it, asks the
 dashboard's process over HTTP, and that one opens its vault and writes the
-file into the container (auto-atkxk). Only ``docker`` is replaced, and which
-clone holds the commits. On 2026-12-23 the first real scan found no file,
+file into the container (auto-atkxk, auto-sp5wy). Only ``docker`` and ``bd``
+are replaced, and which clone holds the commits. On 2026-12-23 the first real scan found no file,
 because every test before this one had replaced the launch."""
 from __future__ import annotations
 
@@ -40,10 +40,20 @@ esac
 '''
 
 
+BD = r'''#!/bin/bash
+printf '%s\n' "$*" >> "$WORLD/bd.log"
+case "$*" in
+  "config get issue_prefix"*) echo wid ;;
+  "show wid-1 --json"*) echo '[{"id":"wid-1","title":"a task","status":"open","labels":["shop","readiness:approved"]}]' ;;
+  *) exit 1 ;;
+esac
+'''
+
+
 @pytest.fixture
 def world(tmp_path):
     (tmp_path / "bin").mkdir()
-    for name, text in (("docker", DOCKER), ("bd", "#!/bin/sh\nexit 1\n")):       # no tracker for this organization
+    for name, text in (("docker", DOCKER), ("bd", BD)):
         (tmp_path / "bin" / name).write_text(text)
         (tmp_path / "bin" / name).chmod(0o755)
     clone = tmp_path / "clone"
@@ -62,6 +72,9 @@ def world(tmp_path):
             "AUTONOMY_DATA_ROOT": str(tmp_path / "data"), "AUTONOMY_ORGS_DIR": str(tmp_path / "data" / "orgs"),
             "AUTONOMY_DISPATCH_TOKEN_FILE": str(tmp_path / "token")}
     (tmp_path / "data" / "orgs").mkdir(parents=True)
+    tracker = tmp_path / "data" / ".beads" / "orgs" / "widgets"
+    tracker.mkdir(parents=True)
+    (tracker / "metadata.json").write_text('{"dolt_database": "widgets", "backend": "dolt"}')
     script, processes = str(Path(__file__).with_name("job_secret_world.py")), []
 
     def dashboard(terms: str) -> None:
@@ -76,8 +89,8 @@ def world(tmp_path):
             time.sleep(0.1)
         pytest.fail("the dashboard did not start")
 
-    def dispatch() -> str:
-        done = subprocess.run([sys.executable, script, "dispatcher"], cwd=REPO, capture_output=True, text=True, timeout=90,
+    def dispatch(what: str = "dispatcher") -> str:
+        done = subprocess.run([sys.executable, script, what], cwd=REPO, capture_output=True, text=True, timeout=90,
                               env={**env, "GRAPH_API": f"http://127.0.0.1:{port}"})
         (tmp_path / "dispatcher.log").write_text(done.stdout + done.stderr)
         return done.stdout + done.stderr
@@ -117,3 +130,26 @@ def test_a_job_whose_organization_has_no_such_secret_does_not_run(world):
     said = dispatch()
     assert "LAUNCHED None" in said and "widgets:disclosure.denylist could not be opened" in said
     assert "rm\0-f\0" in (root / "docker.log").read_text()      # and its container is removed
+
+
+def test_a_beads_container_gets_what_its_workspace_names(world):
+    root, dashboard, dispatch = world
+    dashboard(TERMS)
+    said = dispatch("bead")
+    assert "EXIT 0" in said, said[-3000:] + (root / "dashboard.log").read_text()[-3000:]
+    written = _written(root)
+    assert written[f"/run/secrets/{FILE}"] == written["/run/secrets/env.TOKEN"] == TERMS
+    started = next(line for line in (root / "docker.log").read_text().split("\n") if line.startswith("run\0-d"))
+    assert f"{FILE}:/home/agent/license" in started and "env.TOKEN" in started and "\0MODE=fast\0" in started
+    for file in root.rglob("*"):
+        if file.is_file() and file != root / "stdin":
+            assert WORD.encode() not in file.read_bytes(), file
+
+
+def test_a_bead_whose_secret_is_not_there_is_not_started_and_blocked_once(world):
+    root, dashboard, dispatch = world
+    dashboard("")
+    said = dispatch("bead")
+    assert "NOT STARTED (0, 0)" in said and "widgets:disclosure.denylist" in said, said[-3000:]
+    assert "run\0-d" not in ((root / "docker.log").read_text() if (root / "docker.log").exists() else "")
+    assert "set-state wid-1 readiness=blocked" in (root / "bd.log").read_text()

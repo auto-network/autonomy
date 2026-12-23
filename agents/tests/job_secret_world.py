@@ -1,4 +1,5 @@
-"""The two processes of test_job_secret_path: ``dashboard`` and ``dispatcher``.
+"""The processes of test_job_secret_path: ``dashboard``, and the dispatcher's,
+which starts a job (``dispatcher``) or a bead (``bead``).
 
 Each runs as its own process, with its own memory, as on a machine: only the
 first holds the key of the vault. ``docker`` is a script on PATH that notes
@@ -12,7 +13,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-ORG, NAME = "widgets", "disclosure.denylist"
+ORG, NAME, BEAD = "widgets", "disclosure.denylist", "wid-1"
 
 
 def dashboard(port: int, terms: str) -> None:
@@ -43,10 +44,18 @@ def dashboard(port: int, terms: str) -> None:
                                          "setup_minted_at": datetime.now(timezone.utc).isoformat()})
     if terms:
         settings_ops.write_by_key(VAULT_AUDITED_SET_ID, 1, f"{ORG}:{NAME}", {"value": terms}, org=None)
+    # The workspace the bead runs in: it links that secret, and names it for its environment too.
+    GraphDB.create_org_db(ORG).close()
+    GraphDB.close_all_pooled()
+    settings_ops.upsert_by_key("autonomy.workspace", 2, "shop", {
+        "name": "shop", "image": "autonomy-session", "dispatch_labels": ["shop"],
+        "env": {"TOKEN": f"credential:{ORG}:{NAME}", "MODE": "fast"},
+        "vault_links": [{"vault": NAME, "path": "/home/agent/license"}]}, org=ORG)
     token = "dispatcher-token"
     auth_db.insert_scoped_service_token(
         hashlib.sha256(token.encode()).hexdigest(), "dispatcher-monitor",
-        capabilities=[{"method": "POST", "path": f"/api/monitor/dispatch-signins/{x}"} for x in ("choose", "deliver")],
+        capabilities=[{"method": "POST", "path": f"/api/monitor/dispatch-signins/{x}"} for x in ("choose", "deliver")]
+        + [{"method": "POST", "path": "/api/monitor/dispatch-secrets/check"}],
         application_scope="dispatcher-monitor", resource_audience="dashboard-local",
         source_approval_id="test", expires_at=time.time() + 3600)
     Path(os.environ["AUTONOMY_DISPATCH_TOKEN_FILE"]).write_text(token)
@@ -68,5 +77,25 @@ def dispatcher() -> None:
     print("LAUNCHED", lib and lib.container_id)
 
 
+def bead() -> None:
+    """The dispatcher's question, then the launcher as agents/launch.sh calls
+    it; that script itself makes a worktree of this repository."""
+    from agents import dispatch_db, dispatcher as d, launch_session_cli
+
+    bead = {"id": BEAD, "labels": ["shop"], "_tracker_org": ORG}
+    workspace = d.project_for_bead(bead)
+    if not d._secrets_are_there(BEAD, workspace, workspace.image):
+        print("NOT STARTED", dispatch_db.get_consecutive_failures(BEAD))
+        return
+    prompt = Path(os.environ["WORLD"]) / "prompt"
+    prompt.write_text("hi")
+    sys.argv = ["launch", "--detach", "--session-type", "dispatch", "--name", f"agent-{BEAD}-7", "--prompt-file", str(prompt),
+                "--bead-id", BEAD, "--org", ORG, "--workspace-id", workspace.id, "--image", workspace.image]
+    print("EXIT", launch_session_cli.main())
+
+
 if __name__ == "__main__":
-    dashboard(int(sys.argv[2]), sys.argv[3]) if sys.argv[1] == "dashboard" else dispatcher()
+    if sys.argv[1] == "dashboard":
+        dashboard(int(sys.argv[2]), sys.argv[3])
+    else:
+        {"dispatcher": dispatcher, "bead": bead}[sys.argv[1]]()

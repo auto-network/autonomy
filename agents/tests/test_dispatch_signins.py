@@ -77,10 +77,10 @@ def _dashboard_mode(monkeypatch, choice=CHOICE, error=None, refuse=None):
             raise RuntimeError(error)
         return choice
 
-    def request_delivery(container_id, harness, account_id, **job):
+    def request_delivery(container_id, harness, account_id, run=None):
         if refuse:
             raise RuntimeError(refuse)
-        calls.append(("deliver", container_id, harness, account_id, *job.values()))
+        calls.append(("deliver", container_id, harness, account_id, *(run or {}).values()))
         return {"delivered": choice["signins"]}
 
     def forbidden(*a, **k):
@@ -163,3 +163,20 @@ def test_a_job_without_its_secret_does_not_start(
         tmp_path, monkeypatch, fake_crosstalk, captured_run, signin_deliveries, capsys):
     _calls, launched = _scan(tmp_path, monkeypatch, refuse="widgets:disclosure.denylist could not be opened")
     assert launched is None and "vault.disclosure.denylist" in capsys.readouterr().err
+
+
+def test_a_beads_container_waits_for_its_links_and_its_secret_environment(
+        tmp_path, monkeypatch, fake_crosstalk, captured_run, signin_deliveries):
+    from agents.workspace_settings import VaultLink
+
+    calls = _dashboard_mode(monkeypatch)
+    monkeypatch.setattr(sl, "_resolve_credential", lambda *a, **k: pytest.fail("the launcher opened the vault itself"))
+    monkeypatch.setattr(sl, "_image_entrypoint", lambda _image: ["/entrypoint.sh"])
+    assert _run(name="agent-wid-1-7", output_dir=str(tmp_path / "run"), harness="claude",
+                metadata={"org": "widgets", "use": "bead.build", "bead_id": "wid-1", "workspace_id": "shop"},
+                extra_env={"TOKEN": "credential:widgets:token", "MODE": "fast"},
+                vault_links=(VaultLink(key="widgets:license", vault="license", path="/home/agent/license"),))
+    assert calls[1] == ("deliver", "fake-container-id", "claude", "org-A", "wid-1", "shop")
+    script = " ".join(captured_run[0])
+    assert "vault.license:/home/agent/license" in script and "env.TOKEN" in script and "MODE=fast" in captured_run[0]
+    assert "credential:widgets:token" not in script

@@ -1044,6 +1044,36 @@ def _workspace_for_graph_project(graph_project: str) -> WorkspaceV1 | None:
     return None
 
 
+def _secrets_are_there(bead_id: str, workspace: WorkspaceV1 | None, image: str) -> bool:
+    """Whether *bead_id* can be started now: the dashboard has every secret
+    its workspace names (agents/run_secrets.py). When its vault is closed, or
+    it can't be asked, the bead stays approved and is looked at again; nothing
+    counts against it. When a secret isn't there, that is said once, as a
+    failed run that is the setup's fault, and the bead is blocked."""
+    from agents import run_secrets
+    from tools.graph import harness_credentials
+
+    if workspace is None or not any(run_secrets.named_by(workspace)) or not harness_credentials.signins_via_dashboard():
+        return True
+    try:
+        reply = harness_credentials.request_bead_secrets(bead_id, workspace.id)
+    except Exception as exc:  # noqa: BLE001 -- the dashboard restarts, or doesn't answer
+        reply = {"waits": f"the dashboard can't be asked: {exc}"}
+    if "files" in reply:
+        return True
+    if "refused" not in reply:
+        print(f"  {bead_id} waits: {reply.get('waits') or 'the dashboard gave no answer'}")
+        return False
+    reason, now = f"Not started: {reply['refused']}.", time.time()
+    print(f"  {bead_id}: {reason}", file=sys.stderr)
+    insert_run(run_id=f"{bead_id}-{datetime.now().strftime('%Y%m%d-%H%M%S')}", bead_id=bead_id, started_at=now,
+               completed_at=now, status="FAILED", reason=reason, decision=None, commit_hash="", branch="",
+               branch_base="", image=image, container_name="", exit_code=1, output_dir="", failure_class="setup",
+               org=workspace.graph_project)
+    run_bd(["set-state", bead_id, "readiness=blocked", "--reason", reason])
+    return False
+
+
 def image_for_bead(bead: dict) -> str:
     """Select container image. Rig default, with per-bead label override."""
     project = project_for_bead(bead)
@@ -3806,6 +3836,9 @@ def dispatch_cycle(
             print(f"  Skipping {bead_id}: {e}", file=sys.stderr)
             run_bd(["set-state", bead_id, "readiness=blocked",
                     "--reason", str(e)])
+            continue
+        workspace = project if project is not None else fallback_workspace
+        if not _secrets_are_there(bead_id, workspace, image):
             continue
         agent = start_agent(
             bead_id,

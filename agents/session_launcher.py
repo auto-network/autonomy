@@ -1352,6 +1352,16 @@ def _vault_link_payloads(vault_links, carried=None, group_id=None):
     return payloads, dests, accounts
 
 
+def _handed_to(session_type: str, metadata: dict | None) -> dict[str, str] | None:
+    """How a delivery names the run whose secrets it asks for."""
+    said = metadata or {}
+    if session_type == "librarian" and said.get("job_id"):
+        return {"job_id": said["job_id"]}
+    if session_type == "dispatch" and said.get("bead_id") and said.get("workspace_id"):
+        return {"bead_id": said["bead_id"], "workspace_id": said["workspace_id"]}
+    return None
+
+
 def _is_container(container_id: str, name: re.Pattern) -> bool:
     """*container_id* is the full id of a container named *name*. An id, not a
     name: that could be another container's by the time of the delivery."""
@@ -2823,6 +2833,8 @@ def prepare_launch(
                 file=sys.stderr,
             )
             return None
+    # Before the harness adds a default of its own.
+    own_credential_env = [k for k, v in (extra_env or {}).items() if _credential_keys_in_env({k: v})]
     if harness == "grok":
         grok_profile = _grok_launch_profile(extra_env, model)
         if carried is None:
@@ -3133,18 +3145,22 @@ def prepare_launch(
     # started by a launcher that has its sign-ins delivered by the dashboard,
     # come from there too: the argv waits for them by name, and the delivery
     # names the job, never a secret (auto-atkxk).
-    vault_job = ((metadata or {}).get("job_id") if vault_links and from_dashboard is not None
-                 and signin_choice is None and session_type == "librarian" else None)
-    if vault_job:
+    # A bead's come the same way, with the secrets among its workspace's
+    # environment (auto-sp5wy).
+    handed_to = (_handed_to(session_type, metadata) if from_dashboard is not None and signin_choice is None
+                 and (vault_links or own_credential_env) else None)
+    if handed_to:
         vault_payloads, vault_accounts = {}, {}
         vault_dests = {f"{VAULT_LINK_FILE_PREFIX}{link.vault}": link.path for link in vault_links}
-        from_dashboard = {**from_dashboard, "vault_job": vault_job,
-                          "signins": [*from_dashboard.get("signins", ()), *vault_dests]}
+        from_dashboard = {**from_dashboard, "handed_to": handed_to,
+                          "signins": [*from_dashboard.get("signins", ()), *vault_dests,
+                                      *(f"{ENV_FILE_PREFIX}{k}" for k in own_credential_env)]}
+        extra_env = {k: v for k, v in (extra_env or {}).items() if k not in own_credential_env}
     else:
         vault_payloads, vault_dests, vault_accounts = (
             _vault_link_payloads(vault_links, carried, credential_group))
     vault_entrypoint = None
-    if vault_payloads or vault_job:
+    if vault_payloads or (handed_to and vault_dests):
         vault_entrypoint = _image_entrypoint(image)
         if vault_entrypoint is None:
             print(
@@ -3805,9 +3821,9 @@ def launch_session(
         if not failed and from_dashboard is not None and from_dashboard.get("account_id"):
             from tools.graph import harness_credentials as _hv
             try:
-                job = from_dashboard.get("vault_job")
                 _hv.request_signin_delivery(container_id, harness, from_dashboard["account_id"],
-                                            **({"job_id": job} if job else {}))
+                                            **({"run": from_dashboard["handed_to"]}
+                                               if from_dashboard.get("handed_to") else {}))
             except Exception as exc:
                 logger.error("session_launcher: the dashboard did not deliver "
                              "sign-ins into %s: %s", name, exc)

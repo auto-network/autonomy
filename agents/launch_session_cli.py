@@ -90,16 +90,6 @@ def _workspace_runtime(workspace_id: str) -> tuple[bool, str]:
     return False, "standard"
 
 
-def _workspace_vault_links(workspace_id: str) -> tuple:
-    """The vault links declared on ``workspace_id`` (auto-2eqpb), so a
-    dispatched bead's session gets them as a dashboard launch does. Empty
-    when the workspace is unknown."""
-    if not workspace_id:
-        return ()
-    ws = load_workspaces().get(workspace_id)
-    return ws.vault_links if ws else ()
-
-
 def _workspace_network_host(workspace_id: str) -> bool:
     """Return the ``network_host`` privilege declared on ``workspace_id``.
 
@@ -225,6 +215,11 @@ def main() -> int:
     needs_nested_docker, session_runtime = _workspace_runtime(args.workspace_id)
     network_host = _workspace_network_host(args.workspace_id)
 
+    # What the workspace gives a session: its vault links and its environment
+    # (auto-2eqpb, auto-sp5wy).
+    ws = load_workspaces().get(args.workspace_id) if args.workspace_id else None
+    if args.bead_id and args.workspace_id:
+        metadata["workspace_id"] = args.workspace_id
     if args.detach:
         container_id = launch_session(
             session_type=args.session_type,
@@ -240,7 +235,9 @@ def main() -> int:
             needs_nested_docker=needs_nested_docker,
             runtime=session_runtime,
             network_host=network_host,
-            vault_links=_workspace_vault_links(args.workspace_id),
+            vault_links=ws.vault_links if ws else (),
+            extra_env=(dict(ws.env) or None) if ws else None,
+            credential_group=ws.audience if ws else None,
         )
         if not container_id:
             return 1
