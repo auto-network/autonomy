@@ -130,13 +130,14 @@ def test_routes_end_to_end(client):
     assert c.get("/api/summary/session/sess/history").json()["revisions"][0]["rev"] == 1
 
 
+@pytest.mark.parametrize("name", ["page_orgs", "unattended_orgs"])
 @pytest.mark.parametrize("orgs, ok", [([], True), (["alpha"], True), (["alpha", "personal"], True), (["machine"], False),
                                       (["Alpha!"], False), ([3], False), ("alpha", False), (None, False)])
-def test_the_organizations_of_the_page_are_named_by_slug(orgs, ok):
+def test_the_organizations_of_the_page_are_named_by_slug(name, orgs, ok):
     from tools.dashboard.plugins.summary.entrypoints.schemas import SummaryConfigV1
     from tools.graph.schemas.registry import SchemaValidationError
     if ok:
-        SummaryConfigV1.validate({"page_orgs": orgs})
+        SummaryConfigV1.validate({name: orgs})
     else:
         with pytest.raises(SchemaValidationError):
-            SummaryConfigV1.validate({"page_orgs": orgs})
+            SummaryConfigV1.validate({name: orgs})

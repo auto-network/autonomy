@@ -173,15 +173,19 @@ class SummaryConfigV1(SettingSchema):
                                                      "those whose cards went quiet (recheck.py); false = no session is messaged")
     page_orgs: list = field(default_factory=list, description="The only organizations the front page shows and takes questions from, by slug; "
                                                               "empty = every one the operator belongs to, and personal")
+    unattended_orgs: list = field(default_factory=list, description="The organizations, by slug, for which the dashboard writes statuses and the overview and "
+                                                                    "reviews sessions by itself, as far as status_mode, waiting_mode and attention_mode say; "
+                                                                    "empty = none")
 
     @classmethod
     def validate(cls, payload: dict) -> None:
         super().validate(payload)
         if not 1 <= int(payload.get("keyframe_every", 10)) <= 100:
             raise SchemaValidationError("keyframe_every must be 1-100")
-        orgs = payload.get("page_orgs", [])
-        if not isinstance(orgs, list) or not all(isinstance(o, str) and is_org_slug(o) and o != "machine" for o in orgs):
-            raise SchemaValidationError("page_orgs is a list of organization slugs")
+        for name in ("page_orgs", "unattended_orgs"):
+            orgs = payload.get(name, [])
+            if not isinstance(orgs, list) or not all(isinstance(o, str) and is_org_slug(o) and o != "machine" for o in orgs):
+                raise SchemaValidationError(f"{name} is a list of organization slugs")
         if not 0 <= int(payload.get("min_interval_s", 15)) <= 3600:
             raise SchemaValidationError("min_interval_s must be 0-3600")
 
