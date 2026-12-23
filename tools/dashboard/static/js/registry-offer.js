@@ -147,13 +147,48 @@
     } catch (e) { return false; }
   }
 
+  // Registered is not all: this computer also needs its permit to serve the
+  // organization's links. It is missing when the registration's last steps
+  // failed, and on the person's other computers until their next sign-in.
+  // Unreadable: go on, the link itself then says what is wrong.
+  async function permitted(org) {
+    try {
+      var response = await deps.fetch('/api/vault/organizations', { cache: 'no-store', credentials: 'same-origin' });
+      var entry = ((await response.json()).organizations || []).find(function (o) { return o.org === org; });
+      return !response.ok || !entry || entry.serve_cert === 'ok' || /^unreadable/.test(String(entry.serve_cert));
+    } catch (e) { return true; }
+  }
+
+  // Those steps now, as the next sign-in would do them, before anything is
+  // signed. False when the person cancels the unlock.
+  async function finish(org) {
+    var openRoot = (await deps.load('/static/js/ceremony/open-root.js')).openRoot;
+    var opened = await openRoot({ title: 'Finish connecting this organization',
+      detail: 'Enter your password. After this you can invite or share from this computer.' });
+    if (!opened) return false;
+    try {
+      var founding = await deps.load('/static/js/ceremony/founding.js');
+      var setup = await founding.finishFoundedOrganization({ org: org, personalRootSeed: opened.seed,
+        transport: { fetch: function (route, options) { return window.fetch(route, options); } },
+        session: window.AutonomyNetworkSession });
+      if (setup.ready) return true;
+      console.warn('[registry-offer]', JSON.stringify(setup.failed));
+    } catch (e) {
+      console.warn('[registry-offer]', (e && e.message) || e);
+    } finally {
+      if (opened.seed) opened.seed.fill(0);
+      opened.signingKey = null;
+    }
+    throw new Error('auto.network didn\u2019t finish connecting this organization. Nothing was signed. Try again in a moment.');
+  }
+
   // Before something other people need the organization for (an invitation):
   // true when it is registered, else what the person answers now. Nothing is
   // signed or stored before the answer.
   async function ensureOrganization(opts) {
     var response = await deps.fetch('/api/network/binding?org=' + encodeURIComponent(opts.org),
       { cache: 'no-store', credentials: 'same-origin' });
-    if (response.ok) return true;
+    if (response.ok) return (await permitted(opts.org)) || finish(opts.org);
     if (response.status !== 404) throw new Error('This dashboard could not read whether the organization is registered. Try again.');
     return (await offer(opts)) === 'chosen';
   }
@@ -220,8 +255,11 @@
       function render() {
         var failed = state.failures && state.failures.length;
         var body = failed
-          ? '<h1 class="ob-title">Not registered yet</h1>' +
-            '<p class="ob-lede">auto.network couldn’t be reached from this computer.</p>' +
+          ? (state.failures.some(function (f) { return f.step === 'registration' || f.step === 'binding'; })
+            ? '<h1 class="ob-title">Not registered yet</h1>' +
+              '<p class="ob-lede">auto.network couldn’t be reached from this computer.</p>'
+            : '<h1 class="ob-title">Not finished yet</h1>' +
+              '<p class="ob-lede">It is registered, but auto.network didn’t finish connecting it.</p>') +
             '<details class="ob-tech"><summary>Technical detail</summary>' +
             '<ul data-testid="registry-offer-detail">' +
             state.failures.map(function (f) {

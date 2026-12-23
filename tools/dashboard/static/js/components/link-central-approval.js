@@ -194,6 +194,13 @@ export async function operateLinkDirectly({op, request, requester = 'This Dashbo
     method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({op, request}),
   });
+  // A link of an organization needs it registered and this computer permitted
+  // to serve it: asked for or finished before anything is prepared.
+  const org = request?.org;
+  if (op === 'publish' && org && org !== 'personal' && globalThis.window?.AutonomyRegistry
+      && !await window.AutonomyRegistry.ensureOrganization({org, reason: OFFER_REASONS[request.target_type] || 'link'})) {
+    return null;
+  }
   // Nothing is registered with auto.network here (this computer only): the
   // one offer to register, explained, and after a yes what was asked for goes
   // on. Asked once; Not now leaves the page as it was (auto-wfv8o).

@@ -305,3 +305,14 @@ test('taking a link back never offers to register', async () => {
   await assert.rejects(operateLinkDirectly({ op: 'revoke', request: { org: 'personal' } }), /not registered/);
   assert.equal(seen.asked.length, 0);
 });
+
+test('a link of an organization is asked for or finished before anything is prepared', async () => {
+  const seen = unregistered('chosen');
+  const asked = []; let ready = false;
+  window.AutonomyRegistry.ensureOrganization = async (o) => { asked.push(o); return ready; };
+  assert.equal(await operateLinkDirectly({ op: 'publish', request: { org: 'harbor', target_type: 'note' } }), null);
+  assert.deepEqual([asked, seen.prepares, seen.asked.length], [[{ org: 'harbor', reason: 'link' }], 0, 0]);
+  // Taking a link back needs neither.
+  await assert.rejects(operateLinkDirectly({ op: 'revoke', request: { org: 'harbor' } }), /not registered/);
+  assert.equal(asked.length, 1);
+});

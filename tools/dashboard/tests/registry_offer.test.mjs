@@ -214,3 +214,52 @@ test('on a computer the organization was not created on, it says where, and asks
   await settle();
   assert.ok(btn(own.w, 'register'));
 });
+
+function bootRegistered({ cert = 'ok', ready = true, cancel = false, unreadable = false } = {}) {
+  const it = bootWith(async (url) => {
+    if (/vault\/organizations/.test(url)) {
+      if (unreadable) throw new Error('offline');
+      return { ok: true, status: 200, json: async () => ({ organizations: [{ org: 'harbor', serve_cert: cert }] }) };
+    }
+    return { ok: true, status: 200 };
+  }, { cancel });
+  const load = it.w.AutonomyRegistry._internals.deps.load;
+  it.finished = [];
+  it.w.AutonomyRegistry._internals.deps.load = async (p) => p !== '/static/js/ceremony/founding.js' ? load(p) : {
+    finishFoundedOrganization: async (args) => {
+      it.finished.push([args.org, args.personalRootSeed.length]); it.seed = args.personalRootSeed;
+      if (ready === 'throws') throw new Error('Failed to fetch');
+      return ready ? { ready: true, failed: [] } : { ready: false, failed: [{ step: 'checkpoint', error: '503' }] };
+    } };
+  it.ask = () => it.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });
+  return it;
+}
+
+test('a registered organization without this computer\'s permit is finished before anything is signed', async () => {
+  const fine = bootRegistered();
+  assert.equal(await fine.ask(), true);
+  assert.deepEqual([fine.calls.opened, fine.finished], [0, []], 'nothing is asked when all is there');
+  const missing = bootRegistered({ cert: 'missing' });
+  assert.equal(await missing.ask(), true);
+  assert.deepEqual([missing.calls.opened, missing.finished], [1, [['harbor', 32]]]);
+  assert.ok(missing.seed.every((b) => b === 0), 'the root is zeroed');
+  assert.equal(await bootRegistered({ cert: 'missing', cancel: true }).ask(), false, 'cancelled: no invitation');
+  const refused = bootRegistered({ cert: 'expired', ready: false });
+  await assert.rejects(refused.ask(), /Nothing was signed/);
+  assert.ok(refused.seed.every((b) => b === 0));
+  assert.equal(await bootRegistered({ unreadable: true }).ask(), true);
+  const unread = bootRegistered({ cert: 'unreadable: database is locked' });
+  assert.equal(await unread.ask(), true);
+  assert.equal(unread.calls.opened, 0, 'no password for a state nobody could read');
+  const offline = bootRegistered({ cert: 'missing', ready: 'throws' });
+  await assert.rejects(offline.ask(), (e) => /Nothing was signed/.test(e.message) && !/fetch/.test(e.message));
+  assert.ok(offline.seed.every((b) => b === 0));
+});
+
+test('registered but not finished is not called unregistered', async () => {
+  const it = boot({ results: [[{ step: 'checkpoint', org: 'harbor', error: '503' }]] });
+  it.w.AutonomyRegistry.offer({ reason: 'invite' });
+  btn(it.w, 'register').click(); await settle();
+  assert.match(it.w.document.body.textContent, /Not finished yet/);
+  assert.doesNotMatch(it.w.document.body.textContent.replace(/Technical detail.*/, ''), /Not registered|couldn.t be reached/);
+});
