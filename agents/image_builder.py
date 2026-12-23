@@ -177,7 +177,8 @@ def full_test_pass() -> str | None:
 def _wait_for_tests(row: dict, write) -> tuple[str | None, bool]:
     """``(why, overdue)``: why a renewal waits now, and whether it goes ahead
     beside a full pass, having waited :data:`WAIT_AT_MOST`. Since when it waits
-    is in its status *row*, which the build's own record replaces."""
+    is in its status *row*, which the build's own record replaces; an image
+    without a row waits as long as the passes last."""
     why = full_test_pass()
     if why is None:
         return None, False
@@ -188,6 +189,12 @@ def _wait_for_tests(row: dict, write) -> tuple[str | None, bool]:
     if datetime.now(timezone.utc) - datetime.fromisoformat(row["waiting_since"]) < WAIT_AT_MOST:
         return why, False
     return None, True
+
+
+def _waits_no_more(row: dict, write) -> None:
+    """The need for a renewal went away without a build."""
+    if "waiting_since" in row:
+        write({k: v for k, v in row.items() if k != "waiting_since"})
 
 
 _OVERDUE = "it has waited for a day and goes ahead beside a full test pass"
@@ -372,6 +379,7 @@ def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False,
             return BuildResult("", "base", image, "failed", f"{when}: {last['error']}")
     reason = base_staleness(repo_root, runner=runner)
     if reason is None:
+        _waits_no_more(last, _write_base)
         return BuildResult("", "base", image, "skipped", "unchanged")
     absent = images_here(BASE_IMAGES, runner=runner) == ABSENT
     low, overdue = background and not absent, False
@@ -552,6 +560,7 @@ def _build_locked(
                 and not is_absent():
             return BuildResult(org, workspace_id, image, "waiting", KILLED)
         if last.get("digest") and not (starting and is_absent()):
+            _waits_no_more(last, lambda row: _write_status(org, workspace_id, row))
             return BuildResult(org, workspace_id, image, "skipped", "unchanged")
         if last.get("error") and last.get("build_flags") == BUILD_NOFILE and not starting:
             # A failed build of the same recipe on the same base is not

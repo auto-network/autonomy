@@ -1010,3 +1010,20 @@ def test_after_a_day_of_waiting_a_renewal_goes_ahead_once(stale, repo, machine, 
     assert "waiting_since" not in stores.base["default"]
     (repo / "agents/Dockerfile").write_text("changed again")
     assert [r.action for r in refresh(repo, stale, background=True)] == ["waiting"]
+
+
+def test_a_need_that_went_away_is_not_overdue_months_later(stale, repo, machine, stores):
+    recipe = stores.provision[("autonomy", "a")]
+    refresh(repo, stale, background=True)
+    machine.leases = [a_run(**FULL)]
+    before = (repo / "agents/Dockerfile").read_text()
+    (repo / "agents/Dockerfile").write_text("other")
+    refresh(repo, stale, background=True)
+    (repo / "agents/Dockerfile").write_text(before)
+    stores.provision[("autonomy", "a")] = {"dockerfile": "FROM autonomy-session\nRUN x"}
+    refresh(repo, stale, background=True)
+    stores.provision[("autonomy", "a")] = recipe
+    assert "waiting_since" in stores.status["autonomy:a"]
+    assert [r.action for r in refresh(repo, stale, background=True)] == ["skipped"] * 3
+    assert "waiting_since" not in stores.status["autonomy:a"]
+    assert "waiting_since" not in stores.base["default"]
