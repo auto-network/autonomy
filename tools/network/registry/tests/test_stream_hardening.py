@@ -85,6 +85,9 @@ class _CapRoutes:
     def reservation_for(self, sni):
         return "res"
 
+    def closed_to_outside(self, org):
+        return False
+
 
 class _NoRoute:
     def route(self, sni):
