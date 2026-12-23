@@ -47,6 +47,7 @@ def test_it_goes_to_everybody_at_work_and_the_first_has_it(c):
     assert (p["state"], p["who"], p["offered"], p["left_s"], p["can_cancel"]) == ("looking", None, 3, 600, True)
     text = c.out[0][1]
     assert "This is too long." in text and f"graph ask reply {r['id']}" in text and "Do nothing" in text and "Taking it permits nothing" in text
+    assert "Say what you'll look at, not what you'll fix." in text
     got = c.svc.take(ORG, r["key"], "desk@alpha")
     assert got["status"] == "yours" and got["row"]["comment"]["taken"]["ref"] == "desk@alpha"
     assert c.svc.take(ORG, r["key"], "tools@alpha") == {"status": "taken", "by": "desk@alpha"}
@@ -84,7 +85,7 @@ def test_only_one_it_was_offered_to_may_take_it(c):
     assert c.svc.take(ORG, r["key"], "heir@alpha")["status"] == "yours"                 # it carries on desk's work
 
 
-def test_idle_ones_are_woken_one_a_minute_the_named_one_first(c):
+def test_one_idle_one_is_woken_after_a_minute_the_named_one(c):
     for n in ("front", "tools"):
         c.people[n]["state"] = "idle"
     c.people["codex"] = {**c.people["desk"], "ref": "codex@alpha", "label": "Codex", "passing": False}                # would be woken too
@@ -102,7 +103,7 @@ def test_idle_ones_are_woken_one_a_minute_the_named_one_first(c):
     c.tick(15)
     assert c.to() == ["desk", "front"]
     c.tick(60), c.tick(60), c.tick(60), c.tick(60)
-    assert c.to() == ["desk", "front", "codex"]                                         # not the big one, the full one, the old one
+    assert c.to() == ["desk", "front"]                                                  # one, and no other after it
 
 
 def test_when_all_are_idle_it_still_looks_and_the_first_is_woken_at_once(c):
@@ -115,10 +116,35 @@ def test_when_all_are_idle_it_still_looks_and_the_first_is_woken_at_once(c):
     c.tick(30)
     assert c.to() == ["tools"]
     c.tick(31)
-    assert c.to() == ["tools", "desk"]
+    assert c.to() == ["tools"]
     c.people["front"].update(state="working", active_at=c.t)                            # it begins to work: now it reads it in passing
     c.tick(5)
-    assert c.to() == ["tools", "desk", "front"] and c.svc.take(ORG, r["key"], "front@alpha")["status"] == "yours"
+    assert c.to() == ["tools", "front"] and c.svc.take(ORG, r["key"], "front@alpha")["status"] == "yours"
+
+
+def test_ten_idle_ones_and_one_comment_wake_one(c):
+    c.people.clear()
+    for i, n in enumerate(["front", *(f"s{i}" for i in range(9))]):
+        c.people[n] = {"ref": f"{n}@alpha", "label": n.title(), "active_at": c.t - 200 + i, "state": "idle", "passing": True}
+    c.write()
+    for _minute in range(9):
+        c.tick(60)
+        for p in c.people.values():
+            p["active_at"] = c.t - 100
+    assert c.to() == ["front"] and c.page()[0]["state"] == "looking"
+    c.tick(61)                                                                          # nobody's: the named one holds it, it never ends with nobody
+    assert c.to() == ["front", "front"] and c.page()[0]["state"] == "handed" and c.page()[0]["who"]["ref"] == "front@alpha"
+
+
+def test_nobody_works_and_the_named_one_is_gone_the_next_is_woken_once(c):
+    del c.people["front"]
+    for n, ago in (("desk", 200), ("tools", 100)):
+        c.people[n].update(state="idle", active_at=c.t - ago)
+    c.write()
+    c.tick(61), c.tick(60), c.tick(60)
+    assert c.to() == ["tools"]
+    c.tick(420)
+    assert c.to() == ["tools", "tools"] and c.page()[0]["who"]["ref"] == "tools@alpha"
 
 
 def test_offered_to_nobody_after_a_minute_the_named_one_gets_it(c):

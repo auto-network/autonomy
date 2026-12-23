@@ -29,8 +29,7 @@ from tools.dashboard.plugins.summary import asks
 logger = logging.getLogger(__name__)
 
 LOOKING_S = 10 * 60             # then the named one gets it
-IDLE_AFTER_S = 60               # working sessions read it in passing; an idle one is woken for it, at once only when nobody works
-IDLE_EVERY_S = 60
+IDLE_AFTER_S = 60               # working sessions read it in passing; one idle one is woken for it, at once only when nobody works
 NOBODY_S = 60                   # offered to nobody at all by then: the named one gets it
 SILENT_S = 10 * 60              # taken, and not a word since
 AT_ONCE = 3                     # looking at the same time; the next goes straight to the named one
@@ -83,7 +82,7 @@ class CommentService:
     @staticmethod
     def reached(p: dict) -> bool:
         """It reads a comment at once, in the middle of its work. The others
-        would have to be woken for it, one a minute, and only if need be."""
+        would have to be woken for it, and one of them is, if need be."""
         return p["state"] == "working" and p["passing"]
 
     def box(self, org: str) -> dict | None:
@@ -205,9 +204,10 @@ class CommentService:
     # ---- offering -------------------------------------------------------
     def choose(self, org: str, key: str, people: list[dict] | None = None) -> None:
         """Note who gets it now: every working session that hasn't got it, and
-        from the first minute on one idle session a minute, the named one
-        first, then the last active. The first idle one is woken at once when
-        nobody is working. Noted before it is sent, so a restart in between loses nobody."""
+        one idle session in all, the named one or else the last active: waking
+        one can cost as much as a question to it. It is woken after the first
+        minute, at once when nobody is working. Noted before it is sent, so a
+        restart in between loses nobody."""
         now = self.clock()
         with self._lock:
             row = self._row(org, key)
@@ -218,7 +218,7 @@ class CommentService:
             left = [p for p in self.around(org, people) if p["ref"].lower() not in had]
             to = [p["ref"] for p in left if self.reached(p)]
             fields = {}
-            if not to and not had or now - asks._ts(row["at"]) >= IDLE_AFTER_S and now - asks._ts(c.get("idle_at") or "") >= IDLE_EVERY_S:
+            if not c.get("idle_at") and (not to and not had or now - asks._ts(row["at"]) >= IDLE_AFTER_S):
                 idle = sorted((p for p in left if p["ref"] not in to and self.wakes(p["ref"])), key=lambda p: p["ref"].lower() != row["named"].lower())
                 if idle:
                     to.append(idle[0]["ref"])
@@ -261,6 +261,7 @@ class CommentService:
                 f"{row['text'] or '(no words, only what is added)'}{seen}\n\n"
                 f"Is it about your work? Then take it with your first sentence to them: graph ask reply {mid} \"...\"\n"
                 "The first one has it; begin nothing before it says that it is yours. Taking it permits nothing that needs their yes.\n"
+                "Say what you'll look at, not what you'll fix.\n"
                 "Not about your work? Do nothing, and don't mention it.")
 
     # ---- the loop -------------------------------------------------------
