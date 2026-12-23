@@ -1777,9 +1777,9 @@ def get_dispatch_nag_sessions() -> list[str]:
     return [r["tmux_name"] for r in rows]
 
 
-def mark_dead(tmux_name: str, *, reason: str | None = None) -> None:
-    """CLOSE step: mark session as no longer live, and *reason*, when known,
-    as why it ended.
+def mark_dead(tmux_name: str, *, end_reason: str | None = None) -> None:
+    """CLOSE step: mark session as no longer live, and keep *end_reason*,
+    when known, as why it ended.
 
     Logs at INFO so every deactivation is visible — silent mark_dead calls
     from background sweeps (e.g. /api/terminals when tmux list is transiently
@@ -1796,7 +1796,8 @@ def mark_dead(tmux_name: str, *, reason: str | None = None) -> None:
     # imports this one lazily inside methods, so this cannot cycle.
     from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
     changed = STATE_AUTHORITY.transition(
-        tmux_name, "ENDED", cause=f"death-detected@{caller_loc}", reason=reason,
+        tmux_name, "ENDED", cause=f"death-detected@{caller_loc}",
+        end_reason=end_reason,
     )
     logger.info(
         "dashboard_db: mark_dead  tmux=%s  changed=%s  caller=%s",

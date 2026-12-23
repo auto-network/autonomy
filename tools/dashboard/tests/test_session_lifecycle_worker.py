@@ -261,6 +261,37 @@ def test_stop_and_death_keep_the_sessions_real_last_activity(tmp_path):
     assert row["ended_at"] > 1000.0
 
 
+def test_an_ended_session_keeps_only_the_reason_meant_to_be_shown(tmp_path):
+    """The general reason can be a guest's text: logged, never kept."""
+    _init_db(tmp_path)
+    _insert_session()
+    writer = SessionLifecycleStateWriter()
+    writer.transition("auto-life", "ENDED", cause="host", reason="guest text")
+    assert _row()["lifecycle_detail"] is None
+    writer.transition("auto-life", "ENDED", cause="t", end_reason="its memory limit")
+    assert json.loads(_row()["lifecycle_detail"]) == {"reason": "its memory limit"}
+
+
+@pytest.mark.parametrize("store", ["failed", "setup", "ended"])
+def test_every_stored_reason_is_cleaned_and_cut_where_it_is_stored(tmp_path, store):
+    from tools.dashboard.session_lifecycle_worker import STORED_TEXT_LIMIT
+
+    _init_db(tmp_path)
+    _insert_session(state="ACTIVE")
+    writer = SessionLifecycleStateWriter()
+    text = ("setup exited 1: \x1b[31mred\x1b[0m \x1b]0;title\x07\u202eflip\x00\n\tnext"
+            + "x" * 9000 + "last line")
+    if store == "failed":
+        writer.fail("auto-life", phase="setup_running", reason=text)
+    elif store == "setup":
+        assert writer.record_setup_failure("auto-life", reason=text)
+    else:
+        writer.transition("auto-life", "ENDED", cause="t", end_reason=text)
+    kept = json.loads(_row()["lifecycle_detail"])["reason"]
+    assert kept.startswith("setup exited 1: red flip\n\tnext") and kept.endswith("last line")
+    assert len(kept) == STORED_TEXT_LIMIT
+
+
 def test_failure_keeps_last_activity_and_fills_it_only_when_missing(tmp_path):
     _init_db(tmp_path)
     _insert_session()

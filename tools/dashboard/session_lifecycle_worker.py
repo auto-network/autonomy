@@ -11,8 +11,10 @@ from dataclasses import dataclass, field
 import json
 import logging
 import queue
+import re
 import threading
 import time
+import unicodedata
 import zlib
 from typing import Any, Callable, Literal
 
@@ -166,6 +168,28 @@ class LifecycleQueueFull(Exception):
     """Raised when lifecycle work cannot be accepted immediately."""
 
 
+#: A stored reason is at most this long: room for a setup log's last lines.
+STORED_TEXT_LIMIT = 4000
+_STORED_HEAD = 500
+_TERMINAL_SEQUENCE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[()][A-Z0-9]")
+
+
+def stored_text(value) -> str:
+    """*value* as a session's row keeps it. A reason can be text from inside a
+    container or a guest, so this, at the one class that writes it, takes out
+    terminal sequences and invisible characters and cuts it: its start names
+    the fault and its end holds a log's last lines, so the middle goes."""
+    text = _TERMINAL_SEQUENCE.sub("", str(value or ""))
+    text = "".join(c for c in text
+                   if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
+    if len(text) > STORED_TEXT_LIMIT:
+        gap = "\n[…]\n"
+        text = (text[:_STORED_HEAD] + gap
+                + text[-(STORED_TEXT_LIMIT - _STORED_HEAD - len(gap)):])
+    return text
+
+
 class SessionLifecycleStateWriter:
     """Write lifecycle state into existing ``tmux_sessions`` columns."""
 
@@ -199,8 +223,13 @@ class SessionLifecycleStateWriter:
         retryable: bool = True,
         attempt: int = 1,
         only_from: "frozenset[str] | tuple[str, ...] | None" = None,
+        end_reason: str | None = None,
     ) -> bool:
         """THE transition authority — the only writer of session state.
+
+        *end_reason*: why the session ENDED, kept and shown on its card. The
+        dashboard's own words only (its memory limit, mark_dead). *reason*
+        is not kept for an ENDED row: it can carry text from inside a guest.
 
         *only_from*: the states this caller may move the row out of, checked
         against the row as it is now (not as the caller last read it). A
@@ -274,15 +303,15 @@ class SessionLifecycleStateWriter:
             lifecycle_detail = json.dumps(
                 {
                     "failed_phase": failed_phase or "",
-                    "reason": reason or "",
+                    "reason": stored_text(reason),
                     "retryable": bool(retryable),
                     "attempt": int(attempt),
                     "last_progress_at": now,
                 },
                 sort_keys=True,
             )
-        elif to_state == "ENDED" and reason:
-            lifecycle_detail = json.dumps({"reason": reason})
+        elif to_state == "ENDED" and end_reason:
+            lifecycle_detail = json.dumps({"reason": stored_text(end_reason)})
 
         # Only a launch or a revive is activity. Stopping and dying are not:
         # last_activity keeps the session's real last-activity time (ended_at
@@ -385,7 +414,7 @@ class SessionLifecycleStateWriter:
 
         detail = json.dumps({
             "failed_phase": "setup",
-            "reason": reason,
+            "reason": stored_text(reason),
             "retryable": True,
             "attempt": 1,
             "last_progress_at": time.time(),

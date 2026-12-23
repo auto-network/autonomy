@@ -5319,7 +5319,7 @@ class SessionMonitor:
                 resource_monitor.limit_death_reason, tmux_name)
             await self._finalize_session_end(
                 tmux_name, row.get("jsonl_path"),
-                mark_dead=(functools.partial(mark_dead, reason=reason)
+                mark_dead=(functools.partial(mark_dead, end_reason=reason)
                            if reason else mark_dead))
             # Deliberately NO worktree cleanup here: ending a session is a
             # state transition, never destruction. The tombstoned worktree
