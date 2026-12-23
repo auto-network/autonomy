@@ -28,7 +28,7 @@
   }
   document.addEventListener('visibilitychange', function () { if (!document.hidden) since = Date.now(); });
   window.SUMMARY_WAITING = function () {
-    var now = Date.now(), late = !document.hidden && (failed > 1 || !(window.SUMMARY_WHY && window.SUMMARY_WHY()) && asked.some(function (x) { return now - Math.max(x.at, since) > x.ms; }));     // it answered, and said why it can't: the page says that
+    var now = Date.now(), late = window.SUMMARY_SIGNED_OUT || !document.hidden && (failed > 1 || !(window.SUMMARY_WHY && window.SUMMARY_WHY()) && asked.some(function (x) { return now - Math.max(x.at, since) > x.ms; }));     // it answered, and said why it can't: the page says that
     if (late) { said = said || now; return true; }
     if (said && now - said < HOLD_MS) return true;
     said = 0; return false;
@@ -38,7 +38,7 @@
     return (quiet ? function (r) { return r; } : answered)(fetch(path, {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(orgs.out(body)),
-    })).then(function (r) { return r.ok ? r.json() : r.json().catch(function () { return {}; }).then(function (d) { var e = new Error('HTTP ' + r.status); e.status = r.status; e.data = d; throw e; }); })
+    })).then(function (r) { return r.ok ? r.json() : r.json().catch(function () { return {}; }).then(function (d) { var e = new Error('HTTP ' + r.status); e.status = r.status; e.data = d; if (r.status === 401) schedule(80); throw e; }); })
       .then(function (d) { if (!quiet) schedule(300); return d; });
   }
   var orgs = window.SummaryOrgs.make({ get: function () { return localStorage.getItem('sv.first'); }, set: function (x) { localStorage.setItem('sv.first', x); } });
@@ -51,7 +51,7 @@
   });
   // written: when it was, for something a closed page left behind; its hour runs from then on
   function left(m) { return m.written ? Math.max(1000, HOUR - (Date.now() - m.written)) : HOUR; }
-  function until(path, m, key, keep, hinge) { m = orgs.out(m); delete m.written; return answered(again.send(path, m, key, keep, hinge)).then(function (d) { schedule(300); return d; }); }
+  function until(path, m, key, keep, hinge) { m = orgs.out(m); delete m.written; return answered(again.send(path, m, key, keep, hinge)).then(function (d) { schedule(300); return d; }, function (e) { if (e && e.status === 401) schedule(80); throw e; }); }
   window.SUMMARY_UNTIL = until;
   window.SUMMARY_WHY = again.why;           // why the server can't take it right now, in its own word; "" when it hasn't said
   addEventListener('online', again.now);
@@ -140,21 +140,25 @@
 
   /* The whole app goes to sign in and comes back here, for the unlock page is never in a frame. Once in a minute: where they are signed in
      and this is refused all the same, going there again would only send them round and round. */
-  function signIn() {
+  function signIn(asked) {
     var app = window.parent, now = Date.now(), last = 0;
     try { last = +sessionStorage.getItem('autonomy.frontPage.signIn') || 0; sessionStorage.setItem('autonomy.frontPage.signIn', now - last < 6e4 ? last : now); } catch (e) { /* no storage: as if for the first time */ }
-    if (now - last >= 6e4) app.location.href = '/unlock?next=' + encodeURIComponent(app.location.pathname + app.location.search);
+    if (asked || now - last >= 6e4) app.location.href = '/unlock?next=' + encodeURIComponent(app.location.pathname + app.location.search);
   }
 
   var lastShape = null, lastWork = {}, timer = null, inflight = false;
   function load() {
     if (inflight) return; inflight = true; var asked = window.SUMMARY_VIEW && SUMMARY_VIEW.asking ? SUMMARY_VIEW.asking() : 0;
     answered(fetch('/api/summary/state?comments=1', { credentials: 'same-origin' }), STATE_MS).then(function (r) {
-      if (r.status === 401) { signIn(); throw new Error('auth'); }
+      if (r.status === 401) {              // with words in a box the page says so there, and they go when they want
+        window.SUMMARY_SIGNED_OUT = true;    // the app header says that, not that the server is away
+        if (!(window.SUMMARY_VIEW && SUMMARY_VIEW.signedOut && SUMMARY_VIEW.signedOut(function () { signIn(true); }))) signIn();
+        throw new Error('auth');
+      }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (s) {
-      s = orgs.take(s); failed = 0; window.SUMMARY_OK_AT = Date.now();       // the app header shows a lost connection from this
+      s = orgs.take(s); failed = 0; if (window.SUMMARY_SIGNED_OUT) said = window.SUMMARY_SIGNED_OUT = 0; if (window.SUMMARY_VIEW && SUMMARY_VIEW.signedOut) SUMMARY_VIEW.signedOut(null); window.SUMMARY_OK_AT = Date.now();       // the app header shows a lost connection from this
       var V = window.SUMMARY_VIEW;
       if (!window.FIXTURE) { window.FIXTURE = s; lastShape = shape(s); lastWork = works(s); return; }
       if (!V) return;
