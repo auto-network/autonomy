@@ -57,10 +57,15 @@ def repo(tmp_path):
 def q(p, repo, monkeypatch):  # noqa: F811
     p.beads, p.code = {"auto-abcde": "open"}, running(repo)
     svc = runtime.asked_service()
-    svc.code, svc.beads, svc.clock = p.code, lambda org, ids: {i: p.beads[i] for i in ids if i in p.beads}, lambda: p.now
+    svc.code, svc.clock = p.code, lambda: p.now
+    svc.tasks = asked.Tasks(lambda org, ids: {i: p.beads[i] for i in ids if i in p.beads})
     p.reqs = svc
     p.took = lambda line="A button to add a photo", **kw: p.post("took", {"line": line, "words": WORDS, **kw})
-    p.state = lambda rid: next(v for v in svc.view(A) if v["id"] == rid)["state"]
+
+    def state(rid):
+        svc.refresh_tasks(A)                    # the asks loop came round
+        return next(v for v in svc.view(A) if v["id"] == rid)["state"]
+    p.state = state
 
     def card():
         found = [t["asked"] for t in runtime.build_state()["orgs"][0]["topics"] if t.get("asked")]
@@ -185,7 +190,7 @@ def test_a_task_that_does_not_exist_is_refused_and_an_unreadable_tracker_is_not(
 
     def broken(org, ids):
         raise OSError("no tracker")
-    q.reqs.beads = broken
+    q.reqs.tasks = asked.Tasks(broken)
     assert q.took(bead="auto-zzzzz").json()["state"] == "heard"
 
 
@@ -204,14 +209,15 @@ def test_two_commits_must_both_run_and_a_title_is_no_link(q, repo):
 def test_a_closed_task_without_a_commit_is_not_called_live(q):
     rid = q.took(bead="auto-abcde").json()["id"]
     q.beads["auto-abcde"] = "closed"
-    assert q.card()["open"][0]["stands"] == "Done, not confirmed as built" and q.state(rid) == "closed"
+    assert q.state(rid) == "closed" and q.card()["open"][0]["stands"] == "Done, not confirmed as built"
 
 
 def test_an_unreadable_tracker_or_no_checkout_claims_nothing(q, tmp_path):
     def broken(org, ids):
         raise OSError("no tracker")
-    q.reqs.beads = broken
+    q.reqs.tasks = asked.Tasks(broken)
     rid = q.took(bead="auto-abcde", commits=[{"id": "a" * 40, "patch": "b" * 40}]).json()["id"]
+    q.state = lambda rid: next(v for v in q.reqs.view(A) if v["id"] == rid)["state"]
     assert q.state(rid) == "making"
 
     def none(*args, stdin=None):
@@ -342,24 +348,43 @@ def test_tasks_are_read_where_the_tracker_is(monkeypatch):
     assert runtime._read_task_statuses(A, ["auto-abcde"]) == {"auto-abcde": "here"}
 
 
-def test_the_page_takes_what_is_known_of_a_task_and_forgets_it_in_time():
-    now, reads, broken = [0.0], [], [False]
+def test_the_page_never_waits_for_the_machine_with_the_tracker(q, repo):
+    """Away, or hanging: the page is built from what is known, and one task
+    nobody has read takes nothing from the others."""
+    import threading
+    import time
+    one, two = (repo.link(repo.commit(PAGE, x)) for x in ("a first page", "a second page"))
+    q.reqs.code = running(repo)
+    q.beads.update({"auto-abcde": "closed", "auto-fghij": "closed"})
+    done, new = q.took(bead="auto-abcde", commits=[one]).json()["id"], q.took(bead="auto-fghij", commits=[two]).json()["id"]
+    now, let_go, reads = [0.0], threading.Event(), []
 
-    def read(org, ids):
+    def hangs(org, ids):
         reads.append(ids)
-        if broken[0]:
-            raise OSError("the other machine is away")
-        return {i: "open" for i in ids if i != "auto-gone0"}
-    t = asked.Tasks(read, clock=lambda: now[0])
-    assert t.statuses(A, ["auto-abcde"]) == t.statuses(A, ["auto-abcde"]) == {"auto-abcde": "open"} and len(reads) == 1
-    assert t.statuses(A, ["auto-gone0"]) == {}
-    broken[0], now[0] = True, 14 * 60.0
-    with pytest.raises(OSError):
-        t.refresh(A)
-    assert t.statuses(A, ["auto-abcde"]) == {"auto-abcde": "open"}      # away for a moment
-    now[0] = 16 * 60.0
-    with pytest.raises(OSError):                                        # too long: unknown, and never called live
-        t.statuses(A, ["auto-abcde"])
+        let_go.wait(20)
+        raise OSError("the other machine is away")
+    q.reqs.tasks.read, q.reqs.tasks.clock = hangs, lambda: now[0]
+    q.reqs.tasks._known = {(A, "auto-abcde"): (0.0, "closed")}                              # the other was never read here
+    loop = threading.Thread(target=lambda: pytest.raises(OSError, q.reqs.refresh_tasks, A), daemon=True)
+    loop.start()
+    t = time.monotonic()
+    for minutes in (0, 14, 16):
+        now[0] = minutes * 60.0
+        states = {i["id"]: i["state"] for part in q.card().values() for i in part}
+        assert states == {done: "live" if minutes < 15 else "making", new: "making"}, minutes
+    assert time.monotonic() - t < 5 and reads == [["auto-abcde", "auto-fghij"]]             # only the loop asked, once
+    let_go.set()
+    loop.join(5)
+
+
+def test_the_loop_reads_new_tasks_and_forgets_one_that_is_gone(q):
+    rid = q.took(bead="auto-abcde").json()["id"]
+    q.reqs.tasks._known.clear()                                                             # a new process
+    q.reqs.refresh_tasks(A)
+    assert q.reqs.tasks.known(A, ["auto-abcde"]) == {"auto-abcde": "open"} and rid
+    q.beads.clear()
+    q.reqs.refresh_tasks(A)
+    assert q.reqs.tasks.known(A, ["auto-abcde"]) == {}
 
 
 def test_only_the_operators_machines_read_task_statuses():

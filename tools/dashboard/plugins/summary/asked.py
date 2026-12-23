@@ -15,7 +15,6 @@ Design: auto-vcpfh.
 """
 from __future__ import annotations
 
-import logging
 import re
 import secrets
 import subprocess
@@ -27,7 +26,6 @@ from typing import Callable
 from tools.dashboard.plugins.summary import asks, updates
 from tools.dashboard.plugins.summary.answers import after
 
-logger = logging.getLogger(__name__)
 LINE_MAX, WORDS_MAX, WAITS_MAX, WHY_MAX = 80, 2000, 60, 200
 KEEP_S = 30 * 86400             # on the page at all; what isn't finished stays
 BARE_S = 86400                  # heard, nothing said since: a fault somebody should see
@@ -129,35 +127,35 @@ RUNNING = Code()
 
 class Tasks:
     """The status of linked tasks. An organization's tracker is on one machine
-    (beads_home), so on the others every read crosses to it: the page takes
-    what is known and never waits, and the asks loop reads again each pass
-    (refresh). What could not be read for a while is unknown again."""
+    (beads_home), so on the others a read crosses to it and can hang while that
+    one is away. The page takes only what is known (known). The asks loop reads
+    every linked task again each pass (refresh), and the command that links one
+    reads it at once (now). Not read for a while is unknown again."""
 
     KEEP_S = 15 * 60
 
     def __init__(self, read: Callable[[str, list[str]], dict[str, str]], clock: Callable[[], float] = time.monotonic) -> None:
         self.read, self.clock, self._known, self._lock = read, clock, {}, threading.Lock()
 
-    def _fetch(self, org: str, ids: list[str]) -> dict[str, str]:
-        got = self.read(org, ids)
-        with self._lock:
-            self._known.update({(org, i): (self.clock(), got[i]) for i in ids if i in got})
-        return got
-
-    def statuses(self, org: str, ids: list[str]) -> dict[str, str]:
-        """``{id: status}`` of those that exist. Raises when one that isn't
-        known can't be read."""
+    def known(self, org: str, ids: list[str]) -> dict[str, str]:
+        """``{id: status}``, from memory alone: one that isn't there is unknown."""
         now = self.clock()
         with self._lock:
-            known = {i: self._known[org, i][1] for i in ids if now - self._known.get((org, i), (float("-inf"),))[0] < self.KEEP_S}
-        missing = [i for i in ids if i not in known]
-        return {**known, **(self._fetch(org, missing) if missing else {})}
+            found = {i: self._known.get((org, i)) for i in ids}
+        return {i: f[1] for i, f in found.items() if f and now - f[0] < self.KEEP_S}
 
-    def refresh(self, org: str) -> None:
+    def now(self, org: str, ids: list[str]) -> dict[str, str]:
+        """``{id: status}`` of those that exist, read now. Raises when the
+        tracker can't be read."""
+        got = self.read(org, ids) if ids else {}
         with self._lock:
-            ids = sorted(i for o, i in self._known if o == org)
-        if ids:
-            self._fetch(org, ids)
+            self._known.update({(org, i): (self.clock(), got[i]) for i in ids if i in got})
+            for i in ids:
+                if i not in got:
+                    self._known.pop((org, i), None)
+        return got
+
+    refresh = now
 
 
 UNKNOWN = "unknown"             # a linked task that can't be read
@@ -197,13 +195,13 @@ def says(v: dict) -> str:
 
 class AskedService:
     """``store`` holds the rows (session.request); ``code`` says what runs;
-    ``beads(org, ids)`` returns {id: status}; ``known(org, ref)`` the full
+    ``tasks`` the statuses of linked tasks; ``known(org, ref)`` the full
     name@machine of a running session of the organization, or ""; ``message(org, id)`` the
     operator's message row; ``follow`` who a session is now."""
 
-    def __init__(self, store, *, code, beads: Callable[[str, list[str]], dict[str, str]], message: Callable[[str, str], dict | None],
+    def __init__(self, store, *, code, tasks: Tasks, message: Callable[[str, str], dict | None],
                  follow: Callable[[str, str], str] = lambda org, ref: ref, known: Callable[[str, str], str] = lambda org, ref: ref, clock: Callable[[], float] = time.time) -> None:
-        self.store, self.code, self.beads, self.message, self.follow, self.known, self.clock = store, code, beads, message, follow, known, clock
+        self.store, self.code, self.tasks, self.message, self.follow, self.known, self.clock = store, code, tasks, message, follow, known, clock
         self._lock, self._last = threading.Lock(), ""
 
     # ---- the session ----------------------------------------------------
@@ -292,18 +290,14 @@ class AskedService:
 
     def _no_such_task(self, org: str, bead: str) -> bool:
         try:
-            return bead not in self.beads(org, [bead])
+            return bead not in self.tasks.now(org, [bead])
         except Exception:  # noqa: BLE001 - unreadable: taken as it is, and never called live meanwhile
             return False
 
     # ---- reading --------------------------------------------------------
     def _statuses(self, org: str, rows: list[dict]) -> dict[str, str]:
         ids = sorted({r["bead"] for r in rows if r.get("bead")})
-        try:
-            return self.beads(org, ids) if ids else {}
-        except Exception:  # noqa: BLE001 — an unreadable tracker is not a finished task
-            logger.warning("summary: the tasks of %s are unreadable; none counts as finished", org, exc_info=True)
-            return {}
+        return self.tasks.known(org, ids)
 
     @staticmethod
     def _view(key: str, row: dict, code: tuple, status: dict) -> dict:
@@ -315,6 +309,10 @@ class AskedService:
                 "pieces": sum(c["patch"] in code[0] for c in row.get("commits") or []) if state == "making" else 0,
                 "message": row.get("message") or "", "ref": row["session_ref"], "named_by": row.get("named_by") or "",
                 "bare": state == "heard" and not waits and not row.get("bead")}
+
+    def refresh_tasks(self, org: str) -> None:
+        """The asks loop: read every linked task again, new ones too."""
+        self.tasks.refresh(org, sorted({r["bead"] for _k, r in self.store.rows(org) if r.get("bead") and not r.get("same_as")}))
 
     def view(self, org: str) -> list[dict]:
         """Every request, newest first."""

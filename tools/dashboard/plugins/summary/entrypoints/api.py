@@ -1162,7 +1162,7 @@ async def ask_librarian_loop() -> None:
                               lambda o=org: runtime.attention_service().tick(o))
             # Seconds the first time, and answers come first: last in the pass.
             for org in runtime.PAGE_ORGS:
-                await run(f"tasks of {org}", "could not read the tasks behind what they asked for", lambda o=org: runtime._tasks().refresh(o))
+                await run(f"tasks of {org}", "could not read the tasks behind what they asked for", lambda o=org: runtime.asked_service().refresh_tasks(o))
             await run("the commits this process runs", "could not read which commits this process runs", asked.RUNNING.read)
             if status_due:
                 status_at = time.monotonic()

@@ -30,7 +30,7 @@ def loop_env(monkeypatch, caplog):
     monkeypatch.setattr(runtime, "waiting_service", lambda: SimpleNamespace(tick=lambda org: env.waiting()))
     monkeypatch.setattr(runtime, "attention_service", lambda: SimpleNamespace(tick=lambda org: env.attention()))
     monkeypatch.setattr(runtime, "flush_seen", lambda: env.seen())
-    monkeypatch.setattr(runtime, "_tasks", lambda: SimpleNamespace(refresh=lambda org: calls.append("tasks")))
+    monkeypatch.setattr(runtime, "asked_service", lambda: SimpleNamespace(refresh_tasks=lambda org: calls.append("tasks")))
     monkeypatch.setattr(api.asked, "RUNNING", SimpleNamespace(read=lambda: calls.append("code")))
 
     async def go(seconds):

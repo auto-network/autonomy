@@ -962,16 +962,8 @@ def who_answers(org: str) -> str:
     return succession().follow(org, row["session"]) if row and row.get("session") else ""
 
 
-_ASKED = _TASKS = None
+_ASKED = None
 TASKS_TIMEOUT_S = 5.0
-
-
-def _tasks():
-    global _TASKS
-    if _TASKS is None:
-        from tools.dashboard.plugins.summary import asked
-        _TASKS = asked.Tasks(_read_task_statuses)
-    return _TASKS
 
 
 def _read_task_statuses(org: str, ids: list[str]) -> dict[str, str]:
@@ -996,7 +988,7 @@ def asked_service():
         from tools.dashboard.plugins.summary import asked
         _ASKED = asked.AskedService(
             MemorySetStore("SessionRequestV1") if MOCK else _SetStore(REQUEST_SET_ID), code=asked.RUNNING,
-            beads=(lambda org, ids: dict.fromkeys(ids, "open")) if MOCK else _tasks().statuses,
+            tasks=asked.Tasks((lambda org, ids: dict.fromkeys(ids, "open")) if MOCK else _read_task_statuses),
             message=lambda org, mid: next((r for k, r in message_service().current(org) if k.rpartition(":")[2] == mid), None),
             follow=lambda org, ref: succession().follow(org, ref), known=_running_ref)
     return _ASKED
