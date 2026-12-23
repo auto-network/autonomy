@@ -126,6 +126,14 @@ class SessionsTestHarness:
         # can answer from the other session's server (port-collision report,
         # auto-0812-211339). An OS-assigned port we already hold cannot collide.
         global TEST_PORT
+
+        # static/tailwind.css is built and gitignored. Without it a fresh
+        # checkout serves an unstyled page and the layout checks here fail
+        # until some other test happens to build it.
+        from tools.dashboard.mock_server import _ensure_tailwind_css
+
+        _ensure_tailwind_css()
+
         sock, TEST_PORT = bind_free_port()
 
         env = os.environ.copy()
