@@ -128,19 +128,15 @@ def sync_org_targets() -> list[dict]:
     return targets
 
 
-def waiting_for_sign_in(now: float | None = None) -> list[str]:
+def without_certificate(now: float | None = None) -> list[str]:
     """The person's organizations that this computer holds no valid
-    certificate for, although somebody has signed in here: they arrived after
-    that sign-in. Their other computers don't see this one's sessions, and it
-    doesn't answer their invitations, until the person's key is open here once
-    more. Exactly what a sign-in makes certificates for (sync_org_targets), so
-    one always ends it. Empty on a person's only computer, before the first
-    sign-in and while the vault is locked, and whenever it can't be told."""
+    certificate for, although somebody has signed in here: they came after
+    that sign-in. Exactly what a sign-in makes certificates for
+    (sync_org_targets), so one always ends it. Empty before the first sign-in
+    and while the vault is locked, and whenever it can't be told."""
     try:
-        from tools.dashboard import fleet_enrollment_routes, session_presence
+        from tools.dashboard import fleet_enrollment_routes
 
-        if len(session_presence._active_roster() or {}) < 2:
-            return []
         credential = fleet_enrollment_routes._load_runtime_credential()[0]
         if credential is None:
             return []
@@ -153,6 +149,19 @@ def waiting_for_sign_in(now: float | None = None) -> list[str]:
                      if not isinstance(cert.get("not_after"), (int, float)) or cert["not_after"] > now}
         return [t["scope"] for t in sync_org_targets() if t["scope"] not in valid]
     except Exception:  # noqa: BLE001 -- a wrong line on the page is worse than none
+        logger.debug("which organizations wait for a sign-in can't be told", exc_info=True)
+        return []
+
+
+def waiting_for_sign_in(now: float | None = None) -> list[str]:
+    """Those of without_certificate() on a computer of a person who has
+    another: that one doesn't see this one's sessions, and this one answers no
+    invitations, until the person's key is open here once more."""
+    try:
+        from tools.dashboard import session_presence
+
+        return without_certificate(now) if len(session_presence._active_roster() or {}) > 1 else []
+    except Exception:  # noqa: BLE001 -- as above
         logger.debug("which organizations wait for a sign-in can't be told", exc_info=True)
         return []
 

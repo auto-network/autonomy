@@ -127,3 +127,10 @@ def test_nothing_is_said_where_a_sign_in_would_not_help(second_computer, monkeyp
     }[why]
     monkeypatch.setattr(where, name, instead)
     assert osc.waiting_for_sign_in() == []
+
+
+def test_on_the_only_computer_it_lacks_the_certificate_and_no_other_waits(second_computer, monkeypatch):
+    from tools.dashboard import session_presence
+
+    monkeypatch.setattr(session_presence, "_active_roster", lambda: {"a": "1"})
+    assert osc.without_certificate() == [ORG] and osc.waiting_for_sign_in() == []

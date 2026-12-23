@@ -93,6 +93,8 @@ SHORTEST_S = 10.0
 #: halves were about as fast as each other.
 STEADY_S = 45.0
 UNEVEN = 2.0
+#: So long nothing new: the page says it.
+STILL_S = 300.0
 #: The rows are counted at most this often: in a large store that reads much.
 COUNT_S = 15.0
 
@@ -203,14 +205,36 @@ def _look(org: str, size: int, now: float) -> dict:
                 "rate": grown / span if span >= SHORTEST_S and grown > 0 else None}
 
 
+def _only_computer() -> bool:
+    """Whether it is known that this person has no other computer."""
+    from tools.dashboard import session_presence
+    from tools.network import fleet_roster
+
+    try:
+        # Without an entry it never joined others. The roster says None to that and to an error alike.
+        active = session_presence._active_roster()
+        return len(active) < 2 if active is not None else not fleet_roster.load_entries(org=None)
+    except Exception:  # noqa: BLE001 - not known
+        return False
+
+
 def progress(now: float | None = None) -> list[dict]:
-    """``{org, bytes, rate, quiet_s, share, left_s}`` of every organization
-    that isn't complete here yet."""
+    """``{org, bytes, rate, quiet_s, share, left_s, one_step}`` of every
+    organization that isn't complete here yet. *one_step*: nothing comes before
+    the person's key is open here once more. They closed the page before their
+    joining was through, or were let in while they weren't looking."""
+    from tools.dashboard import org_sync_channels
+
     now = time.time() if now is None else now
     out = []
+    locked = set(org_sync_channels.without_certificate())
+    alone = bool(locked) and _only_computer()
     for org in arriving():
         try:
-            out.append({"org": org, **_look(org, _bytes_here(org), now), **_share(org, now)})
+            row = {"org": org, **_look(org, _bytes_here(org), now), **_share(org, now)}
+            # Another computer of their own can send it all the same.
+            row["one_step"] = org in locked and (alone or row["quiet_s"] >= STILL_S)
+            out.append(row)
         except Exception:  # noqa: BLE001 - one unreadable store says nothing, the page stands
             logger.debug("how far %s is can't be told", org, exc_info=True)
     return out

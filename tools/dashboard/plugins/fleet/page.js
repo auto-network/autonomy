@@ -517,7 +517,18 @@ function fleetPage() {
 
     get organizations() { return (this.view && this.view.organizations) || []; },
     get firstCopies() { return (this.view && this.view.firstCopies) || []; },
-    copyLine(row) {
+    // The sign-in of the front page's "Finish joining" (profile-sheet.js).
+    finishing: '', finishError: '',
+    async finishJoining(name) {
+      if (this.finishing) return;
+      this.finishing = name; this.finishError = '';
+      try {
+        if (await window.AutonomyProfileSheet.finishJoining(name)) await this.load({ quiet: true });
+      } catch (e) { this.finishError = 'That didn’t work. Please try it again.'; }
+      this.finishing = '';
+    },
+    copyLine(row, name) {
+      if (row.one_step) return 'One step is left: your password or passkey once, then everything of ' + name + ' arrives here.';
       if (row.attachments) return row.attachments === 1 ? '1 attachment is still to come.' : row.attachments + ' attachments are still to come.';
       const here = row.share == null ? this.bytesLabel(row.bytes) + ' here so far' : row.share + '%';
       if (row.quiet_s >= 300) return here + ' · Nothing new for ' + Math.floor(row.quiet_s / 60) + ' minutes.';

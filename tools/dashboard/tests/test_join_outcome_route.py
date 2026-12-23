@@ -269,3 +269,27 @@ def test_a_joined_org_is_on_the_fleet_roster_and_a_rejoin_escapes_its_kick():
     assert again.status_code == 200, again.text
     assert fleet_org_roster.current_orgs()[slug].org_id == org_id
     assert fleet_org_roster.kicked_orgs() == set()
+
+
+def test_somebody_who_only_asked_has_nothing_of_the_organization_here(monkeypatch):
+    """Synchronization says "You're in …" of an organization that is on this
+    computer: it may not be before the yes, whatever is sent."""
+    from tools.dashboard import org_first_copy, org_sync_channels
+    from tools.graph import org_ops
+
+    _registry_says(monkeypatch, None, "offline")
+    sim, _ = org_with_owner()
+    sim.role_define(sim.root, "member", ["link:publish"], requires="self")
+    asking = KeyPair.generate()
+    invite_id = sim.invite(sim.root, "member", invite_key=asking)
+    monkeypatch.setattr(org_sync_channels, "without_certificate", lambda: [ref.slug for ref in org_ops.list_orgs()])
+    before = {ref.slug for ref in org_ops.list_orgs()}
+
+    refused = _client().post("/api/network/join/outcome", json=_body(sim, asking, invite_id))
+    assert refused.status_code == 400 and "does not admit" in refused.json()["error"]
+    assert {ref.slug for ref in org_ops.list_orgs()} == before
+    assert not any(row["one_step"] for row in org_first_copy.progress())
+
+    sim.claim(invite_id, asking, asking)                                # let in
+    assert _client().post("/api/network/join/outcome", json=_body(sim, asking, invite_id)).status_code == 200
+    assert [row["one_step"] for row in org_first_copy.progress()] == [True]

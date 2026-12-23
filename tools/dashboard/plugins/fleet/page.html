@@ -3,9 +3,11 @@
 <template x-for="row in firstCopies" :key="row.org">
  <div class="first-copy" data-testid="first-copy" x-data="{org:orgIdentity(row.org)||{name:row.org,initial:'?',color:'#475569'}}">
   <span class="sc-org" :class="org.favicon ? 'sc-org-favicon' : ''" :style="org.favicon ? '' : 'background:'+org.color"><template x-if="!org.favicon"><span x-text="org.initial"></span></template><img class="sc-org-img" :src="org.favicon" x-show="org.favicon" alt=""></span>
-  <div><p class="first-copy-name" x-text="row.attachments ? org.name+' is on this computer.' : org.name+' isn’t complete on this computer yet.'"></p>
-   <div class="first-copy-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="row.share" :aria-label="'How much of '+org.name+' is here'" x-show="row.share!=null"><i :style="'width:'+(row.share||0)+'%'"></i></div>
-   <p class="first-copy-line num" x-text="copyLine(row)"></p></div>
+  <div><p class="first-copy-name" x-text="row.attachments ? org.name+' is on this computer.' : row.one_step ? 'You’re in '+org.name+'.' : org.name+' isn’t complete on this computer yet.'"></p>
+   <div class="first-copy-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="row.share" :aria-label="'How much of '+org.name+' is here'" x-show="row.share!=null&&!row.one_step"><i :style="'width:'+(row.share||0)+'%'"></i></div>
+   <p class="first-copy-line num" x-text="copyLine(row, org.name)"></p>
+   <button type="button" class="first-copy-go" x-show="row.one_step" :disabled="!!finishing" @click="finishJoining(org.name)" x-text="finishing===org.name?'Finishing':'Finish joining'"></button>
+   <p class="first-copy-line" role="alert" x-show="row.one_step&&finishError" x-text="finishError"></p></div>
  </div>
 </template>
 <section class="activity" aria-label="Synchronization activity">

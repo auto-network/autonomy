@@ -26,3 +26,14 @@ it('says the time in round words', () => {
   assert.deepEqual(said, ['about a minute left', 'about a minute left', 'about 3 minutes left', 'about 9 minutes left', 'about 10 minutes left',
     'about 25 minutes left', 'about 55 minutes left', 'about an hour left', 'about 2 hours left', 'about 24 hours left', 'more than a day left']);
 });
+it('names the step that is left, and nothing of a copy that can\u2019t come', () =>
+  assert.equal(context.page.copyLine({ one_step: true, bytes: 848_000, quiet_s: 540, share: null }, 'Harbor Library'),
+    'One step is left: your password or passkey once, then everything of Harbor Library arrives here.'));
+it('leaves the step standing when the sign-in was closed or failed', async () => {
+  const page = context.page; let loads = 0; page.load = async () => { loads += 1; };
+  for (const [answer, after, error] of [[async () => false, 0, ''], [async () => { throw new Error('no'); }, 0, 'That didn’t work. Please try it again.'], [async () => true, 1, '']]) {
+    context.window.AutonomyProfileSheet = { finishJoining: answer };
+    await page.finishJoining('Harbor Library');
+    assert.deepEqual([loads, page.finishError, page.finishing], [after, error, '']);
+  }
+});

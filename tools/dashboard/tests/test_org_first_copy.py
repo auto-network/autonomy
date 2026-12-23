@@ -14,6 +14,7 @@ from tools.dashboard import api_auth, org_first_copy, server, session_presence
 from tools.dashboard.tests.test_jobs import ORG, org  # noqa: F401  (the signed-organization fixture)
 from tools.graph import org_ops
 from tools.graph.db import _org_db_path
+from tools.network import fleet_roster
 
 ME, SHE = "aa" * 32, "bb" * 32
 
@@ -232,3 +233,24 @@ def test_the_total_is_read_from_the_store_and_attachments_are_named_apart(came, 
 def test_the_line_in_node():
     r = subprocess.run(["node", "--test", str(Path(__file__).with_name("test_first_copy_line.js"))], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("computers,certificate,still,says", [
+    ({"a": 1}, False, False, True),                                     # nothing can come: said at once
+    ("never joined others", False, False, True),
+    ("can't be told", False, False, False),                             # there may be another one
+    ("can't be told", False, True, True),
+    ({"a": 1}, True, False, False),
+    ({"a": 1, "b": 2}, False, False, False),                            # their other computer may be sending it
+    ({"a": 1, "b": 2}, False, True, True)])
+def test_somebody_who_left_before_joining_was_through_reads_what_is_left(came, monkeypatch, computers, certificate, still, says):
+    from tools.dashboard import org_sync_channels
+
+    monkeypatch.setattr(org_first_copy, "_looks", {})
+    monkeypatch.setattr(session_presence, "_active_roster", lambda: computers if isinstance(computers, dict) else None)
+    monkeypatch.setattr(fleet_roster, "load_entries", lambda **kw: ["an entry"] if computers == "can't be told" else [])
+    monkeypatch.setattr(org_sync_channels, "without_certificate", lambda: [] if certificate else [ORG])
+    row = org_first_copy.progress(now=100)[0]
+    if still:
+        row = org_first_copy.progress(now=500)[0]
+    assert row["one_step"] is says
