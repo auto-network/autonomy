@@ -1533,7 +1533,8 @@ def _get_pause_reasons() -> dict:
 
 
 async def api_disclosure_verdict(request):
-    """POST /api/disclosure/verdict ``{commit, codes, verdict, findings, rules}`` --
+    """POST /api/disclosure/verdict ``{commit, codes, verdict, findings,
+    places, rules}`` --
     a running disclosure scan records its verdict on one of its commits
     (tools/disclosure/verdicts.py). Who calls is its token's session name, and
     everything else that names the change is the job's, never the body's."""

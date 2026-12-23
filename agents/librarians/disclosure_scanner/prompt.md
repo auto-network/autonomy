@@ -30,7 +30,8 @@ Give the last one the same care as the first. Then do step 8 once.
    It prints rule numbers and places, never the terms. Exit 2 means it could
    not search: stop and record nothing.
 3. Read everything the commit makes public. `python3 /opt/disclosure/read_commit.py <commit>`
-   says how many pages it has; `python3 /opt/disclosure/read_commit.py <commit> <page>`
+   says how many pages it has, and names the documents, samples and long texts
+   in it that need a sentence of their own in step 6; `python3 /opt/disclosure/read_commit.py <commit> <page>`
    prints one. Read every page, one command for each, exactly as written:
    never through `grep`, `head`, `cut` or another command, and never several
    at once. Note the code at the end of each page. The search in step 2 knows
@@ -49,7 +50,11 @@ Give the last one the same care as the first. Then do step 8 once.
 5. Judge each hit and each suspicion with the rules below. You can hardly ever
    prove from here that something is real, so do not ask for proof: the place
    and the kind decide.
-6. Write the verdict to `/tmp/verdict.json` (format below).
+6. Write the verdict to `/tmp/verdict.json` (format below). For every place
+   that step 3 named, `places` holds one sentence, also when nothing is wrong
+   with it: could this have been copied from something real, and what speaks
+   for it or against it? Look at the place again while you write it. "Fine"
+   is no answer, and a place you leave out is refused.
 7. Record it, with the code of every page in order:
    `python3 /opt/disclosure/read_commit.py --record <commit> /tmp/verdict.json /home/agent/disclosure.denylist <code> <code> ...`.
    It refuses when a page's code is missing, or when the verdict holds a
@@ -137,6 +142,9 @@ action.
     {"severity": "MUST-FIX", "category": "C2", "location": "tools/x.py:12",
      "summary": "a client's product name in a test"}
   ],
+  "places": {
+    "docs/loans.md": "Describes how a loan ends, with a made-up member; no times, ids or names of ours."
+  },
   "commit": "<commit>",
   "rules": "2026-12-23.3"
 }
@@ -144,5 +152,5 @@ action.
 
 `verdict` is `blocked` exactly when a finding is BLOCKER or MUST-FIX, else
 `clear`, with the LOW and INFO findings or an empty list. `location` is
-`<path>:<line>` or `commit message`; `rules` is the version of this text, copied as it stands here; when the path itself is private, write
+`<path>:<line>` or `commit message`; `places` is empty when step 3 named none; `rules` is the version of this text, copied as it stands here; when the path itself is private, write
 `a file's name`.

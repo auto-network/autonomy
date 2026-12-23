@@ -30,6 +30,7 @@ PAST = {"verdict": "blocked", "findings": [FINDING], "rubric": "2026-10-16", "sc
     _payload(verdict="clear", findings=[]),
     _payload(verdict="clear", findings=[{**FINDING, "severity": "LOW"}]),
     _payload(verdict="clear", findings=[], earlier=[PAST]),
+    _payload(places={"docs/loans.md": "Made up for this test."}),
 ])
 def test_accepts(payload):
     validate_payload(DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, payload)
@@ -47,6 +48,8 @@ def test_accepts(payload):
     _payload(findings=[{**FINDING, "severity": "INFO"}]),
     _payload(verdict="unsure"),
     _payload(earlier={}),
+    _payload(places=["docs/loans.md"]),
+    _payload(places={"docs/loans.md": " "}),
     _payload(earlier=[{**PAST, "value": "the private value"}]),
     _payload(earlier=[{**PAST, "findings": [{**FINDING, "value": "the private value"}]}]),
     {k: v for k, v in _payload().items() if k != "commit"},

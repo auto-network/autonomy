@@ -73,6 +73,7 @@ def _body(sha, verdict="clear", findings=(), **change):
     pages = read_commit.pages(sha)
     return {"commit": sha, "verdict": verdict, "findings": list(findings),
             "codes": [read_commit.code(sha, n, page) for n, page in enumerate(pages, 1)],
+            "places": dict.fromkeys(read_commit.places(sha), "Made up for this test."),
             "rules": verdicts.rules_version(), **change}
 
 
@@ -118,6 +119,22 @@ def test_what_the_caller_says_names_no_other_change(world):
     with pytest.raises(SchemaValidationError):
         verdicts.record(HOLDER, ORG, _body(shas[0], findings=STOP))
     assert store == {}
+
+
+def test_nothing_is_cleared_with_a_document_passed_over(world, monkeypatch):
+    repo, shas, store = world
+    (repo / "notes.md").write_text("The desk lends one tool at a time.\n" * 6)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "notes")
+    sha = _git(repo, "rev-parse", "HEAD").strip()
+    for said in ({}, {"notes.md": "Fine."}, {"notes.md": None}, {"other.md": "Made up for this test."}):
+        assert verdicts._passed_over(repo, sha, said) == ["notes.md"]
+    assert verdicts._passed_over(repo, sha, {"notes.md": "Made up for this test."}) == []
+    monkeypatch.setattr(verdicts, "_passed_over", lambda *_: ["notes.md"])
+    with pytest.raises(verdicts.VerdictRefused, match="notes.md"):
+        verdicts.record(HOLDER, ORG, _body(shas[0]))
+    assert store == {}
+    verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
 
 
 def test_what_was_stopped_is_not_cleared_by_asking_again(world):
@@ -184,7 +201,7 @@ def test_the_rules_have_a_version():
     is judged again by it. Then put the new digest here."""
     import hashlib
     text = (primer.SCANNER_DIR / "prompt.md").read_bytes()
-    assert (verdicts.rules_version(), hashlib.sha256(text).hexdigest()[:16]) == ("2026-12-23.3", "a46aa10673b40d9f")
+    assert (verdicts.rules_version(), hashlib.sha256(text).hexdigest()[:16]) == ("2026-12-23.3", "0aded980c30eec3c")
 
 
 def test_the_check_of_the_text_reports_a_miss(capsys):

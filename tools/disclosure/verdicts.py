@@ -68,22 +68,35 @@ def job_of(holder: str, org: str) -> dict:
     return payload
 
 
-def _read_whole(clone: Path, sha: str, codes: list[str]) -> bool:
+def _scanners_own(clone: Path, *args: str) -> subprocess.CompletedProcess:
+    """The scanner's reading script, run here: what a commit holds is found
+    the same way for its reader and for the record."""
     from agents.librarians.disclosure_scanner.primer import SCANNER_DIR
 
-    return subprocess.run([sys.executable, str(SCANNER_DIR / "read_commit.py"), "--codes", sha, *codes],
-                          cwd=clone, capture_output=True, timeout=120).returncode == 0
+    return subprocess.run([sys.executable, str(SCANNER_DIR / "read_commit.py"), *args], cwd=clone,
+                          capture_output=True, text=True, timeout=120)
+
+
+def _passed_over(clone: Path, sha: str, said) -> list[str]:
+    """The documents, samples and long texts of *sha* that a verdict's
+    ``places`` says nothing about. Raises VerdictRefused when they can't be found."""
+    found = _scanners_own(clone, "--places", sha)
+    if found.returncode != 0:
+        raise VerdictRefused("the documents and samples of that commit could not be listed")
+    return [place for place in json.loads(found.stdout)
+            if not isinstance(said.get(place), str) or len(said[place].split()) < 3]
 
 
 def record(holder: str, org: str, body: dict) -> str:
     """Record the calling job's verdict, *body* ``{commit, codes, verdict,
-    findings, rules}``. Returns the key. Raises VerdictRefused, or
+    findings, places, rules}``. Returns the key. Raises VerdictRefused, or
     SchemaValidationError for a verdict that contradicts its findings."""
     from agents.librarians.disclosure_scanner import primer
     from tools.graph import settings_ops
 
-    if not isinstance(body, dict) or set(body) != {"commit", "codes", "verdict", "findings", "rules"}:
-        raise VerdictRefused("a verdict is {commit, codes, verdict, findings, rules}")
+    if not isinstance(body, dict) or set(body) != {"commit", "codes", "verdict", "findings", "places", "rules"} \
+            or not isinstance(body["places"], dict):
+        raise VerdictRefused("a verdict is {commit, codes, verdict, findings, places, rules}")
     # A job that was reading when the rules changed judged by the old ones.
     if body["rules"] != (rules := rules_version()):
         raise VerdictRefused("this was judged by other rules than today's; the commit has to be judged again")
@@ -96,8 +109,12 @@ def record(holder: str, org: str, body: dict) -> str:
     clone = primer.clone_of(payload)
     if scan_key(clone, sha) != keys[sha]:
         raise VerdictRefused("that commit is no longer the change this job was given")
-    if not _read_whole(clone, sha, codes):
+    if _scanners_own(clone, "--codes", sha, *codes).returncode != 0:
         raise VerdictRefused("a page of that commit was not read")
+    # A stop may leave out a file whose name is itself private; its reader's script checks the rest.
+    silent = _passed_over(clone, sha, body["places"])
+    if silent and body["verdict"] == "clear":
+        raise VerdictRefused(f"the verdict says nothing about {', '.join(silent)[:400]}")
     # Asked often enough, a judge says yes once. What was stopped stays stopped
     # until the change itself is different, and then its key is too, or until
     # the rules are: a wrong rule must not hold a change for ever.
@@ -109,7 +126,7 @@ def record(holder: str, org: str, body: dict) -> str:
                  if before and judged_by_older_rules(before) else [])]
     settings_ops.upsert_by_key(
         DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, keys[sha],
-        {"verdict": body["verdict"], "findings": body["findings"], "commit": sha,
+        {"verdict": body["verdict"], "findings": body["findings"], "places": body["places"], "commit": sha,
          "session": payload["session"], "rubric": rules,
          "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
          **({"earlier": earlier} if earlier else {})}, org=org)

@@ -74,6 +74,9 @@ class DisclosureVerdictV1(SettingSchema):
     session: str = field(required=True, description="The session that wrote the change.")
     rubric: str = field(required=True, description="The version of the rules it was judged by, e.g. 2026-12-23.3.")
     scanned_at: str = field(required=True, description="ISO-8601, UTC.")
+    places: dict = field(default=None, description=(
+        "{path or path:line: one sentence}, for each document, sample and long text the change adds: could it be "
+        "copied from something real, and what speaks for or against it. Never the value."))
     earlier: list = field(default=None, description=(
         "The verdicts on this change under older rules, oldest first: "
         "[{verdict, findings, rubric, scanned_at}]. Absent when there were none."))
@@ -96,6 +99,10 @@ class DisclosureVerdictV1(SettingSchema):
             raise SchemaValidationError(f"{cls.__name__}: 'findings' must be a list")
         for finding in findings:
             cls._validate_finding(finding)
+        places = payload.get("places")
+        if places is not None and not (isinstance(places, dict) and all(
+                isinstance(text, str) and text.strip() for pair in places.items() for text in pair)):
+            raise SchemaValidationError(f"{cls.__name__}: 'places' is {{place: sentence}}")
         earlier = payload.get("earlier")
         if earlier is not None and not isinstance(earlier, list):
             raise SchemaValidationError(f"{cls.__name__}: 'earlier' must be a list")

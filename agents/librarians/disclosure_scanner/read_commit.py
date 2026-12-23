@@ -12,7 +12,8 @@ are named instead of shown, with every address in them. Each
 page ends in a code, and ``--record`` writes the verdict only with the code of
 every page, in order: a verdict on a commit that was skimmed is worth nothing
 (trial of 2026-12-23). ``--check`` instead of ``--record`` writes nothing. The
-dashboard writes it, and asks ``--codes <sha> <code>...`` itself.
+dashboard writes it, and asks ``--codes <sha> <code>...`` and ``--places
+<sha>`` itself.
 
 Exits 1 when it refuses, 2 when it could not read, 3 when the commit is too
 large for one reader: it then gets no verdict. Standard library only.
@@ -74,6 +75,59 @@ def _lines(sha: str):
         yield "== written by a tool, not shown =="
     for path, (count, addresses) in sorted(generated.items()):
         yield f"{path}: {count} added lines; addresses: {', '.join(sorted(addresses)) or 'none'}"
+
+
+#: Documents, samples and data, by name. Vendored texts and generated files too:
+#: a line that says "a public licence" costs nothing.
+_PROSE = re.compile(r"\.(?:md|txt|rst|html?|json|jsonl|csv|tsv|ya?ml|log|svg|xml|sql)$|(?:^|/)(?:fixtures?|samples?|seeds?)/",
+                    re.IGNORECASE)
+_WORD = re.compile(r"[A-Za-z\u00c0-\u024f]{2,}")
+#: Added lines from which a file by name counts, and lines or characters from
+#: which a text inside code does.
+FILE_LINES, TEXT_LINES, TEXT_CHARS = 5, 12, 300
+
+
+def _reads_like_text(line: str) -> bool:
+    """A sentence, or part of one, and not a statement of a program."""
+    words = _WORD.findall(line)
+    return len(words) >= 5 and sum(map(len, words)) > 0.62 * len(line.replace(" ", ""))
+
+
+def places(sha: str) -> list[str]:
+    """What a verdict has to say something about by name, so that nobody
+    passes over it in silence: each document or sample the commit adds or
+    extends, and each long text inside code, as ``path`` or ``path:line``. The
+    search is plain, and the same for the reader and the dashboard."""
+    lines: dict[str, list[tuple[int, str]]] = {}
+    for path, number, text in added_lines(sha):
+        if number and not GENERATED.fullmatch(path):
+            lines.setdefault(path, []).append((number, text))
+    found = []
+    for path, added in sorted(lines.items()):
+        if _PROSE.search(path):
+            if len(added) >= FILE_LINES or sum(len(text) for _n, text in added) >= TEXT_CHARS:
+                found.append(path)
+            continue
+        start = last = kept = 0
+        for number, text in [*added, (0, "")]:
+            if number and _reads_like_text(text):
+                if not kept or number > last + 2:       # a short line or a blank one doesn't end a text
+                    if kept >= TEXT_LINES:
+                        found.append(f"{path}:{start}")
+                    start, kept = number, 0
+                last, kept = number, kept + 1
+            elif len(text) >= TEXT_CHARS and _reads_like_text(text[:TEXT_CHARS]):
+                found.append(f"{path}:{number}")
+        if kept >= TEXT_LINES:
+            found.append(f"{path}:{start}")
+    return list(dict.fromkeys(found))
+
+
+def passed_over(sha: str, said) -> list[str]:
+    """The places of *sha* that *said*, ``{place: sentence}``, leaves out."""
+    said = said if isinstance(said, dict) else {}
+    return [place for place in places(sha)
+            if not isinstance(said.get(place), str) or len(said[place].split()) < 3]
 
 
 def pages(sha: str) -> list[str]:
@@ -148,7 +202,16 @@ def record(argv: list[str], write: bool) -> int:
     if verdict.get("commit") != sha:
         print("refused: the verdict names another commit", file=sys.stderr)
         return 1
-    if any(rx.search(raw) for rx in load_terms([terms_file])):
+    private = load_terms([terms_file])
+    # A file whose name is itself private can't be named; only a stop leaves it out.
+    silent = [place for place in passed_over(sha, verdict.get("places"))
+              if verdict.get("verdict") != "blocked" or not any(rx.search(place) for rx in private)]
+    if silent:
+        print(f"refused: the verdict says nothing about {len(silent)} place(s). Look at each again and give it one "
+              "sentence in \"places\": " + ", ".join(p for p in silent if not any(rx.search(p) for rx in private)),
+              file=sys.stderr)
+        return 1
+    if any(rx.search(raw) for rx in private):
         print("refused: the verdict holds a private term. Name its class and place instead.", file=sys.stderr)
         return 1
     if not write:
@@ -162,6 +225,9 @@ def main(argv: list[str]) -> int:
         return record(argv[1:], argv[0] == "--record")
     if len(argv) >= 2 and argv[0] == "--codes":
         return 0 if read_whole(_git("rev-parse", "--verify", f"{argv[1]}^{{commit}}").strip(), argv[2:]) else 1
+    if len(argv) == 2 and argv[0] == "--places":
+        print(json.dumps(places(_git("rev-parse", "--verify", f"{argv[1]}^{{commit}}").strip())))
+        return 0
     if len(argv) not in (1, 2) or argv[0].startswith("-"):
         print(__doc__, file=sys.stderr)
         return 2
@@ -169,6 +235,8 @@ def main(argv: list[str]) -> int:
     found = _pages(sha)
     if len(argv) == 1:
         print(f"{len(found)} page(s)")
+        for place in places(sha):
+            print(f"needs a sentence in \"places\": {place}")
         return 0
     number = int(argv[1])
     if not 1 <= number <= len(found):

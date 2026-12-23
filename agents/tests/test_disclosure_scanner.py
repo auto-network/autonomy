@@ -157,16 +157,17 @@ def test_the_pages_hold_every_added_line_whole(repo, long_commit):
     assert text.count("x") >= 70_000                      # the long line lost nothing
 
 
-def _verdict(tmp_path, sha, summary="fine"):
+def _verdict(tmp_path, sha, summary="fine", verdict="clear", **more):
     path = tmp_path / "v.json"
-    path.write_text(json.dumps({"verdict": "clear", "commit": sha, "findings": [
+    path.write_text(json.dumps({"verdict": verdict, "commit": sha, **more, "findings": [
         {"severity": "LOW", "category": "C2", "location": "a.py:1", "summary": summary}]}))
     return path
 
 
 def test_a_verdict_needs_the_code_of_every_page(repo, long_commit, terms, tmp_path):
     _shown, codes = _all_pages(repo, long_commit)
-    verdict = _verdict(tmp_path, long_commit)
+    named = json.loads(_read(repo, "--places", long_commit)[1])
+    verdict = _verdict(tmp_path, long_commit, places=dict.fromkeys(named, "Made up for this test."))
     check = lambda *given: _read(repo, "--check", long_commit, verdict, terms, *given)  # noqa: E731
     assert check(*codes)[0] == 0
     for given in ([], codes[:-1], ["0" * 10, *codes[1:]], [*codes, codes[0]], list(reversed(codes))):
@@ -179,6 +180,35 @@ def test_a_verdict_holding_a_private_term_or_on_another_commit_is_refused(repo, 
     code, out, err = _read(repo, "--check", sha, _verdict(tmp_path, sha, SECRET.lower()), terms, *codes)
     assert code == 1 and SECRET.lower() not in (out + err).lower()
     assert _read(repo, "--check", sha, _verdict(tmp_path, "a" * 40), terms, *codes)[0] == 1
+
+
+def test_documents_samples_and_long_texts_are_named(repo):
+    line = "The desk lends one tool to each member and asks for it back."
+    sha = _commit(repo, "add", {
+        "docs/loans.md": f"{line}\n" * 6, "short.md": "Lending\n", "tests/fixtures/loan": f"{line}\n" * 6,
+        "tools.json": json.dumps({"tools": [line] * 9}),
+        "desk.py": "a = 1\n" + f"# {line}\n" * 14 + "b = 2\n" * 40, "plain.py": "a = b + 1\n" * 60})
+    code, out, _err = _read(repo, "--places", sha)
+    assert code == 0
+    assert sorted(json.loads(out)) == ["desk.py:2", "docs/loans.md", "tests/fixtures/loan", "tools.json"]
+    assert _read(repo, sha)[1].count('needs a sentence in "places"') == 4
+
+
+def test_a_verdict_passes_over_no_document(repo, terms, tmp_path):
+    sha = _commit(repo, "add", {"a.md": "one more line of text\n" * 6, f"{SECRET}.md": "a line of text\n" * 6})
+    _shown, codes = _all_pages(repo, sha)
+
+    def check(verdict, places):
+        return _read(repo, "--check", sha, _verdict(tmp_path, sha, verdict=verdict, places=places), terms, *codes)
+
+    said = {"a.md": "Made up for this test."}
+    for places in ({}, {"a.md": "Fine."}, None):
+        code, out, err = check("blocked", places)
+        assert code == 1 and "a.md" in err and SECRET.lower() not in (out + err).lower()
+    assert check("blocked", said)[0] == 0
+    # A private file name can't be written down, and so is never cleared.
+    assert check("clear", said)[0] == 1
+    assert check("clear", {**said, f"{SECRET}.md": "Made up for this test."})[0] == 1
 
 
 def test_a_commit_too_large_for_one_reader_gets_no_verdict(repo, terms, tmp_path):
@@ -272,7 +302,7 @@ def test_the_container_reads_the_clone_and_runs_the_named_model(job, repo, monke
 def test_the_prompts_example_verdict_is_one_the_schema_accepts():
     prompt = (primer.SCANNER_DIR / "prompt.md").read_text()
     example = json.loads(prompt.split("```json\n")[1].split("```")[0])
-    assert set(example) == {"verdict", "findings", "commit", "rules"}       # the dashboard adds the rest
+    assert set(example) == {"verdict", "findings", "places", "commit", "rules"}       # the dashboard adds the rest
     example.update(session="auto-1", rubric=example.pop("rules"), scanned_at="2026-12-23T01:00:00Z")
     validate_payload(DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, example)
     assert all(f"| {name} |" in prompt for name in CATEGORIES)
