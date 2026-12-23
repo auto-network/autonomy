@@ -17,6 +17,7 @@ async function main(){
     document:{addEventListener(){},visibilityState:'visible',documentElement:{classList:{add(){},remove(){},contains(){return false;}}}},
     location:{search:'',hash:'',assign(url){navigated=url;},replace(){}},
     URLSearchParams,
+    localStorage:(()=>{const m=new Map();return{getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k),_m:m};})(),
     Event:class{constructor(n){this.type=n;}},
     setInterval,clearInterval,setTimeout,clearTimeout,
     fetch:async(url,options={})=>{
@@ -237,6 +238,40 @@ async function main(){
     assert.deepEqual(guides(),[],mode);
     assert.equal(own.reach?.recorded,true);
     own.destroy?.();
+  }
+  // Go on here: offered from the start of setting up, not only when live;
+  // the weekly limit says so plainly, without "two minutes"; the choice
+  // holds across a reload (review, 2026-12-23).
+  {
+    sandbox.localStorage._m.clear();
+    const g=factory();g.$root={dataset:{}};
+    g.reach={mode:'autonomy',origin:'https://dashboard.alice-0123456789abcdef0123.serve.auto.network',recorded:true};
+    g.hasIdentity=true;
+    g.reachStatus={...g.reach,certificate:'pending',advertised:false,gate:'pending'};
+    assert.equal(g.step,2);
+    assert.equal(g.reachCanGoOnHere(),true);
+    assert.equal(g.reachWaitLine(),'');
+    assert.equal(g.reachEta(),'This usually takes about two minutes.');
+    const tomorrow=new Date();tomorrow.setDate(tomorrow.getDate()+1);tomorrow.setHours(9,30,0,0);
+    g.reachStatus={...g.reachStatus,certificate:'retrying',certificate_attempts:3,certificate_waiting_for:'weekly_limit',certificate_next_attempt_at:tomorrow.getTime()/1000};
+    assert.equal(g.reachEta(),'');
+    assert.equal(g.reachCertDetail(g.reachStatus),'');
+    assert.match(g.reachWaitLine(),/^Many people are starting this week, so your address is still waiting for its certificate\. It comes by itself; the next try is tomorrow around .+\. That can take a few hours, on busy days longer\. On this computer everything already works\.$/);
+    g.reachStatus={...g.reachStatus,certificate_next_attempt_at:null};
+    assert.equal(g.reachWaitLine(),'Many people are starting this week, so your address is still waiting for its certificate. It comes by itself. On this computer everything already works.');
+    g.reachStatus={...g.reachStatus,certificate_waiting_for:'tunnel'};
+    assert.equal(g.reachWaitLine(),'');   // another wait keeps the general line
+    g.stayOnThisAddress();
+    assert.notEqual(g.step,2);
+    assert.equal(g.reachCanGoOnHere(),false);
+    const again=factory();again.$root={dataset:{}};
+    await again.init();
+    again.reach={...g.reach};again.reachStatus=null;
+    assert.equal(again.staying(),true);            // the same address, after a reload
+    assert.equal(again.reachAwayFromFinal(),false);
+    again.reach={...g.reach,origin:'https://dashboard.other-0123456789abcdef0123.serve.auto.network'};
+    assert.equal(again.staying(),false);           // a later, different address asks again
+    sandbox.localStorage._m.clear();
   }
   console.log('PASS: welcome reach step: choices, label check, publish, status-driven landing, errors, registration opt-in');
 }

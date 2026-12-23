@@ -229,7 +229,7 @@
           </label>
         </div>
         <!-- Autonomy Network: two boxes, this computer's name and your domain
-             (operator, Mac run 5); both permanent, since passkeys belong to
+             (operator, Mac run 5); both kept, since passkeys belong to
              the exact address. -->
         <template x-if="reachChoice === 'autonomy'">
           <div class="reach-names" data-testid="welcome-reach-names">
@@ -252,7 +252,7 @@
               <div class="reach-check" x-show="!reachLabelBound" :class="reachLabelCheck ? (reachLabelCheck.ok ? 'ok' : 'bad') : ''" data-testid="welcome-reach-label-check" x-text="reachLabelText()"></div>
             </div>
             <p class="reach-full" x-show="reachPreview()" :title="reachPreview() && reachPreview().full" data-testid="welcome-reach-full"><span x-text="reachPreview() && reachPreview().before"></span><span x-text="reachLabelBound || (reachPreview() && reachPreview().slug)"></span><span x-text="reachPreview() && reachPreview().after"></span></p>
-            <p id="welcome-reach-permanent" class="reach-note">This address is permanent.</p>
+            <p id="welcome-reach-permanent" class="reach-note">Your passkey belongs to this address. If the address ever changes, you set up a passkey again.</p>
           </div>
         </template>
         <template x-if="reachChoice === 'tailscale'">
@@ -285,10 +285,15 @@
           </ul>
           <p class="reach-state" x-show="!reachPhases().length && reachStateLine()" data-testid="welcome-reach-state"><span x-text="reachStateLine()"></span></p>
           <p class="reach-eta" x-show="reachEta()" x-text="reachEta()" data-testid="welcome-reach-eta"></p>
+          <p class="reach-state" x-show="reachWaitLine()" x-text="reachWaitLine()" data-testid="welcome-reach-wait"></p>
+          <div x-show="reachCanGoOnHere()" data-testid="welcome-reach-go-on" style="margin-top:.6rem">
+            <p class="reach-note" x-show="!reachWeeklyLimit()">You don’t have to wait: go on here, and your address comes by itself.</p>
+            <button :class="reachWeeklyLimit() ? '' : 'secondary'" data-testid="welcome-reach-go-on-here" @click="stayOnThisAddress()">Go on here</button>
+          </div>
           <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
           <button class="secondary" style="margin-top:.5rem" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
-        <button style="margin-top:.6rem" x-show="stayHere && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
-        <p class="reach-error" x-show="stayHere && handoffError" x-text="handoffError"></p>
+        <button style="margin-top:.6rem" x-show="staying() && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
+        <p class="reach-error" x-show="staying() && handoffError" x-text="handoffError"></p>
         </div></template>
         </div></div>
       <!-- The redirect is announced before it happens (operator, 2026-12-03). -->
@@ -340,10 +345,11 @@
           </ul>
           <p class="reach-state" x-show="!reachPhases().length && reachStateLine()" data-testid="welcome-reach-state"><span x-text="reachStateLine()"></span></p>
           <p class="reach-eta" x-show="reachEta()" x-text="reachEta()" data-testid="welcome-reach-eta"></p>
+          <p class="reach-state" x-show="reachWaitLine()" x-text="reachWaitLine()" data-testid="welcome-reach-wait"></p>
           <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
         <button class="secondary" style="margin-top:.5rem" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
-        <button style="margin-top:.6rem" x-show="stayHere && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
-        <p class="reach-error" x-show="stayHere && handoffError" x-text="handoffError"></p></div></div>
+        <button style="margin-top:.6rem" x-show="staying() && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
+        <p class="reach-error" x-show="staying() && handoffError" x-text="handoffError"></p></div></div>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>Secure your account</h2>
         <p x-text="secureDoneLine()"></p></div></div>
@@ -411,10 +417,11 @@
           </ul>
           <p class="reach-state" x-show="!reachPhases().length && reachStateLine()" data-testid="welcome-reach-state"><span x-text="reachStateLine()"></span></p>
           <p class="reach-eta" x-show="reachEta()" x-text="reachEta()" data-testid="welcome-reach-eta"></p>
+          <p class="reach-state" x-show="reachWaitLine()" x-text="reachWaitLine()" data-testid="welcome-reach-wait"></p>
           <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
         <button class="secondary" style="margin-top:.5rem" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
-        <button style="margin-top:.6rem" x-show="stayHere && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
-        <p class="reach-error" x-show="stayHere && handoffError" x-text="handoffError"></p></div></div>
+        <button style="margin-top:.6rem" x-show="staying() && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
+        <p class="reach-error" x-show="staying() && handoffError" x-text="handoffError"></p></div></div>
       <div class="step current" data-testid="welcome-step-secure"><div class="n" x-text="displayNo(3)"></div><div class="body">
         <h2>Secure your account</h2>
         <p x-text="hasRecovery ? 'A passkey for this address.' : 'A recovery code, and a passkey for this address.'"></p></div>
@@ -449,10 +456,11 @@
           </ul>
           <p class="reach-state" x-show="!reachPhases().length && reachStateLine()" data-testid="welcome-reach-state"><span x-text="reachStateLine()"></span></p>
           <p class="reach-eta" x-show="reachEta()" x-text="reachEta()" data-testid="welcome-reach-eta"></p>
+          <p class="reach-state" x-show="reachWaitLine()" x-text="reachWaitLine()" data-testid="welcome-reach-wait"></p>
           <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
         <button class="secondary" style="margin-top:.5rem" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
-        <button style="margin-top:.6rem" x-show="stayHere && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
-        <p class="reach-error" x-show="stayHere && handoffError" x-text="handoffError"></p></div></div>
+        <button style="margin-top:.6rem" x-show="staying() && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
+        <p class="reach-error" x-show="staying() && handoffError" x-text="handoffError"></p></div></div>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>Secure your account</h2>
         <p x-text="secureDoneLine()"></p></div></div>
@@ -509,10 +517,11 @@
           </ul>
           <p class="reach-state" x-show="!reachPhases().length && reachStateLine()" data-testid="welcome-reach-state"><span x-text="reachStateLine()"></span></p>
           <p class="reach-eta" x-show="reachEta()" x-text="reachEta()" data-testid="welcome-reach-eta"></p>
+          <p class="reach-state" x-show="reachWaitLine()" x-text="reachWaitLine()" data-testid="welcome-reach-wait"></p>
           <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
         <button class="secondary" style="margin-top:.5rem" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
-        <button style="margin-top:.6rem" x-show="stayHere && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
-        <p class="reach-error" x-show="stayHere && handoffError" x-text="handoffError"></p></div></div>
+        <button style="margin-top:.6rem" x-show="staying() && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
+        <p class="reach-error" x-show="staying() && handoffError" x-text="handoffError"></p></div></div>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>Secure your account</h2>
         <p x-text="secureDoneLine()"></p></div></div>

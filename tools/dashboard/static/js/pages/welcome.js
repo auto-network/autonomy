@@ -50,6 +50,7 @@ function welcomeApp() {
     handoffSeconds: 0,         // the redirect dialog's countdown
     handoffTimer: null,
     stayHere: false,           // the person chose to stay on this address for now
+    stayOrigin: '',            // ...for this address, kept across a reload
     hasOrg: false,
     orgName: '',
     // Arrived-via-invitation: the same shell, org-attached. The context
@@ -153,7 +154,7 @@ function welcomeApp() {
     // The chosen address is elsewhere and this page is not on it yet.
     reachAwayFromFinal() {
       var st = this.reachStatus || this.reach || {};
-      if (this.stayHere || !st.origin || (st.mode !== 'autonomy' && st.mode !== 'tailscale')) return false;
+      if (this.staying() || !st.origin || (st.mode !== 'autonomy' && st.mode !== 'tailscale')) return false;
       try { return new URL(st.origin).origin !== location.origin; } catch (e) { return false; }
     },
     reachNeedsPasskeyHere() {
@@ -226,13 +227,53 @@ function welcomeApp() {
         this.handoffBusy = false;
       }
     },
+    // Go on here: set-up continues on this address and the new one comes by
+    // itself. Offered from the start of setting up, not only once it is live,
+    // so nobody waits on a certificate (the weekly limit can mean hours), and
+    // kept across a reload or the next day.
+    _stayKey() { return 'autonomy.welcome.stayHere:' + location.host; },
     stayOnThisAddress() {
       this.stopHandoffCountdown();
       this.handoffError = '';
       this.stayHere = true;
+      var st = this.reachStatus || this.reach || {};
+      if (st.origin) {
+        this.stayOrigin = st.origin;
+        try { localStorage.setItem(this._stayKey(), st.origin); } catch (e) {}
+      }
+    },
+    // Staying holds for the address it was chosen for, not for a later one.
+    staying() {
+      var st = this.reachStatus || this.reach || {};
+      return this.stayHere || (!!this.stayOrigin && this.stayOrigin === st.origin);
+    },
+    reachCanGoOnHere() {
+      return this.reachAwayFromFinal() && !this.reachLive();
+    },
+    // The certificate waits for the limit all new addresses share (the
+    // manager's own flag, never the authority's text).
+    reachWeeklyLimit() {
+      var st = this.reachStatus || this.reach || {};
+      return st.mode === 'autonomy' && st.certificate !== 'ok' && st.certificate_waiting_for === 'weekly_limit';
+    },
+    reachWaitLine() {
+      if (!this.reachWeeklyLimit()) return '';
+      var st = this.reachStatus || this.reach || {};
+      var line = 'Many people are starting this week, so your address is still waiting for its certificate. It comes by itself';
+      var next = st.certificate_next_attempt_at;
+      if (next) {
+        var at = new Date(next * 1000), now = new Date();
+        var day = function (d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+        var days = Math.round((day(at) - day(now)) / 86400000);
+        var when = days <= 0 ? 'today' : days === 1 ? 'tomorrow'
+          : at.toLocaleDateString([], { weekday: 'long' });
+        line += '; the next try is ' + when + ' around ' + at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) +
+          '. That can take a few hours, on busy days longer';
+      }
+      return line + '. On this computer everything already works.';
     },
     handoffReady() {
-      return !this.stayHere && this.reachLiveElsewhere();
+      return !this.staying() && this.reachLiveElsewhere();
     },
 
     async init() {
@@ -259,6 +300,7 @@ function welcomeApp() {
       // A finish is recorded only while set-up is open: the operator's own
       // /welcome (start=1, assistant=1) never writes one.
       this.setupOpen = data.setup !== 'done';
+      try { this.stayOrigin = localStorage.getItem(this._stayKey()) || ''; } catch (e) {}
       // The page has said whether set-up is open: from here the bars follow
       // that (onboarding.css), not the before-load guess (base.html).
       document.documentElement.classList.remove('welcome-shell');
@@ -682,7 +724,7 @@ function welcomeApp() {
       return st.mode === 'autonomy' && !this.reachLive() && st.certificate !== 'failed';
     },
     reachEta() {
-      return this.reachWorking() ? 'This usually takes about two minutes.' : '';
+      return this.reachWorking() && !this.reachWeeklyLimit() ? 'This usually takes about two minutes.' : '';
     },
     reachProgress() {
       var st = this.reachStatus || {};
@@ -724,7 +766,7 @@ function welcomeApp() {
       if (!st.origin) return '';
       if (st.mode === 'tailscale') return st.origin_verified === false ? 'Not confirmed by this computer’s certificate.' : '';
       if (st.mode !== 'autonomy') return '';
-      if (this.reachLive()) return 'Live.';
+      if (this.reachLive()) return '';   // the tick and the address say it
       if (st.certificate === 'failed') return '';
       // A status without the tunnel field (an older dashboard) reads as up.
       if (st.tunnel === 'connecting') return 'Connecting to the Autonomy Network';
@@ -777,6 +819,7 @@ function welcomeApp() {
     },
     reachCertDetail(st) {
       if (st.certificate_waiting_for === 'tunnel') return ' (waiting for the tunnel)';
+      if (st.certificate_waiting_for === 'weekly_limit') return '';   // said in full by reachWaitLine
       var n = st.certificate_attempts || 0;
       if (n < 2) return '';
       var next = st.certificate_next_attempt_at;
