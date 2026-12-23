@@ -295,6 +295,17 @@ class TestResumeAuthorization:
             source = resume_env["container_source_id"]
             assert response.json() == {"error": f"Source '{source}' not found"}
 
+    @pytest.mark.parametrize("comes_from, status", [("other", 404), ("grp", 409)])
+    def test_a_running_session_of_the_group_is_named_only_to_the_group(
+        self, test_client, resume_env, private_group, comes_from, status,
+    ):
+        test_client._live_sessions["abc123-def456"] = {
+            "tmux_name": "auto-0328-100000", "is_live": 1, "jsonl_path": resume_env["jsonl_file"],
+            "session_uuid": "abc123-def456", "type": "container", "project": "grp"}
+        response = private_group(comes_from)
+        assert response.status_code == status, response.text
+        assert ("auto-0328-100000" in response.text) == (status == 409)
+
     def test_a_source_whose_session_has_no_row_resumes_in_no_workspace(
         self, test_client, private_group, monkeypatch,
     ):

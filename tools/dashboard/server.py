@@ -14482,6 +14482,10 @@ async def _resume_session(request, body: dict):
                         or local_session_path(row.get("jsonl_path") or "") != file_path):
                 return JSONResponse({"error": f"Source '{source_id}' not found"}, status_code=404)
 
+    for row in (live_session, dead_session):
+        if not await asyncio.to_thread(api_auth.may_start_again, request, row):
+            return JSONResponse({"error": f"Source '{source_id}' not found"}, status_code=404)
+
     # ── Guard: reject if session is already active ──
     if live_session:
         return JSONResponse(
@@ -14489,8 +14493,6 @@ async def _resume_session(request, body: dict):
             status_code=409,
         )
 
-    if not await asyncio.to_thread(api_auth.may_start_again, request, dead_session):
-        return JSONResponse({"error": f"Source '{source_id}' not found"}, status_code=404)
     if _is_vm_row(dead_session):
         # Its transcript copy is here, but the session is a VM's: it resumes
         # on its kept disk, on its own host, never as a local container.
