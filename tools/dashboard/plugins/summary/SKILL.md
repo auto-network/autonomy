@@ -133,7 +133,8 @@ graph ask took "A button to add a photo" --words "I would like a button to add a
 graph ask took "…" --words "…" --for SESSION # when another session will do it; both of you can say more
 graph ask took ID --bead auto-xxxxx          # its task; "being built" follows from the task
 graph ask took ID --begun                    # the same, for something without a task
-graph ask took ID --commit SHA               # when it is committed; "live" follows by itself once that code runs
+graph ask took ID --commit SHA               # the commit that FINISHES it; "live" follows by itself once that code runs
+graph ask took ID --commit SHA --begun       # only a piece of it: "Being built · one piece live"
 graph ask took ID --declined "why not"
 graph ask took list
 ```
@@ -141,7 +142,9 @@ graph ask took list
 - The line is a short version of **their** words, not of your change. `--words`
   is their sentence, copied exactly. One line for each thing; a message that asks
   for nothing gets none.
-- You never type that it is built or live. Link the task and the commits, and it follows.
+- You never type that it is built or live. Link the commit
+  that finishes it, and it follows. For work in several pieces, link its task:
+  until that is closed the line never says live, however many pieces are.
 - "Heard" and nothing else for a day is a fault: say what it waits for.
 
 ## Your overview

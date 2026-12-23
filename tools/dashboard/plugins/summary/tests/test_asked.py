@@ -55,7 +55,7 @@ def repo(tmp_path):
 
 @pytest.fixture
 def q(p, repo, monkeypatch):  # noqa: F811
-    p.beads, p.code = {}, running(repo)
+    p.beads, p.code = {"auto-abcde": "open"}, running(repo)
     svc = runtime.asked_service()
     svc.code, svc.beads, svc.clock = p.code, lambda org, ids: {i: p.beads[i] for i in ids if i in p.beads}, lambda: p.now
     p.reqs = svc
@@ -157,6 +157,36 @@ def test_a_revert_that_names_its_commit_only_in_the_title_is_found(q, repo):
     repo("revert", "--no-edit", sha)
     repo("commit", "-q", "--amend", "-m", f"Revert the page ({sha[:9]}): it stalls")
     assert q.state(rid) == "undone"
+
+
+@pytest.mark.parametrize("task", ["open", "in_progress", "blocked", None])
+def test_a_first_piece_is_not_the_whole_thing(q, repo, task):
+    """2026-12-23: the document editor's first commit was live, a quarter of it."""
+    one, two = (repo.link(repo.commit(PAGE, x)) for x in ("a first piece", "a second piece"))
+    rid = q.took(bead="auto-abcde", commits=[one]).json()["id"]
+    q.beads.pop("auto-abcde") if task is None else q.beads.update({"auto-abcde": task})      # None: the tracker can't say
+    assert q.state(rid) == "making" and q.card()["open"][0]["stands"] == "Being built \u00b7 one piece live"
+    q.post(f"took/{rid}", {"commits": [two]})
+    assert q.card()["open"][0]["stands"] == "Being built \u00b7 2 pieces live"
+    q.beads["auto-abcde"] = "closed"
+    assert q.state(rid) == "live"
+
+
+def test_without_a_task_a_commit_finishes_it_unless_it_is_called_a_piece(q, repo):
+    one, two = (repo.link(repo.commit(PAGE, x)) for x in ("a first piece", "a second piece"))
+    rid = q.took(commits=[one], begun=True).json()["id"]
+    assert q.state(rid) == "making" and "one piece live" in q.card()["open"][0]["stands"]
+    assert q.post(f"took/{rid}", {"commits": [two]}).json()["state"] == "live"
+
+
+def test_a_task_that_does_not_exist_is_refused_and_an_unreadable_tracker_is_not(q):
+    r = q.took(bead="auto-zzzzz")
+    assert r.status_code == 400 and "no task auto-zzzzz" in r.json()["error"]
+
+    def broken(org, ids):
+        raise OSError("no tracker")
+    q.reqs.beads = broken
+    assert q.took(bead="auto-zzzzz").json()["state"] == "heard"
 
 
 def test_two_commits_must_both_run_and_a_title_is_no_link(q, repo):

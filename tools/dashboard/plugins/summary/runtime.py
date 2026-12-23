@@ -972,7 +972,7 @@ def asked_service():
         from tools.dashboard.plugins.summary import asked
         _ASKED = asked.AskedService(
             MemorySetStore("SessionRequestV1") if MOCK else _SetStore(REQUEST_SET_ID), code=asked.RUNNING,
-            beads=(lambda org, ids: {}) if MOCK else lambda org, ids: dao_beads.get_bead_statuses(ids, org=org),
+            beads=(lambda org, ids: dict.fromkeys(ids, "open")) if MOCK else lambda org, ids: dao_beads.get_bead_statuses(ids, org=org),
             message=lambda org, mid: next((r for k, r in message_service().current(org) if k.rpartition(":")[2] == mid), None),
             follow=lambda org, ref: succession().follow(org, ref), known=_running_ref)
     return _ASKED

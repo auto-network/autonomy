@@ -454,9 +454,11 @@ def register(sub) -> None:
     a.add_argument("--words", dest="quote", metavar="TEXT", help="took: the operator's own sentence, copied exactly")
     a.add_argument("--message", metavar="ID", help="took: the front page message it came from; its words are used")
     a.add_argument("--bead", metavar="ID", help="took: the task that does it")
-    a.add_argument("--commit", action="append", metavar="SHA", help="took: a commit that does it (repeat); it stays linked when landing gives it a new id")
+    a.add_argument("--commit", action="append", metavar="SHA", help="took: the commit that finishes it (repeat); for work in several pieces link its task too. "
+                        "It stays linked when landing gives it a new id")
     a.add_argument("--waits-for", metavar="TEXT", help="took: what comes first, e.g. \"after the box\"")
-    a.add_argument("--begun", action="store_true", help="took: it is being worked on (a task that is in progress says so by itself)")
+    a.add_argument("--begun", action="store_true", help="took: it is being worked on, and with --commit: this is only a piece of it. "
+                                                             "A task that is in progress says so by itself")
     a.add_argument("--for", dest="for_session", metavar="SESSION", help="took: the session that will do it, when that isn't you")
     a.add_argument("--declined", metavar="WHY", help="took: why it will not be done")
     a.add_argument("--done", action="store_true", help="progress: the work is finished")

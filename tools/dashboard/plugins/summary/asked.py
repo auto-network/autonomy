@@ -124,18 +124,26 @@ class Code:
 RUNNING = Code()
 
 
+UNKNOWN = "unknown"             # a linked task that can't be read
+
+
 def stands(row: dict, code: tuple[dict, dict, dict], bead: str | None) -> tuple[str, str]:
     """(state, since when). *code*: what :meth:`Code.read` returns; *bead*: the
-    task's status, None when there is none or it can't be read."""
+    linked task's status or UNKNOWN, None when no task is linked.
+
+    Built and live are said of the whole thing: every commit is there, and its
+    task is closed. Without a task, the commit a session links is the one that
+    finishes it, unless it says with it that it has only begun."""
     live, waiting, gone = code
     if row.get("declined"):
         return "declined", row["updated_at"]
     patches = [c["patch"] for c in row.get("commits") or []]
-    if patches and all(p in live for p in patches):
+    finished = bead == "closed" or bead is None and not row.get("begun")
+    if patches and finished and all(p in live for p in patches):
         return "live", max(live[p] for p in patches)
-    if patches and all(p in live or p in waiting for p in patches):
+    if patches and finished and all(p in live or p in waiting for p in patches):
         return "built", max(live.get(p) or waiting[p] for p in patches)
-    if any(p in gone for p in patches):
+    if any(p in gone for p in patches) and bead != "in_progress":
         return "undone", max(gone[p] for p in patches if p in gone)
     if patches or bead == "in_progress" or row.get("begun"):
         return "making", row["updated_at"]
@@ -145,8 +153,9 @@ def stands(row: dict, code: tuple[dict, dict, dict], bead: str | None) -> tuple[
 def says(v: dict) -> str:
     """The line under it: only what is known."""
     waits = f" \u00b7 {v['waits_for']}" if v["waits_for"] else ""
-    return {"heard": "Heard" + waits, "undone": "Taken out again" + waits, "making": "Being built",
-            "closed": "Done, not confirmed as built", "built": "Built \u00b7 live when the dashboard restarts", "live": "Live",
+    pieces = "" if not v["pieces"] else " \u00b7 one piece live" if v["pieces"] == 1 else f" \u00b7 {v['pieces']} pieces live"
+    return {"heard": "Heard" + waits, "undone": "Taken out again" + waits, "making": "Being built" + pieces,
+            "closed": "Done, not confirmed as built", "built": "Built \u00b7 not on this machine yet", "live": "Live",
             "declined": f"Not doing it: {v['why']}"}[v["state"]]
 
 
@@ -213,6 +222,8 @@ class AskedService:
         problems = self._problems(line or row["line"], waits_for, declined)
         if bead and not re.fullmatch(r"[a-z0-9]+-[a-z0-9.]{2,20}", bead):
             problems.append("--bead takes one task id.")
+        elif bead and self._no_such_task(org, bead):
+            problems.append(f"There is no task {bead} in this organization's tracker.")
         links = [{"id": str(c.get("id")), "patch": str(c.get("patch"))} for c in commits or [] if isinstance(c, dict)]
         if any(not _HEX.fullmatch(v) for c in links for v in c.values()):
             problems.append("--commit takes a commit that exists where you run this and changes something.")
@@ -224,6 +235,8 @@ class AskedService:
             row["commits"] = [c for c in row.get("commits") or [] if c["patch"] not in code[2]]
         if begun:
             row["begun"] = row.get("begun") or row["updated_at"]
+        elif links:
+            row["begun"] = ""                   # a commit on its own finishes it
         if links:
             known = {c["patch"] for c in links}
             row["commits"] = ([c for c in row.get("commits") or [] if c["patch"] not in known] + links)[-COMMITS_MAX:]
@@ -233,6 +246,12 @@ class AskedService:
         if view["bare"]:
             out["note"] = "The operator sees only that you heard it. Say what it waits for (--waits-for), or link its task (--bead)."
         return out
+
+    def _no_such_task(self, org: str, bead: str) -> bool:
+        try:
+            return bead not in self.beads(org, [bead])
+        except Exception:  # noqa: BLE001 - unreadable: taken as it is, and never called live meanwhile
+            return False
 
     # ---- reading --------------------------------------------------------
     def _statuses(self, org: str, rows: list[dict]) -> dict[str, str]:
@@ -244,10 +263,11 @@ class AskedService:
 
     @staticmethod
     def _view(key: str, row: dict, code: tuple, status: dict) -> dict:
-        state, since = stands(row, code, status.get(row.get("bead") or ""))
+        state, since = stands(row, code, status.get(row["bead"], UNKNOWN) if row.get("bead") else None)
         waits = row.get("waits_for") or ""
         return {"id": key.rpartition(":")[2], "key": key, "line": row["line"], "words": row["words"], "state": state, "at": row["at"],
                 "since": since, "waits_for": waits if state in ("heard", "undone") else "", "why": row.get("declined") or "",
+                "pieces": sum(c["patch"] in code[0] for c in row.get("commits") or []) if state == "making" else 0,
                 "message": row.get("message") or "", "ref": row["session_ref"], "named_by": row.get("named_by") or "",
                 "bare": state == "heard" and not waits and not row.get("bead")}
 
