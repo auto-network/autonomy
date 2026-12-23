@@ -134,5 +134,6 @@ def register(subparsers) -> None:
                                            "your name and your sentence stay with it. A document still needs its "
                                            "second reader, who is asked then. A key or a password is never lifted.")
     lift.add_argument("commit")
-    lift.add_argument("why", help="one sentence; it is kept, so nothing private in it")
+    lift.add_argument("why", help="one sentence; it is kept and copied, so say the class, never the thing: "
+                                 "\"the name in line 14 is made up\", not which name")
     lift.set_defaults(func=cmd_lift)
