@@ -651,7 +651,16 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    var there=o&&o.topics.some(function(t){return t.id===sel.topic}),idle=!quietOn&&!org().topics.some(full);if(o)s.selected={org:sel.org,topic:there?sel.topic:o.topics[0].id};
    state=s;if(!there||idle)settle();drawTopics();draw()}
  setInterval(applyQueued,400);
- window.SUMMARY_VIEW={look:newLook,state:function(){return state},work:work,busy:busy,replace:function(s){newLook(s.look);var j=JSON.stringify(s.orgs);if(j===shown)return;shown=j;queued=JSON.parse(JSON.stringify(s));applyQueued()}};
- applyLook();settle();drawTopics();draw();
+ /* where the person is, for coming back to it: organization, section, card, what is open and how far it was read */
+ function place_(){var o=org(),w=wide.matches,id=topId(),c=w&&id&&seat(id);return {org:o.id,topic:state.selected.topic,card:id||null,open:!!openAsk,line:w?opened:null,at:w?(c?[].map.call(c.children,function(x){return Math.round(x.scrollTop)}):[]):[openAsk?Math.round(view.kept||scroll.scrollTop):0]}}
+ /* start where they were; what is gone meanwhile is left out: the card's section, else the page as it opens by itself */
+ function goBack(p){if(!p)return;var o=state.orgs.find(function(o){return o.id===p.org});if(!o)return;var t=o.topics.find(function(t){return t.id===p.topic});state.selected={org:o.id,topic:t?t.id:o.topics[0].id};if(!t)return;
+   if(!full(t)){quietOn=t.id;allTopics=true;return}var a=cards(t).find(function(a){return a.id===p.card});
+   if(wide.matches){if(a||p.card===firstId())openIn[o.id]=p.card;opened=p.line||null;return}if(a)toFront(t,a.id)}
+ function goBackIn(p){if(!p||org().id!==p.org)return;if(wide.matches){var c=topId()===p.card&&seat(p.card);if(c)[].forEach.call(c.children,function(x,i){x.scrollTop=(p.at||[])[i]||0});return}
+   var a=p.open&&pile[0]&&pile[0].dataset.id===p.card&&cards(topic()).find(function(a){return a.id===p.card});if(!a)return;expand(a,pile[0]);view.y.x=view.z.x=0;landed(false);var y=(p.at||[])[0]||0;scroll.scrollTop=y;if(document.fonts&&document.fonts.ready){var set=scroll.scrollTop;document.fonts.ready.then(function(){if(openAsk===a&&scroll.scrollTop===set)scroll.scrollTop=y})}}
+ var was_=null;try{was_=window.parent!==window&&window.parent.FRONT_PAGE_PLACE||null}catch(e){}
+ window.SUMMARY_VIEW={place:place_,look:newLook,state:function(){return state},work:work,busy:busy,replace:function(s){newLook(s.look);var j=JSON.stringify(s.orgs);if(j===shown)return;shown=j;queued=JSON.parse(JSON.stringify(s));applyQueued()}};
+ applyLook();try{goBack(was_)}catch(e){was_=null}if(!quietOn)settle();drawTopics();draw();if(was_){mark(topicsEl,state.selected.topic);try{goBackIn(was_)}catch(e){}}
 })(0);
 </script>

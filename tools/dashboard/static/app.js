@@ -2102,11 +2102,22 @@ window.Autonomy.openNav = function () {
   return window.AutonomyShellChrome.setNavOpen(true);
 };
 
+// Where the person is on the front page (organization, section, card, opened
+// view, scroll), kept in this history entry: coming back to it starts there.
+// This tab only; a fresh visit has none and starts as usual.
+function _frontPagePlace() {
+  const frame = document.getElementById('summary-frame');
+  try {
+    const place = frame && frame.contentWindow.SUMMARY_VIEW && frame.contentWindow.SUMMARY_VIEW.place();
+    return place ? { front: place } : {};
+  } catch (_e) { return {}; }
+}
+
 function navigateTo(path) {
   if (path === window.location.pathname + window.location.search) return;
   _recordOperatorActivity();
   const fromPath = window.location.pathname;
-  history.replaceState({ scrollY: window.scrollY }, '');
+  history.replaceState({ scrollY: window.scrollY, ..._frontPagePlace() }, '');
   history.pushState({}, '', path);
   // Record the most-recently-viewed session here (not only in route()): the
   // mobile overlay branch below returns BEFORE route() runs, so recording in
@@ -2171,6 +2182,7 @@ function renderSummaryFragment() {
   pageTitle.textContent = 'Front page';
   // Its text boxes may use the capsule (voice_surfaces in /api/plugins).
   window.Autonomy._activePluginId = 'summary';
+  window.FRONT_PAGE_PLACE = (history.state && history.state.front) || null;
   _replaceFragment(content,
     '<div id="summary-frame-host" style="position:fixed;right:0;bottom:0;z-index:10;background:#0f1012">'
     + '<iframe id="summary-frame" title="Front page" src="/summary"'
@@ -2262,8 +2274,19 @@ function renderSummaryFragment() {
     vv.addEventListener('scroll', place);
   }
   const timer = setInterval(paint, 700);
+  // Leaving by the browser's own back or forward gives no moment to note the
+  // place, so it is noted as it changes (iOS allows 100 writes in 30 seconds).
+  let noted = JSON.stringify(history.state && history.state.front || null);
+  const keeper = setInterval(() => {
+    const { front } = _frontPagePlace();
+    const now = JSON.stringify(front || null);
+    if (!front || now === noted || !document.body.contains(frame)) return;
+    noted = now;
+    history.replaceState({ ...(history.state || {}), front }, '');
+  }, 1000);
   window.addEventListener('app:navigating', () => {
     clearInterval(timer);
+    clearInterval(keeper);
     shape.stop();
     sized.disconnect();
     window.removeEventListener('resize', place);
