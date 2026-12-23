@@ -153,7 +153,7 @@ def test_the_next_look_is_when_the_next_try_is_due(monkeypatch):
 @pytest.mark.parametrize("state,reason,kind", [
     ("building", None, "images-preparing"),
     ("failed", image_build_worker.image_builder.NOT_DOWNLOADED, "images-no-download"),
-    ("failed", "Building them failed.", "images-not-built"),
+    ("failed", image_build_worker.image_builder.NOT_BUILT, "images-not-built"),
     ("failed", image_build_worker.NOBODY, "images-nobody"),
 ])
 def test_somebody_who_starts_a_session_is_told_and_a_try_begins(monkeypatch, state, reason, kind):
@@ -264,7 +264,7 @@ def test_images_nobody_prepares_are_not_said_to_be_building(monkeypatch):
     assert image_build_worker.state()["state"] == "building"  # just started
     monkeypatch.setattr(image_build_worker, "_process_started", -1000.0)
     told = image_build_worker.state()
-    assert (told["state"], told["reason"]) == ("failed", "Nothing is preparing them.")
+    assert (told["state"], told["reason"]) == ("failed", "Nothing is preparing your sessions.")
     monkeypatch.setattr(image_build_worker, "_asked", True)
     assert image_build_worker.state()["state"] == "building"
     monkeypatch.setattr(image_build_worker, "_asked", False)

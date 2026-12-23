@@ -698,7 +698,7 @@ def test_what_the_page_is_told(stores, repo, tmp_path, monkeypatch):
     image_builder.refresh(repo_root=repo, runner=docker, lock_path=lock)
     failed = state()
     assert failed["state"] == "failed" and failed["next_try_at"] and failed["tries"] == 1
-    assert "apt failed" in failed["error_end"] and failed["reason"] == "Building them failed."
+    assert "apt failed" in failed["error_end"] and failed["reason"] == image_builder.NOT_BUILT
     stores.base["default"]["error"] = "x" * 900 + "\nfailed commit on ref \"manifest\""
     assert "downloaded" in state()["reason"] and len(state()["error_end"]) == 600
 
@@ -917,7 +917,7 @@ def test_a_new_machine_without_disk_space_says_so_and_tries_again(stores, repo, 
     assert refresh(repo, docker, background=True)[0].action == "failed"
     assert not builds(docker)
     said = image_builder.base_state(repo, runner=docker, lock_path=repo / "lock")
-    assert (said["state"], said["reason"]) == ("failed", image_builder.NO_SPACE)
+    assert (said["state"], said["reason"]) == ("failed", image_builder.NO_ROOM)
     assert said["next_try_at"]
     machine.disk = (40, 8)
     assert refresh(repo, docker, background=True, again=True)[0].action == "built"

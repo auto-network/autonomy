@@ -52,9 +52,9 @@ _STARTING_S = 120
 _process_started = time.monotonic()
 
 
-NOBODY = "Nothing is preparing them."
+NOBODY = "Nothing is preparing your sessions."
 _KIND_OF_REASON = {image_builder.NOT_DOWNLOADED: "images-no-download", NOBODY: "images-nobody",
-                   image_builder.NO_SPACE: "images-no-space"}
+                   image_builder.NO_ROOM: "images-no-space"}
 
 #: How soon to look again at a build that waits (image_builder: a full test
 #: pass, too little disk space), and those that wait: image -> why.

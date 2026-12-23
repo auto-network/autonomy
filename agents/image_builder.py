@@ -753,7 +753,10 @@ def _refresh_running(path: Path) -> datetime | None:
     return None
 
 
-NOT_DOWNLOADED = "Something they need could not be downloaded."
+#: Why there are none, each a sentence that stands by itself on a page.
+NOT_DOWNLOADED = "Your sessions could not be prepared: something they need could not be downloaded."
+NOT_BUILT = "Your sessions could not be prepared: building them failed."
+NO_ROOM = "Your sessions could not be prepared: this computer has too little free disk space."
 _NO_DOWNLOAD = re.compile(
     r"could not resolve|temporary failure|timed? ?out|timeout|connection (refused|reset)|"
     r"network is unreachable|no route to host|TLS handshake|failed to fetch|toomanyrequests|"
@@ -776,9 +779,9 @@ def base_state(repo_root: Path, *, runner=subprocess.run, lock_path: Path | None
                 "started_at": since.isoformat(timespec="seconds") if since else None}
     error = str(last["error"])
     return {**state, "state": "failed", "error_end": error[-600:],
-            "reason": NO_SPACE if NO_SPACE in error
+            "reason": NO_ROOM if NO_SPACE in error
             else NOT_DOWNLOADED if _NO_DOWNLOAD.search(error[-600:])
-            else "Building them failed.",
+            else NOT_BUILT,
             "next_try_at": last.get("next_try_at"), "tries": int(last.get("tries") or 1)}
 
 
