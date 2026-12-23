@@ -20,6 +20,7 @@ from .registry import (
     SchemaValidationError,
     SettingSchema,
     home,
+    keyed_per_entity,
     publication_band,
 )
 
@@ -37,6 +38,7 @@ SYNOPSIS = {
 
 @publication_band(min="raw", max="curated")
 @home("personal")
+@keyed_per_entity(key_strategy="service_name")
 class ServiceWatchV1(SettingSchema):
     """Shape of a ``dashboard.service-watch#1`` payload."""
 
