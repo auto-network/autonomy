@@ -281,7 +281,9 @@ test('founding declares a fresh recovery key in the genesis and the registration
 test('a founder with no recovery code is asked for one before anything is unlocked or sent', async () => {
   const d = await dashboard({}, { withRecovery: false });
   await assert.rejects(create(d), (error) => error instanceof RecoveryCodeRequired
-    && error.code === 'recovery-code-required' && /Recovery code/.test(error.message));
+    && error.code === 'recovery-code-required' && /Recovery code/.test(error.message)
+    // Nothing can use an organization's recovery key yet (auto-necpu): no promise.
+    && !/back|stolen/.test(error.message));
   assert.ok(!d.calls.some((c) => c.route === 'GET /api/identity/unlock/preparation'), 'no unlock');
   assert.ok(!d.calls.some((c) => c.route.includes('/founding/') || LOCAL.includes(c.route)));
 });

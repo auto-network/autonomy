@@ -661,9 +661,8 @@ const ORG_RECOVERY_KEY_PURPOSE = 'autonomy/org-recovery-key/v1';
 /** Founding needs the founder's recovery code first (auto-60mc9). */
 class RecoveryCodeRequired extends Error {
   constructor() {
-    super('Create a recovery code before founding an organization: open your '
-      + 'identity menu, choose Manage credentials, then Recovery code. The code '
-      + 'is what lets you take the organization back if its key is ever stolen.');
+    super('Before you create an organization, make a recovery code: open your profile, '
+      + 'then Credentials, then Recovery code.');
     this.name = 'RecoveryCodeRequired';
     this.code = 'recovery-code-required';
   }
