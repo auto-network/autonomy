@@ -4,7 +4,7 @@
 # to any registry is required. Every external fetch (base image, PyPI,
 # tailwind binary) is anonymous and operator-overridable via build args,
 # so the whole build can be pointed at mirrors you control. No license
-# check, no phone-home. See DEPLOY.md ("Sovereign distribution").
+# check. See DEPLOY.md ("Sovereign distribution").
 #
 #   docker compose up                # from the repo root (preferred)
 #   docker build -f deploy/Dockerfile -t autonomy-node .
@@ -194,9 +194,12 @@ COPY deploy/requirements.txt deploy/requirements.webrtc.txt /app/deploy/
 # a free-threaded base (raptorq ships abi3 wheels only, which a free-threaded
 # interpreter cannot use); removed again in the same layer. On a GIL base the
 # wheel is used and the toolchain is idle.
+# WEBRTC=0 leaves deploy/requirements.webrtc.txt out: a published image must not
+# carry av (see that file).
+ARG WEBRTC=1
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
     && pip install --no-cache-dir -r /app/deploy/requirements.txt \
-    && if python3 -c "import sys; sys.exit(0 if getattr(sys, '_is_gil_enabled', lambda: True)() else 1)"; then \
+    && if [ "$WEBRTC" = 1 ] && python3 -c "import sys; sys.exit(0 if getattr(sys, '_is_gil_enabled', lambda: True)() else 1)"; then \
         pip install --no-cache-dir -r /app/deploy/requirements.webrtc.txt; \
     fi \
     && apt-get purge -y --auto-remove build-essential \

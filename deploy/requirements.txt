@@ -55,22 +55,7 @@ pywebpush==2.4.0
 # Explicit CNAME/A/AAAA resolution for Web Push DNS-pinned safe egress. ISC.
 dnspython==2.8.0
 
-# ── WebRTC (aiortc) — ACTIVE, user-side installs only ────────────────────
-# Transitive set for the frozen WebRTC stack selection
-# (tools/network/ICE_STACK_SELECTION.md, auto-zg3ue). Resolved against the
-# pins above on 2026-08-13; cryptography stays at 49.0.0. Dashboard suite
-# verified in this exact environment: no failure attributable to aiortc/av.
-#
-# LICENSE DISPOSITION (operator, 2026-08-13): av's PyPI wheel bundles an
-# FFmpeg that links GPL x264/x265 while self-labeling LGPL (brief:
-# graph://42e64126-23d). Installing it user-side from PyPI is fine — we
-# distribute nothing. STANDING RULE: av never ships inside an artifact we
-# publish (prebuilt images exclude it or install it first-boot on the
-# user's side). Revisit only if that rule ever has to break.
-# aiortc, pylibsrtp and google-crc32c: deploy/requirements.webrtc.txt
-# (installed only on a Python with a GIL; see that file).
-aioice==0.10.2
-av==17.1.0
-pyee==13.0.1
-ifaddr==0.2.0
+# WebAuthn's certificate checks (a dependency of webauthn); pinned because
+# deploy/requirements.webrtc.txt is resolved against the same version.
 pyOpenSSL==26.4.0
+# WebRTC (aiortc, av and what they need): deploy/requirements.webrtc.txt.

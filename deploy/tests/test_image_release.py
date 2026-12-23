@@ -130,6 +130,16 @@ def test_nothing_is_published_that_only_its_maker_may_distribute(release_env):
         assert "autonomy-session" not in log.read_text() + lock_file.read_text()
         assert "host-terminal" not in log.read_text() + lock_file.read_text()
         assert "--build-arg WEBRTC=0" in _node_build(_builds(log))
+    dockerfile = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+    step = next(part for part in dockerfile.split("\nRUN ") if "requirements.webrtc.txt; " in part)
+    assert re.search(r'&& if \[ "\$WEBRTC" = 1 \] && python3 .*; then \\\n +pip install --no-cache-dir -r /app/deploy/requirements\.webrtc\.txt;', step)
+    assert step.count("requirements.webrtc.txt") == 1
+
+    def pins(name: str) -> set[str]:
+        lines = (ROOT / "deploy" / name).read_text(encoding="utf-8").splitlines()
+        return {line.split("==")[0].lower() for line in lines if re.match(r"[A-Za-z]", line)}
+    assert not pins("requirements.txt") & {"av", "aiortc"}
+    assert {"av", "aiortc"} <= pins("requirements.webrtc.txt")
 
 
 def test_the_image_carries_the_whole_history_and_a_cut_off_checkout_is_refused(release_env, tmp_path):

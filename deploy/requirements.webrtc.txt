@@ -5,6 +5,19 @@
 # wheels for free-threaded Python", pylibsrtp 1.0.0), and google-crc32c's C
 # extension re-enables the GIL when imported. The WebRTC upgrade code stays;
 # on a free-threaded image it fails when invoked, and viewers use the relay.
+#
+# av's PyPI wheel bundles an FFmpeg that links GPL x264/x265 while labeling
+# itself LGPL (graph://42e64126-23d). STANDING RULE (operator, 2026-08-13): av
+# never ships inside an artifact we publish. So all of this is installed only
+# where a user builds the node image: deploy/publish-images.sh builds with
+# WEBRTC=0, which skips this file whatever the Python.
+#
+# Resolved against deploy/requirements.txt on 2026-08-13
+# (tools/network/ICE_STACK_SELECTION.md, auto-zg3ue).
 aiortc==1.15.0
+aioice==0.10.2
+av==17.1.0
+pyee==13.0.1
+ifaddr==0.2.0
 pylibsrtp==1.0.0
 google-crc32c==1.8.0
