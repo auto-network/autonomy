@@ -528,6 +528,13 @@ def _fail(error: str) -> dict:
     return {"ok": False, "error": error}
 
 
+def _connection_not_up(exc: Exception) -> dict:
+    """The serving tunnel isn't there. Its own words name files on this
+    computer: they go to the log, and the person reads what they can do."""
+    logger.warning("the serving tunnel did not come up in time: %s", exc)
+    return _fail("This computer isn't connected to auto.network right now. Try again in a minute.")
+
+
 def _binding_drift_error(staged: dict, binding: dict) -> str | None:
     """Confused-deputy guard, half two: the frozen snapshot is the ONLY
     execution context, and any drift of the live binding away from it
@@ -1009,7 +1016,7 @@ async def _execute_share_link_publish_tunnel(
         try:
             serving_machine = await asyncio.to_thread(_local_serving_machine, org)
         except TunnelUnavailable as exc:
-            return _fail(f"the serving tunnel did not come up in time ({exc})")
+            return _connection_not_up(exc)
         if serving_machine is None:
             # Publishing it org-wide would reproduce the split (2026-09-10):
             # another machine's connector takes the viewer and cannot find
@@ -1089,7 +1096,7 @@ async def _execute_share_link_publish_tunnel(
             reply = await asyncio.to_thread(_create_link_over_tunnel, org, args)
         except TunnelUnavailable as exc:
             await asyncio.to_thread(_drop_cached_grant, grant_id, org)
-            return _fail(f"the serving tunnel did not come up in time ({exc})")
+            return _connection_not_up(exc)
     except Exception as exc:
         await asyncio.to_thread(_drop_cached_grant, grant_id, org)
         return _fail(f"the publish failed before the registry created the link ({exc})")

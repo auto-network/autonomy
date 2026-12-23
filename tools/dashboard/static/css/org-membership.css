@@ -84,6 +84,7 @@ away — a zero-width name is worse than a two-line row. */
 .mem-primary:disabled { opacity: .45; cursor: default; }
 .mem-link-code { display: block; width: 100%; margin: .5rem 0; padding: .55rem; border: 1px solid #374151; border-radius: .35rem; color: #c7d2fe; background: rgba(3,7,18,.7); font: .58rem/1rem ui-monospace,SFMono-Regular,Menlo,monospace; overflow-wrap: anywhere; text-align: left; cursor: pointer; }
 .mem-once { color: #fcd34d; font-size: .58rem; }
+.mem-note { margin: .35rem 0 0; color: #9ca3af; font-size: .6rem; }
 /* Production mobile behavior: the dialog goes single-pane (org-settings.css
 data-view) — the rail is the list step, the pane is the detail step. */
 @media (max-width: 767px) {

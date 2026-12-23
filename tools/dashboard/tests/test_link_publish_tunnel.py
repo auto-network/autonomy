@@ -459,7 +459,9 @@ def test_publish_starts_tunnel_and_fails_if_it_never_comes_up(
     result = _decide_and_wait(env, rid, envelope)
 
     assert result["execution"]["ok"] is False
-    assert "serving tunnel did not come up" in result["execution"]["error"]
+    # What the person can do; the tunnel's own words name files and go to the log.
+    assert result["execution"]["error"] == (
+        "This computer isn't connected to auto.network right now. Try again in a minute.")
     assert _cached_grants() == {}        # no grant for an unminted link
     assert started == [ORG]              # the publish DID start the tunnel first
 

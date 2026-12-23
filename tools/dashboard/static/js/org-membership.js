@@ -426,7 +426,7 @@
               + (self.busy === 'approve:' + claim.claim_key ? 'Approving' : 'Approve') + '</button>')
           + '</article>';
       });
-      html += '</div><p class="mem-once">To turn somebody down, deactivate the invitation they came with.</p></div>';
+      html += '</div><p class="mem-note">To turn somebody down, deactivate the invitation they came with.</p></div>';
     }
     this.silentMachines().forEach(function (machine) {
       html += '<p class="mem-line2" data-silent-machine="' + esc(machine.machine_pub) + '">'
@@ -1088,7 +1088,7 @@
         result: {
           working: 'Publishing the invitation', success: 'Invitation published',
           copy: title + ' is signed and its join link is live.',
-          fact: { name: title, byline: 'Published on auto.network' },
+          fact: { name: title, byline: '' },
         },
         onClose: function () {
           zero(opened);
