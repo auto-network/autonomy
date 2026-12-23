@@ -7,7 +7,7 @@
  * What concerns one card goes in the order it was done. No connection, 502, 503 and 504 say that the server is away: then only the
  * oldest one knocks, and once it answers, all go in their order. No reply, 408 and 429 say something about this one thing only: it
  * waits, with what belongs to its card, and holds up nobody else. So does a 503 that says why it can't (a status word, e.g. "locked"):
- * why() is that word, for the page to say. After keep ms it is given up, with that word, and the page gives the words back.
+ * why(its number) is that word, for the page to say. After keep ms it is given up, with that word, and the page gives the words back.
  *
  * A "take back" is a hinge: what comes after it on its card is only right once it is through. So it is tried as long as anything that
  * waits on the same card, before it or behind it; and when it is given up or refused, what stands behind it is given up with it. */
@@ -84,7 +84,11 @@
       /* the connection is back, or the app came to the front: no need to wait any longer */
       now: function () { if (wake) { wake(); wake = null; failures = Math.min(failures, 1); } items.forEach(function (x) { if (x.rest) { x.rest(); x.rest = null; x.alone = 0; } }); next(); },
       waiting: function () { return items.length; },
-      why: function () { return items.reduce(function (w, x) { return w || x.why || ''; }, ''); },
+      /* for the thing with this number, its own reason or that of an earlier one on its card, which it waits for; without a number, anybody's */
+      why: function (n) {
+        var me = n && items.find(function (x) { return x.body.n === n; }); if (n && !me) return '';
+        return items.reduce(function (w, x) { return w || (!n || x.key === me.key && x.id <= me.id) && x.why || ''; }, '');
+      },
     };
   }
   /* What the page shows of a question while an answer or a taking back is still on its way: what they did last, never an older state. A new

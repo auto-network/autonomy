@@ -171,3 +171,9 @@ test('a server that is merely away has given no reason', async () => {
 test('a reason that is over is not said any more', async () => {
   let r = 503; const w = world(() => r, { status: 'locked' }), m = w.send('message'); await w.pass(5e3); assert.equal(w.again.why(), 'locked'); r = 0; await w.pass(30e3); assert.equal(w.again.why(), ''); r = 200; await w.pass(20e3); assert.ok(m.ok);
 });
+
+test('the reason is that of the thing itself, or of what it waits behind; another one\'s is not', async () => {
+  const w = world(p => p === '/locked' ? 503 : 'never', { status: 'locked' }), n = i => '1766500000000.' + i + '.abcdef', send = (p, key, i, hinge) => w.again.send('/' + p, { n: n(i) }, key, 3600e3, hinge).catch(() => {});
+  send('locked', 'a', 1); send('revert', 'a', 2, true); send('slow', 'b', 3); await w.pass(8e3);
+  assert.deepEqual([1, 2, 3, 9].map(i => w.again.why(n(i))), ['locked', 'locked', '', '']); assert.equal(w.again.why(), 'locked');
+});

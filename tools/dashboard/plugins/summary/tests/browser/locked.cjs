@@ -18,5 +18,7 @@ require('./closed_world.cjs').play('locked', async w => {
     await begin(); await tap('k:1', 'h2'); await t.wait(700); await type('Only on Saturdays.', '.foot'); await t.wait(5600); await tap('k:1', 'h2'); await t.wait(700); out['own words to a question: in its box, with the reason'] = await text('.foot .tx') === 'Only on Saturdays.' && /Your vault was locked/.test(await text('.foot')) && await left() === 0;
     await t.js(`(()=>{const e=document.querySelector('.foot .tx');e.focus();document.execCommand('selectAll');document.execCommand('delete')})()`); await t.wait(200); await t.js(`document.execCommand('insertText',false,'Other words')`); await t.wait(200); out['other words don\u2019t carry it'] = !/vault/.test(await text('.foot'));
 
+    await begin(); w.mode = 'answers locked'; await type('Is the lamp there?'); await tap('k:1', '.opt'); await t.wait(900); out['each says its own reason'] = (await card('k:1')).includes(waits) && await line() === 'Waiting for the server.';
+
     await begin(); await tap('k:1', '.never_'); await t.wait(4300); out['a dismissal comes back with the reason'] = /Your vault was locked, so that wasn’t sent\. The card is back\./.test(await toast()) && w.stored.length === 0;
 });

@@ -24,7 +24,8 @@ const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { r
   const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss)$/.test(path_)) return json({});
   tries.push({path: path_, body, mode}); if (mode === 'hang') return;      // what they do gets no reply, while everything else works
   if (mode === 'away') return tries.length % 2 ? json({}, 503) : q.socket.destroy();
-  if (mode === 'locked') return json({status: 'locked', error: 'Your vault is locked. It goes out when you open it.'}, 503);
+  if (mode === 'answers locked' && !path_.endsWith('answer')) return;      // the message gets no reply
+  if (mode.endsWith('locked')) return json({status: 'locked', error: 'Your vault is locked. It goes out when you open it.'}, 503);
   if (mode === 'refuse') return json({error: 'no'}, 404);
   if (path_.endsWith('answer') && body.waited && body.ask === 'k:2') return json({status: 'ask'});
   const refused = rule(path_, body); if (refused) return json(refused);

@@ -359,6 +359,9 @@ class SummaryService:
             self._running[key] = time.time()
             try:
                 await asyncio.to_thread(self.render_once, *key)
+            except PermissionError:                     # nothing can be signed right now: this page is made once it can
+                logger.info("summary: the page of %s waits, its rows can't be signed now", key[1])
+                asyncio.get_running_loop().call_later(RETRY_S, self.notify, *key)
             except Exception:  # noqa: BLE001
                 logger.exception("summary: render failed for %s", key[1])
             finally:

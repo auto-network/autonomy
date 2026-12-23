@@ -95,7 +95,7 @@
     /* a status card stands for its section: written there, to the session behind it */
     var place = a.kind === 'info' ? { kind: 'section', ref: a.topic } : { kind: 'card', ref: a.id, about: clipped(a.ask, 118) };
     return Promise.resolve(V().tell(place, to, text, { label: to && to.label || who(v), showing: about, topic: a.kind === 'info' ? a.topic : undefined,
-      late: function (s) { m.state = s; if (view === v) draw(true); } }, files)).then(function (ok) {
+      late: function (s, n) { m.state = s; m.n = n; if (view === v) draw(true); } }, files)).then(function (ok) {
       if (ok === false) { v.sending.splice(v.sending.indexOf(m), 1); v.about = about; } else m.state = 'sent';
       if (view === v) draw(true); return ok;
     });
@@ -170,11 +170,11 @@
     p.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); p.onclick(); } };
   }
   /* one quiet line, the same words as on the card itself (OD-148) */
-  function waits(x) { return window.SUMMARY_WAITS ? SUMMARY_WAITS(x) : x; }
+  function waits(x, n) { return window.SUMMARY_WAITS ? SUMMARY_WAITS(x, n) : x; }
   function sentLine(l) {
     if (l.state === 'sending') return 'Sending';
-    if (l.state === 'slow') return waits('Waiting for the server.');
-    if (l.state === 'lost') return waits('No answer yet. It keeps trying.');
+    if (l.state === 'slow') return waits('Waiting for the server.', l.n);
+    if (l.state === 'lost') return waits('No answer yet. It keeps trying.', l.n);
     var m = Math.max(0, Math.floor((Date.now() - Date.parse(l.at)) / 60000)), h = Math.round(m / 60);
     var when = 'Sent ' + (m < 1 ? 'just now' : m === 1 ? '1 minute ago' : m < 60 ? m + ' minutes ago' : h === 1 ? '1 hour ago' : h < 48 ? h + ' hours ago' : Math.round(h / 24) + ' days ago');
     return l.state === 'waiting' ? when + '. Not delivered yet; it keeps trying.' : when + ', waiting for an answer';

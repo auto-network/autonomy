@@ -218,6 +218,27 @@ def test_an_overview_that_was_accepted_is_kept_until_it_can_be_signed(d, monkeyp
     asyncio.run(go())
 
 
+def test_a_session_page_that_could_not_be_signed_is_made_later_by_itself(d, monkeypatch):
+    store, made = librarian.SettingsStore(), []
+    monkeypatch.setattr(librarian, "RETRY_S", 0.05)
+    monkeypatch.setattr(store, "config", lambda strict=False: {**librarian.config_defaults(), "debounce_s": 0})
+
+    async def go():
+        svc = librarian.SummaryService(store, renderers=(None, None))
+        monkeypatch.setattr(svc, "render_once", lambda org, s: (store.ready(org), made.append(s)))
+        d.lock()
+        worker = asyncio.create_task(svc.worker())
+        svc.notify(ORG, "s1")
+        await asyncio.sleep(0.3)
+        assert made == []
+        d.open()
+        await asyncio.sleep(0.3)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+    asyncio.run(go())
+    assert made == ["s1"]
+
+
 def test_the_operators_own_space_is_written_as_before(d):
     """Unsigned by design: it has no ledger and no other member."""
     d.lock()
