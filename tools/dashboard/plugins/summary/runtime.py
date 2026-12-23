@@ -962,17 +962,41 @@ def who_answers(org: str) -> str:
     return succession().follow(org, row["session"]) if row and row.get("session") else ""
 
 
-_ASKED = None
+_ASKED = _TASKS = None
+TASKS_TIMEOUT_S = 5.0
+
+
+def _tasks():
+    global _TASKS
+    if _TASKS is None:
+        from tools.dashboard.plugins.summary import asked
+        _TASKS = asked.Tasks(_read_task_statuses)
+    return _TASKS
+
+
+def _read_task_statuses(org: str, ids: list[str]) -> dict[str, str]:
+    """From the organization's tracker, on this machine or on the one that
+    holds it. Raises when it can't be read."""
+    from tools.dashboard import beads_home, remote_api
+    from tools.dashboard.dao import beads as dao_beads
+    holder = beads_home.elsewhere(org)
+    if holder is None:
+        return dao_beads.get_bead_statuses(ids, org=org)
+    from urllib.parse import urlencode
+    status, data, record = _run(remote_api.call_json((remote_api.FLEET, holder), "GET", "/api/summary/tasks/local",
+                                                     query=urlencode({"org": org, "ids": ",".join(ids)}), timeout=TASKS_TIMEOUT_S), TASKS_TIMEOUT_S + 1)
+    if status != 200 or not isinstance((data or {}).get("tasks"), dict):
+        raise RuntimeError(f"the machine that holds the tasks of {org} did not say: {status} {record}")
+    return {str(k): str(v) for k, v in data["tasks"].items() if k in ids}
 
 
 def asked_service():
     global _ASKED
     if _ASKED is None:
-        from tools.dashboard.dao import beads as dao_beads
         from tools.dashboard.plugins.summary import asked
         _ASKED = asked.AskedService(
             MemorySetStore("SessionRequestV1") if MOCK else _SetStore(REQUEST_SET_ID), code=asked.RUNNING,
-            beads=(lambda org, ids: dict.fromkeys(ids, "open")) if MOCK else lambda org, ids: dao_beads.get_bead_statuses(ids, org=org),
+            beads=(lambda org, ids: dict.fromkeys(ids, "open")) if MOCK else _tasks().statuses,
             message=lambda org, mid: next((r for k, r in message_service().current(org) if k.rpartition(":")[2] == mid), None),
             follow=lambda org, ref: succession().follow(org, ref), known=_running_ref)
     return _ASKED

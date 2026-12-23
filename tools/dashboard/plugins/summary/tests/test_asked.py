@@ -291,6 +291,83 @@ def test_a_command_reaches_the_route_whole(q, monkeypatch, capsys):
     assert q.state(rid) == "making" and "making" in capsys.readouterr().out
 
 
+def test_a_loaded_line_says_when_they_said_it_and_the_order_is_by_that(q):
+    a = q.took(line="Said first", said_at="2026-12-22T23:36:00Z").json()["id"]
+    q.took(line="Said second", said_at="2026-12-22T23:50:00Z")
+    b = q.took(line="Begun first", said_at="2026-12-22T23:01:00Z", begun=True).json()["id"]
+    q.took(line="Begun second", said_at="2026-12-22T23:02:00Z", begun=True)
+    assert [i["line"] for i in q.card()["open"]] == ["Begun second", "Begun first", "Said second", "Said first"]
+    assert q.card()["open"][-1]["at"] == "2026-12-22T23:36:00Z"
+    assert q.post(f"took/{a}", {"said_at": "2027-05-01T00:00:00Z"}).status_code == 400
+    assert q.post(f"took/{b}", {"said_at": "yesterday"}).status_code == 400
+
+
+def test_a_repeated_request_is_shown_once(q):
+    first, again = (q.took(line=x).json()["id"] for x in ("The overview on the phone", "Bring the desktop view to the phone"))
+    assert q.post(f"took/{again}", {"same_as": again}).status_code == 400 and q.post(f"took/{again}", {"same_as": "ffffffff"}).status_code == 400
+    q.post(f"took/{again}", {"same_as": first})
+    assert [i["id"] for i in q.card()["open"]] == [first]
+    assert q.post(f"took/{first}", {"same_as": again}).status_code == 400       # or neither would show
+
+
+def test_a_request_can_be_given_to_another_session(q):
+    q.reqs.known = lambda org, name: {"s2": "s2@beta"}.get(name, "")
+    rid = q.took().json()["id"]
+    assert q.post(f"took/{rid}", {"session": "nobody"}).status_code == 400
+    q.post(f"took/{rid}", {"session": "s2"})
+    assert q.card()["open"][0]["ref"]["ref"] == "s2@beta"
+
+
+def test_tasks_are_read_where_the_tracker_is(monkeypatch):
+    """SJC has no tracker: every linked task was unknown there, and a finished
+    request stayed at "one piece live" (2026-12-23)."""
+    from tools.dashboard import beads_home, remote_api
+    from tools.dashboard.dao import beads as dao_beads
+    asked_of, answer = [], [(200, {"tasks": {"auto-abcde": "closed", "auto-other": "open"}}, {})]
+
+    async def call_json(target, method, path, **kw):
+        asked_of.append((target, path, kw["query"]))
+        return answer[0]
+    monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(runtime, "_run", lambda coro, timeout: __import__("asyncio").run(coro))
+    monkeypatch.setattr(dao_beads, "get_bead_statuses", lambda ids, org: {"auto-abcde": "here"})
+    monkeypatch.setattr(beads_home, "elsewhere", lambda org: "home-key")
+    assert runtime._read_task_statuses(A, ["auto-abcde"]) == {"auto-abcde": "closed"}
+    assert asked_of == [((remote_api.FLEET, "home-key"), "/api/summary/tasks/local", "org=autonomy&ids=auto-abcde")]
+    for bad in ((503, {"error": "x"}, {}), (None, None, {"refusal": "unreachable"}), (404, None, {})):
+        answer[0] = bad
+        with pytest.raises(RuntimeError):
+            runtime._read_task_statuses(A, ["auto-abcde"])
+    monkeypatch.setattr(beads_home, "elsewhere", lambda org: None)
+    assert runtime._read_task_statuses(A, ["auto-abcde"]) == {"auto-abcde": "here"}
+
+
+def test_the_page_takes_what_is_known_of_a_task_and_forgets_it_in_time():
+    now, reads, broken = [0.0], [], [False]
+
+    def read(org, ids):
+        reads.append(ids)
+        if broken[0]:
+            raise OSError("the other machine is away")
+        return {i: "open" for i in ids if i != "auto-gone0"}
+    t = asked.Tasks(read, clock=lambda: now[0])
+    assert t.statuses(A, ["auto-abcde"]) == t.statuses(A, ["auto-abcde"]) == {"auto-abcde": "open"} and len(reads) == 1
+    assert t.statuses(A, ["auto-gone0"]) == {}
+    broken[0], now[0] = True, 14 * 60.0
+    with pytest.raises(OSError):
+        t.refresh(A)
+    assert t.statuses(A, ["auto-abcde"]) == {"auto-abcde": "open"}      # away for a moment
+    now[0] = 16 * 60.0
+    with pytest.raises(OSError):                                        # too long: unknown, and never called live
+        t.statuses(A, ["auto-abcde"])
+
+
+def test_only_the_operators_machines_read_task_statuses():
+    from tools.dashboard import remote_api
+    from tools.dashboard.plugins.summary.entrypoints import api
+    assert remote_api.rule_of(api.get_tasks_local).kinds == (remote_api.FLEET,)
+
+
 def test_bare_for_a_day_is_overdue_and_anything_said_clears_it(q):
     bare, said, done = (q.took(line=x).json() for x in ("One", "Two", "Three"))
     assert "--waits-for" in bare["note"]

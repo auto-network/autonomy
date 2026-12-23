@@ -520,7 +520,7 @@ async def _session_body(request: Request):
 
 
 def _links(body: dict) -> dict:
-    return {**{k: str(body.get(k) or "") for k in ("bead", "waits_for", "declined")},
+    return {**{k: str(body.get(k) or "") for k in ("bead", "waits_for", "declined", "said_at", "same_as")},
             "begun": body.get("begun") is True, "commits": body["commits"][:asked.COMMITS_MAX] if isinstance(body.get("commits"), list) else []}
 
 
@@ -540,14 +540,16 @@ async def post_took(request: Request) -> JSONResponse:
 
 
 async def post_took_more(request: Request) -> JSONResponse:
-    """The session that does it, or the one that named it, says more."""
+    """The session that does it, or the one that named it, says more, or
+    gives it to another *session* its organization sees running."""
     got = await _session_body(request)
     if isinstance(got, JSONResponse):
         return got
     caller, org, body = got
     rt = _asks()
     out = await asyncio.to_thread(lambda: rt.asked_service().update(
-        org, f"{caller}@{rt.machine_label()}", request.path_params["request_id"], line=str(body.get("line") or ""), **_links(body)))
+        org, f"{caller}@{rt.machine_label()}", request.path_params["request_id"], line=str(body.get("line") or ""),
+        holder=str(body.get("session") or ""), **_links(body)))
     return JSONResponse(out, status_code={"missing": 404, "rejected": 400}.get(out["status"], 200))
 
 
@@ -1044,6 +1046,25 @@ async def get_live_local(request: Request) -> JSONResponse:
     return JSONResponse({"cards": await asyncio.to_thread(_asks().live_here)})
 
 
+# FLEET only, as get_reviews_local.
+@remote_api.remote(remote_api.FLEET)
+async def get_tasks_local(request: Request) -> JSONResponse:
+    """The status of tasks named by another of the operator's machines, from
+    the tracker on this one: ids and one word each, nothing of what they say."""
+    principal = api_auth.principal_from_request(request)
+    if not MOCK and principal.kind not in (api_auth.ApiPrincipalKind.OPERATOR_COOKIE,
+                                           api_auth.ApiPrincipalKind.REMOTE_MACHINE):
+        return _err("operator authority required", 403)
+    from tools.dashboard.dao import beads as dao_beads
+    org, ids = request.query_params.get("org") or "", [i for i in (request.query_params.get("ids") or "").split(",") if i][:200]
+    if org not in _asks().PAGE_ORGS:
+        return _err("not an organization of the page", 404)
+    try:
+        return JSONResponse({"tasks": await asyncio.to_thread(dao_beads.get_bead_statuses, ids, org=org)})
+    except Exception:  # noqa: BLE001 — said, so that the asker doesn't take it for "no such task"
+        return _err("the tracker can't be read here", 503)
+
+
 async def get_live(request: Request) -> JSONResponse:
     """``{cards: {ask: {kind, done, total, label}}, working: n}``: what is
     running now (live_sources.py). Each machine reads the sources of its own
@@ -1140,6 +1161,8 @@ async def ask_librarian_loop() -> None:
                     await run(f"attention reviews of {org}", "attention review tick failed",
                               lambda o=org: runtime.attention_service().tick(o))
             # Seconds the first time, and answers come first: last in the pass.
+            for org in runtime.PAGE_ORGS:
+                await run(f"tasks of {org}", "could not read the tasks behind what they asked for", lambda o=org: runtime._tasks().refresh(o))
             await run("the commits this process runs", "could not read which commits this process runs", asked.RUNNING.read)
             if status_due:
                 status_at = time.monotonic()
@@ -1193,6 +1216,7 @@ routes: list[Route] = [
     Route("/api/summary/project/run", post_project_run, methods=["POST"]),
     Route("/api/summary/project/run/local", post_project_run_local, methods=["POST"]),
     Route("/api/summary/project/reset", post_project_reset, methods=["POST"]),
+    Route("/api/summary/tasks/local", get_tasks_local, methods=["GET"]),
     Route("/api/summary/live/local", get_live_local, methods=["GET"]),
     Route("/api/summary/live", get_live, methods=["GET"]),
     Route("/api/summary/look", post_look, methods=["POST"]),

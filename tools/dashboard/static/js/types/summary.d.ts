@@ -510,6 +510,10 @@ export interface SessionRequestV1 {
   declined?: string;
   /** ISO-8601, when the session named it */
   at: string;
+  /** ISO-8601, when the operator said it, where that is known and earlier */
+  said_at?: string;
+  /** Id of the request this repeats; it is not shown on its own */
+  same_as?: string;
   /** ISO-8601, the session's last word on it */
   updated_at: string;
 }

@@ -136,6 +136,8 @@ graph ask took ID --begun                    # the same, for something without a
 graph ask took ID --commit SHA               # the commit that FINISHES it; "live" follows by itself once that code runs
 graph ask took ID --commit SHA --begun       # only a piece of it: "Being built · one piece live"
 graph ask took ID --declined "why not"
+graph ask took ID --for SESSION              # someone else does it now
+graph ask took ID --same-as OTHER-ID         # it repeats another line; only that one is shown
 graph ask took list
 ```
 

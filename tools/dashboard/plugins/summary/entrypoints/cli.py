@@ -251,14 +251,14 @@ def cmd_took(api, args) -> None:
         return
     if len(args.words) != 2:
         print('graph ask took "short line" --words "the operator\'s sentence" [--message ID] [--for SESSION] [--bead ID] [--begun] [--waits-for TEXT] [--commit SHA]\n'
-              "graph ask took ID [--bead ID] [--begun] [--waits-for TEXT] [--commit SHA] [--declined WHY]\ngraph ask took list", file=sys.stderr)
+              "graph ask took ID [--bead ID] [--begun] [--waits-for TEXT] [--commit SHA] [--for SESSION] [--same-as ID] [--declined WHY]\ngraph ask took list", file=sys.stderr)
         raise SystemExit(2)
-    body = {"bead": args.bead or "", "waits_for": args.waits_for or "", "declined": args.declined or "", "begun": bool(args.begun), "commits": [_patch(c) for c in args.commit or []]}
+    body = {"bead": args.bead or "", "waits_for": args.waits_for or "", "declined": args.declined or "", "begun": bool(args.begun), "session": args.for_session or "",
+            "said_at": args.said_at or "", "same_as": args.same_as or "", "commits": [_patch(c) for c in args.commit or []]}
     if re.fullmatch(r"[0-9a-f]{8}", args.words[1]):
         out = api("POST", f"/api/summary/took/{args.words[1]}", {**body, "line": args.title or ""})
     else:
-        out = api("POST", "/api/summary/took", {**body, "line": args.words[1], "words": args.quote or "", "message": args.message or "",
-                                                "session": args.for_session or ""})
+        out = api("POST", "/api/summary/took", {**body, "line": args.words[1], "words": args.quote or "", "message": args.message or ""})
     print(f"{out['id']}  {out['line']}: {out['state']}" + (f"\n{out['note']}" if out.get("note") else ""))
 
 
@@ -460,6 +460,8 @@ def register(sub) -> None:
     a.add_argument("--begun", action="store_true", help="took: it is being worked on, and with --commit: this is only a piece of it. "
                                                              "A task that is in progress says so by itself")
     a.add_argument("--for", dest="for_session", metavar="SESSION", help="took: the session that will do it, when that isn't you")
+    a.add_argument("--said-at", metavar="TIME", help="took: when they said it, in UTC, if that was a while ago (a message knows its own time)")
+    a.add_argument("--same-as", metavar="ID", help="took ID: it repeats that other request and is not shown on its own")
     a.add_argument("--declined", metavar="WHY", help="took: why it will not be done")
     a.add_argument("--done", action="store_true", help="progress: the work is finished")
     a.add_argument("--failed", metavar="WHY", help="progress: the work stopped, and why")

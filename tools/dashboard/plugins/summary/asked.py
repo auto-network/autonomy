@@ -15,6 +15,7 @@ Design: auto-vcpfh.
 """
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 import subprocess
@@ -24,7 +25,9 @@ from pathlib import Path
 from typing import Callable
 
 from tools.dashboard.plugins.summary import asks, updates
+from tools.dashboard.plugins.summary.answers import after
 
+logger = logging.getLogger(__name__)
 LINE_MAX, WORDS_MAX, WAITS_MAX, WHY_MAX = 80, 2000, 60, 200
 KEEP_S = 30 * 86400             # on the page at all; what isn't finished stays
 BARE_S = 86400                  # heard, nothing said since: a fault somebody should see
@@ -124,6 +127,39 @@ class Code:
 RUNNING = Code()
 
 
+class Tasks:
+    """The status of linked tasks. An organization's tracker is on one machine
+    (beads_home), so on the others every read crosses to it: the page takes
+    what is known and never waits, and the asks loop reads again each pass
+    (refresh). What could not be read for a while is unknown again."""
+
+    KEEP_S = 15 * 60
+
+    def __init__(self, read: Callable[[str, list[str]], dict[str, str]], clock: Callable[[], float] = time.monotonic) -> None:
+        self.read, self.clock, self._known, self._lock = read, clock, {}, threading.Lock()
+
+    def _fetch(self, org: str, ids: list[str]) -> dict[str, str]:
+        got = self.read(org, ids)
+        with self._lock:
+            self._known.update({(org, i): (self.clock(), got[i]) for i in ids if i in got})
+        return got
+
+    def statuses(self, org: str, ids: list[str]) -> dict[str, str]:
+        """``{id: status}`` of those that exist. Raises when one that isn't
+        known can't be read."""
+        now = self.clock()
+        with self._lock:
+            known = {i: self._known[org, i][1] for i in ids if now - self._known.get((org, i), (float("-inf"),))[0] < self.KEEP_S}
+        missing = [i for i in ids if i not in known]
+        return {**known, **(self._fetch(org, missing) if missing else {})}
+
+    def refresh(self, org: str) -> None:
+        with self._lock:
+            ids = sorted(i for o, i in self._known if o == org)
+        if ids:
+            self._fetch(org, ids)
+
+
 UNKNOWN = "unknown"             # a linked task that can't be read
 
 
@@ -168,6 +204,7 @@ class AskedService:
     def __init__(self, store, *, code, beads: Callable[[str, list[str]], dict[str, str]], message: Callable[[str, str], dict | None],
                  follow: Callable[[str, str], str] = lambda org, ref: ref, known: Callable[[str, str], str] = lambda org, ref: ref, clock: Callable[[], float] = time.time) -> None:
         self.store, self.code, self.beads, self.message, self.follow, self.known, self.clock = store, code, beads, message, follow, known, clock
+        self._lock, self._last = threading.Lock(), ""
 
     # ---- the session ----------------------------------------------------
     @staticmethod
@@ -183,7 +220,7 @@ class AskedService:
             out.append(f"Keep --waits-for to {WAITS_MAX} characters, such as \"after the box\".")
         return out
 
-    def take(self, org: str, ref: str, tag: str, *, line: str, words: str = "", message: str = "", holder: str = "", **links) -> dict:
+    def take(self, org: str, ref: str, tag: str, *, line: str, words: str = "", message: str = "", holder: str = "", said_at: str = "", **links) -> dict:
         """A request the session heard. *holder*: the session that will do it,
         when that is another one; both may say more about it."""
         line, words = " ".join(line.split()), words.strip()
@@ -193,15 +230,14 @@ class AskedService:
                 return {"status": "missing", "error": "No message with that id for you has reached this machine yet."}
             if words and " ".join(words.split()) not in " ".join(row["text"].split()):
                 return {"status": "rejected", "error": "Those are not the operator's words in that message; copy them exactly, or leave --words out."}
-            words = words or row["text"]
+            words, said_at = words or row["text"], said_at or row["at"]
         if not line or not words:
             return {"status": "rejected", "error": "Give the request in one short line, and the operator's own sentence with --words."}
-        has = self.known(org, holder) if holder else ref
-        if not has:
-            return {"status": "rejected", "error": f"{holder} is not a running session of this organization."}
-        now, rid = asks.now_iso(), secrets.token_hex(4)
-        new = {"session_ref": has, "named_by": ref, "line": line, "words": asks.redact(words)[:WORDS_MAX], "message": message, "at": now, "updated_at": now}
-        return self._save(org, f"{ref.partition('@')[0]}@{tag}:{rid}", new, **links)
+        with self._lock:                        # two named in one second still have an order
+            self._last = now = after(asks.now_iso(), self._last)
+        rid = secrets.token_hex(4)
+        new = {"session_ref": ref, "named_by": ref, "line": line, "words": asks.redact(words)[:WORDS_MAX], "message": message, "at": now, "updated_at": now}
+        return self._save(org, f"{ref.partition('@')[0]}@{tag}:{rid}", new, holder=holder, said_at=said_at, **links)
 
     def update(self, org: str, ref: str, rid: str, **links) -> dict:
         found = next(((k, r) for k, r in self.store.rows(org) if k.rpartition(":")[2] == rid
@@ -217,9 +253,15 @@ class AskedService:
             return {}, {}, {}
 
     def _save(self, org: str, key: str, row: dict, *, line: str = "", bead: str = "", waits_for: str = "", declined: str = "",
-              begun: bool = False, commits: list | None = None) -> dict:
+              begun: bool = False, commits: list | None = None, holder: str = "", said_at: str = "", same_as: str = "") -> dict:
         line, waits_for, declined = (" ".join(x.split()) for x in (line, waits_for, declined))
         problems = self._problems(line or row["line"], waits_for, declined)
+        if holder and not (has := self.known(org, holder)):
+            problems.append(f"{holder} is not a running session of this organization.")
+        if said_at and (not asks._ts(said_at) or said_at > row["updated_at"]):
+            problems.append("--said-at takes a past time in UTC, such as 2026-12-23T01:00:00Z.")
+        if same_as and (key.endswith(":" + same_as) or not any(k.endswith(":" + same_as) and not r.get("same_as") for k, r in self.store.rows(org))):
+            problems.append(f"--same-as takes the id of another request that is on the page; {same_as} isn't one.")
         if bead and not re.fullmatch(r"[a-z0-9]+-[a-z0-9.]{2,20}", bead):
             problems.append("--bead takes one task id.")
         elif bead and self._no_such_task(org, bead):
@@ -229,7 +271,8 @@ class AskedService:
             problems.append("--commit takes a commit that exists where you run this and changes something.")
         if problems:
             return {"status": "rejected", "error": " ".join(problems)}
-        row = {**row, **{k: v for k, v in (("line", line), ("bead", bead), ("waits_for", waits_for), ("declined", declined[:WHY_MAX])) if v}}
+        row = {**row, **{k: v for k, v in (("line", line), ("bead", bead), ("waits_for", waits_for), ("declined", declined[:WHY_MAX]),
+                                             ("said_at", said_at), ("same_as", same_as), ("session_ref", has if holder else "")) if v}}
         code = self._code()
         if begun or links:                      # what was taken out again no longer counts: this is the next try
             row["commits"] = [c for c in row.get("commits") or [] if c["patch"] not in code[2]]
@@ -259,13 +302,15 @@ class AskedService:
         try:
             return self.beads(org, ids) if ids else {}
         except Exception:  # noqa: BLE001 — an unreadable tracker is not a finished task
+            logger.warning("summary: the tasks of %s are unreadable; none counts as finished", org, exc_info=True)
             return {}
 
     @staticmethod
     def _view(key: str, row: dict, code: tuple, status: dict) -> dict:
         state, since = stands(row, code, status.get(row["bead"], UNKNOWN) if row.get("bead") else None)
         waits = row.get("waits_for") or ""
-        return {"id": key.rpartition(":")[2], "key": key, "line": row["line"], "words": row["words"], "state": state, "at": row["at"],
+        return {"id": key.rpartition(":")[2], "key": key, "line": row["line"], "words": row["words"], "state": state,
+                "at": row.get("said_at") or row["at"], "named": row["at"],
                 "since": since, "waits_for": waits if state in ("heard", "undone") else "", "why": row.get("declined") or "",
                 "pieces": sum(c["patch"] in code[0] for c in row.get("commits") or []) if state == "making" else 0,
                 "message": row.get("message") or "", "ref": row["session_ref"], "named_by": row.get("named_by") or "",
@@ -274,20 +319,21 @@ class AskedService:
     def view(self, org: str) -> list[dict]:
         """Every request, newest first."""
         now = self.clock()
-        rows = [(k, r) for k, r in self.store.rows(org)]
+        rows = [(k, r) for k, r in self.store.rows(org) if not r.get("same_as")]
         code, status = self._code(), self._statuses(org, [r for _k, r in rows])
         out = [{**v, "ref": self.follow(org, v["ref"])} for v in (self._view(k, r, code, status) for k, r in rows)]
         return sorted((v for v in out if v["state"] not in DONE or now - asks._ts(v["since"]) < KEEP_S or now - asks._ts(v["at"]) < KEEP_S),
-                      key=lambda v: v["at"], reverse=True)
+                      key=lambda v: (v["at"], v["named"]), reverse=True)
 
     def for_page(self, items: list[dict], label_of: Callable[[str], str]) -> dict:
-        """One section's card: what isn't live yet, what went live within a
-        day, and the rest."""
+        """One section's card: what isn't live yet, what is being built before
+        what waits; what went live within a day; and the rest."""
         out, now = {"open": [], "today": [], "earlier": []}, self.clock()
         for v in items:
             part = "open" if v["state"] not in DONE else "today" if now - asks._ts(v["since"]) < 86400 else "earlier"
             out[part].append({**{k: v[k] for k in ("id", "line", "words", "state", "at", "since")}, "stands": says(v),
                               "ref": {"kind": "session", "ref": v["ref"], "label": label_of(v["ref"])}})
+        out["open"].sort(key=lambda x: x["state"] not in ("making", "built"))        # each still newest first
         out["earlier"] = out["earlier"][:EARLIER_MAX]
         return out
 

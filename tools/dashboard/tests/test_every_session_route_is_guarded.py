@@ -47,6 +47,7 @@ UNGUARDED = {
     "/api/session/create": "tmux_name is the name of the session it made, not one it was given",
     "/api/summary/took": "written into the caller's own organization's record; checked against the sessions it sees, reaches none: "
                          "test_a_named_session_is_found_only_when_its_organization_sees_it",
+    "/api/summary/took/{request_id}": "as above; only the session that does it, or the one that named it, may change it",
     "/api/upload": "a form, checked in the handler: test_session_files_org_scope",
 }
 
