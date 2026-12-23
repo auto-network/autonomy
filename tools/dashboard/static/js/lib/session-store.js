@@ -1516,10 +1516,14 @@ window.sessionWorktreeRows = async function (keys) {
     var machine = at > 0 ? key.slice(at + 1) : '';
     (byMachine[machine] = byMachine[machine] || {})[at > 0 ? key.slice(0, at) : key] = key;
   });
+  // .reading on the result: a machine that has just started hasn't read all of
+  // its worktrees yet, so a row missing here isn't one without changes.
+  var reading = false;
   var lists = await Promise.all(Object.keys(byMachine).map(async function (machine) {
     try {
       var res = await fetch('/api/worktrees' + (machine ? '?_machine=' + encodeURIComponent(machine) : ''));
       if (!res.ok) return [];
+      if (res.headers && res.headers.get('X-Worktrees') === 'reading') reading = true;
       var rows = await res.json();
       var names = byMachine[machine];
       return (Array.isArray(rows) ? rows : []).filter(function (row) {
@@ -1531,7 +1535,9 @@ window.sessionWorktreeRows = async function (keys) {
       return [];
     }
   }));
-  return [].concat.apply([], lists);
+  var all = [].concat.apply([], lists);
+  if (reading) all.reading = true;
+  return all;
 };
 
 // Per-session CPU/RAM/disk is one map per machine: this machine's on the

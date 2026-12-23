@@ -94,8 +94,13 @@ class _FakeMonitor:
         self.refresh_count = 0
         self.last_force = None
 
+    ready = True
+
     def get_all(self):
         return list(self.rows)
+
+    async def row(self, session_name, repo_name):
+        return next((r for r in self.get_all() if (r.session_name, r.repo_name) == (session_name, repo_name)), None)
 
     async def refresh(self, *, force_capabilities: bool = False, session_filter=None):
         self.refresh_count += 1
@@ -1325,7 +1330,7 @@ class TestWorktreePage:
         assert "changesCompanionCommitLabel(row)" not in template
         assert 'data-testid="worktree-session-chip"' in template
         assert "row.session_live ? 'bg-emerald-400' : 'bg-slate-500'" in template
-        assert 'x-text="uncommittedChangesCount"' in template
+        assert 'x-text="tile(uncommittedChangesCount, true)"' in template
         assert 'data-testid="worktree-merge-disabled-reason"' in template
         assert 'x-show="canDiscardDirtyRow(row)"' in template
         assert 'x-text="refreshing ? \'Refreshing...\' : \'Refresh\'"' in template

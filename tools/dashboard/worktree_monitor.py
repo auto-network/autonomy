@@ -19,6 +19,7 @@ import logging
 import sqlite3
 import threading
 import time
+from dataclasses import replace
 from collections import deque
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -39,9 +40,11 @@ from agents.capabilities.github.service import (
     source_control_review_read_v1,
 )
 from agents.workspace_manager import (
+    WORKTREES_DIR,
     WorktreeState,
     _git_output,
     _install_invalidation_hooks,
+    _logical_repo_name,
     _worktree_dashboard_base_ref,
     git_call_count,
     scan_all_worktrees,
@@ -456,13 +459,14 @@ def _read_review_state_cache(repo_slug: str | None, org: str) -> dict[str, dict]
     return {m.key: m.payload for m in members.members}
 
 
-async def _vm_rows(session_filter: Callable[[str], bool] | None = None) -> list[WorktreeState]:
+async def _vm_rows(session_filter: Callable[[str], bool] | None = None,
+                   known: list[WorktreeState] = ()) -> list[WorktreeState]:
     """The worktree rows of this dashboard's microVM sessions (their clones
     are in their guests, read through their hosts: microvm_worktrees, E2.3).
     Read before the monitor's lock is taken: a host call never runs under it
-    (security review). A host that does not answer contributes no rows this
-    sweep, logged: every container row and every other host's rows still
-    publish, so containers behave as they did before VM rows existed."""
+    (security review). A host that does not answer is logged, and its sessions
+    keep their rows of *known*, marked unread: silence is not an empty clone.
+    Every container row and every other host's rows still publish."""
     from tools.dashboard import microvm_worktrees
 
     out = []
@@ -470,6 +474,10 @@ async def _vm_rows(session_filter: Callable[[str], bool] | None = None) -> list[
         if isinstance(result, BaseException):
             logger.warning("worktree_monitor: %s's microVM rows unavailable: %s",
                            host[:12], result)
+            silent = set(getattr(result, "sessions", ()))
+            out += [replace(row, unread="its host did not answer", ff_eligible=False,
+                            cherry_pick_eligible=False)
+                    for row in known if row.session_name in silent]
             continue
         out += result
     return out
@@ -1104,6 +1112,14 @@ class WorktreeMonitor:
         self._full_reconciliation_required = False
         self._lock: asyncio.Lock | None = None
         self._started = False
+        # Whether a scan of everything has been through since the start. Until
+        # then a row that isn't in the cache is not read yet, not absent.
+        self._read_all = False
+        self._read_all_event: asyncio.Event | None = None
+        # Rows read on their own while the first scan runs: theirs is newer.
+        self._read_alone: set[tuple[str, str]] = set()
+        self._reading: dict[tuple[str, str], asyncio.Task] = {}
+        self._first_scan: asyncio.Event | None = None
         # Row → JSON dict renderer, registered by the server at startup
         # (``_worktree_state_json``). Kept as a hook rather than an import to
         # avoid a monitor→server cycle. When set, each sweep renders + encodes
@@ -1145,8 +1161,8 @@ class WorktreeMonitor:
     ) -> None:
         """Best-effort publication shared by every cache-replacement path."""
         callback = self._snapshot_callback
-        if callback is None:
-            return
+        if callback is None or not self.ready:
+            return          # a part of the list would read as the whole of it
         try:
             await callback(sequence, snapshot)
         except Exception:
@@ -1205,6 +1221,40 @@ class WorktreeMonitor:
             # request path falls back to per-request render if it was never
             # built — and try again next sweep.
             logger.exception("worktree_monitor: rendered-payload rebuild failed")
+
+    @property
+    def ready(self) -> bool:
+        """Whether everything has been read since the start. False: a row that
+        is missing here means nothing, and callers say so or read it."""
+        return self._read_all or not self._started
+
+    async def row(self, session_name: str, repo_name: str) -> WorktreeState | None:
+        """One worktree's row; None only when there is no such worktree. While
+        the first scan runs, a row it hasn't reached is read on the spot, once
+        however many ask for it."""
+        key = (session_name, repo_name)
+
+        def cached():
+            return next((r for r in self.get_all() if (r.session_name, r.repo_name) == key), None)
+
+        found = cached()
+        if found is not None or self.ready:
+            return found
+        task = self._reading.get(key)
+        if task is None:
+            task = self._reading[key] = asyncio.create_task(self.refresh_local_one(*key))
+            task.add_done_callback(lambda _t: self._reading.pop(key, None))
+        await asyncio.shield(task)      # one asker going away stops nobody else's
+        return cached()
+
+    async def session_rows(self, session_name: str) -> None:
+        """While the first scan runs: read *session_name*'s worktrees now."""
+        folder = WORKTREES_DIR / session_name
+        names = await asyncio.to_thread(lambda: [
+            _logical_repo_name(p.name, session_name) for p in sorted(folder.iterdir()) if p.is_dir()
+        ] if folder.is_dir() else [])
+        for name in names:
+            await self.row(session_name, name)
 
     def get_all(self) -> list[WorktreeState]:
         """Return a snapshot of cached worktree state."""
@@ -1266,7 +1316,7 @@ class WorktreeMonitor:
         """
         if self._lock is None:
             self._lock = asyncio.Lock()
-        vm_rows = await _vm_rows(lambda name: name == session_name)
+        vm_rows = await _vm_rows(lambda name: name == session_name, self._cache)
         async with self._lock:
             previous = next(
                 (
@@ -1317,6 +1367,8 @@ class WorktreeMonitor:
                 # either read it or observe that its directory is truly gone.
                 kept.append(previous)
             self._cache = kept
+            if not self._read_all:
+                self._read_alone.add((session_name, repo_name))
             await self.refresh_rendered_cache()
             snapshot = list(self._cache)
             self._snapshot_sequence += 1
@@ -1707,12 +1759,43 @@ class WorktreeMonitor:
         """
         if self._lock is None:
             self._lock = asyncio.Lock()
-        vm_rows = await _vm_rows(session_filter)
+        first = session_filter is None and not self._read_all
+        if first and self._first_scan is not None:
+            await self._first_scan.wait()       # one scan of everything serves both
+            return list(self._cache)
+        if first:
+            self._first_scan = asyncio.Event()
+        try:
+            return await self._refresh(session_filter, first, force_capabilities)
+        finally:
+            if first:
+                self._first_scan.set()
+                self._first_scan = None
+
+    async def _refresh(self, session_filter, first: bool, force_capabilities: bool) -> list[WorktreeState]:
+        """The body of :meth:`refresh`; *first*: nothing has read everything yet."""
+        if first:
+            self._read_alone.clear()
+        vm_rows = await _vm_rows(session_filter, self._cache)
+        sweep_start = time.monotonic()
+        calls_before = git_call_count()
+        hits_before, misses_before = scan_cache_stats()
+        if first:
+            # Everything, which takes a while: without the lock, so that a
+            # request about one worktree isn't kept waiting for all of them.
+            scanned = await asyncio.to_thread(scan_all_worktrees)
         async with self._lock:
-            sweep_start = time.monotonic()
-            calls_before = git_call_count()
-            hits_before, misses_before = scan_cache_stats()
-            if session_filter is None:
+            if first:
+                # A row read on its own meanwhile is newer than the scan's, and
+                # one found gone stays gone.
+                def key(row):
+                    return row.session_name, row.repo_name
+
+                in_vm, alone = {key(r) for r in vm_rows}, self._read_alone
+                newer = [r for r in self._cache if key(r) in alone]
+                rows = [r for r in scanned if key(r) not in alone] + [r for r in newer if key(r) not in in_vm]
+                vm_rows = [r for r in vm_rows if key(r) not in alone] + [r for r in newer if key(r) in in_vm]
+            elif session_filter is None:
                 rows = await asyncio.to_thread(scan_all_worktrees)
             else:
                 rows = await asyncio.to_thread(
@@ -1727,6 +1810,8 @@ class WorktreeMonitor:
                     if not session_filter(row.session_name)
                 ]
                 self._cache = kept + rows + vm_rows
+                if not self._read_all:
+                    self._read_alone.update((r.session_name, r.repo_name) for r in rows)
             else:
                 self._cache = rows + vm_rows
             live_count = sum(1 for row in rows if row.session_live)
@@ -1744,6 +1829,10 @@ class WorktreeMonitor:
             # source-control snapshots are settled, so /api/worktrees serves
             # pre-encoded bytes without git or json.dumps (auto-yq27f).
             await self.refresh_rendered_cache()
+            if session_filter is None:
+                self._read_all = True
+                if self._read_all_event is not None:
+                    self._read_all_event.set()
             snapshot = list(self._cache)
             self._snapshot_sequence += 1
             sequence = self._snapshot_sequence
@@ -1775,7 +1864,7 @@ class WorktreeMonitor:
         """
         if self._lock is None:
             self._lock = asyncio.Lock()
-        vm_rows = await _vm_rows(lambda name: name == session_name)
+        vm_rows = await _vm_rows(lambda name: name == session_name, self._cache)
         async with self._lock:
             # Scope the git sweep to the one session being refreshed —
             # a single overlay Refresh click shouldn't pay for a full
@@ -1787,6 +1876,8 @@ class WorktreeMonitor:
             )
             kept = [row for row in self._cache if row.session_name != session_name]
             self._cache = kept + rows + vm_rows
+            if not self._read_all:
+                self._read_alone.update({(r.session_name, r.repo_name) for r in rows} | {(session_name, repo_name)})
             target = next(
                 (
                     r for r in rows
@@ -2436,40 +2527,34 @@ class WorktreeMonitor:
         for fire_key, fire_snapshot in terminal_fire_targets:
             await self._fire_terminal_transitions(fire_key, fire_snapshot)
 
-    async def start(self) -> None:
-        """Start the background polling loop."""
+    async def start(self, *, wait_seconds: float | None = None) -> None:
+        """Start the background loop, whose first turn reads everything.
+
+        Waits for that first read at most *wait_seconds*; None: as long as it
+        takes, 0: not at all. Until it is through, :attr:`ready` is False."""
         if self._started:
             return
         self._started = True
+        self._read_all = False
+        self._read_all_event = asyncio.Event()
         self._lock = asyncio.Lock()
         self._invalidation_event = asyncio.Event()
-        try:
-            await self.refresh()
-        except Exception:
-            logger.exception("worktree_monitor: initial refresh failed")
-            self._cache = []
-        # Existing live worktrees predate this process version; install the
-        # same idempotent chained wrappers that mount preparation installs for
-        # newly-created sessions. This is off-loop and best-effort.
-        hook_rows_by_clone = {
-            (row.managed_clone, row.repo_name): row
-            for row in self._cache if row.session_live and not row.orphaned
-        }
-        await asyncio.to_thread(
-            lambda: [
-                _install_invalidation_hooks(row.worktree_path, row.repo_name)
-                for row in hook_rows_by_clone.values()
-            ]
-        )
+        began = time.monotonic()
         self._task = asyncio.create_task(self._loop())
         self._invalidation_task = asyncio.create_task(self._invalidation_loop())
-        logger.info("worktree_monitor: background task started")
+        if wait_seconds != 0:
+            try:
+                await asyncio.wait_for(self._read_all_event.wait(), wait_seconds)
+            except asyncio.TimeoutError:
+                pass
+        logger.info("worktree_monitor: background task started; waited %.1fs for the first read, %s",
+                    time.monotonic() - began, "done" if self._read_all else "still reading")
 
     async def stop(self) -> None:
         """Cancel the polling loop and allow later restart."""
         if not self._started:
             return
-        tasks = [self._task, self._invalidation_task]
+        tasks = [self._task, self._invalidation_task, *self._reading.values()]
         for task in tasks:
             if task is None or task.done():
                 continue
@@ -2486,6 +2571,8 @@ class WorktreeMonitor:
         self._task = None
         self._invalidation_task = None
         self._invalidation_event = None
+        self._read_all_event = None
+        self._reading.clear()
         self._pending_invalidations.clear()
         self._full_reconciliation_required = False
         executor = self._invalidation_executor
@@ -2498,7 +2585,36 @@ class WorktreeMonitor:
         self._started = False
         logger.info("worktree_monitor: background task stopped")
 
+    async def _first_read(self) -> None:
+        """Read everything once, trying again until it works: until then the
+        list says it is still reading, which is true."""
+        began = time.monotonic()
+        while not self._read_all:
+            try:
+                await self.refresh()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("worktree_monitor: initial refresh failed; trying again")
+                await asyncio.sleep(min(self._interval_seconds, 5.0))
+        logger.info("worktree_monitor: first read of %d worktrees done after %.1fs",
+                    len(self._cache), time.monotonic() - began)
+        # Existing live worktrees predate this process version; install the
+        # same idempotent chained wrappers that mount preparation installs for
+        # newly-created sessions. This is off-loop and best-effort.
+        hook_rows_by_clone = {
+            (row.managed_clone, row.repo_name): row
+            for row in self._cache if row.session_live and not row.orphaned
+        }
+        await asyncio.to_thread(
+            lambda: [
+                _install_invalidation_hooks(row.worktree_path, row.repo_name)
+                for row in hook_rows_by_clone.values()
+            ]
+        )
+
     async def _loop(self) -> None:
+        await self._first_read()
         while True:
             await asyncio.sleep(self._interval_seconds)
             try:

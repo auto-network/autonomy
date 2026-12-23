@@ -153,7 +153,7 @@ def test_the_worktree_lists_hold_only_the_callers_organization(client, monkeypat
     rows = [{"session_name": s, "org": {"slug": o}, "commits": [1], "is_dirty": False}
             for s, o in (("auto-1", "alpha"), ("auto-b", "beta"), ("x", ""))]
     monkeypatch.setattr(srv, "worktree_monitor", SimpleNamespace(
-        get_all=lambda: rows, get_rendered_json=lambda org="": None))
+        ready=True, get_all=lambda: rows, get_rendered_json=lambda org="": None))
     monkeypatch.setattr(srv, "_worktree_state_json", lambda row: row)
     c = client(ALPHA)
     for path in ("/api/worktrees", "/api/worktrees?org=beta", "/api/worktrees?org="):

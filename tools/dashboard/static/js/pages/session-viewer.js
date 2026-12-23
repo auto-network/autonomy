@@ -3269,15 +3269,18 @@
         var matching = rows.filter(function (r) { return r.session_name === sid; });
         var dirtyCount = 0;
         var commitsAhead = 0;
+        var unread = false;
         for (var i = 0; i < matching.length; i++) {
           var r = matching[i];
           if (r.is_dirty) dirtyCount += (typeof r.dirty_count === 'number')
             ? r.dirty_count
             : (r.dirty_files || []).length;
           commitsAhead += r.commits_ahead || 0;
+          if (r.unread) unread = true;
         }
         this._workspaceStatus = {
-          hasChanges: (dirtyCount + commitsAhead) > 0,
+          // One that couldn't be read is worth a look; it is never "nothing".
+          hasChanges: (dirtyCount + commitsAhead) > 0 || unread,
           dirtyCount: dirtyCount,
           commitsAhead: commitsAhead,
         };
@@ -3309,7 +3312,9 @@
         if (!this.sessionKey) return;
         try {
           // From the session's own machine, named by this viewer's address.
-          this._applyWorkspaceRows(await window.sessionWorktreeRows(this.sessionKey));
+          var rows = await window.sessionWorktreeRows(this.sessionKey);
+          // Still reading since a restart: the 'worktrees' topic brings them.
+          if (!rows.reading) this._applyWorkspaceRows(rows);
         } catch (e) {
           // Best-effort; don't poison the session viewer on fetch failure.
         }

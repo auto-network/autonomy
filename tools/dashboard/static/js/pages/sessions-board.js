@@ -1001,12 +1001,14 @@
         try {
           var res = await fetch('/api/worktrees', { credentials: 'same-origin' });
           if (!res.ok) return;
+          // Still reading since a restart: the 'worktrees' topic refetches.
+          if (res.headers && res.headers.get('X-Worktrees') === 'reading') return;
           var data = await res.json();
           var rows = Array.isArray(data) ? data : (data.worktrees || data.rows || []);
           var commits = {}, workspaces = {};
           rows.forEach(function (r) {
             var name = r.session_name; if (!name) return;
-            workspaces[name] = { hasChanges: !!(r.is_dirty || r.dirty_count > 0 || r.commits_ahead > 0),
+            workspaces[name] = { hasChanges: !!(r.is_dirty || r.dirty_count > 0 || r.commits_ahead > 0 || r.unread),
                                  dirty: r.dirty_count || 0, ahead: r.commits_ahead || 0 };
             var list = r.commits || []; if (!list.length) return;
             var newest = null, newestAt = 0;

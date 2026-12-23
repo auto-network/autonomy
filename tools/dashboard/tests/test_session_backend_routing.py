@@ -291,8 +291,11 @@ def _monitor(monkeypatch, *, ff: bool, dirty: bool = False):
         refreshed.append((session, repo))
         return [row]
 
+    async def cached(session, repo):
+        return row if (session, repo) == (row.session_name, row.repo_name) else None
+
     monkeypatch.setattr(server, "worktree_monitor", SimpleNamespace(
-        get_all=lambda: [row], refresh_one=refresh_one,
+        get_all=lambda: [row], refresh_one=refresh_one, row=cached, ready=True,
         invalidate_repo=lambda repo, reason: 0, get_source_control=lambda s, r: None))
     return refreshed
 

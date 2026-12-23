@@ -130,6 +130,7 @@ from agents.workspace_manager import (
     prepare_session_mounts,
     save_row_cache,
     sync_session_worktree_base,
+    _session_worktree_dir,
     _worktree_basename,
 )
 from agents.design_db import DuplicateDesignTitleError
@@ -16598,6 +16599,9 @@ def _worktree_state_json(row: WorktreeState) -> dict:
         "dirty_files": [_worktree_file_json(file) for file in row.dirty_files[:3]],
         "net_empty": row.net_empty,
         "orphaned": row.orphaned,
+        # Why its commits could not be read, or "": the page never shows such
+        # a row as having none.
+        "unread": row.unread,
         "duplicate_commits": [
             {
                 "sha": dup.sha,
@@ -16665,18 +16669,33 @@ def _worktree_org_session_filter(org: str):
     return _match
 
 
+#: How long a hand-over waits for the first read of every worktree.
+WORKTREES_HANDOFF_WAIT_S = 240.0
+
+
+def _reading_headers() -> dict[str, str]:
+    """``X-Worktrees: reading`` while the first scan since the start runs: what
+    the list lacks then isn't absent, only not read yet."""
+    return {} if worktree_monitor.ready else {"X-Worktrees": "reading"}
+
+
 @remote_api.remote("fleet")
 async def api_worktrees(request):
     org = _org_filter_param(request)
     if os.environ.get("DASHBOARD_MOCK"):
         return JSONResponse(_filter_worktree_payload_by_org(dao_sessions.get_worktrees(), org))
+    if not worktree_monitor.ready:
+        # A session asks for its own (graph worktree): read those now.
+        principal = api_auth.principal_from_request(request)
+        if principal.org_bound and principal.subject:
+            await worktree_monitor.session_rows(principal.subject)
     # Fast path: the sweep already rendered + encoded this payload on its
     # worker thread (auto-yq27f). Serve the pre-encoded bytes directly —
     # zero git, zero json.dumps on the event loop, so SSE frames keep
     # flowing while this returns. ``org`` selects a pre-partitioned slice.
     rendered = worktree_monitor.get_rendered_json(org)
     if rendered is not None:
-        return Response(rendered, media_type="application/json")
+        return Response(rendered, media_type="application/json", headers=_reading_headers())
     # Fallback (cold cache before the first sweep, or a monitor with no
     # renderer registered — e.g. some tests): render per-request. Still
     # pure git-wise, since the target-branch label lives on the row.
@@ -16684,7 +16703,7 @@ async def api_worktrees(request):
         _worktree_state_json(row)
         for row in worktree_monitor.get_all()
     ]
-    return JSONResponse(_filter_worktree_payload_by_org(payload, org))
+    return JSONResponse(_filter_worktree_payload_by_org(payload, org), headers=_reading_headers())
 
 
 async def api_worktrees_orgs(request):
@@ -16721,7 +16740,7 @@ async def api_worktrees_orgs(request):
         entry["commits"] += len(row.get("commits") or [])
         entry["dirty"] += 1 if row.get("is_dirty") else 0
     ordered = sorted(orgs.values(), key=lambda e: (-e["worktrees"], e["slug"]))
-    return JSONResponse(ordered)
+    return JSONResponse(ordered, headers={} if os.environ.get("DASHBOARD_MOCK") else _reading_headers())
 
 
 async def api_worktrees_refresh(request):
@@ -16763,7 +16782,7 @@ async def api_worktrees_refresh(request):
         _worktree_state_json(row)
         for row in rows
     ]
-    return JSONResponse(_filter_worktree_payload_by_org(payload, org))
+    return JSONResponse(_filter_worktree_payload_by_org(payload, org), headers=_reading_headers())
 
 
 async def _vm_worktree_refresh(request, host: str) -> JSONResponse:
@@ -16806,12 +16825,16 @@ async def _merge_gate(session_name: str, repo_name: str):
     """``(row, None)`` when the worktree may be merged, else ``(row or None,
     the answer)``: the merge's eligibility check, for a container's worktree
     and a microVM session's clone alike (security review of auto-smc8m)."""
-    row = _find_worktree_row(worktree_monitor.get_all(), session_name, repo_name)
+    row = await worktree_monitor.row(session_name, repo_name)
     if row is not None and not row.ff_eligible:
         rows = await worktree_monitor.refresh_one(session_name, repo_name)
         row = _find_worktree_row(rows, session_name, repo_name)
     if row is None:
         return None, JSONResponse({"error": "worktree not found"}, status_code=404)
+    if row.unread:
+        return row, JSONResponse({
+            "error": f"this worktree's commits could not be read ({row.unread}); nothing was merged",
+            "state": _worktree_state_json(row)}, status_code=409)
     if not row.ff_eligible:
         # NOTHING TO MERGE IS NOT A REFUSAL. A branch whose commits are
         # already on master is not ff-eligible for the plain reason that
@@ -16980,7 +17003,10 @@ async def _worktree_invalidate(request):
             status_code=403,
         )
     row = _find_worktree_row(worktree_monitor.get_all(), session_name, repo_name)
-    if row is None:
+    if row is None and (worktree_monitor.ready or not await asyncio.to_thread(
+            lambda: _session_worktree_dir(WORKTREES_DIR, session_name, repo_name).is_dir())):
+        # Not read yet since the start: the folder says whether there is one,
+        # without git, since the hook that asks waits a quarter of a second.
         return JSONResponse({"error": "worktree not found"}, status_code=404)
     actual_org = await asyncio.to_thread(org_for_session, session_name)
     if caller_org is not None and actual_org != caller_org:
@@ -17749,12 +17775,16 @@ async def api_worktree_cherry_pick(request):
     repo_name = request.path_params["repo"]
     # Same shape as the merge path: the cached answer is trusted when it
     # says yes, and re-read only when it is about to say no.
-    row = _find_worktree_row(worktree_monitor.get_all(), session_name, repo_name)
+    row = await worktree_monitor.row(session_name, repo_name)
     if row is not None and not row.cherry_pick_eligible:
         rows = await worktree_monitor.refresh_one(session_name, repo_name)
         row = _find_worktree_row(rows, session_name, repo_name)
     if row is None:
         return JSONResponse({"error": "worktree not found"}, status_code=404)
+    if row.unread:
+        return JSONResponse({
+            "error": f"this worktree's commits could not be read ({row.unread}); nothing was cherry-picked",
+            "state": _worktree_state_json(row)}, status_code=409)
     if not row.cherry_pick_eligible:
         return JSONResponse(
             {
@@ -19763,8 +19793,11 @@ def _collect_plugin_badges() -> dict[str, dict]:
     return out
 
 
-def _count_worktrees() -> dict[str, int]:
-    """Count pending worktree stacks and dirty worktrees from the cached monitor."""
+def _count_worktrees() -> dict[str, int | None]:
+    """Count pending worktree stacks and dirty worktrees from the cached
+    monitor; None while it is still reading them, which is not zero."""
+    if not worktree_monitor.ready:
+        return {"with_commits": None, "with_changes": None}
     rows = worktree_monitor.get_all()
     return {
         "with_commits": sum(1 for row in rows if row.commits),
@@ -20879,8 +20912,8 @@ class _DispatchWatcher:
             "terminal_count": self._cache["terminals"],
             "today_done": self._cache["today_done"],
             "pinned": self._cache["pinned"],
-            "worktrees_with_commits": self._cache["worktree_counts"].get("with_commits", 0),
-            "worktrees_with_changes": self._cache["worktree_counts"].get("with_changes", 0),
+            "worktrees_with_commits": self._cache["worktree_counts"].get("with_commits"),
+            "worktrees_with_changes": self._cache["worktree_counts"].get("with_changes"),
             "stream_count": self._cache["streams"],
             "plugins": self._cache["plugins"],
             "harness_usage": self._cache["harness_usage"],
@@ -27628,7 +27661,11 @@ async def _on_startup():
         await asyncio.to_thread(load_row_cache, WORKTREE_ROW_CACHE_PATH)
     except Exception:
         logger.exception("worktree row-cache restore failed; continuing startup")
-    await worktree_monitor.start()
+    # A hand-over waits for the first read, since the old worker answers
+    # meanwhile, but not for ever: a git that hangs must not keep the old code
+    # serving. A cold start answers at once and says it is still reading.
+    await worktree_monitor.start(
+        wait_seconds=0 if worker_handoff.predecessor_pid() is None else WORKTREES_HANDOFF_WAIT_S)
     _mark("worktree_monitor.start")
     # Resource collector: skip under mock/test servers — it polls the real
     # dashboard.db live-session set and attempts docker/tmux resolution per

@@ -56,7 +56,7 @@ HOST = "host"
 REQUEST_HEADERS = ("content-type", "accept", "range")
 #: Response headers that come back.
 RESPONSE_HEADERS = ("content-type", "cache-control", "content-range",
-                    "content-disposition")
+                    "content-disposition", "x-worktrees")
 #: What the far side reports back to the calling dashboard: the above, and
 #: a dropbox item's receipt, which the caller checks before it relays it
 #: (dropbox_routes._peer_file). A plain forward relays RESPONSE_HEADERS only.

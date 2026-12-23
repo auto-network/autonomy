@@ -2379,9 +2379,11 @@
             ? r.dirty_count
             : (r.dirty_files || []).length;
           by[key].commitsAhead += r.commits_ahead || 0;
+          if (r.unread) by[key].unread = true;
         }
         for (var k in by) {
-          by[k].hasChanges = (by[k].dirtyCount + by[k].commitsAhead) > 0;
+          // One that couldn't be read is worth a look; it is never "nothing".
+          by[k].hasChanges = (by[k].dirtyCount + by[k].commitsAhead) > 0 || !!by[k].unread;
         }
         this._workspaceStatusByTmux = by;
       },
@@ -2405,8 +2407,11 @@
       async _fetchWorkspaceStatus() {
         try {
           var rows = await fetch('/api/worktrees').then(function (r) {
+            // Still reading since a restart: the 'worktrees' topic brings them.
+            if (r.ok && r.headers && r.headers.get('X-Worktrees') === 'reading') return null;
             return r.ok ? r.json() : [];
           });
+          if (rows === null) return;
           var store = (window.Alpine && Alpine.store('sessions')) || {};
           var remote = Object.keys(store).filter(function (k) { return k.lastIndexOf('@') > 0; });
           this._remoteWorktreeRows = remote.length && window.sessionWorktreeRows

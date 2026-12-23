@@ -91,6 +91,26 @@ class WorkspaceError(RuntimeError):
     """Raised when repo clone, fetch, or worktree operations fail."""
 
 
+class WorktreeUnread(WorkspaceError):
+    """Git gave no answer about a worktree. Nothing may be concluded from it,
+    least of all that it holds nothing (auto-4c4yy)."""
+
+
+#: ``git cherry`` compares the content of every commit a branch has of its own:
+#: about 3 ms each, 18 s for the longest branch seen.
+CHERRY_TIMEOUT_S = 60
+
+
+def _answer(args: list[str], worktree: Path, *, timeout: int, no: tuple[int, ...] = ()) -> tuple[int, str]:
+    """``(rc, stdout)`` when git answered: rc 0, or one of *no*, its own "no".
+    Anything else raises :class:`WorktreeUnread`, with the time it was given."""
+    rc, out, err = _git_output(args, worktree, timeout=timeout)
+    if rc == 0 or rc in no:
+        return rc, out
+    raise WorktreeUnread(f"git {args[0]} gave no answer in {timeout} s" if rc == 124
+                         else f"git {args[0]} failed: {err.strip()[:200] or f'exit {rc}'}")
+
+
 def local_workspace_repo_path(
     org: str,
     workspace_id: str,
@@ -2270,6 +2290,9 @@ class WorktreeState:
     # prune` run inside a container. Cannot be fingerprinted or scanned
     # meaningfully; prime reaping candidate.
     orphaned: bool = False
+    # Why git could not be asked about its commits, or "". The commit fields
+    # are then the last known ones or empty, and prove nothing.
+    unread: str = ""
 
 
 @dataclass(frozen=True)
@@ -2465,7 +2488,9 @@ def _worktree_merge_base_ref(worktree: Path) -> str | None:
     available. Prefer ``master`` when present and fall back to ``origin/HEAD``.
     """
     for ref in ("master", "origin/HEAD"):
-        rc, _, _ = _git_output(["rev-parse", "--verify", ref], worktree, timeout=15)
+        # --quiet: a missing ref is 1, and 128 stays what it says, a failure
+        # (no repository, one git won't trust, a broken one).
+        rc, _ = _answer(["rev-parse", "--verify", "--quiet", ref], worktree, timeout=15, no=(1,))
         if rc == 0:
             return ref
     return None
@@ -2991,7 +3016,7 @@ def _shares_history_with_base(worktree: Path, base_ref: str) -> bool:
     walk with no diffing, so it stays cheap even on unrelated histories, and
     an empty result lets callers short-circuit before the expensive command.
     """
-    rc, out, _ = _git_output(["merge-base", base_ref, "HEAD"], worktree, timeout=15)
+    rc, out = _answer(["merge-base", base_ref, "HEAD"], worktree, timeout=15, no=(1,))
     return rc == 0 and bool(out.strip())
 
 
@@ -3026,9 +3051,7 @@ def _worktree_commits_ahead(worktree: Path, *, base_ref: str | None = None) -> i
         # normal path, and `git cherry` would scan its whole history. Report
         # nothing pending rather than pay O(all commits).
         return 0
-    rc, out, _ = _git_output(["cherry", base_ref, "HEAD"], worktree, timeout=15)
-    if rc != 0:
-        return 0
+    _, out = _answer(["cherry", base_ref, "HEAD"], worktree, timeout=CHERRY_TIMEOUT_S)
     return sum(1 for line in out.splitlines() if line.startswith("+ "))
 
 
@@ -3044,9 +3067,12 @@ def _worktree_net_empty(worktree: Path, *, base_ref: str | None = None) -> bool:
     base_ref = base_ref or _worktree_merge_base_ref(worktree)
     if base_ref is None:
         return False
-    if not _shares_history_with_base(worktree, base_ref):
-        # `diff base...HEAD` resolves the merge base; with none it is neither
-        # cheap nor meaningful. Conservative: report not-empty.
+    try:
+        if not _shares_history_with_base(worktree, base_ref):
+            # `diff base...HEAD` resolves the merge base; with none it is
+            # neither cheap nor meaningful. Conservative: report not-empty.
+            return False
+    except WorktreeUnread:
         return False
     rc, _, _ = _git_output(
         ["diff", "--quiet", f"{base_ref}...HEAD"],
@@ -3214,13 +3240,11 @@ def _worktree_commit_shas(worktree: Path, *, base_ref: str | None = None) -> lis
     base_ref = base_ref or _worktree_merge_base_ref(worktree)
     if base_ref is None:
         return []
-    rc, out, _ = _git_output(["rev-list", "--reverse", f"{base_ref}..HEAD"], worktree, timeout=30)
-    if rc != 0:
-        return []
+    _, out = _answer(["rev-list", "--reverse", f"{base_ref}..HEAD"], worktree, timeout=30)
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
-def _cherry_unmerged_shas(worktree: Path, base_ref: str) -> set[str] | None:
+def _cherry_unmerged_shas(worktree: Path, base_ref: str) -> set[str]:
     """Return SHAs on ``HEAD`` whose patches are NOT already on ``base_ref``.
 
     One ``git cherry <base_ref> HEAD`` run **in the worktree**: each commit
@@ -3232,13 +3256,10 @@ def _cherry_unmerged_shas(worktree: Path, base_ref: str) -> set[str] | None:
 
     Runs in the worktree because that is the one repo where both sides
     resolve: the session branch's objects and the shared integration ref
-    live in the managed clone the worktree is linked to. Returns None on
-    git failure so callers keep the conservative "everything still pending"
-    default rather than silently hiding commits.
+    live in the managed clone the worktree is linked to. No answer from
+    git raises :class:`WorktreeUnread`.
     """
-    rc, out, _ = _git_output(["cherry", base_ref, "HEAD"], worktree, timeout=30)
-    if rc != 0:
-        return None
+    _, out = _answer(["cherry", base_ref, "HEAD"], worktree, timeout=CHERRY_TIMEOUT_S)
     unmerged: set[str] = set()
     for line in out.splitlines():
         marker, _, sha = line.strip().partition(" ")
@@ -3282,8 +3303,6 @@ def _dashboard_pending_commit_shas(
     if not pending or base_ref is None:
         return pending
     unmerged = _cherry_unmerged_shas(worktree, base_ref)
-    if unmerged is None:
-        return pending
     return [sha for sha in pending if sha in unmerged]
 
 
@@ -3590,11 +3609,10 @@ def _worktree_commits(
     if not shas:
         return []
     by_sha = _read_worktree_commits_batch(worktree, shas)
-    # Order follows ``shas`` (oldest ahead-commit first, as before); a sha
-    # the batch failed to read (should only happen if the whole git log
-    # invocation errored) is dropped, mirroring the old per-commit
-    # "skip on None" behavior.
-    return [by_sha[sha] for sha in shas if sha in by_sha]
+    if any(sha not in by_sha for sha in shas):
+        raise WorktreeUnread(f"git did not say what {len(shas) - len(by_sha)} of its {len(shas)} commits are")
+    # Order follows ``shas``: oldest ahead-commit first.
+    return [by_sha[sha] for sha in shas]
 
 
 def _workflow_resolved_commits(
@@ -4048,7 +4066,7 @@ def scan_all_worktrees(
             row_is_live = session_dir.name in live
             target_branch_and_head = _row_target_pair(clone)
             row_target_head = target_branch_and_head[1]
-            fp = None
+            fp = cached = None
             if use_cache:
                 if clone not in clone_sha_memo:
                     clone_sha_memo[clone] = _clone_master_sha(clone)
@@ -4089,10 +4107,6 @@ def scan_all_worktrees(
                             continue
                 _bump_scan_cache(hit=False)
             branch = _worktree_branch_name(repo_dir)
-            base_ref = _worktree_dashboard_base_ref(
-                repo_dir, logical_name,
-                target_branch_and_head=target_branch_and_head,
-            )
             clone_stale = _worktree_clone_stale(
                 logical_name, clone,
                 target_branch_and_head=target_branch_and_head,
@@ -4107,46 +4121,61 @@ def scan_all_worktrees(
             # Preserve the previous safety behavior: if git status fails,
             # treat the worktree as dirty even though paths are unavailable.
             is_dirty = True if dirty_files_or_none is None else bool(tracked_dirty)
-            raw_commits = _worktree_commits(
-                repo_dir, logical_name, base_ref=base_ref,
-            )
-            net_empty = bool(raw_commits) and _worktree_net_empty(
-                repo_dir, base_ref=base_ref,
-            )
-            if net_empty:
-                # Commits that cancel out (e.g. an add followed by its
-                # revert) leave nothing to land; listing them as pending
-                # only asks the operator to merge a no-op.
-                raw_commits = []
-            commits = _workflow_resolved_commits(logical_name, raw_commits)
-            commits_ahead = len(commits)
-            raw_commits_ahead = _worktree_commits_ahead(repo_dir, base_ref=base_ref)
-            rebase_required = _worktree_rebase_required(
-                repo_dir,
-                logical_name,
-                has_pending_commits=bool(raw_commits),
-                clone_stale=clone_stale,
-                target_branch_and_head=target_branch_and_head,
-            )
-            git_ff_eligible = (
-                branch is not None
-                and raw_commits_ahead > 0
-                and not clone_stale
-                and not rebase_required
-                and _worktree_ff_only_safe(repo_dir, base_ref=base_ref)
-            )
-            ff_eligible = git_ff_eligible and commits_ahead > 0
-            cherry_pick_eligible, cherry_pick_commit = (
-                _compute_cherry_pick_eligibility(
-                    repo_name=logical_name,
-                    clone=clone,
-                    commits=raw_commits,
-                    commits_ahead=raw_commits_ahead,
-                    ff_eligible=git_ff_eligible,
+            unread = ""
+            try:
+                base_ref = _worktree_dashboard_base_ref(
+                    repo_dir, logical_name,
+                    target_branch_and_head=target_branch_and_head,
+                )
+                raw_commits = _worktree_commits(
+                    repo_dir, logical_name, base_ref=base_ref,
+                )
+                net_empty = bool(raw_commits) and _worktree_net_empty(
+                    repo_dir, base_ref=base_ref,
+                )
+                if net_empty:
+                    # Commits that cancel out (e.g. an add followed by its
+                    # revert) leave nothing to land; listing them as pending
+                    # only asks the operator to merge a no-op.
+                    raw_commits = []
+                commits = _workflow_resolved_commits(logical_name, raw_commits)
+                commits_ahead = len(commits)
+                raw_commits_ahead = _worktree_commits_ahead(repo_dir, base_ref=base_ref)
+                rebase_required = _worktree_rebase_required(
+                    repo_dir,
+                    logical_name,
+                    has_pending_commits=bool(raw_commits),
                     clone_stale=clone_stale,
                     target_branch_and_head=target_branch_and_head,
                 )
-            )
+                git_ff_eligible = (
+                    branch is not None
+                    and raw_commits_ahead > 0
+                    and not clone_stale
+                    and not rebase_required
+                    and _worktree_ff_only_safe(repo_dir, base_ref=base_ref)
+                )
+                ff_eligible = git_ff_eligible and commits_ahead > 0
+                cherry_pick_eligible, cherry_pick_commit = (
+                    _compute_cherry_pick_eligibility(
+                        repo_name=logical_name,
+                        clone=clone,
+                        commits=raw_commits,
+                        commits_ahead=raw_commits_ahead,
+                        ff_eligible=git_ff_eligible,
+                        clone_stale=clone_stale,
+                        target_branch_and_head=target_branch_and_head,
+                    )
+                )
+            except WorktreeUnread as exc:
+                # Never read as empty: what was last known, and that it isn't now.
+                unread = str(exc)
+                logger.warning("workspace scan: %s could not be read: %s", repo_dir, unread)
+                last = cached[2] if cached is not None else None
+                commits = list(last.commits) if last else []
+                commits_ahead = last.commits_ahead if last else 0
+                net_empty = rebase_required = ff_eligible = cherry_pick_eligible = False
+                cherry_pick_commit = None
             if commits_ahead == 0:
                 cherry_pick_eligible = False
                 cherry_pick_commit = None
@@ -4185,8 +4214,9 @@ def scan_all_worktrees(
                 # fp is None under use_cache when the gitdir is gone —
                 # the scan above ran against a broken structure.
                 orphaned=(use_cache and fp is None and branch is None),
+                unread=unread,
             )
-            if use_cache and fp is not None:
+            if use_cache and fp is not None and not unread:
                 # Re-fingerprint AFTER the compute: the scan's own
                 # ``git status`` refreshes the index file, so a key
                 # captured before the scan self-invalidates every pass.
@@ -4438,7 +4468,7 @@ def _worktree_has_commits_ahead_of_base(worktree: Path, ref: str = "HEAD") -> bo
     rc, out, _ = _git_output(
         ["cherry", base_ref, ref],
         worktree,
-        timeout=15,
+        timeout=CHERRY_TIMEOUT_S,
     )
     if rc != 0:
         return True

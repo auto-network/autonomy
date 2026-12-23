@@ -23,7 +23,7 @@ from typing import Any, Iterable
 #: A field absent from a row stays absent.
 SUMMARY_FIELDS = (
     "session_name", "repo_name", "commits_ahead", "is_dirty", "dirty_count",
-    "session_live",
+    "session_live", "unread",
 )
 
 

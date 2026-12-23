@@ -378,6 +378,7 @@
       orgsLoading: true,
       orgMenuOpen: false,
       loading: true,
+      reading: false,   // the dashboard has just started and hasn't read them all
       refreshing: false,
       // Per-row force-refresh state for the review overlay's Refresh
       // button. Distinct from the page-level ``refreshing`` flag so a
@@ -614,6 +615,9 @@
         try {
           const resp = await fetch('/api/worktrees/orgs');
           this.orgs = await _jsonOrError(resp) || [];
+          this._noteReading(resp);
+          // A list that is still being read doesn't decide what was chosen.
+          if (this.reading) return;
           if (this.selectedOrg && !this.orgs.some(o => o.slug === this.selectedOrg)) {
             this.selectedOrg = '';
           }
@@ -629,6 +633,30 @@
         } finally {
           this.orgsLoading = false;
         }
+      },
+
+      // Still reading since a restart: what is missing isn't absent. Say so and
+      // look again until everything is there.
+      _noteReading(resp) {
+        this.reading = !!(resp && resp.headers && resp.headers.get('X-Worktrees') === 'reading');
+        if (!this.reading || this._readingTimer) return;
+        this._readingTimer = setTimeout(() => {
+          this._readingTimer = null;
+          if (!document.contains(this.$root)) return;
+          this.loadOrgs().then(() => this.refresh(false, { suppressErrorToast: true }));
+        }, 3000);
+      },
+
+      // A count that isn't known is never shown as a number that looks known.
+      tile(count, ofRows) {
+        if (this.reading) return '\u2026';
+        if (ofRows && this.unreadRows().length) return count ? count + '+' : '?';
+        return count;
+      },
+
+      unreadRows() {
+        // One whose repository is gone has its own label and never gets read.
+        return (this.rows || []).filter((row) => row && row.unread && !row.orphaned);
       },
 
       setOrg(slug) {
@@ -1898,6 +1926,7 @@
             ? await fetch('/api/worktrees/refresh' + orgQuery, { method: 'POST' })
             : await fetch('/api/worktrees' + orgQuery);
           this.rows = _normalizeRows(await _jsonOrError(resp));
+          this._noteReading(resp);
           if (manual) this.loadOrgs(); // keep dropdown counts fresh; not awaited
           this.syncOverlayRows();
           this.lastUpdated = new Date().toLocaleTimeString();

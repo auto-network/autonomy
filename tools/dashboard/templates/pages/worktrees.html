@@ -155,20 +155,20 @@
           <div class="min-h-[2.25rem] text-[9px] font-semibold leading-4 tracking-[0.08em] text-slate-500 sm:min-h-0 sm:text-[10px] sm:tracking-[0.18em]">
             <div>Worktrees</div>
           </div>
-          <div class="mt-1 text-3xl font-semibold text-white" x-text="rows.length">--</div>
+          <div class="mt-1 text-3xl font-semibold text-white" x-text="tile(rows.length)">--</div>
         </div>
         <div class="rounded-2xl border border-indigo-500/20 bg-indigo-500/[0.08] p-3 md:p-5">
           <div class="min-h-[2.25rem] text-[9px] font-semibold leading-4 tracking-[0.08em] text-slate-500 sm:min-h-0 sm:text-[10px] sm:tracking-[0.18em]">
             <div>Commits</div>
           </div>
-          <div class="mt-1 text-3xl font-semibold text-indigo-300" x-text="commitItems.length">--</div>
+          <div class="mt-1 text-3xl font-semibold text-indigo-300" x-text="tile(commitItems.length, true)">--</div>
         </div>
         <div class="rounded-2xl border border-white/10 bg-slate-950/45 p-3 md:p-5">
           <div class="min-h-[2.25rem] text-[9px] font-semibold leading-4 tracking-[0.06em] text-slate-500 sm:min-h-0 sm:text-[10px] sm:tracking-[0.18em]">
             <div>Uncommitted</div>
             <div class="whitespace-nowrap">Changes</div>
           </div>
-          <div class="mt-1 text-3xl font-semibold text-slate-300" x-text="uncommittedChangesCount">--</div>
+          <div class="mt-1 text-3xl font-semibold text-slate-300" x-text="tile(uncommittedChangesCount, true)">--</div>
         </div>
       </div>
 
@@ -195,15 +195,23 @@
              data-testid="worktrees-error"></div>
       </template>
 
+      <p x-show="reading && rows.length > 0" x-cloak class="mb-3 text-sm text-slate-400" data-testid="worktrees-reading">
+        Still reading the worktrees after a restart. The list isn't complete yet.
+      </p>
+      <template x-for="row in unreadRows()" :key="'unread:' + row.session_name + ':' + row.repo_name">
+        <p class="mb-2 text-sm text-amber-300" data-testid="worktree-unread"
+           x-text="'Couldn\u2019t read the commits of ' + row.session_name + ' (' + row.repo_name + '): ' + row.unread"></p>
+      </template>
+
       <div x-show="viewMode === 'commits'" class="space-y-3" data-testid="worktrees-table">
-        <template x-if="loading && commitStacks.length === 0">
+        <template x-if="(loading || reading) && commitStacks.length === 0">
           <div class="rounded-3xl border border-dashed border-slate-700 bg-slate-950/70 p-10 text-center text-sm text-slate-500"
                data-testid="worktrees-loading">
-            Loading worktrees...
+            <span x-text="reading ? 'Still reading the worktrees\u2026' : 'Loading worktrees...'"></span>
           </div>
         </template>
 
-        <template x-if="!loading && commitStacks.length === 0">
+        <template x-if="!loading && !reading && commitStacks.length === 0 && unreadRows().length === 0">
           <div class="rounded-3xl border border-dashed border-slate-700 bg-slate-950/70 p-10 text-center"
                data-testid="worktrees-empty">
             <div class="text-lg font-semibold text-slate-200">No committed work waiting</div>
@@ -439,14 +447,14 @@
       </div>
 
       <div x-show="viewMode === 'changes'" class="mt-5 space-y-3" data-testid="worktrees-changes">
-        <template x-if="loading && dirtyRows.length === 0">
+        <template x-if="(loading || reading) && dirtyRows.length === 0">
           <div class="rounded-3xl border border-dashed border-slate-700 bg-slate-950/70 p-10 text-center text-sm text-slate-500"
                data-testid="worktrees-loading">
-            Loading worktrees...
+            <span x-text="reading ? 'Still reading the worktrees\u2026' : 'Loading worktrees...'"></span>
           </div>
         </template>
 
-        <template x-if="!loading && dirtyRows.length === 0">
+        <template x-if="!loading && !reading && dirtyRows.length === 0 && unreadRows().length === 0">
           <div class="rounded-3xl border border-dashed border-slate-700 bg-slate-950/70 p-10 text-center">
             <div class="text-lg font-semibold text-slate-200">No uncommitted changes</div>
           </div>
@@ -547,14 +555,14 @@
       </div>
 
       <div x-show="viewMode === 'prs'" class="mt-5 space-y-3" data-testid="worktrees-prs">
-        <template x-if="loading && prStacks.length === 0">
+        <template x-if="(loading || reading) && prStacks.length === 0">
           <div class="rounded-3xl border border-dashed border-slate-700 bg-slate-950/70 p-10 text-center text-sm text-slate-500"
                data-testid="worktrees-loading">
-            Loading worktrees...
+            <span x-text="reading ? 'Still reading the worktrees\u2026' : 'Loading worktrees...'"></span>
           </div>
         </template>
 
-        <template x-if="!loading && prStacks.length === 0">
+        <template x-if="!loading && !reading && prStacks.length === 0 && unreadRows().length === 0">
           <div class="rounded-3xl border border-dashed border-slate-700 bg-slate-950/70 p-10 text-center">
             <div class="text-lg font-semibold text-slate-200">No linked PRs</div>
             <p class="mt-2 text-sm text-slate-500">Refresh checks GitHub for open PRs across this organization's repos.</p>

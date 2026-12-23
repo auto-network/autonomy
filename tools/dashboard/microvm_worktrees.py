@@ -95,6 +95,8 @@ def _row(item: dict):
     # stale and the target has a local head; fast-forward needs a named branch, pending commits, no staleness
     # or rebase, and the base an ancestor of the branch (nothing behind).
     stale = bool(target_head) and item.get("base_head") != target_head
+    # A clone whose status failed says nothing about its commits.
+    unread = str(item.get("error") or "")[:200]
     raw_pending = int(item.get("pending") or 0)
     net_empty = raw_pending > 0 and bool(item.get("net_empty"))
     pending = 0 if net_empty else raw_pending
@@ -105,7 +107,7 @@ def _row(item: dict):
     return WorktreeState(
         session_name=session, repo_name=repo, worktree_path=Path(str(item.get("mount") or "/")),
         managed_clone=clone, branch=item.get("branch"), commits_ahead=pending,
-        is_dirty=bool(item.get("dirty")), ff_eligible=git_ff_eligible and pending > 0,
+        is_dirty=bool(item.get("dirty")) or bool(unread), unread=unread, ff_eligible=not unread and git_ff_eligible and pending > 0,
         clone_stale=stale, rebase_required=rebase_required, session_live=True,
         target_branch=target_branch, net_empty=net_empty)
 
@@ -154,6 +156,9 @@ async def host_rows(session_filter=None) -> list[tuple[str, object, list | Excep
     keys = list(groups)
     found = await asyncio.gather(*(one(host, org, groups[(host, org)]) for host, org in keys),
                                  return_exceptions=True)
+    for key, result in zip(keys, found):
+        if isinstance(result, Exception):
+            result.sessions = groups[key]       # whose rows are unknown now
     return [(host, org, result) for (host, org), result in zip(keys, found)]
 
 
