@@ -451,7 +451,10 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function selectOrg(id){opened=null;if(id!==state.selected.org){allTopics=false;quietOn=null}if(id===state.selected.org){if(wide.matches)goTo(firstId());else selectTopic('@');return}over=true;last[state.selected.org]=state.selected.topic;var od=state.orgs.findIndex(function(x){return x.id===id})>state.orgs.indexOf(org())?1:-1,o=state.orgs.find(function(x){return x.id===id});
    state.selected={org:id,topic:last[id]||(o.topics.find(function(t){return open_(t).length})||o.topics.find(function(t){return cards(t).length})||o.topics[0]).id};o.topics.forEach(order_);buzz();if(wide.matches)delete openIn[id];mark(orgsEl,id);drawTopics2();draw();slide(od)}
  function drawTopics2(){topicsEl._f=topicsEl._t=0;topicsEl.scrollLeft=0;topicsEl._to=0;drawTopics(true);mark(topicsEl,tabId())}
- function optButton(a,o){var b=el('button','opt'+(o.id===a.default?' go':''),o.label);b.onclick=function(e){e.stopPropagation();if(a.look_first&&!talking()&&!openAsk&&!wide.matches&&!(o.then&&o.then.quiet))expand(a,cardOf(a));else answer(a,o)};return b}
+ /* other choices took the place of those they were looking at: a tap already on its way was meant for the old one. *opts_*: what was last drawn for a card */
+ var opts_={};
+ function drawnOpts_(a){var s=JSON.stringify(a.options.map(function(o){return [o.id,o.label]})),was=opts_[a.id];if(!was||was.s!==s)opts_[a.id]={s:s,at:was?Date.now():0}}
+ function optButton(a,o){drawnOpts_(a);var b=el('button','opt'+(o.id===a.default?' go':''),o.label);b.onclick=function(e){e.stopPropagation();if(Date.now()-opts_[a.id].at<700)return;if(a.look_first&&!talking()&&!openAsk&&!wide.matches&&!(o.then&&o.then.quiet))expand(a,cardOf(a));else answer(a,o)};return b}
  /* ---- the pile: every card is a complete card with its own motion ----
     One loop moves everything. A card has a position x and a speed v; letting go
     changes only where it is heading, never where it is or how fast it moves, so
