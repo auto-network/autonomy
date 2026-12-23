@@ -502,3 +502,31 @@ span.sf-more { cursor: default; }
 .host-card .sf-confirm { margin-top: 0; }
 .host-reason { margin: 0 0 .55rem; color: #e5e7eb; font-size: .64rem; line-height: 1rem; }
 @media (min-width: 768px) { .host-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Network screen (auto-yp8ne), design da8ea4ad, verbatim; the paying part comes later. */
+.net { color:#d1d5db; font-size:.8125rem; line-height:1.25rem; }
+.net h3 { margin:1.35rem 0 .55rem; font-size:.875rem; font-weight:600; color:#f3f4f6; }
+.net-relay { display:flex; align-items:baseline; gap:.6rem; margin:0 0 .8rem; }
+.net-relay strong { font-size:1rem; font-weight:600; color:#f3f4f6; overflow-wrap:anywhere; }
+.net-muted { color:#9ca3af; }
+.net-levels { display:grid; gap:.6rem; grid-template-columns:repeat(auto-fit,minmax(12.5rem,1fr)); }
+.net-level { display:flex; flex-direction:column; gap:.15rem; padding:.8rem .85rem; border:1px solid #374151; border-radius:.55rem; background:rgba(17,24,39,.62); }
+.net-level.on { border-color:#6366f1; box-shadow:inset 0 0 0 1px #6366f1; }
+.net-level-top { display:flex; justify-content:space-between; align-items:baseline; gap:.5rem; color:#f3f4f6; font-weight:600; font-size:.9375rem; }
+.net-level-top span:nth-child(2) { font-size:.75rem; font-weight:600; color:#a5b4fc; }
+.net-btn { min-height:2.5rem; padding:0 1rem; border:0; border-radius:.45rem; background:#4f46e5; color:#fff; font-family:inherit; font-size:.8125rem; font-weight:600; cursor:pointer; }
+.net-btn:hover { background:#4338ca; } .net-btn:disabled { opacity:.5; cursor:default; }
+.net-btn.plain { background:transparent; border:1px solid #4b5563; color:#c7d2fe; } .net-btn.plain:hover { border-color:#818cf8; background:rgba(79,70,229,.12); }
+.net-btn:focus-visible { outline:2px solid #818cf8; outline-offset:2px; }
+.net-box { border:1px solid #374151; border-radius:.55rem; background:rgba(17,24,39,.62); overflow:hidden; }
+.net-pad { padding:.85rem; }
+.net-big { font-size:1.75rem; line-height:2.1rem; font-weight:600; color:#f9fafb; }
+.net-headrow { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.7rem; }
+.net-bars { display:flex; align-items:flex-end; gap:2px; height:5.5rem; margin-top:.8rem; border-bottom:1px solid #374151; }
+.net-bar { flex:1; height:100%; display:flex; align-items:flex-end; padding:0; border:0; background:none; cursor:default; }
+.net-bar i { display:block; width:100%; min-height:2px; border-radius:4px 4px 0 0; background:#3987e5; }
+.net-bar:hover i,.net-bar:focus-visible i { background:#7ab3f2; } .net-bar:focus-visible { outline:none; }
+.net-axis { display:flex; justify-content:space-between; margin-top:.3rem; font-size:.75rem; color:#9ca3af; }
+.net-kv { display:flex; justify-content:space-between; gap:1rem; padding:.5rem .85rem; border-top:1px solid rgba(55,65,81,.6); }
+.net-kv span:last-child { color:#f3f4f6; font-variant-numeric:tabular-nums; }
+.net-relay .mem-word { margin-left: 0; font-size: .75rem; }
