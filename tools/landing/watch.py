@@ -39,6 +39,8 @@ EVERY_S = 60
 #: were about 210 commits.
 LOOK_BACK = 600
 _keys: dict[str, str] = {}
+#: The requests that could not be looked at last time.
+_failed: set[str] = set()
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -80,6 +82,20 @@ def _moves(repo: Path) -> list[tuple[str, str]]:
     return out[::-1]
 
 
+def _look_at(org: str, repo: Path, request_id: str, item: dict, standing: list[dict], moves: list, clear: dict,
+             reviewers: list[str]) -> bool:
+    # One from before requests kept it: where the checkout was then.
+    base = item.get("base") or next((sha for at, sha in reversed(moves) if at <= item["requested_at"]), "")
+    came = set(_git(repo, "rev-list", f"{base}..HEAD").split()) if base else set()
+
+    def arrived(shas: list[str]) -> str:
+        """When the checkout first had them all; this look, if git no longer says."""
+        return next((at for at, head in moves if at >= item["requested_at"]
+                     and not _git(repo, "rev-list", "--max-count=1", *shas, f"^{head}")), record._now())
+
+    return record.observe(org, request_id, [c for c in standing if c["sha"] in came], arrived, clear, reviewers)
+
+
 def look(org: str, repo: Path, reviewers: list[str]) -> list[str]:
     """One look at every waiting request, and at each that ended without
     having been seen ready. Returns the ids it wrote."""
@@ -92,17 +108,14 @@ def look(org: str, repo: Path, reviewers: list[str]) -> list[str]:
     clear = verdicts.read([c["key"] for item in items.values() for c in item["commits"]], org)
     standing, moves, changed = _standing(repo), _moves(repo), []
     for request_id, item in items.items():
-        # One from before requests kept it: where the checkout was then.
-        base = item.get("base") or next((sha for at, sha in reversed(moves) if at <= item["requested_at"]), "")
-        came = set(_git(repo, "rev-list", f"{base}..HEAD").split()) if base else set()
-
-        def arrived(shas: list[str], asked: str = item["requested_at"]) -> str:
-            """When the checkout first had them all; this look, if git no longer says."""
-            return next((at for at, head in moves if at >= asked
-                         and not _git(repo, "rev-list", "--max-count=1", *shas, f"^{head}")), record._now())
-
-        if record.observe(org, request_id, [c for c in standing if c["sha"] in came], arrived, clear, reviewers):
-            changed.append(request_id)
+        try:
+            if _look_at(org, repo, request_id, item, standing, moves, clear, reviewers):
+                changed.append(request_id)
+            _failed.discard(request_id)
+        except Exception:  # noqa: BLE001 -- one that git can't answer for doesn't hide the others
+            if request_id not in _failed:       # said once, not every minute
+                _failed.add(request_id)
+                logger.exception("landing watch: %s cannot be looked at", request_id)
     return changed
 
 

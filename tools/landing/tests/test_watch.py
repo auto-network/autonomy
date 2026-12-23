@@ -328,6 +328,16 @@ def test_half_a_change_is_not_landed(world):
     assert world.look() == [] and world.rows[request_id]["state"] == "waiting"
 
 
+def test_one_that_git_cannot_answer_for_does_not_hide_the_others(world, caplog):
+    """Its base is gone, after a reset say. It is said once, not every minute."""
+    broken, good = world.ask(world.shas[:1]), world.ask()
+    world.rows[broken]["base"] = "0" * 40
+    world.land()
+    assert world.look() == [good] and world.look() == []
+    assert world.rows[good]["state"] == "landed" and world.rows[broken]["state"] == "waiting"
+    assert len([r for r in caplog.records if broken in r.getMessage()]) == 1
+
+
 def test_only_the_machine_that_keeps_the_records_looks(monkeypatch):
     from tools.landing import routes
 
