@@ -60,7 +60,7 @@
     return JSON.stringify([s.look || null, s.orgs.map(function (o) {
       return [o.id, o.name, o.overview || null, o.messages || null, o.talk || null, o.topics.map(function (t) {
         return [t.id, t.label, t.title, t.now, t.progress || null,
-          t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided] : null, t.run || null, (t.asks || []).map(function (a) {
+          t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided] : null, t.run || null, t.asked || null, (t.asks || []).map(function (a) {
           return [a.id, a.ask, a.why, a.options, a.detail, a.link || null, a.preview || null, a.answer ? a.answer.option : null,
             !!(a.answer && a.answer.undelivered), !!a.dismissed];
         })];
