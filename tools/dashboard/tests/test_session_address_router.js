@@ -344,6 +344,7 @@ describe('the way back', () => {
   it('a fault in the bar leaves out the bar, never a page', async () => {
     const w = app(found(), '/search?q=a'); bar(w); w.console.error = () => {}; w.WayBack.draw = () => { throw new Error('broken'); };
     w.navigateTo('/bead/b'); w.Autonomy.nameThisPage('A task'); w.eval('_drawWayBack()'); assert.deepEqual([at(w), w.drawn.at(-1)], ['/bead/b', 'page /bead/b']);
+    assert.equal(w.document.body.classList.contains('has-way-back'), false);      // the menu is there instead
     w.Autonomy.goBack(); await w.settle(); assert.equal(at(w), '/search?q=a');
   });
 

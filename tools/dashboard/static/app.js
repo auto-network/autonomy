@@ -2399,7 +2399,10 @@ function _drawWayBack() {
       // A phone's session page has only the one step, also when it lies on its side.
       window.WayBack.draw(host, steps, { wide: _wayWide.matches && host.dataset.wayBack !== 'page', back: _wayBack });
     });
-  } catch (e) { console.error('the way back could not be drawn', e); }
+  } catch (e) {
+    document.body.classList.remove('has-way-back');      // it hides the menu, and without the bar that is the only way
+    console.error('the way back could not be drawn', e);
+  }
 }
 window.addEventListener('app:navigated', _drawWayBack);
 if (_wayWide.addEventListener) _wayWide.addEventListener('change', _drawWayBack);
