@@ -1,0 +1,106 @@
+"""``graph disclosure scan|check COMMITS`` -- the check for private information.
+
+``scan`` asks the scanner to judge commits; whoever lands code runs it when a
+change arrives. ``check`` says whether every commit has a clear verdict and
+exits 1 when one has not; it is asked before anything becomes public by a way
+that does not ask by itself (the push of GitHub ``master``).
+
+COMMITS are commit ids, or one range ``A..B``, in the repository you are in.
+A verdict belongs to the change, not the commit id, so it holds after a
+cherry-pick.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+#: Commits one job judges (agents/librarians/disclosure_scanner/primer.py).
+JOB_COMMITS = 20
+
+
+def _fail(message: str) -> None:
+    print(f"  ✗ {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def _commits(names: list[str]) -> list[tuple[str, str, str]]:
+    """``(sha, key, subject)`` of each, oldest first for a range."""
+    from tools.disclosure.scan_key import scan_key
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    try:
+        shas = []
+        for name in names:
+            if name.startswith("-"):
+                _fail(f"not a commit: {name}")
+            shas += (git("rev-list", "--reverse", name, "--").split() if ".." in name
+                     else [git("rev-parse", "--verify", f"{name}^{{commit}}")])
+        return [(sha, scan_key(Path.cwd(), sha), git("log", "-1", "--format=%s", sha, "--")) for sha in shas]
+    except subprocess.CalledProcessError as exc:
+        _fail((exc.stderr or b"").decode() if isinstance(exc.stderr, bytes) else (exc.stderr or str(exc)).strip())
+
+
+def _verdicts(commits: list[tuple[str, str, str]]) -> dict[str, dict]:
+    from .cli import _dashboard_json
+
+    out = _dashboard_json("POST", "/api/disclosure/verdicts", {"keys": [key for _s, key, _t in commits]}, timeout=60)
+    if not isinstance(out.get("verdicts"), dict):
+        _fail(out.get("error") or "the verdicts could not be read")
+    return out["verdicts"]
+
+
+def cmd_scan(args) -> None:
+    from agents.capabilities.github.bin.worktree_repo import repo_name
+
+    from .cli import _dashboard_json
+
+    session = os.environ.get("AUTONOMY_SESSION") or _fail("AUTONOMY_SESSION is not set: run it in a session")
+    commits = _commits(args.commits)
+    known = _verdicts(commits)
+    todo = [(sha, key) for sha, key, _title in commits if key not in known]
+    for start in range(0, len(todo), JOB_COMMITS):
+        out = _dashboard_json("POST", "/api/librarians/jobs", {"job_type": "disclosure_scan", "payload": {
+            "session": args.author or session, "clone_session": session, "repo": repo_name(),
+            "commits": [{"sha": sha, "key": key} for sha, key in todo[start:start + JOB_COMMITS]]}}, timeout=60)
+        if not out.get("job_id"):
+            _fail(out.get("error") or "the scan was not queued")
+    print(f"  {len(todo)} commit(s) queued for the check, {len(commits) - len(todo)} already judged")
+
+
+def cmd_check(args) -> None:
+    commits, stopped = _commits(args.commits), 0
+    if not commits:
+        _fail("no commits there")
+    known = _verdicts(commits)
+    for sha, key, title in commits:
+        verdict = known.get(key)
+        if verdict and verdict.get("verdict") == "clear":
+            print(f"  ✓ {sha[:12]} {title}")
+            continue
+        stopped += 1
+        print(f"  ✗ {sha[:12]} {title}: {'stopped' if verdict else 'not judged yet'}")
+        for finding in (verdict or {}).get("findings") or []:
+            print(f"      {finding['severity']} {finding['category']} at {finding['location']}: {finding['summary']}")
+    print(f"  {len(commits) - stopped} of {len(commits)} clear" + ("" if not stopped else ": do not publish"))
+    raise SystemExit(1 if stopped else 0)
+
+
+def register(subparsers) -> None:
+    parser = subparsers.add_parser("disclosure", help="Check commits for private information before they are public")
+    commands = parser.add_subparsers(dest="disclosure_command", required=True)
+    scan = commands.add_parser("scan", help="Queue the check for commits that have no verdict",
+                               description="Queue the check for commits that have no verdict yet. It takes a "
+                                           "minute or two and tells the author what it finds.")
+    scan.add_argument("commits", nargs="+", help="commit ids, or A..B")
+    scan.add_argument("--author", help="the session that wrote them; it is told what was found (default: this one)")
+    scan.set_defaults(func=cmd_scan)
+    check = commands.add_parser("check", help="Exit 0 only when every commit has a clear verdict",
+                                description="Exit 0 only when every commit has a clear verdict, 1 when one is "
+                                            "stopped or not judged yet, 2 when it could not be asked.")
+    check.add_argument("commits", nargs="+", help="commit ids, or A..B")
+    check.set_defaults(func=cmd_check)

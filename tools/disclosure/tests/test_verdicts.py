@@ -170,6 +170,35 @@ def test_an_ordinary_sessions_token_is_refused_by_the_route(world):
         assert client.post("/api/disclosure/verdict", json=_body(shas[1], findings=STOP)).status_code == 400
 
 
+def test_only_the_organizations_sessions_and_the_operator_read_them(world, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from tools.dashboard import api_auth, server
+
+    repo, shas, store = world
+    key = scan_key(repo, shas[0])
+    store[key] = {"verdict": "clear"}
+    kinds = api_auth.ApiPrincipalKind
+
+    def ask(principal, body):
+        monkeypatch.setattr(api_auth, "principal_from_request", lambda _r: principal)
+        monkeypatch.setattr(api_auth, "require_authenticated_api_caller", lambda _r: None)
+
+        async def raw():
+            return json.dumps(body).encode()
+
+        reply = asyncio.run(server.api_disclosure_verdicts(SimpleNamespace(body=raw)))
+        return reply.status_code, json.loads(reply.body)
+
+    ours = api_auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-1", org=ORG)
+    assert ask(ours, {"keys": [key, scan_key(repo, shas[1])]}) == (200, {"verdicts": {key: {"verdict": "clear"}}})
+    assert ask(api_auth.ApiPrincipal(kinds.OPERATOR_COOKIE), {"keys": [key]})[0] == 200
+    assert ask(api_auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-1", org="acme"), {"keys": [key]})[0] == 403
+    for body in ({}, {"keys": "x"}, {"keys": ["not a key"]}, []):
+        assert ask(ours, body)[0] == 400
+
+
 # ── the check before publishing ─────────────────────────────────────────────
 
 

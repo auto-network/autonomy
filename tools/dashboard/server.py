@@ -1533,6 +1533,34 @@ async def api_disclosure_verdict(request):
     return JSONResponse({"recorded": key})
 
 
+async def api_disclosure_verdicts(request):
+    """POST /api/disclosure/verdicts ``{keys}`` -- ``{verdicts: {key:
+    verdict}}``: those that count (signed by this operator's own dashboards),
+    for ``graph disclosure check`` and ``scan``. A key without one is absent."""
+    from tools.disclosure import verdicts
+    from tools.graph.schemas.disclosure_verdict import KEY_RE
+
+    denied = api_auth.require_authenticated_api_caller(request)
+    if denied is not None:
+        return denied
+    from tools.dashboard.push_signed import DISCLOSURE_ORG
+
+    principal = api_auth.principal_from_request(request)
+    if principal.org_bound and principal.org != DISCLOSURE_ORG:
+        return JSONResponse({"error": f"these verdicts are {DISCLOSURE_ORG}'s"}, status_code=403)
+    try:
+        keys = (json.loads(await request.body() or b"{}") or {}).get("keys")
+    except (ValueError, AttributeError):
+        keys = None
+    if not isinstance(keys, list) or len(keys) > 2000 or not all(
+            isinstance(key, str) and KEY_RE.fullmatch(key) for key in keys):
+        return JSONResponse({"error": "body must be {keys}: up to 2000 scan keys"}, status_code=400)
+    found = {}
+    for start in range(0, len(keys), 500):
+        found.update(await asyncio.to_thread(verdicts.read, keys[start:start + 500], DISCLOSURE_ORG))
+    return JSONResponse({"verdicts": found})
+
+
 async def api_librarian_enqueue(request):
     """POST /api/librarians/jobs {job_type, payload} -> {job_id}.
 
@@ -26482,6 +26510,7 @@ routes = [
     Route("/api/pinned", api_pinned_beads),
     Route("/api/librarians/jobs", api_librarian_enqueue, methods=["POST"]),
     Route("/api/disclosure/verdict", api_disclosure_verdict, methods=["POST"]),
+    Route("/api/disclosure/verdicts", api_disclosure_verdicts, methods=["POST"]),
     Route("/api/dispatch/pause", api_dispatch_pause_get),
     Route("/api/dispatch/pause", api_dispatch_pause_post, methods=["POST"]),
     *use_control.routes,

@@ -7284,6 +7284,10 @@ def main():
     from .software_cmd import register as _register_software
     _register_software(sub)
 
+    # disclosure scan|check — before anything becomes public (auto-1gmsi)
+    from .disclosure_cmd import register as _register_disclosure
+    _register_disclosure(sub)
+
     # set — Settings primitive (graph://0d3f750f-f9c)
     from .set_cmd import attach_set_subparser
     attach_set_subparser(sub)
