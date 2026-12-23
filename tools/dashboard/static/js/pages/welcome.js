@@ -1164,6 +1164,15 @@ function welcomeApp() {
         body: JSON.stringify({ project: 'getting-started', harness: harness }),
       });
       var body = await response.json().catch(function () { return {}; });
+      if (body.needs === 'assistant-sign-in') {
+        // The sign-in is gone (or never came): its sentence, and the sheet
+        // to sign in again, instead of a launch that can't start.
+        this.assistantReady = '';
+        this.startBusy = false;
+        await this.goToWorkspace();
+        this.assistantError = body.error || 'No assistant is signed in on this computer yet.';
+        return;
+      }
       if (!response.ok || !body.tmux_name) {
         throw new Error(body.error || ('Could not start your assistant (HTTP ' + response.status + ').'));
       }

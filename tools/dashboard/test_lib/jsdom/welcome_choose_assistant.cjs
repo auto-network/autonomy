@@ -27,6 +27,7 @@ async function main(){
       }
       if(url==='/api/session/create'){
         if(state.createFails)return{ok:false,status:500,json:()=>json({error:'no room'})};
+        if(state.createNeedsSignin)return{ok:false,status:503,json:()=>json({error:'No assistant is signed in on this computer yet.',needs:'assistant-sign-in'})};
         return{ok:true,json:()=>json({tmux_name:'auto-1203-000001'})};
       }
       if(url==='/api/onboarding/state'&&options.method==='POST'){
@@ -317,6 +318,15 @@ async function main(){
   assert.equal(appA.invited,false);
   assert.equal(appA.assistantOpen,true);
   sandbox.location.search='';
+  // A launch that needs a sign-in reopens the sheet with its sentence.
+  state.createNeedsSignin=true;
+  const appN=factory();appN.assistantReady='codex';
+  await appN.launchFirstSession();
+  assert.equal(appN.assistantOpen,true);
+  assert.equal(appN.assistantReady,'');
+  assert.equal(appN.assistantError,'No assistant is signed in on this computer yet.');
+  assert.equal(appN.startError,'');
+  state.createNeedsSignin=false;
   console.log('PASS: choose your assistant: scan without import, pick, import only the pick, in-dashboard sign-in, back cancels');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});
