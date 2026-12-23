@@ -48,6 +48,7 @@ async function main(){
         if(!state.images)return{ok:false,status:404,json:()=>json({})};
         return{ok:true,status:200,json:()=>json(state.images)};
       }
+      if(url==='/api/session-images/try'&&state.tryUnavailable){state.images={state:'failed',started_at:null,step:null,reason:'Nothing is preparing them.',error_end:null,next_try_at:null,tries:3};return{ok:false,status:503,json:()=>json(state.images)};}
       if(url==='/api/session-images/try'){state.images={state:'building',started_at:'2026-12-23T08:00:00Z',step:null,reason:null,error_end:null,next_try_at:null,tries:1};return{ok:true,status:202,json:()=>json(state.images)};}
       throw new Error('unexpected fetch '+url);
     },
@@ -289,6 +290,12 @@ async function main(){
   await appI.tryImagesNow();clearTimeout(appI.imagesTimer);
   assert.ok(calls.some(c=>c.url==='/api/session-images/try'&&c.method==='POST'));
   assert.equal(appI.images.state,'building');
+  // Nothing is preparing them: Try now answers 503 and says it couldn't start.
+  state.tryUnavailable=true;
+  await appI.tryImagesNow();clearTimeout(appI.imagesTimer);
+  assert.equal(appI.imagesTryNote,'That couldn\u2019t be started.');
+  assert.equal(appI.images.reason,'Nothing is preparing them.');
+  state.tryUnavailable=false;
   state.images={state:'ready',started_at:null,step:null,reason:null,error_end:null,next_try_at:null,tries:0};
   await appI.loadImages();
   assert.equal(appI.imagesReady(),true);

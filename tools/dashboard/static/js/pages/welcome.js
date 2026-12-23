@@ -891,6 +891,7 @@ function welcomeApp() {
     images: null,
     imagesTimer: null,
     imagesBusy: false,
+    imagesTryNote: '',       // "Try now" couldn't start a build (503)
     signinTimer: null,
     signinPaste: '',
     assistantIcon(h) {
@@ -1124,7 +1125,14 @@ function welcomeApp() {
       this.imagesBusy = true;
       try {
         var r = await fetch('/api/session-images/try', { method: 'POST', cache: 'no-store', credentials: 'same-origin' });
+        this.imagesTryNote = '';
         if (r.ok) this.images = await r.json();
+        else if (r.status === 503) {
+          // Nothing is there to prepare them: say so, with its state.
+          this.imagesTryNote = 'That couldn\u2019t be started.';
+          var body = await r.json().catch(function () { return null; });
+          if (body && body.state) this.images = body;
+        }
       } catch (e) { /* the next check says how it stands */ }
       this.imagesBusy = false;
       this.loadImages();

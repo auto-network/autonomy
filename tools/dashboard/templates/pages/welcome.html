@@ -556,6 +556,7 @@
             <p class="reach-error" x-text="images.reason || 'Preparing your sessions didn\u2019t work.'"></p>
             <p class="reach-state" x-show="imagesNextTry()" x-text="imagesNextTry()"></p>
             <button type="button" class="secondary" data-testid="welcome-images-try" :disabled="imagesBusy" @click="tryImagesNow()">Try now</button>
+            <p class="reach-error" x-show="imagesTryNote" x-text="imagesTryNote" data-testid="welcome-images-try-note"></p>
           </div>
         </template>
         <p style="margin:.6rem 0 0"><a href="/" data-testid="welcome-images-skip" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
