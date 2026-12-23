@@ -218,6 +218,7 @@ async def test_the_create_itself_asks_for_the_operator(host_create):
     asked = _Request({"type": "host"}, api_auth.ApiPrincipalKind.ORG_SESSION)
 
     assert (await server._create_session_from_body({"type": "host"}, asked)).status_code == 403
+    assert (await server._create_session_from_body({"type": "host"})).status_code == 403     # nobody asks
     assert calls["jobs"] == calls["pending"] == calls["resolve"] == []
     assert (await server._create_session_from_body({"type": "host"}, _Request({}))).status_code == 202
     assert calls["jobs"][0].config["by_operator"] is True

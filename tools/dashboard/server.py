@@ -14171,6 +14171,8 @@ def _host_start_refused(request, config: dict) -> JSONResponse | None:
     is started; None for every other session. It marks the *config* it lets
     through, and the worker starts no host terminal without that mark."""
     if config.get("session_type") == "host" or config.get("kind") == "host":
+        if request is None:
+            return JSONResponse({"error": "a host terminal starts only on the operator's request"}, status_code=403)
         refused = api_auth.require_global_api_authority(request)
         if refused is not None:
             return refused
