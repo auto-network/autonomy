@@ -1094,7 +1094,8 @@ async def summary_page(request: Request):
         "<link rel=\"manifest\" href=\"/static/manifest.json\"><title>Autonomy</title></head><body>"
         "<script src=\"/static/plugins/summary/page/seam.js\"></script>"
         "<script src=\"/static/plugins/summary/page/dictate.js\"></script>"
-        "<script src=\"/static/plugins/summary/page/card-talk.js\"></script>" + body + "</body></html>")
+        "<script src=\"/static/plugins/summary/page/card-talk.js\"></script>"
+        "<script src=\"/static/plugins/summary/page/document.js\"></script>" + body + "</body></html>")
 
 
 # --------------------------------------------------------------------------

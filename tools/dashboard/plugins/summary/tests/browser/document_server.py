@@ -1,0 +1,147 @@
+"""The document view on the real message and note code, with a stand-in writer
+and stores that go away with the process. Started by document.cjs; prints its
+address. Everything in the document is invented."""
+import asyncio
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+HOME = tempfile.TemporaryDirectory()
+os.environ["AUTONOMY_ORGS_DIR"] = HOME.name + "/orgs"
+for name in ("GRAPH_DB", "GRAPH_ORG", "GRAPH_API"):
+    os.environ.pop(name, None)
+PAGE = Path(__file__).resolve().parents[2] / "page"
+sys.path.insert(0, str(Path(__file__).resolve().parents[6]))
+
+import uvicorn  # noqa: E402
+from starlette.applications import Starlette  # noqa: E402
+from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse  # noqa: E402
+from starlette.routing import Route  # noqa: E402
+
+from tools.dashboard.plugins.summary import documents, messages, runtime  # noqa: E402
+from tools.graph import ops  # noqa: E402
+from tools.graph.db import GraphDB  # noqa: E402
+
+TEXT = """## Closing the workshop
+
+Read this once before your first evening. It takes about a minute, and it saves the next person an hour.
+
+1. **Check the kiln.** Its door sticks in winter, so push until you hear the latch. If it won't close, call the desk with `desk 4` and wait. Never leave it warm and open.
+2. **Lock both doors.** The side door is the one people forget. Try the handle after you turn the key. Then try it again.
+3. **Leave a note.** Say what broke and what ran out. Someone will read it before nine.
+
+| Day | Who |
+|---|---|
+| Friday | Sam |
+"""
+PLAN = {"warmer": ("It sounds like help now, not a warning.", "I kept the part about the latch.",
+                   "Its door sticks in winter, so give it a good push and listen for the **latch**."),
+        "short": ("Half the words, same job.", "", "Its door sticks, so push until it latches.")}
+S = {"live": True, "delay": 0.25}
+
+
+def deliver(_ref, text, cid):
+    if not S["live"]:
+        return False
+
+    def answer():
+        time.sleep(S["delay"])
+        said = text.split("They said: ")[1].split("\n")[0].lower()
+        sentence, sub, wording = next((v for k, v in PLAN.items() if k in said), ("The desk answers until ten.", "", None))
+        S["docs"].answer("autonomy", cid.rpartition(":")[2], "w@a", sentence=sentence, sub=sub, wording=wording)
+    threading.Thread(target=answer, daemon=True).start()
+    return True
+
+
+def start():
+    GraphDB.create_org_db("autonomy").close()
+    service = messages.MessageService(runtime.MemorySetStore("SessionMessageV1"),
+                                      runtime.MemorySetStore("SessionMessageReplyV1"), deliver=deliver)
+    S["docs"] = documents.DocumentService(
+        service, runtime.MemorySetStore("DocumentWriterV1"), read=lambda org, note: ops.note_document(note, org=org),
+        suggest=ops.suggest_wording, keep=ops.keep_suggestion, me=lambda _org: "op")
+    S["note"] = ops.create_note(TEXT, org="autonomy")["id"]
+    S["docs"].take("autonomy", S["note"], "w@a")
+
+
+def source():
+    return ops.note_document(S["note"], org="autonomy")["source"]
+
+
+def front_page():
+    """The real front page, with one card that links the document."""
+    at = "2026-12-22T22:00:00Z"
+    ask = {"id": "q", "ask": "Are the closing rules right?", "why": "New volunteers read them first.", "default": "y",
+           "ref": {"kind": "session", "ref": "s@a"}, "link": {"label": "Read it and talk it over", "href": f"/summary?document={S['note']}"},
+           "options": [{"id": "y", "label": "Yes", "then": {"title": "Using them", "steps": []}}, {"id": "n", "label": "Not yet", "then": {"title": "Waiting", "steps": []}}]}
+    topic = {"id": "a", "label": "Desk", "title": "Desk", "now": "", "source": {"kind": "session", "ref": "s@a"}, "asks": [ask]}
+    return {"version": "x", "generated_at": at, "selected": {"org": "o", "topic": "a"},
+            "orgs": [{"id": "o", "name": "Library", "updated_at": at, "messages": [], "topics": [topic]}]}
+
+
+async def page(_request):
+    return HTMLResponse(
+        '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+        "<script>window.ERR=[];onerror=function(m,s,l){ERR.push(m+':'+l)};window.SUMMARY_TRANSPORT={};window.FIXTURE="
+        + json.dumps(front_page()) + '</script><script src="/document.js"></script>' + (PAGE / "summary-view.html").read_text())
+
+
+async def script(_request):
+    return Response((PAGE / "document.js").read_text(), media_type="text/javascript")
+
+
+async def read(request):
+    return JSONResponse(await asyncio.to_thread(S["docs"].view, "autonomy", request.path_params["note"], lambda _ref: "The keeper"))
+
+
+async def say(request):
+    body = await request.json()
+    out = await asyncio.to_thread(lambda: S["docs"].say("autonomy", request.path_params["note"], by="op", machine_tag="t", **body))
+    return JSONResponse(out, status_code={"changed": 409, "rejected": 400}.get(out["status"], 200))
+
+
+async def decide(request):
+    body = await request.json()
+    out = await asyncio.to_thread(lambda: S["docs"].decide("autonomy", request.path_params["note"], body["message"], keep=body["keep"]))
+    return JSONResponse(out, status_code={"conflict": 409, "missing": 404}.get(out["status"], 200))
+
+
+async def undo(request):
+    return JSONResponse({"ok": True, **await asyncio.to_thread(lambda: ops.undo_suggestion(request.path_params["id"], org="autonomy"))})
+
+
+async def control(request):
+    q = request.query_params
+    if "live" in q:
+        S["live"] = q["live"] == "1"
+    if "edit" in q:
+        old, new = q["edit"].split("|")
+        await asyncio.to_thread(lambda: ops.update_note(S["note"], source().replace(old, new), org="autonomy"))
+    return JSONResponse({"source": source()})
+
+
+async def events(_request):
+    async def none():
+        while True:
+            yield "event: ping\ndata: {}\n\n"
+            await asyncio.sleep(5)
+    return StreamingResponse(none(), media_type="text/event-stream")
+
+
+app = Starlette(routes=[
+    Route("/", page), Route("/document.js", script), Route("/control", control), Route("/api/events", events),
+    Route("/api/summary/document/{note}", read), Route("/api/summary/document/{note}/say", say, methods=["POST"]),
+    Route("/api/summary/document/{note}/decide", decide, methods=["POST"]),
+    Route("/api/graph/suggestion/{id}/undo", undo, methods=["POST"])])
+
+if __name__ == "__main__":
+    start()
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    print(json.dumps({"url": f"http://127.0.0.1:{listener.getsockname()[1]}"}), flush=True)
+    uvicorn.Server(uvicorn.Config(app, log_level="error")).run(sockets=[listener])
