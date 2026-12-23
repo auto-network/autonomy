@@ -2467,16 +2467,23 @@ function _frontPageStatus(frame) {
 // stopped or cleared, and a microphone that is on, or words not sent yet, are
 // never hidden. Returns what undoes it.
 function _quietCapsuleOnFrontPage() {
-  const effect = Alpine.effect(() => {
-    const voice = Alpine.store('voice');
-    const flags = Alpine.store('flags');
-    const atRest = !!voice && !!flags && flags.get('front_page.words_above') === true
-      && voice.micMode !== 'listening' && voice.micMode !== 'vad_paused'
-      && !String(voice.bufferText || '').trim() && !(voice.attachments || []).length && !voice.sheetOpen;
-    document.body.classList.toggle('front-capsule-away', atRest);
-  });
+  let effect = null;
+  const watch = () => {
+    effect = Alpine.effect(() => {
+      const voice = Alpine.store('voice');
+      const flags = Alpine.store('flags');
+      const atRest = !!voice && !!flags && flags.get('front_page.words_above') === true
+        && voice.micMode !== 'listening' && voice.micMode !== 'vad_paused'
+        && !String(voice.bufferText || '').trim() && !(voice.attachments || []).length && !voice.sheetOpen;
+      document.body.classList.toggle('front-capsule-away', atRest);
+    });
+  };
+  // Opened directly at /summary, this runs before Alpine is loaded (base.html defers it).
+  if (window.Alpine) watch();
+  else document.addEventListener('alpine:initialized', watch, { once: true });
   return () => {
-    Alpine.release(effect);
+    document.removeEventListener('alpine:initialized', watch);
+    if (effect) Alpine.release(effect);
     document.body.classList.remove('front-capsule-away');
   };
 }
@@ -2596,7 +2603,6 @@ function renderSummaryFragment() {
   };
   document.body.classList.add('front-page');
   document.body.classList.remove('opening');
-  const capsuleBack = _quietCapsuleOnFrontPage();
   window.closeSidebar();
   window.dispatchEvent(new Event('resize'));   // navigation and profile button move to the header
   place();
@@ -2626,7 +2632,6 @@ function renderSummaryFragment() {
     clearInterval(timer);
     clearInterval(keeper);
     notices.stop();
-    capsuleBack();
     shape.stop();
     sized.disconnect();
     window.removeEventListener('resize', place);
@@ -2640,6 +2645,8 @@ function renderSummaryFragment() {
     document.body.classList.remove('front-page');
     window.dispatchEvent(new Event('resize'));
   }, { once: true });
+  // Last, so that nothing the page needs for its place depends on it.
+  window.addEventListener('app:navigating', _quietCapsuleOnFrontPage(), { once: true });
 }
 
 function renderMissionScreenFragment() {
