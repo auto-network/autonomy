@@ -473,6 +473,8 @@ async def post_message(request: Request) -> JSONResponse:
     if body.get("overview") is True:                # who answers here is this dashboard's to say, never the page's
         org = str(body.get("org") or next(iter(rt.PAGE_ORGS)))
         ref = await asyncio.to_thread(rt.who_answers, org) if org in rt.PAGE_ORGS else ""
+        if ref and await asyncio.to_thread(rt.session_state, ref) == "ended":       # never on to somebody else in silence
+            return _err("the session that answers here has ended; nothing was sent", 409)
         writable = {ref: org} if ref else {}
     else:
         writable = rt.writable_sessions(await asyncio.to_thread(rt.build_state, None))
@@ -612,6 +614,21 @@ async def post_say(request: Request) -> JSONResponse:
     out = await asyncio.to_thread(rt.say_service().say, org, session, f"{session}@{rt.machine_label()}", body.get("text"), body.get("more"), on=on, how=how,
                                   read=body.get("read") if isinstance(body.get("read"), str) else "")
     return JSONResponse(out, status_code={"refused": 403, "rejected": 400}.get(out["status"], 200))
+
+
+async def post_answers(request: Request) -> JSONResponse:
+    """The calling session asks to be the one that answers the operator on the
+    overview (`graph answers me`). It names nobody: it is the bearer's. The
+    dashboard asks the operator on a card, and only their answer decides."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    rt = _asks()
+    if org not in rt.PAGE_ORGS:
+        return _err(f"The front page does not show the {org} organization yet", 403)
+    out = await asyncio.to_thread(rt.answering_service().propose, org, session)
+    return JSONResponse(out, status_code=409 if out["status"] == "refused" else 200)
 
 
 async def get_say_seen(request: Request) -> JSONResponse:
@@ -1372,6 +1389,7 @@ routes: list[Route] = [
     Route("/api/summary/message", post_message, methods=["POST"]),
     Route("/api/summary/answer/arrived", post_answer_arrived, methods=["POST"]),
     Route("/api/summary/say", post_say, methods=["POST"]),
+    Route("/api/summary/answers", post_answers, methods=["POST"]),
     Route("/api/summary/took", get_took, methods=["GET"]),
     Route("/api/summary/took", post_took, methods=["POST"]),
     Route("/api/summary/took/{request_id}", post_took_more, methods=["POST"]),

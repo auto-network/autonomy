@@ -977,7 +977,7 @@ class AskService:
         row = {"session": DASHBOARD, "session_ref": f"{DASHBOARD}@{machine}", "session_label": "",
                "ask_id": a["ask_id"], "returns": 0, "history": [], "created_at": t, "answer": {},
                "review": {}, "submitted": {"action": action}}
-        row.update({k: a[k] for k in ("ask", "why", "default", "options", "peek", "detail", "look_first", "section")})
+        row.update({k: a[k] for k in ("ask", "why", "default", "options", "peek", "detail", "look_first", "section", "link")})
         self._set(row, "shown", "filed by the dashboard")
         self.store.write(org, key, row)
         return key
@@ -1197,9 +1197,9 @@ class AskService:
     def _carry_out(self, org, key, row) -> bool:
         """Run a dashboard card's answer. A failure is held and tried again,
         as an answer to a session that is not running is."""
-        ans = row["answer"]
+        ans, instead = row["answer"], None
         try:
-            self.act((row.get("submitted") or {}).get("action") or {}, ans["option"])
+            instead = self.act((row.get("submitted") or {}).get("action") or {}, ans["option"])
             ok = True
         except Exception:  # noqa: BLE001
             logger.exception("summary: the answer to %s could not be carried out", key)
@@ -1212,7 +1212,7 @@ class AskService:
             now_ans["attempts"], now_ans["last_attempt_at"] = int(now_ans.get("attempts") or 0) + 1, now_iso()
             if ok:
                 now_ans["delivery"], now_ans["delivered_at"] = "delivered", now_iso()
-                now_ans["work"]["state"] = "done"
+                now_ans["work"].update({"state": "done", **(instead if isinstance(instead, dict) else {})})
             else:
                 now_ans["delivery"] = "waiting"
             row["updated_at"] = now_iso()

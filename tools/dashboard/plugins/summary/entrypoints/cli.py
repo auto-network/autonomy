@@ -359,6 +359,12 @@ def cmd_look(args) -> None:
                                 or "its own look") + (" · graph look --undo takes the last change back" if look.get("undo") else ""))
 
 
+def cmd_answers(args) -> None:
+    out = _api()("POST", "/api/summary/answers", {})
+    print("asked: a card on their front page. If they say yes, what they write on the overview comes to you, and you may answer with graph say.\n"
+          "Don't ask them again; after a No only they can bring it back." if out.get("status") == "asked" else out.get("note") or out.get("error") or out.get("status"))
+
+
 def cmd_say(args) -> None:
     api = _api()
     body = {"text": args.text, "more": args.more or "", "on": args.on or "", "how": "instead" if args.instead else ""}
@@ -421,6 +427,10 @@ def register(sub) -> None:
     g.add_argument("--instead", action="store_true", help="replace your last line, which they haven't seen")
     g.add_argument("--also", action="store_true", help="add it although they haven't seen your last line")
     y.set_defaults(func=cmd_say)
+
+    w = sub.add_parser("answers", help="Ask the operator whether you may answer them on the overview of their front page")
+    w.add_argument("who", choices=["me"], help="yourself; nobody else can be proposed")
+    w.set_defaults(func=cmd_answers)
 
     k = sub.add_parser("look", help="Show or change how the operator's front page looks (when they ask you to)")
     k.add_argument("--voice", choices=["warm", "clear", "lively"], help="the typeface of the headlines")

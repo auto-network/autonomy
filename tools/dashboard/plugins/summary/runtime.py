@@ -368,8 +368,12 @@ def _reserve_review(budget):
     return reserve
 
 
-def _act_on_answer(action: dict, option: str | None) -> None:
-    """Carry out the operator's answer to a card the dashboard filed."""
+def _act_on_answer(action: dict, option: str | None) -> dict | None:
+    """Carry out the operator's answer to a card the dashboard filed. Returned
+    words replace what the option promised."""
+    from tools.dashboard.plugins.summary import answering
+    if action.get("kind") == answering.KIND:
+        return answering_service().on_answer(action, option)
     from tools.dashboard import openrouter_usage, use_control
     if action.get("kind") == openrouter_usage.CARD_ACTION:
         return                                  # done on OpenRouter's site; the next reading shows it
@@ -827,7 +831,7 @@ def message_service():
             MemorySetStore("SessionMessageV1") if MOCK else _SetStore(MESSAGE_SET_ID),
             MemorySetStore("SessionMessageReplyV1") if MOCK else _SetStore(MESSAGE_REPLY_SET_ID),
             deliver=deliver, tag=None if MOCK else lambda: librarian.machine_tag(),
-            follow=lambda org, ref: succession().follow(org, ref), hand=hand)
+            follow=lambda org, ref: succession().follow(org, ref), follow_named=lambda org, ref: succession().follow_named(org, ref), hand=hand)
         # Here and not where documents are opened: the loop sends again what
         # waited, also after a restart, before anybody has opened one.
         _MESSAGES.compose["passage"] = documents.compose
@@ -1012,10 +1016,36 @@ def my_persona(org: str) -> str:
 
 def who_answers(org: str) -> str:
     """name@machine of the session that answers this dashboard's operator in
-    *org*, or whoever carries on its work; '' when nobody does."""
+    *org*, or the successor it named itself; '' when nobody was chosen."""
     me = my_persona(org)
     row = answering_store().get(org, me) if me else None
-    return succession().follow(org, row["session"]) if row and row.get("session") else ""
+    return succession().follow_named(org, row["session"]) if row and row.get("session") else ""
+
+
+_ANSWERS = None
+
+
+def answering_service():
+    global _ANSWERS
+    if _ANSWERS is None:
+        import time as _time
+        from tools.dashboard.plugins.summary import answering
+
+        def runs(org: str, ref: str) -> bool:
+            return succession().follow(org, ref).lower() == ref.lower() and session_state(ref) != "ended"
+
+        def name(org: str, ref: str) -> str:
+            title = next((s["title"] for s in live_session_rows(org) if s["ref"].lower() == ref.lower()), "")
+            return "" if SESSION_ID.match(title) else title
+
+        def shared(org: str, ref: str, title: str) -> bool:
+            def plain(t: str) -> str:
+                return " ".join(re.findall(r"\w+", t.casefold()))
+            return any(plain(s["title"]) == plain(title) for s in live_session_rows(org) if s["ref"].lower() != ref.lower())
+        _ANSWERS = answering.AnsweringService(
+            answering_store(), ask_service(), me=lambda org: my_persona(org), now_is=lambda org: who_answers(org), runs=runs, name=name, shared=shared,
+            tag=lambda: librarian.machine_tag(), here=lambda: machine_label(), clock=_time.time)
+    return _ANSWERS
 
 
 _ASKED = None
@@ -1108,7 +1138,7 @@ def page_talk(org: str) -> dict | None:
         ref = who_answers(org)
         if not ref:
             return None
-        records = succession().records(org)
+        records = {k: r for k, r in succession().records(org).items() if r.get("by_name")}
         refs = {ref.lower()} | {old for old in records if succession().follow(org, old, records).lower() == ref.lower()}
         written = [{"id": f"msg:{k}", "text": r["text"], "at": r["at"], "state": r.get("delivery")}
                    for k, r in message_service().current(org) if (r.get("place") or {}).get("kind") == "overview"]

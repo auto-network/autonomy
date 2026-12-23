@@ -137,7 +137,7 @@ def test_the_words_come_back_once_and_are_never_lost(p):
 
 def test_the_conversation_goes_on_with_whoever_carries_on(p, monkeypatch):
     p.say("I hand over now.")
-    runtime.succession().store.write(A, "s1@tag", {"ref": "s1@alpha", "to": "s2@alpha", "taken_at": "2026-12-23T00:00:09Z", "tag": "tag"})
+    runtime.succession().store.write(A, "s1@tag", {"ref": "s1@alpha", "to": "s2@alpha", "taken_at": "2026-12-23T00:00:09Z", "tag": "tag", "by_name": True})
     assert p.talk()["to"]["ref"] == "s2@alpha" and p.lines() == [("them", "I hand over now.")]
     p.who = "s2"
     assert p.say("I have it.")["status"] == "said" and [x[1] for x in p.lines()] == ["I hand over now.", "I have it."]

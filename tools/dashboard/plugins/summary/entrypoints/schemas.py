@@ -496,6 +496,7 @@ class SessionSuccessorV1(SettingSchema):
     tag: str = field(default="", description="Tag of the successor's machine, which writes the cards from then on")
     named_at: str = field(default="", description="ISO-8601, when the old session named it")
     taken_at: str = field(default="", description="ISO-8601, when the successor last took over; empty = not yet")
+    by_name: bool = field(default=False, description="The old session itself had named this successor; false = it took over from one that had ended")
 
 
 WAITING_SET_ID = "summary.waiting-review"
@@ -643,7 +644,7 @@ ANSWERING_SET_ID = "session.answering"
 class SessionAnsweringV1(SettingSchema):
     """Which session answers one person who writes to the organization from their
     front page. Key: that person's persona in the organization; written only by
-    them, or through an approval of theirs, and naming only a session of theirs.
+    their own answer to a card, and naming only a session of theirs.
     Another member's row is not read here: rows count only when signed for this
     dashboard's operator."""
 
@@ -652,4 +653,5 @@ class SessionAnsweringV1(SettingSchema):
 
     session: str = field(required=True, description="name@machine of the session; empty = nobody, and the box is not shown")
     at: str = field(required=True, description="ISO-8601")
-    by: str = field(default="", description="The session that asked for it, when it came from an approval")
+    by: str = field(default="", description="The session that asked for it on a card they answered (answering.py)")
+    before: str = field(default="", description="Who answered before, restored when they take the answer back")

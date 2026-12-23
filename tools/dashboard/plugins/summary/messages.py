@@ -46,10 +46,13 @@ class MessageService:
 
     def __init__(self, store, answers, *, deliver: Callable[[str, str, str], bool], clock: Callable[[], float] = time.time,
                  tag: Callable[[], str] | None = None, follow: Callable[[str, str], str] = lambda org, ref: ref,
+                 follow_named: Callable[[str, str], str] | None = None,
                  hand: Callable[[str, str, str, dict], object] | None = None) -> None:
         self.store, self.answers, self.deliver, self.clock, self.tag = store, answers, deliver, clock, tag
         #: Who a session is now: itself, or the one that carries on its work (successor.py).
         self.follow = follow
+        #: The same on the overview, where only a successor it named itself comes after it.
+        self.follow_named = follow_named or follow
         #: Gives the row to the session's machine with the delivery: a session
         #: can answer before the row has synced. {(org, key): row} received so.
         self.hand, self._handed = hand, {}
@@ -60,7 +63,7 @@ class MessageService:
 
     def _join(self, org: str, row: dict, said: dict | None) -> dict:
         said = said or {}
-        out = {**row, "to": self.follow(org, said.get("to") or row["to"]), "replies": said.get("replies") or []}
+        out = {**row, "to": (self.follow_named if (row.get("place") or {}).get("kind") == "overview" else self.follow)(org, said.get("to") or row["to"]), "replies": said.get("replies") or []}
         if out["replies"] and row.get("delivery") != "delivered":     # it plainly arrived
             out["delivery"], out["delivered_at"] = "delivered", out["replies"][0]["at"]
         return out

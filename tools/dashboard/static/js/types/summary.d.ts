@@ -395,6 +395,8 @@ export interface SessionSuccessorV1 {
   named_at?: string;
   /** ISO-8601, when the successor last took over; empty = not yet */
   taken_at?: string;
+  /** The old session itself had named this successor; false = it took over from one that had ended */
+  by_name?: boolean;
 }
 
 /**
@@ -493,8 +495,10 @@ export interface SessionAnsweringV1 {
   session: string;
   /** ISO-8601 */
   at: string;
-  /** The session that asked for it, when it came from an approval */
+  /** The session that asked for it on a card they answered (answering.py) */
   by?: string;
+  /** Who answered before, restored when they take the answer back */
+  before?: string;
 }
 
 /**

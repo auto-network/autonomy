@@ -71,7 +71,7 @@ class SuccessionService:
             return {"status": "refused", "error": f"{was['to']} has already taken over from it" if was.get("taken_at") else
                     f"that session is still running and has not named you. Ask it to run: graph ask handover {name_of(new_ref)}"}
         self.store.write(org, self._key(session), {**was, "ref": f"{session}@{self.here()}", "to": new_ref, "tag": new_tag,
-                                                   "taken_at": asks.now_iso()})
+                                                   "taken_at": asks.now_iso(), "by_name": name_of(was.get("to")) == name_of(new_ref) and (not was.get("taken_at") or bool(was.get("by_name")))})
         moved, busy = self.asks.release(org, session, new_ref, new_tag)
         return {"status": "ok", "cards": [self._brief(k, r) for k, r in moved], "busy": busy, "ref": f"{session}@{self.here()}"}
 
@@ -94,6 +94,11 @@ class SuccessionService:
     def records(self, org: str) -> dict[str, dict]:
         """Lower-cased name@machine of each succeeded session -> its row."""
         return {str(r.get("ref") or "").lower(): r for _k, r in self.store.rows(org) if r.get("taken_at")}
+
+    def follow_named(self, org: str, ref: str) -> str:
+        """As :meth:`follow`, but only from a session to the one it named
+        itself: who may speak to the operator is not taken over."""
+        return self.follow(org, ref, {k: r for k, r in self.records(org).items() if r.get("by_name")})
 
     def follow(self, org: str, ref: str, records: dict[str, dict] | None = None) -> str:
         """Who *ref* is now: itself, or whoever carries on its work."""
