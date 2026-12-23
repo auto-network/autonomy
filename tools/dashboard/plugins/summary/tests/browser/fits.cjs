@@ -36,8 +36,8 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
       if (w === 402 && h === 874) {
         const place = await t.js('SUMMARY_VIEW.place()'); out[k + 'its place is kept for the way back'] = Math.abs(place.card_at - b.at) <= 1;
         await t.js(`(()=>{const s=JSON.parse(JSON.stringify(SUMMARY_VIEW.state()));s.orgs[0].topics[1].label='Barn';SUMMARY_VIEW.replace(s)})()`); await t.wait(900); let c = await look(); out[k + 'and when something new arrives'] = Math.abs(c.at - b.at) <= 1;
-        await t.drag(m, [170, 0], 130); await t.wait(1100); c = await look(); out[k + 'sideways the card goes'] = c.top !== a.top && c.at === 0;
-        for (let i = 0; i < 4 && (await look()).top !== a.top; i++) { await t.drag(m, [170, 0], 130); await t.wait(1100); } c = await look(); out[k + 'and comes back where it was read to'] = c.top === a.top && Math.abs(c.at - b.at) <= 1;
+        await t.drag(m, [-170, 0], 130); await t.wait(1100); c = await look(); out[k + 'sideways the card goes'] = c.top !== a.top && c.at === 0;
+        for (let i = 0; i < 4 && (await look()).top !== a.top; i++) { await t.drag(m, [-170, 0], 130); await t.wait(1100); } c = await look(); out[k + 'and comes back where it was read to'] = c.top === a.top && Math.abs(c.at - b.at) <= 1;
         await t.touch('touchStart', m[0], m[1]); await t.wait(30); await t.touch('touchEnd'); await t.wait(700); out[k + 'a tap opens it'] = (await look()).open;
         await t.js(`document.querySelector('.x').click()`); await t.wait(700); c = await look(); out[k + 'and it closes to the same place'] = !c.open && Math.abs(c.at - b.at) <= 1 && await t.js(`(c=>c.style.visibility===''&&Math.abs(c.getBoundingClientRect().left-20)<1)(document.querySelector('.card'))`);
       }

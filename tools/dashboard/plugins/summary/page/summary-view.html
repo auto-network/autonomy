@@ -244,7 +244,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* the seam: production supplies SUMMARY_TRANSPORT and calls SUMMARY_VIEW.replace(state) */
  function wire(k,m){return (window.SUMMARY_TRANSPORT&&window.SUMMARY_TRANSPORT[k]||function(){return Promise.resolve()})(m)}
  var PAL=[250,45,290,12,335,75,215],ROOM=5;
- var state=JSON.parse(JSON.stringify(window.FIXTURE)),front={},openAsk=null,openCard=null,dragging=false;
+ var state=JSON.parse(JSON.stringify(window.FIXTURE)),front={},start_={},openAsk=null,openCard=null,dragging=false;
  var $=function(s){return root.querySelector(s)},orgsEl=$('.orgs'),topicsEl=$('.topics'),stack=$('.stack'),under=$('.under'),sheet=$('.sheet'),body=$('.body'),foot=$('.foot>div'),scroll=$('.scroll'),toast=$('.toast');
  function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=/^h/.test(t)?String(x).replace(/(\w)-(?=\w)/g,'$1\u2011'):x;return e}
  function add(p){for(var i=1;i<arguments.length;i++)if(arguments[i])p.appendChild(arguments[i]);return p}
@@ -272,10 +272,13 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 /* what the person asked for in this section. Older than a day only stands behind the rest; alone it makes no card. */
  function wishes(t){var q=t.asked;if(!q||!((q.open||[]).length+(q.today||[]).length))return null;var a=t._asked||(t._asked={kind:'asked',id:'asked:'+t.id,detail:[],options:[]});a.q=q;a.topic=t.id;return a}
  function told_(t){return [info(t),wishes(t)].filter(Boolean)}
- function cards(t){var all=told_(t).concat(t.asks),ids=all.map(function(a){return a.id}),o=front[t.id]||ids,add_=ids.filter(function(i){return o.indexOf(i)<0}),i=add_.length&&pile[0]&&!document.hidden&&t===topic()?o.indexOf(pile[0].dataset.id)+1:0;o=front[t.id]=o.slice(0,i).concat(add_,o.slice(i));return all.filter(function(a){return !a.dismissed}).sort(function(a,b){return o.indexOf(a.id)-o.indexOf(b.id)})}
+ function cards(t){var all=told_(t).concat(t.asks),ids=all.map(function(a){return a.id}),o=front[t.id]||ids,add_=ids.filter(function(i){return o.indexOf(i)<0}),i=add_.length&&pile[0]&&!document.hidden&&t===topic()?o.indexOf(pile[0].dataset.id)+1:0;o=front[t.id]=o.slice(0,i).concat(add_,o.slice(i));first_(t,o,all);return all.filter(function(a){return !a.dismissed}).sort(function(a,b){return o.indexOf(a.id)-o.indexOf(b.id)})}
  function open_(t){return t.asks.filter(function(a){return !a.answer&&!a.dismissed})}
  function status(a){return a.answer?(a.answer.work&&a.answer.work.state)||'queued':'ask'}
  function toBack(t,id){var o=front[t.id];o.push(o.splice(o.indexOf(id),1)[0])}
+ function toTop(t,id){var o=front[t.id];o.unshift(o.splice(o.indexOf(id),1)[0])}
+ /* the pile goes round, and still has a first card: where it began, or the next one once that is gone. Back stops there. */
+ function first_(t,o,all){var here=function(k){return all.some(function(a){return a.id===k&&!a.dismissed})},i=Math.max(0,o.indexOf(start_[t.id])),n;for(n=0;n<o.length;n++)if(here(o[(i+n)%o.length])){start_[t.id]=o[(i+n)%o.length];return}}
  function toFront(t,id){var o=front[t.id],i=o.indexOf(id);front[t.id]=o.slice(i).concat(o.slice(0,i))}
  /* the dot of the card in view; p (0..1) slides the emphasis to the next card's dot while dragging */
  function mark_(p){if(wide.matches){markWide();return}if(!p)seeing();var box=topicsEl.querySelector('[aria-selected=true] .pips');if(!box||!pile.length)return;box.classList.toggle('drag',!!p);
@@ -491,7 +494,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function drawStack(){var t=topic(),l=cards(t);stack.textContent='';pile=[];
    if(!l.length){stack.appendChild(add(el('div','clear'),el('h2',null,'Nothing needs you'),topicsShown().length?el('p','why',t.title):null,quietOn===t.id?firstStatus(t.run,'status',{topic:t.id}):null));return}
    l.forEach(function(a){var c=el('article','card');c.dataset.id=a.id;face(c,a);
-     c.onkeydown=function(e){if(e.target!==c)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();expand(a,c)}else if(e.key==='ArrowRight'&&pile.length>1){toss(c,1,0)}};
+     c.onkeydown=function(e){if(e.target!==c)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();expand(a,c)}else if(e.key==='ArrowRight'&&pile.length>1)toss(c,-1,0);else if(e.key==='ArrowLeft')back_()};
      handle(c,a);stack.appendChild(c);pile.push(c)});
    fit();rank();paint()}
  /* The cards of a section are all as tall as the room above the text box. Before the words of one have to scroll, its picture and
@@ -508,20 +511,34 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      shrink();['snug','snugger'].forEach(function(n){if(over()>0){c.classList.add(n);shrink()}});c.classList.toggle('low',!!k&&c.clientHeight-k.offsetHeight<130);i.classList.toggle('long',over()>1);i.scrollTop=kept_[c.dataset.id]||0;fade(i)})}
  addEventListener('resize',fit);
  function toss(c,dir,v){if(pile.length<2)return;if(calm.matches){under_(c);paint();return}var m=body_(c);m.dir=dir;m.v=dir*Math.abs(v||0);m.go='out';run()}
- function handle(c,a){var x0,y0,grab=0,on=false,moved=false,trail=[],m=body_(c);
-   c.addEventListener('pointerdown',function(e){if(e.button||pile[0]!==c)return;x0=e.clientX;y0=e.clientY;on=true;moved=false;trail=[[e.timeStamp,e.clientX]];
+ /* ---- left goes on, right goes back (OD-152). Going on, the top card leaves to the left and slides under the pile. Going back, the card before
+    it comes in from the left, under the finger, and lies down on top; the present one stays. At the first card a pull to the right gives way
+    and springs back, except in the first section: the overview lies before it. A card coming in is the pile's top card from the first moment, out of sight at the left: so the loop, the depths and the
+    marks are those of a card going out, run the other way. ---- */
+ function before(){var c=pile[0];if(!c||c._over)return null;if(start_[topic().id]===c.dataset.id)return hasOver(org())&&topic()===org().topics.find(function(t){return cards(t).length})?'over':null;return pile.length>1?pile[pile.length-1]:null}
+ function bring(b){var m,g;if(b==='over'){b=overCard();stack.appendChild(b);pile.unshift(b);fit()}
+   else{if(pile.length<4){g=el('div',b.className);g.inert=true;g.style.cssText=b.style.cssText+';z-index:1;transition:transform .2s,opacity .2s';stack.appendChild(g);var d=pile.length-2;void g.offsetWidth;g.style.transform='translate(0px,'+14*d+'px) scale('+(1-.055*d)+')';setTimeout(function(){g.remove()},220)}
+     pile.pop();pile.unshift(b);toTop(topic(),b.dataset.id)}
+   m=body_(b);m.x=-clearAt();m.v=m.o=m.ov=0;m.lean=1;m.go='held';b.style.zIndex=60;return b}
+ /* not after all, and it never came into sight */
+ function stow(b){var m=body_(b);pile.shift();if(b._over)b.remove();else{pile.push(b);toBack(topic(),b.dataset.id)}m.x=m.v=0;m.go='rest';rank()}
+ function arrived(b){if(b._over){over=true;left_=0;mark(topicsEl,'@');drawUnder()}rank();buzz()}
+ function back_(){var b=before();if(!b)return;b=bring(b);arrived(b);if(calm.matches){body_(b).x=0;body_(b).go='rest';paint()}else{body_(b).go='home';run()}}
+ function handle(c,a){var x0,y0,grab=0,on=false,moved=false,trail=[],m=body_(c),b=null;
+   c.addEventListener('pointerdown',function(e){if(e.button||pile[0]!==c)return;x0=e.clientX;y0=e.clientY;on=true;moved=false;b=null;trail=[[e.timeStamp,e.clientX]];
      if(m.go==='home'||m.go==='out'){m.go='held';m.v=0;moved=true;grab=m.x;c.setPointerCapture(e.pointerId)}
      else{grab=0;var r=c.getBoundingClientRect();m.lean=e.clientY>r.top+r.height/2?-1:1}});
-   c.addEventListener('pointermove',function(e){if(!on)return;var dx=e.clientX-x0;
+   c.addEventListener('pointermove',function(e){if(!on)return;var dx=e.clientX-x0,X,w=clearAt(),n;
      if(!moved&&Math.abs(dx)>6&&Math.abs(dx)>Math.abs(e.clientY-y0)){moved=true;x0=e.clientX;dx=0;c.setPointerCapture(e.pointerId)}
-     if(!moved)return;trail.push([e.timeStamp,e.clientX]);while(trail.length>2&&e.timeStamp-trail[0][0]>90)trail.shift();
-     m.go='held';m.x=grab+(pile.length>1?dx:dx*.22);run()});
+     if(!moved)return;trail.push([e.timeStamp,e.clientX]);while(trail.length>2&&e.timeStamp-trail[0][0]>90)trail.shift();X=grab+dx;
+     if(b&&X<=0){stow(b);b=null}else if(!b&&X>0&&(n=before())){m.x=m.v=0;m.go='rest';b=bring(n)}
+     if(b)body_(b).x=X<w?X-w:(X-w)*.22;else{m.go='held';m.x=X>0||pile.length<2?X*.22:X}run()});
    function end(e){if(!on)return;on=false;if(!moved)return;
-     var f=trail[0],l=trail[trail.length-1],v=l[0]>f[0]&&e.timeStamp-l[0]<70?(l[1]-f[1])/(l[0]-f[0]):0;if(pile.length<2)v*=.22;m.v=v;
+     var f=trail[0],l=trail[trail.length-1],v=l[0]>f[0]&&e.timeStamp-l[0]<70?(l[1]-f[1])/(l[0]-f[0]):0,t=b||c,q=body_(t),third=c.offsetWidth*.34,go;if(!b&&(m.x>0||pile.length<2))v*=.22;q.v=v;
      /* where the swipe would coast to decides: past a third of the card it goes, otherwise it returns */
-     var coast=m.x+v*170,go=pile.length>1&&Math.abs(coast)>c.offsetWidth*.34&&coast*m.x>0;
-     if(go){m.dir=m.x>0?1:-1;m.go='out'}else m.go='home';
-     if(calm.matches){m.x=m.v=0;if(go)under_(c);m.go='rest';paint()}else run()}
+     go=b?q.x+v*170>third-clearAt():pile.length>1&&m.x<0&&m.x+v*170<-third;b=null;
+     if(t!==c){if(go){arrived(t);q.go='home'}else{q.dir=-1;q.go='out'}}else if(go){q.dir=-1;q.go='out'}else q.go='home';
+     if(calm.matches){q.x=q.v=0;if(t!==c?!go:go)under_(t);q.go='rest';paint()}else run()}
    c.addEventListener('pointerup',end);c.addEventListener('pointercancel',end);
    c.addEventListener('click',function(e){if(moved){moved=false;e.stopPropagation();e.preventDefault()}},true);
    c.addEventListener('click',function(){if(pile[0]===c&&!c._over)expand(a,c)})}
@@ -542,12 +559,13 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function overOn(){return over&&!wide.matches&&hasOver(org())}
  function tabId(){return overOn()?'@':state.selected.topic}
  function homeTab(){root.style.setProperty('--o',org().color||'#5b6b86');if(wide.matches||!hasOver(org()))return null;var b=el('button','home');tab(b,'@',overOn(),'Overview of '+org().name);b.appendChild(el('span',null,'Overview'));return b}
- function drawOver(){var o=org(),t=o.topics.find(function(t){return cards(t).length})||topic(),c=el('article','card'),i,none;state.selected.topic=t.id;left_=0;
+ function drawOver(){var o=org(),t=o.topics.find(function(t){return cards(t).length})||topic(),c,none;state.selected.topic=t.id;left_=0;
    root.style.setProperty('--h',hue(t));drawStack();none=stack.querySelector('.clear');if(none)none.remove();
-   c._over=true;c.dataset.id=firstId();face(c,{kind:'over',id:firstId()});i=c.querySelector('.in');
+   c=overCard();stack.appendChild(c);pile.unshift(c);needs();fit();rank();paint()}
+ function overCard(){var c=el('article','card'),i;c._over=true;c.dataset.id=firstId();face(c,{kind:'over',id:firstId()});i=c.querySelector('.in');
    i.addEventListener('scroll',function(){i._t=Date.now()},{passive:true});['touchstart','touchend','touchcancel'].forEach(function(n){i.addEventListener(n,function(e){i._f=e.touches.length},{passive:true})});
-   c.onkeydown=function(e){if(e.target===c&&e.key==='ArrowRight'&&pile.length>1)toss(c,1,0)};
-   handle(c,null);stack.appendChild(c);pile.unshift(c);needs();fit();rank();paint()}
+   c.onkeydown=function(e){if(e.target===c&&e.key==='ArrowRight'&&pile.length>1)toss(c,-1,0)};
+   handle(c,null);return c}
  function faceOver(c){var o=org(),v=o.overview,d=digest(o);c.className='card over';c.setAttribute('aria-label',o.name+': '+v.where);
    add(c,el('h2',null,v.where),v.at&&v.note?el('p','why',v.note):null);
    GROUPS.forEach(function(g){if(!d[g[0]].length)return;var s=el('section');s.appendChild(el('h3',null,g[1]));d[g[0]].slice(0,g[2]).forEach(function(x){var b=deed(x,g[0]),r=b;if(g[0]==='waiting')b.onclick=function(e){e.stopPropagation();goAsk(x.ask)};else{r=el('div','deed');while(b.firstChild)r.appendChild(b.firstChild)}s.appendChild(r)});c.appendChild(s)});

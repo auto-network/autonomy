@@ -48,7 +48,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     // the cards moving on takes the row along
     await t.js(`SUMMARY_NEXT()`); await t.wait(50); await t.js(`SUMMARY_NEXT()`); await t.wait(900); const n = await box(await on()); out.followsTheCards = await on() === 'f' && n[0] >= 0 && n[1] <= 402;
     // a sideways drag on a card is the card's
-    const was = await x(), first = await top(); await t.drag(await t.at('.card h2'), [180, 0], 160); await t.wait(1300);
+    const was = await x(), first = await top(); await t.drag(await t.at('.card h2'), [-180, 0], 160); await t.wait(1300);
     out.cardDragLeavesTheRow = Math.abs(await x() - was) < 1 && await top() !== first;
 
     await t.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: 'reduce'}]});
