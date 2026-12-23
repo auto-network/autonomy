@@ -343,7 +343,12 @@ async function openPasswordFactor(rootPub, factorValue, password) {
         ),
       }, key, b64ToBytes(factor.protector.wrapped_seed)));
     });
-  } catch { throw new Error('password factor did not open'); }
+  } catch (error) {
+    // Only a failed decryption is a wrong password; anything else (a missing
+    // browser feature, a damaged entry) keeps its own reason.
+    if (error && error.name === 'OperationError') throw new Error('password factor did not open');
+    throw error;
+  }
   const recipient = await deriveEncapsulationKeypair(seed, FACTOR_RECIPIENT_PURPOSE);
   if (recipient.publicKeyHex !== factor.recipient_public_key
       || await accessPublicKey(seed) !== factor.access_public_key) {

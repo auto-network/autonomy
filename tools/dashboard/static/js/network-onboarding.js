@@ -752,7 +752,7 @@
   // Only the words shown change, never what is checked: a wrong password
   // read as the ceremony's own message is said plainly.
   function _plain(message) {
-    if (/does not open with that password|did not open|password factor/i.test(message)) {
+    if (/password factor did not open|does not open with that password/i.test(message)) {
       return 'That isn\u2019t your password. Try again.';
     }
     return message;

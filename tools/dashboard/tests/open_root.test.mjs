@@ -310,3 +310,53 @@ test('v3 grouped policy gathers one password AND one passkey', async () => {
   const opened = await promise;
   assert.equal(bytesToHex(opened.seed), bytesToHex(root.seed));
 });
+
+// ── what a failure says (the operator's window at every approval) ───────
+
+async function openWith(password, breakSomething = () => () => {}) {
+  const root = await mintRoot();
+  SERVER = { armor: await aV3Password(root, 'pw'), rootPub: root.rootPub,
+    passkeys: [], factorPolicy: v3PolicyView() };
+  const restore = breakSomething();   // after the identity exists
+  try {
+    return await openAndRead(password);
+  } finally { restore(); }
+}
+
+async function openAndRead(password) {
+  const p = openRoot({ title: 'Approve X' });
+  await until(() => q('input[type="password"]'));
+  q('input[type="password"]').value = password;
+  q('input[type="password"]').dispatchEvent(new window.Event('input'));
+  q('.or-ok').click();
+  await until(() => q('.or-factor-err') || q('.or-warn'), 200);
+  const said = (q('.or-factor-err') || q('.or-warn') || {}).textContent || '';
+  qa('.or-cancel').pop().click();
+  await p;
+  return said;
+}
+
+function failingSubtle(name, when) {
+  const subtle = globalThis.crypto.subtle;
+  const original = subtle[name].bind(subtle);
+  subtle[name] = (...args) => {
+    if (when(...args)) { const e = new Error('not supported here'); e.name = 'NotSupportedError'; return Promise.reject(e); }
+    return original(...args);
+  };
+  return () => { subtle[name] = original; };
+}
+
+test('a wrong password is called one', async () => {
+  assert.equal(await openWith('not it'), 'That isn’t your password. Try again.');
+});
+
+test('the right password with a part that fails is not blamed on the password', async () => {
+  const said = await openWith('pw', () => failingSubtle('importKey', (format, data, algorithm) => format === 'raw' && algorithm === 'PBKDF2'));
+  assert.equal(said, 'That didn’t work. Try again.');
+});
+
+test('a failure after the password was accepted is not blamed on it', async () => {
+  // The password decrypts its factor; importing a signing key after it fails.
+  const said = await openWith('pw', () => failingSubtle('importKey', (format) => format === 'pkcs8'));
+  assert.equal(said, 'That didn’t work. Try again.');
+});

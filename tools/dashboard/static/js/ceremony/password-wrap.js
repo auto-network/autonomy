@@ -97,7 +97,8 @@ async function openPasswordWrap(envelope, password) {
       ));
     });
   } catch (e) {
-    throw new Error('password wrap does not open with that password');
+    if (e && e.name === 'OperationError') throw new Error('password wrap does not open with that password');
+    throw e;
   }
   const commitmentItems = [{
     type: 'password', salt: pw.kdf.salt, iterations: pw.kdf.iterations,

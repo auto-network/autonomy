@@ -275,6 +275,17 @@ async function openRootPolicy(model, { title, detail, mount, signal, view }) {
     // The required set is green: leave it visible for a beat, then open the
     // armor and resolve. Opening can still fail (corrupt slot); that surfaces
     // as the global warning with all seeds discarded.
+    // The words shown: only a wrong password is called one; anything else (a
+    // damaged entry, a missing browser feature, a bug) is not blamed on it.
+    // The raw reason goes to the console in both cases, never a password or
+    // a seed (the error messages carry neither).
+    function failureWords(error) {
+      const raw = String((error && error.message) || error || '');
+      console.warn('[open-root] opening failed:', raw);
+      return /password factor did not open|does not open with that password/i.test(raw)
+        ? 'That isn\u2019t your password. Try again.'
+        : 'That didn\u2019t work. Try again.';
+    }
     function finishCollected() {
       S.busy = 'closing'; render();
       finishTimer = setTimeout(async () => {
@@ -284,7 +295,7 @@ async function openRootPolicy(model, { title, detail, mount, signal, view }) {
           close(opened);
         } catch (error) {
           cleanFactorSeeds(); S.busy = null;
-          S.warn = 'That didn\u2019t work. Try again.';
+          S.warn = failureWords(error);
           render();
         }
       }, mount || view ? 0 : 650);
@@ -312,10 +323,7 @@ async function openRootPolicy(model, { title, detail, mount, signal, view }) {
         noteCollected();
       } catch (error) {
         S.busy = null; S.passwords[factor.factor_id] = '';
-        S.errors = {
-          // Only the words change: a wrong password is said plainly.
-          [factor.factor_id]: 'That isn\u2019t your password. Try again.',
-        };
+        S.errors = { [factor.factor_id]: failureWords(error) };
         render();
       }
     }
