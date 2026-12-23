@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import errno
 import functools
 import json
 import logging
@@ -1479,7 +1478,6 @@ class SessionMonitor:
         self._inotify: Any = None                        # INotify instance
         self._use_inotify: bool = False                  # True while files are followed
         self._looking_since = self._next_inotify_try = 0.0      # while _inotify is a Looker
-        self._moved_events: list = []                    # see _move_watches
         self._dir_wd_sessions: dict[int, set[str]] = {}  # dir wd → set of tmux_names
         self._dir_path_to_wd: dict[str, int] = {}        # dir path → wd (dedup)
         self._wd_to_dir_path: dict[int, str] = {}        # reverse: wd → dir path
@@ -2399,7 +2397,6 @@ class SessionMonitor:
         except OSError:
             pass
         self._inotify, self._use_inotify = None, False
-        self._moved_events.clear()
         self._inode_watches.clear()
         self._wd_to_inode.clear()
         self._dir_wd_sessions.clear()
@@ -2432,7 +2429,9 @@ class SessionMonitor:
             except OSError as exc:
                 why = f"{exc}; asking again every {_INOTIFY_RETRY_S:.0f} s"
         if self._inotify is None:
-            self._inotify = self._begin_to_look()
+            self._inotify = file_looker.Looker()
+            self._looking_since = time.monotonic()
+            self._next_inotify_try = self._looking_since + _INOTIFY_RETRY_S
             logger.warning("session_monitor: no file watcher (%s): "
                            "looking at the transcripts once a second", why)
         self._use_inotify = True
@@ -2453,7 +2452,7 @@ class SessionMonitor:
         if _HAS_INOTIFY and time.monotonic() >= self._next_inotify_try:
             self._next_inotify_try = time.monotonic() + _INOTIFY_RETRY_S
             try:
-                self._move_watches(self._new_inotify())
+                events = self._move_watches(self._new_inotify())
             except OSError:
                 pass                        # said once, when it began
             else:
@@ -2461,38 +2460,18 @@ class SessionMonitor:
                     "session_monitor: file watcher back after %.0f s: watching %d files and "
                     "%d directories", time.monotonic() - self._looking_since,
                     len(self._inode_watches), len(self._dir_path_to_wd))
-                return self._take_moved_events()
+                return events
         return await asyncio.to_thread(self._inotify.read)
 
-    def _begin_to_look(self) -> "file_looker.Looker":
-        self._looking_since = time.monotonic()
-        self._next_inotify_try = self._looking_since + _INOTIFY_RETRY_S
-        return file_looker.Looker()
+    def _move_watches(self, target) -> list:
+        """Follow with *target*, an inotify instance, everything the Looker
+        follows now, or, when it refuses, change nothing and raise. Returns
+        the Looker's last look, taken after that and under the new numbers:
+        what was written in between is told by one of the two.
 
-    def _take_moved_events(self) -> list:
-        events, self._moved_events = self._moved_events, []
-        return events
-
-    def _add_watch(self, path: str, mask: int) -> int:
-        """``add_watch``. The kernel limits the watches of a user too: when
-        those are used up, this monitor looks at everything instead of leaving
-        this one file standing still."""
-        try:
-            return self._inotify.add_watch(path, mask)
-        except OSError as exc:
-            if exc.errno != errno.ENOSPC or isinstance(self._inotify, file_looker.Looker):
-                raise
-            logger.warning("session_monitor: no more file watches (%s): "
-                           "looking at the transcripts once a second", exc)
-            self._move_watches(self._begin_to_look())
-            return self._inotify.add_watch(path, mask)
-
-    def _move_watches(self, target) -> None:
-        """Follow with *target* everything that is followed now, or, when it
-        refuses, change nothing and raise. What the present one still has to
-        tell is kept for the tailer (_moved_events) and read last, so what was
-        written in between is told by one of the two."""
-        present, numbers = self._inotify, {}
+        Only the reader calls this (_look), between two batches: a batch
+        under way still has the old numbers, and both kinds count from 1."""
+        looker, numbers = self._inotify, {}
         try:
             for inode_key, entry in self._inode_watches.items():
                 for path in entry["paths"].values():
@@ -2532,13 +2511,10 @@ class SessionMonitor:
             for name in names:
                 if name in self._tail_states:
                     self._tail_states[name].dir_watch_descriptor = wd
-        try:
-            told = present.read(timeout=0)
-        except OSError:                     # nothing (EAGAIN), or it is no more
-            told = []
-        self._moved_events += [e._replace(wd=numbers[e.wd]) for e in told if e.wd in numbers]
+        last = [e._replace(wd=numbers[e.wd]) for e in looker.read() if e.wd in numbers]
         self._inotify = target
-        present.close()
+        looker.close()
+        return last
 
     def _rehome_row_paths(self, row: dict) -> bool:
         """Translate a row's stored transcript paths into this frame and, when
@@ -2609,7 +2585,7 @@ class SessionMonitor:
         entry = self._inode_watches.get(inode_key)
         if entry is None:
             try:
-                wd = self._add_watch(str(path), file_looker.MODIFY)
+                wd = self._inotify.add_watch(str(path), file_looker.MODIFY)
             except OSError as exc:
                 logger.warning(
                     "session_monitor: add_watch MODIFY failed for %s: %s",
@@ -2758,7 +2734,7 @@ class SessionMonitor:
             self._scan_dir_for_existing_jsonls(tmux_name, dir_path)
             return
         try:
-            wd = self._add_watch(dir_path, file_looker.CREATE)
+            wd = self._inotify.add_watch(dir_path, file_looker.CREATE)
         except OSError as exc:
             logger.warning("session_monitor: add_watch CREATE failed for %s: %s", dir_path, exc)
             return
@@ -4957,8 +4933,6 @@ class SessionMonitor:
         is non-blocking, so once the loop reports it readable a zero-timeout
         read returns at once; cancellation leaves no thread behind.
         """
-        if self._moved_events:
-            return self._take_moved_events()
         if isinstance(self._inotify, file_looker.Looker):
             return await self._look(timeout)
         loop = asyncio.get_running_loop()

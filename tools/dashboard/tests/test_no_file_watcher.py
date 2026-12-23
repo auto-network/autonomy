@@ -121,8 +121,7 @@ def test_what_is_written_during_the_change_is_told_afterwards(looking, tmp_path)
     with files[1].open("a") as f:
         f.write("{}\n")
     (files[2].parent / "new.jsonl").write_text("{}")
-    looking._move_watches(INotify(nonblocking=True))
-    assert _told(looking, looking._take_moved_events()) == {
+    assert _told(looking, looking._move_watches(INotify(nonblocking=True))) == {
         ("line", "auto-1"), ("file", "auto-2", "new.jsonl")}
     with files[0].open("a") as f:
         f.write("{}\n")
@@ -148,30 +147,6 @@ def test_a_change_that_fails_half_way_changes_nothing(looking, tmp_path):
     for f in files:
         f.write_text("{}\n{}\n")
     assert _told(looking, looking._inotify.read()) == {("line", f"auto-{i}") for i in range(3)}
-
-
-def test_when_the_kernel_has_no_more_watches_everything_is_looked_at(
-        setup_env, tmp_path, monkeypatch, caplog):  # noqa: F811
-    """The other limit: an instance, but no watch for one more file."""
-    monitor = sm.SessionMonitor()
-    monitor._init_inotify()
-    assert isinstance(monitor._inotify, INotify)
-    real, given = INotify.add_watch, []
-
-    def add_watch(self, path, mask):
-        given.append(path)
-        if len(given) > 3:
-            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
-        return real(self, path, mask)
-    monkeypatch.setattr(INotify, "add_watch", add_watch)
-    files = _watching(monitor, tmp_path)
-    assert isinstance(monitor._inotify, file_looker.Looker)
-    monitor._inotify.read()
-    for f in files:
-        f.write_text("{}\n{}\n")
-    assert _told(monitor, monitor._inotify.read()) == {("line", f"auto-{i}") for i in range(3)}
-    assert "no more file watches" in caplog.text
-    monitor._close_inotify()
 
 
 def _what_it_tells(watcher, directory) -> list:
