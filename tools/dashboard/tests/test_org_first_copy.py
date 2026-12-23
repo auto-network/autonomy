@@ -1,4 +1,4 @@
-"""An organization that comes from another computer isn't complete at once; its workspaces come last. The two lists of them say so
+"""An organization that comes from another computer isn't complete at once. The two lists of its workspaces say so until it is
 (org_first_copy)."""
 import sqlite3
 import subprocess
@@ -95,6 +95,20 @@ def test_the_start_menu_and_the_organizations_list_name_it(came, monkeypatch):
         assert health["workspaces"] == [] and health["incomplete"] == body["incomplete"][0]["name"]
         pulled(success=True)
         assert "incomplete" not in client.get("/api/projects").json() and "incomplete" not in client.get(f"/api/orgs/{ORG}/workspaces/health").json()
+
+
+def test_it_is_said_until_the_copy_has_ended_not_until_the_first_workspace(came, monkeypatch):
+    """Seen on a second computer: a workspace was here after 17 seconds, the copy ended after 154. In between nothing may read as all there is."""
+    from agents import workspace_readiness
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda request: api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.OPERATOR_COOKIE, subject="sid"))
+    monkeypatch.setattr(workspace_readiness, "org_readiness", lambda org: [workspace_readiness.WorkspaceReadiness(workspace_id="desk", org=org, name="Desk")])
+    pulled(received=1000)
+    with TestClient(server.app) as client:
+        health = client.get(f"/api/orgs/{ORG}/workspaces/health").json()
+        assert [w["id"] for w in health["workspaces"]] == ["desk"] and health["incomplete"]
+        assert org_first_copy.arriving() == [ORG]                       # the menu is given it too, whatever is in it already
+        pulled(success=True)
+        assert "incomplete" not in client.get(f"/api/orgs/{ORG}/workspaces/health").json() and org_first_copy.arriving() == []
 
 
 def test_an_organizations_session_is_told_nothing_of_it(came, monkeypatch):

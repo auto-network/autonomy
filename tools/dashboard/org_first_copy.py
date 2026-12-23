@@ -67,14 +67,14 @@ def incomplete(org: str) -> bool:
         return False
 
 
-def without_workspaces(shown: set[str]) -> list[str]:
-    """The organizations that are incomplete here and have no workspace among
-    the *shown* ones."""
+def arriving() -> list[str]:
+    """The organizations that are incomplete here, also when some of their
+    workspaces have come already: a copy brings one after the other."""
     from tools.data_paths import LOCAL_STORE_KEYS
     from tools.graph import org_ops
 
     return [ref.slug for ref in org_ops.list_orgs()
-            if ref.slug not in LOCAL_STORE_KEYS and ref.slug not in shown and getattr(ref, "type", None) != "followed" and incomplete(ref.slug)]
+            if ref.slug not in LOCAL_STORE_KEYS and getattr(ref, "type", None) != "followed" and incomplete(ref.slug)]
 
 
 # ── how far it is ─────────────────────────────────────────────────────────
@@ -208,7 +208,7 @@ def progress(now: float | None = None) -> list[dict]:
     that isn't complete here yet."""
     now = time.time() if now is None else now
     out = []
-    for org in without_workspaces(set()):
+    for org in arriving():
         try:
             out.append({"org": org, **_look(org, _bytes_here(org), now), **_share(org, now)})
         except Exception:  # noqa: BLE001 - one unreadable store says nothing, the page stands

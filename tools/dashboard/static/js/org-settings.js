@@ -439,10 +439,10 @@
     var things = report.things || [];
     var spaces = report.workspaces || [];
 
+    var arriving = report.incomplete ? report.incomplete + ' isn\u2019t complete on this computer yet.' : '';
+
     if (!spaces.length) {
-      wrap.appendChild(el('div', 'orgset-empty',
-        report.incomplete ? report.incomplete + ' isn\u2019t complete on this computer yet. Its workspaces come last.'
-          : 'This organization declares no workspaces.'));
+      wrap.appendChild(el('div', 'orgset-empty', arriving || 'This organization declares no workspaces.'));
       return wrap;
     }
 
@@ -458,7 +458,7 @@
         'Checked on ' + (report.asked_in || 'this process')
         + '. Fixing one clears it everywhere it is needed.'));
       things.forEach(function (t) { wrap.appendChild(thingNode(t)); });
-    } else {
+    } else if (!arriving) {     // before that, more may come that needs something
       wrap.appendChild(el('h3', 'orgset-things-head', 'Nothing to install'));
       wrap.appendChild(el('p', 'orgset-frame',
         'Checked on ' + (report.asked_in || 'this process')
@@ -481,6 +481,7 @@
       chips.appendChild(chip);
     });
     wrap.appendChild(chips);
+    if (arriving) wrap.appendChild(el('p', 'orgset-frame', arriving));
     return wrap;
   }
 

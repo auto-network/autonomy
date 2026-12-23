@@ -2126,8 +2126,9 @@
             }
             byOrg[slug].push(p);
           }
-          this.orgGroups = order.map(slug => ({org: orgObjs[slug], projects: byOrg[slug]}))
-            .concat((Array.isArray(data.incomplete) ? data.incomplete : []).filter(o => !byOrg[o.slug]).map(o => ({org: o, projects: [], incomplete: true})));
+          const arriving = Array.isArray(data.incomplete) ? data.incomplete : [];
+          this.orgGroups = order.map(slug => ({org: orgObjs[slug], projects: byOrg[slug], incomplete: arriving.some(o => o.slug === slug)}))
+            .concat(arriving.filter(o => !byOrg[o.slug]).map(o => ({org: o, projects: [], incomplete: true})));
           // It gives way by itself: asked again while one of them is still incomplete.
           clearTimeout(this._incompleteTimer);
           if (this.orgGroups.some(g => g.incomplete)) this._incompleteTimer = setTimeout(() => { if (this.$root && this.$root.isConnected) this._fetchProjects(); }, 20000);
