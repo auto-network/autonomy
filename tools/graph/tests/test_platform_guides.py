@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 from pathlib import Path
 
 import pytest
 
 from tools.graph import cross_org, ops, platform_guides as guides, settings_ops
-from tools.graph.db import FollowedOrgReadOnly, GraphDB, _org_db_path
+from tools.graph.db import FollowedOrgReadOnly, GraphDB
 from tools.graph.schemas.org_follow import ORG_FOLLOW_REVISION, ORG_FOLLOW_SET_ID
 
 REPO = Path(__file__).resolve().parents[3]
@@ -62,7 +61,7 @@ def test_nothing_is_followed_and_nobody_writes_there():
     guides.install([guide()])
     assert _enabled_follow_rows() == [] and materialize_follow_scopes() == []
     with pytest.raises(FollowedOrgReadOnly):
-        ops.create_note("mine", org=SLUG)
+        ops.create_note("mine", org=guides.STORE)
 
 
 def test_an_update_brings_the_newer_text_once_and_takes_out_what_is_gone():
@@ -75,25 +74,28 @@ def test_an_update_brings_the_newer_text_once_and_takes_out_what_is_gone():
     assert ops.read_source_full(other.id, org="library") is None
 
 
-def test_who_follows_keeps_the_live_notes():
-    follow()
-    assert guides.install([guide()]).startswith("followed")
-    assert not _org_db_path(SLUG).exists()
+def notes_of_autonomy(type_="followed", id_=UUID, text="# Lending\n\nthe live text"):
+    """Autonomy's own store, with the note as it is there now."""
+    db = GraphDB.create_org_db(SLUG, type_=type_, org_id=id_)
+    db.conn.execute("INSERT INTO sources(id, type, title, publication_state) VALUES (?, 'note', 'Lending', 'published')", (ID,))
+    db.conn.execute("INSERT INTO thoughts(id, source_id, content, turn_number) VALUES ('live', ?, ?, 1)", (ID, text))
+    db.conn.commit()
+    db.close()
 
 
-def test_followed_later_the_live_text_replaces_ours():
-    from tools.network.fleet_sync.follow_mirror import prune_to_generation
+def everywhere():
+    """In how many stores the guide is found."""
+    return len({str(r["org"]) for r in ops.search("Lending", org="library") if r["source_id"] == ID})
 
+
+def test_a_follow_that_has_fetched_nothing_yet_leaves_the_guides():
     guides.install([guide()])
-    conn = sqlite3.connect(_org_db_path(SLUG))
-    conn.execute("INSERT INTO thoughts(id, source_id, content, turn_number) VALUES ('live', ?, 'the live text', 1)", (ID,))
-    conn.commit()
-    prune_to_generation(conn, {ID})
-    assert conn.execute("SELECT id FROM thoughts").fetchall() == [("live",)]
-    conn.close()
+    follow()
+    guides.install([guide()])
+    assert text_of() == ["# Lending\n\nzebrafish"]
 
 
-def test_who_stops_following_has_the_guides_again(monkeypatch):
+def test_the_live_notes_take_their_place_and_nothing_is_there_twice(monkeypatch):
     from argparse import Namespace
 
     from tools.graph.follow_cmd import cmd_follow_remove
@@ -102,17 +104,71 @@ def test_who_stops_following_has_the_guides_again(monkeypatch):
     monkeypatch.setattr(guides, "load", lambda: [guide()])
     guides.install()
     follow()
+    notes_of_autonomy()
+    assert guides.install() == guides.LIVE
+    assert text_of() == ["# Lending\n\nthe live text"] and everywhere() == 1
     cmd_follow_remove(Namespace(target=SLUG, keep_mirror=False))
-    assert text_of() == ["# Lending\n\nzebrafish"]
-    assert cross_org.is_platform_mirror(SLUG)
+    assert text_of() == ["# Lending\n\nzebrafish"] and everywhere() == 1
 
 
-@pytest.mark.parametrize("kind", ["shared", "followed"])
-def test_an_organization_of_that_name_is_left_alone(kind):
-    GraphDB.create_org_db(SLUG, type_=kind).close()
+@pytest.mark.parametrize("ours, pulls", [(True, [SLUG, "guides", SLUG]), (False, [SLUG, SLUG])])
+def test_the_first_finished_pull_of_autonomy_puts_the_live_notes_in_their_place(monkeypatch, ours, pulls):
+    import asyncio
+
+    from tools.network.fleet_sync_scheduler import FleetSyncScheduler
+
+    done, one = [], FleetSyncScheduler.__new__(FleetSyncScheduler)
+    one._follow_due, one._followed_scopes = {}, lambda: {SLUG}
+    one._follow_due_after_start = one._follow_pause = lambda *a: 0.0
+    one._follow_period = lambda row: 60.0
+    follow()
+
+    async def pull(scope, row):
+        done.append(scope)
+        return "ok"
+    one._sync_follow_scope = pull
+    monkeypatch.setattr(guides, "install_quietly", lambda: done.append("guides"))
+    if ours:
+        monkeypatch.setattr(cross_org, "_PLATFORM_FOLLOW", (UUID, "cd" * 32))   # the link of follow()
+    for _ in range(2):
+        asyncio.run(one._sync_follow_scopes(0.0))
+    assert done == pulls
+
+
+def test_a_member_of_autonomy_reads_its_notes(monkeypatch):
+    guides.install([guide()])
+    notes_of_autonomy(type_="shared")
+    assert guides.install([guide()]) == guides.LIVE
+    assert text_of() == ["# Lending\n\nthe live text"] and everywhere() == 1
+
+
+def test_the_name_autonomy_stays_free():
+    """For an organization that is founded, joined or followed; and its owner has the guides."""
+    from tools.graph import org_ops
+
+    guides.install([guide()])
+    assert org_ops.local_slug_for_org("Autonomy", ID) == "autonomy"
+    GraphDB.create_org_db(SLUG).close()
+    assert guides.install([guide()]) == "unchanged"
+    assert text_of(SLUG) == ["# Lending\n\nzebrafish"]
+
+
+def test_nobody_takes_the_name_of_the_guides_store_and_it_is_no_organization():
+    from tools.dashboard import server
+    from tools.graph import org_ops
+
+    guides.install([guide()])
+    with pytest.raises(org_ops.OrgExistsError):
+        org_ops.create_org(guides.STORE)
+    assert org_ops.local_slug_for_org("Autonomy guides", ID) != guides.STORE
+    assert guides.STORE not in {o["org"]["slug"] for o in server._collect_orgs_list()}
+
+
+def test_an_organization_that_has_the_name_already_is_left_alone():
+    GraphDB.create_org_db(guides.STORE).close()
     assert "organization of its own" in guides.install([guide()])
     assert text_of() is None
-    assert not cross_org.is_platform_mirror(SLUG)
+    assert not cross_org.is_platform_mirror(guides.STORE)
 
 
 def test_a_fault_never_stops_the_start(monkeypatch):

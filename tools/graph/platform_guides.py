@@ -1,14 +1,14 @@
 """Autonomy's guides, as they come with the software (auto-7w46n).
 
 ``guides/`` beside this file holds one text per guide: the published notes an
-agent on somebody else's computer is sent to. Every start puts them into the
-read-only store of Autonomy's published notes, so ``graph read``, search and
-the label for text from others work as they do for an organization that is
-followed. Nothing is fetched for them, and an update of the software brings
-the newer texts.
+agent on somebody else's computer is sent to. Every start puts them into a
+read-only store of their own, so ``graph read``, search and the label for text
+from others work as they do for an organization that is followed. Nothing is
+fetched for them, and an update of the software brings the newer texts.
 
 Whoever follows Autonomy (``autonomy.org.follow#1``, design of record
-graph://5f2f5a49-00d) reads the live notes; then the folder is left alone.
+graph://5f2f5a49-00d), or is a member, reads the live notes; then the store is
+empty, so that no guide is there twice.
 
 The folder is written from the notes at a release::
 
@@ -30,6 +30,12 @@ from pathlib import Path
 FOLDER = Path(__file__).resolve().parent / "guides"
 READ = "read.txt"
 _PUBLIC = ("published", "canonical")
+#: The store they are read from. It has a name and an id of its own, so that
+#: Autonomy, or anybody's organization of that name, can still be founded,
+#: joined or followed.
+STORE = "autonomy-guides"
+STORE_ID = "6d1b3f0e-5c1c-5a55-9d0e-0a1c7e2f4b90"
+LIVE = "not needed: Autonomy's own notes are here"
 #: What says that a row came from the folder.
 _MARK = "packaged"
 
@@ -87,31 +93,45 @@ def _autonomy() -> tuple[str, str]:
     return allow.org, str((allow.follow or {})["org_uuid"])
 
 
-def install(guides: list[Guide] | None = None) -> str:
-    """Put the guides where they are read, and take out those the software no
-    longer has. Returns what was done, in a few words."""
-    from tools.graph import settings_ops
-    from tools.graph.db import GraphDB, _org_db_path, _org_type_of
+def _live_notes_here() -> bool:
+    """Whether this computer has Autonomy's own notes: its mirror, filled by a
+    follow that is on, or the organization itself, as a member's."""
+    from tools.graph import org_ops, settings_ops
+    from tools.graph.cross_org import open_peer_db
     from tools.graph.schemas.org_follow import ORG_FOLLOW_SET_ID
+    from tools.network.fleet_sync_scheduler import _member_org_uuid
 
     slug, org_id = _autonomy()
-    guides = load() if guides is None else guides
     row = settings_ops.read_set_key(ORG_FOLLOW_SET_ID, slug, org=None, peers=[])
     if row and (row.get("payload") or {}).get("enabled"):
-        return "followed: the live notes are read"
-    path = _org_db_path(slug)
-    if not path.exists():
-        db = GraphDB.create_org_db(slug, type_="followed", org_id=org_id)
-    elif _org_type_of(slug) is None:
-        db = GraphDB.adopt_org_db(slug, type_="followed", org_id=org_id, path=path)
-    else:
+        mirror = open_peer_db(slug)
+        if mirror is not None and mirror.conn.execute("SELECT 1 FROM sources LIMIT 1").fetchone():
+            return True
+    return any(org.type == "shared" and org_id in (org.id, _member_org_uuid(org.slug))
+               for org in org_ops.list_orgs())
+
+
+def install(guides: list[Guide] | None = None) -> str:
+    """Put the guides where they are read, and take out those the software no
+    longer has, or all of them where Autonomy's own notes are. Returns what
+    was done, in a few words."""
+    from tools.graph.db import GraphDB, _org_db_path
+
+    live = _live_notes_here()
+    path = _org_db_path(STORE)
+    if path.exists():
         db = GraphDB(path)
         held = db.conn.execute("SELECT id, type FROM orgs LIMIT 1").fetchone()
-        if tuple(held) != (org_id, "followed"):
+        if held is None or tuple(held) != (STORE_ID, "followed"):
             db.close()
-            return f"this computer has an organization of its own named {slug!r}"
+            return f"this computer has an organization of its own named {STORE!r}"
+    elif live:
+        return LIVE
+    else:
+        db = GraphDB.create_org_db(STORE, type_="followed", org_id=STORE_ID)
     try:
-        return _store(db.conn, guides)
+        said = _store(db.conn, [] if live else load() if guides is None else guides)
+        return LIVE if live else said
     finally:
         db.close()
 

@@ -4988,6 +4988,13 @@ class FleetSyncScheduler:
                 logger.warning(
                     "follow: scope %r pull failed", scope, exc_info=True,
                 )
+            if outcome == "ok" and not self._live_guides and self._is_platform_follow(row):
+                # Autonomy's live notes take the place of the packaged guides,
+                # once: a later start looks for itself.
+                from tools.graph import platform_guides
+
+                self._live_guides = True
+                await asyncio.to_thread(platform_guides.install_quietly)
             failures = 0 if outcome == "ok" else failures + 1
             self._follow_due[scope] = (
                 link, self._follow_clock() + self._follow_pause(usual, failures), failures)
@@ -4995,11 +5002,16 @@ class FleetSyncScheduler:
     #: The wall clock: the last try is remembered across a restart.
     _follow_clock = staticmethod(time.time)
 
-    def _follow_period(self, row: Mapping) -> float:
+    _live_guides = False
+
+    @staticmethod
+    def _is_platform_follow(row: Mapping) -> bool:
         from tools.graph.cross_org import _platform_follow
 
-        ours = _platform_follow() == (row.get("org_uuid"), row.get("link_pub"))
-        return (self.config.platform_follow_interval if ours
+        return _platform_follow() == (row.get("org_uuid"), row.get("link_pub"))
+
+    def _follow_period(self, row: Mapping) -> float:
+        return (self.config.platform_follow_interval if self._is_platform_follow(row)
                 else self.config.follow_interval)
 
     def _follow_pause(self, usual: float, failures: int) -> float:

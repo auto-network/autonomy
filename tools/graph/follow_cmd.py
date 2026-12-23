@@ -416,7 +416,7 @@ def cmd_follow_remove(args) -> None:
             except Exception as exc:  # noqa: BLE001
                 print(f"  (could not remove {candidate.name}: {exc})",
                       file=sys.stderr)
-    # Autonomy's guides stood in that mirror: back to those of the software.
+    # Without the live notes, back to the guides that come with the software.
     from tools.graph import platform_guides
     if slug == platform_guides._autonomy()[0]:
         platform_guides.install_quietly()

@@ -304,18 +304,19 @@ def is_mirror(slug: str) -> bool:
 
 def _packaged(slug: str, *, org_id: Callable[[str], str | None] | None = None,
               follows: Callable[[], dict[str, dict]] | None = None) -> bool:
-    """Whether *slug* holds the guides that come with this software: a mirror
-    of Autonomy that no follow ever named. A follow always leaves its row, also
-    after it was removed, so nobody else's store passes for it."""
-    platform = _platform_follow()
-    return bool(platform and is_mirror(slug) and slug not in (follows or _follows)()
-                and (org_id or _org_id)(slug) == platform[0])
+    """Whether *slug* is the store of the guides that come with this software.
+    A follow always leaves its row, also after it was removed, so nobody
+    else's store passes for it."""
+    from .platform_guides import STORE_ID
+
+    return (is_mirror(slug) and slug not in (follows or _follows)()
+            and (org_id or _org_id)(slug) == STORE_ID)
 
 
 def is_platform_mirror(slug: str) -> bool:
     """Whether *slug* is the mirror of Autonomy's own feed: its follow uses the
-    link committed with this software, or it was filled with the guides that
-    come with it (:mod:`tools.graph.platform_guides`). What it is called
+    link committed with this software, or it holds the guides that come with
+    it (:mod:`tools.graph.platform_guides`). What it is called
     decides nothing."""
     if _packaged(slug):
         return True
