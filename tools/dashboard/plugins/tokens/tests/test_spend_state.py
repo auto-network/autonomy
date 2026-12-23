@@ -18,8 +18,8 @@ from tools.dashboard.plugins.tokens.tests.test_running import _run, world  # noq
 SAMPLE = Path(__file__).parent / "jsdom" / "spend_state.json"
 NOW = 1_793_750_400 + 3600.0            # test_api's T0, one hour into its UTC day
 READING = {"updated_at": "2026-11-04T00:30:00+00:00", "spend": {
-    "usage_daily": 0.57, "usage_monthly": 0.63, "limit": 10.0, "limit_remaining": 9.37, "limit_reset": "monthly",
-    "limit_by": "workspace", "resets_at": "2026-12-01T00:00:00.000Z", "balance": 10.48}}
+    "usage_daily": 0.25, "usage_monthly": 2.5, "limit": 40.0, "limit_remaining": 37.5, "limit_reset": "monthly",
+    "limit_by": "workspace", "resets_at": "2026-12-01T00:00:00.000Z", "balance": 60.0}}
 ACCOUNTS = {"a": {"account": "a", "alias": "gmail", "harness": "claude",
                   "reading": {"weekly_used_percent": 15, "weekly_resets_at": int(NOW) + 4 * 86400}},
             "b": {"account": "b", "alias": None, "harness": "codex"}}
@@ -70,7 +70,7 @@ def test_each_part_of_the_state_comes_from_its_source(state):
     assert state["accounts"] == [
         {"alias": "gmail", "harness": "claude", "used_percent": 15, "resets_at": int(NOW) + 4 * 86400},
         {"alias": None, "harness": "codex", "used_percent": None, "resets_at": None}]
-    assert (state["openrouter"]["limit"], state["openrouter"]["unexplained"]) == (10.0, 0.57)     # no call names OpenRouter
+    assert (state["openrouter"]["limit"], state["openrouter"]["unexplained"]) == (40.0, 0.25)     # no call names OpenRouter
     assert [(q["state"], q["label"], q["n"]) for q in state["lined"]] == [
         ("stopped", "Code review", 1), ("delayed", "Project status", 1), ("approved", "Building tasks", 2)]
 

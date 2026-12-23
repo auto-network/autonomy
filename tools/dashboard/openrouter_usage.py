@@ -28,6 +28,8 @@ IDENTITY = "api-key"
 ROW_KEY = hus.make_harness_usage_key(HARNESS, IDENTITY)
 CARD_ACTION = "openrouter-key"
 LOW_BALANCE_USD = 2.0
+#: A small limit is not low from the start: a fifth of it, at most the above.
+LOW_LIMIT_SHARE = 0.2
 TIMEOUT_S = 15
 
 
@@ -116,7 +118,7 @@ def refresh(*, updated_at: str, upsert_by_key: Callable[..., Any], credential: C
 _LEAVE = {"id": "leave", "label": "Leave it as it is", "then": {"title": "Left as it is", "quiet": True}}
 
 
-def _wanted(spend: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _wanted(spend: dict[str, Any], now: float) -> dict[str, dict[str, Any]]:
     """The cards today's figures call for, by what they are about."""
     out = {}
     if spend["limit"] is None:
@@ -127,10 +129,26 @@ def _wanted(spend: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 "title": "Checking the limit", "note": "The next reading shows it."}}],
             "detail": [{"type": "text", "id": "how", "title": "Where to set it", "body": [
                 "openrouter.ai, Settings, Keys: edit the key and give it a credit limit that resets daily."]}]}
-    if spend["balance"] is not None and spend["balance"] < LOW_BALANCE_USD:
+    limit, left = spend["limit"], spend["limit_remaining"]
+    balance = spend["balance"]
+    # Only what stops the calls first: more credit does not help against a
+    # limit, nor a higher limit against an empty balance.
+    limit_first = left is not None and (balance is None or left < balance)
+    resets = datetime.fromisoformat(spend["resets_at"]) if spend.get("resets_at") else None
+    # One that fills up by itself within the day is no question.
+    fills_up = spend["limit_reset"] == "daily" or resets is not None and resets.timestamp() - now < 86400
+    if limit_first and limit and not fills_up and left < min(LOW_BALANCE_USD, limit * LOW_LIMIT_SHARE):
+        until = f" until {resets.day} {resets:%B}" if resets else ""
+        every = f" {spend['limit_reset']}" if spend.get("limit_reset") else ""
+        out["low-limit"] = {
+            "ask": f"OpenRouter's ${limit:g}{every} limit has ${max(0.0, left):.2f} left. Raise it?",
+            "why": f"At zero it refuses every call{until}. Questions still reach you, only unreviewed. More credit does not help.",
+            "options": [_LEAVE, {"id": "done", "label": "I've raised it", "then": {
+                "title": "Checking the limit", "note": "The next reading shows it."}}]}
+    if not limit_first and balance is not None and balance < LOW_BALANCE_USD:
         out["low-balance"] = {
             "ask": f"OpenRouter has ${max(0.0, spend['balance']):.2f} left. Add credit?",
-            "why": "When it runs out, questions reach you without the librarian's review.",
+            "why": "At zero it refuses every call. Questions still reach you, only unreviewed.",
             "options": [_LEAVE, {"id": "done", "label": "I've added credit", "then": {
                 "title": "Checking the balance", "note": "The next reading shows it."}}]}
     return out
@@ -141,7 +159,8 @@ def tell_operator(spend: dict[str, Any], *, now: float | None = None) -> None:
     took the reading; withdraw a card whose reason is gone."""
     from tools.dashboard.plugins.summary import librarian, runtime
     svc, org = runtime.ask_service(), runtime.PAGE_ORGS[0]
-    wanted, month = _wanted(spend), time.strftime("%Y-%m", time.gmtime(now))
+    now = time.time() if now is None else now
+    wanted, month = _wanted(spend, now), time.strftime("%Y-%m", time.gmtime(now))
     rows = svc.store.rows(org)
     for about, card in wanted.items():
         ask_id = f"openrouter-{about}-{month}"

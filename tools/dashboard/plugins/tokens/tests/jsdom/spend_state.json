@@ -233,12 +233,12 @@
   }
  ],
  "openrouter": {
-  "usage_daily": 0.57,
-  "limit": 10.0,
-  "limit_remaining": 9.37,
+  "usage_daily": 0.25,
+  "limit": 40.0,
+  "limit_remaining": 37.5,
   "limit_reset": "monthly",
   "resets_at": "2026-12-01T00:00:00.000Z",
-  "balance": 10.48,
-  "unexplained": 0.57
+  "balance": 60.0,
+  "unexplained": 0.25
  }
 }
