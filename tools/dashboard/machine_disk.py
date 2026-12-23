@@ -92,9 +92,11 @@ def record(now: float | None = None) -> dict | None:
            "low": is_low(free, total, days_left(free, total, at, rows),
                          bool(newest and newest["low"] and newest["total_bytes"] == total))}
     today = datetime.fromtimestamp(at, timezone.utc)
-    ops.upsert_by_key(SET_ID, SCHEMA_REVISION, f"{today:%Y-%m-%d}:{machine}", row, org=STORE)
+    key = f"{today:%Y-%m-%d}:{machine}"
+    ops.upsert_by_key(SET_ID, SCHEMA_REVISION, key, row, org=STORE)
     for m in gone:
-        settings_ops.remove_setting(m.id, org=STORE)
+        if m.key != key:                    # updated in place, just now
+            settings_ops.remove_setting(m.id, org=STORE)
     return row
 
 

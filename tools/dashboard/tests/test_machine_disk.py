@@ -110,6 +110,16 @@ def test_a_clock_a_year_ahead_harms_no_other_machine_and_leaves_nothing(store):
     assert store.rows.keys() == others.keys() | {f"2026-12-23:{ME}"}
 
 
+def test_a_clock_hours_ahead_on_the_same_day_costs_no_value(store):
+    """Today's row is updated in place: it is both the one from the future and
+    the one just written."""
+    md.record(NOW + 3 * 3600)
+    store.disks["/"] = 58
+    md.record(NOW)
+    assert store.rows[f"2026-12-23:{ME}"]["free_bytes"] == 58 * GIB
+    assert store.rows[f"2026-12-23:{ME}"]["measured_at"] == NOW
+
+
 def test_a_machine_without_an_id_records_nothing(store, monkeypatch):
     from tools.dashboard import tokens_rollup
     monkeypatch.setattr(tokens_rollup, "machine_identity", lambda: None)
