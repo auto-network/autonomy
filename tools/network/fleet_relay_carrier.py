@@ -529,7 +529,8 @@ def relay_pull_delegate(control, *, locator_for=None, poll_interval: float = 2.0
 
         args = {"peer_machine_pub": peer_machine_pub, "scope": scope,
                 "operation_id": operation_id}
-        if org is not None:
+        # No organization's channel lies between a person's own computers.
+        if org != "personal":
             args["org_scope"] = org
             if slot is not None:
                 args["persona_pub"], args["machine"] = slot[0], slot[1]

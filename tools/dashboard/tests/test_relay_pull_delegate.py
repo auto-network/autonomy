@@ -76,6 +76,45 @@ def test_the_dashboard_sends_no_slot_and_lets_the_connector_resolve(control):
     assert "persona_pub" not in args and "machine" not in args
 
 
+def test_the_connector_takes_a_pull_from_the_persons_own_other_computer(monkeypatch):
+    """The request as it is sent, answered by the connector's real code: the
+    person's own computers have no organization channel between them, so a
+    request that names one, even "personal", is refused before it begins."""
+    from tools.network import fleet_relay_carrier as carrier
+
+    pulled = []
+
+    class Scheduler:
+        def _org_channels(self):
+            return {"tool-library": object()}
+
+        async def _pull_scope(self, peer, addresses, scope, **kwargs):
+            pulled.append((peer, scope, kwargs["org_channel"]))
+
+    async def resolve(*args, **kwargs):
+        return ("cd" * 32, "ef" * 32), "org-slots"
+
+    monkeypatch.setattr(carrier, "resolve_peer_slot", resolve)
+    monkeypatch.setattr(carrier, "_RELAY_PULLS", {})
+    runtime = type("Runtime", (), {"scheduler": Scheduler()})()
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+
+        def connector(org, op, args, timeout=30.0):
+            if op == "fleet-relay-pull-status":
+                return carrier.relay_pull_status(args["operation_id"])
+            return asyncio.run_coroutine_threadsafe(
+                carrier.start_relay_pull(object(), runtime, **args), loop).result(5)
+
+        monkeypatch.setattr(sup, "control", connector)
+        return await fer._relay_pull_delegate(poll_interval=0.01)(
+            peer_machine_pub=PEER, scope="personal", operation_id="op-own")
+
+    assert asyncio.run(scenario())["outcome"] == "ok"
+    assert pulled == [(PEER, "personal", None)]
+
+
 def test_it_polls_until_the_pull_finishes(control):
     control["statuses"] = [
         {"ok": True, "state": "running"},
