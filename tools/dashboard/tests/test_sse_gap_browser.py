@@ -471,7 +471,14 @@ class TestBufferOverflow:
         assert primed_seq > 0, "Failed to prime _lastSeq"
 
         # Disconnect
-        ab_eval("window._es.close(); return 'disconnected';")
+        # The watchdog (events.js) reconnects a visible page after 15 s of
+        # silence. On a slow machine that came in the middle of the writes
+        # below: the browser then missed nothing, and rightly said nothing.
+        # A hidden page is left alone, so it stays disconnected until told.
+        ab_eval(
+            "Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});"
+            "window.__closed = window._es; window._es.close(); return 'disconnected';"
+        )
         seq_before = harness.bus_seq()
         assert seq_before is not None, "server EventBus seq is unreadable"
 
@@ -504,7 +511,8 @@ class TestBufferOverflow:
         seen = "return window.__sseInterruptedSeen || Alpine.store('app').sseInterrupted;"
 
         # Reconnect
-        ab_eval("window._connect(); return 'reconnecting';")
+        assert ab_eval("return window._es === window.__closed;"), "the page reconnected by itself during the writes"
+        ab_eval("delete document.visibilityState; window._connect(); return 'reconnecting';")
 
         # Write trigger — arrives with high seq, buffer can't cover gap → interruption
         trigger = _assistant_entry("Overflow trigger", 59)

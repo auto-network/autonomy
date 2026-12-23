@@ -69,20 +69,26 @@ function makeHarness({ pageVersion = '' } = {}) {
   class FakeEventSource {
     constructor() {
       this.listeners = {};
+      this.readyState = 0;
       FakeEventSource.instance = this;
+      FakeEventSource.made++;
     }
     addEventListener(topic, fn) { this.listeners[topic] = fn; }
-    close() {}
+    close() { this.readyState = 2; }
+    open() { this.readyState = 1; this.listeners.open(); }
     emit(seq, epoch, topic, data) {
       const listener = this.listeners[topic];
       if (!listener) throw new Error(`no listener for ${topic}`);
+      if (this.readyState === 0) this.open();
       listener({ lastEventId: `${seq}:${epoch}`, data: JSON.stringify(data) });
     }
   }
+  FakeEventSource.made = 0;
   const window = {
     Alpine, document,
     addEventListener(name, fn) { (windowListeners[name] ||= []).push(fn); },
     crypto: { randomUUID: () => 'test-client' },
+    dispatchEvent() {},
     location: { pathname: '/', search: '' },
     screen: { width: 390, height: 844 },
     innerWidth: 390,
@@ -90,6 +96,7 @@ function makeHarness({ pageVersion = '' } = {}) {
   };
   const sandbox = {
     window, document, Alpine, EventSource: FakeEventSource,
+    CustomEvent: class { constructor(type) { this.type = type; } },
     fetch: () => Promise.resolve({ json: () => Promise.resolve({}) }),
     navigator: { onLine: true }, sessionStorage: { getItem: () => null, setItem: () => {} },
     console, Promise, JSON, Object, Array, Set, Map, Error,
@@ -108,7 +115,7 @@ function makeHarness({ pageVersion = '' } = {}) {
   const app = () => Alpine.store('app');
   const emit = (...a) => FakeEventSource.instance.emit(...a);
   const beat = (ms) => { for (let t = 0; t < ms; t += 5000) { FakeEventSource.instance.listeners.heartbeat(); advance(5000); } };
-  return { app, emit, advance, beat, document, navigator: sandbox.navigator, now: () => now };
+  return { app, emit, advance, beat, document, navigator: sandbox.navigator, window, stream: () => FakeEventSource.instance, made: () => FakeEventSource.made, now: () => now };
 }
 
 let failures = 0;
@@ -309,6 +316,24 @@ function testAReloadIsNeededOnlyWhenThePageIsOlder() {
   check(h.app().reloadNeeded === '', 'an older server says nothing, so nothing is offered');
 }
 
+// The buffer no longer covers what was missed: pages rely on being told
+// (test_sse_gap_browser.py proves the same over a real 40 MB overflow).
+async function testAGapTooLargeForTheBufferIsSaid() {
+  for (const [silent, what] of [[1000, 'at once'], [8000, 'after the connection counted as lost'], [14000, 'just before the watchdog']]) {
+    const h = makeHarness();
+    h.emit(1, 10, 'nav', {});
+    h.stream().close();
+    h.advance(silent);
+    check(h.made() === 1, `${what}: nothing reconnected meanwhile`);
+    check(h.app().connectionLost > 0 === silent > 5000, `${what}: lost or not, as it should be`);
+    h.window._connect();
+    h.emit(400, 10, 'nav', {});                          // the replay answers without `complete`
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    check(h.app().sseInterrupted === 'Some updates may have been missed', `${what}: missed updates are said`);
+    check(h.app().connectionLost === 0, `${what}: and the connection is back`);
+  }
+}
+
 testALostConnectionIsAStateForAsLongAsItLasts();
 testTheGapOfARestartIsTheRestart();
 testAReloadIsNeededOnlyWhenThePageIsOlder();
@@ -320,4 +345,4 @@ testNewerRestartSupersedesOlder();
 testLegacyCountdownStillWorks();
 testUnannouncedRestartShowsABriefNotice();
 testColdTabSeesOnlyACompletionToast();
-process.exitCode = failures ? 1 : 0;
+testAGapTooLargeForTheBufferIsSaid().then(() => { process.exitCode = failures ? 1 : 0; });
