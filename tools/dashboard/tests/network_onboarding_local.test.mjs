@@ -377,3 +377,18 @@ test('the name step asks for a password of at least 12 characters, and says why 
   }
   assert.equal(calls.posts.length, 0, 'nothing is sent');
 });
+
+test('a skipped passkey keeps the ambient Secure page closed on later pages', async () => {
+  for (const [skipped, opens] of [[true, false], [false, true]]) {
+    const { w } = boot();
+    w.__AUTONOMY_WELCOME_SHELL__ = false;   // an ordinary page, e.g. the first session
+    const inner = w.fetch;
+    w.fetch = async (url, options) => (url === '/api/identity/status'
+      ? reply(200, { personal_identity: { display_name: 'Maya Chen' }, onboarding_needed: true })
+      : inner(url, options));
+    if (skipped) w.localStorage.setItem('autonomy.welcome.passkeySkipped:' + w.location.host, '1');
+    await w.AutonomyOnboarding.maybeOpen();
+    await settle();
+    assert.equal(!!w.document.getElementById('network-onboarding'), opens, `skipped=${skipped}`);
+  }
+});

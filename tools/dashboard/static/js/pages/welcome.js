@@ -254,7 +254,11 @@ function welcomeApp() {
       // /welcome?assistant=1 opens Choose your assistant again: after setup,
       // when no assistant is signed in yet or a sign-in has run out (the
       // sentence a session shows then links here). Not an invitation.
-      var wantsAssistant = q.get('assistant') === '1';
+      // /welcome?start=1 is the front page's "Start a session": the same
+      // sheet, and once an assistant is chosen or signed in, the session
+      // starts and is watched as step 6 does.
+      var wantsStart = q.get('start') === '1';
+      var wantsAssistant = q.get('assistant') === '1' || wantsStart;
       this.invited = !wantsAssistant && (location.search.length > 1 || location.hash.length > 1);
       var org = q.get('org') || '';
       this.inviteName = org;
@@ -290,6 +294,7 @@ function welcomeApp() {
         // Only after setup is finished does the sheet lead back to the front
         // page; during onboarding it returns to step 6 as before.
         this.assistantReturn = data.setup === 'done';
+        this.assistantStart = wantsStart;
         this.goToWorkspace();
       }
       // The identity overlay asks this page for its count, so both say the
@@ -913,7 +918,8 @@ function welcomeApp() {
     imagesTimer: null,
     imagesBusy: false,
     imagesTryNote: '',       // "Try now" couldn't start a build (503)
-    assistantReturn: false,  // opened by /welcome?assistant=1 after setup: leave to the front page
+    assistantReturn: false,
+    assistantStart: false,   // /welcome?start=1: once chosen, the session starts  // opened by /welcome?assistant=1 after setup: leave to the front page
     firstSession: null,      // {name, since, misses} while the first session starts
     firstTimer: null,
     firstSlow: false,        // a minute, or no answer: "longer than usual" and the way out
@@ -1112,6 +1118,8 @@ function welcomeApp() {
       this.assistantError = '';
       this.assistantReady = harness;
       this.assistantOpen = false;
+      // From the front page's Start a session: start it now, as step 6 does.
+      if (this.assistantStart) { this.launchFirstSession(); return; }
       // Signed in again from /welcome?assistant=1: done, back to the front page.
       if (this.assistantReturn) location.assign('/summary');
     },
@@ -1142,7 +1150,8 @@ function welcomeApp() {
       clearTimeout(this.imagesTimer);
       this.imagesTimer = null;
       await this.recordFinished();
-      location.assign('/');
+      // The front page itself: '/' opens the last page used.
+      location.assign('/summary');
     },
     imagesReady() { return !this.images || this.images.state === 'ready'; },
     imagesNextTry() {

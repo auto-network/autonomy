@@ -313,7 +313,7 @@ async function main(){
   const appO=factory();appO.images={state:'failed',next_try_at:null};
   navigated=null;
   await appO.goOnWithoutSession();
-  assert.equal(navigated,'/');
+  assert.equal(navigated,'/summary');
   assert.ok(calls.filter(c=>c.url==='/api/onboarding/state'&&c.body&&c.body.finished).length>=1);
   state.images=null;
   // /welcome?assistant=1 opens the sheet again after setup, and is no invitation.
@@ -336,6 +336,20 @@ async function main(){
   assert.equal(navigated,'/summary');
   navigated=null;appB.assistantConnected('claude');
   assert.equal(navigated,'/summary');
+  // /welcome?start=1 (the front page's Start a session): chosen -> it starts.
+  sandbox.location.search='?start=1';
+  state.sessionView={state:'ACTIVE',start_failure:null};
+  const appSt=factory();appSt.$root={dataset:{setup:'done'}};appSt.refresh=async function(){this.hasIdentity=true;};
+  await appSt.init();await new Promise(r=>setTimeout(r,20));
+  assert.equal(appSt.assistantOpen,true);assert.equal(appSt.invited,false);
+  const createsSt=calls.filter(c=>c.url==='/api/session/create').length;navigated=null;
+  appSt.assistantConnected('claude');await new Promise(r=>setTimeout(r,30));
+  assert.equal(calls.filter(c=>c.url==='/api/session/create').length,createsSt+1);
+  assert.equal(navigated,'/session/auto-1203-000001');
+  navigated=null;const appSt2=factory();appSt2.$root={dataset:{setup:'done'}};appSt2.refresh=async function(){this.hasIdentity=true;};
+  await appSt2.init();await new Promise(r=>setTimeout(r,20));appSt2.assistantBack();
+  assert.equal(navigated,'/summary');
+  state.sessionView=null;
   sandbox.location.search='';
   // A launch that needs a sign-in reopens the sheet with its sentence.
   state.createNeedsSignin=true;
@@ -421,7 +435,7 @@ async function main(){
   assert.equal(appF3.firstFailure,'The session\u2019s folder could not be prepared.');
   assert.equal(appF3.startBusy,false);assert.equal(finishes(),fb);
   await appF3.goOnWithoutSession();
-  assert.equal(finishes(),fb+1);assert.equal(navigated,'/');
+  assert.equal(finishes(),fb+1);assert.equal(navigated,'/summary');
   // gone
   state.sessionGone=true;const appG=fresh();
   await appG.launchFirstSession();

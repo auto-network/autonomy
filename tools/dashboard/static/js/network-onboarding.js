@@ -527,6 +527,15 @@
     try {
       var status = await _fetchJson('/api/identity/status');
       if (status.onboarding_needed) {
+        // "Skip the passkey" on the Welcome page holds here too: the first
+        // session must not open under a Create passkey page the person
+        // declined minutes before (played on a clean machine, 2026-12-23).
+        if (status.personal_identity) {
+          var skipped = false;
+          try { skipped = localStorage.getItem('autonomy.welcome.passkeySkipped:' + location.host) === '1'; }
+          catch (e) { skipped = false; }
+          if (skipped) return;
+        }
         await open({ step: status.personal_identity ? 2 : 1 });
       }
     } catch (e) { /* no server-side identity support → stay quiet */ }
