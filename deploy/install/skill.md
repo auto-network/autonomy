@@ -16,6 +16,7 @@ description: Operate the user's self-hosted Autonomy node — graph memory,
 ## What you're talking to
 
 A self-hosted Autonomy node, normally at `https://localhost:8080`
+(the first set-up is at `http://localhost`, on the machine itself)
 (self-signed cert — pass `-k`/ignore-https-errors). The user holds their
 identity in the browser; you never handle their passphrase, recovery
 material, or keys. Actions that grant authority (publishing links,

@@ -277,6 +277,18 @@ function openOrganizationSettings(person,organization='simulation-organization')
   browser(person,'click',`[data-testid=\"identity-org-${organization}\"]`);
   waitFor(person,'[data-testid=\"org-settings\"]','.mem-error, #error:not([hidden])');
 }
+// Until somebody has set a dashboard up, its HTTPS port asks a browser for
+// the code from its container. Taken from there, as a person does.
+function openFirstTime(compose,person,port){
+  const code=compose('exec','-T','-u','autonomy',person,'python3','-m','tools.dashboard.first_setup').trim();
+  browser(person,'open','https://localhost:'+port+'/first-setup#code='+code);
+  for(let i=0;i<40;i++){
+    command('sleep',['0.25']);
+    try{if(js(person,'location.pathname')!=='/first-setup')return;}catch{/* between two pages */}
+  }
+  throw new Error('the first set-up code was not accepted for '+person);
+}
+
 function save(person,name,details){const screenshot=output+'/'+String(evidence.checkpoints.length+1).padStart(2,'0')+'-'+name+'.png';
   browser(person,'screenshot',screenshot);evidence.checkpoints.push({name,person,at:new Date().toISOString(),screenshot,details});
   writeFileSync(output+'/result.json',JSON.stringify(evidence,null,2));console.log(name+': observed');}
@@ -394,7 +406,7 @@ try{
   evidence.tls={selfSigned:true,ca:false,verification:'curl and browser',publicCertificate:tlsDirectory+'/server.crt'};
   // Desktop-height viewport so each evidence screenshot holds a whole screen.
 
-scenario({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,launchFleetJoiner,readCopiedText,compose});
+scenario({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,launchFleetJoiner,readCopiedText,compose,openFirstTime:(person,port)=>openFirstTime(compose,person,port)});
 
 }catch(error){
   evidence.status='failed';

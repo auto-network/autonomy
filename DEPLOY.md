@@ -47,7 +47,7 @@ The container path packages the first-run story above into one command:
 ```bash
 curl -fsSLO <URL of deploy/quickstart.sh in the source you chose>
 bash quickstart.sh --source <source you chose> --first-org myorg
-# → https://localhost:8080  (self-signed cert; accept once)
+# → http://localhost  (or :8088 / :8089; the installer prints it, and the code for another device)
 ```
 
 `quickstart.sh` builds the images from a temporary clone of `--source` and
@@ -841,6 +841,7 @@ no configuration is needed there either.
 | `DASHBOARD_DOMAIN` | the existing certificate's `.ts.net` name | Tailscale hostname the TLS-cert renewal issues for (`renew-tls-cert.sh`); when unset the script renews the name found in the current certificate's subjectAltName and logs a refusal to `data/cert-renew.log` when neither exists. Also seeds the dashboard's recorded remote-access origin once, on nodes onboarded before that step existed. |
 | `DASHBOARD_URL` | `https://localhost:8080` | Dashboard base URL for CLI/tools. |
 | `DASHBOARD_AUTH` | *(unset; enforced)* | Recovery kill-switch for the human unlock gate. Only `off`, `0`, `false`, or `no` (case-insensitive) disable enforcement — use to recover from a broken unlock, then unset. Unset or any other value enforces (fail-safe). |
+| `AUTONOMY_LOCAL_DOOR` | *(set by the installers)* | `checked` when the installer found Docker Engine 28 (API 1.48) or later, which keeps a port published on 127.0.0.1 on this computer. Only then is the first set-up on `http://localhost` open without the code. |
 | `DOLT_BIN` | `dolt` on `PATH` | Path to the `dolt` binary used by `backup-all.sh`. |
 | `GRAPH_SCOPE` / `GRAPH_ORG` | *(unset)* | Scope graph CLI access to an org (see `graph-<project>` wrappers). |
 | `AUTONOMY_SESSION` | *(set by launcher)* | Current session's tmux/routing name. |
@@ -851,6 +852,24 @@ dashboard once to create its server-side session record. This is expected, not
 a lost identity or passkey. `DASHBOARD_AUTH=off` remains the recovery path if
 the session database is unavailable during rollout; remove the override after
 the store is writable.
+
+### The first set-up
+
+Until somebody has created an identity on a dashboard it has no password to ask
+for, so it answers in full only at `http://localhost` on its own computer (with
+Docker Engine 28 or later) or to a browser that has entered a code. The
+installer prints that code with a link, each start prints one in the container's
+output, and this prints a new one:
+
+```bash
+docker exec -u autonomy autonomy-dashboard-1 python3 -m tools.dashboard.first_setup
+```
+
+A code works once, for 30 minutes, and lets that one browser in until the set-up
+is done. A dashboard in use without an identity asks for it too, once; nothing
+stored on it changes. The sign-in page shows when and how it was set up. Anyone
+who can read the container's output can read the code
+(`tools/dashboard/first_setup.py`).
 
 ## Product workflow acceptance
 

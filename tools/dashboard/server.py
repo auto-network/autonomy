@@ -154,7 +154,7 @@ _log_channels.configure()
 
 from tools.dashboard.event_bus import event_bus, current_server_epoch
 from tools.dashboard import session_harness
-from tools.dashboard import plain_listener, worker_handoff
+from tools.dashboard import first_setup, plain_listener, worker_handoff
 from tools.dashboard import worktree_summary
 from tools.dashboard.session_harness import (
     CLAUDE_HARNESS,
@@ -28018,6 +28018,7 @@ async def _on_startup():
     global _plain_listener
     _plain_listener = await plain_listener.start_configured(app)
     _mark("plain_listener")
+    await asyncio.to_thread(first_setup.on_start)
 
     # Hand-off: publish readiness so the supervisor stops the predecessor, then
     # run the predecessor-exclusive steps once it confirms the old worker has
@@ -28785,6 +28786,9 @@ app = Starlette(
             authenticate_service=authenticate_service,
         ),
         Middleware(_CSPMiddleware),
+        # While nobody has set this dashboard up: only the local door, or a
+        # browser that has shown the code, gets further.
+        Middleware(first_setup.FirstSetupMiddleware),
         # Mid-join, every page is the home page — see the class docstring.
         # Outside the unlock gate: a joining node has no identity to unlock
         # with, so the gate must not get a chance to send it somewhere else.

@@ -164,8 +164,18 @@ async def start(app, sock: socket.socket, *, timeout_graceful_shutdown: float = 
     """Serve ``app`` on ``sock`` without TLS from the running event loop."""
     import uvicorn
 
+    from tools.dashboard.first_setup import LOCAL_DOOR_KEY
+
+    async def local_door(scope, receive, send):
+        # Which door a request came in by is this listener's to say
+        # (first_setup), never the request's.
+        if scope["type"] in ("http", "websocket"):
+            scope[LOCAL_DOOR_KEY] = True
+        await app(scope, receive, send)
+
     config = uvicorn.Config(
-        app,
+        local_door,
+        interface="asgi3",
         host=sock.getsockname()[0],
         port=sock.getsockname()[1],
         lifespan="off",

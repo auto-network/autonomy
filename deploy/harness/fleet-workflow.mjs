@@ -3,13 +3,13 @@ import {randomBytes} from 'node:crypto';
 import {createWorkflow} from './ui-harness.mjs';
 
 createWorkflow({scope:'personal-fleet',initialServices:['alice'],output:process.argv[2]})
-.runScenario(({browser,js,action,waitFor,waitValue,click,textOf,save,withStep,evidence,alicePort,bobPort,launchFleetJoiner,readCopiedText,compose})=>{
+.runScenario(({browser,js,action,waitFor,waitValue,click,textOf,save,withStep,evidence,alicePort,bobPort,launchFleetJoiner,readCopiedText,compose,openFirstTime})=>{
   const password=randomBytes(24).toString('base64url');
   const noteTitle='Fleet synchronization proof';
   const noteBody='Created on the first dashboard for its second machine: '+randomBytes(12).toString('hex');
   const resultTitle=()=>js('alice',"document.querySelector('[data-testid=approval-dialog]').shadowRoot.querySelector('#result-title').textContent");
   withStep('alice','open first dashboard',()=>{
-    browser('alice','open','https://localhost:'+alicePort+'/');
+    openFirstTime('alice',alicePort);
     browser('alice','set','viewport','1280','900');
   });
   withStep('alice','begin identity',()=>action('alice','[data-testid="welcome-begin"]',{},'#onboarding-name'));
@@ -46,7 +46,7 @@ createWorkflow({scope:'personal-fleet',initialServices:['alice'],output:process.
   const installCode=withStep('alice','read copied install code',()=>readCopiedText('alice'));
   withStep('bob','launch second dashboard with copied install code',()=>launchFleetJoiner(installCode));
   withStep('bob','observe comparison code',()=>{
-    browser('bob','open','https://localhost:'+bobPort+'/');
+    openFirstTime('bob',bobPort);
     browser('bob','set','viewport','1280','900');
     waitFor('bob','[data-testid="fleet-comparison-code"]');
   });

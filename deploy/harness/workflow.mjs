@@ -13,9 +13,9 @@ const orgVault=process.argv.includes('--org-vault');
 // relay issues no certificate, so the run ends there; it exists to witness the
 // personal connector behind a live publication (Windows run 5, 2026-09-27).
 const reachMode=(process.argv.find(arg=>arg.startsWith('--reach='))||'--reach=local').slice('--reach='.length);
-createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboarding':'membership',output:process.argv.slice(2).find(arg=>!arg.startsWith('--'))}).runScenario(({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,compose})=>{
+createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboarding':'membership',output:process.argv.slice(2).find(arg=>!arg.startsWith('--'))}).runScenario(({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,compose,openFirstTime})=>{
   const vault=orgVault?orgVaultSteps({browser,js,action,waitFor,click,save,withStep,compose,evidence,alicePort,bobPort}):null;
-  withStep('alice','open alice home',()=>{browser('alice','open','https://localhost:'+alicePort+'/');browser('alice','set','viewport','1280','900');});
+  withStep('alice','open alice home',()=>{openFirstTime('alice',alicePort);browser('alice','set','viewport','1280','900');});
   withStep('alice','save fresh start',()=>save('alice','fresh-start',browser('alice','snapshot','-i')));
   // The browser's first page after a cold start can outlast one evaluation's
   // bound; the browser tool's own element wait, twice at most.
@@ -116,7 +116,7 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
     withStep('alice','save invitation-published',()=>save('alice','invitation-published',browser('alice','snapshot','-i')));
     if(vault)vault.beforeInvite(alicePassword);
 
-    withStep('bob','open bob home',()=>{browser('bob','open','https://localhost:'+bobPort+'/');browser('bob','set','viewport','1280','900');});
+    withStep('bob','open bob home',()=>{openFirstTime('bob',bobPort);browser('bob','set','viewport','1280','900');});
     withStep('bob','begin bob onboarding',()=>action('bob','[data-testid="welcome-begin"]',{},'#onboarding-name'));
     const bobPassword=withStep('bob','create bob password',()=>randomBytes(24).toString('base64url'));
     withStep('bob','submit bob identity',()=>action('bob','#onboarding-primary',{'#onboarding-name':'Bob','#onboarding-password':bobPassword,'#onboarding-password2':bobPassword},

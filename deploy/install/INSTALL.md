@@ -145,7 +145,8 @@ Template:
 > platform you own: your identity is a key you hold, your data stays in one
 > Docker volume on this machine, and nothing phones home. Concretely I
 > will: clone the source to `<path>`, build (or pull and verify) the node
-> image (~2 GB), and start one container serving `https://localhost:8080`.
+> image (~2 GB), and start one container; you set it up at
+> `http://localhost` on this machine.
 > It creates no account and sends no telemetry — I'll verify both claims on
 > this machine and show you. Your home directory is mounted into the node
 > read-only; the first time you open a host terminal it imports your
@@ -176,7 +177,7 @@ the host") — same first-run behavior, different storage backing.
 # existing sign-in") — tell the user this in the consent briefing.
 curl -fsSLO <URL of deploy/quickstart.sh in the source you chose>
 bash quickstart.sh --source <source you chose> --first-org myorg
-# → https://localhost:8080  (self-signed cert; accept once)
+# → http://localhost  (or :8088 / :8089; the installer prints it, and the code for another device)
 ```
 
 `quickstart.sh` takes `--first-org myorg`, `--fleet-invite
@@ -201,7 +202,7 @@ keypair. Re-running is safe; initialization is idempotent.
 # One self-contained file from the source you chose; it embeds the project key.
 curl -fsSLO <URL of deploy/install-published.sh in the source you chose>
 AUTONOMY_FIRST_ORG=myorg bash install-published.sh --lock <image-lock.env>
-# → https://localhost:8080  (self-signed cert; accept once)
+# → http://localhost  (or :8088 / :8089; the installer prints it, and the code for another device)
 ```
 
 `install-published.sh` refuses mutable tags outright and verifies every digest
@@ -227,8 +228,12 @@ as DEPLOY.md documents:
 docker run \
   -e AUTONOMY_INVITE="$INVITATION" \
   --mount source=autonomy-data,destination=/app/data \
-  -p 8080:8080 autonomy-node:local
+  -p 8080:8080 -p 127.0.0.1:80:8081 autonomy-node:local
 ```
+
+Started by hand like this, the first set-up asks for a code. It is in the
+container's output (`docker logs <container>`); a new one:
+`docker exec -u autonomy <container> python3 -m tools.dashboard.first_setup`.
 
 `AUTONOMY_FIRST_ORG` and `AUTONOMY_INVITE` are mutually exclusive. A join
 that needs approval parks safely and resumes on restart with the same
@@ -271,7 +276,14 @@ the CDN test take seconds), show the output, and offer the rest.
 
 ## 6. Identity — hand the human to the browser
 
-Open `https://localhost:8080`. The **Get started** flow runs in the
+On this machine, open the `http://localhost…` address the installer printed.
+From another device, open the `https://<this-host>:8080/first-setup#code=…`
+link it printed: until the dashboard is set up it asks other devices for that
+code, which works once, for 30 minutes. If it ran out, print a new one with
+`docker exec -u autonomy autonomy-dashboard-1 python3 -m tools.dashboard.first_setup`.
+Hand the link to the user only; do not enter the code for them.
+
+The **Get started** flow runs in the
 browser: the user creates their personal identity (a key generated
 client-side, protected by a passphrase they choose), enrolls a passkey,
 and lands in their org. Your move is to *wait*. Do not ask for, accept,

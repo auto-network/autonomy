@@ -1,0 +1,419 @@
+"""Who may set this dashboard up, while nobody has yet.
+
+Until somebody creates an identity here, a dashboard has no password to ask
+for. It answers in full only where the person is known to be at the computer
+or has shown a code from it:
+
+* the local door — the plain listener (``plain_listener``), which Compose
+  publishes on the host's loopback only. It is open when the installer checked
+  that this Docker keeps such a port on the computer and said so
+  (``AUTONOMY_LOCAL_DOOR=checked``); otherwise it asks for the code too. It
+  answers only to the names of the computer itself;
+* everywhere else — one page that asks for the code. The code is printed in
+  the container's output at each start and by this module as a command, works
+  once, and lets that one browser in until the set-up is done.
+
+Which listener a request came in by is marked on the ASGI scope by the
+listener itself; the address in the request is never asked.
+
+Besides those, only ``/api/ping``, a session of this dashboard with its token,
+and the dispatcher with its own token are answered. A machine that has an
+identity is not affected: ``unlock_routes`` guards it. An enrollment that
+cannot be read counts as enrolled, so it stays closed.
+
+    docker exec -u autonomy autonomy-dashboard-1 python3 -m tools.dashboard.first_setup
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import stat
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+logger = logging.getLogger("uvicorn.error")
+
+PAGE = "/first-setup"
+#: Set on the scope by the plain listener; no HTTP request can carry it.
+LOCAL_DOOR_KEY = "autonomy.local_door"
+LOCAL_DOOR_ENV = "AUTONOMY_LOCAL_DOOR"
+LOCAL_DOOR_CHECKED = "checked"
+LOCAL_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+
+#: No 0, O, 1, I or L: nothing on it can be read as something else.
+ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+CODE_LENGTH = 12
+CODE_TTL_S = 30 * 60
+COOKIE = "autonomy_first_setup"
+COOKIE_MAX_AGE_S = 30 * 24 * 3600
+MAX_BODY = 1024
+
+COMMAND = ("docker exec -u autonomy autonomy-dashboard-1 "
+           "python3 -m tools.dashboard.first_setup")
+
+#: False only in the test suite's own process (conftest.py), whose clients
+#: call the app without a listener. Not an environment variable on purpose.
+active = True
+
+_wrong_codes = 0
+_seen_unenrolled = True
+
+
+# ── the code and the browser it let in ────────────────────────────────
+
+
+def _state_dir() -> Path:
+    """A private directory of this container and user; not on the data volume,
+    so no backup and no session container ever holds it."""
+    path = Path(tempfile.gettempdir()) / f"autonomy-first-setup-{os.getuid()}"
+    with contextlib.suppress(FileExistsError):
+        path.mkdir(mode=0o700)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise PermissionError(f"{path} is not a private directory of this user")
+    return path
+
+
+@contextlib.contextmanager
+def _state():
+    """The state, read and written under one lock: two workers during a
+    hand-over and the command all use it."""
+    directory = _state_dir()
+    with open(directory / "lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = directory / "state.json"
+        try:
+            state = json.loads(path.read_text())
+        except (FileNotFoundError, ValueError):
+            state = {}
+        before = dict(state)
+        yield state
+        if state != before:
+            fresh = directory / "state.json.new"
+            fresh.write_text(json.dumps(state))
+            os.replace(fresh, path)
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def new_code() -> str:
+    """Make the one valid code; an earlier one stops working."""
+    code = "".join(secrets.choice(ALPHABET) for _ in range(CODE_LENGTH))
+    with _state() as state:
+        state["code"] = _digest(code)
+        state["code_expires"] = time.time() + CODE_TTL_S
+    return "-".join(code[i:i + 4] for i in range(0, CODE_LENGTH, 4))
+
+
+def use_code(typed: str) -> str | None:
+    """The token of the browser that typed the right code, else None. The code
+    is spent, and a browser let in earlier is not any more."""
+    global _wrong_codes
+    plain = "".join(ch for ch in typed.upper() if ch.isalnum())
+    with _state() as state:
+        held = state.get("code") or ""
+        right = hmac.compare_digest(_digest(plain), held)
+        if right and time.time() < state.get("code_expires", 0):
+            token = secrets.token_urlsafe(32)
+            state.pop("code")
+            state["browser"] = _digest(token)
+            logger.warning("First set-up: a browser entered the code and may set this dashboard up")
+            return token
+    _wrong_codes += 1
+    if _wrong_codes & (_wrong_codes - 1) == 0:  # 1, 2, 4, 8 …: never a flood
+        logger.warning("First set-up: %d wrong or expired codes entered since the start",
+                       _wrong_codes)
+    return None
+
+
+def _browser_admitted(token: str | None) -> bool:
+    if not token:
+        return False
+    try:
+        with _state() as state:
+            held = state.get("browser") or ""
+    except OSError:
+        logger.exception("first set-up state could not be read; not letting anyone in by code")
+        return False
+    return hmac.compare_digest(_digest(token), held)
+
+
+def forget() -> None:
+    """The set-up is done: no code and no browser is let in by one any more."""
+    with _state() as state:
+        state.clear()
+
+
+# ── whether it applies ────────────────────────────────────────────────
+
+
+def applies() -> bool:
+    """True while nobody has set this dashboard up. A set-up begun and broken
+    off left no identity, so it still counts."""
+    from tools.dashboard import unlock_routes
+
+    if not active or unlock_routes._mock_mode() or unlock_routes.gate_disabled():
+        return False
+    return not unlock_routes.human_auth_enrolled()
+
+
+def on_start() -> None:
+    """At each start of a dashboard nobody has set up: a new code, printed in
+    the container's output and in no log file."""
+    if not applies():
+        return
+    try:
+        code = new_code()
+    except OSError:
+        logger.exception("no first set-up code could be made; only the local door can be used")
+        return
+    print(f"\nThis dashboard is not set up yet. To set it up from another device, open\n"
+          f"  https://<this computer>:{os.environ.get('DASHBOARD_PORT') or 8080}{PAGE}\n"
+          f"and enter the code {code} (it works once, for {CODE_TTL_S // 60} minutes).\n"
+          f"A new code: {COMMAND}\n", file=sys.stderr, flush=True)
+
+
+# ── the gate ──────────────────────────────────────────────────────────
+
+
+def _header(scope, name: bytes) -> str:
+    for key, value in scope.get("headers") or []:
+        if key == name:
+            return value.decode("latin-1").strip()
+    return ""
+
+
+def _cookie(scope) -> str | None:
+    for part in _header(scope, b"cookie").split(";"):
+        key, _, value = part.strip().partition("=")
+        if key == COOKIE:
+            return value
+    return None
+
+
+def _host_name(host: str) -> str:
+    try:
+        return (urlsplit("//" + host).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _other_site(scope) -> bool:
+    """A page of another site sent this from the person's browser."""
+    origin = _header(scope, b"origin")
+    if not origin:
+        return _header(scope, b"sec-fetch-site") == "cross-site" \
+            and scope.get("method") not in ("GET", "HEAD")
+    return origin == "null" or urlsplit(origin).netloc.lower() != _header(scope, b"host").lower()
+
+
+def _own_token(scope) -> bool:
+    """A session of this dashboard, or the dispatcher on its own calls."""
+    if scope["type"] != "http":
+        return False
+    from tools.dashboard import unlock_routes
+    from tools.dashboard.api_auth import ApiPrincipalKind
+
+    principal = (scope.get("state") or {}).get("api_principal")
+    if principal is not None and principal.kind in (
+            ApiPrincipalKind.LOCAL_SESSION, ApiPrincipalKind.ORG_SESSION):
+        return True
+    if principal is not None and principal.kind is ApiPrincipalKind.EXTERNAL_SERVICE:
+        return principal.application_scope == "dispatcher-monitor"
+    # Outside /api nothing has classified the caller yet.
+    return not scope.get("path", "").startswith("/api/") \
+        and unlock_routes._valid_bearer_session(scope)
+
+
+def door(scope) -> str | None:
+    """How this caller is allowed to set the dashboard up: ``local``,
+    ``code``, or not at all."""
+    local = bool(scope.get(LOCAL_DOOR_KEY))
+    if _other_site(scope) or (local and _host_name(_header(scope, b"host")) not in LOCAL_NAMES):
+        return None
+    if local and os.environ.get(LOCAL_DOOR_ENV) == LOCAL_DOOR_CHECKED:
+        return "local"
+    return "code" if _browser_admitted(_cookie(scope)) else None
+
+
+class FirstSetupMiddleware:
+    """Pure ASGI, so web sockets are covered. Inside ApiIdentityMiddleware,
+    which says whose token a request carries."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        global _seen_unenrolled
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        if not applies():
+            if active and _seen_unenrolled:
+                _seen_unenrolled = False
+                self._forget_if_set_up()
+            if path == PAGE and scope["type"] == "http":
+                await RedirectResponse("/", status_code=303)(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
+            return
+        _seen_unenrolled = True
+        # Run in-process by the remote API, which proved its caller; the key
+        # cannot be set over HTTP.
+        if "autonomy.remote_caller" in scope or path == "/api/ping" or _own_token(scope):
+            await self.app(scope, receive, send)
+            return
+        how = door(scope)
+        if how is not None:
+            if path == PAGE and scope["type"] == "http":
+                await RedirectResponse("/", status_code=303)(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 4401})
+            return
+        await (await self._closed(scope, receive))(scope, receive, send)
+
+    @staticmethod
+    def _forget_if_set_up() -> None:
+        from tools.dashboard import unlock_routes
+
+        if unlock_routes._mock_mode() or not unlock_routes.human_auth_enrolled():
+            return
+        try:
+            forget()
+        except OSError:
+            logger.exception("first set-up state could not be cleared")
+
+    async def _closed(self, scope, receive):
+        path, method = scope.get("path", ""), scope.get("method")
+        local = bool(scope.get(LOCAL_DOOR_KEY))
+        if local and _host_name(_header(scope, b"host")) not in LOCAL_NAMES:
+            return JSONResponse({"error": "open this address as http://localhost"}, status_code=421)
+        if path == PAGE and method == "POST":
+            return await self._enter(scope, receive)
+        if method in ("GET", "HEAD") and not path.startswith(("/api/", "/pages/", "/static/")):
+            if path != PAGE:
+                # The browser carries the part behind the # along.
+                return RedirectResponse(PAGE, status_code=302)
+            return HTMLResponse(page_html(), headers={
+                "cache-control": "no-store", "referrer-policy": "no-referrer"})
+        return JSONResponse(
+            {"error": "this dashboard is not set up yet", "unlock": PAGE},
+            status_code=401, headers={"x-autonomy-unlock": PAGE})
+
+    @staticmethod
+    async def _enter(scope, receive):
+        if _other_site(scope):
+            return JSONResponse({"error": "sent by another site"}, status_code=403)
+        body = b""
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                return JSONResponse({"error": "no code"}, status_code=400)
+            body += message.get("body", b"")
+            if len(body) > MAX_BODY:
+                return JSONResponse({"error": "too long for a code"}, status_code=413)
+            if not message.get("more_body"):
+                break
+        try:
+            typed = json.loads(body)["code"]
+        except (ValueError, KeyError, TypeError):
+            typed = None
+        if not isinstance(typed, str):
+            return JSONResponse({"error": "no code"}, status_code=400)
+        try:
+            token = use_code(typed)
+        except OSError:
+            logger.exception("first set-up state could not be used")
+            return JSONResponse({"error": "the code could not be checked; "
+                                          "the container's output says why"}, status_code=503)
+        if token is None:
+            return JSONResponse({"error": "That code isn't right, or it has run out."},
+                                status_code=403)
+        response = JSONResponse({"ok": True})
+        # Secure except on the loopback door, where Safari drops such a cookie.
+        response.set_cookie(COOKIE, token, max_age=COOKIE_MAX_AGE_S, path="/", httponly=True,
+                            samesite="strict", secure=scope.get("scheme") == "https")
+        return response
+
+
+# ── how it was set up, for the sign-in page ───────────────────────────
+
+
+def door_name(scope) -> str:
+    """The door to record. Asked before the identity is stored: from then on
+    the code's browser is forgotten."""
+    how = door(scope) or "open"
+    return "code-local" if how == "code" and scope.get(LOCAL_DOOR_KEY) else how
+
+
+def record(how: str) -> None:
+    """Keep when and by which door this dashboard was set up. Called once the
+    identity is stored; a failure must not undo that."""
+    from tools.graph import settings_ops
+    from tools.graph.schemas.machine_first_setup import (
+        FIRST_SETUP_KEY, FIRST_SETUP_REVISION, FIRST_SETUP_SET_ID)
+
+    try:
+        with settings_ops.identity_write_context():
+            settings_ops.upsert_by_key(
+                FIRST_SETUP_SET_ID, FIRST_SETUP_REVISION, FIRST_SETUP_KEY,
+                {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "door": how},
+                org="machine")
+    except Exception:
+        logger.exception("how this dashboard was set up could not be recorded")
+
+
+def recorded() -> dict | None:
+    from tools.graph import settings_ops
+    from tools.graph.schemas.machine_first_setup import FIRST_SETUP_KEY, FIRST_SETUP_SET_ID
+
+    try:
+        member = settings_ops.read_owned_set(
+            FIRST_SETUP_SET_ID, org="machine").to_dict().get(FIRST_SETUP_KEY)
+        return dict(member.payload) if member is not None else None
+    except Exception:
+        logger.exception("how this dashboard was set up could not be read")
+        return None
+
+
+def page_html() -> str:
+    return (Path(__file__).parent / "templates" / "first-setup.html").read_text() \
+        .replace("__COMMAND__", COMMAND)
+
+
+def main() -> int:
+    """Print a new code. Exit 3, printing nothing on stdout, when this
+    dashboard is set up already."""
+    if os.getuid() == 0:
+        print(f"run it as the dashboard's own user:\n  {COMMAND}", file=sys.stderr)
+        return 2
+    if not applies():
+        print("This dashboard is already set up, or its sign-in is switched off: "
+              "no code is needed.", file=sys.stderr)
+        return 3
+    print(new_code())
+    print(f"It works once, for {CODE_TTL_S // 60} minutes. An earlier code no longer works.",
+          file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

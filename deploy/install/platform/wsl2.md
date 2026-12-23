@@ -5,7 +5,8 @@
   paths into the node's settings; keep `--data-root`, if used, on the Linux
   filesystem (`/opt/autonomy`, not `/mnt/c/...`) — bind performance across
   the boundary is poor and file-mode bits misbehave.
-- `https://localhost:8080` is reachable from the Windows browser directly
+- The `http://localhost…` address the installer prints, and
+  `https://localhost:8080`, are reachable from the Windows browser directly
   (WSL2 forwards localhost). The identity step happens in the WINDOWS
   browser — passkeys enroll against Windows Hello.
 - If localhost forwarding is off (rare, configurable), use the distro's IP

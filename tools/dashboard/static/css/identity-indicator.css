@@ -753,3 +753,11 @@ header[data-app-chrome] .identity-avatar {
 .or-restore-list li:first-child {
   border-top: 0;
 }
+
+/* Sign-in switched off: over the top of every screen (identity-indicator.js). */
+.auth-off-bar {
+  position: fixed; inset: 0 0 auto 0; z-index: 9999;
+  padding: calc(6px + env(safe-area-inset-top)) 12px 6px;
+  background: #b91c1c; color: #fff;
+  font-size: 13px; font-weight: 600; line-height: 1.35; text-align: center;
+}

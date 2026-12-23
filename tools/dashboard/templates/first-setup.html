@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>Set up this dashboard</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      padding: 24px; background: #111827; color: #e5e7eb; line-height: 1.5;
+      font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    main { width: 100%; max-width: 440px; }
+    h1 { font-size: 24px; margin: 0 0 12px; }
+    p { margin: 0 0 16px; color: #d1d5db; }
+    label { display: block; margin: 24px 0 6px; font-size: 14px; color: #9ca3af; }
+    input { width: 100%; padding: 14px; font: 20px ui-monospace, Menlo, Consolas, monospace;
+      letter-spacing: .06em; text-transform: uppercase; color: #fff; background: #1f2937;
+      border: 1px solid #4b5563; border-radius: 10px; }
+    input:focus { outline: 2px solid #6366f1; }
+    button { width: 100%; margin-top: 12px; padding: 14px; font: inherit; font-weight: 600; color: #fff;
+      background: #4f46e5; border: 0; border-radius: 10px; cursor: pointer; }
+    button:disabled { opacity: .6; }
+    #error { min-height: 24px; margin: 12px 0 0; color: #fca5a5; }
+    pre { margin: 0 0 16px; padding: 12px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere;
+      background: #0b1220; border: 1px solid #374151; border-radius: 8px; user-select: all; }
+    .small { font-size: 14px; color: #9ca3af; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Set up this dashboard</h1>
+  <p>Nobody has set a password here yet. To go on from this device, enter the code from the computer the dashboard runs on.</p>
+  <form id="form">
+    <label for="code">Code</label>
+    <input id="code" placeholder="XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" autofocus>
+    <button id="go">Continue</button>
+    <p id="error" role="alert"></p>
+  </form>
+  <p>To get a code, run this on that computer:</p>
+  <pre>__COMMAND__</pre>
+  <p class="small">If it says there is no such container, <code>docker ps</code> shows its name.</p>
+  <p class="small">Already using this dashboard? What's new is that a dashboard without a password now asks for this code once. Everything on it is still there.</p>
+</main>
+<script>
+  (function () {
+    var form = document.getElementById('form'), input = document.getElementById('code');
+    var button = document.getElementById('go'), error = document.getElementById('error');
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      error.textContent = '';
+      button.disabled = true;
+      fetch('/first-setup', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: input.value }) })
+        .then(function (r) { return r.ok ? null : r.json().then(function (b) { return b.error; }); })
+        .then(function (problem) {
+          if (!problem) { location.replace('/'); return; }
+          error.textContent = problem;
+          button.disabled = false;
+          input.select();
+        })
+        .catch(function () {
+          error.textContent = "The dashboard didn't answer. Try again.";
+          button.disabled = false;
+        });
+    });
+    // The installer's link carries the code behind the #, which no server
+    // sees; it leaves the address bar and the history at once.
+    // Opened on top of this page, the link only changes the #.
+    function takeFromLink() {
+      var given = /^#code=([A-Za-z0-9-]+)$/.exec(location.hash);
+      history.replaceState(null, '', '/first-setup');
+      if (given) { input.value = given[1]; form.requestSubmit(); }
+    }
+    window.addEventListener('hashchange', takeFromLink);
+    takeFromLink();
+  })();
+</script>
+</body>
+</html>

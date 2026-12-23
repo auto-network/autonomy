@@ -275,6 +275,7 @@ import contextvars as _contextvars
 
 PROTECTED_IDENTITY_SET_IDS = frozenset({
     "autonomy.machine.serving-connector",
+    "autonomy.machine.first-setup",
     "autonomy.identity.personal",
     "autonomy.identity.passkey",
     "autonomy.identity.factor-metadata",

@@ -294,3 +294,57 @@ def test_compose_mounts_of_the_code_volume_are_read_only():
                   if isinstance(v, dict) and v.get("source") == "autonomy-code"]
         assert mounts, service
         assert all(m.get("read_only") is True and m.get("type") == "volume" for m in mounts), service
+
+
+# ── who may set it up: the installers' part (tools/dashboard/first_setup.py) ──
+
+BOTH = pytest.mark.parametrize("script", [QUICKSTART, INSTALL], ids=["quickstart", "install-published"])
+
+
+def _bash(body: str) -> str:
+    result = subprocess.run(["bash", "-euo", "pipefail", "-c", body], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+@BOTH
+@pytest.mark.parametrize("api,said", [("1.45", ""), ("1.47", ""), ("1.48", "checked"), ("1.51", "checked"),
+                                      ("2.0", "checked"), ("", "")])
+def test_the_local_door_is_checked_from_docker_28_on(script, api, said):
+    body = (f"docker_api_version() {{ echo '{api}'; }}\nLOCAL_DOOR_API=1.48\n"
+            + _functions(script, ("local_door",)) + "\nlocal_door\n")
+    assert "\nLOCAL_DOOR_API=1.48\n" in script.read_text()
+    assert _bash(body).strip() == said
+
+
+@BOTH
+@pytest.mark.parametrize("door", ["checked", ""])
+def test_the_installer_prints_the_code_only_where_one_is_needed(script, door):
+    body = (f"docker() {{ echo ABCD-EFGH-JKMN; }}\nLOCAL_DOOR='{door}' HTTP_PORT=8088 PORT=8080\n"
+            + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
+    out = _bash(body)
+    assert "https://<this-host>:8080/first-setup#code=ABCD-EFGH-JKMN" in out
+    assert ("http://localhost:8088/first-setup#code=ABCD-EFGH-JKMN" in out) == (door == "")
+    assert "http://localhost:8088/" in out
+    assert not re.search(r"\?\S*ABCD", out)  # never where a server could log it
+
+
+@BOTH
+def test_a_machine_that_is_set_up_is_told_nothing_about_a_code(script):
+    body = ("docker() { return 3; }\nLOCAL_DOOR='' HTTP_PORT=80 PORT=8080\n"
+            + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
+    assert "code" not in _bash(body)
+
+
+def test_compose_passes_on_what_the_installer_found():
+    env = _compose_config({"AUTONOMY_LOCAL_DOOR": "checked"})["services"]["dashboard"]["environment"]
+    assert env["AUTONOMY_LOCAL_DOOR"] == "checked"
+    assert not _compose_config()["services"]["dashboard"]["environment"]["AUTONOMY_LOCAL_DOOR"]
+
+
+def test_the_guides_send_the_first_visit_to_the_local_door():
+    guide = (REPO_ROOT / "deploy" / "install" / "INSTALL.md").read_text()
+    assert "Open `https://localhost:8080`" not in guide
+    assert "-p 127.0.0.1:80:8081" in guide
+    for text in (guide, (REPO_ROOT / "DEPLOY.md").read_text()):
+        assert "# → https://localhost:8080" not in text

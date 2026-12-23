@@ -296,6 +296,7 @@ async def get_status(request: Request) -> JSONResponse:
         human_auth_enrolled,
         session_from_request,
     )
+    from tools.dashboard import first_setup
     disabled = gate_disabled()
     if _mock_mode():
         # The mock dashboard has no settings DB; land deterministically
@@ -381,6 +382,9 @@ async def get_status(request: Request) -> JSONResponse:
         # DASHBOARD_AUTH kill-switch state — the indicator renders its
         # forced-open marker from this, never from probing the gate.
         "gate_disabled": disabled,
+        # When and by which door this dashboard was first set up; null for
+        # one set up before that was kept, or that joined a fleet.
+        "first_setup": first_setup.recorded(),
     })
 
 
@@ -444,6 +448,9 @@ async def post_personal(request: Request) -> JSONResponse:
             "120 chars)"
         )}, status_code=400)
     display_name = display_name.strip()
+
+    from tools.dashboard import first_setup
+    door = first_setup.door_name(request.scope)
 
     from tools.network.idkit.armor import (
         ArmorError,
@@ -529,6 +536,7 @@ async def post_personal(request: Request) -> JSONResponse:
                             status_code=500)
     response = JSONResponse({"ok": True, "label": label, "root_pub": root_pub,
                              "display_name": display_name})
+    first_setup.record(door)
     # Creating the identity is the moment the unlock gate turns itself ON
     # (fail-open-then-enforce). The browser that created it — in the
     # fail-open window, by definition the operator's — gets the FIRST

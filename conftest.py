@@ -68,6 +68,11 @@ def _hermetic_store_defaults() -> None:
 
 _hermetic_store_defaults()
 
+# The suites call the app directly, through no listener, mostly with nobody
+# set up; test_first_setup.py turns this on for itself.
+from tools.dashboard import first_setup  # noqa: E402
+first_setup.active = False
+
 from tools.dashboard.tests._xdist import worker_index  # noqa: E402
 from tools.test_guard import Guard  # noqa: E402
 

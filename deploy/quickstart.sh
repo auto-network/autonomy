@@ -98,6 +98,34 @@ require_docker_api() {  # require_docker_api <min-api> ; e.g. 1.45
     fi
 }
 require_docker_api "$DOCKER_API_FLOOR" || exit 1
+# From API 1.48 (Engine 28) a port published on 127.0.0.1 cannot be reached from
+# the network the computer is on. Only then is the first screen on localhost open
+# without the code; the dashboard takes our word for it (AUTONOMY_LOCAL_DOOR).
+LOCAL_DOOR_API=1.48
+local_door() {  # echoes "checked" when this Docker keeps a localhost port local, else nothing
+    local have
+    have="$(docker_api_version)" || true
+    [[ -n "$have" && "$(printf '%s\n%s\n' "$LOCAL_DOOR_API" "$have" | sort -V | head -1)" == "$LOCAL_DOOR_API" ]] \
+        && echo checked || true
+}
+# How to open it the first time. Nothing about a code on a machine that is set up.
+first_visit() {  # first_visit <dashboard container>
+    local code
+    if code="$(docker exec -u autonomy "$1" python3 -m tools.dashboard.first_setup 2>/dev/null)" && [[ -n "$code" ]]; then
+        if [[ -n "$LOCAL_DOOR" ]]; then
+            echo "  on this computer:    http://localhost:${HTTP_PORT}/"
+        else
+            echo "  on this computer:    http://localhost:${HTTP_PORT}/first-setup#code=${code}"
+        fi
+        echo "  from another device: https://<this-host>:${PORT}/first-setup#code=${code}"
+        echo "                       (self-signed certificate, accept once)"
+        echo "  The code ${code} works once, for 30 minutes. A new one:"
+        echo "    docker exec -u autonomy $1 python3 -m tools.dashboard.first_setup"
+    else
+        echo "  on this computer:    http://localhost:${HTTP_PORT}/"
+        echo "  from another device: https://<this-host>:${PORT}/ (self-signed certificate, accept once)"
+    fi
+}
 
 # ── 1. Source (for the build only) ───────────────────────────────────────────
 # WORK holds the clone and the scratch copy of the node's settings; both are
@@ -232,6 +260,9 @@ grep -q '^AUTONOMY_KEYCACHE_HOST=' .env \
     || echo "AUTONOMY_KEYCACHE_HOST=/var/lib/docker/autonomy-keycache" >> .env
 HTTP_PORT="$(choose_http_port "$HTTP_PORT" 80 8088 8089)" || {
     echo "ports 80, 8088 and 8089 are all in use on localhost; pass --http-port N" >&2; exit 1; }
+LOCAL_DOOR="$(local_door)"
+grep -v '^AUTONOMY_LOCAL_DOOR=' .env > .env.tmp || true
+echo "AUTONOMY_LOCAL_DOOR=$LOCAL_DOOR" >> .env.tmp && mv .env.tmp .env
 [[ -z "$DATA_ROOT" ]] || { grep -q '^AUTONOMY_HOST_DATA_ROOT=' .env || echo "AUTONOMY_HOST_DATA_ROOT=$DATA_ROOT" >> .env; }
 
 # ── 5. Direct fleet listener (compose port mapping; the row is written after boot) ──
@@ -306,12 +337,11 @@ f.store(f.FleetDirectConfig('0.0.0.0', ${DIRECT_PORT}, ('${DIRECT}',)))
 print('fleet-direct row:', f.load())"
 fi
 
-cat <<TXT
-
-Node is up:  http://localhost:${HTTP_PORT}   (first screen; this machine only, no certificate warning)
-             https://<this-host>:${PORT}  (from other machines; self-signed certificate, accept once)
-Next, in the operator's browser:
-TXT
+echo
+echo "Node is up. Open it:"
+first_visit "$(docker ps -q --filter label=com.docker.compose.project=autonomy \
+    --filter label=com.docker.compose.service=dashboard)"
+echo "Next, in the operator's browser:"
 case "$ROLE_KIND" in
     first-org) echo "  Create the identity for org '$ROLE_VALUE' (password) on the welcome page; the token in ~/.claude/.setup-token serves inference." ;;
     fleet)     echo "  The page shows the machine comparison code; approve it from the parent dashboard's inbox. Settings, credentials, and inference config arrive by fleet sync." ;;

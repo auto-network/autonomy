@@ -604,13 +604,39 @@
   var _ROW_CLS = 'w-full flex items-center gap-3 min-h-[46px] px-2 rounded-lg ' +
     'hover:bg-gray-700 active:bg-gray-700 text-sm text-gray-200 text-left';
 
+  // When and how this dashboard was set up, so its owner would notice that
+  // somebody else did it first.
+  function _setupLine(setup) {
+    var at = setup && new Date(setup.at);
+    if (!at || isNaN(at)) return '';
+    var how = { local: 'on this computer', code: 'with the code, from another device',
+                'code-local': 'with the code', open: 'while sign-in was switched off' }[setup.door];
+    if (!how) return '';
+    if (setup.door === 'local' && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
+      how = 'on the computer it runs on';
+    }
+    var time = at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    var options = { day: 'numeric', month: 'long' };
+    if (at.getFullYear() !== new Date().getFullYear()) options.year = 'numeric';
+    return 'Set up on ' + at.toLocaleDateString('en-GB', options) + ', ' + time + ', ' + how;
+  }
+
   function _avatarHtml() {
+    var setup = _setupLine(U.firstSetup);
     return '<div class="w-16 h-16 md:w-12 md:h-12 rounded-full bg-teal-600 flex items-center ' +
       'justify-center font-bold text-2xl md:text-lg mt-9 md:mt-7" data-testid="unlock-initial">' +
       _esc(U.initial || '?') + '</div>' +
       '<div class="text-lg md:text-base font-semibold mt-3" data-testid="unlock-name">' +
-      _esc(U.name || '') + '</div>';
+      _esc(U.name || '') + '</div>' +
+      (setup ? '<div class="text-sm text-gray-400 mt-1" data-testid="unlock-first-setup">' +
+        _esc(setup) + '</div>' : '');
   }
+
+  // The reset in deploy/install/INSTALL.md.
+  var START_AGAIN =
+    'docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v autonomy-code:/app -w /app ' +
+    '--entrypoint docker "$(docker inspect -f \'{{.Config.Image}}\' autonomy-dashboard-1)" compose down\n' +
+    'docker volume rm autonomy-code autonomy-data autonomy-orgs';
 
   function _troubleHtml() {
     var rows = '';
@@ -629,7 +655,13 @@
     rows +=
       '<button id="unlock-use-recovery" data-testid="unlock-use-recovery" class="' + _ROW_CLS + '">' +
       '<svg class="w-4.5 h-4.5 text-gray-400 flex-shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3"/></svg>' +
-      'Use a recovery code</button>';
+      'Use a recovery code</button>' +
+      '<details class="px-2 pt-2 text-sm text-gray-400" data-testid="unlock-not-you">' +
+      '<summary class="cursor-pointer text-indigo-400">Not you?</summary>' +
+      '<p class="mt-2"><strong>This erases EVERYTHING stored on this dashboard, for good,</strong> its identity ' +
+      'included. If somebody else set it up, run this on the computer it runs on:</p>' +
+      '<pre class="mt-2 text-xs whitespace-pre-wrap break-all select-all">' + _esc(START_AGAIN) + '</pre>' +
+      '<p class="mt-2">Then run the installer again.</p></details>';
     return '<div id="unlock-trouble" data-testid="unlock-trouble" class="mt-4 ' + _BOX_CLS + ' p-4 text-left">' +
       '<div class="text-sm font-semibold mb-2">' +
       (U.mode === 'passkey' ? 'Face&nbsp;ID not working?' : 'Trouble signing in?') +
@@ -919,6 +951,7 @@
     }
     U.name = (status.personal_identity || {}).display_name || '';
     U.initial = (U.name || '?').trim().charAt(0).toUpperCase();
+    U.firstSetup = status.first_setup || null;
     U.hasIdentity = !!status.personal_identity;
     U.passkeysForHost = status.passkeys_for_host || 0;
     U.rpId = status.rp_id || null;

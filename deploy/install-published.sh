@@ -182,6 +182,34 @@ require_docker_api() {  # require_docker_api <min-api> ; e.g. 1.45
     fi
 }
 require_docker_api "$DOCKER_API_FLOOR" || exit 8
+# From API 1.48 (Engine 28) a port published on 127.0.0.1 cannot be reached from
+# the network the computer is on. Only then is the first screen on localhost open
+# without the code; the dashboard takes our word for it (AUTONOMY_LOCAL_DOOR).
+LOCAL_DOOR_API=1.48
+local_door() {  # echoes "checked" when this Docker keeps a localhost port local, else nothing
+    local have
+    have="$(docker_api_version)" || true
+    [[ -n "$have" && "$(printf '%s\n%s\n' "$LOCAL_DOOR_API" "$have" | sort -V | head -1)" == "$LOCAL_DOOR_API" ]] \
+        && echo checked || true
+}
+# How to open it the first time. Nothing about a code on a machine that is set up.
+first_visit() {  # first_visit <dashboard container>
+    local code
+    if code="$(docker exec -u autonomy "$1" python3 -m tools.dashboard.first_setup 2>/dev/null)" && [[ -n "$code" ]]; then
+        if [[ -n "$LOCAL_DOOR" ]]; then
+            echo "  on this computer:    http://localhost:${HTTP_PORT}/"
+        else
+            echo "  on this computer:    http://localhost:${HTTP_PORT}/first-setup#code=${code}"
+        fi
+        echo "  from another device: https://<this-host>:${PORT}/first-setup#code=${code}"
+        echo "                       (self-signed certificate, accept once)"
+        echo "  The code ${code} works once, for 30 minutes. A new one:"
+        echo "    docker exec -u autonomy $1 python3 -m tools.dashboard.first_setup"
+    else
+        echo "  on this computer:    http://localhost:${HTTP_PORT}/"
+        echo "  from another device: https://<this-host>:${PORT}/ (self-signed certificate, accept once)"
+    fi
+}
 docker ps >/dev/null || { echo "docker is installed but not usable by $(id -un)" >&2; exit 1; }
 
 # ── 2. cosign, pinned by checksum ────────────────────────────────────────────
@@ -460,6 +488,8 @@ if [[ -n "$(img AUTONOMY_SERVICE_GATEWAY_IMAGE)" ]]; then
 fi
 set_env AUTONOMY_HOST_HOME "$HOST_HOME"
 set_env DASHBOARD_PORT "$PORT"
+LOCAL_DOOR="$(local_door)"
+set_env AUTONOMY_LOCAL_DOOR "$LOCAL_DOOR"
 HTTP_PORT="$(choose_http_port "$HTTP_PORT" 80 8088 8089)" || {
     echo "ports 80, 8088 and 8089 are all in use on localhost; pass --http-port N" >&2; exit 7; }
 if ! grep -q '^AUTONOMY_SUBNET=' .env; then
@@ -547,5 +577,5 @@ mv "$d/installed.env.tmp" "$d/installed.env"' <"$TOOLS/image-lock.env" \
     || echo "warning: could not record the installed release in the autonomy-data volume (release/installed.env)" >&2
 echo
 echo "Autonomy ${RELEASE_TAG} is running: open http://localhost:${HTTP_PORT}/"
-echo "  (from another machine: https://<this-host>:${PORT}/ — self-signed certificate, accept once)"
+first_visit autonomy-dashboard-1
 echo "Total time: $(( $(date +%s) - T0 )) s"

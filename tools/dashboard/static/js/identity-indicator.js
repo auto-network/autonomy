@@ -1016,8 +1016,28 @@
     return panel;
   }
 
+  // Said on every screen, in red, for as long as sign-in is switched off.
+  function renderAuthOffBar() {
+    var doc = root.document;
+    if (!doc.body || !status) return;
+    var bar = doc.getElementById('auth-off-bar');
+    if (status.gate_disabled !== true) {
+      if (bar) { bar.remove(); doc.body.style.paddingTop = ''; }
+      return;
+    }
+    if (!bar) {
+      bar = el('div', 'auth-off-bar', 'Sign-in is switched off (DASHBOARD_AUTH). Anyone who can open ' +
+        'this address, on this network too, can see and change everything here.');
+      bar.id = 'auth-off-bar';
+      bar.setAttribute('role', 'alert');
+      doc.body.appendChild(bar);
+    }
+    doc.body.style.paddingTop = (bar.offsetHeight || 0) + 'px';
+  }
+
   function render() {
     if (!root || !root.document) return;
+    renderAuthOffBar();
     var host = root.document.getElementById('identity-indicator');
     if (!host) return;
     // While the credentials sub-view is mounted, external re-renders (status
