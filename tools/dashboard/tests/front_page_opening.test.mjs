@@ -11,10 +11,11 @@ const base = readFileSync(path.join(here, '../templates/base.html'), 'utf8'), ap
 const body = base.slice(base.indexOf('<body class='));
 const early = body.slice(body.indexOf('<script>') + 8, body.indexOf('</script>'));
 
-function open(at, kept = {}, session = {}, entry = null) {
-  const [pathname, search = ''] = at.split('?'), location = { pathname, search: search && '?' + search }, out = { classes: [], vars: {}, state: undefined };
+function open(at, kept = {}, session = {}, entry = null, framed = false) {
+  const [pathname, search = ''] = at.split('?'), out = { classes: [], vars: {}, state: undefined }, window = {}, location = { pathname, search: search && '?' + search, hash: '', replace: (to) => { out.to = to; } };
+  window.parent = framed ? {} : window;
   const store = (m) => ({ getItem: (k) => (k in m ? m[k] : null) });
-  new Function('location', 'localStorage', 'sessionStorage', 'history', 'document', early)(location, store(kept), store(session),
+  new Function('window', 'location', 'localStorage', 'sessionStorage', 'history', 'document', early)(window, location, store(kept), store(session),
     { state: entry, replaceState: (s, _t, p) => { out.state = s; location.pathname = p; } },
     { body: { classList: { add: (...c) => out.classes.push(...c) }, style: { setProperty: (k, v) => { out.vars[k] = v; } } } });
   return { ...out, at: location.pathname };
@@ -42,6 +43,11 @@ for (const key of ['pending-slot', 'slot-enrolled', 'open-credentials']) {
 }
 test('a place or colors that cannot be read: the front page as usual', () => {
   const r = open('/', { ...front, frontPagePlace: '{broken', frontPageLook: 'null' }); assert.equal(r.at, '/summary'); assert.equal(r.state.front, null); assert.deepEqual(r.vars, {});
+});
+test('in the frame of an app loaded before: the page itself, never the app inside the app', () => {
+  const r = open('/summary', {}, {}, null, true); assert.deepEqual([r.to, r.classes], ['/summary?frame=1', []]);
+  assert.equal(open('/summary?document=n1', {}, {}, null, true).to, '/summary?frame=1&document=n1');
+  for (const at of ['/beads', '/summary?frame=1', '/summary?document=n1&frame=1']) assert.equal(open(at, {}, {}, null, true).to, undefined, at);
 });
 test('of two pages opened at once only the last is drawn', async () => {
   const from = app.indexOf('let _routeTurn = 0;'), to = app.indexOf("  const isTerminalPage", from), drawn = [], go = [];

@@ -131,11 +131,19 @@
     }); }); });
   }
 
+  /* The whole app goes to sign in and comes back here, for the unlock page is never in a frame. Once in a minute: where they are signed in
+     and this is refused all the same, going there again would only send them round and round. */
+  function signIn() {
+    var app = window.parent, now = Date.now(), last = 0;
+    try { last = +sessionStorage.getItem('autonomy.frontPage.signIn') || 0; sessionStorage.setItem('autonomy.frontPage.signIn', now - last < 6e4 ? last : now); } catch (e) { /* no storage: as if for the first time */ }
+    if (now - last >= 6e4) app.location.href = '/unlock?next=' + encodeURIComponent(app.location.pathname + app.location.search);
+  }
+
   var lastShape = null, lastWork = {}, timer = null, inflight = false;
   function load() {
     if (inflight) return; inflight = true; var asked = window.SUMMARY_VIEW && SUMMARY_VIEW.asking ? SUMMARY_VIEW.asking() : 0;
     answered(fetch('/api/summary/state', { credentials: 'same-origin' }), STATE_MS).then(function (r) {
-      if (r.status === 401) { location.href = '/unlock?next=' + encodeURIComponent('/summary'); throw new Error('auth'); }
+      if (r.status === 401) { signIn(); throw new Error('auth'); }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (s) {

@@ -2433,6 +2433,10 @@
         }
       } catch (e) { /* no storage: it opens as usual */ }
       if (location.pathname !== '/summary') return;
+      // An app loaded before the frame had an address of its own asks for this one, and an
+      // older browser doesn't tell the server that a frame asks: never the app inside the app.
+      // Once: asked for that already, it isn't asked for again.
+      if (window.parent !== window && !/[?&]frame=/.test(location.search)) { location.replace('/summary?frame=1' + location.search.replace('?', '&') + location.hash); return; }
       document.body.classList.add('front-page', 'opening');
       var look = parse('frontPageLook');
       if (look && look.bg && look.ink) {

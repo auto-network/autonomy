@@ -2475,9 +2475,13 @@ function renderSummaryFragment() {
   window.Autonomy._activePluginId = 'summary';
   _recordLastSessionView('/summary');
   window.FRONT_PAGE_PLACE = (history.state && history.state.front) || null;
+  // Its own address in the frame: the plain one is this whole app. What a link asks for goes along.
+  const inner = new URLSearchParams(window.location.search);
+  inner.delete('home');
+  inner.set('frame', '1');
   _replaceFragment(content,
     '<div id="summary-frame-host" style="position:fixed;right:0;bottom:0;z-index:10;background:#0f1012">'
-    + '<iframe id="summary-frame" title="Front page" src="/summary"'
+    + '<iframe id="summary-frame" title="Front page" src="/summary?' + inner.toString().replace(/&/g, '&amp;') + window.location.hash.replace(/["<>&]/g, encodeURIComponent) + '"'
     + ' style="display:block;width:100%;height:100%;border:0"></iframe></div>');
   const host = document.getElementById('summary-frame-host');
   const frame = document.getElementById('summary-frame');

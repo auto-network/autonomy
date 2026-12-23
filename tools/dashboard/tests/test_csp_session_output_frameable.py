@@ -66,6 +66,25 @@ def test_front_page_may_be_framed_by_the_dashboard_only():
         assert "frame-ancestors 'none'" in client.get(path).headers["content-security-policy"], path
 
 
+def test_only_the_apps_own_frame_gets_the_page_by_itself():
+    """Opened by its address, by a reload or by '/' it is the whole app: by itself
+    it has no header, no menu and no way anywhere."""
+    from tools.dashboard.plugins.summary.entrypoints.api import summary_page
+    client = TestClient(Starlette(routes=[Route("/summary", summary_page)]))
+    def whole(url, **headers):
+        text = client.get(url, headers=headers).text
+        assert ('<header data-app-chrome' in text) != ('page/seam.js' in text)
+        return '<header data-app-chrome' in text
+    document, frame = {"Sec-Fetch-Dest": "document"}, {"Sec-Fetch-Dest": "iframe"}
+    for url in ("/summary", "/summary?home=1", "/summary?note=n1"):
+        assert whole(url) and whole(url, **document)
+    assert not whole("/summary?frame=1") and not whole("/summary?frame=1&note=n1", **frame)
+    assert not whole("/summary", **frame)               # an app loaded before the frame had an address of its own
+    assert whole("/summary?frame=1", **document)        # that address, typed
+    other = {"Sec-Fetch-Dest": "empty"}                 # something in between asked in the frame's place
+    assert not whole("/summary?frame=1", **other) and whole("/summary", **other)
+
+
 def test_the_app_router_knows_the_front_page():
     """A link followed inside the app never reaches the server, so a page the
     router does not know shows "Page not found" even though the URL serves."""

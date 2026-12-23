@@ -1405,9 +1405,22 @@ async def post_progress(request: Request) -> JSONResponse:
 
 async def summary_page(request: Request):
     """The front page: the accepted design, verbatim, plus the seam script.
-    A page route, so the human gate (not the API guard) governs it."""
-    from pathlib import Path
+    A page route, so the human gate (not the API guard) governs it.
+
+    Only the app's own frame gets it. Opened by its address (a start, a reload,
+    a link) it is the whole app, which then puts this in its frame; by itself
+    it has no header, no menu and no way anywhere. The app's frame has an
+    address of its own (?frame=1). An app loaded before that asks for the plain
+    one: the browser says that a frame asks, and where it doesn't, the shell
+    notices that it is in one (base.html)."""
     from starlette.responses import HTMLResponse
+    asks = request.headers.get("sec-fetch-dest")
+    # ?frame=1 counts whatever is said in between (a service worker asks as "empty"),
+    # or the shell in the frame would send itself here again and again.
+    if asks != "iframe" and ("frame" not in request.query_params or asks == "document"):
+        from tools.dashboard import server
+        return HTMLResponse(server._load_template("base.html"))
+    from pathlib import Path
     here = Path(__file__).resolve().parents[1] / "page"
     body = (here / "summary-view.html").read_text()
     return HTMLResponse(
