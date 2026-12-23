@@ -434,7 +434,34 @@ CREATE TABLE IF NOT EXISTS relay_grants (
     note           TEXT NOT NULL DEFAULT '',
     granted_at     INTEGER NOT NULL
 );
+
+-- Organizations blocked on this network (registry/blocks.py). A row is the
+-- block; removing it is taking the block back. Everything the organization
+-- owns here stays as it is meanwhile. Written by the administrator CLI only.
+CREATE TABLE IF NOT EXISTS org_blocks (
+    org_uuid   TEXT PRIMARY KEY,
+    blocked_at INTEGER NOT NULL
+);
+
+-- Who blocked or unblocked, when and why. Append-only, never shown to the
+-- organization or the public.
+CREATE TABLE IF NOT EXISTS org_block_log (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_uuid TEXT NOT NULL,
+    action   TEXT NOT NULL,
+    by_whom  TEXT NOT NULL,
+    reason   TEXT NOT NULL,
+    at       INTEGER NOT NULL
+);
 """
+
+#: All encrypted bundles one organization may leave here. A bundle is a
+#: store-and-forward copy of what its members hold, not a store of record.
+MAX_ORG_BUNDLE_BYTES = 64 * 1024 * 1024
+
+
+class BundleStorageFull(Exception):
+    """The organization's bundles have reached MAX_ORG_BUNDLE_BYTES."""
 
 
 @dataclass(frozen=True)
@@ -746,6 +773,49 @@ class RegistryStore:
         cur = self._conn.execute("DELETE FROM relay_grants WHERE org_uuid = ?", (org_uuid,))
         self._conn.commit()
         return cur.rowcount > 0
+
+    # -- blocks -------------------------------------------------------------
+
+    @_locked
+    def set_org_block(self, org_uuid: str, blocked: bool, *, by_whom: str,
+                      reason: str, now: int) -> bool:
+        """Block or unblock; False when that is already so (nothing written)."""
+        if blocked:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO org_blocks (org_uuid, blocked_at) VALUES (?, ?)",
+                (org_uuid, int(now)))
+        else:
+            cur = self._conn.execute("DELETE FROM org_blocks WHERE org_uuid = ?", (org_uuid,))
+        if cur.rowcount:
+            self._conn.execute(
+                "INSERT INTO org_block_log (org_uuid, action, by_whom, reason, at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (org_uuid, "block" if blocked else "unblock", by_whom, reason, int(now)))
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    @_locked
+    def org_is_blocked(self, org_uuid: str) -> bool:
+        return self._conn.execute(
+            "SELECT 1 FROM org_blocks WHERE org_uuid = ?", (org_uuid,)).fetchone() is not None
+
+    @_locked
+    def root_is_blocked(self, root_pub: str) -> bool:
+        """Is any blocked organization bound to this root key?"""
+        return self._conn.execute(
+            "SELECT 1 FROM org_blocks b JOIN orgs o ON o.org_uuid = b.org_uuid"
+            " WHERE o.root_pub = ?", (root_pub,)).fetchone() is not None
+
+    @_locked
+    def org_blocks(self) -> list[dict]:
+        return [dict(row) for row in self._conn.execute(
+            "SELECT org_uuid, blocked_at FROM org_blocks ORDER BY blocked_at, org_uuid")]
+
+    @_locked
+    def org_block_log(self, org_uuid: Optional[str] = None) -> list[dict]:
+        return [dict(row) for row in self._conn.execute(
+            "SELECT org_uuid, action, by_whom, reason, at FROM org_block_log"
+            " WHERE ? IS NULL OR org_uuid = ? ORDER BY id", (org_uuid, org_uuid))]
 
     # -- orgs ---------------------------------------------------------------
 
@@ -1520,7 +1590,15 @@ class RegistryStore:
         hashes, size, and an opaque blob. The store never sees (and
         cannot check) plaintext. ``v`` is stored verbatim so a future
         format bump can still open (or deliberately migrate) old rows.
+
+        Raises :class:`BundleStorageFull` when the organization's bundles
+        would exceed MAX_ORG_BUNDLE_BYTES; nothing is stored then.
         """
+        held = self._conn.execute(
+            "SELECT COALESCE(SUM(size), 0) FROM topic_bundles WHERE org_uuid = ?",
+            (org_uuid,)).fetchone()[0]
+        if held + len(ciphertext) > MAX_ORG_BUNDLE_BYTES:
+            raise BundleStorageFull(org_uuid)
         row = self._conn.execute(
             "INSERT INTO topic_bundles (org_uuid, topic, seq, v, hashes, size, ciphertext,"
             " signer_pub, deposited_at)"

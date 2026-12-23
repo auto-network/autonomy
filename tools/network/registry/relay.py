@@ -102,6 +102,7 @@ from tools.network.relaykit.close_codes import (  # noqa: E402
     CLOSE_LINK_REVOKED, CLOSE_NO_TUNNEL, CLOSE_OPEN_FAILED,
     CLOSE_ORG_BINDING_DEAD, CLOSE_PUBLISHER_OFFLINE, CLOSE_RELAY_WRITER_FAILED,
     CLOSE_NO_COVERING_MEMBER,
+    CLOSE_ORG_BLOCKED,
     CLOSE_SERVING_MACHINE_OFFLINE, CLOSE_TUNNEL_TORN_DOWN, CLOSE_VIEWER_CAP,
     CLOSE_CONNECTOR_UNARMED, CLOSE_KEY_RESOLUTION_REFUSED,
     CLOSE_AUTHORIZATION_UNAVAILABLE, CLOSE_CONNECTOR_ERROR,
@@ -2273,6 +2274,14 @@ async def tunnel_endpoint(websocket: WebSocket, org: str, hub: TunnelHub,
         await _close_quietly(websocket, CLOSE_UNAUTHENTICATED, str(exc)[:120])
         return
 
+    if store.org_is_blocked(org):
+        from .blocks import BLOCKED_WORD
+        _ops("tunnel.blocked", org=org[:8])
+        with contextlib.suppress(Exception):
+            await websocket.send_json({"ok": False, "error": BLOCKED_WORD})
+        await _close_quietly(websocket, CLOSE_ORG_BLOCKED, BLOCKED_WORD)
+        return
+
     accepted_caps = tuple(
         cap for cap in verified.caps if cap in REGISTRY_CAPS
     )
@@ -2411,7 +2420,7 @@ def _resolve_live_link(store: RegistryStore, token: str, now: int):
     ):
         return None
     binding = store.get_org(link.org_uuid)
-    if binding is None or binding.expires_at < now:
+    if binding is None or binding.expires_at < now or store.org_is_blocked(link.org_uuid):
         return None
     return link
 
@@ -2426,6 +2435,9 @@ def _link_refusal(store: RegistryStore, token: str, now: int) -> tuple[int, str]
         return CLOSE_LINK_REVOKED, "link revoked"
     if link.is_expired_at(now):
         return CLOSE_LINK_EXPIRED, "link expired"
+    if store.org_is_blocked(link.org_uuid):
+        from .blocks import BLOCKED_WORD
+        return CLOSE_ORG_BLOCKED, BLOCKED_WORD
     return CLOSE_ORG_BINDING_DEAD, "org binding missing or expired"
 
 

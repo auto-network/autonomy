@@ -49,6 +49,7 @@ CLOSE_LEASE_DENIED = 4428          # active-connection or byte-bucket lease refu
 CLOSE_OPEN_FAILED = 4429           # the relay could not open the channel on the tunnel
 CLOSE_PUBLISHER_OFFLINE = 4430     # fresh link: the machine that published it has no tunnel
 CLOSE_NO_COVERING_MEMBER = 4431    # no member has synced this link's rows yet, and its publisher has no tunnel
+CLOSE_ORG_BLOCKED = 4432           # the organization is blocked on this network by the people who run it
 CLOSE_CHANNEL_NOT_SERVED = 4505    # the connector closed before serving one byte
 
 # ── connector-authored ────────────────────────────────────────────────────
@@ -119,6 +120,14 @@ class CloseMeaning:
 
 
 MEANINGS: dict[int, CloseMeaning] = {
+    CLOSE_ORG_BLOCKED: CloseMeaning(
+        "organization blocked",
+        "the people who run this network have blocked this organization: its "
+        "machines, links and published pages are not connected here. Nothing "
+        "on its own machines is touched",
+        "ask the people who run the network; once they take the block back, "
+        "the connector reconnects by itself",
+    ),
     CLOSE_NO_COVERING_MEMBER: CloseMeaning(
         "no member has synced this link yet",
         "the link names the author personas of its rows with timestamps; no "

@@ -410,6 +410,13 @@ class DirectedStreamBroker:
             "priority_custody_bytes": sum(pair.priority_custody for pair in pairs),
         }
 
+    def pairs_by_capability(self) -> tuple[dict, dict]:
+        """(pairs held now, process-wide ceiling), each by capability."""
+        held = dict.fromkeys(PAIR_CAPS_FOR_CAPABILITY, 0)
+        for pair in self._pairs.values():
+            held[pair.capability] += 1
+        return held, {cap: self._caps(cap)[1] for cap in held}
+
     def pair(self, pair_id: str) -> Optional[_Pair]:
         return self._pairs.get(pair_id)
 

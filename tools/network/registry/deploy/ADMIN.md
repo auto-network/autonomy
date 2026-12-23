@@ -106,6 +106,41 @@ Success requires HTTP 200, the intended Hello World content, and trusted TLS
 read-back, Settings read-back, public response and browser screenshot.
 The demonstration is public; OIDC protection is a separate feature.
 
+## Block an organization, and take it back
+
+The operator's own act, in their own terminal; the command refuses inside an
+agent session. What keeps everybody else out is the administrator SSH key.
+
+```sh
+admin="python3 -m tools.network.registry.admin --target root@registry.auto.network"
+$admin block set <org_uuid> --by "<who decided>" --why "<reason>"
+$admin block remove <org_uuid> --by "<who decided>" --why "<reason>"
+$admin block list
+$admin block log
+```
+
+New connections are refused at once and open ones end within ten seconds. The
+organization reads "this organization is blocked on this network by the people
+who run it"; the reason stays in `block log`. Nothing it owns is deleted, and
+its machines reconnect by themselves after `remove`. No restart. Nobody can
+register another organization with the same root key meanwhile; a new key is a
+new organization, and one address registers at most 20 of those a day.
+
+## Logs
+
+`../../estate/deploy-journal.sh <ssh-target>` keeps a box's system log for 14
+days at most; every service, the web server included, writes there. With
+`--erase` it also deletes what was written so far. Before erasing, count the
+share links the log names, and renew those that still open:
+
+```sh
+journalctl --no-pager | venv/bin/python -m tools.network.registry.admin links in-log
+```
+
+A log line names a link as `link=<12 characters>`, the start of the SHA-256 of
+its token. The holder of a link finds its lines with
+`printf %s <token> | sha256sum | cut -c1-12`.
+
 ## Authority and failure behavior
 
 Only the administrator CLI/library creates `binding_kind=registry` rows.

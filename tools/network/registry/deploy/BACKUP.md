@@ -5,12 +5,14 @@ contained zero tables while its WAL held all organizations and links. The
 snapshot tool instead uses SQLite's online backup API and verifies the one
 standalone result before restic sees it.
 
-No real object-store round trip has run. The timer stays uninstalled until
-`auto-clune.6` proves a real backup and scratch restore against the approved
-auto.network-owned repository. Activation belongs in the existing registry
-deploy path, not a second backup-specific deploy script.
+The timer runs hourly on the registry host (auto-clune.6). A restore into a
+clean container was proven on 2026-08-13: digest and row counts matched, and a
+registry started on the copy served real links. The backup holds the registry
+database only: no log, no key and no certificate. Blocks (`admin block`) are
+rows of that database, so a restore keeps them, back to the hour of the
+snapshot: compare `admin block log` with your own record after one.
 
-That deployment consumes four root-owned files in
+It consumes four root-owned files in
 `/etc/autonomy-registry-backup/`:
 
 - `repository`: the dedicated restic S3 repository URL

@@ -10,6 +10,10 @@ window and, optionally, no shaping of its public links::
 
 The relay re-reads the table every grants.REFRESH_S; no restart.
 
+``block`` blocks an organization on this network and takes it back
+(registry/blocks.py). It is the operator's own act: it needs who and why, and
+refuses inside an agent session.
+
 ``links in-log`` reads log text from standard input and says how many share
 links it names and which still open (registry/log_links.py)::
 
@@ -56,6 +60,15 @@ def main(argv=None) -> int:
                            help="also skip link/organization shaping of its public links")
     grant_set.add_argument("--note", default="", help="why, for the record")
     grant.add_parser("remove").add_argument("org_uuid")
+    block = sub.add_parser("block", help="block an organization, or take it back").add_subparsers(
+        dest="operation", required=True)
+    block.add_parser("list")
+    block.add_parser("log").add_argument("org_uuid", nargs="?")
+    for name in ("set", "remove"):
+        act = block.add_parser(name)
+        act.add_argument("org_uuid")
+        act.add_argument("--by", required=True, help="who decided it, for the record")
+        act.add_argument("--why", required=True, help="the reason, for the record; never shown to them")
     links = sub.add_parser("links", help="share links").add_subparsers(
         dest="operation", required=True)
     links.add_parser("in-log", help="links named in the log text on standard input")
@@ -64,6 +77,10 @@ def main(argv=None) -> int:
     try:
         if args.target and not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.@:-]*", args.target):
             raise ValueError("invalid SSH target")
+        if args.command == "block" and args.operation in ("set", "remove") \
+                and os.environ.get("AUTONOMY_SESSION"):
+            raise ValueError("blocking is the operator's own act; run this in your own terminal, "
+                             "not in an agent session")
         if args.command == "deploy":
             if not args.target:
                 raise ValueError("deploy requires --target")
@@ -94,6 +111,8 @@ def main(argv=None) -> int:
         if args.command == "links":
             from .log_links import links_in_log
             result = links_in_log(path, sys.stdin, now=int(time.time()))
+        elif args.command == "block":
+            result = _block(path, args)
         elif args.command == "grant":
             result = _grant(path, args)
         elif args.operation == "show":
@@ -140,6 +159,26 @@ def _operation_argv(argv: list) -> list:
             continue
         out.append(item)
     return out
+
+
+def _block(path: Path, args) -> dict:
+    from .store import RegistryStore
+    store = RegistryStore(str(path))
+    try:
+        if args.operation == "log":
+            return {"log": store.org_block_log(args.org_uuid)}
+        if args.operation in ("set", "remove"):
+            if not args.by.strip() or not args.why.strip():
+                raise ValueError("--by and --why must say something")
+            if store.get_org(args.org_uuid) is None:
+                raise ValueError(f"no organization {args.org_uuid} is registered here")
+            setting = args.operation == "set"
+            if not store.set_org_block(args.org_uuid, setting, by_whom=args.by.strip(),
+                                       reason=args.why.strip(), now=int(time.time())):
+                raise ValueError(f"{args.org_uuid} is {'already' if setting else 'not'} blocked")
+        return {"blocked": store.org_blocks()}
+    finally:
+        store.close()
 
 
 def _grant(path: Path, args) -> dict:

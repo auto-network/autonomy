@@ -53,6 +53,7 @@ from tools.network.idkit import (
 from tools.network.idkit.keys import PUBLIC_KEY_HEX_LEN, _decode_hex
 
 from .abuse import RelayAbuseLimiter
+from .blocks import BLOCKED_WORD, enforce_forever
 from .assertion import IDENTIFY_SCOPE, MAX_ASSERTION_TTL, parse_assertion
 from .listings import parse_attestation_record, parse_listing_claim
 from .relay import (
@@ -74,6 +75,8 @@ from .signing import (
     request_signing_input,
 )
 from .store import (
+    BundleStorageFull,
+    MAX_ORG_BUNDLE_BYTES,
     OrgBinding,
     RegistryStore,
     validate_membership_advance,
@@ -623,6 +626,8 @@ def _require_binding(store: RegistryStore, org_uuid: str, now: int) -> OrgBindin
     binding = store.get_org(org_uuid)
     if binding is None:
         raise HTTPException(status_code=404, detail="unknown org binding")
+    if store.org_is_blocked(org_uuid):
+        raise _forbidden(BLOCKED_WORD)
     if binding.expires_at < now:
         raise HTTPException(status_code=410, detail="org binding has expired")
     return binding
@@ -800,7 +805,6 @@ def create_app(
     from .metrics import RegistryMetrics
     metrics = RegistryMetrics()
     host_routes = HostRoutes(store, now_fn, metrics=metrics)
-    metrics.bind_state(hub=hub, host_routes=host_routes, store=store)
     # The relay's grants (registry/grants.py): which organizations have
     # priority, read from this registry's own table.
     from .grants import RelayGrants
@@ -810,6 +814,9 @@ def create_app(
             exempt_sources=frozenset(abuse_exempt_sources),
             exempt_organization=grants.shaping_exempt,
         )
+    from .registration_limit import RegistrationLimiter
+    registrations = RegistrationLimiter()
+    app.state.registrations = registrations
     witness_key = witness_key or KeyPair.generate()
     challenge_hub = ChallengeHub()
     build_info = dict(build_info or {
@@ -824,6 +831,8 @@ def create_app(
     from .directed_stream import DirectedStreamBroker
     directed_streams = DirectedStreamBroker(hub, grants=grants.for_org)
     app.state.directed_streams = directed_streams
+    metrics.bind_state(hub=hub, host_routes=host_routes, store=store,
+                       directed_streams=directed_streams)
     app.state.host_routes = host_routes
     app.state.metrics = metrics
     app.state.witness_key = witness_key
@@ -888,6 +897,13 @@ def create_app(
             raise _forbidden("registration must be signed by the root_pub being bound")
         t = now()
         _verify_envelope_signature(envelope, "POST", str(request.url.path), t)
+        if store.org_is_blocked(org_uuid) or store.root_is_blocked(root_pub):
+            raise _forbidden(BLOCKED_WORD)
+        if store.get_org(org_uuid) is None and not registrations.admit(_peer_host(request)):
+            raise HTTPException(
+                status_code=429,
+                detail="too many new organizations from this address today; try again tomorrow",
+            )
 
         # Atomic first-claim (F1): the existence check and the INSERT happen
         # under one held lock, so two concurrent registrations cannot both
@@ -1329,7 +1345,7 @@ def create_app(
         ):
             raise HTTPException(status_code=404, detail="unknown link")
         binding = store.get_org(link.org_uuid)
-        if binding is None or binding.expires_at < t:
+        if binding is None or binding.expires_at < t or store.org_is_blocked(link.org_uuid):
             raise HTTPException(status_code=404, detail="unknown link")
         if abuse_limiter.resolve(admission, token, link.org_uuid) is None:
             raise HTTPException(status_code=404, detail="unknown link")
@@ -1830,9 +1846,16 @@ def create_app(
             raise _bad_request(
                 f"ciphertext must be {MIN_BUNDLE_BYTES}..{MAX_BUNDLE_BYTES} bytes"
             )
-        seq = store.deposit_bundle(
-            org_uuid, topic, payload["v"], hashes, blob, auth.signer_pub, now=t
-        )
+        try:
+            seq = store.deposit_bundle(
+                org_uuid, topic, payload["v"], hashes, blob, auth.signer_pub, now=t
+            )
+        except BundleStorageFull:
+            raise HTTPException(
+                status_code=413,
+                detail="this organization's stored bundles have reached "
+                       f"{MAX_ORG_BUNDLE_BYTES} bytes",
+            ) from None
         return {"topic": topic, "seq": seq, "size": len(blob)}
 
     @app.post("/v1/orgs/{org_uuid}/topics/{topic}/bundles/fetch")
@@ -2322,6 +2345,19 @@ def create_app(
             if server is not None:
                 server.close()
                 await server.wait_closed()
+
+    @app.on_event("startup")
+    async def _start_block_enforcement():
+        app.state.block_enforcement = asyncio.create_task(
+            enforce_forever(hub, store, host_routes))
+
+    @app.on_event("shutdown")
+    async def _stop_block_enforcement():
+        task = getattr(app.state, "block_enforcement", None)
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
     if metrics_port is not None:
         # Private metrics exposition (auto-albp6.9) on its OWN loopback

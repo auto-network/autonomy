@@ -129,7 +129,8 @@ class RegistryMetrics:
 
     # -- scrape-time gauges (read live state, cannot drift) -----------------
 
-    def bind_state(self, *, hub=None, host_routes=None, store=None) -> None:
+    def bind_state(self, *, hub=None, host_routes=None, store=None,
+                   directed_streams=None) -> None:
         """Register the live objects the gauge collectors read at scrape."""
         if hub is not None:
             self._gauges.append((
@@ -152,6 +153,23 @@ class RegistryMetrics:
                 lambda: {"relay_orgs_with_serving_keys":
                          {(): store.count_orgs_with_serving_keys()}},
             ))
+
+        if directed_streams is not None:
+            self._gauges.append((
+                "relay_directed_pairs",
+                "Machine-to-machine pairs held now, per capability.",
+                lambda: self._pair_gauge(directed_streams),
+            ))
+
+    @staticmethod
+    def _pair_gauge(broker) -> dict:
+        # Beside its own ceiling, so a reader sees how near it is without
+        # knowing the constants of the running version.
+        pairs, limits = broker.pairs_by_capability()
+        return {
+            "relay_directed_pairs": {(cap,): n for cap, n in pairs.items()},
+            "relay_directed_pairs_limit": {(cap,): n for cap, n in limits.items()},
+        }
 
     @staticmethod
     def _tunnel_gauges(hub) -> dict:
@@ -234,6 +252,10 @@ class RegistryMetrics:
                 ("Live viewer channels, per organization.", ("org",)),
             "relay_raw_streams":
                 ("Live raw streams, per organization.", ("org",)),
+            "relay_directed_pairs":
+                ("Machine-to-machine pairs held now, per capability.", ("capability",)),
+            "relay_directed_pairs_limit":
+                ("Pairs the whole process admits, per capability.", ("capability",)),
             "relay_active_leases":
                 ("Live hostname leases, per organization.", ("org",)),
             "relay_orgs_with_serving_keys":
