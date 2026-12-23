@@ -56,6 +56,7 @@ from tools.network.idkit.keys import PUBLIC_KEY_HEX_LEN, _decode_hex
 from .abuse import RelayAbuseLimiter
 from .blocks import BLOCKED_WORD, enforce_forever
 from .disk import NO_ROOM, DiskNet
+from .switches import NO_NEW_ORGANIZATIONS, Switches
 from .assertion import IDENTIFY_SCOPE, MAX_ASSERTION_TTL, parse_assertion
 from .listings import parse_attestation_record, parse_listing_claim
 from .relay import (
@@ -819,6 +820,9 @@ def create_app(
     from .grants import RelayGrants
     grants = RelayGrants(store.relay_grants)
     store.disk_net = DiskNet(db_path, lambda org: grants.for_org(org).priority)
+    switches = Switches(store, lambda org: grants.for_org(org).priority)
+    host_routes.closed_to_outside = switches.closed_to_outside
+    app.state.switches = switches
     if abuse_limiter is None:
         abuse_limiter = RelayAbuseLimiter(
             exempt_sources=frozenset(abuse_exempt_sources),
@@ -918,6 +922,8 @@ def create_app(
         if store.org_is_blocked(org_uuid) or store.root_is_blocked(root_pub):
             raise _forbidden(BLOCKED_WORD)
         if store.get_org(org_uuid) is None:
+            if switches.new_organizations_off():
+                raise HTTPException(status_code=503, detail=NO_NEW_ORGANIZATIONS)
             _require_room(store, org_uuid)
             wait = registrations.admit(_peer_host(request))
             if wait:
@@ -2422,7 +2428,7 @@ def create_app(
     @app.on_event("startup")
     async def _start_background():
         app.state.background = [
-            asyncio.create_task(enforce_forever(hub, store, host_routes)),
+            asyncio.create_task(enforce_forever(hub, store, host_routes, switches)),
             asyncio.create_task(totals.run()),
             asyncio.create_task(usage.run()),
             asyncio.create_task(retention.run(store, now_fn)),

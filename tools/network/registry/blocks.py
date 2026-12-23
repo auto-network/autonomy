@@ -51,10 +51,12 @@ async def close_blocked(hub, store, host_routes=None) -> int:
     return closed
 
 
-async def enforce_forever(hub, store, host_routes=None) -> None:
+async def enforce_forever(hub, store, host_routes=None, switches=None) -> None:
     while True:
         try:
             await close_blocked(hub, store, host_routes)
+            if switches is not None:
+                switches.close_open_visits(hub)
         except Exception:
-            logger.exception("looking for blocked organizations failed; trying again")
+            logger.exception("ending what is blocked or switched off failed; trying again")
         await asyncio.sleep(ENFORCE_S)

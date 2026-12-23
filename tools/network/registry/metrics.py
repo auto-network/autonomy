@@ -34,7 +34,7 @@ from typing import Callable
 #: can never widen cardinality.
 STREAM_REFUSE_REASONS = frozenset({
     "no_sni", "parse_error", "unrouted", "not_capable", "admission_denied",
-    "stream_cap", "open_refused", "open_timeout",
+    "stream_cap", "open_refused", "open_timeout", "closed_to_outside",
 })
 RELAY_PATHS = ("page", "link", "machine")
 #: What an organization that is no UUID is counted under.

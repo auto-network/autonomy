@@ -371,6 +371,9 @@ async def handle_stream_connection(
         if tunnel is None or CAP_TLS_STREAM not in tunnel.caps:
             _refuse("unrouted" if tunnel is None else "not_capable")
             return
+        if host_routes.closed_to_outside(tunnel.org):
+            _refuse("closed_to_outside")
+            return
         if abuse_limiter is not None:
             resolved = abuse_limiter.resolve(admission, sni, tunnel.org)
             if resolved is None:

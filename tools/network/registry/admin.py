@@ -14,6 +14,10 @@ The relay re-reads the table every grants.REFRESH_S; no restart.
 (registry/blocks.py). It is the operator's own act: it needs who and why, and
 refuses inside an agent session.
 
+``switch`` turns new organizations off and on again, or pulls the emergency
+brake: nobody without a grant is reached from outside, neither their pages nor
+their own dashboard (registry/switches.py). The same who and why.
+
 ``totals`` shows the network's hourly totals and names the one organization
 whose signed request may read them (registry/totals.py). ``links retention``
 switches the deletion of old links on or off (registry/retention.py).
@@ -76,6 +80,14 @@ def main(argv=None) -> int:
         act.add_argument("org_uuid")
         act.add_argument("--by", required=True, help="who decided it, for the record")
         act.add_argument("--why", required=True, help="the reason, for the record; never shown to them")
+    switch = sub.add_parser("switch", help="no new organizations; the emergency brake").add_subparsers(
+        dest="operation", required=True)
+    switch.add_parser("show")
+    for name in ("new-organizations", "reached-from-outside"):
+        act = switch.add_parser(name)
+        act.add_argument("state", choices=("off", "on"))
+        act.add_argument("--by", required=True, help="who decided it, for the record")
+        act.add_argument("--why", required=True, help="the reason, for the record")
     links = sub.add_parser("links", help="share links").add_subparsers(
         dest="operation", required=True)
     links.add_parser("in-log", help="links named in the log text on standard input")
@@ -98,9 +110,10 @@ def main(argv=None) -> int:
     try:
         if args.target and not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.@:-]*", args.target):
             raise ValueError("invalid SSH target")
-        if args.command == "block" and args.operation in ("set", "remove") \
-                and os.environ.get("AUTONOMY_SESSION"):
-            raise ValueError("blocking is the operator's own act; run this in your own terminal, "
+        acts = (args.command == "block" and args.operation in ("set", "remove")
+                or args.command == "switch" and args.operation != "show")
+        if acts and os.environ.get("AUTONOMY_SESSION"):
+            raise ValueError("this is the operator's own act; run it in your own terminal, "
                              "not in an agent session")
         if args.command == "deploy":
             if not args.target:
@@ -134,6 +147,8 @@ def main(argv=None) -> int:
         elif args.command == "links":
             from .log_links import links_in_log
             result = links_in_log(path, sys.stdin, now=int(time.time()))
+        elif args.command == "switch":
+            result = _switch(path, args)
         elif args.command == "block":
             result = _block(path, args)
         elif args.command == "grant":
@@ -215,6 +230,23 @@ def _switches(path: Path, args) -> dict:
         days = store.network_setting(name)
         return {"days": None if days is None else int(days),
                 "due_now": count(before=cutoff(int(days or args.days), now))}
+    finally:
+        store.close()
+
+
+def _switch(path: Path, args) -> dict:
+    from .store import RegistryStore
+    from .switches import SWITCHES, flip
+    store = RegistryStore(str(path))
+    try:
+        if args.operation != "show":
+            if not args.by.strip() or not args.why.strip():
+                raise ValueError("--by and --why must say something")
+            if not flip(store, args.operation, args.state == "off", by_whom=args.by.strip(),
+                        reason=args.why.strip(), now=int(time.time())):
+                raise ValueError(f"{args.operation} is already {args.state}")
+        return {name: "on" if store.network_setting(row) is None else "off"
+                for name, row in SWITCHES.items()}
     finally:
         store.close()
 

@@ -1400,6 +1400,9 @@ class HostRoutes:
             # to the lease TTL or endpoint teardown.
             lease.tunnel.reset_raw_streams(reservation, RESET_ROUTE_RELEASED)
 
+    #: Is this organization not to be reached from outside now (switches.py)?
+    closed_to_outside = staticmethod(lambda org: False)
+
     def route(self, host: str) -> Optional["Tunnel"]:
         """Resolve a serving hostname to its leased live tunnel, or None.
         Every miss (unknown, unleased, expired) is indistinguishable."""

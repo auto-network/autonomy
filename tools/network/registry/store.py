@@ -885,6 +885,14 @@ class RegistryStore:
         return cur.rowcount > 0
 
     @_locked
+    def log_act(self, org_uuid: str, action: str, *, by_whom: str, reason: str, now: int) -> None:
+        """Record an act of the people who run the network ("*": for all)."""
+        self._conn.execute(
+            "INSERT INTO org_block_log (org_uuid, action, by_whom, reason, at)"
+            " VALUES (?, ?, ?, ?, ?)", (org_uuid, action, by_whom, reason, int(now)))
+        self._conn.commit()
+
+    @_locked
     def org_is_blocked(self, org_uuid: str) -> bool:
         return self._conn.execute(
             "SELECT 1 FROM org_blocks WHERE org_uuid = ?", (org_uuid,)).fetchone() is not None

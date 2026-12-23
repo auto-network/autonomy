@@ -127,6 +127,26 @@ register another organization with the same root key meanwhile; a new key is a
 new organization, and one address registers at most 20 of those at once, then
 one more every 15 minutes.
 
+## While you are away, and in an emergency
+
+```sh
+$admin switch new-organizations off --by "<who decided>" --why "<reason>"
+$admin switch reached-from-outside off --by "<who decided>" --why "<reason>"
+$admin switch show
+```
+
+The same with `on` takes it back. No restart; it holds within ten seconds. Both
+refuse in an agent session, like `block`.
+
+`new-organizations off` is for a time away: nobody new registers and is told
+so; everybody else goes on.
+
+`reached-from-outside off` is an emergency brake for a bad hour, NOT for a time
+away: nobody without a relay grant is reached under a public address, neither
+their published pages nor their own dashboard on their phone. The visitor's
+browser says that the page can't be reached; the owner's dashboard may go on
+calling the page live. Shared links stay open, because an invitation is one.
+
 ## Logs
 
 `../../estate/deploy-journal.sh <ssh-target>` keeps a box's system log for 14
