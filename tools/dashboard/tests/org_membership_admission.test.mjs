@@ -101,12 +101,15 @@ test('a request on the person\'s other computer is shown here and approved there
   const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i++) await new Promise(r => setTimeout(r, 5)); assert.ok(ok(), root.textContent); };
   // The page opens on it by itself, once.
   await until(() => root.querySelectorAll('[data-claim]').length === 1);
-  assert.match(root.querySelector('[data-claim]').textContent, /Sam.*On Home/);
+  assert.match(root.querySelector('[data-claim]').textContent, /Sam/);
+  // Approved from anywhere, so where it lies isn't said: at a laptop's width
+  // the line was cut off just there. A computer that's silent has its own line.
+  assert.doesNotMatch(root.querySelector('[data-claim]').textContent, /Home/);
   assert.match(root.textContent, /Laptop doesn't answer. A request may be waiting there./);
   assert.equal(page.count().text, 1);
   assert.match(root.textContent, /To turn somebody down, deactivate the invitation they came with./);
   root.querySelector('[data-action="approve"]').click();
-  await until(() => /Approved on Home/.test(root.textContent));
+  await until(() => /· Approved/.test(root.textContent));
   assert.deepEqual(posts, [['/api/network/ledger/claim/ck/approval', HOME], ['/api/network/ledger/admission', HOME]]);
 });
 

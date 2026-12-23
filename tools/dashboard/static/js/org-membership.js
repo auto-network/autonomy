@@ -231,10 +231,7 @@
   Controller.prototype.claimLine = function (claim) {
     var parts = [this.claimProvenance(claim)];
     parts.push('Asked to join ' + timeLabel(claim.submitted_at, ''));
-    if (claim.machine) {
-      parts.push((this.approvedElsewhere[claim.claim_key] ? 'Approved on ' : 'On ') + claim.machine.label);
-      if (this.approvedElsewhere[claim.claim_key]) return parts.join(' · ');
-    }
+    if (this.approvedElsewhere[claim.claim_key]) return parts.concat('Approved').join(' · ');
     if (claim.need > 1) parts.push(claim.have + ' of ' + claim.need + ' approvals');
     if (this.readyClaims[claim.claim_key]) {
       parts.push("Waiting for their machine to finish joining");
