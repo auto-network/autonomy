@@ -234,7 +234,11 @@ first_visit() {  # first_visit <dashboard container>
     else
         echo "  on this computer:    http://localhost:${HTTP_PORT}/"
     fi
-    if [[ -n "${BIND:-}" || -n "${PORT_ADDRESS:-}" ]]; then
+    if is_wsl; then
+        # No ssh server in here, and Windows passes a port on to nobody else.
+        echo "  Only this computer reaches it. For your phone or another computer, choose in the"
+        echo "  set-up how to reach it from elsewhere."
+    elif [[ -n "${BIND:-}" || -n "${PORT_ADDRESS:-}" ]]; then
         # Published on this computer only: another device comes in through ssh.
         # Port 80 needs root on the other side, so it uses 8088 there.
         local_port="$HTTP_PORT"; [[ "$local_port" -ge 1024 ]] || local_port=8088

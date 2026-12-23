@@ -336,11 +336,14 @@ def test_the_local_door_is_checked_from_docker_28_on(script, api, said):
     assert _bash(body).strip() == said
 
 
+NOT_WINDOWS = "is_wsl() { return 1; }\n"
+
+
 @BOTH
 @pytest.mark.parametrize("path", ["/", "/first-setup#code=ABCD-EFGH-JKMN"])
 def test_the_installer_prints_the_code_only_where_one_is_needed(script, path):
     body = (f"docker() {{ [[ \"$*\" == *--installer ]] && echo 'ABCD-EFGH-JKMN {path}'; }}\nHTTP_PORT=8088 PORT=8080\n"
-            + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
+            + NOT_WINDOWS + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
     out = _bash(body)
     assert "https://<this-host>:8080/first-setup#code=ABCD-EFGH-JKMN" in out
     assert f"http://localhost:8088{path}\n" in out
@@ -350,14 +353,14 @@ def test_the_installer_prints_the_code_only_where_one_is_needed(script, path):
 @BOTH
 def test_an_older_image_answers_with_the_code_alone(script):
     body = ("docker() { echo ABCD-EFGH-JKMN; }\nHTTP_PORT=80 PORT=8080\n"
-            + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
+            + NOT_WINDOWS + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
     assert "http://localhost:80/first-setup#code=ABCD-EFGH-JKMN\n" in _bash(body)
 
 
 @BOTH
 def test_a_machine_that_is_set_up_is_told_nothing_about_a_code(script):
     body = ("docker() { return 3; }\nHTTP_PORT=80 PORT=8080\n"
-            + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
+            + NOT_WINDOWS + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
     assert "code" not in _bash(body)
 
 
@@ -368,7 +371,7 @@ def test_a_closed_dashboard_is_opened_from_another_device_through_ssh(script, pa
     closed door: the installer prints the way that works instead."""
     body = (f"docker() {{ [[ \"$*\" == *--installer ]] && echo 'ABCD-EFGH-JKMN {path}'; }}\n"
             "id() { echo sam; }\nHTTP_PORT=80 PORT=8080 BIND=127.0.0.1 SSH_CONNECTION='10.0.0.9 5555 10.0.0.4 22'\n"
-            + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
+            + NOT_WINDOWS + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
     out = _bash(body)
     assert "<this-host>:8080" not in out
     assert "ssh -L 8088:localhost:80 sam@10.0.0.4\n" in out
@@ -377,9 +380,22 @@ def test_a_closed_dashboard_is_opened_from_another_device_through_ssh(script, pa
 
 
 @BOTH
+@pytest.mark.parametrize("bind", ["BIND=127.0.0.1", "BIND="])
+def test_under_windows_no_way_is_printed_that_does_not_work_there(script, bind):
+    """Ubuntu in WSL has no ssh server, and Windows passes its ports to nobody else."""
+    body = ("docker() { [[ \"$*\" == *--installer ]] && echo 'ABCD-EFGH-JKMN /'; }\nis_wsl() { return 0; }\n"
+            f"HTTP_PORT=80 PORT=8080 {bind}\n"
+            + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
+    out = _bash(body)
+    assert "on this computer:    http://localhost:80/\n" in out
+    assert "Only this computer reaches it. For your phone or another computer, choose" in out
+    assert "ssh -L" not in out and "<this-host>" not in out and "--open-to-network" not in out
+
+
+@BOTH
 def test_a_closed_dashboard_that_is_set_up_says_nothing_about_a_code(script):
     body = ("docker() { return 3; }\nid() { echo sam; }\nunset SSH_CONNECTION\nHTTP_PORT=8088 PORT=8080 BIND=127.0.0.1\n"
-            + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
+            + NOT_WINDOWS + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
     out = _bash(body)
     assert "code" not in out and "ssh -L 8088:localhost:8088 sam@<this-host>\n" in out
 
@@ -388,7 +404,7 @@ def test_a_closed_dashboard_that_is_set_up_says_nothing_about_a_code(script):
 def test_an_address_in_the_port_decides_and_the_installer_says_so(script, tmp_path):
     (tmp_path / ".env").write_text("DASHBOARD_PORT=127.0.0.1:8080\nDASHBOARD_BIND=\n")
     body = ("docker() { return 3; }\nid() { echo sam; }\nunset SSH_CONNECTION\nHTTP_PORT=8088 PORT=127.0.0.1:8080 BIND=\n"
-            + _functions(script, ("port_address", "first_visit"))
+            + NOT_WINDOWS + _functions(script, ("port_address", "first_visit"))
             + '\nPORT_ADDRESS="$(port_address)"\nfirst_visit autonomy-dashboard-1\n')
     out = subprocess.run(["bash", "-euo", "pipefail", "-c", body], cwd=tmp_path, check=True,
                          capture_output=True, text=True, timeout=30).stdout
