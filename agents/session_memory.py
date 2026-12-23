@@ -18,8 +18,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from tools.graph.schemas.session_memory import (
-    CEILING_PERCENT, DEFAULT_LIMIT_MIB, DEFAULT_MAX_PERCENT, DEFAULT_SET_ID, LIMIT_SET_ID,
-    SCHEMA_REVISION,
+    CEILING_PERCENT, DEFAULT_SET_ID, LIMIT_SET_ID, SCHEMA_REVISION, default_limit_mib,
 )
 
 logger = logging.getLogger(__name__)
@@ -63,7 +62,7 @@ def default_mib() -> int:
         own = None
     if own:
         return min(own, ceiling_mib())
-    return min(DEFAULT_LIMIT_MIB, machine_mib() * DEFAULT_MAX_PERCENT // 100)
+    return default_limit_mib(machine_mib())
 
 
 def resolve(session: str, workspace_mib: int | None = None) -> Limit | None:

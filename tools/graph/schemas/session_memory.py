@@ -28,10 +28,10 @@ DEFAULT_SET_ID = "autonomy.session.memory-default"
 LIMIT_SET_ID = "autonomy.session.memory-limit"
 SCHEMA_REVISION = 1
 
-#: Without a row: 16 GiB, four times the most a session used when measured
-#: (Home and SJC, 2026-12-23), but on a small machine never above half of it.
-DEFAULT_LIMIT_MIB = 16 * 1024
-DEFAULT_MAX_PERCENT = 50
+#: Without a row: a quarter of the RAM, at most 16 and at least 8 GiB, but
+#: never above half of it (:func:`default_limit_mib`).
+DEFAULT_MAX_GIB = 16
+DEFAULT_MIN_GIB = 8
 #: No session is granted more than this share, whoever asks: the dashboard and
 #: the other sessions keep the rest.
 CEILING_PERCENT = 80
@@ -46,6 +46,14 @@ SYNOPSIS = {
     "nouns": ["memory limit", "RAM", "container limit", "out of memory", "oom"],
     "related_set_ids": ["autonomy.workspace#2", "autonomy.dispatch.limits#1"],
 }
+
+
+def default_limit_mib(machine_mib: int) -> int:
+    """The default on a machine with this much RAM, in whole GiB: 12 of 47,
+    16 of 125, 8 of 16."""
+    gib = machine_mib / 1024
+    limit = min(max(gib / 4, DEFAULT_MIN_GIB), DEFAULT_MAX_GIB, gib / 2)
+    return max(round(limit) * 1024, MIN_LIMIT_MIB)
 
 
 def validate_limit_mib(owner: str, value: Any) -> None:
@@ -68,8 +76,8 @@ class SessionMemoryDefaultV1(SettingSchema):
         required=True,
         description=(
             "Memory one session container may use on this machine, in MiB, swap "
-            "included, when nothing else sets its limit. Without a row: "
-            f"{DEFAULT_LIMIT_MIB}, or half the machine's RAM if that is less."))
+            "included, when nothing else sets its limit. Without a row: a quarter "
+            f"of its RAM, {DEFAULT_MIN_GIB} to {DEFAULT_MAX_GIB} GiB, never above half."))
 
     @classmethod
     def validate(cls, payload: Any) -> None:
