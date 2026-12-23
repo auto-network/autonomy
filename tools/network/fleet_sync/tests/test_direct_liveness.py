@@ -343,10 +343,15 @@ def test_a_frozen_server_is_still_caught_on_the_first_frame_wait(tmp_path, monke
         await puller.start()
         try:
             # The verdict, not merely a retry: an earlier attempt can record a
-            # retry for a connect refused before the listener accepted.
-            await _eventually(lambda: _peer_row(puller_db, server_key.public_hex)[1] == "PeerUnresponsive", timeout=15)
-            # Read before the peer is let go: an attempt that then gets through clears the error, rightly.
-            retries, error = _peer_row(puller_db, server_key.public_hex)
+            # retry for a connect refused before the listener accepted. Read
+            # once: the next attempt clears the error when it connects.
+            seen: list = []
+
+            def verdict():
+                seen[:] = _peer_row(puller_db, server_key.public_hex)
+                return seen[1] == "PeerUnresponsive"
+            await _eventually(verdict, timeout=15)
+            retries, error = seen
         finally:
             frozen["release"].set()
             await puller.stop()
