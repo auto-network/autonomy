@@ -57,11 +57,11 @@ def host(tmp_path, monkeypatch):
 
 
 def test_every_row_is_released_0600_in_a_0700_directory(host):
-    host.declare("ara-analytics:cloudflare-analytics-token", "cf.analytics")
+    host.declare("site-analytics:cloudflare-analytics-token", "cf.analytics")
     host.declare("mcp-relay:service-token", "relay.token")
     host.declare("mcp-relay:control-plane-api-key", "relay.key")
     host_release.release_all()
-    token = host.keycache / "ara-analytics" / "cloudflare-analytics-token"
+    token = host.keycache / "site-analytics" / "cloudflare-analytics-token"
     assert token.read_text() == "cf-read"
     relay = host.keycache / "mcp-relay"
     assert {f.name: f.read_text() for f in relay.iterdir()} == {
@@ -111,16 +111,16 @@ def test_a_cold_vault_releases_nothing_and_keeps_what_was_released(host):
 def test_one_unsealed_value_clears_its_subdirectory_only(host):
     host.declare("mcp-relay:service-token", "relay.token")
     host.declare("mcp-relay:control-plane-api-key", "relay.key")
-    host.declare("ara-analytics:token", "cf.analytics")
+    host.declare("site-analytics:token", "cf.analytics")
     host_release.release_all()
     del host.vault["relay.key"]
     host_release.release_all()
     assert list((host.keycache / "mcp-relay").iterdir()) == []
-    assert (host.keycache / "ara-analytics" / "token").exists()
+    assert (host.keycache / "site-analytics" / "token").exists()
     status = host.status()
     assert status["mcp-relay:service-token"]["status"] == "unsealed"
     assert "relay.key" in status["mcp-relay:service-token"]["detail"]
-    assert status["ara-analytics:token"]["status"] == "ok"
+    assert status["site-analytics:token"]["status"] == "ok"
 
 
 def test_a_directory_that_is_not_ramfs_gets_nothing(host, monkeypatch):
