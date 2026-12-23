@@ -2860,6 +2860,12 @@ def _librarian_key(job: dict) -> tuple[str, str]:
     return org or "personal", use_gate.librarian_use(job["job_type"])
 
 
+def librarian_container_name(job_type: str, job_id: str, pid: int | str) -> str:
+    """Its job's container carries this name; the dashboard compares it, with
+    any *pid*, before it hands the job's secrets over."""
+    return f"librarian-{job_type}-{pid}-{job_id[:8]}"
+
+
 def librarian_vault_links(job_type: str, org: str) -> tuple[VaultLink, ...]:
     """What a job of this type is handed from *org*'s vault. The dashboard
     asks this too, for a running job, so the dispatcher never names a secret."""
@@ -2902,7 +2908,7 @@ def start_librarian(job: dict) -> RunningLibrarian | None:
     run_id = f"librarian-{job_type}-{job_id[:8]}-{ts}"
     output_dir = str(DATA_ROOT / "agent-runs" / run_id)
 
-    container_name = f"librarian-{job_type}-{os.getpid()}-{job_id[:8]}"
+    container_name = librarian_container_name(job_type, job_id, os.getpid())
     harness = "claude"
     # The job's org is the requester's, stamped into the payload at enqueue
     # (librarian_jobs has no org column); a job without one runs as personal,

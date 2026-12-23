@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,7 @@ DISPATCHER = api_auth.ApiPrincipal(
     api_auth.ApiPrincipalKind.EXTERNAL_SERVICE, subject="dispatcher-monitor",
     api_capabilities=(("POST", CHOOSE), ("POST", DELIVER)),
     application_scope="dispatcher-monitor", resource_audience="dashboard-local")
+CONTAINER = "d" * 64
 SESSION = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.LOCAL_SESSION, subject="auto-x")
 
 
@@ -116,6 +118,9 @@ def jobs(monkeypatch, tmp_path):
     dispatch_db.init_db()
     vault = {"widgets:disclosure.denylist": "SECRET-TERMS", "widgets:other": "SECRET-OTHER"}
     monkeypatch.setattr(sl, "_resolve_credential", lambda key, **_k: vault.get(key))
+    names = {}
+    monkeypatch.setattr(sl.subprocess, "run", lambda cmd, **_k: SimpleNamespace(
+        returncode=0 if cmd[-1] in names else 1, stdout=f"{CONTAINER} /{names.get(cmd[-1])}\n"))
 
     def add(job_type="disclosure_scan", org="widgets", status="running"):
         job_id = librarian_db.enqueue(job_type, json.dumps({"org": org}))
@@ -123,6 +128,7 @@ def jobs(monkeypatch, tmp_path):
             assert librarian_db.dequeue(100)["id"] == job_id
         if status not in ("pending", "running"):
             librarian_db.complete_job(job_id, status=status)
+        names[CONTAINER] = names["by-name"] = f"librarian-{job_type}-77-{job_id[:8]}"      # the newest job's
         return job_id
 
     return add
@@ -132,7 +138,18 @@ def _deliver(**body):
     from tools.dashboard import server
 
     return _call(server.api_monitor_dispatch_signin_deliver, DELIVER, DISPATCHER,
-                 {"container": "0123abcd", "harness": "claude", "account_id": "org-A", **body})
+                 {"container": CONTAINER, "harness": "claude", "account_id": "org-A", **body})
+
+
+def test_another_jobs_container_gets_nothing(launcher, jobs):
+    scan, _other = jobs(), jobs("review_report")
+    status, body = _deliver(job_id=scan)
+    assert status == 409 and "not that of librarian job" in body["error"] and launcher == []
+
+
+@pytest.mark.parametrize("container", ["by-name", "e" * 64])
+def test_a_container_is_named_by_its_full_id_and_exists(launcher, jobs, container):
+    assert _deliver(job_id=jobs(), container=container)[0] == 409 and launcher == []
 
 
 def test_a_running_job_is_handed_its_types_secret(launcher, jobs):

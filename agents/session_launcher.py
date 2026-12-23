@@ -1352,17 +1352,32 @@ def _vault_link_payloads(vault_links, carried=None, group_id=None):
     return payloads, dests, accounts
 
 
-def open_job_vault_links(job_id: str) -> dict[str, bytes] | str:
+def _is_container(container_id: str, name: re.Pattern) -> bool:
+    """*container_id* is the full id of a container named *name*. An id, not a
+    name: that could be another container's by the time of the delivery."""
+    try:
+        r = subprocess.run(["docker", "inspect", "--format", "{{.Id}} {{.Name}}", container_id],
+                           capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    found, _, called = r.stdout.strip().partition(" /")
+    return r.returncode == 0 and found == container_id and bool(name.fullmatch(called))
+
+
+def open_job_vault_links(job_id: str, container_id: str) -> dict[str, bytes] | str:
     """The secrets that running librarian job *job_id* is handed, opened here,
     as ``{filename: content}``, or a refusal naming what did not open. Which
     ones is the job type's own list, and whose is the job's organization, both
-    read here: whoever asks names only the job."""
-    from agents.dispatcher import librarian_vault_links
+    read here: whoever asks names only the job, and its own container. That
+    guards against a mix-up; who asks is what the route checks."""
+    from agents.dispatcher import librarian_container_name, librarian_vault_links
     from agents.librarian_db import get_running_librarians
 
     job = next((j for j in get_running_librarians() if j["id"] == job_id), None)
     if job is None:
         return f"no librarian job {job_id} is running"
+    if not _is_container(container_id, re.compile(librarian_container_name(re.escape(job["job_type"]), job_id, r"\d+"))):
+        return f"the container is not that of librarian job {job_id}"
     org = str(json.loads(job.get("payload") or "{}").get("org") or "").strip() or "personal"
     links = librarian_vault_links(job["job_type"], org)
     payloads, _dests, _accounts = _vault_link_payloads(links)

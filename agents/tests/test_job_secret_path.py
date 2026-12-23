@@ -28,7 +28,8 @@ DOCKER = r'''#!/bin/bash
 printf '%s\0' "$@" >> "$WORLD/docker.log"; printf '\n' >> "$WORLD/docker.log"
 case "$*" in
   *nsenter*) printf '%s' "${@: -1}" > "$WORLD/script"; cat > "$WORLD/stdin" ;;
-  "run -d"*) echo "$CONTAINER" ;;
+  "run -d"*) while [ "$1" != --name ]; do shift; done; echo "$2" > "$WORLD/name"; echo "$CONTAINER" ;;
+  *.Name}}*) echo "$CONTAINER /$(cat "$WORLD/name")" ;;
   *State.Running*) echo true ;;
   *State.Pid*) echo 4242 ;;
   *Config.Image*) echo autonomy-agent ;;

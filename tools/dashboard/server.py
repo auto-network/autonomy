@@ -5418,7 +5418,7 @@ async def api_monitor_dispatch_signin_deliver(request):
     if isinstance(payloads, str):
         return JSONResponse({"error": payloads}, status_code=409)
     if body.get("job_id"):
-        handed = await asyncio.to_thread(sl.open_job_vault_links, body["job_id"])
+        handed = await asyncio.to_thread(sl.open_job_vault_links, body["job_id"], body["container"])
         if isinstance(handed, str):
             return JSONResponse({"error": handed}, status_code=409)
         payloads = {**payloads, **handed}
