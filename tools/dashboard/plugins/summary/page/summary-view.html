@@ -518,7 +518,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      m.setAttribute('role','img');m.setAttribute('aria-label',n.done+' done, '+n.now+' under way, '+n.rest+' to go');
      ['done','now'].forEach(function(g){if(n[g]){var f=el('i',g);f.style.width=100*n[g]/I.length+'%';m.appendChild(f)}});
      [['done','done'],['now','under way'],['rest','to go']].forEach(function(g){k.appendChild(add(el('span'),el('i','d '+g[0]),document.createTextNode(n[g[0]]+' '+g[1])))});add(p,h,m,k,ul);under.appendChild(p)}
-   $('.say').hidden=!t.source;sayBox.draft('t:'+org().id+'/'+t.id);sayBox.placeholder=t.source&&t.source.label||'Say something';if(cards(t).length)under.textContent='';if(!t.source||cards(t).length)return;var ln=el('a',null,'Open the session');ln.href='/session/'+t.source.ref;ln.target='_top';ln.addEventListener('click',function(e){toSession(e,t.source.ref)});under.appendChild(ln);}
+   $('.say').hidden=!(t.source&&t.source.ref);sayBox.draft('t:'+org().id+'/'+t.id);sayBox.placeholder=t.source&&t.source.label||'Say something';if(cards(t).length)under.textContent='';if(!t.source||cards(t).length)return;var ln=el('a',null,'Open the session');ln.href='/session/'+t.source.ref;ln.target='_top';ln.addEventListener('click',function(e){toSession(e,t.source.ref)});under.appendChild(ln);}
  function draw(){root.style.setProperty('--h',PAL[org().topics.indexOf(topic())%PAL.length]);if(wide.matches){pile=[];stack.textContent='';drawWall();drawUnder();return}overOn()?drawOver():drawStack();drawUnder()}
 
  /* ---- a phone: the organization's overview, the first card of all ----
