@@ -190,7 +190,9 @@ def test_a_new_host_answered_with_a_delta_from_zero_settles(tmp_path, monkeypatc
             assert await asyncio.to_thread(_wait, lambda: _keys(host_db, WIDENED) == {"dev"})
             _setting(server_db, ALWAYS, "later", {"name": "later"})
             assert await asyncio.to_thread(_wait, lambda: "later" in _keys(host_db, ALWAYS))
-            await asyncio.sleep(0.5)
+            # One pull more after all of it has arrived, however long that takes to come.
+            until_now = len(asked)
+            assert await asyncio.to_thread(_wait, lambda: len(asked) >= max(3, until_now + 1))
         finally:
             await host.stop()
             await server.stop()
