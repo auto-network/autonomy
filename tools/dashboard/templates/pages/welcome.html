@@ -546,8 +546,21 @@
         </label>
         <p class="pref-error" x-show="updatePrefError" x-text="updatePrefError" data-testid="welcome-update-pref-error"></p>
         </div></div>
+      <div x-init="loadImages()" data-testid="welcome-images" x-show="images && images.state !== 'ready'" style="margin:1.2rem 0 0">
+        <template x-if="images && images.state === 'building'">
+          <p class="reach-state" data-testid="welcome-images-building"><span class="spin"></span>
+            <span>Your sessions are being prepared. The first one takes a few minutes.</span></p>
+        </template>
+        <template x-if="images && images.state === 'failed'">
+          <div data-testid="welcome-images-failed">
+            <p class="reach-error" x-text="images.reason || 'Preparing your sessions didn\u2019t work.'"></p>
+            <p class="reach-state" x-show="imagesNextTry()" x-text="imagesNextTry()"></p>
+            <button type="button" class="secondary" data-testid="welcome-images-try" :disabled="imagesBusy" @click="tryImagesNow()">Try now</button>
+          </div>
+        </template>
+      </div>
       <p x-show="assistantReady" x-text="assistantReady ? (assistantNames[assistantReady] + ' is connected.') : ''" data-testid="welcome-assistant-connected" style="margin:1.2rem 0 0"></p>
-      <button style="margin-top:1.2rem" data-testid="welcome-open-workspace" :disabled="startBusy" @click="assistantReady ? launchFirstSession() : goToWorkspace()"
+      <button style="margin-top:1.2rem" data-testid="welcome-open-workspace" :disabled="startBusy || (assistantReady && !imagesReady())" @click="assistantReady ? launchFirstSession() : goToWorkspace()"
               x-text="startBusy ? (assistantReady ? 'Starting your first session…' : 'Checking…') : assistantReady ? 'Launch your first session' : 'Get started'"></button>
       <p class="sub" x-show="startError" x-text="startError" data-testid="welcome-start-error" style="color:#fca5a5"></p>
       <ul class="sub" x-show="startDetails.length" data-testid="welcome-start-details" style="margin:.3rem 0 0 1.1rem;font-size:.85em;opacity:.85">

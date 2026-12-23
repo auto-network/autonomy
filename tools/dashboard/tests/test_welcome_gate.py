@@ -308,7 +308,9 @@ def test_shell_carries_no_ceremony_code():
     # start, paste, cancel); the harness login runs server-side.
     # Three record the onboarding state on the dashboard: "Just me for now",
     # Getting started finishing it (auto-3my4s), and the Your vault answer.
-    assert lowered.count("method: 'post'") == 11
+    # One asks the session images to be built again ("Try now", auto-g5pi0).
+    assert lowered.count("method: 'post'") == 12
+    assert "/api/session-images/try" in lowered
     assert "/api/onboarding/state" in lowered
     assert "/api/network/remote-access/handoff" in lowered
     assert "/api/plugins/getting_started/signin" in lowered

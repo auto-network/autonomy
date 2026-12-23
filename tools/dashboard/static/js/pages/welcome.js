@@ -884,6 +884,11 @@ function welcomeApp() {
     // closes, every step shows checked, and the last button launches the
     // first session on it (operator, Mac run 5).
     assistantReady: '',
+    // The session images (GET /api/session-images): null until known, or on
+    // a dashboard without the route, where the launch goes on as before.
+    images: null,
+    imagesTimer: null,
+    imagesBusy: false,
     signinTimer: null,
     signinPaste: '',
     assistantIcon(h) {
@@ -1077,8 +1082,43 @@ function welcomeApp() {
       this.assistantOpen = false;
     },
     // The last button: the first session, on the assistant that is ready.
+    // On a new machine the images sessions run in take minutes to build and
+    // may fail once without a network; step 6 says so before the launch
+    // (auto-g5pi0). Asked every 5 seconds while it is working.
+    async loadImages() {
+      var self = this;
+      try {
+        var r = await fetch('/api/session-images', { cache: 'no-store', credentials: 'same-origin' });
+        if (r.status === 404) { this.images = null; return; }   // no such route here: launch as before
+        if (!r.ok) return;
+        this.images = await r.json();
+      } catch (e) { return; }
+      clearTimeout(this.imagesTimer);
+      var st = this.images && this.images.state;
+      if (st === 'building' || (st === 'failed' && this.images.next_try_at)) {
+        this.imagesTimer = setTimeout(function () { self.loadImages(); }, 5000);
+      }
+    },
+    imagesReady() { return !this.images || this.images.state === 'ready'; },
+    imagesNextTry() {
+      var at = this.images && this.images.next_try_at;
+      if (!at) return '';
+      var t = new Date(at);
+      if (isNaN(t)) return '';
+      return 'It tries again by itself at ' + t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.';
+    },
+    async tryImagesNow() {
+      if (this.imagesBusy) return;
+      this.imagesBusy = true;
+      try {
+        var r = await fetch('/api/session-images/try', { method: 'POST', cache: 'no-store', credentials: 'same-origin' });
+        if (r.ok) this.images = await r.json();
+      } catch (e) { /* the next check says how it stands */ }
+      this.imagesBusy = false;
+      this.loadImages();
+    },
     async launchFirstSession() {
-      if (this.startBusy || !this.assistantReady) return;
+      if (this.startBusy || !this.assistantReady || !this.imagesReady()) return;
       this.startBusy = true;
       this.startError = '';
       try {

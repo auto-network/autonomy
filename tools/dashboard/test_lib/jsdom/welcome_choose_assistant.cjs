@@ -43,6 +43,11 @@ async function main(){
         state.view={...state.view,state:'waiting',needs_paste:false};return{ok:true,json:()=>json(state.view)};
       }
       if(url==='/api/plugins/getting_started/signin/s1/cancel'){state.view={...state.view,state:'cancelled'};return{ok:true,json:()=>json({ok:true})};}
+      if(url==='/api/session-images'){
+        if(!state.images)return{ok:false,status:404,json:()=>json({})};
+        return{ok:true,status:200,json:()=>json(state.images)};
+      }
+      if(url==='/api/session-images/try'){state.images={state:'building',started_at:'2026-12-23T08:00:00Z',step:null,reason:null,error_end:null,next_try_at:null,tries:1};return{ok:true,status:202,json:()=>json(state.images)};}
       throw new Error('unexpected fetch '+url);
     },
   };
@@ -256,6 +261,31 @@ async function main(){
   sandbox.navigator.clipboard={writeText:async()=>{throw new Error('denied');}};
   appH.copySigninCode();await new Promise(r=>setTimeout(r,0));
   assert.match(appH.signinCopied,/Couldn\u2019t copy, select it instead/);
+  // Session images on a new machine (auto-g5pi0): step 6 says so before the
+  // launch, and the launch waits for them.
+  const appI=factory();appI.assistantReady='codex';
+  await appI.loadImages();
+  assert.equal(appI.images,null);                   // no route here: launch as before
+  assert.equal(appI.imagesReady(),true);
+  state.images={state:'building',started_at:'2026-12-23T08:00:00Z',step:null,reason:null,error_end:null,next_try_at:null,tries:1};
+  await appI.loadImages();clearTimeout(appI.imagesTimer);
+  assert.equal(appI.imagesReady(),false);
+  const createsBefore=calls.filter(c=>c.url==='/api/session/create').length;
+  await appI.launchFirstSession();
+  assert.equal(calls.filter(c=>c.url==='/api/session/create').length,createsBefore,'no launch while building');
+  state.images={state:'failed',started_at:null,step:'31/47',reason:'The network was not reachable.',error_end:'...',next_try_at:'2026-12-23T08:05:00Z',tries:1};
+  await appI.loadImages();clearTimeout(appI.imagesTimer);
+  assert.match(appI.imagesNextTry(),/^It tries again by itself at /);
+  state.images={...state.images,next_try_at:null,tries:3};
+  await appI.loadImages();
+  assert.equal(appI.imagesNextTry(),'');
+  await appI.tryImagesNow();clearTimeout(appI.imagesTimer);
+  assert.ok(calls.some(c=>c.url==='/api/session-images/try'&&c.method==='POST'));
+  assert.equal(appI.images.state,'building');
+  state.images={state:'ready',started_at:null,step:null,reason:null,error_end:null,next_try_at:null,tries:0};
+  await appI.loadImages();
+  assert.equal(appI.imagesReady(),true);
+  state.images=null;
   console.log('PASS: choose your assistant: scan without import, pick, import only the pick, in-dashboard sign-in, back cancels');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});
