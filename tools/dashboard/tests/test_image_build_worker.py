@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -261,6 +262,7 @@ def test_a_workspace_waits_for_the_image_its_own_is_built_on(monkeypatch):
 def test_images_nobody_prepares_are_not_said_to_be_building(monkeypatch):
     now = {"state": "building", "started_at": None, "reason": None}
     monkeypatch.setattr(image_build_worker.image_builder, "base_state", lambda root: now)
+    monkeypatch.setattr(image_build_worker, "_process_started", time.monotonic())
     assert image_build_worker.state()["state"] == "building"  # just started
     monkeypatch.setattr(image_build_worker, "_process_started", -1000.0)
     told = image_build_worker.state()
