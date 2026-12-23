@@ -129,6 +129,10 @@ you are doing now), then `## Now`, `## Next`, `## Done` lists (`- ✅ …`,
 `- ⏸ …`). The page shows the headline and your plan beside your questions.
 Never put secrets in either; both are stored in your organization.
 
+The page writes your project's status from it, and the operator tries what it
+promises. Say that something works only when somebody did it the way the operator
+would, on the live app; otherwise say it is built, and what hasn't been tried.
+
 ## How their page looks
 
 Only when the operator asks you to change it: `graph look --light 0.8 --voice

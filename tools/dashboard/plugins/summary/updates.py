@@ -212,3 +212,17 @@ def paragraph(text: Any) -> tuple[str, str]:
     if len(detail) < DETAIL_MIN:
         return "", f"its detail is under {DETAIL_MIN} characters"
     return clip(detail, DETAIL_MAX), ""
+
+
+#: Words that promise the reader how something works for them today.
+_PROMISE = re.compile(r"\b(now|no longer|any ?more|from now on|you can|can't|cannot|works?|live|returns?|stays?|shows?)\b", re.I)
+
+
+def untried(text: str, kinds: set[str]) -> str:
+    """Why a finished line may not stand, or "". A commit proves that something
+    was built, not that it works for the person: told "coming back now returns
+    you to the exact card", the operator tried it, and it did not (2026-12-23)."""
+    if kinds == {"commit"} and _PROMISE.search(text) and not re.match(r"built\b", text, re.I):
+        return ("only commits stand behind it, and they prove it was built, not that it works. Start it with \"Built:\", or cite the "
+                "session or question that says somebody tried it")
+    return ""

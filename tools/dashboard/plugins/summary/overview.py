@@ -161,7 +161,7 @@ def check(raw: Any, *, org: str, asks: set[str], sessions: set[str], topics: Cal
 
     def line(item, where, n):
         item = item if isinstance(item, dict) else {}
-        text, refs, at, by = " ".join(str(item.get("text") or "").split()), [], "", []
+        text, refs, at, by, kinds = " ".join(str(item.get("text") or "").split()), [], "", [], set()
         for r in (item.get("refs") or [])[:4] if isinstance(item.get("refs"), list) else []:
             if not isinstance(r, dict):
                 continue
@@ -169,12 +169,17 @@ def check(raw: Any, *, org: str, asks: set[str], sessions: set[str], topics: Cal
             got = resolve(kind, ref, org=org, asks=asks, sessions=sessions)
             if got:
                 refs.append({"label": got[0], "href": got[1]})
+                kinds.add(kind)
                 at = max(at, when(kind, ref, times))
                 session = who(kind, ref)
                 if session and session not in by:
                     by.append(session)
         if not text or not refs:
             dropped.append(f"{where}: " + (f"\u201c{text[:60]}\u201d has no reference that resolves" if text else "empty"))
+            return None
+        problem = updates.untried(text, kinds) if where.startswith("done") else ""
+        if problem:
+            dropped.append(f"{where}: \u201c{text[:60]}\u201d: {problem}")
             return None
         out = {"text": updates.clip(text, n), "refs": refs}
         topic = str(item.get("topic") or "")
@@ -263,7 +268,7 @@ Everything you need is in the JSON below: what the organization is for (in their
 
 Write:
 - where: one sentence, at most 110 characters: where the goal stands: what they can count on now, and what is still missing or holding it up. Name the goal in plain words. Never retell one change, however new. Without a goal, measure against what the organization is for.
-- done: up to 5, the most valuable first: what they can now do or have, that they could not before. Group commits that make one thing; skip repairs nobody would notice.
+- done: up to 5, the most valuable first: what was finished, in terms of what they get from it. Group commits that make one thing; skip repairs nobody would notice.
 - now: up to 4: what is being worked on. Only a question in "working", or a live session with "working": true whose title says it. An open session that isn't working is not work.
 - waiting: up to 3: what cannot go on until they answer. Only what has a question in state "ask"; cite that question. Say what goes on when they answer, and don't repeat the question.
 - next: up to 3: what comes after, above all the unfinished parts of the goal that nobody is on. Cite the part itself.
@@ -272,7 +277,7 @@ A part of the goal that is "not finished" may be partly done: the commits and qu
 
 Give every line of done, now, waiting and next a detail: a light paragraph of 120 to 400 characters that opens when they tap the line: what it is, what it means for them, and what remains. Plain words, no ids or addresses, and nothing the data does not show.
 
-Each line is at most 60 characters, in plain words a person outside the code understands: no ids, file names, codenames or commit subjects. Say what it means for them, not that work happened. A commit means it was merged, not that it was tried. Never state more than the data shows; a short list is better than a padded one.
+Each line is at most 60 characters, in plain words a person outside the code understands: no ids, file names, codenames or commit subjects. Say what it means for them, not that work happened. A commit proves that something was built, never that it works for the person. Say that something works, or what they can do now, only when a session or a question in the data says somebody tried it and saw it work; "live" or "landed" there still means only that it runs. Otherwise start the line with "Built:" or leave it out. They will try what you promise. Never state more than the data shows; a short list is better than a padded one.
 
 Every line, and where, needs refs: 1 to 3 of {{"kind": "commit" | "ask" | "session" | "bead", "ref": "..."}}. For bead use the "ref" of a part of the goal; for commit use the "commit" value; for ask the question's "ref"; for session the "session" value. A line whose refs do not resolve is dropped. For what you take from a project's status, cite one of that project's commits, questions or sessions. Give each line the "topic" of the project its subject belongs to, judged by the project's name. "done_in" only says where the session that did it sits, which is often another subject. When no project fits, use null.
 

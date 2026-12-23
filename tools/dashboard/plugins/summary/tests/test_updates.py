@@ -265,3 +265,27 @@ def test_result_and_title_of_the_work_are_titles():
     e = answered(option="own-words", text="Look into it")
     out = report(e, title="t" * 81, steps=["a"], **WORDS)
     assert any("The title is the card" in n for n in out["words"]["notes"]) and len(work(e)["title"]) <= 80
+
+
+@pytest.mark.parametrize("text,kinds,ok", [
+    ("Coming back to the page now returns you to the exact card you left", {"commit"}, False),      # the real line, and it was not so
+    ("You can drag the row of tools", {"commit"}, False), ("Late tools no longer leave the desk", {"commit"}, False),
+    ("Built: coming back returns you to the card you left", {"commit"}, True),
+    ("Repaired the scales at the desk", {"commit"}, True),                                          # promises nothing
+    ("You can drag the row of tools", {"commit", "session"}, True), ("You can drag the row of tools", {"ask"}, True)])
+def test_a_commit_alone_never_promises_that_something_works(text, kinds, ok):
+    assert bool(updates.untried(text, kinds)) is not ok
+
+
+def test_both_writers_send_an_untried_promise_back():
+    from tools.dashboard.plugins.summary import overview, projects
+    seen = lambda kind, ref, **kw: ("x", "/x")  # noqa: E731
+    line = {"text": "You can now drag the row", "refs": [{"kind": "commit", "ref": "a" * 40}]}
+    where = {"text": "The desk works.", "refs": [{"kind": "ask", "ref": "k"}]}
+    out, dropped = projects.check_status({"where": where, "changed": [line], "next": [line]}, org="o", asks=set(), sessions=set(), resolve=seen)
+    assert out["changed"] == [] and len(out["next"]) == 1 and any("Built:" in d for d in dropped)     # what comes next promises nothing yet
+    out, dropped = overview.check({"where": where, "done": [line]}, org="o", asks=set(), sessions=set(), topics=set, changed=dict, resolve=seen,
+                                  when=lambda *a: "")
+    assert out["done"] == [] and any("Built:" in d for d in dropped)
+    for w in (projects, overview):
+        assert "They will try what you promise" in w.ACTION["prompt_template"]
