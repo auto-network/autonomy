@@ -211,7 +211,7 @@ def test_install_prebuilds_the_profile_image_without_starting_the_gateway(tmp_pa
     assert other.returncode == 11 and "Docker here is linux/arm64. Autonomy was not installed." in other.stderr
     assert not code.exists()
     assert set(log.read_text().splitlines()) <= {
-        "docker compose version", "docker version --format {{.Server.APIVersion}}",
+        "docker compose version", "docker ps", "docker version --format {{.Server.APIVersion}}",
         "docker version --format {{.Server.Os}}/{{.Server.Arch}}"}
 
     result = subprocess.run(command, capture_output=True, text=True, env=env, timeout=60)

@@ -122,3 +122,59 @@ def test_the_exact_names_are_those_the_code_gives():
     images = set(re.findall(r":-(autonomy-[\w-]+):local\}", compose)) | set(
         re.findall(r"-t (autonomy-[\w-]+) context/", (root / "agents" / "build.sh").read_text()))
     assert images and images <= listed["IMAGES"]
+
+
+# ── the entry among Windows' start-up programs ────────────────────────────
+
+ENTRY = "conhost.exe --headless wsl.exe -d Ubuntu --exec sleep infinity"
+NOTHING = {kind: [] for kind in MINE}
+
+
+def _windows(tmp_path, monkeypatch, entry, refuses=False):
+    """Under WSL, with a PowerShell that keeps the one entry in a file."""
+    (tmp_path / "bin").mkdir()
+    value = tmp_path / "entry"
+    value.write_text(entry)
+    shell = tmp_path / "bin" / "powershell.exe"
+    shell.write_text('#!/bin/bash\ncat >/dev/null\ncase "${!#}" in\n'
+                     f"  '(Get-ItemProperty'*) printf '%s\\r\\n' \"$(cat '{value}')\" ;;\n"
+                     f"  Remove-ItemProperty*) {'exit 1' if refuses else f': > {value}'} ;;\nesac\n")
+    shell.chmod(0o755)
+    kernel = tmp_path / "osrelease"
+    kernel.write_text("6.18.33.2-microsoft-standard-WSL2\n")
+    monkeypatch.setenv("WSL_OSRELEASE_FILE", str(kernel))
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+    return value
+
+
+def test_the_windows_entry_is_shown_and_goes_too(tmp_path, monkeypatch):
+    value = _windows(tmp_path, monkeypatch, ENTRY)
+    listed, _ = _run(tmp_path, BOTH, "--list")
+    assert "programs Windows starts when you sign in:\n  Autonomy\n" in listed.stdout and value.read_text() == ENTRY
+    result, left = _run(tmp_path, BOTH, answer="remove\n")
+    assert result.returncode == 0 and value.read_text() == "" and left == OTHERS
+
+
+def test_the_windows_entry_goes_when_docker_holds_nothing_any_more(tmp_path, monkeypatch):
+    value = _windows(tmp_path, monkeypatch, ENTRY)
+    result, _ = _run(tmp_path, NOTHING, answer="remove\n")
+    assert result.returncode == 0 and value.read_text() == ""
+
+
+@pytest.mark.parametrize("entry", ["", r"C:\Tools\autonomy.exe", ENTRY.replace("Ubuntu", "Debian")])
+def test_an_entry_that_is_not_the_installers_for_this_linux_stays(tmp_path, monkeypatch, entry):
+    value = _windows(tmp_path, monkeypatch, entry)
+    result, _ = _run(tmp_path, BOTH, answer="remove\n")
+    assert result.returncode == 0 and "Windows starts" not in result.stdout and value.read_text() == entry
+
+
+def test_an_entry_windows_keeps_is_named(tmp_path, monkeypatch):
+    _windows(tmp_path, monkeypatch, ENTRY, refuses=True)
+    result, _ = _run(tmp_path, BOTH, answer="remove\n")
+    assert result.returncode == 1 and "stays: Autonomy" in result.stdout
+
+
+def test_the_entry_is_the_one_the_installers_write():
+    line = 'conhost.exe --headless wsl.exe -d $distro --exec sleep infinity"'
+    for script in ("remove.sh", "quickstart.sh", "install-published.sh"):
+        assert line in (REMOVE.parent / script).read_text(), script

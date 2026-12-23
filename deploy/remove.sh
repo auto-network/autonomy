@@ -50,14 +50,32 @@ images() {
     done | sed "/^$/d" | sort -u
 }
 
+# Under WSL the installers add, after a yes, an entry to the programs Windows starts
+# at sign-in. Only the very one they write for this Linux is Autonomy's.
+RUN_KEY='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+POWERSHELL="$(command -v powershell.exe 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)"
+windows() { "$POWERSHELL" -NoProfile -NonInteractive -Command "$1" 2>/dev/null </dev/null | tr -d '\r'; }
+startup() {
+    local distro
+    grep -qi microsoft "${WSL_OSRELEASE_FILE:-/proc/sys/kernel/osrelease}" 2>/dev/null && [[ -x "$POWERSHELL" ]] || return 0
+    distro="${WSL_DISTRO_NAME:-$(wslpath -w / 2>/dev/null | cut -d'\' -f4)}"
+    [[ "$(windows "(Get-ItemProperty '$RUN_KEY' -ErrorAction SilentlyContinue).Autonomy")" \
+        != "conhost.exe --headless wsl.exe -d $distro --exec sleep infinity" ]] || echo Autonomy
+}
+remove_startup() {  # remove_startup <name>; fails when the entry is still there
+    windows "Remove-ItemProperty '$RUN_KEY' '$1'" >/dev/null
+    [[ -z "$(startup)" ]]
+}
+
 show() { echo; echo "$1"; if [[ -n "$2" ]]; then printf '%s\n' "$2" | sed 's/^/  /'; else echo "  none"; fi; }
-C="$(containers)" V="$(volumes)" N="$(networks)" I="$(images)"
-if [[ -z "$C$V$N$I" ]]; then echo "Nothing of Autonomy's is in this Docker."; exit 0; fi
+C="$(containers)" V="$(volumes)" N="$(networks)" I="$(images)" S="$(startup)"
+if [[ -z "$C$V$N$I$S" ]]; then echo "Nothing of Autonomy's is in this Docker."; exit 0; fi
 echo "This is what belongs to Autonomy in this Docker:"
 show "Containers, running assistants included:" "$C"
 show "Volumes, with all notes, sessions and keys:" "$V"
 show "Networks:" "$N"
 show "Images:" "$I"
+[[ -z "$S" ]] || show "Among the programs Windows starts when you sign in:" "$S"
 echo
 [[ $LIST_ONLY -eq 1 ]] && exit 0
 echo "Check that everything in this list is Autonomy's. It is deleted for good; only a backup brings it back."
@@ -72,7 +90,7 @@ gone() {  # gone <docker command...> <names, one per line> ; deletes each, says 
         [[ -z "$name" ]] || "$@" "$name" >/dev/null || echo "  stays: $name"
     done
 }
-stays="$(gone "$C" docker rm -f; gone "$V" docker volume rm; gone "$N" docker network rm; gone "$I" docker rmi)"
+stays="$(gone "$C" docker rm -f; gone "$V" docker volume rm; gone "$N" docker network rm; gone "$I" docker rmi; gone "$S" remove_startup)"
 if [[ -n "$stays" ]]; then
     echo "Not everything could be removed:"
     printf '%s\n' "$stays"
