@@ -4809,6 +4809,22 @@ def prune_orphan_worktrees(
     return results
 
 
+def _refuse_merge_the_next_update_removes() -> None:
+    """Raise WorkspaceError when this machine follows a moving branch (dev):
+    its next update resets the platform checkout to that branch's tip
+    (software_update.apply_update), which removes any commit merged here
+    (auto-16gvd). Called before a session's commit moves the checkout."""
+    from tools.dashboard import software_update
+
+    branch = software_update._track_branch()
+    if branch in software_update._MOVING_BRANCHES:
+        raise WorkspaceError(
+            f"not merged: this machine follows {branch}, so its next update would remove a "
+            "commit merged here. Send your branch name and commit ids to the merge coordinator "
+            "on Home (graph crosstalk send), which lands them for every machine"
+        )
+
+
 def merge_session_worktree(
     session_name: str,
     repo_name: str,
@@ -4845,6 +4861,7 @@ def merge_branch_from_clone(clone: Path, repo_name: str, branch: str) -> dict[st
     *clone*'s *branch*: a container worktree's merge, and a microVM
     session's once its commits are imported into the clone (auto-smc8m)."""
     if repo_name == "autonomy":
+        _refuse_merge_the_next_update_removes()
         target_repo = REPO_ROOT
         target_branch, _target_head = _autonomy_target_branch_and_head()
         if target_branch is None:
@@ -4944,6 +4961,7 @@ def cherry_pick_session_worktree(
             f"cherry-pick unsupported for repo {repo_name!r}; "
             "only 'autonomy' can be cherry-picked from the dashboard today"
         )
+    _refuse_merge_the_next_update_removes()
 
     base_ref = _worktree_dashboard_base_ref(worktree, repo_name)
     commits = _worktree_commits(worktree, repo_name, base_ref=base_ref)
@@ -5696,6 +5714,7 @@ def merge_session_worktree_commit(
             f"merge target unsupported for repo {repo_name!r}; "
             "only 'autonomy' can be merged from the dashboard today"
         )
+    _refuse_merge_the_next_update_removes()
 
     base_ref = _worktree_dashboard_base_ref(worktree, repo_name)
     resolved = _resolve_worktree_commit(worktree, sha)
