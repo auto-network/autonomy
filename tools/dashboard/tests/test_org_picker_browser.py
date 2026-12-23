@@ -36,6 +36,8 @@ class TestOrgPickerBehavior:
             const r={};
             r.real_icon=!!trigger.querySelector('img:not([hidden])')?.naturalWidth;
             const broken=menu.querySelector('[data-slug=b]');
+            // A failed image is "complete" before the page has heard of its error.
+            for (let n=0; n<100 && broken.querySelector('img'); n++) await new Promise(r=>setTimeout(r,20));
             r.fallback=broken.textContent.includes('B') && !broken.querySelector('img');
             r.open=trigger.getAttribute('aria-expanded')==='true' && !menu.hidden;
             const rect=menu.getBoundingClientRect();
