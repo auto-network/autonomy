@@ -19,7 +19,8 @@ import pytest
 from tools.disclosure.scan_key import scan_key
 
 REPO = Path(__file__).resolve().parents[2]
-TERMS = "quillfeather-one\nquillfeather-two\n"
+WORD = "quill" + "feather"         # never whole in this file: a launch copies the repository
+TERMS = f"{WORD}-one\n{WORD}-two\n"
 FILE, PLACE = "vault.disclosure.denylist", "/home/agent/disclosure.denylist"
 CONTAINER = "c" * 64
 
@@ -106,7 +107,7 @@ def test_the_file_reaches_the_container_and_its_words_nothing_else(world):
     assert {"auth.db", "dispatch.db", "http.log", ".prompt.md"} <= {file.name for file in root.rglob("*")}
     for file in root.rglob("*"):
         if file.is_file() and file != root / "stdin":
-            assert b"quillfeather" not in file.read_bytes(), file
+            assert WORD.encode() not in file.read_bytes(), file
 
 
 def test_a_job_whose_organization_has_no_such_secret_does_not_run(world):
