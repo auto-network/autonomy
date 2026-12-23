@@ -33,6 +33,7 @@ from tools.network.idkit import KeyPair, Subject, issue_cert
 
 # The organization's id on the wire is its ledger genesis id: 64 hex.
 ORG = "cd" * 32
+ORG_SCOPE = "alpha"
 
 
 def _insert_source(conn, identity: str, state: str = "published") -> None:
@@ -86,8 +87,10 @@ def _build(tmp_path: Path, *, seal_floor_at: int | None):
     ))
     scheduler._roster_snapshot = entries
     # The follow admission is confined to the org's scope (F3); this test
-    # drives the serve path alone and lets the org scope be the personal store.
-    scheduler._org_scopes_for = lambda org: ["personal"]
+    # drives the serve path alone, so one store stands behind both names. The
+    # organization keeps a name of its own: a follow never reaches "personal".
+    scheduler._org_scopes_for = lambda org: [ORG_SCOPE]
+    scheduler._scope_paths = lambda: {"personal": personal, ORG_SCOPE: personal}
     return scheduler, personal, machine.public_hex
 
 
@@ -95,7 +98,7 @@ def _serve(scheduler, personal: Path, *, cursor: int | None, bootstrap: bool = F
     store = SQLiteFleetSyncStore(personal)
     request = encode_pull_request(
         roster_epoch(scheduler._roster_snapshot, scheduler.config.personal_root_pub),
-        compat=store.compatibility_digest(), bootstrap=bootstrap,
+        compat=store.compatibility_digest(), bootstrap=bootstrap, scope=ORG_SCOPE,
         watermarks=None if cursor is None else {ORG: cursor},
     )
     admission = Admission(kind="follow", org=ORG)
