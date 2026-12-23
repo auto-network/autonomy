@@ -116,6 +116,10 @@ from tools.network.relaykit.close_codes import (  # noqa: E402
 #: (dynbench, 2026-09-15: the publish probe landed on the fleet machine's
 #: tunnel). Five minutes comfortably covers a sync round.
 FRESH_LINK_PIN_S = 300.0
+#: An invitation (org:join) keeps that order as long as it lives, this at most:
+#: only whoever invited may be able to approve the newcomer, and a viewer is
+#: offered to FAILOVER_MAX_CANDIDATES computers, not to all.
+INVITATION_PIN_MAX_S = 90 * 86400.0
 #: Bound on the persona map a link may require and a member may advertise
 #: (auto-xs9hz): one entry per member persona of the organization.
 PERSONA_MAP_MAX = 256
@@ -720,15 +724,22 @@ class TunnelHub:
 
     def __init__(self):
         self._tunnels: Dict[str, Dict[tuple, Tunnel]] = {}
-        #: token -> (publishing machine, expires_at); see FRESH_LINK_PIN_S.
+        #: token -> (publishing machine, expires_at, the inviter's persona for
+        #: an invitation); see FRESH_LINK_PIN_S and INVITATION_PIN_MAX_S.
         self._fresh_links: Dict[str, tuple] = {}
         self._fresh_links_swept_at = 0.0
 
-    def pin_fresh_link(self, token: str, machine: Optional[str], now: float) -> None:
-        """Remember who published *token*, for FRESH_LINK_PIN_S."""
+    def pin_fresh_link(self, token: str, machine: Optional[str], now: float, *,
+                       invitation: Optional[tuple] = None) -> None:
+        """Remember who published *token*, for FRESH_LINK_PIN_S. *invitation*
+        is (persona, expires_at) of whoever invited: then until it ends."""
         if not machine:
             return
-        self._fresh_links[token] = (machine, now + FRESH_LINK_PIN_S)
+        persona, until = None, now + FRESH_LINK_PIN_S
+        if invitation is not None:
+            persona, ends = invitation
+            until = max(until, min(ends, now + INVITATION_PIN_MAX_S))
+        self._fresh_links[token] = (machine, until, persona)
         if now - self._fresh_links_swept_at >= FRESH_LINK_SWEEP_S:
             self.sweep_fresh_links(now)
 
@@ -738,14 +749,20 @@ class TunnelHub:
         entry = self._fresh_links.get(token)
         if entry is None:
             return None
-        machine, expires_at = entry
+        machine, expires_at, _persona = entry
         if expires_at <= now:
             self._fresh_links.pop(token, None)
             return None
         return machine
 
+    def inviter(self, token: str, now: float) -> Optional[str]:
+        """The persona whose invitation *token* is, while it lives."""
+        if self.fresh_link_machine(token, now) is None:
+            return None
+        return self._fresh_links[token][2]
+
     def sweep_fresh_links(self, now: float) -> int:
-        expired = [t for t, (_m, exp) in self._fresh_links.items() if exp <= now]
+        expired = [t for t, (_m, exp, _p) in self._fresh_links.items() if exp <= now]
         for token in expired:
             del self._fresh_links[token]
         self._fresh_links_swept_at = now
@@ -1826,14 +1843,17 @@ def _ctrl_create_link(tunnel: "Tunnel", args: dict, store: RegistryStore,
             grant_id=grant_id,
         )
     )
-    _pin_fresh_link(tunnel, token, serving_machine, now)
+    _pin_fresh_link(tunnel, token, serving_machine, now, invitation=(
+        (tunnel.persona_pub, absolute_expires_at / 1000)
+        if target_type == "org:join" and absolute_expires_at is not None else None))
     result = {"token": token, "url": f"{base_url}/l/{token}"}
     if absolute_expires_at is not None:
         result["expires_at"] = absolute_expires_at
     return result
 
 
-def _pin_fresh_link(tunnel: "Tunnel", token: str, serving_machine, now) -> None:
+def _pin_fresh_link(tunnel: "Tunnel", token: str, serving_machine, now, *,
+                    invitation=None) -> None:
     """Rank the publishing tunnel first for FRESH_LINK_PIN_S. Every
     create-link pins: from 2026-09-15 to its fix this lived only in a
     receipt-gated branch no production publisher used, so no
@@ -1841,7 +1861,7 @@ def _pin_fresh_link(tunnel: "Tunnel", token: str, serving_machine, now) -> None:
     requirements was refused 4431."""
     hub = getattr(tunnel, "hub", None)
     if hub is not None and serving_machine is None:
-        hub.pin_fresh_link(token, tunnel.machine, float(now))
+        hub.pin_fresh_link(token, tunnel.machine, float(now), invitation=invitation)
 
 
 def _ctrl_revoke_link(tunnel: "Tunnel", args: dict, store: RegistryStore,
@@ -2777,6 +2797,8 @@ def _route_candidates(link, hub: TunnelHub, token: str, now: float) -> list:
     its grant lives in that machine's cache until org sync replicates it --
     and the rest of the org pool least-loaded after it; the pin orders, it
     never refuses (graph://6ad52a52-f75 principle 2). Otherwise least-loaded.
+    An invitation keeps that order while it lives, the inviter's other
+    computers second (INVITATION_PIN_MAX_S).
     """
     tunnels_for = getattr(hub, "tunnels_for", None)
     pool = list(tunnels_for(link.org_uuid)) if tunnels_for is not None else []
@@ -2814,6 +2836,11 @@ def _route_candidates(link, hub: TunnelHub, token: str, now: float) -> list:
         # before its persona cut catches up: the pin orders, it never
         # refuses.
         ordered = [t for t in ordered if _covers(t, requires)]
+    inviter = getattr(hub, "inviter", None)
+    persona = inviter(token, now) if inviter is not None else None
+    if persona:
+        # An invitation: after the publisher, the inviter's other computers.
+        ordered.sort(key=lambda t: t.persona_pub != persona)
     if publisher:
         ordered = publisher + [t for t in ordered if t is not publisher[0]]
     return ordered

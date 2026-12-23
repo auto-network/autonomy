@@ -235,3 +235,60 @@ def test_a_tunnel_that_serves_no_links_is_never_a_viewer_candidate(monkeypatch):
     only_hosts.register(_host_marked(Tunnel(host_sock, ORG, persona_pub=P1, machine=MACHINE_A)))
     ws = _dial(only_hosts, "f" * 32)
     assert ws.close_codes == [CLOSE_NO_TUNNEL] and not _opened(host_sock)
+
+
+# ── an invitation goes to whoever invited ─────────────────────────────
+
+def _crowd(hub, count=8):
+    for i in range(count):
+        hub.register(Tunnel(_TunnelSocket(), ORG, persona_pub=f"{i + 1:064x}", machine=f"{i + 100:064x}"))
+
+
+def _invited(app, client, clock, root, target_type="org:join"):
+    """(token, the inviter's machine) of a link published over a real tunnel,
+    in an organization with eight others and the inviter's second computer."""
+    register(client, clock, root, org_uuid=ORG)
+    hub, now = app.state.hub, app.state.now_fn()
+    join = target_type == "org:join"
+    with _tunnel(client, clock, root, caps=()) as (ws, machine):
+        made = _ctrl(ws, "create-link", {
+            "target_uuid": ORG if join else TARGET, "target_type": target_type,
+            **({"invite_ref": "ab" * 32, "expires_at": (now + 7 * 86400) * 1000} if join else {})})
+        assert made["ok"] is True, made
+        (mine,) = hub.tunnels_for(ORG)
+        mine.channels.update({bytes([n]) * 16: object() for n in range(3)})     # the busiest
+        _crowd(hub)
+        second = Tunnel(_TunnelSocket(), ORG, persona_pub=mine.persona_pub, machine=MACHINE_B)
+        second.channels[b"y" * 16] = object()
+        hub.register(second)
+        link = app.state.store.get_link(made["token"])
+
+        def order(later):
+            return [t.machine for t in relay_mod._route_candidates(
+                link, hub, made["token"], float(now + later))]
+        yield order, machine, lambda: hub.unregister(mine)
+        mine.channels.clear()
+
+
+def test_an_invitation_reaches_the_inviter_first_until_it_ends(app, client, clock, root):
+    for order, machine, leave in _invited(app, client, clock, root):
+        for later in (10, 3600, 7 * 86400 - 1):
+            assert order(later)[:2] == [machine, MACHINE_B]
+            assert len(order(later)) == 10              # it orders, nobody is refused
+        leave()                                         # that computer goes off
+        assert order(3600)[0] == MACHINE_B
+        assert MACHINE_B not in order(7 * 86400 + 1)[:3]
+
+
+def test_any_other_link_keeps_its_five_minutes_and_no_persona(app, client, clock, root):
+    for order, machine, _leave in _invited(app, client, clock, root, "note"):
+        assert order(10)[0] == machine and MACHINE_B not in order(10)[:3]
+        assert machine not in order(FRESH_LINK_PIN_S + 1)[:3]
+
+
+def test_an_invitation_without_end_is_forgotten_after_the_longest_time():
+    hub, token = TunnelHub(), "f" * 32
+    hub.pin_fresh_link(token, MACHINE_A, 1_000.0, invitation=(P1, 1e15))
+    ends = 1_000.0 + relay_mod.INVITATION_PIN_MAX_S
+    assert hub.inviter(token, ends - 1) == P1
+    assert hub.sweep_fresh_links(ends) == 1 and hub.inviter(token, ends) is None
