@@ -6,7 +6,7 @@ const run = promisify(execFile), assert = require('assert/strict');
 const root = path.resolve(__dirname, '../..'), repo = path.resolve(root, '../../../..');
 const config = {mission_id: 'm', org: 'autonomy'};
 const app = fs.readFileSync(path.join(repo,'tools/dashboard/static/app.js'),'utf8');
-const route = app.slice(app.indexOf('async function route()'));
+const route = app.slice(app.indexOf('async function route('));
 assert(route.indexOf("new CustomEvent('app:navigating')") >= 0);
 assert(route.indexOf("new CustomEvent('app:navigating')") < route.indexOf('window.Autonomy._activePluginId = null'), 'surface cleanup runs before lease identity disappears');
 const html = fs.readFileSync(path.join(root, 'ops.html'), 'utf8')

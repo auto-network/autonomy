@@ -145,17 +145,17 @@ def test_substrate_mounts_only_when_enabled(monkeypatch):
     org's explicit enable row still wins, so a disabled row unmounts it."""
     from tools.graph.plugin_cli import register_plugin_commands
     sub = argparse.ArgumentParser(prog="graph").add_subparsers(dest="cmd")
-    assert register_plugin_commands(
-        sub, payload_reader=lambda org: {"mission": {"enabled": False}}) == []
+    # Other plugins may be on by default as well: only this one is looked at.
+    assert "mission" not in register_plugin_commands(
+        sub, payload_reader=lambda org: {"mission": {"enabled": False}})
     assert "mission" not in sub.choices
     sub2 = argparse.ArgumentParser(prog="graph").add_subparsers(dest="cmd")
     mounted = register_plugin_commands(
         sub2, payload_reader=lambda org: {"mission": {"enabled": True}})
-    assert mounted == ["mission"]
+    assert "mission" in mounted
     assert "mission" in sub2.choices
     sub3 = argparse.ArgumentParser(prog="graph").add_subparsers(dest="cmd")
-    assert register_plugin_commands(
-        sub3, payload_reader=lambda org: {}) == ["mission"]   # no row: the default
+    assert "mission" in register_plugin_commands(sub3, payload_reader=lambda org: {})      # no row: the default
 
 
 def test_update_refs_append_never_wipe(parser, monkeypatch):

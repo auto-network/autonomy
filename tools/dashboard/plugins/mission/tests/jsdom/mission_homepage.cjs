@@ -23,6 +23,9 @@ const orgPicker = fs.readFileSync(path.join(
 // Likewise the shared presence directive (x-asset-presence, 30cf9a89).
 const assetPresence = fs.readFileSync(path.join(
   ROOT, "..", "..", "static", "js", "asset-presence.js"), "utf8");
+// base.html loads it before every page: the presence directive links sessions with it.
+const sessionAddress = fs.readFileSync(path.join(
+  ROOT, "..", "..", "static", "js", "lib", "session-address.js"), "utf8");
 const alpine = fs.readFileSync(path.join(
   REPO, "tools", "dashboard", "static", "vendor",
   "alpine-3.15.12.min.js"), "utf8");
@@ -98,6 +101,7 @@ window.fetch = (url) => {
     json: () => Promise.resolve(body || {}),
   });
 };
+window.eval(sessionAddress);
 window.eval(pageJs);
 window.eval(orgPicker);
 window.eval(assetPresence);
@@ -166,7 +170,13 @@ setTimeout(() => {
       comp.open(FIXTURES["/api/mission/missions"].missions[0]);
       // the interstitial is SYNCHRONOUS with the tap
       check("interstitial instant", comp.loading === true);
-      setTimeout(() => {
+      // until the content is there, not for a time that is usually enough
+      const opened = Date.now();
+      (function whenMounted(then) {
+        const f = d.querySelector("iframe");
+        if ((f && f.srcdoc) || Date.now() - opened > 3000) setTimeout(then, 60);
+        else setTimeout(() => whenMounted(then), 20);
+      })(() => {
         const frame = d.querySelector("iframe");
         check("frame exists", !!frame);
         check("frame content mounted", !!frame
@@ -221,7 +231,7 @@ setTimeout(() => {
         console.log("PASS homepage");
         process.exit(0);
       }, 60);
-    }, 60);
+    });
   } catch (err) {
     console.error("FAIL (exception): " + (err && err.stack || err));
     process.exit(1);
