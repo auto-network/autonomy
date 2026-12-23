@@ -10,7 +10,7 @@
  * Server: GET /api/summary/document/<note>, POST …/say and …/decide, and
  * POST /api/graph/suggestion/<id>/undo (or keep, put-back, for wording that
  * came another way than this conversation).
- * The text box is the page's own (SUMMARY_VIEW.box) once the page has one.
+ * The text box is the page's own, with its microphone (SUMMARY_VIEW.editor).
  */
 (function () {
   'use strict';
@@ -43,6 +43,7 @@
     '.dv-fold{display:grid;grid-template-rows:0fr;transition:grid-template-rows .34s cubic-bezier(.22,.9,.28,1)}.dv-fold.on{grid-template-rows:1fr}.dv-fold>div{overflow:hidden;min-height:0;visibility:hidden;transition:visibility 0s .3s}.dv-fold.on>div{visibility:visible;transition:none}.dv-two{display:grid;grid-template-columns:1fr 1fr;gap:9px;padding-top:8px}',
     '#sv .dv-opt{min-height:52px;border-radius:15px;padding:8px 14px;font-weight:600;background:oklch(calc(var(--p,0) + var(--q,1)*.46) .05 var(--h));transition:transform .1s}#sv .dv-opt.go{background:var(--ink);color:var(--sheet)}#sv .dv-opt:active{transform:scale(.975)}',
     '#sv .dv-link{min-height:44px;padding:0 10px;font-weight:550;text-decoration:underline;text-decoration-color:var(--tint);text-decoration-thickness:1.5px;text-underline-offset:5px}',
+    '#sv .dv-tray .ed{background:var(--sheet)}#sv .dv-tray .tx{touch-action:pan-y}',
     '.dv-ed{display:flex;align-items:flex-end;border-radius:24px;background:var(--sheet)}#sv .dv-tx{flex:1;min-width:0;min-height:48px;max-height:128px;overflow-y:auto;padding:12px 0 12px 18px;font-size:17px;line-height:24px;outline:none;white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;touch-action:pan-y}.dv-tx:empty:before{content:attr(data-hint);color:var(--sub);pointer-events:none}',
     '#sv .dv-send{flex:none;width:52px;height:48px;display:grid;place-items:center}.dv-send svg{width:36px;height:36px;padding:9px;border-radius:36px;background:var(--mute);fill:none;stroke:var(--sheet);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;transition:background .15s}.dv-ed.has .dv-send svg{background:var(--ink)}',
     '.dv-toast{position:absolute;z-index:4;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;visibility:hidden;transition:opacity .22s,transform .22s,visibility 0s .22s;background:var(--ink);color:var(--sheet);border-radius:14px;display:flex;align-items:center;padding:0 16px;min-height:48px;width:max-content;max-width:calc(100% - 32px);font-weight:550}.dv-toast.on{opacity:1;visibility:visible;transform:translate(-50%,0);transition:opacity .22s,transform .22s}#sv .dv-toast button{min-height:48px;margin-right:-8px;padding:0 10px;font-weight:650;text-decoration:underline;text-underline-offset:3px}',
@@ -101,7 +102,7 @@
 
   function View(opts) {
     var self = this, note = opts.note, from = opts.from, host = document.getElementById('sv') || document.body;
-    var doc = null, units = [], sel = null, sent = null, showOld = false, writing = null, closed = false, touched = false, kept = 0;
+    var doc = null, units = [], sel = null, sents = [], showOld = false, writing = null, closed = false, touched = false, kept = 0;
     if (!document.getElementById('dv-css')) { var st = el('style'); st.id = 'dv-css'; st.textContent = CSS; document.head.appendChild(st); }
 
     var root = el('div', 'dv'); root.tabIndex = -1; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true');
@@ -127,7 +128,7 @@
       load().then(arrived, function () { /* keep what is shown; asked for again below */ }).then(function () { loading = false; if (again) { again = false; refresh(); } });
     }
     /* A reply is announced by the dashboard's event stream; asking now and then covers a missed one. */
-    var es = null, tick = 0, beat = setInterval(function () { tick++; if (!document.hidden && (sent && !sent.replied ? tick % 2 === 0 : tick % 15 === 0)) refresh(); }, 1000);
+    var es = null, tick = 0, beat = setInterval(function () { tick++; if (!document.hidden && (sents.some(function (m) { return !m.reply; }) ? tick % 2 === 0 : tick % 15 === 0)) refresh(); }, 1000);
     try { es = new EventSource('/api/events'); es.addEventListener('setting.changed', function (ev) { try { if (/^session\.message/.test(JSON.parse(ev.data).set_id)) refresh(); } catch (e) { /* not ours */ } }); } catch (e) { /* the clock covers it */ }
 
     /* ---- drawing ---- */
@@ -228,11 +229,12 @@
     if (vv) { vv.addEventListener('resize', keyboard); vv.addEventListener('scroll', keyboard); }
 
     /* ---- the conversation ---- */
-    function about(s) { return sent && s && sent.start < s.end && s.start < sent.end ? sent : null; }
+    /* The last thing said about these words in this visit; answered: the last that has an answer. */
+    function about(s, answered) { return s && sents.filter(function (m) { return m.start < s.end && s.start < m.end && (!answered || m.reply); }).pop() || null; }
     function talk() {
-      if (!sel) return; var m = about(sel), g = sel.sug, r = m && m.reply, keptOne = keptAt(sel);
+      if (!sel) return; var m = about(sel), g = sel.sug, heard = about(sel, true), r = heard && heard.reply, keptOne = keptAt(sel);
       if (!r && g) doc.said.forEach(function (x) { if (x.reply && g.talk && x.id === g.id) r = x.reply; });
-      line.textContent = ''; if (r && !(m && !m.reply)) { add(line, el('p', null, r.text), r.sub ? el('p', null, r.sub) : null); }
+      line.textContent = ''; if (r) { add(line, el('p', null, r.text), r.sub ? el('p', null, r.sub) : null); }
       mode.className = 'dv-mode' + (m && !m.reply && m.state !== 'waiting' ? ' wait' : '');
       mode.textContent = !doc.writer ? 'Nobody answers for this document yet.' : !m || m.reply ? '' : m.state === 'sending' ? 'Sending' : m.state === 'waiting' ? 'It isn\u2019t running right now. It gets this as soon as it is.' : (doc.writer.label || 'The writer') + ' has it';
       now.classList.toggle('on', !!(g || keptOne)); choose.classList.toggle('on', !!g); boxAt.style.display = doc.writer ? '' : 'none';
@@ -241,21 +243,21 @@
     function keptAt(s) { return s && doc.suggestions.filter(function (g) { return g.state === 'kept' && g.at != null && g.at < s.end && s.start < g.end; }).pop(); }
     function say(words) {
       words = String(words || '').trim(); if (!words || !sel) return Promise.resolve(false);
-      var m = sent = { start: sel.start, end: sel.end, state: 'sending', text: words }; settle(); talk();
+      var m = { start: sel.start, end: sel.end, state: 'sending', text: words }; sents.push(m); settle(); talk();
       return call('/api/summary/document/' + encodeURIComponent(note) + '/say', { start: m.start, end: m.end, version: doc.version, text: words }).then(function (d) {
-        m.id = d.id; m.state = d.delivered ? 'delivered' : 'waiting'; if (sent === m) talk(); return true;
+        m.id = d.id; m.state = d.delivered ? 'delivered' : 'waiting'; talk(); return true;
       }, function (e) {
-        if (sent === m) sent = null; talk(); notice(e.status === 409 ? 'The text has changed. Have another look.' : 'That didn\u2019t send. Your words are still here.'); if (e.status === 409) refresh(); return false;
+        sents = sents.filter(function (x) { return x !== m; }); talk(); notice(e.status === 409 ? 'The text has changed. Have another look.' : 'That didn\u2019t send. Your words are still here.'); if (e.status === 409) refresh(); return false;
       });
     }
     function arrived(d) {
-      if (closed) return; var was = doc, m = sent; doc = d;
+      if (closed) return; var was = doc, m = null; doc = d;
       if (!was) { render(); return; }
-      if (m && m.id && !m.reply) d.said.forEach(function (x) { if (x.id === m.id) { m.state = x.state === 'waiting' ? 'waiting' : 'delivered'; if (x.reply) m.reply = x.reply; } });
-      if (m && m.reply && !m.shown) {
-        m.shown = true; var g = d.suggestions.filter(function (x) { return x.talk && x.id === m.id; })[0];
-        if (g && about(sel) === m && was.version === d.version && sel.start === g.at && sel.end === g.end) { talk(); write(g); return; }
-        if (g) render(); talk(); if (g && about(sel) !== m && g.at != null) notice('New wording is ready', 'Show', function () { var u = units.filter(function (x) { return x.sug && x.sug.id === g.id; }); if (u.length) { paint(u); start(); } }); return;
+      sents.forEach(function (s) { if (s.id && !s.reply) d.said.forEach(function (x) { if (x.id === s.id) { s.state = x.state === 'waiting' ? 'waiting' : 'delivered'; if (x.reply) { s.reply = x.reply; m = s; } } }); });
+      if (m) {
+        var g = d.suggestions.filter(function (x) { return x.talk && x.id === m.id; })[0];
+        if (g && about(sel, true) === m && was.version === d.version && sel.start === g.at && sel.end === g.end) { talk(); write(g); return; }
+        if (g) render(); talk(); if (g && about(sel, true) !== m && g.at != null) notice('New wording is ready', 'Show', function () { var u = units.filter(function (x) { return x.sug && x.sug.id === g.id; }); if (u.length) { paint(u); start(); } }); return;
       }
       function shape(x) { return JSON.stringify([x.version, x.suggestions.map(function (s) { return [s.id, s.state, s.at]; })]); }
       if (shape(was) !== shape(d) && !writing && !press) render();
@@ -293,11 +295,11 @@
     keep.onclick = function () {
       var g = sel && sel.sug; if (!g || busy) return; busy = true; settle(); buzz(); var u = sel.units[0]; showOld = false; tint(u); u.el.classList.add('keep');
       var id = g.id; decide(g, true).then(function (r) { id = r.comment && r.comment.id || r.comment || g.id; return load(); }).then(function (d) {
-        kept++; sent = null; setTimeout(function () { letGo(); doc = d; render(); notice('Kept', 'Undo', function () { undo(id); }); }, 420);
+        kept++; sents = []; setTimeout(function () { letGo(); doc = d; render(); notice('Kept', 'Undo', function () { undo(id); }); }, 420);
       }).catch(function (e) { u.el.classList.remove('keep'); sorry(e); }).then(function () { busy = false; });
     };
     back.onclick = function () {
-      var g = sel && sel.sug; if (!g || busy) return; busy = true; settle(); buzz(); showOld = false; sent = null;
+      var g = sel && sel.sug; if (!g || busy) return; busy = true; settle(); buzz(); showOld = false; sents = sents.filter(function (m) { return !m.reply || !about(sel) || m.end <= sel.start || m.start >= sel.end; });
       decide(g, false).then(load).then(function (d) { swap(function () { doc = d; render(); }); setTimeout(talk, 170); }).catch(sorry).then(function () { busy = false; });
     };
     function undo(id) { if (busy) return; busy = true; toast.classList.remove('on'); act(id, 'undo').then(load).then(function (d) { kept--; swap(function () { doc = d; render(); }); setTimeout(talk, 170); }).catch(sorry).then(function () { busy = false; }); }
@@ -311,8 +313,8 @@
 
     /* ---- the text box: the page's own when it has one ---- */
     function box() {
-      var make = window.SUMMARY_VIEW && window.SUMMARY_VIEW.box, label = (doc.writer || {}).label || '';
-      if (make) return make({ key: 'document:' + note, hint: 'What do you think?', to: label, send: say });
+      var make = window.SUMMARY_VIEW && window.SUMMARY_VIEW.editor;
+      if (make) { var own = make(say); own.to = function () { return (doc.writer || {}).ref; }; own.placeholder = 'What do you think?'; own.draft('document:' + note); return own; }
       var ed = el('div', 'dv-ed'), tx = el('div', 'dv-tx'), b = el('button', 'dv-send'); tx.contentEditable = 'true'; tx.setAttribute('role', 'textbox'); tx.setAttribute('aria-label', 'What do you think?'); tx.dataset.hint = 'What do you think?';
       b.setAttribute('aria-label', 'Send'); b.innerHTML = '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V3.500M4 8l5-5 5 5"/></svg>';
       function has() { ed.classList.toggle('has', !!tx.textContent.trim()); }
@@ -333,7 +335,7 @@
     shapeFrom(); root.getBoundingClientRect(); requestAnimationFrame(function () { root.classList.add('open'); root.focus({ preventScroll: true }); });
     load().then(function (d) { if (closed) return; doc = d; render(); boxAt.appendChild(box()); if (!touched) hint.textContent = d.writer ? 'Tap any sentence to talk about it' : ''; },
       function (e) { text.appendChild(el('p', null, e.status === 404 ? 'This document isn\u2019t here any more.' : 'This document didn\u2019t open. Go back and try again.')); });
-    this.state = function () { return { doc: doc, sel: sel, sent: sent, writing: !!writing }; };
+    this.state = function () { return { doc: doc, sel: sel, sents: sents, writing: !!writing }; };
   }
 
   /* A card's link to a document (/summary?document=<note>) opens it here, over the page. */

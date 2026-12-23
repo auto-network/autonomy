@@ -14,7 +14,7 @@ const fixture = {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {
     {id: 'b', label: 'Desk', title: 'Desk', now: '', source: {kind: 'session', ref: 's2@beta'}, asks: [ask('q2', 's2@beta')]}]}]};
 const inner = '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(fixture)
   + ';window.sent=[];window.SUMMARY_TRANSPORT={message:m=>window.failNext?(window.failNext=0,Promise.reject(1)):(sent.push(m),Promise.resolve()),answer:m=>(sent.push(m),Promise.resolve())};</script><script>'
-  + read(path.join(page, 'dictate.js')) + '</script><script>' + read(path.join(page, 'card-talk.js')) + '</script>' + read(path.join(page, 'summary-view.html'));
+  + read(path.join(page, 'dictate.js')) + '</script><script>' + read(path.join(page, 'card-talk.js')) + '</script><script>' + read(path.join(page, 'document.js')) + '</script>' + read(path.join(page, 'summary-view.html'));
 const outer = `<!doctype html><script>window.Autonomy={_activePluginId:'summary',plugins:[],voiceSurfaces:[{id:'summary',voice:{live_transcript:true,replace_caption:true,replace_controls:true}}]};</script>
   <script src="/voice-store.js"></script><script defer src="/alpine.js"></script><iframe id="f" src="/inner" style="width:390px;height:760px;border:0"></iframe>`;
 const vendor = path.join(dash, 'static/vendor'), alpine = fs.readdirSync(vendor).find(f => /^alpine-.*\.js$/.test(f));
@@ -103,6 +103,18 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
     D.querySelector('.ct .send').click();await wait(150);out.talkSendsAMessage=W.sent.length===1&&W.sent[0].text==='what happens to old loans then'&&W.sent[0].ask==='q1'&&!W.sent[0].option&&ct().value===''&&!v.surfaceClaim;
     mic(ct()).click();await wait();v.setBufferText('and one more');await wait();D.querySelector('.ct-back').click();await wait(400);out.leavingTheTalkStops=!v.surfaceClaim&&v.micMode==='muted'&&!D.querySelector('.ct');
     await open();out.theTalkKeepsUnsentWords=ct().value==='and one more';ct().value='';W.CardTalk.close();await wait(1300);
+    // a document over the page: the same microphone, and the words go to who answers for the document
+    const S=(id,start,end,t)=>({id,start,end,lead:false,spans:[{t}]}),text={note:'n1',org:'o',version:1,title:'T',lines:[],suggestions:[],said:[],writer:{ref:'w@alpha',label:'The keeper'},
+      blocks:[{id:'0',kind:'paragraph',level:0,marker:'',sentences:[S('0.0',0,14,'Lock the door.'),S('0.1',15,30,'Sweep the room.')]}]},posts=[],real=W.fetch;
+    W.fetch=(u,o)=>/api.summary.document/.test(u)?Promise.resolve(new W.Response(JSON.stringify(o&&o.body?(posts.push([u,JSON.parse(o.body)]),{id:'m1',delivered:true}):text),{status:200})):real.call(W,u,o);
+    D.dispatchEvent(new W.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await wait(500);say().value='';W.DocumentView.open({note:'n1'});for(let n=0;n<40&&!D.querySelector('.dv-tray .ed');n++)await wait(50);await wait(500);
+    const pick=i=>{const e=D.querySelectorAll('.dv-s')[i],q=e.getClientRects()[0],o={bubbles:true,button:0,pointerId:1,clientX:q.left+20,clientY:q.top+8};e.dispatchEvent(new W.PointerEvent('pointerdown',o));e.dispatchEvent(new W.PointerEvent('pointerup',o))},ed=()=>D.querySelector('.dv-tray .ed');
+    pick(0);await wait(700);out.documentCanTalk=ed().classList.contains('can-talk')&&mic(ed()).getBoundingClientRect().width>=44;
+    mic(ed()).click();await wait();v.setBufferText('say which');await wait();out.documentHears=ed().value==='say which'&&ed().classList.contains('talking');
+    pick(1);await wait(1600);v.setBufferText('say which room');await wait();out.choosingAnotherSentenceKeepsListening=ed().value==='say which room'&&!!v.surfaceClaim&&D.querySelector('.dv-s.sel').textContent==='Sweep the room.';
+    D.querySelector('.dv-tray .send').click();await wait(100);out.documentSends=posts.length===1&&posts[0][1].text==='say which room'&&posts[0][1].start===15&&ed().value===''&&!v.surfaceClaim;
+    mic(ed()).click();await wait();v.setBufferText('and then');await wait();D.querySelector('.dv-done').click();await wait(900);out.leavingADocumentStops=!v.surfaceClaim&&v.micMode==='muted'&&!D.querySelector('.dv');
+    W.DocumentView.open({note:'n1'});for(let n=0;n<40&&!D.querySelector('.dv-tray .ed');n++)await wait(50);out.documentKeepsUnsentWords=ed().value==='and then';ed().value='';W.DocumentView.close();await wait(500);W.fetch=real;
     // leaving the page in the app
     await wait(500);const box=say();box.value='';mic(box).click();await wait();v.setBufferText('on my way out');await wait();
     window.dispatchEvent(new Event('app:navigating'));await wait();out.leaving=!v.surfaceClaim&&v.micMode==='muted'&&box.value==='on my way out';
