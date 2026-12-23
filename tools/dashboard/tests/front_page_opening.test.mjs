@@ -43,6 +43,16 @@ for (const key of ['pending-slot', 'slot-enrolled', 'open-credentials']) {
 test('a place or colors that cannot be read: the front page as usual', () => {
   const r = open('/', { ...front, frontPagePlace: '{broken', frontPageLook: 'null' }); assert.equal(r.at, '/summary'); assert.equal(r.state.front, null); assert.deepEqual(r.vars, {});
 });
+test('of two pages opened at once only the last is drawn', async () => {
+  const from = app.indexOf('let _routeTurn = 0;'), to = app.indexOf("  const isTerminalPage", from), drawn = [], go = [];
+  const window = { location: { pathname: '/beads' }, dispatchEvent() {}, Autonomy: { refreshPlugins: () => new Promise((ok) => go.push(ok)) } };
+  const route = new Function('window', 'CustomEvent', 'closeGlobalSearch', '_checkVersion', '_renderSidebarPlugins', 'draw', app.slice(from, to) + 'draw(path);}\nreturn route;')(
+    window, class {}, () => {}, async () => {}, () => {}, (p) => drawn.push(p));
+  const first = route(); await null; window.location.pathname = '/summary'; const second = route();
+  while (go.length < 2) await new Promise((ok) => setTimeout(ok));
+  go.forEach((ok) => ok()); await Promise.all([first, second]);
+  assert.deepEqual(drawn, ['/summary']);
+});
 test('the front page is drawn before the plugins are asked for; every other page after', async () => {
   const boot = app.slice(app.lastIndexOf('(async () => {'));
   for (const [at, want] of [['/summary', 'place,route at once,plugins,sidebar'], ['/beads', 'plugins,sidebar,place,route,restore']]) {

@@ -2469,7 +2469,13 @@ function renderMissionScreenFragment() {
   if (frame) frame.src = src;
 }
 
+// A page that was overtaken while it still waited is not drawn: the address is
+// already the next one's, and both would draw it. On the front page that left a
+// second status, emptying the words of the first every 0.7 seconds.
+let _routeTurn = 0;
+
 async function route({ atOnce = false } = {}) {
+  const turn = ++_routeTurn;
   // Let a writing surface pause its microphone while its lease still exists.
   // Clearing plugin identity/claims first makes safe owner-checked cleanup too late.
   window.dispatchEvent(new CustomEvent('app:navigating'));
@@ -2494,6 +2500,7 @@ async function route({ atOnce = false } = {}) {
   if (!atOnce) {
     await _checkVersion();
     await window.Autonomy.refreshPlugins();
+    if (turn !== _routeTurn) return;
     _renderSidebarPlugins();
   }
   const path = window.location.pathname;
