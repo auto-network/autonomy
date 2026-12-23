@@ -58,6 +58,8 @@ async function check(size, kind, code) {
   await check(phone, 'status', `out.asToday=$('.card').dataset.id==='status:a'&&$('.card h2').textContent.includes('ready')&&gone();
     next(t=>{t[0].run={state:'writing',why:''}});await wait(1200);out.keptWhileWriting=all('.card').some(c=>c.dataset.id==='status:a');
     out.oneSection=row().join()==='Section a,2 quiet';`);
+  for (const size of [phone, ['375', '667']]) for (const kind of ['asks', 'status', 'empty'])
+    await check(size, kind, `await wait(200);out.nothingToScroll=D.documentElement.scrollHeight<=innerHeight;scrollTo(0,99);await wait(50);out.staysPut=scrollY===0;out.noLineUnderThePile=!$('.under p');`);
   await check(phone, 'wrong-start', `out.startsWhereSomethingIs=$('.card').dataset.id==='q1'&&$('.topics [aria-selected=true]').dataset.id==='a';`);
   await check(phone, 'empty', `out.saysItOnce=(D.body.innerText.match(/Nothing needs you/g)||[]).length===1&&gone()&&row().join()==='3 quiet'&&!$('.stack .plain')&&!$('.stack .why');
     next(t=>{t[2].asks=[${JSON.stringify(ask('q7'))}]});await wait(1200);out.thenAQuestion=$('.card').dataset.id==='q7'&&row().join()==='Section d,2 quiet';`);

@@ -33,7 +33,7 @@ const got = [], server = http.createServer((q, r) => {
     const card = await t.js(`document.querySelector('.card').getBoundingClientRect().height`); await shot('empty');
     await pick(S, 'shed.png', 'a list of the drills.pdf'); let s = await strips(S);
     out['both show, and can be sent without words'] = s.n === 2 && s.up === 0 && s.send && s.h < 130; out['to the session of the box'] = await t.js(`ups.every(u=>u.ref==='s1@alpha')`); await shot('two');
-    out['the card stays as it was'] = card === await t.js(`document.querySelector('.card').getBoundingClientRect().height`);
+    out['the card gives way, and nothing of it is under the box'] = await t.js(`(c=>c.height<${card}&&Math.max(...[...document.querySelectorAll('.card')].map(x=>x.getBoundingClientRect().bottom))<=document.querySelector('.say .ed').getBoundingClientRect().top)(document.querySelector('.card').getBoundingClientRect())`);
     await type(S, 'word '.repeat(300)); s = await strips(S); out['never taller than its limit'] = s.h <= 260; await shot('long');
     await t.js(`document.querySelectorAll('.say .strip button')[1].click()`); out['one can be taken off'] = (await strips(S)).n === 1;
     // each section keeps its own
