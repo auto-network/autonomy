@@ -81,7 +81,14 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
     await to('a');mic(say()).click();await wait();await to('b');mic(say()).click();await wait(900);out.theirOwnPauseLetsGo=!on()&&say().to()==='s2@beta'&&!whose();
     mic(say()).click();await wait();v.setBufferText('for the second');await wait();D.querySelector('.say .send').click();await wait(200);{const m=W.sent.pop();out.andOnAgainItGoesWhereTheBoxSays=m.text==='for the second'&&m.to.ref==='s2@beta'}
     await to('a');mic(say()).click();await wait();await to('b');v.setMicMode('muted');await wait(400);await to('a');await to('b');out.backWithThemItLetsGo=say().to()==='s2@beta'&&!whose();
-    await to('a');mic(say()).click();await wait();await to('b');document.dispatchEvent(new CustomEvent('app:navigating'));window.dispatchEvent(new CustomEvent('app:navigating'));await wait(100);out.leavingMutesOverAnotherSectionToo=!v.surfaceClaim&&v.micMode==='muted'&&!on();await to('a')}
+    await to('a');mic(say()).click();await wait();await to('b');document.dispatchEvent(new CustomEvent('app:navigating'));window.dispatchEvent(new CustomEvent('app:navigating'));await wait(100);out.leavingMutesOverAnotherSectionToo=!v.surfaceClaim&&v.micMode==='muted'&&!on();await to('a')
+    // an answer of another session arrives under the card while they dictate to the card's
+    const said=l=>{const s=JSON.parse(JSON.stringify(W.SUMMARY_VIEW.state()));s.orgs[0].messages=l;s.orgs[0].updated_at='m'+l.length+Math.random();W.SUMMARY_VIEW.replace(s);return wait(1300)},at=new Date().toISOString();
+    mic(say()).click();await wait();const old=['for the first','about lending today'].map((text,i)=>({id:'msg:old'+i,place:{kind:'gone',ref:''},to:{ref:'s1@alpha',label:'x'},text,at,updated_at:at,seen_at:at,state:'delivered'}));       // what was sent to the card before is no longer there
+    await said([...old,{id:'msg:9',place:{kind:'section',ref:'a',about:''},to:{ref:'s2@beta',label:'Desk'},text:'Open?',at,state:'replied',updated_at:at,seen_at:at,reply:{text:'On Saturday.',at}}]);
+    v.setBufferText('to the first one');await wait();out.anAnswerArrivingUnderTheCardChangesNobody=on()&&!!v.surfaceClaim&&say().to()==='s1@alpha'&&say().value==='to the first one'&&/On Saturday/.test(D.querySelector('.say .th').innerText)&&whose().startsWith('To ');
+    D.querySelector('.say .send').click();await wait(300);{const m=W.sent.pop();out.andItGoesToTheOneItWasBegunFor=m.text==='to the first one'&&m.to.ref==='s1@alpha'&&m.ask==='q1'}
+    await said([]);await wait(200)}
     // the only sign of listening is its microphone: covering it stops it, here or in the app around the page
     for(const [name,doc,css] of [['page',D,'position:fixed;inset:0;z-index:99999'],['app',document,'position:fixed;inset:0;z-index:99999']]){
       say().value='';mic(say()).click();await wait();v.setBufferText('covered');await wait();

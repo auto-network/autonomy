@@ -55,7 +55,8 @@
     v.back = back; v.box = el('div', 'ct-box'); v.said = el('div', 'ct-lines'); v.cardEl = el('div', 'ct-card'); v.said.setAttribute('role', 'log');
     v.frame = el('div', 'ct-in');
     v.ed = V().editor(function (text, files) { return send(v, text, files); });
-    v.ed.to = function () { var y = V().find(id); return y && y.a.ref && y.a.ref.ref; };
+    /* whom it goes to: a card's session; for a status card whoever the exchange in it was with, never changed under words */
+    v.to = V().whom(x.a, 'talk:' + id); v.ed.to = function () { return v.to && v.to.ref; };
     v.ed.draft('talk:' + id); v.ed.placeholder = 'Talk about this'; v.box.appendChild(v.ed);
     v.ed.box.addEventListener('input', function () { if (!v.about) v.about = showing(id); });
     add(v.frame, v.cardEl, add(el('div', 'ct-talk'), v.said, v.box)); root.appendChild(v.frame);
@@ -92,13 +93,13 @@
     v.about = undefined; v.sending.push(m); draw(true);
     /* a status card stands for its section: written there, to the session behind it */
     var place = a.kind === 'info' ? { kind: 'section', ref: a.topic } : { kind: 'card', ref: a.id, about: clipped(a.ask, 118) };
-    return Promise.resolve(V().tell(place, a.ref, text, { label: who(a), showing: about, topic: a.kind === 'info' ? a.topic : undefined,
+    return Promise.resolve(V().tell(place, v.to, text, { label: who(v), showing: about, topic: a.kind === 'info' ? a.topic : undefined,
       late: function (s) { m.state = s; if (view === v) draw(true); } }, files)).then(function (ok) {
       if (ok === false) { v.sending.splice(v.sending.indexOf(m), 1); v.about = about; } else m.state = 'sent';
       if (view === v) draw(true); return ok;
     });
   }
-  function who(a) { return a.ref && a.ref.label || 'the session'; }
+  function who(v) { return v.to && v.to.label || 'the session'; }
 
   /* ---- what the server has, and what was sent just now and isn't there yet ---- */
   function linesOf(v, a) {
@@ -114,6 +115,7 @@
     var v = view; if (!v) return; var x = V().find(v.id), a = x && x.a;
     if (!a || a.dismissed) { close(); return; }
     v.root.style.setProperty('--h', hue(document.getElementById('sv')));
+    v.to = V().whom(a, 'talk:' + v.id);
     drawCard(v, a); drawLines(v, a, mine === true);
     v.had = !!a.answer;
   }
@@ -140,7 +142,7 @@
     v.words = { id: a.id, text: words };
   }
   function drawLines(v, a, mine) {
-    var L = linesOf(v, a), n = L[L.length - 1], sig = JSON.stringify(L.map(function (l) { return [l.id, l.text, l.more, l.state]; })) + who(a) + (n && n.who === 'you' ? sentLine(n) : ''); if (sig === v.lines) return;
+    var L = linesOf(v, a), n = L[L.length - 1], sig = JSON.stringify(L.map(function (l) { return [l.id, l.text, l.more, l.state]; })) + who(v) + (n && n.who === 'you' ? sentLine(n) : ''); if (sig === v.lines) return;
     var s = v.said, end = s.scrollHeight - s.scrollTop - s.clientHeight < 60, y = s.scrollTop, first = !v.lines, box = el('div', 'ct-in_'), last = L.length - 1, news = last >= 0 && L[last].who === 'them' && L[last].id !== v.newest; v.lines = sig;
     var mineLast = -1; L.forEach(function (l, i) { if (l.who === 'you') mineLast = i; });
     L.forEach(function (l, i) {
@@ -152,7 +154,7 @@
       } else if (i === last) add(box, add(el('div', 'now_' + (l.text.length > 130 ? ' long' : '') + (news && !first ? ' fresh' : '')), el('h2', null, l.text), l.more ? el('p', null, l.more) : null));
       else add(box, el('p', 'ln', l.text), l.more ? el('p', 'sb', l.more) : null);
     });
-    if (!L.length) box.appendChild(el('p', 'ct-who', 'Ask ' + clipped(who(a), 60) + ' anything about this.'));
+    if (!L.length) box.appendChild(el('p', 'ct-who', 'Ask ' + clipped(who(v), 60) + ' anything about this.'));
     s.textContent = ''; s.appendChild(box);
     [].forEach.call(box.querySelectorAll('.me'), function (p) { opens(v, p); });
     s.scrollTop = 0; s.scrollTop = end || mine || first ? s.scrollHeight : y;

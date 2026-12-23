@@ -686,8 +686,14 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    c.addEventListener('click',function(e){if(moved){moved=false;e.stopPropagation();e.preventDefault()}},true);
    c.addEventListener('click',function(){if(pile[0]===c&&!c._over)expand(a,c)})}
  /* what was said on the card on top, the newest of it; a tap opens the whole conversation. What was said to a section without a status card shows under any of its cards. */
- function panel(){var t=topic(),a=topCard(),mine=a&&a.ref&&a.ref.ref&&a.kind!=='asked'&&a.kind!=='over',p=mine&&a.kind!=='info'?thread('card',a.id,null,true):null;if(!p&&(!mine||a.kind==='info'||!info(t)))p=thread('section',t.id);
-   if(p&&mine&&window.CardTalk){p.classList.add('opens_');p.onclick=function(e){if(!e.target.closest('button,a'))CardTalk.open(a.id)}}return p}
+ /* what stands under the cards on a phone, and with it whose the box is: the exchange on the card on top; else, where no status card carries
+    it, what was said in the section. *foreign*: the section's under a card that has nothing to do with it. Panel and box both ask here. */
+ function beneath(){var t=topic(),a=topCard(),card=!!a&&!!a.ref&&!!a.ref.ref&&a.kind!=='asked'&&a.kind!=='over',ask=card&&a.kind!=='info',m;
+   if(ask&&(m=shown_('card',a.id)))return {kind:'card',ref:a.id,m:m,opens:a.id};
+   if((!ask||!info(t))&&(m=shown_('section',t.id)))return {kind:'section',ref:t.id,m:m,opens:card&&!ask?a.id:null,foreign:ask};
+   return null}
+ function panel(){var b=beneath(),p=b&&thread(b.kind,b.ref,null,true);
+   if(p&&b.opens&&window.CardTalk){p.classList.add('opens_');p.onclick=function(e){if(!e.target.closest('button,a'))CardTalk.open(b.opens)}}return p}
  var underId=null,underT=0;
  /* another card came on top: once it lies still, whatever moves under it */
  function underTop(){if(underT)return;underT=setTimeout(function(){underT=0;if(wide.matches||overOn())return;if(pile[0]&&body_(pile[0]).go!=='rest'){underTop();return}var a=topCard();if((a&&a.id)!==underId)drawUnder()},120)}
@@ -757,7 +763,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function fill(a){body.classList.remove('wish_');body.textContent='';foot.textContent='';sheet.classList.toggle('info',a.kind==='info'||a.kind==='asked');sheet.classList.toggle('line',a.kind==='line');if(a.kind==='line'){sheet.classList.remove('done');fillLine(a);return}if(a.kind==='asked'){sheet.classList.remove('done');a.item?fillWish(a):fillAsked(a);return}
    /* a status tells; it asks nothing. What it says, what changed, what could go wrong, what comes next; then one box for asking the session, under its name */
    if(a.kind==='info'){var s=a.s,g,n,w=a.ref&&a.ref.ref,who=w&&(a.ref.label||'the session behind this'),low=el('div','to_');sheet.classList.remove('done');add(body,el('h2','q',stand(s)),s.about?el('p','about',s.about):null,told(s),talkIn(a),lines('Since you looked',s.changed,'',true),lines('At risk',s.risks,'risk',true),lines('Next',s.next,'',true),lines('Decided without you',s.decided,'',true));
-     body.appendChild(thread('section',a.topic)||el('span'));if(w){g=editor(function(v,up){return tell({kind:'section',ref:a.topic},a.ref,v,{topic:a.topic,label:who},up)});g.to=function(){return w};g.draft('s:'+a.id);g.placeholder='Ask '+short(who,26);foot.appendChild(add(low,sess(w,who),s.at?el('span','when','Updated '+ago(s.at)):null));foot.appendChild(g)}
+     body.appendChild(thread('section',a.topic)||el('span'));if(w){var to_=whom(a,'s:'+a.id),by_=to_.label||who;g=editor(function(v,up){return tell({kind:'section',ref:a.topic},to_,v,{topic:a.topic,label:by_},up)});g.to=function(){return to_.ref};g.draft('s:'+a.id);g.placeholder='Ask '+short(by_,26);foot.appendChild(add(low,sess(w,who),s.at?el('span','when','Updated '+ago(s.at)):null));foot.appendChild(g)}
      n=again(a);body.appendChild(add(el('div','ends_'),n,a.last?null:gone_(a)));return}
    sheet.classList.toggle('done',status(a)==='done'&&!a.answer.work.quiet);var onsend,f=editor(function(v,up){return onsend(v,up)});f.to=function(){return a.ref&&a.ref.ref};f.draft('q:'+a.id+(a.answer?':after':''));
    if(own(a)){var w=a.answer.work||{},st=status(a),gone=function(){collapse(true);setTimeout(function(){dismiss(a)},calm.matches?0:240)};add(body,el('p','was',a.ask),spoke(a)?el('h2','q',title(a)):null,standsLine_(a),news(a,true),ownWords(a),sentLine(a),steps(a),running(a),st==='failed'&&w.note&&!w.update?el('p','why',w.note):null,trail(a),talkIn(a),sessionLink(a,'asker',true));
@@ -920,28 +926,41 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
     The card on top: what is written there is said in that card's conversation, to its session, and never answers its question. For a
     status card that is its section; a card without a session leaves the box to the section. boxFor() is the only place that decides. */
  function topCard(){var id=!wide.matches&&pile[0]&&pile[0].dataset.id;return id&&cards(topic()).find(function(a){return a.id===id})||null}
- function boxFor(){var t=topic(),a=topCard(),o=org().id;
+ function boxFor(){var t=topic(),a=topCard(),o=org().id,n=wide.matches?null:beneath();
    if(inTalk()){var ob=org(),k=talkOf(ob);return {key:'talk:'+o,over:o,to:k.to,name:k.to.label,send:function(v,up){return tells(ob,v,up)}}}      /* the overview's: the server decides who gets it */
-   if(a&&a.ref&&a.ref.ref&&a.kind!=='asked'&&a.kind!=='over'){var info_=a.kind==='info',who=a.ref.label||t.source&&t.source.label;return {key:'talk:'+a.id,id:a.id,to:a.ref,name:who,send:function(v,up){var y=cardById(a.id),q=y?y.a:a;
-     return tell(info_?{kind:'section',ref:a.topic}:{kind:'card',ref:a.id,about:short(a.ask,118)},a.ref,v,{org:o,label:who||t.title,topic:info_?a.topic:undefined,showing:!info_&&!q.answer?{ask:a.id,revision:q.updated_at||''}:undefined},up)}}}
-   return {key:'t:'+o+'/'+t.id,topic:t.id,org:o,to:t.source,name:t.source&&t.source.label,send:function(v,up){return tell({kind:'section',ref:t.id},t.source,v,{org:o,topic:t.id,label:t.title},up)}}}
+   if(a&&a.ref&&a.ref.ref&&a.kind!=='asked'&&a.kind!=='over'&&!(n&&n.foreign)){var info_=a.kind==='info',m_=info_&&n&&n.kind==='section'?n.m:null,to_=info_?with_(m_,a.ref):a.ref,who=to_.label||t.source&&t.source.label;return {key:'talk:'+a.id,id:a.id,swap:info_,to:to_,name:who,answered:!!(m_&&m_.reply&&m_.to&&m_.to.ref===to_.ref),send:function(v,up){var y=cardById(a.id),q=y?y.a:a;
+     return tell(info_?{kind:'section',ref:a.topic}:{kind:'card',ref:a.id,about:short(a.ask,118)},this.to,v,{org:o,label:this.name||t.title,topic:info_?a.topic:undefined,showing:!info_&&!q.answer?{ask:a.id,revision:q.updated_at||''}:undefined},up)}}}
+   /* the section's: to whoever the exchange above it was with, as long as they can be written to from here; the box names them */
+   var m=n&&n.kind==='section'&&n.m,to=with_(m,t.source);
+   return {key:'t:'+o+'/'+t.id,topic:t.id,swap:true,org:o,to:to,name:to&&to.label,answered:!!(m&&m.reply&&to&&m.to&&m.to.ref===to.ref),send:function(v,up){return tell({kind:'section',ref:t.id},this.to,v,{org:o,topic:t.id,label:m?this.name:t.title},up)}}}
+ /* whom a section's words go to: whoever the exchange that shows was with, as long as they can be written to from here, else *own* */
+ function with_(m,own){return m&&m.to&&reach_(m.to.ref)?m.to:own}
+ /* the same for a box beside or inside a card, whose words are kept under *key*: a status card stands for its section. Once words or a dictation
+    have begun it stays with the one they were begun for. */
+ var toOf={};
+ function begun_(key){return !!String(drafts[key]||'').trim()||(added[key]||[]).length>0||!!(window.SUMMARY_VOICE&&SUMMARY_VOICE.listening&&SUMMARY_VOICE.listening())}
+ function whom(a,key){if(a.kind!=='info')return a.ref;if(!toOf[key]||!begun_(key))toOf[key]=with_(shown_('section',a.topic),a.ref);return toOf[key]}
+ /* the server takes words only for a session that stands on the page (writable_sessions) */
+ function reach_(ref){var v=org().overview||{};return !!ref&&(org().topics.some(function(t){return t.source&&t.source.ref===ref||t.asks.some(function(a){return a.ref&&a.ref.ref===ref})})||['now','done','next'].some(function(k){return (v[k]||[]).some(function(x){return x.session&&x.session.ref===ref})}))}
+ /* a section's box is another one when it goes to another session; a card's stays the card's, whoever takes it over */
+ function sameBox(x,y){return x.key===y.key&&(!x.swap||(x.to&&x.to.ref)===(y.to&&y.to.ref))}
  /* words that were begun stay with the one they were begun for, whichever card or section is shown, until they are sent or cleared. Nor does it
     change while the microphone is on: a box that changes its draft switches it off. */
  var boxIs=null;
  /* listening that ends by itself (another app, a call, the connection) while something else is on the screen: the next tap on the microphone still
     goes to whom they were talking to. Their own pause, a key or Send lets go. */
  var stays=false,ownEnd=false,heard_=false;
- function ends(){var on=sayBox.classList.contains('talking');if(on===heard_)return;heard_=on;stays=!on&&!ownEnd&&!!boxIs&&boxFor().key!==boxIs.key;ownEnd=false}
+ function ends(){var on=sayBox.classList.contains('talking');if(on===heard_)return;heard_=on;stays=!on&&!ownEnd&&!!boxIs&&!sameBox(boxFor(),boxIs);ownEnd=false}
  function boxHeld(){ends();return !!boxIs&&(stays||sayBox.classList.contains('talking')||sayBox.classList.contains('has')&&!sayBox.classList.contains('sending'))}      /* what is on its way has left the box */
  /* it says so while it writes to somebody else than what is on the screen, and leads back there */
  var whose=el('button','whose_');whose.onclick=function(){stays=false;var b=boxIs,x=b&&b.id&&cardById(b.id);if(!b)return;if(x){state.orgs.forEach(function(o){if(o.topics.indexOf(x.t)>=0&&o.id!==org().id)selectOrg(o.id)});if(x.t!==topic())selectTopic(x.t.id);toFront(x.t,b.id);drawStack();drawUnder()}else if(b.over){if(b.over!==org().id)selectOrg(b.over);selectTopic('@')}else if(b.topic){if(b.org!==org().id)selectOrg(b.org);selectTopic(b.topic)}};
- function sayWhose(){var away_=boxHeld()&&boxFor().key!==boxIs.key;if(!away_)stays=false;sayBox.classList.toggle('away_',away_);if(!away_){whose.remove();return}whose.textContent='To '+short(boxIs.name||'the session you began with',34);whose.setAttribute('aria-label','What you are writing goes to '+(boxIs.name||'the session you began with')+'. Go back there');if(whose.nextSibling!==sayBox)$('.say').insertBefore(whose,sayBox)}
+ function sayWhose(){var away_=boxHeld()&&!sameBox(boxFor(),boxIs);if(!away_)stays=false;sayBox.classList.toggle('away_',away_);if(!away_){whose.remove();return}whose.textContent='To '+short(boxIs.name||'the session you began with',34);whose.setAttribute('aria-label','What you are writing goes to '+(boxIs.name||'the session you began with')+'. Go back there');if(whose.nextSibling!==sayBox)$('.say').insertBefore(whose,sayBox)}
  function aimBox(){if(boxIs&&talking())return;       /* a card's conversation is open and has the same draft: taking it up here would take a running dictation along */
-   if(boxHeld()){sayWhose();return}var b=boxFor();boxIs=b;sayBox.draft(b.key);sayBox.who=b.name;sayBox.placeholder=b.name||'Say something';sayWhose()}
+   if(boxHeld()){sayWhose();return}var b=boxFor();if(b.swap){if(toOf[b.key]&&begun_(b.key))b=Object.assign({},b,{to:toOf[b.key],name:toOf[b.key].label});else toOf[b.key]=b.to}boxIs=b;sayBox.draft(b.key);sayBox.who=b.name;sayBox.placeholder=b.name||'Say something';sayWhose()}
  var sayBox=editor(function(v,up){return (boxIs||boxFor()).send(v,up)});sayBox.to=function(){var s=(boxIs||boxFor()).to;return s&&s.ref};$('.say').appendChild(sayBox);
  ['click','keydown','input'].forEach(function(n){sayBox.addEventListener(n,function(e){if(n==='click'?!e.target.closest('.mic,.send'):n==='keydown'&&e.key!=='Enter')return;if(sayBox.classList.contains('talking'))ownEnd=true;else if(n==='input')stays=false},true)});
  /* emptied, or no longer listening: it is the top card's again */
- new MutationObserver(function(){if(boxIs&&!boxHeld()&&boxFor().key!==boxIs.key)aimBox();else if(sayBox.classList.contains('away_')!==(boxHeld()&&boxFor().key!==boxIs.key))sayWhose()}).observe(sayBox,{attributes:true,attributeFilter:['class']});
+ new MutationObserver(function(){if(boxIs&&!boxHeld()&&!sameBox(boxFor(),boxIs))aimBox();else if(sayBox.classList.contains('away_')!==(boxHeld()&&!sameBox(boxFor(),boxIs)))sayWhose()}).observe(sayBox,{attributes:true,attributeFilter:['class']});
  sayBox.addEventListener('focusout',function(){setTimeout(fit,0)});new MutationObserver(function(){if(!sayBox.classList.contains('talking'))fit()}).observe(sayBox,{attributes:true,attributeFilter:['class']});
 
  /* ---- messages: written in a place, kept in that place, answered there ----
@@ -951,9 +970,12 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* what they sent: the pictures small, before the words; without words, what it was */
  function mine_(m){var p=el('p','me'),f=m.files||[],im=f.filter(function(x){return x.image});im.slice(0,3).forEach(function(x){var i=el('img');i.src=x.href;i.alt=x.name;p.appendChild(i)});
    p.appendChild(document.createTextNode(m.text||(f.length===1?(im.length?'A photo':f[0].name):f.length+(im.length===f.length?' photos':' files'))));return p}
- function thread(kind,ref,about,under_){var small=!wide.matches&&(kind==='section'||!!under_);var o=org(),l=(o.messages||[]).concat(sending.filter(function(m){return m.org===o.id&&!(o.messages||[]).some(function(x){return x.text===m.text&&x.at>=m.at.slice(0,16)})})).filter(function(m){var p=m.place||{};
-     return kind==='line'?p.kind==='line'&&p.about===about:kind==='card'?p.kind==='card'&&p.ref===ref:(p.kind==='section'&&p.ref===ref)||(p.kind==='line'&&p.ref===ref&&!lineLives(o,p.about))});
-   if(!l.length)return null;l.sort(function(a,b){return a.at<b.at?-1:1});var more=[];if(small){var m0=l.find(function(m){return m.id===atMsg[ref]})||l[l.length-1];more=replies({messages:l}).filter(function(m){return m!==m0}).sort(function(a,b){return a.updated_at<b.updated_at?1:-1});l=[m0]}
+ function said_(kind,ref,about){var o=org();return (o.messages||[]).concat(sending.filter(function(m){return m.org===o.id&&!(o.messages||[]).some(function(x){return x.text===m.text&&x.at>=m.at.slice(0,16)})})).filter(function(m){var p=m.place||{};
+     return kind==='line'?p.kind==='line'&&p.about===about:kind==='card'?p.kind==='card'&&p.ref===ref:(p.kind==='section'&&p.ref===ref)||(p.kind==='line'&&p.ref===ref&&!lineLives(o,p.about))}).sort(function(a,b){return a.at<b.at?-1:1})}
+ /* the one that shows when there is room for one: the newest, or the one they went to */
+ function shown_(kind,ref,l){l=l||said_(kind,ref);return l.find(function(m){return m.id===atMsg[ref]})||l[l.length-1]||null}
+ function thread(kind,ref,about,under_){var small=!wide.matches&&(kind==='section'||!!under_),o=org(),l=said_(kind,ref,about);
+   if(!l.length)return null;var more=[];if(small){var m0=shown_(kind,ref,l);more=replies({messages:l}).filter(function(m){return m!==m0}).sort(function(a,b){return a.updated_at<b.updated_at?1:-1});l=[m0]}
    var t=el('section','th');t.setAttribute('aria-label','Your messages');l.forEach(function(m){var b=el('div','m'),who=m.to&&m.to.label||'the session',fresh=m.reply&&m.seen_at!==undefined&&!(m.seen_at>=m.updated_at);
      add(b,m.place&&m.place.on?el('small','on_','On: '+m.place.on):null,mine_(m));
      if(m.reply){var y=el('div','you'+(fresh?' new_':''));add(y,el('small',null,who+', '+ago(m.reply.at)),el('p',null,m.reply.text));b.appendChild(y);if(fresh)whenSeen(1600,function(){return t.isConnected},function(){m.seen_at=m.updated_at;wire('seen',{ask:m.id,at:m.updated_at});drawTopics();named_()},function(){return onScreen_(y)})}
@@ -1012,7 +1034,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function saysOf(m,who){if(m.written&&(m.state==='sending'||m.state==='slow'||m.state==='lost'))return 'Written at '+clock_(m.written)+'. '+saysOf({state:m.state},who);return m.state==='delivered'?'Delivered to '+who:m.state==='sending'?'Sending':m.state==='slow'?waits_('Waiting for the server.'):m.state==='lost'?waits_('No answer yet. It keeps trying.'):m.state==='waiting'?'Not delivered yet; it keeps trying':'No reply yet'}
  function late_(m,then){var l=[[5000,'slow'],[60000,'lost']].map(function(x){return setTimeout(function(){m.state=x[1];if(m.line&&m.line.isConnected)m.line.textContent=saysOf(m,m.to&&m.to.label||'the session');if(then)then(m.state)},x[0])});return function(){l.forEach(clearTimeout)}}
  function tell(place,to,text,extra,up){delete atMsg[place.ref];extra.org=extra.org||org().id;if(up)return up.then(function(r){return r?tell(place,to,text,Object.assign({files:r},extra)):false});
-   var m={id:'local',org:extra.org,place:place,to:{label:extra.label},text:text,files:extra.files?seenAs(extra.files):undefined,at:new Date().toISOString(),state:'sending'},there=late_(m,extra.late);sending.push(m);showPlace(place);
+   var m={id:'local',org:extra.org,place:place,to:{ref:to&&to.ref,label:extra.label},text:text,files:extra.files?seenAs(extra.files):undefined,at:new Date().toISOString(),state:'sending'},there=late_(m,extra.late);sending.push(m);showPlace(place);
    return out_('message',Object.assign({to:to,text:text,topic:extra.topic||undefined,files:extra.files},place.kind==='card'?{ask:place.ref,about:place.about,showing:extra.showing}:place.kind==='line'?{about:place.about}:{}),{org:extra.org,place:place,label:extra.label,box:boxNow_}).then(function(r){there();m.state=r&&r.delivered===false?'waiting':'delivered';showPlace(place)},
      function(e){there();sending.splice(sending.indexOf(m),1);showPlace(place);say(sorry_(e,'That didn\u2019t send. Your message is still here.'));return false})}
  function showPlace(p){setTimeout(function(){if(p.kind==='line'&&(wishThread(p)||!wide.matches))return;if(p.kind==='line'){var r=seat(firstId())&&seat(firstId()).querySelector('.item');if(r&&opened)swapThread(r.querySelector('.talk_'),thread('line',p.ref,p.about))}
@@ -1181,7 +1203,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function goBackIn(p){if(!p||org().id!==p.org)return;if(wide.matches){var c=topId()===p.card&&seat(p.card);if(c)[].forEach.call(c.children,function(x,i){x.scrollTop=(p.at||[])[i]||0});return}
    var a=p.open&&pile[0]&&pile[0].dataset.id===p.card&&cards(topic()).find(function(a){return a.id===p.card}),r=p.open&&p.line&&overOn()&&lineRow(p.line);if(r){openLine(r.x,r.k,pile[0],r.b);a=openAsk}else if(a){expand(a,pile[0]);if(talksOpen(a))return}else return;view.y.x=view.z.x=0;landed(false);var y=(p.at||[])[0]||0;scroll.scrollTop=y;if(document.fonts&&document.fonts.ready){var set=scroll.scrollTop;document.fonts.ready.then(function(){if(openAsk===a&&scroll.scrollTop===set)scroll.scrollTop=y})}}
  var was_=null;try{was_=window.parent!==window&&window.parent.FRONT_PAGE_PLACE||null}catch(e){}
- window.SUMMARY_VIEW={where:function(){return overOn()||wide.matches&&topId()===firstId()?'Overview':topic().label||''},line:lineOf,editor:editor,tell:tell,find:cardById,fresh:refresh,again:function(){drawStrips();aimBox()},big:big,ago:ago,say:say,place:place_,look:newLook,state:function(){return state},work:work,busy:busy,held:function(id){return hold_.held(id)},asking:function(){return hold_.asking()},replace:function(s,asked){raw_={s:JSON.stringify(s),at:asked===undefined?hold_.asking():asked};take_(raw_.s,raw_.at)}};
+ window.SUMMARY_VIEW={where:function(){return overOn()||wide.matches&&topId()===firstId()?'Overview':topic().label||''},line:lineOf,editor:editor,tell:tell,find:cardById,fresh:refresh,again:function(){aimBox();drawStrips();aimBox()},whom:whom,big:big,ago:ago,say:say,place:place_,look:newLook,state:function(){return state},work:work,busy:busy,held:function(id){return hold_.held(id)},asking:function(){return hold_.asking()},replace:function(s,asked){raw_={s:JSON.stringify(s),at:asked===undefined?hold_.asking():asked};take_(raw_.s,raw_.at)}};
  applyLook();try{goBack(was_)}catch(e){was_=null}if(!quietOn)settle();sweep_();[0,1500,4000].forEach(function(ms){setTimeout(resume_,ms)});setInterval(resume_,15000);drawTopics();draw();if(was_){mark(topicsEl,tabId());try{goBackIn(was_)}catch(e){}}
 })(0);
 </script>
