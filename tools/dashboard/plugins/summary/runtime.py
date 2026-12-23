@@ -1132,19 +1132,21 @@ def session_state(ref: str) -> str:
 
 def page_talk(org: str) -> dict | None:
     """org.talk: the conversation with the session that answers here: {to: {ref,
-    label}, state, lines: [{id, who: you|them, text, more?, at, state?}],
+    label}, state, lines: [{id, who: you|them, text, more?, files?, at, state?}],
     seen_key?, seen_at?}. None when nobody answers: then there is no box."""
+    from tools.dashboard.plugins.summary import attached
     try:
         ref = who_answers(org)
         if not ref:
             return None
         records = {k: r for k, r in succession().records(org).items() if r.get("by_name")}
         refs = {ref.lower()} | {old for old in records if succession().follow(org, old, records).lower() == ref.lower()}
-        written = [{"id": f"msg:{k}", "text": r["text"], "at": r["at"], "state": r.get("delivery")}
+        written = [{"id": f"msg:{k}", "text": r["text"], "at": r["at"], "state": r.get("delivery"),
+                    **({"files": attached.for_page(r["files"])} if r.get("files") else {})}
                    for k, r in message_service().current(org) if (r.get("place") or {}).get("kind") == "overview"]
         lines = say_service().thread(org, refs, written)
         title = "" if MOCK else next((s["title"] for s in live_session_rows(org) if s["ref"].lower() == ref.lower()), "")
-        out = {"to": {"ref": ref, "label": title if title and not SESSION_ID.match(title) else "the session that answers here"},
+        out = {"to": {"ref": ref, "label": title if title and not SESSION_ID.match(title) else "Your assistant"},
                "state": "idle" if MOCK else session_state(ref), "lines": lines}
         last = next((x for x in reversed(lines) if x["who"] == "them"), None)
         for x in lines:

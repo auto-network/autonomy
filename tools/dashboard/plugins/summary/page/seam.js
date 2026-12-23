@@ -150,6 +150,12 @@
 
   load();
   setInterval(function () { if (!document.hidden) load(); }, POLL_MS);
+  // While a message of theirs waits for an answer: whether the session has it,
+  // is busy or answers. Its own words arrive by event; its state does not.
+  setInterval(function () {
+    var V = window.SUMMARY_VIEW; if (document.hidden || !V) return;
+    if (V.state().orgs.some(function (o) { var l = o.talk && o.talk.lines, z = l && l[l.length - 1]; return z && z.who === 'you' && Date.now() - Date.parse(z.at) < 600000; })) load();
+  }, 3000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) schedule(100); });
   try {
     var es = new EventSource('/api/events');
