@@ -352,6 +352,8 @@ export interface SessionMessageV1 {
   last_attempt_at?: string;
   /** ISO-8601, when its session was reminded of it (better.py) */
   reminded_at?: string;
+  /** Set when it was written to nobody in particular (comments.py): {until, offered: [{ref, at, sent}], idle_at, taken: {ref, at}, handed_at, cancelled_at}. ``to`` is then who gets it when nobody takes it */
+  comment?: Record<string, unknown>;
 }
 
 /**
