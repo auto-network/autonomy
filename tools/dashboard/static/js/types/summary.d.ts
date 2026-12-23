@@ -360,7 +360,7 @@ export interface AskAnswerV1 {
   by?: string;
   /** ISO-8601; the answer no longer stands */
   taken_back_at?: string;
-  /** ISO-8601; the card is dismissed until a newer answer */
+  /** ISO-8601; the card is put away until a newer answer */
   dismissed_at?: string;
 }
 
@@ -401,8 +401,6 @@ export interface SessionSuccessorV1 {
 export interface WaitingReviewV1 {
   /** starting → open → done | failed */
   state: 'starting' | 'open' | 'done' | 'failed';
-  /** Epoch seconds; counted before the job starts */
-  started_at: number;
   /** Epoch seconds: the job left the queue */
   running_at?: number;
   /** Epoch seconds */
