@@ -387,7 +387,6 @@ def test_a_reply_that_starts_late_comes_back_whole_through_the_org_channel(
     from tools.fleet.hostsvc import org_serving
     from tools.network import session_control as sc
 
-    monkeypatch.setattr(remote_api, "DISPATCH_TIMEOUT_S", 0.05)
     app, _service, state, guest = stack
     home = _home_app()
     seen = {}
@@ -409,7 +408,12 @@ def test_a_reply_that_starts_late_comes_back_whole_through_the_org_channel(
     serving.served[ORG] = types.SimpleNamespace(connector=connector)
     app.state.relay.forward = serving.forward
     port = guest["relay_port"]
-    status, body, took = _run(stack, keys, lambda: _from_vm(port, "GET", "/api/approvals/slow"))
+
+    def late():
+        # Short only for the call this is about: the session it needs is made before, and may take longer.
+        monkeypatch.setattr(remote_api, "DISPATCH_TIMEOUT_S", 0.05)
+        return _from_vm(port, "GET", "/api/approvals/slow")
+    status, body, took = _run(stack, keys, late)
     assert (status, body) == (200, {"waited": True}) and took >= 1.4
     assert seen["timeout"] == math.inf
     assert (seen["connector"], seen["machine_pub"], seen["persona_pub"], seen["op"]) == (
