@@ -83,6 +83,8 @@
              placeholder="https://auto.network/l/…" data-testid="invite-input">
       <p class="hint" id="paste-hint"></p>
       <button id="next" data-testid="invite-next">Next</button>
+      {% if setup_open %}<p id="back-to-setup-row" style="margin:.9rem 0 0"><a href="/welcome" data-testid="invite-back-to-setup"
+         style="text-decoration:underline;text-underline-offset:3px">Back to set-up</a></p>{% endif %}
     </div>
   </section>
 

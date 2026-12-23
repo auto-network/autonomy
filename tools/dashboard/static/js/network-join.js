@@ -186,6 +186,7 @@
 
   function showPasteStep() {
     $("step-paste").classList.remove("hidden");
+
     var input = $("invite-input");
     var hint = $("paste-hint");
     input.focus();

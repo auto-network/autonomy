@@ -255,22 +255,22 @@ async function openRootPolicy(model, { title, detail, mount, signal, view }) {
     // and anything nested falls back to neutral wording.
     function requirementLine() {
       if (factors.length === 1) {
-        return `Your root requires your ${factors[0].type === 'password' ? 'password' : 'passkey'}.`;
+        return factors[0].type === 'password' ? 'Enter your password.' : 'Use your passkey.';
       }
       const expression = model.envelope.policy;
       const flat = expression && ['and', 'or'].includes(expression.op)
         && (expression.children || []).every((child) => child.op === 'factor');
       if (flat && expression.op === 'or') {
         return factors.length === 2
-          ? 'Your root opens with either factor — complete one.'
-          : 'Your root opens with any one factor — complete one.';
+          ? 'Either one is enough.'
+          : 'Any one of these is enough.';
       }
       if (flat && expression.op === 'and') {
         return factors.length === 2
-          ? 'Your root requires both factors — complete each one.'
-          : `Your root requires all ${factors.length} factors — complete each one.`;
+          ? 'Both are needed.'
+          : `All ${factors.length} are needed.`;
       }
-      return 'Complete the factor combination required by your current root policy.';
+      return 'Complete what is asked below.';
     }
     // The required set is green: leave it visible for a beat, then open the
     // armor and resolve. Opening can still fail (corrupt slot); that surfaces
@@ -284,7 +284,7 @@ async function openRootPolicy(model, { title, detail, mount, signal, view }) {
           close(opened);
         } catch (error) {
           cleanFactorSeeds(); S.busy = null;
-          S.warn = error?.message || 'Those factors did not open your root.';
+          S.warn = 'That didn\u2019t work. Try again.';
           render();
         }
       }, mount || view ? 0 : 650);
@@ -313,7 +313,8 @@ async function openRootPolicy(model, { title, detail, mount, signal, view }) {
       } catch (error) {
         S.busy = null; S.passwords[factor.factor_id] = '';
         S.errors = {
-          [factor.factor_id]: error?.message || 'That password did not open this factor.',
+          // Only the words change: a wrong password is said plainly.
+          [factor.factor_id]: 'That isn\u2019t your password. Try again.',
         };
         render();
       }

@@ -392,3 +392,28 @@ test('a skipped passkey keeps the ambient Secure page closed on later pages', as
     assert.equal(!!w.document.getElementById('network-onboarding'), opens, `skipped=${skipped}`);
   }
 });
+
+test('a wrong password at Secure your account is said plainly', async () => {
+  const { w } = boot({ armorHasRecovery: false, recovery: {
+    newRecoveryCode: async () => ({ code: new Uint8Array([3]), printable: 'CODE-3' }),
+    enrolRecoveryCode: async () => { throw new Error('armor does not open with that password'); },
+  } });
+  const q = s => w.document.querySelector(s);
+  await w.AutonomyOnboarding.open({ step: 2 });
+  q('#onboarding-addkey-password').value = 'not-the-password';
+  const box = q('#onboarding-recovery-saved'); box.checked = true; box.dispatchEvent(new w.Event('change'));
+  q('#onboarding-skip-passkey').click();
+  for (let i = 0; i < 20 && !(q('#onboarding-error') || {}).textContent; i++) await settle();
+  assert.equal(q('#onboarding-error').textContent, 'That isn’t your password. Try again.');
+});
+
+test('skipping without ticking the box says what to do', async () => {
+  const { w } = boot({ armorHasRecovery: false, recovery: {
+    newRecoveryCode: async () => ({ code: new Uint8Array([4]), printable: 'CODE-4' }),
+    enrolRecoveryCode: async () => ({ generation: 1 }),
+  } });
+  await w.AutonomyOnboarding.open({ step: 2 });
+  w.document.querySelector('#onboarding-skip-passkey').click();
+  await settle();
+  assert.equal(w.document.querySelector('#onboarding-error').textContent, 'Save your recovery code first, then tick the box.');
+});

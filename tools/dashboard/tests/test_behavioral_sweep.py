@@ -14933,6 +14933,8 @@ _WELCOME_STEP6_JS = r"""
     await wait();
     const r = {};
     r.no_assistant = button() ? {text: button().textContent.trim(), disabled: button().disabled} : null;
+    const skip = document.querySelector('[data-testid=welcome-step6-skip]');
+    r.no_assistant_way_out = !!(skip && skip.offsetParent);
     d.images = {state: 'building'}; d.assistantReady = 'claude'; await wait();
     r.building = button() ? {text: button().textContent.trim(), disabled: button().disabled} : null;
     d.images = {state: 'ready'}; await wait();
@@ -14977,6 +14979,7 @@ class TestOnboardingSurface:
         c = self._step6
         assert c and not c.get("fatal"), f"step 6 eval failed: {c}"
         assert c["no_assistant"] == {"text": "Get started", "disabled": False}
+        assert c["no_assistant_way_out"] is True   # round 3: never a door without a handle
         assert c["building"] == {"text": "Launch your first session", "disabled": True}
         assert c["ready"] == {"text": "Launch your first session", "disabled": False}
 

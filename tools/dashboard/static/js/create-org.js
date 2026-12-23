@@ -174,6 +174,24 @@
   // A founding that stopped part way (auto-awyxd). Before registration
   // nothing exists anywhere, so the plain error stands; after it, say what
   // succeeded and what did not, and that Create again resumes it.
+  // auto.network couldn't be reached: no network, or the registry answered
+  // with a gateway error. Only the words shown change, nothing that's checked.
+  function _unreachable(e) {
+    var m = String((e && e.message) || '');
+    return /could not reach the registry|failed with 50[234]|Failed to fetch|NetworkError|Load failed/i.test(m);
+  }
+
+  function _offlineHtml(detail) {
+    return '<h1 class="ob-title" data-testid="create-org-offline">Not created yet</h1>' +
+      '<p class="ob-lede">auto.network couldn\u2019t be reached from this computer.</p>' +
+      '<details class="ob-tech"><summary>Technical detail</summary>' +
+      '<p data-testid="create-org-offline-detail">' + _esc(detail || '') + '</p></details>' +
+      '<div class="ob-actions">' +
+      '<button type="button" id="create-org-retry" data-testid="create-org-retry" class="ob-btn">Try again</button>' +
+      '<button type="button" id="create-org-without" data-testid="create-org-without" class="ob-link ob-secondary">Continue without it</button>' +
+      '</div>';
+  }
+
   function foundingErrorText(e) {
     if (e && e.status === 409) {
       return 'That name is already in use here \u2014 organization names need to be unique.';
@@ -227,7 +245,7 @@
       '<div class="ob-screen">' +
       '<div class="ob-top"><span class="ob-imprint">' + _MARK + ' Autonomy</span></div>' +
       '<div class="ob-body">' +
-      (S.phase === 'form' ? _formHtml() : _doneHtml()) +
+      (S.phase === 'form' ? _formHtml() : S.phase === 'offline' ? _offlineHtml(S.offlineDetail) : _doneHtml()) +
       '</div></div>';
     document.body.appendChild(overlay);
     _wire(overlay);
@@ -345,6 +363,14 @@
       S.busy = false;
       S.founding = (e && e.founding) || null;
       if (submit) { submit.disabled = false; submit.innerHTML = 'Create organization'; }
+      if (_unreachable(e)) {
+        // The same screen as step 2's registration (registry-offer.js): what
+        // happened in words, the raw reason under Technical detail.
+        S.phase = 'offline';
+        S.offlineDetail = (e && e.message) || String(e);
+        _render();
+        return;
+      }
       _setError(foundingErrorText(e));
     }
   }
@@ -398,6 +424,8 @@
       var el = document.getElementById(id);
       if (el) el.addEventListener('click', fn);
     };
+    on('create-org-retry', function () { S.phase = 'form'; _render(); _submit(); });
+    on('create-org-without', function () { _dismiss(); });
     on('create-org-dismiss', _dismiss);
     on('create-org-submit', _submit);
     on('create-org-finish', _finish);
@@ -416,7 +444,7 @@
       if (S.pickerOpen) {
         S.pickerOpen = false;
         _updatePicker();
-      } else if (S.phase === 'form') {
+      } else if (S.phase === 'form' || S.phase === 'offline') {
         _dismiss();
       } else {
         _finish();
@@ -472,6 +500,7 @@
                       deriveOrgInitial: deriveOrgInitial,
                       deriveOrgColor: deriveOrgColor,
                       renderSetupStatus: renderSetupStatus,
-                      foundingErrorText: foundingErrorText };
+                      foundingErrorText: foundingErrorText,
+                      unreachable: _unreachable, offlineHtml: _offlineHtml };
   }
 })();

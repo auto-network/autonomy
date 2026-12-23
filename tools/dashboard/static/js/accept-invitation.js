@@ -67,10 +67,10 @@
     try {
       url = new URL(text);
     } catch (e) {
-      return {kind: 'error', reason: 'That does not look like a link.'};
+      return {kind: 'error', reason: 'That doesn\u2019t look like an invitation link. It starts with https://.'};
     }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-      return {kind: 'error', reason: 'That does not look like a link.'};
+      return {kind: 'error', reason: 'That doesn\u2019t look like an invitation link. It starts with https://.'};
     }
     var fragment = new URLSearchParams(url.hash.replace(/^#/, ''));
 

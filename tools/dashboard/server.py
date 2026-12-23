@@ -16524,8 +16524,11 @@ async def page_network_join_fragment(request):
 
     One static fragment; the server reads neither query nor fragment, and
     the markup contains no input other than the paste field (I1)."""
+    # "Back to set-up" while set-up isn't finished (round 4, A); the
+    # server's gate decides, so the page itself stores nothing.
     return templates.TemplateResponse(
         request, "pages/network-join.html",
+        {"setup_open": await asyncio.to_thread(_welcome_gate_open)},
         headers={"Cache-Control": "no-store",
                  "Referrer-Policy": "no-referrer",
                  "X-Content-Type-Options": "nosniff"},

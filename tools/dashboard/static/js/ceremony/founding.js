@@ -111,8 +111,8 @@ async function finishFoundedOrganization({
  */
 async function registerFoundedOrganizationLater({ org, orgId, openRoot, transport, session }) {
   const opened = await openRoot({
-    title: 'Register this organization on auto.network',
-    detail: 'Unlock your personal root to sign the registration.',
+    title: 'Enter your password to register the organization on auto.network.',
+    detail: '',
   });
   if (!opened) throw new Error('Registration was cancelled.');
   let rootSeed = null;
@@ -729,8 +729,8 @@ async function prepareFounding({ slug, type, identity, orgId, approvalId, openRo
   const fetchImpl = transport.fetch.bind(transport);
   const encrypted = await phases.fetchPreparation(fetchImpl);
   const opened = await openRoot({
-    title: 'Set up organization authority',
-    detail: 'Unlock your personal root to create this organization\'s signing authority.',
+    title: 'Enter your password to create the organization.',
+    detail: '',
   });
   if (!opened) throw new Error('Organization setup was cancelled.');
   const state = { slug, type, identity, orgId, approvalId, now, opened, done: new Set() };

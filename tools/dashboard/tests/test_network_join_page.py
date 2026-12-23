@@ -61,7 +61,12 @@ class TestRoute:
         full = client.get("/pages/network-join?org=x&invite_ref=y")
         assert bare.status_code == full.status_code == 200
         assert bare.text == full.text  # the server reads neither query nor fragment
-        assert bare.text.strip() == TEMPLATE.strip()
+        # The one server-decided block: "Back to set-up" while set-up is open
+        # (round 4, A); everything else is the template as it is.
+        import re as _re
+        block = _re.compile(r"\{% if setup_open %\}(.*?)\{% endif %\}", _re.S)
+        shown, hidden = block.sub(lambda m: m.group(1), TEMPLATE), block.sub("", TEMPLATE)
+        assert bare.text.strip() in (shown.strip(), hidden.strip())
         assert "no-store" in bare.headers["cache-control"] \
             or "no-cache" in bare.headers["cache-control"]
         assert bare.headers["referrer-policy"] == "no-referrer"
@@ -258,3 +263,15 @@ def test_a_used_invitation_can_be_finished_by_the_member_it_admitted():
     org_step = TEMPLATE[TEMPLATE.index('id="step-org"'):
                         TEMPLATE.index('id="step-broken"')]
     assert org_step.lower().count("<button") == 1
+
+
+import pytest as _pytest
+
+
+@_pytest.mark.parametrize("gate_open, shown", [(True, True), (False, False)], ids=["set-up-open", "set-up-done"])
+def test_back_to_set_up_only_while_set_up_is_open(test_client, monkeypatch, gate_open, shown):
+    """Round 4, A: from set-up's 'I have an invitation' there is a way back."""
+    from tools.dashboard import server
+    monkeypatch.setattr(server, "_welcome_gate_open", lambda: gate_open)
+    html = test_client.get("/pages/network-join").text
+    assert ('data-testid="invite-back-to-setup"' in html) is shown

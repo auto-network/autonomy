@@ -160,8 +160,8 @@ class TestParseBehavior:
     def test_shape_errors_are_honest_and_navigation_free(self):
         cases = {
             "": "Paste an invitation link.",
-            "not a url": "does not look like a link",
-            "javascript:alert(1)": "does not look like a link",
+            "not a url": "look like an invitation link",
+            "javascript:alert(1)": "look like an invitation link",
             f"https://auto.network/l/{TOKEN}": "incomplete secret part",
             "https://auto.network/network/join?org=x#t=y":
                 "missing its invitation details",

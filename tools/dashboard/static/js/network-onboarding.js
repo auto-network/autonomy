@@ -695,6 +695,15 @@
     _wire(overlay);
   }
 
+  // Only the words shown change, never what is checked: a wrong password
+  // read as the ceremony's own message is said plainly.
+  function _plain(message) {
+    if (/does not open with that password|did not open|password factor/i.test(message)) {
+      return 'That isn\u2019t your password. Try again.';
+    }
+    return message;
+  }
+
   function _fail(e) {
     if (!O) return;
     O.busy = false;
@@ -702,11 +711,11 @@
     var busy = document.getElementById('onboarding-busy');
     if (busy) busy.classList.add('hidden');
     if (err) {
-      err.textContent = (e && e.message) || String(e);
+      err.textContent = _plain((e && e.message) || String(e));
       err.classList.remove('hidden');
       // On a phone the error may sit below the fold (Skip the passkey without
       // the password, 390x844): bring it into sight.
-      if (err.scrollIntoView) err.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      if (err.scrollIntoView) err.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
   }
 
@@ -780,7 +789,7 @@
     on('onboarding-back', function () { _goto(O.step - 1); });
     on('onboarding-skip-passkey', function () {
       // The recovery code still has to be saved first, when one is asked.
-      if (saved && !saved.checked) { _fail(new Error('save your recovery code first')); return; }
+      if (saved && !saved.checked) { _fail(new Error('Save your recovery code first, then tick the box.')); return; }
       _secure(overlay, false);
     });
     on('onboarding-primary', function () {

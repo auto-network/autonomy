@@ -177,7 +177,7 @@
     <div>
       <h1>Welcome</h1>
       <p class="ob-brandline" data-testid="welcome-brandline">Autonomy belongs to you.</p>
-      <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
+      <p class="sub" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
       <div class="step current"><div class="n">1</div><div class="body">
         <h2>You</h2>
         <p>Your name and a password.</p></div>
@@ -204,7 +204,7 @@
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 2">
     <div>
       <h1 x-text="greeting()"></h1>
-      <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
+      <p class="sub" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
         <p x-text="youLine()"></p></div></div>
@@ -324,7 +324,7 @@
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 'vault'">
     <div>
       <h1 x-text="greeting()"></h1>
-      <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
+      <p class="sub" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
         <p x-text="youLine()"></p></div></div>
@@ -395,7 +395,7 @@
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 3">
     <div>
       <h1 x-text="greeting()"></h1>
-      <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
+      <p class="sub" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
         <p x-text="youLine()"></p></div></div>
@@ -433,7 +433,7 @@
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 4">
     <div>
       <h1 x-text="greeting()"></h1>
-      <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
+      <p class="sub" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
         <p x-text="youLine()"></p></div></div>
@@ -493,7 +493,7 @@
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 5">
     <div>
       <h1 x-text="greeting()"></h1>
-      <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
+      <p class="sub" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
         <p x-text="youLine()"></p></div></div>
@@ -574,10 +574,8 @@
         <button type="button" data-testid="welcome-first-retry" @click="retryFirstSession()">Try again</button>
         <p style="margin:.9rem 0 0"><a href="/" data-testid="welcome-first-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
       </div>
+      <p style="margin:.9rem 0 0" x-show="!assistantReady && !firstSession && !firstFailure"><a href="/" data-testid="welcome-step6-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
       <p class="sub" x-show="startError" x-text="startError" data-testid="welcome-start-error" style="color:#fca5a5"></p>
-      <ul class="sub" x-show="startDetails.length" data-testid="welcome-start-details" style="margin:.3rem 0 0 1.1rem;font-size:.85em;opacity:.85">
-        <template x-for="line in startDetails" :key="line"><li x-text="line"></li></template>
-      </ul>
     </div>
   </template>
 
@@ -586,7 +584,7 @@
   <template x-if="assistantOpen">
     <div class="assistant-sheet" role="dialog" aria-modal="true" aria-labelledby="assistant-title" data-testid="welcome-assistant">
       <div class="assistant-card">
-        <p class="sub" style="margin:0 0 10px" data-testid="welcome-assistant-count" x-show="!assistantReturn" x-text="stepCount()"></p>
+        <p class="sub" style="margin:0 0 10px" data-testid="welcome-assistant-count" x-show="setupOpen" x-text="stepCount()"></p>
         <h2 id="assistant-title" class="assistant-title" x-text="!signin ? 'Choose your assistant'
             : signin.state === 'connected' ? 'Starting ' + signinName() + '\u2026'
             : signin.state === 'expired' ? 'That sign-in expired'
@@ -682,6 +680,7 @@
           <a href="#" class="link" x-show="assistantMode === 'found' && !signin" data-testid="welcome-assistant-setup" @click.prevent="assistantSetUp()">Set up a different one</a>
           <a href="#" class="link" x-show="signin && (signin.state === 'expired' || signin.state === 'failed')" data-testid="welcome-signin-other" @click.prevent="cancelSignin()">Choose a different one</a>
           <a href="#" class="link" x-show="!(signin && signin.state === 'connected')" data-testid="welcome-assistant-back" @click.prevent="assistantBack()">Back</a>
+          <p style="margin:.9rem 0 0" x-show="!(signin && signin.state === 'connected')"><a href="/" data-testid="welcome-assistant-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="assistantOpen = false; goOnWithoutSession()">Go to your dashboard without a session</a></p>
         </div>
       </div>
     </div>

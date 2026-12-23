@@ -297,7 +297,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function why_not_(o){return curly_(o.topics[0].now).replace(after_(o),'').trim()}       /* the server may send both sentences in one */
  function trouble_(){var o=org(),p=$('.trouble_');p.textContent=o.line?curly_(o.line)+' This is what was last known.':'';p.hidden=!o.line}
  /* nobody has ever worked here, and the server knows it: one sentence on what this page is for, and the way to begin. Nothing else on it. */
- var START_='';
+ var START_='/welcome?start=1';
  function new_(o){return o.sessions==='none'&&!o.trouble&&!o.topics.some(function(t){return cards(t).length})&&!(o.messages||[]).length}
  function begin_(){var l=[el('p','why','What you ask them to do, and what they ask you, will stand here.')],b;
    if(START_){b=el('a','opt go','Start a session');b.href=START_;b.target='_top';l.push(b)}return l}
