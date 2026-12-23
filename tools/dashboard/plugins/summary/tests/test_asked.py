@@ -177,6 +177,30 @@ def test_a_first_piece_is_not_the_whole_thing(q, repo, task):
     assert q.state(rid) == "live"
 
 
+def test_what_is_live_and_only_waits_says_what_for(q, repo):
+    """"Being built" of something that is live, and only not tried yet (2026-12-23)."""
+    stands = lambda: q.card()["open"][0]["stands"]  # noqa: E731
+    one = repo.link(repo.commit(PAGE, "a piece"))
+    rid = q.took(bead="auto-abcde", waits_for="after the box").json()["id"]
+    q.beads["auto-abcde"] = "open"
+    assert q.state(rid) == "heard" and stands() == "Heard \u00b7 after the box"
+    q.post(f"took/{rid}", {"commits": [one]})
+    assert q.state(rid) == "making" and stands() == "Being built \u00b7 one piece live"           # that wait is over
+    q.post(f"took/{rid}", {"waits_for": "not tried on your phone yet"})
+    assert q.state(rid) == "making" and stands() == "Live \u00b7 not tried on your phone yet"
+    repo("checkout", "-q", "-b", "next")
+    two = repo.link(repo.commit(PAGE, "another piece"))
+    repo("checkout", "-q", "master")
+    q.post(f"took/{rid}", {"commits": [two], "waits_for": "the second key"})
+    assert stands() == "Being built \u00b7 one piece live \u00b7 the second key"                 # not every piece is live
+    q.post(f"took/{rid}", {"begun": True, "waits_for": "the second key"})
+    repo("merge", "-q", "next")
+    assert q.state(rid) == "making" and stands() == "Being built \u00b7 2 pieces live \u00b7 the second key"    # it has said that more comes
+    q.beads["auto-abcde"] = "closed"
+    q.post(f"took/{rid}", {"commits": [two]})
+    assert q.state(rid) == "live"
+
+
 def test_without_a_task_a_commit_finishes_it_unless_it_is_called_a_piece(q, repo):
     one, two = (repo.link(repo.commit(PAGE, x)) for x in ("a first piece", "a second piece"))
     rid = q.took(commits=[one], begun=True).json()["id"]

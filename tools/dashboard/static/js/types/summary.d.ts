@@ -524,8 +524,10 @@ export interface SessionRequestV1 {
   bead?: string;
   /** [{id, patch}]: the commits that do it; patch = git patch-id --stable, which landing does not change */
   commits?: unknown[];
-  /** What comes first, in words, while it is only heard */
+  /** What comes first, in words */
   waits_for?: string;
+  /** waits_for was said after the newest commit, so it is true of what is built too */
+  waits_now?: boolean;
   /** Why it will not be done */
   declined?: string;
   /** What they got, for a request that needed no code and no task; done with it */

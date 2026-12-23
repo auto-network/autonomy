@@ -188,10 +188,11 @@ def stands(row: dict, code: tuple[dict, dict, dict], bead: str | None) -> tuple[
 
 
 def says(v: dict) -> str:
-    """The line under it: only what is known."""
+    """The line under it: only what is known. One that is live as far as it was
+    built, and only waits for something, says so instead of "Being built"."""
     waits = f" \u00b7 {v['waits_for']}" if v["waits_for"] else ""
     pieces = "" if not v["pieces"] else " \u00b7 one piece live" if v["pieces"] == 1 else f" \u00b7 {v['pieces']} pieces live"
-    return {"heard": "Heard" + waits, "undone": "Taken out again" + waits, "making": "Being built" + pieces,
+    return {"heard": "Heard" + waits, "undone": "Taken out again" + waits, "making": "Live" + waits if v["whole"] and waits else "Being built" + pieces + waits,
             "closed": "Done, not confirmed as built", "built": "Built \u00b7 not on this machine yet", "live": "Live",
             "done": f"Done \u00b7 {v['result']}", "declined": f"Not doing it: {v['why']}"}[v["state"]]
 
@@ -285,6 +286,8 @@ class AskedService:
             return {"status": "rejected", "error": " ".join(problems)}
         row = {**row, **{k: v for k, v in (("line", line), ("bead", bead), ("waits_for", waits_for), ("declined", declined[:WHY_MAX]),
                                              ("said_at", said_at), ("same_as", same_as), ("result", result), ("session_ref", has if holder else "")) if v}}
+        if waits_for or begun or links:         # what it waited for before it was built is over
+            row["waits_now"] = bool(waits_for)
         if not result and (begun or links or bead or waits_for):
             row["result"] = ""                  # there is more to it after all
         code = self._code()
@@ -321,8 +324,9 @@ class AskedService:
         waits = row.get("waits_for") or ""
         return {"id": key.rpartition(":")[2], "key": key, "line": row["line"], "words": row["words"], "state": state,
                 "at": row.get("said_at") or row["at"], "named": row["at"],
-                "since": since, "waits_for": waits if state in ("heard", "undone") else "", "why": row.get("declined") or "", "result": row.get("result") or "",
+                "since": since, "waits_for": waits if state in ("heard", "undone") or state == "making" and row.get("waits_now") else "", "why": row.get("declined") or "", "result": row.get("result") or "",
                 "pieces": sum(c["patch"] in code[0] for c in row.get("commits") or []) if state == "making" else 0,
+                "whole": bool(row.get("commits")) and not row.get("begun") and all(c["patch"] in code[0] for c in row["commits"]),
                 "message": row.get("message") or "", "ref": row["session_ref"], "named_by": row.get("named_by") or "",
                 "bare": state == "heard" and not waits and not row.get("bead")}
 

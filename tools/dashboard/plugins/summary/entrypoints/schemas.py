@@ -469,7 +469,8 @@ class SessionRequestV1(SettingSchema):
     bead: str = field(default="", description="The task that does it")
     commits: list = field(default_factory=list, description="[{id, patch}]: the commits that do it; patch = git patch-id --stable, "
                                                             "which landing does not change")
-    waits_for: str = field(default="", description="What comes first, in words, while it is only heard")
+    waits_for: str = field(default="", description="What comes first, in words")
+    waits_now: bool = field(default=False, description="waits_for was said after the newest commit, so it is true of what is built too")
     declined: str = field(default="", description="Why it will not be done")
     result: str = field(default="", description="What they got, for a request that needed no code and no task; done with it")
     at: str = field(required=True, description="ISO-8601, when the session named it")
