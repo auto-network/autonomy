@@ -5161,6 +5161,17 @@ class TestAutomaticReviewTracking:
         assert ("auto-x", "autonomy") in monitor._armed_at
         assert refreshed == [("auto-x", "autonomy")]
 
+    @pytest.mark.parametrize("held, at_least", [(60.0, 7100), (3 * 3600.0, 10700)])
+    def test_a_row_that_reports_every_change_keeps_doing_so(self, monkeypatch, held, at_least):
+        monitor, _refreshed = self._monitor(monkeypatch, _row(session="auto-x", live=True))
+        self._bind()
+        monitor.set_nag_mode("auto-x", "autonomy", "nag_all", duration_seconds=held)
+
+        asyncio.run(monitor.track_review("auto-x", "autonomy", reason="push"))
+
+        assert monitor.get_nag_mode("auto-x", "autonomy") == "nag_all"
+        assert monitor.get_nag_expiry_remaining("auto-x", "autonomy") >= at_least
+
     def test_an_unbound_row_is_left_silent(self, monkeypatch):
         """Unbound polling would fall back to branch scanning -- the
         rate-limited path bindings replaced -- so a push without a PR arms

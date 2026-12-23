@@ -1650,9 +1650,17 @@ class WorktreeMonitor:
                 session_name, repo_name, reason, row.branch,
             )
             return False
+        # A row someone set to report every change keeps doing so; it only
+        # lasts at least as long as this push's checks are tracked.
+        mode = self.get_nag_mode(session_name, repo_name)
+        if mode != NAG_ALL_CHANGES:
+            mode = NAG_WHEN_DONE
         self.set_nag_mode(
-            session_name, repo_name, NAG_WHEN_DONE,
-            duration_seconds=NAG_DONE_TIMEOUT_SECONDS,
+            session_name, repo_name, mode,
+            duration_seconds=max(
+                NAG_DONE_TIMEOUT_SECONDS,
+                self.get_nag_expiry_remaining(session_name, repo_name)
+                if mode == NAG_ALL_CHANGES else 0.0),
             reset_fired=False,
         )
         await self.refresh_one(session_name, repo_name)
