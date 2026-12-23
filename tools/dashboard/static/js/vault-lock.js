@@ -8,7 +8,7 @@
  * - A page loaded anew goes to /unlock, whose locked state says so and offers
  *   only the sign-ins that open the keys; `next` brings it back to the same
  *   place. Only if the operator did nothing in the seconds it takes to be
- *   sure: a touch or a key since the load means they are using the page,
+ *   sure: a touch, a key or a scroll since the load means they are using the page,
  *   and it stays. An open page is never sent away, so nothing typed is lost.
  * - The front page then shows a "locked" notice beside its status
  *   (front-notices.js, from Alpine.store('app').vaultLocked), whose panel
@@ -43,7 +43,7 @@
   // Anything the operator does on this page since it loaded.
   var used = false;
   function markUsed() { used = true; }
-  ['pointerdown', 'touchstart', 'keydown'].forEach(function (type) {
+  ['pointerdown', 'touchstart', 'keydown', 'wheel'].forEach(function (type) {
     window.addEventListener(type, markUsed, { capture: true, passive: true });
   });
 

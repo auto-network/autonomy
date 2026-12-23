@@ -819,10 +819,12 @@
       '<button id="unlock-primary" data-testid="unlock-primary" class="w-full bg-indigo-600 hover:bg-indigo-500 ' +
       'text-white font-semibold rounded-xl py-4 md:py-3 text-lg md:text-base">' + primary + '</button>' +
       (locked
-        ? '<div class="flex justify-center gap-6 mt-3 text-sm">' +
+        // Two real targets, each at least 44 px and well apart: a slip of
+        // the thumb must not swap typing a password for going on.
+        ? '<div class="flex justify-center gap-10 mt-2 text-sm">' +
           (passkey ? '<button id="unlock-locked-password" data-testid="unlock-locked-password" ' +
-            'class="text-indigo-400 hover:underline">Use your password</button>' : '') +
-          '<button id="unlock-not-now" data-testid="unlock-not-now" class="text-gray-400 hover:underline">Not now</button></div>'
+            'class="min-h-[44px] px-3 text-indigo-400 hover:underline">Use your password</button>' : '') +
+          '<button id="unlock-not-now" data-testid="unlock-not-now" class="min-h-[44px] px-3 text-gray-400 hover:underline">Not now</button></div>'
         : reachPill) +
       '<div class="flex justify-center gap-6 mt-4 text-sm">' +
       '<button id="unlock-trouble-toggle" data-testid="unlock-trouble-toggle" class="text-indigo-400 hover:underline">Trouble signing in?</button>' +

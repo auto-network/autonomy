@@ -93,6 +93,7 @@ test('after Not now only the notice shows, across hand-overs, until the vault is
 for (const [what, act] of [
   ['a touch', (win) => win.dispatchEvent(new win.Event('pointerdown'))],
   ['a key', (win) => win.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'a' }))],
+  ['a scroll wheel', (win) => win.dispatchEvent(new win.WheelEvent('wheel', { deltaY: 40 }))],
 ]) {
   test(`${what} during the check keeps them on the page, with the notice`, async () => {
     const t = await boot({ replies: [LOCKED, LOCKED] });
