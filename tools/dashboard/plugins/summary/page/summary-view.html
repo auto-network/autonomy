@@ -124,7 +124,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 .said .got{display:inline-flex;gap:4px;margin-left:8px;vertical-align:middle}.said .got img{width:30px;height:30px;border-radius:7px;object-fit:cover}
 .kb .say{padding-bottom:8px}.kb .foot{padding-bottom:8px}
 .toast{position:fixed;z-index:30;left:50%;bottom:calc(78px + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;pointer-events:none;transition:.2s;background:var(--ink);color:oklch(calc(var(--p) + var(--q)*0.213) var(--nc) var(--nh));border-radius:14px;display:flex;align-items:center;gap:6px;padding:0 18px;min-height:48px;width:max-content;max-width:calc(100vw - 32px);font-size:15px;font-weight:500}
-.sheet.open~.toast{bottom:calc(150px + env(safe-area-inset-bottom))}.toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}#sv .toast button{min-height:48px;margin-right:-18px;padding:0 18px 0 10px;color:inherit;font-weight:650;text-decoration:underline;text-underline-offset:4px}
+.sheet.open~.toast{bottom:calc(150px + env(safe-area-inset-bottom))}.toast.ends_{pointer-events:auto;transform:translate(-50%,0)}.toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}#sv .toast button{min-height:48px;margin-right:-18px;padding:0 18px 0 10px;color:inherit;font-weight:650;text-decoration:underline;text-underline-offset:4px}
 .sheet{position:fixed;z-index:20;inset:0;background:var(--sheet);--z:1;background-color:color-mix(in oklab,var(--card) calc(var(--z)*100%),var(--sheet));visibility:hidden}
 .sheet.show{visibility:visible}.sheet.move{transition:none;will-change:clip-path}
 .scroll{position:absolute;inset:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
@@ -976,24 +976,28 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 
  /* ---- answering: the card turns over and becomes the receipt ---- */
  /* one line at the bottom. One with an Undo keeps its place until its time is over: what is said meanwhile gets a line of its own.
+    One that ends still catches what was meant for it for a moment: a late press on its Undo must not reach an answer that lies there.
     Returns what takes it away, or gives it s seconds from now. */
  var says_=[toast];
- /* the lowest place where a line covers no other one and, with an Undo on a phone, no button of the cards in the pile, the one on top and those
-    that come next: several are dismissed one after the other with the finger where it is, and the line doesn't move. If there is no such place,
-    the card on top counts alone. How far above the usual place, in px. */
- function above_(l,deep){var r=l.getBoundingClientRect(),low=innerHeight-parseFloat(getComputedStyle(l).bottom),m;
-   var full=says_.filter(function(k){return k!==l&&k.classList.contains('on')}).map(function(k){var b=innerHeight-parseFloat(getComputedStyle(k).bottom)-k._up;return {left:0,right:innerWidth,top:b-48,bottom:b}});
-   function clear_(p,top){if(!p)return;var by=top.getBoundingClientRect().bottom-p.getBoundingClientRect().bottom;[].forEach.call(p.querySelectorAll('button,a,[contenteditable]'),function(e){if(!e.offsetHeight)return;var k=e.getBoundingClientRect();full.push({left:k.left,right:k.right,top:k.top+by,bottom:k.bottom+by})})}
-   if(deep&&!wide.matches){pile.slice(0,deep).forEach(function(c){clear_(c,pile[0])});var th=$('.say .th');clear_(th,th)}
-   function hits(m){return full.some(function(k){return k.left<r.right+6&&k.right>r.left-6&&k.top<low-m+8&&k.bottom>low-m-56})}
-   for(m=0;m<=300;m+=4)if(!hits(m))return m;return deep?above_(l,deep>1?1:0):0}
+ /* where a line goes, in px above the usual place: with an Undo on a phone it never lies over an answer, nor over a Dismiss as big as one, of the
+    cards in the pile; over nothing else that can be pressed either, if there is such a place. Several are dismissed one after the other with the
+    finger where it is, and the line doesn't move: so the next cards count as well as the one on top. null: there is no such place. */
+ function above_(l,undo){var r=l.getBoundingClientRect(),low=innerHeight-parseFloat(getComputedStyle(l).bottom),lines_=says_.filter(function(k){return k!==l&&k.classList.contains('on')}).map(function(k){var b=innerHeight-parseFloat(getComputedStyle(k).bottom)-k._up;return {left:0,right:innerWidth,top:b-48,bottom:b}});
+   function pressed_(p,y,grows,which){var c=p.getBoundingClientRect(),z=c.width/p.offsetWidth||1;return [].filter.call(p.querySelectorAll(which),function(e){return e.offsetHeight}).map(function(e){var k=e.getBoundingClientRect(),t=y+(k.top-c.top)/z;return {left:k.left,right:k.right,top:t,bottom:t+k.height/z+grows}})}
+   function free_(full,most){for(var m=0;m<=most;m+=4)if(!full.some(function(k){return k.left<r.right+6&&k.right>r.left-6&&k.top<low-m+8&&k.bottom>low-m-56}))return m;return null}
+   if(!undo||wide.matches)return free_(lines_,300);
+   /* where a card comes to rest, not where it is on its way there; with fewer cards behind it, it reaches a little further down */
+   var at_=stack.getBoundingClientRect().top,th=$('.say .th'),edge=function(n){return 14*Math.max(0,Math.min(2,n-1))},ANY='button,a,[contenteditable]',d,m;
+   function full_(d,which){return pile.slice(0,d).reduce(function(l,c,i){return l.concat(pressed_(c,at_+c.offsetTop,edge(pile.length)-edge(pile.length-i),which))},lines_.concat(th?pressed_(th,th.getBoundingClientRect().top,0,ANY):[]))}
+   for(d=3;d;d--){m=[[ANY,140],['.opt',140],[ANY,460],['.opt',460]].reduce(function(m,k){return m===null?free_(full_(d,k[0]),k[1]):m},null);if(m!==null)return m}
+   return null}
  function say(x,undo,s){var free=says_.filter(function(l){return !l._undo}),l=(undo?free[0]:free.find(function(k){return k.classList.contains('on')})||free[0]),b,me={};
    if(!l&&says_.length<3){l=toast.cloneNode(true);l.classList.remove('on');root.insertBefore(l,says_[says_.length-1].nextSibling);says_.push(l)}
    if(!l)l=says_.slice().sort(function(p,q){return p._at-q._at})[0];
-   b=l.querySelector('button');if(b)b.remove();l.firstElementChild.textContent=x;l._undo=!!undo;l._at=Date.now();l._me=me;function off(){if(l._me!==me)return;clearTimeout(l._t);l._undo=false;l.classList.remove('on')}
+   b=l.querySelector('button');if(b)b.remove();l.firstElementChild.textContent=x;l._undo=!!undo;l._at=Date.now();l._me=me;function off(){if(l._me!==me)return;clearTimeout(l._t);l._undo=false;l.classList.remove('on');l.classList.add('ends_');setTimeout(function(){l.classList.remove('ends_')},700)}
    if(undo){b=el('button',null,'Undo');b.onclick=function(e){e.stopPropagation();if(l._me!==me||!l._undo)return;off();undo()};l.appendChild(b)}
    function until_(n){if(l._me!==me||!l.classList.contains('on'))return;clearTimeout(l._t);if(n)l._t=setTimeout(off,n*1000);else off()}
-   l._up=above_(l,undo?3:0);l.style.marginBottom=l._up?l._up+'px':'';l.classList.add('on');until_(undo?s:2.6);return until_}
+   l._up=above_(l,!!undo);if(l._up===null){var old=says_.filter(function(k){return k!==l&&k._undo}).sort(function(p,q){return p._at-q._at})[0];l._up=old?old._up:0;if(old){old._off();old.classList.remove('ends_')}}l._off=off;l.style.marginBottom=l._up?l._up+'px':'';l.classList.add('on');until_(undo?s:2.6);return until_}
  function cardOf(a){if(wide.matches)return seat(a.id);return pile.find(function(k){return k.dataset.id===a.id})}
  function turn(a,then){var c=cardOf(a),go=function(){if(!c){then&&then();return}if(wide.matches){redo(a,true);return}delete kept_[a.id];if(calm.matches){face(c,a);fit();return}
      var P='perspective(1100px) ';c.animate([{transform:P+'rotateY(0)'},{transform:P+'rotateY(90deg) scale(.96)'}],{duration:170,easing:'ease-in'}).onfinish=function(){face(c,a);fit();c.animate([{transform:P+'rotateY(-90deg) scale(.96)'},{transform:P+'rotateY(0)'}],{duration:300,easing:EASE})}};

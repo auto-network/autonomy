@@ -23,6 +23,8 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
   const bye = async id => { await mark(id, `[...document.querySelectorAll('.stack .card[data-id="${id}"] button')].find(b=>b.textContent==='Dismiss')`); await t.tap('[data-hit]'); };
   const undo = async (n = 0) => { await mark('', `document.querySelectorAll('.toast.on button')[${n}]`); await t.tap('[data-hit]'); };
   const state_ = f => t.js(`(()=>{const s=JSON.parse(JSON.stringify(window.FIXTURE));s.version='y'+Math.random();s.orgs[0].updated_at=new Date().toISOString();(${f})(s.orgs[0]);SUMMARY_VIEW.replace(s)})()`);
+  /* the buttons of the card on top that a line lies over */
+  const covered = (which = 'button') => t.js(`(()=>{const c=[...document.querySelectorAll('.stack .card')].filter(c=>c.style.opacity!=='0').sort((a,b)=>b.style.zIndex-a.style.zIndex)[0],l=[...document.querySelectorAll('.toast.on')].map(e=>e.getBoundingClientRect());return [...c.querySelectorAll('${which}')].filter(b=>b.offsetHeight&&!l.every(r=>{const k=b.getBoundingClientRect();return k.bottom<=r.top||k.top>=r.bottom||k.right<=r.left||k.left>=r.right})).map(b=>b.textContent).join()})()`);
   const go = async (w = 390, h = 844) => { await t.go(url, w, h); await t.wait(500); }, last = (l, k) => l.filter(x => x[0] === k).map(x => x[1]).pop();
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b), drop = {'status:a': `o=>{o.topics[0].status=null}`, 'asked:a': `o=>{o.topics[0].asked=null}`, a1: `o=>{o.topics[0].asks.shift()}`};
   const next = async () => { await t.drag([250, 300], [-170, 0], 160); await t.wait(450); };
@@ -42,10 +44,15 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     // two in a row: a line each, the first stays where it is, and each brings back its own
     await go(); const [p, q] = order; await bye(p); await t.wait(900); const [one] = await lines(); await bye(q); await t.wait(500); const two = await lines();
     out['two in a row: two lines, the first where it was'] = two.length === 2 && same([two[0].x, two[0].y], [one.x, one.y]) && two[1].y + 44 <= two[0].y;
-    out['no button of the next card is under them'] = await t.js(`(()=>{const c=[...document.querySelectorAll('.stack .card')].filter(c=>c.style.opacity!=='0').sort((a,b)=>b.style.zIndex-a.style.zIndex)[0],l=[...document.querySelectorAll('.toast.on')].map(e=>e.getBoundingClientRect());return [...c.querySelectorAll('button')].filter(b=>b.offsetHeight).every(b=>{const k=b.getBoundingClientRect();return l.every(r=>k.bottom<=r.top||k.top>=r.bottom||k.right<=r.left||k.left>=r.right)})})()`);
+    out['no button of the next card is under them'] = await covered() === '';
     if (process.env.SHOT) await t.shot(process.env.SHOT);
     await undo(0); await t.wait(600); out['the first Undo is the first card\u2019s'] = (await ids()).startsWith(p) && !(await ids()).includes(q) && (await lines()).length === 1 && same((await lines())[0].y, two[1].y);
     await undo(0); await t.wait(600); out['and the second the second\u2019s'] = same((await ids()).split(',').sort(), [...order].sort()) && same((await sent()).filter(x => x[0] === 'putBack').map(x => x[1].ask), [p, q]);
+    // questions next in the pile: once they have come to rest, no answer lies under a line, on any phone, after one Dismiss and after two
+    const ask = (id, n) => ({...card(id), options: ['Yes, please', 'No, never', 'Later', 'Ask me'].slice(0, n).map((label, i) => ({id: 'y' + i, label, then: {title: 'x', steps: []}}))}), under = [];
+    for (const [w, h] of [[390, 844], [402, 874], [375, 667]]) for (const pile of [[2, 2, 3], [3, 4, 3], [2, 1, 2]]) { await go(w, h); await state_(`o=>{Object.assign(o.topics[0],{status:null,asked:null,asks:${JSON.stringify(pile.map((n, i) => ask('p' + i, n)))}})}`); await until(`document.querySelectorAll('.stack .card[data-id^=p]').length>2`); await t.wait(800);
+      for (const id of ['p0', 'p1']) { await bye(id); await t.wait(900); const l = await covered('.opt'); if (l) under.push([w, pile.join(''), id, l]); } }
+    out['no answer of a question under a line'] = under.length === 0; if (under.length) console.error(JSON.stringify(under));
     // before the server has answered: the Undo is there, and it goes right behind
     await go(); await t.js('away=true'); await bye(p); await t.wait(500); const early = await lines(); await undo(); await t.wait(500);
     out['no answer yet: undone all the same'] = early.length === 1 && await ids() === all && same((await sent()).map(x => x[0]), ['dismiss', 'putBack']); await t.js('away=false;slow.forEach(f=>f())'); await t.wait(500); out['and the late answer changes nothing'] = await ids() === all && (await lines()).length === 0;
@@ -58,6 +65,9 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     await state_('o=>{o.messages=[]}'); await t.wait(1400); out['a late state does not take them away'] = await talk() === had;
     // left alone, the line goes and the card stays away; it didn't work: the card stays away and it says so
     await go(); await t.js('secs=1'); await bye(p); await t.wait(1700); out['left alone it stays dismissed'] = (await lines()).length === 0 && !(await ids()).includes(p) && same((await sent()).map(x => x[0]), ['dismiss']);
+    // the time runs out under the finger: the press is still the line's, never what lies under it; a moment later it is out of the way
+    await go(); await t.js('secs=1'); await bye(p); await t.wait(300); const at = await t.js(`(r=>[r.left+r.width/2,r.bottom-4])(document.querySelector('.toast.on button').getBoundingClientRect())`), hit = () => t.js(`!!(document.elementFromPoint(${at}).closest('.toast'))`);
+    await until(`!document.querySelector('.toast.on')`); const late_ = await hit(); await t.wait(1000); out['a press as the time runs out reaches nothing else'] = late_ && !await hit();
     await t.js(`secs=6;fail='putBack'`); await bye(q); await t.wait(500); await undo(); await t.wait(900); out['the Undo failed: it says so'] = /card is dismissed/.test((await lines()).map(l => l.t).join()) && !(await ids()).includes(q);
     await go(); await t.js(`fail='dismiss'`); await bye(p); await t.wait(1200); out['the dismissal failed: the card is back, without an Undo'] = await ids() === all && /card is back/.test((await lines()).map(l => l.t).join()) && !(await t.js(`!!document.querySelector('.toast.on button')`));
     // a card that makes room by itself is nothing they tapped
