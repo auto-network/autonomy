@@ -30,6 +30,7 @@ VERSION = "1.1.5"
 # sha256 of the release tarballs, from the release's checksums.txt.
 RELEASE_SHA256 = {
     "linux_amd64": "19da8689aff8e85b90c5cafd5999087e390bc5b12982a8a9cea79c9c72c8a412",
+    "linux_arm64": "e11e922c24d3232144d68c74a9d62ebd057533ec7d6c082dcb1c68337b2fe8b2",
 }
 
 RELEASE_URL = (

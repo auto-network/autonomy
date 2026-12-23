@@ -23,11 +23,11 @@ def test_node_image_bakes_the_compose_plugin_used_by_gateway_supervision():
 
     assert "ARG DOCKER_COMPOSE_VERSION=5.5.0" in dockerfile
     assert (
-        "ARG DOCKER_COMPOSE_SHA256="
+        "ARG DOCKER_COMPOSE_SHA256_AMD64="
         "c57ab918abd5b05ca7e7d0f275875dd1330a695074f309dc9eab1b49efafcd4b"
         in dockerfile
     )
-    assert "docker-compose-linux-x86_64" in dockerfile
+    assert "docker-compose-linux-${cpu}" in dockerfile
     assert "/usr/local/lib/docker/cli-plugins/docker-compose" in dockerfile
     assert "docker compose version" in dockerfile
 

@@ -46,33 +46,54 @@ RUN install -m 0755 -d /etc/apt/keyrings \
 # ── bd CLI (beads) — fetched + checksum-pinned so the image builds from a
 #    clean clone with nothing hand-fed (was: COPY bin/bd from the operator host).
 ARG BD_VERSION=1.2.2
-ARG BD_SHA256=8140098a51d3b81d5548d1c5e6db1a2d9930e5d141efe2a4bff7d079c4d321e8
-RUN curl -fsSL -o /tmp/bd.tgz \
-      "https://github.com/gastownhall/beads/releases/download/v${BD_VERSION}/beads_${BD_VERSION}_linux_amd64.tar.gz" \
-    && echo "${BD_SHA256}  /tmp/bd.tgz" | sha256sum -c - \
+ARG BD_SHA256_AMD64=8140098a51d3b81d5548d1c5e6db1a2d9930e5d141efe2a4bff7d079c4d321e8
+ARG BD_SHA256_ARM64=501f38a1070d4b9b3b6261a86a3c92c4a52366869021560430a4bb0036afd83a
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) sha="$BD_SHA256_AMD64" ;; \
+        arm64) sha="$BD_SHA256_ARM64" ;; \
+        *) echo "no pinned bd for $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o /tmp/bd.tgz \
+      "https://github.com/gastownhall/beads/releases/download/v${BD_VERSION}/beads_${BD_VERSION}_linux_${arch}.tar.gz" \
+    && echo "$sha  /tmp/bd.tgz" | sha256sum -c - \
     && tar xzf /tmp/bd.tgz -C /tmp bd \
     && install -m 0755 /tmp/bd /usr/local/bin/bd \
     && rm -f /tmp/bd.tgz /tmp/bd
 
 # ── dolt (required by bd) — fetched + checksum-pinned ──
 ARG DOLT_VERSION=2.3.0
-ARG DOLT_SHA256=f702aa9fc4246b076e6e255f5bb6eb6f0a120962ab8895dda9e77a0a77cfe10d
-RUN curl -fsSL -o /tmp/dolt.tgz \
-      "https://github.com/dolthub/dolt/releases/download/v${DOLT_VERSION}/dolt-linux-amd64.tar.gz" \
-    && echo "${DOLT_SHA256}  /tmp/dolt.tgz" | sha256sum -c - \
-    && tar xzf /tmp/dolt.tgz -C /tmp dolt-linux-amd64/bin/dolt \
-    && install -m 0755 /tmp/dolt-linux-amd64/bin/dolt /usr/local/bin/dolt \
-    && rm -rf /tmp/dolt.tgz /tmp/dolt-linux-amd64
+ARG DOLT_SHA256_AMD64=f702aa9fc4246b076e6e255f5bb6eb6f0a120962ab8895dda9e77a0a77cfe10d
+ARG DOLT_SHA256_ARM64=260b1e3bd705a7e938848147fdc7eac516b8026b5d20ddb207ff6361b885ebd1
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) sha="$DOLT_SHA256_AMD64" ;; \
+        arm64) sha="$DOLT_SHA256_ARM64" ;; \
+        *) echo "no pinned dolt for $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o /tmp/dolt.tgz \
+      "https://github.com/dolthub/dolt/releases/download/v${DOLT_VERSION}/dolt-linux-${arch}.tar.gz" \
+    && echo "$sha  /tmp/dolt.tgz" | sha256sum -c - \
+    && tar xzf /tmp/dolt.tgz -C /tmp "dolt-linux-${arch}/bin/dolt" \
+    && install -m 0755 "/tmp/dolt-linux-${arch}/bin/dolt" /usr/local/bin/dolt \
+    && rm -rf /tmp/dolt.tgz "/tmp/dolt-linux-${arch}"
 
 # ── desync (org-shared folders) — fetched + checksum-pinned. A commit's
 #    candidate delta is built in the session (graph://0fba493b-78d v19
 #    component 3). Version and checksum must match
 #    tools/network/folderkit/desync.py (VERSION, RELEASE_SHA256).
 ARG DESYNC_VERSION=1.1.5
-ARG DESYNC_SHA256=19da8689aff8e85b90c5cafd5999087e390bc5b12982a8a9cea79c9c72c8a412
-RUN curl -fsSL -o /tmp/desync.tgz \
-      "https://github.com/folbricht/desync/releases/download/v${DESYNC_VERSION}/desync_${DESYNC_VERSION}_linux_amd64.tar.gz" \
-    && echo "${DESYNC_SHA256}  /tmp/desync.tgz" | sha256sum -c - \
+ARG DESYNC_SHA256_AMD64=19da8689aff8e85b90c5cafd5999087e390bc5b12982a8a9cea79c9c72c8a412
+ARG DESYNC_SHA256_ARM64=e11e922c24d3232144d68c74a9d62ebd057533ec7d6c082dcb1c68337b2fe8b2
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) sha="$DESYNC_SHA256_AMD64" ;; \
+        arm64) sha="$DESYNC_SHA256_ARM64" ;; \
+        *) echo "no pinned desync for $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o /tmp/desync.tgz \
+      "https://github.com/folbricht/desync/releases/download/v${DESYNC_VERSION}/desync_${DESYNC_VERSION}_linux_${arch}.tar.gz" \
+    && echo "$sha  /tmp/desync.tgz" | sha256sum -c - \
     && tar xzf /tmp/desync.tgz -C /tmp desync \
     && install -m 0755 /tmp/desync /usr/local/bin/desync \
     && rm -f /tmp/desync.tgz /tmp/desync

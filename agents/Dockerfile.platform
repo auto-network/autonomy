@@ -32,8 +32,17 @@ RUN pip install --break-system-packages --no-cache-dir \
 # The dashboard's CSS (static/tailwind.css) is built from tailwind.input.css by
 # start-dashboard.sh and by dashboard-mock. Baking the binary in means no network
 # fetch at startup; the launchers prefer this on PATH over downloading.
-RUN curl -sL "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.2/tailwindcss-linux-x64" \
-        -o /usr/local/bin/tailwindcss \
+ARG TAILWIND_VERSION=v4.3.2
+ARG TAILWIND_SHA256_AMD64=5036c4fb4328e0bcdbb6065c70d8ac9452e0d4c947113a788a8f94fd390425c1
+ARG TAILWIND_SHA256_ARM64=394ddccc2402cfa3abd97dfba56f3587781a3d6e6ce66e65ceada14beb7664b8
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) sha="$TAILWIND_SHA256_AMD64" cpu=x64 ;; \
+        arm64) sha="$TAILWIND_SHA256_ARM64" cpu=arm64 ;; \
+        *) echo "no pinned tailwind for $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/tailwindlabs/tailwindcss/releases/download/${TAILWIND_VERSION}/tailwindcss-linux-${cpu}" -o /usr/local/bin/tailwindcss \
+    && echo "$sha  /usr/local/bin/tailwindcss" | sha256sum -c - \
     && chmod +x /usr/local/bin/tailwindcss
 
 # ── Archive tooling ──

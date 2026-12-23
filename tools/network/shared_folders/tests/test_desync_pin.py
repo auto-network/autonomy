@@ -21,4 +21,8 @@ def test_the_session_node_and_host_service_images_pin_the_same_desync_as_folderk
     one pinned desync."""
     dockerfile = (Path(__file__).resolve().parents[4] / image).read_text()
     assert f"ARG DESYNC_VERSION={desync.VERSION}" in dockerfile
-    assert re.search(rf"ARG DESYNC_SHA256={desync.RELEASE_SHA256['linux_amd64']}\b", dockerfile)
+    if image == "tools/fleet/hostsvc/Dockerfile":  # microVM hosts are amd64
+        assert re.search(rf"ARG DESYNC_SHA256={desync.RELEASE_SHA256['linux_amd64']}\b", dockerfile)
+        return
+    for arch in ("amd64", "arm64"):
+        assert re.search(rf"ARG DESYNC_SHA256_{arch.upper()}={desync.RELEASE_SHA256[f'linux_{arch}']}\b", dockerfile), arch

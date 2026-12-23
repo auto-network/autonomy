@@ -34,19 +34,18 @@ WORKDIR /app
 # TAILWIND_URL to point at your own mirror). Built once below into the CSS and
 # carried into the runtime image for the entrypoint's --watch.
 ARG TAILWIND_VERSION=v4.3.2
+ARG TAILWIND_SHA256_AMD64=5036c4fb4328e0bcdbb6065c70d8ac9452e0d4c947113a788a8f94fd390425c1
+ARG TAILWIND_SHA256_ARM64=394ddccc2402cfa3abd97dfba56f3587781a3d6e6ce66e65ceada14beb7664b8
 ARG TAILWIND_URL=""
-RUN set -e; \
-    if [ -z "$TAILWIND_URL" ]; then \
-        arch="$(dpkg --print-architecture)"; \
-        case "$arch" in \
-            amd64) t=x64 ;; \
-            arm64) t=arm64 ;; \
-            *) echo "unsupported arch for tailwind: $arch" >&2; exit 1 ;; \
-        esac; \
-        TAILWIND_URL="https://github.com/tailwindlabs/tailwindcss/releases/download/${TAILWIND_VERSION}/tailwindcss-linux-${t}"; \
-    fi; \
-    curl -fsSL "$TAILWIND_URL" -o /usr/local/bin/tailwindcss; \
-    chmod +x /usr/local/bin/tailwindcss
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) sha="$TAILWIND_SHA256_AMD64" cpu=x64 ;; \
+        arm64) sha="$TAILWIND_SHA256_ARM64" cpu=arm64 ;; \
+        *) echo "no pinned tailwind for $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "${TAILWIND_URL:-https://github.com/tailwindlabs/tailwindcss/releases/download/${TAILWIND_VERSION}/tailwindcss-linux-${cpu}}" -o /usr/local/bin/tailwindcss \
+    && echo "$sha  /usr/local/bin/tailwindcss" | sha256sum -c - \
+    && chmod +x /usr/local/bin/tailwindcss
 
 COPY . /app
 
@@ -111,24 +110,40 @@ RUN groupadd -g 1000 autonomy \
 # (agents/session_launcher). The daemon is the host's; only the client belongs
 # in the image. Pinned + mirror-overridable, same pattern as the tailwind binary.
 ARG DOCKER_CLI_VERSION=29.7.2
-ARG DOCKER_CLI_URL=https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_CLI_VERSION}.tgz
-RUN curl -fsSL "$DOCKER_CLI_URL" -o /tmp/docker.tgz \
+ARG DOCKER_CLI_SHA256_AMD64=803d433f226db4776e1768fd319fc6c6e4935a456acf84fcc0080818b854bc8f
+ARG DOCKER_CLI_SHA256_ARM64=43d143448adf2c2787704e7d7704fd6d62d367a54c5edaef0a3f75509cb0938d
+ARG DOCKER_CLI_URL=""
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) sha="$DOCKER_CLI_SHA256_AMD64" cpu=x86_64 ;; \
+        arm64) sha="$DOCKER_CLI_SHA256_ARM64" cpu=aarch64 ;; \
+        *) echo "no pinned docker for $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "${DOCKER_CLI_URL:-https://download.docker.com/linux/static/stable/${cpu}/docker-${DOCKER_CLI_VERSION}.tgz}" -o /tmp/docker.tgz \
+    && echo "$sha  /tmp/docker.tgz" | sha256sum -c - \
     && tar -xzf /tmp/docker.tgz --strip-components=1 -C /usr/local/bin docker/docker \
     && rm -f /tmp/docker.tgz \
     && docker --version
 
 # Compose CLI plugin: the node-level gateway supervisor controls the one
 # profile-gated service through the host Docker socket.  The static Docker CLI
-# above does not bundle Compose, so bake the matching x86_64 plugin into the
+# above does not bundle Compose, so bake the matching plugin into the
 # system-wide discovery directory.  Version 5.5.0 is built against Docker CLI
 # 29.7.2 (the exact client pin above); the release asset is checksum-pinned so
 # image rebuilds never download mutable tooling.
 ARG DOCKER_COMPOSE_VERSION=5.5.0
-ARG DOCKER_COMPOSE_SHA256=c57ab918abd5b05ca7e7d0f275875dd1330a695074f309dc9eab1b49efafcd4b
-ARG DOCKER_COMPOSE_URL=https://github.com/docker/compose/releases/download/v${DOCKER_COMPOSE_VERSION}/docker-compose-linux-x86_64
-RUN install -d -m 0755 /usr/local/lib/docker/cli-plugins \
-    && curl -fsSL "$DOCKER_COMPOSE_URL" -o /tmp/docker-compose \
-    && echo "$DOCKER_COMPOSE_SHA256  /tmp/docker-compose" | sha256sum -c - \
+ARG DOCKER_COMPOSE_SHA256_AMD64=c57ab918abd5b05ca7e7d0f275875dd1330a695074f309dc9eab1b49efafcd4b
+ARG DOCKER_COMPOSE_SHA256_ARM64=ff42489f5a9b879d5d117c5ffea6defc27390b3286da8ad52cbc9c6ab5df590e
+ARG DOCKER_COMPOSE_URL=""
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) sha="$DOCKER_COMPOSE_SHA256_AMD64" cpu=x86_64 ;; \
+        arm64) sha="$DOCKER_COMPOSE_SHA256_ARM64" cpu=aarch64 ;; \
+        *) echo "no pinned docker compose for $arch" >&2; exit 1 ;; \
+    esac \
+    && install -d -m 0755 /usr/local/lib/docker/cli-plugins \
+    && curl -fsSL "${DOCKER_COMPOSE_URL:-https://github.com/docker/compose/releases/download/v${DOCKER_COMPOSE_VERSION}/docker-compose-linux-${cpu}}" -o /tmp/docker-compose \
+    && echo "$sha  /tmp/docker-compose" | sha256sum -c - \
     && install -m 0755 /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose \
     && rm -f /tmp/docker-compose \
     && docker compose version | grep -F "v${DOCKER_COMPOSE_VERSION}"
@@ -138,10 +153,17 @@ RUN install -d -m 0755 /usr/local/lib/docker/cli-plugins \
 # that path runs (not a stale-version mismatch — an outright absence). Fetched +
 # checksum-pinned from the release, same shape as agents/Dockerfile.
 ARG BD_VERSION=1.2.2
-ARG BD_SHA256=8140098a51d3b81d5548d1c5e6db1a2d9930e5d141efe2a4bff7d079c4d321e8
-RUN curl -fsSL -o /tmp/bd.tgz \
-      "https://github.com/gastownhall/beads/releases/download/v${BD_VERSION}/beads_${BD_VERSION}_linux_amd64.tar.gz" \
-    && echo "${BD_SHA256}  /tmp/bd.tgz" | sha256sum -c - \
+ARG BD_SHA256_AMD64=8140098a51d3b81d5548d1c5e6db1a2d9930e5d141efe2a4bff7d079c4d321e8
+ARG BD_SHA256_ARM64=501f38a1070d4b9b3b6261a86a3c92c4a52366869021560430a4bb0036afd83a
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) sha="$BD_SHA256_AMD64" ;; \
+        arm64) sha="$BD_SHA256_ARM64" ;; \
+        *) echo "no pinned bd for $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o /tmp/bd.tgz \
+      "https://github.com/gastownhall/beads/releases/download/v${BD_VERSION}/beads_${BD_VERSION}_linux_${arch}.tar.gz" \
+    && echo "$sha  /tmp/bd.tgz" | sha256sum -c - \
     && tar xzf /tmp/bd.tgz -C /tmp bd \
     && install -m 0755 /tmp/bd /usr/local/bin/bd \
     && rm -f /tmp/bd.tgz /tmp/bd
@@ -152,24 +174,38 @@ RUN curl -fsSL -o /tmp/bd.tgz \
 # sessions hold no GitHub credential, auto-kg2vc). Fetched + checksum-pinned
 # from the release, same shape as bd below.
 ARG GH_VERSION=2.103.2
-ARG GH_SHA256=62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8
-RUN curl -fsSL -o /tmp/gh.tgz \
-      "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
-    && echo "${GH_SHA256}  /tmp/gh.tgz" | sha256sum -c - \
-    && tar xzf /tmp/gh.tgz -C /tmp "gh_${GH_VERSION}_linux_amd64/bin/gh" \
-    && install -m 0755 "/tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh \
-    && rm -rf /tmp/gh.tgz "/tmp/gh_${GH_VERSION}_linux_amd64" \
+ARG GH_SHA256_AMD64=62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8
+ARG GH_SHA256_ARM64=4c3e99a50bd8b181a3fe9d69b25dd978bac768148d88f01507c6b4d1ef61a443
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) sha="$GH_SHA256_AMD64" ;; \
+        arm64) sha="$GH_SHA256_ARM64" ;; \
+        *) echo "no pinned gh for $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o /tmp/gh.tgz \
+      "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz" \
+    && echo "$sha  /tmp/gh.tgz" | sha256sum -c - \
+    && tar xzf /tmp/gh.tgz -C /tmp "gh_${GH_VERSION}_linux_${arch}/bin/gh" \
+    && install -m 0755 "/tmp/gh_${GH_VERSION}_linux_${arch}/bin/gh" /usr/local/bin/gh \
+    && rm -rf /tmp/gh.tgz "/tmp/gh_${GH_VERSION}_linux_${arch}" \
     && gh --version | grep -F "gh version ${GH_VERSION}"
 
 # dolt (required by bd — beads is Dolt-backed) — fetched + checksum-pinned.
 ARG DOLT_VERSION=2.3.0
-ARG DOLT_SHA256=f702aa9fc4246b076e6e255f5bb6eb6f0a120962ab8895dda9e77a0a77cfe10d
-RUN curl -fsSL -o /tmp/dolt.tgz \
-      "https://github.com/dolthub/dolt/releases/download/v${DOLT_VERSION}/dolt-linux-amd64.tar.gz" \
-    && echo "${DOLT_SHA256}  /tmp/dolt.tgz" | sha256sum -c - \
-    && tar xzf /tmp/dolt.tgz -C /tmp dolt-linux-amd64/bin/dolt \
-    && install -m 0755 /tmp/dolt-linux-amd64/bin/dolt /usr/local/bin/dolt \
-    && rm -rf /tmp/dolt.tgz /tmp/dolt-linux-amd64
+ARG DOLT_SHA256_AMD64=f702aa9fc4246b076e6e255f5bb6eb6f0a120962ab8895dda9e77a0a77cfe10d
+ARG DOLT_SHA256_ARM64=260b1e3bd705a7e938848147fdc7eac516b8026b5d20ddb207ff6361b885ebd1
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) sha="$DOLT_SHA256_AMD64" ;; \
+        arm64) sha="$DOLT_SHA256_ARM64" ;; \
+        *) echo "no pinned dolt for $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o /tmp/dolt.tgz \
+      "https://github.com/dolthub/dolt/releases/download/v${DOLT_VERSION}/dolt-linux-${arch}.tar.gz" \
+    && echo "$sha  /tmp/dolt.tgz" | sha256sum -c - \
+    && tar xzf /tmp/dolt.tgz -C /tmp "dolt-linux-${arch}/bin/dolt" \
+    && install -m 0755 "/tmp/dolt-linux-${arch}/bin/dolt" /usr/local/bin/dolt \
+    && rm -rf /tmp/dolt.tgz "/tmp/dolt-linux-${arch}"
 
 # ── desync (org-shared folders) — fetched + checksum-pinned. The host
 #    verifies and applies every commit's candidate, and builds and applies
@@ -178,10 +214,17 @@ RUN curl -fsSL -o /tmp/dolt.tgz \
 #    tools/network/folderkit/desync.py (VERSION, RELEASE_SHA256) and
 #    agents/Dockerfile: holders produce identical bytes only on one version.
 ARG DESYNC_VERSION=1.1.5
-ARG DESYNC_SHA256=19da8689aff8e85b90c5cafd5999087e390bc5b12982a8a9cea79c9c72c8a412
-RUN curl -fsSL -o /tmp/desync.tgz \
-      "https://github.com/folbricht/desync/releases/download/v${DESYNC_VERSION}/desync_${DESYNC_VERSION}_linux_amd64.tar.gz" \
-    && echo "${DESYNC_SHA256}  /tmp/desync.tgz" | sha256sum -c - \
+ARG DESYNC_SHA256_AMD64=19da8689aff8e85b90c5cafd5999087e390bc5b12982a8a9cea79c9c72c8a412
+ARG DESYNC_SHA256_ARM64=e11e922c24d3232144d68c74a9d62ebd057533ec7d6c082dcb1c68337b2fe8b2
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) sha="$DESYNC_SHA256_AMD64" ;; \
+        arm64) sha="$DESYNC_SHA256_ARM64" ;; \
+        *) echo "no pinned desync for $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o /tmp/desync.tgz \
+      "https://github.com/folbricht/desync/releases/download/v${DESYNC_VERSION}/desync_${DESYNC_VERSION}_linux_${arch}.tar.gz" \
+    && echo "$sha  /tmp/desync.tgz" | sha256sum -c - \
     && tar xzf /tmp/desync.tgz -C /tmp desync \
     && install -m 0755 /tmp/desync /usr/local/bin/desync \
     && rm -f /tmp/desync.tgz /tmp/desync

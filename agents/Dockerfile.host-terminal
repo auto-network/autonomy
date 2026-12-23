@@ -18,18 +18,34 @@ USER root
 # Pins, URLs and checksum copied verbatim from deploy/Dockerfile so the node and
 # the host terminal run the same client against the same daemon.
 ARG DOCKER_CLI_VERSION=29.7.2
-ARG DOCKER_CLI_URL=https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_CLI_VERSION}.tgz
-RUN curl -fsSL "$DOCKER_CLI_URL" -o /tmp/docker.tgz \
+ARG DOCKER_CLI_SHA256_AMD64=803d433f226db4776e1768fd319fc6c6e4935a456acf84fcc0080818b854bc8f
+ARG DOCKER_CLI_SHA256_ARM64=43d143448adf2c2787704e7d7704fd6d62d367a54c5edaef0a3f75509cb0938d
+ARG DOCKER_CLI_URL=""
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) sha="$DOCKER_CLI_SHA256_AMD64" cpu=x86_64 ;; \
+        arm64) sha="$DOCKER_CLI_SHA256_ARM64" cpu=aarch64 ;; \
+        *) echo "no pinned docker for $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "${DOCKER_CLI_URL:-https://download.docker.com/linux/static/stable/${cpu}/docker-${DOCKER_CLI_VERSION}.tgz}" -o /tmp/docker.tgz \
+    && echo "$sha  /tmp/docker.tgz" | sha256sum -c - \
     && tar -xzf /tmp/docker.tgz --strip-components=1 -C /usr/local/bin docker/docker \
     && rm -f /tmp/docker.tgz \
     && docker --version
 
 ARG DOCKER_COMPOSE_VERSION=5.5.0
-ARG DOCKER_COMPOSE_SHA256=c57ab918abd5b05ca7e7d0f275875dd1330a695074f309dc9eab1b49efafcd4b
-ARG DOCKER_COMPOSE_URL=https://github.com/docker/compose/releases/download/v${DOCKER_COMPOSE_VERSION}/docker-compose-linux-x86_64
-RUN install -d -m 0755 /usr/local/lib/docker/cli-plugins \
-    && curl -fsSL "$DOCKER_COMPOSE_URL" -o /tmp/docker-compose \
-    && echo "$DOCKER_COMPOSE_SHA256  /tmp/docker-compose" | sha256sum -c - \
+ARG DOCKER_COMPOSE_SHA256_AMD64=c57ab918abd5b05ca7e7d0f275875dd1330a695074f309dc9eab1b49efafcd4b
+ARG DOCKER_COMPOSE_SHA256_ARM64=ff42489f5a9b879d5d117c5ffea6defc27390b3286da8ad52cbc9c6ab5df590e
+ARG DOCKER_COMPOSE_URL=""
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        amd64) sha="$DOCKER_COMPOSE_SHA256_AMD64" cpu=x86_64 ;; \
+        arm64) sha="$DOCKER_COMPOSE_SHA256_ARM64" cpu=aarch64 ;; \
+        *) echo "no pinned docker compose for $arch" >&2; exit 1 ;; \
+    esac \
+    && install -d -m 0755 /usr/local/lib/docker/cli-plugins \
+    && curl -fsSL "${DOCKER_COMPOSE_URL:-https://github.com/docker/compose/releases/download/v${DOCKER_COMPOSE_VERSION}/docker-compose-linux-${cpu}}" -o /tmp/docker-compose \
+    && echo "$sha  /tmp/docker-compose" | sha256sum -c - \
     && install -m 0755 /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose \
     && rm -f /tmp/docker-compose \
     && docker compose version | grep -F "v${DOCKER_COMPOSE_VERSION}"
