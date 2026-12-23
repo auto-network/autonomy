@@ -14,11 +14,19 @@
  * container; twice in a minute at most, and never over something typed. Else it
  * says so with a button. A page in a frame counts for itself. Once the page stands, the file alone is fetched
  * again. A read (GET) that fails is asked once more; a write never by itself.
+ *
+ * The page itself can be cut off too. Then nothing fails, its last files were
+ * never in it: so each page ends with a mark (#page-end), and one without it
+ * when the document is done counts as incomplete. Chrome doesn't even call such
+ * a document done, it stays "loading" for good: so does one that has gained
+ * neither an element nor a file for twenty seconds, while the document has not
+ * ended and none of its files is still on its way. On a slow connection one of
+ * the two is.
  */
 (function (w, d) {
   'use strict';
   if (w.__wholePage) return;
-  var AGAIN_MS = 2000, PAUSES = [AGAIN_MS, 8000], WITHIN_MS = 60000;
+  var AGAIN_MS = 2000, PAUSES = [AGAIN_MS, 8000], WITHIN_MS = 60000, STILL_S = 20;
   var KEY = 'autonomy:page-loaded-again' + (w.top === w ? '' : ':' + w.location.pathname);
   var stands = false, due = false;
   w.__wholePage = { again: function () { w.location.reload(); } };
@@ -67,12 +75,14 @@
     box.appendChild(button);
     (d.body || d.documentElement).appendChild(box);
   }
-  function incomplete() {
+  /* cutOff, for a page without its end: whether that still holds once the pause is over. */
+  function incomplete(cutOff) {
     if (due) return;
     due = true;
     var times = lately(), pause = times && PAUSES[times.length];
     if (!pause) return say();
     w.setTimeout(function () {
+      if (cutOff && !cutOff()) { due = false; return; }
       if (typed() || !remember(times)) say(); else w.__wholePage.again();
     }, pause);
   }
@@ -98,22 +108,53 @@
     event.stopImmediatePropagation();
     fetchFileAgain(el);
   }, true);
+  d.addEventListener('DOMContentLoaded', function () { if (!d.getElementById('page-end')) incomplete(); });
+  function underWay() {
+    var document_ = w.performance.getEntriesByType('navigation')[0], arrived = {};
+    if (!document_ || document_.responseEnd) return true;
+    w.performance.getEntriesByType('resource').forEach(function (entry) { arrived[entry.name] = true; });
+    return Array.prototype.some.call(d.querySelectorAll('script,link'), function (el) { var file = fileOf(el); return file && !arrived[file]; });
+  }
+  function size() {
+    return d.getElementsByTagName('*').length + w.performance.getEntriesByType('resource').length;
+  }
+  var had = 0, still = 0, watch = w.setInterval(function () {
+    if (d.readyState !== 'loading') return w.clearInterval(watch);
+    var has = size();
+    still = has === had && !underWay() ? still + 1 : 0;
+    had = has;
+    if (still < STILL_S) return;
+    still = 0;
+    incomplete(function () { return d.readyState === 'loading' && size() === has && !underWay(); });
+  }, 1000);
   w.addEventListener('load', function () { stands = true; });
 
+  /* A part of a page (/pages/…) is read to its end before it is handed on, so
+     that one cut off in the middle counts as failed. */
+  function whole(url) {
+    var part = new URL(url, d.baseURI).pathname.indexOf('/pages/') === 0;
+    return function (response) {
+      if (!part || !response || !response.ok || typeof response.arrayBuffer !== 'function') return response;
+      return response.arrayBuffer().then(function (body) {
+        return new w.Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+      });
+    };
+  }
   var fetched = w.fetch;
   if (typeof fetched !== 'function') return;
   w.fetch = function (input, init) {
     var request = input && typeof input === 'object' && 'method' in input ? input : null;
     var method = String((init && init.method) || (request && request.method) || 'GET').toUpperCase();
     var signal = (init && init.signal) || (request && request.signal) || null;
-    var first = fetched.call(w, input, init);
-    if (method !== 'GET' || !ours(request ? request.url : String(input))) return first;
-    return first.catch(function (error) {
+    var url = request ? request.url : String(input);
+    var ask = function () { return fetched.call(w, input, init).then(whole(url)); };
+    if (method !== 'GET' || !ours(url)) return fetched.call(w, input, init);
+    return ask().catch(function (error) {
       // A network failure is a TypeError; what was stopped on purpose is not.
       if (!error || error.name !== 'TypeError' || (signal && signal.aborted)) throw error;
       return new Promise(function (resolve, reject) {
         var timer = w.setTimeout(function () {
-          fetched.call(w, input, init).then(resolve, reject);
+          ask().then(resolve, reject);
         }, AGAIN_MS);
         if (signal) signal.addEventListener('abort', function () { w.clearTimeout(timer); reject(error); }, { once: true });
       });
