@@ -2378,6 +2378,8 @@ def cmd_session_memory(args):
     """Show a session's memory limit and use, or change the limit."""
     import urllib.parse
 
+    from tools.graph.client import GraphHttpError
+
     client = get_client()
     if not isinstance(client, HttpClient):
         print("Error: graph session-memory needs the dashboard API", file=sys.stderr)
@@ -2386,7 +2388,7 @@ def cmd_session_memory(args):
     try:
         s = (client._put(path, {"limit_mib": round(args.set * 1024)})
              if args.set is not None else client._get(path))
-    except (ValueError, LookupError, RuntimeError, PermissionError) as exc:
+    except (ValueError, LookupError, GraphHttpError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
     if args.json:
