@@ -49,6 +49,8 @@ const server = http.createServer((q, r) => { const kind = q.url.slice(1); r.setH
     out['a small phone'] = (await t.go(url + 'all', 375, 667), await t.js(`document.querySelector('.say .th .put').click()`), await t.wait(300), await next(), (await rows('.stack .asked')).length >= 2) && await t.js(`${TOP}.getBoundingClientRect().bottom<=document.querySelector('.say .ed').getBoundingClientRect().top+1`);
     await t.go(url + 'none', 402, 874); out['nothing asked, nothing shown'] = await t.js(`!document.querySelector('.asked,.heard')&&!document.querySelector('.topics [data-id=b]')&&!bad.length`);
     await t.go(url + 'many', 402, 874); out['over twelve, all in numerals'] = await t.js(`document.querySelector('.stack [data-id="asked:a"]').getAttribute('aria-label')`) === 'You asked for: 14 being built, 3 waiting, 1 taken out again, 1 live today, 1 not being done.';
+    // every mark is drawn in a color, on the card and in the full list
+    await t.go(url + 'all', 402, 874); out['no mark is without its color'] = await t.js(`[...document.querySelectorAll('.stack .wish svg [stroke],.say .heard svg [stroke]')].every(e=>getComputedStyle(e).stroke!=='none')`);
     await t.go(url + 'done', 402, 874); const D = `document.querySelector('.stack [data-id="asked:b"]')`; await t.js(`document.querySelector('.topics [data-id=b]').click()`); await t.wait(600);
     out['done, without code: a check, and counted'] = await t.js(`${D}.getAttribute('aria-label')`) === 'You asked for: One done today.' && marks(await rows('.stack .asked')) === 'check' && await t.js(`${D}.querySelector('h3').textContent`) === 'Today';
     await t.go(url + 'old', 402, 874); out['only old ones make no card'] = await t.js(`!document.querySelector('.topics [data-id=b]')`);
