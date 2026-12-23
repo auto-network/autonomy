@@ -25,6 +25,13 @@ from agents.workspace_settings import (
 )
 
 
+def _host_row(test_client, resume_env, **kw):
+    """This dashboard's own row of the ended host terminal."""
+    test_client._dead_sessions["host-uuid-777"] = {
+        "tmux_name": "host-0925-120000", "is_live": 0, "label": "", "type": "host", "project": "host",
+        "state": "ENDED", "jsonl_path": resume_env["host_terminal_jsonl"], "session_uuid": "host-uuid-777", **kw}
+
+
 class TestResumeWithSourceId:
     """POST /api/session/resume with source_id."""
 
@@ -40,6 +47,7 @@ class TestResumeWithSourceId:
         assert "label" in data
 
     def test_valid_host_terminal_source_returns_200(self, test_client, resume_env):
+        _host_row(test_client, resume_env)
         resp = test_client.post(
             "/api/session/resume",
             json={"source_id": resume_env["host_terminal_source_id"]},
@@ -160,6 +168,71 @@ class TestResumeAuthorization:
             headers={"Authorization": "Bearer valid-agent-token"},
         )
         assert response.status_code == 202, response.text
+
+    @pytest.fixture
+    def as_session(self, test_client, monkeypatch):
+        """A call with the token of an organization's session."""
+        from tools.dashboard import server
+
+        def call(path, body=None, org="fixture-org"):
+            monkeypatch.setattr(server.auth_db, "resolve_token", lambda _hash: ("agent-fixture", org))
+            return test_client.post(path, json=body or {}, headers={"Authorization": "Bearer valid-agent-token"})
+        return call
+
+    def test_a_host_terminal_is_resumed_only_by_the_operator(self, test_client, resume_env, as_session):
+        """That it belongs to the caller's organization is not enough."""
+        _host_row(test_client, resume_env)
+        response = as_session("/api/session/resume", {"source_id": resume_env["host_terminal_source_id"]})
+        assert response.status_code == 403, response.text
+        assert test_client._queued_jobs == [] and test_client._revived == []
+
+    @pytest.mark.parametrize("who", ["a session", "the operator"])
+    def test_a_source_that_calls_itself_a_host_terminal_is_not_resumed(
+        self, test_client, resume_env, as_session, who,
+    ):
+        """Its name comes from the source; no row of this dashboard says so."""
+        body = {"source_id": resume_env["host_terminal_source_id"]}
+        response = (as_session("/api/session/resume", body) if who == "a session"
+                    else test_client.post("/api/session/resume", json=body))
+        assert response.status_code == 409 and "no record" in response.json()["error"]
+        assert test_client._queued_jobs == [] and test_client._revived == []
+
+    def test_a_row_that_is_no_host_terminal_stays_a_container_whatever_its_name(
+        self, test_client, resume_env, as_session,
+    ):
+        _host_row(test_client, resume_env, type="container", project="fixture-org")
+        response = as_session("/api/session/resume", {"source_id": resume_env["host_terminal_source_id"]})
+        assert response.status_code == 202, response.text
+        [job] = test_client._queued_jobs
+        assert (job.config["kind"], job.config["session_type"]) == ("container", "container")
+
+    @pytest.mark.parametrize("how, state", [
+        ("restart", {"state": "ACTIVE", "is_live": 1}), ("resume", {}),
+        ("retry", {"state": "FAILED", "activity_state": "failed"})])
+    def test_by_name_too_it_is_started_again_only_by_the_operator(
+        self, test_client, resume_env, as_session, monkeypatch, how, state,
+    ):
+        """Host terminals count as the personal organization's; its sessions
+        are refused as every other's."""
+        from tools.dashboard import server
+
+        _host_row(test_client, resume_env, graph_source_id=resume_env["host_terminal_source_id"], **state)
+        row = test_client._dead_sessions["host-uuid-777"]
+        monkeypatch.setattr(server.dashboard_db, "get_session",
+                            lambda name: row if name == "host-0925-120000" else None)
+        # The source is in the personal organization, as a host terminal's is.
+        monkeypatch.setattr(server.graph_ops, "locate_source_org",
+                            lambda source, **_k: {"org": "personal", "id": source, "type": "session"})
+        queued = []
+        monkeypatch.setattr(server._SESSION_LIFECYCLE_WORKER, "try_enqueue", lambda job: queued.append(job) or True)
+        path = f"/api/session/host-0925-120000/{how}"
+        response = as_session(path, org="personal")
+        assert response.status_code == 403, response.text
+        assert queued == [] and test_client._revived == []
+        assert as_session(path).status_code == 404                  # another organization's: not even that it exists
+        response = test_client.post(path)                           # the operator
+        assert response.status_code == 202, response.text
+        assert [job.config["kind"] for job in queued] == ["host"]
 
     def test_cross_org_session_token_is_opaque_and_does_not_resolve_content(
         self, test_client, resume_env, monkeypatch, caplog,
@@ -417,14 +490,15 @@ class TestHistoryBackfill:
 
         monkeypatch.setattr(primer_renderer, "render_host_terminal_primer", lambda: "primer")
         monkeypatch.setattr(server, "launch_session", fake_launch_session)
+        _host_row(test_client, resume_env)
         resp = test_client.post(
             "/api/session/resume",
             json={"source_id": resume_env["host_terminal_source_id"]},
         )
         assert resp.status_code == 202
         test_client.run_lifecycle_jobs()
-        assert len(test_client._monitor_calls["register"]) == 1
-        call = test_client._monitor_calls["register"][0]
+        assert len(test_client._monitor_calls["register_revived"]) == 1
+        call = test_client._monitor_calls["register_revived"][0]
         assert str(call["jsonl_path"]) == resume_env["host_terminal_jsonl"]
         assert launches[0]["host_terminal"] is True
         assert launches[0]["resume_uuid"] == "host-uuid-777"

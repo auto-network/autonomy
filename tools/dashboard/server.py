@@ -14154,6 +14154,15 @@ async def _vm_resume(request, host):
     return _vm_relaunch(row, "start", "resuming")
 
 
+def _host_start_refused(request, config: dict) -> JSONResponse | None:
+    """Starting a host terminal again needs what starting one needs: the
+    operator's authority. Asked with the final *config*, right before anything
+    is started; None for every other session."""
+    if config.get("session_type") == "host" or config.get("kind") == "host":
+        return api_auth.require_global_api_authority(request)
+    return None
+
+
 async def api_session_retry(request):
     """Relaunch a failed session through the lifecycle worker.
 
@@ -14193,6 +14202,9 @@ async def api_session_retry(request):
     if config_error:
         return JSONResponse({"error": config_error}, status_code=409)
     assert config is not None
+    refused = _host_start_refused(request, config)
+    if refused is not None:
+        return refused
 
     # Reset the row for the fresh attempt (is_live, harness_state,
     # startup_state) and re-enter the FSM. ORDER IS LOAD-BEARING: revive
@@ -14257,6 +14269,9 @@ async def api_session_restart(request):
     if config_error:
         return JSONResponse({"error": config_error}, status_code=409)
     assert config is not None
+    refused = _host_start_refused(request, config)
+    if refused is not None:
+        return refused
     config["settle_seconds"] = 5.0
 
     if not _SESSION_LIFECYCLE_WORKER.try_enqueue(
@@ -14496,13 +14511,13 @@ async def _resume_session(request, body: dict):
     resume_harness_recorded = bool(resume_harness)
     resume_harness = resume_harness or "claude"
 
-    # The host terminal keeps its identity across resume: the dead row says
-    # so, or the name it was launched under (the `host-` prefix) does.
-    session_type = (
-        "host"
-        if (dead_session or {}).get("type") == "host" or tmux_name.startswith("host-")
-        else "container"
-    )
+    # Only this dashboard's own row says that a session is a host terminal. A
+    # source without a row that goes by such a name is not resumed at all.
+    if not dead_session and tmux_name.startswith("host-"):
+        return JSONResponse(
+            {"error": "this machine has no record of that session, so it can't "
+                      "be resumed; start a new one"}, status_code=409)
+    session_type = "host" if (dead_session or {}).get("type") == "host" else "container"
 
     # Keep the session's own model. Only a Claude session falls back to the
     # host default — never hand Codex a Claude model id (which is exactly
@@ -14563,6 +14578,9 @@ async def _resume_session(request, body: dict):
         kind = "project" if proj_for_resume is not None else "container"
     else:
         kind = "host"
+    refused = _host_start_refused(request, {"kind": kind, "session_type": session_type})
+    if refused is not None:
+        return refused
 
     # ── Revive/seed the row, arm the FSM, enqueue the relaunch ──
     # Everything blocking (worktree prep, credential resolution, docker
