@@ -1,4 +1,5 @@
 """All node tests of the dashboard run with every pass of the Python tests."""
+import os
 import shutil
 import subprocess
 
@@ -6,7 +7,8 @@ import pytest
 
 from tools.dashboard.tests import node_tests
 
-pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+# A pass of the whole suite must not read green because node was missing: only a run by hand may skip.
+pytestmark = pytest.mark.skipif(shutil.which("node") is None and os.environ.get("AGENT_TEST_INTERNAL") != "1", reason="needs node")
 
 
 def test_every_node_test_passes_and_none_is_left_out():
