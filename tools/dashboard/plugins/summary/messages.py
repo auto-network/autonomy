@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Callable
 
-from tools.dashboard.plugins.summary import asks, updates
+from tools.dashboard.plugins.summary import asks, attached, updates
 from tools.dashboard.plugins.summary.answers import after
 
 logger = logging.getLogger(__name__)
@@ -71,9 +71,9 @@ class MessageService:
 
     # ---- the operator ---------------------------------------------------
     def send(self, org: str, *, to: str, text: str, place: dict, by: str, machine_tag: str,
-             showing: dict | None = None) -> dict:
+             showing: dict | None = None, files: list[dict] | None = None) -> dict:
         text = (text or "").strip()
-        if not text:
+        if not text and not files:
             return {"status": "rejected", "error": "empty message"}
         if len(text) > TEXT_MAX:
             return {"status": "rejected", "error": f"that message is over {TEXT_MAX} characters; nothing was sent"}
@@ -83,17 +83,18 @@ class MessageService:
             self._last = after(asks.now_iso(), self._last)
             at = self._last
         row = {"to": to, "text": text, "place": place, "by": by, "at": at, "delivery": "pending",
-               "attempts": 0, **({"showing": showing} if showing else {})}
+               "attempts": 0, **({"showing": showing} if showing else {}), **({"files": files} if files else {})}
         self.store.write(org, key, row)
         return {"status": "sent", "id": mid, "key": key, "delivered": self._try(org, key, row)}
 
     def _try(self, org: str, key: str, row: dict) -> bool:
         mid = key.rpartition(":")[2]
         about = (row.get("place") or {}).get("about") or ""
-        msg = (f"{row['text']}\n\n(The operator wrote this on their front page and reads your answer there, not here: graph say \"One "
+        said = (row["text"] or "(no words, only what is attached)") + attached.lines(row.get("files"))
+        msg = (f"{said}\n\n(The operator wrote this on their front page and reads your answer there, not here: graph say \"One "
                "sentence.\" [--more \"up to three more\"]. Say only what they should know now.)") if (row.get("place") or {}).get("kind") == "overview" else (
                "Message from the operator, written on their front page"
-               + (f", about \u201c{about}\u201d" if about else "") + f": {row['text']}\n"
+               + (f", about \u201c{about}\u201d" if about else "") + f": {said}\n"
                + "Your reply shows there, under what they wrote. One to three plain sentences, no ids or addresses: "
                  f"graph ask reply {mid} \"...\"\nIf your graph has no such command, commit your work and run "
                  "graph worktree sync first.")
@@ -173,6 +174,8 @@ class MessageService:
                      else "quiet" if now - asks._ts(row.get("delivered_at") or row["at"]) >= QUIET_S else "delivered")
             m = {"id": f"msg:{key}", "place": place, "to": {"ref": row["to"], "label": label_of(row["to"])},
                  "text": row["text"], "at": row["at"], "state": state, "updated_at": last["at"] if last else row["at"]}
+            if row.get("files"):
+                m["files"] = attached.for_page(row["files"])
             if last:
                 m["reply"] = {"text": last["text"], "at": last["at"]}
             if seen is not None:                            # only a reply is news; their own words are not

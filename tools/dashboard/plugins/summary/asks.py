@@ -291,6 +291,9 @@ def page_ask(row: dict, key: str) -> dict:
         out["answer"] = {"option": ans.get("option"), "label": ans.get("label") or ans.get("text", ""),
                          "text": ans.get("text", ""),
                          "at": ans.get("at"), "work": shown_work(row)}
+        if ans.get("files"):
+            from tools.dashboard.plugins.summary import attached
+            out["answer"]["files"] = attached.for_page(ans["files"])
         if ans.get("delivery") == "waiting":
             out["answer"]["undelivered"] = True
     out["asked_at"] = row.get("created_at", "")
@@ -1003,7 +1006,8 @@ class AskService:
         return row
 
     # ---- operator side -------------------------------------------------
-    def answer(self, org: str, key: str, option: str, text: str, by: str, asked: str = "") -> dict:
+    def answer(self, org: str, key: str, option: str, text: str, by: str, asked: str = "",
+               files: list[dict] | None = None) -> dict:
         """The operator's answer, in their own row. On the machine that owns
         the card it is carried out at once; elsewhere ``op`` is handed back, to
         tell that machine now instead of when it syncs. *asked*: the question
@@ -1013,11 +1017,13 @@ class AskService:
             return {"status": "missing"}
         if row["state"] == "answered":
             return {"status": "answered", "delivery": row["answer"].get("delivery")}
-        from tools.dashboard.plugins.summary import updates
+        from tools.dashboard.plugins.summary import attached, updates
         before = (row.get("was_shown") or {}).get("ask") or ""
         row = answers_mod.seen_as(row, before if asked and asked in (before, updates.clip(before, TITLE_MAX)) else "")
         opt = next((o for o in row["options"] if o["id"] == option), None)
         text = ((opt.get("text") or opt["label"]) if opt else (text or "")).strip()
+        if not text and files:
+            text = attached.words(files)
         if not text:
             return {"status": "rejected", "error": "empty answer"}
         if len(text) > ANSWER_MAX:
@@ -1026,7 +1032,7 @@ class AskService:
         # The card's face quotes the label; an answer in the operator's own
         # words is kept whole in "text".
         op = {"option": option, "label": opt["label"] if opt else updates.clip(" ".join(text.split()), 300), "text": text,
-              "asked": row["ask"], "by": by,
+              "asked": row["ask"], "by": by, **({"files": files} if files else {}),
               "at": answers_mod.after(now_iso(), was.get("at"), was.get("taken_back_at"),
                                       *(x.get("at") for x in row.get("reverted") or []))}
         self.answers.write(org, key, op)
@@ -1072,6 +1078,7 @@ class AskService:
             return self._carry_out(org, key, row) if is_dashboards(row) else self._deliver_to_session(org, key, row)
 
     def _deliver_to_session(self, org, key, row) -> bool:
+        from tools.dashboard.plugins.summary import attached
         ans = row["answer"]
         ans["attempts"] = int(ans.get("attempts") or 0) + 1
         ans["last_attempt_at"] = now_iso()
@@ -1107,7 +1114,7 @@ class AskService:
                       + ("It waited because this session could not be reached." if ans["attempts"] > 1 else
                          "A fault on the way held it back, not they.")
                       + " Check first whether it still applies. If it doesn't, change nothing, and say so on the card.") + follow
-        msg = (f"Answer from the operator to your question \u201c{ans.get('asked') or row['ask']}\u201d: {ans['text']}\n"
+        msg = (f"Answer from the operator to your question \u201c{ans.get('asked') or row['ask']}\u201d: {ans['text']}{attached.lines(ans.get('files'))}\n"
                f"(ask {id_for(row)}; option {ans['option']})" + follow)
         try:
             ok = bool(self.deliver(row["session_ref"], msg, f"ask-{key}-{ans.get('at')}"))

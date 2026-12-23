@@ -372,7 +372,9 @@ class SessionMessageV1(SettingSchema):
     schema_revision = SCHEMA_REVISION
 
     to: str = field(required=True, description="name@machine of the session it is for; its successor's after a handover")
-    text: str = field(required=True, description="What the operator wrote, whole")
+    text: str = field(required=True, description="What the operator wrote, whole; empty when they sent only files")
+    files: list = field(default_factory=list, description="Photos and files added to it: [{name, path, rel_path, mime, session}]; "
+                                                          "session = name@machine whose run directory holds the file")
     place: dict = field(default_factory=dict,
                         description="Where it was written: {kind: card | line | section, ref: ask key or section id, about}")
     showing: dict = field(default_factory=dict,
@@ -406,6 +408,8 @@ class AskAnswerV1(SettingSchema):
     option: str = field(default="", description="Id of the option, or own-words")
     label: str = field(default="", description="What the card quotes")
     text: str = field(default="", description="The whole answer the session receives")
+    files: list = field(default_factory=list, description="Photos and files added to it: [{name, path, rel_path, mime, session}]; "
+                                                          "session = name@machine whose run directory holds the file")
     asked: str = field(default="", description="The question as it read when they answered")
     at: str = field(default="", description="ISO-8601; names this answer, and always moves forward on one card")
     by: str = field(default="", description="The operator's identity")

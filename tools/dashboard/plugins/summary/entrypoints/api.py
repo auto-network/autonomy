@@ -401,11 +401,16 @@ async def post_answer(request: Request) -> JSONResponse:
     key, option = str(body.get("ask") or ""), str(body.get("option") or "")
     if ":" not in key or not option:
         return _err("ask and option required", 400)
+    from tools.dashboard.plugins.summary import attached
+    try:
+        files = attached.clean(body.get("files"))
+    except ValueError as exc:
+        return _err(str(exc), 400)
     rt = _asks()
     principal = api_auth.principal_from_request(request)
     by = principal.persona_id or principal.subject or "operator"
     org = next((o for o in rt.PAGE_ORGS), "autonomy")
-    out = await asyncio.to_thread(rt.ask_service().answer, org, key, option, str(body.get("text") or ""), by, str(body.get("asked") or ""))
+    out = await asyncio.to_thread(rt.ask_service().answer, org, key, option, str(body.get("text") or ""), by, str(body.get("asked") or ""), files)
     _tell(rt, org, key, out)
     status = 404 if out.get("status") == "missing" else 400 if out.get("status") == "rejected" else 200
     return JSONResponse(out, status_code=status)
@@ -457,9 +462,13 @@ async def post_message(request: Request) -> JSONResponse:
     body = body if isinstance(body, dict) else {}
     to = body.get("to") if isinstance(body.get("to"), dict) else {}
     ref, text = str(to.get("ref") or ""), str(body.get("text") or "")
-    if not (ref or body.get("overview") is True) or not text.strip():
+    from tools.dashboard.plugins.summary import attached, messages
+    try:
+        files = attached.clean(body.get("files"))
+    except ValueError as exc:
+        return _err(str(exc), 400)
+    if not (ref or body.get("overview") is True) or not (text.strip() or files):
         return _err("to.ref and text required", 400)
-    from tools.dashboard.plugins.summary import messages
     rt = _asks()
     if body.get("overview") is True:                # who answers here is this dashboard's to say, never the page's
         org = str(body.get("org") or next(iter(rt.PAGE_ORGS)))
@@ -477,7 +486,7 @@ async def post_message(request: Request) -> JSONResponse:
     out = await asyncio.to_thread(
         rt.message_service().send, org, to=ref, text=text, place=messages.place_of(body),
         by=principal.persona_id or principal.subject or "operator", machine_tag=librarian.machine_tag(),
-        showing=messages.showing_of(body))
+        showing=messages.showing_of(body), files=files)
     return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
 
 

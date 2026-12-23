@@ -21,10 +21,26 @@
     }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (d) { if (!quiet) schedule(300); return d; });
   }
+  // Files go to the session's own machine, over the session viewer's upload; once the words are sent they show in that session as well.
+  function tiles(m, d) {
+    var by = {}; (m.files || []).forEach(function (f) { (by[f.session] = by[f.session] || []).push({ filename: f.name, rel_path: f.rel_path, mime: f.mime, size: f.size }); });
+    Object.keys(by).forEach(function (s) { post('/api/session/' + encodeURIComponent(s) + '/uploads', { uploads: by[s] }, true).catch(function () {}); });
+    return d;
+  }
   window.SUMMARY_TRANSPORT = {
-    answer: function (m) { return post('/api/summary/answer', m); },
+    // One file to session *ref* -> {name, path, rel_path, mime, size, session}
+    upload: function (ref, file) {
+      var form = new FormData(); form.append('file', file, file.name || 'photo.png');
+      return fetch('/api/session/' + encodeURIComponent(ref) + '/upload', { method: 'POST', credentials: 'same-origin', body: form }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status); return r.json();
+      }).then(function (d) {
+        var f = d.files[0]; if (!f.path || !f.rel_path) throw new Error('not stored');
+        return { name: f.filename, path: f.path, rel_path: f.rel_path, mime: f.mime, size: f.size, session: ref };
+      });
+    },
+    answer: function (m) { return post('/api/summary/answer', m).then(function (d) { return tiles(m, d); }); },
     // {to, text, ask?, about?, topic?}: ask = the card it is written on, about = the line, topic = the section.
-    message: function (m) { return post('/api/summary/message', m); },
+    message: function (m) { return post('/api/summary/message', m).then(function (d) { return tiles(m, d); }); },
     // {id} of one of org.messages
     dismissMessage: function (m) { return post('/api/summary/message/dismiss', m); },
     revert: function (m) { return post('/api/summary/revert', m); },

@@ -1,0 +1,71 @@
+/* A photo or a file with the words, on the real page in Chromium. The picker is the phone's own and is not opened: the test hands the
+ * page's file input what a picker would. Where the files go is played here; seam.js is read for real against a played server. */
+'use strict';
+const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
+const dir = path.resolve(__dirname, '../../page'), page = fs.readFileSync(path.join(dir, 'summary-view.html'), 'utf8'), seam = fs.readFileSync(path.join(dir, 'seam.js'), 'utf8');
+const at = '2026-12-22T22:00:00Z', ask = (id, s) => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: {kind: 'session', ref: s, label: 'Desk ' + id}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]});
+const topic = (id, s) => ({id, label: 'Topic ' + id, title: 'Topic ' + id, now: '', source: {kind: 'session', ref: s, label: 'Session ' + id}, asks: [ask('q' + id, s)]});
+const state = {version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: at, messages: [], topics: [topic('a', 's1@alpha'), topic('b', 's2@beta')]}]};
+const T = `window.sent=[];window.ups=[];window.mode='ok';window.SUMMARY_TRANSPORT={message:m=>{sent.push(m);return Promise.resolve({ok:true,delivered:true})},answer:m=>{sent.push(m);return Promise.resolve({})},
+  upload:(ref,f)=>new Promise((ok,no)=>{const u={ref,name:f.name,ok:()=>ok({name:f.name,path:'/tmp/'+f.name,rel_path:'.uploads/'+f.name,mime:f.type,size:f.size,session:ref}),no:()=>no(new Error('x'))};ups.push(u);if(mode==='ok')u.ok();if(mode==='no')u.no()})};`;
+const html = '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state) + ';' + T + '</script>' + page;
+const got = [], server = http.createServer((q, r) => {
+  let b = ''; q.on('data', d => b += d); q.on('end', () => {
+    if (q.url === '/') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end(html); }
+    if (q.url === '/seam') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end('<!doctype html><script>' + seam + '</script><script>window.SUMMARY_VIEW={state:()=>({orgs:[]}),replace(){},work(){}}</script>'); }
+    got.push([q.method, decodeURIComponent(q.url), b]); r.setHeader('Content-Type', 'application/json');
+    r.end(JSON.stringify(q.url.endsWith('/upload') ? {ok: true, files: [{path: '/tmp/a.png', rel_path: '.uploads/a.png', filename: 'a.png', mime: 'image/png', size: 3}]} : q.url === '/api/summary/state' ? state : {ok: true}));
+  });
+});
+(async () => {
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-attach-' + process.pid);
+  const pick = (box, ...names) => t.js(`(async()=>{const c=document.createElement('canvas');c.width=60;c.height=90;const x=c.getContext('2d');x.fillStyle='#7ab';x.fillRect(0,0,60,90);const blob=await new Promise(r=>c.toBlob(r));
+    const d=new DataTransfer();${JSON.stringify(names)}.forEach(n=>d.items.add(new File([blob],n,{type:/png$/.test(n)?'image/png':'application/pdf'})));const i=document.querySelector(${JSON.stringify(box + ' input')});i.files=d.files;i.dispatchEvent(new Event('change'));await new Promise(r=>setTimeout(r,80))})()`);
+  const type = (box, v) => t.js(`(b=>{b.textContent=${JSON.stringify(v)};b.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector(${JSON.stringify(box + ' .tx')}))`);
+  const strips = box => t.js(`(b=>({n:b.querySelectorAll('.strip span').length,up:b.querySelectorAll('.strip .up').length,bad:b.querySelectorAll('.strip .bad').length,words:b.value,send:!b.querySelector('.send').disabled,h:b.getBoundingClientRect().height,sending:b.classList.contains('sending')}))(document.querySelector(${JSON.stringify(box)}))`);
+  const shot = async n => { if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, n + '.png'), Buffer.from((await t.send('Page.captureScreenshot')).data, 'base64')); };
+  const S = '.say .ed', F = '.foot .ed';
+  try {
+    await t.go(url, 402, 874); await t.wait(300);
+    out['the button is there, big enough, and opens the picker'] = await t.js(`(p=>{const r=p.getBoundingClientRect();let n=0;p.parentNode.querySelector('input').addEventListener('click',e=>{n++;e.preventDefault()});p.click();return r.width>=44&&r.height>=44&&n===1})(document.querySelector('.say .pic'))`);
+    out['any file, not only pictures'] = await t.js(`(i=>i.type==='file'&&i.multiple&&!i.accept&&!i.hasAttribute('capture'))(document.querySelector('.say input'))`);
+    const card = await t.js(`document.querySelector('.card').getBoundingClientRect().height`); await shot('empty');
+    await pick(S, 'shed.png', 'a list of the drills.pdf'); let s = await strips(S);
+    out['both show, and can be sent without words'] = s.n === 2 && s.up === 0 && s.send && s.h < 130; out['to the session of the box'] = await t.js(`ups.every(u=>u.ref==='s1@alpha')`); await shot('two');
+    out['the card stays as it was'] = card === await t.js(`document.querySelector('.card').getBoundingClientRect().height`);
+    await type(S, 'word '.repeat(300)); s = await strips(S); out['never taller than its limit'] = s.h <= 260; await shot('long');
+    await t.js(`document.querySelectorAll('.say .strip button')[1].click()`); out['one can be taken off'] = (await strips(S)).n === 1;
+    // each section keeps its own
+    await t.tap('.topics [data-id=b]'); await t.wait(500); out['another section has none of it'] = (s => s.n === 0 && s.words === '' && !s.send)(await strips(S));
+    await t.tap('.topics [data-id=a]'); await t.wait(500); out['and it is still there'] = (s => s.n === 1 && s.words.startsWith('word'))(await strips(S));
+    await type(S, 'This is the shed'); await t.tap('.say .send'); await t.wait(300);
+    out['sent together, once'] = await t.js(`sent.length===1&&sent[0].text==='This is the shed'&&sent[0].to.ref==='s1@alpha'&&sent[0].files.length===1&&sent[0].files[0].path==='/tmp/shed.png'`);
+    out['then the box is empty'] = (s => s.n === 0 && s.words === '' && !s.send && s.h === 48)(await strips(S));
+    // a failure keeps everything and says so; Send tries again
+    await t.js(`mode='no'`); await pick(S, 'fail.png'); await type(S, 'Keep me'); s = await strips(S);
+    out['a failed upload is marked and said'] = s.bad === 1 && await t.js(`/upload/.test(document.querySelector('.toast').textContent)`); await shot('failed');
+    await t.tap('.say .send'); await t.wait(200); s = await strips(S);
+    out['nothing is sent, words and picture stay'] = s.n === 1 && s.words === 'Keep me' && !s.sending && await t.js(`sent.length===1&&/Nothing was sent/.test(document.querySelector('.toast').textContent)`);
+    await t.js(`mode='ok'`); await t.tap('.say .send'); await t.wait(300); out['Send tried again'] = await t.js(`sent.length===2&&sent[1].files.length===1`);
+    // sent while it is still on its way, and they move on meanwhile
+    await t.js(`mode='wait';ups=[]`); await pick(S, 'slow.png'); await type(S, 'For the first'); await t.tap('.say .send'); await t.tap('.say .send'); await t.wait(100);
+    out['waits for the picture'] = await t.js(`sent.length===2`) && (await strips(S)).sending;
+    await t.tap('.topics [data-id=b]'); await t.wait(500); await type(S, 'For the second'); await t.js(`ups[0].ok()`); await t.wait(300);
+    out['it goes to the session it was written to, once'] = await t.js(`sent.length===3&&ups.length===1&&sent[2].to.ref==='s1@alpha'&&sent[2].text==='For the first'`);
+    out['what they write meanwhile is untouched'] = (s => s.words === 'For the second' && !s.sending)(await strips(S));
+    await t.tap('.topics [data-id=a]'); await t.wait(500); out['and the first box is empty'] = (s => s.n === 0 && s.words === '')(await strips(S));
+    // on an opened card, as the answer
+    await t.js(`mode='ok'`); await t.tap('.card h2'); await t.wait(800); await pick(F, 'answer.png'); await shot('card'); await type(F, 'Like this one'); await t.tap('.foot .send'); await t.wait(900);
+    out['an answer carries it'] = await t.js(`(m=>m.ask==='qa'&&m.option==='own-words'&&m.text==='Like this one'&&m.files[0].session==='s1@alpha')(sent[3])`);
+    out['the receipt shows it'] = await t.js(`document.querySelector('.card .said .got img').getAttribute('src')==='/api/session/s1%40alpha/output/.uploads/answer.png'`); await shot('receipt');
+    // a big screen; and the production seam
+    await t.go(url, 1440, 900); await t.wait(300); out['on a desk as well'] = await t.js(`(p=>!!p&&!p.hidden&&p.getBoundingClientRect().width>=44)(document.querySelector('.big .low .pic'))`); await shot('desk');
+    await t.send('Page.navigate', {url: url + 'seam'}); await t.wait(500); got.length = 0;
+    await t.js(`SUMMARY_TRANSPORT.upload('s1@alpha',new File(['abc'],'a.png',{type:'image/png'})).then(f=>SUMMARY_TRANSPORT.message({to:{ref:'s1@alpha'},text:'Hi',files:[f]}))`); await t.wait(200);
+    const calls = got.filter(g => g[0] === 'POST').map(g => g[1]);
+    out['the seam uses the session viewer\'s routes'] = JSON.stringify(calls) === JSON.stringify(['/api/session/s1@alpha/upload', '/api/summary/message', '/api/session/s1@alpha/uploads']) && got.find(g => g[1].endsWith('/upload'))[2].includes('name="file"');
+    const failed = Object.entries(out).filter(([, ok]) => ok !== true);
+    assert.deepEqual(failed, [], JSON.stringify(failed)); console.log('PASS front page attachments (' + Object.keys(out).length + ' checks)');
+  } catch (e) { console.error(JSON.stringify(Object.entries(out).filter(([, ok]) => ok !== true))); throw e; } finally { await t.close(); server.close(); }
+})().catch(e => { console.error(e); process.exitCode = 1; server.close(); });

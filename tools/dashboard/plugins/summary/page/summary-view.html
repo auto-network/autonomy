@@ -100,6 +100,12 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 #sv .tx:empty:before{content:attr(data-hint);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--soft);pointer-events:none}
 #sv .send{flex:none;width:52px;height:48px;display:grid;place-items:center;border-radius:24px;touch-action:manipulation}#sv .send i{width:36px;height:36px;border-radius:36px;display:grid;place-items:center;background:oklch(calc(var(--p) + var(--q)*0.359) var(--nc) var(--nh));color:oklch(calc(var(--p) + var(--q)*0.652) var(--nc) var(--nh));transition:background .15s,color .15s,transform .1s}#sv .send svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
 #sv .has .send i{background:oklch(calc(var(--p) + var(--q)*.71) .07 var(--h));color:oklch(calc(var(--p) + var(--q)*.17) .03 var(--h))}#sv .has .send:active i{transform:scale(.9)}#sv .sending{opacity:.6}
+/* a photo or a file with the words: one row on top, which takes its height from the text's limit */
+#sv .pic{flex:none;width:48px;height:48px;margin-right:-6px;display:grid;place-items:center;border-radius:24px;color:var(--soft);touch-action:manipulation}#sv .pic[hidden]{display:none}#sv .pic svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}#sv .pic:not([hidden])~.tx{padding-left:6px}
+#sv .ed.with{flex-wrap:wrap}#sv .with .tx{flex:1 1 0;max-height:calc(min(38vh,260px) - 68px)}.strip{display:none}.with .strip{order:-1;flex:1 0 100%;min-width:0;display:flex;gap:6px;padding:10px 12px 2px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;touch-action:pan-x}.strip::-webkit-scrollbar{display:none}
+.strip>span{flex:none;display:flex;align-items:center;height:52px;border-radius:13px;background:oklch(calc(var(--p) + var(--q)*.36) .03 var(--h));overflow:hidden}.strip img{width:52px;height:52px;object-fit:cover;display:block}.strip em{font-style:normal;font-size:14px;max-width:130px;padding-left:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.strip .up img,.strip .up em{opacity:.45}.strip .bad{box-shadow:inset 0 0 0 2px oklch(.68 .19 25)}.strip .bad img{opacity:.45}
+#sv .strip button{flex:none;width:44px;height:52px;display:grid;place-items:center;color:var(--ink);touch-action:manipulation}.strip svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round}#sv .sending :is(.strip button,.pic){visibility:hidden}
+.said .got{display:inline-flex;gap:4px;margin-left:8px;vertical-align:middle}.said .got img{width:30px;height:30px;border-radius:7px;object-fit:cover}
 .kb .say{padding-bottom:8px}.kb .foot{padding-bottom:8px}
 .toast{position:fixed;z-index:30;left:50%;bottom:calc(78px + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;pointer-events:none;transition:.2s;background:var(--ink);color:oklch(calc(var(--p) + var(--q)*0.213) var(--nc) var(--nh));border-radius:14px;display:flex;align-items:center;gap:6px;padding:0 18px;min-height:48px;width:max-content;max-width:calc(100vw - 32px);font-size:15px;font-weight:500}
 .sheet.open~.toast{bottom:calc(150px + env(safe-area-inset-bottom))}.toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
@@ -327,21 +333,44 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function shifted(change){var was=new Map();pile.forEach(function(c,i){was.set(c,i+body_(c).o)});change();pile.forEach(function(c,i){if(was.has(c)){var m=body_(c);m.o=was.get(c)-i}});rank();calm.matches?(pile.forEach(function(c){body_(c).o=0}),paint()):run()}
  /* ---- a text box that grows with what is said, scrolls past its limit, and sends only on its button ---- */
  var drafts={};
- function editor(onsend){var box=el('div','ed'),tx=el('div','tx'),b=el('button','send'),k='';b.type='button';b.setAttribute('aria-label','Send');b.innerHTML='<i><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V3M4 8l5-5 5 5"/></svg></i>';
+ /* ---- photos and files, kept beside the draft they were added to. Each goes to the session's own machine as soon as it is chosen;
+    Send waits for them, and tries again what failed. ---- */
+ var added={},onWay={},MOST=10;
+ function upload(f,ref){f.bad=false;f.ref=ref;f.got=window.SUMMARY_TRANSPORT.upload(ref,f.file).then(function(r){f.meta=r;return r},function(){f.bad=true;return null}).then(function(r){drawStrips();return r});return f.got}
+ function uploaded(l,ref){return Promise.all(l.map(function(f){return f.meta&&f.ref===ref?f.meta:(f.bad||!f.got||f.ref!==ref?upload(f,ref):f.got)})).then(function(r){return r.every(Boolean)?r:null})}
+ function drawStrips(){root.querySelectorAll('.ed').forEach(function(e){if(e.strip)e.strip()})}
+ function editor(onsend){var box=el('div','ed'),tx=el('div','tx'),b=el('button','send'),k='',pic=el('button','pic'),inp=el('input'),strip=el('div','strip');b.type=pic.type='button';b.setAttribute('aria-label','Send');b.innerHTML='<i><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V3M4 8l5-5 5 5"/></svg></i>';
    tx.contentEditable='true';tx.setAttribute('role','textbox');tx.setAttribute('aria-multiline','true');
    function text(){return tx.innerText.replace(/\u00a0/g,' ').replace(/\n$/,'')}
-   function sync(){var has=!!text().trim();if(!has&&tx.innerHTML&&!tx.textContent)tx.textContent='';box.classList.toggle('has',has);b.disabled=!has;if(k)drafts[k]=text()}
+   function list(){return added[k]||[]}
+   function sync(){var has=!!text().trim();if(!has&&tx.innerHTML&&!tx.textContent)tx.textContent='';has=has||!!list().length;box.classList.toggle('has',has);b.disabled=!has;if(k)drafts[k]=text()}
    /* writing at the end keeps the end in view; editing higher up stays where it is */
    function atEnd(){var g=getSelection();if(!g.rangeCount||!tx.contains(g.anchorNode))return true;var a=g.getRangeAt(0).cloneRange();a.selectNodeContents(tx);a.setStart(g.focusNode,g.focusOffset);return !a.toString().trim()}
-   function send(){var v=text().trim();if(!v||box.classList.contains('sending'))return;box.classList.add('sending');Promise.resolve(onsend(v)).then(function(ok){box.classList.remove('sending');if(ok!==false){box.value='';tx.blur()}})}
+   /* where it goes is settled at once; the files may still be on their way, and the box may show another section by the time they are there */
+   function send(){var v=text().trim(),l=list(),at=k;if(!v&&!l.length||onWay[at]||box.classList.contains('sending'))return;if(at)onWay[at]=1;box.classList.add('sending');
+     var files=l.length?uploaded(l,box.to()).then(function(r){if(!r)say((l.length>1?'Not everything':'It')+' uploaded. Nothing was sent; Send tries again.');return r}):null;
+     Promise.resolve(onsend(v,files)).then(function(ok){delete onWay[at];box.classList.remove('sending');if(ok===false){drawStrips();return}
+       if(at){drafts[at]='';delete added[at]}setTimeout(function(){l.forEach(function(f){if(f.url)URL.revokeObjectURL(f.url)})},60000);if(k===at){box.value='';tx.blur()}drawStrips()})}
+   /* the phone asks by itself: photo library, camera or files */
+   pic.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3"/><circle cx="8.5" cy="10" r="1.6"/><path d="M4 17.5l5-4.5 3.5 3 3.5-3.5 5 4.5"/></svg>';pic.setAttribute('aria-label','Add a photo or a file');pic.hidden=true;
+   inp.type='file';inp.multiple=true;inp.style.display='none';inp.tabIndex=-1;
+   function take(fs){fs=[].slice.call(fs||[]);if(!fs.length||pic.hidden||!k||onWay[k])return;var l=added[k]=added[k]||[];if(l.length+fs.length>MOST)say('At most '+MOST+' at once.');
+     fs.slice(0,MOST-l.length).forEach(function(x){var f={file:x,name:x.name||'photo',image:/^image\//.test(x.type)};if(f.image)f.url=URL.createObjectURL(x);l.push(f);upload(f,box.to()).then(function(r){if(!r&&l.indexOf(f)>=0)say('It didn\u2019t upload. Send tries again.')})});drawStrips()}
+   pic.addEventListener('pointerdown',function(e){e.preventDefault()});pic.addEventListener('click',function(e){e.stopPropagation();inp.value='';inp.click()});
+   inp.addEventListener('click',function(e){e.stopPropagation()});inp.addEventListener('change',function(){take(inp.files)});
+   box.addEventListener('dragover',function(e){if(!pic.hidden)e.preventDefault()});box.addEventListener('drop',function(e){if(!pic.hidden&&e.dataTransfer.files.length){e.preventDefault();take(e.dataTransfer.files)}});
+   strip.addEventListener('click',function(e){e.stopPropagation()});
+   var drawn='';box.strip=function(){pic.hidden=!(window.SUMMARY_TRANSPORT&&window.SUMMARY_TRANSPORT.upload&&box.to&&box.to());var l=list(),now=k+JSON.stringify(l.map(function(f){return [f.name,!!f.meta,!!f.bad,f.url]}));sync();box.classList.toggle('sending',!!onWay[k]);if(now===drawn)return;drawn=now;
+     box.classList.toggle('with',!!l.length);strip.textContent='';l.forEach(function(f){var s=el('span',f.bad?'bad':f.meta?'':'up'),x=el('button'),im;if(f.image){im=el('img');im.src=f.url;im.alt=f.name}else im=el('em',null,f.name);x.type='button';x.innerHTML='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';x.setAttribute('aria-label','Remove '+f.name+(f.bad?', which didn\u2019t upload':''));
+       x.onclick=function(){l.splice(l.indexOf(f),1);if(f.url)URL.revokeObjectURL(f.url);drawStrips()};strip.appendChild(add(s,im,x))})};
    tx.addEventListener('input',function(){sync();if(atEnd())tx.scrollTop=tx.scrollHeight});
-   tx.addEventListener('paste',function(e){e.preventDefault();document.execCommand('insertText',false,(e.clipboardData||window.clipboardData).getData('text/plain'))});
+   tx.addEventListener('paste',function(e){e.preventDefault();var fs=(e.clipboardData||{}).files;if(fs&&fs.length&&!pic.hidden){take(fs);return}document.execCommand('insertText',false,(e.clipboardData||window.clipboardData).getData('text/plain'))});
    tx.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.isComposing&&(e.metaKey||e.ctrlKey||(!e.shiftKey&&matchMedia('(hover:hover) and (pointer:fine)').matches))){e.preventDefault();send()}});
    b.addEventListener('pointerdown',function(e){e.preventDefault()});b.addEventListener('click',function(e){e.stopPropagation();send()});
    Object.defineProperty(box,'value',{get:text,set:function(v){tx.textContent=v||'';sync();tx.scrollTop=tx.scrollHeight}});
    Object.defineProperty(box,'placeholder',{set:function(v){tx.dataset.hint=v;tx.setAttribute('aria-label',v)}});
    /* what was typed stays with the section or question it was typed for */
-   box.draft=function(key){if(key===k)return;k='';box.value=drafts[key]||'';k=key};box.box=tx;add(box,tx,b);sync();
+   box.draft=function(key){if(key===k)return;k='';box.value=drafts[key]||'';k=key;box.strip()};box.box=tx;add(box,pic,inp,strip,tx,b);sync();
    /* dictation (production only): adds a microphone; box.to() says which session the box writes to */
    if(window.SUMMARY_VOICE)window.SUMMARY_VOICE.attach(box,{tx:tx,send:b,drafts:drafts,say:say});return box}
  /* ---- the session behind a question: one small button on the card, its name in the full view ---- */
@@ -367,7 +396,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    var row=el('div','row');add(row,pk,opens(a),sessionLink(a,'who'));add(c,el('h2',null,a.ask),el('p','why',a.why),preview(a),row.childNodes.length?row:null,acts)}
  function receipt(a,w,st){var row=el('div','row'),t=w&&w.by&&st!=='done'?el('span','by',w.by):null;add(row,t,sessionLink(a,'who'));return row.childNodes.length?row:null}
  function title(a){var w=a.answer.work||{};return status(a)==='done'?w.done_title||w.title:w.title}
- function said(a,full){var t=a.answer.text&&a.answer.option==='own-words'?a.answer.text:a.answer.label;return add(el('p','said'+(full||t.length<60?'':' short'),'You said '),el('b',null,/^[“"]/.test(t)?t:'“'+t+'”'))}
+ function said(a,full){var g=a.answer.files&&a.answer.files.filter(function(f){return f.image}).slice(0,3),got=g&&g.length?el('span','got'):null;if(got)g.forEach(function(f){var i=el('img');i.src=f.href;i.alt=f.name;got.appendChild(i)});var t=a.answer.text&&a.answer.option==='own-words'?a.answer.text:a.answer.label;return add(el('p','said'+(full||t.length<60?'':' short'),'You said '),el('b',null,/^[“"]/.test(t)?t:'“'+t+'”'),got)}
  /* what the session last reported: a headline, then a light paragraph */
  /* something to look at before answering: a design, a deck or a page, as a picture that opens it */
  var OUT='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5h11v11M19 5 6 18"/></svg>';
@@ -442,16 +471,16 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function fill(a){body.textContent='';foot.textContent='';sheet.classList.toggle('info',a.kind==='info');
    /* a status tells; it asks nothing. What it says, what changed, what could go wrong, what comes next; then one box for asking the session, under its name */
    if(a.kind==='info'){var s=a.s,g,n,w=a.ref&&a.ref.ref,who=w&&(a.ref.label||'the session behind this'),low=el('div','to_');sheet.classList.remove('done');add(body,el('h2','q',stand(s)),s.about?el('p','about',s.about):null,told(s),lines('Since you looked',s.changed,'',true),lines('At risk',s.risks,'risk',true),lines('Next',s.next,'',true),lines('Decided without you',s.decided,'',true));
-     body.appendChild(thread('section',a.topic)||el('span'));if(w){g=editor(function(v){return tell({kind:'section',ref:a.topic},a.ref,v,{topic:a.topic,label:who})});g.to=function(){return w};g.draft('s:'+a.id);g.placeholder='Ask '+short(who,26);foot.appendChild(add(low,sess(w,who),s.at?el('span','when','Updated '+ago(s.at)):null));foot.appendChild(g)}
+     body.appendChild(thread('section',a.topic)||el('span'));if(w){g=editor(function(v,up){return tell({kind:'section',ref:a.topic},a.ref,v,{topic:a.topic,label:who},up)});g.to=function(){return w};g.draft('s:'+a.id);g.placeholder='Ask '+short(who,26);foot.appendChild(add(low,sess(w,who),s.at?el('span','when','Updated '+ago(s.at)):null));foot.appendChild(g)}
      n=again(a);if(n)body.appendChild(n);return}
-   sheet.classList.toggle('done',status(a)==='done'&&!a.answer.work.quiet);var onsend,f=editor(function(v){return onsend(v)});f.to=function(){return a.ref&&a.ref.ref};f.draft('q:'+a.id+(a.answer?':after':''));
+   sheet.classList.toggle('done',status(a)==='done'&&!a.answer.work.quiet);var onsend,f=editor(function(v,up){return onsend(v,up)});f.to=function(){return a.ref&&a.ref.ref};f.draft('q:'+a.id+(a.answer?':after':''));
    if(a.answer){var w=a.answer.work||{},st=status(a);add(body,el('p','was',a.ask),el('h2','q',title(a)),news(a,true),said(a,true),steps(a),running(a),w.by?el('p','by',w.by):null,w.note&&!w.update?el('p','why',w.note):null,trail(a),sessionLink(a,'asker',true));
      var k=el('section','back'),b=el('button','opt','Change my answer');b.onclick=function(){revert(a)};
      if(!(w.final&&st!=='queued'))add(k,el('h3',null,'Changed your mind?'),el('p',null,w.quiet?'Nothing was changed. You’ll get the question back.':st==='done'?'The session will undo what it did, and you’ll get the question back.':st==='working'?'The session stops, puts things back, and you’ll get the question back.':'Nothing has changed yet. You’ll get the question back.'),b),add(body,k);
      var d=el('button','opt wide'+(st==='done'?' go':''),'Dismiss');d.onclick=function(){collapse(true);setTimeout(function(){dismiss(a)},calm.matches?0:240)};foot.appendChild(d);
-     f.placeholder=a.ref&&a.ref.label||'Say something about this';onsend=function(v){return tell({kind:'card',ref:a.id,about:title(a)},a.ref,v,{label:a.ref&&a.ref.label||topicOf(a).title})};add(body,thread('card',a.id))}
+     f.placeholder=a.ref&&a.ref.label||'Say something about this';onsend=function(v,up){return tell({kind:'card',ref:a.id,about:title(a)},a.ref,v,{label:a.ref&&a.ref.label||topicOf(a).title},up)};add(body,thread('card',a.id))}
    else{add(body,el('h2','q',a.ask),el('p','why',a.why),preview(a),opens(a));blocks(a);add(body,sessionLink(a,'asker',true));a.options.filter(function(o){return !o.detail_only}).forEach(function(o){foot.appendChild(optButton(a,o))});
-     f.placeholder=a.options.length?'Or answer in your own words':'Your answer';onsend=function(v){answer(a,{id:'own-words',label:v,then:{title:'Sent to the session',steps:[]}})}}
+     f.placeholder=a.options.length?'Or answer in your own words':'Your answer';onsend=function(v,up){function go(files){var x=find(a.id),q=x?x.a:a;if(q.answer){say('This question was answered meanwhile. Nothing was sent.');return false}answer(q,{id:'own-words',label:v,then:{title:'Sent to the session',steps:[]}},files)}return up?up.then(function(r){return r?go(r):false}):go()}}
    if(a.ref)foot.appendChild(f)}
  /* ---- the full view: the card itself, grown to fill the screen. In the same loop as the cards: its top edge has a position y
     and a speed, z says how far it is a card again (0 the whole screen, 1 the card). Under a finger the edge is where the finger is;
@@ -512,8 +541,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      var P='perspective(1100px) ';c.animate([{transform:P+'rotateY(0)'},{transform:P+'rotateY(90deg) scale(.96)'}],{duration:170,easing:'ease-in'}).onfinish=function(){face(c,a);c.animate([{transform:P+'rotateY(-90deg) scale(.96)'},{transform:P+'rotateY(0)'}],{duration:300,easing:EASE})}};
    if(openAsk){collapse(true);setTimeout(go,calm.matches?0:240)}else go()}
  function counts(){drawTopics();mark_(0);drawUnder()}
- function answer(a,o){var n=o.then||{title:'Passing it on',steps:[]};a.answer={option:o.id,label:o.label,text:o.label,at:new Date().toISOString(),work:{state:n.quiet?'done':'queued',quiet:!!n.quiet,final:!!n.final,title:n.title,done_title:n.done,note:n.note||'',by:'',steps:(n.steps||[]).map(function(x){return {text:x,state:'next'}})}};
-   buzz();turn(a);counts();wire('answer',{ask:a.id,option:o.id,text:o.label,to:a.ref}).catch(function(){delete a.answer;refresh(a);counts();say('That didn’t send. The question is back.')})}
+ function answer(a,o,files){var n=o.then||{title:'Passing it on',steps:[]};var w_=o.label||(files&&files.length>1?files.length+' files':'A file');a.answer={option:o.id,label:w_,text:w_,files:files?seenAs(files):undefined,at:new Date().toISOString(),work:{state:n.quiet?'done':'queued',quiet:!!n.quiet,final:!!n.final,title:n.title,done_title:n.done,note:n.note||'',by:'',steps:(n.steps||[]).map(function(x){return {text:x,state:'next'}})}};
+   buzz();turn(a);counts();wire('answer',{ask:a.id,option:o.id,text:o.label,to:a.ref,files:files||undefined}).catch(function(){delete a.answer;refresh(a);counts();say('That didn’t send. The question is back.')})}
  function revert(a){var was=a.answer;delete a.answer;buzz();turn(a);counts();wire('revert',{ask:a.id,option:was.option,to:a.ref}).catch(function(){a.answer=was;refresh(a);counts();say('That didn’t send.')})}
  function dismiss(a){a.dismissed=true;var c=cardOf(a),t=topic();buzz();wire('dismiss',{ask:a.id});if(wide.matches){if(c)c.animate([{opacity:1,transform:'none'},{opacity:0,transform:'translateY(-30px) scale(.98)'}],{duration:calm.matches?0:240,easing:'ease-in'}).onfinish=function(){var n=c.nextElementSibling||c.previousElementSibling;if(n&&topId()===a.id)openIn[org().id]=n.dataset.id;drawWall();counts()};else counts();return}
    if(c){shifted(function(){pile.splice(pile.indexOf(c),1)});c.inert=true;c.style.zIndex=60;c.style.transition='transform 300ms cubic-bezier(.4,.1,.8,.6),opacity 300ms';c.style.transform='translateY(-70%) scale(.9) rotate(-3deg)';c.style.opacity=0;setTimeout(function(){c.remove();if(topic()===t&&!pile.length)drawStack()},300)}
@@ -523,7 +552,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function tidy(t){var l=cards(t),k;while(l.length>ROOM&&(k=l.filter(function(a){return status(a)==='done'&&a!==openAsk&&!(pile[0]&&pile[0].dataset.id===a.id)}).sort(function(x,y){return x.answer.at<y.answer.at?-1:1})[0])){dismiss(k);l=cards(t)}}
  function find(id){var x=null;state.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(a.id===id)x={t:t,a:a}})})});return x}
  function work(id,w){var x=find(id);if(!x||!x.a.answer||x.a.dismissed)return;var was=reading();Object.assign(x.a.answer.work,w);refresh(x.a);counts();tidy(x.t);if(!down&&!dragging&&view.go==='rest')glow(was)}
- var sayBox=editor(function(v){var t=topic();return tell({kind:'section',ref:t.id},t.source,v,{topic:t.id,label:t.title})});sayBox.to=function(){var s=topic().source;return s&&s.ref};$('.say').appendChild(sayBox);
+ var sayBox=editor(function(v,up){var t=topic();return tell({kind:'section',ref:t.id},t.source,v,{topic:t.id,label:t.title},up)});sayBox.to=function(){var s=topic().source;return s&&s.ref};$('.say').appendChild(sayBox);
 
  /* ---- messages: written in a place, kept in that place, answered there ----
     A place is a card, a line of the summary, or a section. What was just sent shows at once; the server's own record takes over with the next state. */
@@ -544,8 +573,10 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function more_(y,id){var p=y.querySelector('p');y.classList.toggle('all',openMsg===id);requestAnimationFrame(function(){if(openMsg!==id&&p.scrollHeight<=p.clientHeight+1)return;
    var b=el('button','put more_',openMsg===id?'Less':'More');b.onclick=p.onclick=function(e){e.stopPropagation();openMsg=openMsg===id?null:id;y.classList.toggle('all',openMsg===id);b.textContent=openMsg===id?'Less':'More'};y.insertBefore(b,y.lastChild)})}
  /* every text box sends through here */
- function tell(place,to,text,extra){var o=org(),m={id:'local',org:o.id,place:place,to:{label:extra.label},text:text,at:new Date().toISOString(),state:'sending'};sending.push(m);showPlace(place);
-   return wire('message',Object.assign({to:to,text:text,topic:extra.topic||undefined},place.kind==='card'?{ask:place.ref,about:place.about}:place.kind==='line'?{about:place.about}:{})).then(function(r){m.state=r&&r.delivered===false?'waiting':'delivered';showPlace(place)},
+ function seenAs(files){return files.map(function(f){return {name:f.name,image:/^image\//.test(f.mime),href:'/api/session/'+encodeURIComponent(f.session)+'/output/'+f.rel_path.split('/').map(encodeURIComponent).join('/')}})}
+ function tell(place,to,text,extra,up){extra.org=extra.org||org().id;if(up)return up.then(function(r){return r?tell(place,to,text,Object.assign({files:r},extra)):false});
+   var m={id:'local',org:extra.org,place:place,to:{label:extra.label},text:text,files:extra.files?seenAs(extra.files):undefined,at:new Date().toISOString(),state:'sending'};sending.push(m);showPlace(place);
+   return wire('message',Object.assign({to:to,text:text,topic:extra.topic||undefined,files:extra.files},place.kind==='card'?{ask:place.ref,about:place.about}:place.kind==='line'?{about:place.about}:{})).then(function(r){m.state=r&&r.delivered===false?'waiting':'delivered';showPlace(place)},
      function(){sending.splice(sending.indexOf(m),1);showPlace(place);say('That didn\u2019t send. Your message is still here.');return false})}
  function showPlace(p){setTimeout(function(){if(p.kind==='line'){var r=seat(firstId())&&seat(firstId()).querySelector('.item');if(r&&opened)swapThread(r.querySelector('.talk_'),thread('line',p.ref,p.about))}
    else if(p.kind==='card'){var x=find(p.ref);if(!x)return;if(wide.matches)redo(x.a,false,true);else if(openAsk===x.a){var y=scroll.scrollTop;fill(x.a);scroll.scrollTop=y}}
@@ -598,7 +629,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    away(x.refs).filter(function(l){return !w||l.href.split('@')[0]!=='/session/'+w.ref.split('@')[0]}).forEach(function(l){var k=el('a',null,l.label);k.href=l.href;k.target='_top';k.addEventListener('click',function(e){toSession(e,null,l.href)});links.appendChild(k)});
    if(x.id||x.card){var c=el('button',null,a?'Open its card':'Open the project\u2019s status');c.onclick=function(){goTo(x.id||x.card)};links.appendChild(c)}
    if(links.children.length)r.appendChild(links);
-   if(w){var t=el('div','talk_'),e=editor(function(s){return tell({kind:'line',ref:x.t?x.t.id:'',about:x.text},{kind:'session',ref:w.ref},s,{topic:x.t?x.t.id:'',label:w.label})});e.to=function(){return w.ref};e.draft('i:'+o.id+'/'+key(x));e.placeholder='Ask or tell them something';
+   if(w){var t=el('div','talk_'),e=editor(function(s,up){return tell({kind:'line',ref:x.t?x.t.id:'',about:x.text},{kind:'session',ref:w.ref},s,{topic:x.t?x.t.id:'',label:w.label},up)});e.to=function(){return w.ref};e.draft('i:'+o.id+'/'+key(x));e.placeholder='Ask or tell them something';
      var h=thread('line',x.t?x.t.id:'',x.text);if(h)r.appendChild(h);add(t,e);r.appendChild(t)}
    return r}
  function openItem(k){var c=seat(firstId());if(!c)return;opened=k;var n=first(org()),r=n.querySelector('.r'),old=c.querySelector('.r');if(!r||!old)return;old.replaceWith(r);fitFirst();toEnd(r);
@@ -671,14 +702,14 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function reading(){var m=new Map();root.querySelectorAll('.card,.big,.sheet.open').forEach(function(c){var id=c.dataset.id||openAsk&&'open:'+openAsk.id,h={};c.querySelectorAll(READS).forEach(function(e){h[e.textContent]=1});m.set(id,h)});return m}
  function glow(was){if(calm.matches||document.hidden)return;root.querySelectorAll('.card,.big,.sheet.open').forEach(function(c){var h=was.get(c.dataset.id||openAsk&&'open:'+openAsk.id);if(!h)return;c.querySelectorAll(READS).forEach(function(e){if(h[e.textContent]||/^(Updated|Written) /.test(e.textContent)&&!/just now/.test(e.textContent))return;e.classList.remove('glow');void e.offsetWidth;e.classList.add('glow');setTimeout(function(){e.classList.remove('glow')},2100)})})}
  /* a status open in full, written anew while it is read: its new words take the place of the old ones */
- function freshStatus(){var a=openAsk;if(!queued||!a||a.kind!=='info'||view.go!=='rest'||down>0||document.activeElement&&document.activeElement.closest('.foot .ed'))return;var i=$('.foot .ed');if(i&&i.value.trim())return;var n=null;
+ function freshStatus(){var a=openAsk;if(!queued||!a||a.kind!=='info'||view.go!=='rest'||down>0||document.activeElement&&document.activeElement.closest('.foot .ed'))return;var i=$('.foot .ed');if(i&&i.classList.contains('has'))return;var n=null;
    queued.orgs.forEach(function(o){if(o.id===org().id)o.topics.forEach(function(t){if(t.id===a.topic)n=t})});var t=org().topics.find(function(t){return t.id===a.topic});if(!n||!n.status||!t||n.status.at===a.s.at&&JSON.stringify(n.run)===JSON.stringify(a.run))return;
    var was=reading(),y=scroll.scrollTop;state.generated_at=queued.generated_at;t.status=n.status;t.run=n.run;a.s=n.status;a.run=n.run;fill(a);scroll.scrollTop=y;var c=cardOf(a);if(c)face(c,a);glow(was)}
  var queued=null,shown=JSON.stringify(state.orgs),down=0,acted=0;
  root.addEventListener('pointerdown',function(){down++},true);
  addEventListener('pointerup',function(){down=0},true);addEventListener('pointercancel',function(){down=0},true);
  root.addEventListener('click',function(){acted=Date.now()},true);
- function busy(){var i=$('.say .ed'),j=$('.foot .ed');return !!openAsk||dragging||view.go!=='rest'||rowBusy(topicsEl)||rowBusy(orgsEl)||(wide.matches&&!!document.activeElement&&!!document.activeElement.closest('.wall .ed'))||down>0||Date.now()-acted<900||!!(i&&i.value.trim())||!!(j&&j.value.trim())}
+ function busy(){var i=$('.say .ed'),j=$('.foot .ed');return !!openAsk||dragging||view.go!=='rest'||rowBusy(topicsEl)||rowBusy(orgsEl)||(wide.matches&&!!document.activeElement&&!!document.activeElement.closest('.wall .ed'))||down>0||Date.now()-acted<900||!!(i&&i.classList.contains('has'))||!!(j&&j.classList.contains('has'))}
  function applyQueued(){freshStatus();if(!queued||busy())return;var was=reading(),s=queued;queued=null;var sel=state.selected,o=s.orgs.find(function(x){return x.id===sel.org}),gone={};
    state.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(a.dismissed)gone[a.id]=1})})});
    s.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(gone[a.id])a.dismissed=true})})});
