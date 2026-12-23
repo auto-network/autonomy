@@ -100,6 +100,8 @@ class EnrollmentResult:
     personal_root_created_at: str | None = None
     personal_root_updated_at: str | None = None
     delegate_audited_public_key: str | None = None
+    #: The person's whole identity row; None from an origin that predates it.
+    personal_identity: dict | None = None
     #: For status == "unavailable": which invitation fault the serving side
     #: named — invite_inactive | invite_unknown | invite_expired — so the UI
     #: can tell the operator the exact cause and fix.
@@ -465,16 +467,18 @@ class FleetEnrollmentClient:
         }
         # ``active_roster`` (the whole fleet, for peer bootstrap) is optional so
         # a joiner still verifies against an origin that predates the field.
-        optional_fields = {"active_roster"}
-        extra = set(reply) - approved_fields
-        if (
-            status != "approved"
-            or not approved_fields <= set(reply)
-            or extra - optional_fields
-        ):
+        # So is ``personal_identity``, the row the armor belongs to.
+        optional_fields = {"active_roster", "personal_identity"}
+        if status != "approved" or not approved_fields <= set(reply):
             raise FleetEnrollmentClientError(
                 "fleet resume returned an invalid status envelope"
             )
+        # The computers of one person need not have the same version: what a
+        # newer one adds shuts nobody out. Its names are noted, not its content.
+        unknown = set(reply) - approved_fields - optional_fields
+        if unknown:
+            log.warning("the approval carries %d field(s) this version does not know: %s", len(unknown),
+                        ", ".join(repr(str(name)[:40]) for name in sorted(unknown, key=str)[:10]))
         armor = reply["personal_root_armor"]
         audited_public = _require_hex64(
             reply["delegate_audited_public_key"], "delegate_audited_public_key"
@@ -482,6 +486,16 @@ class FleetEnrollmentClient:
         if not isinstance(armor, str) or not armor:
             raise FleetEnrollmentClientError(
                 "approved fleet response carries no encrypted personal root"
+            )
+        identity = reply.get("personal_identity")
+        if identity is not None and (
+            not isinstance(identity, dict)
+            or identity.get("armored_private_key") != armor
+            or identity.get("root_pub", frozen.invite.personal_root_pub)
+            != frozen.invite.personal_root_pub
+        ):
+            raise FleetEnrollmentClientError(
+                "approved fleet response carries an identity that is not its own"
             )
         timestamps = []
         parsed_timestamps = []
@@ -539,6 +553,7 @@ class FleetEnrollmentClient:
             personal_root_created_at=timestamps[0],
             personal_root_updated_at=timestamps[1],
             delegate_audited_public_key=audited_public,
+            personal_identity=identity,
         )
 
     async def _exchange(self, invite: fleet_invite.FleetInvite, message: dict):

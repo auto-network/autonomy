@@ -172,7 +172,7 @@ async def test_start_persists_only_machine_local_recovery(path):
 
 
 @pytest.mark.asyncio
-async def test_resume_verifies_public_approval_and_returns_unchanged_armor(path):
+async def test_resume_verifies_public_approval_and_returns_unchanged_armor(path, monkeypatch, caplog):
     root, invite, origin, join_store, client, _channels = path
     recovery = await client.start(invite, machine_id="9a" * 32)
     pending = await client.resume(recovery)
@@ -227,6 +227,31 @@ async def test_resume_verifies_public_approval_and_returns_unchanged_armor(path)
     assert join_store.load_delivery(recovery.request_id) == approved.delivery
     raw = join_store.path.read_bytes()
     assert b"UNCHANGED-PASSWORD-ENCRYPTED-ARMOR" not in raw
+
+    # This origin predates the whole identity row; one that sends it is taken
+    # at its word only for the identity that was approved.
+    assert approved.personal_identity is None
+    own = {"armored_private_key": "UNCHANGED-PASSWORD-ENCRYPTED-ARMOR",
+           "root_pub": root.public_hex, "display_name": "Alice"}
+    real = fleet_enrollment_service.handle_request
+    for change, taken in (({}, True), ({"root_pub": "ef" * 32}, False), ({"armored_private_key": "ANOTHER"}, False)):
+        monkeypatch.setattr(fleet_enrollment_service, "handle_request",
+                            lambda *a, **k: {**real(*a, **k), "personal_identity": {**own, **change}})
+        if taken:
+            assert (await client.resume(recovery)).personal_identity == own
+        else:
+            with pytest.raises(fleet_enrollment_client.FleetEnrollmentClientError, match="not its own"):
+                await client.resume(recovery)
+    # A field from the future shuts nobody out; the log names it, not its content.
+    monkeypatch.setattr(fleet_enrollment_service, "handle_request",
+                        lambda *a, **k: {**real(*a, **k), "moon_phase": "SECRET-CONTENT"})
+    assert (await client.resume(recovery)).status == "approved"
+    assert "'moon_phase'" in caplog.text and "SECRET-CONTENT" not in caplog.text
+    # What is required stays required.
+    monkeypatch.setattr(fleet_enrollment_service, "handle_request",
+                        lambda *a, **k: {key: v for key, v in real(*a, **k).items() if key != "origin_entry"})
+    with pytest.raises(fleet_enrollment_client.FleetEnrollmentClientError, match="invalid status envelope"):
+        await client.resume(recovery)
 
 
 @pytest.mark.asyncio

@@ -366,6 +366,7 @@ def _run_fleet_join(report: InitReport, invitation, *, client=None) -> None:
             source_created_at=result.personal_root_created_at,
             source_updated_at=result.personal_root_updated_at,
             delegate_audited_public_key=result.delegate_audited_public_key,
+            identity=result.personal_identity,
         )
         enrollment_client.state_store.save_delivery(
             recovery.request_id,
@@ -389,8 +390,15 @@ def _store_fleet_personal_armor(
     armor: str, *, expected_root_pub: str,
     source_created_at: str, source_updated_at: str,
     delegate_audited_public_key: str,
+    identity: dict | None = None,
 ) -> None:
-    """Install the approved encrypted identity and public sign-in recipient."""
+    """Install the approved encrypted identity and public sign-in recipient.
+
+    *identity* is the person's own row, whole. An older computer sends only
+    the armor; a row under a stand-in name was then stored here, and the first
+    sign-in signs that row before the first synchronization, which made it the
+    newest: the person was called "Fleet member" on all their computers.
+    """
     import time
 
     from tools.dashboard import identity_routes
@@ -423,23 +431,33 @@ def _store_fleet_personal_armor(
         store.put_delegate_audited_recipient(delegate_audited_public_key)
     if existing is not None:
         return
-    with settings_ops.identity_write_context():
-        settings_ops.upsert_by_key(
-            PERSONAL_IDENTITY_SET_ID,
-            PERSONAL_IDENTITY_REVISION,
-            identity_routes.PERSONAL_CANONICAL_LABEL,
-            {
-                "armored_private_key": canonical,
-                "root_pub": root_pub,
-                "display_name": "Fleet member",
-                "created_at": time.strftime(
-                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime()
-                ),
-            },
-            org=None,
-            _source_created_at=source_created_at,
-            _source_updated_at=source_updated_at,
-        )
+    from tools.graph.schemas.registry import SchemaValidationError
+
+    own = {"armored_private_key": canonical, "root_pub": root_pub}
+    stand_in = {"display_name": "Fleet member",
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+    def store(row: dict) -> None:
+        with settings_ops.identity_write_context():
+            settings_ops.upsert_by_key(
+                PERSONAL_IDENTITY_SET_ID,
+                PERSONAL_IDENTITY_REVISION,
+                identity_routes.PERSONAL_CANONICAL_LABEL,
+                {**stand_in, **row, **own},
+                org=None,
+                _source_created_at=source_created_at,
+                _source_updated_at=source_updated_at,
+            )
+
+    try:
+        store(identity or {})
+    except SchemaValidationError as exc:
+        if not identity:
+            raise
+        # A newer computer's row; joining does not fail at its last step for it.
+        logger.warning("the person's identity row is not one this version can store (%s); "
+                       "using a stand-in until the first synchronization", exc)
+        store({})
 
 
 # ── Steps ────────────────────────────────────────────────────

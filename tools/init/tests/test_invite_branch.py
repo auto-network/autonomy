@@ -105,6 +105,60 @@ def test_fleet_identity_delivery_installs_existing_public_recipient(volume):
     assert identity_routes._personal_member().payload["armored_private_key"] == armor
 
 
+def test_a_joining_computer_holds_the_persons_own_row(volume):
+    """Under a stand-in name it became the newest once the first sign-in signed
+    it, and the person was "Fleet member" on all their computers."""
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import identity_routes
+    from tools.init.first_run import _store_fleet_personal_armor
+    from tools.network.idkit.root_factor_policy import mint_password_armor
+    from tools.vault.personal_object import derive_delegate_audited_recipient
+
+    initialize(volume, invite=code(), tls=False)
+    root = KeyPair.from_private_hex("34" * 32)
+    _, public = derive_delegate_audited_recipient(bytes.fromhex(root.private_hex))
+    armor = mint_password_armor(root, "fleet-test-password", iterations=10000)
+    signed = {"persona_pub": "ab" * 32, "persona_binding_sig": "cd" * 64}
+    row = {"armored_private_key": armor, "root_pub": root.public_hex, "display_name": "Alice",
+           "created_at": "2026-08-20T01:02:03Z", "require_pair": False}
+    _store_fleet_personal_armor(
+        armor, expected_root_pub=root.public_hex, source_created_at="2026-08-20T01:02:03Z",
+        source_updated_at="2026-08-24T04:05:06Z", delegate_audited_public_key=public, identity=row)
+    held = identity_routes._personal_member()
+    assert held.payload == row and held.updated_at == "2026-08-24T04:05:06Z"
+    # What the first sign-in sends is there already, so nothing is written.
+    held.payload.update(signed)
+    original, identity_routes._personal_member = identity_routes._personal_member, lambda: held
+    try:
+        app = Starlette(routes=[Route("/p", identity_routes.post_personal_persona, methods=["POST"])])
+        assert TestClient(app).post("/p", json=signed).json() == {"ok": True, "changed": False}
+    finally:
+        identity_routes._personal_member = original
+
+
+def test_a_row_this_version_cannot_store_does_not_stop_the_join(volume, caplog):
+    from tools.dashboard import identity_routes
+    from tools.init.first_run import _store_fleet_personal_armor
+    from tools.network.idkit.root_factor_policy import mint_password_armor
+    from tools.vault.personal_object import derive_delegate_audited_recipient
+
+    initialize(volume, invite=code(), tls=False)
+    root = KeyPair.from_private_hex("34" * 32)
+    _, public = derive_delegate_audited_recipient(bytes.fromhex(root.private_hex))
+    armor = mint_password_armor(root, "fleet-test-password", iterations=10000)
+    _store_fleet_personal_armor(
+        armor, expected_root_pub=root.public_hex, source_created_at="2026-08-20T01:02:03Z",
+        source_updated_at="2026-08-24T04:05:06Z", delegate_audited_public_key=public,
+        identity={"armored_private_key": armor, "root_pub": root.public_hex, "display_name": ["from", "the future"],
+                  "created_at": "2026-08-20T01:02:03Z"})
+    held = identity_routes._personal_member().payload
+    assert (held["display_name"], held["armored_private_key"]) == ("Fleet member", armor)
+    assert "not one this version can store" in caplog.text
+
+
 def test_create_branch_still_founds(volume):
     report = initialize(volume, first_org="acme", tls=False)
     orgs = {p.stem for p in (volume / "data" / "orgs").glob("*.db")}

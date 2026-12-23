@@ -1098,6 +1098,7 @@ async def resume_local_enrollment(request: Request) -> JSONResponse:
                 source_created_at=result.personal_root_created_at,
                 source_updated_at=result.personal_root_updated_at,
                 delegate_audited_public_key=result.delegate_audited_public_key,
+                identity=result.personal_identity,
             )
             state.save_delivery(recovery.request_id, result.delivery)
             unlock_routes.bust_enforce_cache()

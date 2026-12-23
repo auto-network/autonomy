@@ -831,6 +831,10 @@ def handle_request(
                 "personal_root_updated_at": armor_updated_at,
                 "delegate_audited_public_key": audited_public,
             })
+            if armor_provider is None:
+                # The row whole, name and signatures included: on the new
+                # computer nothing then stands in for it.
+                reply["personal_identity"] = dict(_personal_identity().payload)
         return reply
     raise FleetEnrollmentChannelError("unknown fleet invitation operation")
 
@@ -866,8 +870,8 @@ def _pending(row: sqlite3.Row) -> PendingEnrollment:
     )
 
 
-def _personal_root_armor() -> tuple[str, str, str, str, str]:
-    """Return encrypted identity and its existing public preparation recipient."""
+def _personal_identity():
+    """The person's one stored identity row."""
     from tools.graph import settings_ops
     from tools.graph.schemas.personal_identity import PERSONAL_IDENTITY_SET_ID
 
@@ -884,7 +888,12 @@ def _personal_root_armor() -> tuple[str, str, str, str, str]:
         raise FleetEnrollmentChannelError(
             "exactly one stored personal identity is required for delivery"
         )
-    member = candidates[0]
+    return candidates[0]
+
+
+def _personal_root_armor() -> tuple[str, str, str, str, str]:
+    """Return encrypted identity and its existing public preparation recipient."""
+    member = _personal_identity()
     payload = member.payload
     root_pub = payload.get("root_pub")
     if not isinstance(root_pub, str) or not _HEX64.fullmatch(root_pub):
