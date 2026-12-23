@@ -374,6 +374,9 @@ def shown_work(row: dict, now: float | None = None) -> dict:
         w.pop(k, None)
     for k in ("title", "done_title"):
         w[k] = _title(w.get(k) or "")
+    from tools.dashboard.plugins.summary import updates
+    # Whose words the title is: ours until the session names the work. The page never guesses it from the wording.
+    w["title_ours"] = ((w["done_title"] if w.get("state") == "done" else "") or w["title"]) in updates.OUR_TITLES
     w["steps"] = [dict(x) for x in w.get("steps") or []]
     if (w.get("update") or {}).get("preview"):
         from tools.dashboard.plugins.summary import previews

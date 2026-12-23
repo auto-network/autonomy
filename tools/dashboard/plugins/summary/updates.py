@@ -23,6 +23,9 @@ QUESTIONS_KEEP = 30             # of the day's model reviews, kept for questions
 
 WAITING_TITLE = "Sent. Waiting for the session to read it."
 READ_TITLE = "The session has read your answer"
+PASSING_TITLE = "Passing on your answer"
+#: Titles of ours: the session hasn't named the work yet.
+OUR_TITLES = frozenset({WAITING_TITLE, READ_TITLE, PASSING_TITLE})
 
 #: Said of any work at any time, so they tell the operator nothing.
 GENERIC = re.compile(

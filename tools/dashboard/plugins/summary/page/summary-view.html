@@ -114,6 +114,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 #sv .ed.with{flex-wrap:wrap}#sv .with .tx{flex:1 1 0;max-height:calc(min(38vh,260px) - 68px)}.strip{display:none}.with .strip{order:-1;flex:1 0 100%;min-width:0;display:flex;gap:6px;padding:10px 12px 2px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;touch-action:pan-x}.strip::-webkit-scrollbar{display:none}
 .strip>span{flex:none;display:flex;align-items:center;height:52px;border-radius:13px;background:oklch(calc(var(--p) + var(--q)*.36) .03 var(--h));overflow:hidden}.strip img{width:52px;height:52px;object-fit:cover;display:block}.strip em{font-style:normal;font-size:14px;max-width:130px;padding-left:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.strip .up img,.strip .up em{opacity:.45}.strip .bad{box-shadow:inset 0 0 0 2px oklch(.68 .19 25)}.strip .bad img{opacity:.45}
 #sv .strip button{flex:none;width:44px;height:52px;display:grid;place-items:center;color:var(--ink);touch-action:manipulation}.strip svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round}#sv .sending :is(.strip button,.pic){visibility:hidden}
+.own_{margin-top:14px;font-size:19px;line-height:1.42;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;text-wrap:pretty}.own_ img{display:block;width:88px;height:88px;margin-bottom:8px;border-radius:12px;object-fit:cover}h2+.own_,.news+.own_{color:var(--sub);font-size:17px}
+.sent_{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;margin-top:4px;min-height:44px;font-size:15px;color:var(--sub)}.acts.said_{display:flex;justify-content:flex-end;padding-top:0;margin-bottom:-8px}#sv .link_{min-height:44px;padding:0;color:var(--sub);font-size:15px;text-decoration:underline;text-decoration-color:var(--mute);text-underline-offset:4px}#sv .foot .link_{grid-column:1/-1;justify-self:end;margin:-6px 6px -4px 0}#sv .low>.link_{grid-column:1/-1;justify-self:end}
 .said .got{display:inline-flex;gap:4px;margin-left:8px;vertical-align:middle}.said .got img{width:30px;height:30px;border-radius:7px;object-fit:cover}
 .kb .say{padding-bottom:8px}.kb .foot{padding-bottom:8px}
 .toast{position:fixed;z-index:30;left:50%;bottom:calc(78px + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;pointer-events:none;transition:.2s;background:var(--ink);color:oklch(calc(var(--p) + var(--q)*0.213) var(--nc) var(--nh));border-radius:14px;display:flex;align-items:center;gap:6px;padding:0 18px;min-height:48px;width:max-content;max-width:calc(100vw - 32px);font-size:15px;font-weight:500}
@@ -429,8 +431,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* only a card with more than fits scrolls and fades: a scroller costs every frame of a card that moves, also with nothing to scroll */
  function fade(i){i.style.setProperty('--t',Math.min(26,Math.max(0,i.scrollTop))+'px');i.style.setProperty('--b',Math.min(34,Math.max(0,i.scrollHeight-i.clientHeight-i.scrollTop))+'px')}
  function face_(c,a){if(a.kind==='over'){faceOver(c);return}if(a.kind==='asked'){faceAsked(c,a);return}if(a.kind==='info'){var s=a.s;c.textContent='';c.className='card info';c.setAttribute('aria-label','Where it stands: '+stand(s));
-     add(c,el('h2',null,stand(s)),s.about?el('p','why',s.about):null,told(s),lines('Since you looked',s.changed),lines('At risk',s.risks,'risk',0),s.at?foot_(a):null);return}var w=a.answer&&a.answer.work,st=status(a);c.textContent='';c.className='card '+(a.answer&&w&&w.quiet?'quiet':st);c.setAttribute('aria-label',a.answer?title(a):a.ask);var acts=el('div','acts');
+     add(c,el('h2',null,stand(s)),s.about?el('p','why',s.about):null,told(s),lines('Since you looked',s.changed),lines('At risk',s.risks,'risk',0),s.at?foot_(a):null);return}var w=a.answer&&a.answer.work,st=status(a);c.textContent='';c.className='card '+(a.answer&&w&&w.quiet?'quiet':st);c.setAttribute('aria-label',a.answer?named(a):a.ask);var acts=el('div','acts');
    if(a.answer){var d=el('button','opt'+(st==='done'?' go':''),'Dismiss');d.onclick=function(e){e.stopPropagation();dismiss(a)};
+     if(own(a)){var quiet_=!reported(a);add.apply(null,[c,el('p','was one',a.ask)].concat(ownFace(a),st==='done'?null:steps(a),running(a)));if(quiet_)acts.className='acts said_';add(c,add(acts,quiet_?link_('Dismiss',function(){dismiss(a)}):d));return}
      var u=w&&w.update,few=u&&st==='done';add(c,el('p','was one',a.ask),el('h2',null,title(a)),news(a),u?null:said(a),few?null:steps(a),running(a),receipt(a,w,st),add(acts,d));return}
    a.options.filter(function(o){return !o.detail_only}).forEach(function(o){acts.appendChild(optButton(a,o))});
    var pk=null;if(a.peek){pk=el('button','peek',a.peek.label);pk.onclick=function(e){e.stopPropagation();expand(a,c,a.peek.block)}}
@@ -439,6 +442,19 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function receipt(a,w,st){var row=el('div','row'),t=w&&w.by&&st!=='done'?el('span','by',w.by):null;add(row,t,talkIn(a),sessionLink(a,'who'));return row.childNodes.length?row:null}
  function title(a){var w=a.answer.work||{};return status(a)==='done'?w.done_title||w.title:w.title}
  function said(a,full){var g=a.answer.files&&a.answer.files.filter(function(f){return f.image}).slice(0,3),got=g&&g.length?el('span','got'):null;if(got)g.forEach(function(f){var i=el('img');i.src=f.href;i.alt=f.name;got.appendChild(i)});var t=a.answer.text&&a.answer.option==='own-words'?a.answer.text:a.answer.label;return add(el('p','said'+(full||t.length<60?'':' short'),'You said '),el('b',null,/^[“"]/.test(t)?t:'“'+t+'”'),got)}
+ /* ---- answered in their own words: their message is the card (OD-148). No headline until the session has said something, no "you said":
+    the words, and one quiet line about where they are. ---- */
+ function own(a){return !!a.answer&&a.answer.option==='own-words'}
+ function spoke(a){return !(a.answer.work||{}).title_ours}               /* the server says whose words the title is */
+ /* a headline can be ours too ("The session had just taken this question back"): until it reports, the work is queued */
+ function reported(a){return spoke(a)||status(a)!=='queued'&&!!(a.answer.work||{}).update}
+ /* what a list calls it: the session's words once there are any, else the question */
+ function named(a){return own(a)&&!spoke(a)?((a.answer.work||{}).update||{}).headline||a.ask:title(a)}
+ function link_(t,go){var b=el('button','link_',t);b.onclick=function(e){e.stopPropagation();go()};return b}
+ function ownWords(a){var m=mine_({text:a.answer.text||a.answer.label,files:a.answer.files}),p=el('p','own_');while(m.firstChild)p.appendChild(m.firstChild);return p}
+ function sentLine(a){var w=a.answer.work||{},st=status(a),p=el('p','sent_'),off=/^Not delivered/.test(w.by||'')||a.answer.undelivered,told_=reported(a);
+   add(p,el('span',null,'Sent '+ago(a.answer.at)+(told_?'':off?'. The session isn\u2019t running; it gets this when it starts.':', waiting for an answer')),st==='queued'&&!told_?link_('Take it back',function(){revert(a)}):null);return p}
+ function ownFace(a){return [spoke(a)?el('h2',null,title(a)):null,news(a)].concat(ownWords(a),sentLine(a),talkIn(a)||[])}
  /* what the session last reported: a headline, then a light paragraph */
  /* something to look at before answering: a design, a deck or a page, as a picture that opens it */
  var OUT='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5h11v11M19 5 6 18"/></svg>';
@@ -546,7 +562,10 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      body.appendChild(thread('section',a.topic)||el('span'));if(w){g=editor(function(v,up){return tell({kind:'section',ref:a.topic},a.ref,v,{topic:a.topic,label:who},up)});g.to=function(){return w};g.draft('s:'+a.id);g.placeholder='Ask '+short(who,26);foot.appendChild(add(low,sess(w,who),s.at?el('span','when','Updated '+ago(s.at)):null));foot.appendChild(g)}
      n=again(a);body.appendChild(add(el('div','ends_'),n,gone_(a)));return}
    sheet.classList.toggle('done',status(a)==='done'&&!a.answer.work.quiet);var onsend,f=editor(function(v,up){return onsend(v,up)});f.to=function(){return a.ref&&a.ref.ref};f.draft('q:'+a.id+(a.answer?':after':''));
-   if(a.answer){var w=a.answer.work||{},st=status(a);add(body,el('p','was',a.ask),el('h2','q',title(a)),news(a,true),said(a,true),steps(a),running(a),w.by?el('p','by',w.by):null,w.note&&!w.update?el('p','why',w.note):null,trail(a),talkIn(a),sessionLink(a,'asker',true));
+   if(own(a)){var w=a.answer.work||{},st=status(a),gone=function(){collapse(true);setTimeout(function(){dismiss(a)},calm.matches?0:240)};add(body,el('p','was',a.ask),spoke(a)?el('h2','q',title(a)):null,news(a,true),ownWords(a),sentLine(a),steps(a),running(a),st==='failed'&&w.note&&!w.update?el('p','why',w.note):null,trail(a),talkIn(a),sessionLink(a,'asker',true));
+     if(reported(a)){var d=el('button','opt wide'+(st==='done'?' go':''),'Dismiss');d.onclick=gone;foot.appendChild(d)}else foot.appendChild(link_('Dismiss',gone));
+     f.placeholder=a.ref&&a.ref.label||'Say something about this';onsend=function(v,up){return tell({kind:'card',ref:a.id,about:a.ask},a.ref,v,{label:a.ref&&a.ref.label||topicOf(a).title},up)};add(body,thread('card',a.id))}
+   else if(a.answer){var w=a.answer.work||{},st=status(a);add(body,el('p','was',a.ask),el('h2','q',title(a)),news(a,true),said(a,true),steps(a),running(a),w.by?el('p','by',w.by):null,w.note&&!w.update?el('p','why',w.note):null,trail(a),talkIn(a),sessionLink(a,'asker',true));
      var k=el('section','back'),b=el('button','opt','Change my answer');b.onclick=function(){revert(a)};
      if(!(w.final&&st!=='queued'))add(k,el('h3',null,'Changed your mind?'),el('p',null,w.quiet?'Nothing was changed. You’ll get the question back.':st==='done'?'The session will undo what it did, and you’ll get the question back.':st==='working'?'The session stops, puts things back, and you’ll get the question back.':'Nothing has changed yet. You’ll get the question back.'),b),add(body,k);
      var d=el('button','opt wide'+(st==='done'?' go':''),'Dismiss');d.onclick=function(){collapse(true);setTimeout(function(){dismiss(a)},calm.matches?0:240)};foot.appendChild(d);
@@ -618,7 +637,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function counts(){drawTopics();mark_(0);drawUnder()}
  /* *was*: for an answer in their own words, the wording they answered (a session may reword its question while a photo is on its way), and what
     they had added. If it doesn't arrive, their words and photos are back in the box. */
- function answer(a,o,files,was){var n=o.then||{title:'Passing it on',steps:[]};var w_=o.label||(files&&files.length>1?files.length+' files':'A file');a.answer={option:o.id,label:w_,text:w_,files:files?seenAs(files):undefined,at:new Date().toISOString(),work:{state:n.quiet?'done':'queued',quiet:!!n.quiet,final:!!n.final,title:n.title,done_title:n.done,note:n.note||'',by:'',steps:(n.steps||[]).map(function(x){return {text:x,state:'next'}})}};
+ function answer(a,o,files,was){var n=o.then||{title:'Passing it on',steps:[]};var w_=o.label||(files&&files.length>1?files.length+' files':'A file');a.answer={option:o.id,label:w_,text:w_,files:files?seenAs(files):undefined,at:new Date().toISOString(),work:{state:n.quiet?'done':'queued',quiet:!!n.quiet,final:!!n.final,title:n.title,title_ours:o.id==='own-words',done_title:n.done,note:n.note||'',by:'',steps:(n.steps||[]).map(function(x){return {text:x,state:'next'}})}};
    buzz();turn(a);counts();wire('answer',{ask:a.id,asked:was?was.asked:a.ask,option:o.id,text:o.label,to:a.ref,files:files||undefined}).catch(function(){return new Promise(function(r){setTimeout(r,0)}).then(function(){   /* once the box has emptied itself */
      delete a.answer;if(was){var k='q:'+a.id;if(!(drafts[k]||'').trim()&&!added[k]){drafts[k]=o.label;if(was.added)added[k]=was.added}}refresh(a);counts();say(was?'That didn’t send. The question is back, with your words.':'That didn’t send. The question is back.')})})}
  function revert(a){var was=a.answer;delete a.answer;buzz();turn(a);counts();wire('revert',{ask:a.id,option:was.option,to:a.ref}).catch(function(){a.answer=was;refresh(a);counts();say('That didn’t send.')})}
@@ -726,7 +745,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    body=el('div');foot=el('div');fill(a);
    [].slice.call(body.children).forEach(function(e){(/(^| )(block|lines|back|pv|st|said|th)( |$)/.test(e.className)?r:l).appendChild(e)});while(foot.firstChild)low.appendChild(foot.firstChild);body=keep[0];foot=keep[1];
    var who=l.querySelector('.asker');l.appendChild(low);if(who)l.appendChild(who);c.appendChild(l);if(r.children.length)c.appendChild(r);else c.classList.add('solo');
-   c.dataset.id=a.id;c.tabIndex=-1;c.setAttribute('aria-label',a.kind==='info'?stand(a.s):a.answer?title(a):a.ask);return c}
+   c.dataset.id=a.id;c.tabIndex=-1;c.setAttribute('aria-label',a.kind==='info'?stand(a.s):a.answer?named(a):a.ask);return c}
  /* one organization is one run of cards: its summary first, then every section's cards in turn. The wheel is the only control needed. */
  function firstId(){return 'org:'+org().id}
  function topId(){return wide.matches?openIn[org().id]||firstId():pile[0]&&pile[0].dataset.id}
@@ -737,7 +756,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    /* a line waits only as long as its question is open, and opens that question */
    function open1(id){var x=id&&find(id);return x&&phase(x.a)==='ask'&&!x.a.dismissed}
    ['done','now','waiting','next'].forEach(function(k){(v[k]||[]).forEach(function(x){if(k==='waiting'&&!open1(x.ask))return;put(k,{text:x.text,at:x.at,ask:x.ask,live:x.live,t:o.topics.find(function(t){return t.id===x.topic}),detail:x.detail,refs:x.refs,session:x.session})})});
-   o.topics.forEach(function(t){t.asks.forEach(function(a){var p=phase(a);if(a.dismissed||(own&&!(changed(a)>since)))return;if(p==='done')put('done',{text:title(a),at:changed(a),t:t,id:a.id,a:a});else if(p==='working')put('now',{text:title(a),at:changed(a),t:t,id:a.id,a:a,live:a.answer.work.live})});
+   o.topics.forEach(function(t){t.asks.forEach(function(a){var p=phase(a);if(a.dismissed||(own&&!(changed(a)>since)))return;if(p==='done')put('done',{text:named(a),at:changed(a),t:t,id:a.id,a:a});else if(p==='working')put('now',{text:named(a),at:changed(a),t:t,id:a.id,a:a,live:a.answer.work.live})});
      var s=t.status;if(s&&!own){(s.changed||[]).forEach(function(x){put('done',{text:x.text,at:s.at,t:t,id:'status:'+t.id,refs:x.refs})});(s.next||[]).slice(0,1).forEach(function(x){put('next',{text:x.text,t:t,id:'status:'+t.id,refs:x.refs})})}});
    if(own)d.now.forEach(function(x){lend(o,x)});d.done.sort(function(a,b){return (b.at||'')<(a.at||'')?-1:1});d.now.sort(function(a,b){return !!b.live-!!a.live});return d}
  /* work under way that has a card borrows the card's ring, its steps and the way to it: the only card its session is working on */

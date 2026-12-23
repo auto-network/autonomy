@@ -279,12 +279,14 @@ def test_an_answer_to_a_question_just_taken_back_reaches_the_session_and_stays_o
         page = asks.page_ask(c, KEY)
         assert (page["state"], c["answer"]["late"], c["answer"]["delivery"]) == ("sent", "withdrawn", "delivered")
         assert page["answer"]["work"]["update"]["headline"] == answers.WITHDRAWN and page["answer"]["work"]["steps"] == []
+        assert page["answer"]["work"]["title_ours"] is True          # nothing the session said, so no headline of its own
         assert runtime.on_page(c, m.now().timestamp())
     [(ref, text)] = w.heard
     assert "Show me a sketch of it first." in text and GOOD["ask"] in text and "after you took it back" in text
     assert w.at(w.sjc).progress("autonomy", KEY, step=1, title="Sketching it", steps=["a", "b"], **WORDS)["status"] == "ok"
     w.settle()
-    assert asks.page_ask(w.card(w.home), KEY)["answer"]["work"]["title"] == "Sketching it"
+    work = asks.page_ask(w.card(w.home), KEY)["answer"]["work"]
+    assert work["title"] == "Sketching it" and work["title_ours"] is False
     w.at(w.home).dismiss("autonomy", KEY)                            # like any receipt
     assert not runtime.on_page(w.card(w.home), w.home.now().timestamp()) and w.one_writer_each()
 

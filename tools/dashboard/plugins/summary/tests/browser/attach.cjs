@@ -63,7 +63,7 @@ const got = [], server = http.createServer((q, r) => {
     // on an opened card, as the answer
     await t.js(`mode='ok'`); await t.tap('.card h2'); await t.wait(800); await pick(F, 'answer.png'); await shot('card'); await type(F, 'Like this one'); await t.tap('.foot .send'); await t.wait(900);
     out['an answer carries it'] = await t.js(`(m=>m.ask==='qa'&&m.asked==='Question qa?'&&m.option==='own-words'&&m.text==='Like this one'&&m.files[0].session==='s1@alpha')(sent[3])`);
-    out['the receipt shows it'] = await t.js(`document.querySelector('.card .said .got img').getAttribute('src')==='/api/session/s1%40alpha/output/.uploads/answer.png'`); await shot('receipt');
+    out['the receipt shows it'] = await t.js(`document.querySelector('.card .own_ img').getAttribute('src')==='/api/session/s1%40alpha/output/.uploads/answer.png'`); await shot('receipt');
     // an answer that didn't arrive: words and photo are back; and it is given to the wording they saw, also when that changed on the way
     await t.tap('.topics [data-id=b]'); await t.wait(500); await t.js(`document.querySelector('.say .ed').value=''`); await t.tap('.card h2'); await t.wait(800); await pick(F, 'again.png'); await type(F, 'Not lost'); await t.js(`lost=1`); await t.tap('.foot .send'); await t.wait(1200);
     await t.tap('.card h2'); await t.wait(800); out['an answer that fails gives words and photo back'] = (s => s.n === 1 && s.words === 'Not lost' && s.send)(await strips(F)) && await t.js(`sent.length===4`);

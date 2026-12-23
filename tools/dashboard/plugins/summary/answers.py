@@ -84,7 +84,7 @@ def seen_as(row: dict, asked: str = "") -> dict:
 def taken_up(row: dict, op: dict) -> dict:
     """*row* with the operator's answer *op* on it, whatever became of the
     question since they read it."""
-    from tools.dashboard.plugins.summary import asks
+    from tools.dashboard.plugins.summary import asks, updates
     out = dict(seen_as(row, op.get("asked") or ""))
     late = "withdrawn" if row.get("state") == "withdrawn" else "reworded" if row.get("was_shown") and (
         out["ask"] != row["ask"] or row.get("state") != "shown") else ""
@@ -93,7 +93,7 @@ def taken_up(row: dict, op: dict) -> dict:
         ans.update(delivery="delivered", delivered_at=op["at"],
                    work={"state": "done", "quiet": True, "title": "This was already settled; nothing was changed", "steps": []})
     elif late == "withdrawn":                   # what its options promised no longer holds: the session says what follows
-        ans["work"] = {"state": "queued", "quiet": False, "final": False, "title": "Passing on your answer", "done_title": "", "note": "",
+        ans["work"] = {"state": "queued", "quiet": False, "final": False, "title": updates.PASSING_TITLE, "done_title": "", "note": "",
                        "by": "", "steps": [], "plan_needed": True}
     if late:
         ans["late"] = late

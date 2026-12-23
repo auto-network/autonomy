@@ -263,6 +263,9 @@ def test_result_and_title_of_the_work_are_titles():
     out = report(e, done=True, **{**DONE, "result": "z" * 81})
     assert any("never more than 80" in n for n in out["words"]["notes"])
     e = answered(option="own-words", text="Look into it")
+    assert asks.shown_work(e.store.get("autonomy", KEY))["title_ours"] is True
+    report(e, title="Sent the invitations to all members", steps=["a"], **WORDS)          # begins like ours, and isn't
+    assert asks.shown_work(e.store.get("autonomy", KEY))["title_ours"] is False
     out = report(e, title="t" * 81, steps=["a"], **WORDS)
     assert any("The title is the card" in n for n in out["words"]["notes"]) and len(work(e)["title"]) <= 80
 
