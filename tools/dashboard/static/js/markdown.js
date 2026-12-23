@@ -449,6 +449,8 @@ document.addEventListener('alpine:init', () => {
         wrapper.appendChild(t);
         box.appendChild(wrapper);
       });
+      // Code blocks: a clipboard button, and a tap shows a long line whole (lib/code-copy.js).
+      if (window.CodeCopy) el.querySelectorAll('pre').forEach(p => window.CodeCopy.attach(p));
       // $nextTick not available in directive context — use queueMicrotask
       queueMicrotask(() => {
         el.querySelectorAll('pre code').forEach(b => hljs.highlightElement(b));
