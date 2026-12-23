@@ -8,7 +8,7 @@ const fake = `<script>window.tracks=[];window.sockets=[];
   window.WebSocket=class extends EventTarget{constructor(url){super();this.url=url;this.readyState=0;this.n=0;this.epoch=0;this.resets=0;sockets.push(this);setTimeout(()=>{this.readyState=1;this.dispatchEvent(new Event('open'))},5)}
     in(f){this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(f)}))} hears(t,epoch=this.epoch){this.in({type:'transcript',kind:'partial',text:t,epoch,ts_ms:1})}
     send(d){if(typeof d==='string'){const m=JSON.parse(d);if(m.type==='start'||m.type==='unmute')this.in({type:'voice_state',connection_id:'c',fsm_state:'listening',upstream:'ready',epoch:this.epoch});
-        if(m.type==='reset'){this.resets++;const old=this.epoch;setTimeout(()=>this.hears(window.late,old),10);setTimeout(()=>{this.epoch++;this.in({type:'buffer_state',text:'',epoch:this.epoch,audio_ready_token:m.token||m.audio_ready_token||'t'});this.in({type:'voice_state',connection_id:'c',fsm_state:'listening',upstream:'ready',epoch:this.epoch})},40)}return}
+        if(m.type==='reset'){this.resets++;const old=this.epoch;setTimeout(()=>{this.hears(window.late,old);this.in({type:'transcript',kind:'final',text:window.late,epoch:old,ts_ms:1})},10);setTimeout(()=>{this.epoch++;this.in({type:'buffer_state',text:'',epoch:this.epoch,audio_ready_token:m.token||m.audio_ready_token||'t'});this.in({type:'voice_state',connection_id:'c',fsm_state:'listening',upstream:'ready',epoch:this.epoch})},40);setTimeout(()=>{this.in({type:'transcript',kind:'final',text:window.late,epoch:old,ts_ms:1})},90)}return}
       this.in({type:'audio_flow',connection_id:'c',forwarded:++this.n})}
     close(){this.readyState=3;setTimeout(()=>this.dispatchEvent(new Event('close')),0)}};Object.assign(WebSocket,{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3});</script>`;
 const server = http.createServer((q, r) => {
@@ -27,6 +27,7 @@ const server = http.createServer((q, r) => {
     out['its words arrive'] = await js(`s.hears('Not like');await wait(80);return say.value==='Not like'`);
     await js(`window.late='Not like this at all'`); await tap('.say .clr_'); await t.wait(500);
     out['Clear: the end of the old sentence stays away'] = await js(`return s.resets===1&&say.value===''`) || await js(`return [s.resets,say.value]`);
+    out['nor does a final of it, before or after the server has begun anew'] = await js(`return s.epoch===1&&say.value===''&&v.bufferText===''`);
     out['and it listens on, on the same connection'] = await js(`for(let i=0;i<60&&v.effectiveState!=='listening';i++)await wait(50);return v.effectiveState==='listening'&&say.classList.contains('talking')&&sockets.length===1&&tracks.filter(t=>t.readyState==='live').length===1`);
     out['only the new words stand there'] = await js(`s.hears('But like');await wait(60);s.hears('But like that');await wait(80);return say.value==='But like that'`) || await js(`return say.value`);
     await tap('.say .clr_'); out['Undo'] = await js(`return say.value==='Not like But like that'`) || await js(`return say.value`); out['and on'] = await js(`s.hears('But like that, please');await wait(80);return say.value==='Not like But like that, please'`);
