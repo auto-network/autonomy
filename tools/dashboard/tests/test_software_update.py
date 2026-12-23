@@ -555,6 +555,26 @@ def test_unreloaded_code_restarts_the_dashboard(path):
     assert su.actions_for([path]) == [su.RESTART_DASHBOARD]
 
 
+@pytest.mark.parametrize("path", [
+    "tools/test_guard.py", "tools/tests/test_test_guard.py", "tools/mcp_relay/tests/helper.py", "tools/conftest.py",
+    "agents/tests/test_dispatcher.py", "conftest.py",
+])
+def test_a_file_only_tests_load_restarts_nothing(path):
+    assert su.actions_for([path]) == [] and not su.needs_new_process(path)
+    assert su.announcement([path]) == "no restart"
+
+
+@pytest.mark.parametrize("paths, said", [
+    (["tools/dashboard/static/app.js", "README.md"], "no restart"),
+    (["tools/dashboard/server.py", "tools/test_guard.py"], "hand-over"),
+    (["tools/dashboard/server.py", "agents/dispatcher.py"], "hand-over; the dispatcher restarts"),
+    (["tools/dashboard/server.py", "tools/data_paths.py"], "full restart, about 2 minutes (because of tools/data_paths.py)"),
+    (["docker-compose.yml", "agents/x.py"], "full restart of every service (because of docker-compose.yml)"),
+])
+def test_a_landing_is_announced_from_the_same_table(paths, said):
+    assert su.announcement(paths) == said
+
+
 def test_the_compose_file_recreates():
     assert su.actions_for(["docker-compose.yml"]) == [su.RECREATE]
 

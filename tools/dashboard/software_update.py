@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import time
 import uuid
 from datetime import datetime, timezone
@@ -446,14 +447,22 @@ _NODE_IMAGE_FILES = frozenset({
 _DASHBOARD_RESTART_FILES = frozenset({"deploy/serve.sh", "deploy/entrypoint.sh"})
 
 
+def _only_tests_load(path: str) -> bool:
+    """Whether a Python file is there for tests alone: in a ``tests``
+    directory, or named as pytest names its own. No running service has it."""
+    name = path.rpartition("/")[2]
+    return "/tests/" in path or name == "conftest.py" or (name.startswith("test_") and name.endswith(".py"))
+
+
 def actions_for(paths: list[str]) -> list[str]:
     """The actions a change set of repository *paths* requires, in run order.
 
     - under the reload directories (and ``tools/dashboard/static/``): none,
       the dashboard hot-reloads;
-    - any ``.py`` under ``agents/`` but its tests: restart the dispatcher,
+    - a file only tests load, wherever it is: none;
+    - any other ``.py`` under ``agents/``: restart the dispatcher,
       which runs ``python3 -m agents.dispatcher`` with no reload;
-    - any ``.py`` under ``tools/`` outside the reload directories,
+    - any other ``.py`` under ``tools/`` outside the reload directories,
       ``deploy/serve.sh``, ``deploy/entrypoint.sh``: restart the dashboard;
     - ``docker-compose.yml``: ``deploy/recreate.sh``;
     - ``deploy/Dockerfile``, ``deploy/requirements.txt``,
@@ -466,7 +475,9 @@ def actions_for(paths: list[str]) -> list[str]:
     """
     needed: set[str] = set()
     for path in paths:
-        if path.endswith(".py") and path.startswith("agents/") and not path.startswith("agents/tests/"):
+        if _only_tests_load(path):
+            continue
+        if path.endswith(".py") and path.startswith("agents/"):
             needed.add(RESTART_DISPATCHER)
         elif path.endswith(".py") and path.startswith("tools/") and not path.startswith(_RELOAD_DIRS):
             needed.add(RESTART_DASHBOARD)
@@ -496,7 +507,24 @@ def needs_new_process(path: str) -> bool:
     if path.startswith("tools/dashboard/plugins/") and path.endswith("/plugin.yaml"):
         return True
     return (path.endswith(".py") and path.startswith(("tools/", "agents/"))
-            and "/tests/" not in path and path != "tools/graph/cli.py")
+            and not _only_tests_load(path) and path != "tools/graph/cli.py")
+
+
+def announcement(paths: list[str]) -> str:
+    """What a machine that follows ``dev`` does when it takes *paths*, in the
+    words a landing is announced with before it happens."""
+    actions = actions_for(paths)
+    if RECREATE in actions:
+        said = "full restart of every service"
+    elif RESTART_DASHBOARD in actions:
+        said = "full restart, about 2 minutes"
+    elif any(needs_new_process(path) for path in paths):
+        said = "hand-over"
+    else:
+        said = "no restart"
+    causes = [path for path in paths if {RECREATE, RESTART_DASHBOARD} & set(actions_for([path]))]
+    return (said + ("; the dispatcher restarts" if RESTART_DISPATCHER in actions else "")
+            + (f" (because of {', '.join(causes)})" if causes else ""))
 
 
 def running_against_checkout(started_on: str) -> dict[str, Any]:
@@ -581,3 +609,8 @@ async def run_poller(
         except Exception:
             logger.exception("software_update: poller tick failed")
         await sleep(tick_s)
+
+
+if __name__ == "__main__":
+    # python3 -m tools.dashboard.software_update OLD NEW
+    print(announcement(change_set(*sys.argv[1:3])))
