@@ -410,7 +410,9 @@ class AskAnswerV1(SettingSchema):
     set_id = ANSWER_SET_ID
     schema_revision = SCHEMA_REVISION
 
-    option: str = field(default="", description="Id of the option, or own-words")
+    option: str = field(default="", description="Id of the option, or own-words, or dismissed")
+    dismissal: bool = field(default=False, description="They dismissed the open question: it isn't needed any more. Written only by the "
+                                                       "dismissal, because a session chooses the ids of its options")
     label: str = field(default="", description="What the card quotes")
     text: str = field(default="", description="The whole answer the session receives")
     files: list = field(default_factory=list, description="Photos and files added to it: [{name, path, rel_path, mime, session}]; "

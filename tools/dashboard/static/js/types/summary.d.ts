@@ -347,8 +347,10 @@ export interface SessionMessageV1 {
  * Access pattern: keyed_per_entity (key strategy: subject:ask_id)
  */
 export interface AskAnswerV1 {
-  /** Id of the option, or own-words */
+  /** Id of the option, or own-words, or dismissed */
   option?: string;
+  /** They dismissed the open question: it isn't needed any more. Written only by the dismissal, because a session chooses the ids of its options */
+  dismissal?: boolean;
   /** What the card quotes */
   label?: string;
   /** The whole answer the session receives */

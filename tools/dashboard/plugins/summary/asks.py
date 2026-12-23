@@ -41,6 +41,7 @@ REVIEWS_PER_DAY = 100     # model reviews per organization per UTC day
 REVIEW_DEADLINE_S = 120
 RETURN_GRACE_S = 15 * 60
 DELIVERY_RETRY_S = 60
+UNDO_S = 6                 # a dismissal is told to the session only after this: one tap can be a slip
 OLD_S = 2 * 3600          # an answer this old when it arrives may no longer apply; the session is told to check
 ANSWER_MAX = 20_000        # an answer is stored whole; past this it is refused, never cut
 BLOCK_TYPES = ("text", "quotes", "facts")         # slice 1; the page also draws the rest
@@ -667,6 +668,9 @@ class AskService:
         #: Finds a linked design on the operator's machines (previews.Finder.find).
         self.designs, self.here = designs, here
         self._looked: dict[str, float] = {}
+        #: (card, the dismissal's time) -> when this machine first heard of it.
+        #: Counted here and not from its own time: two machines' clocks differ.
+        self._held_since: dict[tuple[str, str], float] = {}
         #: "<ask key>/ask" or "/update" -> the linked design as it is now. Kept in
         #: memory only: a card's row is never written for a picture.
         self._designs_now: dict[str, dict] = {}
@@ -785,6 +789,11 @@ class AskService:
                 back = answers_mod.untaken(row)
                 row["answer"] = {}
                 self._set(row, back, f"answer {held.get('option')} taken back by the operator")
+            if stands and held.get("at") != op["at"] and op.get("dismissal"):
+                since = self._held_since.setdefault((key, op["at"]), self.clock())
+                if self.clock() - since < UNDO_S:
+                    return None                 # it can still be undone, and then nobody ever hears of it
+                self._held_since.pop((key, op["at"]), None)
             if stands and held.get("at") != op["at"]:           # whatever the session did with the question meanwhile
                 row = answers_mod.taken_up(row, op)
                 late, todo = row["answer"].get("late"), row["answer"]["delivery"] == "pending"
@@ -799,12 +808,14 @@ class AskService:
         return self._try_deliver(org, key, row) if todo else None
 
     def _tell_undone(self, row: dict, was: dict) -> None:
+        dismissed = bool(was.get("dismissal"))
         if is_dashboards(row):
-            if not was.get("late"):             # else it was never carried out
+            if not was.get("late") and not dismissed:           # else it was never carried out
                 self._act(row, None)
         elif was.get("delivery") == "delivered":
             try:
-                self.deliver(row["session_ref"],
+                self.deliver(row["session_ref"], f"The operator brought back your question \u201c{row['ask']}\u201d, which they had dismissed: it is "
+                             f"open on their page again. Wait for their answer. (ask {id_for(row)})" if dismissed else
                              f"The operator took back their answer \u201c{was.get('label')}\u201d to your question "
                              f"\u201c{row['ask']}\u201d. Stop, and undo what you started for it if you can; "
                              + ("the question stays withdrawn." if was.get("late") == "withdrawn" else
@@ -837,11 +848,23 @@ class AskService:
         if NEWER_VERB.fullmatch(a["ask"]) and not a["options"]:
             return {"status": "rejected", "error": "Nothing was asked: your graph is older than this command and took it for a "
                                                    "question. Commit your work, run `graph worktree sync`, and try again."}
+        taken = sorted({o["id"] for o in a["options"]} & set(answers_mod.RESERVED))
+        if taken:
+            return {"status": "rejected", "error": f"An option can't have the id {taken[0]!r}: that is how the operator's own words, and a question "
+                                                   "they dismissed, are told apart from your answers. Give it another id."}
         if not a["ask_id"]:
             a["ask_id"] = slug(a["ask"])
         key = f"{subject}:{a['ask_id']}"
         with self._using(key):
             return self._submit(org, key, session, session_ref, label, a)
+
+    def _dismissed_before(self, org: str, session_ref: str, key: str, ask: str) -> bool:
+        """Whether the operator dismissed this question of the session, or one in the same words."""
+        def plain(text: str) -> str:
+            return " ".join(re.findall(r"\w+", text.casefold()))
+        gone = [(k, (r.get("answer") or {}).get("asked") or r["ask"]) for k, r in self.view(org)
+                if r["session_ref"].lower() == session_ref.lower() and (r.get("answer") or {}).get("dismissal")]
+        return any(k == key or plain(asked) == plain(ask) for k, asked in gone)
 
     def _submit(self, org: str, key: str, session: str, session_ref: str, label: str, a: dict) -> dict:
         prev = self.store.get(org, key)
@@ -849,6 +872,10 @@ class AskService:
                                                     "comes to you as a message. If you still need the new question, use a new id"}
         if prev and prev.get("adopted_by") and prev["adopted_by"] != session_ref.partition("@")[0]:
             return {"status": "rejected", "error": f"{prev['adopted_by']} carries on ask {a['ask_id']!r} now; use a new id"}
+        if self._dismissed_before(org, session_ref, key, a["ask"]):
+            return {"status": "rejected", "error": "The operator dismissed this question: it isn't needed any more. Don't ask it again, in other "
+                                                   "words or under another id either. Start nothing because of it; what waits for it stays waiting, "
+                                                   "and your overview says so"}
         if prev and self.card(org, key)["state"] == "answered":
             return {"status": "rejected", "error": f"ask {a['ask_id']!r} was already answered; use a new id"}
         other = next((r for k, r in self.current(org) if k != key and r.get("holds_up") and r["state"] in ("review", "returned", "shown")
@@ -1156,7 +1183,7 @@ class AskService:
 
     # ---- operator side -------------------------------------------------
     def answer(self, org: str, key: str, option: str, text: str, by: str, asked: str = "",
-               files: list[dict] | None = None) -> dict:
+               files: list[dict] | None = None, dismissal: bool = False) -> dict:
         """The operator's answer, in their own row. On the machine that owns
         the card it is carried out at once; elsewhere ``op`` is handed back, to
         tell that machine now instead of when it syncs. *asked*: the question
@@ -1169,7 +1196,7 @@ class AskService:
         from tools.dashboard.plugins.summary import attached, updates
         before = (row.get("was_shown") or {}).get("ask") or ""
         row = answers_mod.seen_as(row, before if asked and asked in (before, updates.clip(before, TITLE_MAX)) else "")
-        opt = next((o for o in row["options"] if o["id"] == option), None)
+        opt = None if dismissal else next((o for o in row["options"] if o["id"] == option), None)
         text = ((opt.get("text") or opt["label"]) if opt else (text or "")).strip()
         if not text and files:
             text = attached.words(files)
@@ -1181,7 +1208,7 @@ class AskService:
         # The card's face quotes the label; an answer in the operator's own
         # words is kept whole in "text".
         op = {"option": option, "label": opt["label"] if opt else updates.clip(" ".join(text.split()), 300), "text": text,
-              "asked": row["ask"], "by": by, **({"files": files} if files else {}),
+              "asked": row["ask"], "by": by, **({"files": files} if files else {}), **({"dismissal": True} if dismissal else {}),
               "at": answers_mod.after(now_iso(), was.get("at"), was.get("taken_back_at"),
                                       *(x.get("at") for x in row.get("reverted") or []))}
         self.answers.write(org, key, op)
@@ -1234,6 +1261,12 @@ class AskService:
         w = ans.get("work") or {}
         pid = f"graph ask progress {id_for(row)}"
         late = ans.get("late")
+        if ans.get("dismissal"):
+            return self._delivered(org, key, row, ans, (
+                f"The operator dismissed your question \u201c{ans.get('asked') or row['ask']}\u201d: it isn't needed any more, and no answer will "
+                f"come. Start nothing because of it, and do NOT go on with your default: a dismissal is no permission. Don't ask it again, in "
+                f"other words or under another id either. What waits for it stays waiting; say so in your overview. (ask {id_for(row)}; "
+                "nothing to report on the card)"))
         if late == "withdrawn":
             follow = ("\nThey answered this after you took it back; the question above is as they saw it. It is not open again, and "
                       "nothing has been promised for it. Read it and decide what it changes. Their card says only that the answer goes "
@@ -1265,6 +1298,10 @@ class AskService:
                       + " Check first whether it still applies. If it doesn't, change nothing, and say so on the card.") + follow
         msg = (f"Answer from the operator to your question \u201c{ans.get('asked') or row['ask']}\u201d: {ans['text']}{attached.lines(ans.get('files'))}\n"
                f"(ask {id_for(row)}; option {ans['option']})" + follow)
+        return self._delivered(org, key, row, ans, msg)
+
+    def _delivered(self, org, key, row, ans, msg: str) -> bool:
+        """Send *msg* about the answer *ans*, and note on the card whether it got there."""
         try:
             ok = bool(self.deliver(row["session_ref"], msg, f"ask-{key}-{ans.get('at')}"))
         except Exception:  # noqa: BLE001
@@ -1307,11 +1344,22 @@ class AskService:
         return self._done_here(org, key, {"status": "reverted", "told_session": mine and was.get("delivery") == "delivered"
                                           and not is_dashboards(row)}, op)
 
-    def dismiss(self, org: str, key: str) -> dict:
-        """The operator puts the card away; nobody has to be told."""
+    def dismiss(self, org: str, key: str, asked: str = "", by: str = "") -> dict:
+        """The operator dismisses the card. One they had answered is only put
+        away, and nobody has to be told. An open question is not needed any
+        more: that is an answer (answers.DISMISSED), which its session hears
+        once ``undo_s`` seconds have passed without :meth:`revert`."""
         row = self.card(org, key)
         if not row:
             return {"status": "missing"}
+        if row["state"] in ("shown", "review", "returned", "withdrawn"):
+            out = self.answer(org, key, answers_mod.DISMISSED, "Dismissed", by, asked, dismissal=True)
+            if out["status"] != "answered":
+                return out
+            op = out.get("op") or self.answers.get(org, key)
+            op = {**op, "dismissed_at": answers_mod.after(now_iso(), op["at"])}
+            self.answers.write(org, key, op)
+            return {"status": "dismissed", "undo_s": UNDO_S, **({"op": op} if "op" in out else {})}
         op = self.answers.get(org, key) or {}
         if not op.get("at") and row["state"] == "answered":
             op = {**answers_mod.of_legacy(row["answer"]), "asked": row["ask"]}

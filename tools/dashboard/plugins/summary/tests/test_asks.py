@@ -111,6 +111,48 @@ def test_a_late_answer_to_the_dashboards_own_card_carries_nothing_out():
     assert done == [] and e.svc.card("autonomy", key)["state"] == "withdrawn"
 
 
+def test_dismissing_the_dashboards_own_question_carries_nothing_out_in_either_direction():
+    """"X stopped itself. Keep it stopped?" and "Should X answer you?": the code
+    behind them takes any word but yes for an action, and so it does an undo."""
+    done = []
+    e = Env()
+    e.svc.act = lambda action, option: done.append(option)
+    key = e.svc.file_own("autonomy", "tag", "alpha", {**GOOD, "id": "own"}, {"kind": "x"})
+    assert e.svc.dismiss("autonomy", key, GOOD["ask"], "op")["undo_s"] == asks.UNDO_S
+    e.now += 60
+    e.svc.tick("autonomy")
+    assert e.svc.card("autonomy", key)["state"] == "answered" and done == [] and e.sent == []
+    e.svc.revert("autonomy", key)
+    assert e.svc.card("autonomy", key)["state"] == "shown" and done == [] and e.sent == []
+
+
+@pytest.mark.parametrize("word", ["dismissed", "own-words", "Own words"])
+def test_a_session_cannot_name_an_option_as_a_dismissal_or_their_own_words(word):
+    """Their yes would have been a dismissal without anybody noticing, and
+    what they typed would have become the option's text."""
+    options = [{"id": word, "label": "Yes, go ahead", "then": {"title": "Going ahead"}}, GOOD["options"][1]]
+    e = Env()
+    r = e.submit({**GOOD, "options": options, "default": word})
+    assert r["status"] == "rejected" and "Give it another id" in r["error"] and e.store.rows("autonomy") == []
+
+
+def test_a_stored_card_with_such_an_option_is_answered_as_it_says_and_can_still_be_dismissed():
+    options = [{"id": "dismissed", "label": "Yes, go ahead", "then": {"title": "Going ahead"}}, GOOD["options"][1]]
+    for dismiss in (False, True):
+        e = Env()
+        e.submit(GOOD)
+        e.svc.tick("autonomy")
+        e.store.write("autonomy", "s1@tag:q1", {**e.store.get("autonomy", "s1@tag:q1"), "options": options, "default": "dismissed"})
+        if dismiss:
+            e.svc.dismiss("autonomy", "s1@tag:q1", GOOD["ask"], "op")
+        else:
+            e.svc.answer("autonomy", "s1@tag:q1", "dismissed", "", "op")
+        e.now += 60
+        e.svc.tick("autonomy")
+        [text] = e.sent
+        assert ("dismissed your question" in text, "Yes, go ahead" in text) == (dismiss, not dismiss)
+
+
 def test_owner_filter_keeps_other_machines_hands_off():
     e = Env()
     e.submit(GOOD)

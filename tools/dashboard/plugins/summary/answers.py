@@ -81,6 +81,16 @@ def seen_as(row: dict, asked: str = "") -> dict:
     return row
 
 
+#: What stands as the option of an answer that is none of the session's own.
+#: DISMISSED is an open question the operator dismissed: it counts as an answer,
+#: "not needed any more", is delivered once, can be taken back, and the
+#: question can't be asked again. It is never permission for anything. Which
+#: answer is one, the operator's row says (``dismissal``), never this word: a
+#: session names the ids of its options.
+OWN_WORDS, DISMISSED = "own-words", "dismissed"
+RESERVED = (OWN_WORDS, DISMISSED)
+
+
 def taken_up(row: dict, op: dict) -> dict:
     """*row* with the operator's answer *op* on it, whatever became of the
     question since they read it."""
@@ -95,9 +105,13 @@ def taken_up(row: dict, op: dict) -> dict:
     elif late == "withdrawn":                   # what its options promised no longer holds: the session says what follows
         ans["work"] = {"state": "queued", "quiet": False, "final": False, "title": updates.PASSING_TITLE, "done_title": "", "note": "",
                        "by": "", "steps": [], "plan_needed": True}
+    if op.get("dismissal"):                     # nothing follows, whatever its options promised
+        ans["dismissal"], ans["work"] = True, {"state": "done", "quiet": True, "title": "Dismissed", "steps": []}
+        if late == "withdrawn" or asks.is_dashboards(row):      # nobody waits for it: nothing to carry out, nobody to tell
+            ans.update(delivery="delivered", delivered_at=op["at"])
     if late:
         ans["late"] = late
-        if not asks.is_dashboards(row):
+        if not asks.is_dashboards(row) and not op.get("dismissal"):
             ans["work"]["update"] = {"headline": WITHDRAWN if late == "withdrawn" else REWORDED, "detail": "", "at": op["at"]}
     out["state"], out["answer"] = "answered", ans
     out.pop("was_shown", None)

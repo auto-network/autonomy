@@ -446,3 +446,113 @@ def test_an_open_question_too(monkeypatch):
     w.at(w.home).answer("autonomy", "s1@sjc:feel", "own-words", "Too many taps.", "op")
     w.settle()
     assert "Too many taps." in w.heard[-1][1] and "your question \u201cHow does the new checkout" in w.heard[-1][1]
+
+
+# ---- an open question, dismissed (auto-slkwy, part 2)
+
+def told(w):
+    return [t for _r, t in w.heard]
+
+
+def pass_time(w, seconds):
+    w.t += timedelta(seconds=seconds)
+
+
+@pytest.mark.parametrize("home,sjc", SKEWS)
+@pytest.mark.parametrize("tell", [True, False])
+def test_a_dismissed_question_is_gone_at_once_and_told_once_after_the_time_to_undo(monkeypatch, home, sjc, tell):
+    w = World(monkeypatch, home, sjc)
+    out = w.at(w.home).dismiss("autonomy", KEY, GOOD["ask"], "op")
+    assert (out["status"], out["undo_s"]) == ("dismissed", asks.UNDO_S)
+    assert not runtime.on_page(w.card(w.home), w.home.now().timestamp())
+    if tell:
+        w.at(w.sjc).apply("autonomy", KEY, out["op"])
+    else:
+        w.sync()
+    w.at(w.sjc).tick("autonomy")
+    pass_time(w, asks.UNDO_S - 3)
+    w.at(w.sjc).tick("autonomy")
+    assert told(w) == []                                             # it can still be undone, whatever the clocks say
+    w.settle()
+    [text] = told(w)
+    assert GOOD["ask"] in text and "no answer will come" in text and "do NOT go on with your default" in text and "Don't ask it again" in text
+    assert "graph ask progress" not in text                          # no card is left to report on
+    for m in (w.home, w.sjc):
+        assert not runtime.on_page(w.card(m), m.now().timestamp()) and w.card(m)["answer"]["option"] == answers.DISMISSED
+    w.settle()
+    assert len(told(w)) == 1 and w.one_writer_each()
+
+
+@pytest.mark.parametrize("home,sjc", SKEWS)
+@pytest.mark.parametrize("tell", [True, False])
+def test_undone_in_time_nobody_ever_hears_of_it(monkeypatch, home, sjc, tell):
+    w = World(monkeypatch, home, sjc)
+    first = w.at(w.home).dismiss("autonomy", KEY, GOOD["ask"], "op")
+    if tell:
+        w.at(w.sjc).apply("autonomy", KEY, first["op"])
+    back = w.at(w.home).revert("autonomy", KEY)
+    assert back["status"] == "reverted" and w.card(w.home)["state"] == "shown" and runtime.on_page(w.card(w.home), w.home.now().timestamp())
+    if tell:
+        w.at(w.sjc).apply("autonomy", KEY, back["op"])
+    w.settle()
+    assert told(w) == [] and w.card(w.sjc)["state"] == "shown"
+    w.at(w.home).answer("autonomy", KEY, "coord", "", "op")           # and it can still be answered
+    w.settle()
+    assert len(told(w)) == 1 and "Block them" in told(w)[0]
+
+
+def test_brought_back_later_the_session_is_told_so(monkeypatch):
+    w = World(monkeypatch)
+    w.at(w.sjc).dismiss("autonomy", KEY, GOOD["ask"], "op")
+    w.settle()
+    w.at(w.sjc).revert("autonomy", KEY)
+    assert len(told(w)) == 2 and "brought back" in told(w)[1] and "open on their page again" in told(w)[1]
+    assert w.card(w.sjc)["state"] == "shown" and runtime.on_page(w.card(w.sjc), w.sjc.now().timestamp())
+
+
+def test_a_dismissed_question_cannot_be_asked_again_under_any_id(monkeypatch):
+    w = World(monkeypatch)
+    w.at(w.sjc).dismiss("autonomy", KEY, GOOD["ask"], "op")
+    again = lambda ref="s1@SJC", **kw: w.at(w.sjc).submit("autonomy", ref.partition("@")[0], ref, "B", {**GOOD, **kw}, subject=ref.lower())  # noqa: E731
+    for when in ("in the time to undo", "after it"):
+        for kw in ({}, {"id": "other"}, {"id": "third", "ask": GOOD["ask"].upper().replace("?", " ?")}):
+            assert "dismissed this question" in again(**kw)["error"], (when, kw)
+        w.settle()
+    assert again(id="new", ask="Should the desk open at nine?")["status"] == "review"
+    assert again(ref="s2@SJC", id="theirs")["status"] == "review"    # another session's question is its own
+
+
+@pytest.mark.parametrize("stage", ["withdrawn", "review"])
+def test_dismissing_what_the_session_was_just_changing(monkeypatch, stage):
+    w = World(monkeypatch)
+    if stage == "withdrawn":
+        took_it_back(w)
+    else:
+        w.at(w.sjc).submit("autonomy", "s1", "s1@SJC", "B", NEW, subject="s1@sjc")
+    out = w.at(w.home).dismiss("autonomy", KEY, GOOD["ask"], "op")
+    assert out["status"] == "dismissed"
+    w.settle()
+    assert len(told(w)) == (0 if stage == "withdrawn" else 1)        # it had taken it back itself: nothing to tell
+    assert not runtime.on_page(w.card(w.home), w.home.now().timestamp())
+    if stage == "review":
+        assert GOOD["ask"] in told(w)[0]
+
+
+def test_a_session_that_does_not_run_hears_of_it_later(monkeypatch):
+    w = World(monkeypatch)
+    w.session_runs = False
+    w.at(w.sjc).dismiss("autonomy", KEY, GOOD["ask"], "op")
+    w.settle()
+    assert told(w) == [] and w.card(w.sjc)["answer"]["delivery"] == "waiting"
+    w.session_runs = True
+    w.settle()
+    assert len(told(w)) == 1 and "dismissed your question" in told(w)[0]
+
+
+def test_an_answered_card_is_only_put_away(monkeypatch):
+    w = World(monkeypatch)
+    w.at(w.sjc).answer("autonomy", KEY, "coord", "", "op")
+    n = len(told(w))
+    assert w.at(w.sjc).dismiss("autonomy", KEY, "", "op") == {"status": "dismissed"}
+    w.settle()
+    assert len(told(w)) == n and w.card(w.sjc)["answer"]["option"] == "coord"

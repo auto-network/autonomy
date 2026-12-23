@@ -102,6 +102,12 @@ graph ask progress ID --step 3 --yours --headline "…" --detail "…"   # this 
 If the operator takes the answer back you get a message: stop, and undo
 what you can. `graph ask list` shows your asks; `graph ask withdraw ID`;
 
+**A question they dismiss is not needed any more.** You are told once. No
+answer comes: start nothing because of it, and don't go on with your default,
+because a dismissal is no permission. Don't ask it again, in other words or
+under another id either. What waits for it stays waiting; say so in your
+overview.
+
 **A question whose answer changes nothing is not shown.** The librarian reads
 what each answer leads to (`--then`). If they lead to the same work, or the
 choice is safe and easy to undo, you are told that it was not shown, and why:

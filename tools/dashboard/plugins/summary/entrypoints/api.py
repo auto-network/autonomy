@@ -850,16 +850,24 @@ async def post_dismiss(request: Request) -> JSONResponse:
     rt = _asks()
     try:
         body = await request.json()
-        key, at = str(body.get("ask") or ""), str(body.get("at") or "")
+        key, at, asked_as = (str(body.get(k) or "") for k in ("ask", "at", "asked"))
     except (ValueError, AttributeError):
-        key = at = ""
+        key = at = asked_as = ""
     if key.startswith(rt.STATUS_SEEN) or key == "status:" + rt.OTHER_ID:
         ok = await asyncio.to_thread(rt.dismiss_status, key, at)
         return JSONResponse({"ok": True}) if ok else _err("that card is not on the summary page", 404)
     if key.startswith(rt.ASKED):
         done = await asyncio.to_thread(rt.dismiss_asked, key, at)
         return _err("that card is not on the summary page", 404) if done is False else JSONResponse({"ok": True, "changed": done is None})
-    return await _operator_ask_call(request, "dismiss")
+    if ":" not in key:
+        return _err("ask required", 400)
+    principal = api_auth.principal_from_request(request)
+    org = next((o for o in rt.PAGE_ORGS), "autonomy")
+    out = await asyncio.to_thread(rt.ask_service().dismiss, org, key, asked_as, principal.persona_id or principal.subject or "operator")
+    _tell(rt, org, key, out)
+    if out.get("undo_s"):                       # a pass right after the time to undo, so that the session hears it soon
+        asyncio.get_running_loop().call_later(out["undo_s"] + 0.5, _kick)
+    return JSONResponse(out, status_code=404 if out.get("status") == "missing" else 200)
 
 
 async def post_seen(request: Request) -> JSONResponse:
