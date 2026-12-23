@@ -38,7 +38,7 @@
     return (quiet ? function (r) { return r; } : answered)(fetch(path, {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(orgs.out(body)),
-    })).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    })).then(function (r) { return r.ok ? r.json() : r.json().catch(function () { return {}; }).then(function (d) { var e = new Error('HTTP ' + r.status); e.status = r.status; e.data = d; throw e; }); })
       .then(function (d) { if (!quiet) schedule(300); return d; });
   }
   var orgs = window.SummaryOrgs.make();
@@ -95,7 +95,7 @@
   // Everything about the cards except the work on answered ones. How many are at work changes
   // all the time; it is said only in an empty section, so only there does it draw the page anew.
   function shape(s) {
-    return JSON.stringify([s.look || null, s.orgs.map(function (o) {
+    return JSON.stringify([s.look || null, s.writer_needs || '', s.orgs.map(function (o) {
       return [o.id, o.name, o.trouble || null, o.line || null, o.unattended, o.overview || null, o.messages || null, o.talk || null, o.topics.map(function (t) {
         return [t.id, t.label, t.title, t.now, t.progress || null,
           t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided] : null, t.run || null, t.status || t.asked || (t.asks || []).length || t.working == null ? null : t.working, t.last ? [t.last.at, t.last.where] : null, t.talk || null, t.asked || null, (t.asks || []).map(function (a) {
