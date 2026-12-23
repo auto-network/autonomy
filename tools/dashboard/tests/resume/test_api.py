@@ -260,6 +260,62 @@ class TestResumeAuthorization:
         else:
             assert response.status_code == (202 if ended else 409), response.text
 
+    @pytest.fixture
+    def private_group(self, test_client, resume_env, monkeypatch):
+        """Workspace grp is a private group's; the caller is a session of the
+        organization, launched from the workspace it is given."""
+        from tools.dashboard import api_auth, org_identity, server
+
+        monkeypatch.setattr(org_identity, "session_org_slug", lambda _row: "fixture-org")
+        monkeypatch.setattr(server.auth_db, "resolve_token",
+                            lambda _token_hash: ("agent-fixture", "fixture-org"))
+        monkeypatch.setattr(api_auth, "workspace_group",
+                            lambda workspace: "group-7" if workspace == "grp" else None)
+
+        def resume(comes_from):
+            monkeypatch.setattr(api_auth, "launching_workspace", lambda _request: comes_from)
+            return test_client.post("/api/session/resume",
+                                    json={"source_id": resume_env["container_source_id"]},
+                                    headers={"Authorization": "Bearer valid-agent-token"})
+        return resume
+
+    @pytest.mark.parametrize("comes_from, status", [("other", 404), (None, 404), ("grp", 202)])
+    def test_a_private_groups_session_is_resumed_only_from_its_group(
+        self, test_client, resume_env, private_group, comes_from, status,
+    ):
+        """To every other session it is as unknown as a source that isn't there."""
+        test_client._dead_sessions["abc123-def456"] = {
+            "tmux_name": "auto-0328-100000", "is_live": 0, "label": "Of the group",
+            "jsonl_path": resume_env["jsonl_file"], "session_uuid": "abc123-def456",
+            "type": "container", "project": "grp"}
+        response = private_group(comes_from)
+        assert response.status_code == status, response.text
+        assert len(test_client._queued_jobs) == (status == 202)
+        if status == 404:
+            source = resume_env["container_source_id"]
+            assert response.json() == {"error": f"Source '{source}' not found"}
+
+    def test_a_source_whose_session_has_no_row_resumes_in_no_workspace(
+        self, test_client, private_group, monkeypatch,
+    ):
+        """Nothing here says where it ran, so it gets the generic container:
+        no workspace is looked up, so none has to be asked for."""
+        from tools.dashboard import server
+
+        def looked_up(*_a, **_k):
+            raise AssertionError("a workspace was looked up")
+        monkeypatch.setattr(server.workspace_settings, "get_workspace", looked_up)
+        # The default model comes from the platform's own workspace; nothing starts there.
+        monkeypatch.setattr(server, "_resolve_host_session_model", lambda: "mock-model")
+        assert private_group("other").status_code == 202
+        [job] = test_client._queued_jobs
+        assert (job.config["kind"], job.config["project_id"]) == ("container", None)
+        launched = {}
+        monkeypatch.setattr(server, "launch_session", lambda **kw: launched.update(kw) or "true")
+        test_client.run_lifecycle_jobs()
+        assert launched["image"] == "autonomy-session-platform"
+        assert not {"mounts", "vault_links", "credential_group", "extra_env"} & set(launched)
+
     def test_cross_org_session_token_is_opaque_and_does_not_resolve_content(
         self, test_client, resume_env, monkeypatch, caplog,
     ):
