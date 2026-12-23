@@ -192,7 +192,7 @@ def test_a_lock_without_what_the_installer_needs_is_refused(tmp_path, name):
     lock.write_text("\n".join(line for line in lock.read_text(encoding="utf-8").splitlines()
                               if not line.startswith(name)) + "\n", encoding="utf-8")
     result, calls = _run(tmp_path, lock)
-    assert result.returncode == 2 and f"lock is missing {name}" in result.stderr
+    assert result.returncode == 2 and name in result.stderr
     assert "docker pull" not in calls
 
 

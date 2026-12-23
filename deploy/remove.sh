@@ -21,7 +21,7 @@ LIST_ONLY=0
 case "${1:-}" in
     "") ;;
     --list) LIST_ONLY=1 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
 esac
 docker info >/dev/null 2>&1 || { echo "Docker does not answer. Start it, or run this with sudo if your account may not use Docker." >&2; exit 2; }

@@ -45,7 +45,11 @@ curl -fsSLO https://raw.githubusercontent.com/auto-network/autonomy/master/deplo
 bash install-published.sh --lock <address of the release's .env file>
 ```
 
-Either asks before it changes anything and prints the address to open.
+Either asks before it changes anything and prints the address to open. At first
+only this computer can open it. For your phone or another computer you choose a
+way at the first set-up: your own Tailscale network, or an address at
+auto.network. `--open-to-network` also makes it reachable from the other
+devices in your local network.
 
 **The first assistant takes about ten minutes.** Your machine first builds the
 images assistants run in; with a slow connection it takes longer. Meanwhile you

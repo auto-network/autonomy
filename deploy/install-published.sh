@@ -93,7 +93,7 @@ while [[ $# -gt 0 ]]; do
         --open-to-network) OPEN=1; shift ;;
         --host-home) HOST_HOME="$2"; shift 2 ;;
         --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;
-        -h|--help) sed -n '2,43p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -316,7 +316,7 @@ while IFS='=' read -r name value; do
     esac
 done <"$TOOLS/image-lock.env"
 [[ -n "$(img AUTONOMY_NODE_IMAGE)" ]] || { echo "lock is missing AUTONOMY_NODE_IMAGE" >&2; exit 2; }
-[[ -n "$PLATFORMS" ]] || { echo "lock is missing AUTONOMY_PLATFORMS" >&2; exit 2; }
+[[ -n "$PLATFORMS" ]] || { echo "This release file does not say which processors it is for (AUTONOMY_PLATFORMS): it is from before December 2026, and this installer cannot install it. Take the newest file in deploy/releases/. This release was not installed." >&2; exit 2; }
 step "release ${RELEASE_TAG:-?}${PYTHON_FLAVOUR:+ (Python $PYTHON_FLAVOUR)}"
 # Docker's processor, not this shell's: Docker Desktop runs its own. Images for
 # another one do not start, or run translated and then build session images
