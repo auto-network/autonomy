@@ -276,6 +276,13 @@ function welcomeApp() {
       try { this.passkeySkipped = localStorage.getItem(this._skipKey()) === '1'; } catch (e) {}
       try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
       try { if (localStorage.getItem(this._vaultSeenKey()) === '1' && !this.vaultRemote) this.vaultRemote = 'seen'; } catch (e) {}
+      var starting = null;
+      try { starting = localStorage.getItem(this._firstKey()); } catch (e) { /* none */ }
+      if (starting && this.hasIdentity) {
+        // A reload while the first session was starting: the same one again.
+        this.splashSeen = true;
+        this.watchFirstSession(starting);
+      }
       if (wantsAssistant && this.hasIdentity) {
         this.splashSeen = true;
         this.goToWorkspace();
@@ -362,6 +369,7 @@ function welcomeApp() {
       if (this.reachLabelTimer) clearTimeout(this.reachLabelTimer);
       if (this.reachMachineTimer) clearTimeout(this.reachMachineTimer);
       if (this.imagesTimer) clearTimeout(this.imagesTimer);
+      if (this.firstTimer) clearTimeout(this.firstTimer);
       this.imagesTimer = null;
       if (this.fleetSyncTimer) clearInterval(this.fleetSyncTimer);
       if (this.fleetResumeTimer) clearInterval(this.fleetResumeTimer);
@@ -899,7 +907,12 @@ function welcomeApp() {
     images: null,
     imagesTimer: null,
     imagesBusy: false,
-    imagesTryNote: '',       // "Try now" couldn't start a build (503)
+    imagesTryNote: '',
+    firstSession: null,      // {name, since} while the first session starts
+    firstTimer: null,
+    firstSlow: false,        // more than a minute: "This is taking longer than usual"
+    firstFailure: null,      // why it didn't start, in words for people
+       // "Try now" couldn't start a build (503)
     signinTimer: null,
     signinPaste: '',
     assistantIcon(h) {
@@ -1115,6 +1128,7 @@ function welcomeApp() {
     // The way out when preparing goes on failing: finish onboarding without
     // a session and open the dashboard (the menu is hidden until then).
     async goOnWithoutSession() {
+      this.forgetFirstSession();
       clearTimeout(this.imagesTimer);
       this.imagesTimer = null;
       await this.recordFinished();
@@ -1156,6 +1170,12 @@ function welcomeApp() {
         this.startBusy = false;
       }
     },
+    // The first session: started, then watched until it runs. "Finished" is
+    // recorded only once it runs (or by the way out), so whatever keeps it
+    // from starting (images, folder, container, sign-in) is said here, in
+    // step 6, and set-up is never called finished before (review B,
+    // 2026-12-23). A reload finds the same session again.
+    _firstKey() { return 'autonomy.welcome.firstSession:' + location.host; },
     async startAssistantSession(harness) {
       var response = await fetch('/api/session/create', {
         method: 'POST',
@@ -1164,22 +1184,74 @@ function welcomeApp() {
         body: JSON.stringify({ project: 'getting-started', harness: harness }),
       });
       var body = await response.json().catch(function () { return {}; });
-      if (body.needs === 'assistant-sign-in') {
-        // The sign-in is gone (or never came): its sentence, and the sheet
-        // to sign in again, instead of a launch that can't start.
-        this.assistantReady = '';
-        this.startBusy = false;
-        await this.goToWorkspace();
-        this.assistantError = body.error || 'No assistant is signed in on this computer yet.';
-        return;
-      }
+      if (body.needs === 'assistant-sign-in') { await this.needSignIn(body.error); return; }
       if (!response.ok || !body.tmux_name) {
         throw new Error(body.error || ('Could not start your assistant (HTTP ' + response.status + ').'));
       }
-      // Finished only once the first session exists: a failed start leaves
-      // onboarding open.
-      await this.recordFinished();
-      location.assign('/session/' + encodeURIComponent(body.tmux_name));
+      try { localStorage.setItem(this._firstKey(), body.tmux_name); } catch (e) { /* a reload starts anew */ }
+      await this.watchFirstSession(body.tmux_name);
+    },
+    async needSignIn(reason) {
+      this.forgetFirstSession();
+      this.assistantReady = '';
+      this.startBusy = false;
+      await this.goToWorkspace();
+      this.assistantError = reason || 'No assistant is signed in on this computer yet.';
+    },
+    forgetFirstSession() {
+      clearTimeout(this.firstTimer);
+      this.firstTimer = null;
+      this.firstSession = null;
+      try { localStorage.removeItem(this._firstKey()); } catch (e) { /* nothing kept */ }
+    },
+    async watchFirstSession(name) {
+      var self = this;
+      this.startBusy = true;
+      this.startError = '';
+      this.firstFailure = null;
+      if (!this.firstSession || this.firstSession.name !== name) {
+        this.firstSession = { name: name, since: Date.now() };
+      }
+      var r, info = null;
+      try {
+        r = await fetch('/api/session/' + encodeURIComponent(name), { cache: 'no-store', credentials: 'same-origin' });
+        if (r.status === 404) {
+          this.forgetFirstSession();
+          this.startBusy = false;
+          this.startError = 'That session is gone. Start it again.';
+          return;
+        }
+        if (r.ok) info = await r.json();
+      } catch (e) { /* asked again below */ }
+      if (info && !('state' in info) && !('start_failure' in info)) {
+        // A dashboard without these fields: as before, the session's own
+        // page says whether it started.
+        this.forgetFirstSession();
+        await this.recordFinished();
+        location.assign('/session/' + encodeURIComponent(name));
+        return;
+      }
+      if (info && info.state === 'ACTIVE') {
+        this.forgetFirstSession();
+        await this.recordFinished();
+        location.assign('/session/' + encodeURIComponent(name));
+        return;
+      }
+      if (info && info.state === 'FAILED' && info.start_failure) {
+        var failure = info.start_failure;
+        if (failure.needs === 'assistant-sign-in') { await this.needSignIn(failure.reason); return; }
+        this.forgetFirstSession();
+        this.startBusy = false;
+        this.firstFailure = failure.reason || 'Your first session didn\u2019t start.';
+        return;
+      }
+      // LAUNCHING, STOPPING (a failure being cleaned up), or no answer: wait.
+      this.firstSlow = Date.now() - this.firstSession.since > 60000;
+      this.firstTimer = setTimeout(function () { self.watchFirstSession(name); }, 2000);
+    },
+    async retryFirstSession() {
+      this.firstFailure = null;
+      await this.launchFirstSession();
     },
     // Import only the chosen sign-in, then start the first session with it.
     async useAssistant() {

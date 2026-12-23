@@ -12,7 +12,8 @@ async function main(){
   const sandbox={
     window:{addEventListener(){},dispatchEvent(){}},
     document:{addEventListener(){},visibilityState:'visible'},
-    location:{search:'',hash:'',hostname:'localhost',assign(url){navigated=url;},replace(){}},
+    location:{search:'',hash:'',hostname:'localhost',host:'localhost',assign(url){navigated=url;},replace(){}},
+    localStorage:(()=>{const m=new Map();return{getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k),clear:()=>m.clear()};})(),
     navigator:{clipboard:null},
     URLSearchParams,
     Event:class{constructor(n){this.type=n;}},
@@ -28,7 +29,7 @@ async function main(){
       if(url==='/api/session/create'){
         if(state.createFails)return{ok:false,status:500,json:()=>json({error:'no room'})};
         if(state.createNeedsSignin)return{ok:false,status:503,json:()=>json({error:'No assistant is signed in on this computer yet.',needs:'assistant-sign-in'})};
-        return{ok:true,json:()=>json({tmux_name:'auto-1203-000001'})};
+        return{ok:true,status:202,json:()=>json({tmux_name:'auto-1203-000001',pending:true})};
       }
       if(url==='/api/onboarding/state'&&options.method==='POST'){
         if(state.onboardingStatus)return{ok:false,status:state.onboardingStatus,json:()=>json({})};
@@ -44,6 +45,12 @@ async function main(){
         state.view={...state.view,state:'waiting',needs_paste:false};return{ok:true,json:()=>json(state.view)};
       }
       if(url==='/api/plugins/getting_started/signin/s1/cancel'){state.view={...state.view,state:'cancelled'};return{ok:true,json:()=>json({ok:true})};}
+      if(url==='/api/session/auto-1203-000001'){
+        state.sessionGets=(state.sessionGets||0)+1;
+        if(state.sessionGone)return{ok:false,status:404,json:()=>json({error:'not found'})};
+        const v=state.sessionView||{state:'ACTIVE',start_failure:null};
+        return{ok:true,status:200,json:()=>json({session_id:'auto-1203-000001',is_live:v.state!=='FAILED'&&v.state!=='ENDED',...v})};
+      }
       if(url==='/api/session-images'){
         if(state.imagesThrow)throw new Error('network');
         if(!state.images)return{ok:false,status:404,json:()=>json({})};
@@ -327,6 +334,59 @@ async function main(){
   assert.equal(appN.assistantError,'No assistant is signed in on this computer yet.');
   assert.equal(appN.startError,'');
   state.createNeedsSignin=false;
+  // Step 6 waits for the first session to RUN before set-up counts as
+  // finished (review B), against the real shape of GET /api/session/<name>.
+  const finishes=()=>calls.filter(c=>c.url==='/api/onboarding/state'&&c.body&&c.body.finished).length;
+  const fresh=()=>{const a=factory();a.assistantReady='claude';return a;};
+  // still starting: no finish, no navigation; then it runs
+  state.sessionView={state:'LAUNCHING',start_failure:null};navigated=null;
+  let fb=finishes();const appS=fresh();
+  await appS.launchFirstSession();clearTimeout(appS.firstTimer);
+  assert.equal(finishes(),fb);assert.equal(navigated,null);assert.equal(appS.startBusy,true);
+  assert.equal(sandbox.localStorage.getItem('autonomy.welcome.firstSession:localhost'),'auto-1203-000001');
+  state.sessionView={state:'STOPPING',start_failure:null};
+  await appS.watchFirstSession('auto-1203-000001');clearTimeout(appS.firstTimer);
+  assert.equal(finishes(),fb,'STOPPING is not yet');
+  appS.firstSession.since=Date.now()-61000;
+  await appS.watchFirstSession('auto-1203-000001');clearTimeout(appS.firstTimer);
+  assert.equal(appS.firstSlow,true);
+  state.sessionView={state:'ACTIVE',start_failure:null};
+  await appS.watchFirstSession('auto-1203-000001');
+  assert.equal(finishes(),fb+1);assert.equal(navigated,'/session/auto-1203-000001');
+  assert.equal(sandbox.localStorage.getItem('autonomy.welcome.firstSession:localhost'),null);
+  // a reload while starting finds the same session, no second start
+  state.sessionView={state:'LAUNCHING',start_failure:null};
+  sandbox.localStorage.setItem('autonomy.welcome.firstSession:localhost','auto-1203-000001');
+  const createsNow=calls.filter(c=>c.url==='/api/session/create').length;
+  const appR=factory();appR.$root={dataset:{}};appR.refresh=async function(){this.hasIdentity=true;};
+  await appR.init();await new Promise(r=>setTimeout(r,20));clearTimeout(appR.firstTimer);
+  assert.equal(appR.firstSession.name,'auto-1203-000001');
+  assert.equal(calls.filter(c=>c.url==='/api/session/create').length,createsNow);
+  appR.forgetFirstSession();
+  // failed for want of a sign-in: the sheet again, its sentence, no finish
+  state.sessionView={state:'FAILED',start_failure:{reason:'No assistant is signed in on this computer yet.',needs:'assistant-sign-in'}};
+  fb=finishes();navigated=null;const appF2=fresh();
+  await appF2.launchFirstSession();
+  assert.equal(appF2.assistantOpen,true);assert.equal(appF2.assistantError,'No assistant is signed in on this computer yet.');
+  assert.equal(finishes(),fb);assert.equal(navigated,null);
+  // failed for another reason: its sentence, Try again, the way out
+  state.sessionView={state:'FAILED',start_failure:{reason:'The session\u2019s folder could not be prepared.',needs:null}};
+  const appF3=fresh();
+  await appF3.launchFirstSession();
+  assert.equal(appF3.firstFailure,'The session\u2019s folder could not be prepared.');
+  assert.equal(appF3.startBusy,false);assert.equal(finishes(),fb);
+  await appF3.goOnWithoutSession();
+  assert.equal(finishes(),fb+1);assert.equal(navigated,'/');
+  // gone
+  state.sessionGone=true;const appG=fresh();
+  await appG.launchFirstSession();
+  assert.match(appG.startError,/gone/);state.sessionGone=false;
+  // a dashboard without state/start_failure: as before
+  state.sessionView={};fb=finishes();navigated=null;
+  const appOld=fresh();
+  await appOld.launchFirstSession();
+  assert.equal(finishes(),fb+1);assert.equal(navigated,'/session/auto-1203-000001');
+  state.sessionView=null;
   console.log('PASS: choose your assistant: scan without import, pick, import only the pick, in-dashboard sign-in, back cancels');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});

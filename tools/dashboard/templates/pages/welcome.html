@@ -564,6 +564,12 @@
       <p x-show="assistantReady" x-text="assistantReady ? (assistantNames[assistantReady] + ' is connected.') : ''" data-testid="welcome-assistant-connected" style="margin:1.2rem 0 0"></p>
       <button style="margin-top:1.2rem" data-testid="welcome-open-workspace" :disabled="startBusy || (assistantReady && !imagesReady())" @click="assistantReady ? launchFirstSession() : goToWorkspace()"
               x-text="startBusy ? (assistantReady ? 'Starting your first session…' : 'Checking…') : assistantReady ? 'Launch your first session' : 'Get started'"></button>
+      <p class="reach-state" x-show="firstSession && firstSlow" data-testid="welcome-first-slow">This is taking longer than usual.</p>
+      <div x-show="firstFailure" data-testid="welcome-first-failed" style="margin-top:.8rem">
+        <p class="reach-error" x-text="firstFailure"></p>
+        <button type="button" class="secondary" data-testid="welcome-first-retry" @click="retryFirstSession()">Try again</button>
+        <p style="margin:.6rem 0 0"><a href="/" data-testid="welcome-first-skip" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
+      </div>
       <p class="sub" x-show="startError" x-text="startError" data-testid="welcome-start-error" style="color:#fca5a5"></p>
       <ul class="sub" x-show="startDetails.length" data-testid="welcome-start-details" style="margin:.3rem 0 0 1.1rem;font-size:.85em;opacity:.85">
         <template x-for="line in startDetails" :key="line"><li x-text="line"></li></template>
