@@ -26976,13 +26976,13 @@ _org_warmup_task: asyncio.Task | None = None
 # signalled or paused. Turns each stall into a named blocking stack.
 _loop_heartbeat = time.monotonic()
 _loop_thread_id: int | None = None
-_stall_sampler_started = False
+_stall_sampler_stop: threading.Event | None = None      # set = it ends; None = none is running
 _STALL_SAMPLE_S = 0.5   # start sampling once the loop has been stalled this long
 _STALL_RESAMPLE_S = 0.4  # re-sample the stack this often WHILE a stall persists
 _STALL_MAX_DUMPS = 60   # cap samples per episode (60 * 0.4s = ~24s of coverage)
 
 
-def _loop_stall_sampler():
+def _loop_stall_sampler(stop: threading.Event):
     """Sample the loop thread's stack REPEATEDLY through a stall.
 
     A single once-per-episode dump can't distinguish "one call stuck for 20s"
@@ -26991,6 +26991,10 @@ def _loop_stall_sampler():
     timeline across the whole episode. ``#N`` in the log line is the sample
     index within one episode; a run of identical stacks = one long blocking
     call, varied stacks = accumulation.
+
+    It ends with *stop*, set when the app shuts down: a process that starts
+    the app many times (the test suite) must not collect one per start. The
+    pause is a wait on it and not ``time.sleep``, which tests replace.
     """
     # Compaction lives in tools/dashboard/stall_report.py: stacks are trimmed
     # to start at the first repository frame, identical consecutive samples
@@ -27003,8 +27007,7 @@ def _loop_stall_sampler():
         resample_s=_STALL_RESAMPLE_S,
         rollup=stall_report.Rollup(_stall_logger),
     )
-    while True:
-        time.sleep(0.1)
+    while not stop.wait(0.1):
         tid = _loop_thread_id
         if tid is None:
             continue
@@ -27601,11 +27604,11 @@ async def _on_startup():
     _agentic_queue_task = asyncio.create_task(
         _agentic_queue_drainer(), name="agentic-queue-drainer")
     _event_loop_watchdog_task = asyncio.create_task(_event_loop_watchdog())
-    global _stall_sampler_started
-    if not _stall_sampler_started:
-        _stall_sampler_started = True
+    global _stall_sampler_stop
+    if _stall_sampler_stop is None:
+        _stall_sampler_stop = threading.Event()
         threading.Thread(
-            target=_loop_stall_sampler, name="loop-stall-sampler", daemon=True,
+            target=_loop_stall_sampler, args=(_stall_sampler_stop,), name="loop-stall-sampler", daemon=True,
         ).start()
         # One-second CPU + loop-lag sampler, Prometheus listener and automatic
         # spike dumps (tools/dashboard/perf_telemetry.py; operator 2026-09-30).
@@ -28102,6 +28105,10 @@ async def _on_shutdown():
         t.cancel()
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
+    global _stall_sampler_stop
+    if _stall_sampler_stop is not None:         # the watchdog it goes by has just ended
+        _stall_sampler_stop.set()
+        _stall_sampler_stop = None
     _activation_task = None
     _org_warmup_task = None
     _worker_activated = False
