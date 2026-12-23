@@ -103,6 +103,7 @@ from . import session_memory  # noqa: F401 — autonomy.session.memory-default#1
 from . import use_control  # noqa: F401 — autonomy.use.limit#1, autonomy.use.stop#1
 from . import session_visibility  # noqa: F401 — dashboard.session.visibility#1
 from . import peer_connections  # noqa: F401 — autonomy.network.peer-connections#1
+from . import service_watch  # noqa: F401 — dashboard.service-watch#1
 from . import browser_defaults  # noqa: F401 — autonomy.browser.defaults#1
 from . import browser_standing  # noqa: F401 — autonomy.browser.standing#1
 from . import note_similarity  # noqa: F401 — autonomy.graph.note-similarity#1

@@ -66,6 +66,8 @@ _BUDGET_LIMITS = {
     "system_health": 6,       # backup/infrastructure alerts (auto-e4e66):
                               # their own pool, so a failing backup can
                               # neither starve nor spend approval pushes
+    "service_outage": 6,      # a watched service: an outage also pauses the
+                              # fleet, whose pushes must not use this one up
 }
 
 SCHEMA = """
@@ -446,6 +448,50 @@ def cancel_fleet_sync_paused_except(keep: set[str], *, db_path: Path | str | Non
     return canceled
 
 
+#: A watched service stopped answering, or answers again (service_watch.py).
+SERVICE_WATCH = "service_watch"
+
+
+def _service_event_id(key: str, since: float, *, back: bool) -> str:
+    name = hashlib.sha256(key.encode()).hexdigest()[:16]
+    return f"service-watch:{name}:{int(since)}" + (":back" if back else "")
+
+
+def register_service_watch_sync(key: str, since: float, *, back: bool,
+                                title: str, body: str) -> int:
+    """Notify that the service *key* stopped answering at *since*, or is back.
+    One event for each, whatever the number of calls."""
+    if back:
+        # A device that never got the first line needs only the second.
+        _cancel_attention(_service_event_id(key, since, back=False), 1, "answers_again")
+    event_id = _service_event_id(key, since, back=back)
+    count = _register_attention(
+        event_id=event_id, event_version=1, application="service-watch",
+        attention_class=SERVICE_WATCH, route="/activity", coalesce_key=event_id,
+        delivery_class="normal", budget_class="service_outage", grace_seconds=0,
+        detail=f"{title}\n{body}",
+    )
+    if count:
+        wake_worker()
+    return count
+
+
+def open_service_outage(key: str, *, db_path: Path | str | None = None) -> float | None:
+    """Start of the newest outage of *key* that was notified and has no
+    "answers again" yet, or None."""
+    prefix = _service_event_id(key, 0, back=False)[:-1]
+    connection = _conn(db_path)
+    try:
+        ids = {row["event_id"] for row in connection.execute(
+            "SELECT event_id FROM web_push_attention_events WHERE attention_class=?",
+            (SERVICE_WATCH,)) if row["event_id"].startswith(prefix)}
+    finally:
+        connection.close()
+    starts = [int(i[len(prefix):]) for i in ids
+              if not i.endswith(":back") and f"{i}:back" not in ids]
+    return float(max(starts)) if starts else None
+
+
 def _reconcile_approval_attention_sync(eligible_kind) -> None:
     """Close the cross-store crash gap without treating outbox as truth."""
     from tools.dashboard.dao import approval_requests as approval_truth
@@ -700,6 +746,8 @@ def _payload_for(row: dict) -> str:
     elif row["attention_class"] == FLEET_SYNC_PAUSED and row.get("detail"):
         title = "Fleet synchronization paused"
         body = str(row["detail"])
+    elif row["attention_class"] == SERVICE_WATCH and row.get("detail"):
+        title, _, body = str(row["detail"]).partition("\n")
     else:
         title = "Autonomy needs your attention"
         body = "Open the dashboard to review."
