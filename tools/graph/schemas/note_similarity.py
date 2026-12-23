@@ -12,6 +12,9 @@ The default threshold is MEASURED, not guessed (auto-0828-134703,
 one document scored 74.2% / 92.9% / 82.5% whitespace-normalized difflib
 ratio, while genuinely distinct notes peaked at 7.3% — so 0.70 catches
 all observed revisions with ~9x margin over the worst false positive.
+Those were compared by characters. Since 2026-12-23 notes are compared word by
+word, which costs a thousandth and scores revisions 0.01 to 0.05 lower (25 of
+them: 0.74 to 0.95).
 Do not raise above 0.80: that is inside the noise of a substantive
 rewrite and the measured incident's largest edit (74.2%) would pass.
 Re-measure against a larger corpus before tuning; that is a settings
@@ -71,7 +74,7 @@ class NoteSimilarityV1(SettingSchema):
         "threshold": {
             "type": "number",
             "description": (
-                "Whitespace-normalized difflib ratio at or above which a "
+                "Share of the words two notes have in common, in order, at or above which a "
                 "create is refused. Measured revision cluster: 0.74-0.93; "
                 "measured distinct-note ceiling: 0.073. Keep in 0.5..0.95."
             ),

@@ -26,6 +26,7 @@ Design reference: graph://bcce359d-a1d (Cross-Org Search Architecture).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -3468,6 +3469,60 @@ def _note_similarity_config() -> dict:
     return cfg
 
 
+logger = logging.getLogger(__name__)
+
+#: What the duplicate check of one save may compute, in seconds of this
+#: thread's CPU time, and how many equal pairs of words one step may visit:
+#: a step can't be interrupted, and a note that repeats a few words has
+#: millions of pairs (about 0.1 s for each million).
+_SIMILARITY_BUDGET_S = 1.0
+_SIMILARITY_MAX_PAIRS = 3_000_000
+
+
+class _SimilarityBudgetSpent(Exception):
+    pass
+
+
+def _find_similar_note(content: str, candidates, *, threshold: float, min_chars: int):
+    """``(candidate, ratio)`` of the first of *candidates* (rows, newest first)
+    whose body is at least *threshold* alike, or None. Compared word by word:
+    character by character a save took up to 110 s (2026-12-23), at the same
+    answers. Raises :class:`_SimilarityBudgetSpent` when the budget is used up.
+    """
+    import difflib
+    from time import thread_time
+
+    deadline = thread_time() + _SIMILARITY_BUDGET_S
+
+    class Matcher(difflib.SequenceMatcher):
+        def find_longest_match(self, *args, **kwargs):
+            if thread_time() > deadline:
+                raise _SimilarityBudgetSpent
+            return super().find_longest_match(*args, **kwargs)
+
+    words = content.split()
+    matcher = Matcher(autojunk=False)
+    matcher.set_seq2(words)
+    for candidate in candidates:
+        if thread_time() > deadline:
+            raise _SimilarityBudgetSpent
+        other = (candidate["content"] or "").split()
+        if sum(map(len, other)) + len(other) - 1 < min_chars:
+            continue
+        if other == words:
+            return candidate, 1.0
+        matcher.set_seq1(other)
+        # Cheap upper bounds first; .ratio() only when they can't rule it out.
+        if matcher.real_quick_ratio() < threshold or matcher.quick_ratio() < threshold:
+            continue
+        if sum(len(matcher.b2j.get(word, ())) for word in other) > _SIMILARITY_MAX_PAIRS:
+            raise _SimilarityBudgetSpent
+        ratio = matcher.ratio()
+        if ratio >= threshold:
+            return candidate, ratio
+    return None
+
+
 def _check_duplicate_note(db, content: str) -> None:
     """Refuse a create whose body is near-identical to a recent note.
 
@@ -3476,11 +3531,12 @@ def _check_duplicate_note(db, content: str) -> None:
     2026-08-29 four-id incident's invisible variant — a piped body plus
     a discarded argv token produced perfect-looking duplicates).
     Threshold measured, not guessed: revisions of one document scored
-    0.74-0.93 normalized-difflib ratio, distinct notes peaked at 0.073
-    (auto-0828-134703). Compares against each note's ORIGINAL body
-    (turn 1); withdrawn notes never block a create.
+    0.74-0.93, distinct notes peaked at 0.073 (auto-0828-134703, by
+    characters); by words 25 revisions scored 0.74-0.95 (2026-12-23).
+    Compares against each note's ORIGINAL body (turn 1); withdrawn notes
+    never block a create, and neither does a check that takes too long: the
+    note is stored without it.
     """
-    import difflib
     from datetime import datetime, timedelta, timezone
 
     cfg = _note_similarity_config()
@@ -3500,21 +3556,16 @@ def _check_duplicate_note(db, content: str) -> None:
         " ORDER BY s.created_at DESC LIMIT 100",
         (cutoff,),
     ).fetchall()
-    matcher = difflib.SequenceMatcher(autojunk=False)
-    matcher.set_seq2(normalized)
-    for r in rows:
-        cand = " ".join((r["content"] or "").split())
-        if len(cand) < cfg["min_chars"]:
-            continue
-        matcher.set_seq1(cand)
-        # Cheap upper bounds first; .ratio() only when they can't rule it out.
-        if matcher.real_quick_ratio() < cfg["threshold"]:
-            continue
-        if matcher.quick_ratio() < cfg["threshold"]:
-            continue
-        ratio = matcher.ratio()
-        if ratio < cfg["threshold"]:
-            continue
+    try:
+        found = _find_similar_note(normalized, rows, threshold=cfg["threshold"],
+                                   min_chars=cfg["min_chars"])
+    except _SimilarityBudgetSpent:
+        logger.warning("graph note: stored without the duplicate check, which took over %.0f s "
+                       "(%d characters against up to %d notes)",
+                       _SIMILARITY_BUDGET_S, len(normalized), len(rows))
+        return
+    if found is not None:
+        r, ratio = found
         short_id = r["id"][:12]
         age_s = (
             datetime.now(timezone.utc)

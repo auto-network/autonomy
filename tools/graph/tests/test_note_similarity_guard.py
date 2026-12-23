@@ -5,10 +5,14 @@ with :class:`ops.DuplicateNoteError` naming the existing id — the backstop
 behind the CLI's deterministic quoted-subcommand guard, for the author who
 never reached for ``update`` at all. Threshold and margins were measured
 on the 2026-08-29 four-id incident corpus (auto-0828-134703): revisions
-0.74-0.93, distinct notes <=0.073, default 0.70.
+0.74-0.93, distinct notes <=0.073, default 0.70. Compared word by word since
+2026-12-23: by characters a save took up to 110 s.
 """
 
 from __future__ import annotations
+
+import random
+import time
 
 import pytest
 
@@ -90,3 +94,61 @@ def test_withdrawn_note_does_not_block(orgs_root):
     ops.withdraw_note(first["id"])
     result = ops.create_note(_BODY.replace("revision one", "revision three"))
     assert result["id"]
+
+
+_WORDS = [w.strip(".,") for w in _BODY.split()]
+
+
+def _prose(seed: int, chars: int = 8000) -> str:
+    """A note as they are: two words in five are everybody's, the others are
+    of its own subject. By letters any two of them look alike."""
+    pick, out = random.Random(seed), []
+    subject = ["".join(pick.choices("etaoinshrdlucmfw", k=pick.randint(3, 9))) for _ in range(700)]
+    while sum(map(len, out)) + len(out) < chars:
+        out.append(pick.choice(_WORDS if pick.random() < 0.4 else subject))
+    return " ".join(out)
+
+
+def _rows(bodies):
+    return [{"id": f"note-{i}", "content": body} for i, body in enumerate(bodies)]
+
+
+def _find(content, rows):
+    return ops._find_similar_note(content, rows, threshold=0.70, min_chars=280)
+
+
+def test_a_hundred_long_notes_are_compared_in_a_moment():
+    """By characters this took minutes. CPU time, so a busy machine is no
+    fault; the bound is generous, it takes about a tenth of it."""
+    rows = _rows(_prose(i) for i in range(100))
+    begun = time.thread_time()
+    assert _find(_prose(1000), rows) is None
+    assert time.thread_time() - begun < 5
+
+
+def test_the_revision_among_a_hundred_long_notes_is_still_found():
+    bodies = [_prose(i) for i in range(100)]
+    words = bodies[70].split()
+    for i in range(0, len(words), 8):       # every eighth word is another
+        words[i] = f"changed{i}"
+    found, ratio = _find(" ".join(words), _rows(bodies))
+    assert found["id"] == "note-70" and 0.70 <= ratio < 0.95
+
+
+@pytest.mark.parametrize("body", [
+    "yes no " * 14_000,                     # two words, a hundred thousand characters
+    " ".join(f"{i % 40}" for i in range(33_000)),
+])
+def test_no_note_computes_longer_than_the_budget(body):
+    rows = _rows(body + f"end {i}" for i in range(100))
+    begun = time.thread_time()
+    with pytest.raises(ops._SimilarityBudgetSpent):
+        _find(body + "another end", rows)
+    assert time.thread_time() - begun < ops._SIMILARITY_BUDGET_S + 1
+
+
+def test_a_check_that_takes_too_long_stores_the_note_and_says_so(orgs_root, monkeypatch, caplog):
+    ops.create_note(_BODY)
+    monkeypatch.setattr(ops, "_SIMILARITY_BUDGET_S", -1.0)
+    assert ops.create_note(_BODY + " Once more.")["id"]
+    assert "stored without the duplicate check" in caplog.text
