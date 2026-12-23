@@ -61,7 +61,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 .st{margin-top:18px;display:grid;gap:11px}.st li{list-style:none;display:flex;gap:11px;line-height:1.3;color:var(--sub)}.st li.done,.st li.active{color:var(--ink)}
 .st i{flex:none;width:20px;height:20px;margin-top:1px}.st svg{width:20px;height:20px;overflow:visible;display:block}.st h3{font-size:15px;font-weight:600;color:var(--sub)}
 /* ---- the session that answers here: their last words, one line, and its own line under them ---- */
-.ex{max-width:428px;margin:0 auto 6px;padding:0 2px 4px 6px;font-size:15.5px;line-height:1.38;color:var(--soft)}.ex .y{display:flex;align-items:center;gap:8px}.ex .y b{font-weight:600}.ex .y span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ex .y a{flex:none;display:grid;place-items:center;width:44px;height:44px;margin:-6px 0;color:var(--soft)}.ex .y svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ex{max-width:428px;margin:0 auto 6px;padding:0 2px 4px 6px;font-size:15.5px;line-height:1.38;color:var(--soft)}.ex .y{display:flex;align-items:center;gap:8px}.ex .y b{font-weight:600}.ex .y span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#sv .ex .y a{flex:none;min-height:44px;margin:-8px 0;font-size:14.5px;color:var(--soft)}
 .ex .t{display:flex;align-items:baseline;gap:9px;color:var(--ink);font-weight:600;font-size:17px;line-height:1.35;text-wrap:pretty}.ex .t i{flex:none;width:9px;height:9px;border-radius:9px;background:var(--good);box-shadow:0 0 8px var(--good)}.ex .m{margin-top:2px;padding-right:12px;text-wrap:pretty}.ex .now_{display:flex;align-items:center;gap:8px;margin-top:2px}.ex .now_ svg{width:18px;height:18px;display:block}#sv .ed[hidden]{display:none}.big .low .ex{grid-column:1/-1;max-width:none;margin:14px 0 0;padding:0;color:var(--sub)}
 .row .by{margin-top:0}.by{margin-top:14px;font-size:15px;color:var(--sub)}
 .back{margin-top:38px;background:var(--raise);border-radius:18px;padding:18px}.back p{color:var(--sub);margin:4px 0 14px}.back h3{font-size:18px;font-weight:600}#sv .back .opt{width:100%}
@@ -472,7 +472,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function link_(t,go){var b=el('button','link_',t);b.onclick=function(e){e.stopPropagation();go()};return b}
  function ownWords(a){var m=mine_({text:a.answer.text||a.answer.label,files:a.answer.files}),p=el('p','own_');while(m.firstChild)p.appendChild(m.firstChild);return p}
  function sentLine(a){var w=a.answer.work||{},st=status(a),p=el('p','sent_'),off=/^Not delivered/.test(w.by||'')||a.answer.undelivered,told_=reported(a);
-   add(p,el('span',null,'Sent '+ago(a.answer.at)+(told_?'':off?'. The session isn\u2019t running; it gets this when it starts.':', waiting for an answer')),st==='queued'&&!told_?link_('Take it back',function(){revert(a)}):null);return p}
+   add(p,el('span',null,'Sent '+ago(a.answer.at)+(told_?'':off?'. Not delivered yet; it keeps trying.':', waiting for an answer')),st==='queued'&&!told_?link_('Take it back',function(){revert(a)}):null);return p}
  function ownFace(a){return [spoke(a)?el('h2',null,title(a)):null,news(a)].concat(ownWords(a),sentLine(a),talkIn(a)||[])}
  /* what the session last reported: a headline, then a light paragraph */
  /* something to look at before answering: a design, a deck or a page, as a picture that opens it */
@@ -691,15 +691,15 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function fresh_(o){var k=talkOf(o),l=k&&k.lines.filter(function(x){return x.who==='them'}),n=l&&l[l.length-1];return !!n&&k.seen_at!==undefined&&!(k.seen_at>=n.at)}
  function tells(o,v,up,files){if(up)return up.then(function(r){return r?tells(o,v,null,r):false});var k=talkOf(o),m={id:'local:'+Date.now(),who:'you',text:v,files:files?seenAs(files):undefined,at:new Date().toISOString(),state:'sending',org:o.id};sent_.push(m);drawTalk();
    return wire('message',{overview:true,org:o.id,to:{kind:'session',ref:k.to.ref},text:v,files:files||undefined}).then(function(r){m.state=r&&r.delivered===false?'waiting':'delivered';if(r&&r.key)m.key='msg:'+r.key;drawTalk()},function(){sent_.splice(sent_.indexOf(m),1);drawTalk();say('That didn\u2019t send. Your message is still here.');return false})}
- /* one exchange, for any view: {you, text, more, fresh, note, busy, ref, label} */
+ /* one exchange, for any view; the session opens by its name, never by a speech mark: {you, text, more, fresh, note, busy, ref, label} */
  function lineOf(x){var b=el('div','ex'),a,p,g;
-   if(x.you||x.ref){p=add(el('p','y'),x.you?el('b',null,'You'):null,el('span',null,x.you||x.label||''));if(x.ref){a=el('a');a.href='/session/'+x.ref;a.target='_top';a.innerHTML=TALK;a.setAttribute('aria-label','See everything: '+(x.label||'the session'));a.addEventListener('click',function(e){toSession(e,x.ref)});p.appendChild(a)}b.appendChild(p)}
+   if(x.you||x.ref){p=x.you?add(el('p','y'),el('b',null,'You'),el('span',null,x.you)):add(el('p','y'),sess(x.ref,x.label||'The session'));if(x.ref&&x.you){a=sess(x.ref,x.label||'The session');a.textContent=short(x.label||'The session',16);p.appendChild(a)}b.appendChild(p)}
    if(x.text)add(b,add(el('p','t'),x.fresh?el('i'):null,el('span',null,x.text)),x.more?el('p','m',x.more):null);
    if(x.note){p=el('p','now_');if(x.busy){g=el('span');g.innerHTML='<svg viewBox="0 0 18 18" aria-hidden="true">'+ring({color:'var(--work)',part:null},5.6,2)+'</svg>';p.appendChild(g)}b.appendChild(add(p,el('span',null,x.note)))}
    return b}
  function standing(k,z){var n=short(k.to.label,30),mine=z&&z.who==='you';
    if(k.state==='full')return [n+' can\u2019t take in more right now.'+(mine?' Your message waits.':'')];if(k.state==='ended')return [n+' has ended, so nobody reads this now.'];if(k.state==='away')return [n+' can\u2019t be reached right now.'+(mine?' Your message is kept and sent when it\u2019s back.':'')];
-   if(!mine)return k.state==='working'?['Working on it',true]:[];if(z.state==='sending')return ['Sending'];if(z.state!=='delivered')return ['Sent'];
+   if(!mine)return k.state==='working'?['Working on it',true]:[];if(z.state==='sending')return ['Sending'];if(z.state!=='delivered')return [z.state==='waiting'?'Not delivered yet; it keeps trying.':'Sent'];
    return k.state==='working'?['It\u2019s finishing something first. Your message is in.',true]:[n+' has it.']}
  function exchange(o){var k=talkOf(o),l=linesOf(o),z=l[l.length-1],i=l.length-1,you=null,s;while(i>=0&&!you){if(l[i].who==='you')you=l[i];i--}
    var them=z&&z.who==='them'?z:null,w=standing(k,z);if(!z&&!w[0])return null;s=lineOf({you:you&&mine_(you).textContent,ref:k.to.ref,label:k.to.label,text:them&&them.text,more:them&&them.more,fresh:fresh_(o),note:w[0],busy:w[1]});if(them&&fresh_(o))noticed(k,s,them.at);return s}
@@ -726,7 +726,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    var t=el('section','th');t.setAttribute('aria-label','Your messages');l.forEach(function(m){var b=el('div','m'),who=m.to&&m.to.label||'the session',fresh=m.reply&&m.seen_at!==undefined&&!(m.seen_at>=m.updated_at);
      add(b,mine_(m));
      if(m.reply){var y=el('div','you'+(fresh?' new_':''));add(y,el('small',null,who+', '+ago(m.reply.at)),el('p',null,m.reply.text));b.appendChild(y);if(fresh)setTimeout(function(){if(t.isConnected&&!document.hidden){m.seen_at=m.updated_at;wire('seen',{ask:m.id,at:m.updated_at})}},1600)}
-     else{var s=el('p','st_');s.appendChild(el('span',null,m.state==='delivered'?'Delivered to '+who:m.state==='sending'?'Sending':m.state==='waiting'?'Waiting: '+who+' isn\u2019t running':'No reply yet'));b.appendChild(s)}
+     else{var s=el('p','st_');s.appendChild(el('span',null,m.state==='delivered'?'Delivered to '+who:m.state==='sending'?'Sending':m.state==='waiting'?'Not delivered yet; it keeps trying':'No reply yet'));b.appendChild(s)}
      if(String(m.id).indexOf('msg:')===0){var x=el('button','put','Dismiss');x.style.justifySelf=m.reply?'start':'end';x.onclick=function(e){e.stopPropagation();sending=sending.filter(function(k){return k.text!==m.text});o.messages=o.messages.filter(function(k){return k!==m});wire('dismissMessage',{id:m.id});var h=b.closest('.th');b.remove();if(h&&!h.children.length)h.remove();if(!wide.matches)drawUnder()};(m.reply&&(wide.matches||kind!=='section')?b:b.lastChild).appendChild(x);
        if(m.reply&&!wide.matches&&kind==='section')more_(b.lastChild,m.id)}
      if(m.heard&&m.heard.length)b.appendChild(heard(m));

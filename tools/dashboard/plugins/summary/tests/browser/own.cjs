@@ -7,7 +7,7 @@ const TEXT = 'Block them, but not the drill.\nThe volunteers need that one on Sa
 const work = o => ({state: 'queued', title_ours: !o.done_title && (!o.title || /^(The session has read|Passing on)/.test(o.title)), title: SENT, done_title: '', note: '', by: '', steps: [], ...o});
 const kinds = {
   sent: work({}), slow: work({by: 'No word from the session yet', note: 'Delivered 9 min ago; the session hasn\'t said it started.'}),
-  off: work({by: 'Not delivered: the session isn\'t running', note: 'Not delivered yet: this session isn\'t running.'}),
+  off: work({by: 'Not delivered yet; it keeps trying', note: 'Not delivered yet; it keeps trying. Your answer is saved.'}),
   read: work({state: 'working', title: 'The session has read your answer'}),
   told: work({state: 'working', title: 'The session has read your answer', update: {headline: 'The drill stays out of it.', detail: 'Only overdue tools are blocked now.', at: '2026-12-22T21:59:00Z'}, updates: []}),
   done: work({state: 'done', title: 'Blocking', done_title: 'Overdue tools are blocked, the drill is not', update: {headline: 'It works since noon.', detail: '', at: '2026-12-22T21:59:00Z'}, updates: []}),
@@ -25,7 +25,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
   const shot = async n => { if (process.env.SHOT) fs.writeFileSync(process.env.SHOT + n + '.png', Buffer.from((await t.send('Page.captureScreenshot', {format: 'png'})).data, 'base64')); };
   const text = s => t.js(`(e=>e?e.innerText:'')(document.querySelector('${s}'))`), btn = (s, w) => `[...document.querySelectorAll('${s} button')].find(b=>b.textContent==='${w}')`;
   const NOISE = /You said|Waiting for the session|has read your answer|Changed your mind|“|No word|Delivered/;
-  const LINE = {sent: 'Sent 2 minutes ago, waiting for an answer', slow: 'Sent 2 minutes ago, waiting for an answer', read: 'Sent 2 minutes ago, waiting for an answer', off: 'Sent 2 minutes ago. The session isn’t running; it gets this when it starts.', told: 'Sent 2 minutes ago', late: 'Sent 2 minutes ago, waiting for an answer', named: 'Sent 2 minutes ago', done: 'Sent 2 minutes ago'};
+  const LINE = {sent: 'Sent 2 minutes ago, waiting for an answer', slow: 'Sent 2 minutes ago, waiting for an answer', read: 'Sent 2 minutes ago, waiting for an answer', off: 'Sent 2 minutes ago. Not delivered yet; it keeps trying.', told: 'Sent 2 minutes ago', late: 'Sent 2 minutes ago, waiting for an answer', named: 'Sent 2 minutes ago', done: 'Sent 2 minutes ago'};
   try {
     for (const [w, h, wide] of [[402, 874], [1440, 900, true]]) for (const k of Object.keys(LINE)) {
       const n = `${w} ${k}: `, card = wide ? '.big[data-id=q1]' : '.card'; await t.go(url + k, w, h); await t.wait(250);

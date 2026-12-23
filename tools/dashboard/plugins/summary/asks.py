@@ -467,7 +467,7 @@ def shown_work(row: dict, now: float | None = None) -> dict:
         extra = "This has not taken effect yet. It is tried again every minute."
     elif ans.get("delivery") == "waiting":
         extra = "Your answer is saved. The session's machine hasn't picked it up yet." if ans.get("away") else (
-                 "Not delivered yet: this session isn't running. Your answer is saved and goes through "
+                 "Not delivered yet; it keeps trying. Your answer is saved, and goes through "
                  "when the session resumes or a successor takes it over.")
     elif ans.get("delivery") == "pending":
         extra = ""                              # on its way, for less than two minutes
@@ -485,7 +485,7 @@ def shown_work(row: dict, now: float | None = None) -> dict:
     if extra and w.get("state") != "done":
         # The card's face shows only "who is working"; when nobody is, it says so.
         w["by"] = ("Not in effect yet" if is_dashboards(row) else
-                   "On its way to the session" if ans.get("away") else "Not delivered: the session isn't running" if ans.get("delivery") == "waiting"
+                   "On its way to the session" if ans.get("away") else "Not delivered yet; it keeps trying" if ans.get("delivery") == "waiting"
                    else "No word from the session yet" if w.get("state") == "queued"
                    else "The session has gone quiet")
     return w
