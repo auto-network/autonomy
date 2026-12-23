@@ -9,6 +9,7 @@ Phone screenshots showed three failures these pin:
 """
 
 import re
+import subprocess
 from pathlib import Path
 
 DASH = Path(__file__).resolve().parents[1]
@@ -56,3 +57,13 @@ def test_document_viewer_reserves_the_bar_row_and_safe_area():
 
 def test_document_lists_show_markers():
     assert "list-style: disc" in _rule(CHIPS, ".sc-va-lightbox-md ul")
+
+
+def test_every_code_block_can_be_copied():
+    """The operator, on an iPhone: a value quoted in a block "scrolls off the
+    side" and cannot be selected (auto-ix2cc)."""
+    assert BASE.index("js/lib/code-copy.js") < BASE.index("js/markdown.js")
+    assert "/static/css/md-code.css" in BASE
+    harness = DASH / "test_lib" / "jsdom" / "markdown_code_copy.cjs"
+    done = subprocess.run(["node", str(harness)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
