@@ -229,7 +229,8 @@ class SessionAskV1(SettingSchema):
                                      "delivered_at, attempts, to, late}; late: withdrawn | reworded, what the session was "
                                      "doing to the question as they answered; old = that was found out hours later; "
                                      "worth: {at, why} the newest report that is for them; back: {of, at, why} the dismissal "
-                                     "it ended, once; opens: links and designs its reports brought")
+                                     "it ended, once; opens: links and designs its reports brought; instead_of: {label, option, begun} the "
+                                     "earlier answer its session had already got, when they edited it")
     history: list = field(default_factory=list, description="[{at, state, note}]")
     section: str = field(default="", description="Plain two- or three-word name of the page section it belongs to")
     holds_up: str = field(default="", description="What stands still until this is answered, in one sentence; puts it first")
@@ -438,6 +439,7 @@ class AskAnswerV1(SettingSchema):
     asked: str = field(default="", description="The question as it read when they answered")
     at: str = field(default="", description="ISO-8601; names this answer, and always moves forward on one card")
     by: str = field(default="", description="The operator's identity")
+    replaces: str = field(default="", description="They edited their answer: the `at` of the one this stands instead of")
     taken_back_at: str = field(default="", description="ISO-8601; the answer no longer stands")
     dismissed_at: str = field(default="", description="ISO-8601; the card is put away until a newer answer")
     did: list = field(default_factory=list, description="What they did to this card in the last two days, each under the number their page gave it: "

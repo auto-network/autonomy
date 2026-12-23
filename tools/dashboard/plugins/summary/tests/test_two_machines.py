@@ -4,6 +4,7 @@ Two dashboards, each with its own copy of every row. As the sync engine does,
 a sync keeps, for each row, the write with the newest timestamp of its
 author's clock. The session and its card live on SJC; the operator answers on
 Home."""
+import copy
 import itertools
 import random
 from datetime import datetime, timedelta, timezone
@@ -88,7 +89,7 @@ class World:
             for k in set(a.rows_) | set(b.rows_):
                 src, dst = (a, b) if a.stamp.get(k, (datetime.min.replace(tzinfo=timezone.utc), "")) >= \
                     b.stamp.get(k, (datetime.min.replace(tzinfo=timezone.utc), "")) else (b, a)
-                dst.rows_[k], dst.stamp[k] = dict(src.rows_[k]), src.stamp[k]
+                dst.rows_[k], dst.stamp[k] = copy.deepcopy(src.rows_[k]), src.stamp[k]       # nothing is shared, inside a row either
 
     def settle(self):
         for _ in range(3):

@@ -3,7 +3,7 @@
 'use strict';
 require('./closed_world.cjs').play('underway', async w => {
   const {out, t, names, fresh, text, line, type, tap, card} = w;
-  const press = words => t.js(`(b=>{b.click();return 1})([...document.querySelectorAll('.ct button,.sheet.show button,.card[data-id="k:1"] button,.big[data-id="k:1"] button')].filter(b=>b.offsetParent&&b.textContent.trim()===${JSON.stringify(words)})[0])`), change = async () => { await tap('k:1', 'h2'); await t.wait(900); await press('Change my answer'); await t.wait(900); };
+  const press = words => t.js(`(b=>{b.click();return 1})([...document.querySelectorAll('.ct button,.sheet.show button,.card[data-id="k:1"] button,.big[data-id="k:1"] button')].filter(b=>b.offsetParent&&b.textContent.trim()===${JSON.stringify(words)})[0])`), change = async () => { await tap('k:1', 'h2'); await t.wait(900); await press((await t.js(`[...document.querySelectorAll('.ct button,.sheet.show button,.card[data-id="k:1"] button,.big[data-id="k:1"] button')].some(b=>b.offsetParent&&b.textContent.trim()==='Edit your answer')`)?'Edit your answer':'Change your answer')); await t.wait(900); };
   const open1 = async () => /Yes No/.test(await card('k:1')), desk = (text_, n) => w.stored.push({path: '/api/summary/revert', body: {ask: 'k:1', n: n + '-r'}}, {path: '/api/summary/answer', body: {ask: 'k:1', option: 'own-words', text: text_, n}}), saidAll = () => t.js(`(window.said||[]).join('|')`);
   const listen = () => t.js(`window.said=[];new MutationObserver(()=>{const e=document.querySelector('.toast');if(e.classList.contains('on'))said.push(e.innerText.trim())}).observe(document.querySelector('.toast'),{attributes:true,childList:true,subtree:true});0`);
   // an answer

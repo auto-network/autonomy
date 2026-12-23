@@ -502,11 +502,16 @@ async def post_answer(request: Request) -> JSONResponse:
     n = _number(body)
     if isinstance(n, JSONResponse):
         return n
-    from tools.dashboard.plugins.summary import attached
+    from tools.dashboard.plugins.summary import answers, attached, messages
     try:
         files = attached.clean(body.get("files"))
     except ValueError as exc:
         return _err(str(exc), 400)
+    instead = body.get("instead")               # which answer they edited: {only: its number} or {at: its time}
+    if instead is not None:
+        instead = {k: str(instead.get(k) or "") for k in ("only", "at")} if isinstance(instead, dict) else {}
+        if not any(instead.values()):
+            return _err("instead names the answer it replaces: only or at; nothing was done", 400)
     rt = _asks()
     principal = api_auth.principal_from_request(request)
     by = principal.persona_id or principal.subject or "operator"
@@ -514,9 +519,19 @@ async def post_answer(request: Request) -> JSONResponse:
     if isinstance(org, JSONResponse):
         return org
     out = await _act(rt, lambda: rt.ask_service().answer(org, key, option, str(body.get("text") or ""), by, str(body.get("asked") or ""), files,
-                                                         n=n, waited=body.get("waited") is True))
+                                                         n=n, waited=body.get("waited") is True, instead=instead))
     if isinstance(out, JSONResponse):
         return out
+    if out.get("status") == "working":          # its session has begun: what they wrote goes to it as a message, under the same number
+        text = str(body.get("text") or "")
+        said = text if option == answers.OWN_WORDS else f"My answer is now: {text}" if text else ""
+        sent = await _act(rt, lambda: rt.message_service().send(
+            org, to=out["to"], text=said, place=messages.place_of({"ask": key, "about": out["ask"]}), by=by,
+            machine_tag=librarian.machine_tag(), files=files, n=n))
+        if isinstance(sent, JSONResponse):
+            return sent
+        return JSONResponse({**sent, "status": "message" if sent["status"] == "sent" else sent["status"], "answer": out["answer"]},
+                            status_code=400 if sent["status"] == "rejected" else 200)
     _tell(rt, org, key, out)
     status = 404 if out.get("status") == "missing" else 400 if out.get("status") == "rejected" else 200
     return JSONResponse(out, status_code=status)

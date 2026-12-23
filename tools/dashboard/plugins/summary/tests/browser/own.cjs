@@ -34,16 +34,16 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
         const all = await text(where); out[p + 'their words, whole and plain'] = all.includes(TEXT) && !NOISE.test(all) && await t.js(`(e=>parseFloat(getComputedStyle(e).fontSize)>=17&&e.scrollHeight<=e.clientHeight+1)(document.querySelector('${where} .own_'))`);
         out[p + 'one quiet line'] = await t.js(`document.querySelector('${where} .sent_ span').textContent`) === LINE[k]; out[p + 'the question is small on top'] = await t.js(`document.querySelector('${where} .was').textContent==='Should overdue tools block new checkouts?'`);
         const told = ['told', 'done', 'named'].includes(k); out[p + 'a headline only from the session, above their words'] = await t.js(`(w=>{const n=w.querySelector('.news .head'),h=w.querySelector('h2'),o=w.querySelector('.own_').getBoundingClientRect().top;const above=e=>!!e&&e.getBoundingClientRect().top<o;return ${told}?above(n)===${k !== 'named'}&&above(h)===${k !== 'told'}:!!n===${k === 'late'}&&!h})(document.querySelector('${where}'))`);
-        out[p + 'it can be taken back until the session has begun'] = await t.js(`!!${btn(where, 'Take it back')}`) === ['sent', 'slow', 'off', 'late'].includes(k);
+        out[p + 'it can be edited until the session has begun'] = await t.js(`!!${btn(where, 'Edit your answer')}`) === ['sent', 'slow', 'off', 'late'].includes(k);
         out[p + 'Dismiss is a link until something is answered'] = await t.js(`(b=>b.classList.contains('link_')===${!told}&&b.getBoundingClientRect().height>=44)(${btn(where, 'Dismiss')})`);
         if (wide && k !== 'done') out[p + 'the overview names no ceremony'] = !NOISE.test(await text('.first')) && (k !== 'told' || /The drill stays out of it/.test(await text('.first'))) && (k !== 'read' || /Should overdue tools/.test(await text('.first')));
         if (wide) { await t.js(`document.querySelector('${card}').scrollIntoView({block:'center'})`); await t.wait(700); }
         await shot(w + '-' + k + (where === '.ct' ? '-opened' : ''));
       }
     }
-    for (const [w, h, where] of [[402, 874, '.card'], [402, 874, '.ct'], [1440, 900, '.big[data-id=q1]']]) for (const what of ['Take it back', 'Dismiss']) {
+    for (const [w, h, where] of [[402, 874, '.card'], [402, 874, '.ct'], [1440, 900, '.big[data-id=q1]']]) for (const what of ['Edit your answer', 'Dismiss']) {
       await t.go(url + 'sent', w, h); await t.wait(250); if (where === '.ct') { await t.tap('.card .own_'); await t.wait(700); }
-      await t.js(`${btn(where, what)}.click()`); await t.wait(1200); out[`${w} ${where} ${what}`] = await t.js(`sent.length===1&&sent[0][0]==='${what === 'Dismiss' ? 'dismiss' : 'revert'}'`) && (what === 'Dismiss' || /Four are late/.test(await text(where === '.ct' ? '.card' : where)));
+      await t.js(`${btn(where, what)}.click()`); await t.wait(1200); out[`${w} ${where} ${what}`] = what === 'Dismiss' ? await t.js(`sent.length===1&&sent[0][0]==='dismiss'`) : await t.js('sent.length') === 0 && await t.js(`(e=>e.innerText.trim())(document.querySelector('${w < 900 ? '.foot' : where} .tx'))`) === TEXT;
     }
     // talking about it goes on from here: the way in stands under their words, on the card and opened, on both sizes
     for (const [w, h, all] of [[402, 874, ['.card', '.ct']], [1440, 900, ['.big[data-id=q1]']]]) for (const where of all) {

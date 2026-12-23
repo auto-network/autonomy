@@ -847,7 +847,7 @@ class AskService:
         as another machine handed it over, before it has synced. Doing it twice
         does nothing. Returns whether an answer was delivered; None = nothing
         to do."""
-        undone, todo = None, False
+        undone, todo, edited = None, False, False
         with self._rows:
             row = self.store.get(org, key)
             if not row or not self.owns(key, row):
@@ -861,7 +861,7 @@ class AskService:
                 return None                     # an older word than what was carried out
             stands = answers_mod.stands(op)
             if held and (not stands or held.get("at") != op["at"]):
-                undone = held
+                undone, edited = held, stands and op.get("replaces") == held.get("at")
                 row.setdefault("reverted", []).append({**{k: held.get(k) for k in ("option", "label", "at")}, "reverted_at": now_iso()})
                 back = answers_mod.untaken(row)
                 row["answer"] = {}
@@ -875,6 +875,8 @@ class AskService:
                 self._held_since.pop((key, op["at"]), None)
             if stands and held.get("at") != op["at"]:           # whatever the session did with the question meanwhile
                 row = answers_mod.taken_up(row, op)
+                if edited and not is_dashboards(row):
+                    answers_mod.put_instead(row, undone)
                 late, todo = row["answer"].get("late"), row["answer"]["delivery"] == "pending"
                 if late and self.clock() - _ts(op["at"]) >= OLD_S:
                     row["answer"]["old"] = True         # a card they have long forgotten: it never glows (runtime.build_state)
@@ -882,7 +884,7 @@ class AskService:
                 self.store.write(org, key, row)
             elif undone:
                 self.store.write(org, key, row)
-        if undone:
+        if undone and not (edited and not is_dashboards(row)):         # an edited answer is one message, with the new words
             self._tell_undone(row, undone)
         return self._try_deliver(org, key, row) if todo else None
 
@@ -1324,19 +1326,24 @@ class AskService:
         return not (only and answers_mod.number_of(self.answers.get(org, key)) != only or at and row["answer"].get("at") != at)
 
     def answer(self, org: str, key: str, option: str, text: str, by: str, asked: str = "",
-               files: list[dict] | None = None, dismissal: bool = False, n: str = "", waited: bool = False) -> dict:
+               files: list[dict] | None = None, dismissal: bool = False, n: str = "", waited: bool = False,
+               instead: dict | None = None) -> dict:
         """The operator's answer (:meth:`_answer`). *n*: its number; the same
         one again gets the first result and changes nothing. Another answer that
-        stands is not replaced; it is told ("other"). *waited*: it could
+        stands is not replaced; it is told ("other"). *instead*: they edited
+        that very answer, named ``only`` (its number) or ``at`` (its time). In
+        one step the new one stands for it, unless its session is already at work
+        on it ("working"): then what they wrote is a message, and the first answer
+        stays. *waited*: it could
         not be sent when they gave it, so it counts only for the question they
         saw, only if nothing has happened to it since, and never where an answer
         can't be undone or is about what is always theirs."""
         with self._acts:
-            out, op = self._answer(org, key, option, text, by, asked, files, dismissal, n, waited)
+            out, op = self._answer(org, key, option, text, by, asked, files, dismissal, n, waited, instead)
         return self._done_here(org, key, out, op) if op else out
 
     def _answer(self, org: str, key: str, option: str, text: str, by: str, asked: str,
-                files: list[dict] | None, dismissal: bool, n: str, waited: bool) -> tuple[dict, dict | None]:
+                files: list[dict] | None, dismissal: bool, n: str, waited: bool, instead: dict | None = None) -> tuple[dict, dict | None]:
         """The operator's answer, in their own row. On the machine that owns
         the card it is carried out at once; elsewhere ``op`` is handed back, to
         tell that machine now instead of when it syncs. *asked*: the question
@@ -1349,14 +1356,25 @@ class AskService:
         if not row:
             return {"status": "missing"}, None
         from tools.dashboard.plugins.summary import attached, updates
-        if waited and (row["state"] != "shown" or not asked or asked not in (row["ask"], updates.clip(row["ask"], TITLE_MAX))):
+        if waited and not (instead and row["state"] == "answered") and (row["state"] != "shown" or not asked or asked not in (row["ask"], updates.clip(row["ask"], TITLE_MAX))):
             return {"status": "changed", "state": row["state"]}, None
         if waited and high_stakes(row):         # never by itself: they send it once more, with a tap
             return {"status": "ask"}, None
         if row["state"] == "answered":
             stands = row["answer"]
             same = not dismissal and stands.get("option") == option and (option != answers_mod.OWN_WORDS or stands.get("text") == (text or "").strip())
-            return ({"status": "answered", "delivery": stands.get("delivery"), "at": stands["at"]} if same else self._other(key, row)), None
+            if same:
+                return {"status": "answered", "delivery": stands.get("delivery"), "at": stands["at"]}, None
+            if not instead or not self._meant(org, key, row, instead.get("only") or "", instead.get("at") or ""):
+                return self._other(key, row), None
+            if is_dashboards(row):                  # nobody to write to: carried out is undone and done anew, or stays
+                if stands.get("delivery") == "delivered" and high_stakes(row):
+                    return self._other(key, row), None
+            elif answers_mod.under_way(row) or stands.get("delivery") == "delivered" and high_stakes(row):
+                return {**self._other(key, row, "working"), "to": row["session_ref"], "ask": row["ask"]}, None
+            replaces = stands["at"]
+        else:
+            replaces = ""
         before = (row.get("was_shown") or {}).get("ask") or ""
         row = answers_mod.seen_as(row, before if asked and asked in (before, updates.clip(before, TITLE_MAX)) else "")
         opt = None if dismissal else next((o for o in row["options"] if o["id"] == option), None)
@@ -1372,6 +1390,7 @@ class AskService:
         # words is kept whole in "text".
         op = {"option": option, "label": opt["label"] if opt else updates.clip(" ".join(text.split()), 300), "text": text,
               "asked": row["ask"], "by": by, **({"files": files} if files else {}), **({"dismissal": True} if dismissal else {}),
+              **({"replaces": replaces} if replaces else {}),
               "at": answers_mod.after(now_iso(), was.get("at"), was.get("taken_back_at"),
                                       *(x.get("at") for x in row.get("reverted") or []))}
         op = answers_mod.with_number(op, was, n, what, of, op["at"])
@@ -1468,7 +1487,14 @@ class AskService:
                       + ("It waited because this session could not be reached." if ans["attempts"] > 1 else
                          "A fault on the way held it back, not they.")
                       + " Check first whether it still applies. If it doesn't, change nothing, and say so on the card.") + follow
-        msg = (f"Answer from the operator to your question \u201c{ans.get('asked') or row['ask']}\u201d: {ans['text']}{attached.lines(ans.get('files'))}\n"
+        old, asked = ans.get("instead_of") or {}, ans.get("asked") or row["ask"]
+        said = (f"Answer from the operator to your question \u201c{asked}\u201d: {ans['text']}" if not old else
+                f"The operator CHANGED their answer to your question \u201c{asked}\u201d"
+                + (f" from \u201c{old['label']}\u201d to \u201c{ans['label']}\u201d" if answers_mod.OWN_WORDS not in (old.get("option"), ans.get("option")) else "")
+                + f". This stands instead of the earlier one: {ans['text']}\n"
+                + ("You have already begun on that one: undo what no longer fits, keep what does." if old.get("begun") else
+                   "If you have started anything for the earlier one, stop it and undo it."))
+        msg = (f"{said}{attached.lines(ans.get('files'))}\n"
                f"(ask {id_for(row)}; option {ans['option']})" + follow)
         return self._delivered(org, key, row, ans, msg)
 

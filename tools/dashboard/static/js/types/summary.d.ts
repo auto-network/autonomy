@@ -177,7 +177,7 @@ export interface SessionAskV1 {
   returns?: number;
   /** {by, at, verdict, notes, edited, named_difference, readings_differed}; the last = called unnecessary, sent again with --changes and shown */
   review?: Record<string, unknown>;
-  /** {option, text, at, by, delivery: pending|delivered|waiting, delivered_at, attempts, to, late}; late: withdrawn | reworded, what the session was doing to the question as they answered; old = that was found out hours later; worth: {at, why} the newest report that is for them; back: {of, at, why} the dismissal it ended, once; opens: links and designs its reports brought */
+  /** {option, text, at, by, delivery: pending|delivered|waiting, delivered_at, attempts, to, late}; late: withdrawn | reworded, what the session was doing to the question as they answered; old = that was found out hours later; worth: {at, why} the newest report that is for them; back: {of, at, why} the dismissal it ended, once; opens: links and designs its reports brought; instead_of: {label, option, begun} the earlier answer its session had already got, when they edited it */
   answer?: Record<string, unknown>;
   /** [{at, state, note}] */
   history?: unknown[];
@@ -371,6 +371,8 @@ export interface AskAnswerV1 {
   at?: string;
   /** The operator's identity */
   by?: string;
+  /** They edited their answer: the `at` of the one this stands instead of */
+  replaces?: string;
   /** ISO-8601; the answer no longer stands */
   taken_back_at?: string;
   /** ISO-8601; the card is put away until a newer answer */

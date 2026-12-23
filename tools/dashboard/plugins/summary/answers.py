@@ -169,6 +169,26 @@ def taken_up(row: dict, op: dict) -> dict:
     return out
 
 
+def under_way(row: dict) -> bool:
+    """Whether its session has reported on the answer that stands: then it is at
+    work on it. That it has read it, nobody knows."""
+    w = (row.get("answer") or {}).get("work") or {}
+    return not w.get("quiet") and (w.get("state") or "queued") != "queued"
+
+
+def put_instead(row: dict, was: dict) -> None:
+    """The answer just taken up on *row* is their edited one, for *was*. What the
+    session had got before is named to it; what never reached it, isn't. Its
+    first report may have crossed the edit (made on another machine): its work
+    stays then, and it is told that it had begun."""
+    begun = under_way({"answer": was})
+    known = {"label": was.get("label") or "", "option": was.get("option") or ""} if was.get("delivery") == "delivered" else was.get("instead_of") or {}
+    if known:
+        row["answer"]["instead_of"] = {**known, "begun": begun or bool(known.get("begun"))}
+    if begun:
+        row["answer"]["work"] = was["work"]
+
+
 def untaken(row: dict) -> str:
     """The state of a card whose answer the operator took back: open again,
     but never a question its session had withdrawn."""

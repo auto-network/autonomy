@@ -18,6 +18,6 @@ require('./closed_world.cjs').play('underway talk', async w => {
   }
   // a big screen stays in the conversation when an answer is taken back
   await fresh(); await t.js('localStorage.clear();0'); await t.go('http://127.0.0.1:' + w.port + '/?ahead=0&back', 1440, 900); await t.wait(700); w.mode = 'well'; await t.js(`CardTalk.open('k:1',true);0`); await t.wait(400); await press('Yes'); await t.wait(2600);
-  const old = await t.js(`window.asked_=SUMMARY_VIEW.asking();JSON.stringify(SUMMARY_VIEW.state())`); w.mode = 'hang'; await press('Change my answer'); await t.wait(300); await t.js(`SUMMARY_VIEW.replace(${old},asked_);0`); await t.wait(1200); out['taken back: an older state does not bring it back'] = /"answer"/.test(old) && /^Yes,No/.test(await buttons());
+  const old = await t.js(`window.asked_=SUMMARY_VIEW.asking();JSON.stringify(SUMMARY_VIEW.state())`); w.mode = 'hang'; await press('Change your answer'); await t.wait(300); await t.js(`SUMMARY_VIEW.replace(${old},asked_);0`); await t.wait(1200); out['taken back: an older state does not bring it back'] = /"answer"/.test(old) && /^Yes,No/.test(await buttons());
   await press('No'); await t.wait(1500); const no = /You said “No”/.test(await said()); w.mode = 'well'; await t.wait(3500); out['and no stays no'] = no && /“No”/.test(await said()) && names(w.stored) === 'answer k:1,revert k:1,answer k:1';
 }).catch(e => { console.error(e); process.exitCode = 1; });
