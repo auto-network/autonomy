@@ -379,7 +379,7 @@ class SessionMessageV1(SettingSchema):
                                                           "session = name@machine whose run directory holds the file")
     place: dict = field(default_factory=dict,
                         description="Where it was written: {kind: card | line | section, ref: ask key or section id, about}, or "
-                                    "{kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, follows, "
+                                    "{kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, follows, "
                                     "waiting, decided: {state: kept | put_back, comment}} (documents.py)")
     showing: dict = field(default_factory=dict,
                           description="The question on the card when they began to write: {ask: its key, revision: when it was last "
@@ -436,7 +436,7 @@ class SessionMessageReplyV1(SettingSchema):
     set_id = MESSAGE_REPLY_SET_ID
     schema_revision = SCHEMA_REVISION
 
-    replies: list = field(default_factory=list, description="The last three: [{text, at}]; about a passage also {sub, wording}")
+    replies: list = field(default_factory=list, description="The last three: [{text, at}]; about a passage also {sub, wording, over}")
     returned: bool = field(default=False, description="A reply came back once for its words; the next shows")
     to: str = field(default="", description="Before session.successor: name@machine of the successor")
 

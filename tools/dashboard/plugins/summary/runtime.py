@@ -865,7 +865,7 @@ def document_service():
         _DOCUMENTS = documents.DocumentService(
             message_service(), MemorySetStore("DocumentWriterV1") if MOCK else _SetStore(WRITER_SET_ID),
             read=lambda org, note: graph_ops.note_document(note, org=org), suggest=graph_ops.suggest_wording,
-            keep=graph_ops.keep_suggestion, me=my_persona, ended=_ended_here)
+            keep=graph_ops.keep_suggestion, undo=graph_ops.undo_suggestion, me=my_persona, ended=_ended_here)
     return _DOCUMENTS
 
 

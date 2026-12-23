@@ -41,6 +41,8 @@ Read this once before your first evening. It takes about a minute, and it saves 
 """
 PLAN = {"warmer": ("It sounds like help now, not a warning.", "I kept the part about the latch.",
                    "Its door sticks in winter, so give it a good push and listen for the **latch**."),
+        "whole rule": ("The rule in one breath.", "", "**Leave a note.** What broke, what ran out: somebody reads it before nine."),
+        "paragraph": ("Two parts now.", "", "**Somebody reads it.**\n\nThat is before nine."),
         "short": ("Half the words, same job.", "", "Its door sticks, so push until it latches.")}
 S = {"live": True, "delay": 0.25}
 
@@ -56,7 +58,7 @@ def deliver(_ref, text, cid):
         time.sleep(wait)
         said = text.split("They said: ")[1].split("\n")[0].lower()
         sentence, sub, wording = next((v for k, v in PLAN.items() if k in said), ("The desk answers until ten.", "", None))
-        S["docs"].answer("autonomy", cid.rpartition(":")[2], "w@a", sentence=sentence, sub=sub, wording=wording)
+        S["docs"].answer("autonomy", cid.rpartition(":")[2], "w@a", sentence=sentence, sub=sub, wording=wording, paragraph="whole rule" in said)
     threading.Thread(target=answer, daemon=True).start()
     return True
 
@@ -68,7 +70,7 @@ def start():
     service.compose["passage"] = documents.compose
     S["docs"] = documents.DocumentService(
         service, runtime.MemorySetStore("DocumentWriterV1"), read=lambda org, note: ops.note_document(note, org=org),
-        suggest=ops.suggest_wording, keep=ops.keep_suggestion, me=lambda _org: "op", ended=lambda _ref: not S["live"] and S.get("gone", False))
+        suggest=ops.suggest_wording, keep=ops.keep_suggestion, undo=ops.undo_suggestion, me=lambda _org: "op", ended=lambda _ref: not S["live"] and S.get("gone", False))
     S["note"] = ops.create_note(TEXT, org="autonomy")["id"]
     S["docs"].take("autonomy", S["note"], "w@a")
 
@@ -117,7 +119,8 @@ async def decide(request):
 
 
 async def undo(request):
-    return JSONResponse({"ok": True, **await asyncio.to_thread(lambda: ops.undo_suggestion(request.path_params["id"], org="autonomy"))})
+    body = await request.json()
+    return JSONResponse(await asyncio.to_thread(lambda: S["docs"].undo("autonomy", request.path_params["note"], body["comment"])))
 
 
 async def control(request):
@@ -146,7 +149,7 @@ app = Starlette(routes=[
     Route("/", page), Route("/document.js", script), Route("/control", control), Route("/api/events", events),
     Route("/api/summary/document/{note}", read), Route("/api/summary/document/{note}/say", say, methods=["POST"]),
     Route("/api/summary/document/{note}/decide", decide, methods=["POST"]),
-    Route("/api/graph/suggestion/{id}/undo", undo, methods=["POST"])])
+    Route("/api/summary/document/{note}/undo", undo, methods=["POST"])])
 
 if __name__ == "__main__":
     start()

@@ -69,6 +69,12 @@ def test_quotes_and_nested_lists():
     assert [(b["kind"], b["level"]) for b in np.split(body)] == [("quote", 0), ("item", 0), ("item", 1)]
 
 
+def test_a_new_paragraph_in_a_piece_of_prose_is_marked():
+    assert np.shown("A **title**\n\nIts first\nline.") == [
+        {"t": "A "}, {"t": "title", "b": True}, {"t": "", "br": True}, {"t": "Its first line."}]
+    assert np.shown("One line.\n") == [{"t": "One line."}]
+
+
 def test_a_quote_further_down_keeps_its_place():
     assert sources("Before it. All of it.\n\n>\n> First here. Then\n> this.\n\nAfter.\n") == [
         ["Before it.", "All of it."], ["First here.", "Then\n> this."], ["After."]]

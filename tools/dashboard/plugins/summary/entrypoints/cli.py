@@ -389,7 +389,7 @@ def cmd_document(args) -> None:
     if args.wording is not None:
         wording = sys.stdin.read() if args.wording == "-" else open(args.wording, encoding="utf-8").read()
     out = call("POST", f"/api/summary/document/answer/{urllib.parse.quote(args.message)}",
-               {"sentence": args.sentence, "sub": args.sub, "wording": wording})
+               {"sentence": args.sentence, "sub": args.sub, "wording": wording, "paragraph": args.paragraph})
     if out.get("status") == "returned":
         print("not shown yet; put it differently (once):")
         for n in out.get("notes", []):
@@ -408,6 +408,7 @@ def register(sub) -> None:
     y.add_argument("sentence")
     y.add_argument("--sub", default="", help="a quieter second line")
     y.add_argument("--wording", metavar="FILE", help="the whole passage reworded, in markdown; - reads stdin")
+    y.add_argument("--paragraph", action="store_true", help="the wording takes the place of the whole paragraph, not only of what they chose")
     for v in (t, y):
         v.set_defaults(func=cmd_document)
 

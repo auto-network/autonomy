@@ -50,8 +50,12 @@ def split(body: str) -> list[dict]:
 
 
 def shown(markdown: str) -> list[dict]:
-    """The words of a piece of prose, as a sentence's ``spans``."""
-    return _spans(_flat(markdown, "quote"))
+    """The words of a piece of prose, as a sentence's ``spans``. Where a new
+    paragraph begins there is a span ``{"t": "", "br": True}``."""
+    out: list[dict] = []
+    for part in re.split(r"\n[ \t]*\n\s*", markdown.strip()):
+        out += [{"t": "", "br": True}] * bool(out) + _spans(_flat(part, "quote"))
+    return out
 
 
 def _unit_table(body: str):

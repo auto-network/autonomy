@@ -720,6 +720,31 @@ async def post_document_decide(request: Request) -> JSONResponse:
         return _err(str(exc), 400)
 
 
+async def post_document_undo(request: Request) -> JSONResponse:
+    """``{comment}``: take back a kept change; its wording waits again."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        comment = str((await request.json())["comment"])
+    except (ValueError, KeyError, TypeError):
+        return _err("comment is required", 400)
+    rt, note = _asks(), request.path_params["note"]
+    persona = api_auth.principal_from_request(request).persona_id
+
+    def undo():
+        out = None
+        for org in rt.PAGE_ORGS:
+            out = rt.document_service().undo(org, note, comment, persona_id=persona)
+            if out["status"] != "missing":
+                break
+        return out
+    try:
+        return _document_reply(await asyncio.to_thread(undo))
+    except (ValueError, LookupError) as exc:
+        return _err(str(exc), 400)
+
+
 async def post_document_take(request: Request) -> JSONResponse:
     """A session answers for this document from now on (`graph document take`)."""
     who = _caller_session(request)
@@ -743,6 +768,7 @@ async def post_document_answer(request: Request) -> JSONResponse:
     try:
         body = await request.json()
         sentence, sub, wording = str(body.get("sentence") or ""), str(body.get("sub") or ""), body.get("wording")
+        paragraph = body.get("paragraph") is True
     except (ValueError, AttributeError):
         return _err("body must be JSON", 400)
     if wording is not None and not isinstance(wording, str):
@@ -750,7 +776,7 @@ async def post_document_answer(request: Request) -> JSONResponse:
     rt = _asks()
     out = await asyncio.to_thread(
         rt.document_service().answer, org, request.path_params["message_id"], f"{session}@{rt.machine_label()}",
-        sentence=sentence, sub=sub, wording=wording)
+        sentence=sentence, sub=sub, wording=wording, paragraph=paragraph)
     return _document_reply(out)
 
 
@@ -1356,6 +1382,7 @@ routes: list[Route] = [
     Route("/api/summary/document/{note}", get_document, methods=["GET"]),
     Route("/api/summary/document/{note}/say", post_document_say, methods=["POST"]),
     Route("/api/summary/document/{note}/decide", post_document_decide, methods=["POST"]),
+    Route("/api/summary/document/{note}/undo", post_document_undo, methods=["POST"]),
     Route("/api/summary/document/{note}/take", post_document_take, methods=["POST"]),
     Route("/api/summary/document/answer/{message_id}", post_document_answer, methods=["POST"]),
     Route("/api/summary/revert", post_revert, methods=["POST"]),

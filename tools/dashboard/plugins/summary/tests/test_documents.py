@@ -20,7 +20,7 @@ def service(deliver, hand=None):
     m.compose["passage"] = documents.compose
     return documents.DocumentService(
         m, runtime.MemorySetStore("DocumentWriterV1"), read=lambda org, note: ops.note_document(note, org=org),
-        suggest=ops.suggest_wording, keep=ops.keep_suggestion, me=lambda org: "op")
+        suggest=ops.suggest_wording, keep=ops.keep_suggestion, undo=ops.undo_suggestion, me=lambda org: "op")
 
 
 class Desk:
@@ -96,6 +96,53 @@ def test_new_wording_waits_in_its_place_until_it_is_kept(d):
     again = d.decide(r["id"], True)
     assert (again["changed"], again["comment"], d.view()["version"]) == (False, out["comment"], 2)
     assert d.decide(r["id"], False)["status"] == "conflict"
+
+
+P1 = "**Lock up.** Both doors stick. Push hard."
+
+
+def test_one_tapped_sentence_can_change_its_whole_paragraph(d):
+    r = d.say("Both doors stick.", "This whole rule is stiff.")
+    assert f"It stands in this paragraph:\n~~~\n{P1}\n~~~" in d.out[-1][1] and "--paragraph" in d.out[-1][1]
+    assert d.answer(r["id"], wording=P1, paragraph=True)["status"] == "rejected"
+    d.answer(r["id"], "All of it, looser.", wording="**Lock up.** Push both doors till they click.", paragraph=True)
+    s = d.view()["suggestions"][0]
+    assert (s["at"], s["end"]) == (d.at("Lock up.")["start"], d.at("Push hard.")["end"])
+    d.decide(r["id"], True)
+    assert d.source() == TEXT.replace(P1, "**Lock up.** Push both doors till they click.")
+
+
+def test_a_paragraph_and_a_sentence_of_it_never_wait_together(d):
+    first = d.talk("Push hard.", "Softer.", "Push gently.")
+    r = d.say("Both doors stick.", "All of it.")
+    d.answer(r["id"], wording="**Lock up.** Twice.", paragraph=True)
+    assert [s["id"] for s in d.view()["suggestions"]] == [r["id"]]
+    assert d.decide(first, True)["reason"] == "passage_changed"
+    v = d.view()["suggestions"][0]                                       # and talking on is about the paragraph
+    again = d.docs.say("autonomy", d.note, start=v["at"], end=v["end"], version=1, text="Longer.", by="op", machine_tag="tag")
+    assert "**Lock up.** Twice." in d.out[-1][1] and "It stands in this paragraph" not in d.out[-1][1]
+    d.answer(again["id"], wording="**Lock up.** Both doors, twice.")
+    d.decide(again["id"], True)
+    assert "1. **Lock up.** Both doors, twice.\n2. **Sweep.**" in d.source()
+
+
+def test_a_passage_that_is_its_paragraph_needs_no_paragraph(d):
+    r = d.say("Closing up", "Warmer.")
+    assert "--paragraph" not in d.out[-1][1]
+    d.answer(r["id"], wording="Before you go", paragraph=True)
+    d.decide(r["id"], True)
+    assert d.source().startswith("## Before you go\n")
+
+
+def test_undo_brings_the_wording_back_so_it_can_be_kept_again(d):
+    r = d.say("Push hard.", "All of it.")
+    d.answer(r["id"], wording="**Lock up.** Twice.", paragraph=True)
+    kept = d.decide(r["id"], True)["comment"]
+    out = d.docs.undo("autonomy", d.note, kept)
+    assert out == {"status": "ok", "message": r["id"]} and d.source() == TEXT
+    assert [(s["id"], s["state"], s["after"]) for s in d.view()["suggestions"]] == [(r["id"], "waiting", "**Lock up.** Twice.")]
+    assert d.decide(r["id"], True)["changed"] and "**Lock up.** Twice." in d.source() and d.view()["version"] == 4
+    assert d.docs.undo("autonomy", d.note, kept)["message"] is None        # the first keeping is over
 
 
 def test_put_back_leaves_the_note_untouched_and_older_wording_does_not_return(d):
@@ -258,6 +305,7 @@ def test_only_the_operator_reads_and_speaks(who, expected, monkeypatch, d):
     c, _e = client(who, monkeypatch)
     assert c.post(f"/api/summary/document/{d.note}/decide", json={"message": "m", "keep": True}).status_code == expected
     assert c.post("/api/summary/message/arrived", json={}).status_code == expected
+    assert c.post(f"/api/summary/document/{d.note}/undo", json={"comment": "c"}).status_code == expected
     assert c.get(f"/api/summary/document/{d.note}").status_code == expected
     assert c.post(f"/api/summary/document/{d.note}/say", json={"start": 0, "end": 1, "version": 1, "text": "x"}).status_code == expected
 
@@ -274,6 +322,8 @@ def test_the_operator_through_the_routes(monkeypatch, d):
     d.answer(ok.json()["id"], wording="Push gently.")
     kept = c.post(f"/api/summary/document/{d.note}/decide", json={"message": ok.json()["id"], "keep": True})
     assert kept.status_code == 200 and "Push gently." in d.source()
+    assert c.post(f"/api/summary/document/{d.note}/undo", json={"comment": kept.json()["comment"]}).status_code == 200 and d.source() == TEXT
+    assert c.post(f"/api/summary/document/{d.note}/decide", json={"message": ok.json()["id"], "keep": True}).status_code == 200
     assert c.post(f"/api/summary/document/{d.note}/decide", json={"message": "nope", "keep": True}).status_code == 404
     assert c.post(f"/api/summary/document/{d.note}/say", json={**d.at("Push gently."), "version": 9, "text": "x"}).status_code == 409
     assert c.post(f"/api/summary/document/{d.note}/say", json={"start": "0", "end": 1, "version": 1, "text": "x"}).status_code == 400

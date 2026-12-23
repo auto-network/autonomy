@@ -7,13 +7,15 @@
  * that is written into the page. Keep it, put it back, or undo it later.
  * Accepted design edf270d0; decision graph://850376e9-3f5.
  *
- * Server: GET /api/summary/document/<note>, POST …/say and …/decide, and
- * POST /api/graph/suggestion/<id>/undo (or keep, put-back, for wording that
- * came another way than this conversation).
+ * Server: GET /api/summary/document/<note>, POST …/say, …/decide and …/undo, and
+ * POST /api/graph/suggestion/<id>/keep or put-back for wording that came
+ * another way than this conversation.
  * The text box is the page's own, with its microphone (SUMMARY_VIEW.editor).
  */
 (function () {
   'use strict';
+  /* Said on their own these work the page, as tapping does; anything longer is a remark. */
+  var ON = /^(?:(?:yes|yeah|ok|okay|good|great|perfect|nice|i like it|i love it)\s+)*(?:keep (?:it|that|this)|proceed|continue|go on|move on|next(?: one| line| sentence)?|(?:go|move) (?:on )?to the next(?: one| line| sentence)?)(?: please)?$/, BACK = /^(?:no\s+)?(?:put it back|undo(?: it| that)?)(?: please)?$/;
   var WORD_MS = 55, QUIET_MS = 45000, EASE = 'cubic-bezier(.22,.9,.28,1)', TOP = 72;
   var calm = window.matchMedia && matchMedia('(prefers-reduced-motion:reduce)').matches;
   var CSS = [
@@ -29,6 +31,7 @@
     '.dv-b:before{content:"";position:absolute;left:-14px;top:6px;bottom:6px;width:3px;border-radius:3px;background:var(--good);transform:scaleY(0);transform-origin:top;transition:transform .45s cubic-bezier(.22,.9,.28,1)}.dv-b.kept:before{transform:none}',
     '.dv-s{cursor:pointer;border-radius:6px;padding:3px 0;-webkit-box-decoration-break:clone;box-decoration-break:clone;transition:opacity .25s,background-color .25s,box-shadow .25s}',
     '.dv-s w{display:inline-block;transition:opacity .28s,color .5s}.dv-s w b{font-weight:680}.dv-s w i{font-style:italic}.dv-s w code{font:.88em ui-monospace,Menlo,monospace}',
+    '.dv-s w.brk{display:block;height:.55em}',
     '.dv-s w.del{text-decoration:line-through;text-decoration-color:var(--sub);text-decoration-thickness:1.5px}.dv-s w.del.off{opacity:.34}.dv-s w.add{color:var(--tint);opacity:0}.dv-s w.add.on{opacity:1}',
     '.picked .dv-s,.picked .dv-n,.picked .dv-b.whole{opacity:.36}.picked .dv-s.sel{opacity:1;--pk:oklch(calc(var(--p,0) + var(--q,1)*.36) .055 var(--h));background:var(--pk);box-shadow:4px 0 0 var(--pk),-4px 0 0 var(--pk)}',
     '.picked .dv-s.sel.keep{--pk:oklch(calc(var(--p,0) + var(--q,1)*.42) .09 152)}',
@@ -59,6 +62,7 @@
   function wordsOf(spans) {
     var out = [], open = false;
     (spans || []).forEach(function (s) {
+      if (s.br) { out.push([{ t: '', br: true }]); open = false; return; }
       s.t.split(/(\s+)/).forEach(function (t) {
         if (!t) return;
         if (/^\s+$/.test(t)) { open = false; return; }
@@ -68,9 +72,9 @@
     });
     return out;
   }
-  function keyOf(w) { return w.map(function (x) { return x.t + (x.b ? '\u0001' : '') + (x.i ? '\u0002' : '') + (x.c ? '\u0003' : ''); }).join(''); }
+  function keyOf(w) { return w[0].br ? '\n' : w.map(function (x) { return x.t + (x.b ? '\u0001' : '') + (x.i ? '\u0002' : '') + (x.c ? '\u0003' : ''); }).join(''); }
   function drawWord(w, cls) {
-    var e = el('w', cls);
+    var e = el('w', (cls || '') + (w[0].br ? ' brk' : ''));
     w.forEach(function (x) { var n = document.createTextNode(x.t); ['c', 'i', 'b'].forEach(function (k) { if (x[k]) { var o = el({ b: 'b', i: 'i', c: 'code' }[k]); o.appendChild(n); n = o; } }); e.appendChild(n); });
     return e;
   }
@@ -122,10 +126,11 @@
       });
     }
     function load() { return call('/api/summary/document/' + encodeURIComponent(note)); }
-    var loading = false, again = false;
+    /* epoch: moves on with everything the person decides; an answer asked for before that is about the past */
+    var loading = false, again = false, epoch = 0;
     function refresh() {
-      if (closed) return; if (loading) { again = true; return; } loading = true;
-      load().then(arrived, function () { /* keep what is shown; asked for again below */ }).then(function () { loading = false; if (again) { again = false; refresh(); } });
+      if (closed) return; if (loading) { again = true; return; } loading = true; var asked = epoch;
+      load().then(function (d) { if (asked === epoch) arrived(d); else again = true; }, function () { /* keep what is shown; asked for again below */ }).then(function () { loading = false; if (again) { again = false; refresh(); } });
     }
     /* A reply is announced by the dashboard's event stream; asking now and then covers a missed one. */
     var es = null, tick = 0, beat = setInterval(function () { tick++; if (!document.hidden && (sents.some(function (m) { return !m.reply; }) ? tick % 2 === 0 : tick % 15 === 0)) refresh(); if (doc && sel && about(sel) && !about(sel).reply) talk(); }, 1000);
@@ -248,6 +253,9 @@
     /* files: from the page's box, a promise of what was uploaded, or of null when something wasn't (the box says so) */
     function say(words, files) {
       words = String(words || '').trim(); if (!sel || (!words && !files)) return Promise.resolve(false);
+      var told = files ? '' : words.toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (ON.test(told)) { if (sel.sug) keepIt(); else goOn(sel.end); return Promise.resolve(true); }
+      if (BACK.test(told) && sel.sug) { putBack(); return Promise.resolve(true); }
       var m = { start: sel.start, end: sel.end, state: 'sending', text: words, at: Date.now() }, version = doc.version; sents.push(m); settle(); talk();
       return Promise.resolve(files).then(function (up) {
         if (files && !up) { sents = sents.filter(function (x) { return x !== m; }); talk(); return false; }
@@ -261,6 +269,12 @@
         sents = sents.filter(function (x) { return x !== m; }); talk(); notice(e.status === 409 ? 'The text has changed. Have another look.' : 'That didn\u2019t send. Your words are still here.'); if (e.status === 409) refresh(); return false;
       });
     }
+    /* Answers that came with this update; the newest of them. */
+    function hear(d) {
+      var m = null;
+      sents.forEach(function (s) { if (s.id && !s.reply) d.said.forEach(function (x) { if (x.id === s.id) { s.state = x.state === 'waiting' ? 'waiting' : 'delivered'; if (x.reply) { s.reply = x.reply; m = s; } } }); });
+      return m;
+    }
     /* Opened again: what is still on its way is shown where it was said. */
     function waitingFrom(d) {
       d.said.forEach(function (x) { if (x.start != null && !x.reply) sents.push({ id: x.id, start: x.start, end: x.end, text: x.text, at: Date.parse(x.at) || 0, state: x.state === 'waiting' ? 'waiting' : 'delivered' }); });
@@ -268,10 +282,10 @@
     function arrived(d) {
       if (closed) return; var was = doc, m = null; doc = d;
       if (!was) { waitingFrom(d); render(); return; }
-      sents.forEach(function (s) { if (s.id && !s.reply) d.said.forEach(function (x) { if (x.id === s.id) { s.state = x.state === 'waiting' ? 'waiting' : 'delivered'; if (x.reply) { s.reply = x.reply; m = s; } } }); });
+      m = hear(d);
       if (m) {
         var g = d.suggestions.filter(function (x) { return x.talk && x.id === m.id; })[0];
-        if (g && about(sel, true) === m && was.version === d.version && sel.start === g.at && sel.end === g.end) { talk(); write(g); return; }
+        if (g && about(sel, true) === m && was.version === d.version && g.at <= sel.start && sel.end <= g.end) { talk(); write(g); return; }
         if (g) render(); talk(); if (g && about(sel, true) !== m && g.at != null) notice('New wording is ready', 'Show', function () { var u = units.filter(function (x) { return x.sug && x.sug.id === g.id; }); if (u.length) { paint(u); start(); } }); return;
       }
       function shape(x) { return JSON.stringify([x.version, x.suggestions.map(function (s) { return [s.id, s.state, s.at]; })]); }
@@ -280,7 +294,7 @@
     }
     /* New wording writes itself into the page: the old phrase goes, the new one comes, word by word. */
     function write(g) {
-      settle(); showOld = false; var list = sel.units, block = list[0].block, first = list[0], shownWords = [], q = [], k = 0, timer = 0, over = false;
+      settle(); showOld = false; var list = units.filter(function (u) { return g.at <= u.start && u.end <= g.end; }), block = list[0].block, first = list[0], shownWords = [], q = [], k = 0, timer = 0, over = false;
       list.forEach(function (u) { shownWords = shownWords.concat(u.sug ? wordsOf(u.sug.after_spans) : u.words); });
       var base = []; list.forEach(function (u) { base = base.concat(u.words); });
       glide(block, function () {
@@ -309,17 +323,22 @@
     /* What was said and answered about these words is settled; what is still on its way, here or elsewhere, is not. */
     function forget(s) { sents = sents.filter(function (m) { return !m.reply || m.end <= s.start || m.start >= s.end; }); }
     var busy = false;
-    keep.onclick = function () {
-      var g = sel && sel.sug; if (!g || busy) return; busy = true; settle(); buzz(); var u = sel.units[0], at_ = sel; showOld = false; tint(u); u.el.classList.add('keep');
+    /* the next sentence after a place in the text; at the end there is none and the tray goes away */
+    function goOn(from) { var n = units.filter(function (u) { return u.start >= from; })[0]; settle(); if (n) { paint([n]); start(); } else letGo(); }
+    keep.onclick = keepIt; back.onclick = putBack;
+    function keepIt() {
+      var g = sel && sel.sug; if (!g || busy) return; busy = true; epoch++; toast.classList.remove('on'); settle(); buzz(); var u = sel.units[0], at_ = sel; showOld = false; tint(u); u.el.classList.add('keep');
       var id = g.id; decide(g, true).then(function (r) { id = r.comment && r.comment.id || r.comment || g.id; return load(); }).then(function (d) {
-        kept++; forget(at_); setTimeout(function () { letGo(); doc = d; render(); notice('Kept', 'Undo', function () { undo(id); }); }, 420);
-      }).catch(function (e) { u.el.classList.remove('keep'); sorry(e); }).then(function () { busy = false; });
-    };
-    back.onclick = function () {
-      var g = sel && sel.sug; if (!g || busy) return; busy = true; settle(); buzz(); showOld = false; forget(sel);
-      decide(g, false).then(load).then(function (d) { swap(function () { doc = d; render(); }); setTimeout(talk, 170); }).catch(sorry).then(function () { busy = false; });
-    };
-    function undo(id) { if (busy) return; busy = true; toast.classList.remove('on'); act(id, 'undo').then(load).then(function (d) { kept--; swap(function () { doc = d; render(); }); setTimeout(talk, 170); }).catch(sorry).then(function () { busy = false; }); }
+        kept++; forget(at_); setTimeout(function () { var k = d.suggestions.filter(function (x) { return x.id === id; })[0], end = k && k.end != null ? k.end : at_.end; doc = d; hear(d); paint([]); render(); goOn(end); notice('Kept', 'Undo', function () { undo(id); }); }, 420);
+      }).catch(function (e) { u.el.classList.remove('keep'); sorry(e); }).then(function () { busy = false; epoch++; });
+    }
+    function putBack() {
+      var g = sel && sel.sug; if (!g || busy) return; busy = true; epoch++; toast.classList.remove('on'); settle(); buzz(); showOld = false; forget(sel);
+      decide(g, false).then(load).then(function (d) { swap(function () { doc = d; hear(d); render(); }); setTimeout(talk, 170); }).catch(sorry).then(function () { busy = false; epoch++; });
+    }
+    function undo(id) { if (busy) return; busy = true; epoch++; toast.classList.remove('on'); var again = null; call('/api/summary/document/' + encodeURIComponent(note) + '/undo', { comment: id }).then(function (r) { again = r.message; return load(); }).then(function (d) {
+      kept--; doc = d; hear(d); render(); var u = again && units.filter(function (x) { return x.sug && x.sug.id === again; });
+      if (u && u.length) { paint(u); start(); notice('Undone', 'Redo', function () { var v = units.filter(function (x) { return x.sug && x.sug.id === again; }); if (v.length) { paint(v); keepIt(); } }); } else talk(); }).catch(sorry).then(function () { busy = false; epoch++; }); }
     old.onclick = function () {
       settle(); var g = sel && sel.sug, k = keptAt(sel); if (!g) { if (k) undo(k.id); return; } showOld = !showOld; var u = sel.units[0];
       swap(function () { if (showOld) plain(u.el, u.words); else tint(u); }); talk();
