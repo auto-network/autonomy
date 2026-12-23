@@ -1224,18 +1224,19 @@ def cmd_read(args):
 
 
 def _cut(content: str, max_chars: int | None, *, say: bool = True) -> str:
-    """*content* shortened to *max_chars*. Text from others keeps the end of
-    its label, or what follows would read as part of it."""
-    if not max_chars or len(content) <= max_chars:
-        return content
+    """*content* shortened to *max_chars*. The label around text from others
+    stays whole and doesn't count: the limit is for the text."""
     from .from_others import TAG
 
-    more = f"\n... [{len(content) - max_chars} chars truncated]" if say else ""
+    before = after = ""
     end = f"\n</{TAG}>"
     if content.startswith(f"<{TAG} ") and content.endswith(end):
         start = content.index("\n\n") + 2
-        return content[:max(start, max_chars)] + more + end
-    return content[:max_chars] + more
+        before, content, after = content[:start], content[start:-len(end)], end
+    if not max_chars or len(content) <= max_chars:
+        return before + content + after
+    more = f"\n... [{len(content) - max_chars} chars truncated]" if say else ""
+    return before + content[:max_chars] + more + after
 
 
 def _entries_of(db, source: dict) -> list[dict]:
@@ -3913,7 +3914,7 @@ def cmd_notes(args):
             for s in sources:
                 sid = s["id"][:12]
                 title = (s.get("title") or "")[:60].replace("\n", " ")
-                print(f"  {sid}  {title}")
+                print(f"  {sid}  {title}{_org_tag(s) if s.get('from_others') else ''}")
             return
 
         if getattr(args, "headline", False):
@@ -3930,14 +3931,14 @@ def cmd_notes(args):
                 author = (meta.get("author", "") if isinstance(meta, dict) else "")
                 author = author.split(":")[-1][:15] if author else ""
                 title = (s.get("title") or "").replace("\n", " ").lstrip("# ")[:50]
-                print(f"  {sid}  {ts}  [{tags_str:<30}]  {title:<50}  {author}")
+                print(f"  {sid}  {ts}  [{tags_str:<30}]  {title:<50}  {author}"
+                      f"{_org_tag(s) if s.get('from_others') else ''}")
             return
 
         for s in sources:
             sid = s["id"][:11]
             date = (s.get("created_at") or "")[:10]
             title = (s.get("title") or "")[:60]
-            org = s.get("org") or ""
             tags_str = ""
             meta = s.get("metadata")
             if meta and isinstance(meta, str):
@@ -3948,7 +3949,7 @@ def cmd_notes(args):
                     meta = {}
             if isinstance(meta, dict) and meta.get("tags"):
                 tags_str = ",".join(meta["tags"])
-            print(f"  {sid}  {date}  [{org}]  {title}")
+            print(f"  {sid}  {date} {_org_tag(s) or ' []'}  {title}")
             if tags_str:
                 print(f"           tags: {tags_str}")
     except LookupError as e:
@@ -5482,7 +5483,7 @@ def cmd_attachment(args):
     print(f"  turn:        {att['turn_number'] if att['turn_number'] is not None else '—'}")
     print(f"  created_at:  {att['created_at']}")
     if att.get("org"):
-        print(f"  org:         {att['org']}")
+        print(f"  org:        {_org_tag(att)}")
     if att.get("alt_text"):
         preview = att["alt_text"][:120].replace("\n", " ")
         if len(att["alt_text"]) > 120:
@@ -5638,7 +5639,8 @@ def cmd_attachments(args):
             return
         for att in atts:
             mime = att.get("mime_type") or "unknown"
-            print(f"  {att['id'][:12]}  {mime:20s}  {att['size_bytes']:>8}  {att['filename']}")
+            print(f"  {att['id'][:12]}  {mime:20s}  {att['size_bytes']:>8}  {att['filename']}"
+                  f"{_org_tag(att) if att.get('from_others') else ''}")
         return
 
     if source_id:

@@ -340,7 +340,7 @@ def _for_agent(row: dict, *, excerpt: bool = False) -> dict:
     row = dict(row, from_others={"person": from_others.OUTSIDER,
                                  "who": row["org"], "rule": from_others.RULE,
                                  "platform_documentation": cross_org.is_platform_mirror(row["org"])})
-    for key in ("title", "source_title", "short_description", "keywords", "filename"):
+    for key in ("title", "source_title", "short_description", "keywords", "filename", "alt_text"):
         if row.get(key):
             row[key] = from_others.attribute(row[key], 200)
     if excerpt and row.get("content"):
@@ -1218,9 +1218,9 @@ def list_attachments(
     """
     resolved_org = _resolve_org(org)
     if _global_scope_active(resolved_org, None):
-        return _union_across_orgs(
+        return [_for_agent(row) for row in _union_across_orgs(
             lambda d: d.list_attachments(source_id=source_id, limit=limit)
-        )
+        )]
     db = _open(org)
     try:
         return db.list_attachments(source_id=source_id, limit=limit)

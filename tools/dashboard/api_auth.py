@@ -472,9 +472,15 @@ class ApiIdentityMiddleware:
             return
         # Everybody but the operator's own page reads as an agent. A command on
         # the host sends no credential and is compatibility traffic, so what
-        # can't be told apart gets the label too.
-        agent = request.url.path.startswith("/api/") and principal.kind not in (
-            ApiPrincipalKind.OPERATOR_COOKIE, ApiPrincipalKind.REMOTE_MACHINE)
+        # can't be told apart gets the label too. A page before its person has
+        # signed in (the first set-up, or sign-in switched off) is told apart by
+        # the browser's own mark on a page's request to its own dashboard.
+        page = principal.kind in (
+            ApiPrincipalKind.OPERATOR_COOKIE, ApiPrincipalKind.REMOTE_MACHINE) or (
+            principal.kind is ApiPrincipalKind.COMPATIBILITY
+            and "authorization" not in request.headers
+            and request.headers.get("sec-fetch-site") == "same-origin")
+        agent = request.url.path.startswith("/api/") and not page
         try:
             with graph_ops.agent_reading(agent):
                 await self.app(scope, receive, send)
