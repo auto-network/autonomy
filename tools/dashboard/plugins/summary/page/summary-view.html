@@ -287,13 +287,14 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 /* A section without a card says what is known, never only that nothing needs them: an empty screen looks broken. Who works
     there, where it last stood, also when they dismissed that, and when more comes. What the server didn't say isn't guessed. */
  /* an unread answer in the section does need them */
- function needs_(t){if(blank_(org()))return curly_(t.now);var n=news_in(t);return n===1?'An answer for you':n?(FEW[n]||n)+' answers for you':'Nothing needs you'}
+ function needs_(t){if(blank_(org()))return why_not_(org());var n=news_in(t);return n===1?'An answer for you':n?(FEW[n]||n)+' answers for you':'Nothing needs you'}
  /* an organization the server can't show says why, in its one line; `line`: it can't be read right now, and what stands here was last known */
  function blank_(o){return !!o.trouble&&!o.line}
  function curly_(x){return String(x||'').replace(/(\w)'(\w)/g,'$1\u2019$2')}
  /* and what follows from it */
  var AFTER_={unreadable:'It tries again by itself.','not set up':'Until it is, its sessions can\u2019t ask you anything here.'};
- function after_(o,said){var x=AFTER_[o.trouble];return x&&said.indexOf(x)<0?x:''}
+ function after_(o){return AFTER_[o.trouble]||''}
+ function why_not_(o){return curly_(o.topics[0].now).replace(after_(o),'').trim()}       /* the server may send both sentences in one */
  function trouble_(){var o=org(),p=$('.trouble_');p.textContent=o.line?curly_(o.line)+' This is what was last known.':'';p.hidden=!o.line}
  /* summaries are written only where somebody switched that on, since they use their plan. The offer stands where the first one would, and only while
     it is off; the switch itself is in the sheet behind Aa, for every organization, and nowhere else. */
@@ -316,7 +317,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function named_(){var w=$('.say .ed');if(down>0||w&&w.classList.contains('has')){setTimeout(named_,600);return}var c=stack.querySelector('.clear h2');soft_(c,needs_(topic()));org().topics.forEach(function(t){[['quiet:',needs_],['said:',saidName_]].forEach(function(x){var h=seat(x[0]+t.id);soft_(h&&h.querySelector('h2.q'),x[1](t))})})}
  function soon_(at){var m=Math.ceil((Date.parse(at)-Date.parse(state.generated_at))/6e4);return m<=5?'in a few minutes':'in about '+(m>55?'an hour':Math.ceil(m/5)*5+' minutes')}
  function lastOf(t){var s=t.last;return s&&s.where?{kind:'info',id:'last:'+t.id,last:true,s:s,run:t.run,ref:t.source,topic:t.id,detail:[],options:[]}:null}
- function known_(t,row){var r=t.run,n=t.working,a=lastOf(t),l=[],b;if(blank_(org())){b=after_(org(),t.now);return b?[el('p','why',b)]:l}
+ function known_(t,row){var r=t.run,n=t.working,a=lastOf(t),l=[],b;if(blank_(org())){b=after_(org());return b?[el('p','why',b)]:l}
    if(n!=null)l.push(el('p','why',n?(FEW[n]||n)+' session'+(n===1?' is':'s are')+' working here.':'Nothing is running here.'));
    if(a&&row){b=el('button','rest_','Where it stood '+ago(a.s.at));b.onclick=function(e){e.stopPropagation();expand(a,b.closest('.clear'))};l.push(b)}
    if(!r){if(org().unattended===false&&row)l.push(offer_(org()));return l}if(r.state==='writing')l.push(el('p','why next_','Being written now.'));
@@ -1179,11 +1180,11 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fitFirst);addEventListener('resize',fitFirst);
  var GROUPS=[['now','Under way',4],['waiting','Waiting for you',3],['done','Finished',5],['next','Next',3]];
  function first(o){var c=el('article','big first'),l=el('div','l'),r=el('div','r'),low=el('div','low'),v=o.overview||{},d=digest(o),asks=waiting_(o).map(function(x){return x.a}),b;
-   var n=d.done.length,m=d.now.length,line=blank_(o)?curly_(o.topics[0].now):v.where||(n||m?[n?n+(n>1?' things':' thing')+' finished':'',m?m+' under way':''].filter(Boolean).join(', '):asks.length?(asks.length>1?asks.length+' questions are':'One question is')+' waiting for you':'Nothing is running here');
+   var n=d.done.length,m=d.now.length,line=blank_(o)?why_not_(o):v.where||(n||m?[n?n+(n>1?' things':' thing')+' finished':'',m?m+' under way':''].filter(Boolean).join(', '):asks.length?(asks.length>1?asks.length+' questions are':'One question is')+' waiting for you':'Nothing is running here');
    var old_=stale_(o,d);add(l,el('h2','q',line),old_?written(v):null,v.at&&v.note?el('p','why',v.note):null);if(v.aim)add(l,add(el('div','aim'),el('h3',null,'What this is for'),el('p',null,v.aim)));
    if(asks.length&&asks[0].holds_up){b=el('button','opt go wide ask_');b.appendChild(el('span',null,asks[0].ask));b.onclick=function(){goTo(asks[0].id)};low.appendChild(b);
      if(asks.length>1){b=el('button','plain',asks.length===2?'and 1 more':'and '+(asks.length-1)+' more');b.onclick=function(){goTo(asks[1].id)};low.appendChild(b)}}
-   else if(asks.length){b=el('button','opt go wide',asks.length>1?'See the '+asks.length+' questions for you':'See the question for you');b.onclick=function(){goTo(asks[0].id)};low.appendChild(b)}else{b=blank_(o)?after_(o,o.topics[0].now):'Nothing needs you.';if(b)low.appendChild(el('p','why whole',b))}b=v.at?old_?null:written(v):asks.length?null:firstStatus(v.run,'overview',{org:o.id});if(b)low.appendChild(b);b=offer_(o);if(b)low.appendChild(b);if(talkOf(o)){b=exchange(o);if(b)low.appendChild(b);if(reads(talkOf(o)))low.appendChild(talkBox(o))}l.appendChild(low);
+   else if(asks.length){b=el('button','opt go wide',asks.length>1?'See the '+asks.length+' questions for you':'See the question for you');b.onclick=function(){goTo(asks[0].id)};low.appendChild(b)}else{b=blank_(o)?after_(o):'Nothing needs you.';if(b)low.appendChild(el('p','why whole',b))}b=v.at?old_?null:written(v):asks.length?null:firstStatus(v.run,'overview',{org:o.id});if(b)low.appendChild(b);b=offer_(o);if(b)low.appendChild(b);if(talkOf(o)){b=exchange(o);if(b)low.appendChild(b);if(reads(talkOf(o)))low.appendChild(talkBox(o))}l.appendChild(low);
    GROUPS.forEach(function(g){if(!d[g[0]].length)return;var s=el('section','grp');s.appendChild(el('h3',null,g[1]));d[g[0]].slice(0,g[2]).forEach(function(x){s.appendChild(deed(x,g[0]))});r.appendChild(s)});
    if(opened)['now','waiting','done','next'].some(function(g){var x=d[g].find(function(x){return key(x)===opened});if(x){r=itemView(x,g,o);return true}});
    c.appendChild(l);if(r.children.length)c.appendChild(r);else c.classList.add('solo');c.style.setProperty('--o',o.color||'#5b6b86');c.dataset.id='org:'+o.id;c.tabIndex=-1;c.setAttribute('aria-label',o.name+': '+line);return c}
