@@ -22,18 +22,18 @@
     /* the card */
     '.ct-card{flex:none;display:flex;flex-direction:column;min-height:0;border-radius:20px;background:var(--card);padding:4px 14px 12px 4px}.ct-card.done{--h:152;--card:oklch(calc(var(--p) + var(--q)*.36) .075 152)}.ct-card.told{background:oklch(calc(var(--p) + var(--q)*.25) .02 var(--h))}',
     '.ct-top{display:flex;align-items:flex-start}#sv .ct-name{flex:1;min-width:0;display:flex;align-items:center;gap:10px;min-height:44px;padding:9px 0 5px;text-align:left}.ct-name b{flex:1;min-width:0;font-size:17px;line-height:1.27;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.ct-name svg{flex:none;width:16px;height:16px;fill:none;stroke:var(--sub);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .2s}.ct-card.all .ct-name svg{transform:rotate(180deg)}.ct-card.all .ct-name b{-webkit-line-clamp:none}',
-    '.ct-whole{display:none;overflow-y:auto;overscroll-behavior:contain;padding:4px 4px 6px 12px;min-height:0}.ct-card.all .ct-whole{display:block;max-height:46vh}.ct-whole>h2:first-of-type{display:none}.ct-whole .opt{width:100%}.ct-whole .back{margin-top:24px}.ct-whole .asker{margin-top:2px!important}',
-    '.ct-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px 0 0 10px}.ct-acts .opt:nth-child(odd):last-child{grid-column:1/-1}#sv .ct-acts .opt{min-height:48px;padding:6px 10px;font-size:15.5px}.ct-acts:empty{display:none}#sv .ct-acts .link_{grid-column:1/-1;justify-self:start;min-height:44px}.ct-when{padding:9px 0 0 10px;font-size:15px;color:var(--sub)}.ct-when:empty{display:none}',
+    '.ct-whole{display:none;overflow-y:auto;overscroll-behavior:contain;padding:4px 4px 6px 12px;min-height:0}.ct-card.all .ct-whole{display:block;max-height:46vh}.ct-whole>h2:first-of-type{display:none}.ct-whole .back{margin-top:24px}.ct-whole .asker{margin-top:2px!important}',
+    '.ct-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px 0 0 10px}.ct-acts .opt:nth-child(odd):last-child{grid-column:1/-1}#sv .ct-acts .opt{min-height:48px;padding:6px 10px;font-size:15.5px}.ct-acts:empty{display:none}#sv .ct-acts a.opt{display:flex;align-items:center;justify-content:center;text-align:center;text-decoration:none;color:var(--ink)}.ct-foot{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:44px;margin:0 2px -8px 10px}.ct-foot:empty{display:none}#sv .ct-foot .link_{flex:none;min-height:44px;margin:0}#sv .ct-foot .better_{margin:0;padding:0;align-self:center}.ct-foot span.better_{font-size:15px;line-height:1.3;color:var(--sub);text-align:right}',
     /* the conversation stands on the box */
     '.ct-talk{flex:1;min-height:0;display:flex;flex-direction:column}.ct-lines{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;-webkit-mask:linear-gradient(transparent,#000 22px);mask:linear-gradient(transparent,#000 22px)}.ct-lines::-webkit-scrollbar{display:none}',
     '.ct-in_{min-height:100%;display:flex;flex-direction:column;justify-content:flex-end;padding:26px 8px 14px}',
-    '.ct-in_ .me{align-self:flex-end;max-width:84%;padding:9px 15px;border-radius:18px 18px 5px 18px;background:oklch(calc(var(--p) + var(--q)*.27) var(--nc) var(--nh));font-size:16.5px;line-height:1.38;margin-top:18px;overflow-wrap:anywhere}.ct-in_ .me span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden;white-space:pre-line;word-break:break-word}.ct-in_ .me.last span{-webkit-line-clamp:3}.ct-in_ .me.open span{display:block}.ct-in_ .me.cut{cursor:pointer}.ct-in_ .me img{height:26px;border-radius:6px;vertical-align:middle;margin-right:7px}.ct-in_ .got{align-self:flex-end;max-width:84%;text-align:right;margin:6px 4px 0;font-size:15px;color:var(--soft)}',
+    '.ct-in_ .me{align-self:flex-end;max-width:84%;padding:9px 15px;border-radius:18px 18px 5px 18px;background:oklch(calc(var(--p) + var(--q)*.27) var(--nc) var(--nh));font-size:16.5px;line-height:1.38;margin-top:18px;overflow-wrap:anywhere}.ct-in_ .me span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden;white-space:pre-line;word-break:break-word}.ct-in_ .me.open span{display:block}.ct-in_ .me.cut{cursor:pointer}.ct-in_ .me em{display:block;margin-top:4px;font-style:normal;font-size:15px;color:var(--sub);text-decoration:underline;text-decoration-color:var(--mute);text-underline-offset:4px}.ct-in_ .me img{height:26px;border-radius:6px;vertical-align:middle;margin-right:7px}.ct-in_ .got{align-self:flex-end;max-width:84%;text-align:right;margin:6px 4px 0;font-size:15px;color:var(--soft)}',
     '.ct-in_ .ln{margin-top:18px;font-size:18px;font-weight:600;line-height:1.34;color:oklch(calc(var(--p) + var(--q)*.80) .01 80);text-wrap:pretty;overflow-wrap:anywhere}.ct-in_ .sb{margin-top:3px;font-size:15.5px;line-height:1.42;color:var(--soft);text-wrap:pretty;overflow-wrap:anywhere}',
     '.ct-in_ .now_{margin-top:22px}.ct-in_ .now_ h2{font-family:var(--news);font-weight:calc(var(--nw) + var(--wt,0));letter-spacing:var(--nt);font-size:calc(29px*var(--ns));line-height:1.14;text-wrap:pretty;overflow-wrap:anywhere}.ct-in_ .now_.long h2{font-size:calc(22px*var(--ns));line-height:1.26}.ct-in_ .now_ p{margin-top:9px;font-size:17px;line-height:1.42;color:var(--soft);text-wrap:pretty}.ct-in_ .now_.fresh{animation:ct-line .32s cubic-bezier(.22,.9,.28,1)}@keyframes ct-line{from{opacity:0;transform:translateY(14px)}}',
     '.ct-who{color:var(--soft);font-size:17px;line-height:1.42;text-wrap:pretty}.ct-box{flex:none;padding:2px 0 calc(12px + env(safe-area-inset-bottom))}',
-    '@media(max-width:899px){.ct-same{display:none}#sv .ct-acts .link_{margin-left:2px}.ct-same+.own_{margin-top:0}}',
+    '@media(max-width:899px){.ct-same{display:none}.ct-same+.own_{margin-top:0}}',
     '@media(min-width:900px){.ct-in{--edge:max(48px,calc((100vw - 1240px)/2));max-width:none;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) minmax(0,1.12fr);gap:8px 56px;padding:22px var(--edge) 34px}#sv .ct-back{grid-column:1/-1;justify-self:start;width:auto;padding:0 14px 0 8px;margin-left:-8px;font-size:16px}.ct-back span{display:inline}',
-    '.ct-card,.ct-card.all{border-radius:32px;padding:44px 44px 32px 48px;height:100%;max-height:820px}.ct-top{display:block}.ct-name{display:none!important}.ct-card .ct-whole,.ct-card.all .ct-whole{display:block;flex:1;max-height:none;padding:0 8px 0 0;scrollbar-width:thin;scrollbar-color:var(--rule) transparent}.ct-whole>h2:first-of-type{display:block}.ct-whole h2.q{font-family:var(--news);font-weight:calc(var(--nw) + var(--wt,0));letter-spacing:var(--nt);font-size:calc(clamp(32px,2.9vw,44px)*var(--ns));line-height:1.08;text-wrap:balance}.ct-whole .why{font-size:19px;line-height:1.45;margin-top:18px}.ct-acts{padding:22px 0 0;gap:10px}#sv .ct-acts .opt{min-height:52px;font-size:16px}.ct-when{padding:14px 0 0}',
+    '.ct-card,.ct-card.all{border-radius:32px;padding:44px 44px 32px 48px;height:100%;max-height:820px}.ct-top{display:block}.ct-name{display:none!important}.ct-card .ct-whole,.ct-card.all .ct-whole{display:block;flex:1;max-height:none;padding:0 8px 0 0;scrollbar-width:thin;scrollbar-color:var(--rule) transparent}.ct-whole>h2:first-of-type{display:block}.ct-whole h2.q{font-family:var(--news);font-weight:calc(var(--nw) + var(--wt,0));letter-spacing:var(--nt);font-size:calc(clamp(32px,2.9vw,44px)*var(--ns));line-height:1.08;text-wrap:balance}.ct-whole .why{font-size:19px;line-height:1.45;margin-top:18px}.ct-acts{padding:22px 0 0;gap:10px}#sv .ct-acts .opt{min-height:52px;font-size:16px}.ct-foot{margin:8px 0 -12px}',
     '.ct-talk{max-height:820px}.ct-in_ .me{max-width:76%}.ct-in_ .now_ h2{font-size:calc(36px*var(--ns))}.ct-in_ .now_.long h2{font-size:calc(26px*var(--ns))}.ct-in_ .now_ p{font-size:19px}.ct-box{padding-bottom:0}}',
     '@media(prefers-reduced-motion:reduce){.ct,.ct *{animation:none!important;transition:none!important}}'].join('\n');
   var view = null, BACK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>', DOWN = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6 8 10.5 12.5 6"/></svg>';
@@ -120,13 +120,20 @@
     drawCard(v, a); drawLines(v, a, mine === true);
     v.had = !!a.answer;
   }
+  function quiet(b) { b.classList.remove('opt', 'wide', 'go'); b.classList.add('link_'); return b; }
   function drawCard(v, a) {
-    var w = a.answer && a.answer.work, wide = innerWidth >= 900, told = a.kind === 'info', sig = JSON.stringify([a.ask, a.answer || 0, told ? [a.s, a.run] : 0, wide]);
+    var w = a.answer && a.answer.work, wide = innerWidth >= 900, told = a.kind === 'info', sig = JSON.stringify([a.ask, a.why, a.options, V().better(a), a.better || 0, a.answer || 0, told ? [a.s, a.run] : 0, wide]);
     if (sig === v.card || v.down) return; v.card = sig;
-    var c = v.cardEl, y = v.whole_ ? v.whole_.scrollTop : 0, done = !!w && w.state === 'done' && !w.quiet, top = el('div', 'ct-top'), name = el('button', 'ct-name'), whole = v.whole_ = el('div', 'ct-whole'), acts = el('div', 'ct-acts');
+    var c = v.cardEl, y = v.whole_ ? v.whole_.scrollTop : 0, done = !!w && w.state === 'done' && !w.quiet, top = el('div', 'ct-top'), name = el('button', 'ct-name'), whole = v.whole_ = el('div', 'ct-whole'), acts = el('div', 'ct-acts'), foot = el('div', 'ct-foot');
     /* the page's own card, whole, without its text box and its messages: those are beside it now */
     var full = V().big(a); [].slice.call(full.querySelectorAll('.ed,.th,.talk-w,.talk-in,.bub')).forEach(function (e) { e.remove(); });
-    [].slice.call(full.querySelectorAll('.low > .opt,.low > .link_')).forEach(function (b) { acts.appendChild(b); });
+    /* The buttons are what does something for them here: the answers, and on a phone, where the card is folded, what there is to open. Putting
+       the card away is a small link in every case, always in the same place and in reach and never what the eye falls on: here they talk. */
+    var bye = [], open = wide ? null : full.querySelector('.news a[href],a.peek[href],a.pv[href]');
+    var fits = full.querySelector('.low > .better_');       // what does something for them, in the page's own words: better choices, or editing an answer
+    [].slice.call(full.querySelectorAll('.low > .opt,.low > .link_')).forEach(function (b) { if (b === fits) return; if (b.classList.contains('opt') && !a.answer) acts.appendChild(b); else bye.push(quiet(b)); });
+    if (open) { var o = el('a', 'opt', open.classList.contains('pv') ? 'Open ' + clipped((open.getAttribute('aria-label') || '').replace(/^Open /, ''), 34) : open.textContent); o.setAttribute('href', open.getAttribute('href')); o.target = '_top'; o.onclick = function (e) { e.preventDefault(); open.click(); }; acts.appendChild(o); }
+    [].forEach.call(full.querySelectorAll('.back .opt'), quiet);
     var low = full.querySelector('.low > .to_'); if (low) low.remove();
     [].slice.call(full.querySelectorAll('.l,.r')).forEach(function (s) { while (s.firstChild) { if (s.firstChild.classList && s.firstChild.classList.contains('low')) s.firstChild.remove(); else whole.appendChild(s.firstChild); } });
     if (low) whole.appendChild(low);       // whose status it is, and how old
@@ -136,7 +143,10 @@
     name.setAttribute('aria-expanded', v.whole); name.onclick = function () { v.whole = c.classList.toggle('all'); name.setAttribute('aria-expanded', v.whole); v.said.scrollTop = v.said.scrollHeight; };
     c.textContent = ''; c.className = 'ct-card' + (done ? ' done' : a.answer || told ? ' told' : '') + (v.whole ? ' all' : '');
     if (wide) v.frame.insertBefore(v.back, v.frame.firstChild); else top.appendChild(v.back);
-    add(c, add(top, name), whole, acts, el('p', 'ct-when', a.answer || told ? '' : 'You can answer whenever you like.'));
+    /* one row under them: putting the card away always at the left, also alone; at the right what does something for them, better answers for a
+       question whose own don't fit, or editing an answer the session hasn't begun on (better_, the page's link in each of its states). */
+    bye.forEach(function (b) { foot.appendChild(b); }); if (fits) foot.appendChild(fits.classList.contains('asked_') ? fits : quiet(fits));
+    add(c, add(top, name), whole, acts, foot);
     v.root.setAttribute('aria-label', 'About: ' + (a.ask || title && title.textContent || 'where it stands')); whole.scrollTop = y;
     /* changed while it was read: it says so, as the page does */
     if (v.words && v.words.id === a.id && v.words.text !== words && !calm()) [name.firstChild, title].forEach(function (e) { if (e) e.classList.add('glow'); });
@@ -145,12 +155,11 @@
   function drawLines(v, a, mine) {
     var L = linesOf(v, a), n = L[L.length - 1], sig = JSON.stringify(L.map(function (l) { return [l.id, l.text, l.more, l.state]; })) + who(v) + (n && n.who === 'you' ? sentLine(n) : ''); if (sig === v.lines) return;
     var s = v.said, end = s.scrollHeight - s.scrollTop - s.clientHeight < 60, y = s.scrollTop, first = !v.lines, box = el('div', 'ct-in_'), last = L.length - 1, news = last >= 0 && L[last].who === 'them' && L[last].id !== v.newest; v.lines = sig;
-    var mineLast = -1; L.forEach(function (l, i) { if (l.who === 'you') mineLast = i; });
     L.forEach(function (l, i) {
       if (l.who === 'you') {
         var p = el('p', 'me'); (l.files || []).forEach(function (f) { if (f.image) { var g = el('img'); g.src = f.href; g.alt = f.name; p.appendChild(g); } });
         p.appendChild(el('span', null, l.text || (l.files && l.files[0] ? l.files[0].image ? 'A photo' : l.files[0].name : ''))); p.dataset.key = keyOf(l);
-        if (i === mineLast) p.classList.add('last'); if (v.opened[keyOf(l)]) p.classList.add('open'); box.appendChild(p);
+        if (v.opened[keyOf(l)]) p.classList.add('open'); box.appendChild(p);
         if (i === last) box.appendChild(el('p', 'got', sentLine(l)));
       } else if (i === last) add(box, add(el('div', 'now_' + (l.text.length > 130 ? ' long' : '') + (news && !first ? ' fresh' : '')), el('h2', null, l.text), l.more ? el('p', null, l.more) : null));
       else add(box, el('p', 'ln', l.text), l.more ? el('p', 'sb', l.more) : null);
@@ -162,11 +171,12 @@
     if (last >= 0 && L[last].who === 'them') { v.newest = L[last].id; saw(v, a, L[last]); }
   }
   function keyOf(l) { return l.text + '|' + ((l.files || []).length); }     // its id changes when the server has it
-  /* the newest of theirs has up to three lines, an older one has one; a tap on a cut one shows it whole, and again puts it back */
+  /* their own words stand whole; only from the seventh line on they are folded, and say so */
   function opens(v, p) {
     var t = p.querySelector('span'), k = p.dataset.key; if (!v.opened[k] && t.scrollHeight <= t.clientHeight + 1) return;
-    p.classList.add('cut'); p.tabIndex = 0; p.setAttribute('role', 'button'); p.setAttribute('aria-expanded', !!v.opened[k]);
-    p.onclick = function () { if (String(getSelection())) return; v.opened[k] = !v.opened[k]; p.classList.toggle('open', v.opened[k]); p.setAttribute('aria-expanded', v.opened[k]); };
+    var more = p.appendChild(el('em')); function say() { var on = !!v.opened[k]; more.textContent = on ? 'Less' : 'More'; p.classList.toggle('open', on); p.setAttribute('aria-expanded', on); }
+    p.classList.add('cut'); p.tabIndex = 0; p.setAttribute('role', 'button'); say();
+    p.onclick = function () { if (String(getSelection())) return; v.opened[k] = !v.opened[k]; say(); };
     p.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); p.onclick(); } };
   }
   /* one quiet line, the same words as on the card itself (OD-148) */
@@ -195,12 +205,19 @@
     if (!V().held(mine.id)) { now = JSON.parse(JSON.stringify(now)); if (was && was.other && was.at === now.at) now.other = true; }
     mine.answer = now;
   }
+  /* an open question that its session has asked anew, with other words or other choices, changes here too */
+  function asked(mine, now) {
+    if (mine.answer || now.answer) return;
+    ['ask', 'why', 'options', 'default', 'detail', 'link', 'preview', 'better', 'holds_up', 'updated_at'].forEach(function (k) {
+      if (JSON.stringify(mine[k]) === JSON.stringify(now[k])) return; if (now[k] === undefined) delete mine[k]; else mine[k] = JSON.parse(JSON.stringify(now[k]));
+    });
+  }
   /* the page holds a new state while this is open; what was said on this card, and an answer given elsewhere, show at once */
   function heard(s) {
     if (!view) return; var x = V().find(view.id); if (!x) return;
     if (x.a.kind === 'info') { (s.orgs || []).forEach(function (o) { o.topics.forEach(function (t) { if (t.id === x.a.topic && t.status) { x.t.talk = t.talk; x.t.status = t.status; x.t.run = t.run; } }); }); draw(); return; }
     (s.orgs || []).forEach(function (o) { o.topics.forEach(function (t) { t.asks.forEach(function (a) {
-      if (a.id !== view.id) return; if (a.talk) x.a.talk = JSON.parse(JSON.stringify(a.talk)); answered(x.a, a.answer);
+      if (a.id !== view.id) return; if (a.talk) x.a.talk = JSON.parse(JSON.stringify(a.talk)); answered(x.a, a.answer); asked(x.a, a);
     }); }); });
     draw();
   }
