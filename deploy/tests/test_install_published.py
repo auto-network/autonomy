@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -458,6 +459,29 @@ def test_an_upgrade_moves_the_code_volume_to_the_release_commit_before_compose_u
     assert f"code volume: {n['old']} -> {n['new']}" in result.stdout
     # The fakes never answer /api/ping: a failure after the move says how to finish.
     assert "rerun this same command to finish the upgrade" in result.stderr
+
+
+def test_a_node_from_a_release_with_a_cut_off_history_upgrades_to_one_with_all_of_it(tmp_path):
+    """The releases up to 2026.11.29 were built from `git clone --depth 1`, so
+    their nodes hold one commit without its parents. The next release carries
+    the whole history (deploy/publish-images.sh); between two cut-off ones git
+    refuses ("shallow roots are not allowed to be updated"), and every such
+    node was refused every release."""
+    n = _node(tmp_path)
+    older = tmp_path / "older-release"
+    subprocess.run(["git", "clone", "-q", str(n["release"]), str(older)], check=True)
+    _git(older, "reset", "-q", "--hard", n["old"])
+    kept = {name: (n["code"] / name).read_bytes() for name in (".env", "docker-compose.override.yml", "VERSION")}
+    shutil.rmtree(n["code"])
+    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{older}", str(n["code"])], check=True)
+    for name, text in kept.items():
+        (n["code"] / name).write_bytes(text)
+    assert _git(n["code"], "rev-parse", "--is-shallow-repository") == "true"
+
+    _ping_ok(tmp_path)
+    result, _calls = _run(tmp_path, _lock(tmp_path), env_extra=n["env"])
+    assert result.returncode == 0, result.stderr
+    assert _git(n["code"], "rev-parse", "HEAD") == n["new"]
 
 
 def _refused(tmp_path: Path, n: dict, result, calls: str) -> None:

@@ -84,9 +84,17 @@ echo "==> Building node image from deploy/Dockerfile"
 # worktree's .git is a pointer the build can't resolve, so cloning to a
 # standalone repo (real .git dir, committed HEAD) lets the release self-stamp
 # correctly no matter where this script is run. Uncommitted changes are excluded
-# by design — a release is the committed state. --depth 1 keeps it cheap.
+# by design — a release is the committed state. The clone keeps the whole
+# history: an upgrade moves an installed node from its commit to this one, and
+# git refuses to join two histories cut off at different commits ("shallow
+# roots are not allowed to be updated"), so a cut-off image can only ever be
+# installed fresh.
+if [[ "$(git -C "$REPO_ROOT" rev-parse --is-shallow-repository)" != false ]]; then
+    echo "this checkout has a cut-off history (git clone --depth); no installed node could be upgraded to a release built from it: git fetch --unshallow" >&2
+    exit 2
+fi
 node_src="$(mktemp -d)"
-git clone --quiet --depth 1 "file://$REPO_ROOT/.git" "$node_src/repo"
+git clone --quiet --single-branch --no-tags "file://$REPO_ROOT/.git" "$node_src/repo"
 if [[ "$PYTHON_FLAVOUR" == 3.14t ]]; then
     echo "==> Building free-threaded base $FREETHREADED_BASE from deploy/Dockerfile.python-freethreaded"
     docker build --pull \

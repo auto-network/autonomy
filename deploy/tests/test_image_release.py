@@ -130,6 +130,51 @@ def test_nothing_is_published_that_only_its_maker_may_distribute(release_env):
         assert "--build-arg WEBRTC=0" in _node_build(_builds(log))
 
 
+def test_the_image_carries_the_whole_history_and_a_cut_off_checkout_is_refused(release_env, tmp_path):
+    """An upgrade joins the installed commit to the release's; git can't join
+    two cut-off histories (deploy/publish-images.sh)."""
+    env, log, _lock_file, _ = release_env
+    # The context is a temporary clone, gone after the build: look during it.
+    docker = tmp_path / "bin" / "docker"
+    docker.write_text(docker.read_text() + """
+if [[ "${1:-}" == build && "$*" == *deploy/Dockerfile\\ * ]]; then
+    ctx="${@: -1}"
+    echo "shallow=$(git -C "$ctx" rev-parse --is-shallow-repository) commits=$(git -C "$ctx" cat-file --batch-all-objects --batch-check='%(objecttype)' | grep -c ^commit)" "refs=$(git -C "$ctx" for-each-ref --format='%(refname)' | tr '\\n' ' ')" >>"$RELEASE_TEST_LOG"
+fi
+""", encoding="utf-8")
+    repo = tmp_path / "checkout"
+    (repo / "deploy").mkdir(parents=True)
+    shutil.copy(PUBLISH, repo / "deploy" / PUBLISH.name)
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for n in range(3):
+        (repo / "n").write_text(str(n))
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", str(n)], check=True)
+    # What is not in the release's own history stays out: another branch, a
+    # tag on it, a stash.
+    released = subprocess.run([*git, "branch", "--show-current"], check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run([*git, "checkout", "-qb", "session/private"], check=True)
+    (repo / "n").write_text("private")
+    subprocess.run([*git, "commit", "-qam", "private"], check=True)
+    subprocess.run([*git, "tag", "private-tag"], check=True)
+    subprocess.run([*git, "checkout", "-q", released], check=True)
+    (repo / "n").write_text("stashed")
+    subprocess.run([*git, "stash", "-q"], check=True)
+    subprocess.run(["bash", str(repo / "deploy" / PUBLISH.name)], env=env, check=True)
+    line = next(line for line in log.read_text().splitlines() if line.startswith("shallow="))
+    assert line.startswith("shallow=false commits=3 ")
+    assert set(line.split("refs=")[1].split()) == {
+        f"refs/heads/{released}", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{released}"}
+
+    log.unlink()
+    cut = tmp_path / "cut-off"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{repo}", str(cut)], check=True)
+    refused = subprocess.run(["bash", str(cut / "deploy" / PUBLISH.name)], env=env, capture_output=True, text=True)
+    assert refused.returncode == 2 and "cut-off history" in refused.stderr
+    assert not log.exists()
+
+
 def test_publish_stamps_the_source_repository_on_every_image_it_builds(release_env):
     """GHCR attaches a package to its repository by
     org.opencontainers.image.source, and a first-time package then inherits

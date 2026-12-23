@@ -35,6 +35,8 @@ jobs:
       AUTONOMY_IMAGE_SOURCE: ${{ github.server_url }}/${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the image carries the history an upgrade needs
 
       - name: Require release tools
         run: |
