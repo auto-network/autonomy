@@ -199,6 +199,7 @@ def client(monkeypatch):
 
 @pytest.mark.parametrize("state,builds,status,answer", [
     ("ready", True, 200, "ready"), ("building", True, 202, "building"),
+    ("building", False, 503, "building"),
     ("failed", True, 202, "building"), ("failed", False, 503, "failed")])
 def test_try_now(monkeypatch, client, state, builds, status, answer):
     asked = []
@@ -210,7 +211,7 @@ def test_try_now(monkeypatch, client, state, builds, status, answer):
     assert not asked
     reply = client.post("/api/session-images/try")
     assert (reply.status_code, reply.json()["state"]) == (status, answer)
-    assert bool(asked) is (state == "failed")
+    assert bool(asked) is (state != "ready")
 
 
 def test_only_the_operator_is_answered(monkeypatch):
