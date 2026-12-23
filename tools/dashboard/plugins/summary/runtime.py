@@ -1582,6 +1582,26 @@ def _names(row: dict, overview: dict) -> tuple[str, str]:
     return OTHER_WORK, OTHER_WORK
 
 
+def section_of(row: dict, projs: dict[str, dict]) -> str:
+    """The section a card belongs to. What the session named wins: it knows what
+    its question is about, and two sessions that name the same one share it. A
+    name whose words are all in a project's name is that project. Without a
+    name it is its session's project, else the session."""
+    if not projs:
+        return row["session_ref"]
+    from tools.dashboard.plugins.summary import projects
+    mine = projects.project_of(projs, row["session_ref"]) or projects.project_of(projs, row["session"])
+    said = _words(row.get("section") or "")
+    if said:
+        fits = [k for k, rec in projs.items() if said <= _words(rec["name"])]
+        return "p-" + (mine if mine in fits else sorted(fits)[0]) if fits else "s-" + asks.slug(row["section"], 40)
+    return "p-" + mine if mine else row["session_ref"]
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"\w+", text.lower()))
+
+
 RECEIPT_DAYS = 7
 _LOOK = None
 
@@ -1665,11 +1685,7 @@ def build_state(selected: dict | None = None) -> dict:
 
         def section(row: dict) -> dict:
             """The section a card of this session belongs to, made when it is the first there."""
-            sid = row["session_ref"]
-            if projs:
-                from tools.dashboard.plugins.summary import projects
-                proj = projects.project_of(projs, sid) or projects.project_of(projs, row["session"])
-                sid = "p-" + proj if proj else sid
+            sid = section_of(row, projs)
             t = topics.get(sid)
             if t is None:
                 ov = _overview_topic(org, row["session"])
@@ -1679,7 +1695,7 @@ def build_state(selected: dict | None = None) -> dict:
                 ov.pop("_title", None)
                 t = topics[sid] = {"id": asks.slug(sid, 48), "label": label, "title": title,
                                    # A card the dashboard filed has no session to open or write to.
-                                   "source": None if asks.is_dashboards(row) else {"kind": "session", "ref": sid},
+                                   "source": None if asks.is_dashboards(row) else {"kind": "session", "ref": row["session_ref"]},
                                    "now": "", "asks": [], "_t": row.get("created_at", "")}
                 t.update(ov)
             return t
@@ -1737,18 +1753,21 @@ def build_state(selected: dict | None = None) -> dict:
         # status could be written: the page keeps it among its quiet sections.
         topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status") or t.get("run") or t.get("asked")}
         for k, t in topics.items():
-            if k.startswith("p-"):              # a message goes to the session the operator heard from last
+            if k.startswith(("p-", "s-")) and t["source"]:      # a message goes to the session the operator heard from last
                 refs = sorted((a["updated_at"], a["ref"]["ref"]) for a in t["asks"]
                               if (a.get("ref") or {}).get("ref"))        # the dashboard's own cards have no session
-                t["source"]["ref"] = refs[-1][1] if refs else _member_ref(projs[k[2:]])
+                t["source"]["ref"] = refs[-1][1] if refs else _member_ref(projs[k[2:]]) if k.startswith("p-") else ""
         for t in topics.values():               # the session's own title, for the link that names it
             if t["source"] and titles.get(t["source"]["ref"]) and not SESSION_ID.match(titles[t["source"]["ref"]]):
                 t["source"]["label"] = titles[t["source"]["ref"]]
         out = []
-        for t in sorted(topics.values(), key=lambda x: (not x["asks"] and not x.get("status"),
+        # What holds something up comes first, oldest first: in its section, and its section in the row.
+        def held(t: dict) -> str:
+            return min((a["asked_at"] for a in t["asks"] if a.get("holds_up")), default="~")
+        for t in sorted(topics.values(), key=lambda x: (not x["asks"] and not x.get("status"), held(x),
                                                         -sum(1 for a in x["asks"] if "answer" not in a), x["_t"])):
             t.pop("_t")
-            t["asks"].sort(key=lambda a: ("answer" in a, (a.get("answer") or {}).get("at") or ""))
+            t["asks"].sort(key=lambda a: ("answer" in a, a["asked_at"] if a.get("holds_up") else "~", (a.get("answer") or {}).get("at") or ""))
             if not t["now"]:
                 n = sum(1 for a in t["asks"] if "answer" not in a)
                 told = any(((a.get("answer") or {}).get("work") or {}).get("update") for a in t["asks"])

@@ -217,6 +217,7 @@ class SessionAskV1(SettingSchema):
                                      "doing to the question as they answered; old = that was found out hours later")
     history: list = field(default_factory=list, description="[{at, state, note}]")
     section: str = field(default="", description="Plain two- or three-word name of the page section it belongs to")
+    holds_up: str = field(default="", description="What stands still until this is answered, in one sentence; puts it first")
     link: dict = field(default_factory=dict, description="{label, href}: something to open before answering; "
                                                          "a dashboard path or https")
     design: str = field(default="", description="The design or deck it is about, as the session named it: an id or path")

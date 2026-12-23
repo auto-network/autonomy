@@ -23,8 +23,14 @@ graph ask "Should overdue tools block new checkouts?" --section "Lending rules" 
 
 - `--section` names the part of the page it belongs to: two or three plain
   words a person would use ("Front page", "Lending rules"), never a project
-  codename. `--why` is two short lines at most (140 characters); put the
-  rest in a detail block.
+  codename. It is shown under the name you give, whatever board group you are
+  in. `--why` is two short lines at most (140 characters); put the rest in a
+  detail block.
+- `--holds-up "Saturday's workshop can't be announced"`: what stands still
+  until they answer, in one plain sentence they could check. It puts your
+  question first on their page and shows on the card as the reason. Not how
+  urgent it feels, and not when you could go on with your default. One of your
+  questions at a time.
 - `--then ID=TITLE` is required for every option: the card turns into a
   receipt showing it the moment the operator taps. Add `--step ID=…` for the
   steps you will take, `--quiet ID` when nothing follows, `--final ID` when

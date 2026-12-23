@@ -12,11 +12,11 @@ function state(kind) {
     now: lines('Under way', 4), done: lines('Finished', 5), next: lines('Next', 3),
     ...(old ? {} : {waiting: [{...lines('The rule goes in once you choose', 1)[0], ask: 'q2'}, {...lines('Already answered', 1)[0], ask: 'q3'}, {...lines('Gone from the page', 1)[0], ask: 'q9'}]})};
   return {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: at, messages: [], overview,
-    topics: [{id: 'a', label: 'Desk', title: 'Desk', now: '', source: src, asks: [ask('q1'), ask('q2'),
+    topics: [{id: 'a', label: 'Desk', title: 'Desk', now: '', source: src, asks: [...(kind === 'press' ? [{...ask('q2'), asked_at: at, holds_up: 'Saturday\u2019s workshop can\u2019t be announced.'}, ask('q1')] : [ask('q1'), ask('q2')]),
       {...ask('q3'), answer: {option: 'y', label: 'Yes', text: 'Yes', at, work: {state: 'done', title: 'It is set', quiet: true, steps: []}}}]}]}]};
 }
 const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8');
-  r.end('<!doctype html><script>window.FIXTURE=' + JSON.stringify(state(q.url.slice(1))) + ';window.sent=[];window.SUMMARY_TRANSPORT={overview:m=>(sent.push(m),Promise.resolve({started:true}))}</script>' + page); });
+  r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state(q.url.slice(1))) + ';window.sent=[];window.SUMMARY_TRANSPORT={overview:m=>(sent.push(m),Promise.resolve({started:true}))}</script>' + page); });
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + server.address().port + '/', out = {};
@@ -35,6 +35,18 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     out.opensItsQuestion = await t.js(`document.querySelector('.big.at').dataset.id`) === 'q2';
     out.shapesTellThemApart = await t.js(`(()=>{const m=h=>[...document.querySelectorAll('.first .grp')].find(g=>g.querySelector('h3').textContent===h).querySelector('.pips svg').innerHTML,n=m('Under way'),w=m('Waiting for you'),x=m('Next');
       return /stroke-dasharray/.test(n)&&!/spin/.test(n)&&/fill="var\\(--needs/.test(w)&&!/<circle/.test(x)&&/<path/.test(x)})()`);
+    out.asTodayWithoutAPressingOne = await t.js(`document.querySelector('.first .low').innerText`).then(x => /See the 2 questions for you/.test(x));
+    await t.go(url + 'press', 1440, 900); const low = await t.js(`document.querySelector('.first .low').innerText`);
+    out.buttonIsTheQuestion = low.startsWith('Question q2?') && /and 1 more/.test(low) && !/See the/.test(low);
+    out.button = await t.js(`(b=>b.offsetHeight>=48&&b.scrollWidth<=b.clientWidth)(document.querySelector('.first .ask_'))`);
+    await t.js(`document.querySelector('.first .ask_').click()`); await t.wait(900); out.opensIt = await t.js(`document.querySelector('.big.at').dataset.id`) === 'q2' && await t.js(`/Waiting on this\\s*Saturday/.test(document.querySelector('.big.at').innerText)`);
+    await t.js(`document.querySelector('.first .low .plain').click()`); await t.wait(900); out.moreLeadsOn = await t.js(`document.querySelector('.big.at').dataset.id`) === 'q1';
+    await t.go(url + 'press', 402, 874); out.onTheCard = await t.js(`document.querySelector('.card').dataset.id==='q2'&&/Waiting on this\\s*Saturday/.test(document.querySelector('.card').innerText)`);
+    const next = () => t.js(`[...document.querySelectorAll('.card')].sort((a,b)=>b.style.zIndex-a.style.zIndex)[0].dataset.id`);
+    out.phoneButtonIsTheQuestion = await t.js(`(b=>!!b&&b.textContent==='Question q2?'&&b.offsetHeight>=48&&b.scrollWidth<=b.clientWidth)(document.querySelector('.need .ask_'))`) && /and 1 more/.test(await t.js(`document.querySelector('.need').innerText`));
+    await t.js(`document.querySelector('.need .ask_').click()`); await t.wait(600); out.itOpensThere = await next() === 'q2';
+    await t.js('SUMMARY_NEXT()'); await t.wait(500); out.nextIsTheOther = await next() === 'q1';
+    await t.js('SUMMARY_NEXT()'); await t.wait(500); out.andBackToThePressingOne = await next() === 'q2';
     await t.go(url + 'old', 1440, 900); out.olderStates = (await t.js(shown)).groups.map(g => g[0]).join() === 'Under way,Finished,Next';
     await t.go(url + 'again', 1440, 900); out.asksForNoJob = !/Update this|written again/.test((await t.js(shown)).text) && await t.js(`!document.querySelector('.first .by button')`);
     await t.go(url, 1440, 420); const tiny = await t.js(shown); out.oneEachThenItScrolls = tiny.groups.every(g => g[1] === 1);

@@ -177,6 +177,8 @@ export interface SessionAskV1 {
   history?: unknown[];
   /** Plain two- or three-word name of the page section it belongs to */
   section?: string;
+  /** What stands still until this is answered, in one sentence; puts it first */
+  holds_up?: string;
   /** {label, href}: something to open before answering; a dashboard path or https */
   link?: Record<string, unknown>;
   /** The design or deck it is about, as the session named it: an id or path */

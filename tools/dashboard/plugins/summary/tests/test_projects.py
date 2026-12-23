@@ -362,7 +362,7 @@ def test_a_link_that_only_opens_a_search_is_not_shown():
 
 def test_the_page_groups_by_project_with_its_status_first_seen_like_a_card(page, w):
     e = page
-    e.svc.submit("autonomy", "s2", "s2@beta", "B", dict(GOOD, id="q2", section="Other"), subject="s2@tag")
+    e.svc.submit("autonomy", "s2", "s2@beta", "B", dict(GOOD, id="q2", section="Lending"), subject="s2@tag")
     e.svc.submit("autonomy", "z3", "z3@beta", "B", dict(GOOD, id="q3", section="Alone"), subject="z3@tag")
     e.svc.tick("autonomy")
     assert len(e.topics()) == 3                                   # no projects yet: a section per session

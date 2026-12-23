@@ -139,7 +139,7 @@ def _build_ask(args) -> dict:
         options.append(item)
     body = {"ask": " ".join(args.words), "why": args.why or "", "default": args.default or "",
             "options": options, "look_first": bool(args.look_first), "section": args.section or "",
-            "open": bool(args.open), "design": args.design or "", "changes": args.changes or ""}
+            "open": bool(args.open), "design": args.design or "", "changes": args.changes or "", "holds_up": args.holds_up or ""}
     if args.link:
         label, _, href = args.link.partition("=")
         body["link"] = {"label": label.strip(), "href": href.strip()}
@@ -457,6 +457,7 @@ def register(sub) -> None:
     a.add_argument("words", nargs="*", help="the question, or list / withdraw ID / progress ID / adopt SESSION")
     a.add_argument("--why", help="what the answer unblocks: two short lines (≤140 characters)")
     a.add_argument("--section", help="the page section it belongs to: two or three plain words, e.g. \"Front page\"")
+    a.add_argument("--holds-up", metavar="SENTENCE", help="what stands still until this is answered (puts it first; one question at a time)")
     a.add_argument("--option", action="append", metavar="ID=LABEL", help="an answer button (1–4)")
     a.add_argument("--text", action="append", metavar="ID=TEXT", help="the full answer the session receives")
     a.add_argument("--then", action="append", metavar="ID=TITLE", help="what happens after this answer")

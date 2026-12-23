@@ -90,6 +90,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 #sv .opt:active{transform:scale(.975)}
 .stack:has(.clear){flex:none;padding-bottom:0}.clear{min-height:150px;grid-area:1/1;border-radius:24px;border:1.5px solid var(--line);display:grid;place-content:center;justify-items:center;text-align:center;padding:24px;gap:10px}
 .clear h2{font-size:29px}
+.holds{margin-top:12px;padding-left:12px;border-left:3px solid var(--tint);font-size:16px;line-height:1.38;color:var(--ink);text-wrap:pretty}.holds b{display:block;font-size:14px;font-weight:600;color:var(--sub)}.body .holds,.big .holds{font-size:18px;margin-top:18px}#sv .ask_ span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-wrap:balance}#sv .first .ask_{padding:12px 22px;font-size:18px;line-height:1.28}
 .about{font-size:18px;line-height:1.5;margin-top:18px;color:var(--ink);text-wrap:pretty}.to_{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:0 6px;font-size:15px}.to_ .sess{margin:0;min-width:0}.when,.age.end{color:var(--sub);font-size:14px;white-space:nowrap}.age.end{margin-top:auto;padding-top:14px}.acts.foot_{display:flex;align-items:center;justify-content:space-between;padding-top:4px;margin-bottom:-8px;color:var(--sub);font-size:14px}#sv .dismiss_{margin:0 -12px 0 0;color:var(--sub);font-size:15px}.ends_{display:flex;flex-wrap:wrap;gap:0 14px;margin-top:22px}#sv .ends_ .plain{margin:0;padding:0 12px 0 0}
 .sess{display:inline-flex;align-items:center;min-height:44px;margin:-12px 0;color:var(--ink);font-weight:500;text-decoration:underline;text-decoration-color:var(--tint);text-underline-offset:4px}
 .glow{animation:told 2s ease-out;border-radius:8px}@keyframes told{0%,25%{background-color:oklch(calc(var(--p) + var(--q)*.62) .09 var(--h)/.42);box-shadow:0 0 0 6px oklch(calc(var(--p) + var(--q)*.62) .09 var(--h)/.42)}to{background-color:transparent;box-shadow:0 0 0 6px transparent}}
@@ -177,7 +178,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  .card.over h2{font-size:calc(27px*var(--ns));line-height:1.12}.over h3{font-size:15px;font-weight:600;color:var(--sub);margin:18px 0 2px}.over .aim p{font-size:16.5px;line-height:1.42;color:var(--sub)}
  #sv .over .deed{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:0 11px;align-items:start;width:100%;padding:8px 0;text-align:left}#sv .over button.deed{min-height:44px}.over .deed .pips{height:22px;justify-content:center}.over .deed .pips i{transform:none;opacity:1}.over .deed b{font-size:16.5px;font-weight:500;line-height:1.32;text-wrap:pretty}.over .deed em{font-style:normal;font-size:14px;line-height:22px;color:var(--sub);font-variant-numeric:tabular-nums}
  .over .by{margin-top:auto;padding-top:18px}
- .need{max-width:428px;margin:0 auto}.say [hidden]{display:none!important}#sv .need .opt{width:100%;min-height:48px;border-radius:24px;background:oklch(from var(--o) calc(var(--p) + var(--q)*.71) .09 h);color:oklch(from var(--o) calc(var(--p) + var(--q)*.17) .04 h);box-shadow:none}.need p{min-height:48px;display:grid;place-items:center;color:var(--soft)}
+ .need{max-width:428px;margin:0 auto}#sv .need .plain{display:block;margin:0 auto -8px}.say [hidden]{display:none!important}#sv .need .opt{width:100%;min-height:48px;border-radius:24px;background:oklch(from var(--o) calc(var(--p) + var(--q)*.71) .09 h);color:oklch(from var(--o) calc(var(--p) + var(--q)*.17) .04 h);box-shadow:none}.need p{min-height:48px;display:grid;place-items:center;color:var(--soft)}
 }
 /* ---- a big screen: still one thing at a time. The question and its answers are on the left, and what the phone keeps
    behind a tap is beside them on the right. Scrolling brings the next one. Only what has something to say is listed. ---- */
@@ -451,8 +452,10 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    a.options.filter(function(o){return !o.detail_only}).forEach(function(o){acts.appendChild(optButton(a,o))});
    var pk=null;if(a.peek){pk=el('button','peek',a.peek.label);pk.onclick=function(e){e.stopPropagation();expand(a,c,a.peek.block)}}
    if(!acts.childNodes.length){var say_=el('button','opt go','Answer');say_.onclick=function(e){e.stopPropagation();expand(a,c)};acts.appendChild(say_)}
-   var row=el('div','row');add(row,pk,opens(a),talkIn(a,true),bubble(a));add(c,el('h2',null,a.ask),el('p','why',a.why),preview(a),row.childNodes.length?row:null,acts)}
+   var row=el('div','row');add(row,pk,opens(a),talkIn(a,true),bubble(a));add(c,el('h2',null,a.ask),holds(a),el('p','why',a.why),preview(a),row.childNodes.length?row:null,acts)}
  function receipt(a,w,st){var row=el('div','row'),t=w&&w.by&&st!=='done'?el('span','by',w.by):null;add(row,t,talkIn(a,true),bubble(a));return row.childNodes.length?row:null}
+ /* why this one is first: what stands still until it is answered */
+ function holds(a){return a.holds_up&&!a.answer?add(el('p','holds'),el('b',null,'Waiting on this '),document.createTextNode(a.holds_up)):null}
  function title(a){var w=a.answer.work||{};return status(a)==='done'?w.done_title||w.title:w.title}
  function said(a,full){var g=a.answer.files&&a.answer.files.filter(function(f){return f.image}).slice(0,3),got=g&&g.length?el('span','got'):null;if(got)g.forEach(function(f){var i=el('img');i.src=f.href;i.alt=f.name;got.appendChild(i)});var t=a.answer.text&&a.answer.option==='own-words'?a.answer.text:a.answer.label;return add(el('p','said'+(full||t.length<60?'':' short'),'You said '),el('b',null,/^[“"]/.test(t)?t:'“'+t+'”'),got)}
  /* ---- answered in their own words: their message is the card (OD-148). No headline until the session has said something, no "you said":
@@ -550,8 +553,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function leaveOver(c){left_=1;pile.splice(pile.indexOf(c),1);c.remove();over=false;rank();buzz();mark(topicsEl,state.selected.topic);drawUnder()}
  function goAsk(id){var x=find(id);if(!x)return;selectTopic(x.t.id);toFront(x.t,id);drawStack()}
  /* on the overview, in the place of the text box: no session answers for the whole organization */
- function needs(){var on=overOn(),l=[],b;need.hidden=!on;sayBox.hidden=on;if(!on)return false;$('.say').hidden=false;need.textContent='';org().topics.forEach(function(t){open_(t).forEach(function(a){if(!a.offer)l.push(a)})});
-   if(l.length){b=el('button','opt',l.length>1?'See the '+l.length+' questions for you':'See the question for you');b.onclick=function(){goAsk(l[0].id)};need.appendChild(b)}else need.appendChild(el('p',null,'Nothing needs you.'));return true}
+ function needs(){var on=overOn(),l=[],b;need.hidden=!on;sayBox.hidden=on;if(!on)return false;$('.say').hidden=false;need.textContent='';l=waiting_(org()).map(function(x){return x.a});
+   if(l.length&&l[0].holds_up){b=el('button','opt ask_');b.appendChild(el('span',null,l[0].ask));b.onclick=function(){goAsk(l[0].id)};need.appendChild(b);if(l.length>1){b=el('button','plain','and '+(l.length-1)+' more');b.onclick=function(){goAsk(l[1].id)};need.appendChild(b)}}
+   else if(l.length){b=el('button','opt',l.length>1?'See the '+l.length+' questions for you':'See the question for you');b.onclick=function(){goAsk(l[0].id)};need.appendChild(b)}else need.appendChild(el('p',null,'Nothing needs you.'));return true}
 
  /* ---- detail blocks: one renderer per type ---- */
  var B={
@@ -583,7 +587,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      if(!(w.final&&st!=='queued'))add(k,el('h3',null,'Changed your mind?'),el('p',null,w.quiet?'Nothing was changed. You’ll get the question back.':st==='done'?'The session will undo what it did, and you’ll get the question back.':st==='working'?'The session stops, puts things back, and you’ll get the question back.':'Nothing has changed yet. You’ll get the question back.'),b),add(body,k);
      var d=el('button','opt wide'+(st==='done'?' go':''),'Dismiss');d.onclick=function(){collapse(true);setTimeout(function(){dismiss(a)},calm.matches?0:240)};foot.appendChild(d);
      f.placeholder=a.ref&&a.ref.label||'Say something about this';onsend=function(v,up){return tell({kind:'card',ref:a.id,about:title(a)},a.ref,v,{label:a.ref&&a.ref.label||topicOf(a).title},up)};add(body,thread('card',a.id))}
-   else{add(body,el('h2','q',a.ask),el('p','why',a.why),preview(a),opens(a));blocks(a);add(body,talkIn(a),sessionLink(a,'asker',true));a.options.filter(function(o){return !o.detail_only}).forEach(function(o){foot.appendChild(optButton(a,o))});
+   else{add(body,el('h2','q',a.ask),holds(a),el('p','why',a.why),preview(a),opens(a));blocks(a);add(body,talkIn(a),sessionLink(a,'asker',true));a.options.filter(function(o){return !o.detail_only}).forEach(function(o){foot.appendChild(optButton(a,o))});
      f.placeholder=a.options.length?'Or answer in your own words':'Your answer';onsend=function(v,up){var asked=a.ask,l=added['q:'+a.id];function go(files){var x=find(a.id),q=x?x.a:a;if(q.answer){say('This question was answered meanwhile. Nothing was sent.');return false}answer(q,{id:'own-words',label:v,then:{title:'Sent to the session',steps:[]}},files,{asked:asked,added:l})}return up?up.then(function(r){return r?go(r):false}):go()}}
    if(a.ref)foot.appendChild(f)}
  /* ---- the full view: the card itself, grown to fill the screen. In the same loop as the cards: its top edge has a position y
@@ -798,6 +802,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* the shape says which: a ring with an arc is under way (it turns while something runs), a dot is an open question, a check is done, a dash comes later */
  function mark1(x,kind){var v=x.live,g;if(v)return glyph({answer:{work:{state:'working',live:v}}});g=el('i');g.innerHTML='<svg viewBox="0 0 18 18" aria-hidden="true">'+(kind==='done'?'<path d="M4.5 9.6l3 3 6-7" fill="none" stroke="var(--good)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>':kind==='now'?ring({color:'var(--work)',part:.3},5.4,2):kind==='waiting'?'<circle cx="9" cy="9" r="4.6" fill="var(--needs)"/>':'<path d="M5.5 9h7" stroke="var(--dim)" stroke-width="2" stroke-linecap="round"/>')+'</svg>';return g}
  function deed(x,kind){var b=el('button','deed'),p=el('span','pips'),v=x.live;p.appendChild(mark1(x,kind));add(b,p,el('b',null,x.text),el('em','n',v&&v.total?v.done+' of '+v.total:x.t?x.t.label:''));if(kind==='done'&&x.at)b.title=ago(x.at);b.onclick=function(){if(kind==='waiting')goTo(x.ask);else openItem(key(x))};if(replies(org()).some(function(m){return m.place.kind==='line'&&m.place.about===x.text})){var gl=p.firstChild;gl.className='new';gl.style.setProperty('--c','var(--good)')}return b}
+ /* every open question, what holds something up first, oldest first; then the rest in the page's order */
+ function waiting_(o){var l=[];o.topics.forEach(function(t){open_(t).forEach(function(a){if(!a.offer)l.push({t:t,a:a})})});return l.filter(function(x){return x.a.holds_up}).sort(function(x,y){return x.a.asked_at<y.a.asked_at?-1:1}).concat(l.filter(function(x){return !x.a.holds_up}))}
  /* one time, at the foot */
  function written(v){return el('p','by whole',v.run&&v.run.state==='writing'?'Being written again now':'Updated '+ago(v.at))}
  /* a panel shows whole lines only. What doesn't fit is behind "2 more": on the opening card the longest list gives up a line first; on a status
@@ -809,10 +815,12 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function fitFirst(){if(wide.matches)wall.querySelectorAll('.first,.info,.asked').forEach(fitLists)}
  if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fitFirst);addEventListener('resize',fitFirst);
  var GROUPS=[['now','Under way',4],['waiting','Waiting for you',3],['done','Finished',5],['next','Next',3]];
- function first(o){var c=el('article','big first'),l=el('div','l'),r=el('div','r'),low=el('div','low'),v=o.overview||{},d=digest(o),asks=[],b;o.topics.forEach(function(t){open_(t).forEach(function(a){if(!a.offer)asks.push(a)})});
+ function first(o){var c=el('article','big first'),l=el('div','l'),r=el('div','r'),low=el('div','low'),v=o.overview||{},d=digest(o),asks=waiting_(o).map(function(x){return x.a}),b;
    var n=d.done.length,m=d.now.length,line=v.where||(n||m?[n?n+(n>1?' things':' thing')+' finished':'',m?m+' under way':''].filter(Boolean).join(', '):asks.length?(asks.length>1?asks.length+' questions are':'One question is')+' waiting for you':'Nothing is running here');
    add(l,el('h2','q',line),v.at&&v.note?el('p','why',v.note):null);if(v.aim)add(l,add(el('div','aim'),el('h3',null,'What this is for'),el('p',null,v.aim)));
-   if(asks.length){b=el('button','opt go wide',asks.length>1?'See the '+asks.length+' questions for you':'See the question for you');b.onclick=function(){goTo(asks[0].id)};low.appendChild(b)}else low.appendChild(el('p','why whole','Nothing needs you.'));b=v.at?written(v):asks.length?null:firstStatus(v.run,'overview',{org:o.id});if(b)low.appendChild(b);l.appendChild(low);
+   if(asks.length&&asks[0].holds_up){b=el('button','opt go wide ask_');b.appendChild(el('span',null,asks[0].ask));b.onclick=function(){goTo(asks[0].id)};low.appendChild(b);
+     if(asks.length>1){b=el('button','plain',asks.length===2?'and 1 more':'and '+(asks.length-1)+' more');b.onclick=function(){goTo(asks[1].id)};low.appendChild(b)}}
+   else if(asks.length){b=el('button','opt go wide',asks.length>1?'See the '+asks.length+' questions for you':'See the question for you');b.onclick=function(){goTo(asks[0].id)};low.appendChild(b)}else low.appendChild(el('p','why whole','Nothing needs you.'));b=v.at?written(v):asks.length?null:firstStatus(v.run,'overview',{org:o.id});if(b)low.appendChild(b);l.appendChild(low);
    GROUPS.forEach(function(g){if(!d[g[0]].length)return;var s=el('section','grp');s.appendChild(el('h3',null,g[1]));d[g[0]].slice(0,g[2]).forEach(function(x){s.appendChild(deed(x,g[0]))});r.appendChild(s)});
    if(opened)['now','waiting','done','next'].some(function(g){var x=d[g].find(function(x){return key(x)===opened});if(x){r=itemView(x,g,o);return true}});
    c.appendChild(l);if(r.children.length)c.appendChild(r);else c.classList.add('solo');c.style.setProperty('--o',o.color||'#5b6b86');c.dataset.id='org:'+o.id;c.tabIndex=-1;c.setAttribute('aria-label',o.name+': '+line);return c}
@@ -848,6 +856,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    function waiting(t){return kind==='new'?cards(t).filter(function(a){return unread(a)&&phase(a)!=='trouble'}):kind==='trouble'||kind==='working'?cards(t).filter(function(a){return phase(a)===kind}).sort(function(a,b){return !!live(b)-!!live(a)}):t.asks.filter(function(a){return !a.answer&&!a.dismissed&&!a.offer})}
    function show(x,a){if(x[0].id!==state.selected.org)selectOrg(x[0].id);selectTopic(x[1].id);if(wide.matches){goTo(a.id);return}toFront(x[1],a.id);drawStack()}
    if(kind&&kind!=='ask'){var all=[],on=-1;l.forEach(function(x){waiting(x[1]).forEach(function(a){if(x[1]===topic()&&topId()===a.id)on=all.length;all.push([x,a])})});var y=all[(on+1)%all.length];if(y)show(y[0],y[1]);return}
+   /* what holds something up first, whichever organization; then the rest, and round again */
+   var run=[];state.orgs.forEach(function(o){waiting_(o).forEach(function(w){run.push([o,w.t,w.a])})});var press=run.filter(function(x){return x[2].holds_up});
+   if(press.length){run=press.concat(run.filter(function(x){return !x[2].holds_up}));var on_=run.findIndex(function(x){return x[2].id===topId()}),to_=run[(on_+1)%run.length];show(to_,to_[2]);return}
    var i=l.findIndex(function(x){return x[0].id===state.selected.org&&x[1].id===state.selected.topic}),t=l[i][1],top=t.asks.findIndex(function(a){return a.id===topId()});
    /* the rest of this section in its own order, then the following sections, then back to the start of this one */
    var here=waiting(t).filter(function(a){return t.asks.indexOf(a)>top})[0];if(here){show(l[i],here);return}
