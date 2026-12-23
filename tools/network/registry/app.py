@@ -847,6 +847,10 @@ def create_app(
     from .totals import HOUR_S, MAX_HOURS, NetworkTotals, OPERATOR_ORG, running_low
     totals = NetworkTotals(hub, store, metrics, now_fn, relay=relay_name, path=db_path)
     app.state.totals = totals
+    from .pair_rate import ORG_RATE
+    from .usage import KEEP_DAYS, OrgUsage
+    usage = OrgUsage(store, metrics, now_fn, relay=relay_name)
+    app.state.usage = usage
     app.state.host_routes = host_routes
     app.state.metrics = metrics
     app.state.witness_key = witness_key
@@ -1257,6 +1261,43 @@ def create_app(
         the answer does not confirm the organization exists."""
         raise HTTPException(status_code=404, detail="unknown org binding")
 
+    async def _member_gate(request: Request, org_uuid: str, *, any_adopted_seq: bool) -> dict:
+        """The payload of a request only the organization's own people may make:
+        its root, a key delegated from it, or a member's delegate with a
+        membership proof. Every refusal, a malformed proof included, is the
+        unknown org: a distinct answer would confirm the binding exists."""
+        t = now()
+        try:
+            envelope = _parse_envelope(await _read_json(request), proof_by_root=any_adopted_seq)
+            binding = _require_binding(store, org_uuid, t)
+            _verify_envelope_signature(
+                envelope, "POST", str(request.url.path), t)
+            store.purge_expired_revocations(now=t)
+            _verify_signer_chain(
+                envelope["signer"], envelope.get("cert"), binding, store, t,
+                membership_proof=envelope.get("membership_proof"),
+                any_adopted_seq=any_adopted_seq,
+            )
+        except Exception:
+            raise HTTPException(status_code=404, detail="unknown org binding") from None
+        return envelope["payload"]
+
+    @app.post("/v1/orgs/{org_uuid}/usage/query")
+    async def query_usage(org_uuid: str, request: Request):
+        """What the organization sent through this network, by UTC day, and the
+        speed it has, for its own members (usage.py). A proof under an older
+        member list is refused here: somebody removed must not read on."""
+        payload = await _member_gate(request, org_uuid, any_adopted_seq=False)
+        _require_fields(payload, allowed=frozenset({"days"}), required=frozenset(),
+                        what="usage query")
+        days = payload.get("days", 31)
+        if type(days) is not int or not 1 <= days <= KEEP_DAYS:
+            raise _bad_request(f"days must be an integer in 1..{KEEP_DAYS}")
+        grant = grants.for_org(org_uuid)
+        return {**usage.answer(org_uuid, days=days),
+                "granted": grant.priority,
+                "rate_bytes": grant.rate_bytes if grant.priority else ORG_RATE}
+
     @app.post("/v1/orgs/{org_uuid}/membership/query")
     async def query_membership_state(org_uuid: str, request: Request):
         """The registry's current verified membership tuple, for the org's
@@ -1270,22 +1311,7 @@ def create_app(
         current one). Every refusal, including an unknown org, is the same
         404, so an outsider learns nothing about the organization (operator,
         2026-12-03, graph://dcdba7fe-3f8)."""
-        t = now()
-        try:
-            envelope = _parse_envelope(await _read_json(request), proof_by_root=True)
-            binding = _require_binding(store, org_uuid, t)
-            _verify_envelope_signature(
-                envelope, "POST", str(request.url.path), t)
-            store.purge_expired_revocations(now=t)
-            _verify_signer_chain(
-                envelope["signer"], envelope.get("cert"), binding, store, t,
-                membership_proof=envelope.get("membership_proof"),
-                any_adopted_seq=True,
-            )
-        except Exception:
-            # Every refusal, a malformed proof included, is the unknown org:
-            # a distinct answer would confirm the binding exists.
-            raise HTTPException(status_code=404, detail="unknown org binding") from None
+        await _member_gate(request, org_uuid, any_adopted_seq=True)
         state = store.get_membership_state(org_uuid)
         if state is None:
             raise HTTPException(
@@ -2398,6 +2424,7 @@ def create_app(
         app.state.background = [
             asyncio.create_task(enforce_forever(hub, store, host_routes)),
             asyncio.create_task(totals.run()),
+            asyncio.create_task(usage.run()),
             asyncio.create_task(retention.run(store, now_fn)),
         ]
 
@@ -2409,6 +2436,8 @@ def create_app(
         await asyncio.gather(*tasks, return_exceptions=True)
         with contextlib.suppress(Exception):
             totals.sample()     # the counts since the last minute
+        with contextlib.suppress(Exception):
+            usage.sample()
 
     if metrics_port is not None:
         # Private metrics exposition (auto-albp6.9) on its OWN loopback

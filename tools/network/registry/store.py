@@ -436,6 +436,18 @@ CREATE TABLE IF NOT EXISTS relay_grants (
     rate_bytes     INTEGER NOT NULL DEFAULT 67108864
 );
 
+-- What each organization sent through a relay on a UTC day (registry/usage.py).
+-- Only the organization's own members read it; no member, machine or link.
+CREATE TABLE IF NOT EXISTS org_usage_days (
+    org_uuid  TEXT NOT NULL,
+    day       INTEGER NOT NULL,
+    relay     TEXT NOT NULL,
+    page      INTEGER NOT NULL DEFAULT 0,
+    link      INTEGER NOT NULL DEFAULT 0,
+    machine   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (org_uuid, day, relay)
+) WITHOUT ROWID;
+
 -- Organizations blocked on this network (registry/blocks.py). A row is the
 -- block; removing it is taking the block back. Everything the organization
 -- owns here stays as it is meanwhile. Written by the administrator CLI only.
@@ -937,6 +949,32 @@ class RegistryStore:
         return [dict(row) for row in self._conn.execute(
             "SELECT * FROM network_totals WHERE hour >= ? AND hour < ? ORDER BY hour, relay",
             (since, until))]
+
+    @_locked
+    def add_org_usage(self, day: int, relay: str, added: dict[str, dict[str, int]]) -> None:
+        """Add bytes to each organization's row of *day*: org -> page/link/machine."""
+        with self._conn:
+            self._conn.executemany(
+                "INSERT INTO org_usage_days (org_uuid, day, relay, page, link, machine)"
+                " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(org_uuid, day, relay) DO UPDATE SET"
+                " page = page + excluded.page, link = link + excluded.link,"
+                " machine = machine + excluded.machine",
+                [(org, day, relay, n["page"], n["link"], n["machine"])
+                 for org, n in added.items()])
+
+    @_locked
+    def org_usage(self, org_uuid: str, *, since: int) -> list[dict]:
+        """The organization's days from *since* on, all relays together."""
+        return [dict(row) for row in self._conn.execute(
+            "SELECT day, SUM(page) AS page, SUM(link) AS link, SUM(machine) AS machine"
+            " FROM org_usage_days WHERE org_uuid = ? AND day >= ? GROUP BY day ORDER BY day",
+            (org_uuid, since))]
+
+    @_locked
+    def delete_org_usage(self, *, before: int) -> int:
+        cur = self._conn.execute("DELETE FROM org_usage_days WHERE day < ?", (before,))
+        self._conn.commit()
+        return cur.rowcount
 
     _DEAD_LINKS = (
         "(revoked_at IS NOT NULL AND revoked_at < :cut)"

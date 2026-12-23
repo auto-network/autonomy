@@ -37,6 +37,8 @@ STREAM_REFUSE_REASONS = frozenset({
     "stream_cap", "open_refused", "open_timeout",
 })
 RELAY_PATHS = ("page", "link", "machine")
+#: What an organization that is no UUID is counted under.
+OTHER_ORG = "other"
 LEASE_EVENTS = frozenset({"register", "renew", "renew_all", "release", "expire"})
 DNS01_RESULTS = frozenset({"ok", "refused"})
 DNS_RCODES = frozenset({"noerror", "nxdomain", "refused", "servfail", "notimp",
@@ -48,7 +50,7 @@ _ORG_RE = re.compile(r"^[0-9a-fA-F-]{1,64}\Z")
 def _san_org(org: str) -> str:
     """Orgs are UUIDs; anything else collapses to 'other' so a malformed or
     hostile org string can never inject label text or widen cardinality."""
-    return org if isinstance(org, str) and _ORG_RE.match(org) else "other"
+    return org if isinstance(org, str) and _ORG_RE.match(org) else OTHER_ORG
 
 
 class RegistryMetrics:
@@ -113,6 +115,13 @@ class RegistryMetrics:
         if full == "relay":
             self._refused_full += 1
         self._pair_refusals["relay" if full == "relay" else "organization"] += 1
+
+    def by_organization(self) -> dict[str, dict[str, int]]:
+        """Bytes handed on since this process started: organization -> path."""
+        moved: dict[str, dict[str, int]] = {}
+        for (org, path, _direction), n in list(self._bytes.items()):
+            moved.setdefault(org, dict.fromkeys(RELAY_PATHS, 0))[path] += n
+        return moved
 
     def sums(self) -> dict:
         """Totals since this process started, with nobody in them."""
