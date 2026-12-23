@@ -32,9 +32,10 @@ SHOWN = 40                      # remarks the page gets, newest last
 
 class DocumentService:
     def __init__(self, messages: MessageService, writers, *, read: Callable[[str, str], dict | None],
-                 suggest: Callable[..., dict], keep: Callable[..., dict], me: Callable[[str], str]) -> None:
+                 suggest: Callable[..., dict], keep: Callable[..., dict], me: Callable[[str], str],
+                 ended: Callable[[str], bool] = lambda ref: False) -> None:
         self.messages, self.writers, self.read, self.suggest, self.keep_wording = messages, writers, read, suggest, keep
-        self.me = me
+        self.me, self.ended = me, ended
         self._deciding = threading.Lock()
 
     def writer(self, org: str, note: str) -> str:
@@ -82,7 +83,9 @@ class DocumentService:
         remarks, said = self._remarks(org, document["note"]), []
         for key, row in remarks:
             place, last = row["place"], (row.get("replies") or [None])[-1]
+            at = self._where(document, place) if not last else None     # still on its way: the page shows where
             said.append({"id": key.rpartition(":")[2], "text": row["text"], "at": row["at"],
+                         **({"start": at[0], "end": at[1]} if at else {}),
                          "state": "replied" if last else "delivered" if row.get("delivery") == "delivered" else "waiting",
                          **({"reply": {k: v for k, v in last.items() if k != "wording"}} if last else {})})
         talked = []
@@ -95,7 +98,7 @@ class DocumentService:
         ref = self.writer(org, document["note"])
         return {**{k: v for k, v in document.items() if k != "source"},
                 "suggestions": document["suggestions"] + talked,
-                "writer": {"ref": ref, "label": label_of(ref)} if ref else None, "said": said[-SHOWN:]}
+                "writer": {"ref": ref, "label": label_of(ref), "ended": self.ended(ref)} if ref else None, "said": said[-SHOWN:]}
 
     @staticmethod
     def _where(document: dict, place: dict) -> tuple[int, int] | None:

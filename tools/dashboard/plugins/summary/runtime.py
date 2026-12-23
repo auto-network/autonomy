@@ -837,6 +837,26 @@ def message_service():
 _DOCUMENTS = None
 
 
+def _ended_here(ref: str) -> bool:
+    """A session of this machine that is known not to run. One on another
+    machine isn't assumed to have ended."""
+    name, _, machine = ref.partition("@")
+    return (not machine or machine.lower() == machine_label().lower()) and session_ended(name)
+
+
+def session_name(ref: str) -> str:
+    """What the page calls the session *ref* (name@machine); '' when this
+    machine doesn't know it."""
+    try:
+        from tools.dashboard.dao import dashboard_db
+        name, _, machine = ref.partition("@")
+        here = not machine or machine.lower() == machine_label().lower()
+        row = dashboard_db.get_session(name) if here else _sessions_everywhere().get(ref)
+        return str((row or {}).get("label") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def document_service():
     global _DOCUMENTS
     if _DOCUMENTS is None:
@@ -845,7 +865,7 @@ def document_service():
         _DOCUMENTS = documents.DocumentService(
             message_service(), MemorySetStore("DocumentWriterV1") if MOCK else _SetStore(WRITER_SET_ID),
             read=lambda org, note: graph_ops.note_document(note, org=org), suggest=graph_ops.suggest_wording,
-            keep=graph_ops.keep_suggestion, me=my_persona)
+            keep=graph_ops.keep_suggestion, me=my_persona, ended=_ended_here)
     return _DOCUMENTS
 
 

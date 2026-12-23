@@ -196,6 +196,26 @@ def test_after_a_restart_a_waiting_remark_still_reads_as_one(d, monkeypatch):
     assert "~~~\nPush hard.\n~~~" in out[0] and "graph document say" in out[0] and "graph ask reply" not in out[0]
 
 
+def test_the_page_knows_a_writer_that_has_ended_and_where_a_remark_waits(d, monkeypatch):
+    d.live = False
+    d.say("Push hard.", "Softer.")
+    said = d.view()["said"][0]
+    assert {"start": said["start"], "end": said["end"]} == d.at("Push hard.") and d.view()["writer"]["ended"] is False
+    d.docs.ended = lambda ref: ref == W
+    assert d.view()["writer"]["ended"] is True
+    monkeypatch.setattr(runtime, "machine_label", lambda: "Alpha")
+    monkeypatch.setattr(runtime, "session_ended", lambda name: name == "writer")
+    assert runtime._ended_here("writer@alpha") and not runtime._ended_here("writer@beta") and not runtime._ended_here("other@alpha")
+
+
+def test_the_writer_is_called_by_its_name(monkeypatch):
+    from tools.dashboard.dao import dashboard_db
+    monkeypatch.setattr(runtime, "machine_label", lambda: "Alpha")
+    monkeypatch.setattr(dashboard_db, "get_session", lambda name: {"label": "The six rules"} if name == "writer" else None)
+    monkeypatch.setattr(runtime, "_sessions_everywhere", lambda: {"far@Beta": {"label": "Far away"}})
+    assert [runtime.session_name(r) for r in ("writer@Alpha", "far@Beta", "nobody@Alpha")] == ["The six rules", "Far away", ""]
+
+
 def test_only_its_writer_answers_and_unclear_words_come_back_once(d):
     r = d.say("Push hard.", "Softer.")
     assert d.answer(r["id"], who="other@alpha")["status"] == "missing"
@@ -245,10 +265,10 @@ def test_only_the_operator_reads_and_speaks(who, expected, monkeypatch, d):
 def test_the_operator_through_the_routes(monkeypatch, d):
     c, _e = client(OPERATOR, monkeypatch)
     monkeypatch.setattr(runtime, "_DOCUMENTS", d.docs)
-    monkeypatch.setattr("tools.dashboard.plugins.summary.entrypoints.api._session_label", lambda ref: "The writer")
+    monkeypatch.setattr(runtime, "session_name", lambda ref: "The writer")
     monkeypatch.setattr("tools.dashboard.plugins.summary.librarian.machine_tag", lambda: "tag")
     v = c.get(f"/api/summary/document/{d.note}").json()
-    assert v["writer"] == {"ref": W, "label": "The writer"} and "source" not in v
+    assert v["writer"] == {"ref": W, "label": "The writer", "ended": False} and "source" not in v
     ok = c.post(f"/api/summary/document/{d.note}/say", json={**d.at("Push hard."), "version": 1, "text": "Softer."})
     assert ok.status_code == 200 and d.out
     d.answer(ok.json()["id"], wording="Push gently.")

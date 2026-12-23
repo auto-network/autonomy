@@ -51,7 +51,9 @@ const address = new Promise((ok, no) => { server.stdout.on('data', d => { const 
     await photo('door.png'); await t.wait(60); await t.js(`document.querySelector('.dv-tray .send').click()`); out['a photo alone goes to the writer'] = await until(`/until ten/.test(document.querySelector('.dv-line').textContent)`) && /door\.png/.test((await control('')).heard) && /Say what broke/.test((await control('')).heard);
     await t.js('window.FAIL=1'); await photo('gone.png'); await t.wait(300); await say('With this.'); await t.wait(500); out['one that did not upload keeps the words'] = await words('.dv-tray .tx') === 'With this.' && !/gone/.test((await control('')).heard) && await t.js(`!document.querySelector('.dv-mode').textContent`);
     await t.js(`window.FAIL=0;document.querySelector('.dv-tray .strip button').click()`); await t.wait(100);
-    await control('live=0'); await say('Warmer.'); out['a writer that is not running'] = await until(`/isn\u2019t running/.test(document.querySelector('.dv-mode').textContent)`);
+    await control('live=0'); await say('Warmer.'); out['a writer that is not running'] = await until(`/can\u2019t be reached/.test(document.querySelector('.dv-mode').textContent)`);
+    await t.tap('.dv-grab').catch(() => {}); await escape(); await t.wait(400); await t.tap('.dv-done'); await until(`!document.querySelector('.dv')`); await control('gone=1'); await t.tap('.card a[href*="document="]'); await until(s('Say what')); await t.wait(500); await see('Say what'); await tap('Say what');
+    out['opened again, it still says so, and that nobody answers'] = await until(`/words are kept, but The keeper isn\u2019t running/.test(document.querySelector('.dv-mode').textContent)`); await control('gone=0');
     await escape(); await t.wait(300);
     await t.js(`(f=>{window.HELD=[];window.fetch=(u,o)=>HELD&&/document\\/[^/]+$/.test(u)?new Promise(r=>HELD.push(()=>r(f(u,o)))):f(u,o)})(window.fetch.bind(window))`);      // no update reaches the page for now
     await see('Then try'); await tap('Then try'); await control('live=1&edit=' + encodeURIComponent('Then try it again.|Then go home.')); await say('Shorter.');

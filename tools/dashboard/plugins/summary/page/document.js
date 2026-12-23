@@ -14,7 +14,7 @@
  */
 (function () {
   'use strict';
-  var WORD_MS = 55, EASE = 'cubic-bezier(.22,.9,.28,1)', TOP = 72;
+  var WORD_MS = 55, QUIET_MS = 45000, EASE = 'cubic-bezier(.22,.9,.28,1)', TOP = 72;
   var calm = window.matchMedia && matchMedia('(prefers-reduced-motion:reduce)').matches;
   var CSS = [
     '.dv{position:fixed;inset:0;z-index:60;background:var(--sheet);color:var(--ink);visibility:hidden;clip-path:inset(var(--t) var(--r) var(--b) var(--l) round 18px);transition:clip-path .42s cubic-bezier(.2,.85,.25,1),visibility 0s .42s;outline:none}',
@@ -128,7 +128,7 @@
       load().then(arrived, function () { /* keep what is shown; asked for again below */ }).then(function () { loading = false; if (again) { again = false; refresh(); } });
     }
     /* A reply is announced by the dashboard's event stream; asking now and then covers a missed one. */
-    var es = null, tick = 0, beat = setInterval(function () { tick++; if (!document.hidden && (sents.some(function (m) { return !m.reply; }) ? tick % 2 === 0 : tick % 15 === 0)) refresh(); }, 1000);
+    var es = null, tick = 0, beat = setInterval(function () { tick++; if (!document.hidden && (sents.some(function (m) { return !m.reply; }) ? tick % 2 === 0 : tick % 15 === 0)) refresh(); if (doc && sel && about(sel) && !about(sel).reply) talk(); }, 1000);
     try { es = new EventSource('/api/events'); es.addEventListener('setting.changed', function (ev) { try { if (/^session\.message/.test(JSON.parse(ev.data).set_id)) refresh(); } catch (e) { /* not ours */ } }); } catch (e) { /* the clock covers it */ }
 
     /* ---- drawing ---- */
@@ -235,8 +235,12 @@
       if (!sel) return; var m = about(sel), g = sel.sug, heard = about(sel, true), r = heard && heard.reply, keptOne = keptAt(sel);
       if (!r && g) doc.said.forEach(function (x) { if (x.reply && g.talk && x.id === g.id) r = x.reply; });
       line.textContent = ''; if (r) { add(line, el('p', null, r.text), r.sub ? el('p', null, r.sub) : null); }
-      mode.className = 'dv-mode' + (m && !m.reply && m.state !== 'waiting' ? ' wait' : '');
-      mode.textContent = !doc.writer ? 'Nobody answers for this document yet.' : !m || m.reply ? '' : m.state === 'sending' ? 'Sending' : m.state === 'waiting' ? 'It isn\u2019t running right now. It gets this as soon as it is.' : (doc.writer.label || 'The writer') + ' has it';
+      var who = doc.writer && doc.writer.label || 'The writer', open_ = m && !m.reply, quiet = open_ && Date.now() - m.at > QUIET_MS;
+      mode.className = 'dv-mode' + (open_ && m.state !== 'waiting' && !quiet && !doc.writer.ended ? ' wait' : '');
+      mode.textContent = !doc.writer ? 'Nobody answers for this document yet.' : open_ && m.state === 'sending' ? 'Sending'
+        : doc.writer.ended ? (open_ ? 'Your words are kept, but ' : '') + who + ' isn\u2019t running, so nobody answers right now.'
+        : !open_ ? '' : m.state === 'waiting' ? who + ' can\u2019t be reached right now. It gets this as soon as it can.'
+        : who + ' has it' + (quiet ? ', but hasn\u2019t answered yet. Your words are kept.' : '');
       now.classList.toggle('on', !!(g || keptOne)); choose.classList.toggle('on', !!g); boxAt.style.display = doc.writer ? '' : 'none';
       old.textContent = g ? (showOld ? 'See the new wording' : 'See the old wording') : 'Undo the change you kept';
     }
@@ -244,7 +248,7 @@
     /* files: from the page's box, a promise of what was uploaded, or of null when something wasn't (the box says so) */
     function say(words, files) {
       words = String(words || '').trim(); if (!sel || (!words && !files)) return Promise.resolve(false);
-      var m = { start: sel.start, end: sel.end, state: 'sending', text: words }, version = doc.version; sents.push(m); settle(); talk();
+      var m = { start: sel.start, end: sel.end, state: 'sending', text: words, at: Date.now() }, version = doc.version; sents.push(m); settle(); talk();
       return Promise.resolve(files).then(function (up) {
         if (files && !up) { sents = sents.filter(function (x) { return x !== m; }); talk(); return false; }
         return post(m, version, up);
@@ -257,9 +261,13 @@
         sents = sents.filter(function (x) { return x !== m; }); talk(); notice(e.status === 409 ? 'The text has changed. Have another look.' : 'That didn\u2019t send. Your words are still here.'); if (e.status === 409) refresh(); return false;
       });
     }
+    /* Opened again: what is still on its way is shown where it was said. */
+    function waitingFrom(d) {
+      d.said.forEach(function (x) { if (x.start != null && !x.reply) sents.push({ id: x.id, start: x.start, end: x.end, text: x.text, at: Date.parse(x.at) || 0, state: x.state === 'waiting' ? 'waiting' : 'delivered' }); });
+    }
     function arrived(d) {
       if (closed) return; var was = doc, m = null; doc = d;
-      if (!was) { render(); return; }
+      if (!was) { waitingFrom(d); render(); return; }
       sents.forEach(function (s) { if (s.id && !s.reply) d.said.forEach(function (x) { if (x.id === s.id) { s.state = x.state === 'waiting' ? 'waiting' : 'delivered'; if (x.reply) { s.reply = x.reply; m = s; } } }); });
       if (m) {
         var g = d.suggestions.filter(function (x) { return x.talk && x.id === m.id; })[0];
@@ -342,7 +350,7 @@
     function keys(e) { if (e.key === 'Escape') { if (sel) letGo(); else self.close(); } }
     document.addEventListener('keydown', keys); done.onclick = function () { self.close(); };
     shapeFrom(); root.getBoundingClientRect(); requestAnimationFrame(function () { root.classList.add('open'); root.focus({ preventScroll: true }); });
-    load().then(function (d) { if (closed) return; doc = d; render(); boxAt.appendChild(box()); if (!touched) hint.textContent = d.writer ? 'Tap any sentence to talk about it' : ''; },
+    load().then(function (d) { if (closed) return; doc = d; waitingFrom(d); render(); boxAt.appendChild(box()); if (!touched) hint.textContent = d.writer ? 'Tap any sentence to talk about it' : ''; },
       function (e) { text.appendChild(el('p', null, e.status === 404 ? 'This document isn\u2019t here any more.' : 'This document didn\u2019t open. Go back and try again.')); });
     this.state = function () { return { doc: doc, sel: sel, sents: sents, writing: !!writing }; };
   }

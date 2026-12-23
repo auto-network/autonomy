@@ -650,7 +650,7 @@ async def get_document(request: Request) -> JSONResponse:
 
     def find():
         for org in rt.PAGE_ORGS:
-            out = rt.document_service().view(org, note, _session_label)
+            out = rt.document_service().view(org, note, rt.session_name)
             if out:
                 return out
         return None

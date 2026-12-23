@@ -68,7 +68,7 @@ def start():
     service.compose["passage"] = documents.compose
     S["docs"] = documents.DocumentService(
         service, runtime.MemorySetStore("DocumentWriterV1"), read=lambda org, note: ops.note_document(note, org=org),
-        suggest=ops.suggest_wording, keep=ops.keep_suggestion, me=lambda _org: "op")
+        suggest=ops.suggest_wording, keep=ops.keep_suggestion, me=lambda _org: "op", ended=lambda _ref: not S["live"] and S.get("gone", False))
     S["note"] = ops.create_note(TEXT, org="autonomy")["id"]
     S["docs"].take("autonomy", S["note"], "w@a")
 
@@ -124,6 +124,8 @@ async def control(request):
     q = request.query_params
     if "live" in q:
         S["live"] = q["live"] == "1"
+    if "gone" in q:
+        S["gone"] = q["gone"] == "1"
     if "delay" in q:
         S["delay"] = float(q["delay"])
     if "edit" in q:
