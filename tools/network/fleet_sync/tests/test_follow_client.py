@@ -158,13 +158,13 @@ class _ReplayChannel:
         pass
 
 
-def _follower(tmp_path, connect):
+def _follower(tmp_path, connect, slug=SLUG):
     """A follower scheduler with a followed mirror at SLUG and an injected
     follow dialer."""
     orgs_dir = tmp_path / "follower" / "orgs"
     orgs_dir.mkdir(parents=True)
-    mirror = orgs_dir / f"{SLUG}.db"
-    GraphDB.create_org_db(SLUG, type_="followed", org_id=ORG, path=mirror).close()
+    mirror = orgs_dir / f"{slug}.db"
+    GraphDB.create_org_db(slug, type_="followed", org_id=ORG, path=mirror).close()
     machine = KeyPair.generate()
     root = KeyPair.generate()
     scheduler = fss.FleetSyncScheduler(fss.FleetSyncRuntimeConfig(
@@ -172,7 +172,7 @@ def _follower(tmp_path, connect):
         roster_entries=lambda: (), peer_addresses=lambda: {},
         personal_db_path=tmp_path / "follower" / "personal.db",
         poll_interval=60.0,
-        sync_scopes=lambda: {SLUG: mirror},
+        sync_scopes=lambda: {slug: mirror},
         follow_connect=connect,
     ))
     return scheduler, mirror
@@ -538,3 +538,35 @@ def test_a_publisher_that_sends_everything_leaves_only_public_rows(tmp_path, mon
     assert {i.mutation.address[0] for i in kept} == {"s1", "autonomy.org"}
     assert _mirror_sources(mirror) == {"s1": "published"}
     assert _mirror_count(mirror, "settings") == 1
+
+
+# ── the follower's own name for what it follows ──
+
+
+@pytest.mark.parametrize("name", ["acme-99999999", "ada", "otherorg"])
+def test_it_may_be_followed_under_any_name(tmp_path, monkeypatch, name):
+    """The first sweep and the change after it arrive, and nothing of another
+    organization the publisher holds under exactly that name."""
+    server = _build_server(tmp_path, floor_at=200, rows=[
+        ("s1", 100, "published"), ("s2", 200, "published")])
+    other = tmp_path / "server" / "otherorg.db"
+    db = GraphDB(other)
+    _insert_source(db.conn, "not-yours", 100, "published")
+    db.conn.commit()
+    db.close()
+    scopes = {**server.config.sync_scopes(), "otherorg": other}
+    server._scope_paths = lambda: scopes
+    row = {"org_uuid": ORG, "rendezvous": "https://relay/l/tok",
+           "link_pub": "ab" * 32}
+    follower, mirror = _follower(
+        tmp_path, connect=lambda r: _server_channel_coro(server), slug=name)
+    assert asyncio.run(follower._sync_follow_scope(name, row)) == "ok"
+    assert set(_mirror_sources(mirror)) == {"s1", "s2"}
+    db = GraphDB(_server_org_db(server))
+    with db.conn._fleet_sync_functions_owner.transaction(300, "tx-demote"):
+        db.conn.execute("UPDATE sources SET publication_state='curated' WHERE id='s2'")
+    db.close()
+    monkeypatch.setattr(fss.SQLiteFleetSyncStore, "covered_persona_frontiers",
+                        lambda self: {"p": 300})
+    assert asyncio.run(follower._sync_follow_scope(name, row)) == "ok"
+    assert set(_mirror_sources(mirror)) == {"s1"}

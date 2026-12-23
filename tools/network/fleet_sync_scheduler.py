@@ -3143,20 +3143,24 @@ class FleetSyncScheduler:
         served this machine's scope for that organization.
 
         A ``follow`` admission (org:follow link, design of record
-        graph://5f2f5a49-00d §10.3) is confined the same way to the scope
-        ``_org_scopes_for`` maps its organization to; the check names itself so
-        a refused personal or cross-org follow is unambiguous in the log."""
+        graph://5f2f5a49-00d §10.3) is confined to the organization its link
+        grants, whatever name the request carries: a follower only knows the
+        name it gave its own mirror, which may be another than ours, and it
+        learns the genesis id with its first sweep. So the name decides
+        nothing and opens nothing; ``personal`` is refused as malformed."""
         if admitted_org is None:
             return scope
         mine = self._org_scopes_for(admitted_org)
         if scope == admitted_org and len(mine) == 1:
             return mine[0]
-        if scope not in mine:
-            if follow:
+        if follow:
+            if scope == "personal" or len(mine) != 1:
                 raise FleetSyncProtocolError(
                     f"follow scope confinement: scope {scope!r} is not the "
                     "organization this follow admission names"
                 )
+            return mine[0]
+        if scope not in mine:
             raise FleetSyncProtocolError(
                 f"scope {scope!r} is not the organization this connection "
                 "was admitted to"

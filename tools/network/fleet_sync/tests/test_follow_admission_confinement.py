@@ -14,6 +14,8 @@ import asyncio
 import time
 from pathlib import Path
 
+import pytest
+
 from tools.graph.db import GraphDB
 from tools.graph.schemas.fleet_sync_peer_scope import (
     FLEET_SYNC_PEER_SCOPE_SET_ID,
@@ -135,14 +137,19 @@ def test_follow_refuses_the_personal_scope_naming_the_check(tmp_path):
         raise AssertionError("a follow requesting personal must be refused")
 
 
-def test_follow_refuses_another_orgs_scope_naming_the_check(tmp_path):
+def test_the_followers_own_name_for_it_opens_only_the_granted_org(tmp_path):
+    """A follower asks with the name it gave its mirror. Whatever that is, even
+    the name of another organization held here, the link's organization is
+    served."""
     scheduler, _ = _build(tmp_path)
-    try:
-        scheduler._confine_scope("someotherorg", ORG, follow=True)
-    except FleetSyncProtocolError as exc:
-        assert "follow scope confinement" in str(exc)
-    else:
-        raise AssertionError("a follow requesting another org must be refused")
+    for name in ("someotherorg", ORG, ORG_SCOPE):
+        assert scheduler._confine_scope(name, ORG, follow=True) == ORG_SCOPE
+
+
+def test_an_org_this_machine_does_not_hold_is_refused(tmp_path):
+    scheduler, _ = _build(tmp_path)
+    with pytest.raises(FleetSyncProtocolError, match="follow scope confinement"):
+        scheduler._confine_scope(ORG_SCOPE, "ee" * 32, follow=True)
 
 
 def test_a_pull_naming_the_personal_scope_is_refused_end_to_end(tmp_path):
