@@ -1202,7 +1202,8 @@ def _load_workspaces_uncached() -> dict[str, WorkspaceV1]:
     # A slug is one store: the inventory can list it twice (a legacy
     # orgs/<name>.db beside a relocated local store, both named for it), and
     # reading it twice would count its own workspaces as a collision.
-    for slug in dict.fromkeys(ref.slug for ref in refs):
+    # An organization only followed offers no workspace.
+    for slug in dict.fromkeys(ref.slug for ref in refs if ref.type != "followed"):
         for wid, workspace in _workspaces_in_org(slug).items():
             if wid in out:
                 collided.add(wid)
