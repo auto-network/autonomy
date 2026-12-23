@@ -13,6 +13,11 @@
     html, body { margin: 0; height: 100%;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: #111827; color: #e5e7eb; }
+    /* A card taller than the screen scrolls; centred by its margins, its top
+       stays in reach. */
+    #unlock-lock { overflow-y: auto; }
+    #unlock-card { flex-shrink: 0; height: auto; min-height: 100%; margin-block: auto; }
+    @media (min-width: 768px) { #unlock-card { min-height: 0; } }
     .unlock-submitting {
       cursor: wait;
       background: linear-gradient(115deg, #4f46e5, #6366f1);
@@ -64,7 +69,7 @@
     </div>
 
     <!-- The lock: full-screen on mobile, dim+blur overlay panel on desktop -->
-    <div class="fixed inset-0 z-40 flex flex-col items-center justify-center
+    <div id="unlock-lock" class="fixed inset-0 z-40 flex flex-col items-center
                 bg-gray-900 md:bg-gray-950/70 md:backdrop-blur-sm px-6 py-10">
       <div id="unlock-card" data-testid="unlock-card"
            class="w-full h-full md:h-auto md:max-w-sm flex flex-col text-center

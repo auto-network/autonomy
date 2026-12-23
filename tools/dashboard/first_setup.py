@@ -345,7 +345,8 @@ class FirstSetupMiddleware:
             return JSONResponse({"error": "the code could not be checked; "
                                           "the container's output says why"}, status_code=503)
         if token is None:
-            return JSONResponse({"error": "That code isn't right, or it has run out."},
+            return JSONResponse({"error": "That code isn't right, or it has run out. "
+                                          "Get a new one with the command below."},
                                 status_code=403)
         response = JSONResponse({"ok": True})
         # Secure except on the loopback door, where Safari drops such a cookie.
