@@ -638,9 +638,12 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    Object.defineProperty(box,'value',{get:text,set:function(v){tx.textContent=v||'';if(unseen()){had=v||'';if(k)drafts[k]=had}sync();tx.scrollTop=tx.scrollHeight;if(box.fit)box.fit()}});
    Object.defineProperty(box,'placeholder',{set:function(v){tx.dataset.hint=v;tx.setAttribute('aria-label',v);if(box.named)box.named()}});
    /* what was typed stays with the section or question it was typed for */
+   /* what the row's Clear takes away (dictate.js); it comes back through giveBack() */
+   box.files=function(l){var was=added[k]||[];if(l){if(l.length)added[k]=l;else delete added[k];drawStrips()}return was};
+   box.forget=function(){delete drafts['why '+k];delete lostPhoto_[k]};      /* the notes over the words were about those words */
    box.key_=function(){return k};box.draft=function(key){if(key===k)return;recover(key);k='';box.value=had=drafts[key]||'';k=key;box.found=!!had.trim();box.strip()};box.box=tx;add(box,pic,inp,lost,strip,tx,b);sync();
    /* dictation (production only): adds a microphone; box.to() says which session the box writes to */
-   if(window.SUMMARY_VOICE)window.SUMMARY_VOICE.attach(box,{tx:tx,send:b,drafts:drafts,say:say,room:room,made:rowMade,still:function(){return press},most:mostLines});return box}
+   if(window.SUMMARY_VOICE)window.SUMMARY_VOICE.attach(box,{tx:tx,send:b,drafts:drafts,say:say,room:room,made:rowMade,still:function(){return press},most:mostLines,whom:function(key){return toNow_(key)},back:function(at,v,to,l){return giveBack(at,v,to,l)}});return box}
  /* ---- the session behind a question: one small button on the card, its name in the full view ---- */
  var TALK='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5Z"/></svg>';
  function owner(a){return topicOf(a)}
@@ -734,7 +737,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    if(how==='glide'&&!calm.matches){root.classList.add('glide');void root.offsetHeight;clearTimeout(glideT);glideT=setTimeout(function(){root.classList.remove('glide');fit()},190);root.style.setProperty('--talk',talkRoom()+'px');root.style.setProperty('--bar',barHeight()+'px')}
    else if(!root.classList.contains('glide'))fit()}
  /* as many lines as leave the card its title */
- function mostLines(b){if(wide.matches||b!==sayBox)return 99;return Math.floor((innerHeight-stack.getBoundingClientRect().top-26-60-28-132-($('.say .th')?142:0)-['.ex','.whose_'].reduce(function(n,x){var e=$('.say '+x);return n+(e?e.offsetHeight:0)},0))/24)}
+ function mostLines(b){if(wide.matches||b!==sayBox)return 99;return Math.floor((innerHeight-stack.getBoundingClientRect().top-26-74-28-132-($('.say .th')?142:0)-['.ex','.whose_'].reduce(function(n,x){var e=$('.say '+x);return n+(e?e.offsetHeight:0)},0))/24)}
  function rowMade(){if(rowMade.done)return;rowMade.done=true;root.addEventListener('pointerdown',function(e){press=!!e.target.closest('.acts,.foot .opt')},true);
    ['pointerup','pointercancel'].forEach(function(n){addEventListener(n,function(){if(!press)return;setTimeout(function(){press=false;[sayBox,$('.foot .ed')].forEach(function(b){if(b&&b.fit)b.fit()})},60)},true)})}
  function fit(){if(wide.matches)return;root.style.setProperty('--talk',talkRoom()+'px');root.style.setProperty('--bar',barHeight()+'px');if(!pile.length)return;root.style.setProperty('--edges',14*Math.min(2,pile.length-1+left_)+'px');
@@ -1115,6 +1118,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  var litT=0;function light_(){sayBox.classList.remove('lit_');void sayBox.offsetWidth;sayBox.classList.add('lit_');clearTimeout(litT);litT=setTimeout(function(){sayBox.classList.remove('lit_')},1600);if(!sayBox.classList.contains('can-talk'))sayBox.box.focus({preventScroll:true})}
  var sayBox=editor(function(v,up,for_){return (boxIs||boxFor()).send(v,up,for_)});sayBox.to=function(){var s=(boxIs||boxFor()).to;return s&&s.ref};$('.say').appendChild(sayBox);
  ['click','keydown','input'].forEach(function(n){sayBox.addEventListener(n,function(e){if(n==='click'?!e.target.closest('.mic,.send'):n==='keydown'&&e.key!=='Enter')return;if(sayBox.classList.contains('talking'))ownEnd=true;else if(n==='input')stays=false},true)});
+ sayBox.place=function(p){if(!p)return boxIs;boxIs=p;if(p.swap)toOf[p.key]=p.to;sayBox.draft(p.key);sayBox.who=p.name;sayBox.placeholder=p.name||'Say something';sayWhose()};
  /* emptied, or no longer listening: it is the top card's again */
  new MutationObserver(function(){if(boxIs&&!boxHeld()&&!sameBox(boxFor(),boxIs))aimBox();else if(sayBox.classList.contains('away_')!==(boxHeld()&&!sameBox(boxFor(),boxIs))||whose.isConnected!==saysWhose_())sayWhose()}).observe(sayBox,{attributes:true,attributeFilter:['class']});
  setInterval(function(){root.querySelectorAll('.ed').forEach(function(e){var k=e.key_&&e.key_();if(k&&!e.classList.contains('has')&&!e.classList.contains('sending'))release_(k)})},1000);

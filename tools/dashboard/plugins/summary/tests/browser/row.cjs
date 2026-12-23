@@ -21,7 +21,7 @@ const THREE = 'Block them from Monday on, but give everyone who has a drill at h
     out['the session has its name in the space'] = b.text.trim() === 'Lending desk'; await tap('.say .name_'); b = await box(); out['a tap on the row opens nothing'] = b.edit === 'false' && !b.focus && !b.on;
     // the microphone: its button, and its state in the icon alone
     await tap('.say .mic'); b = await box(); out['getting it: the icon says so, no word does'] = /waiting/.test(b.cls) && b.text.trim() === 'Lending desk' && b.box.h === 48; out['the label says it'] = await js(`return /Getting/.test(say.mic.getAttribute('aria-label'))`); await shot('2a-getting');
-    await hears('Block them'); b = await box(); out['listening'] = b.on && /talking/.test(b.cls) && !/waiting/.test(b.cls) && b.text.replace(/\s+/g, ' ').trim() === 'Block them Lending desk'; await shot('2-listening');
+    await hears('Block them'); b = await box(); out['listening'] = b.on && /talking/.test(b.cls) && !/waiting/.test(b.cls) && b.text.replace(/\s+/g, ' ').replace('Clear', '').trim() === 'Block them Lending desk'; await shot('2-listening');
     await hears(THREE); b = await box(); await shot('3-three-lines');
     out['three lines, whole'] = Math.abs(b.lines - 3) < .05; out['the words have the full width, nothing beside them'] = b.words.w >= b.box.w - 1 && b.row.every(x => x.t >= b.words.b - .5);
     await nothing('listening', true); await tap('.card h2'); await js(`$('.sheet .x').click();await wait(700)`);

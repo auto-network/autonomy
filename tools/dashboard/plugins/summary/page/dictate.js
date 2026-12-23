@@ -27,14 +27,15 @@
     + '#sv .talking.waiting .mic i{animation:sv-mic 1s ease-in-out infinite}@keyframes sv-mic{50%{opacity:.45}}'
     + '#sv .tx[data-voice]:empty:before{content:attr(data-voice)}'
     + '#sv .keys,.grip_,.name_{display:none}#sv .ed:not(.row_) .clip_{flex:1;min-width:0;display:flex}'
-    + '#sv .ed.row_{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto auto;align-items:center;gap:0;cursor:default}'
-    + '#sv .row_ .lost_{grid-row:2;grid-column:1/-1;padding:10px 18px 0}#sv .row_ .strip{grid-row:3;grid-column:1/-1;order:0}#sv .row_ .grip_{display:block;grid-row:1;grid-column:1/-1;height:0;overflow:hidden;touch-action:none;cursor:ns-resize}#sv .row_.words .grip_{height:22px;margin:-10px 0 0}#sv.glide{transition:padding-bottom .16s ease-out}#sv.glide .row_ :is(.clip_,.grip_){transition:height .16s ease-out,margin .16s ease-out}.grip_:before{content:"";display:block;width:38px;height:4px;border-radius:4px;margin:16px auto 0;background:currentColor;opacity:.34}'
+    + '#sv .ed.row_{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto auto;align-items:center;gap:0;cursor:default;position:relative}'
+    + '#sv .row_ .lost_{grid-row:2;grid-column:1/-1;padding:10px 18px 0}#sv .row_ .strip{grid-row:3;grid-column:1/-1;order:0}#sv .row_ .grip_{display:block;grid-row:1;grid-column:1/-1;height:0;overflow:hidden;touch-action:none;cursor:ns-resize}#sv .row_.top_ .grip_{height:26px}#sv .row_.top_:not(.words):not(.has) .grip_{height:38px}#sv .row_:not(.words) .grip_:before{visibility:hidden}#sv .clr_{display:none;position:absolute;right:4px;top:-8px;height:44px;min-width:60px;padding:0 14px;font-size:15px;font-weight:550;color:var(--sub,var(--soft));touch-action:manipulation}#sv .row_:is(.has,.undo_):not(.sending) .clr_{display:block}#sv .row_.undo_ .clr_{color:var(--ink);font-weight:650}#sv.glide{transition:padding-bottom .16s ease-out}#sv.glide .row_ :is(.clip_,.grip_){transition:height .16s ease-out,margin .16s ease-out}.grip_:before{content:"";display:block;width:38px;height:4px;border-radius:4px;margin:7px auto 0;background:currentColor;opacity:.34}'
     + '#sv .row_ .clip_{grid-row:4;grid-column:1/-1;overflow:hidden;height:0;touch-action:none}#sv .row_.over .clip_,#sv .row_.typing .clip_{touch-action:pan-y}'
     + '#sv .row_ .tx{box-sizing:border-box;height:100%;min-height:0;max-height:none;width:100%;padding:4px 18px 0!important;overflow:hidden;user-select:none;-webkit-user-select:none;cursor:default}#sv .row_.over .tx,#sv .row_.typing .tx{overflow-y:auto}#sv .row_.typing .tx{user-select:text;-webkit-user-select:text;cursor:text}#sv .row_ .tx:empty:before{content:none}'
     + '#sv .row_.cut .tx{-webkit-mask:linear-gradient(transparent,#000 24px);mask:linear-gradient(transparent,#000 24px)}'
     + '#sv .row_ .pic,#sv .row_ .name_,#sv .row_ .keys,#sv .row_ .mic,#sv .row_ .send{grid-row:5;margin:0}#sv .row_ .pic{grid-column:1}#sv .row_ .name_{grid-column:2;display:block;padding:12px 6px;font-size:16px;line-height:24px;color:var(--sub,var(--soft));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:none;user-select:none;-webkit-user-select:none}'
     + '#sv .row_ .keys{grid-column:3;display:grid;width:48px;height:48px;place-items:center;touch-action:manipulation}#sv .row_ .mic{grid-column:4}#sv .row_ .send{grid-column:5}#sv .keys i{width:36px;height:36px;border-radius:36px;display:grid;place-items:center;color:var(--soft)}#sv .keys svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}#sv .typing .keys i{background:var(--ink);color:var(--bg)}'
     + '#sv .row_.waiting:not(.trouble) .mic i{background:none;color:oklch(.72 .17 25);box-shadow:inset 0 0 0 2px oklch(.68 .19 25)}#sv .row_.trouble .mic i{background:oklch(.8 .15 75);color:#1b1406;position:relative;animation:none}#sv .row_.trouble .mic i:after{content:"!";position:absolute;right:-3px;top:-4px;width:16px;height:16px;border-radius:16px;background:#1b1406;color:oklch(.86 .15 75);font:700 12px/16px system-ui;text-align:center}'
+    + '@media(max-width:899px){#sv:has(.say .row_) .sheet:not(.open)~.toast{bottom:calc(var(--bar,74px) + 4px)}}'
     + '@media(prefers-reduced-motion:reduce){#sv .talking.waiting .mic i{animation:none;opacity:.6}}';
 
   var said = null, capture = null, drafts = null, saved = '', say = function () {};
@@ -171,6 +172,7 @@
 
   function hear(c, snap) {
     if (capture !== c || !snap) return;
+    if (c.clearing) { c.revision = snap.revision; return; }           // the row's Clear: they go on talking
     if (!owns(c)) return stop(false);
     var first = !c.seen; c.seen = true;
     if (first && !snap.text) { c.revision = snap.revision; return; }
@@ -240,12 +242,39 @@
   }
   function size(box) {
     if (!box.row || box.held || box.still()) return;                 // under a finger on an answer nothing moves; it comes when that is lifted
-    var some = !!box.box.textContent || box.classList.contains('typing'), was = box.h, had = box.classList.contains('words');
+    var some = !!box.box.textContent || box.classList.contains('typing'), was = box.h, had = box.classList.contains('words'), top = some || !!box.undo || box.classList.contains('has'), up = box.classList.contains('top_');
     if (!some) box.pulled = false;
     var h = some ? PAD + LINE * (box.pulled ? limit(box) : Math.min(limit(box), lines(box))) : 0;
-    if (h === was && had === some && box.took === box.full()) { newest(box); return; }
-    box.h = h; box.classList.toggle('words', some); box.took = box.full(); box.room(box, 'glide'); tall(box, h); newest(box);
+    if (h === was && had === some && top === up && box.took === box.full()) { newest(box); return; }
+    box.h = h; box.classList.toggle('words', some); box.classList.toggle('top_', top); box.took = box.full(); box.room(box, 'glide'); tall(box, h); newest(box);
   }
+  /* Clear empties the box at once, asks nothing and leaves the microphone as it is: they go on talking. For six seconds the same button brings
+     words and photos back, before whatever was said since; to the session they were for, also when the box shows another by then. */
+  function join(a, b) { return a && b ? a.replace(/\s+$/, '') + ' ' + b : a || b; }
+  function wipe(box) {
+    var words = box.value, files = box.files(), c = capture && capture.box === box ? capture : null;
+    if (!words.trim() && !files.length || box.classList.contains('sending')) return;
+    unwipe(box); box.undo = { at: Date.now(), words: words, files: files, key: box.key, to: box.whom(box.key), place: box.place ? box.place() : null, t: setTimeout(function () { unwipe(box); }, 6000) };
+    box.forget(); box.files([]);
+    if (c) { c.clearing = true; c.prefix = c.last = ''; box.value = ''; c.expected = box.value; c.api.clearBuffer('clear'); c.clearing = false; } else box.value = '';
+    label(box);
+  }
+  function unwipe(box) { if (box.undo) { clearTimeout(box.undo.t); box.undo = null; label(box); } }
+  function back(box) {
+    var u = box.undo, c = capture && capture.box === box ? capture : null, now = box.whom(box.key), waits; unwipe(box);
+    if (box.key === u.key && (now && now.ref || '') === (u.to && u.to.ref || '')) {                    // the same box, for the same one: before what was said since
+      box.files(u.files.concat(box.files()));
+      if (c) { c.prefix = join(u.words, c.prefix).replace(/\s*$/, ' '); box.value = c.prefix + (c.last || ''); c.expected = box.value; } else box.value = join(u.words, box.value);
+    } else {
+      // The box is another card's by now, or writes to somebody else. The words are for whom they were for, and are never mixed: the page's one way back.
+      waits = box.back(u.key, u.words, u.to, u.files.length ? u.files : undefined);
+      if (waits) say('Those words were for ' + (u.to && u.to.label || 'another session') + '. They come back when this box is free.');
+      else if (box.key !== u.key && !c && !box.value.trim() && box.place && u.place) box.place(u.place);
+      else if (box.key !== u.key) say('Your words are back where you wrote them.');
+    }
+    size(box);
+  }
+  function label(box) { box.clr.textContent = box.undo ? 'Undo' : 'Clear'; box.clr.setAttribute('aria-label', box.undo ? 'Undo: bring the words back' : 'Clear what you said'); box.classList.toggle('undo_', !!box.undo); size(box); }
   function tall(box, h) { box.h = h; box.clip.style.height = h.toFixed(1) + 'px'; more(box); }
   function newest(box) { if (!box.away) box.box.scrollTop = box.box.scrollHeight; more(box); }
   function more(box) { var tx = box.box; box.classList.toggle('over', tx.scrollHeight > tx.clientHeight + 2); box.classList.toggle('cut', tx.scrollTop > 2 && box.h > PAD + LINE * 1.5); }
@@ -294,11 +323,14 @@
     var k = document.createElement('button'), clip = document.createElement('div'), grip = document.createElement('div'), name = document.createElement('span'), tx = o.tx;
     k.type = 'button'; k.className = 'keys'; k.innerHTML = KEYS; k.setAttribute('aria-label', 'Keyboard'); clip.className = 'clip_'; grip.className = 'grip_'; name.className = 'name_';
     if (o.made) o.made();
-    box.keys = k; box.clip = clip; box.h = 0; box.took = 48; box.room = o.room; box.still = o.still; box.most = o.most;
-    box.full = function () { return box.querySelector('.lost_').offsetHeight + box.querySelector('.strip').offsetHeight + (box.classList.contains('words') ? 12 : 0) + box.h + 48; };
+    box.keys = k; box.clip = clip; box.h = 0; box.took = 48; box.room = o.room; box.still = o.still; box.most = o.most; box.whom = o.whom; box.back = o.back;
+    box.full = function () { return box.querySelector('.lost_').offsetHeight + box.querySelector('.strip').offsetHeight + (!box.classList.contains('top_') ? 0 : box.classList.contains('words') || box.classList.contains('has') ? 26 : 38) + box.h + 48; };
     box.insertBefore(grip, box.firstChild); box.insertBefore(clip, tx); clip.appendChild(tx); box.insertBefore(name, box.mic); box.insertBefore(k, box.mic);
     box.named = function () { name.textContent = box.who || tx.dataset.hint || ''; }; box.fit = function () { size(box); };
-    box.sent = function () { if (box.row) typing(box, false); };
+    box.sent = function () { if (box.row) { typing(box, false); unwipe(box); } };
+    var clr = document.createElement('button'); clr.type = 'button'; clr.className = 'clr_'; box.clr = clr; box.appendChild(clr); label(box);
+    clr.addEventListener('pointerdown', function (e) { e.preventDefault(); });
+    clr.addEventListener('click', function (e) { e.stopPropagation(); if (!box.undo) wipe(box); else if (Date.now() - box.undo.at > 400) back(box); });        // a double tap is one Clear
     k.addEventListener('pointerdown', function (e) { e.preventDefault(); });                        // so the box keeps its focus until the click
     k.addEventListener('click', function (e) { e.stopPropagation(); typing(box, !box.classList.contains('typing')); });
     // The phone put its keyboard away. A card drawn anew takes the box out of the page as well: then the new one types on (taken).
