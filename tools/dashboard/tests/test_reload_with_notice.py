@@ -620,3 +620,82 @@ def test_an_unchanged_tls_pair_never_restarts(sup, monkeypatch, tmp_path):
     sup.script = [_make_ready(sup), lambda: None, lambda: None, _exit()]
     rwn._run_with_handoff(sup)
     assert len([e for e in sup.timeline if e.startswith("spawn:")]) == 1
+
+
+# ── where the kernel gives no file watcher (auto-fmlhd) ──────────
+
+
+class RefusedByTheKernel(Exception):
+    """watchfiles' own error is no OSError."""
+
+
+@pytest.fixture
+def library(monkeypatch):
+    """watchfiles, which this image may not have: what watch() is asked for."""
+    asked = []
+
+    def watch(*dirs, **kw):
+        asked.append((dirs, kw))
+        return iter([set(), {(1, "/code/a.py")}])
+    monkeypatch.setitem(__import__("sys").modules, "watchfiles", SimpleNamespace(watch=watch))
+    return asked
+
+
+def _reloader(watcher, release, monkeypatch):
+    monkeypatch.setattr(rwn.platform, "uname", lambda: SimpleNamespace(release=release))
+
+    class Reloader(rwn.BaseReload):
+        def __init__(self):
+            self.reload_dirs, self.should_exit = ["/code"], object()
+            self.process = FakeProcess()
+            if watcher is not None:
+                self.watcher = watcher
+
+        def should_restart(self):
+            return [path for _kind, path in next(self.watcher)] or None
+    return Reloader()
+
+
+def _refusing():
+    raise RefusedByTheKernel("Too many open files (os error 24)")
+    yield
+
+
+def test_without_a_free_watcher_it_looks_and_says_so_once(library, monkeypatch, caplog):
+    """It ended here, and the worker served the old code for good."""
+    reloader = _reloader(_refusing(), "5.15.0-generic", monkeypatch)
+    rwn._choose_watcher(reloader)
+    assert library == []
+    assert [next(reloader) for _ in range(3)] == [None, None, ["/code/a.py"]]
+    (dirs, kw), = library
+    assert dirs == ("/code",) and kw["force_polling"] and kw["poll_delay_ms"] == 3000
+    assert kw["stop_event"] is reloader.should_exit and kw["yield_on_timeout"]
+    assert len([r for r in caplog.records if "looking for changes" in r.getMessage()]) == 1
+
+
+def test_on_wsl_it_looks_at_its_own_pace_from_the_start(library, monkeypatch):
+    untouched = iter([])
+    reloader = _reloader(untouched, "6.6.114.1-microsoft-standard-WSL2", monkeypatch)
+    rwn._choose_watcher(reloader)
+    assert reloader.watcher is not untouched and library[0][1]["poll_delay_ms"] == 3000
+
+
+def test_a_watcher_the_kernel_gives_is_kept(library, monkeypatch):
+    given = iter([{(1, "/code/a.py")}])
+    reloader = _reloader(given, "5.15.0-generic", monkeypatch)
+    rwn._choose_watcher(reloader)
+    assert next(reloader) == ["/code/a.py"] and reloader.watcher is given and library == []
+
+
+def test_an_error_while_looking_is_not_answered_with_looking(library, monkeypatch):
+    reloader = _reloader(iter([]), "microsoft-standard", monkeypatch)
+    rwn._choose_watcher(reloader)
+    reloader.watcher = _refusing()
+    with pytest.raises(RefusedByTheKernel):
+        next(reloader)
+
+
+def test_uvicorns_reloader_without_watchfiles_stays_as_it_is(library, monkeypatch):
+    reloader = _reloader(None, "microsoft-standard", monkeypatch)
+    rwn._choose_watcher(reloader)
+    assert not hasattr(reloader, "watcher") and library == []

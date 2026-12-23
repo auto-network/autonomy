@@ -47,6 +47,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import platform
 import signal
 import ssl
 import tempfile
@@ -82,6 +83,12 @@ _DEFAULT_READY_TIMEOUT_SECONDS = 900.0
 _STOP_GRACE_SECONDS = 15.0
 #: A serving worker that died is respawned no more often than this.
 _RESPAWN_BACKOFF_SECONDS = 10.0
+
+#: How often the reloader looks for changed files where it can't have the
+#: kernel tell it. Every 0.3 s, the library's default, took 18 % of a core
+#: around the clock on a WSL machine; every 3 s takes about a tenth of that,
+#: and a hand-off begins that much later (auto-fmlhd, 2026-12-23).
+_LOOK_EVERY_MS = 3000
 
 OUTCOME_READY = "ready"
 OUTCOME_DIED = "died"
@@ -128,9 +135,44 @@ def _remember_changes(self: BaseReload, changes) -> None:
 def _next_capturing(self: BaseReload):
     """``should_restart`` (via ``__next__``) is the one place the reloader
     knows *what* changed; ``restart()`` does not receive it."""
-    changes = _original_next(self)
+    try:
+        changes = _original_next(self)
+    except StopIteration:
+        raise
+    except Exception as exc:  # noqa: BLE001 — watchfiles has an error type of its own
+        # The user's inotify instances are used up. Uvicorn's reloader would
+        # end here, and its worker serve the old code for good.
+        if getattr(self, "_looks", True):
+            raise
+        logger.warning("No file watcher for the code (%s): looking for changes every %.0f s",
+                       exc, _LOOK_EVERY_MS / 1000)
+        _look_for_changes(self)
+        return None
     _remember_changes(self, changes)
     return changes
+
+
+def _look_for_changes(self: BaseReload) -> None:
+    """Give a WatchFiles reloader a watcher that looks by itself."""
+    from watchfiles import watch
+
+    self._looks = True
+    self.watcher = watch(
+        *self.reload_dirs, watch_filter=None, stop_event=self.should_exit,
+        yield_on_timeout=True, ignore_permission_denied=True,       # as uvicorn's own
+        force_polling=True, poll_delay_ms=_LOOK_EVERY_MS)
+
+
+def _choose_watcher(self: BaseReload) -> None:
+    """Before the first look: on WSL, where watchfiles never asks the kernel,
+    look at our own pace. Elsewhere uvicorn's watcher stays, until it is
+    refused (_next_capturing). Uvicorn's other reloader, without watchfiles,
+    has no watcher and stays as it is."""
+    if not hasattr(self, "watcher"):
+        return
+    self._looks = False
+    if "microsoft-standard" in platform.uname().release.lower():
+        _look_for_changes(self)
 
 
 # ── incumbent notice ───────────────────────────────────────────────────────
@@ -420,6 +462,7 @@ def _tls_pair_changed(self: BaseReload) -> bool:
 def _run_with_handoff(self: BaseReload) -> None:
     self.startup()
     self._tls_pair = _tls_pair_signature(self.config)
+    _choose_watcher(self)
     for changes in self:
         if changes:
             logger.warning(
