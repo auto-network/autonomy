@@ -520,6 +520,10 @@ def _bundle_cost_sql() -> str:
 MAX_FETCH_BYTES = 8 * 1024 * 1024
 
 
+#: Head announcements kept for one organization, over all its topics.
+MAX_ORG_HINTS = 300
+
+
 class BundleStorageFull(Exception):
     """No room for this bundle: the organization's own share of the mailbox is
     used, or what those without a grant share."""
@@ -1327,20 +1331,27 @@ class RegistryStore:
 
         Re-announcing the head set already at the tip is a no-op that
         returns the existing seq — periodic heartbeat pushes from a quiet
-        org must not grow the hint stream.
+        org must not grow the hint stream. The newest MAX_ORG_HINTS of the
+        organization, over all its topics, are kept: a reader needs only the
+        latest heads, and what it missed in between they contain.
         """
         latest = self.latest_hint(org_uuid, topic)
         if latest is not None and latest["heads"] == heads:
             return latest["seq"]
+        # One sequence for all topics of the organization: the newest row is
+        # never deleted, so a number is never given twice, and a reader's
+        # cursor stays right on a topic whose rows are all gone.
         # seq allocation is a single INSERT..SELECT so concurrent writers
         # cannot both observe the same MAX and collide on the PK
         row = self._conn.execute(
             "INSERT INTO topic_hints (org_uuid, topic, seq, heads, signer_pub, published_at)"
             " SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?"
-            " FROM topic_hints WHERE org_uuid = ? AND topic = ?"
+            " FROM topic_hints WHERE org_uuid = ?"
             " RETURNING seq",
-            (org_uuid, topic, json.dumps(heads), signer_pub, now, org_uuid, topic),
+            (org_uuid, topic, json.dumps(heads), signer_pub, now, org_uuid),
         ).fetchone()
+        self._conn.execute("DELETE FROM topic_hints WHERE org_uuid = ? AND seq <= ?",
+                           (org_uuid, row[0] - MAX_ORG_HINTS))
         self._conn.commit()
         return row[0]
 

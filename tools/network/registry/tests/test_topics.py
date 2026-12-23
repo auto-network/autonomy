@@ -271,3 +271,25 @@ def test_protocol_caps_are_cross_pinned():
     assert MAX_BUNDLE_EVENTS == MAX_BUNDLE_HASHES == MAX_WANT_HASHES
     assert MAX_DEPOSIT_BYTES == MAX_BUNDLE_BYTES
     assert MIN_BUNDLE_BYTES == _NONCE_LEN + 16
+
+
+def test_announcements_keep_the_newest_and_a_gap_costs_a_reader_nothing(
+        client, app, clock, root, bound_org, monkeypatch):
+    from tools.network.registry import store as store_module
+
+    monkeypatch.setattr(store_module, "MAX_ORG_HINTS", 5)
+    quiet = publish(client, clock, root, [H1], topic=CONTENT, expect=201).json()["seq"]
+    seqs = [publish(client, clock, root, [f"{n:064x}"], expect=201).json()["seq"]
+            for n in range(12)]
+    rows = app.state.store._conn.execute("SELECT COUNT(*) FROM topic_hints").fetchone()[0]
+    assert rows == 5 and seqs == sorted(set(seqs))
+    # A reader that stopped at the second one gets the rest there is, the
+    # latest among it, and a cursor to go on from.
+    body = poll(client, clock, root, since=seqs[1]).json()
+    assert body["hints"][-1]["heads"] == body["latest"]["heads"] == [f"{11:064x}"]
+    assert body["next_since"] == seqs[-1]
+    assert poll(client, clock, root, since=seqs[-1]).json()["hints"] == []
+    # The quiet topic lost its only row; its next one is still new to a reader.
+    assert poll(client, clock, root, since=quiet, topic=CONTENT).json()["latest"] is None
+    publish(client, clock, root, [H2], topic=CONTENT, expect=201)
+    assert [h["heads"] for h in poll(client, clock, root, since=quiet, topic=CONTENT).json()["hints"]] == [[H2]]
