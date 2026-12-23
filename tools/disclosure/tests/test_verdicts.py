@@ -391,6 +391,19 @@ def test_an_unchecked_commit_is_refused_and_its_check_queued_once(world):
     assert primer._checked(job)["clone_session"] == "auto-9"
 
 
+def test_a_job_is_bounded_by_what_there_is_to_read(world, monkeypatch):
+    from tools.disclosure import batches
+    repo, _shas, _store = world
+    sizes = {"a": 60, "b": 60, "c": 40, "d": 900, "e": 10, "f": 10, "g": 10}
+    monkeypatch.setattr(batches, "_characters", lambda _repo, sha: sizes[sha])
+    monkeypatch.setattr(batches, "JOB_CHARACTERS", 150)
+    cut = lambda: ["".join(sha for sha, _k in job) for job in batches.batches(repo, [(n, "") for n in sizes])]  # noqa: E731
+    assert cut() == ["ab", "c", "d", "efg"]             # in order, and a large one alone
+    monkeypatch.setattr(batches, "JOB_COMMITS", 2)
+    assert cut() == ["ab", "c", "d", "ef", "g"]
+    assert batches.batches(repo, []) == []
+
+
 def test_only_this_operators_own_dashboards_verdicts_count(world, monkeypatch):
     monkeypatch.undo()
     rows = [({"key": k, "payload": json.dumps({"verdict": "clear"})}, who, False)

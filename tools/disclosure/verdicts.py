@@ -17,14 +17,13 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from tools.disclosure.batches import batches
 from tools.disclosure.scan_key import scan_key
 from tools.graph.schemas.disclosure_verdict import (
     BLOCKING, DISCLOSURE_VERDICT_REVISION, DISCLOSURE_VERDICT_SET_ID)
 
 JOB_TYPE = "disclosure_scan"
 _RULES = re.compile(r'"rules": "([0-9.-]+)"')
-#: Commits one job judges (agents/librarians/disclosure_scanner/primer.py).
-JOB_COMMITS = 20
 _RUN_ID = re.compile(rf"librarian-{JOB_TYPE}-([0-9a-f-]{{8}})-\d{{8}}-\d{{6}}")
 _PROVENANCE = re.compile(r"^Autonomy-Provenance: autonomy://[0-9a-f]+/([A-Za-z0-9-]+)/\d+\s*$", re.MULTILINE)
 
@@ -202,7 +201,7 @@ def _git(repo: Path, *args: str) -> str:
 
 def scan(repo: Path, repo_name: str, commits: list[tuple[str, str]], org: str, session: str) -> int:
     """Queue scans of *commits* ``(sha, key)`` that none waits for, one job
-    for each author's run of them. Returns how many jobs."""
+    or more for each author's run of them. Returns how many jobs."""
     from agents.librarian_db import enqueue
 
     covered, stacks = waiting(org), []
@@ -212,13 +211,15 @@ def scan(repo: Path, repo_name: str, commits: list[tuple[str, str]], org: str, s
         covered.add(key)
         named = _PROVENANCE.search(_git(repo, "log", "-1", "--format=%B", sha, "--"))
         author = named[1] if named else session
-        if not stacks or stacks[-1][0] != author or len(stacks[-1][1]) == JOB_COMMITS:
+        if not stacks or stacks[-1][0] != author:
             stacks.append((author, []))
-        stacks[-1][1].append({"sha": sha, "key": key})
-    for author, stack in stacks:
+        stacks[-1][1].append((sha, key))
+    jobs = [(author, [{"sha": sha, "key": key} for sha, key in batch])
+            for author, stack in stacks for batch in batches(repo, stack)]
+    for author, stack in jobs:
         enqueue(JOB_TYPE, payload=json.dumps(
             {"session": author, "clone_session": session, "repo": repo_name, "org": org, "commits": stack}))
-    return len(stacks)
+    return len(jobs)
 
 
 def unclear(repo: Path, repo_name: str, shas: list[str], org: str, session: str) -> list[str]:

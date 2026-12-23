@@ -17,9 +17,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-#: Commits one job judges (agents/librarians/disclosure_scanner/primer.py).
-JOB_COMMITS = 20
-
 
 def _fail(message: str) -> None:
     print(f"  ✗ {message}", file=sys.stderr)
@@ -59,16 +56,18 @@ def cmd_scan(args) -> None:
 
     from .cli import _dashboard_json
 
+    from tools.disclosure.batches import batches
+
     session = os.environ.get("AUTONOMY_SESSION") or _fail("AUTONOMY_SESSION is not set: run it in a session")
     commits = _commits(args.commits)
     known = _verdicts(commits)
     todo = [(sha, key) for sha, key, _title in commits if key not in known or known[key].get("again")
             # Its second reader's job was lost.
             or (known[key].get("waits_for_second") and not known[key].get("queued"))]
-    for start in range(0, len(todo), JOB_COMMITS):
+    for batch in batches(Path.cwd(), todo):
         out = _dashboard_json("POST", "/api/librarians/jobs", {"job_type": "disclosure_scan", "payload": {
             "session": args.author or session, "clone_session": session, "repo": repo_name(),
-            "commits": [{"sha": sha, "key": key} for sha, key in todo[start:start + JOB_COMMITS]]}}, timeout=60)
+            "commits": [{"sha": sha, "key": key} for sha, key in batch]}}, timeout=60)
         if not out.get("job_id"):
             _fail(out.get("error") or "the scan was not queued")
     again = sum(bool(known.get(key, {}).get("again")) for _sha, key in todo)
