@@ -149,6 +149,30 @@ def test_what_was_not_acknowledged_is_sent_again_with_what_came_since(monkeypatc
     assert sent == [{"gap": True, "addresses": [["some.set", 1, "a"]]}] * 3
 
 
+def test_a_long_first_copy_says_so_now_and_then_and_its_end_is_told(monkeypatch):
+    """A gap makes the dashboard forget everything it holds. What is named
+    doesn't wait for the next one."""
+    monkeypatch.setattr(settings_arrival, "GATHER_S", 0.01)
+    monkeypatch.setattr(settings_arrival, "GAP_EVERY_S", 0.5)
+    link = _Link()
+
+    async def scenario():
+        teller = settings_arrival.Teller(link)
+        task, began = asyncio.create_task(teller.run()), time.monotonic()
+        while time.monotonic() - began < 1.2:
+            teller.hook((), True)
+            await asyncio.sleep(0.005)
+        during = len(link.sent)
+        teller.hook((_address("named"),), False)
+        assert await _until(lambda: len(link.sent) > during, 0.3)
+        assert await _until(lambda: link.sent[-1]["gap"], 2)
+        await asyncio.sleep(0.7)
+        task.cancel()
+        return during
+    assert asyncio.run(scenario()) == 3                      # at 0, 0.5 and 1.0
+    assert link.sent[3:] == [{"gap": False, "addresses": [["some.set", 1, "named"]]}, {"gap": True, "addresses": []}]
+
+
 def test_too_many_to_name_says_only_that_something_arrived(monkeypatch):
     many = tuple(_address(str(n)) for n in range(settings_arrival.MAX_ADDRESSES + 1))
     assert _told(monkeypatch, _Link(), lambda teller: teller.hook(many, False), 1) == [{"gap": True, "addresses": []}]

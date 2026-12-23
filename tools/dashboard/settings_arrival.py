@@ -15,6 +15,7 @@ so a dashboard that starts later or was away hears of it once it is back.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Callable, Optional
 
@@ -29,6 +30,10 @@ CAPABILITY = "settings-arrived"
 #: Arrivals within this long go in one message: a first copy brings
 #: thousands of transactions.
 GATHER_S = 0.5
+#: For a gap ("something arrived") the dashboard forgets everything it holds
+#: and open pages ask anew, and a first copy may run for an hour: at most one
+#: in this long. What is named goes out at once also meanwhile.
+GAP_EVERY_S = 10.0
 #: Above so many addresses the message only says that something arrived.
 MAX_ADDRESSES = 256
 REPLY_TIMEOUT_S = 30.0
@@ -45,6 +50,7 @@ class Teller:
         self._link = link
         self._addresses: set[MaterializedSettingsAddress] = set()
         self._gap = False
+        self._next_gap = 0.0            # not before this, on the loop's clock
         self._arrived = asyncio.Event()
         self._loop = asyncio.get_running_loop()
 
@@ -65,11 +71,14 @@ class Teller:
     async def run(self) -> None:
         wait = RETRY_S
         while True:
-            await self._arrived.wait()
+            await self._something_due()
             await asyncio.sleep(GATHER_S)
-            addresses, gap = self._addresses, self._gap
-            self._addresses, self._gap = set(), False
-            self._arrived.clear()
+            addresses, self._addresses = self._addresses, set()
+            gap = self._gap and self._loop.time() >= self._next_gap
+            if gap:
+                self._gap = False
+            elif not addresses:
+                continue
             try:
                 reply = await self._link.call(CAPABILITY, {
                     "gap": gap,
@@ -80,10 +89,22 @@ class Teller:
                 reply = None
             if isinstance(reply, dict) and reply.get("ok") is True:
                 wait = RETRY_S
+                if gap:
+                    self._next_gap = self._loop.time() + GAP_EVERY_S
                 continue
             self._add(addresses, gap)
             await asyncio.sleep(wait)
             wait = min(wait * 2, RETRY_MAX_S)
+
+    async def _something_due(self) -> None:
+        """Until there is an address to name, or a gap whose time has come."""
+        while not self._addresses:
+            self._arrived.clear()
+            left = max(0.0, self._next_gap - self._loop.time()) if self._gap else None
+            if left == 0.0:
+                return
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._arrived.wait(), left)
 
 
 async def tell_dashboard(link=None) -> None:
