@@ -175,8 +175,11 @@ def assistant_connected(orgs: tuple[str, ...] = ()) -> bool | None:
     return _ASSISTANT[1]
 
 
-KEYS_S = 300
-_KEYLESS: tuple[float, tuple, frozenset] = (float("-inf"), (), frozenset())
+#: How soon it is asked again: while a key is missing; while an organization's content is only arriving; some time later still; else.
+KEYS_S = {"missing": 3, "arriving": 10, "not here": 60, "": 300}
+ARRIVING_S = 600
+#: (asked at, the organizations shown then, since when these, what decides the next time, the answer)
+_KEYLESS: tuple[float, tuple, float, str, frozenset] = (float("-inf"), (), float("-inf"), "", frozenset())
 
 
 def without_keys(shown: tuple[str, ...]) -> frozenset:
@@ -185,20 +188,26 @@ def without_keys(shown: tuple[str, ...]) -> frozenset:
     organization arrives before one more unlock. The state the profile shows as
     missing; one that is old or due for renewal is not meant. Unknown is none.
     It opens every organization's ledger, so it is asked seldom while nothing is
-    missing, and at once when an organization came to the *shown* ones."""
+    missing, and at once when an organization came to the *shown* ones. Then its
+    content is often still on its way, and nobody can tell yet whether a key is
+    missing: that is asked again soon, and is not "nothing missing"."""
     global _KEYLESS
     if MOCK:
         return frozenset()
-    at, before, known = _KEYLESS
-    if before != shown or time.monotonic() - at >= (3 if known else KEYS_S):        # done, it is gone within seconds
+    at, before, since, why, known = _KEYLESS
+    now = time.monotonic()
+    if before != shown:
+        since = now
+    if before != shown or now - at >= KEYS_S["not here" if why == "arriving" and now - since >= ARRIVING_S else why]:
         try:
             from tools.dashboard import org_storage_delegate
             rows = org_storage_delegate.status(warm=True, now_ms=int(time.time() * 1000))["organizations"]
             known = frozenset(r["org"] for r in rows if r["status"] == "missing")
+            why = "missing" if known else "arriving" if any(r["status"] == "unprepared" for r in rows) else ""
         except Exception:  # noqa: BLE001
             logger.warning("summary: which organizations lack a key here can't be told", exc_info=True)
-            known = frozenset()
-        _KEYLESS = (time.monotonic(), shown, known)
+            known, why = frozenset(), "arriving"
+        _KEYLESS = (now, shown, since, why, known)
     return known
 
 

@@ -76,9 +76,9 @@ def test_the_files_are_not_read_at_every_drawing_nor_where_there_are_sessions(s,
 
 def test_an_organization_without_a_key_here_is_one_somebody_still_has_to_finish_joining(monkeypatch):
     from tools.dashboard import org_storage_delegate
-    clock, rows = [100.0], [{"org": "a", "status": "missing"}, {"org": "b", "status": "ready"}, {"org": "c", "status": "expired"}, {"org": "d", "status": "unprepared"}]
+    clock, rows = [100.0], [{"org": "a", "status": "missing"}, {"org": "b", "status": "ready"}, {"org": "c", "status": "expired"}]
     monkeypatch.setattr(runtime, "MOCK", False)
-    monkeypatch.setattr(runtime, "_KEYLESS", (float("-inf"), (), frozenset()))
+    monkeypatch.setattr(runtime, "_KEYLESS", (float("-inf"), (), float("-inf"), "", frozenset()))
     monkeypatch.setattr(runtime.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(org_storage_delegate, "status", lambda warm, now_ms: {"organizations": rows})
     asked, status = [], org_storage_delegate.status
@@ -94,6 +94,33 @@ def test_an_organization_without_a_key_here_is_one_somebody_still_has_to_finish_
     monkeypatch.setattr(org_storage_delegate, "status", lambda **k: 1 / 0)
     clock[0] += 60
     assert runtime.without_keys(("a", "b", "e")) == frozenset()
+
+
+def test_after_a_joining_the_content_comes_later_than_the_organization(monkeypatch):
+    """Asked the moment it appears, it can't be told yet whether a key is missing; that is asked again soon, not after five minutes."""
+    from tools.dashboard import org_storage_delegate
+    clock, asked = [100.0], []
+    rows = [{"org": "old", "status": "unprepared"}, {"org": "a", "status": "unprepared"}]
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(runtime, "_KEYLESS", (float("-inf"), (), float("-inf"), "", frozenset()))
+    monkeypatch.setattr(runtime.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(org_storage_delegate, "status", lambda **k: asked.append(clock[0]) or {"organizations": rows})
+
+    def after(s):
+        clock[0] += s
+        return runtime.without_keys(("old", "a"))
+    assert after(0) == after(5) == frozenset() and len(asked) == 1
+    rows[1]["status"] = "missing"                                               # the content is here
+    assert after(6) == {"a"}
+    assert after(4) == after(4) == {"a"}                                        # a sign-in that came too early changes nothing: it stays
+    rows[1]["status"] = "ready"
+    assert after(4) == frozenset()
+    clock[0] += runtime.ARRIVING_S
+    n = len(asked)                                                              # one that is never prepared is not named, and asked about once a minute
+    after(0), after(20), after(20), after(15)
+    assert len(asked) == n + 1
+    after(10)
+    assert len(asked) == n + 2
 
 
 @pytest.fixture
