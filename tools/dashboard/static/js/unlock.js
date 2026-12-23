@@ -136,6 +136,11 @@
         target = '/';
       }
     } catch (e) { /* storage unavailable — normal redirect */ }
+    if (U.vaultLocked) {
+      // The status may be a moment behind the unlock: vault-lock.js then
+      // shows its line instead of sending the browser back here.
+      try { sessionStorage.setItem('autonomy.vault.just-unlocked', String(Date.now())); } catch (e) { /* no loop guard */ }
+    }
     location.replace(_withFragment(target));
   }
 
@@ -795,18 +800,30 @@
           ? 'text-amber-300 border-amber-400/30 bg-amber-400/10">opens the dashboard and your keys'
           : 'text-sky-300 border-sky-400/30 bg-sky-400/10">opens the dashboard')
       + '</span></div>';
+    var locked = U.vaultLocked && !U.fleetRootRequired;
+    if (locked) sub = 'Sign in to open it again.';
     card.innerHTML =
       '<div class="flex flex-col items-center flex-1 md:flex-none justify-center md:justify-start">' +
-      '<h1 class="text-2xl md:text-xl font-semibold">Unlock dashboard</h1>' +
-      '<p class="text-gray-400 mt-2">' + sub + '</p>' +
+      (locked ? '<svg class="mb-4" data-testid="unlock-vault-padlock" width="40" height="40" viewBox="0 0 24 24" fill="none" ' +
+        'stroke="#a5b4fc" stroke-width="1.6" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/>' +
+        '<path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>' : '') +
+      '<h1 class="text-2xl md:text-xl font-semibold" data-testid="unlock-title">' +
+      (locked ? 'Your vault is locked' : 'Unlock dashboard') + '</h1>' +
+      '<p class="text-gray-400 mt-2" data-testid="unlock-sub">' + sub + '</p>' +
       _avatarHtml() +
-      (passkey ? '' : _passwordFormHtml(
-        U.passkeysForHost === 0 || U.fleetRootRequired)) +
+      (passkey ? '' : _passwordFormHtml(locked
+        ? !(U.passkeyOpensRoot && U.webauthnOk)
+        : (U.passkeysForHost === 0 || U.fleetRootRequired))) +
       '</div>' +
       '<div class="md:mt-7 pt-7 md:pt-0">' +
       '<button id="unlock-primary" data-testid="unlock-primary" class="w-full bg-indigo-600 hover:bg-indigo-500 ' +
       'text-white font-semibold rounded-xl py-4 md:py-3 text-lg md:text-base">' + primary + '</button>' +
-      reachPill +
+      (locked
+        ? '<div class="flex justify-center gap-6 mt-3 text-sm">' +
+          (passkey ? '<button id="unlock-locked-password" data-testid="unlock-locked-password" ' +
+            'class="text-indigo-400 hover:underline">Use your password</button>' : '') +
+          '<button id="unlock-not-now" data-testid="unlock-not-now" class="text-gray-400 hover:underline">Not now</button></div>'
+        : reachPill) +
       '<div class="flex justify-center gap-6 mt-4 text-sm">' +
       '<button id="unlock-trouble-toggle" data-testid="unlock-trouble-toggle" class="text-indigo-400 hover:underline">Trouble signing in?</button>' +
       '<button id="unlock-tech-toggle" data-testid="unlock-tech-toggle" class="text-indigo-400 hover:underline">Technical detail</button>' +
@@ -911,6 +928,13 @@
       });
     }
     on('unlock-use-recovery', function () { _switchMode('recovery'); });
+    on('unlock-locked-password', function () { _switchMode('password'); });
+    on('unlock-not-now', function () {
+      // Go on with the vault locked; the page doesn't come back by itself
+      // until this dashboard restarts (a new pid), only vault-lock.js's line.
+      try { localStorage.setItem('autonomy.vault.not-now', String(U.vaultPid)); } catch (e) { /* asked again next load */ }
+      location.replace(_withFragment(_nextPath()));
+    });
     on('unlock-trouble-toggle', function () {
       U.troubleOpen = !U.troubleOpen;
       U.techOpen = false;
@@ -994,7 +1018,20 @@
         }
       } catch (e) { /* reach unknown; the ceremonies still work */ }
     }
-    if (!U.fleetRootRequired && U.passkeyCanStart && U.webauthnOk) {
+    // Locked vault (GET /api/vault/status): only a sign-in that opens the
+    // keys can open it, so a passkey that only opens the dashboard is not
+    // offered. A root passkey goes first, the password under it.
+    U.vaultLocked = false;
+    U.vaultPid = null;
+    try {
+      var vault = await _fetchJson('/api/vault/status');
+      U.vaultLocked = vault.locked === true;
+      U.vaultPid = vault.pid;
+    } catch (e) { /* unknown: the ordinary unlock */ }
+    if (U.vaultLocked && !U.fleetRootRequired) {
+      U.mode = (U.passkeyOpensRoot && U.webauthnOk) ? 'passkey'
+        : (U.hasIdentity ? 'password' : 'locked-out');
+    } else if (!U.fleetRootRequired && U.passkeyCanStart && U.webauthnOk) {
       U.mode = 'passkey';
     } else if (U.hasIdentity) {
       U.mode = 'password';        // the always-available floor

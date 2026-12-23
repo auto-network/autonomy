@@ -916,6 +916,18 @@ async def api_vault_status(request):
         "locked": bool(has_vault and not warm),
     })
 
+def _vault_locked_now() -> bool | None:
+    """Whether this machine has a vault and this process isn't unlocked now;
+    None when the identity can't be read, so a caller sends nobody anywhere."""
+    from tools.graph import settings_ops
+    try:
+        has_vault = _has_personal_identity()
+    except Exception as exc:
+        logger.warning("vault locked check: identity read failed (%s)", type(exc).__name__)
+        return None
+    return bool(has_vault and not settings_ops.personal_delegate_audited_is_warm())
+
+
 async def _onboarding_state_route(request):
     from tools.dashboard.onboarding_state import api_onboarding_state
     return await api_onboarding_state(request)
@@ -16534,8 +16546,13 @@ async def page_unlock(request):
             url=unlock_routes.sanitize_next(request.query_params.get("next")))
     if not fleet_root \
             and unlock_routes.session_from_request(request) is not None:
-        return RedirectResponse(
-            url=unlock_routes.sanitize_next(request.query_params.get("next")))
+        # A signed-in browser still gets the card while the vault is locked:
+        # sign-ins survive a restart, the vault's keys don't. The card is only
+        # shown; the session is never ended here, and an unreadable state
+        # sends the browser on as before.
+        if await asyncio.to_thread(_vault_locked_now) is not True:
+            return RedirectResponse(
+                url=unlock_routes.sanitize_next(request.query_params.get("next")))
     return HTMLResponse(_load_template("unlock.html"))
 
 async def page_beads(request):

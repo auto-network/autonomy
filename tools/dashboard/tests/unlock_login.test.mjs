@@ -69,6 +69,7 @@ const SERVER = { armor: null, state: null, credId: null, posts: [], getRequests:
 
 async function buildFixture() {
   SERVER.posts.length = 0;
+  SERVER.vaultLocked = false;
   SERVER.preparationFailure = null;
   SERVER.submissionFailure = null;
   SERVER.getRequests.length = 0;
@@ -191,6 +192,9 @@ async function router(url, opts) {
   }
   if (u.includes('/api/identity/vault-anchors')) return ok({ org_persona_anchors: [] });
   if (u.includes('/api/identity/ceremony-error')) { SERVER.posts.push({ route: 'ceremony-error', ...body }); return ok({ ok: true }); }
+  if (u.includes('/api/vault/status')) {
+    return ok({ pid: 4242, audited_delegate_warm: !SERVER.vaultLocked, locked: !!SERVER.vaultLocked });
+  }
   if (u.includes('/api/identity/status')) {
     return ok({
       personal_identity: { display_name: 'Jeremy Spilman' },
@@ -676,3 +680,50 @@ for (const [failure, step, error] of [
     dom.window.close();
   });
 }
+
+// ── the locked vault (sign-ins survive a restart; the vault's keys don't) ──
+
+test('a locked vault says so, offers only a sign-in that opens the keys, and Not now', async () => {
+  await buildFixture();
+  SERVER.vaultLocked = true;
+  const { dom, win, nav } = await bootUnlock(path.join(JS_DIR, 'unlock.js'), { search: '?next=%2Fbeads%3Fid%3D7' });
+  try {
+    const card = win.document.querySelector('#unlock-card');
+    await until(() => card.querySelector('#unlock-primary'), 'unlock ready');
+    assert.equal(card.querySelector('[data-testid="unlock-title"]').textContent, 'Your vault is locked');
+    assert.equal(card.querySelector('[data-testid="unlock-sub"]').textContent, 'Sign in to open it again.');
+    assert.ok(card.querySelector('[data-testid="unlock-vault-padlock"]'));
+    // This fixture's passkey opens the dashboard only, so it can't open the
+    // vault: the password is offered, not Face ID.
+    assert.equal(win.AutonomyUnlock._internals.state().mode, 'password');
+    assert.ok(card.querySelector('#unlock-password'));
+    assert.equal(card.querySelector('#unlock-back-passkey'), null);
+    card.querySelector('#unlock-not-now').click();
+    assert.equal(nav.target, '/beads?id=7');
+  } finally { dom.window.close(); }
+});
+
+test('an unlock from the locked state tells the shell, so it never loops back', async () => {
+  await buildFixture();
+  SERVER.vaultLocked = true;
+  const { dom, win, nav } = await bootUnlock(path.join(JS_DIR, 'unlock.js'));
+  try {
+    const card = win.document.querySelector('#unlock-card');
+    await until(() => card.querySelector('#unlock-primary'), 'unlock ready');
+    card.querySelector('#unlock-password').value = 'unused-here';
+    card.querySelector('#unlock-primary').click();
+    await until(() => nav.target, 'unlocked');
+    assert.ok(Number(win.sessionStorage.getItem('autonomy.vault.just-unlocked')) > 0);
+  } finally { dom.window.close(); }
+});
+
+test('an open vault keeps the ordinary unlock card', async () => {
+  await buildFixture();
+  const { dom, win } = await bootUnlock(path.join(JS_DIR, 'unlock.js'));
+  try {
+    const card = win.document.querySelector('#unlock-card');
+    await until(() => card.querySelector('#unlock-primary'), 'unlock ready');
+    assert.equal(card.querySelector('[data-testid="unlock-title"]').textContent, 'Unlock dashboard');
+    assert.equal(card.querySelector('#unlock-not-now'), null);
+  } finally { dom.window.close(); }
+});
