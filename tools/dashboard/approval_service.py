@@ -22,7 +22,7 @@ import time
 import unicodedata
 from typing import Any, Callable, Mapping, Protocol
 
-from tools.dashboard import api_auth
+from tools.dashboard import api_auth, clock_wait
 from tools.dashboard.approval_kind_registry import (
     ApprovalDecisionContext,
     ApprovalExpiryPolicy,
@@ -767,7 +767,7 @@ class ApprovalService:
                 ):
                     raise ApprovalServiceError("request_conflict")
                 return existing
-            written = self._store_call(self.store.append_request, approval_id, payload)
+            written = self._store_write(self.store.append_request, approval_id, payload)
             self._wake("request", approval_id)
             return written
 
@@ -1041,7 +1041,9 @@ class ApprovalService:
             ApprovalResolutionV1.validate(dict(payload))
         except Exception as exc:
             raise ApprovalServiceError("invalid_decision") from exc
-        written = self._store_call(self.store.append_resolution, approval_id, payload)
+        # While a write waits, the other machine's decision may arrive: it stands.
+        written = self._store_write(self.store.append_resolution, approval_id, payload,
+                                    instead=lambda: self.store.get_resolution(approval_id))
         self._wake("resolution", approval_id)
         return written
 
@@ -1054,10 +1056,18 @@ class ApprovalService:
             raise ApprovalServiceError("invalid_request")
         return value
 
-    @staticmethod
-    def _store_call(call: Callable[..., Any], *args: Any) -> Any:
+    def _store_write(self, call: Callable[..., Any], approval_id: str, payload: Mapping[str, Any],
+                     instead: Callable[[], Any] | None = None) -> Any:
         try:
-            return call(*args)
+            return self._store_call(clock_wait.write, lambda: call(approval_id, payload), instead=instead)
+        except ApprovalServiceError:
+            logger.warning("central approval %s: %s was not stored", approval_id, call.__name__, exc_info=True)
+            raise
+
+    @staticmethod
+    def _store_call(call: Callable[..., Any], *args: Any, **kw: Any) -> Any:
+        try:
+            return call(*args, **kw)
         except ApprovalServiceError:
             raise
         except Exception as exc:

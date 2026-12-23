@@ -362,18 +362,13 @@ def write_row(set_id: str, revision: int, key: str, row: dict, *, org: str) -> N
     An organization's row that can't be signed now is refused before anything
     is written (settings_ops.SettingsUnsigned): :func:`own_rows` would not see
     it, and it would have taken the place of the signed one."""
+    from tools.dashboard import clock_wait
     from tools.graph import settings_ops
-    from tools.network.fleet_sync.compaction import WatermarkError
-    until = time.monotonic() + CLOCK_WAIT_S
-    while True:
-        try:
-            with settings_ops.signed_only():
-                settings_ops.write_by_key(set_id, revision, key, row, org=org)
-            return
-        except WatermarkError:
-            if time.monotonic() >= until:
-                raise
-            time.sleep(0.1)
+
+    def write() -> None:
+        with settings_ops.signed_only():
+            settings_ops.write_by_key(set_id, revision, key, row, org=org)
+    clock_wait.write(write, wait_s=CLOCK_WAIT_S)
 
 
 def ready(org: str) -> None:

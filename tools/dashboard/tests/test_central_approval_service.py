@@ -880,6 +880,71 @@ def test_storage_failure_never_wakes_or_claims_success():
     assert wakes == []
 
 
+class RefusedAtFirst(InMemoryApprovalStore):
+    """Its clock is behind a row it has received: *times* writes are refused."""
+
+    def __init__(self, times, meanwhile=None):
+        super().__init__()
+        self.times, self.meanwhile, self.tries = times, meanwhile, 0
+
+    def append_resolution(self, approval_id, payload):
+        from tools.network.fleet_sync.compaction import WatermarkError
+        self.tries += 1
+        if self.tries <= self.times:
+            if self.meanwhile:
+                super().append_resolution(approval_id, self.meanwhile)
+            raise WatermarkError("write refused before time 5")
+        return super().append_resolution(approval_id, payload)
+
+
+def test_a_decision_waits_out_a_clock_a_little_behind():
+    store = RefusedAtFirst(3)
+    service = _service(store=store)
+    request = service.create_from_principal("test_kind", _local(), {})
+    service.decide(request.approval_id, _human(), outcome="granted", decision={})
+    assert store.tries == 4 and store.resolution_count(request.approval_id) == 1
+    assert service.get_resolution(request.approval_id).payload["outcome"] == "granted"
+
+
+def test_a_decision_that_arrives_while_another_waits_stands():
+    theirs = {"outcome": "declined", "decider_ref": "a" * 64, "resolved_at": 999.0, "decision": {}}
+    store = RefusedAtFirst(1, meanwhile=theirs)
+    service = _service(store=store)
+    request = service.create_from_principal("test_kind", _local(), {})
+    got = service.decide(request.approval_id, _human(), outcome="granted", decision={})
+    assert got.payload["outcome"] == "declined"
+    assert store.tries == 1 and store.resolution_count(request.approval_id) == 1
+
+
+def test_a_decision_refused_for_longer_is_no_decision_and_is_logged(monkeypatch, caplog):
+    from tools.dashboard import clock_wait
+    monkeypatch.setitem(clock_wait.write.__kwdefaults__, "wait_s", 0.2)
+    wakes = []
+    service = _service(store=RefusedAtFirst(10_000), wake=lambda *args: wakes.append(args[0]))
+    request = service.create_from_principal("test_kind", _local(), {})
+    with pytest.raises(ApprovalServiceError, match="storage_unavailable"):
+        service.decide(request.approval_id, _human(), outcome="granted", decision={})
+    assert wakes == ["request"] and service.get_resolution(request.approval_id) is None
+    assert request.approval_id in caplog.text and "was not stored" in caplog.text
+
+
+def test_a_write_never_waits_on_the_event_loop():
+    import asyncio
+    from tools.dashboard import clock_wait
+    from tools.network.fleet_sync.compaction import WatermarkError
+    tries = []
+
+    def refused():
+        tries.append(1)
+        raise WatermarkError("write refused before time 5")
+
+    async def on_the_loop():
+        clock_wait.write(refused)
+    with pytest.raises(WatermarkError):
+        asyncio.run(on_the_loop())
+    assert len(tries) == 1
+
+
 def test_after_commit_wakes_only_after_each_durable_record():
     wakes = []
     service = _service(wake=lambda record_type, approval_id: wakes.append(
