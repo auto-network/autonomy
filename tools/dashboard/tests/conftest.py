@@ -382,12 +382,26 @@ def _contain_shared_db_reload_leak():
     (they read the stale path and fail) — a shifting, hard-to-reproduce set of
     failures. After each test, if a module's cached path no longer matches what
     the current environment resolves to, reload it back to a clean baseline.
+
+    A test can also open a database of its own (``init_db(tmp_path / ...)``)
+    and leave it open with the path unchanged; every later test on the worker
+    then reads that test's sessions. What was open before the test is open
+    again after it. A database a module's fixture opened stays: it was open
+    before.
     """
+    import sys as _sys
+    _was = getattr(_sys.modules.get("tools.dashboard.dao.dashboard_db"), "_active_path", None)
     yield
     import importlib
     try:
         from tools.data_paths import resolve_store
         from tools.dashboard.dao import dashboard_db as _ddb
+        if _ddb._active_path not in (None, _was, _ddb._DB_PATH):
+            if _ddb._conn is not None:
+                _ddb._conn.close()
+            _ddb._conn = _ddb._conn_owner = _ddb._active_path = None    # opened again when it is next asked for
+            if _was is not None and _was.exists():
+                _ddb.init_db(_was)
         if getattr(_ddb, "_DB_PATH", None) != resolve_store("dashboard"):
             importlib.reload(_ddb)
     except Exception:
