@@ -15743,6 +15743,33 @@ async def api_software_update_status(request):
     return JSONResponse(status)
 
 
+def _code_at_start() -> dict:
+    """The commit this process imported its code from, and when. Read once, at
+    import: after a landing the checkout moves at once while the old process
+    keeps answering until the new one is ready (reload_with_notice)."""
+    try:
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=_REPO_ROOT, capture_output=True,
+                                text=True, timeout=5, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        commit = ""
+    return {"commit": commit, "pid": os.getpid(),
+            "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+_RUNNING_CODE = _code_at_start()
+
+
+@remote_api.remote("fleet", "org", org_scoped=True)
+async def api_software_running(request):
+    """GET /api/software/running -- ``{commit, pid, started_at}`` of the
+    process that ANSWERS, on this machine or, with X-Autonomy-Machine, on
+    another. What tells whoever landed a change that it is live."""
+    auth_error = api_auth.require_authenticated_api_caller(request)
+    if auth_error is not None:
+        return auth_error
+    return JSONResponse(_RUNNING_CODE)
+
+
 async def api_software_preference(request):
     """GET / PUT the operator's software-update preference
     (``software_update.preference#1``): ``auto_check``, ``auto_install``,
@@ -26636,6 +26663,7 @@ routes = [
     Route("/api/timeline/stats", api_timeline_stats),
     Route("/api/version", api_version),
     Route("/api/software/update-status", api_software_update_status),
+    Route("/api/software/running", api_software_running),
     Route("/api/software/update", api_software_update, methods=["POST"]),
     Route("/api/software/preference", api_software_preference, methods=["GET", "PUT"]),
 
