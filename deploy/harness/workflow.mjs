@@ -58,19 +58,15 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
   // on to Software updates; only a failed registration stays, saying so.
   withStep('alice','confirm org creation',()=>action('alice','.or-ok',{'.or-in-bare':alicePassword},'[data-testid="welcome-software-updates"], [data-testid="create-org-unregistered"]','#create-org-error',30000));
   // Founding registers the organization on the registry in the same ceremony
-  // (auto-2vseu). The success screen states it, and the registry must hold the
-  // founding checkpoint BEFORE any invite step: an unregistered outcome fails
-  // here with the product's own reason, never later in a publish step.
+  // (auto-2vseu). A failed registration stays on the create screen with the
+  // product's reason, so it fails here, before any invite step. The registry's
+  // anonymous membership read is retired (auto-qy39h answers it as unknown on
+  // purpose); Bob's admission below is what proves the registration.
   withStep('alice','organization registered, no failure shown',()=>{const failed=js('alice',`(()=>{const e=document.querySelector('[data-testid="create-org-unregistered"]');return e&&e.getClientRects().length?e.textContent.trim():''})()`);if(failed)throw new Error('the organization is not registered: '+failed);});
-  withStep('alice','registry holds the founding checkpoint',()=>{
-    // /api/orgs lists {org: {slug, id, …}, identity_resolved} entries.
+  withStep('alice','the dashboard lists the organization',()=>{
     const orgId=js('alice',"fetch('/api/orgs').then(r=>r.json()).then(j=>{const list=Array.isArray(j)?j:(j.orgs||[]);const hit=list.map(o=>o.org||o).find(o=>o.slug==='simulation-organization');return hit?hit.id:null})");
     if(!orgId)throw new Error('the dashboard lists no organization with slug simulation-organization');
-    const probe=spawnSync('curl',['-sk','-w','\n%{http_code}',relayOrigin+'/v1/orgs/'+orgId+'/membership'],{encoding:'utf8',timeout:20000});
-    const lines=(probe.stdout||'').trim().split('\n');const status=lines.pop();const body=lines.join('\n');
-    let record=null;try{record=JSON.parse(body);}catch(e){}
-    if(status!=='200'||!record||!record.checkpoint)throw new Error('registry membership for '+orgId+' is '+status+' '+body.slice(0,200));
-    evidence.foundingCheckpointSeq=record.checkpoint.seq;
+    evidence.organizationId=orgId;
   });
   withStep('alice','save organization-created-and-founded',()=>save('alice','organization-created-and-founded',browser('alice','snapshot','-i')));
   if(onboardingOnly){
