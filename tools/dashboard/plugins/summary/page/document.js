@@ -277,7 +277,7 @@
       return (window.SUMMARY_UNTIL ? window.SUMMARY_UNTIL(path, body, 'document ' + note, 3600e3) : call(path, body)).then(function (d) {
         m.id = d.id; m.state = d.delivered ? 'delivered' : 'waiting'; talk(); return true;
       }, function (e) {
-        sents = sents.filter(function (x) { return x !== m; }); talk(); notice(e.status === 409 ? 'The text has changed. Have another look.' : 'That didn\u2019t send. Your words are still here.'); if (e.status === 409) refresh(); return false;
+        sents = sents.filter(function (x) { return x !== m; }); talk(); notice(e.status === 409 ? 'The text has changed. Have another look.' : window.SUMMARY_SORRY ? SUMMARY_SORRY(e, 'That didn\u2019t send. Your words are still here.') : 'That didn\u2019t send. Your words are still here.'); if (e.status === 409) refresh(); return false;
       });
     }
     /* Answers that came with this update; the newest of them. */

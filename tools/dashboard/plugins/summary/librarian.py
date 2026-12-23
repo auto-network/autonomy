@@ -105,17 +105,19 @@ class SettingsStore:
         return sorted(self._rows(OVERVIEW_SET_ID, org, session), key=lambda r: int(r.get("rev") or 0))
 
     def write_revision(self, org, session, row):
-        from tools.graph import settings_ops
-        settings_ops.write_by_key(OVERVIEW_SET_ID, SCHEMA_REVISION,
-                                  f"{subject(session)}:{int(row['rev']):06d}", row, org=org)
+        from tools.dashboard.plugins.summary.runtime import write_row
+        write_row(OVERVIEW_SET_ID, SCHEMA_REVISION, f"{subject(session)}:{int(row['rev']):06d}", row, org=org)
 
     def generations(self, org, session):
         return sorted(self._rows(GENERATION_SET_ID, org, session), key=lambda r: int(r.get("gen") or 0))
 
     def write_generation(self, org, session, row):
-        from tools.graph import settings_ops
-        settings_ops.write_by_key(GENERATION_SET_ID, SCHEMA_REVISION,
-                                  f"{subject(session)}:{int(row['gen']):06d}", row, org=org)
+        from tools.dashboard.plugins.summary.runtime import write_row
+        write_row(GENERATION_SET_ID, SCHEMA_REVISION, f"{subject(session)}:{int(row['gen']):06d}", row, org=org)
+
+    def ready(self, org):
+        from tools.dashboard.plugins.summary.runtime import ready
+        ready(org)
 
     def config(self, strict=False):
         """With *strict* an unreadable setting raises: what decides who may
@@ -237,6 +239,10 @@ class _Recorded:
         return res
 
 
+#: How often an accepted overview that can't be signed yet is tried again.
+RETRY_S = 15
+
+
 class SummaryService:
     def __init__(self, store: Store, *, renderers=None, admit=None) -> None:
         self.store = store
@@ -270,6 +276,8 @@ class SummaryService:
         if len(md) > MAX_MARKDOWN:
             return {"status": "rejected", "error": f"overview larger than {MAX_MARKDOWN} bytes"}
         key = (org, session)
+        if hasattr(self.store, "ready"):                # refused now, not when the interval is up and nobody listens
+            await asyncio.to_thread(self.store.ready, org)
         cfg = self.store.config()
         revs = await asyncio.to_thread(self.store.revisions, org, session)
         latest = revs[-1] if revs else None
@@ -299,6 +307,11 @@ class SummaryService:
         org, session = key
         try:
             await asyncio.to_thread(self._write_revision, org, session, pending.markdown, pending.count)
+        except PermissionError:                         # it can't be signed right now: kept until it can
+            newer = self._pending.setdefault(key, pending)
+            if newer is pending:
+                pending.handle = asyncio.get_running_loop().call_later(RETRY_S, lambda: asyncio.ensure_future(self._flush(key)))
+            return
         except Exception:  # noqa: BLE001
             logger.exception("summary: coalesced overview write failed for %s", session)
             return
@@ -359,6 +372,7 @@ class SummaryService:
         cfg = self.store.config()
         if not cfg.get("enabled", True):
             return []
+        getattr(self.store, "ready", lambda org: None)(org)          # no page is paid for that couldn't be stored
         force = self._forced.pop((org, session), None)
         revs = self.store.revisions(org, session)
         if not revs:

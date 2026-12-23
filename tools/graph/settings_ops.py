@@ -428,6 +428,13 @@ class SettingsSignerRefused(PermissionError):
         )
 
 
+class SettingsUnsigned(SettingsSignerRefused):
+    """A write inside :func:`signed_only` that would have carried no
+    signature. ``reason``: ``no_signer`` (this process holds none for the
+    organization now, e.g. its vault is locked) or ``not_founded`` (the store
+    has no ledger to sign against). Nothing is written."""
+
+
 class VaultNameInOtherTier(ValueError):
     """A vault write named a key already live in the other tier (auto-yxhvm).
 
@@ -578,6 +585,40 @@ def generic_write() -> _GenericWriteContext:
     """Mark the current context as a generic Settings write (the routes
     behind ``graph set`` enter it; nothing else does)."""
     return _GenericWriteContext()
+
+
+_signed_only: _contextvars.ContextVar[bool] = _contextvars.ContextVar(
+    "settings_signed_only", default=False)
+
+
+@_contextlib.contextmanager
+def signed_only():
+    """Writes in here are signed or refused (:class:`SettingsUnsigned`).
+
+    For a caller whose readers take only signed rows. An unsigned write would
+    be invisible to them, would replace the signed row of its key in place,
+    and would count later by itself, once the signing pass finds it. The
+    personal and machine stores are unsigned by design and written as ever."""
+    token = _signed_only.set(True)
+    try:
+        yield
+    finally:
+        _signed_only.reset(token)
+
+
+def signature_missing(org: str) -> "str | None":
+    """Why a write into *org*'s store would carry no signature now (a
+    :class:`SettingsUnsigned` reason), or None. For a caller that must know
+    before it does something a write has to record."""
+    from tools.data_paths import LOCAL_STORE_KEYS
+
+    if org in LOCAL_STORE_KEYS:
+        return None
+    db = _open_read(org)
+    try:
+        return _unsigned_reason(org, prepare_signer(db, org))
+    finally:
+        db.close()
 
 
 def _guard_protected_set(set_id: str | None) -> None:
@@ -3435,6 +3476,14 @@ def prepare_signer(db, org: "str | None") -> PreparedSigner:
     return PreparedSigner(genesis, context, store_fold(db.conn))
 
 
+def _unsigned_reason(org: "str | None", prepared: PreparedSigner) -> "str | None":
+    from tools.data_paths import LOCAL_STORE_KEYS
+
+    if org is None or org in LOCAL_STORE_KEYS or prepared.context is not None:
+        return None
+    return "no_signer" if prepared.genesis is not None or _SIGNER_PROVIDER is None else "not_founded"
+
+
 def persona_signature_required(
     db, org: "str | None", set_id: str, schema_revision: int, key: str,
     stored_payload=None,
@@ -3486,6 +3535,8 @@ def _envelope_columns(
     if prepared is None:
         prepared = prepare_signer(db, org)
     genesis, context = prepared.genesis, prepared.context
+    if _signed_only.get() and (why := _unsigned_reason(org, prepared)):
+        raise SettingsUnsigned(org, set_id, key, why)
     if genesis is None:
         return unsigned
     if context is None:

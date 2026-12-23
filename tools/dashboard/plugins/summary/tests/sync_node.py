@@ -58,6 +58,8 @@ async def tell_owner(org, key, op):                         # the test decides w
 
 
 runtime.own_rows, runtime.PAGE_ORGS, runtime.MOCK, api.MOCK = rows, (ORG,), False, False
+import contextlib  # noqa: E402
+settings_ops.signed_only, settings_ops.signature_missing = contextlib.nullcontext, lambda org: None      # tested in test_unsigned.py
 runtime.machine_label = lambda: NAME
 librarian.machine_tag = lambda: NAME
 ended: set[str] = set()                                     # sessions that are not running

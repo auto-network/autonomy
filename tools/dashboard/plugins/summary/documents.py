@@ -183,6 +183,7 @@ class DocumentService:
                 return {"status": "ok", "changed": False, **decided} if decided["state"] == want else {
                     "status": "conflict", "reason": "suggestion_state", "error": f"that wording is already {decided['state'].replace('_', ' ')}"}
             decided = {"state": want}
+            self.messages.ready(org)                    # else the document would change and nothing would say so
             if keep:
                 goal = self._target(row)
                 at = self._where(document, goal)
@@ -207,6 +208,7 @@ class DocumentService:
             document = self._own(org, note)
             if document is None:
                 return {"status": "missing", "error": "that document isn't here"}
+            self.messages.ready(org)
             found = next(((k, r) for k, r in self._remarks(org, document["note"])
                           if (r["place"].get("decided") or {}).get("comment") == comment), None)
             try:

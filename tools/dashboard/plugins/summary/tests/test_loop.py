@@ -22,6 +22,7 @@ def loop_env(monkeypatch, caplog):
     monkeypatch.setattr(api, "SLOW_PASS_S", 0.15)
     monkeypatch.setattr(runtime, "bind_loop", lambda loop: None)
     monkeypatch.setattr(runtime, "status_mode", lambda: "manual")
+    monkeypatch.setattr(runtime, "not_writable", lambda org: "")
     monkeypatch.setattr(runtime, "ask_service", lambda: SimpleNamespace(tick=lambda org, owner: env.ask()))
     monkeypatch.setattr(runtime, "status_service", lambda: SimpleNamespace(tick=lambda org: env.status()))
     monkeypatch.setattr(runtime, "overview_service", lambda: SimpleNamespace(tick=lambda org: None))

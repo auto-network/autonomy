@@ -6,7 +6,8 @@
  *
  * What concerns one card goes in the order it was done. No connection, 502, 503 and 504 say that the server is away: then only the
  * oldest one knocks, and once it answers, all go in their order. No reply, 408 and 429 say something about this one thing only: it
- * waits, with what belongs to its card, and holds up nobody else. After keep ms it is given up, and the page gives the words back.
+ * waits, with what belongs to its card, and holds up nobody else. So does a 503 that says why it can't (a status word, e.g. "locked"):
+ * why() is that word, for the page to say. After keep ms it is given up, with that word, and the page gives the words back.
  *
  * A "take back" is a hinge: what comes after it on its card is only right once it is through. So it is tried as long as anything that
  * waits on the same card, before it or behind it; and when it is given up or refused, what stands behind it is given up with it. */
@@ -28,13 +29,14 @@
     function end(x, how, value) { if (x.over) return; x.over = true; x.end(); if (x.rest) x.rest(); items.splice(items.indexOf(x), 1); x[how](value); }
     function finish(x, how, value) {
       if (x.over) return; var behind = how === 'no' && x.hinge ? items.filter(function (y) { return y.key === x.key && y.id > x.id; }) : [];
-      end(x, how, value); behind.forEach(function (y) { var e = new Error('behind'); e.behind = true; end(y, 'no', e); }); next();
+      end(x, how, value); behind.forEach(function (y) { var e = because(new Error('behind'), x); e.behind = true; end(y, 'no', e); }); next();
     }
+    function because(e, x) { if (x.why) e.why = x.why; return e; }
     function same(x) { return items.filter(function (y) { return y !== x && y.key === x.key; }); }
     /* until when it is tried; asked again when the time has come, since more may have joined it */
     function expire(x) {
       var until = x.hinge ? same(x).reduce(function (m, y) { return y.hinge ? m : Math.max(m, y.until); }, x.until) : x.until; x.until = until;
-      x.end = o.later(function () { if (x.over) return; x.hinge && same(x).some(function (y) { return !y.hinge && y.until > x.until; }) ? expire(x) : finish(x, 'no', new Error('late')); }, Math.max(0, until - o.now()));
+      x.end = o.later(function () { if (x.over) return; x.hinge && same(x).some(function (y) { return !y.hinge && y.until > x.until; }) ? expire(x) : finish(x, 'no', because(new Error('late'), x)); }, Math.max(0, until - o.now()));
     }
     function first(x) { return !items.some(function (y) { return y !== x && y.id < x.id && y.key === x.key; }); }
     function next() {
@@ -48,10 +50,10 @@
     }
     /* only this one waits, and what comes after it on the same card */
     function alone(x) { x.rest = o.later(function () { x.rest = null; next(); }, pause(++x.alone)); away = false; next(); }
-    function failed(x, status) {
+    function failed(x, status, why) {
       if (x.over) return;
-      x.busy = false;
-      if (LATER[status]) { alone(x); return; }
+      x.busy = false; x.why = why || '';
+      if (LATER[status] || why) { alone(x); return; }
       if (!AWAY[status]) { if (++x.odd >= OTHER_TRIES) finish(x, 'no', new Error('HTTP ' + status)); else alone(x); return; }
       away = true; failures++; rest();
     }
@@ -63,7 +65,7 @@
         .then(function (r) { return r.ok ? r.json().then(function (d) { return { d: d }; }) : r.json().catch(function () { return {}; }).then(function (d) { return { status: r.status, d: d }; }); })
         .then(function (r) {
           if (done) return; done = true; stop();
-          if (r.status >= 500 || LATER[r.status]) { failed(x, r.status); return; }
+          if (r.status >= 500 || LATER[r.status]) { failed(x, r.status, r.status === 503 && r.d && typeof r.d.status === 'string' ? r.d.status : ''); return; }
           x.busy = false; away = false; failures = 0;
           if (!r.status) { finish(x, 'yes', r.d); return; }
           var e = new Error('HTTP ' + r.status); e.status = r.status; e.data = r.d; finish(x, 'no', e);
@@ -82,6 +84,7 @@
       /* the connection is back, or the app came to the front: no need to wait any longer */
       now: function () { if (wake) { wake(); wake = null; failures = Math.min(failures, 1); } items.forEach(function (x) { if (x.rest) { x.rest(); x.rest = null; x.alone = 0; } }); next(); },
       waiting: function () { return items.length; },
+      why: function () { return items.reduce(function (w, x) { return w || x.why || ''; }, ''); },
     };
   }
   /* What the page shows of a question while an answer or a taking back is still on its way: what they did last, never an older state. A new

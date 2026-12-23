@@ -1410,7 +1410,13 @@ class AskService:
             self.store.write(org, key, row)
         return ok
 
+    def ready(self, org: str) -> None:
+        """Raises when no row of *org* can be written now: then nothing may be
+        delivered or carried out either, or it would be again."""
+        getattr(self.store, "ready", lambda org: None)(org)
+
     def _try_deliver(self, org, key, row) -> bool:
+        self.ready(org)
         with self._using(key):
             now_row = self.store.get(org, key)
             if not now_row or not self.owns(key, now_row) or now_row["session_ref"] != row["session_ref"]:

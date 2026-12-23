@@ -1,5 +1,5 @@
 /* The page that was closed before something went out: the server, the page and the hands that closed.cjs and last_word.cjs share (auto-5459p).
- * The real seam and page; drafts are kept on the device as dictate.js does. `ahead` moves the page's clock, and its waits run twentyfold. */
+ * The real seam and page; drafts are kept on the device as dictate.js does. `ahead` moves the page's clock, and its waits run twentyfold; with `quick` an hour takes 4 s. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
 const read = f => fs.readFileSync(path.resolve(__dirname, '../../page/' + f), 'utf8'), scripts = read('again.js') + '</script><script>' + read('seam.js');
@@ -17,13 +17,14 @@ function state() { const s = {version: 'x', generated_at: at, selected: {org: 'o
   return change(s); }
 const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { raw += d; }); q.on('end', () => {
   const json = (o, code = 200) => { r.writeHead(code, {'Content-Type': 'application/json'}); r.end(JSON.stringify(o)); };
-  if (q.url.startsWith('/?')) { const ahead = +new URL(q.url, 'http://x').searchParams.get('ahead') || 0; r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end(`<!doctype html><meta name="viewport" content="width=device-width"><script>window.bad=[];addEventListener('error',e=>bad.push(e.message));addEventListener('unhandledrejection',e=>bad.push('unhandled '+e.reason));{const N=Date.now.bind(Date);Date.now=()=>N()+${ahead};const T=setTimeout,I=setInterval;window.setTimeout=(f,ms,...a)=>T(f,ms>=900?ms/20:ms,...a);window.setInterval=(f,ms,...a)=>I(f,ms>=5000?ms/20:ms,...a);window.EventSource=function(){return{addEventListener(){}}}}window.FIXTURE=${JSON.stringify(state())}</script><script>${scripts}</script>` + read('summary-view.html').replace('var drafts={}', "var drafts=window.DR=JSON.parse(localStorage.dr||'{}');setInterval(function(){localStorage.dr=JSON.stringify(drafts)},50)")); }
+  if (q.url.startsWith('/?')) { const ahead = +new URL(q.url, 'http://x').searchParams.get('ahead') || 0; r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end(`<!doctype html><meta name="viewport" content="width=device-width"><script>window.bad=[];addEventListener('error',e=>bad.push(e.message));addEventListener('unhandledrejection',e=>bad.push('unhandled '+e.reason));{const N=Date.now.bind(Date);Date.now=()=>N()+${ahead};const T=setTimeout,I=setInterval;window.setTimeout=(f,ms,...a)=>T(f,ms>=3e6&&window.quick?ms/900:ms>=900?ms/20:ms,...a);window.setInterval=(f,ms,...a)=>I(f,ms>=5000?ms/20:ms,...a);window.EventSource=function(){return{addEventListener(){}}}}window.FIXTURE=${JSON.stringify(state())}</script><script>${scripts}</script>` + read('summary-view.html').replace('var drafts={}', "var drafts=window.DR=JSON.parse(localStorage.dr||'{}');setInterval(function(){localStorage.dr=JSON.stringify(drafts)},50)")); }
   if (q.url === '/api/summary/state') return mode === 'away' ? json({}, 503) : json(state());
   if (q.method !== 'POST') return json({}, 404);
   if (/\/upload$/.test(q.url)) { json({files: [{filename: 'shed.png', path: '/x/shed.png', rel_path: 'uploads/shed.png', mime: 'image/png', size: 9}]}); return; }
   const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss)$/.test(path_)) return json({});
   tries.push({path: path_, body, mode}); if (mode === 'hang') return;      // what they do gets no reply, while everything else works
   if (mode === 'away') return tries.length % 2 ? json({}, 503) : q.socket.destroy();
+  if (mode === 'locked') return json({status: 'locked', error: 'Your vault is locked. It goes out when you open it.'}, 503);
   if (mode === 'refuse') return json({error: 'no'}, 404);
   if (path_.endsWith('answer') && body.waited && body.ask === 'k:2') return json({status: 'ask'});
   const refused = rule(path_, body); if (refused) return json(refused);

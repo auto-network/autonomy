@@ -178,6 +178,7 @@ class Rechecks:
     def tick(self, org: str) -> None:
         if not self.on():                       # and the hour of those already asked stands still
             return
+        self.svc.ready(org)
         now = self.svc.clock()
         step = now - self._last.get(org, float("-inf"))
         self._last[org] = now

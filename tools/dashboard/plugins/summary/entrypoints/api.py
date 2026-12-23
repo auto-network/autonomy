@@ -16,6 +16,7 @@ forwards through the remote API, limited to the caller's organization):
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import time
 from datetime import datetime, timezone
@@ -1406,13 +1407,33 @@ async def ask_librarian_loop() -> None:
         except Exception:  # noqa: BLE001 — one step's failure never stops the others or the next pass
             log.exception("summary: %s", failed)
 
+    stopped: dict[str, str] = {}
+
+    async def writable(org: str) -> bool:
+        """An organization whose rows can't be signed now rests: nothing is
+        delivered, asked or paid for that couldn't be noted. It goes on by
+        itself. One line when it begins, one when it is over."""
+        why = await asyncio.to_thread(runtime.not_writable, org)
+        if why and org not in stopped:
+            log.warning("summary: %s rests, its rows can't be signed now: %s", org, why)
+        elif not why and org in stopped:
+            log.warning("summary: %s goes on, its rows can be signed again", org)
+        if why:
+            stopped[org] = why
+        else:
+            stopped.pop(org, None)
+        return not why
+
     log.info("summary: the asks loop has started (status cards: %s)", await asyncio.to_thread(runtime.status_mode))
     while True:
         slow = loop.call_later(SLOW_PASS_S, lambda: log.warning(
             "summary: the asks loop has been in one pass for over %d seconds, at: %s", SLOW_PASS_S, step))
         try:
             status_due = not MOCK and time.monotonic() - status_at >= STATUS_TICK_S
+            held = {org for org in runtime.PAGE_ORGS if await writable(org) is False}
             for org in runtime.PAGE_ORGS:
+                if org in held:
+                    continue
                 await run(f"questions of {org}", "ask tick failed", svc.tick, org, owner=mine)
                 await run(f"handovers of {org}", "a handover was not finished", runtime.succession().tick, org)
                 await run(f"messages of {org}", "messages tick failed", runtime.message_service().tick, org, mine)
@@ -1429,7 +1450,7 @@ async def ask_librarian_loop() -> None:
                     await run(f"attention reviews of {org}", "attention review tick failed",
                               lambda o=org: runtime.attention_service().tick(o))
             # Seconds the first time, and answers come first: last in the pass.
-            for org in runtime.PAGE_ORGS:
+            for org in [o for o in runtime.PAGE_ORGS if o not in held]:
                 await run(f"tasks of {org}", "could not read the tasks behind what they asked for", lambda o=org: runtime.asked_service().refresh_tasks(o))
             await run("the commits this process runs", "could not read which commits this process runs", asked.RUNNING.read)
             if status_due:
@@ -1443,6 +1464,31 @@ async def ask_librarian_loop() -> None:
         except asyncio.TimeoutError:
             pass
         _KICK.clear()
+
+
+#: What they did stays with their page, which tries again (again.js); what a
+#: session sent is not kept anywhere, and it is told so.
+NOT_SAVED = {"locked": "Your vault is locked. It goes out when you open it.",
+             "unsaved": "This can\u2019t be saved right now. It is sent by itself as soon as it can."}
+NOT_STORED = {"locked": "Nothing was stored: the operator's vault is locked, and what you write can't be signed until they open it. "
+                        "Try again later.",
+              "unsaved": "Nothing was stored: this dashboard can't sign for your organization right now. Try again in a few minutes."}
+
+
+def _saved_or_said(handler):
+    """A write that can't be signed now is refused before anything is written
+    (runtime.write_row). To the caller that is a server that can't right now,
+    never a refusal of what they did."""
+    @functools.wraps(handler)
+    async def endpoint(request: Request):
+        from tools.graph import settings_ops
+        try:
+            return await handler(request)
+        except settings_ops.SettingsSignerRefused as exc:
+            word = _asks_runtime().why_not_saved(exc)
+            words = NOT_SAVED if _operator_guard(request) is None else NOT_STORED
+            return JSONResponse({"status": word, "error": words[word]}, status_code=503)
+    return endpoint
 
 
 routes: list[Route] = [
@@ -1504,3 +1550,4 @@ routes: list[Route] = [
     Route("/api/summary/reviews", get_reviews_fleet, methods=["GET"]),
     Route("/summary", summary_page, methods=["GET"]),
 ]
+routes = [Route(r.path, _saved_or_said(r.endpoint), methods=sorted(r.methods - {"HEAD"})) for r in routes]

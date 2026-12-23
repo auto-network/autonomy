@@ -154,10 +154,11 @@
     p.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); p.onclick(); } };
   }
   /* one quiet line, the same words as on the card itself (OD-148) */
+  function waits(x) { return window.SUMMARY_WAITS ? SUMMARY_WAITS(x) : x; }
   function sentLine(l) {
     if (l.state === 'sending') return 'Sending';
-    if (l.state === 'slow') return 'Waiting for the server.';
-    if (l.state === 'lost') return 'No answer yet. It keeps trying.';
+    if (l.state === 'slow') return waits('Waiting for the server.');
+    if (l.state === 'lost') return waits('No answer yet. It keeps trying.');
     var m = Math.max(0, Math.floor((Date.now() - Date.parse(l.at)) / 60000)), h = Math.round(m / 60);
     var when = 'Sent ' + (m < 1 ? 'just now' : m === 1 ? '1 minute ago' : m < 60 ? m + ' minutes ago' : h === 1 ? '1 hour ago' : h < 48 ? h + ' hours ago' : Math.round(h / 24) + ' days ago');
     return l.state === 'waiting' ? when + '. Not delivered yet; it keeps trying.' : when + ', waiting for an answer';

@@ -127,18 +127,51 @@ def write_row(set_id: str, revision: int, key: str, row: dict, *, org: str) -> N
     row it has received (WatermarkError; seen with clocks two seconds apart,
     2026-12-22). For the operator that would read "That didn't send" over a few
     milliseconds, so it is tried again for a moment. Refused for longer, it
-    fails and is said so."""
+    fails and is said so.
+
+    An organization's row that can't be signed now is refused before anything
+    is written (settings_ops.SettingsUnsigned): :func:`own_rows` would not see
+    it, and it would have taken the place of the signed one."""
     from tools.graph import settings_ops
     from tools.network.fleet_sync.compaction import WatermarkError
     until = time.monotonic() + CLOCK_WAIT_S
     while True:
         try:
-            settings_ops.write_by_key(set_id, revision, key, row, org=org)
+            with settings_ops.signed_only():
+                settings_ops.write_by_key(set_id, revision, key, row, org=org)
             return
         except WatermarkError:
             if time.monotonic() >= until:
                 raise
             time.sleep(0.1)
+
+
+def ready(org: str) -> None:
+    """Raises SettingsUnsigned when nothing can be written for *org* now. Asked
+    before something leaves this machine that a row has to record: an answer
+    delivered and not noted as such is delivered again."""
+    from tools.graph import settings_ops
+    why = settings_ops.signature_missing(org)
+    if why:
+        raise settings_ops.SettingsUnsigned(org, "", "", why)
+
+
+def why_not_saved(exc: Exception) -> str:
+    """The word for a refused write: ``locked`` only when it is known that the
+    operator's vault is, else ``unsaved``."""
+    from tools.graph import settings_ops
+    return "locked" if getattr(exc, "reason", "") == "no_signer" and not settings_ops.personal_delegate_audited_is_warm() else "unsaved"
+
+
+def not_writable(org: str) -> str:
+    """"" when *org* can be written now, else why not, for the log."""
+    if MOCK:
+        return ""
+    try:
+        ready(org)
+        return ""
+    except Exception as exc:  # noqa: BLE001 — a store that can't be opened can't be written either
+        return why_not_saved(exc) + f" ({getattr(exc, 'reason', '') or type(exc).__name__})"
 
 
 #: What the page can show and the loop can act on is at most this old, or still
@@ -176,6 +209,9 @@ class SettingsAskStore:
 
     def write(self, org: str, key: str, row: dict) -> None:
         write_row(ASK_SET_ID, SCHEMA_REVISION, key, row, org=org)
+
+    def ready(self, org: str) -> None:
+        ready(org)
 
 
 class SettingsAnswers:
@@ -835,6 +871,9 @@ class _SetStore:
 
     def write(self, org: str, key: str, row: dict) -> None:
         write_row(self.set_id, SCHEMA_REVISION, key, row, org=org)
+
+    def ready(self, org: str) -> None:
+        ready(org)
 
 
 class MemorySetStore:

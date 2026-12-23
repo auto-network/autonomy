@@ -28,7 +28,7 @@
   }
   document.addEventListener('visibilitychange', function () { if (!document.hidden) since = Date.now(); });
   window.SUMMARY_WAITING = function () {
-    var now = Date.now(), late = !document.hidden && (failed > 1 || asked.some(function (x) { return now - Math.max(x.at, since) > x.ms; }));
+    var now = Date.now(), late = !document.hidden && (failed > 1 || !(window.SUMMARY_WHY && window.SUMMARY_WHY()) && asked.some(function (x) { return now - Math.max(x.at, since) > x.ms; }));     // it answered, and said why it can't: the page says that
     if (late) { said = said || now; return true; }
     if (said && now - said < HOLD_MS) return true;
     said = 0; return false;
@@ -51,6 +51,7 @@
   function left(m) { return m.written ? Math.max(1000, HOUR - (Date.now() - m.written)) : HOUR; }
   function until(path, m, key, keep, hinge) { m = Object.assign({}, m); delete m.written; return answered(again.send(path, m, key, keep, hinge)).then(function (d) { schedule(300); return d; }); }
   window.SUMMARY_UNTIL = until;
+  window.SUMMARY_WHY = again.why;           // why the server can't take it right now, in its own word; "" when it hasn't said
   addEventListener('online', again.now);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) again.now(); });
   // Files go to the session's own machine, over the session viewer's upload; once the words are sent they show in that session as well.

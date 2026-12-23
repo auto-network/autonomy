@@ -6,7 +6,7 @@ const { make, number, hold } = createRequire(import.meta.url)('../plugins/summar
 
 const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 /* a clock that only moves when told, and a server whose answers are given one by one */
-function world(answers = []) {
+function world(answers = [], says = {}) {
   let t = 1766500000000, timers = [];
   const calls = [];
   const w = {
@@ -29,9 +29,9 @@ function world(answers = []) {
     fetch: (path, init) => { const body = JSON.parse(init.body), a = typeof w.reply === 'function' ? w.reply(path) : w.reply.length ? w.reply.shift() : 200; calls.push({ path, body, at: t });
       if (a === 'never') return new Promise((_y, no) => init.signal.addEventListener('abort', () => no(new Error('aborted'))));
       if (a === 'held') return new Promise(y => w.open.push(() => y({ ok: true, status: 200, json: async () => ({ of: body.n }) })));
-      return a === 0 ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve({ ok: a < 300, status: a, json: async () => ({ of: body.n }) }); },
+      return a === 0 ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve({ ok: a < 300, status: a, json: async () => ({ ...(a === 503 ? says : {}), of: body.n }) }); },
   });
-  w.send = (what, key = what, keep = 3600e3, hinge = false) => { const r = { what }; w.again.send('/' + what, { what }, key, keep, hinge).then(d => { r.ok = d; }, e => { r.no = e.message; }); return r; };
+  w.send = (what, key = what, keep = 3600e3, hinge = false) => { const r = { what }; w.again.send('/' + what, { what }, key, keep, hinge).then(d => { r.ok = d; }, e => { r.no = e.message; r.why = e.why; }); return r; };
   return w;
 }
 
@@ -153,4 +153,21 @@ test('given up or refused: the card is free at once', () => {
 });
 test('only the reply to the last thing they did may change the card', () => {
   const h = hold(), one = h.tap('q', null, { id: 'q' }, { id: 't' }, { id: 'o' }), two = h.tap('q', null); assert.ok(!h.last('q', one) && h.last('q', two)); h.settle('q', null, true); h.settle('q', null, true); assert.ok(h.last('q', one));
+});
+
+test('a server that says why it can\'t (a locked vault): held, the reason known, no order lost, and with the reason in the end', async () => {
+  let locked = true; const w = world(() => locked ? 503 : 200, { status: 'locked' });
+  const a = w.send('answer', 'a'), back = w.send('revert', 'a', 50e3, true), m = w.send('message', 'b'); await w.pass(10e3);
+  assert.equal(w.again.why(), 'locked'); assert.ok(w.calls.some(c => c.path === '/message'), 'it holds up only its own card'); assert.ok(!w.calls.some(c => c.path === '/revert'));
+  await w.pass(1800e3); assert.ok(w.calls.length < 260, 'not hammered: ' + w.calls.length); assert.ok(!a.no && !m.no);
+  locked = false; await w.pass(16e3); assert.ok(a.ok && back.ok && m.ok); assert.equal(w.again.why(), ''); assert.equal(w.calls.filter(c => c.path === '/revert').length, 1);
+  locked = true; const late = w.send('answer', 'c'); await w.pass(3601e3); assert.equal(late.no, 'late'); assert.equal(late.why, 'locked');
+});
+
+test('a server that is merely away has given no reason', async () => {
+  const w = world(Array(500).fill(503)), d = w.send('dismiss', 'd', 50e3); await w.pass(20e3); assert.equal(w.again.why(), ''); await w.pass(40e3); assert.deepEqual([d.no, d.why], ['late', undefined]);
+});
+
+test('a reason that is over is not said any more', async () => {
+  let r = 503; const w = world(() => r, { status: 'locked' }), m = w.send('message'); await w.pass(5e3); assert.equal(w.again.why(), 'locked'); r = 0; await w.pass(30e3); assert.equal(w.again.why(), ''); r = 200; await w.pass(20e3); assert.ok(m.ok);
 });

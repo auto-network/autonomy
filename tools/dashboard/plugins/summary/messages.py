@@ -124,7 +124,12 @@ class MessageService:
         return {"to": to, "text": text, "place": place, "by": by, "at": at, "delivery": "pending",
                 "attempts": 0, **({"showing": showing} if showing else {}), **({"files": files} if files else {})}
 
+    def ready(self, org: str) -> None:
+        """As AskService.ready."""
+        getattr(self.store, "ready", lambda org: None)(org)
+
     def _try(self, org: str, key: str, row: dict) -> bool:
+        self.ready(org)                                 # what can't be noted as delivered would go out again
         mid = key.rpartition(":")[2]
         about = (row.get("place") or {}).get("about") or ""
         said = (row["text"] or "(no words, only what is attached)") + attached.lines(row.get("files"))
