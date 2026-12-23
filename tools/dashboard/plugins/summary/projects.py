@@ -107,8 +107,12 @@ def _resolver(kind: str, ref: str, *, org: str, asks: set[str], sessions: set[st
         return ("See the change", f"/search?q={ref[:12]}") if ok else None
     if kind == "bead" and BEAD_RE.match(ref):
         try:
+            from tools import data_paths
             from tools.dashboard.dao import beads as dao_beads
-            found = bool(dao_beads.get_bead_title_priority([ref]))
+            task = dao_beads.get_bead_title_priority([ref], org=org).get(ref)
+            # Without a tracker of its own the organization shares one, where
+            # only the label says whose a task is (as overview.plan_from).
+            found = bool(task) and (data_paths.org_beads_dir(org) is not None or f"org:{org}" in (task.get("labels") or []))
         except Exception:  # noqa: BLE001
             found = False
         return ("See the task", f"/bead/{ref}") if found else None
@@ -269,10 +273,12 @@ COMMIT_DAYS = 7
 OVERVIEW_CHARS, OVERVIEWS, COMMITS, ASKS = 3000, 8, 40, 25
 
 
-def landed_commits(names: set[str], days: int = COMMIT_DAYS) -> list[dict]:
-    """Commits on this checkout whose provenance names one of *names*, the
-    last to land first (whatever their dates say)."""
-    return landed(lambda _persona, session: session in names, days)
+def landed_commits(persona: str | None, names: set[str], days: int = COMMIT_DAYS) -> list[dict]:
+    """Commits on this checkout whose provenance names one of *names* under
+    *persona*, the last to land first (whatever their dates say). A person has
+    one persona in each organization, so it says whose the session was: a name
+    alone can be another organization's, on another machine. None: no commit."""
+    return landed(lambda who, session: bool(persona) and who == persona and session in names, days)
 
 
 def landed(match: Callable[[str, str], bool], days: int = COMMIT_DAYS) -> list[dict]:

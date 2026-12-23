@@ -742,10 +742,11 @@ def tried_in(org: str, names: set[str] | None = None) -> dict[str, list[str]]:
 
 def _status_inputs(org: str, key: str, rec: dict) -> tuple[dict, str]:
     from tools.dashboard.plugins.summary import projects
+    from tools.dashboard import server
     names = projects.member_names(rec)
     seen = seen_book().all() or {}
     return projects.material(org, key, rec, rows=ask_service().view(org),
-                             commits=projects.landed_commits(names), overviews=newest_overviews(org, names),
+                             commits=projects.landed_commits(server._org_operator_persona(org), names), overviews=newest_overviews(org, names),
                              seen_at=seen.get(STATUS_SEEN + key))
 
 

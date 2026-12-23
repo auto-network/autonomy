@@ -446,15 +446,16 @@ def get_dispatch_beads(
 
 
 @_degrade_when_unreachable(dict)
-def get_bead_title_priority(bead_ids: list[str]) -> dict[str, dict]:
+def get_bead_title_priority(bead_ids: list[str], org: str | None = None) -> dict[str, dict]:
     """Return a mapping of bead_id → {id, title, priority, labels} for the given IDs.
 
     Used to enrich SQLite dispatch_runs rows with Dolt bead metadata.
-    Missing bead IDs are silently omitted from the result.
+    Missing bead IDs are silently omitted from the result. ``org`` selects the
+    tracker, as in :func:`get_bead`.
     """
     if not bead_ids:
         return {}
-    conn = _get_conn()
+    conn = _get_conn(org)
     placeholders = ", ".join(["%s"] * len(bead_ids))
     with conn.cursor() as cur:
         cur.execute(

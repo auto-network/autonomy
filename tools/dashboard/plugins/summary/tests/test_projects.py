@@ -343,12 +343,30 @@ def test_a_quiet_week_starts_nothing(w):
     assert w.rec()["last_commit"] == "abc"
 
 
+@pytest.mark.parametrize("own_tracker", [True, False])
+def test_a_task_is_looked_up_in_its_own_organization(monkeypatch, own_tracker):
+    """In its own tracker; in a shared one only its label says whose it is."""
+    from tools import data_paths
+    from tools.dashboard.dao import beads
+    trackers = {"alpha": {"alpha-abc1": ["org:alpha"], "alpha-abc2": []}, "beta": {"beta-abc1": ["org:beta"]}}
+    shared = {k: v for t in trackers.values() for k, v in t.items()}
+    monkeypatch.setattr(data_paths, "org_beads_dir", lambda org: "dir" if own_tracker else None)
+    monkeypatch.setattr(beads, "get_bead_title_priority", lambda ids, org=None: {
+        i: {"id": i, "labels": t[i]} for t in [trackers[org] if own_tracker else shared] for i in ids if i in t})
+    found = lambda ref, org: projects._resolver("bead", ref, org=org, asks=set(), sessions=set()) is not None
+    assert found("alpha-abc1", "alpha") and found("beta-abc1", "beta")
+    assert not found("beta-abc1", "alpha") and not found("alpha-abc1", "beta")
+    assert found("alpha-abc2", "alpha") is own_tracker
+
+
 def test_commits_are_matched_by_the_session_in_their_provenance(monkeypatch):
     out = ("a" * 40 + "\x1f2026-12-22T21:00:00+00:00\x1fOurs\x1fautonomy://persona/s1/12\x1e\n"
            + "b" * 40 + "\x1f2026-12-22T21:00:00+00:00\x1fTheirs\x1fautonomy://persona/s10/3\x1e\n"
-           + "c" * 40 + "\x1f2026-12-22T21:00:00+00:00\x1fUnsigned s1\x1f\x1e\n")
+           + "c" * 40 + "\x1f2026-12-22T21:00:00+00:00\x1fUnsigned s1\x1f\x1e\n"
+           + "d" * 40 + "\x1f2026-12-22T21:00:00+00:00\x1fAnother organization's s1\x1fautonomy://persona2/s1/4\x1e\n")
     monkeypatch.setattr(projects.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": out}))
-    assert [c["subject"] for c in projects.landed_commits({"s1"})] == ["Ours"]
+    assert [c["subject"] for c in projects.landed_commits("persona", {"s1"})] == ["Ours"]
+    assert projects.landed_commits(None, {"s1"}) == []          # who the operator is there isn't known
 
 
 def test_the_prompt_renders_with_the_real_renderer():

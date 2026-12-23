@@ -340,7 +340,7 @@ def get_dispatch_beads(
     return fixture
 
 
-def get_bead_title_priority(bead_ids: list[str]) -> dict[str, dict]:
+def get_bead_title_priority(bead_ids: list[str], org: str | None = None) -> dict[str, dict]:
     beads = _beads()
     return {
         b["id"]: {"id": b["id"], "title": b["title"], "priority": b["priority"], "labels": b.get("labels", [])}
