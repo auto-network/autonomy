@@ -143,6 +143,9 @@ How it was built, and the traps on the way:
    machine; the command then reports TimedOut, which is expected. Check
    `LastBootUpTime` and the CBS `RebootPending` key rather than trusting the
    SSM ping, which stays Online across a pending reboot.
+   The agent runs the same script again after each such restart, so a script
+   that always exits 3010 restarts the machine forever. For a plain restart use
+   `tools/cloud/aws-test ec2 reboot-instances --instance-ids <id>` instead.
 4. **Two reboots were needed:** the first after enabling the features, the
    second (after `bcdedit /set hypervisorlaunchtype auto`) before
    `wsl --status` stopped reporting "virtualization is not enabled".
@@ -186,6 +189,11 @@ instance a few minutes later and the node goes down with it (Edge: connection
 refused). Waking the distribution brings Docker and the node back by itself
 (first 200 after about 25 s). A shipped Windows install needs something that
 keeps the distribution running (a sign-in task or tray process).
+
+A program Windows starts at sign-in (the `Run` key) begins about a minute after
+the desktop appears on this machine: look again before calling it missing. To
+test one, turn on automatic sign-in for `tester` and restart. Work that must run
+as a signed-in person goes through a scheduled task with `-LogonType Interactive`.
 
 Windows Server is not Windows 11. WSL2, Docker in WSL and the browser behave
 the same for the installer; the consumer first-run layer does not. Confirm on
