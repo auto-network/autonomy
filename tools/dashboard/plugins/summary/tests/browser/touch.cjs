@@ -39,6 +39,7 @@ exports.open = async function (session) {
       if (!hold) await t.touch('touchEnd', 0, 0, still ? 0 : t0 + steps * 16 + 4);
     },
     async tap(s) { const [x, y] = await t.at(s); await t.touch('touchStart', x, y); await t.wait(30); await t.touch('touchEnd'); },
+    async shot(file) { require('fs').writeFileSync(file, Buffer.from((await send('Page.captureScreenshot', {format: 'png'})).data, 'base64')); },
     async close() { try { ws && ws.close(); await browser('close'); } catch (_) {} },
   };
   return t;

@@ -49,8 +49,8 @@ const server = http.createServer((q, r) => { const kind = q.url.slice(1); r.setH
     // the same words, in the same order, as the wide page's own first card
     const words = `.map(e=>e.textContent)`; await t.go(url + 'all', 402, 874);
     const phone = await t.js(`[...document.querySelectorAll('${card} h2,${card} section h3,${card} .deed b,${card} .deed em,${card} .aim p')]${words}`);
-    await t.tap(card + ' h2'); await t.wait(600); out['a tap opens nothing yet'] = !(await see()).open;
-    await t.js(`[...document.querySelectorAll('${card} button.deed')][0].click()`); await t.wait(600); out['a waiting line leads to its question'] = (await see()).top === 'c1';
+    await t.tap(card + ' h2'); await t.wait(600); out['a tap on its words opens nothing'] = !(await see()).open;
+    await t.js(`[...document.querySelectorAll('${card} button.deed')].find(b=>b.textContent.startsWith('A rule for Sundays')).click()`); await t.wait(600); out['a waiting line leads to its question'] = (await see()).top === 'c1';
     await t.js(`SUMMARY_VIEW.replace((s=>(s.orgs[0].overview.where='New words.',s))(JSON.parse(JSON.stringify(FIXTURE))))`); await t.wait(1600); out['news leaves them where they are'] = (await see()).top === 'c1';
     await t.tap('.topics .home'); await t.wait(500); out['and is there when they come back'] = await t.js(`document.querySelector('${card} h2').textContent`) === 'New words.';
     await t.js(`SUMMARY_VIEW.replace((s=>(s.orgs[0].overview.where='Newer words.',s))(JSON.parse(JSON.stringify(FIXTURE))))`); await t.wait(1600); s_ = await see(); out['news while it is read keeps it first'] = s_.top === 'org:o' && await t.js(`document.querySelector('${card} h2').textContent`) === 'Newer words.';
