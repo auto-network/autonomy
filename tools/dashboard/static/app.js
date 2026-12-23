@@ -2201,7 +2201,13 @@ async function _maybeRestoreLastSession() {
   // home page means a deep-linked reload (already on a session URL, or any
   // other page) is left untouched.
   const home = window.location.pathname;
-  if (home !== '/' && home !== '/beads') return;
+  // '/summary?home=1' is the landing of a machine set up through the
+  // onboarding (the server's '/'); a /summary opened on purpose is not.
+  const landedOnFront = home === '/summary' && new URLSearchParams(window.location.search).get('home') === '1';
+  if (landedOnFront) {
+    try { history.replaceState(history.state, '', '/summary' + window.location.hash); } catch (_e) { /* the address keeps ?home=1 */ }
+  }
+  if (home !== '/' && home !== '/beads' && !landedOnFront) return;
   // Only a start: a page reached inside the app has a history entry of ours, also when it is reloaded.
   if (history.state) return;
   // A pending device enrollment OWNS this landing: the unlock flow routed here

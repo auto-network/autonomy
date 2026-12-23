@@ -25,14 +25,14 @@ function slice(name) {
   return appSrc.slice(start, end + 3);
 }
 
-function harness({ pendingKey, live = true, last = '/session/autonomy/auto-123', place, entry = null } = {}) {
+function harness({ pendingKey, live = true, last = '/session/autonomy/auto-123', place, entry = null, pathname = '/', search = '' } = {}) {
   const calls = { navigated: null, fetched: [] };
   const storage = () => {
     const m = new Map();
     return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
   };
   const sandbox = {
-    window: { location: { pathname: '/' }, SessionAddress },
+    window: { location: { pathname, search, hash: '' }, SessionAddress },
     localStorage: storage(),
     sessionStorage: storage(),
     fetch: async (url) => { calls.fetched.push(url); return { ok: true, json: async () => ({ is_live: live }) }; },
@@ -48,7 +48,8 @@ function harness({ pendingKey, live = true, last = '/session/autonomy/auto-123',
     + '\n;__run = _maybeRestoreLastSession;';
   const fn = new Function('window', 'localStorage', 'sessionStorage', 'fetch', 'navigateTo', 'history',
     'let __run;' + src + 'return __run;');
-  const run = fn(sandbox.window, sandbox.localStorage, sandbox.sessionStorage, sandbox.fetch, sandbox.navigateTo, { state: entry });
+  const history = { state: entry, replaceState: (_s, _t, url) => { calls.replaced = url; } };
+  const run = fn(sandbox.window, sandbox.localStorage, sandbox.sessionStorage, sandbox.fetch, sandbox.navigateTo, history);
   return { run, calls };
 }
 
@@ -102,3 +103,17 @@ for (const key of ['autonomy.factor.pending-slot', 'autonomy.factor.slot-enrolle
     assert.equal(calls.fetched.length, 0, 'restore bails before the liveness check');
   });
 }
+
+test('a machine set up through the onboarding lands on /summary?home=1 and still resumes', async () => {
+  const { run, calls } = harness({ pathname: '/summary', search: '?home=1' });
+  await run();
+  assert.equal(calls.replaced, '/summary', 'the address is tidied');
+  assert.equal(calls.navigated, '/session/autonomy/auto-123');
+});
+
+test('/summary opened on purpose is no landing: nothing is restored', async () => {
+  const { run, calls } = harness({ pathname: '/summary', search: '' });
+  await run();
+  assert.equal(calls.navigated, null);
+  assert.equal(calls.fetched.length, 0);
+});

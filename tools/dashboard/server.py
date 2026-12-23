@@ -16413,6 +16413,17 @@ async def page_index(request):
     # renders — same server-side-decision pattern, one layer up.
     if _welcome_gate_open():
         return _welcome_page()
+    # Where set-up was finished through this onboarding, home is the front
+    # page instead of the task board; no record, or one that can't be read,
+    # leaves it as it was (the operator's machines). 'Where I was last' is
+    # the page's own rule and stays (app.js treats ?home=1 as a landing).
+    try:
+        from tools.dashboard import onboarding_state
+        finished_here = await asyncio.to_thread(onboarding_state.finished)
+    except Exception:
+        finished_here = False
+    if finished_here:
+        return RedirectResponse(url="/summary?home=1")
     return RedirectResponse(url="/beads")
 
 
