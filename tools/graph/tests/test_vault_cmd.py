@@ -465,8 +465,8 @@ def test_seal_audited_with_a_bare_org_writes_the_organization_set(monkeypatch):
 
 
 def test_find_member_searches_the_organization_set_first_whatever_the_set_order(monkeypatch):
-    """Operator 2026-10-23: "Arguably it should search the org vault first!".
-    The order is explicit, not an accident of how the set names sort."""
+    """The organization's vault comes before the personal one. The
+    order is explicit, not an accident of how the set names sort."""
     org_row = FakeMember("jira.token")
     personal_row = FakeMember("anchore:jira.token")
     c = FakeClient({ORG_AUDITED: [org_row], AUDITED: [personal_row]})

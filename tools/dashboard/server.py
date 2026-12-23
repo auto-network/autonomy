@@ -8343,10 +8343,8 @@ async def _cold_warm_tail_states(skip: set) -> tuple[int, int]:
     """Cold start (no hand-off snapshot for these sessions): read each live
     session's transcript once, one at a time on one thread, most recently
     active first, instead of leaving the work to whichever viewer catch-ups
-    and first tail reads arrive together. Operator, 2026-10-01: "on a
-    completely cold restart, ensuring that all of these transcripts are being
-    read in a startup thread to ensure that we get the most efficient
-    processing instead of the herd". Runs beside serving; does not hold back
+    and first tail reads arrive together: one thread reading in order is
+    quicker than all of them at once. Runs beside serving; does not hold back
     readiness. Returns (sessions warmed, bytes read)."""
     from tools.dashboard.dao import dashboard_db
 
@@ -18537,7 +18535,7 @@ async def api_worktree_watch_set(request):
         {"mode": "silent" | "nag_all" | "nag_done",
          "duration_seconds": <optional float, default 1h, capped at 4h>}
 
-    Per Jeremy (2026-04-30) every nag request is time-limited; the
+    Every nag request is time-limited, by the operator's rule; the
     duration defaults to ``NAG_DEFAULT_DURATION_SECONDS`` and is
     clamped to ``NAG_MAX_DURATION_SECONDS`` (4 h). After the duration
     elapses the row reverts to silent automatically, no operator

@@ -46,8 +46,8 @@ export const STEP_FAILURES_STORAGE_KEY = 'autonomy.unlock.step-failures';
 //: tools/dashboard/tests/test_operator_messages.py proves every code below
 //: has an entry. Keep codes literal: the test reads them from this file.
 
-//: One notice per cause (auto-2msul; operator, 2026-11-20: one common error
-//: across organizations must be reported once, properly). Keyed by the typed
+//: One notice per cause (auto-2msul), also when several organizations share
+//: it, by the operator's rule. Keyed by the typed
 //: reason a step reports. The line renders "title: org, org — effects"
 //: (effectsOne for a single organization); the shape is the profile mock's
 //: (auto-334wu rev 27).

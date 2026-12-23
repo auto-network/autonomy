@@ -534,7 +534,8 @@ def placed(monkeypatch):
 
 def test_a_session_launches_a_microvm_session_of_its_own_org_on_its_own_account(
         env, monkeypatch, placed):
-    """Operator, 2026-11-25: 'You can always start a new session.' A session's
+    """The operator's rule: a session may start another one of its own
+    organization without the operator's approval. A session's
     own bearer places a microVM session as it starts a container one: its
     organization's workspace, the parent's vault account (worked out here),
     no operator authority, and the child recorded as the parent's."""

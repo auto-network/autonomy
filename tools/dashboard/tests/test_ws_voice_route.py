@@ -335,7 +335,7 @@ def test_ws_voice_discard_from_listening_emits_buffer_state_reset(voice_route_en
     """discard from an active state seals the audio cutoff AND emits an
     authoritative buffer_state("") so transcript frames already in flight for
     the just-cleared audio can't repopulate the client's optimistically-cleared
-    buffer (operator-reported Clear/Send "the same text comes back")."""
+    buffer (operator-reported: cleared or sent text appeared again)."""
     client = voice_route_env["client"]
     with client.websocket_connect("/ws/voice?bind=auto-test-designer") as ws:
         ws.send_text(json.dumps({"type": "start"}))

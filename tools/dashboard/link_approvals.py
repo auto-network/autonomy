@@ -240,9 +240,7 @@ def _follow_publish_request(request: dict) -> dict:
     org:join. Mutates *request* in place, the way the executor then reads it;
     link_operations.plan freezes the enriched request when it is created."""
     # The request's whole shape is checked here, at creation, so a doomed
-    # publish never reaches the operator (operator, 2026-09-28: "the
-    # structure of the request should obviously be validated long before it
-    # even gets to my approval"; auto-eky23).
+    # publish never reaches the operator (auto-eky23).
     extra = set(request) - {"org", "target_type", "meta"}
     if extra & {"ttl", "expires_at", "duration"}:
         raise ValueError(

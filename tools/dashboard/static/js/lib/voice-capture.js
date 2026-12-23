@@ -577,8 +577,8 @@
   // that can slip past the server's timestamp cutoff — so the message reappears in
   // the box. The cutoff alone can't win that race (whisper_live has no runtime
   // buffer reset). So we remember what was just removed and refuse to re-render
-  // anything that reproduces it. Operator-requested: "I don't like my message
-  // reappearing after I click send." TTL-bounded (re-emission only happens for a
+  // anything that reproduces it. The operator asked that a sent message never
+  // comes back into the box. TTL-bounded (re-emission only happens for a
   // few seconds while the audio is still buffered upstream) so it can NEVER
   // suppress something the operator legitimately says later.
   var REMOVED_TTL_MS = 45000;

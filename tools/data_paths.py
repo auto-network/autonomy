@@ -64,9 +64,8 @@ class Store:
     roots_with: Optional[str] = None
     #: A secret kept as a plaintext file ON PURPOSE, and why: it is needed
     #: before the operator signs in -- sign-in is what warms the vault after
-    #: a reboot (operator ruling 2026-10-01, auto-es7ja: "keep the files on
-    #: disc that need to be accessible before login and move the rest into
-    #: the vault"). Every other node-generated secret is a vault row or a
+    #: a reboot (auto-es7ja). Only secrets that must be readable before that
+    #: sign-in stay in files. Every other node-generated secret is a vault row or a
     #: ramfs file re-minted at start, and is not a store here.
     pre_sign_in: Optional[str] = None
     #: Why no copy of a node carries it, in a few words: mostly, whoever finds
@@ -360,7 +359,7 @@ def local_session_path(stored: str) -> str:
 
     A container-session transcript always lives under ``<data>/agent-runs/…``.
     Ingest has historically stored that path in whatever frame observed it —
-    ``/data/…`` (a container), ``/home/jeremy/…/data/…`` (the host cron),
+    ``/data/…`` (a container), ``/home/dana/…/data/…`` (the host cron),
     ``/app/data/…`` — so a path stored in one frame does not resolve in
     another. Re-rooting by the stable ``/agent-runs/`` anchor onto the local
     :data:`DATA_ROOT` makes any of those forms resolve to the real file here,

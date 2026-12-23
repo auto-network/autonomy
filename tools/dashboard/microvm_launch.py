@@ -77,9 +77,8 @@ def _refused(status: int, code: str, detail: str) -> tuple[int, dict, dict]:
 
 def _where(host_machine_pub: str, org: str | None = None, launched_by: str = "local") -> dict:
     """The session's machine context (server._session_machine_context's
-    shape): this dashboard's machine, which launched it (operator,
-    2026-11-24: "The machine context of a micro VM is the home dashboard";
-    auto-2otuh), and the host, by the label organization *org* gave it,
+    shape): this dashboard's machine, which launched it (the
+    operator's rule, auto-2otuh), and the host, by the label organization *org* gave it,
     only as one line of information (none for a host without a label)."""
     from tools.dashboard import fleet_machines, server, session_presence
 

@@ -571,7 +571,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **notes** Minted per browser during the sign-on ceremony, after the user proves root authority by satisfying the armor's factor policy; routine operations then sign with crypto.subtle.sign and never see a factor again during the certificate's validity. Distinct from the per-operation vault authorize ceremony, which costs one user-verified assertion per class open and involves no session key.
 
 <a id="key-host_seed"></a>
-### host_seed — seed, disk (The host service runs on a shared machine with no person present ("You're going to start the service. We get an identity from it"); its identity cannot wait for a ceremony, and it holds no personal root (R-HOSTID).)
+### host_seed — seed, disk (The host service runs on a shared machine with no person present and makes its identity itself when it is first started; that identity cannot wait for a ceremony, and it holds no personal root (R-HOSTID).)
 
 - **minted** at random
 - **reaches** Every per-organization persona and serving key of this host, and through them the host role of each organization that admitted it.

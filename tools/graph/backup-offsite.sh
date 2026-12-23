@@ -167,8 +167,8 @@ restic forget --prune \
     --keep-monthly "${RESTIC_KEEP_MONTHLY:-12}" \
     --host "${HOST}"
 
-# Cumulative repository size (the operator's "how much is on the
-# provider"): raw-data mode = unique bytes stored after dedup. Emitted
+# Cumulative repository size (what the operator sees as stored at
+# the provider): raw-data mode = unique bytes stored after dedup. Emitted
 # in a stable grep-able line; backup-all.sh forwards it into the
 # run-report's offsite stamp.
 PYTHON_BE="${REPO_ROOT}/.venv/bin/python3"

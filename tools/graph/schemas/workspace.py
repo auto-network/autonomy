@@ -470,9 +470,9 @@ def _validate_repo(repo: Any, idx: int) -> None:
 #:
 #: Declaring it does NOT make the row safe to hold secrets. `env` currently
 #: carries the operator's own credentials in several orgs (auto-ehyoh), and
-#: those are `personal` by the one-line rule — "if it is MINE on every machine
-#: I own, my identity, MY CREDENTIALS, my preferences". They leave for the
-#: vault rather than being re-homed with the row; the row itself is genuinely
+#: those are `personal` by the one-line rule: what is one person's on every
+#: machine they own (identity, credentials, preferences) is personal. They
+#: leave for the vault rather than being re-homed with the row; the row itself is genuinely
 #: the organization's and stays here.
 @home("organization")
 class WorkspaceV1(SettingSchema):

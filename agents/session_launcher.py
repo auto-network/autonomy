@@ -496,8 +496,7 @@ def _resolve_credential(key: str, *, group_id: str | None = None) -> str | None:
         return None
 
     # An ``<org>:<name>`` key is first that organization's own audited set,
-    # keyed by the bare name (auto-r2lpw.7), then the personal ``<org>:`` row
-    # (operator 2026-10-23: "Arguably it should search the org vault first!").
+    # keyed by the bare name (auto-r2lpw.7), then the personal ``<org>:`` row.
     # The personal audited set is @home("personal"); org=None routes to
     # personal.db regardless of the acting org (required, not a default — auto-0815).
     candidates = [(VAULT_AUDITED_SET_ID, None, key)]
@@ -2492,7 +2491,7 @@ def _host_terminal_profile() -> tuple[dict, list[str]]:
         # later mounts in, but docker refuses it where the host's / is a private
         # mount (WSL2 Ubuntu), and then no host terminal starts at all. A drive
         # mounted after launch appears on the terminal's next start (operator
-        # decision 2026-09-26: "plain mount is fine, keep it simple").
+        # decision: a plain mount is enough and the simpler of the two).
         "/mnt": PrivateBind("/mnt"),
     }
     args = [

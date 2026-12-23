@@ -859,8 +859,8 @@ const LOCAL_STEPS = [
       sealed_recovery_key: state.recoveryKey.sealedHex,
     }, { 'X-Graph-Org': state.slug });
   }],
-  // The member role is created with the organization (auto-te5go; operator
-  // 2026-11-24: "that role should just be created"), so the first invitation
+  // The member role is created with the organization (auto-te5go:
+  // nobody should have to create it by hand), so the first invitation
   // already defaults to it instead of to owner. It is an ordinary role
   // definition signed by the organization root after the founding batch,
   // which stays the four events the ledger route checks.

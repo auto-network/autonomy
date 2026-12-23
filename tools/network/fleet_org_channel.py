@@ -20,9 +20,8 @@ admitted by the ORG HELLO defined here instead:
 Membership is decided from THIS node's own organization ledger: the peer's
 persona must be in the member list of this node's fold of its complete
 ledger (``org_member_channel.member_list``). No membership checkpoint is
-consulted here; checkpoints exist for the registry, which holds no ledger
-(operator, 2026-11-23: "the dashboard should be using the ledger to verify
-membership").
+consulted here: a dashboard has the ledger and verifies membership by it;
+checkpoints exist for the registry, which holds none.
 
 - Membership is checked once per connection, at the hello (operator
   decision 2, 2026-11-23). After the hello, ``authorize`` checks only that

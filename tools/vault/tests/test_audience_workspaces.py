@@ -1,11 +1,11 @@
 """Audience workspaces: R2 at save, launch scoping, runner refusal (L2).
 
 Bead B5 (auto-nowqu), design of record graph://912cc9da-fb3 §2e, §2b.
-Operator: "We need accessibility of the workspace and the secret to be
-unified. A secret group sharing secrets used by their secret workspace";
-R2 ("Exactly that"): a workspace may only use secrets whose audience
-includes everyone who can launch it. A group workspace is a row inside its
-private group (B4's write API); its audience is where it lives. Each test
+Access to a workspace and to the secrets it uses is decided together, so a
+private group can share secrets with its own private workspace. R2: a workspace
+may only use secrets whose audience includes everyone who can launch it. A
+group workspace is a row inside its private group (B4's write API); its
+audience is where it lives. Each test
 drives the real write API, the real workspace composition, the real launch
 resolver and the real runner launch route, as each member's own dashboard.
 """

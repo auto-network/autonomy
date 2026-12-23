@@ -1,6 +1,5 @@
 """auto-r2lpw.7: a workspace vault link ``<org>:<name>`` delivers the
-organization's own audited secret first, then the personal ``<org>:`` row
-(operator 2026-10-23: "Arguably it should search the org vault first!").
+organization's own audited secret first, then the personal ``<org>:`` row.
 The fail-closed cases are unchanged."""
 
 from __future__ import annotations

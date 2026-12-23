@@ -27,12 +27,10 @@ UI operation, or observation). A product fix is separate from a harness change.
     for the agent typing it. Every product transition stays in the browser: the
     Central review, the typed value, the root unlock, signing, sealing, sync and
     release. Registry definitions and workspaces the scenario needs are test data,
-    written on the node with `graph set add` as setup. Basis, the operator: "we
-    don't need to drive every single click through the UI, but we need to know that
-    the product is actually functioning properly through the UI after everything is
-    set up" (session auto-0911-184859, turn 986, 2026-09-12T19:28Z). The rule above
-    is from turn 1024 (19:46Z) and applies to product steps the harness does instead
-    of the product.
+    written on the node with `graph set add` as setup. The basis is the
+    operator's: not every click has to go through the UI, but after setup the
+    product has to be shown working through it. The rule above applies to product
+    steps the harness does instead of the product.
   - For those sessions, `--org-vault` runs make the simulation match a real Compose
     node (coordinator host-1020-220308, 2026-11-01): the dashboards are on separate
     networks, each answering to `dashboard` on its own

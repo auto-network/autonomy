@@ -1267,8 +1267,8 @@
           // at once (is_live→false derived dead_resumable while _launching/
           // _resuming kept it pinned in the Launching section). startupVisible
           // + is_live already drive section membership correctly for a real
-          // session, so we let the registry own it. (Diagnosed by
-          // host-0531-020038 from Jeremy's live test.)
+          // session, so we let the registry own it. (Found in a live
+          // test.)
           store.isLive = true;          // optimistic; registry confirms + drives phases
           store.resolved = false;       // show boot phases, not the historical "ready"
           if (!store.setupPhase || store.setupPhase === 'pending') {

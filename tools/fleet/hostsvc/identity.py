@@ -2,8 +2,8 @@
 note draft "a host service's identity in an organization's ledger" §10
 "Keys"; scenarios Q3, Q4; register T1, T2).
 
-The operator's model: "You're going to start the service. We get an identity
-from it. That identity gets invited by an admin to serve an org." So the host
+The operator's model: the service is started and has an identity of its own,
+and an admin invites that identity to serve an organization. So the host
 holds no personal root and no member's credential (T1): at first start it
 writes a 32-byte seed of its own to a root-only file on its own disk, and a
 durable machine id beside it. For an organization with genesis id G it

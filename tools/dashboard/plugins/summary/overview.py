@@ -1,8 +1,7 @@
 """What has been happening across an organization: the summary of summaries.
 
-The operator, 2026-12-22: the first thing "should be what's been happening ...
-the accomplishment, the achievements, the jobs that are in progress, the thing
-that you're trying to do, which is the reason why you're asking the question".
+It stands first on the page, by the operator's wish: what was finished, what is
+in work, and the aim behind it, which is why there is a question at all.
 
 The status librarian's machinery (projects.StatusService: limits, counting
 before a launch, the job found from its own bearer) with its own material, its

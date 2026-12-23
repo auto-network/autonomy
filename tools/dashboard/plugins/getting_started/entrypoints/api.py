@@ -35,7 +35,7 @@ def _scan(dry_run: bool, harnesses: frozenset[str] | None = None) -> dict:
     home = credential_import.operator_home()
     report = credential_import.run_import(home, dry_run=dry_run, harnesses=harnesses)
     out = credential_import.report_to_dict(report)
-    # For "Choose your assistant" (operator, 2026-12-03): a sign-in found on
+    # For "Choose your assistant": a sign-in found on
     # the computer is shown, and imported only when the person picks it.
     for row in out["harnesses"]:
         row["found"] = credential_import.sign_in_found(home, row["harness"])

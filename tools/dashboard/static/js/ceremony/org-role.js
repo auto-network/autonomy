@@ -39,11 +39,10 @@ const ROUTES = {
 
 const CLAIM_REQUIRES = ['self', 'sponsor', 'admin-ack'];
 
-/* What every member needs to function (auto-te5go; operator 2026-11-24: "we
- * should not be allowing the user to create roles that are definitionally
- * nonfunctional"). A member's machine signs the rows it writes with a storage
- * delegate the member issues to itself, and the ledger admits that delegate
- * only when the member's role holds exactly these two scopes over the
+/* What every member needs to function (auto-te5go). defineRole adds it, so
+ * that no member role it defines lacks it. A member's machine signs the rows
+ * it writes with a storage delegate the member issues to itself, and the
+ * ledger admits that delegate only when the member's role holds exactly these two scopes over the
  * organization's content domain (fold.py _h_delegate, scopes.py
  * self_delegable_exact; storagekit/acceptance.py: "held by every domain
  * member"). Without them the member's rows are written unsigned and every

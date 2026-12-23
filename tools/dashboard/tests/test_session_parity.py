@@ -1,7 +1,6 @@
 """Session parity: a session viewed here and the same session viewed on
-another machine answer alike (parity_sim; the operator's rule, 2026-10-04:
-"there's no reason why I should even know or care where the session is
-running").
+another machine answer alike (parity_sim). The operator's rule: whoever
+uses a session need not know which machine it runs on.
 
 ONE test, ONE app boot: every viewer row below runs twice -- once against
 ``X`` and once against ``X@SJC`` -- and the two answers, and what reached

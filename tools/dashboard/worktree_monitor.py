@@ -87,9 +87,9 @@ _GITHUB_REVIEW_TIMEOUT = 10.0
 #
 # The 30s scan loop is right for derivable local-git signals (graph://
 # c64d0f5d-480 § Why we must become stateful) but should NOT make any
-# external-network calls in the background. Per Jeremy's directive
-# (2026-04-30): the only conceivable polling is for an active running
-# PR in non-terminal state, and even that requires a safety valve.
+# external-network calls in the background. By the operator's rule
+# the only polling is for an active running PR in non-terminal state, and
+# even that requires a safety valve.
 #
 # So the rules below are deliberately conservative:
 #   - Silent (NAG_SILENT) rows: never fetch in background. Period.
@@ -131,16 +131,16 @@ NAG_ALL_CHANGES = "nag_all"
 NAG_WHEN_DONE = "nag_done"
 NAG_MODES = frozenset({NAG_SILENT, NAG_ALL_CHANGES, NAG_WHEN_DONE})
 NAG_DEFAULT = NAG_SILENT
-# Hard time-limit on every nag request. Per Jeremy (2026-04-30): "A
-# request to watch / nag should always be time limited. You can never
-# request infinite nags." Default is 1 hour; the API can shorten it
+# Hard time-limit on every nag request. The operator's rule:
+# every watch or nag ends by itself, and none can be asked for without an
+# end. Default is 1 hour; the API can shorten it
 # but cannot extend past NAG_MAX_DURATION_SECONDS so a stuck or
 # forgotten nag mode auto-reverts to silent.
 NAG_DEFAULT_DURATION_SECONDS = 3600.0   # 1 hour by default
 NAG_MAX_DURATION_SECONDS = 14400.0      # 4-hour absolute ceiling
 # Hard ceiling for ``nag_when_terminal`` — the smart-cadence polling
 # loop disarms automatically once this many seconds have elapsed since
-# the row was armed (per Jeremy 2026-04-30, never unlimited polling).
+# the row was armed (by the operator's rule, never unlimited polling).
 NAG_DONE_TIMEOUT_SECONDS = 7200.0       # 2 hours
 
 
@@ -1529,7 +1529,7 @@ class WorktreeMonitor:
 
         ``silent`` is returned both when no row entry exists and when
         the row's nag mode has expired — there's no concept of an
-        "infinite" nag request (per Jeremy 2026-04-30). Callers don't
+        "infinite" nag request (by the operator's rule). Callers don't
         have to know about expiry; the timer is invisible to the
         polling decision tree.
         """
@@ -1578,8 +1578,7 @@ class WorktreeMonitor:
     ) -> str:
         """Persist a nag mode for a row with a hard time limit.
 
-        Per Jeremy (2026-04-30) every watch request is time-limited —
-        an operator can never request infinite nags. ``mode=silent``
+        Every watch request is time-limited, by the operator's rule. ``mode=silent``
         clears the entry. Other modes record an expiry monotonic
         instant; ``duration_seconds`` defaults to
         :data:`NAG_DEFAULT_DURATION_SECONDS` and is clamped down to

@@ -1,9 +1,9 @@
 /*
- * Make a just-enrolled passkey a ROOT factor of the personal identity
- * (operator, 2026-12-03: "collect a password or a passkey or both; each one
- * should reach the root"). On the macOS onboarding run the passkey from
- * Secure your account only signed in; founding an organization still asked for
- * the password ("Set up organization authority" offered no passkey).
+ * Make a just-enrolled passkey a ROOT factor of the personal identity: a
+ * password and a passkey set up at onboarding should each be enough to open
+ * it. On the macOS onboarding run the passkey from Secure your account only
+ * signed in; founding an organization still asked for the password
+ * ("Set up organization authority" offered no passkey).
  *
  *   grantPasskeyRootFactor({ password, enrolled })
  *     enrolled = the value enrollPasskey() returns (credential_id,

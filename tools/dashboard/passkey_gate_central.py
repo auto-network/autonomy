@@ -1,8 +1,8 @@
 """Settings-native ``passkey_gate_enrollment``: trust a first-use gate passkey.
 
 A Personal service's sign-in page lets a device without a gate passkey
-register one (operator, 2026-10-29: "trust on first use by issuing a central
-approval when you first auth to accept the credential"). The gate helper
+register one: it is trusted at its first use, once the operator has approved
+it in Central. The gate helper
 verifies the registration and hands it to the dashboard, which holds it as
 pending in the gate record (passkey_gate.register_pending) and opens this
 approval. The review names the address it was registered at, the device's

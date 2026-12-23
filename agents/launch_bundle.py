@@ -130,8 +130,8 @@ def launch_env(prep, *, session_type: str, name: str, graph_tags=None) -> dict[s
 def startup_sync_prefix(repos) -> list[str]:
     """argv before the harness: ``graph worktree sync`` in each writable
     repository cloned from the host's copy of its mirror (``mirror``), as
-    the session, before the harness starts (auto-ojwpp; the operator,
-    2026-11-27: "doing the equivalent of a work tree sync at startup").
+    the session, before the harness starts (auto-ojwpp: a session
+    starts on current code, by the operator's decision).
     The sync's own refusal (a repository it does not sync) leaves the
     harness to start as it would. Its output, with the time and exit status
     of each sync, is kept in the session's output folder

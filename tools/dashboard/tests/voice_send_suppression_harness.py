@@ -54,8 +54,8 @@ SENT2 = "data/voice-fixtures/ldc.wav"       # "she had your dark suit in greasy 
 # MUST still render (suppression must not over-reach).
 SCENARIO_MARKERS = {
     # BUG-REPRO: full sentence 1 is sent (segments finalized); a distinct sentence 2
-    # follows. reset OFF re-emits the last finalized segment (the operator's reported
-    # "last thing reappears"); reset ON suppresses it. This is the reported bug.
+    # follows. reset OFF re-emits the last finalized segment (as the operator
+    # reported); reset ON suppresses it. This is the reported bug.
     "send-after-final": {
         "kind": "bug-repro",
         "cleared": ["fellow americans", "ask not", "your country", "do for you"],

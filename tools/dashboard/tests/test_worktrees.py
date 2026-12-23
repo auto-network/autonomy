@@ -2737,7 +2737,7 @@ class TestWorktreeMonitorCapabilityCache:
 
 @pytest.mark.usefixtures("isolated_settings_db")
 class TestWorktreeMonitorBackgroundFetchPolicy:
-    """Per Jeremy's directive (2026-04-30) the background poll must not
+    """By the operator's rule the background poll must not
     do external network. Only exception: a watch-active row whose
     cached snapshot shows ``review.running == True`` AND poll budget
     remaining AND watch TTL elapsed. Operator-forced refresh bypasses
@@ -3973,12 +3973,12 @@ class TestWorktreeMonitorNagMode:
         cached = monitor.get_source_control("auto-x", "autonomy")
         # Cached watch block now carries both the mode and the
         # operator-visible expiry countdown — every nag request is
-        # time-limited (Jeremy 2026-04-30).
+        # time-limited (the operator's rule).
         assert cached["watch"]["mode"] == "nag_done"
         assert cached["watch"]["expires_in_seconds"] > 0
 
     def test_nag_mode_auto_reverts_to_silent_after_expiry(self, monkeypatch):
-        """Per Jeremy (2026-04-30): you can never request infinite nags.
+        """The operator's rule: every nag ends by itself.
         After the configured duration elapses, ``get_nag_mode`` returns
         silent without any explicit revert call.
         """

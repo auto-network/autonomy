@@ -138,8 +138,8 @@ def append_verified(source: LedgerSource, record: dict, persona_pub: str, wires)
     appended; raises :class:`LedgerPullRefused` (nothing is stored). Served
     events whose fold explicitly revokes this host's claim are stored too; then,
     when the fold of the host's MERGED ledger shows it removed (not a member,
-    its claim explicitly revoked: operator D5, "learns ... that it was
-    removed"), :class:`HostRemoved` is raised. A peer serving a stale or
+    its claim explicitly revoked: operator D5, a removed host
+    learns of it), :class:`HostRemoved` is raised. A peer serving a stale or
     partial ledger cannot close the host out over what its own store holds."""
     from tools.fleet.hostsvc import join
     from tools.network.ledger import LedgerError

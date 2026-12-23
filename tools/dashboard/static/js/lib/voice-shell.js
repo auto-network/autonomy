@@ -1050,8 +1050,8 @@
           // Pointer capture is what makes the WHOLE surface reliably draggable.
           // Without it, pointermove is delivered by hit-testing each frame, so
           // the moment the finger crosses another element mid-drag iOS stops
-          // sending move events and the drag dies — the "sometimes it works,
-          // sometimes it doesn't" bug. Capturing the pointer routes every
+          // sending move events and the drag dies, now and
+          // then and for no visible reason. Capturing the pointer routes every
           // move/up for THIS finger to the capsule until release, no matter
           // where it travels.
           if (event && event.pointerId != null && typeof node.setPointerCapture === 'function') {

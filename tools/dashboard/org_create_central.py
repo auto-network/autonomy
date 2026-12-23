@@ -1,9 +1,9 @@
 """Settings-native ``org_create``: a session asks to create an organization;
 the operator approves it, and the approval runs the one creation path.
 
-``graph org create <slug>`` queues this approval (operator, 2026-10-26: the
-command "pops in approval, and then the approval does the signing ceremony
-to create the organization"). There is one way an organization is created --
+``graph org create <slug>`` queues this approval (the operator's
+decision: the command only asks, and the approval runs the ceremony that signs
+and creates). There is one way an organization is created --
 ``createOrganization`` in ceremony/founding.js, the same function onboarding
 and the Welcome page call -- and this kind only orders it behind Central:
 

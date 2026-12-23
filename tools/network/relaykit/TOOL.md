@@ -13,10 +13,9 @@ chain that walks them — see "G1: the connectivity fallback chain" below.
 ## The common network stack — binding contract
 
 Every node-to-node feature rides one network stack. This is the operator's
-standing direction ("I do not want 17 different ways for these nodes to
-connect to each other … all of it should be a common network stack that is
-resilient and smart enough to make direct connections when available or
-relay connections when needed", 2026-11-25) and the plan of record
+standing direction (every node-to-node connection uses the same stack, which
+survives failures and prefers a direct path, falling back to a relay) and the
+plan of record
 `graph://9642ab99-bae` ("RelayKit is the one primitive. It finds the best
 path (direct, else relay), authenticates by scope, and returns a
 connection. Everything above it is agnostic").

@@ -134,8 +134,8 @@ def test_up_to_date_is_a_noop(fleet):
 
 
 # ── The node keeps its public origin; the preference and the poller ────────
-# (auto-2uj1b, graph://89d3c8df-544 §6 and driver S7; operator decision
-# 2026-09-27: "check and notify" plus "install when available").
+# (auto-2uj1b, graph://89d3c8df-544 §6 and driver S7; operator decision:
+# one choice only checks and tells, the other also installs).
 
 
 from tools.dashboard import software_update_settings as prefs  # noqa: E402

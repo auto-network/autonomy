@@ -3,9 +3,8 @@ link; the operator approves it.
 
 A session may create and control the serve links that target itself with its
 own bearer (network_routes, 316085c34). The acts that make something reachable
-from outside, or change what a public name points at, now wait for the
-operator (operator, 2026-10-16: "a central approval going for these actions so
-a session can initiate the action but I get to approve it"):
+from outside, or change what a public name points at, wait for the operator.
+A session can request them; they take effect only after approval:
 
 - REQUIRES APPROVAL: creating a link (reserve + bind + activate); pointing an
   existing link at a different target (another session, or another port);

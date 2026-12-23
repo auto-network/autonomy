@@ -1,7 +1,7 @@
 """Dashboard log channels: one INFO catch-all, buckets for the spammers.
 
-Operator's rule (2026-09-07): "one file is fine as long as nothing is
-duplicated; buckets for the spammers". So:
+One file is enough as long as no line stands in two, and whatever writes very
+much gets a file of its own. So:
 
 * ``<log dir>/dashboard.log`` — INFO+ from every logger NOT routed below.
   Still the single answer to "what is the dashboard doing".

@@ -161,7 +161,7 @@ with the data model you intend to ship.
   Cross the frame boundary with postMessage seams, not navigation.
 - **URLs name the page; they never grow history.** Use
   `history.replaceState` for every internal step, not `pushState` —
-  the operator ruled pushState "way too heavy": the back button must
+  the operator ruled pushState out as too heavy: the back button must
   stay a pure exit from the plugin, while the address bar always shows
   a copyable name for the current page (deep-linkable on load). For
   sub-page state, have the embedded document postMessage its position

@@ -106,10 +106,9 @@
   // The merged design's look (bead auto-4cjye): ob-* classes from
   // static/css/onboarding.css. What an organization can do is told after it
   // exists (the deck in _doneHtml), so the form asks only for the name.
-  // What an organization can do, told before creating one (operator, Mac
-  // run 5: "You have an entire page to describe all the cool things an
-  // organization could do and you said nothing."). The deck after Create
-  // carries the same four.
+  // What an organization can do, told before creating one: the page has
+  // the room, and somebody deciding needs it. The deck after Create carries
+  // the same four.
   var _ORG_FEATURES = [
     ['M9 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 19c.8-3.2 3.2-5 6-5s5.2 1.8 6 5M16 5.5a3 3 0 0 1 0 5.5M18 14.5c1.6.7 2.6 2.3 3 4.5', 0],
     ['M6 3h8l4 4v14H6zM14 3v4h4M9.5 15.5l5-3M9.5 12.5l5 3', 1],
@@ -146,10 +145,9 @@
       (S.entry === 'onboarding' ? 'Later' : 'Not now') + '</button></div>';
   }
 
-  // What the new organization can do, in the person's terms (operator,
-  // Mac run 4: "Registered on auto.network: this organization can publish
-  // links and sync" did not say what it means). A founded organization that
-  // is not connected keeps working on this computer and offers the one
+  // What the new organization can do, in the person's terms: a bare
+  // status ("registered") would not tell them what it means for them. A
+  // founded organization that is not connected keeps working on this computer and offers the one
   // action that lets people join from anywhere (auto-2vseu).
   function renderSetupStatus(setup) {
     if (!setup) return '';

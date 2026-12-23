@@ -68,8 +68,7 @@ AGENT_PID_FILE = Path("/tmp/lease/agent.pid")
 #: The complete command surface. No operation evaluates caller-supplied
 #: script, and none returns cookies or storage contents. ``tabs``/``tab``
 #: give the agent the same choice of top-level page the operator has in the
-#: viewer (operator ruling 2026-10-04: "There's no control that I should have
-#: that you shouldn't be able to do as well").
+#: viewer: whatever a person can do there, the agent can do as well.
 OPS = frozenset({
     "goto", "snapshot", "screenshot", "click", "fill", "type", "press",
     "wait", "url", "title", "text", "download", "tabs", "tab", "frames", "fetch",

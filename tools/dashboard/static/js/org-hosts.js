@@ -3,7 +3,7 @@
 // Full · check / Offline since / Not serving), CPU, memory and disk meters in
 // the launch chooser's style, and its VM count; opening a card offers Remove
 // from organization. Approved Design Studio design 3ccb4b19 (revision
-// b46a76d0, operator 2026-11-25: "That's acceptable!"), integrated verbatim;
+// b46a76d0), integrated verbatim;
 // only its simulated inputs were replaced. Reads GET /api/orgs/{slug}/hosts
 // ({hosts: [{label, claim_id, state, since, check, reason, resources, vms}]},
 // the classifier is fleet_machines.host_state). Remove revokes the host's own

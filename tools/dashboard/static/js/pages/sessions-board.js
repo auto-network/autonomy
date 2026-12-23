@@ -178,8 +178,7 @@
         // Nothing is derived or persisted until the session store has its
         // first roster. Deriving earlier saw zero live sessions, collapsed
         // every saved column as empty, and wrote that empty layout back over
-        // the operator's arrangement — the "refresh and everything is gone"
-        // bug reported on 2026-09-06.
+        // the operator's arrangement: a refresh lost all of it.
         this._ready = false;
         this._saved = saved;
         this._onStoreChanged = function () { self.refresh(); };

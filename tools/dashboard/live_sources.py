@@ -1,10 +1,8 @@
 """Live status from data that already exists.
 
-The operator, 2026-12-22 (OD-94): a ring's percentage must come from "a
-deterministic function that's able to call an API to track the status of that
-value and convert it into a percentage", run in a set number of milliseconds;
-"if it's like checking the status of a test run that's already saved, we don't
-need to save it somewhere else".
+The operator's rule (OD-94): a ring's percentage is worked out by plain code
+that asks an API where the value stands, within a set number of milliseconds.
+What is stored already, such as a test run's status, is not stored twice.
 
 A SOURCE is such a function, registered here by the platform or by a plugin
 (``live_sources:`` in plugin.yaml). A session names a source and a ref; it

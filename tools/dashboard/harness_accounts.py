@@ -121,8 +121,7 @@ def account_rows(harness: str) -> list[dict]:
 
 
 #: A shared account's reading older than this is refreshed when a member
-#: opens the chooser (auto-elxua; operator 2026-09-30: "stale if it's older
-#: than 15 mins").
+#: opens the chooser (auto-elxua).
 STALE_AFTER_S = 15 * 60
 #: A shared account is not probed again within this long, whoever asks.
 PROBE_MIN_INTERVAL_S = 60

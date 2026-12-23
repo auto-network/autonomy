@@ -548,10 +548,11 @@ def test_the_recorded_host_is_the_placement_not_the_machine_context(env, monkeyp
 
 
 def test_a_vm_sessions_machine_context_is_the_launching_dashboards(monkeypatch):
-    """auto-2otuh (operator, 2026-11-24: "The machine context of a micro VM is
-    the home dashboard"): the context a VM launch renders its primer and
-    AUTONOMY_MACHINE* from names this dashboard's machine, launched here, and
-    the host only in one placement line, by its organization's label."""
+    """auto-2otuh: a microVM session's machine context names the machine of
+    the dashboard that launched it, not the VM's host. The context a VM launch
+    renders its primer and AUTONOMY_MACHINE* from names this dashboard's
+    machine, launched here, and the host only in one placement
+    line, by its organization's label."""
     from tools.dashboard import fleet_machines, session_presence
 
     monkeypatch.setattr(session_presence, "local_machine",

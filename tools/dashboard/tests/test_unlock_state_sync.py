@@ -258,7 +258,7 @@ def test_org_connectors_never_light_sync(client, monkeypatch):
 
 
 def test_stale_connector_code_does_NOT_light_the_user_sync_flag(client, monkeypatch):
-    # Operator-directed 2026-09-05: "connector git commit != disk" is a
+    # "connector git commit != disk" is a
     # developer deploy-hygiene probe (fleet_doctor's STALE-CODE), not a user
     # sync fault — it fires on ANY code change, including a frontend edit that
     # cannot affect sync. An ARMED connector running an older commit is serving

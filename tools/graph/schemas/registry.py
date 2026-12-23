@@ -1354,8 +1354,8 @@ def host_readable(target: type) -> type:
     declarations). It is a read declaration only: what a host may SIGN is
     its role's ``settings:sign:`` scopes, checked at the boundary. Declared
     on the ledger sets a host verifies launches against, and on the
-    shared-folder sets it keeps a copy by (operator 2026-11-24: the host
-    service maintains the copies, as "part of the host role implicitly").
+    shared-folder sets it keeps a copy by (the host service maintains the
+    copies: the host role includes it, by the operator's decision).
     """
     target._host_readable = True
     return target

@@ -35,7 +35,7 @@ function welcomeApp() {
     vaultQuestionLive: false,
     recoveryRead: false,       // the recovery code was really read (never assumed)
     signinCopied: '',          // what Copy said: Copied, or couldn't
-    // "Just me for now" (operator, Mac run 5): step 4 resolves without an
+    // "Just me for now": step 4 resolves without an
     // organization. Recorded on the dashboard (/api/onboarding/state) so the
     // Welcome gate lets the person in once Get started finishes.
     orgSkipped: false,

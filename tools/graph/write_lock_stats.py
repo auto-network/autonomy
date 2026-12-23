@@ -1,8 +1,8 @@
 """SQLite write-lock timing for every connection this process opens.
 
 Operator requirement (2026-09-30): one central place that measures how long
-write locks take, reported as a histogram over time, so a moment when "the
-write locks go crazy" is visible and can be matched to the threads running
+write locks take, reported as a histogram over time, so a moment when
+they take far too long is visible and can be matched to the threads running
 then.
 
 Every file-backed connection already passes through

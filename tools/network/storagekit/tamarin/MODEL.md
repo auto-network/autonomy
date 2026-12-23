@@ -1429,8 +1429,8 @@ Proved (green, 7/7, about 64 s):
 - **`roster_key_one_way`** (`[reuse]`): model 16's, here e2's key reaches
   only A or B.
 - **`removed_member_keeps_old_content`** (exists-trace, deliberately): C
-  still knows what it was granted — the ruling's "not expected to revoke
-  the old cipher text".
+  still knows what it was granted — by the ruling, ciphertext handed out
+  earlier need not be taken back.
 - **`removed_member_deletes_stale_copy_only`** (exists-trace,
   deliberately): until the rewriter's tombstone arrives, C can delete the
   OLD row at a replica after its copy exists; the copy survives.

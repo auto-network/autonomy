@@ -1105,7 +1105,7 @@
       ],
       "custody": {
         "class": "disk",
-        "forced_by": "The host service runs on a shared machine with no person present (\"You're going to start the service. We get an identity from it\"); its identity cannot wait for a ceremony, and it holds no personal root (R-HOSTID)."
+        "forced_by": "The host service runs on a shared machine with no person present and makes its identity itself when it is first started; that identity cannot wait for a ceremony, and it holds no personal root (R-HOSTID)."
       },
       "derivation": null,
       "descriptor": {

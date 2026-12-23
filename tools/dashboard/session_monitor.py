@@ -5584,8 +5584,8 @@ class SessionMonitor:
 
     # Idle threshold before nagging a coordinator about outstanding Mission
     # Control questions. Deliberately short (60s, not the general nag
-    # system's default 15 MINUTES) per the operator's explicit preference
-    # ("1 is better if it doesn't false positive") -- flagged as needing
+    # system's default 15 MINUTES) because the operator prefers one
+    # minute as long as it raises no false alarms -- flagged as needing
     # real-world observation to confirm 60s doesn't false-positive against
     # normal thinking/tool-call pauses before treating it as settled; it's
     # a threshold constant, cheap to retune, not a schema commitment.

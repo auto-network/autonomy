@@ -125,9 +125,9 @@ BUILTIN_PROFILES: dict[str, dict] = {
         # update although push_requirement is forbidden (_validate_ref_update,
         # auto-fz19l). dev on auto-network/autonomy is the channel SJC-2 and
         # SJC-3 follow (graph://2018893a-478 §3.2), published by `graph
-        # software publish`; the operator's direction is R15: "Any agent can
-        # publish development build ... it doesn't even require human
-        # approval". Every other push stays forbidden (prior art
+        # software publish`; the operator's direction is R15: any agent may
+        # publish a development build, without a person's approval. Every
+        # other push stays forbidden (prior art
         # graph://750d68d0-66d: deploying needs explicit direction).
         "deploy_refs": [{"repo_slug": "auto-network/autonomy", "ref": "refs/heads/dev"}],
     },
@@ -146,8 +146,7 @@ BUILTIN_PROFILES: dict[str, dict] = {
         # the clone last saw), with no dialog (operator decision 2026-10-31, graph://96a69f45-524; auto-jsj3v).
         "ref_update_permissions": "force_with_lease_approval",
         "reviewer_audience": ["operator", "provider_reviewers"],
-        # No Autonomy-Provenance trailer on these repositories' commits
-        # (operator ruling, 2026-10-06: "No provenance trailing on Anchore commits").
+        # No Autonomy-Provenance trailer on these repositories' commits.
         "author_policy": {"require_operator_confirmation": True, "require_signoff": True,
                           "provenance_trailer": False},
         "watch_policy": {"mode": "nag_when_terminal"},
@@ -170,8 +169,7 @@ BUILTIN_PROFILES: dict[str, dict] = {
         # the clone last saw), with no dialog (operator decision 2026-10-31, graph://96a69f45-524; auto-jsj3v).
         "ref_update_permissions": "force_with_lease_approval",
         "reviewer_audience": ["operator", "provider_reviewers"],
-        # No Autonomy-Provenance trailer on these repositories' commits
-        # (operator ruling, 2026-10-06: "No provenance trailing on Anchore commits").
+        # No Autonomy-Provenance trailer on these repositories' commits.
         "author_policy": {"require_operator_confirmation": True, "require_signoff": True,
                           "provenance_trailer": False},
         "watch_policy": {"mode": "nag_when_terminal"},

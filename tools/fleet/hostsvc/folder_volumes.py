@@ -1,6 +1,6 @@
 """Folder volumes, version snapshots and squashfs images on the host (bead
-auto-2uklq; design graph://e76eed17-f80 §8.1.3, §8.1.4; P1 approved by the
-operator 2026-11-25: "One storage volume for folder sounds right to me.").
+auto-2uklq; design graph://e76eed17-f80 §8.1.3, §8.1.4): each
+folder has its own volume.
 
 * **Volume.** Each folder the host keeps lives on a sparse zvol
   ``data/fc/folders/<genesis>/<folder_id>`` (the full genesis id: a prefix

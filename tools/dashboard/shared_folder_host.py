@@ -615,10 +615,8 @@ class LeaseHost:
         return body
 
     async def view(self, org: str, folder_id: str, session: str) -> dict:
-        """For a microVM session only (auto-rwlxn; operator 2026-11-25: "the
-        graph folder status command should report that a restart to see newer
-        files is required. If it detects you're in a micro VM firecracker
-        environment and a new generation is available."): the generation its
+        """For a microVM session only (auto-rwlxn), so that ``graph folder
+        status`` can say that newer files need a restart: the generation its
         read-only view shows, the current one, and whether a newer one is
         available. A microVM's view is the version attached when its VM
         started or resumed and does not change while it runs; a container

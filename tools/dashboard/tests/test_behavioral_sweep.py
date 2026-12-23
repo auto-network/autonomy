@@ -13703,7 +13703,7 @@ class TestCoordinatorBoardParityV2:
         self, browser, sweep_server,
     ):
         """Acceptance #6 — picked pill carries the chosen state after a
-        verbatim send (audit gap B / operator-reported "no green check").
+        verbatim send (audit gap B / operator-reported: the check mark was missing).
         """
         _coord_skip_if_browser_stuck()
 

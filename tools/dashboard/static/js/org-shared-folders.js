@@ -1,9 +1,8 @@
 // Organization settings → Shared mounts: every shared folder of the
 // organization, its size, last change and lease, and this machine's copy.
-// Approved Design Studio design a2357a71 (revision b992b3d4, operator
-// 2026-11-25: "Ok that's the one"), integrated verbatim; only its simulated
-// inputs were replaced. The switch sits on the title row; the status opens
-// the details. A folder may carry `machines` ({total, current, syncing,
+// Approved Design Studio design a2357a71 (revision b992b3d4), integrated
+// verbatim; only its simulated inputs were replaced. The switch sits on the
+// title row; the status opens the details. A folder may carry `machines` ({total, current, syncing,
 // behind, failed, disabled}: the organization's machines by state, drawn as
 // one proportional bar and listed as counts) and `peers` ([{machine,
 // direction, rate_bytes_per_s, path}]: the machines this one is exchanging

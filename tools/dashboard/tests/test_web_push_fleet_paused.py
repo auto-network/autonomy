@@ -1,6 +1,5 @@
 """The fleet producer: the operator's device says WHICH machine paused
-(auto-2a69z). Operator, 2026-11-02: "a notification that SJC two
-synchronization paused, please re-login"."""
+(auto-2a69z) and, when it was signed out, asks for a new sign-in there."""
 
 from __future__ import annotations
 

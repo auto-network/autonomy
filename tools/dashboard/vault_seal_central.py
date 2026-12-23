@@ -260,9 +260,9 @@ _PERSONA_DESTINATION: ContextVar[dict | None] = ContextVar(
 
 #: Set only by :func:`request_persona_signature` when the write changes an
 #: existing secret's access (``graph vault access``, auto-7xl03): the review
-#: then reads as an access change, not a deposit. Operator, 2026-11-01:
-#: "Let the title say what's happening and let the section immediately below
-#: identify the secret."
+#: then reads as an access change, not a deposit. The
+#: operator's rule: the title names the act, and the section right under it
+#: names the secret.
 _ACCESS_CHANGE: ContextVar[dict | None] = ContextVar("vault_seal_access_change", default=None)
 
 PERSONA_SIGNATURE_DESCRIPTION = (

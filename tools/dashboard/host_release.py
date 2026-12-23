@@ -6,8 +6,8 @@ ramfs key cache (``/run/autonomy-keycache/<subdir>/``) -- the carrier the
 serving connector's key already uses (link_serving_supervisor.
 _release_serving_key). One value per file, 0600, temp-then-rename, refused
 unless the directory is ramfs. A reboot empties it: until the vault is
-unlocked again, those processes have nothing, which is the operator's ruling
-("we don't need to be running backups if we're not live"). auto-5gdao.
+unlocked again, those processes have nothing, which is the operator's ruling:
+backups need not run on a machine that is not live (auto-5gdao).
 
 Which values are released is data: one ``autonomy.host.release`` row per file
 (tools/graph/schemas/host_release.py). Every vault unlock releases every row

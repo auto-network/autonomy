@@ -3,8 +3,8 @@
 Finished code lands on Home, and much of it is written on another machine.
 Fetching a branch across the fleet needed the operator's own authority, so the
 agent that lands code had to be a host terminal. This grant gives an ordinary
-session that one ability and nothing else (the operator's decision,
-2026-12-23, "an agent without full access does the job"):
+session that one ability and nothing else (the operator's decision:
+landing code is done without full access):
 
 - read-only: ``GET /api/worktrees/<session>@<machine>/<repo>/bundle``;
 - the ``autonomy`` repository only, the one repository that is landed;

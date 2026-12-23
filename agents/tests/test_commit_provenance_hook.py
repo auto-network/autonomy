@@ -226,7 +226,7 @@ def test_garbage_dashboard_response_degrades_to_fallback(session_repo):
 
 
 def test_policy_can_forbid_the_provenance_trailer(session_repo):
-    """Operator, 2026-10-06: "No provenance trailing on Anchore commits." A
+    """An organization can have commits without the provenance trailer. A
     worktree whose policy sets author_policy.provenance_trailer false gets
     autonomy.provenance.trailer=false, and the hook stamps nothing; sign-off
     still applies."""

@@ -154,11 +154,11 @@ test('stepEntryKey distinguishes per-org steps from global ones', () => {
 });
 
 
-// auto-2msul (operator, 2026-11-20): two defunct organizations each failed
-// serve-cert for one cause (no published seed checkpoint), and the profile
-// stacked a line per step per organization. "One common error ... should be
-// reported once, properly." Each failure is stored once, structured, and
-// grouped by the cause its typed reason names.
+// auto-2msul: two defunct organizations each failed serve-cert for one cause
+// (no published seed checkpoint), and the profile stacked a line per step per
+// organization. A cause that several organizations share gets one notice, by
+// the operator's rule. Each failure is stored once, structured, and grouped by
+// the cause its typed reason names.
 
 test('a failure is one structured entry in the one store', () => {
   withStubbedShell(({ storage, fetchImpl }) => {

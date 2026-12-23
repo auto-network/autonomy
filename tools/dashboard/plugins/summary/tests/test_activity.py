@@ -218,8 +218,8 @@ def test_worth_test_keeps_a_reversible_default_from_the_operator_once():
 
 @pytest.mark.parametrize("changes", ["", "It matters for the direction."])
 def test_a_question_that_changes_nothing_stays_off_however_often_it_is_sent(changes):
-    """launch-goal, 2026-12-22: called unnecessary twice, shown, and answered
-    with "a question like this should never be asked"."""
+    """launch-goal, 2026-12-22: called unnecessary twice, shown, and the
+    operator turned it away."""
     goal = {"id": "goal", "section": "Launch", "ask": "Launch goal: members lend from their phone by March?", "why": "Each status is measured against it.",
             "default": "yes", "options": [{"id": "yes", "label": "Yes, that's it", "then": {"title": "Setting the goal"}},
                                           {"id": "later", "label": "Yes, no date", "then": {"title": "Setting the goal, no date"}}]}

@@ -166,8 +166,7 @@ def test_a_persona_prefixed_set_declares_the_prefix_strategy():
 def test_a_host_cannot_sign_a_shared_folder_lease_head_or_folder_row():
     """The Host role names one settings scope (its usage rows), so it is
     narrowed to it: a host reads the organization's shared folders and can
-    write none of their rows (operator 2026-11-24: "The host itself has no
-    authority to write to the mount itself"; graph://f7dc2e42-622)."""
+    write none of their rows (graph://f7dc2e42-622)."""
     sim = Sim()
     host = _member(sim, "host", scope_set=["host:serve", settings_sign_scope("autonomy.org.host-usage")])
     fold = sim.fold()

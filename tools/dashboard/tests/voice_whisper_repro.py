@@ -7,7 +7,7 @@ mid-stream, then keeps streaming the REST of the audio (= "new speech after the
 clear"). Records every partial/final with a relative timestamp so we can answer:
 
   1. Does NEW speech after the cutoff still produce transcripts, or does dictation
-     HANG (the operator-reported "hang after clear/send")?
+     HANG (as the operator reported)?
   2. Does the just-removed text REAPPEAR after the cutoff?
   3. How long is the gap between the cutoff and the next transcript?
 

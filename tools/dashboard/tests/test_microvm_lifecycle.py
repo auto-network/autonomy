@@ -641,9 +641,8 @@ def test_a_vm_session_is_named_by_its_hosts_label_on_the_vm_seam_never_as_a_remo
     fields = sm._vm_card_fields(dashboard_db.get_session("auto-vm"))
     assert (fields["host_label"], fields["host_machine_pub"]) == ("Rack-7", HOST)
     assert "machine" not in fields
-    # auto-2otuh (operator, 2026-11-24: "The machine context of a micro VM is
-    # the home dashboard"): the session's machine context is this dashboard's,
-    # launched here; the host only in one placement line, by its label.
+    # auto-2otuh: the session's machine context names this dashboard's machine,
+    # which launched it, not the VM's host; the host only in one placement line, by its label.
     local = session_presence.local_machine()
     where = server._session_machine_context("auto-vm")
     assert (where["machine_pub"], where["remote"]) == (local.machine_pub, False)

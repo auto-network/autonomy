@@ -486,9 +486,8 @@ def machine_label(name: object) -> str | None:
 
 def default_machine_label(environ=None) -> str:
     """The first label of the dashboard's address, offered in Reach your
-    dashboard (operator, 2026-12-04: "home.<you>.serve.auto.network or
-    whatever I want to call my dashboard"): this machine's fleet name when it
-    has one, else the computer name the installer recorded
+    dashboard as a suggestion the person can replace: this machine's fleet name
+    when it has one, else the computer name the installer recorded
     (AUTONOMY_HOST_NAME), else ``dashboard``."""
     import os
 
@@ -730,8 +729,8 @@ async def _status_uncached() -> dict:
     certificate = "pending"
     for state in service_certificate_manager.certificate_states():
         if state.get("org") == org and (identity is None or state.get("persona_label") == identity):
-            # Progress detail for the setup screen (operator, 2026-12-03:
-            # "a spinner with nothing updating" is not enough).
+            # Progress detail for the setup screen (the operator's
+            # rule: something that turns but never changes is not enough).
             result["certificate_attempts"] = state.get("attempts", 0)
             result["certificate_waiting_for"] = state.get("waiting_for")
             result["certificate_next_attempt_at"] = state.get("next_attempt_at")

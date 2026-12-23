@@ -122,8 +122,7 @@ def _find_member(client, name, org):
     namespace's row of the same name. Any other set is addressed by its key."""
     named = isinstance(org, str) and org not in ("personal", "machine")
     fallback = None
-    # The organization vault is searched before the personal vault
-    # (operator 2026-10-23: "Arguably it should search the org vault first!").
+    # The organization vault is searched before the personal vault.
     ordered = sorted(_vaulted_sets(),
                      key=lambda s: schemas.declared_home(s) != "organization")
     for set_id in ordered:

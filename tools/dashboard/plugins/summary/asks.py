@@ -89,8 +89,8 @@ def _detail_texts(b: dict):
 
 
 #: A goal or a wish is theirs as soon as the answers lead to different work. When
-#: they change nothing it stays off like any other, and nothing is set ("a question
-#: like this should never be asked", the operator, 2026-12-22).
+#: they change nothing it stays off like any other, and nothing is set
+#: (the operator's rule: such a question isn't asked).
 GOALS = re.compile(r"\b(goals?|aims?|wish(es)?|hopes?|vision|mission|motto|slogan|values)\b", re.I)
 #: Words said or signed as theirs always reach them.
 THEIRS = re.compile(r"\b((your|their|his|her) (own )?(name|words|voice|behalf|quote)|(signed|sign it|say it|written|write it) (as|by) you|speaks? for you)\b", re.I)
@@ -138,8 +138,7 @@ def stays_off(row: dict, r: dict) -> bool:
     it doesn't need them, and, when it is sent again, that its session names no
     difference the answer makes. Until 2026-12-23 sending it again was enough:
     a question such as "Launch goal: members lend from their phone by March?" was
-    called unnecessary twice, shown, and answered with "a question like this
-    should never be asked"."""
+    called unnecessary twice, shown, and the operator turned it away."""
     if r["needs_operator"] or _always_theirs(row) or high_stakes(row):
         return False
     if r["answers_differ"] and names_a_goal(row, r):

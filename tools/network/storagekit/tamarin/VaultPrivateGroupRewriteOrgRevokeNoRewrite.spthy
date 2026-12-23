@@ -202,7 +202,7 @@ lemma copy_is_same_content:
       Rewritten(s, s2)@c & RowContent(s, m)@w
   ==> Ex #x. RowContent(s2, m)@x"
 
-/* Non-claim (the ruling: "not expected to revoke the old cipher text"):
+/* Non-claim (the ruling: ciphertext handed out earlier need not be taken back):
    after the rewrite C still knows the content it was granted. */
 lemma removed_member_keeps_old_content:
   exists-trace

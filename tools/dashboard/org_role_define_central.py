@@ -4,11 +4,10 @@ runs the one role ceremony there is (ceremony/org-role.js ``defineRole``,
 which the Members screen's role editor also calls), and the session reads
 the defined role back (auto-1gcbp).
 
-The operator's rulings of 2026-11-24 (session auto-1025-230841, bead
-auto-te5go) set this: a wrongly defined role is repaired explicitly from a
-host terminal, never by code at sign-in, and "we would need to add a new
-approval type to be able to run this through Central if it's gonna be
-triggered from a CLI command". It mirrors org_invite_central.py:
+The operator's rulings (bead auto-te5go) set this: a wrongly defined role is
+repaired explicitly from a host terminal, never by code at sign-in, and a role
+defined by a command needs an approval kind of its own in Central. It mirrors
+org_invite_central.py:
 
 - The request is {org_slug, name, scope_set, claim_requires,
   approver_threshold, new_version}. The organization is settled by

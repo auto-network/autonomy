@@ -485,8 +485,8 @@ def _import_claude_setup_token(
     if dry_run:
         # A scan never spends the token: no organization probe (a billed
         # one-token request) before the person picks this assistant
-        # (merge-coordinator review; operator: "we can't just use them
-        # without asking").
+        # (the operator's rule: found credentials are not used without
+        # asking).
         if identity is not None:
             existing = hv.read_account("claude", identity.org_uuid, org=org)
             if existing is not None and existing.get("setup") == token:
@@ -876,8 +876,8 @@ def run_import(
     harness (record v16 §10.9). With *org*, the accounts go to that
     organization's shared set instead of the operator's vault (auto-26e8a).
     With *harnesses*, only those are scanned and sealed: onboarding imports
-    the one sign-in the person chose, never everything found (operator,
-    2026-12-03: "we can't just use them without asking")."""
+    the one sign-in the person chose, never everything found (the
+    operator's rule: what was found is used only after asking)."""
     wanted = HARNESS_NAMES if harnesses is None else frozenset(harnesses)
     report = ImportReport()
     if "claude" in wanted:

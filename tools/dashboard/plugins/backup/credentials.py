@@ -1,10 +1,9 @@
 """Offsite backup credentials — vault-released, never file-plaintext.
 
-Operator ruling (auto-uy896, 2026-09-06): credentials live in the VAULT,
-audited tier — released unattended while the vault is warm, and "we
-don't need to be running backups if we're not live: what's being
-written?" — so a cold vault yields ``vault-cold`` and callers record a
-skip, never an alarm.
+Operator ruling (auto-uy896): credentials live in the VAULT, audited
+tier — released unattended while the vault is warm. By the same
+ruling backups need not run on a machine that is not live, so a cold vault
+yields ``vault-cold`` and callers record a skip, never an alarm.
 
 The host cron run cannot open the vault, so the dashboard releases the
 secrets into the host ramfs key cache on every unlock: three

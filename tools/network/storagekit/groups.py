@@ -34,8 +34,8 @@ admins, are current organization members in the event's causal ancestry
 
 Version-one boundaries, each deliberate:
 
-- New charters are ``private`` (operator 2026-11-02: "Groups should be
-  private from the start"; design graph://912cc9da-fb3 §2a). A private
+- New charters are ``private``: a group is private from its start (design
+  graph://912cc9da-fb3 §2a). A private
   group's events never enter the replicated organization ledger: a member
   folds them over an augmented ledger (``private_log.augmented_ledger``),
   so ⊆, cascade, concurrent-revoke-outranks and the loss heads below are

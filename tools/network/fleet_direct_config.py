@@ -6,8 +6,8 @@ module for why it exists). The environment variable
 from is still honored and unioned in, so an existing deployment keeps
 working; the Settings row is the durable, operator-visible form.
 
-Multi-homed machines (operator ruling 2026-09-06): a machine "wouldn't
-necessarily know" which of its interfaces a peer can reach, so with
+Multi-homed machines (operator ruling 2026-09-06): a machine often
+cannot tell which of its interfaces a peer can reach, so with
 ``advertise_auto`` (the default once a port is set) it advertises every
 detected non-loopback IPv4 address at the listen port -- tailnet first,
 then private LAN, then the rest -- and the peer tries the candidates in

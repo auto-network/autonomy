@@ -1,7 +1,7 @@
 """Root authority is always sufficient: member classes carry a recovery wrap.
 
-Operator ruling 2026-08-27: whatever it takes to get root, that unlocks
-anything — a policy class scoped to passkeys (or one specific passkey) limits
+Operator ruling 2026-08-27: who can open the root can open every
+class — a policy class scoped to passkeys (or one specific passkey) limits
 which FACTORS open it day-to-day, it never locks out the root. This is what
 makes device enrollment workable (the enrollment ceremony opens root and can
 therefore extend any class with no other device present) and what makes a

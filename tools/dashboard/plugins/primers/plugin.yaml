@@ -17,7 +17,7 @@ frontend:
   alpine_root: primersPage
 
 # default_enabled OMITTED — Primers ships visible from day one;
-# the operator's primary use case is "show me what agents see"
+# its main purpose is to show the operator what agents see,
 # which isn't gated on opt-in.
 
 entrypoints:
