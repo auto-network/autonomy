@@ -298,6 +298,23 @@ def test_activity_is_read_on_every_machine_and_only_of_our_sessions(monkeypatch)
     assert runtime.last_activity("autonomy") == {}
 
 
+def test_how_many_are_at_work_is_said_only_when_it_is_known(monkeypatch):
+    import time
+    now = time.time()
+    live = [{"session": s, "title": s, "ref": f"{s}@SJC"} for s in ("busy", "just", "quiet", "unknown")]
+    monkeypatch.setattr(runtime, "live_session_rows", lambda org: live)
+    monkeypatch.setattr(runtime, "last_activity", lambda org: {"busy": now, "just": now - 500, "quiet": now - 700})
+    monkeypatch.setattr(runtime, "_present_sessions", lambda org: {(s, "m") for s in ("busy", "just", "quiet", "unknown", "ended")})
+    at_work = runtime.working_sessions("autonomy")
+    assert [at_work(x) for x in (["busy", "just", "quiet"], ["quiet"], ["quiet", "ended"], ["ended"])] == [2, 0, 0, 0]
+    assert at_work(["busy", "unknown"]) == 1                      # at least one, for certain
+    assert [at_work(x) for x in (["quiet", "unknown"], ["host-1016-223939"], [])] == [None] * 3     # may well be at work; never a 0
+    live.clear()                                                  # presence couldn't be read
+    assert runtime.working_sessions("autonomy")(["ended"]) is None
+    monkeypatch.setattr(runtime, "last_activity", lambda org: 1 / 0)
+    assert runtime.working_sessions("autonomy")(["busy"]) is None
+
+
 def test_ended_is_idle_unless_somebody_carries_on(monkeypatch):
     import time
     live = [{"session": s, "title": s, "ref": f"{s}@SJC"} for s in ("busy", "quiet", "unknown", "heir")]

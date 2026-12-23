@@ -1303,6 +1303,29 @@ def last_activity(org: str) -> dict[str, float]:
     return found
 
 
+WORKING_S = 10 * 60
+
+
+def working_sessions(org: str):
+    """``count(names)``: how many of these sessions are in the middle of
+    something, or were in the last ten minutes. None when it can't be told: a
+    0 is only said when every one of them is known to be idle or to have ended."""
+    import time as _time
+    try:
+        live, active, now = {s["session"] for s in live_session_rows(org)}, last_activity(org), _time.time()
+        known = {name for name, _machine in _present_sessions(org)}
+    except Exception:  # noqa: BLE001 — the page says nothing about it
+        logger.warning("summary: who is working in %s unreadable", org, exc_info=True)
+        return lambda names: None
+
+    def count(names) -> int | None:
+        names = set(names)
+        n = sum(1 for name in names if now - active.get(name, 0) < WORKING_S)
+        told = bool(live) and all(name in active if name in live else name in known for name in names)
+        return n if n or told and names else None
+    return count
+
+
 def idle_sessions(org: str, rows: list[tuple[str, dict]], quiet_s: float):
     """``idle(name)``: that session, or the one that carries on its work, is
     known to have done nothing for *quiet_s*, or has ended. Unknown is no: one
@@ -1729,9 +1752,10 @@ def build_state(selected: dict | None = None) -> dict:
             else:                               # nothing written, or put away: what was decided since still has to be found
                 status = projects.decided_only([x for x in kept["p-" + pkey] if x["at"] > mark])
             run = run_info(org, projs, pkey)
+            last = None if status else projects.page_status(rec)        # dismissed: still what was last known
             topics["p-" + pkey] = {"id": "p-" + pkey, "label": updates.clip(rec["name"], 24).replace(" &\u2026", "\u2026"), "title": rec["name"][:80],
                                    "source": {"kind": "session", "ref": ""}, "now": "", "asks": [],
-                                   "_t": asks_first(rec), **({"status": status} if status else {}), **({"run": run} if run else {})}
+                                   "_t": asks_first(rec), **({"status": status} if status else {}), **({"run": run} if run else {}), **({"last": last} if last else {})}
         def other_work() -> dict:
             return topics.setdefault(OTHER_ID, {"id": OTHER_ID, "label": OTHER_WORK, "title": OTHER_WORK, "source": None, "now": "", "asks": [], "_t": ""})
 
@@ -1828,6 +1852,13 @@ def build_state(selected: dict | None = None) -> dict:
         for t in topics.values():               # the session's own title, for the link that names it
             if t["source"] and titles.get(t["source"]["ref"]) and not SESSION_ID.match(titles[t["source"]["ref"]]):
                 t["source"]["label"] = titles[t["source"]["ref"]]
+        working = working_sessions(org) if topics and not MOCK else None
+        for k, t in topics.items():             # an empty section still says whether somebody is at work there
+            who = projects.member_names(projs[k[2:]]) if k.startswith("p-") else \
+                {str((x or {}).get("ref") or "").partition("@")[0] for x in [t["source"], *(a.get("ref") for a in t["asks"])]} - {""}
+            n = working(who) if working else None
+            if n is not None:
+                t["working"] = n
         out = []
         # What holds something up comes first, oldest first: in its section, and its section in the row.
         def held(t: dict) -> str:

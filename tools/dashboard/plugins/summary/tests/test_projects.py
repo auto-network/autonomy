@@ -697,9 +697,18 @@ def test_the_operator_dismisses_a_status_and_its_section_is_quiet(page, w, monke
     key = page.topics()[0]["id"].replace("p-", "status:p-", 1)
     monkeypatch.setattr(api, "MOCK", True)
     c = TestClient(Starlette(routes=api.routes))
-    assert page.topics()[0].get("status")
+    shown = page.topics()[0]["status"]
+    assert shown and "last" not in page.topics()[0]
     assert c.post("/api/summary/dismiss", json={"ask": key}).json() == {"ok": True}
     assert not page.topics()[0].get("status") and runtime.seen_book().all()[runtime.STATUS_AWAY + "lending"]
+    last = page.topics()[0]["last"]                              # an empty section can still say where it stood
+    assert last["where"] == shown["where"] and last["at"] == shown["at"] and "seen_at" not in last
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(runtime, "live_session_rows", lambda org: [])
+    for says in (3, 0, None):
+        monkeypatch.setattr(runtime, "working_sessions", lambda org, says=says: lambda names: says if names == {"s1"} else 9)
+        assert page.topics()[0].get("working") == says
+    monkeypatch.setattr(runtime, "MOCK", True)
     assert c.post("/api/summary/dismiss", json={"ask": "status:p-nothing"}).status_code == 404
     # the mark is the time of the status they were shown, never a later one they haven't seen
     at = w.rec()["status_at"]
