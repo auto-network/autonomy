@@ -88,6 +88,19 @@ def pytest_runtest_protocol(item):
     _guard.leave(before)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _no_log_lines_on_stdout_after_a_module():
+    """Loading the dashboard's server makes it log its warnings to stdout, as a
+    process of its own should. Left behind in a test process, a later test
+    that reads a command's output finds a log line before it (a graph command's
+    --json, 2026-12-23)."""
+    import logging
+    yield
+    for handler in list(logging.getLogger().handlers):
+        if type(handler).__name__ == "_StdoutHandler":
+            logging.getLogger().removeHandler(handler)
+
+
 @pytest.fixture(autouse=True)
 def _hermetic_local_stores(request, monkeypatch):
     """The personal and machine stores live beside the orgs directory, which
