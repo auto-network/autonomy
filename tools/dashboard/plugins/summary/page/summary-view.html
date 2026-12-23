@@ -735,9 +735,15 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  var press=false,glideT=0;
  function busyBox(){return !!sayBox.row&&(sayBox.classList.contains('talking')||sayBox.classList.contains('typing')||!!sayBox.held)}
  function room(b,how){if(!wide||!sayBox||wide.matches)return;      /* the first box is made before the page is: nothing to make room in yet */
-   if(b!==sayBox){if(foot.contains(b))body.style.paddingBottom=128+b.full()+'px';return}
+   if(b!==sayBox){if(foot.contains(b))footRoom_();return}
    if(how==='glide'&&!calm.matches){root.classList.add('glide');void root.offsetHeight;clearTimeout(glideT);glideT=setTimeout(function(){root.classList.remove('glide');fit()},190);root.style.setProperty('--talk',talkRoom()+'px');root.style.setProperty('--bar',barHeight()+'px')}
    else if(!root.classList.contains('glide'))fit()}
+ /* The foot of the full view lies over its text: buttons in one row or two, labels of one line or two, a box that grows, a photo, the keyboard. As much
+    stays free under the text as the foot really is high, and a little air, so that the end of it can be pulled clear of the buttons. Whoever is at the end
+    stays there when the foot grows; elsewhere nothing moves. */
+ var footEl_=$('.foot'),bodyEl_=$('.body');
+ function footRoom_(){var h=footEl_.offsetHeight,n=Math.max(176,h+24)+'px',end;if(!h||n===bodyEl_.style.paddingBottom)return;end=scroll.scrollTop>0&&scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<2;bodyEl_.style.paddingBottom=n;if(end)scroll.scrollTop=scroll.scrollHeight}
+ if(window.ResizeObserver)new ResizeObserver(footRoom_).observe(footEl_);
  /* as many lines as leave the card its title */
  function mostLines(b){if(wide.matches||b!==sayBox)return 99;return Math.floor((innerHeight-stack.getBoundingClientRect().top-26-74-28-132-($('.say .th')?142:0)-['.ex','.whose_'].reduce(function(n,x){var e=$('.say '+x);return n+(e?e.offsetHeight:0)},0))/24)}
  function rowMade(){if(rowMade.done)return;rowMade.done=true;root.addEventListener('pointerdown',function(e){press=!!e.target.closest('.acts,.foot .opt')},true);
