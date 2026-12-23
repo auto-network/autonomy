@@ -27450,6 +27450,9 @@ async def _event_loop_watchdog():
     Cheap: one 100ms timer tick; the measurement is two ``monotonic()`` reads.
     """
     global _loop_heartbeat, _loop_thread_id
+    # The watch begins now. Until here the heartbeat is the time this module
+    # was loaded, and the sampler took the whole start for a standstill.
+    _loop_heartbeat = time.monotonic()
     _loop_thread_id = threading.get_ident()
     _TICK = 0.1
     _LAG_WARN_S = 0.5
