@@ -1229,6 +1229,8 @@ function welcomeApp() {
         }
         if (r.ok) info = await r.json();
       } catch (e) { /* asked again below */ }
+      // The way out (or another try) was taken while this ask was on its way.
+      if (!this.firstSession || this.firstSession.name !== name) return;
       if (info && !('state' in info)) {
         // A dashboard without these fields: as before, the session's own
         // page says whether it started.
