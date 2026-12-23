@@ -2200,6 +2200,7 @@ class SessionMonitor:
         # auto-eerfx: the screen-poll task was started in start() but historically
         # not cancelled here, so it leaked one running task per start/stop cycle.
         self._screen_poll_task = None
+        self._close_inotify()
         self._started = False
         logger.info("session_monitor: background tasks stopped")
 
@@ -2351,8 +2352,32 @@ class SessionMonitor:
 
     # ── inotify watch management ─────────────────────────────────
 
+    def _close_inotify(self) -> None:
+        """Give the inotify instance back, and forget the watches it held:
+        their numbers mean nothing to the next one. The kernel allows 128
+        instances for each user, all their sessions and dashboards together;
+        a process that started and stopped the monitor often used them up
+        (the test suite, 2026-12-23)."""
+        if self._inotify is None:
+            return
+        try:
+            self._inotify.close()
+        except OSError:
+            pass
+        self._inotify, self._use_inotify = None, False
+        self._inode_watches.clear()
+        self._wd_to_inode.clear()
+        self._dir_wd_sessions.clear()
+        self._dir_path_to_wd.clear()
+        self._wd_to_dir_path.clear()
+        for track in self._tracks.values():
+            track.wd = None
+        for ts in self._tail_states.values():
+            ts.watch_descriptor = ts.dir_watch_descriptor = None
+
     def _init_inotify(self) -> None:
         """Try to initialise inotify.  Falls back to polling on failure."""
+        self._close_inotify()
         if not _HAS_INOTIFY:
             logger.info("session_monitor: inotify_simple not available, using polling")
             return
