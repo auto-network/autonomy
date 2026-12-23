@@ -16109,6 +16109,20 @@ async def page_experiments_redirect(request):
 
 # ── HTML Pages ────────────────────────────────────────────────
 
+def _css_app_height() -> bool:
+    """Whether the installed iPhone app takes its height from CSS (base.html).
+
+    Off until the operator has tried it on the phone (auto-lb9pa). Every page
+    is rendered through here, so a flag that cannot be read is simply off.
+    """
+    from tools.dashboard import feature_flags
+    try:
+        return feature_flags.is_enabled("layout.css_app_height")
+    except Exception:  # noqa: BLE001 - a page must render without its flags
+        logger.warning("layout.css_app_height could not be read; using off", exc_info=True)
+        return False
+
+
 def _load_template(name: str, **context) -> str:
     # Render via Jinja so {% include %} partials are expanded; the static
     # version token stays a literal marker Jinja leaves untouched.
@@ -16117,6 +16131,7 @@ def _load_template(name: str, **context) -> str:
     # fetches (auto-t0auy).
     content = templates.env.get_template(name).render(
         shell_org=_dashboard_default_org(),
+        css_app_height=_css_app_height(),
         **context,
     )
     return content.replace("__STATIC_VERSION__", _static_version()).replace(

@@ -140,8 +140,20 @@
     // the session list show through below it, until a relaunch. The keyboard
     // never changes the width, so a new width (rotation) starts a new
     // measurement and a shorter reading at the same width is ignored.
-    if (window.navigator.standalone === true) {
+    //
+    // That rule keeps a reading that is too TALL just as long: on 2026-12-23
+    // the page stayed at 874 in a window of 812, with the composer below the
+    // screen (auto-lb9pa). With the flag layout.css_app_height on, the page
+    // keeps no number: 100dvh is the browser's own, was right in every state
+    // recorded on the phone, and cannot outlive the state it describes. A
+    // browser that does not know dvh stays with the measurement.
+    if (window.navigator.standalone === true) (function () {
       document.documentElement.classList.add('ios-standalone');
+      var fromCss = {{ 'true' if css_app_height else 'false' }};
+      if (fromCss && window.CSS && CSS.supports && CSS.supports('height', '100dvh')) {
+        document.documentElement.style.setProperty('--app-height', '100dvh');
+        return;
+      }
       var appHeightWidth = 0;
       var appHeight = 0;
       var setAppHeight = function () {
@@ -156,7 +168,7 @@
       window.addEventListener('resize', setAppHeight);
       window.addEventListener('orientationchange', setAppHeight);
       window.addEventListener('pageshow', setAppHeight);
-    }
+    })();
   </script>
   <style>
     /* FOUC guard: hide Alpine-controlled elements until Alpine initializes and

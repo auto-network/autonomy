@@ -177,6 +177,31 @@ def h(tmp_path_factory):
 # ══════════════════════════════════════════════════════════════════════
 
 class TestStandaloneShell:
+    def test_the_page_height_recovers_only_when_css_decides_it(self, h):
+        """The iPhone fault of 2026-12-23 in real layout: a window of 874 that
+        is 812 again. Chrome has no iOS keyboard or safe areas; this shows
+        which rule lets the composer return to the bottom edge."""
+        h.open_session_page("autonomy", "auto-test-live")
+
+        deadline = time.time() + 15
+        while time.time() < deadline and not ab_eval("return !!document.querySelector('.sv-input')?.offsetHeight;"):
+            time.sleep(0.3)
+
+        def composer_gap(app_height, *windows):
+            ab_eval(f"""
+                document.documentElement.classList.add('ios-standalone');
+                document.documentElement.style.setProperty('--app-height', '{app_height}');
+                return true;
+            """)
+            for height in windows:
+                ab_raw("set", "viewport", "402", str(height))
+            return ab_eval("return document.querySelector('.sv-input').getBoundingClientRect().bottom - innerHeight;")
+
+        assert composer_gap("874px", 874, 812) == 62      # stored: what the operator saw
+        assert composer_gap("100dvh", 874, 812) == 0
+        assert composer_gap("100dvh", 480, 812) == 0      # and the opposite fault, of December 3
+        ab_eval("document.documentElement.classList.remove('ios-standalone'); return true;")
+
     def test_list_shell_and_approval_share_standalone_height(self, h):
         """Exercise production shell CSS with the recorded iOS height mismatch."""
         from tools.dashboard.mock_server import _ensure_tailwind_css
