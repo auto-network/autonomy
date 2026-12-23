@@ -161,16 +161,23 @@
 
   // Step 1: generate + armor + store the personal root. The plaintext
   // seed exists only inside this function (I1) — zeroed in finally.
-  function _checkStep1(name, password, confirm) {
+  // A new password: at least 12 characters, the common ones refused
+  // (ceremony/password-policy.js, checked here in the browser).
+  async function _checkStep1(name, password, confirm) {
     if (!name) throw new Error('enter your name');
-    if (typeof password !== 'string' || password.length < 8) {
-      throw new Error('the password must be at least 8 characters');
-    }
+    if (typeof password !== 'string') throw new Error(PASSWORD_HINT);
+    var policy = await _deps.load('./ceremony/password-policy.js');
+    var refused = policy.checkNewPassword(password, { name: name });
+    if (refused) throw new Error(refused.message);
     if (password !== confirm) throw new Error('the passwords do not match');
   }
 
+  // The same words as ceremony/password-policy.js PASSWORD_HINT (a test
+  // keeps them equal); here because the form renders before it loads.
+  var PASSWORD_HINT = 'At least 12 characters. Four words you make up are easy to keep and hard to guess.';
+
   async function _createIdentity(name, password, confirm) {
-    _checkStep1(name, password, confirm);
+    await _checkStep1(name, password, confirm);
     var I = _idI();
     var pair = await I.generateEd25519();
     var armor, auditedPublic, localRosterEntry;
@@ -580,7 +587,7 @@
       '<input type="password" id="onboarding-password" data-testid="onboarding-password" autocomplete="new-password" class="ob-field">' +
       '<label class="ob-label" for="onboarding-password2">Password again</label>' +
       '<input type="password" id="onboarding-password2" data-testid="onboarding-password2" autocomplete="new-password" class="ob-field">' +
-      '<p class="ob-hint">Use at least 8 characters.</p>' +
+      '<p class="ob-hint" data-testid="onboarding-password-hint-new">' + PASSWORD_HINT + '</p>' +
       '<button type="submit" class="ob-sr" tabindex="-1" aria-hidden="true">Continue</button></form>';
   }
 

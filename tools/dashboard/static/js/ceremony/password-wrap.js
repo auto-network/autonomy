@@ -9,6 +9,8 @@
  * not the retired identity-armor generation.
  */
 
+import { openWithPassword } from './password-key.js';
+
 let webCrypto = globalThis.crypto;
 if (
   (!webCrypto || !webCrypto.subtle)
@@ -76,25 +78,24 @@ async function openPasswordWrap(envelope, password) {
   const data = parseWrap(envelope);
   const rootPub = data.root_pub;
   const pw = data.factors[0];
-  const material = await webCrypto.subtle.importKey(
-    'raw', textEncoder.encode(password), 'PBKDF2', false, ['deriveKey'],
-  );
-  const pwKey = await webCrypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2', salt: b64ToBytes(pw.kdf.salt),
-      iterations: pw.kdf.iterations, hash: 'SHA-256',
-    },
-    material, { name: 'AES-GCM', length: 256 }, false, ['decrypt'],
-  );
   let masterKey;
   try {
-    masterKey = new Uint8Array(await webCrypto.subtle.decrypt(
-      {
-        name: 'AES-GCM', iv: b64ToBytes(pw.iv),
-        additionalData: textEncoder.encode(`${FACTOR_AAD}${rootPub}\npassword`),
-      },
-      pwKey, b64ToBytes(pw.wrap),
-    ));
+    masterKey = await openWithPassword(password, async (material) => {
+      const pwKey = await webCrypto.subtle.deriveKey(
+        {
+          name: 'PBKDF2', salt: b64ToBytes(pw.kdf.salt),
+          iterations: pw.kdf.iterations, hash: 'SHA-256',
+        },
+        material, { name: 'AES-GCM', length: 256 }, false, ['decrypt'],
+      );
+      return new Uint8Array(await webCrypto.subtle.decrypt(
+        {
+          name: 'AES-GCM', iv: b64ToBytes(pw.iv),
+          additionalData: textEncoder.encode(`${FACTOR_AAD}${rootPub}\npassword`),
+        },
+        pwKey, b64ToBytes(pw.wrap),
+      ));
+    });
   } catch (e) {
     throw new Error('password wrap does not open with that password');
   }

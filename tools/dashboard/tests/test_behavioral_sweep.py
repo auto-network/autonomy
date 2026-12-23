@@ -14858,7 +14858,7 @@ _ONBOARDING_JS = r"""
         r.step1_heading = (document.querySelector(
             '#network-onboarding h1') || {}).textContent || '';
         r.step1_has_password_help = overlayText().indexOf(
-            'Use at least 8 characters') !== -1;
+            'At least 12 characters. Four words you make up are easy to keep and hard to guess.') !== -1;
         r.step1_count = text('onboarding-count');
         r.step1_inputs = !!(q('onboarding-name') && q('onboarding-password')
                             && q('onboarding-password2'));

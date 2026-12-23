@@ -13,6 +13,7 @@ import {
   importEd25519RootSigningKey,
 } from './primitives.js';
 import { deriveRecoveryFactors } from './recovery.js';
+import { sealingMaterial, openWithPassword } from './password-key.js';
 import {
   deriveEncapsulationKeypair,
   openWithEncapsulationPrivateKey,
@@ -300,9 +301,7 @@ async function createPasswordFactor(rootPub, factorId, password, iterations = 60
   const recipient = await deriveEncapsulationKeypair(seed, FACTOR_RECIPIENT_PURPOSE);
   const accessPub = await accessPublicKey(seed);
   const salt = webCrypto.getRandomValues(new Uint8Array(16));
-  const material = await webCrypto.subtle.importKey(
-    'raw', textEncoder.encode(password), 'PBKDF2', false, ['deriveKey'],
-  );
+  const material = await sealingMaterial(password);
   const key = await webCrypto.subtle.deriveKey({
     name: 'PBKDF2', hash: 'SHA-256', salt, iterations,
   }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
@@ -330,21 +329,20 @@ async function openPasswordFactor(rootPub, factorValue, password) {
   const factor = parseFactor(factorValue, rootPub);
   if (factor.type !== 'password') throw new Error('selected factor is not a password');
   const kdf = factor.protector.kdf;
-  const material = await webCrypto.subtle.importKey(
-    'raw', textEncoder.encode(password), 'PBKDF2', false, ['deriveKey'],
-  );
-  const key = await webCrypto.subtle.deriveKey({
-    name: 'PBKDF2', hash: 'SHA-256', salt: b64ToBytes(kdf.salt),
-    iterations: kdf.iterations,
-  }, material, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
   let seed;
   try {
-    seed = new Uint8Array(await webCrypto.subtle.decrypt({
-      name: 'AES-GCM', iv: b64ToBytes(factor.protector.iv),
-      additionalData: passwordAad(
-        rootPub, factor.factor_id, factor.recipient_public_key, factor.access_public_key,
-      ),
-    }, key, b64ToBytes(factor.protector.wrapped_seed)));
+    seed = await openWithPassword(password, async (material) => {
+      const key = await webCrypto.subtle.deriveKey({
+        name: 'PBKDF2', hash: 'SHA-256', salt: b64ToBytes(kdf.salt),
+        iterations: kdf.iterations,
+      }, material, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+      return new Uint8Array(await webCrypto.subtle.decrypt({
+        name: 'AES-GCM', iv: b64ToBytes(factor.protector.iv),
+        additionalData: passwordAad(
+          rootPub, factor.factor_id, factor.recipient_public_key, factor.access_public_key,
+        ),
+      }, key, b64ToBytes(factor.protector.wrapped_seed)));
+    });
   } catch { throw new Error('password factor did not open'); }
   const recipient = await deriveEncapsulationKeypair(seed, FACTOR_RECIPIENT_PURPOSE);
   if (recipient.publicKeyHex !== factor.recipient_public_key

@@ -23,6 +23,7 @@
  * v2→v3 upgrade lives in the login path (unlock.js), nowhere else.
  */
 import * as primitives from './ceremony/primitives.js';
+import { checkNewPassword, PASSWORD_HINT } from './ceremony/password-policy.js';
 import {
   prfExtensionFor, newPrfInput, prfOutputFromResults, evaluatePrf, attestedCredential,
   deriveProvisioningKey, mintEnrollmentStatement,
@@ -496,7 +497,7 @@ export function credentialsPanel() {
     currentRpId: '', minIterations: 600000,
 
     // transient (design verbatim)
-    password: '', newPw: '', verifying: false, toast: '', _baseline: null, _newId: 0,
+    password: '', newPw: '', newPwWeak: '', inlineWeak: '', passwordHint: PASSWORD_HINT, verifying: false, toast: '', _baseline: null, _newId: 0,
     warnAt: null, _wt: null,
     inlineFor: null, inlineMode: null, inlineVal: '', inlineVal2: '', inlineResult: null,
     inlineAutofilled: false, _revT: null,
@@ -794,6 +795,10 @@ export function credentialsPanel() {
       }
       if (this.inlineMode === 'change') {
         if (!this.inlineVal) return;
+        // A new password follows the same rule as at creation (existing
+        // passwords are not touched).
+        const refused = checkNewPassword(this.inlineVal, { name: (this.identity && this.identity.name) || '' });
+        if (refused) { this.inlineResult = 'weak'; this.inlineWeak = refused.message; return; }
         if (this.inlineAutofilled) { await this._applyChange(p); return; }
         this.inlineMode = 'confirm'; this.inlineResult = null; return;
       }
@@ -1423,6 +1428,9 @@ export function credentialsPanel() {
     newpwContinue() {
       const t = this.top;
       if (t.s === 'newpw' && this.newPw) {
+        const refused = checkNewPassword(this.newPw, { name: (this.identity && this.identity.name) || '' });
+        if (refused) { this.newPwWeak = refused.message; return; }
+        this.newPwWeak = '';
         const res = t.resolve; const v = this.newPw; this.pop(); this.newPw = '';
         if (res) res(v);
       }
@@ -1941,6 +1949,7 @@ const MARKUP = `
             <div class="inlinefoot">
               <template x-if="inlineResult==='fail'"><span class="inlinemsg fail"><svg><use xlink:href="#i-x"/></svg> Incorrect — try again</span></template>
               <template x-if="inlineResult==='mismatch'"><span class="inlinemsg fail"><svg><use xlink:href="#i-x"/></svg> Those don't match — re-enter</span></template>
+              <template x-if="inlineResult==='weak'"><span class="inlinemsg fail" data-testid="fm-password-weak" x-text="inlineWeak"></span></template>
               <button class="lnk lcancel" @click="cancelInline()">Cancel</button></div></div></template></div></div>
     </template>
 
@@ -2028,6 +2037,7 @@ const MARKUP = `
       <p class="lead">Enter your new password. It’s staged with your other changes — you’ll commit and authorize them together.</p>
       <div class="field"><label>New password</label>
         <input type="password" x-model="newPw" autocomplete="new-password" placeholder="New password" @keydown.enter="newpwContinue()"></div>
+      <p class="lead" data-testid="fm-newpw-hint" x-text="newPwWeak || passwordHint"></p>
       <div class="authrow"><button class="btn btn-ghost" @click="back()">Cancel</button>
         <button class="btn btn-primary" :disabled="!newPw" @click="newpwContinue()">Set password</button></div>
     </div>

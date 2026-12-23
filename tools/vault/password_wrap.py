@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import textwrap
+import unicodedata
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -151,7 +152,10 @@ def wrap_password_factor(
     seed = bytes.fromhex(key.private_hex)
     master_key = os.urandom(_MASTER_KEY_LEN)
     salt = os.urandom(_SALT_LEN)
-    pw_key = _derive_key(password, salt, iterations)
+    # Sealed under the NFC form: an accented letter typed or pasted as a
+    # letter plus a combining mark gives the same key (browser twin:
+    # static/js/ceremony/password-key.js).
+    pw_key = _derive_key(unicodedata.normalize("NFC", password), salt, iterations)
     wrap_iv = os.urandom(_IV_LEN)
     wrap = AESGCM(pw_key).encrypt(wrap_iv, master_key, _factor_aad(root_pub))
     factors = [
@@ -201,13 +205,22 @@ def open_password_factor(envelope: str, password: str) -> KeyPair:
         raise PasswordWrapError(
             f"password wrap fields do not decode: {exc}"
         ) from exc
-    pw_key = _derive_key(password, salt, pw["kdf"]["iterations"])
-    try:
-        master_key = AESGCM(pw_key).decrypt(wrap_iv, wrap, _factor_aad(root_pub))
-    except InvalidTag as exc:
-        raise PasswordWrapError(
-            "password wrap does not open with that password"
-        ) from exc
+    # As typed first (everything sealed before keeps opening exactly as it
+    # did), then the NFC form if that differs.
+    master_key = None
+    forms = [password]
+    nfc = unicodedata.normalize("NFC", password)
+    if nfc != password:
+        forms.append(nfc)
+    for form in forms:
+        pw_key = _derive_key(form, salt, pw["kdf"]["iterations"])
+        try:
+            master_key = AESGCM(pw_key).decrypt(wrap_iv, wrap, _factor_aad(root_pub))
+            break
+        except InvalidTag:
+            continue
+    if master_key is None:
+        raise PasswordWrapError("password wrap does not open with that password")
     try:
         seed = AESGCM(master_key).decrypt(
             seal_iv, seal_ct, _seal_aad(root_pub, data["factors"])

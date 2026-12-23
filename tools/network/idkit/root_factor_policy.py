@@ -39,6 +39,7 @@ import binascii
 import hashlib
 import json
 import os
+import unicodedata
 import re
 import textwrap
 from copy import deepcopy
@@ -182,9 +183,10 @@ def create_password_factor(
     _, recipient_pub = derive_encapsulation_keypair(seed, FACTOR_RECIPIENT_PURPOSE)
     access_pub = factor_access_keypair(seed).public_hex
     salt = os.urandom(16)
+    # Sealed under the NFC form (browser twin: ceremony/password-key.js).
     key = PBKDF2HMAC(
         algorithm=hashes.SHA256(), length=32, salt=salt, iterations=iterations,
-    ).derive(password.encode("utf-8"))
+    ).derive(unicodedata.normalize("NFC", password).encode("utf-8"))
     iv = os.urandom(12)
     wrapped = AESGCM(key).encrypt(
         iv,
@@ -350,27 +352,29 @@ def open_password_factor(root_pub: str, factor: Mapping, password: str) -> bytea
         raise RootFactorPolicyError("password must be a non-empty string")
     protector = factor["protector"]
     kdf = protector["kdf"]
-    key = PBKDF2HMAC(
-        algorithm=hashes.SHA256(),
-        length=32,
-        salt=_unb64(kdf["salt"], length=16, what="password factor salt"),
-        iterations=kdf["iterations"],
-    ).derive(password.encode("utf-8"))
-    try:
-        seed = bytearray(AESGCM(key).decrypt(
-            _unb64(protector["iv"], length=12, what="password factor iv"),
-            _unb64(
-                protector["wrapped_seed"], length=48, what="password wrapped seed"
-            ),
-            _password_aad(
-                root_pub,
-                factor["factor_id"],
-                factor["recipient_public_key"],
-                factor["access_public_key"],
-            ),
-        ))
-    except InvalidTag as exc:
-        raise RootFactorPolicyError("password factor did not open") from exc
+    salt = _unb64(kdf["salt"], length=16, what="password factor salt")
+    iv = _unb64(protector["iv"], length=12, what="password factor iv")
+    wrapped = _unb64(protector["wrapped_seed"], length=48, what="password wrapped seed")
+    aad = _password_aad(
+        root_pub, factor["factor_id"], factor["recipient_public_key"], factor["access_public_key"],
+    )
+    # As typed first (everything sealed before opens exactly as it did), then
+    # the NFC form if that differs.
+    forms = [password]
+    if unicodedata.normalize("NFC", password) != password:
+        forms.append(unicodedata.normalize("NFC", password))
+    seed = None
+    for form in forms:
+        key = PBKDF2HMAC(
+            algorithm=hashes.SHA256(), length=32, salt=salt, iterations=kdf["iterations"],
+        ).derive(form.encode("utf-8"))
+        try:
+            seed = bytearray(AESGCM(key).decrypt(iv, wrapped, aad))
+            break
+        except InvalidTag:
+            continue
+    if seed is None:
+        raise RootFactorPolicyError("password factor did not open")
     _, recipient_pub = derive_encapsulation_keypair(seed, FACTOR_RECIPIENT_PURPOSE)
     access_pub = factor_access_keypair(seed).public_hex
     if (

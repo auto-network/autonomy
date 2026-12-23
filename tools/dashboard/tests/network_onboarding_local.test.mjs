@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { JSDOM } = createRequire(import.meta.url)('jsdom');
+const POLICY = await import('../static/js/ceremony/password-policy.js');
 const SOURCE = fs.readFileSync(path.join(here, '../static/js/network-onboarding.js'), 'utf8');
 
 function reply(status, body) {
@@ -71,6 +72,7 @@ function boot({ failed = [], submitThrows = null, passkeys = true, recovery = nu
     './onboarding-secrets.js': { loadOrgSecrets: async () => [] },
     './ceremony/recovery-enrol.js': recovery || undefined,
     './ceremony/passkey-root-factor.js': rootFactor || undefined,
+    './ceremony/password-policy.js': POLICY,
     './ceremony/recovery.js': { deriveRecoveryFactors: async (code) => ({ recoveryPub: 'pub-' + Array.from(code).join('.') }) },
     './ceremony/signon-phases.js': {
       fetchPreparation: async () => ({ sealed: '00' }),
@@ -358,4 +360,20 @@ test('Copy says Copied, or that it could not', async () => {
   Object.defineProperty(w.navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('denied'); } } });
   q('#onboarding-recovery-copy').click(); await settle();
   assert.equal(q('[data-testid="onboarding-recovery-copied"]').textContent, 'Couldn\u2019t copy, select it instead.');
+});
+
+test('the name step asks for a password of at least 12 characters, and says why when refused', async () => {
+  const { w, calls } = boot();
+  await w.AutonomyOnboarding.open();
+  const q = s => w.document.querySelector(s);
+  assert.equal(q('[data-testid="onboarding-password-hint-new"]').textContent, POLICY.PASSWORD_HINT);
+  q('#onboarding-name').value = 'Grok';
+  for (const [pw, message] of [['tide harbou', POLICY.PASSWORD_TOO_SHORT], ['Password1234', POLICY.PASSWORD_TOO_EASY]]) {
+    q('#onboarding-password').value = pw; q('#onboarding-password2').value = pw;
+    q('#onboarding-primary').click();
+    for (let i = 0; i < 20 && !(q('#onboarding-error') || {}).textContent; i++) await settle();
+    assert.equal(q('#onboarding-error').textContent, message);
+    q('#onboarding-error').textContent = '';
+  }
+  assert.equal(calls.posts.length, 0, 'nothing is sent');
 });
