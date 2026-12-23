@@ -12,6 +12,8 @@ link layer's and is covered by the membership_sim follow tests.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -67,7 +69,7 @@ def _persona_cert(persona, machine):
     )
 
 
-def _build_server(tmp_path, *, floor_at, rows):
+def _build_server(tmp_path, *, floor_at, rows, settings=()):
     """A server whose org scope ``SLUG`` holds ``rows`` = list of
     (source_id, ts, state[, kind]) plus a persona floor so F = floor_at."""
     root, machine = KeyPair.generate(), KeyPair.generate()
@@ -77,6 +79,9 @@ def _build_server(tmp_path, *, floor_at, rows):
     db = GraphDB(org_db)
     catalog = MutationCatalog(db.conn, machine.public_hex)
     catalog.install()
+    for n, (set_id, key, state) in enumerate(settings):
+        with catalog.transaction(1 + n, f"tx-setting-{n}"):
+            _insert_setting(db.conn, set_id, key, state)
     for spec in rows:
         sid, ts, state = spec[0], spec[1], spec[2]
         with catalog.transaction(ts, f"tx-{sid}"):
@@ -448,3 +453,88 @@ def test_a_fresh_sweep_with_a_demoted_source_and_satellites_completes(tmp_path):
     assert asyncio.run(follower._sync_follow_scope(SLUG, row)) == "ok"
     assert set(_mirror_sources(mirror)) == {"s1", "s3"}
     assert _mirror_count(mirror, "thoughts") == 0
+
+
+# ── the follower keeps only what is public, whatever it is sent ──
+
+
+def _insert_setting(conn, set_id, key, state="canonical"):
+    conn.execute(
+        "INSERT INTO settings(id,set_id,schema_revision,key,payload,"
+        "publication_state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+        (f"{set_id}-{key}", set_id, 1, key, "{}", state,
+         "2026-09-20T00:00:00Z", "2026-09-20T00:00:00Z"))
+
+
+class _OversharingChannel(_ServerChannel):
+    """A publisher whose software also sends what is not public: each row it
+    rightly sends is followed by copies that a follower must not keep."""
+
+    async def send_message(self, data):
+        await super().send_message(data)
+        frames, count, digest = [], 0, hashlib.sha256()
+        for frame in self._frames:
+            out = [frame]
+            if frame.startswith(fss._OPERATION_MAGIC):
+                index, mutation = fss.decode_operation_frame(frame)
+                out += [
+                    fss.encode_operation_frame(fss.AuthoredMutation(
+                        ORG, "copies", 1000 + index * 10 + n, copy))
+                    for n, copy in enumerate(_not_public(mutation))]
+                count += len(out)
+            elif frame.startswith(fss._DONE_MAGIC):
+                epoch, _count, _digest, through, crumb = fss.decode_done(frame)
+                out = [fss.encode_done(
+                    epoch=epoch, count=count, digest=digest.hexdigest(),
+                    through_transaction_ref=through, through_breadcrumb=crumb)]
+            if frame.startswith((fss._OPERATION_MAGIC, fss._TRANSACTION_MAGIC)):
+                for f in out:
+                    fss._digest_add(digest, f)
+            frames += out
+        self._frames = frames
+
+
+def _not_public(mutation):
+    values = dict(mutation.values)
+
+    def copy(first, **changed):
+        return dataclasses.replace(
+            mutation, address=(first, *mutation.address[1:]),
+            values=tuple(sorted({**values, **changed}.items())))
+
+    if mutation.table == "sources":
+        return [copy(f"{state}-copy", id=f"{state}-copy", publication_state=state)
+                for state in ("raw", "curated")]
+    if mutation.table == "settings":
+        return [copy(set_id, id=set_id, set_id=set_id) for set_id in (
+            "autonomy.workspace", "autonomy.workspace.provision")]
+    return []
+
+
+def test_a_publisher_that_sends_everything_leaves_only_public_rows(tmp_path, monkeypatch):
+    server = _build_server(tmp_path, floor_at=100, rows=[("s1", 100, "published")],
+                           settings=[("autonomy.org", SLUG, "canonical")])
+
+    async def dial(_row):
+        return _OversharingChannel(server)
+
+    follower, mirror = _follower(tmp_path, connect=dial)
+    kept = []
+    apply = SQLiteFleetSyncStore.apply_swept_page
+    monkeypatch.setattr(
+        SQLiteFleetSyncStore, "apply_swept_page",
+        lambda self, items: (kept.extend(items), apply(self, items))[1])
+    refused = []
+    accepts = fss.follower_accepts
+    monkeypatch.setattr(
+        fss, "follower_accepts",
+        lambda m: accepts(m) or bool(refused.append(m.address[0])))
+    row = {"org_uuid": ORG, "rendezvous": "https://relay/l/tok",
+           "link_pub": "ab" * 32}
+    assert asyncio.run(follower._sync_follow_scope(SLUG, row)) == "ok"
+    assert set(refused) == {"raw-copy", "curated-copy", "autonomy.workspace",
+                            "autonomy.workspace.provision"}
+    # Not in the mirror even until the sweep's own clean-up.
+    assert {i.mutation.address[0] for i in kept} == {"s1", "autonomy.org"}
+    assert _mirror_sources(mirror) == {"s1": "published"}
+    assert _mirror_count(mirror, "settings") == 1

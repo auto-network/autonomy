@@ -57,7 +57,7 @@ from tools.network.fleet_sync.codec import (
     encode_mutation_frame,
 )
 from tools.network.fleet_sync.host_coverage import parse_host_sets
-from tools.network.fleet_sync.projection import Projection, host_set_ids
+from tools.network.fleet_sync.projection import Projection, follower_accepts, host_set_ids
 from tools.network.idkit import KeyPair, canonical_json
 from tools.network.idkit import DelegationCert
 from tools.network.relaykit.channel import MAX_MESSAGE_SIZE
@@ -5074,6 +5074,7 @@ class FleetSyncScheduler:
         learned_genesis: str | None = None
         frontier_F: int | None = None
         carried_source_ids: set[str] = set()
+        not_public = 0
         pending: list[AuthoredMutation] = []
         header: tuple[str, str, int, int, bool] | None = None
         saw_done = False
@@ -5127,6 +5128,10 @@ class FleetSyncScheduler:
                 if digest.hexdigest() != expected_digest:
                     raise FleetSyncProtocolError("follow stream digest mismatch")
                 saw_done = True
+                if not_public:
+                    logger.warning(
+                        "follow: %r sent %d row(s) that are not public; not kept",
+                        scope, not_public)
                 break
             if stream_final:
                 raise FleetSyncProtocolError("follow mutation ended the stream")
@@ -5147,9 +5152,12 @@ class FleetSyncScheduler:
                 operation, mutation = decode_operation_frame(message)
                 # Every row the follower applies names the org's genesis id as
                 # origin (the header carries it), never a machine or persona.
-                pending.append(AuthoredMutation(
-                    header[0], header[1], operation, mutation,
-                ))
+                if follower_accepts(mutation):
+                    pending.append(AuthoredMutation(
+                        header[0], header[1], operation, mutation,
+                    ))
+                else:
+                    not_public += 1
                 _digest_add(digest, message)
                 message_count += 1
                 continue

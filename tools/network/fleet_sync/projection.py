@@ -114,6 +114,24 @@ def settings_row_is_public(row: Mapping[str, object]) -> bool:
     )
 
 
+def follower_accepts(mutation) -> bool:
+    """Whether a follower takes *mutation* into its mirror.
+
+    The publisher projects what it sends; the follower holds the same line on
+    what it receives, so what a mirror can contain never depends on the
+    publisher's software. A tombstone is taken for any table a mirror holds.
+    """
+    table = mutation.table
+    if table == "settings":
+        if mutation.address[0] not in FOLLOW_VISIBLE_SET_IDS:
+            return False
+        return mutation.tombstone or settings_row_is_public(
+            {"set_id": mutation.address[0], **dict(mutation.values)})
+    if table == "sources":
+        return mutation.tombstone or source_row_is_public(dict(mutation.values))
+    return table in SOURCE_LINKED_SATELLITE_TABLES
+
+
 def host_set_ids() -> frozenset[str]:
     """The settings sets a host admission receives: those whose schema
     declares ``@host_readable`` (``tools/graph/schemas/registry.py``). Who
