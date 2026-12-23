@@ -977,7 +977,8 @@ def project_for_bead(bead: dict) -> WorkspaceV1 | None:
     Only workspaces of the organization the bead runs as
     (:func:`dispatch_org_for_bead`) are considered, so another organization's
     workspace never claims it by declaring the same label (E8). They are
-    scanned in Setting-enumeration order; first match wins. Returns None
+    scanned in Setting-enumeration order; first match wins. A private group's
+    workspace is never one: a task doesn't say who wrote it. Returns None
     when no workspace claims the bead — caller falls back to the rig default.
     """
     labels = set(bead.get("labels") or ())
@@ -985,7 +986,7 @@ def project_for_bead(bead: dict) -> WorkspaceV1 | None:
         return None
     org = dispatch_org_for_bead(bead)
     for cfg in load_workspaces().values():
-        if cfg.graph_project == org and labels.intersection(cfg.dispatch_labels):
+        if cfg.graph_project == org and cfg.audience is None and labels.intersection(cfg.dispatch_labels):
             return cfg
     return None
 
@@ -1038,7 +1039,7 @@ def dispatch_org_for_bead(bead: dict) -> str:
 def _workspace_for_graph_project(graph_project: str) -> WorkspaceV1 | None:
     """Return the first workspace whose owning graph_project matches."""
     for cfg in load_workspaces().values():
-        if cfg.graph_project == graph_project:
+        if cfg.graph_project == graph_project and cfg.audience is None:
             return cfg
     return None
 

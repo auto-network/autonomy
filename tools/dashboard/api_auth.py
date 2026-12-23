@@ -363,6 +363,26 @@ def launching_group(request: Request) -> str | None:
     return workspace_group(launching_workspace(request))
 
 
+def may_start(request: Request | None, workspace) -> bool:
+    """Whether the caller of *request* may start *workspace*. Every route that
+    starts a workspace asks this, or :func:`may_start_again`, and answers a
+    refusal as it answers a name that does not exist."""
+    return _admitted(request, getattr(workspace, "audience", None))
+
+
+def may_start_again(request: Request | None, session: dict | None) -> bool:
+    """:func:`may_start` for the workspace that *session*, a row, ran in."""
+    return _admitted(request, workspace_group((session or {}).get("project")))
+
+
+def _admitted(request: Request | None, group_id: str | None) -> bool:
+    """The rule itself: a private group's workspace is for the operator and for
+    sessions of that group's own workspaces; for the server's own runs, which
+    have no request, it is never."""
+    return group_id is None or (request is not None and (
+        principal_from_request(request).global_authority or launching_group(request) == group_id))
+
+
 BearerAuthenticator = Callable[[Request], tuple[tuple[str, str | None] | None, object | None]]
 CookieVerifier = Callable[[str | None], dict | None]
 #: Resolves a machine-scoped service credential to its principal, or ``None`` if

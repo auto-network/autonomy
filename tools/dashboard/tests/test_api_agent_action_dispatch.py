@@ -2076,3 +2076,61 @@ def test_slow_runs_that_pile_up_stop_the_use(client, note_dispatch, monkeypatch)
     assert not use_gate.is_stopped("note.update-summary", org="autonomy")
     note_dispatch()
     assert use_gate.is_stopped("note.update-summary", org="autonomy")
+
+
+# ── a private group's workspace ────────────────────────────────────────────
+
+
+class TestAPrivateGroupsWorkspace:
+    """An action runs in one only for the operator and for the group's own
+    sessions; a run of the server's own never does."""
+
+    @pytest.fixture
+    def queue(self, monkeypatch):
+        """_queue_agent_action up to the workspace: the name it runs in, or
+        the refusal. An action without a prompt goes no further."""
+        from types import SimpleNamespace
+        from tools.dashboard import api_auth, server
+
+        def ws(name, audience=None):
+            return SimpleNamespace(id=name, graph_project="autonomy", audience=audience, harness="claude")
+        held = {"grp": ws("grp", "group-7"), "rig": ws("rig")}
+        monkeypatch.setattr(server.workspace_settings, "load_workspaces", lambda: held)
+        monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda name, org=None: held[name])
+        monkeypatch.setattr(server.settings_ops, "read_set_key", lambda _s, name, **_k: held.get(name))
+        monkeypatch.setattr(api_auth, "launching_workspace",
+                            lambda request: getattr(request, "comes_from", None))
+
+        def run(workspace, caller):
+            kind = api_auth.ApiPrincipalKind
+            request = None if caller == "the server" else SimpleNamespace(
+                comes_from=caller, state=SimpleNamespace(api_principal=(
+                    api_auth.ApiPrincipal(kind.OPERATOR_COOKIE) if caller == "the operator"
+                    else api_auth.ApiPrincipal(kind.ORG_SESSION, subject="auto-1", org="autonomy"))))
+            response = asyncio.run(server._queue_agent_action(
+                {"workspace": workspace}, request=request, set_id="s", member_key="note.x", target_org="autonomy",
+                target_kind="inline", asset_id="", target_source_id="", source=None, bead=None, design=None,
+                custom_input="x", dispatched_by_session=""))
+            return json.loads(response.body)["error"]
+        return run
+
+    @pytest.mark.parametrize("caller", ["rig", "the server"])
+    def test_named_it_is_as_unknown_as_an_invented_one(self, queue, caller):
+        assert queue("grp", caller) == queue("no-such", caller) == "unknown workspace"
+
+    @pytest.mark.parametrize("caller", ["the operator", "grp"])
+    def test_the_operator_and_the_group_name_it(self, queue, caller):
+        assert "prompt_template" in queue("grp", caller)         # past the workspace
+
+    def test_it_is_nobody_elses_default(self, queue):
+        from tools.dashboard import api_auth, server
+        assert "prompt_template" in queue("", "rig")
+        assert server._resolve_workspace_for_org("autonomy", lambda w: api_auth.may_start(None, w)).id == "rig"
+
+    @pytest.mark.parametrize("name", ["grp", "no-such"])
+    def test_a_scheduled_run_does_not_start_in_it(self, queue, name):
+        from tools.dashboard import server
+        status, body = asyncio.run(server.dispatch_scheduled_agent_action(
+            target_org="autonomy", member_key="note.x", custom_input="x", dispatched_by_session="",
+            action={"workspace": name}))
+        assert (status, body["error"]) == (409, "no workspace for the action")

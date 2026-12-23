@@ -551,6 +551,104 @@ def test_a_session_launches_a_microvm_session_of_its_own_org_on_its_own_account(
                               "account_org": "alpha", "launched_by": f"session:{PARENT}"}
 
 
+# ── a private group's workspace: the operator's, and the group's own sessions' ──
+
+GROUP = "group-7"
+WAYS = {"here": {}, "a runner": {"machine": "runner-a"},
+        "a microvm": {"backend": "microvm", "size": {"vcpu": 16, "mem_mib": 16384}}}
+
+
+@pytest.fixture
+def group(env, monkeypatch):
+    """alpha's dashboard also holds a group's two workspaces, and one of
+    another group."""
+    held = {**WORKSPACES["alpha"], "grp": _proj(id="grp", audience=GROUP),
+            "grp2": _proj(id="grp2", audience=GROUP), "theirs": _proj(id="theirs", audience="group-8")}
+    monkeypatch.setattr(env.srv.workspace_settings, "_workspaces_in_org",
+                        lambda org: held if org == "alpha" else {})
+    monkeypatch.setattr(env.srv.workspace_settings, "load_workspaces", lambda: held)
+    monkeypatch.setitem(ORG_OF_PROJECT, "grp", "alpha")
+
+    def opened(*_a, **_k):
+        raise AssertionError("a credential was opened")
+
+    monkeypatch.setattr(env.srv, "_member_launch_credentials", opened)
+    return held
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("parent, asked", [("dev", "grp"), ("grp", "theirs")])
+def test_a_session_from_outside_is_answered_as_for_a_name_that_does_not_exist(
+        env, group, placed, way, parent, asked):
+    _parent(project=parent, selection=VAULT)
+    refused = _post(env, {"project": asked, **WAYS[way]})
+    invented = _post(env, {"project": "no-such", **WAYS[way]})
+    assert refused[0] == invented[0] == 404
+    assert json.dumps(refused[1]).replace(asked, "no-such") == json.dumps(invented[1])
+    assert env.jobs == [] and env.sent == [] and placed == []
+
+
+@pytest.mark.parametrize("way", ["here", "a microvm"])
+def test_a_session_of_the_group_starts_another_of_its_workspaces(env, group, placed, way):
+    _parent(project="grp", selection=VAULT)
+    assert _post(env, {"project": "grp2", **WAYS[way]})[0] == 202
+    assert len(env.jobs) + len(placed) == 1
+
+
+def test_a_session_of_the_group_still_starts_the_organizations(env, group):
+    _parent(project="grp", selection=VAULT)
+    assert _post(env, {"project": "dev2"})[0] == 202 and len(env.jobs) == 1
+
+
+def test_the_operator_starts_a_groups_workspace(env, group, monkeypatch):
+    monkeypatch.setattr(env.srv.workspace_settings, "get_workspace", lambda p: group[p])
+    operator = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.OPERATOR_COOKIE)
+    assert _post(env, {"project": "grp"}, operator)[0] == 202 and len(env.jobs) == 1
+
+
+# ── starting a session of such a workspace again ───────────────────────────
+
+
+OLD = "auto-of-the-group"
+
+
+def _again(env, how, principal):
+    """The session OLD of workspace grp, restarted, resumed or retried."""
+    request = _Request({}, principal)
+    request.path_params = {"tmux_name": OLD}
+    route = {"restart": env.srv.api_session_restart, "resume": env.srv.api_session_resume_named,
+             "retry": env.srv.api_session_retry,
+             "vm restart": lambda r: env.srv._vm_restart(r, None),
+             "vm resume": lambda r: env.srv._vm_resume(r, None)}[how]
+    response = asyncio.run(getattr(route, "__wrapped__", route)(request))
+    return response.status_code, json.loads(response.body)
+
+
+AGAIN = ["restart", "resume", "retry", "vm restart", "vm resume"]
+
+
+@pytest.mark.parametrize("how", AGAIN)
+def test_a_session_from_outside_does_not_start_it_again(env, group, monkeypatch, how):
+    _parent(project="dev", selection=VAULT)
+    unknown = _again(env, how, _org())
+    dashboard_db.upsert_session(OLD, "container", "grp", harness="claude")
+    assert _again(env, how, _org()) == unknown and unknown[0] == 404
+    assert env.jobs == []
+
+
+@pytest.mark.parametrize("how", AGAIN)
+@pytest.mark.parametrize("who", ["the operator", "the group"])
+def test_the_operator_and_the_groups_sessions_are_not_told_it_is_unknown(env, group, monkeypatch, how, who):
+    _parent(project="grp", selection=VAULT)
+    dashboard_db.upsert_session(OLD, "container", "grp", harness="claude")
+    monkeypatch.setattr(env.srv, "_build_session_relaunch_config", lambda *_a, **_k: (None, "past the check"))
+    monkeypatch.setattr(env.srv, "_enqueue_vm_job",
+                        lambda *_a, **_k: env.srv.JSONResponse({"error": "past the check"}, status_code=409))
+    principal = (_org() if who == "the group" else
+                 api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.OPERATOR_COOKIE))
+    assert _again(env, how, principal)[0] != 404
+
+
 def test_a_microvm_child_of_another_orgs_workspace_is_unavailable(env, placed):
     _parent(selection=VAULT)
     status, data = _post(env, {"project": "bonly", "backend": "microvm", "size": VM_SIZE})

@@ -12815,6 +12815,8 @@ async def _session_caller_create(request, body: dict, principal) -> JSONResponse
     try:
         proj = (await asyncio.to_thread(
             workspace_settings._workspaces_in_org, principal.org))[project]
+        if not await asyncio.to_thread(api_auth.may_start, request, proj):
+            raise KeyError(project)
     except KeyError:
         return refuse(scc.WORKSPACE_UNAVAILABLE,
                       f"organization {principal.org} has no workspace {project!r}", 404)
@@ -14120,9 +14122,9 @@ def _vm_relaunch(row: dict, action: str, status: str, attempt: int = 1) -> JSONR
     return _enqueue_vm_job(action, tmux_name, status, {"attempt": attempt})
 
 
-def _restart_refused(tmux_name: str, row: dict | None) -> JSONResponse | None:
-    """Why the session *row* cannot be restarted, or None."""
-    if not row:
+def _restart_refused(request, tmux_name: str, row: dict | None) -> JSONResponse | None:
+    """Why the session *row* cannot be restarted by this caller, or None."""
+    if not row or not api_auth.may_start_again(request, row):
         return JSONResponse({"error": f"unknown session '{tmux_name}'"}, status_code=404)
     state = derive_lifecycle_state(row)
     if state in ("ENDED", "FAILED"):
@@ -14143,7 +14145,7 @@ async def _vm_restart(request, host):
     job stops its VM, then resumes it on its kept disk."""
     tmux_name = request.path_params["tmux_name"]
     row = await asyncio.to_thread(dashboard_db.get_session, tmux_name)
-    refused = _restart_refused(tmux_name, row)
+    refused = await asyncio.to_thread(_restart_refused, request, tmux_name, row)
     if refused is not None:
         return refused
     placement = await asyncio.to_thread(dashboard_db.get_session_placement, tmux_name)
@@ -14158,7 +14160,7 @@ async def _vm_resume(request, host):
     disk, on its own host, never as a local container."""
     tmux_name = request.path_params["tmux_name"]
     row = await asyncio.to_thread(dashboard_db.get_session, tmux_name)
-    if not row:
+    if not row or not await asyncio.to_thread(api_auth.may_start_again, request, row):
         return JSONResponse({"error": f"unknown session '{tmux_name}'"}, status_code=404)
     return _vm_relaunch(row, "start", "resuming")
 
@@ -14188,7 +14190,7 @@ async def api_session_retry(request):
     """
     tmux_name = request.path_params["tmux_name"]
     row = dashboard_db.get_session(tmux_name)
-    if not row:
+    if not row or not await asyncio.to_thread(api_auth.may_start_again, request, row):
         return JSONResponse({"error": f"unknown session '{tmux_name}'"}, status_code=404)
     failed = (
         row.get("activity_state") == "failed"
@@ -14265,7 +14267,7 @@ async def api_session_restart(request):
     """
     tmux_name = request.path_params["tmux_name"]
     row = dashboard_db.get_session(tmux_name)
-    refused = _restart_refused(tmux_name, row)
+    refused = await asyncio.to_thread(_restart_refused, request, tmux_name, row)
     if refused is not None:
         return refused
 
@@ -14346,7 +14348,7 @@ async def api_session_resume_named(request):
     session on its own machine, where its transcript is."""
     tmux_name = request.path_params["tmux_name"]
     row = await asyncio.to_thread(dashboard_db.get_session, tmux_name)
-    if not row:
+    if not row or not await asyncio.to_thread(api_auth.may_start_again, request, row):
         return JSONResponse({"error": f"unknown session '{tmux_name}'"}, status_code=404)
     if row.get("graph_source_id"):
         body = {"source_id": row["graph_source_id"]}
@@ -14485,6 +14487,8 @@ async def _resume_session(request, body: dict):
             status_code=409,
         )
 
+    if not await asyncio.to_thread(api_auth.may_start_again, request, dead_session):
+        return JSONResponse({"error": f"Source '{source_id}' not found"}, status_code=404)
     if _is_vm_row(dead_session):
         # Its transcript copy is here, but the session is a VM's: it resumes
         # on its kept disk, on its own host, never as a local container.
@@ -23783,11 +23787,12 @@ def _resolve_agent_action_member(
     return None
 
 
-def _resolve_workspace_for_org(target_org: str):
-    """Return the first workspace whose graph_project == target_org, or None."""
+def _resolve_workspace_for_org(target_org: str, may=lambda _ws: True):
+    """Return the first workspace whose graph_project == target_org and that
+    *may* accepts, or None."""
     from agents.workspace_settings import load_workspaces
     for _wid, ws in load_workspaces().items():
-        if ws.graph_project == target_org:
+        if ws.graph_project == target_org and may(ws):
             return ws
     return None
 
@@ -24856,6 +24861,8 @@ async def _queue_agent_action(
             )
         try:
             workspace = workspace_settings.get_workspace(explicit_workspace, org=target_org)
+            if not api_auth.may_start(request, workspace):
+                raise KeyError(explicit_workspace)
         except KeyError:
             return JSONResponse(
                 {"error": "unknown workspace", "workspace": explicit_workspace},
@@ -24871,7 +24878,7 @@ async def _queue_agent_action(
                 status_code=500,
             )
     else:
-        workspace = _resolve_workspace_for_org(target_org)
+        workspace = _resolve_workspace_for_org(target_org, lambda ws: api_auth.may_start(request, ws))
     if workspace is None:
         return JSONResponse(
             {"error": "no workspace for org", "org": target_org},
@@ -25150,10 +25157,10 @@ async def dispatch_scheduled_agent_action(
     explicit = str(payload.get("workspace") or "").strip()
     try:
         workspace = (workspace_settings.get_workspace(explicit, org=target_org) if explicit
-                     else _resolve_workspace_for_org(target_org))
+                     else _resolve_workspace_for_org(target_org, lambda ws: api_auth.may_start(None, ws)))
     except Exception:
         workspace = None
-    if workspace is None:
+    if workspace is None or not api_auth.may_start(None, workspace):
         return 409, {"error": "no workspace for the action", "org": target_org}
     from agents import session_launcher
     wanted = None if account in (None, "", "pool") else account

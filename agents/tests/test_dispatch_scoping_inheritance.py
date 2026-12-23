@@ -109,6 +109,20 @@ class TestLabelToImageRouting:
         image = dispatcher.image_for_bead({"labels": ["org:autonomy", "dashboard"]})
         assert image == "autonomy-session-platform"
 
+    def test_a_private_groups_workspace_claims_no_bead(self):
+        """Neither by its label nor as its organization's first workspace."""
+        def ws(name, **kw):
+            return ProjectConfig(id=name, name=name, description="", image=name, graph_project="widgets",
+                               dispatch_labels=("shop",), **kw)
+        bead = {"id": "wid-1", "labels": ["shop"], "_tracker_org": "widgets"}
+        held = {"grp": ws("grp", audience="group-7")}
+        with patch.object(dispatcher, "load_workspaces", return_value=held):
+            assert dispatcher.project_for_bead(bead) is None
+            assert dispatcher._workspace_for_graph_project("widgets") is None
+            held["rig"] = ws("rig")
+            assert dispatcher.project_for_bead(bead).id == "rig"
+            assert dispatcher._workspace_for_graph_project("widgets").id == "rig"
+
 
 class TestStartAgentForwardsScope:
     """start_agent → launch.sh argv includes harness + scope flags."""
