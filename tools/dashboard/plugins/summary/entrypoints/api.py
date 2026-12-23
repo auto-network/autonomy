@@ -35,10 +35,16 @@ def _err(msg: str, status: int) -> JSONResponse:
     return JSONResponse({"error": msg}, status_code=status)
 
 
+def _mock_org() -> str:
+    """Fixture data belongs to the organization the page shows."""
+    from tools.dashboard.plugins.summary import runtime
+    return runtime.PAGE_ORGS[0]
+
+
 def _session_org(session: str) -> str:
     """The organization whose store holds this session's overview."""
     if MOCK:
-        return "autonomy"
+        return _mock_org()
     try:
         from tools.dashboard.dao import dashboard_db
         from tools.dashboard.org_identity import session_org_slug
@@ -52,7 +58,7 @@ def _caller_session(request: Request) -> tuple[str, str] | JSONResponse:
     """(session, org) of a session caller, from its bearer."""
     if MOCK:
         session = request.query_params.get("session") or ""
-        return (session, "autonomy") if session else _err("mock: ?session= required", 400)
+        return (session, _mock_org()) if session else _err("mock: ?session= required", 400)
     from tools.dashboard.server import authenticate_session_request
     ident, error = authenticate_session_request(request)
     if error is not None:
