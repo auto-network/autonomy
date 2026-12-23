@@ -50,6 +50,24 @@ def test_org_caller_sees_its_own_orgs_session(monkeypatch):
     assert server._session_hidden_cross_org(_request(ORG), {"row": 1}) is False
 
 
+def test_another_members_session_is_hidden_on_one_machine_too(monkeypatch):
+    """Transcript, files, trace and corrections all ask this: a session started
+    here for a member and the operator's own are closed to each other."""
+    monkeypatch.setattr(org_identity, "session_org_slug", lambda s: "autonomy")
+    monkeypatch.setattr(server.session_visibility, "own_persona", lambda org: "me")
+    people = {"auto-1": None, "auto-2": "me", "auto-3": "bob", "auto-4": "bob", "auto-5": "eve"}
+    rows = {n: {"tmux_name": n, "owner_persona": p} for n, p in people.items()}
+    monkeypatch.setattr(server.dashboard_db, "get_session", rows.get)
+
+    def hidden(who, name):
+        return server._session_hidden_cross_org(_request(api_auth.ApiPrincipal(
+            api_auth.ApiPrincipalKind.ORG_SESSION, subject=who, org="autonomy")), rows[name])
+    seen = {who: {n for n in rows if not hidden(who, n)} for who in rows}
+    assert seen == {"auto-1": {"auto-1", "auto-2"}, "auto-2": {"auto-1", "auto-2"},
+                    "auto-3": {"auto-3", "auto-4"}, "auto-4": {"auto-3", "auto-4"}, "auto-5": {"auto-5"}}
+    assert not any(server._session_hidden_cross_org(_request(p), rows[n]) for p in (LOCAL, OPERATOR) for n in rows)
+
+
 def test_unresolvable_session_is_hidden_from_an_org_caller():
     # No session row → org cannot be attributed → an org caller may not
     # distinguish it from cross-org, so it is hidden.

@@ -3,6 +3,9 @@
 Host terminals and personal sessions see everyone; everyone sees host
 terminals; otherwise a session sees its own organization's. A session that is
 not seen answers like one that does not exist.
+
+"Its own organization's" is said of one person's sessions: another member's are
+theirs, on this machine too, and no session of theirs reaches the operator's.
 """
 from __future__ import annotations
 
@@ -22,12 +25,18 @@ KIND = api_auth.ApiPrincipalKind
 HERE, THERE = "a1" * 32, "c3" * 32
 #: name: (type, organization)
 LOCAL = {"auto-a": ("container", "alpha"), "auto-a2": ("container", "alpha"), "auto-b": ("container", "beta"),
-         "auto-p": ("container", None), "host-1": ("host", None), "auto-x": ("container", None)}
+         "auto-p": ("container", None), "host-1": ("host", None), "auto-x": ("container", None), "auto-m": ("container", "alpha"),
+         "auto-own": ("container", "alpha")}
+MINE, THEIRS = "0e" * 32, "0f" * 32
+#: Whose a session started here for a member is; the operator's own persona is the operator.
+OWNERS = {"auto-m": THEIRS, "auto-own": MINE}
 FAR = {"far-a": ("container", "alpha"), "far-b": ("container", "beta"), "host-2": ("host", None), "far-p": ("container", None)}
 VIEWERS = {"operator": (KIND.OPERATOR_COOKIE, None, None), "host-1": (KIND.LOCAL_SESSION, "host-1", None),
            "auto-p": (KIND.ORG_SESSION, "auto-p", "personal"), "auto-a": (KIND.ORG_SESSION, "auto-a", "alpha"),
            "auto-a2": (KIND.ORG_SESSION, "auto-a2", "alpha"),
-           "auto-b": (KIND.ORG_SESSION, "auto-b", "beta"), "member": (KIND.REMOTE_MEMBER, "persona", "alpha")}
+           "auto-b": (KIND.ORG_SESSION, "auto-b", "beta"), "member": (KIND.REMOTE_MEMBER, "machine", "alpha"),
+           "auto-m": (KIND.ORG_SESSION, "auto-m", "alpha"), "forwarded": (KIND.REMOTE_MEMBER, "machine", "alpha")}
+PERSONAS = {"member": THEIRS}
 
 
 @pytest.fixture
@@ -40,9 +49,11 @@ def world(tmp_path, monkeypatch):
     graph_db.GraphDB.close_all_pooled()
     srv.auth_db.init_db(tmp_path / "auth.db")
     rows = {n: {"tmux_name": n, "session_id": n, "type": t, "project": o or ("" if t == "host" else "mystery"), "org": o,
+                "owner_persona": OWNERS.get(n),
                 "state": "ACTIVE", "label": f"TITLE {n}", "last_activity": time.time(), "created_at": time.time()}
             for n, (t, o) in LOCAL.items()}
     monkeypatch.setattr(vis, "_mode", (float("-inf"), "own"))
+    monkeypatch.setattr(vis, "own_persona", lambda org: MINE, raising=False)
     monkeypatch.setattr(groups, "_local_pub", lambda: HERE)
     monkeypatch.setattr("tools.dashboard.session_control_client.resolve_machine", lambda m: {"home": HERE, "sjc": THERE}.get(m.lower()))
     monkeypatch.setattr(srv.dashboard_db, "get_session", rows.get)
@@ -92,7 +103,7 @@ def world(tmp_path, monkeypatch):
     def client(who):
         kind, subject, org = VIEWERS[who]
         client.last = subject
-        principal = api_auth.ApiPrincipal(kind, subject=subject, org=org)
+        principal = api_auth.ApiPrincipal(kind, subject=subject, org=org, persona_id=PERSONAS.get(who))
 
         class Stamp:
             def __init__(self, app):
@@ -114,8 +125,9 @@ def world(tmp_path, monkeypatch):
 
 EVERYONE = {*LOCAL, *(f"{n}@SJC" for n in FAR)}
 SEEN = {"operator": EVERYONE, "host-1": EVERYONE, "auto-p": EVERYONE,
-        "auto-a": {"auto-a", "auto-a2", "host-1", "far-a@SJC", "host-2@SJC"},
-        "auto-b": {"auto-b", "host-1", "far-b@SJC", "host-2@SJC"}, "member": {"auto-a", "auto-a2", "far-a@SJC"}}
+        "auto-a": {"auto-a", "auto-a2", "auto-own", "host-1", "far-a@SJC", "host-2@SJC"},
+        "auto-b": {"auto-b", "host-1", "far-b@SJC", "host-2@SJC"}, "member": {"auto-m"}, "auto-m": {"auto-m"},
+        "forwarded": {"auto-a", "auto-a2", "auto-own", "far-a@SJC"}}
 
 
 @pytest.mark.parametrize("who", list(SEEN))
@@ -125,14 +137,15 @@ def test_each_list_holds_what_the_rule_says(world, who):
     for path in ("/api/dao/active_sessions", "/api/dao/recent_sessions"):
         assert {r["session_id"] for r in c.get(path).json()} == {n for n in local if path.endswith("recent_sessions") or LOCAL[n][0] in ("container", "host")}, path
     assert {r["id"] for r in c.get("/api/terminals").json()} == local
-    if who in ("host-1", "auto-p", "auto-a", "auto-b"):
+    if who in ("host-1", "auto-p", "auto-a", "auto-b", "auto-m"):
         assert {p["tmux_name"] for p in c.get("/api/crosstalk/peers").json()["peers"]} == local - {who}
 
 
 def test_all_opens_every_organization_and_not_another_person(world):
     assert world("operator").put("/api/session-visibility", json={"sees": "all"}).json() == {"sees": "all"}
     names = lambda who: {r["tmux_name"] for r in world(who).get("/api/dao/session_status?remote=1").json()}
-    assert names("auto-a") == EVERYONE and names("member") == SEEN["member"]
+    assert names("auto-a") == EVERYONE - {"auto-m"}
+    assert names("member") == SEEN["member"] and names("auto-m") == SEEN["auto-m"]
 
 
 @pytest.mark.parametrize("who", ["auto-p", "auto-a", "member"])
@@ -205,6 +218,32 @@ def test_the_diagnostic_of_all_sessions_and_browsers_is_the_operators(world):
         assert world(who).get("/api/diag/sessions").status_code == 403
 
 
+@pytest.mark.parametrize("who, target", [("auto-a", "auto-m"), ("auto-a", "auto-m@home"), ("auto-m", "auto-a"), ("auto-m", "host-1"),
+                                         ("auto-m", "far-a@SJC"), ("auto-m", "far-a"), ("auto-m", "someone@another-members-machine")])
+def test_two_peoples_sessions_do_not_write_to_each_other(world, who, target):
+    """Not even after one did: what a message opened before is not kept open."""
+    srv.auth_db.insert_message(target, target, who, None, None, "earlier", time.time())
+    assert _send(world, who, target)[0] in (403, 404) and world.delivered == []
+
+
+def test_a_group_message_stays_with_one_persons_sessions(world):
+    groups.upsert_group("both", {"name": "both"}, created_by="operator")
+    for m in ("auto-a", "auto-a2", "auto-m"):
+        groups.set_session_group(m, "both")
+    world("auto-a").post("/api/crosstalk/send", json={"target": "group:both", "message": "x"})
+    assert world.delivered == ["auto-a2"]
+
+
+@pytest.mark.parametrize("who, target, arrives", [
+    ("auto-a", "auto-a2", "auto-a2"), ("auto-a", "auto-own", "auto-own"), ("auto-a", "host-1", "host-1"), ("host-1", "auto-a", "auto-a"),
+    ("host-1", "auto-m", "auto-m"), ("auto-p", "auto-b", "auto-b"), ("auto-a", "far-a@SJC", "far-a@SJC"), ("auto-a", "far-a", "far-a@SJC"),
+    ("host-1", "host-2@SJC", "host-2@SJC"), ("auto-a2", "host-2@SJC", "host-2@SJC")])
+def test_every_way_the_operators_own_sessions_write_arrives(world, monkeypatch, who, target, arrives):
+    monkeypatch.setattr("tools.dashboard.session_presence._machine_names", lambda: {THERE: "SJC"})
+    assert _send(world, who, target)[0] == 200
+    assert [d.replace(THERE, "SJC") for d in world.delivered] == [arrives]
+
+
 # ── groups ─────────────────────────────────────────────────────
 
 def test_a_group_shows_with_the_members_one_sees(world):
@@ -246,7 +285,8 @@ def test_no_route_lists_a_session_that_is_not_seen(world, monkeypatch):
             text = answer.text
             if answer.status_code >= 500:
                 failed.append(r.path)
-            if "TITLE auto-b" in text or '"auto-b"' in text or "TITLE far-b" in text or "far-b@" in text or "TITLE auto-p" in text:
+            if "TITLE auto-b" in text or '"auto-b"' in text or "TITLE far-b" in text or "far-b@" in text or "TITLE auto-p" in text \
+                    or "TITLE auto-m" in text or '"auto-m"' in text:
                 leaks.append(r.path)
     assert leaks == []
     # A route that breaks in this small world shows nothing either way.

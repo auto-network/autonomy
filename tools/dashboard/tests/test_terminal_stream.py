@@ -188,7 +188,7 @@ def test_only_the_owner_may_upload_into_an_org_session(monkeypatch):
                         lambda name: {"tmux_name": name, "owner_persona": "owner-pub"})
     monkeypatch.setattr(session_presence, "session_org", lambda row: "anchore")
     rule = remote_api.rule_of(server.api_session_upload)
-    assert rule.check_is_owner
+    assert rule.session_field
 
     def caller(persona):
         return remote_api.RemoteCaller(remote_api.ORG, machine_pub="m", persona=persona,

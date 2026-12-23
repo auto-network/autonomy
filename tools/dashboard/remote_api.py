@@ -7,13 +7,13 @@ the session rules the operator named (2026-09-30):
 
 * ``session_field`` -- the path parameter or JSON body field holding the
   session. For an ``org`` caller, the session must exist here and belong to
-  the caller's organization, else ``no-such-session``.
+  the caller's organization, else ``no-such-session``, and be the caller's
+  own, else ``not-owner``: another person's session is never reached
+  (session_visibility.whose), whatever the route does.
 * ``check_is_runner`` -- for an ``org`` caller, this machine must have a live
   runner offer in the caller's organization, else ``runner-not-offered``.
-* ``check_is_owner`` -- for an ``org`` caller, the session's ``owner_persona``
-  must be the caller's proved persona, else ``not-owner``.
 
-A ``fleet`` caller (the operator's own machine) skips all three.
+A ``fleet`` caller (the operator's own machine) skips both.
 
 A request names its target in ``X-Autonomy-Machine`` or the ``_machine``
 query parameter. Absent, or naming this machine, the route runs here. Else
@@ -106,7 +106,6 @@ class RemoteRule:
     kinds: tuple[str, ...]
     session_field: str | None = None
     check_is_runner: bool = False
-    check_is_owner: bool = False
     #: How a caller that addressed a session as ``name@machine`` sees the
     #: far route's reply: ``present(request, address, target, record,
     #: pieces) -> Response``. None relays it as it arrives.
@@ -280,8 +279,13 @@ def authorize_forward(request: Request, target: tuple[str, object], *,
     from tools.dashboard import api_auth
 
     kind, where = target
+    principal = api_auth.principal_from_request(request)
+    if principal.org_bound:
+        from tools.dashboard import session_visibility as people
+        if people.caller_person(principal) is not people.OPERATOR:
+            # The far machine would take it for the operator's own.
+            return _refuse(NOT_OWNER, 403, "a session started for another member acts on this machine only")
     if kind == ORG and org_bound:
-        principal = api_auth.principal_from_request(request)
         if principal.org_bound and principal.org and principal.org == where.get("org"):
             return None
     if kind == FLEET and acting_org_for(request, target) and scoped_fleet_allowed(rule):
@@ -604,23 +608,21 @@ def _forward_guarded(rule: RemoteRule, request: Request) -> Response | None:
 
 
 def remote(*kinds: str, session_field: str | None = None,
-           check_is_runner: bool = False, check_is_owner: bool = False, present=None,
+           check_is_runner: bool = False, present=None,
            org_bound_forward: bool = True, org_scoped: bool = False, forward_guard=None,
            max_body: int | None = MAX_BODY_BYTES, runtime: bool = False,
            runtime_forward=None, self_authorizing: bool = False):
     if not kinds or any(k not in (FLEET, ORG, HOST) for k in kinds):
         raise ValueError("remote() takes 'fleet', 'org' and/or 'host'")
-    if check_is_owner and not session_field:
-        raise ValueError("check_is_owner needs session_field")
     if org_scoped and ORG not in kinds:
         raise ValueError("org_scoped needs the 'org' kind")
     if runtime and not session_field:
         raise ValueError("runtime needs session_field")
     if runtime_forward is not None and not runtime:
         raise ValueError("runtime_forward needs runtime")
-    if self_authorizing and (ORG not in kinds or check_is_runner or check_is_owner):
+    if self_authorizing and (ORG not in kinds or check_is_runner):
         raise ValueError("self_authorizing needs the 'org' kind and no dashboard checks")
-    rule = RemoteRule(tuple(kinds), session_field, check_is_runner, check_is_owner, present,
+    rule = RemoteRule(tuple(kinds), session_field, check_is_runner, present,
                       org_bound_forward, org_scoped, forward_guard, max_body, runtime,
                       runtime_forward, self_authorizing)
 
@@ -786,9 +788,8 @@ async def enforce(rule: RemoteRule, request: Request, caller: RemoteCaller) -> R
         return None
     if caller.kind == FLEET:
         # A fleet machine forwarding for an organization-bound caller: only
-        # routes that admit it, and only that organization's sessions. No
-        # runner check (this is the operator's own machine) and no owner
-        # check (the session's owner is the same operator).
+        # routes that admit it, and only the operator's own sessions of that
+        # organization. No runner check: this is the operator's own machine.
         if not scoped_fleet_allowed(rule):
             return _refuse(SCOPE_REFUSED, 403,
                            "this route is not open to an organization-scoped caller")
@@ -800,6 +801,7 @@ async def enforce(rule: RemoteRule, request: Request, caller: RemoteCaller) -> R
             row = await asyncio.to_thread(dashboard_db.get_session, name) if name else None
             if row is None or session_presence.session_org(row) != caller.org:
                 return _refuse(NO_SUCH_SESSION, 404, name or "no session named")
+            return await not_theirs(row, caller)
         return None
     if rule.check_is_runner:
         from tools.dashboard import org_runners
@@ -815,8 +817,19 @@ async def enforce(rule: RemoteRule, request: Request, caller: RemoteCaller) -> R
         row = await asyncio.to_thread(dashboard_db.get_session, name) if name else None
         if row is None or session_presence.session_org(row) != caller.org:
             return _refuse(NO_SUCH_SESSION, 404, name or "no session named")
-        if rule.check_is_owner and row.get("owner_persona") != caller.persona:
-            return _refuse(NOT_OWNER, 403, "only the member who launched this session may do that")
+        return await not_theirs(row, caller)
+    return None
+
+
+async def not_theirs(row: dict, caller: RemoteCaller) -> Response | None:
+    """A refusal when the session *row* is another person's than *caller*
+    (session_visibility.whose). Every route that names a session asks."""
+    from tools.dashboard import session_visibility as people
+
+    def another() -> bool:
+        return people.session_person(row, caller.org) != people.whose(caller.persona, caller.org)
+    if await asyncio.to_thread(another):
+        return _refuse(NOT_OWNER, 403, "this session is another member's")
     return None
 
 

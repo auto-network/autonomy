@@ -28,7 +28,7 @@ async def fleet_only(request: Request):
     return JSONResponse({"ran": "fleet_only"})
 
 
-@remote_api.remote("fleet", "org", session_field="id", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="id")
 async def stop(request: Request):
     return JSONResponse({"stopped": request.path_params["id"]})
 
@@ -184,16 +184,55 @@ def test_stop_is_the_launching_members_only(monkeypatch):
     assert _result(_dispatch("POST", "/api/terminal/auto-theirs/kill", FLEET))[0] == 200
 
 
-def test_send_is_any_member_of_the_sessions_org(monkeypatch):
-    _sessions(monkeypatch, {"auto-theirs": {"org": "alpha", "owner_persona": OTHER},
+def test_send_is_the_sessions_own_member_only(monkeypatch):
+    _sessions(monkeypatch, {"auto-mine": {"org": "alpha", "owner_persona": PERSONA},
+                            "auto-theirs": {"org": "alpha", "owner_persona": OTHER},
+                            "auto-operators": {"org": "alpha", "owner_persona": None},
                             "auto-else": {"org": "beta", "owner_persona": PERSONA}})
-    ok = _dispatch("POST", "/api/session/send", MEMBER,
-                   json.dumps({"tmux_session": "auto-theirs"}).encode(),
-                   {"content-type": "application/json"})
-    assert _result(ok) == (200, {"sent": "auto-theirs"})
-    other_org = _dispatch("POST", "/api/session/send", MEMBER,
-                          json.dumps({"tmux_session": "auto-else"}).encode())
-    assert _result(other_org)[1]["refusal"] == remote_api.NO_SUCH_SESSION
+
+    def send(name, caller=MEMBER):
+        return _result(_dispatch("POST", "/api/session/send", caller, json.dumps({"tmux_session": name}).encode(),
+                                 {"content-type": "application/json"}))
+    assert send("auto-mine") == (200, {"sent": "auto-mine"})
+    for name in ("auto-theirs", "auto-operators"):
+        assert (send(name)[0], send(name)[1]["refusal"]) == (403, remote_api.NOT_OWNER)
+        assert send(name, FLEET) == (200, {"sent": name})
+    assert send("auto-else")[1]["refusal"] == remote_api.NO_SUCH_SESSION
+
+
+def _session_routes():
+    """Every route of the dashboard, its plugins included, that a member may call and that names a session."""
+    from tools.dashboard import server
+
+    def walk(routes, prefix=""):
+        for r in routes:
+            if getattr(r, "routes", None) and not hasattr(r, "endpoint"):
+                yield from walk(r.routes, prefix + r.path)
+            elif (rule := remote_api.rule_of(getattr(r, "endpoint", None))) and remote_api.ORG in rule.kinds and rule.session_field:
+                yield prefix + r.path, rule
+    return dict(walk(server.app.routes))
+
+
+def test_every_route_that_names_a_session_asks_whose_it_is(monkeypatch):
+    from types import SimpleNamespace
+
+    _sessions(monkeypatch, {"mine": {"org": "alpha", "owner_persona": PERSONA}, "theirs": {"org": "alpha", "owner_persona": OTHER},
+                            "operators": {"org": "alpha", "owner_persona": None}})
+    routes = _session_routes()
+    assert {"/api/session/send", "/api/session/{tmux_name}/output/{path:path}", "/api/session/{project}/{session_id}/tail"} <= set(routes)
+    assert any("terminal" in p and "stream" in p for p in routes) and any("summary" in p for p in routes)
+
+    def asked(rule, name, caller):
+        request = SimpleNamespace(path_params={rule.session_field: name}, scope={})
+        answer = asyncio.run(remote_api.enforce(rule, request, caller))
+        return answer and json.loads(answer.body)["refusal"]
+    forwarded = remote_api.RemoteCaller("fleet", machine_pub=MACHINE, org="alpha")
+    for path, rule in routes.items():
+        assert asked(rule, "mine", MEMBER) is None, path
+        assert asked(rule, "theirs", MEMBER) == asked(rule, "operators", MEMBER) == remote_api.NOT_OWNER, path
+        assert asked(rule, "theirs", FLEET) is None, path
+        if remote_api.scoped_fleet_allowed(rule):
+            assert asked(rule, "operators", forwarded) is None and asked(rule, "theirs", forwarded) == remote_api.NOT_OWNER, path
 
 
 def test_launch_needs_a_live_runner_offer(monkeypatch):

@@ -120,7 +120,7 @@ async def _fleet_only(request):
     return JSONResponse({"ran": True})
 
 
-@remote_api.remote("fleet", "org", session_field="name", check_is_owner=True, org_scoped=True)
+@remote_api.remote("fleet", "org", session_field="name", org_scoped=True)
 async def _session_route(request):
     return JSONResponse({"ran": request.path_params["name"]})
 
@@ -295,3 +295,21 @@ def test_session_tail_admits_a_scoped_forward():
     rule = remote_api.rule_of(server.api_session_tail)
     assert remote_api.scoped_fleet_allowed(rule)
     assert rule.session_field == "session_id"
+
+
+def test_a_session_started_for_a_member_never_goes_out_as_the_operators(monkeypatch):
+    """Another machine would take its request for this operator's."""
+    from starlette.requests import Request
+    from tools.dashboard import session_visibility
+    from tools.dashboard.dao import dashboard_db
+
+    monkeypatch.setattr(session_visibility, "own_persona", lambda org: "me")
+    monkeypatch.setattr(dashboard_db, "get_session", {"mine": {"owner_persona": None}, "bobs": {"owner_persona": "bob"}}.get)
+
+    def asked(session, target):
+        principal = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject=session, org="alpha")
+        request = Request({"type": "http", "headers": [], "query_string": b"", "state": {"api_principal": principal}})
+        return remote_api.authorize_forward(request, target, rule=remote_api.rule_of(_session_route))
+    for target in ((remote_api.FLEET, "ca" * 32), (remote_api.ORG, {"org": "alpha"})):
+        assert asked("mine", target) is None
+        assert json.loads(asked("bobs", target).body)["refusal"] == remote_api.NOT_OWNER

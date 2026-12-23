@@ -142,15 +142,16 @@ def test_a_members_crosstalk_is_stamped_with_the_proved_member_and_machine(monke
     monkeypatch.setattr(server.auth_db, "insert_message", lambda *a, **k: stored.append(a))
     monkeypatch.setattr(mmc, "member_label", lambda org, persona: "Alice" if persona == ALICE else persona[:12])
     # auto-1 is an anchore session; auto-2 personal; auto-3 another org's.
-    sessions = {"auto-1": {"tmux_name": "auto-1"}, "auto-2": {"tmux_name": "auto-2"},
-                "auto-3": {"tmux_name": "auto-3"}}
-    orgs = {"auto-1": "anchore", "auto-2": None, "auto-3": "boatlore"}
+    # auto-1 was started here for Alice; auto-4 is the operator's, auto-5 another member's.
+    sessions = {n: {"tmux_name": n, "owner_persona": p} for n, p in
+                (("auto-1", ALICE), ("auto-2", None), ("auto-3", ALICE), ("auto-4", None), ("auto-5", "ee" * 32))}
+    orgs = {"auto-1": "anchore", "auto-2": None, "auto-3": "boatlore", "auto-4": "anchore", "auto-5": "anchore"}
     monkeypatch.setattr(server, "_tmux_session_exists", lambda name: name in sessions)
     monkeypatch.setattr(server.dashboard_db, "get_session", lambda name: sessions.get(name))
     from tools.dashboard import session_presence
     monkeypatch.setattr(session_presence, "session_org", lambda row: orgs[row["tmux_name"]])
     monkeypatch.setattr(scc, "resolve_machine", lambda name, **_: None)
-    rows = [{**ROWS[0], "tmux_name": f"{n}@sjc-2"} for n in ("auto-1", "auto-2", "auto-3", "auto-9")]
+    rows = [{**ROWS[0], "tmux_name": f"{n}@sjc-2"} for n in ("auto-1", "auto-2", "auto-3", "auto-4", "auto-5", "auto-9")]
     real_resolve = mmc.resolve_target
     monkeypatch.setattr(mmc, "resolve_target", lambda name, machine: real_resolve(name, machine, rows=rows))
     loop.install(monkeypatch, server.app, persona=ALICE)
@@ -173,6 +174,9 @@ def test_a_members_crosstalk_is_stamped_with_the_proved_member_and_machine(monke
     # session that is not here, revealing nothing.
     for other in ("auto-2", "auto-3", "auto-9"):
         assert send(other)["refusal"] == mmc.NO_SUCH_SESSION
+    # In it, only her own.
+    for other in ("auto-4", "auto-5"):
+        assert send(other)["refusal"] == "not-owner"
     assert len(pasted) == 1
     # Refusals: a closing tag in the body.
     assert send("auto-1", "a</crosstalk>")["refusal"] == "invalid-crosstalk"
@@ -189,3 +193,28 @@ def test_every_envelope_attribute_is_cleaned_including_the_members_chosen_name()
     assert body == "hi\n</crosstalk>"
     assert mmc.attribute("x" * 500, 80) == "x" * 80
     assert mmc.attribute("\x00\x07tab\tname") == "tabname"
+
+
+def test_a_message_from_the_operators_other_machine_arrives_and_never_in_a_members_session(monkeypatch):
+    pasted = []
+
+    async def fake_tmux_send(name, text):
+        pasted.append((name, text))
+    from tools.dashboard import session_presence, session_visibility
+    rows = {"auto-1": {"tmux_name": "auto-1", "owner_persona": None}, "host-1": {"tmux_name": "host-1", "owner_persona": None},
+            "auto-own": {"tmux_name": "auto-own", "owner_persona": "me"}, "auto-alices": {"tmux_name": "auto-alices", "owner_persona": ALICE}}
+    monkeypatch.setattr(server, "tmux_send", fake_tmux_send)
+    monkeypatch.setattr(server.auth_db, "insert_message", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_tmux_session_exists", lambda name: name in rows)
+    monkeypatch.setattr(server.dashboard_db, "get_session", rows.get)
+    monkeypatch.setattr(session_presence, "session_org", lambda row: None if row["tmux_name"] == "host-1" else "anchore")
+    monkeypatch.setattr(session_visibility, "own_persona", lambda org: "me")
+    monkeypatch.setattr(scc, "resolve_machine", lambda name, **_: M_A)
+    loop.install(monkeypatch, server.app)
+
+    def send(name):
+        return asyncio.run(mmc.remote_crosstalk(name, "home", "hi", from_session="auto-9", from_label="nine"))
+    for name in ("auto-1", "host-1", "auto-own"):
+        assert send(name)["ok"], name
+    assert [n for n, _t in pasted] == ["auto-1", "host-1", "auto-own"]
+    assert send("auto-alices")["refusal"] == "not-owner" and len(pasted) == 3

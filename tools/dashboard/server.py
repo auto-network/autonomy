@@ -4736,7 +4736,7 @@ async def _kill_on_host(request, host: str) -> Response:
         present=_host_ok_as(lambda _r: ({"status": "stopping", "id": name}, 202)))
 
 
-@remote_api.remote("fleet", "org", session_field="id", check_is_owner=True, runtime=True,
+@remote_api.remote("fleet", "org", session_field="id", runtime=True,
                    runtime_forward=_kill_on_host)
 async def api_terminal_kill(request):
     """Stop a terminal session via the lifecycle worker.
@@ -5162,7 +5162,7 @@ def _guard_sessions(routes: list) -> list:
 def _session_hidden_cross_org(request, session_row) -> bool:
     """True when an organization-stamped API caller must not see this session
     because it belongs to a different organization (or its org cannot be
-    resolved).
+    resolved), or to another member of the same one.
 
     The caller then returns its OWN route-native "not found" so a cross-org
     session is byte-indistinguishable from a nonexistent one: a 403 would confirm
@@ -5184,7 +5184,8 @@ def _session_hidden_cross_org(request, session_row) -> bool:
         return False
     from tools.dashboard.org_identity import session_org_slug
     session_org = session_org_slug(session_row) if session_row else None
-    return not (session_org and principal.org and session_org == principal.org)
+    return not (session_org and principal.org and session_org == principal.org) \
+        or session_visibility.of_another_person(principal, session_row)
 
 
 @remote_api.remote("fleet")
@@ -6282,6 +6283,9 @@ def _crosstalk_hidden(request, sender: str, target: str) -> bool:
     who = session_visibility.viewer(request)
     if who.everyone or _deliverable(target) and session_visibility.sees(who, target):
         return False
+    _kind, org, persona = session_visibility.about(target)
+    if {who.person, session_visibility.whose(persona, org)} != {session_visibility.OPERATOR}:
+        return True                             # another person's, whoever wrote first
     dao = _group_dao()
     key = dao.session_key(target)
     if dao.local_name(key) is None:
@@ -6342,12 +6346,19 @@ async def _crosstalk_from_remote(request, caller) -> JSONResponse:
         row = await asyncio.to_thread(dashboard_db.get_session, name)
         if row is None or session_presence.session_org(row) != caller.org:
             return refuse(mmc.NO_SUCH_SESSION, name, 404)
+        other = await remote_api.not_theirs(row, caller)
+        if other is not None:
+            return other
         member = await asyncio.to_thread(mmc.member_label, caller.org, caller.persona)
         envelope = mmc.render_member_envelope(
             claimed_session=claimed, label=label, org=caller.org, member=member,
             machine=caller.machine_pub[:12], text=text)
         sender = f"{claimed}@{member}"
     else:
+        row = await asyncio.to_thread(dashboard_db.get_session, name)
+        if (row or {}).get("owner_persona") and await asyncio.to_thread(
+                session_visibility.session_person, row, session_presence.session_org(row)) is not session_visibility.OPERATOR:
+            return refuse(remote_api.NOT_OWNER, "this session is another member's", 403)
         roster = await asyncio.to_thread(session_presence._active_roster) or {}
         names = await asyncio.to_thread(session_presence._machine_names)
         machine = names.get(roster.get(caller.machine_pub, "")) or caller.machine_pub[:12]
@@ -9214,7 +9225,7 @@ async def _keys_on_host(request, host: str) -> Response:
         present=_host_ok_as(lambda _r: ({"ok": True}, 200)))
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True,
+@remote_api.remote("fleet", "org", session_field="tmux_name", runtime=True,
                    runtime_forward=_keys_on_host)
 async def api_session_interrupt(request):
     """Send Escape key to a tmux session to interrupt a running tool.
@@ -9243,7 +9254,7 @@ async def api_session_interrupt(request):
     return JSONResponse({"ok": True})
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True,
+@remote_api.remote("fleet", "org", session_field="tmux_name", runtime=True,
                    runtime_forward=_keys_on_host)
 async def api_session_background(request):
     """Send Ctrl-B to a tmux session to background a running task.
@@ -9745,7 +9756,7 @@ def _resolve_session_output(tmux_name: str, rel_path: str) -> "Path | None":
     return None
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name")
 async def api_session_label(request):
     """Set or clear the user-facing label for a session.
 
@@ -9816,7 +9827,7 @@ async def api_session_label(request):
     return JSONResponse({"ok": True})
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name")
 async def api_session_topics(request):
     """Set sub-topic status lines for a session card.
 
@@ -9854,7 +9865,7 @@ async def api_session_topics(request):
     return JSONResponse({"ok": True})
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name")
 async def api_session_role(request):
     """Set or clear the explicit role for a session.
 
@@ -9883,7 +9894,7 @@ async def api_session_role(request):
     return JSONResponse({"ok": True})
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name")
 async def api_session_nag(request):
     """Configure nag alerts for a session.
 
@@ -9915,7 +9926,7 @@ async def api_session_nag(request):
     return JSONResponse({"ok": True})
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name")
 async def api_session_nag_delete(request):
     """Disable nag for a session.
 
@@ -10537,7 +10548,7 @@ async def api_session_turn_correction_suggest(request):
     )
 
 
-@remote_api.remote("fleet", "org", session_field="session_id", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="session_id")
 async def api_session_turn_correction_accept(request):
     """POST /api/session/{session_id}/turn-corrections/{message_id}/accept
 
@@ -10548,7 +10559,7 @@ async def api_session_turn_correction_accept(request):
     return await _resolve_correction_transition(request, "accepted")
 
 
-@remote_api.remote("fleet", "org", session_field="session_id", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="session_id")
 async def api_session_turn_correction_dismiss(request):
     """POST /api/session/{session_id}/turn-corrections/{message_id}/dismiss
 
@@ -14676,7 +14687,7 @@ async def api_session_retry(request):
     )
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True,
+@remote_api.remote("fleet", "org", session_field="tmux_name", runtime=True,
                    runtime_forward=_vm_restart)
 async def api_session_restart(request):
     """Gracefully stop and resume a live session as one lifecycle job.
@@ -14763,7 +14774,7 @@ async def api_session_resume(request):
     return await _resume_session(request, body)
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True, runtime=True,
+@remote_api.remote("fleet", "org", session_field="tmux_name", runtime=True,
                    runtime_forward=_vm_resume)
 async def api_session_resume_named(request):
     """POST /api/session/{tmux_name}/resume -- resume the ended session
@@ -15229,7 +15240,7 @@ async def api_upload(request):
     return await _store_uploads(uploads, tmux_session=tmux_session)
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True,
+@remote_api.remote("fleet", "org", session_field="tmux_name",
                    max_body=None, runtime=True)
 async def api_session_upload(request):
     """POST /api/session/{tmux_name}/upload -- attach files to a session.
@@ -17507,8 +17518,7 @@ async def api_branch_fetch_take_back(request):
 # For an organization's session the forward needs the operator's branch_fetch
 # grant (forward_guard) and carries its organization, which the far machine
 # enforces. A co-member's dashboard reaches only its own member's sessions.
-@remote_api.remote("fleet", "org", session_field="session", runtime=True, org_scoped=True,
-                   check_is_owner=True, forward_guard=_branch_fetch_guard)
+@remote_api.remote("fleet", "org", session_field="session", runtime=True, org_scoped=True, forward_guard=_branch_fetch_guard)
 async def api_worktree_bundle(request):
     """GET /api/worktrees/{session}/{repo}/bundle -- the session's commits
     ahead of its review base as a git bundle. With ``name@machine`` it runs on
@@ -18339,7 +18349,7 @@ async def api_worktree_sync_base(request):
     return JSONResponse({"ok": True, "state": _worktree_state_json(row)})
 
 
-@remote_api.remote("fleet", "org", session_field="tmux_name", check_is_owner=True)
+@remote_api.remote("fleet", "org", session_field="tmux_name")
 async def api_session_request_identity_refresh(request):
     """POST /api/session/{tmux_name}/request-identity-refresh
 

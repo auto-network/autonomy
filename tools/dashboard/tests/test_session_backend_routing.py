@@ -174,12 +174,16 @@ async def test_another_machine_reaching_the_session_here_is_sent_on(vm, test_app
     assert [(c[0], c[1]) for c in vm.calls] == [("POST", f"/api/session/{VM}/interrupt")]
 
 
-def _member(test_app):
-    """An organization member's call reaching this machine (org hello)."""
+def _member(test_app, *, owns=True):
+    """An organization member's call reaching this machine (org hello); the
+    session was started for them, unless it is not theirs."""
     from tools.dashboard import session_presence
 
     org = session_presence.session_org(dashboard_db.get_session(VM))
     assert org, "the seeded session belongs to an organization"
+    if owns:
+        dashboard_db.set_launch_provenance(VM, launched_by="persona:x", home_machine="ca" * 32,
+                                           launch_op_id="op", owner_persona="pe" * 32)
     return remote_api.RemoteCaller(remote_api.ORG, machine_pub="ca" * 32,
                                    persona="pe" * 32, org=org)
 
@@ -220,6 +224,14 @@ async def test_a_members_terminal_input_is_refused_here(vm, test_app):
                                   f"/api/terminal/{VM}/input", body={"data": "rm -rf ~\r"})
     assert record["ok"] and record["result"]["status"] == 403, record
     assert b"read-only" in out
+    assert vm.calls == []
+
+
+@sync
+async def test_a_terminal_of_another_persons_session_is_not_opened(vm, test_app):
+    for method, path, body in (("GET", "stream", None), ("POST", "input", {"rows": 40, "cols": 120})):
+        record, _out = await _dispatch(test_app, _member(test_app, owns=False), method, f"/api/terminal/{VM}/{path}", body=body)
+        assert record["result"]["status"] in (403, 404), record
     assert vm.calls == []
 
 
