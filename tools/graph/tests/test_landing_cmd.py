@@ -83,7 +83,8 @@ def handed_in(typed, tmp_path, monkeypatch):
     return run
 
 
-ALL = "What it restarts: full restart of every service (because of docker-compose.yml)"
+ALL = ("What it restarts: full restart of every service, but not of the terminals while a session is at work"
+       " (because of docker-compose.yml)")
 
 
 def test_a_request_says_first_what_it_restarts(handed_in):

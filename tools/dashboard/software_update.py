@@ -483,9 +483,11 @@ def actions_for(paths: list[str]) -> list[str]:
       ``deploy/recreate.sh``;
     - anything else: none.
 
-    ``deploy/recreate.sh`` restarts every service (but the terminals while a
-    session is at work in them), so a change set that
-    recreates restarts neither the dispatcher nor the dashboard after it.
+    An update's recreate makes every service anew, changed or not (but not
+    the terminals while a session is at work in them), so a change set that
+    recreates restarts neither the dispatcher nor the dashboard after it: each
+    starts once, and a migration at the dashboard's start isn't cut off by a
+    second one.
     """
     needed: set[str] = set()
     for path in paths:
@@ -531,7 +533,7 @@ def announcement(paths: list[str]) -> str:
     words a landing is announced with before it happens."""
     actions = actions_for(paths)
     if RECREATE in actions:
-        said = "full restart of every service"
+        said = "full restart of every service, but not of the terminals while a session is at work"
     elif RESTART_DASHBOARD in actions:
         said = "full restart, about 2 minutes"
     elif any(needs_new_process(path) for path in paths):

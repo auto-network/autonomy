@@ -621,7 +621,8 @@ def test_no_running_code_imports_a_file_that_only_tests_load():
     (["tools/dashboard/server.py", "tools/test_guard.py"], "hand-over"),
     (["tools/dashboard/server.py", "agents/dispatcher.py"], "hand-over; the dispatcher restarts"),
     (["tools/dashboard/server.py", "tools/portability.py"], "full restart, about 2 minutes (because of tools/portability.py)"),
-    (["docker-compose.yml", "agents/x.py"], "full restart of every service (because of docker-compose.yml)"),
+    (["docker-compose.yml", "agents/x.py"],
+     "full restart of every service, but not of the terminals while a session is at work (because of docker-compose.yml)"),
     (["agents/Dockerfile", "README.md"], "no restart; ALL SESSION IMAGES are built anew, new sessions wait for theirs (because of agents/Dockerfile)"),
 ])
 def test_a_landing_is_announced_from_the_same_table(paths, said):
@@ -658,8 +659,11 @@ def test_the_change_set_is_git_diff_name_only(fleet):
     assert su.change_set(old, new) == ["f1.txt", "f2.txt"]
 
 
-def test_a_recreate_skips_the_restarts_after_it():
+def test_a_recreate_skips_the_restarts_after_it_because_it_renews_every_service():
+    """Compose alone renews only what changed: a dispatcher whose settings are
+    the same would go on with the old code."""
     assert su.actions_for(["docker-compose.yml", "agents/x.py", "deploy/serve.sh"]) == [su.RECREATE]
+    assert "--force-recreate" in apply_mod.COMMANDS[su.RECREATE]
 
 
 # ── The phase, the helper and one update at a time (auto-ytkfd) ───────────
@@ -726,7 +730,7 @@ def test_the_helper_runs_each_action_in_order_and_records_its_phase(fleet):
     actions = [su.REBUILD_NODE_IMAGE, su.RECREATE]
     assert apply_mod.run(actions, {"from": "a", "to": "b", "actions": actions}, runner=runner)
     assert seen == [(["docker", "compose", "build", "dashboard"], su.REBUILD_NODE_IMAGE),
-                    (["sh", "deploy/recreate.sh"], su.RECREATE)]
+                    (["sh", "deploy/recreate.sh", "--force-recreate"], su.RECREATE)]
     assert su.phase()["phase"] == "done"
     assert apply_mod.COMMANDS[su.RESTART_DISPATCHER] == ["docker", "compose", "restart", "dispatcher"]
     assert apply_mod.COMMANDS[su.RESTART_DASHBOARD] == ["docker", "compose", "restart", "dashboard"]

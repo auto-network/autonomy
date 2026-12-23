@@ -70,3 +70,15 @@ def test_the_terminals_service_is_the_one_in_the_compose_file():
     compose = (root / "docker-compose.yml").read_text()
     assert "\nname: autonomy\n" in compose and '\n    command: ["tmux", "-D"]\n' in compose[compose.index("\n  tmux:\n"):]
     assert "/tmux-1000/default" in compose
+
+
+def test_an_update_renews_every_service_but_the_terminals_at_work(tmp_path):
+    """The updater's own command: options only, for a service's name would make
+    the script do just that one without asking whether a session is at work."""
+    from tools.dashboard import software_update, software_update_apply
+
+    shell, script, *options = software_update_apply.COMMANDS[software_update.RECREATE]
+    assert (shell, script) == ("sh", "deploy/recreate.sh")
+    assert options and all(option.startswith("-") for option in options)
+    calls, _said = _run(tmp_path, "auto-1", *options)
+    assert calls == [f"{UP} --no-deps --force-recreate dashboard dispatcher"]

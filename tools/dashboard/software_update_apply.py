@@ -13,7 +13,9 @@ actions. Only the holder writes the phase.
 
 Every Compose command runs from ``/app``, the node's only Compose project
 directory, with its ``.env`` and ``docker-compose.override.yml``; the recreate
-is ``deploy/recreate.sh``, as ``software_update.RECREATE_COMMAND`` runs it.
+is ``deploy/recreate.sh``, as ``software_update.RECREATE_COMMAND`` runs it,
+with ``--force-recreate``: by itself Compose renews only the services whose
+settings or image changed, and the others would go on with the old code.
 
     python3 -m tools.dashboard.software_update_apply UPDATE_ID [--automatic]
 """
@@ -33,7 +35,7 @@ MANAGED_CLONE = "managed_clone"
 
 COMMANDS: dict[str, list[str]] = {
     su.REBUILD_NODE_IMAGE: ["docker", "compose", "build", "dashboard"],
-    su.RECREATE: ["sh", "deploy/recreate.sh"],
+    su.RECREATE: ["sh", "deploy/recreate.sh", "--force-recreate"],
     su.HAND_OVER: ["touch", "--no-create", su.HAND_OVER_FILE],
     su.RESTART_DISPATCHER: ["docker", "compose", "restart", "dispatcher"],
     su.RESTART_DASHBOARD: ["docker", "compose", "restart", "dashboard"],
