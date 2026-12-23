@@ -194,6 +194,16 @@ def test_documents_samples_and_long_texts_are_named(repo):
     assert _read(repo, sha)[1].count('needs a sentence in "places"') == 4
 
 
+def test_a_longer_message_and_rows_of_figures_are_named(repo):
+    rows = "".join(f"    {{'day': {n}, 'spent': {n}.37}},\n" for n in range(1, 7))
+    steps = "await t.drag([200, 450], 160);\n" * 6
+    sha = _commit(repo, "What was spent\n\n" + "One more line on it.\n" * 4 + "\nCo-Authored-By: A <a@example.com>",
+                  {"spent.py": f"ROWS = [\n{rows}]\n", "steps.cjs": steps, "few.py": "A = 200\nB = 300\n"})
+    assert json.loads(_read(repo, "--places", sha)[1]) == ["commit message", "spent.py:2"]
+    sha = _commit(repo, "Short\n\nTwo lines.\nNo more.\n\nCo-Authored-By: A <a@example.com>", {"few.py": "C = 1\n"})
+    assert json.loads(_read(repo, "--places", sha)[1]) == []
+
+
 def test_a_verdict_passes_over_no_document(repo, terms, tmp_path):
     sha = _commit(repo, "add", {"a.md": "one more line of text\n" * 6, f"{SECRET}.md": "a line of text\n" * 6})
     _shown, codes = _all_pages(repo, sha)

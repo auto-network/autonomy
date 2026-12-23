@@ -30,9 +30,10 @@ Give the last one the same care as the first. Then do step 8 once.
    It prints rule numbers and places, never the terms. Exit 2 means it could
    not search: stop and record nothing.
 3. Read everything the commit makes public. `python3 /opt/disclosure/read_commit.py <commit>`
-   says how many pages it has, and names the documents, samples and long texts
-   in it that need a sentence of their own in step 6; `python3 /opt/disclosure/read_commit.py <commit> <page>`
-   prints one. Read every page, one command for each, exactly as written:
+   says how many pages it has, and names each place that needs a sentence of
+   its own in step 6: the message, documents, samples, long texts, rows of
+   figures. `python3 /opt/disclosure/read_commit.py <commit> <page>`
+   prints one page. Read every page, one command for each, exactly as written:
    never through `grep`, `head`, `cut` or another command, and never several
    at once. Note the code at the end of each page. The search in step 2 knows
    only listed words. **It cannot see something private written in ordinary
@@ -54,7 +55,8 @@ Give the last one the same care as the first. Then do step 8 once.
    that step 3 named, `places` holds one sentence, also when nothing is wrong
    with it: could this have been copied from something real, and what speaks
    for it or against it? Look at the place again while you write it. "Fine"
-   is no answer, and a place you leave out is refused.
+   is no answer, and a place you leave out is refused. For the message, also:
+   does it name who asked, repeat somebody's words, or give real sums?
 7. Record it, with the code of every page in order:
    `python3 /opt/disclosure/read_commit.py --record <commit> /tmp/verdict.json /home/agent/disclosure.denylist <code> <code> ...`.
    It refuses when a page's code is missing, or when the verdict holds a

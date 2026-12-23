@@ -82,9 +82,12 @@ def _lines(sha: str):
 _PROSE = re.compile(r"\.(?:md|txt|rst|html?|json|jsonl|csv|tsv|ya?ml|log|svg|xml|sql)$|(?:^|/)(?:fixtures?|samples?|seeds?)/",
                     re.IGNORECASE)
 _WORD = re.compile(r"[A-Za-z\u00c0-\u024f]{2,}")
-#: Added lines from which a file by name counts, and lines or characters from
-#: which a text inside code does.
-FILE_LINES, TEXT_LINES, TEXT_CHARS = 5, 12, 300
+_FIGURE = re.compile(r"(?<![\w.#-])(?:\d+\.\d+|\d{3,})(?![\w-])")
+_TRAILER = re.compile(r"[A-Z][A-Za-z]+(?:-[A-Za-z]+)+: ")
+MESSAGE = "commit message"
+#: Added lines from which a file by name or a message counts, and lines or
+#: characters from which a text, and lines from which figures, inside code do.
+FILE_LINES, TEXT_LINES, TEXT_CHARS, FIGURE_LINES = 5, 12, 300, 5
 
 
 def _reads_like_text(line: str) -> bool:
@@ -93,34 +96,49 @@ def _reads_like_text(line: str) -> bool:
     return len(words) >= 5 and sum(map(len, words)) > 0.62 * len(line.replace(" ", ""))
 
 
+def _has_figures(line: str) -> bool:
+    """A row of a table or a recording: a number with decimals or three digits.
+    The steps of a browser test are full of them and record nothing."""
+    return "await " not in line and _FIGURE.search(line) is not None
+
+
+def _runs(added: list[tuple[int, str]], wanted, least: int) -> list[int]:
+    """The first line of each run of at least *least* lines that are *wanted*.
+    One other line, a short or a blank one, doesn't end a run."""
+    found, run = [], []
+    for number, text in added:
+        if wanted(text):
+            if run and number > run[-1] + 2:
+                found.append(run)
+                run = []
+            run.append(number)
+    return [run[0] for run in [*found, run] if len(run) >= least]
+
+
 def places(sha: str) -> list[str]:
     """What a verdict has to say something about by name, so that nobody
-    passes over it in silence: each document or sample the commit adds or
-    extends, and each long text inside code, as ``path`` or ``path:line``. The
-    search is plain, and the same for the reader and the dashboard."""
-    lines: dict[str, list[tuple[int, str]]] = {}
+    passes over it in silence: a longer commit message, each document or sample
+    the commit adds or extends, and each long text or run of figures inside
+    code, as ``path`` or ``path:line``. The search is plain, and the same for
+    the reader and the dashboard; a single line, or figures in fewer rows, rest
+    on reading."""
+    message = [line for line in _git("show", "-s", "--format=%B", sha).splitlines()
+               if line.strip() and not _TRAILER.match(line)]
+    found = [MESSAGE] if len(message) >= FILE_LINES or sum(map(len, message)) >= TEXT_CHARS else []
+    files: dict[str, list[tuple[int, str]]] = {}
     for path, number, text in added_lines(sha):
         if number and not GENERATED.fullmatch(path):
-            lines.setdefault(path, []).append((number, text))
-    found = []
-    for path, added in sorted(lines.items()):
+            files.setdefault(path, []).append((number, text))
+    for path, added in sorted(files.items()):
         if _PROSE.search(path):
             if len(added) >= FILE_LINES or sum(len(text) for _n, text in added) >= TEXT_CHARS:
                 found.append(path)
             continue
-        start = last = kept = 0
-        for number, text in [*added, (0, "")]:
-            if number and _reads_like_text(text):
-                if not kept or number > last + 2:       # a short line or a blank one doesn't end a text
-                    if kept >= TEXT_LINES:
-                        found.append(f"{path}:{start}")
-                    start, kept = number, 0
-                last, kept = number, kept + 1
-            elif len(text) >= TEXT_CHARS and _reads_like_text(text[:TEXT_CHARS]):
-                found.append(f"{path}:{number}")
-        if kept >= TEXT_LINES:
-            found.append(f"{path}:{start}")
-    return list(dict.fromkeys(found))
+        starts = {*_runs(added, _reads_like_text, TEXT_LINES), *_runs(added, _has_figures, FIGURE_LINES)}
+        starts |= {number for number, text in added
+                   if len(text) >= TEXT_CHARS and _reads_like_text(text[:TEXT_CHARS])}
+        found += [f"{path}:{number}" for number in sorted(starts)]
+    return found
 
 
 def passed_over(sha: str, said) -> list[str]:

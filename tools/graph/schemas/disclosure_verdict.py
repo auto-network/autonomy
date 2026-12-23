@@ -75,7 +75,8 @@ class DisclosureVerdictV1(SettingSchema):
     rubric: str = field(required=True, description="The version of the rules it was judged by, e.g. 2026-12-23.3.")
     scanned_at: str = field(required=True, description="ISO-8601, UTC.")
     places: dict = field(default=None, description=(
-        "{path or path:line: one sentence}, for each document, sample and long text the change adds: could it be "
+        "{commit message, path or path:line: one sentence}, for the message and each document, sample, long text "
+        "and run of figures the change adds: could it be "
         "copied from something real, and what speaks for or against it. Never the value."))
     earlier: list = field(default=None, description=(
         "The verdicts on this change under older rules, oldest first: "
