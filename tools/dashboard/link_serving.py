@@ -2425,6 +2425,12 @@ async def _run_connector_with_control(connector, ctl_path: str | None,
     if ctl_path is not None:
         tasks.append(asyncio.create_task(
             _serve_control_listener(connector, ctl_path, publisher)))
+        # What a pull over the relay brings is applied in this process: the
+        # dashboard hears of it over its stream to this connector.
+        from tools.dashboard import settings_arrival
+
+        tasks.append(asyncio.create_task(
+            settings_arrival.tell_dashboard(), name="settings-arrival"))
     # Persona-frontier adverts (auto-xs9hz): an org connector tells the
     # relay which member personas it is current for, so links route only
     # to members that hold their rows.

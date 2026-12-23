@@ -27947,6 +27947,9 @@ async def _on_startup():
             logger.warning("shared-folder sync notice failed", exc_info=True)
 
     set_settings_materialization_hook(_settings_sync_materialized)
+    # And for rows a connector's process applied (pulls over the relay).
+    from tools.dashboard import settings_arrival
+    settings_arrival.listen(_settings_sync_materialized)
     # A machine that was off while a passkey was removed elsewhere.
     asyncio.get_running_loop().run_in_executor(None, unlock_routes.end_sessions_not_let_in)
     # The scheduler itself starts at ACTIVATION (see _activate_worker): it

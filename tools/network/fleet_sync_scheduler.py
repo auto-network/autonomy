@@ -171,6 +171,8 @@ _settings_materialization_hook: Callable[..., object] | None = None
 
 def set_settings_materialization_hook(hook: Callable[..., object] | None) -> None:
     """Install the process-local, best-effort post-materialization observer.
+    A connector's process passes it on to the dashboard
+    (tools.dashboard.settings_arrival).
 
     The hook is a wake hint, never synchronization authority.  It receives at
     most 256 payload-free Settings addresses and a ``gap`` flag after a delta
