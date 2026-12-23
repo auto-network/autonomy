@@ -59,6 +59,8 @@
       // ── Page state ──────────────────────────────────────────────
       state: 'loading',   // 'loading' | 'ready' | 'error'
       errorMsg: '',
+      errorTitle: '',     // a session that never started says so above its reason
+      errorSignIn: false, // …and leads to the assistants' sign-in
 
       // ── Session identity ────────────────────────────────────────
       sessionKey: '',       // store key (tmux_name)
@@ -1533,9 +1535,13 @@
             try { console.log('[lc] '+JSON.stringify({event:'cfg-after-fetchBacklog',wallt:Date.now()})); } catch(e){}
           } catch (e) {
             if (e && e.missingSession) {
-              // Pruned or unknown session: surface as an explicit error.
+              // Pruned or unknown session: surface as an explicit error. One
+              // that never started has no transcript either, but a reason.
               store._loading = false;
-              this.errorMsg = (e && e.message) || 'Session not found';
+              var failure = await this._startFailure();
+              this.errorMsg = (failure && failure.reason) || (e && e.message) || 'Session not found';
+              this.errorTitle = failure ? 'This session didn’t start' : '';
+              this.errorSignIn = !!failure && failure.needs === 'assistant-sign-in';
               this._lcSetState('error', 'configure: messages fetch failed');
               return;
             }
@@ -3027,6 +3033,13 @@
       },
 
       // ── Backfill fetch ──────────────────────────────────────────
+
+      async _startFailure() {
+        try {
+          var res = await fetch('/api/session/' + encodeURIComponent(this.sessionId || this.sessionKey));
+          return (res.ok && (await res.json()).start_failure) || null;
+        } catch (e) { return null; }
+      },
 
       async _fetchBacklog(store) {
         // Probe first: 404 means the session does not exist and the viewer

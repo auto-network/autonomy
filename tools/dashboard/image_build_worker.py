@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agents import image_builder
+from tools.dashboard import launch_failures
 from tools.dashboard.event_bus import event_bus
 
 logger = logging.getLogger(__name__)
@@ -50,19 +51,18 @@ _STARTING_S = 120
 _process_started = time.monotonic()
 
 
+NOBODY = "Nothing is preparing them."
+_KIND_OF_REASON = {image_builder.NOT_DOWNLOADED: "images-no-download", NOBODY: "images-nobody"}
+
+
 def state() -> dict:
     """image_builder.base_state, except that images nobody prepares are not
     said to be building."""
     now = image_builder.base_state(_REPO_ROOT)
     if now["state"] == "building" and now["started_at"] is None and not (_trying or _asked) \
             and time.monotonic() - _process_started > _STARTING_S:
-        return {**now, "state": "failed", "reason": "Nothing is preparing them."}
+        return {**now, "state": "failed", "reason": NOBODY}
     return now
-
-
-class SessionImagesPreparing(RuntimeError):
-    """A session waits for an image this machine is still preparing. The text
-    is for the person who started it."""
 
 
 def try_now() -> bool:
@@ -92,13 +92,9 @@ def require_session_images(image: str, dockerfile: str | None = None) -> None:
     if now["state"] == "ready":
         return
     try_now()
-    if now["state"] == "failed":
-        raise SessionImagesPreparing(
-            f"Your sessions could not be prepared before: {now['reason']} It is being tried "
-            "again now, which takes about ten minutes. Start this one again then.")
-    raise SessionImagesPreparing(
-        "Your sessions are still being prepared. The first time takes about ten minutes. "
-        "Start this one again then.")
+    raise launch_failures.LaunchFailure(
+        "images-preparing" if now["state"] == "building" else
+        _KIND_OF_REASON.get(now["reason"], "images-not-built"))
 
 
 def _seconds_to_next_look() -> float:

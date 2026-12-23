@@ -160,15 +160,16 @@ async def test_host_create_accepts_a_vault_account_without_import(host_create):
 
 
 @pytest.mark.asyncio
-async def test_host_create_with_no_credential_anywhere_names_the_file(host_create):
+async def test_host_create_with_no_credential_anywhere_says_sign_in_and_logs_the_files(host_create, caplog):
     server, calls, state = host_create
     state["rows"] = []
 
     resp = await server.api_session_create(_Request({"type": "host"}))
 
     assert resp.status_code == 503
-    assert b"/host-home/.claude/.credentials.json" in resp.body
-    assert b"/host-home/.claude/.setup-token" in resp.body
+    assert b"No assistant is signed in on this computer yet" in resp.body
+    assert b"/host-home" not in resp.body and b"assistant-sign-in" in resp.body
+    assert "/host-home/.claude/.credentials.json or .setup-token" in caplog.text
     assert calls["import"] == ["/host-home"]
     assert calls["jobs"] == []
 
@@ -187,7 +188,7 @@ async def test_host_create_with_a_locked_vault_says_unlock_and_imports_nothing(h
 
     assert resp.status_code == 503
     assert b"vault is locked" in resp.body
-    assert b"unlock" in resp.body
+    assert b"Open it with your password" in resp.body
     assert calls["import"] == []
     assert calls["jobs"] == []
 
@@ -205,7 +206,7 @@ async def test_host_create_with_unlaunchable_accounts_imports_nothing(host_creat
     resp = await server.api_session_create(_Request({"type": "host"}))
 
     assert resp.status_code == 503
-    assert b"none can launch" in resp.body
+    assert b"has run out" in resp.body and b"Sign in again" in resp.body
     assert calls["import"] == []
     assert calls["jobs"] == []
 

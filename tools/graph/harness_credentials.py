@@ -537,11 +537,13 @@ def read_credential(harness: str, account_id: str, *,
 
 def list_accounts(
     harness: str, *, read_set: Callable[..., Any] | None = None,
-    org: str | None = None,
+    org: str | None = None, strict: bool = False,
 ) -> list[Account]:
     """Every account of *harness* in the operator's store, or with *org* in
     that organization's shared sets, sorted by id: the public row joined
-    with the account's opened credential."""
+    with the account's opened credential. A store that cannot be read is
+    logged and gives none; with *strict* it raises, for a caller to whom
+    "none" and "unknown" are different answers."""
     if harness not in HARNESSES:
         raise ValueError(f"unknown harness {harness!r}")
     account_set, credential_set = _sets_for(org)
@@ -552,6 +554,8 @@ def list_accounts(
     except KeptFromSession:
         raise
     except Exception:
+        if strict:
+            raise
         logger.exception("harness accounts: could not read %s accounts", harness)
         return []
     by_id: dict[str, Account] = {}

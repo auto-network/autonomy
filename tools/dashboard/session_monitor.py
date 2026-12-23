@@ -63,6 +63,7 @@ from tools.dashboard import harness_usage_settings as _harness_usage_settings
 from tools.dashboard.token_ledger import read_launch_account
 from tools.graph import ops as graph_ops
 
+from tools.dashboard import launch_failures
 from tools.dashboard.dao.dashboard_db import (
     get_conn,
     get_dispatch_nag_sessions,
@@ -2325,6 +2326,7 @@ class SessionMonitor:
             row.get("last_activity") or row.get("ended_at") or row.get("created_at")
         )
         project = row.get("project") or ""
+        told = launch_failures.shown(row, derive_lifecycle_state(row))
         payload = {
             "id": row.get("graph_source_id") or f"sse-ended:{tmux_name}",
             "tmux_session": tmux_name,
@@ -2356,6 +2358,10 @@ class SessionMonitor:
             "disk_detail": row.get("disk_detail") or None,
             "state": derive_lifecycle_state(row),
             "lifecycle_state": derive_lifecycle_state(row),
+            # Why it did not start, or ended, where that is known.
+            # In words made for people, never the raw reason.
+            "end_reason": told["reason"],
+            "end_needs": told["needs"],
         }
         payload["org"] = resolve_session_org(payload)
         return payload
@@ -2366,7 +2372,10 @@ class SessionMonitor:
             return
         payload = self.terminal_session_payload(tmux_name)
         if payload is not None:
-            await self._event_bus.broadcast("session:ended", payload)
+            # A failed start is FAILED, then cleaned up, then FAILED again.
+            # The roster in between takes its card off the page, so the same
+            # card has to be sent again, not dropped as a repetition.
+            await self._event_bus.broadcast("session:ended", payload, dedup=False)
 
     # ── inotify watch management ─────────────────────────────────
 

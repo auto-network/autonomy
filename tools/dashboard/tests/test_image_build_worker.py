@@ -150,22 +150,20 @@ def test_the_next_look_is_when_the_next_try_is_due(monkeypatch):
 
 
 @pytest.mark.image_build_worker
-@pytest.mark.parametrize("state,words,tried", [
-    ("building", "still being prepared", True),
-    ("failed", "It is being tried again now", True),
+@pytest.mark.parametrize("state,reason,kind", [
+    ("building", None, "images-preparing"),
+    ("failed", image_build_worker.image_builder.NOT_DOWNLOADED, "images-no-download"),
+    ("failed", "Building them failed.", "images-not-built"),
+    ("failed", image_build_worker.NOBODY, "images-nobody"),
 ])
-def test_somebody_who_starts_a_session_reads_a_plain_sentence(monkeypatch, state, words, tried):
-    builder, asked = image_build_worker.image_builder, []
-    monkeypatch.setattr(builder, "absent_base", lambda image, dockerfile: True)
-    monkeypatch.setattr(image_build_worker, "state", lambda: {
-        "state": state, "reason": "Something they need could not be downloaded."})
+def test_somebody_who_starts_a_session_is_told_and_a_try_begins(monkeypatch, state, reason, kind):
+    asked = []
+    monkeypatch.setattr(image_build_worker.image_builder, "absent_base", lambda image, dockerfile: True)
+    monkeypatch.setattr(image_build_worker, "state", lambda: {"state": state, "reason": reason})
     monkeypatch.setattr(image_build_worker, "try_now", lambda: asked.append(1))
-    with pytest.raises(image_build_worker.SessionImagesPreparing) as told:
+    with pytest.raises(image_build_worker.launch_failures.LaunchFailure) as told:
         image_build_worker.require_session_images("autonomy-session-platform")
-    assert words in str(told.value) and bool(asked) is tried
-    from tools.dashboard import server
-    assert server._launch_failure(told.value) == str(told.value)
-    assert server._launch_failure(RuntimeError("x")) == "RuntimeError: x"
+    assert told.value.kind == kind and asked
 
 
 @pytest.mark.image_build_worker
@@ -235,14 +233,14 @@ def test_a_launch_without_images_fails_with_the_sentence_alone(monkeypatch, kind
 
     def preparing(image):
         assert image == ("autonomy-host-terminal" if kind == "host" else "autonomy-session-platform")
-        raise image_build_worker.SessionImagesPreparing("Your sessions are still being prepared.")
+        raise image_build_worker.launch_failures.LaunchFailure("images-preparing")
     failed = {}
     monkeypatch.setattr(image_build_worker, "require_session_images", preparing)
     monkeypatch.setattr(server, "_fail_lifecycle_start_with_cleanup", lambda **said: failed.update(said))
     server._run_simple_session_start(
         SimpleNamespace(tmux_name="auto-1", config={"kind": kind, "by_operator": True}),
         SimpleNamespace(set_state=lambda *a, **k: None))
-    assert failed["reason"] == "Your sessions are still being prepared."
+    assert failed["kind"] == "images-preparing"
 
 
 @pytest.mark.image_build_worker

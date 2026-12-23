@@ -219,6 +219,7 @@ from tools.dashboard import session_visibility
 from tools.dashboard import vaulted_reads
 from tools.dashboard import web_push, web_push_routes
 from tools.dashboard import image_build_worker
+from tools.dashboard import launch_failures
 from tools.dashboard import session_images_routes
 from tools.dashboard import web_gateway_supervisor
 from tools.dashboard import service_certificate_manager
@@ -9317,6 +9318,8 @@ async def api_session_get(request):
         "project": session.get("project"),
         "org": resolve_session_org(session),
         "is_live": derive_lifecycle_state(session) not in ("ENDED", "FAILED"),
+        # Why it did not start, for the page of a session that has nothing else.
+        "start_failure": _start_failure(session),
         "dispatch_nag_enabled": bool(session.get("dispatch_nag")),
         "nag_enabled": bool(session.get("nag_enabled")),
         "nag_interval": session.get("nag_interval"),
@@ -9326,6 +9329,14 @@ async def api_session_get(request):
         # label, from its launch row, as its card has them (auto-q6upb).
         **(await asyncio.to_thread(_vm_location, session)),
     })
+
+
+def _start_failure(session: dict) -> dict | None:
+    """``{"reason", "needs"}``, in words made for people, of a session that
+    did not start; else None."""
+    if derive_lifecycle_state(session) != "FAILED":
+        return None
+    return launch_failures.shown(session, "FAILED")
 
 
 def _vm_location(session: dict) -> dict:
@@ -11086,7 +11097,7 @@ def _run_cleanup_step(
     except TimeoutError:
         return f"{name} timed out after {timeout:g}s"
     except Exception as exc:
-        return f"{name} failed: {type(exc).__name__}: {exc}"
+        return f"{name} failed: {launch_failures.raw_reason(exc)}"
     elapsed = time.monotonic() - started
     if elapsed > timeout:
         return f"{name} exceeded timeout budget ({elapsed:.1f}s > {timeout:g}s)"
@@ -11267,12 +11278,36 @@ def _keep_working_session(
     return True
 
 
-def _launch_failure(exc: BaseException) -> str:
-    """The reason a failed launch keeps: words meant for a person as they
-    are, anything else with its type."""
-    if isinstance(exc, image_build_worker.SessionImagesPreparing):
-        return str(exc)
-    return f"{type(exc).__name__}: {exc}"
+def _assistant_sign_in_missing(harness: str = "claude") -> str | None:
+    """Why the launcher found no sign-in to pick (a launch_failures kind);
+    None when there is one it can use, or when that cannot be told, so
+    something else was wrong. Asked only after a launch failed: it refuses
+    nothing."""
+    from tools.graph import harness_credentials as hv
+
+    # The others start without one and ask inside; an override needs none.
+    if harness != "claude" or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        return None
+    try:
+        accounts = hv.list_accounts(harness, strict=True)
+    except Exception:
+        logger.warning("the assistants' sign-ins could not be read", exc_info=True)
+        return None
+    if any(a.openable and a.launchable for a in accounts):
+        return None
+    if not accounts:
+        return "assistant-none"
+    return "assistant-locked" if any(not a.openable for a in accounts) else "assistant-run-out"
+
+
+def _no_launch_command(cfg: dict, harness: str | None, otherwise: str) -> RuntimeError:
+    """The error for a launch the launcher gave up on. It names a missing
+    sign-in only when the launcher was to pick one itself."""
+    if not any(cfg.get(k) for k in ("account", "account_org", "claude_alias", "carried")):
+        kind = _assistant_sign_in_missing(harness or "claude")
+        if kind:
+            return launch_failures.LaunchFailure(kind)
+    return RuntimeError(otherwise)
 
 
 def _require_workspace_images(proj) -> None:
@@ -11293,13 +11328,14 @@ def _fail_lifecycle_start_with_cleanup(
     loop: asyncio.AbstractEventLoop | None,
     cleanup_worktrees: bool = True,
     since: float | None = None,
+    kind: str | None = None,
 ) -> None:
     if _keep_working_session(writer, tmux_name, phase=phase, reason=reason, since=since):
         return
     # Before anything tears the session down: the pane is the only record of
     # what the harness was showing when we decided it had failed.
     _capture_startup_failure_screen(tmux_name, phase=phase, reason=reason)
-    writer.fail(tmux_name, phase=phase, reason=reason, attempt=attempt)
+    writer.fail(tmux_name, phase=phase, reason=reason, attempt=attempt, kind=kind)
     writer.set_state(
         tmux_name,
         "cleaning",
@@ -11315,7 +11351,7 @@ def _fail_lifecycle_start_with_cleanup(
     final_reason = reason
     if cleanup_errors:
         final_reason = f"{reason}; cleanup errors: {'; '.join(cleanup_errors)}"
-    writer.fail(tmux_name, phase=phase, reason=final_reason, attempt=attempt)
+    writer.fail(tmux_name, phase=phase, reason=final_reason, attempt=attempt, kind=kind)
 
 
 def _register_project_session_from_worker(
@@ -11523,7 +11559,7 @@ def _run_microvm_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
         _stop_given_up_vm(tmux_name)
     except Exception as exc:
         writer.fail(tmux_name, phase=progress["phase"],
-                    reason=f"{type(exc).__name__}: {exc}", attempt=int(cfg.get("attempt") or 1))
+                    reason=launch_failures.raw_reason(exc), attempt=int(cfg.get("attempt") or 1))
         _stop_given_up_vm(tmux_name)
 
 
@@ -11682,6 +11718,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
     # ``carried`` is popped so the job holds no secret past this launch.
     workspace_org = job.config.get("workspace_org")
     carried = job.config.pop("carried", None)
+    by_member = carried is not None
     try:
         if carried is None and (dashboard_db.get_session(tmux_name) or {}).get("owner_persona"):
             raise RuntimeError(
@@ -11696,7 +11733,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
         writer.fail(
             tmux_name,
             phase="requested",
-            reason=f"{type(exc).__name__}: {exc}",
+            reason=launch_failures.raw_reason(exc),
             attempt=attempt,
         )
         return
@@ -11857,7 +11894,8 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             dashboard_db.set_account_selection(tmux_name, selection)
         _remaining_step_timeout(launch_deadline, "launching")
         if not cmd_str:
-            raise RuntimeError(f"launch_session failed for project '{proj.id}'")
+            raise _no_launch_command({**job.config, "carried": by_member}, resolved_harness,
+                                     f"launch_session failed for project '{proj.id}'")
 
         tmux_cmd = [
             "tmux", "new-session", "-d", "-s", tmux_name, "-x", "120",
@@ -11946,7 +11984,8 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             writer=writer,
             tmux_name=tmux_name,
             phase=phase,
-            reason=_launch_failure(exc),
+            reason=launch_failures.raw_reason(exc),
+            kind=getattr(exc, "kind", None),
             attempt=attempt,
             loop=loop,
             since=since,
@@ -11957,7 +11996,8 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             writer=writer,
             tmux_name=tmux_name,
             phase=phase,
-            reason=_launch_failure(exc),
+            reason=launch_failures.raw_reason(exc),
+            kind=getattr(exc, "kind", None),
             attempt=attempt,
             loop=loop,
             since=since,
@@ -12185,7 +12225,8 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             )
         _remaining_step_timeout(launch_deadline, "launching")
         if not cmd_str:
-            raise RuntimeError(f"failed to build resume command for '{tmux_name}'")
+            raise _no_launch_command(cfg, cfg.get("harness"),
+                                     f"failed to build resume command for '{tmux_name}'")
 
         # Resume reuses the original run_dir: leftover markers from the
         # prior boot would read as instantly-completed setup. Clear before
@@ -12294,7 +12335,8 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             writer=writer,
             tmux_name=tmux_name,
             phase=phase,
-            reason=_launch_failure(exc),
+            reason=launch_failures.raw_reason(exc),
+            kind=getattr(exc, "kind", None),
             attempt=attempt,
             loop=loop,
             cleanup_worktrees=False,
@@ -12363,7 +12405,8 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             )
         _remaining_step_timeout(launch_deadline, "launching")
         if not cmd_str:
-            raise RuntimeError(f"failed to build launch command for '{tmux_name}'")
+            raise _no_launch_command(cfg, cfg.get("harness"),
+                                     f"failed to build launch command for '{tmux_name}'")
 
         tmux_cmd = [
             "tmux", "new-session", "-d", "-s", tmux_name, "-x", "120", "-y", "40",
@@ -12445,7 +12488,8 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             writer=writer,
             tmux_name=tmux_name,
             phase=phase,
-            reason=_launch_failure(exc),
+            reason=launch_failures.raw_reason(exc),
+            kind=getattr(exc, "kind", None),
             attempt=attempt,
             loop=loop,
             cleanup_worktrees=False,
@@ -13932,11 +13976,11 @@ async def _create_session_from_body(body: dict, request=None, provenance=None,
             # sign-in under /host-home is imported for.
             host_creds = await asyncio.to_thread(_bootstrap_host_credentials, alias)
         if host_creds is None:
+            logger.warning("host terminal: no Claude account in the vault, and no sign-in at "
+                           "%s/.claude/.credentials.json or .setup-token", HOST_HOME_MOUNT)
             return JSONResponse(
-                {"error": "no Claude account is installed to start a host "
-                          "terminal with, and no sign-in was found at "
-                          f"{HOST_HOME_MOUNT}/.claude/.credentials.json or "
-                          f"{HOST_HOME_MOUNT}/.claude/.setup-token"},
+                {"error": "No assistant is signed in on this computer yet. Sign in to one, "
+                          "then start the terminal again.", "needs": launch_failures.NEEDS_ASSISTANT},
                 status_code=503,
             )
 
@@ -14131,15 +14175,18 @@ def _host_credential_refusal() -> str | None:
     import runs for)."""
     from tools.graph import harness_credentials as hv
 
-    accounts = hv.list_accounts("claude")
+    try:
+        accounts = hv.list_accounts("claude", strict=True)
+    except Exception:
+        logger.exception("host terminal: the assistants' sign-ins could not be read")
+        return ("The sign-ins to your assistants could not be read just now. Start the terminal "
+                "again in a moment.")
     if not accounts:
         return None
     if any(not a.openable for a in accounts):
-        return ("Claude accounts are installed but the vault is locked; "
-                "unlock the dashboard, then start the host terminal again")
-    return ("Claude accounts are installed but none can launch a session "
-            "(no fresh setup token or complete sign-in); sign in again or "
-            "run `graph claude install`")
+        return ("The sign-in to your assistant is in the vault, and the vault is locked. "
+                "Open it with your password, then start the terminal again.")
+    return "The sign-in to your assistant has run out. Sign in again, then start the terminal again."
 
 
 def _bootstrap_host_credentials(alias: str | None) -> dict | None:

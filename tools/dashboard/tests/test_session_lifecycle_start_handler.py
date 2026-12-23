@@ -68,7 +68,7 @@ async def test_terminal_transition_publishes_a_complete_recent_card(monkeypatch,
     seen = []
 
     class EventBus:
-        async def broadcast(self, topic, payload):
+        async def broadcast(self, topic, payload, dedup=True):
             seen.append((topic, payload))
 
     monitor = SessionMonitor()
@@ -263,6 +263,7 @@ def test_project_start_handler_failure_writes_lifecycle_detail(monkeypatch, tmp_
     monkeypatch.setattr(server, "prepare_session_mounts", lambda *_a, **_kw: {})
     monkeypatch.setattr(server, "render_workspace_primer", lambda _proj, **_kw: "primer")
     monkeypatch.setattr(server, "launch_session", lambda **_kw: None)
+    monkeypatch.setattr(server, "_assistant_sign_in_missing", lambda harness: None)
     cleanup_calls = []
     monkeypatch.setattr(
         server,
@@ -302,6 +303,7 @@ def test_project_start_handler_cleanup_error_preserves_failed_state(monkeypatch,
     monkeypatch.setattr(server, "prepare_session_mounts", lambda *_a, **_kw: {})
     monkeypatch.setattr(server, "render_workspace_primer", lambda _proj, **_kw: "primer")
     monkeypatch.setattr(server, "launch_session", lambda **_kw: None)
+    monkeypatch.setattr(server, "_assistant_sign_in_missing", lambda harness: None)
     monkeypatch.setattr(
         server,
         "_cleanup_after_lifecycle_failure",

@@ -50,7 +50,13 @@
 
   <!-- Error -->
   <template x-if="state === 'error'">
-    <div class="sv-error" x-text="errorMsg"></div>
+    <div class="sv-error"><div style="max-width:28rem;text-align:center">
+      <p x-show="errorTitle" x-text="errorTitle" style="margin:0 0 .5rem;font-weight:600" data-testid="sv-error-title"></p>
+      <span x-text="errorMsg" style="overflow-wrap:anywhere" data-testid="sv-error-msg"></span>
+      <template x-if="errorSignIn">
+        <p style="margin:1rem 0 0"><a href="/welcome?assistant=1" class="text-indigo-400 underline" data-testid="sv-error-sign-in">Sign in to an assistant</a></p>
+      </template>
+    </div></div>
   </template>
 
   <!-- Main viewer -->

@@ -16,6 +16,7 @@ from tools.dashboard.dao.dashboard_db import get_live_sessions as _db_live_sessi
 from tools.dashboard.dao.dashboard_db import find_live_session as _db_find_live
 from tools.dashboard.dao.dashboard_db import get_sessions_overlay as _db_all_sessions
 from tools.dashboard.dao.dashboard_db import get_session_status_rows as _db_session_status_rows
+from tools.dashboard import launch_failures
 from tools.dashboard import session_board_settings as _board_settings
 from tools.dashboard.org_identity import resolve_session_org
 from tools.graph.duration import parse_duration
@@ -460,6 +461,33 @@ def _graph_sources_have_last_activity_column(conn: sqlite3.Connection) -> bool:
     return "last_activity_at" in cols
 
 
+#: How long a session somebody started, and that never ran, stays listed.
+_FAILED_START_SHOWN_S = 24 * 3600
+
+
+def _failed_start_row(row: dict) -> dict:
+    """A Recent row for a start that failed, as the live event has it
+    (session_monitor.terminal_session_payload)."""
+    at = datetime.fromtimestamp(
+        float(row.get("last_activity") or row.get("created_at") or 0), tz=timezone.utc,
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    created = datetime.fromtimestamp(
+        float(row.get("created_at") or 0), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    note = launch_failures.shown(row, "FAILED")
+    return {
+        "id": row.get("graph_source_id") or f"sse-ended:{row['tmux_name']}",
+        "type": row.get("type"), "title": (row.get("label") or "").strip() or row["tmux_name"],
+        "project": row.get("project") or "", "session_uuid": "", "file_path": "",
+        "session_type": "interactive", "total_tokens": 0, "total_turns": 0,
+        "entry_count": 0, "context_tokens": 0, "created_at": created,
+        "last_activity_at": at, "ended_at": at, "bead_id": "", "role": row.get("role") or "",
+        "tmux_session": row["tmux_name"], "activity_state": "dead",
+        "startup_state": row.get("startup_state"), "state": "FAILED", "lifecycle_state": "FAILED",
+        "harness": row.get("harness") or "claude", "model": row.get("model") or None,
+        "end_reason": note["reason"], "end_needs": note["needs"], "_source": "dashboard",
+    }
+
+
 def get_recent_sessions(
     limit: int | None = None,
     sort: str = "lastActivity",
@@ -610,8 +638,16 @@ def get_recent_sessions(
     db_by_path: dict[str, dict] = {}
     live_uuids: set[str] = set()
     live_paths: set[str] = set()
+    failed_starts: list[dict] = []
     try:
         for row in _db_all_sessions():
+            if derive_lifecycle_state(row) == "FAILED" and not (
+                    row.get("session_uuid") or row.get("jsonl_path")
+                    or row.get("bead_id") or row.get("role") == "librarian"
+                    or row.get("type") not in ("container", "host")) \
+                    and (row.get("last_activity") or row.get("created_at") or 0) \
+                    > time.time() - _FAILED_START_SHOWN_S:
+                failed_starts.append(row)
             if row.get("session_uuid"):
                 db_by_uuid[row["session_uuid"]] = row
             if row.get("jsonl_path"):
@@ -673,10 +709,10 @@ def get_recent_sessions(
             # death) — lets Recent cards show storage with zero polling.
             row["disk_bytes"] = db_row.get("disk_bytes")
             row["disk_detail"] = db_row.get("disk_detail")
-            # Why it ended, when that is known (its memory limit).
-            row["end_reason"] = (
-                _json.loads(db_row.get("lifecycle_detail") or "{}").get("reason")
-                if row["state"] == "ENDED" else None)
+            # Why it ended, when that is known (its memory limit), or why it
+            # did not start.
+            note = launch_failures.shown(db_row, row["state"])
+            row["end_reason"], row["end_needs"] = note["reason"], note["needs"]
             row["harness_token"] = db_row.get("harness_token") or None
             if row["harness_token"]:
                 row["harness_token_alias"] = (
@@ -700,6 +736,15 @@ def get_recent_sessions(
             row["_org_floor"] = True
 
         merged[row["id"]] = row
+
+    # ── Starts that failed ────────────────────────────────────────
+    # They left no transcript, so no graph source: without this a session
+    # that did not start was gone from the page after a reload, its reason
+    # with it.
+    for row in failed_starts:
+        entry = _failed_start_row(row)
+        if org is None or (resolve_session_org(entry) or {}).get("slug") == org:
+            merged[entry["id"]] = entry
 
     # ── Step 3b: collapse the two source rows an agent-action run has ──
     # Each inline/agentic run exists as TWO graph sources: the agentic

@@ -18,6 +18,8 @@ import unicodedata
 import zlib
 from typing import Any, Callable, Literal
 
+from tools.dashboard import launch_failures
+
 logger = logging.getLogger(__name__)
 
 LifecycleAction = Literal["start", "stop", "retry", "restart"]
@@ -224,12 +226,16 @@ class SessionLifecycleStateWriter:
         attempt: int = 1,
         only_from: "frozenset[str] | tuple[str, ...] | None" = None,
         end_reason: str | None = None,
+        kind: str | None = None,
     ) -> bool:
         """THE transition authority — the only writer of session state.
 
         *end_reason*: why the session ENDED, kept and shown on its card. The
         dashboard's own words only (its memory limit, mark_dead). *reason*
         is not kept for an ENDED row: it can carry text from inside a guest.
+
+        *kind*: which of launch_failures.KINDS a FAILED start is. People are
+        told its sentence, or one by phase; never *reason*.
 
         *only_from*: the states this caller may move the row out of, checked
         against the row as it is now (not as the caller last read it). A
@@ -307,6 +313,7 @@ class SessionLifecycleStateWriter:
                     "retryable": bool(retryable),
                     "attempt": int(attempt),
                     "last_progress_at": now,
+                    **({"kind": kind} if kind else {}),
                 },
                 sort_keys=True,
             )
@@ -389,6 +396,7 @@ class SessionLifecycleStateWriter:
         reason: str | None = None,
         retryable: bool = True,
         attempt: int = 1,
+        kind: str | None = None,
     ) -> None:
         """Worker-step wrapper: internal step name → transition()."""
         to_state, chip = _SESSION_STATE_FOR_LIFECYCLE[state]
@@ -401,6 +409,7 @@ class SessionLifecycleStateWriter:
             failed_phase=phase if to_state == "FAILED" else None,
             retryable=retryable,
             attempt=attempt,
+            kind=kind,
         )
 
     def record_setup_failure(self, tmux_name: str, *, reason: str) -> bool:
@@ -444,10 +453,12 @@ class SessionLifecycleStateWriter:
         reason: str,
         retryable: bool = True,
         attempt: int = 1,
+        kind: str | None = None,
     ) -> None:
         self.set_state(
             tmux_name,
             "failed",
+            kind=kind,
             phase=phase,
             reason=reason,
             retryable=retryable,
@@ -593,5 +604,5 @@ class SessionLifecycleWorker:
             self._state_writer.fail(
                 job.tmux_name,
                 phase=job.action,
-                reason=f"{type(exc).__name__}: {exc}",
+                reason=launch_failures.raw_reason(exc),
             )

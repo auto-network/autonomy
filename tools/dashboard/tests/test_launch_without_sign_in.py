@@ -1,0 +1,187 @@
+"""What somebody is told about a session that did not start, and what never
+goes out: a launch command with a workspace's keys, or a terminal's last lines."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from tools.dashboard import launch_failures, server
+from tools.dashboard.dao import dashboard_db, sessions
+from tools.dashboard.session_lifecycle_worker import SessionLifecycleStateWriter
+from tools.dashboard.session_monitor import SessionMonitor
+from tools.graph import harness_credentials
+
+KEY = "sk-made-up-0123456789"
+
+
+def _account(*, openable=True, launchable=True):
+    return SimpleNamespace(openable=openable, launchable=launchable)
+
+
+LOCKED, RUN_OUT, USABLE = _account(openable=False, launchable=False), _account(launchable=False), _account()
+
+
+@pytest.fixture(autouse=True)
+def _no_override(monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+
+
+def _accounts(monkeypatch, *accounts):
+    monkeypatch.setattr(harness_credentials, "list_accounts", lambda harness, strict=False: list(accounts))
+
+
+# ── which kind ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("accounts,kind", [
+    ((), "assistant-none"), ((LOCKED,), "assistant-locked"), ((RUN_OUT,), "assistant-run-out"),
+    ((RUN_OUT, LOCKED), "assistant-locked"),
+])
+def test_the_kind_of_a_missing_sign_in(monkeypatch, accounts, kind):
+    _accounts(monkeypatch, *accounts)
+    assert server._no_launch_command({}, "claude", "failed to build launch command").kind == kind
+
+
+@pytest.mark.parametrize("accounts", [(LOCKED, USABLE), (USABLE, LOCKED), (RUN_OUT, USABLE), (USABLE, RUN_OUT)])
+def test_with_one_usable_sign_in_something_else_was_wrong(monkeypatch, accounts):
+    _accounts(monkeypatch, *accounts)
+    assert str(server._no_launch_command({}, None, "the real one")) == "the real one"
+
+
+@pytest.mark.parametrize("cfg", [{"account": "x"}, {"account_org": "o"}, {"claude_alias": "a"}, {"carried": True}])
+def test_a_named_account_is_not_explained_away(monkeypatch, cfg):
+    _accounts(monkeypatch)
+    assert type(server._no_launch_command(cfg, "claude", "no")) is RuntimeError
+
+
+@pytest.mark.parametrize("harness", ["codex", "grok"])
+def test_the_others_start_without_a_sign_in(monkeypatch, harness):
+    _accounts(monkeypatch)
+    assert type(server._no_launch_command({}, harness, "no")) is RuntimeError
+
+
+def test_a_store_that_cannot_be_read_is_not_no_sign_in(monkeypatch):
+    """The real list_accounts, its reading broken underneath."""
+    def broken(*_, **__):
+        raise OSError("disk")
+    monkeypatch.setattr(harness_credentials, "_read_all", broken)
+    assert harness_credentials.list_accounts("claude") == []
+    assert str(server._no_launch_command({}, "claude", "the real one")) == "the real one"
+    assert "could not be read" in server._host_credential_refusal()
+
+
+def test_every_sentence_is_plain():
+    for kind, (sentence, needs) in launch_failures.KINDS.items():
+        assert sentence.endswith(".") and needs in (None, launch_failures.NEEDS_ASSISTANT)
+        for technical in ("Error", "/", "docker", "launch command", "graph "):
+            assert technical not in sentence, kind
+
+
+# ── what goes out ─────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    dashboard_db.init_db(tmp_path / "dashboard.db")
+    dashboard_db.insert_session("auto-1", "container", "personal")
+    monkeypatch.setattr("tools.graph.cross_org.all_store_slugs", lambda *a, **k: [])
+
+
+def _recent():
+    return sessions.get_recent_sessions(None, "lastActivity", "1w", "all", None, True)
+
+
+def _everywhere() -> dict:
+    """The three ways out: the broadcast, the list, the session's own page."""
+    sent = []
+
+    class Bus:
+        async def broadcast(self, topic, data, dedup=True):
+            sent.append((data, dedup))
+    monitor = SessionMonitor.__new__(SessionMonitor)
+    monitor._event_bus = Bus()
+    asyncio.run(monitor.broadcast_terminal_session("auto-1"))
+    return {"broadcast": sent[0][0], "again": sent[0][1], "list": _recent(),
+            "page": server._start_failure(dashboard_db.get_session("auto-1"))}
+
+
+def _row() -> str:
+    return json.dumps(dashboard_db.get_session("auto-1"), default=str)
+
+
+@pytest.mark.parametrize("error", [
+    subprocess.TimeoutExpired(["tmux", "new-session", f"docker run -e API_KEY={KEY} image"], 30),
+    subprocess.CalledProcessError(1, f"docker run -e API_KEY={KEY} image", stderr=KEY),
+])
+def test_a_command_with_a_key_is_in_none_of_them_nor_in_the_row(db, monkeypatch, tmp_path, error):
+    def launch(**_):
+        raise error
+    monkeypatch.setattr(server, "launch_session", launch)
+    monkeypatch.setattr(server, "resolve_store", lambda name: tmp_path)
+    monkeypatch.setattr(server, "_cleanup_after_lifecycle_failure", lambda **_: [])
+    monkeypatch.setattr(server, "_capture_startup_failure_screen", lambda *a, **k: None)
+    server._run_simple_session_start(
+        SimpleNamespace(tmux_name="auto-1", config={"kind": "container"}), SessionLifecycleStateWriter())
+    out = _everywhere()
+    assert KEY not in json.dumps(out, default=str) and KEY not in _row()
+    assert out["page"]["reason"] == "Its container didn't start. The details are in the dashboard's log."
+
+
+def test_a_key_printed_on_the_terminal_stays_in_the_row(db):
+    SessionLifecycleStateWriter().fail(
+        "auto-1", phase="launching",
+        reason=f"RuntimeError: docker run exited and no container remains; pane tail: token {KEY}")
+    assert KEY in _row()  # for the operator of this machine
+    out = _everywhere()
+    assert KEY not in json.dumps(out, default=str)
+    assert [r["end_reason"] for r in out["list"]] == [out["broadcast"]["end_reason"]] == [out["page"]["reason"]]
+
+
+@pytest.mark.parametrize("kind", launch_failures.KINDS)
+def test_all_three_say_the_same_sentence_and_what_it_needs(db, kind):
+    failure = launch_failures.LaunchFailure(kind)
+    SessionLifecycleStateWriter().fail("auto-1", phase="launching", kind=failure.kind,
+                                       reason=f"{failure}; cleanup errors: {KEY}")
+    out = _everywhere()
+    sentence, needs = launch_failures.KINDS[kind]
+    assert out["again"] is False  # the same card, sent again after the clean-up
+    assert (out["broadcast"]["end_reason"], out["broadcast"]["end_needs"]) == (sentence, needs)
+    assert [(r["end_reason"], r["end_needs"], r["state"], r["resumable"]) for r in out["list"]] == [
+        (sentence, needs, "FAILED", False)]
+    assert out["page"] == {"reason": sentence, "needs": needs}
+
+
+def test_a_session_ended_at_its_memory_limit_still_says_so(db):
+    dashboard_db.mark_dead("auto-1", end_reason="It used all of its 4 GB of memory.")
+    assert _everywhere()["broadcast"]["end_reason"] == "It used all of its 4 GB of memory."
+
+
+@pytest.mark.parametrize("detail", ["null", "[1]", "{broken", '"x"', '{"reason": 3, "kind": ["x"], "failed_phase": {}}', None])
+def test_one_odd_row_takes_no_list_away(db, detail):
+    SessionLifecycleStateWriter().fail("auto-1", phase="launching", reason="x")
+    dashboard_db.get_conn().execute("UPDATE tmux_sessions SET lifecycle_detail=?", (detail,))
+    dashboard_db.get_conn().commit()
+    out = _everywhere()
+    assert len(out["list"]) == 1 and out["page"]["reason"].startswith("It didn't start.")
+
+
+def test_it_is_listed_for_a_day(db, monkeypatch):
+    SessionLifecycleStateWriter().fail("auto-1", phase="launching", reason="x")
+    assert len(_recent()) == 1
+    now = sessions.time.time()
+    monkeypatch.setattr(sessions.time, "time", lambda: now + 25 * 3600)
+    assert _recent() == []
+
+
+@pytest.mark.parametrize("change", [{"bead_id": "auto-x"}, {"role": "librarian"}, {"type": "agentic"},
+                                    {"jsonl_path": "/x.jsonl"}])
+def test_runs_with_a_place_of_their_own_are_not_added(db, monkeypatch, change):
+    SessionLifecycleStateWriter().fail("auto-1", phase="launching", reason="x")
+    row = {**dashboard_db.get_session("auto-1"), **change}
+    monkeypatch.setattr(sessions, "_db_all_sessions", lambda: [row])
+    assert _recent() == []

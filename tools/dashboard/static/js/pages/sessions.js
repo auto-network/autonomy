@@ -206,6 +206,7 @@
       disk_bytes: r.disk_bytes != null ? r.disk_bytes : null,
       disk_detail: r.disk_detail || null,
       end_reason: r.end_reason || '',
+      end_needs: r.end_needs || '',
       setup_phase: r.setup_phase || 'pending',
       harness_phase: r.harness_phase || 'pending',
       harness_state: r.harness_state || {},

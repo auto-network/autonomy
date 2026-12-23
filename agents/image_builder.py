@@ -522,6 +522,7 @@ def _refresh_running(path: Path) -> datetime | None:
     return None
 
 
+NOT_DOWNLOADED = "Something they need could not be downloaded."
 _NO_DOWNLOAD = re.compile(
     r"could not resolve|temporary failure|timed? ?out|timeout|connection (refused|reset)|"
     r"network is unreachable|no route to host|TLS handshake|failed to fetch|toomanyrequests|"
@@ -544,7 +545,7 @@ def base_state(repo_root: Path, *, runner=subprocess.run, lock_path: Path | None
                 "started_at": since.isoformat(timespec="seconds") if since else None}
     error = str(last["error"])
     return {**state, "state": "failed", "error_end": error[-600:],
-            "reason": "Something they need could not be downloaded." if _NO_DOWNLOAD.search(error[-600:])
+            "reason": NOT_DOWNLOADED if _NO_DOWNLOAD.search(error[-600:])
             else "Building them failed.",
             "next_try_at": last.get("next_try_at"), "tries": int(last.get("tries") or 1)}
 
