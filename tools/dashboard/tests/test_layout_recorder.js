@@ -73,7 +73,8 @@ function phone({ standalone = true, status = 200 } = {}) {
     document, navigator: { standalone }, screen: { width: 402, height: 874 },
     performance: { now: () => state.clock },
     get location() { return { pathname: state.path }; },
-    get innerHeight() { return state.ih; }, innerWidth: 402, outerHeight: 874, scrollY: 0, devicePixelRatio: 3,
+    get innerHeight() { return state.ih; }, innerWidth: 402, outerHeight: 874, devicePixelRatio: 3,
+    get scrollY() { return state.sy || 0; },
     addEventListener: listen('win:'),
     visualViewport: {
       addEventListener: listen('vv:'), get scale() { return state.scale || 1; },
@@ -166,6 +167,22 @@ describe('layout recorder', () => {
     p.fire('vv:resize');
     p.pass(5000);
     assert.deepEqual(p.faults(), []);
+  });
+
+  it('saves a window that stays short after the keyboard has closed', () => {
+    for (const path of ['/session/p/s', '/summary']) {
+      const p = phone();
+      p.state.path = path;
+      p.pass(10000);
+      Object.assign(p.state, { typing: true, ih: 443, vh: 443, vt: 369, sy: 369, composerBottom: 443 });
+      p.fire('vv:resize');
+      p.pass(5000);
+      assert.deepEqual(p.faults(), [], `${path}: keyboard open`);
+      Object.assign(p.state, { typing: false, vt: 0, sy: 0 });
+      p.fire('doc:focusout');
+      p.pass(5000);
+      assert.deepEqual(p.faults(), ['height-moved'], `${path}: closed, still 443`);
+    }
   });
 
   it('ignores a wrong position that corrects itself, and a fitted keyboard', () => {

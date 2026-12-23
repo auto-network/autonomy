@@ -36,12 +36,14 @@
   var BASELINE_MS = 8000;
   var SLACK = 8;
 
-  // By size as well as focus: a text box inside a framed page (Design Studio,
-  // Mission) takes the focus where it cannot be seen from here. Sideways the
-  // window is always short, so there only focus can tell.
+  // Pages whose text boxes are in a frame, where the focus cannot be seen from
+  // here. Only there does a short window alone mean a keyboard: anywhere else,
+  // short with nothing focused is a window that stayed short, a fault to keep.
+  // Sideways the window is always short, so size says nothing.
+  var FRAMED = ['design', 'present', 'presentations', 'mission'];
   function keyboardUp(row, screenHeight) {
-    var short = row.vh < screenHeight * 0.75;
-    return short && (!!row.kb || row.iw < screenHeight * 0.75);
+    if (row.vh >= screenHeight * 0.75) return false;
+    return !!row.kb || (FRAMED.indexOf(row.pg) >= 0 && row.iw < screenHeight * 0.75);
   }
 
   /** Why this row is wrong, or null. Pure, so recordings can be judged in tests. */
