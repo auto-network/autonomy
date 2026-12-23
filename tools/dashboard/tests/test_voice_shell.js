@@ -1086,4 +1086,38 @@ describe('voice shell helpers', () => {
     assert.equal(toggles, 1);
     assert.equal(retries, 0);
   });
+
+  // A getter removed from voice-shell.js while the app's frame still used it
+  // threw on every page (2026-12-23). Names, not values: each expression of
+  // the shell's markup is run with every unknown name reported.
+  it('the markup in base.html uses only names the shell has', () => {
+    const html = fs.readFileSync(path.resolve(__dirname, '../templates/base.html'), 'utf8');
+    const from = html.search(/<[^>]*x-data="voiceShell[^"]*"/), to = html.indexOf('/static/js/lib/voice-shell.js');
+    assert.ok(from > 0 && to > from, 'the shell markup was not found');
+    const { component } = loadVoiceShell({ voiceStore: { connState: 'ok' } });
+    const known = new Set(['$event', '$el', '$refs', '$store', '$nextTick', '$dispatch', '$watch', 'window', 'document', 'Math', 'String',
+      'Number', 'Boolean', 'Array', 'Object', 'JSON', 'console', 'undefined', 'Autonomy', 'navigateTo', 'parseInt', 'Date']);
+    const local = new Set(), missing = new Set();
+    const markup = html.slice(from, to);
+    for (const m of markup.matchAll(/x-for="\(?([\w\s,]+)\)? in/g)) m[1].split(',').forEach((n) => local.add(n.trim()));
+    let ran = 0;
+    for (const m of markup.matchAll(/\s(?:x-(?:show|text|html|if|model|bind:[\w-]+)|:[\w-]+|@[\w.:-]+)="([^"]+)"/g)) {
+      const scope = new Proxy({}, {
+        has: (_t, name) => {
+          if (typeof name !== 'string') return false;
+          if (!(name in component) && !known.has(name) && !local.has(name)) missing.add(name + ' in ' + m[1].slice(0, 80));
+          return true;
+        },
+        get: (_t, name) => (name === Symbol.unscopables ? undefined : () => ''),
+        set: () => true,
+      });
+      ran++;
+      let run;
+      try { run = new Function('scope', 'with (scope) { return (' + m[1] + '\n) }'); }          // an expression, objects too
+      catch (_e) { run = new Function('scope', 'with (scope) { ' + m[1] + ' }'); }               // or a statement
+      try { run(scope); } catch (_e) { /* the values here mean nothing */ }
+    }
+    assert.ok(ran > 20, 'only ' + ran + ' expressions were found');
+    assert.deepEqual([...missing], []);
+  });
 });
