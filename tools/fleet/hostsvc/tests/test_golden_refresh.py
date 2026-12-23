@@ -346,7 +346,8 @@ def test_a_failed_base_build_is_reported_and_not_retried(checkout, tmp_path):
     assert out["ok"] is False and "apt failed" in out["log_tail"]
     host.calls.clear()
     assert refresh._run_base()["ok"] is False
-    assert [c for c, _ in host.calls] == []                             # not retried
+    # Not retried; it only looks whether somebody else built them meanwhile.
+    assert [c[:3] for c, _ in host.calls] == [["docker", "image", "inspect"]]
 
 
 def test_the_builders_name_is_read_whether_it_was_built_or_found():

@@ -89,6 +89,8 @@ BASE_INPUTS = (
     "agents/session-entrypoint.sh", "agents/commit_sign_shim.sh",
     "agents/grok_auth_shim.sh", "agents/agent_browser_shim.sh",
 )
+#: The label build.sh gives each base image: the hash of what it is built from.
+BUILT_FROM = "autonomy.built-from"
 BASE_BUILD_COMMAND = ["bash", "agents/build.sh", "--core-only"]
 #: While a base image is absent, how long after each failed build the next one
 #: begins; the last value goes on.
@@ -274,6 +276,33 @@ def base_inputs_hash(repo_root: Path) -> str:
     return h.hexdigest()
 
 
+def image_inputs(repo_root: Path) -> list[str]:
+    """What :data:`BUILT_FROM` says on each of :data:`BASE_IMAGES` when it was
+    built from the files at *repo_root*: the files the base image takes, and
+    the Dockerfile of a variant."""
+    shared = [rel for rel in BASE_INPUTS if not rel.startswith("agents/Dockerfile.")]
+
+    def said(*variant: str) -> str:
+        h = hashlib.sha256()
+        for rel in (*shared, *variant):
+            h.update(rel.encode() + b"\0" + (repo_root / rel).read_bytes() + b"\0")
+        return h.hexdigest()
+    return [said(), said("agents/Dockerfile.platform"), said("agents/Dockerfile.host-terminal"),
+            said("agents/Dockerfile.dind")]
+
+
+def built_elsewhere(repo_root: Path, *, runner=subprocess.run) -> bool:
+    """Whether the base images here say themselves that they are built from the
+    files at *repo_root*: a release's, or an earlier installation's."""
+    try:
+        inspect = _docker(["image", "inspect", "--format",
+                           '{{index .Config.Labels "%s"}}' % BUILT_FROM, *BASE_IMAGES],
+                          runner=runner, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return inspect.returncode == 0 and (inspect.stdout or "").split() == image_inputs(repo_root)
+
+
 def base_identity(*, runner=subprocess.run) -> str | None:
     """The base images on this machine as one value: sha256 hex over their
     image ids, or None when one is absent."""
@@ -331,7 +360,8 @@ def from_image_id(dockerfile: str, *, runner=subprocess.run) -> str | None:
 def base_staleness(repo_root: Path, *, runner=subprocess.run) -> str | None:
     """Why the base images must be rebuilt here, or None."""
     last = _base_row()
-    if last.get("content_hash") != base_inputs_hash(repo_root) or not last.get("digest"):
+    if (last.get("content_hash") != base_inputs_hash(repo_root) or not last.get("digest")) \
+            and not built_elsewhere(repo_root, runner=runner):
         return "base Dockerfiles changed since the last successful base build here"
     if images_here(BASE_IMAGES, runner=runner) == ABSENT:
         return "a base image is absent on this machine"
@@ -358,6 +388,13 @@ def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False,
     image = ",".join(BASE_IMAGES)
     last = _base_row()
     content_hash = base_inputs_hash(repo_root)
+    if (last.get("content_hash") != content_hash or not last.get("digest")) \
+            and built_elsewhere(repo_root, runner=runner):
+        identity = base_identity(runner=runner)
+        if identity is not None:
+            _write_base({"content_hash": content_hash, "built_at": _now(), "digest": identity})
+            logger.info("the session images here are built from this version's files; not built again")
+            return BuildResult("", "base", image, "skipped", "unchanged")
     failed_before = bool(last.get("error")) and last.get("content_hash") == content_hash
     if failed_before:
         due = next_base_try(last)

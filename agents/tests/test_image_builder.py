@@ -36,6 +36,7 @@ class FakeDocker:
         self.fail_base = False
         self.base_builds = 0
         self.needs_gb = 0
+        self.built_from: dict[str, str] = {}
         self.build_help = "  -m, --memory bytes   Memory limit"
 
     def __call__(self, cmd, capture_output, text, timeout=None, cwd=None):
@@ -62,6 +63,9 @@ class FakeDocker:
             if any(r in self.missing or (self.image_missing and "/" in r) for r in refs):
                 return SimpleNamespace(returncode=1, stdout="",
                                        stderr="No such image")
+            if image_builder.BUILT_FROM in cmd[4]:
+                return SimpleNamespace(returncode=0, stderr="", stdout="".join(
+                    self.built_from.get(r, "") + "\n" for r in refs))
             out = "".join(self.ids.get(r, "sha256:feed") + "\n" for r in refs)
             return SimpleNamespace(returncode=0, stdout=out, stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -956,6 +960,15 @@ def test_build_sh_hands_the_limits_to_every_build_and_pauses_between(tmp_path):
     said = [line for line in (tmp_path / "said").read_text().splitlines() if "docker images" not in line]
     assert [line.split()[0] for line in said] == ["docker", "sleep"] * 3 + ["docker"]
     assert all("build --memory=2g --cpu-shares=128 " in line for line in said[::2])
+    # Each image says what it is built from, as image_builder reads it.
+    assert [line.split("--label autonomy.built-from=")[1].split()[0] for line in said[::2]] \
+        == image_builder.image_inputs(tmp_path)
+    (tmp_path / "said").unlink()
+    subprocess.run(["bash", "agents/build.sh", "--core-only"], cwd=tmp_path, check=True,
+                   env={**env, "CLAUDE_VERSION": "2.0.1"})
+    labels = [line.split("--label autonomy.built-from=")[1].split()[0]
+              for line in (tmp_path / "said").read_text().splitlines() if "--label" in line]
+    assert len(labels) == 4 and not set(labels) & set(image_builder.image_inputs(tmp_path))
 
 
 def test_a_build_killed_at_its_limit_is_tried_once_with_half_of_the_memory(stale, repo, stores):
@@ -1029,3 +1042,73 @@ def test_a_need_that_went_away_is_not_overdue_months_later(stale, repo, machine,
     assert [r.action for r in refresh(repo, stale, background=True)] == ["skipped"] * 3
     assert "waiting_since" not in stores.status["autonomy:a"]
     assert "waiting_since" not in stores.base["default"]
+
+
+# ── images somebody else built (auto-mkyqp) ───────────────────────────────
+
+
+def test_images_built_from_this_versions_files_are_not_built_again(stores, repo, caplog):
+    """A release's signed images, or an earlier installation's."""
+    docker = FakeDocker()
+    docker.built_from = dict(zip(image_builder.BASE_IMAGES, image_builder.image_inputs(repo)))
+    assert image_builder.base_staleness(repo, runner=docker) is None
+    result, = refresh(repo, docker, background=True)
+    assert result.action == "skipped" and not builds(docker)
+    row = stores.base["default"]
+    assert row["content_hash"] == image_builder.base_inputs_hash(repo) and row["digest"]
+    docker.built_from = {}      # from now on the record says it
+    assert image_builder.build_base(repo, runner=docker).action == "skipped"
+    (repo / "agents/Dockerfile.dind").write_text("changed")
+    assert image_builder.build_base(repo, runner=docker).action == "built"
+
+
+@pytest.mark.parametrize("change", ["other files", "one without the label", "one absent"])
+def test_images_that_do_not_all_say_so_are_built_as_before(stores, repo, change):
+    docker = FakeDocker()
+    docker.built_from = dict(zip(image_builder.BASE_IMAGES, image_builder.image_inputs(repo)))
+    if change == "other files":
+        (repo / "agents/Dockerfile.platform").write_text("changed")
+    elif change == "one absent":
+        docker.missing.add("autonomy-session-dind")
+    else:
+        del docker.built_from["autonomy-host-terminal"]
+    assert refresh(repo, docker, background=True)[0].action == "built"
+
+
+def test_images_given_after_a_failed_build_end_the_tries(stores, repo):
+    docker = FakeDocker()
+    docker.missing, docker.fail_base = set(image_builder.BASE_IMAGES), True
+    assert image_builder.build_base(repo, runner=docker).action == "failed"
+    docker.missing = set()
+    docker.built_from = dict(zip(image_builder.BASE_IMAGES, image_builder.image_inputs(repo)))
+    assert image_builder.build_base(repo, runner=docker).action == "skipped"
+    assert "error" not in stores.base["default"]
+
+
+def test_a_variants_change_leaves_the_other_images_labels_alone(repo):
+    before = image_builder.image_inputs(repo)
+    (repo / "agents/Dockerfile.dind").write_text("changed")
+    after = image_builder.image_inputs(repo)
+    assert before[:3] == after[:3] and before[3] != after[3]
+    (repo / "agents/Dockerfile").write_text("changed")
+    assert not set(after) & set(image_builder.image_inputs(repo))
+
+
+def test_a_machine_with_its_own_record_builds_nothing_because_its_images_have_no_label(stores, repo):
+    """Every machine from before the label: its record goes on counting, and
+    the label is not even asked for."""
+    docker = FakeDocker()
+    image_builder.build_base(repo, runner=docker)
+    docker.calls.clear()
+    assert refresh(repo, docker, background=True)[0].action == "skipped"
+    assert not builds(docker) and not any(image_builder.BUILT_FROM in c[4] for c in docker.calls if len(c) > 4)
+
+
+def test_a_label_only_saves_a_build(stores, repo):
+    """It is a claim: whoever can put an image here can write it, as they can
+    replace an image the record knows. Trust is install-published.sh's."""
+    docker = FakeDocker()
+    docker.built_from = dict(zip(image_builder.BASE_IMAGES, image_builder.image_inputs(repo)))
+    docker.ids = {name: "sha256:somebody-elses" for name in image_builder.BASE_IMAGES}
+    refresh(repo, docker, background=True)
+    assert set(stores.base["default"]) == {"content_hash", "built_at", "digest"}    # nothing says signed

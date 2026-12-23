@@ -61,6 +61,22 @@ if [[ -n "${AUTONOMY_IMAGE_SOURCE:-}" ]]; then
     SOURCE_LABEL=(--label "org.opencontainers.image.source=${AUTONOMY_IMAGE_SOURCE}")
 fi
 
+# What an image is built from, as a label: a machine that is given the images
+# (a signed release, an earlier installation) knows them as current without
+# building them itself. Each image names its own inputs, so a change of one
+# variant leaves the others' ids alone; another Claude version than the pinned
+# one is named too, and matches no machine's files. image_builder.image_inputs reads it
+# the same way (a test holds the two together).
+built_from() {  # built_from <file under agents/>...
+    local file sum=sha256sum
+    command -v sha256sum >/dev/null || sum="shasum -a 256"
+    for file in Dockerfile session-entrypoint.sh commit_sign_shim.sh grok_auth_shim.sh agent_browser_shim.sh "$@"; do
+        printf 'agents/%s\0' "$file"
+        cat "$SCRIPT_DIR/$file"
+        printf '\0'
+    done | { cat; printf '%s' "${CLAUDE_VERSION:-}"; } | $sum | cut -d' ' -f1
+}
+
 echo "==> Building docker image..."
 cd "$BUILD_DIR"
 
@@ -78,6 +94,7 @@ if [[ -n "${CLAUDE_VERSION:-}" ]]; then
     CLAUDE_ARG=(--build-arg "CLAUDE_VERSION=${CLAUDE_VERSION}")
 fi
 docker build "${LIMITS[@]}" $NO_CACHE $PULL "${SOURCE_LABEL[@]}" "${CLAUDE_ARG[@]}" \
+    --label "autonomy.built-from=$(built_from)" \
     -t autonomy-session context/
 echo "==> Done. Image: autonomy-session"
 docker images autonomy-session --format "  Size: {{.Size}}"
@@ -90,7 +107,8 @@ sleep "$PAUSE"
 echo ""
 echo "==> Building dashboard variant (Python deps layered on base)..."
 # No --pull: these variants build FROM the local autonomy-session just built.
-docker build "${LIMITS[@]}" $NO_CACHE "${SOURCE_LABEL[@]}" -f "$SCRIPT_DIR/Dockerfile.platform" -t autonomy-session-platform context/
+docker build "${LIMITS[@]}" $NO_CACHE "${SOURCE_LABEL[@]}" --label "autonomy.built-from=$(built_from Dockerfile.platform)" \
+    -f "$SCRIPT_DIR/Dockerfile.platform" -t autonomy-session-platform context/
 echo "==> Done. Image: autonomy-session-platform"
 docker images autonomy-session-platform --format "  Size: {{.Size}}"
 
@@ -100,7 +118,8 @@ docker images autonomy-session-platform --format "  Size: {{.Size}}"
 sleep "$PAUSE"
 echo ""
 echo "==> Building host-terminal variant (docker CLI + compose plugin)..."
-docker build "${LIMITS[@]}" $NO_CACHE "${SOURCE_LABEL[@]}" -f "$SCRIPT_DIR/Dockerfile.host-terminal" -t autonomy-host-terminal context/
+docker build "${LIMITS[@]}" $NO_CACHE "${SOURCE_LABEL[@]}" --label "autonomy.built-from=$(built_from Dockerfile.host-terminal)" \
+    -f "$SCRIPT_DIR/Dockerfile.host-terminal" -t autonomy-host-terminal context/
 echo "==> Done. Image: autonomy-host-terminal"
 docker images autonomy-host-terminal --format "  Size: {{.Size}}"
 
@@ -110,7 +129,8 @@ docker images autonomy-host-terminal --format "  Size: {{.Size}}"
 sleep "$PAUSE"
 echo ""
 echo "==> Building dind variant (Docker CE + entrypoint wrapper)..."
-docker build "${LIMITS[@]}" $NO_CACHE "${SOURCE_LABEL[@]}" -f "$SCRIPT_DIR/Dockerfile.dind" -t autonomy-session-dind context/
+docker build "${LIMITS[@]}" $NO_CACHE "${SOURCE_LABEL[@]}" --label "autonomy.built-from=$(built_from Dockerfile.dind)" \
+    -f "$SCRIPT_DIR/Dockerfile.dind" -t autonomy-session-dind context/
 echo "==> Done. Image: autonomy-session-dind"
 docker images autonomy-session-dind --format "  Size: {{.Size}}"
 
