@@ -513,6 +513,13 @@ class TestBufferOverflow:
         # Reconnect
         assert ab_eval("return window._es === window.__closed;"), "the page reconnected by itself during the writes"
         ab_eval("delete document.visibilityState; window._connect(); return 'reconnecting';")
+        # The server listens for this page once the stream is open. A trigger
+        # sent before that reaches nobody, and nothing else tells the page
+        # that it missed something: the notice then never came.
+        for _ in range(80):
+            if ab_eval("return window._es.readyState === 1;"):
+                break
+            time.sleep(0.25)
 
         # Write trigger — arrives with high seq, buffer can't cover gap → interruption
         trigger = _assistant_entry("Overflow trigger", 59)
