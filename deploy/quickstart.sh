@@ -64,18 +64,23 @@ confirm() {
 }
 
 # The docker group reaches a shell only when it starts. This starts the installer
-# again inside the group, with the same arguments, so the person need not open a
-# new window. Returns only when that is not possible.
+# again inside the group, with the same arguments and settings, so the person need
+# not open a new window: right after installing Docker, and later in a window from
+# before. sudo to oneself reads the groups anew (Ubuntu 26.04 has no sg). The
+# settings go through a private file: sudo writes its arguments to the log.
+# Returns only when that is not possible.
 rejoin_in_docker_group() {  # rejoin_in_docker_group <original arguments>...
-    local command="exec bash" word
+    local me settings
+    me="$(id -un)"
     [[ -z "${AUTONOMY_IN_DOCKER_GROUP:-}" && -f "$0" ]] || return 0
-    command -v sg >/dev/null 2>&1 || return 0
-    for word in "$0" "$@"; do
-        command+=" '$(printf '%s' "$word" | sed "s/'/'\\\\''/g")'"
-    done
-    sg docker -c 'docker ps' >/dev/null 2>&1 || return 0
+    command -v sudo >/dev/null 2>&1 || return 0
+    [[ " $(id -nG "$me" 2>/dev/null) " == *" docker "* ]] || return 0
+    echo "Going on as a member of the docker group (your password may be asked for)."
+    sudo -u "$me" docker ps >/dev/null 2>&1 || return 0
     export AUTONOMY_IN_DOCKER_GROUP=1
-    exec sg docker -c "$command"
+    settings="$(mktemp)"
+    export -p >"$settings"
+    exec sudo -u "$me" bash -c '. "$1"; rm -f "$1"; shift; exec bash "$@"' installer "$settings" "$0" "$@"
 }
 
 # ── 0. Docker ────────────────────────────────────────────────────────────────
@@ -121,6 +126,7 @@ require_docker_api() {  # require_docker_api <min-api> ; e.g. 1.45
         return 1
     fi
 }
+docker ps >/dev/null 2>&1 || rejoin_in_docker_group ${ARGS[@]+"${ARGS[@]}"}
 require_docker_api "$DOCKER_API_FLOOR" || exit 1
 # The images fetch bd, dolt, desync and others for amd64 only (auto-mt60k).
 platform="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
@@ -410,6 +416,10 @@ echo
 echo "Node is up. Open it:"
 first_visit "$(docker ps --format '{{.Names}}' --filter label=com.docker.compose.project=autonomy \
     --filter label=com.docker.compose.service=dashboard)"
+# This window was open before the docker group existed for this person.
+if [[ -n "${AUTONOMY_IN_DOCKER_GROUP:-}" ]]; then
+    echo "Docker commands work in a new terminal window, not yet in this one."
+fi
 echo "Next, in the operator's browser:"
 case "$ROLE_KIND" in
     first-org) echo "  Create the identity for org '$ROLE_VALUE' (password) on the welcome page; the token in ~/.claude/.setup-token serves inference." ;;
