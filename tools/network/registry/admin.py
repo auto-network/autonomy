@@ -60,8 +60,9 @@ def main(argv=None) -> int:
     grant_set.add_argument("org_uuid")
     grant_set.add_argument("--window-mib", type=float, required=True,
                            help="directed-stream window the relay grants this organization")
-    grant_set.add_argument("--rate-mib", type=float, default=64,
-                           help="machine-to-machine MiB a second over all its machines")
+    grant_set.add_argument("--rate-mib", type=float,
+                           help="machine-to-machine MiB a second over all its machines; "
+                                "left out, a stored rate stays (64 for a new grant)")
     grant_set.add_argument("--shaping-exempt", action="store_true",
                            help="also skip link/organization shaping of its public links")
     grant_set.add_argument("--note", default="", help="why, for the record")
@@ -78,11 +79,15 @@ def main(argv=None) -> int:
     links = sub.add_parser("links", help="share links").add_subparsers(
         dest="operation", required=True)
     links.add_parser("in-log", help="links named in the log text on standard input")
-    keep = links.add_parser("retention", help="delete links some days after they were revoked or expired")
-    keep.add_argument("switch", choices=("show", "on", "off"))
-    keep.add_argument("--days", type=int, default=30)
-    keep.add_argument("--deletes", type=int,
-                      help="how many links switching it on deletes at once; asked for when missing")
+    mailbox = sub.add_parser("mailbox", help="encrypted bundles").add_subparsers(
+        dest="operation", required=True)
+    for parent, days, what in ((links, 30, "links some days after they were revoked or expired"),
+                               (mailbox, 90, "bundles some days after they were left")):
+        keep = parent.add_parser("retention", help="delete " + what)
+        keep.add_argument("switch", choices=("show", "on", "off"))
+        keep.add_argument("--days", type=int, default=days)
+        keep.add_argument("--deletes", type=int,
+                          help="how many switching it on deletes at once; asked for when missing")
     totals = sub.add_parser("totals", help="hourly totals of the network").add_subparsers(
         dest="operation", required=True)
     totals.add_parser("show").add_argument("--hours", type=int, default=24)
@@ -180,7 +185,7 @@ def _operation_argv(argv: list) -> list:
 
 
 def _switches(path: Path, args) -> dict:
-    from .retention import LINK_DAYS, cutoff
+    from .retention import BUNDLE_DAYS, LINK_DAYS, cutoff
     from .store import RegistryStore
     from .totals import HOUR_S, OPERATOR_ORG
     now = int(time.time())
@@ -194,19 +199,22 @@ def _switches(path: Path, args) -> dict:
                     raise ValueError(f"no organization {args.org_uuid} is registered here")
                 store.set_network_setting(OPERATOR_ORG, args.org_uuid)
             return {"operator_org": store.network_setting(OPERATOR_ORG)}
+        name, count, what = (
+            (LINK_DAYS, store.count_dead_links, "link(s)") if args.command == "links"
+            else (BUNDLE_DAYS, store.count_old_bundles, "bundle(s)"))
         if args.switch == "off":
-            store.set_network_setting(LINK_DAYS, None)
+            store.set_network_setting(name, None)
         elif args.switch == "on":
             if not 1 <= args.days <= 3650:
                 raise ValueError("--days must be 1..3650")
-            due = store.count_dead_links(before=cutoff(args.days, now))
+            due = count(before=cutoff(args.days, now))
             if args.deletes != due:
-                raise ValueError(f"this deletes {due} link(s) at once and for good; "
+                raise ValueError(f"this deletes {due} {what} at once and for good; "
                                  f"repeat with --deletes {due}")
-            store.set_network_setting(LINK_DAYS, str(args.days))
-        days = store.network_setting(LINK_DAYS)
+            store.set_network_setting(name, str(args.days))
+        days = store.network_setting(name)
         return {"days": None if days is None else int(days),
-                "due_now": store.count_dead_links(before=cutoff(int(days or args.days), now))}
+                "due_now": count(before=cutoff(int(days or args.days), now))}
     finally:
         store.close()
 
@@ -232,7 +240,7 @@ def _block(path: Path, args) -> dict:
 
 
 def _grant(path: Path, args) -> dict:
-    from .grants import check_grant, check_rate, slots_for
+    from .grants import Grant, check_grant, check_rate, slots_for
     from .store import RegistryStore
     if args.operation != "list" and not re.fullmatch(r"[0-9a-f-]{8,64}", args.org_uuid):
         raise ValueError("org_uuid must be the organization's uuid")
@@ -241,7 +249,9 @@ def _grant(path: Path, args) -> dict:
         if args.operation == "set":
             window = int(args.window_mib * 1024 * 1024)
             check_grant(window)
-            rate = int(args.rate_mib * 1024 * 1024)
+            stored = {row["org_uuid"]: row["rate_bytes"] for row in store.relay_grants()}
+            rate = (int(args.rate_mib * 1024 * 1024) if args.rate_mib is not None
+                    else stored.get(args.org_uuid, Grant.rate_bytes))
             check_rate(rate)
             store.set_relay_grant(args.org_uuid, window_bytes=window,
                                   window_slots=slots_for(window),

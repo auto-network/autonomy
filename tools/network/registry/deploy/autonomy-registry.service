@@ -43,6 +43,9 @@ ExecStart=/opt/autonomy-registry/venv/bin/python -m tools.network.registry \
     --metrics-port 9479
 Restart=on-failure
 RestartSec=2
+# Every connected machine and visitor is an open file. The usual soft limit of
+# 1024 would refuse new ones long before memory or processor are used up.
+LimitNOFILE=65536
 
 # Hardening: the service needs nothing but its code and its state dir.
 NoNewPrivileges=true

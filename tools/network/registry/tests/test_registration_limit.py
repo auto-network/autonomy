@@ -55,6 +55,10 @@ def test_stored_bundles_have_a_ceiling_per_organization(client, app, clock, root
     with pytest.raises(store_module.BundleStorageFull):
         deposit(401)
     assert deposit(400) == 2
+    # With a relay grant the ceiling is another one.
+    app.state.store.set_relay_grant(ORG, window_bytes=1 << 20, window_slots=256,
+                                    shaping_exempt=False, note="", now=NOW)
+    assert deposit(500) == 3
 
 
 def test_a_fetch_answer_is_bounded_and_nothing_is_lost(client, app, clock, root, monkeypatch):

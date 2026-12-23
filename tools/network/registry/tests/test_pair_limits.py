@@ -26,7 +26,7 @@ from tools.network.registry.tests.test_directed_stream_e2e import (
 )
 from tools.network.relaykit.frames import FRAME_DATA
 from tools.network.relaykit.fleet_stream_wire import (
-    CAP_SESSION_CONTROL, FLEET_STREAM_MAX_MESSAGE, PAIR_CAPS_FOR_CAPABILITY,
+    CAP_SESSION_CONTROL, FLEET_STREAM_MAX_MESSAGE, build_fleet_credit, PAIR_CAPS_FOR_CAPABILITY,
 )
 
 MIB = 1024 * 1024
@@ -202,6 +202,44 @@ def ds_open_ok(leg):
     return build_fleet_open_ok(nonce=leg.nonce, bytes_=4 * FRAME, slots=4)
 
 
+def test_ten_at_full_speed_each_get_their_part():
+    """Ten organizations ask for more than the shared rate gives; nobody is
+    left behind, though each has a sender of its own and they don't queue."""
+    async def run():
+        hub = TunnelHub()
+        broker = _broker(hub, rate=PairRate(
+            org_rate=100 * FRAME, shared_rate=200 * FRAME, burst=2 * FRAME, kept=0))
+        pairs, tasks = [], []
+        for n in range(10):
+            a, b = _two(hub, f"org-{n}")
+            pair = await opened(broker, a, b)
+            pairs.append((pair, b))
+
+            async def push(pair=pair, b=b):
+                done = 0
+                while True:
+                    while pair.source.send_window.can_send(FRAME):
+                        pair.source.on_data(b"s" * FRAME)
+                    await asyncio.sleep(0.002)
+                    arrived = len(b.ws.of(FRAME_DATA))
+                    if arrived > done:
+                        pair.destination.on_ctrl_raw(build_fleet_credit(
+                            bytes_=(arrived - done) * FRAME, slots=arrived - done))
+                        done = arrived
+            tasks.append(asyncio.create_task(push()))
+        await asyncio.sleep(3)
+        for task in tasks:
+            assert not task.done()
+            task.cancel()
+        carried = [len(b.ws.of(FRAME_DATA)) for _pair, b in pairs]
+        await broker.close_all()
+        return carried
+
+    carried = asyncio.run(run())
+    print(f"\n[ten at full speed] {carried}")
+    assert min(carried) >= sum(carried) / 10 / 2
+
+
 @pytest.mark.asyncio
 async def test_a_wait_ends_by_itself():
     hub = TunnelHub()
@@ -216,6 +254,41 @@ async def test_a_wait_ends_by_itself():
         await asyncio.sleep(0.01)
     assert 0.1 <= time.monotonic() - started < 2      # three frames at twenty a second
     await broker.close_all()
+
+
+# -- the smaller window -------------------------------------------------------
+
+
+def test_the_largest_message_arrives_whole_through_the_window():
+    """A message as large as the window, with its framing larger, both ways at
+    once: it goes in pieces and arrives byte for byte."""
+    async def run(port):
+        root, org = KeyPair.generate(), "77777777-7777-4777-8777-777777777773"
+        _register(port, root, org)
+        a, b = [await Machine(root, port, org=org).start() for _ in range(2)]
+        try:
+            left = await a.connector.fleet_streams.open(PERSONA, b.slot)
+            right = await asyncio.wait_for(b.connector.fleet_streams.accepted.get(), 5)
+            assert left.send_window.bytes == right.send_window.bytes == 256 * 1024
+            out, back = ([os.urandom(FLEET_STREAM_MAX_MESSAGE) for _ in range(4)] for _ in "ab")
+
+            async def send(end, messages):
+                for message in messages:
+                    await end.send(message)
+
+            async def receive(end):
+                return [await asyncio.wait_for(end.recv(), 10) for _ in range(4)]
+
+            _s, _s2, got, returned = await asyncio.gather(
+                send(left, out), send(right, back), receive(right), receive(left))
+            assert got == out and returned == back
+        finally:
+            await a.stop()
+            await b.stop()
+
+    port = _free_port()
+    with _live_registry(port):
+        asyncio.run(run(port))
 
 
 # -- the real relay -----------------------------------------------------------

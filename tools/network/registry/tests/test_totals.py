@@ -134,13 +134,13 @@ def links(client, app, clock, root):
 
 def test_old_links_go_only_when_it_is_switched_on(links, app, clock):
     store, (old, young, alive) = app.state.store, links
-    assert retention.delete_due(store, now=clock()) == 0 and store.get_link(old)
+    assert retention.delete_due(store, now=clock()) == (0, 0) and store.get_link(old)
     store.set_network_setting(retention.LINK_DAYS, "30")
-    assert retention.delete_due(store, now=clock()) == 1
+    assert retention.delete_due(store, now=clock()) == (1, 0)
     assert store.get_link(old) is None
     assert store.get_link(young) and store.get_link(alive)
     clock.advance(20 * DAY)
-    assert retention.delete_due(store, now=clock()) == 1
+    assert retention.delete_due(store, now=clock()) == (1, 0)
     assert store.get_link(alive)
 
 
@@ -165,3 +165,20 @@ def test_switching_it_on_says_the_number_first(links, app, clock, tmp_path, monk
     assert _run(path, capsys, "totals", "operator", ORG_NONE)[0] == 2
     assert _run(path, capsys, "totals", "operator", ORG)[1] == {"operator_org": ORG}
     assert _run(path, capsys, "totals", "show") == (0, {"rows": []})
+
+
+def test_old_bundles_go_and_the_next_one_still_comes_after(client, app, clock, root):
+    register(client, clock, root)
+    store, topic = app.state.store, "0" * 64
+
+    def leave(size=10):
+        return store.deposit_bundle(ORG, topic, 1, [], b"x" * size, root.public_hex, now=clock())
+
+    assert [leave(), leave(), leave()] == [1, 2, 3]
+    clock.advance(91 * DAY)
+    assert retention.delete_due(store, now=clock()) == (0, 0)
+    store.set_network_setting(retention.BUNDLE_DAYS, "90")
+    assert retention.delete_due(store, now=clock()) == (0, 2)
+    assert leave() == 4                     # a reader at 3 sees it
+    assert [row["seq"] for row in store.bundles_since(ORG, topic, 0)] == [3, 4]
+    assert retention.delete_due(store, now=clock()) == (0, 1)

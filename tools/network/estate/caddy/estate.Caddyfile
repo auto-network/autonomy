@@ -28,8 +28,11 @@
 # What every hostname does. The registry reads a request body whole before it
 # can check who sent it; its largest legitimate body is a 4 MiB bundle in
 # base64 (registry/app.py MAX_BUNDLE_BYTES), so nothing above 8 MB passes.
+# The three WebSocket paths are left out: over HTTP/2 a WebSocket's stream is
+# the request's body, and a long connection would be cut in the middle.
 (registry_edge) {
-	request_body {
+	@bounded not path /t/* /v1/links/*/channel /v1/hosts/*/probe
+	request_body @bounded {
 		max_size 8MB
 	}
 	reverse_proxy 127.0.0.1:8477

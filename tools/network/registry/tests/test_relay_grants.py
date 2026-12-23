@@ -85,6 +85,10 @@ def test_admin_sets_lists_and_removes_a_grant(tmp_path, monkeypatch, capsys):
     assert row["rate_bytes"] == 128 * MIB
     assert admin.main(db + ["grant", "set", ORG, "--window-mib", "64"]) == 2
     assert admin.main(db + ["grant", "set", ORG, "--window-mib", "8", "--rate-mib", "0"]) == 2
+    # Changing the window alone leaves the rate somebody was given.
+    assert admin.main(db + ["grant", "set", ORG, "--window-mib", "8"]) == 0
+    (row,) = json.loads(capsys.readouterr().out)["grants"]
+    assert (row["window_bytes"], row["rate_bytes"]) == (8 * MIB, 128 * MIB)
     assert admin.main(db + ["grant", "list"]) == 0
     assert len(json.loads(capsys.readouterr().out)["grants"]) == 1
     assert admin.main(db + ["grant", "remove", ORG]) == 0

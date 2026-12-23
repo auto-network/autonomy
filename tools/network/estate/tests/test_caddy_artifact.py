@@ -99,6 +99,14 @@ def test_a_request_body_is_bounded_above_the_largest_bundle():
     text = CADDYFILE.read_text(encoding="utf-8")
     limit = int(re.search(r"max_size (\d+)MB", text).group(1)) * 1_000_000
     envelope_and_hashes = 1_000_000
+    # Exactly the registry's WebSocket routes are left out.
+    from fastapi.routing import APIWebSocketRoute
+    from tools.network.registry.app import create_app
+
+    sockets = {re.sub(r"\{[^}]*\}", "*", route.path) for route in create_app().routes
+               if isinstance(route, APIWebSocketRoute)}
+    assert set(re.search(r"@bounded not path (.*)", text).group(1).split()) == sockets
+    assert "request_body @bounded {" in text
     assert MAX_BUNDLE_BYTES * 4 / 3 + envelope_and_hashes < limit <= 16_000_000
 
 

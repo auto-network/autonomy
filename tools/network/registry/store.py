@@ -484,9 +484,11 @@ CREATE TABLE IF NOT EXISTS org_block_log (
 );
 """
 
-#: All encrypted bundles one organization may leave here. A bundle is a
-#: store-and-forward copy of what its members hold, not a store of record.
+#: All encrypted bundles one organization may leave here, and one with a
+#: relay grant. A bundle is a store-and-forward copy of what its members hold,
+#: not a store of record: a member's next push brings back what is missing.
 MAX_ORG_BUNDLE_BYTES = 64 * 1024 * 1024
+MAX_GRANTED_BUNDLE_BYTES = 1024 * 1024 * 1024
 
 
 #: Ciphertext in one fetch answer. The reader goes on from its cursor.
@@ -924,6 +926,23 @@ class RegistryStore:
             raise
         self._conn.commit()
         return len(tokens)
+
+    @_locked
+    def count_old_bundles(self, *, before: int) -> int:
+        return self._conn.execute(
+            "SELECT COUNT(*) FROM topic_bundles WHERE deposited_at < ?", (before,)).fetchone()[0]
+
+    @_locked
+    def delete_old_bundles(self, *, before: int) -> int:
+        """All but the newest of each topic, whose row carries the sequence
+        on: without it the next deposit would start again at 1 and a reader
+        further along would never see it."""
+        cur = self._conn.execute(
+            "DELETE FROM topic_bundles WHERE deposited_at < ? AND seq < (SELECT MAX(seq)"
+            " FROM topic_bundles AS newest WHERE newest.org_uuid = topic_bundles.org_uuid"
+            " AND newest.topic = topic_bundles.topic)", (before,))
+        self._conn.commit()
+        return cur.rowcount
 
     # -- orgs ---------------------------------------------------------------
 
@@ -1700,12 +1719,16 @@ class RegistryStore:
         format bump can still open (or deliberately migrate) old rows.
 
         Raises :class:`BundleStorageFull` when the organization's bundles
-        would exceed MAX_ORG_BUNDLE_BYTES; nothing is stored then.
+        would exceed MAX_ORG_BUNDLE_BYTES (MAX_GRANTED_BUNDLE_BYTES with a
+        relay grant); nothing is stored then.
         """
+        granted = self._conn.execute(
+            "SELECT 1 FROM relay_grants WHERE org_uuid = ?", (org_uuid,)).fetchone()
+        limit = MAX_GRANTED_BUNDLE_BYTES if granted else MAX_ORG_BUNDLE_BYTES
         held = self._conn.execute(
             "SELECT COALESCE(SUM(size), 0) FROM topic_bundles WHERE org_uuid = ?",
             (org_uuid,)).fetchone()[0]
-        if held + len(ciphertext) > MAX_ORG_BUNDLE_BYTES:
+        if held + len(ciphertext) > limit:
             raise BundleStorageFull(org_uuid)
         row = self._conn.execute(
             "INSERT INTO topic_bundles (org_uuid, topic, seq, v, hashes, size, ciphertext,"
