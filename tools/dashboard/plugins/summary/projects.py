@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import subprocess
 import threading
@@ -37,6 +38,7 @@ SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 BEAD_RE = re.compile(r"^[a-z][a-z0-9]{1,15}-[a-z0-9]{3,12}(\.[0-9]{1,4})*$")
 SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,80}(@[A-Za-z0-9_.-]{1,64})?$")
 NOTE_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{3,4}[0-9a-f-]*$")
+logger = logging.getLogger(__name__)
 REPO = Path(__file__).resolve().parents[4]
 
 
@@ -95,8 +97,44 @@ def project_of(records: dict[str, dict], session_ref: str) -> str | None:
 # --------------------------------------------------------------------------
 # Status: what the job may write, checked
 
+class Unread(Exception):
+    """Whether what a reference names exists couldn't be found out."""
+
+
+def resolved(resolve, refs: list, **given) -> tuple[list[tuple[dict, tuple[str, str]]], str]:
+    """(each reference that resolves with its (label, href), why a line that
+    has none of them is dropped)."""
+    got, why = [], "has no reference that resolves"
+    for r in refs:
+        try:
+            link = resolve(str(r.get("kind") or ""), str(r.get("ref") or ""), **given)
+        except Unread as exc:
+            why = f"has no reference that could be checked: {exc}"
+            continue
+        if link:
+            got.append((r, link))
+    return got, why
+
+
+def asked_once(resolve):
+    """*resolve* for one check: once a kind can't be read, it isn't tried
+    again for the other lines (each try may wait for another machine)."""
+    away: dict[str, Unread] = {}
+
+    def ask(kind: str, ref: str, **given):
+        if kind in away:
+            raise away[kind]
+        try:
+            return resolve(kind, ref, **given)
+        except Unread as exc:
+            away[kind] = exc
+            raise
+    return ask
+
+
 def _resolver(kind: str, ref: str, *, org: str, asks: set[str], sessions: set[str]) -> tuple[str, str] | None:
-    """(label, href) for a reference that resolves, else None."""
+    """(label, href) for a reference that resolves, else None. Raises Unread
+    when it can't be found out."""
     ref = (ref or "").strip()
     if kind == "commit" and SHA_RE.match(ref):
         try:
@@ -106,15 +144,12 @@ def _resolver(kind: str, ref: str, *, org: str, asks: set[str], sessions: set[st
             ok = False
         return ("See the change", f"/search?q={ref[:12]}") if ok else None
     if kind == "bead" and BEAD_RE.match(ref):
+        from tools.dashboard.plugins.summary import runtime
         try:
-            from tools import data_paths
-            from tools.dashboard.dao import beads as dao_beads
-            task = dao_beads.get_bead_title_priority([ref], org=org).get(ref)
-            # Without a tracker of its own the organization shares one, where
-            # only the label says whose a task is (as overview.plan_from).
-            found = bool(task) and (data_paths.org_beads_dir(org) is not None or f"org:{org}" in (task.get("labels") or []))
-        except Exception:  # noqa: BLE001
-            found = False
+            found = ref in runtime._read_task_statuses(org, [ref])
+        except Exception as exc:  # noqa: BLE001 — not the same as "no such task"
+            logger.warning("summary: the tasks of %s can't be read", org, exc_info=True)
+            raise Unread("the tasks can't be read just now") from exc
         return ("See the task", f"/bead/{ref}") if found else None
     if kind == "ask" and ref in asks:
         return ("See the question", "/summary")
@@ -137,7 +172,7 @@ def check_status(raw: Any, *, org: str, asks: set[str], sessions: set[str],
     """The status the page shows, and what was dropped. Each line must have
     a resolving reference; text is bounded to the card's design limits."""
     dropped: list[str] = []
-    raw = raw if isinstance(raw, dict) else {}
+    raw, resolve = raw if isinstance(raw, dict) else {}, asked_once(resolve)
 
     def line(item, where: str):
         if not isinstance(item, dict):
@@ -145,18 +180,17 @@ def check_status(raw: Any, *, org: str, asks: set[str], sessions: set[str],
             return None
         text = " ".join(str(item.get("text") or "").split())
         refs, cited = [], set()
-        for r in (item.get("refs") or [])[:4]:
-            if isinstance(r, dict):
-                got = resolve(str(r.get("kind") or ""), str(r.get("ref") or ""), org=org, asks=asks, sessions=sessions)
-                if got:
-                    refs.append({"label": got[0], "href": got[1]})
-                    if r.get("kind") == "session":
-                        cited.add(str(r["ref"]).partition("@")[0])
+        found, why = resolved(resolve, [r for r in (item.get("refs") or [])[:4] if isinstance(r, dict)],
+                              org=org, asks=asks, sessions=sessions)
+        for r, (label, href) in found:
+            refs.append({"label": label, "href": href})
+            if r.get("kind") == "session":
+                cited.add(str(r["ref"]).partition("@")[0])
         if not text:
             dropped.append(f"{where}: empty")
             return None
         if not refs:
-            dropped.append(f"{where}: \u201c{text[:60]}\u201d has no reference that resolves")
+            dropped.append(f"{where}: \u201c{text[:60]}\u201d {why}")
             return None
         if where.startswith("changed"):
             return {"text": updates.bare(text), "refs": refs, "proof": updates.proof(item.get("tried"), cited, tried or {})}

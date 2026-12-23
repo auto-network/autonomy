@@ -160,26 +160,25 @@ def check(raw: Any, *, org: str, asks: set[str], sessions: set[str], topics: Cal
     next."""
     raw = raw if isinstance(raw, dict) else {}
     dropped: list[str] = []
-    known, times = topics(), changed()
+    known, times, resolve = topics(), changed(), projects.asked_once(resolve)
 
     def line(item, where, n):
         item = item if isinstance(item, dict) else {}
         text, refs, at, by, cited = " ".join(str(item.get("text") or "").split()), [], "", [], set()
-        for r in (item.get("refs") or [])[:4] if isinstance(item.get("refs"), list) else []:
-            if not isinstance(r, dict):
-                continue
-            kind, ref = str(r.get("kind") or ""), str(r.get("ref") or "").strip()
-            got = resolve(kind, ref, org=org, asks=asks, sessions=sessions)
-            if got:
-                refs.append({"label": got[0], "href": got[1]})
-                if kind == "session":
-                    cited.add(ref.partition("@")[0])
-                at = max(at, when(kind, ref, times))
-                session = who(kind, ref)
-                if session and session not in by:
-                    by.append(session)
+        named = [{"kind": str(r.get("kind") or ""), "ref": str(r.get("ref") or "").strip()}
+                 for r in (item["refs"][:4] if isinstance(item.get("refs"), list) else []) if isinstance(r, dict)]
+        found, why = projects.resolved(resolve, named, org=org, asks=asks, sessions=sessions)
+        for r, (label, href) in found:
+            kind, ref = r["kind"], r["ref"]
+            refs.append({"label": label, "href": href})
+            if kind == "session":
+                cited.add(ref.partition("@")[0])
+            at = max(at, when(kind, ref, times))
+            session = who(kind, ref)
+            if session and session not in by:
+                by.append(session)
         if not text or not refs:
-            dropped.append(f"{where}: " + (f"\u201c{text[:60]}\u201d has no reference that resolves" if text else "empty"))
+            dropped.append(f"{where}: " + (f"\u201c{text[:60]}\u201d {why}" if text else "empty"))
             return None
         finished = where.startswith("done")
         out = {"text": updates.clip(updates.bare(text) if finished else text, n), "refs": refs}

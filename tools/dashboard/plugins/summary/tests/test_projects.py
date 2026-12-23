@@ -343,20 +343,75 @@ def test_a_quiet_week_starts_nothing(w):
     assert w.rec()["last_commit"] == "abc"
 
 
-@pytest.mark.parametrize("own_tracker", [True, False])
-def test_a_task_is_looked_up_in_its_own_organization(monkeypatch, own_tracker):
-    """In its own tracker; in a shared one only its label says whose it is."""
+@pytest.fixture
+def trackers(monkeypatch):
+    """``trackers(own)``: two organizations with a tracker each, or sharing one."""
+    import sqlite3
     from tools import data_paths
+    from tools.dashboard import beads_home
     from tools.dashboard.dao import beads
-    trackers = {"alpha": {"alpha-abc1": ["org:alpha"], "alpha-abc2": []}, "beta": {"beta-abc1": ["org:beta"]}}
-    shared = {k: v for t in trackers.values() for k, v in t.items()}
-    monkeypatch.setattr(data_paths, "org_beads_dir", lambda org: "dir" if own_tracker else None)
-    monkeypatch.setattr(beads, "get_bead_title_priority", lambda ids, org=None: {
-        i: {"id": i, "labels": t[i]} for t in [trackers[org] if own_tracker else shared] for i in ids if i in t})
+    rows = {"alpha": {"alpha-abc1": ["org:alpha", "urgent"], "alpha-abc2": []}, "beta": {"beta-abc1": ["org:beta"]}}
+
+    class Cursor:
+        def __init__(self, db): self.db = db
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, sql, args): self.got = self.db.execute(sql.replace("%s", "?"), args).fetchall()
+        def fetchall(self): return [dict(r) for r in self.got]
+
+    def database(tasks):
+        db = sqlite3.connect(":memory:")
+        db.row_factory = sqlite3.Row
+        db.executescript("CREATE TABLE issues (id, status); CREATE TABLE labels (issue_id, label)")
+        for i, labels in tasks.items():
+            db.execute("INSERT INTO issues VALUES (?, 'open')", (i,))
+            db.executemany("INSERT INTO labels VALUES (?, ?)", [(i, x) for x in labels])
+        return type("Conn", (), {"cursor": lambda self: Cursor(db)})()
+
+    def use(own):
+        shared = database({k: v for t in rows.values() for k, v in t.items()})
+        each = {org: database(t) for org, t in rows.items()}
+        monkeypatch.setattr(data_paths, "org_beads_dir", lambda org: "dir" if own else None)
+        monkeypatch.setattr(beads, "_get_conn", lambda org=None: each[org] if own else shared)
+        monkeypatch.setattr(beads_home, "elsewhere", lambda org: None)
+    return use
+
+
+@pytest.mark.parametrize("own_tracker", [True, False])
+def test_a_task_is_looked_up_in_its_own_organization(trackers, own_tracker):
+    """In its own tracker; in a shared one only its label says whose it is."""
+    from tools.dashboard.dao import beads
+    trackers(own_tracker)
     found = lambda ref, org: projects._resolver("bead", ref, org=org, asks=set(), sessions=set()) is not None
     assert found("alpha-abc1", "alpha") and found("beta-abc1", "beta")
     assert not found("beta-abc1", "alpha") and not found("alpha-abc1", "beta")
     assert found("alpha-abc2", "alpha") is own_tracker
+    # The same for a task a session links ("You asked for").
+    assert beads.get_bead_statuses(["alpha-abc1", "beta-abc1"], org="alpha") == {"alpha-abc1": "open"}
+
+
+def test_a_task_that_cannot_be_read_is_not_a_task_that_does_not_exist(monkeypatch):
+    """Both lines are left out, each with its own reason; a second reference
+    that resolves keeps the line."""
+    reads, away = [], [True]
+
+    def read(org, ids):
+        reads.append(ids)
+        if away[0]:
+            raise RuntimeError("the machine that holds the tasks did not say")
+        return {}
+    monkeypatch.setattr(runtime, "_read_task_statuses", read)
+    line = lambda text, *refs: {"text": text, "refs": [{"kind": k, "ref": r} for k, r in refs]}
+    check = lambda *lines: projects.check_status({"next": list(lines)}, org="autonomy", asks={"a1"}, sessions=set())
+    out, dropped = check(line("Away", ("bead", "auto-away1")), line("Also", ("bead", "auto-away2")),
+                         line("Kept", ("bead", "auto-away1"), ("ask", "a1")))
+    assert [x["text"] for x in out["next"]] == ["Kept"]
+    for name in ("Away", "Also"):
+        assert "can't be read just now" in next(d for d in dropped if name in d)
+    assert len(reads) == 1                                      # not waited for again, line after line
+    away[0] = False
+    _out, dropped = check(line("No such", ("bead", "auto-none1")))
+    assert "no reference that resolves" in next(d for d in dropped if "No such" in d)
 
 
 def test_commits_are_matched_by_the_session_in_their_provenance(monkeypatch):
