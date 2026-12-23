@@ -82,7 +82,7 @@ class TestCrossTalkLogAPI:
                 "timestamp": 1712000000,
                 "sender_label": "Peer",
                 "sender_session": "auto-peer",
-                "target_session": "auto-target",
+                "target_session": "auto-sender",
                 "message": "hello",
                 "delivered": 1,
             }]
@@ -99,7 +99,7 @@ class TestCrossTalkLogAPI:
         body = r.json()
         assert len(body["messages"]) == 1
         assert body["messages"][0]["message"] == "hello"
-        assert captured["limit"] == 7
+        assert captured["limit"] >= 7       # searched further back: some may not be its to see
         assert captured["session"] == "auto-peer"
         assert captured["since"] is not None
 

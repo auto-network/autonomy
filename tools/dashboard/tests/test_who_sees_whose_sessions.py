@@ -1,0 +1,251 @@
+"""Who sees whose sessions (the operator's rule of 2026-12-23).
+
+Host terminals and personal sessions see everyone; everyone sees host
+terminals; otherwise a session sees its own organization's. A session that is
+not seen answers like one that does not exist.
+"""
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+from starlette.applications import Starlette
+from starlette.routing import Route
+from starlette.testclient import TestClient
+
+from tools.dashboard import api_auth, session_board_settings as groups, session_presence, session_visibility as vis
+from tools.dashboard import server as srv
+from tools.graph import db as graph_db
+
+KIND = api_auth.ApiPrincipalKind
+HERE, THERE = "a1" * 32, "c3" * 32
+#: name: (type, organization)
+LOCAL = {"auto-a": ("container", "alpha"), "auto-a2": ("container", "alpha"), "auto-b": ("container", "beta"),
+         "auto-p": ("container", None), "host-1": ("host", None), "auto-x": ("container", None)}
+FAR = {"far-a": ("container", "alpha"), "far-b": ("container", "beta"), "host-2": ("host", None), "far-p": ("container", None)}
+VIEWERS = {"operator": (KIND.OPERATOR_COOKIE, None, None), "host-1": (KIND.LOCAL_SESSION, "host-1", None),
+           "auto-p": (KIND.ORG_SESSION, "auto-p", "personal"), "auto-a": (KIND.ORG_SESSION, "auto-a", "alpha"),
+           "auto-a2": (KIND.ORG_SESSION, "auto-a2", "alpha"),
+           "auto-b": (KIND.ORG_SESSION, "auto-b", "beta"), "member": (KIND.REMOTE_MEMBER, "persona", "alpha")}
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    orgs = tmp_path / "data" / "orgs"
+    orgs.mkdir(parents=True)
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs))
+    for name in ("GRAPH_DB", "GRAPH_API", "GRAPH_ORG", "DASHBOARD_MOCK"):
+        monkeypatch.delenv(name, raising=False)
+    graph_db.GraphDB.close_all_pooled()
+    srv.auth_db.init_db(tmp_path / "auth.db")
+    rows = {n: {"tmux_name": n, "session_id": n, "type": t, "project": o or ("" if t == "host" else "mystery"), "org": o,
+                "state": "ACTIVE", "label": f"TITLE {n}", "last_activity": time.time(), "created_at": time.time()}
+            for n, (t, o) in LOCAL.items()}
+    monkeypatch.setattr(vis, "_mode", (float("-inf"), "own"))
+    monkeypatch.setattr(groups, "_local_pub", lambda: HERE)
+    monkeypatch.setattr("tools.dashboard.session_control_client.resolve_machine", lambda m: {"home": HERE, "sjc": THERE}.get(m.lower()))
+    monkeypatch.setattr(srv.dashboard_db, "get_session", rows.get)
+    monkeypatch.setattr(srv.dashboard_db, "get_live_sessions", lambda **kw: list(rows.values()))
+    monkeypatch.setattr(session_presence, "session_org", lambda row: row.get("org"))
+    monkeypatch.setattr(session_presence, "said_there", lambda pub, n: FAR.get(n, (None, None)) if pub == THERE else (None, None))
+    monkeypatch.setattr(session_presence, "_active_roster", lambda: {HERE: "h", THERE: "s"})
+    monkeypatch.setattr(session_presence, "read_presence", lambda **kw: [
+        {"tmux_name": n, "local": False, "machine_pub": THERE, "machine": "SJC", "type": t, "org": o} for n, (t, o) in FAR.items()])
+    monkeypatch.setattr(session_presence, "remote_status_rows", lambda **kw: [
+        {"tmux_name": f"{n}@SJC", "remote": True, "machine_pub": THERE, "type": t, "label": f"TITLE {n}", **({"org": o} if o else {})}
+        for n, (t, o) in FAR.items()])
+    monkeypatch.setattr(session_presence, "org_status_rows", lambda **kw: [])
+    monkeypatch.setattr(srv.session_monitor, "get_registry", lambda: list(rows.values()))
+    monkeypatch.setattr(srv.dao_sessions, "get_session_status_rows", lambda since=None: list(rows.values()))
+    monkeypatch.setattr(srv.dao_sessions, "get_recent_sessions", lambda *a, **kw: [
+        {**r, "project": f"[{r['project']}]"} for r in rows.values()])
+    monkeypatch.setattr(srv, "_deliverable", lambda n: n in LOCAL)
+    monkeypatch.setattr(srv, "_list_dashboard_tmux", lambda: list(LOCAL))
+    monkeypatch.setattr(srv, "_DIAG_COLLECTION_WINDOW_SECONDS", 0.01)
+    monkeypatch.setattr(srv, "_tmux_session_exists", lambda n: n in LOCAL)
+    monkeypatch.setattr(srv, "_crosstalk_auth", lambda r: (api_auth.principal_from_request(r).subject, None))
+    monkeypatch.setattr(srv.dashboard_db, "reconcile_session_graph_source_id", lambda row: "")
+    monkeypatch.setattr(srv.dashboard_db, "get_source_max_turn_number", lambda s: None)
+    monkeypatch.setattr(srv.mcp_relay_db, "get_session_by_handle", lambda h: None)
+    delivered = []
+
+    async def send(name, text, **kw):
+        delivered.append(name)
+    monkeypatch.setattr(srv, "tmux_send", send)
+
+    async def far(name, machine, message, **kw):
+        delivered.append(f"{name}@{machine}")
+        return {"ok": True}
+    monkeypatch.setattr("tools.dashboard.member_message_client.remote_crosstalk", far)
+    connection = srv.dashboard_db.get_conn
+
+    class Rows:
+        def execute(self, sql, args=()):
+            assert "FROM tmux_sessions" in sql
+            return self
+
+        def fetchall(self):
+            return [r for r in rows.values() if r["tmux_name"] != client.last]
+    monkeypatch.setattr(srv.dashboard_db, "get_conn", lambda: Rows())
+
+    def client(who):
+        kind, subject, org = VIEWERS[who]
+        client.last = subject
+        principal = api_auth.ApiPrincipal(kind, subject=subject, org=org)
+
+        class Stamp:
+            def __init__(self, app):
+                self.app = app
+
+            async def __call__(self, scope, receive, send_):
+                if scope["type"] == "http":
+                    scope.setdefault("state", {}).update(api_principal=principal, api_organization=org)
+                await self.app(scope, receive, send_)
+        app = Starlette(routes=[Route(r.path, r.endpoint, methods=list(r.methods)) for r in srv.routes
+                                if isinstance(r, Route) and r.path.startswith("/api/")])
+        app.add_middleware(Stamp)
+        return TestClient(app, raise_server_exceptions=False)
+    client.delivered = delivered
+    yield client
+    assert connection
+    graph_db.GraphDB.close_all_pooled()
+
+
+EVERYONE = {*LOCAL, *(f"{n}@SJC" for n in FAR)}
+SEEN = {"operator": EVERYONE, "host-1": EVERYONE, "auto-p": EVERYONE,
+        "auto-a": {"auto-a", "auto-a2", "host-1", "far-a@SJC", "host-2@SJC"},
+        "auto-b": {"auto-b", "host-1", "far-b@SJC", "host-2@SJC"}, "member": {"auto-a", "auto-a2", "far-a@SJC"}}
+
+
+@pytest.mark.parametrize("who", list(SEEN))
+def test_each_list_holds_what_the_rule_says(world, who):
+    c, local = world(who), {n for n in SEEN[who] if "@" not in n}
+    assert {r["tmux_name"] for r in c.get("/api/dao/session_status?remote=1").json()} == SEEN[who]
+    for path in ("/api/dao/active_sessions", "/api/dao/recent_sessions"):
+        assert {r["session_id"] for r in c.get(path).json()} == {n for n in local if path.endswith("recent_sessions") or LOCAL[n][0] in ("container", "host")}, path
+    assert {r["id"] for r in c.get("/api/terminals").json()} == local
+    if who in ("host-1", "auto-p", "auto-a", "auto-b"):
+        assert {p["tmux_name"] for p in c.get("/api/crosstalk/peers").json()["peers"]} == local - {who}
+
+
+def test_all_opens_every_organization_and_not_another_person(world):
+    assert world("operator").put("/api/session-visibility", json={"sees": "all"}).json() == {"sees": "all"}
+    names = lambda who: {r["tmux_name"] for r in world(who).get("/api/dao/session_status?remote=1").json()}
+    assert names("auto-a") == EVERYONE and names("member") == SEEN["member"]
+
+
+@pytest.mark.parametrize("who", ["auto-p", "auto-a", "member"])
+def test_only_the_operator_turns_the_switch(world, who):
+    c = world(who)
+    assert c.put("/api/session-visibility", json={"sees": "all"}).status_code == 403 and vis.mode() == "own"
+    r = c.post("/api/graph/setting", json={"set_id": "dashboard.session.visibility", "schema_revision": 1, "key": "default", "payload": {"sees": "all"}})
+    assert r.status_code >= 400
+    vis._mode = (float("-inf"), "own")
+    assert vis.mode() == "own"
+
+
+@pytest.mark.parametrize("row", [None, {"sees": "everything"}, {}, "unreadable"])
+def test_anything_but_all_is_own(world, monkeypatch, row):
+    from types import SimpleNamespace
+    from tools.graph import settings_ops
+    monkeypatch.setattr(settings_ops, "read_set_member",
+                        lambda *a, **kw: 1 / 0 if row == "unreadable" else row and SimpleNamespace(payload=row))
+    vis._mode = (float("-inf"), "all")
+    assert vis.mode() == "own"
+
+
+# ── CrossTalk ──────────────────────────────────────────────────
+
+def _send(world, who, target):
+    r = world(who).post("/api/crosstalk/send", json={"target": target, "message": "hello"})
+    return r.status_code, r.json().get("error", "").replace(target, "TARGET")
+
+
+@pytest.mark.parametrize("target", ["auto-b", "auto-b@home", "auto-p", "auto-x", "far-b@SJC", "far-b", "far-p@sjc"])
+def test_a_hidden_session_cannot_be_written_to_and_answers_like_none(world, target):
+    nobody = "nobody@SJC" if "@" in target and "home" not in target else "nobody"
+    assert _send(world, "auto-a", target) == _send(world, "auto-a", nobody) == (404, "target session not found: TARGET")
+    assert world.delivered == []
+
+
+@pytest.mark.parametrize("target", ["auto-a2", "host-1", "far-a@SJC", "far-a", "host-2@SJC", "someone@another-members-machine"])
+def test_a_visible_session_and_another_members_machine_are_reached(world, target):
+    assert _send(world, "auto-a", target)[0] == 200 and len(world.delivered) == 1
+
+
+def test_who_wrote_gets_an_answer(world):
+    assert _send(world, "auto-a", "auto-p")[0] == 404
+    assert _send(world, "auto-p", "auto-a")[0] == 200
+    assert _send(world, "auto-a", "auto-p")[0] == 200 and _send(world, "auto-a2", "auto-p")[0] == 404
+    srv.auth_db.insert_message("far-p@SJC", "far-p@SJC", "auto-a", None, None, "from another machine", time.time())
+    assert _send(world, "auto-a", "far-p@SJC")[0] == 200
+    assert _send(world, "auto-b", "auto-p")[0] == 404
+    world("auto-p").post("/api/crosstalk/broadcast", json={"message": "to all"})
+    assert _send(world, "auto-b", "auto-p")[0] == 200           # a broadcast shows its sender too
+
+
+@pytest.mark.parametrize("who", ["auto-a", "auto-p"])
+def test_a_broadcast_reaches_who_is_seen(world, who):
+    world(who).post("/api/crosstalk/broadcast", json={"message": "hi"})
+    assert set(world.delivered) == {n for n in SEEN[who] if "@" not in n} - {who}
+
+
+def test_the_log_shows_messages_between_sessions_one_sees_and_ones_own(world):
+    for a, b in (("auto-b", "host-1"), ("auto-a2", "host-1"), ("auto-p", "auto-a"), ("auto-b", "auto-b"), ("auto-a", "auto-a2"), ("auto-p", "auto-b")):
+        srv.auth_db.insert_message(a, f"TITLE {a}", b, None, None, f"{a}>{b}", time.time())
+    log = lambda who, **q: {m["message"] for m in world(who).get("/api/crosstalk/log", params=q).json()["messages"]}
+    assert log("auto-a") == {"auto-a2>host-1", "auto-p>auto-a", "auto-a>auto-a2"} and len(log("auto-p")) == 6
+    assert len(log("auto-a", limit=1)) == 1                     # the limit counts what is shown
+    assert log("auto-a", session="auto-b") == set()
+
+
+def test_the_diagnostic_of_all_sessions_and_browsers_is_the_operators(world):
+    for who in ("auto-a", "auto-p", "member"):
+        assert world(who).get("/api/diag/sessions").status_code == 403
+
+
+# ── groups ─────────────────────────────────────────────────────
+
+def test_a_group_shows_with_the_members_one_sees(world):
+    for slug, members in (("mixed", ["auto-a", "auto-b", f"far-a@{THERE}"]), ("theirs", ["auto-b"]), ("empty", [])):
+        groups.upsert_group(slug, {"name": slug, "coordinator_session": "auto-b"}, created_by="operator")
+        for m in members:
+            groups.set_session_group(m, slug)
+    c = world("auto-a")
+    shown = {g["slug"]: g for g in c.get("/api/groups").json()["groups"]}
+    assert set(shown) == {"mixed", "empty"}
+    assert (shown["mixed"]["members"], shown["mixed"]["member_count"], shown["mixed"]["coordinator_session"]) == (["auto-a"], 2, "")
+    assert c.get("/api/groups/theirs").json() == c.get("/api/groups/nothing").json()
+    c.post("/api/crosstalk/send", json={"target": "group:mixed", "message": "x"})
+    assert world.delivered == []                                # auto-b is in it and is not told
+    assert c.post("/api/crosstalk/send", json={"target": "group:theirs", "message": "x"}).status_code == 404
+    groups.write_layout({"boards": [{"id": "b1", "name": "One"}], "board_of": {"mixed": "b1", "theirs": "b1"},
+                         "heights": {"auto-b": 5}, "column_order": ["theirs"]})
+    assert c.get("/api/session-board/layout").json()["layout"] == {"boards": [{"id": "b1", "name": "One"}], "board_of": {"mixed": "b1"}}
+    assert len(world("auto-p").get("/api/groups").json()["groups"]) == 3
+
+
+# ── nothing forgotten ──────────────────────────────────────────
+
+#: Limited to the caller's organization and tested so elsewhere (dispatch and
+#: timeline: test_session_files_org_scope and the runs' own tests), or naming no
+#: session (jira, the settings counts).
+UNTESTED = {"/api/dispatch/runs", "/api/dispatch/status", "/api/timeline", "/api/timeline/stats", "/api/jira/probe", "/api/diag/settings/sets"}
+
+
+def test_no_route_lists_a_session_that_is_not_seen(world):
+    """Every GET route without a name in its path, asked by a session of alpha."""
+    c, leaks, failed = world("auto-a"), [], []
+    for r in srv.routes:
+        if isinstance(r, Route) and r.path.startswith("/api/") and "{" not in r.path and "GET" in r.methods \
+                and r.path not in ("/api/events",):
+            answer = c.get(r.path, params={"remote": "1"})
+            text = answer.text
+            if answer.status_code >= 500:
+                failed.append(r.path)
+            if "TITLE auto-b" in text or '"auto-b"' in text or "TITLE far-b" in text or "far-b@" in text or "TITLE auto-p" in text:
+                leaks.append(r.path)
+    assert leaks == []
+    # A route that breaks in this small world shows nothing either way.
+    assert set(failed) <= UNTESTED, sorted(set(failed) - UNTESTED)

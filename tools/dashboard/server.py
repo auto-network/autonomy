@@ -194,6 +194,7 @@ from tools.dashboard import org_runners
 from tools.dashboard import remote_api
 from tools.dashboard import session_address
 from tools.dashboard import beads_home  # noqa: E402
+from tools.dashboard import session_visibility
 from tools.dashboard import vaulted_reads
 from tools.dashboard import web_push, web_push_routes
 from tools.dashboard import image_build_worker
@@ -4514,7 +4515,7 @@ async def api_terminals(request):
             info = _detect_terminal_type(name)
             info["started"] = asyncio.get_event_loop().time()
             result.append({"id": name, "alive": True, **info})
-    return JSONResponse(result)
+    return JSONResponse(await asyncio.to_thread(session_visibility.rows, request, result))
 
 def _host_ok_as(answer):
     """A forward *present* (remote_api.forward) for a microvm session's
@@ -5347,7 +5348,33 @@ async def api_session_models(request):
 
 async def api_session_board_layout_get(request):
     """GET /api/session-board/layout — the operator's board arrangement (dashboard.session.board.layout)."""
-    return JSONResponse({"layout": _layout_dao().read_layout()})
+    layout = _layout_dao().read_layout()
+    if not _groups_all_open(request):
+        # What a session needs of it: the boards by name, and where the groups
+        # it may see are. The rest names the operator's other sessions.
+        who = session_visibility.viewer(request)
+        shown = {g["slug"] for g in _group_dao().list_groups() if _sees_group(who, g)}
+        layout = {"boards": layout.get("boards") or [],
+                  "board_of": {slug: b for slug, b in (layout.get("board_of") or {}).items() if slug in shown}}
+    return JSONResponse({"layout": layout})
+
+
+async def api_session_visibility(request):
+    """GET, PUT /api/session-visibility — whether an organization's session
+    sees only its own organization's sessions (``own``) or everyone's (``all``).
+    The operator's, on both."""
+    refused = api_auth.require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    if request.method == "PUT":
+        try:
+            sees = (await request.json()).get("sees")
+        except (ValueError, AttributeError):
+            sees = None
+        if sees not in (session_visibility.OWN, session_visibility.ALL):
+            return JSONResponse({"error": "sees must be own or all"}, status_code=400)
+        await asyncio.to_thread(session_visibility.set_mode, sees)
+    return JSONResponse({"sees": await asyncio.to_thread(session_visibility.mode)})
 
 
 async def api_session_board_layout_put(request):
@@ -5422,8 +5449,17 @@ async def _broadcast_registry():
 # only its organization's; to it, any other group is one that does not exist.
 
 def _groups_all_open(request) -> bool:
-    principal = api_auth.principal_from_request(request)
-    return not principal.org_bound or principal.org == "personal"
+    return session_visibility.viewer(request).everyone
+
+
+def _sees_group(who, group: dict) -> bool:
+    """A group shows when one of its sessions does; an empty one to whoever may
+    see its creator, and to all when the operator made it, as a place to join."""
+    members = _group_dao().group_members(group["slug"], live_only=False)
+    if who.everyone or any(session_visibility.sees(who, m) for m in members):
+        return True
+    creator = str(group.get("created_by") or "")
+    return not members and (creator == "operator" or "@" in creator and session_visibility.sees(who, creator))
 
 
 def _organization_of_session(request, name: str) -> str | None:
@@ -5491,18 +5527,23 @@ def _not_own_sessions(request, names: list) -> JSONResponse | None:
     return JSONResponse(_NO_SESSION, status_code=404)
 
 
-def _group_with_members(g: dict) -> dict:
+def _group_with_members(request, g: dict) -> dict:
     """``members``: the ones live on this machine (what a local delivery
-    reaches); ``member_count``: every member, on any machine."""
-    out = dict(g)
-    out["members"] = _group_dao().group_members(g["slug"])
-    out["member_count"] = len(_group_dao().group_members(g["slug"], live_only=False))
+    reaches); ``member_count``: every member, on any machine. Both are of the
+    sessions the caller may see."""
+    out, who = dict(g), session_visibility.viewer(request)
+    out["members"] = [m for m in _group_dao().group_members(g["slug"]) if session_visibility.sees(who, m)]
+    out["member_count"] = sum(session_visibility.sees(who, m) for m in _group_dao().group_members(g["slug"], live_only=False))
+    if out.get("coordinator_session") and not session_visibility.sees(who, out["coordinator_session"]):
+        out["coordinator_session"] = ""
     return out
 
 
 async def api_groups_list(request):
     """GET /api/groups — every session group with its live members."""
-    return JSONResponse({"groups": [_group_with_members(g) for g in _group_dao().list_groups()]})
+    return JSONResponse({"groups": [
+        _group_with_members(request, g) for g in _group_dao().list_groups()
+        if _sees_group(session_visibility.viewer(request), g)]})
 
 
 async def api_groups_create(request):
@@ -5541,14 +5582,14 @@ async def api_groups_create(request):
     for m in members:
         _group_dao().set_session_group(str(m), slug, "", creator)
     await _broadcast_registry()
-    return JSONResponse({"ok": True, "group": _group_with_members(g)}, status_code=201)
+    return JSONResponse({"ok": True, "group": _group_with_members(request, g)}, status_code=201)
 
 
 async def api_groups_get(request):
     g = _group_dao().get_group(request.path_params["slug"])
-    if not g:
+    if not g or not _sees_group(session_visibility.viewer(request), g):
         return JSONResponse({"error": "group not found"}, status_code=404)
-    return JSONResponse({"group": _group_with_members(g)})
+    return JSONResponse({"group": _group_with_members(request, g)})
 
 
 async def api_groups_update(request):
@@ -5575,7 +5616,7 @@ async def api_groups_update(request):
     # 2026-11-05): the board shows the name, and a message in every member's
     # transcript per rename only interrupted them.
     await _broadcast_registry()
-    return JSONResponse({"ok": True, "group": _group_with_members(g)})
+    return JSONResponse({"ok": True, "group": _group_with_members(request, g)})
 
 
 async def api_groups_delete(request):
@@ -5699,10 +5740,10 @@ async def api_crosstalk_send(request):
     if target.startswith("group:"):
         slug = target[len("group:"):].strip().lower()
         gdao = _group_dao()
-        grp = gdao.get_group(slug)
-        if not grp:
+        grp, who = gdao.get_group(slug), session_visibility.viewer(request)
+        if not grp or not _sees_group(who, grp):
             return JSONResponse({"error": f"group not found: {slug}"}, status_code=404)
-        members = [m for m in gdao.group_members(slug) if m != sender]
+        members = [m for m in gdao.group_members(slug) if m != sender and session_visibility.sees(who, m)]
         sender_row = dashboard_db.get_session(sender)
         sender_label = (sender_row or {}).get("label", "") or sender
         sender_tab = (gdao.session_group_index().get(gdao.session_key(sender)) or {}).get("group_tab") or ""
@@ -5742,6 +5783,8 @@ async def api_crosstalk_send(request):
     # THIS machine (``host-1@Home`` on Home) is a local session: it delivers
     # here, never through the relay to ourselves.
     target = await asyncio.to_thread(_local_crosstalk_name, target)
+    if target and await asyncio.to_thread(_crosstalk_hidden, request, sender, target):
+        return JSONResponse({"error": f"target session not found: {target}"}, status_code=404)
     remote = await _remote_crosstalk_target(target)
     if isinstance(remote, JSONResponse):
         return remote
@@ -5838,6 +5881,35 @@ async def api_crosstalk_send(request):
         "harness": sender_harness,
         "model": sender_model or None,
     })
+
+
+def _crosstalk_hidden(request, sender: str, target: str) -> bool:
+    """Whether *sender* may not write to *target*: it may not see it, and that
+    session never wrote to it. Who writes to a session shows itself, and gets
+    its answer.
+
+    An address on another member's machine passes: that machine answers only
+    for the organization both are in (:func:`_crosstalk_from_remote`)."""
+    from tools.dashboard import session_presence
+    who = session_visibility.viewer(request)
+    if who.everyone or _deliverable(target) and session_visibility.sees(who, target):
+        return False
+    dao = _group_dao()
+    key = dao.session_key(target)
+    if dao.local_name(key) is None:
+        machine = key.rpartition("@")[2]
+        if machine not in (session_presence._active_roster() or {}) or session_visibility.sees(who, target):
+            return False
+    elif mcp_relay_db.get_session_by_handle(target) is not None:
+        return False                            # a chat: its own grant decides
+    elif "@" not in target and dashboard_db.get_session(target) is None:
+        # Not a session here. It may name one that runs elsewhere, once.
+        elsewhere = [r for r in session_presence.read_presence() if not r["local"] and r["tmux_name"] == target]
+        if any(session_visibility.may_see(who, kind=r.get("type"), org=r.get("org")) for r in elsewhere):
+            return False
+        if elsewhere:
+            key = f"{target}@{elsewhere[0]['machine_pub']}"
+    return key not in {dao.session_key(name) for name in auth_db.who_wrote_to(sender)}
 
 
 async def _crosstalk_from_remote(request, caller) -> JSONResponse:
@@ -6009,7 +6081,10 @@ async def api_crosstalk_broadcast(request):
     now = time.time()
     targets = []
     skipped = 0
+    who = session_visibility.viewer(request)
     for r in rows:
+        if not session_visibility.sees(who, r["tmux_name"]):
+            continue
         la = r["last_activity"]
         if la is None:
             # Fall back to created_at (ISO string)
@@ -6082,14 +6157,15 @@ async def api_crosstalk_peers(request):
         " WHERE state NOT IN ('ENDED','FAILED') AND tmux_name != ?",
         (sender,),
     ).fetchall()
-    peers = [dict(r) for r in rows]
+    who = session_visibility.viewer(request)
+    peers = [dict(r) for r in rows if session_visibility.sees(who, r["tmux_name"])]
     # Co-members' sessions from the organization rosters (auto-qrmlg.8):
     # addressed <name>@<machine>, with the organization and the member
     # persona; ``reachable`` says whether that machine is live at the relay.
     try:
         from tools.dashboard import session_presence
 
-        for row in await asyncio.to_thread(session_presence.org_status_rows):
+        for row in session_visibility.rows(request, await asyncio.to_thread(session_presence.org_status_rows)):
             peers.append({
                 "tmux_name": row["tmux_name"], "type": "remote", "label": row.get("label"),
                 "created_at": row.get("created_at"), "org": row["org"],
@@ -6132,13 +6208,42 @@ async def api_crosstalk_log(request):
                 status_code=400,
             )
 
+    who = session_visibility.viewer(request)
+    # What the caller may not see is left out before the limit counts.
     messages = await asyncio.to_thread(
         auth_db.get_messages,
-        limit=limit,
+        limit=limit if who.everyone else max(limit, _CROSSTALK_LOG_SEARCHED),
         since=since_epoch,
         session=session,
     )
+    if not who.everyone:
+        messages = await asyncio.to_thread(_visible_messages, who, messages, limit)
     return JSONResponse({"messages": messages})
+
+
+#: How far back the log is searched for a caller that sees only part of it.
+_CROSSTALK_LOG_SEARCHED = 5000
+
+
+def _visible_messages(who, messages: list[dict], limit: int) -> list[dict]:
+    """The messages between sessions *who* may see, and its own."""
+    seen: dict[str, bool] = {}
+
+    def shown(name: str) -> bool:
+        if name not in seen:
+            if name.startswith("group:"):
+                group = _group_dao().get_group(name[len("group:"):])
+                seen[name] = bool(group) and _sees_group(who, group)
+            else:
+                seen[name] = session_visibility.sees(who, name)
+        return seen[name]
+    out = []
+    for m in messages:
+        if who.session in (m["sender_session"], m["target_session"]) or shown(m["sender_session"]) and shown(m["target_session"]):
+            out.append(m)
+            if len(out) == limit:
+                break
+    return out
 
 
 async def api_session_startup_trace(request):
@@ -6257,7 +6362,8 @@ async def api_chatwith_sessions(request):
         return JSONResponse({"sessions": []})
     sessions = [s for s in result.stdout.strip().split("\n")
                  if s.startswith("chatwith-") or s.startswith("chat-")]
-    return JSONResponse({"sessions": sessions})
+    who = session_visibility.viewer(request)
+    return JSONResponse({"sessions": [s for s in sessions if session_visibility.sees(who, s)]})
 
 
 
@@ -17555,7 +17661,7 @@ async def api_dao_active_sessions(request):
     # filtered out here (auto-ylj6r Phase 5).
     from tools.dashboard.dao.sessions import _ACTIVE_SESSION_TYPES
     sessions = [s for s in sessions if s.get("type") in _ACTIVE_SESSION_TYPES]
-    return JSONResponse(sessions)
+    return JSONResponse(await asyncio.to_thread(session_visibility.rows, request, sessions))
 
 
 async def api_mock_harness_nonce(request):
@@ -17625,7 +17731,7 @@ async def api_dao_recent_sessions(request):
         dao_sessions.get_recent_sessions,
         None, sort, since, type_group, org,
     )
-    return JSONResponse(sessions)
+    return JSONResponse(await asyncio.to_thread(session_visibility.rows, request, sessions))
 
 
 async def api_dao_session_status(request):
@@ -17659,7 +17765,7 @@ async def api_dao_session_status(request):
         # local row, a session busy on another machine read as an afterthought
         # below this machine's long-idle ones. No activity sorts last.
         rows.sort(key=_status_row_recency, reverse=True)
-    return JSONResponse(rows)
+    return JSONResponse(await asyncio.to_thread(session_visibility.rows, request, rows))
 
 
 def _status_row_recency(row: dict) -> float:
@@ -18614,7 +18720,12 @@ async def api_diag_sessions(request):
     Emits a one-shot ``diag:request`` SSE event, waits for connected tabs to
     POST to /api/diag/client, then aggregates per-layer snapshots so it's
     obvious which layer (file/server/bus/client) first disagrees.
+
+    The operator's: it covers every session, and names their browsers.
     """
+    refused = api_auth.require_global_api_authority(request)
+    if refused is not None:
+        return refused
     _diag_janitor_sweep()
 
     requested = request.query_params.get("session")
@@ -26227,6 +26338,7 @@ routes = [
     Route("/api/groups/{slug}", api_groups_delete, methods=["DELETE"]),
     Route("/api/groups/{slug}/board", api_group_board, methods=["PUT"]),
     Route("/api/session-models", api_session_models, methods=["GET"]),
+    Route("/api/session-visibility", api_session_visibility, methods=["GET", "PUT"]),
     Route("/api/session-board/layout", api_session_board_layout_get, methods=["GET"]),
     Route("/api/session-board/layout", api_session_board_layout_put, methods=["PUT"]),
     Route("/api/session/{tmux_name}/startup-trace", api_session_startup_trace, methods=["GET"]),

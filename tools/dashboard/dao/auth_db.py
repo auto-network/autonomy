@@ -551,6 +551,12 @@ def collect_inbox(target_session: str, limit: int = 100) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def who_wrote_to(session: str) -> set[str]:
+    """Every session that sent *session* a message by name, as the log names it."""
+    return {row[0] for row in get_conn().execute(
+        "SELECT DISTINCT sender_session FROM crosstalk_messages WHERE target_session = ?", (session,))}
+
+
 def get_messages(
     limit: int = 50,
     since: float | None = None,

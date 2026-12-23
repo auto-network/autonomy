@@ -456,4 +456,18 @@
     <div class="text-gray-400">No sessions found</div>
   </template>
 
+  <!-- What an organization's sessions see of the others (dashboard.session.visibility). -->
+  <div class="flex items-center justify-between gap-3 py-3 mt-6 text-sm text-gray-300" style="min-height:44px"
+       x-data="{ sees: '', failed: false,
+                 read(r) { if (!r.ok) throw new Error(r.status); return r.json().then(b => { this.sees = b.sees; this.failed = false }) },
+                 load() { return fetch('/api/session-visibility', { credentials: 'same-origin' }).then(r => this.read(r)).catch(() => {}) },
+                 turn() { return fetch('/api/session-visibility', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+                   body: JSON.stringify({ sees: this.sees === 'all' ? 'own' : 'all' }) }).then(r => this.read(r)).catch(() => { this.failed = true }) } }"
+       x-init="load()" x-show="sees" data-testid="session-visibility">
+    <span>Organizations see each other's sessions</span>
+    <span class="flex items-center gap-3"><span class="text-amber-400" x-show="failed">Not saved</span>
+      <button type="button" role="switch" class="asset-publication-switch" :class="sees === 'all' && 'is-on'" :aria-checked="sees === 'all'"
+              aria-label="Organizations see each other's sessions" @click="turn()" data-testid="session-visibility-switch"><span></span></button></span>
+  </div>
+
 </div>
