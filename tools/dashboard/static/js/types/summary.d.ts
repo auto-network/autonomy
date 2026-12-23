@@ -169,7 +169,7 @@ export interface SessionAskV1 {
   returns?: number;
   /** {by, at, verdict, notes, edited} */
   review?: Record<string, unknown>;
-  /** {option, text, at, by, delivery: pending|delivered|waiting, delivered_at, attempts, to, late}; late: withdrawn | reworded, what the session was doing to the question as they answered */
+  /** {option, text, at, by, delivery: pending|delivered|waiting, delivered_at, attempts, to, late}; late: withdrawn | reworded, what the session was doing to the question as they answered; old = that was found out hours later */
   answer?: Record<string, unknown>;
   /** [{at, state, note}] */
   history?: unknown[];

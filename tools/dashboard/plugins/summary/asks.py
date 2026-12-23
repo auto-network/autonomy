@@ -41,6 +41,7 @@ REVIEWS_PER_DAY = 100     # model reviews per organization per UTC day
 REVIEW_DEADLINE_S = 120
 RETURN_GRACE_S = 15 * 60
 DELIVERY_RETRY_S = 60
+OLD_S = 2 * 3600          # an answer this old when it arrives may no longer apply; the session is told to check
 ANSWER_MAX = 20_000        # an answer is stored whole; past this it is refused, never cut
 BLOCK_TYPES = ("text", "quotes", "facts")         # slice 1; the page also draws the rest
 
@@ -356,7 +357,7 @@ def id_for(row: dict) -> str:
 
 def _mins(seconds: float) -> str:
     m = max(1, int(seconds // 60))
-    return f"{m} minute{'s' if m != 1 else ''}" if m < 120 else f"{m // 60} hours"
+    return f"{m} minute{'s' if m != 1 else ''}" if m < 120 else f"{m // 60} hours" if m < 2880 else f"{m // 1440} days"
 
 
 def shown_work(row: dict, now: float | None = None) -> dict:
@@ -669,6 +670,8 @@ class AskService:
             if stands and held.get("at") != op["at"]:           # whatever the session did with the question meanwhile
                 row = answers_mod.taken_up(row, op)
                 late, todo = row["answer"].get("late"), row["answer"]["delivery"] == "pending"
+                if late and self.clock() - _ts(op["at"]) >= OLD_S:
+                    row["answer"]["old"] = True         # a card they have long forgotten: it never glows (runtime.build_state)
                 self._set(row, "answered", f"answered: {op.get('option')}" + (f"; the session had just {late} it" if late else ""))
                 self.store.write(org, key, row)
             elif undone:
@@ -1098,6 +1101,12 @@ class AskService:
         if late == "reworded":
             follow = ("\nThey answered this while you were putting it differently; the question above is as they saw it. The new "
                       "wording is not on their page. If you still need it answered, ask it under a new id.") + follow
+        ago = self.clock() - _ts(ans.get("at") or "")
+        if ago >= OLD_S:
+            follow = (f"\nTHIS REACHES YOU LATE: they answered at {ans['at'][:16].replace('T', ' ')} UTC, {_mins(ago)} ago. "
+                      + ("It waited because this session could not be reached." if ans["attempts"] > 1 else
+                         "A fault on the way held it back, not they.")
+                      + " Check first whether it still applies. If it doesn't, change nothing, and say so on the card.") + follow
         msg = (f"Answer from the operator to your question \u201c{ans.get('asked') or row['ask']}\u201d: {ans['text']}\n"
                f"(ask {id_for(row)}; option {ans['option']})" + follow)
         try:

@@ -343,6 +343,46 @@ def test_an_answer_belongs_to_the_question_as_they_saw_it(monkeypatch, stage, sy
     assert w.one_writer_each()
 
 
+def test_an_answer_that_arrives_days_late_says_so_and_does_not_look_new(monkeypatch):
+    """Those stored before 2026-12-23 and never heard of."""
+    w = World(monkeypatch)
+    took_it_back(w)
+    w.sync()
+    at = w.at(w.home).answer("autonomy", KEY, "coord", "", "op")["op"]["at"]
+    w.t += timedelta(days=3)
+    w.settle()
+    [(_ref, text)] = w.heard
+    assert "THIS REACHES YOU LATE" in text and at[:16].replace("T", " ") in text and "3 days ago" in text and "still applies" in text
+    assert "A fault on the way" in text
+    w.at(w.sjc).progress("autonomy", KEY, done=True, title="It no longer applied", **updates.EXAMPLE["done"])
+    w.settle()
+    monkeypatch.setattr(runtime, "_ASKS", w.home.svc)
+    monkeypatch.setattr(runtime, "MOCK", True)
+    runtime._SEEN = None
+    monkeypatch.setattr(runtime, "on_page", lambda row, now: True)
+    [card] = [a for t in runtime.build_state()["orgs"][0]["topics"] for a in t["asks"]]
+    assert card["state"] == "done" and card["seen_at"] == card["updated_at"]
+
+
+def test_an_answer_that_waited_for_its_session_says_that(monkeypatch):
+    w = World(monkeypatch)
+    w.session_runs = False
+    w.at(w.home).answer("autonomy", KEY, "coord", "", "op")
+    w.settle()
+    w.session_runs = True
+    w.t += timedelta(hours=3)
+    w.settle()
+    assert "could not be reached" in w.heard[0][1] and "A fault" not in w.heard[0][1]
+    assert not w.card(w.home)["answer"].get("old")                   # it stood on their page all the while: its news is news
+
+
+def test_an_answer_that_arrives_at_once_says_nothing_of_the_kind(monkeypatch):
+    w = World(monkeypatch)
+    w.at(w.home).answer("autonomy", KEY, "coord", "", "op")
+    w.settle()
+    assert "LATE" not in w.heard[0][1]
+
+
 def test_the_new_wording_is_answered_as_the_new_wording(monkeypatch):
     w = World(monkeypatch)
     w.at(w.sjc).submit("autonomy", "s1", "s1@SJC", "B", NEW, subject="s1@sjc")

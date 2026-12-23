@@ -1430,6 +1430,8 @@ def build_state(selected: dict | None = None) -> dict:
                 card.update(use_control.name_for_operator((row.get("submitted") or {}).get("action") or {}))
             if seen is not None:                # null: never seen; left out: unknown, so nothing glows
                 card["seen_at"] = seen.get(key)
+                if (row.get("answer") or {}).get("old") and card["state"] != "yours":
+                    card["seen_at"] = card["updated_at"]        # answered days ago, delivered now: no news to them
             t["asks"].append(card)
         # A project with neither a question nor a status is sent only when a
         # status could be written: the page keeps it among its quiet sections.
