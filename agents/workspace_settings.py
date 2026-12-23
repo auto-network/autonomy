@@ -459,6 +459,8 @@ class WorkspaceV1:
     needs_nested_docker: bool = False
     session_runtime: str | None = None
     network_host: bool = True
+    #: MiB each session container may use; None for the machine's default.
+    memory_limit_mib: int | None = None
     default_tags: tuple[str, ...] = ()
     dispatch_labels: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
@@ -629,6 +631,7 @@ def _workspace_from_setting(
         # asked for. It previously defaulted True, which granted host
         # networking to any workspace that simply omitted the field.
         network_host=bool(setting_payload.get("network_host", False)),
+        memory_limit_mib=setting_payload.get("memory_limit_mib"),
         default_tags=tuple(str(t) for t in (setting_payload.get("tags") or ())),
         dispatch_labels=tuple(
             str(l) for l in (setting_payload.get("dispatch_labels") or ())

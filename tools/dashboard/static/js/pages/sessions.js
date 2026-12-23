@@ -205,6 +205,7 @@
       model: r.model || null,
       disk_bytes: r.disk_bytes != null ? r.disk_bytes : null,
       disk_detail: r.disk_detail || null,
+      end_reason: r.end_reason || '',
       setup_phase: r.setup_phase || 'pending',
       harness_phase: r.harness_phase || 'pending',
       harness_state: r.harness_state || {},
@@ -516,7 +517,7 @@
       },
       ramStr(s) {
         var r = this.resourceFor(s);
-        return (r && r.mem_bytes != null) ? this.fmtBytes(r.mem_bytes) : '—';
+        return window.sessionRamText(r, this.fmtBytes);
       },
       diskStr(s) {
         if (s.is_live) {
@@ -2468,6 +2469,16 @@
               }
             });
           }
+
+          actions.push({
+            label: 'Memory limit…',
+            // The sheet closes for 300 ms after a tap before it can show again.
+            handler: function() {
+              window.sessionMemoryMenu(tmux, function(menu) {
+                setTimeout(function() { window.actionSheet.show(menu); }, 300);
+              });
+            },
+          });
 
           actions.push({
             label: 'Restart Session',

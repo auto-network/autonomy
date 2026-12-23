@@ -3286,3 +3286,24 @@ def test_fetch_origin_repos_only_owners_mapped_in_the_org(monkeypatch):
     assert session_launcher.github_redirect_env(session_launcher.fetch_origin_repos(repos[1:2], "autonomy")) == {}
     # another org's mapping does not count
     assert session_launcher.fetch_origin_repos(repos[:1], "blindhash") == ()
+
+
+# ── memory limit ─────────────────────────────────────────────────
+
+
+def test_every_container_starts_with_a_memory_limit(
+    tmp_path, fake_creds, fake_crosstalk, captured_run, monkeypatch,
+):
+    from agents import session_memory
+    asked = []
+
+    def resolve(name, workspace_mib=None):
+        asked.append((name, workspace_mib))
+        return session_memory.Limit(4096, "workspace")
+    monkeypatch.setattr(session_memory, "resolve", resolve)
+    _run(output_dir=str(tmp_path / "run"), memory_limit_mib=4096)
+    cmd = captured_run[0]
+    assert cmd[cmd.index("--memory") + 1] == "4096m"
+    assert cmd[cmd.index("--memory-swap") + 1] == "4096m"
+    assert cmd.index("--memory") < cmd.index("session-widgets")
+    assert asked == [("test-session", 4096)]

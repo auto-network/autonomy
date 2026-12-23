@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import functools
 import json
 import logging
 import os
@@ -5313,8 +5314,13 @@ class SessionMonitor:
                 )
                 continue
             self._liveness_misses.pop(tmux_name, None)
-            await self._finalize_session_end(tmux_name, row.get("jsonl_path"),
-                                             mark_dead=mark_dead)
+            from tools.dashboard.resource_monitor import resource_monitor
+            reason = await asyncio.to_thread(
+                resource_monitor.limit_death_reason, tmux_name)
+            await self._finalize_session_end(
+                tmux_name, row.get("jsonl_path"),
+                mark_dead=(functools.partial(mark_dead, reason=reason)
+                           if reason else mark_dead))
             # Deliberately NO worktree cleanup here: ending a session is a
             # state transition, never destruction. The tombstoned worktree
             # GC removes eligible dirs hours later (WORKTREE_GC_HORIZON_S)
@@ -5322,9 +5328,6 @@ class SessionMonitor:
             # One final disk measurement so the ended card keeps
             # a footprint; the session leaves the resource poll
             # set for good. Fire-and-forget: never blocks the sweep.
-            from tools.dashboard.resource_monitor import (
-                resource_monitor,
-            )
             asyncio.create_task(
                 resource_monitor.on_session_dead(tmux_name, row),
             )

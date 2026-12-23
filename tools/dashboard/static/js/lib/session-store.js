@@ -1554,6 +1554,50 @@ window.resourcesOutside = function (current, machine) {
   return out;
 };
 
+// A session's memory on its card, and its limit when it has one: "3.1 / 24GB".
+// *plain* is the page's own formatter, for a session without a limit.
+window.sessionRamText = function (r, plain) {
+  if (!r || r.mem_bytes == null) return '—';
+  if (!r.mem_limit_bytes) return plain(r.mem_bytes);
+  var gb = function (n) { return (n / 1073741824).toFixed(1).replace(/\.0$/, ''); };
+  return gb(r.mem_bytes) + ' / ' + gb(r.mem_limit_bytes) + 'GB';
+};
+
+// The "Memory limit" action of a session's menu. *show* puts up a menu
+// ({title, actions}) the way the page shows its own.
+window.sessionMemoryMenu = async function (name, show) {
+  var url = '/api/session/' + encodeURIComponent(name) + '/memory';
+  var gb = function (mib) { return (mib / 1024).toFixed(1).replace(/\.0$/, '') + ' GB'; };
+  var ask = async function (opts) {
+    try {
+      var res = await fetch(url, opts);
+      var body = await res.json().catch(function () { return {}; });
+      return res.ok ? body : { error: body.error || ('HTTP ' + res.status) };
+    } catch (e) { return { error: 'The dashboard did not answer' }; }
+  };
+  var say = function (text) { show({ title: text, actions: [{ label: 'OK', handler: function () {} }] }); };
+  var s = await ask();
+  if (s.error) return say('Memory limit: ' + s.error);
+  var sizes = [0.125, 0.25, 0.375].map(function (part) { return Math.round(s.machine_mib * part / 1024) * 1024; })
+    .concat([s.default_mib, s.ceiling_mib])
+    .filter(function (mib, i, all) {
+      return mib >= 1024 && mib * 10 >= s.used_mib * 11 && mib <= s.ceiling_mib && all.indexOf(mib) === i;
+    }).sort(function (a, b) { return a - b; });
+  show({
+    title: 'Memory limit: ' + (s.limit_mib ? gb(s.limit_mib) : 'none') + ', in use ' + gb(s.used_mib),
+    actions: sizes.map(function (mib) {
+      return {
+        label: gb(mib) + (mib === s.limit_mib ? ' (now)' : mib === s.default_mib ? ' (default)' : ''),
+        handler: async function () {
+          var done = await ask({ method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                 body: JSON.stringify({ limit_mib: mib }) });
+          if (done.error) say('Limit not changed: ' + done.error);
+        },
+      };
+    }),
+  });
+};
+
 // History for the sessions of other machines, from each machine (the
 // /api/resources route is @remote): [{machine, rows: {name@machine: sample}}].
 window.remoteResourceRows = async function () {

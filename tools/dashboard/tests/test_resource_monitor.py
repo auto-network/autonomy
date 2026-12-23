@@ -757,3 +757,191 @@ def test_a_slow_target_resolution_is_inside_the_one_timeout(monitor, hosts, monk
     assert time.monotonic() - t0 < 2
     assert set(monitor.snapshot()["sessions"]) == {"auto-a"}
     assert [h for h, _, _ in hosts.calls] == [HOST_A]       # B never got past its target
+
+
+# ── the memory limit ────────────────────────────────────────────
+
+
+def _limits(d: Path, *, hits: int, kills: int, limit="2147483648") -> None:
+    (d / "memory.max").write_text(f"{limit}\n")
+    (d / "memory.swap.current").write_text("1048576\n")
+    (d / "memory.events.local").write_text(f"max 9\noom {hits}\noom_kill 0\n")
+    (d / "memory.events").write_text(f"max 9\noom {hits}\noom_kill {kills}\n")
+
+
+@pytest.fixture
+def limited(monitor, tmp_path, monkeypatch):
+    """A monitor with one container session at a 2 GiB limit, its cgroup dir,
+    and what the session was told."""
+    d = _make_v2_tree(tmp_path / "cg", f"docker/{CID}")
+    _limits(d, hits=0, kills=0)
+    state = _SessionState(kind="container", container_id=CID,
+                          reader=_CgroupReader("v2-cgroupfs", d, d))
+    monitor._states["auto-t1"] = state
+    told = []
+    monkeypatch.setattr(
+        "tools.dashboard.session_notify.deliver_task_notification_sync",
+        lambda name, nid, **kw: told.append((name, nid, kw["summary"])) or "accepted")
+    monkeypatch.setattr(monitor, "_in_background", lambda key, fn: fn())
+    return monitor, d, told
+
+
+def _sample(m, now):
+    m._sample_cpu_mem("auto-t1", m._states["auto-t1"], now)
+
+
+def test_snapshot_carries_the_limit(limited):
+    m, d, _ = limited
+    _sample(m, 1000.0)
+    assert m.snapshot()["sessions"]["auto-t1"]["mem_limit_bytes"] == 2 << 30
+    _limits(d, hits=0, kills=0, limit="max")
+    _sample(m, 1006.0)
+    assert m.snapshot()["sessions"]["auto-t1"]["mem_limit_bytes"] is None
+
+
+def test_a_kill_at_the_limit_is_told_once_and_repeats_are_gathered(limited):
+    m, d, told = limited
+    _sample(m, 1000.0)
+    _limits(d, hits=1, kills=1)
+    _sample(m, 1006.0)
+    _sample(m, 1012.0)
+    assert len(told) == 1
+    assert "limit of 2 GB" in told[0][2] and "killed 1 process " in told[0][2]
+    _limits(d, hits=4, kills=4)
+    _sample(m, 1018.0)
+    assert len(told) == 1, "within the interval nothing more is said"
+    _sample(m, 1400.0)
+    assert len(told) == 2 and "killed 3 processes" in told[1][2]
+
+
+def test_a_nested_containers_own_limit_is_not_the_sessions(limited):
+    m, d, told = limited
+    _sample(m, 1000.0)
+    _limits(d, hits=0, kills=2)
+    _sample(m, 1006.0)
+    _limits(d, hits=1, kills=3)
+    _sample(m, 1012.0)
+    assert len(told) == 1 and "killed 1 process " in told[0][2]
+
+
+def test_kills_from_before_the_first_sample_are_not_news(limited):
+    m, d, told = limited
+    _limits(d, hits=3, kills=3)
+    _sample(m, 1000.0)
+    assert told == []
+
+
+def test_a_container_ended_by_its_limit_says_so_and_is_told_on_return(limited, monkeypatch):
+    m, d, told = limited
+    _sample(m, 1000.0)
+    (d / "cpu.stat").unlink()               # the container is gone
+    _sample(m, 1006.0)
+    asked = []
+
+    class Events:
+        returncode, stdout = 0, "oom <no value>\ndie 137\n"
+    monkeypatch.setattr("tools.dashboard.resource_monitor.subprocess.run",
+                        lambda cmd, **_kw: asked.append(cmd) or Events)
+    assert m.limit_death_reason("auto-t1") == "Ended at its memory limit of 2 GB"
+    assert f"container={CID}" in asked[0] and asked[0][asked[0].index("--since") + 1] == "999"
+    # It runs again, in a new container.
+    d2 = _make_v2_tree(d.parent, "again")
+    _limits(d2, hits=0, kills=0)
+    m._states["auto-t1"] = _SessionState(
+        kind="container", container_id="fff", reader=_CgroupReader("v2-cgroupfs", d2, d2))
+    _sample(m, 1100.0)
+    assert len(told) == 1 and told[0][2].startswith("This session ended because")
+
+
+def test_a_container_stopped_otherwise_has_no_limit_reason(limited, monkeypatch):
+    m, _d, _ = limited
+    _sample(m, 1000.0)
+
+    class Events:
+        returncode, stdout = 0, "kill <no value>\ndie 137\n"
+    monkeypatch.setattr("tools.dashboard.resource_monitor.subprocess.run",
+                        lambda *_a, **_kw: Events)
+    assert m.limit_death_reason("auto-t1") is None
+    assert m.limit_death_reason("never-seen") is None
+
+
+def test_limit_state_survives_a_dashboard_restart(limited, tmp_path):
+    m, d, _ = limited
+    _sample(m, time.time())
+    m._limit_deaths["auto-t2"] = 1 << 30
+    m.save_state(tmp_path / "snap")
+    again = ResourceMonitor(cpu_interval=6, worktrees_dir=tmp_path)
+    assert again.load_state(tmp_path / "snap")
+    assert again._states["auto-t1"].limit_hits == (0, 0)
+    assert again._limit_deaths == {"auto-t2": 1 << 30}
+
+
+# ── changing it: PUT /api/session/{name}/memory ─────────────────
+
+
+@pytest.fixture
+def memory_api(monkeypatch):
+    """The route over a 48 GiB machine and a session using 4 GiB, unlimited."""
+    from starlette.testclient import TestClient
+
+    from agents import session_memory
+    from tools.dashboard import server as srv
+    from tools.dashboard import unlock_routes
+
+    monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: False)
+    now = {"need_bytes": 4 << 30, "limit_bytes": None}
+    done = []
+    monkeypatch.setattr(srv.resource_monitor, "memory_now",
+                        lambda name: now if name == "auto-t1" else None)
+    monkeypatch.setattr(session_memory, "machine_mib", lambda: 48 * 1024)
+    monkeypatch.setattr(session_memory, "default_mib", lambda: 24 * 1024)
+
+    def apply(name, mib):
+        done.append(("apply", name, mib))
+        now["limit_bytes"] = mib << 20
+    monkeypatch.setattr(session_memory, "apply", apply)
+    monkeypatch.setattr(session_memory, "remember",
+                        lambda name, mib: done.append(("remember", name, mib)))
+    return TestClient(srv.app), done, monkeypatch
+
+
+def test_the_limit_is_changed_in_place_and_kept(memory_api):
+    client, done, _ = memory_api
+    assert client.get("/api/session/auto-t1/memory").json()["limit_mib"] is None
+    resp = client.put("/api/session/auto-t1/memory", json={"limit_mib": 8192})
+    assert resp.status_code == 200 and resp.json()["limit_mib"] == 8192
+    assert done == [("apply", "auto-t1", 8192), ("remember", "auto-t1", 8192)]
+
+
+@pytest.mark.parametrize("name,mib,status", [
+    ("auto-t1", 4200, 409),             # would kill it: 4096 in use
+    ("auto-t1", 40 * 1024, 400),        # above the machine's ceiling
+    ("auto-t1", 10, 400),
+    ("auto-t1", "8192", 400),
+    ("auto-gone", 8192, 404),
+])
+def test_a_limit_that_cannot_be_is_refused_untouched(memory_api, name, mib, status):
+    client, done, _ = memory_api
+    resp = client.put(f"/api/session/{name}/memory", json={"limit_mib": mib})
+    assert resp.status_code == status and resp.json()["error"]
+    assert done == []
+
+
+def test_a_limit_docker_refused_is_not_kept(memory_api):
+    from agents import session_memory
+    client, done, monkeypatch = memory_api
+    monkeypatch.setattr(session_memory, "apply", lambda name, mib: "no such container")
+    resp = client.put("/api/session/auto-t1/memory", json={"limit_mib": 8192})
+    assert resp.status_code == 502 and done == []
+
+
+def test_an_organizations_session_may_not_change_it(memory_api):
+    from starlette.responses import JSONResponse
+
+    from tools.dashboard import server as srv
+    client, done, monkeypatch = memory_api
+    monkeypatch.setattr(srv, "require_global_api_authority",
+                        lambda request: JSONResponse({"error": "no"}, status_code=403))
+    assert client.put("/api/session/auto-t1/memory",
+                      json={"limit_mib": 8192}).status_code == 403
+    assert done == []

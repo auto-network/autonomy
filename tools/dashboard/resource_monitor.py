@@ -108,6 +108,10 @@ _NESTED_DU_TIMEOUT_S = 900.0
 _VM_RESOURCES_PATH = "/api/machine/resources"
 _VM_CALL_TIMEOUT_S = 5.0
 
+#: A session whose processes keep hitting its memory limit is told at most
+#: this often; one notice then covers every kill since the last.
+_LIMIT_NOTICE_INTERVAL_S = 300.0
+
 _BOOTING_STATES = frozenset({
     "requesting", "uploading_workspace", "preparing_workspace", "launching_container",
     "harness_starting",
@@ -165,6 +169,29 @@ class _CgroupReader:
         # Parity with `docker stats` (cgroup_sample.memory_bytes, shared
         # with the host service's capacity rule).
         return _cgroup_memory_bytes(self._mem_dir, v2=self._v2)
+
+    def read_mem_limit(self) -> int | None:
+        """The container's memory limit in bytes; None without one."""
+        if not self._v2:
+            limit = _read_first_int(self._mem_dir / "memory.limit_in_bytes")
+            return limit if limit < 1 << 60 else None
+        text = (self._mem_dir / "memory.max").read_text().strip()
+        return None if text == "max" else int(text)
+
+    def read_swap_bytes(self) -> int:
+        """Swap in use, which counts against the limit too (cgroup v2)."""
+        return _read_first_int(self._mem_dir / "memory.swap.current") if self._v2 else 0
+
+    def read_limit_hits(self) -> tuple[int, int] | None:
+        """``(hits, kills)`` since the container started; None on cgroup v1.
+        Hits come from memory.events.local, which counts this container's own
+        limit only: memory.events also counts a nested container that hit its
+        own. The killed process sits in a child cgroup, so kills come from
+        memory.events."""
+        if not self._v2:
+            return None
+        return (_read_stat_field(self._mem_dir / "memory.events.local", "oom") or 0,
+                _read_stat_field(self._mem_dir / "memory.events", "oom_kill") or 0)
 
 
 def _proc_tree_sample(root_pid: int) -> tuple[int, int]:
@@ -246,6 +273,10 @@ def _parse_docker_size(text: str) -> int | None:
     return None
 
 
+def _gib(n: int) -> str:
+    return f"{n / 2**30:.1f}".removesuffix(".0") + " GB"
+
+
 def _vm_key(row: dict) -> tuple[str, str | None] | None:
     """``(host machine_pub, organization)`` of a microvm session: the host
     call that measures it (host None when its placement names none: no call,
@@ -287,6 +318,13 @@ class _SessionState:
     # latest samples
     cpu_pct: float | None = None
     mem_bytes: int | None = None
+    mem_limit_bytes: int | None = None
+    # (hits, kills) of its memory limit already reported to the session
+    limit_hits: tuple[int, int] | None = None
+    next_limit_notice_at: float = 0.0
+    # (container id, limit, last sample) of the container last measured, kept
+    # when it can no longer be read: how it ended is asked afterwards
+    last_container: tuple[str, int | None, float] | None = None
     sampled_at: float = 0.0
     disk: dict | None = None
     disk_sampled_at: float = 0.0
@@ -352,6 +390,9 @@ class ResourceMonitor:
         self._bg_inflight: set[str] = set()
         self._bg_lock = threading.Lock()
         self._disk_lock = threading.Lock()
+        # sessions whose container the memory limit ended -> that limit in
+        # bytes, told to the session when it runs again
+        self._limit_deaths: dict[str, int] = {}
 
     # ── lifecycle ────────────────────────────────────────────────
 
@@ -427,13 +468,15 @@ class ResourceMonitor:
                     "last_cpu_at": s.last_cpu_at,
                     "cpu_pct": s.cpu_pct,
                     "mem_bytes": s.mem_bytes,
+                    "limit_hits": s.limit_hits,
                     "sampled_at": s.sampled_at,
                     "disk": s.disk,
                     "disk_sampled_at": s.disk_sampled_at,
                     "next_disk_at": dict(s.next_disk_at),
                     "disk_entry_count": dict(s.disk_entry_count),
                 }
-            state = {"version": self._SNAPSHOT_VERSION, "sessions": sessions}
+            state = {"version": self._SNAPSHOT_VERSION, "sessions": sessions,
+                     "limit_deaths": dict(self._limit_deaths)}
             tmp = target.with_suffix(target.suffix + ".tmp")
             tmp.write_text(json.dumps(state))
             tmp.replace(target)
@@ -459,6 +502,7 @@ class ResourceMonitor:
                 return False
             now = time.time()
             restored = 0
+            self._limit_deaths.update(state.get("limit_deaths") or {})
             for name, row in (state.get("sessions") or {}).items():
                 if (now - (row.get("sampled_at") or 0)) > self._SNAPSHOT_MAX_AGE_S:
                     continue
@@ -469,6 +513,8 @@ class ResourceMonitor:
                 s.last_cpu_at = float(row.get("last_cpu_at") or 0)
                 s.cpu_pct = row.get("cpu_pct")
                 s.mem_bytes = row.get("mem_bytes")
+                if row.get("limit_hits"):
+                    s.limit_hits = tuple(row["limit_hits"])
                 s.sampled_at = float(row.get("sampled_at") or 0)
                 s.disk = row.get("disk")
                 s.disk_sampled_at = float(row.get("disk_sampled_at") or 0)
@@ -780,13 +826,106 @@ class ResourceMonitor:
             if state.kind == "container":
                 cpu_ns = state.reader.read_cpu_ns()
                 mem = state.reader.read_mem_bytes()
+                state.mem_limit_bytes = state.reader.read_mem_limit()
+                self._report_limit_hits(name, state, now)
             else:
                 cpu_ns, mem = _proc_tree_sample(state.pane_pid)
         except OSError:
             # Container restarted / process gone — re-resolve next tick.
-            self._states[name] = _SessionState()
+            self._states[name] = _SessionState(last_container=state.last_container)
             return
+        if state.kind == "container":
+            state.last_container = (state.container_id, state.mem_limit_bytes, now)
         self._apply_sample(state, cpu_ns, mem, now)
+
+    # ── the memory limit ─────────────────────────────────────────
+
+    def _report_limit_hits(self, name: str, state: _SessionState, now: float) -> None:
+        """Tell the session when its memory limit killed one of its processes,
+        now or (its whole container) before it was started again."""
+        died_at_limit = self._limit_deaths.pop(name, None)
+        if died_at_limit is not None:
+            self._notify_limit(name, f"{state.container_id[:12]}:ended", (
+                f"This session ended because it reached its memory limit of "
+                f"{_gib(died_at_limit)}, and the kernel killed it."))
+        hits = state.reader.read_limit_hits()
+        if hits is None:
+            return
+        seen = state.limit_hits
+        if seen is None or hits[0] <= seen[0] or hits[1] < seen[1]:
+            # First sight, a new container, or only a nested container's own
+            # limit: nothing to report.
+            state.limit_hits = hits
+            return
+        if hits[1] == seen[1] or now < state.next_limit_notice_at:
+            return
+        killed = hits[1] - seen[1]
+        state.limit_hits = hits
+        state.next_limit_notice_at = now + _LIMIT_NOTICE_INTERVAL_S
+        self._notify_limit(name, f"{state.container_id[:12]}:{hits[1]}", (
+            f"This session reached its memory limit"
+            f"{' of ' + _gib(state.mem_limit_bytes) if state.mem_limit_bytes else ''}, and the "
+            f"kernel killed {killed} process{'es' if killed > 1 else ''} in it. "
+            "A command that ended with exit code 137 or 'Killed' ended for this reason."))
+
+    def _notify_limit(self, name: str, notice: str, summary: str) -> None:
+        from tools.dashboard.session_notify import deliver_task_notification_sync
+
+        logger.warning("resource_monitor: %s: %s", name, summary)
+
+        def send() -> None:
+            outcome = deliver_task_notification_sync(
+                name, f"memory-limit:{notice}", kind="memory-limit", status="killed",
+                summary=summary, body=(
+                    "Don't simply run it again. Find what grew, or use fewer parallel "
+                    "workers. If the work needs more memory, ask the operator: they "
+                    "change the limit on the session's card or with `graph "
+                    f"session-memory {name} --set GB`, without a restart."))
+            if outcome != "accepted":
+                logger.warning("resource_monitor: %s was not told about its memory "
+                               "limit: %s", name, outcome)
+
+        self._in_background(f"limit-notice:{name}", send)
+
+    def limit_death_reason(self, name: str) -> str | None:
+        """Why the container of a session found dead ended, when that was its
+        memory limit; else None. Docker reports the kill also for a container
+        that is already removed."""
+        state = self._states.get(name)
+        if state is None or state.last_container is None:
+            return None
+        container_id, limit, sampled_at = state.last_container
+        if not limit:
+            return None
+        try:
+            out = subprocess.run(
+                ["docker", "events", "--since", str(int(sampled_at) - 1),
+                 "--until", str(int(time.time())), "--filter", f"container={container_id}",
+                 "--format", "{{.Action}} {{.Actor.Attributes.exitCode}}"],
+                capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        events = out.stdout.splitlines()
+        if not any(e.startswith("oom") for e in events) or "die 137" not in events:
+            return None
+        self._limit_deaths[name] = limit
+        return f"Ended at its memory limit of {_gib(limit)}"
+
+    def memory_now(self, name: str) -> dict | None:
+        """The running container's memory, read now: ``need_bytes`` (what a
+        limit must hold: memory without reclaimable file cache, plus swap)
+        and ``limit_bytes``. None when it has no readable container."""
+        state = self._states.get(name)
+        if state is None or state.reader is None:
+            state = _SessionState()
+            self._resolve(name, state)
+        if state.kind != "container":
+            return None
+        try:
+            return {"need_bytes": state.reader.read_mem_bytes() + state.reader.read_swap_bytes(),
+                    "limit_bytes": state.reader.read_mem_limit()}
+        except (OSError, ValueError):
+            return None
 
     @staticmethod
     def _apply_sample(state: _SessionState, cpu_ns: int, mem: int | None,
@@ -975,6 +1114,7 @@ class ResourceMonitor:
                 "backend": s.backend,
                 "cpu_pct": s.cpu_pct,
                 "mem_bytes": s.mem_bytes,
+                "mem_limit_bytes": s.mem_limit_bytes,
                 "sampled_at": s.sampled_at,
                 "disk": s.disk,
                 "disk_sampled_at": s.disk_sampled_at,

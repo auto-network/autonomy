@@ -36,16 +36,19 @@ operations (force push, dropping databases, removing volumes, killing sessions).
   (`deploy/tests/test_image_release.py`,
   `test_dockerignore_keeps_tracked_files.py`). The developer image has pytest
   and the dashboard's dependencies; `--network none` keeps the run away from
-  the node's services. Delete the worktree's `data/agent-runs` afterwards if a
+  the node's services. Your terminal's own memory limit does not cover a
+  container you start, so give it one, with swap in the same limit: without it
+  one runaway test takes the whole machine's memory. `-n 4` keeps the workers
+  within it; add workers only with memory for them. Delete the worktree's `data/agent-runs` afterwards if a
   test left one:
 
   ```bash
   W=/workspace/repo/data/worktrees/<session>
-  docker run --rm --network none \
+  docker run --rm --network none --memory 12g --memory-swap 12g \
     --mount type=volume,src=autonomy-code,dst=/workspace/repo/.git,volume-subpath=.git,readonly \
     --mount type=volume,src=autonomy-data,dst=$W,volume-subpath=worktrees/<session> \
     -w $W --entrypoint python3 \
-    autonomy/autonomy-developer -m pytest -q -p no:cacheprovider <test paths> \
+    autonomy/autonomy-developer -m pytest -q -n 4 -p no:cacheprovider <test paths> \
     2>&1 | tee /tmp/test-results.txt
   ```
 - Commit without asking, never sign, never push; pushing to origin is an

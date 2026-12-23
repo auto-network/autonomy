@@ -115,6 +115,15 @@ def _workspace_network_host(workspace_id: str) -> bool:
     return True
 
 
+def _workspace_memory_limit(workspace_id: str) -> int | None:
+    """The memory limit declared on ``workspace_id``, in MiB. None (this
+    machine's default applies) without one, or for no known workspace."""
+    if not workspace_id:
+        return None
+    ws = load_workspaces().get(workspace_id)
+    return ws.memory_limit_mib if ws else None
+
+
 def _bead_title(bead_id: str) -> str | None:
     """Best-effort Dolt lookup of a bead's title, done once at dispatch.
 
@@ -214,6 +223,7 @@ def main() -> int:
     workspace_model = _workspace_model(args.workspace_id)
     needs_nested_docker, session_runtime = _workspace_runtime(args.workspace_id)
     network_host = _workspace_network_host(args.workspace_id)
+    memory_limit_mib = _workspace_memory_limit(args.workspace_id)
 
     # What the workspace gives a session: its vault links and its environment
     # (auto-2eqpb, auto-sp5wy).
@@ -235,6 +245,7 @@ def main() -> int:
             needs_nested_docker=needs_nested_docker,
             runtime=session_runtime,
             network_host=network_host,
+            memory_limit_mib=memory_limit_mib,
             vault_links=ws.vault_links if ws else (),
             extra_env=(dict(ws.env) or None) if ws else None,
             credential_group=ws.audience if ws else None,
@@ -252,6 +263,7 @@ def main() -> int:
         # Build command without detach and without -it for batch --print mode
         import shlex
         import subprocess
+        from agents import session_memory
         from agents.session_launcher import (
             _auth_secret_env, _carried_env_files,
             _resolve_credentials, _setup_auth_docker_args,
@@ -357,6 +369,8 @@ def main() -> int:
             "docker", "run",
             "--rm",
             "--name", args.name,
+            *session_memory.docker_args(
+                session_memory.resolve(args.name, memory_limit_mib)),
             *network_args,
             "-e", f"BD_ACTOR={args.session_type}:{args.name}",
             "-e", "BD_READONLY=0",

@@ -3393,6 +3393,7 @@ def launch_session(
     github_alias_hosts: tuple = (),
     command: list | None = None,
     token_expires_at: float | None = None,
+    memory_limit_mib: int | None = None,
 ) -> str | None:
     """Launch an agent container session.
 
@@ -3425,6 +3426,9 @@ def launch_session(
             job's, auto-9grfd; :func:`prepare_launch`).
         token_expires_at: When the session token minted here expires (epoch
             seconds): a job's maximum run time. None: it does not.
+        memory_limit_mib: The workspace's memory limit. The session's own
+            limit wins over it, this machine's default applies without
+            either (:mod:`agents.session_memory`).
         output_dir: Pre-created output directory. If None, a new directory under
                     data/agent-runs/ is created using name + UTC timestamp.
         model: Optional model id to pass to the selected harness. When omitted,
@@ -3507,6 +3511,7 @@ def launch_session(
         mount_args, discover_topology, SocketMountRefused, MountUnresolvable,
         VolumeSubpathUnsupported,
     )
+    from agents import session_memory
     from agents.use_gate import require_use
 
     require_use(session_type, metadata)
@@ -3692,6 +3697,7 @@ def launch_session(
         # thread' after ~20k defunct entries — 2026-07-08/09 incidents).
         "--init",
         "--name", name,
+        *session_memory.docker_args(session_memory.resolve(name, memory_limit_mib)),
         *network_args,
         "-e", f"BD_ACTOR={session_type}:{name}",
         "-e", f"AUTONOMY_SESSION={name}",

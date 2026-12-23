@@ -314,6 +314,9 @@
     <template x-if="!s.is_live && typeof whenLine === 'function' && whenLine(s)">
       <div class="sc-when" x-text="whenLine(s)" data-testid="sc-when"></div>
     </template>
+    <template x-if="!s.is_live && s.end_reason">
+      <div class="sc-when" x-text="s.end_reason" data-testid="sc-end-reason"></div>
+    </template>
 
     <!-- Title. Librarian rows get an optional target-bead title suffix in
          muted color (e.g. "review_report · auto-dkhyx — Fix X"); all other

@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .session_memory import validate_limit_mib
 from .registry import (
     publication_band,
     RemediationRef,
@@ -498,6 +499,7 @@ class WorkspaceV1(SettingSchema):
         "needs_nested_docker": bool,
         "session_runtime": str,
         "network_host": bool,
+        "memory_limit_mib": int,
         "repos": list,
         "host_root_mount": dict,
         "env": dict,
@@ -576,6 +578,15 @@ class WorkspaceV1(SettingSchema):
             "type": "boolean",
             "description": "Use --network=host so the container can reach localhost services",
             "default": False,
+        },
+        "memory_limit_mib": {
+            "type": "integer",
+            "description": (
+                "Memory each session container of this workspace may use, in "
+                "MiB, swap included. Omitted: the default of the machine it "
+                "runs on (autonomy.session.memory-default). A machine never "
+                "grants more than its own ceiling."
+            ),
         },
         "repos": {
             "type": "array",
@@ -688,6 +699,8 @@ class WorkspaceV1(SettingSchema):
                     f"{want.__name__ if isinstance(want, type) else want}, "
                     f"got {type(val).__name__}"
                 )
+        if "memory_limit_mib" in payload:
+            validate_limit_mib(cls.__name__, payload["memory_limit_mib"])
         # List element types.
         for key in ("env_from_host", "tags", "dispatch_labels"):
             if key in payload:

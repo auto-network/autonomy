@@ -1098,7 +1098,7 @@
       // inline popover anchored to the card — never the global action sheet,
       // which is the phone's slide-up tray and dims the whole screen.
       sessionActions(s) {
-        var tmux = s.session_id || s.id, actions = [];
+        var tmux = s.session_id || s.id, actions = [], self = this;
         var put = function (url, opts) { return fetch(url, opts || { method: 'POST' }); };
         if (s.is_live) {
           actions.push({ icon: s.nag_enabled ? '🔕' : '🔔', label: s.nag_enabled ? 'Disable nag' : 'Enable nag (15m)', handler: function () {
@@ -1112,6 +1112,12 @@
             if (window.navigateTo) window.navigateTo(url, { sessionKnown: true }); else window.location.href = url;
           } });
           actions.push({ icon: '⧉', label: 'Copy session name', handler: function () { try { navigator.clipboard.writeText(tmux); } catch (e) {} } });
+          actions.push({ icon: '▤', label: 'Memory limit…', handler: function () {
+            window.sessionMemoryMenu(tmux, function (menu) {
+              self.menuActions = [{ icon: '▤', label: menu.title }].concat(menu.actions);
+              self.menuFor = tmux;
+            });
+          } });
           actions.push({ icon: '↻', label: 'Restart session', handler: function () { put('/api/session/' + encodeURIComponent(tmux) + '/restart'); } });
           actions.push({ icon: '✕', label: 'Close session', style: 'destructive', handler: function () { put('/api/terminal/' + encodeURIComponent(tmux) + '/kill'); } });
         }
@@ -1138,7 +1144,7 @@
       toggleResourceTip(s) { var k = this.resourceTipKey(s); this._resourceTipOpen = this._resourceTipOpen === k ? null : k; },
       fmtBytes: fmtBytes,
       cpuStr(s) { var r = this.resourceFor(s); return (r && r.cpu_pct != null) ? r.cpu_pct.toFixed(r.cpu_pct >= 10 ? 0 : 1) + '%' : '—'; },
-      ramStr(s) { var r = this.resourceFor(s); return (r && r.mem_bytes != null) ? fmtBytes(r.mem_bytes) : '—'; },
+      ramStr(s) { var r = this.resourceFor(s); return window.sessionRamText(r, fmtBytes); },
       diskStr(s) { var r = this.resourceFor(s); return (r && r.disk && r.disk.total != null) ? fmtBytes(r.disk.total) : '—'; },
       diskDetail(s) { var r = this.resourceFor(s); return (r && r.disk && r.disk.components) ? Object.keys(r.disk.components).map(function (k) { return [k, fmtBytes(r.disk.components[k])]; }) : []; },
       sparkSvg() { return ''; },

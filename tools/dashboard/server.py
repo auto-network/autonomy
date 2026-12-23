@@ -5143,6 +5143,87 @@ async def api_resources_refresh(request):
     return JSONResponse({"tmux_name": tmux_name, "disk": disk})
 
 
+async def _vm_memory_fixed(request, host):
+    """The memory routes' runtime forward for a microvm session."""
+    return JSONResponse(
+        {"error": "a microVM session's memory is its machine type, chosen at launch"},
+        status_code=409)
+
+
+def _memory_status(tmux_name: str) -> dict | None:
+    """What the memory routes answer, in MiB; None without a running container."""
+    from agents import session_memory
+
+    now = resource_monitor.memory_now(tmux_name)
+    if now is None:
+        return None
+    limit = now["limit_bytes"]
+    return {
+        "tmux_name": tmux_name,
+        "limit_mib": limit >> 20 if limit is not None else None,
+        "used_mib": now["need_bytes"] >> 20,
+        "default_mib": session_memory.default_mib(),
+        "ceiling_mib": session_memory.ceiling_mib(),
+        "machine_mib": session_memory.machine_mib(),
+    }
+
+
+@remote_api.remote("fleet", session_field="tmux_name", runtime=True,
+                   runtime_forward=_vm_memory_fixed)
+async def api_session_memory_get(request):
+    """GET /api/session/{tmux_name}/memory: its limit and use, this machine's
+    default and the most a session may get here."""
+    tmux_name = request.path_params["tmux_name"]
+    status = await asyncio.to_thread(_memory_status, tmux_name)
+    if status is None:
+        return JSONResponse(
+            {"error": f"no running container: {tmux_name}"}, status_code=404)
+    return JSONResponse(status)
+
+
+@remote_api.remote("fleet", session_field="tmux_name", runtime=True,
+                   runtime_forward=_vm_memory_fixed)
+async def api_session_memory_put(request):
+    """PUT /api/session/{tmux_name}/memory {"limit_mib": N}: change a running
+    session's memory limit, without a restart, and keep it for its next start.
+    The operator's to do: a session that needs more asks."""
+    from agents import session_memory
+    from tools.graph.schemas.registry import SchemaValidationError
+    from tools.graph.schemas.session_memory import validate_limit_mib
+
+    denied = require_global_api_authority(request)
+    if denied is not None:
+        return denied
+    tmux_name = request.path_params["tmux_name"]
+    body = await request.json()
+    mib = body.get("limit_mib") if isinstance(body, dict) else None
+    try:
+        validate_limit_mib("memory", mib)
+    except SchemaValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    def change() -> tuple[dict, int]:
+        status = _memory_status(tmux_name)
+        if status is None:
+            return {"error": f"no running container: {tmux_name}"}, 404
+        if mib > status["ceiling_mib"]:
+            return {"error": f"this machine gives one session at most "
+                             f"{status['ceiling_mib'] / 1024:.1f} GB"}, 400
+        # Docker accepts a limit below what is in use, and the kernel then
+        # kills the session: leave it a tenth to move in.
+        if mib * 10 < status["used_mib"] * 11:
+            return {"error": f"the session uses {status['used_mib'] / 1024:.1f} GB now; "
+                             "a limit that low would kill it"}, 409
+        refused = session_memory.apply(tmux_name, mib)
+        if refused is not None:
+            return {"error": f"Docker refused the limit: {refused}"}, 502
+        session_memory.remember(tmux_name, mib)
+        return _memory_status(tmux_name) or {"tmux_name": tmux_name, "limit_mib": mib}, 200
+
+    answer, code = await asyncio.to_thread(change)
+    return JSONResponse(answer, status_code=code)
+
+
 async def api_monitor_register(request):
     """POST /api/monitor/register — register a session with the in-process monitor.
 
@@ -11387,6 +11468,7 @@ def _launch_job(definition: dict, holder: str, org: str) -> str | None:
         runtime=proj.session_runtime,
         working_dir=proj.working_dir or "/workspace/repo",
         network_host=proj.network_host,
+        memory_limit_mib=getattr(proj, "memory_limit_mib", None),
         capabilities=proj.capabilities,
         vault_links=getattr(proj, "vault_links", ()),
         credential_group=getattr(proj, "audience", None),
@@ -11659,6 +11741,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             runtime=proj.session_runtime,
             working_dir=working_dir,
             network_host=proj.network_host,
+            memory_limit_mib=getattr(proj, "memory_limit_mib", None),
             capabilities=proj.capabilities,
             vault_links=getattr(proj, "vault_links", ()),
             credential_group=getattr(proj, "audience", None),
@@ -11980,6 +12063,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 resume_uuid=cfg["resume_uuid"],
                 initial_message=launch_message,
                 network_host=proj.network_host,
+                memory_limit_mib=getattr(proj, "memory_limit_mib", None),
                 capabilities=proj.capabilities,
                 vault_links=getattr(proj, "vault_links", ()),
                 credential_group=getattr(proj, "audience", None),
@@ -24385,6 +24469,7 @@ def _prepare_agent_action_workspace(
         "needs_nested_docker": workspace.needs_nested_docker,
         "runtime": workspace.session_runtime,
         "network_host": workspace.network_host,
+        "memory_limit_mib": getattr(workspace, "memory_limit_mib", None),
         "capabilities": workspace.capabilities,
         "vault_links": workspace.vault_links,
     }
@@ -26796,6 +26881,8 @@ routes = [
     Route("/api/session/{tmux_name}/interrupt", api_session_interrupt, methods=["POST"]),
     Route("/api/session/{tmux_name}/background", api_session_background, methods=["POST"]),
     Route("/api/session/{tmux_name}/label", api_session_label, methods=["PUT"]),
+    Route("/api/session/{tmux_name}/memory", api_session_memory_get, methods=["GET"]),
+    Route("/api/session/{tmux_name}/memory", api_session_memory_put, methods=["PUT"]),
     Route("/api/session/{tmux_name}/topics", api_session_topics, methods=["PUT"]),
     Route("/api/session/{tmux_name}/role", api_session_role, methods=["PUT"]),
     Route("/api/session/{tmux_name}/group", api_session_group, methods=["PUT"]),

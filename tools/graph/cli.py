@@ -2374,6 +2374,31 @@ def cmd_set_topics(args):
     print(f"  \u2713 Topics set ({len(args.topics)} lines)")
 
 
+def cmd_session_memory(args):
+    """Show a session's memory limit and use, or change the limit."""
+    import urllib.parse
+
+    client = get_client()
+    if not isinstance(client, HttpClient):
+        print("Error: graph session-memory needs the dashboard API", file=sys.stderr)
+        sys.exit(1)
+    path = f"/api/session/{urllib.parse.quote(args.session or _get_session_name(), safe='@')}/memory"
+    try:
+        s = (client._put(path, {"limit_mib": round(args.set * 1024)})
+             if args.set is not None else client._get(path))
+    except (ValueError, LookupError, RuntimeError, PermissionError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if args.json:
+        print(json.dumps(s, indent=2, sort_keys=True))
+        return
+    gb = lambda mib: f"{mib / 1024:.1f} GB"
+    print(f"{s['tmux_name']}: limit {gb(s['limit_mib']) if s['limit_mib'] else 'none'}, "
+          f"in use {gb(s['used_mib'])}")
+    print(f"  this machine: {gb(s['machine_mib'])} RAM, default {gb(s['default_mib'])}, "
+          f"at most {gb(s['ceiling_mib'])} for one session")
+
+
 def cmd_remote(args):
     """Query another of the operator's fleet machines over session-control/1."""
     client = get_client()
@@ -6445,6 +6470,16 @@ def main():
     p = sub.add_parser("set-topics", help="Set topic status lines on the session card")
     p.add_argument("topics", nargs="+", help="Topic strings for session card")
     p.set_defaults(func=cmd_set_topics)
+
+    p = sub.add_parser(
+        "session-memory",
+        help="Show a session's memory limit, or change it without a restart")
+    p.add_argument("session", nargs="?", help="Session name, or name@machine (default: this one)")
+    p.add_argument("--set", type=float, metavar="GB",
+                   help="New limit, swap included; kept for the session's next start "
+                        "(needs the operator's authority)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_session_memory)
 
     # set-role
     # group — session groups, the Session Board's columns (auto-q9y6e.2)

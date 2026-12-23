@@ -1274,6 +1274,16 @@ def poll_container(container_id: str) -> tuple[bool, int]:
         return False, -1
 
 
+def _killed_by_memory_limit(container_name: str) -> bool:
+    try:
+        out = subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.OOMKilled}}", container_name],
+            capture_output=True, text=True, timeout=10)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return out.stdout.strip() == "true"
+
+
 def collect_results(agent: RunningAgent, exit_code: int) -> DispatchResult:
     """Collect results from a completed agent container.
 
@@ -1325,6 +1335,10 @@ def collect_results(agent: RunningAgent, exit_code: int) -> DispatchResult:
         except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
             pass
 
+    error = "" if exit_code == 0 else f"Agent exited with code {exit_code}"
+    if exit_code == 137 and _killed_by_memory_limit(agent.container_name):
+        error = "The run reached its memory limit and the kernel killed it (exit code 137)"
+
     # Remove the stopped container (no --rm in detach mode)
     remove_container(agent.container_name)
 
@@ -1339,7 +1353,7 @@ def collect_results(agent: RunningAgent, exit_code: int) -> DispatchResult:
         exit_code=exit_code,
         decision=decision,
         output_dir=output_dir,
-        error="" if exit_code == 0 else f"Agent exited with code {exit_code}",
+        error=error,
         commit_hash=commit_hash,
         worktree_path=agent.worktree_path,
         branch=agent.branch,

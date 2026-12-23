@@ -281,6 +281,8 @@ class SessionLifecycleStateWriter:
                 },
                 sort_keys=True,
             )
+        elif to_state == "ENDED" and reason:
+            lifecycle_detail = json.dumps({"reason": reason})
 
         # Only a launch or a revive is activity. Stopping and dying are not:
         # last_activity keeps the session's real last-activity time (ended_at
