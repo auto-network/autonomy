@@ -75,6 +75,19 @@ def _genesis_id(slug: str) -> str | None:
         return None
 
 
+def _founding_id(slug: str) -> str | None:
+    """The id in the organization's founding record. It is the one it
+    registers with, so it holds before a registration too."""
+    from tools.network.ledger.store import open_org_ledger
+
+    try:
+        with open_org_ledger(slug) as store:
+            value = store.get(store.ledger.genesis_id).payload.get("org")
+            return value if isinstance(value, str) and value else None
+    except Exception:
+        return None
+
+
 def _org_uuid(slug: str) -> str | None:
     from tools.dashboard.network_routes import _first_member
     from tools.graph.schemas.network_identity import NETWORK_BINDING_SET_ID
@@ -90,9 +103,11 @@ def _org_uuid(slug: str) -> str | None:
 def sync_org_targets() -> list[dict]:
     """The organizations the browser should mint a ``fleet:sync`` persona
     certificate for at sign-on: every local org with a genesis this node
-    holds a persona in and a registry binding (its serving machine seed is
-    delivered keyed by that org uuid). Every failure is a skip, never a
-    raise."""
+    holds a persona in. The certificate names no registration: an
+    organization that isn't registered gets one too, and with it its rows
+    that only its members' machines write (which sessions run). Its serving
+    machine seed is delivered keyed by the org uuid, once it is registered.
+    Every failure is a skip, never a raise."""
     from tools.graph import org_ops
 
     targets = []
@@ -104,7 +119,7 @@ def sync_org_targets() -> list[dict]:
             persona_pub = org_ops.persona_pub_for_org(genesis_id)
         except Exception:
             persona_pub = None
-        org_uuid = _org_uuid(slug)
+        org_uuid = _org_uuid(slug) or _founding_id(slug)
         if not persona_pub or not org_uuid:
             continue
         targets.append({"scope": slug, "genesis_id": genesis_id,
