@@ -329,6 +329,13 @@ def test_the_installer_prints_the_code_only_where_one_is_needed(script, path):
 
 
 @BOTH
+def test_an_older_image_answers_with_the_code_alone(script):
+    body = ("docker() { echo ABCD-EFGH-JKMN; }\nHTTP_PORT=80 PORT=8080\n"
+            + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
+    assert "http://localhost:80/first-setup#code=ABCD-EFGH-JKMN\n" in _bash(body)
+
+
+@BOTH
 def test_a_machine_that_is_set_up_is_told_nothing_about_a_code(script):
     body = ("docker() { return 3; }\nHTTP_PORT=80 PORT=8080\n"
             + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")

@@ -198,6 +198,8 @@ first_visit() {  # first_visit <dashboard container>
     # The dashboard says itself whether localhost needs the code.
     if answer="$(docker exec -u autonomy "$1" python3 -m tools.dashboard.first_setup --installer 2>/dev/null)" && [[ -n "$answer" ]]; then
         code="${answer%% *}"
+        # An image from before --installer answers with the code alone.
+        [[ "$answer" == *" "* ]] || answer="$code /first-setup#code=$code"
         echo "  on this computer:    http://localhost:${HTTP_PORT}${answer#* }"
         echo "  from another device: https://<this-host>:${PORT}/first-setup#code=${code}"
         echo "                       (self-signed certificate, accept once)"
