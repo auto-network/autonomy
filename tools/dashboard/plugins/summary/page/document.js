@@ -338,6 +338,7 @@
     keep.onclick = keepIt; back.onclick = putBack;
     /* Said about the wording *id*, perhaps while the last decision is still being saved: done right after it, about that wording and no other. */
     function spoken(id, yes) {
+      if (closed) return;
       if (busy) { setTimeout(function () { spoken(id, yes); }, 60); return; }
       if (sel && sel.sug && sel.sug.id === id) { if (yes) keepIt(); else putBack(); }
       else if (!yes && justKept && justKept.said === id) undo(justKept.id);
@@ -346,7 +347,7 @@
     function keepIt() {
       var g = sel && sel.sug; if (!g || busy) return; busy = true; epoch++; toast.classList.remove('on'); settle(); buzz(); var u = sel.units[0], at_ = sel; showOld = false; tint(u); u.el.classList.add('keep');
       var id = g.id; decide(g, true).then(function (r) { id = r.comment && r.comment.id || r.comment || g.id; return load(); }).then(function (d) {
-        kept++; forget(at_); setTimeout(function () { justKept = { said: g.id, id: id }; var k = d.suggestions.filter(function (x) { return x.id === id; })[0], end = k && k.end != null ? k.end : at_.end; doc = d; hear(d); paint([]); render(); goOn(end); notice('Kept', 'Undo', function () { undo(id); }); busy = false; epoch++; }, 420);
+        kept++; forget(at_); setTimeout(function () { try { if (closed) return; justKept = { said: g.id, id: id }; var k = d.suggestions.filter(function (x) { return x.id === id; })[0], end = k && k.end != null ? k.end : at_.end; doc = d; hear(d); paint([]); render(); goOn(end); notice('Kept', 'Undo', function () { undo(id); }); } finally { busy = false; epoch++; } }, 420);
       }).catch(function (e) { u.el.classList.remove('keep'); busy = false; epoch++; sorry(e); });
     }
     function putBack() {
