@@ -164,6 +164,9 @@ class PluginManifest(BaseModel):
     # For a plugin whose instructions only hold where it is live (the summary
     # page shows only some organizations).
     skill_orgs: Optional[List[str]] = None
+    # The same where the plugin decides it while it runs: "module:function",
+    # which returns the organizations. One that fails gives the skill to nobody.
+    skill_orgs_from: Optional[str] = None
     # The page (its ``paths`` and its ``/pages/<id>`` fragment) opens for a
     # valid session bearer, not only the operator's cookie, so an agent can
     # point a browser at what it made. Only for a page whose shell carries no

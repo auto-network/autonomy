@@ -242,3 +242,34 @@ def test_what_may_lie_in_one_that_cant_be_read_isnt_missing():
         po.holding(po.Orgs(shown=("a",), not_known_here=("d",)), {"a"}.__contains__, "d")
     with pytest.raises(po.Unreadable):
         po.holding(po.Orgs(known=False), {"a"}.__contains__, "a")
+
+
+def test_switching_one_on_leaves_the_others_and_everything_else_in_the_setting(real, monkeypatch):
+    monkeypatch.setattr(po, "LIST", po.PageOrgs())
+    from tools.dashboard.plugins.summary import librarian
+    store = librarian.service().store
+    assert po.set_unattended(ORG, True) == (ORG,)                       # nothing was ever set
+    assert store.config(strict=True)["status_mode"] == "on" and po.LIST.now().unattended == (ORG,)
+    from tools.dashboard.plugins.summary.entrypoints.schemas import CONFIG_KEY, CONFIG_SET_ID
+    row = settings_ops.read_set(CONFIG_SET_ID, key_equals=CONFIG_KEY, org="personal", peers=[]).to_dict()[CONFIG_KEY]
+    settings_ops.override_setting(row.id, {"status_mode": "manual", "review_on": "compare", "page_orgs": [ORG, "personal"]}, org="personal")
+    assert po.set_unattended("personal", True) == (ORG, "personal")
+    assert po.set_unattended(ORG, False) == ("personal",)
+    got = store.config(strict=True)
+    assert (got["status_mode"], got["review_on"], got["page_orgs"], got["unattended_orgs"]) == ("manual", "compare", [ORG, "personal"], ["personal"])
+    assert po.LIST.now().unattended == ("personal",)
+    monkeypatch.setattr(settings_ops, "read_set", lambda *a, **k: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        po.set_unattended(ORG, True)                    # unreadable: nothing is written over what it says
+
+
+def test_who_is_told_about_graph_ask_is_who_the_page_shows(real, monkeypatch):
+    from agents import primer_renderer
+    from tools.dashboard.plugin_api import loader
+    manifest = next(p for p in loader.discover() if p.manifest.id == "summary").manifest
+    monkeypatch.setattr(po, "LIST", po.PageOrgs())
+    assert primer_renderer._skill_orgs(manifest) == [ORG, "personal"]
+    monkeypatch.setattr(po, "LIST", po.PageOrgs(settings=lambda: 1 / 0))
+    assert primer_renderer._skill_orgs(manifest) == []
+    monkeypatch.setattr(po, "shown", lambda: 1 / 0)
+    assert primer_renderer._skill_orgs(manifest) == []

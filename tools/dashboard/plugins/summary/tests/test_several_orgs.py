@@ -122,7 +122,7 @@ def test_the_same_key_in_two_is_refused_until_the_page_says_which(page):
 
 
 OPERATORS = {"state", "answer", "message", "message/dismiss", "revert", "dismiss", "seen", "look", "live", "reviews", "waiting/reset", "attention/reset",
-             "project/run", "project/reset", "document/{note}", "document/{note}/say", "document/{note}/decide", "document/{note}/undo"}
+             "project/run", "project/reset", "document/{note}", "document/{note}/say", "document/{note}/decide", "document/{note}/undo", "unattended"}
 MACHINES = {"succeed", "answer/arrived", "message/arrived", "tasks/local", "live/local", "reviews/local", "project/run/local"}
 
 
@@ -332,6 +332,18 @@ def test_a_document_in_two_is_unclear_and_not_missing(page, monkeypatch):
     assert page("operator", "GET", "document/abcdef12-345")[1]["status"] == "unreadable"
 
 
+def test_only_the_operator_switches_statuses_and_only_where_the_page_is(page, monkeypatch):
+    done = []
+    monkeypatch.setattr(page_orgs, "set_unattended", lambda o, on: done.append((o, on)))
+    for body, status in (({"org": ORG, "on": True}, 200), ({"org": ORG, "on": False}, 200), ({"org": "elsewhere", "on": True}, 404),
+                         ({"on": True}, 400), ({"org": ORG, "on": "yes"}, 400)):
+        assert page("operator", "POST", "unattended", body)[0] == status, body
+    assert page("s1", "POST", "unattended", {"org": ORG, "on": True})[0] == 403
+    assert done == [(ORG, True), (ORG, False)]
+    monkeypatch.setattr(page_orgs, "set_unattended", lambda o, on: 1 / 0)
+    assert page("operator", "POST", "unattended", {"org": ORG, "on": True})[1]["status"] == "unreadable"
+
+
 @pytest.mark.parametrize("path, body", [("answer", {"option": "no", "n": N[:-1] + "9"}), ("revert", {"n": N[:-1] + "8", "only": N}), ("dismiss", {"n": N[:-1] + "7"})])
 def test_a_reading_that_fails_on_the_way_changes_nothing_that_stands(page, busy, path, body):
     """The card is found, and one of the readings after that fails, whichever."""
@@ -419,3 +431,87 @@ def test_the_only_organization_in_trouble_for_a_moment_is_never_a_server_error(p
         return real(*a)
     monkeypatch.setattr(runtime, "_org_state", state)
     assert page("operator", "POST", "message", {"to": {"ref": "s1@alpha"}, "text": "Hello", "n": N})[0] == status
+
+
+# ---- an organization whose rows can't be signed now (auto-y5vsm), beside one where all is well
+
+@pytest.fixture
+def unsigned(page, monkeypatch):
+    """``unsigned(True)``: this dashboard can sign nothing for ORG; ``False``: it can again."""
+    signer = settings_ops._SIGNER_PROVIDER
+    monkeypatch.setattr(settings_ops, "personal_delegate_audited_is_warm", lambda: False)
+    return lambda on: monkeypatch.setattr(settings_ops, "_SIGNER_PROVIDER", (lambda o: None) if on else signer)
+
+
+def test_what_cant_be_signed_says_so_in_its_own_word(page, unsigned):
+    """And not "can't be read", which _act says of everything else."""
+    assert page("operator", "POST", "answer", {"ask": "s1@tag:q1", "option": "yes", "n": N, "org": ORG})[0] == 200
+    unsigned(True)
+    before = _rows(ORG)
+    for path, body in (("revert", {"ask": "s1@tag:q1", "n": N[:-1] + "2", "only": N}), ("dismiss", {"ask": "s1@tag:q1", "n": N[:-1] + "3"}),
+                       ("message", {"to": {"ref": "s1@alpha"}, "text": "Hello", "n": N[:-1] + "4"})):
+        status, said = page("operator", "POST", path, {**body, "org": ORG})
+        assert (status, said["status"], said["error"]) == (503, "locked", api.NOT_SAVED["locked"]), path
+    assert _rows(ORG) == before
+    # The other one, and what is the operator's own, go on.
+    assert page("operator", "POST", "answer", {"ask": "p1@tag:q1", "option": "yes", "org": "personal"})[0] == 200
+    assert page("operator", "POST", "seen", {"ask": "s1@tag:q1", "at": asks.now_iso(), "org": ORG})[0] == 200
+    unsigned(False)
+    assert page("operator", "POST", "revert", {"ask": "s1@tag:q1", "n": N[:-1] + "2", "only": N, "org": ORG})[1]["status"] == "reverted"
+
+
+def test_the_first_answer_and_a_document_too(page, unsigned, monkeypatch):
+    unsigned(True)
+    assert page("operator", "POST", "answer", {"ask": "s1@tag:q1", "option": "yes", "n": N, "org": ORG})[1]["status"] == "locked"
+    from tools.graph import ops as graph_ops
+    monkeypatch.setattr(graph_ops, "get_source", lambda note, org=None, peers=None: {"id": note} if org == ORG else None)
+    monkeypatch.setattr(runtime, "document_service", lambda: SimpleNamespace(
+        messages=runtime.message_service(), say=lambda org, note, **k: runtime.ready(org)))
+    assert page("operator", "POST", "document/abcdef12-345/say", {"start": 0, "end": 1, "version": 1, "text": "x", "n": N})[1]["status"] == "locked"
+
+
+def test_statuses_are_switched_while_an_organization_cant_be_signed(page, unsigned):
+    """The setting is the operator's own."""
+    unsigned(True)
+    monkey = page_orgs.LIST
+    librarian._SERVICE.store = librarian.SettingsStore()
+    page_orgs.LIST = page_orgs.PageOrgs()
+    try:
+        assert page("operator", "POST", "unattended", {"org": ORG, "on": True}) == (200, {"ok": True, "org": ORG, "unattended": True})
+        assert page_orgs.settings()["unattended_orgs"] == (ORG,)
+    finally:
+        page_orgs.LIST = monkey
+
+
+def test_one_that_rests_holds_up_no_other(page, unsigned, monkeypatch, caplog):
+    import asyncio
+    from tools.dashboard.plugins.summary.entrypoints.api import asked
+    calls = []
+    for name in ("message_service", "succession", "asked_service"):
+        monkeypatch.setattr(runtime, name, lambda: SimpleNamespace(tick=lambda *a, **k: None, refresh_tasks=lambda o: calls.append(("tasks", o))))
+    monkeypatch.setattr(runtime, "ask_service", lambda: SimpleNamespace(tick=lambda o, owner: calls.append(("asks", o))))
+    monkeypatch.setattr(runtime, "refresh_previews", lambda o: None)
+    monkeypatch.setattr(runtime, "status_mode", lambda: "off")
+    monkeypatch.setattr(runtime, "flush_seen", lambda: None)
+    monkeypatch.setattr(runtime, "bind_loop", lambda loop: None)
+    monkeypatch.setattr(asked, "RUNNING", SimpleNamespace(read=lambda: None))
+    unsigned(True)
+
+    async def go():
+        async def passes():
+            for _ in range(3):
+                api._kick()
+                await asyncio.sleep(0.15)
+        task = asyncio.create_task(api.ask_librarian_loop())
+        await asyncio.sleep(0.15)
+        await passes()
+        first = set(calls)
+        unsigned(False)
+        await passes()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return first
+    assert asyncio.run(go()) == {("asks", "personal"), ("tasks", "personal")}
+    assert set(calls) == {(what, o) for what in ("asks", "tasks") for o in (ORG, "personal")}
+    said = [r.getMessage() for r in caplog.records if "rests" in r.getMessage() or "goes on" in r.getMessage()]
+    assert len(said) == 2 and all(ORG in x for x in said)

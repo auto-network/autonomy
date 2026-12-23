@@ -9,9 +9,9 @@ default_enabled: true
 
 # Agent-facing rule + verbs; embedded into session primers while enabled.
 skill: SKILL.md
-# Only autonomy sessions are told to ask through the page until other
-# organizations are on it (page_orgs.py); elsewhere `graph ask` refuses.
-skill_orgs: [autonomy]
+# Only sessions of organizations the page shows are told to ask through it;
+# elsewhere `graph ask` refuses.
+skill_orgs_from: tools.dashboard.plugins.summary.page_orgs:shown
 
 # The app opens /summary itself, so this is not a plugin page: its text boxes
 # take dictation from the capsule (page/dictate.js).

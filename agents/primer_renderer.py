@@ -271,6 +271,22 @@ def _plugin_label(manifest) -> str:
     return manifest.nav.label if manifest.nav else manifest.id
 
 
+def _skill_orgs(manifest, workspace: str = "") -> "list[str] | None":
+    """The organizations whose sessions get the plugin's skill; None = all."""
+    if not manifest.skill_orgs_from:
+        return manifest.skill_orgs
+    import importlib
+    import logging
+    module, _, name = manifest.skill_orgs_from.partition(":")
+    try:
+        return list(getattr(importlib.import_module(module), name)())
+    except Exception:  # noqa: BLE001 — better untold than told to use what refuses them
+        logging.getLogger(__name__).warning(
+            "the skill of plugin %s is left out of the primer of a session in workspace %s: whose sessions get it can't be read",
+            manifest.id, workspace or "?", exc_info=True)
+        return []
+
+
 def _plugin_skill_blocks(config: WorkspaceV1, org: str | None = None) -> list[dict]:
     """Agent-facing docs for enabled dashboard plugins that declare ``skill``.
 
@@ -286,8 +302,8 @@ def _plugin_skill_blocks(config: WorkspaceV1, org: str | None = None) -> list[di
         manifest = d.manifest
         if not manifest.skill:
             continue
-        if manifest.skill_orgs is not None and \
-                (org if org is not None else getattr(config, "graph_project", None)) not in manifest.skill_orgs:
+        only = _skill_orgs(manifest, str(getattr(config, "id", "") or ""))
+        if only is not None and (org if org is not None else getattr(config, "graph_project", None)) not in only:
             continue
         skill_file = d.plugin_dir / manifest.skill
         if not skill_file.is_file():

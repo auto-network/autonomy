@@ -1301,6 +1301,33 @@ async def post_project_reset(request: Request) -> JSONResponse:
     return await _operator_project_call(request, call)
 
 
+async def post_unattended(request: Request) -> JSONResponse:
+    """``{org, on}``: the operator switches the statuses and session reviews
+    of one organization on or off, where the page would show them."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+        named, on = body.get("org"), body.get("on")
+    except (ValueError, AttributeError):
+        return _err("org and on are required", 400)
+    if not named or not isinstance(on, bool):
+        return _err("org and on (true or false) are required", 400)
+    from tools.dashboard.plugins.summary import page_orgs
+    org = _one_org(_asks(), named)
+    if isinstance(org, JSONResponse):
+        return org
+    try:
+        await asyncio.to_thread(page_orgs.set_unattended, org, on)
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.getLogger(__name__).warning("summary: statuses of %s could not be switched", org, exc_info=True)
+        return JSONResponse({"status": "unreadable", "error": "That can't be changed right now. Nothing was changed. Try again in a minute."}, status_code=503)
+    _kick()
+    return JSONResponse({"ok": True, "org": org, "unattended": on})
+
+
 async def _change_look(request: Request, by: str) -> JSONResponse:
     from tools.dashboard.plugins.summary import look
     try:
@@ -1712,6 +1739,7 @@ routes: list[Route] = [
     Route("/api/summary/project/run", post_project_run, methods=["POST"]),
     Route("/api/summary/project/run/local", post_project_run_local, methods=["POST"]),
     Route("/api/summary/project/reset", post_project_reset, methods=["POST"]),
+    Route("/api/summary/unattended", post_unattended, methods=["POST"]),
     Route("/api/summary/tasks/local", get_tasks_local, methods=["GET"]),
     Route("/api/summary/live/local", get_live_local, methods=["GET"]),
     Route("/api/summary/live", get_live, methods=["GET"]),

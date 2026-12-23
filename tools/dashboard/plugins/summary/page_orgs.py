@@ -105,6 +105,10 @@ class PageOrgs:
         self._since: dict[str, float] = {}      # organization: since when it can't be read
         self._lost: dict[str, float] = {}       # one that was theirs: since when they aren't known there
 
+    def look_again(self) -> None:
+        """The next one who asks reads it anew."""
+        self._kept = (float("-inf"), self._kept[1])
+
     def now(self) -> Orgs:
         """The list, at most a few seconds old. While one caller reads it, the
         others get the last one; only without any do they wait for it."""
@@ -160,6 +164,46 @@ class PageOrgs:
         return Orgs(shown=shown, not_set_up=keep(found["not set up"]), unreadable=keep(sorted(found["unreadable"])),
                     not_known_here=keep(found["not known here"]), unattended=tuple(o for o in shown if o in said["unattended_orgs"]),
                     members=members, complete=complete)
+
+
+#: The one list of this process.
+LIST = PageOrgs()
+
+
+def shown() -> tuple[str, ...]:
+    """For the primers (plugin.yaml). Raises while the list isn't known, so
+    that a session which isn't told of graph ask for that reason is logged."""
+    got = LIST.now()
+    if not got.known:
+        raise RuntimeError("which organizations the front page shows can't be read")
+    return got.shown
+
+
+_CHANGING = threading.Lock()
+
+
+def set_unattended(org: str, on: bool) -> tuple[str, ...]:
+    """Statuses and reviews of sessions by themselves for *org*, on or off, as
+    the operator says on the page. The first one switched on also switches on
+    the kind of work itself, which is off on a new machine. Raises when the
+    setting can't be read: what it says for the others must not get lost."""
+    from tools.dashboard.plugins.summary import librarian
+    from tools.dashboard.plugins.summary.entrypoints.schemas import CONFIG_KEY, CONFIG_SET_ID, SCHEMA_REVISION
+    from tools.graph import settings_ops
+    with _CHANGING:
+        now = settings()["unattended_orgs"]
+        want = tuple(sorted({*now, org} if on else {*now} - {org}))
+        patch: dict[str, Any] = {"unattended_orgs": list(want)}
+        if on and librarian.service().store.config(strict=True).get("status_mode") == "off":
+            patch["status_mode"] = "on"
+        if want != tuple(sorted(now)) or len(patch) > 1:
+            row = settings_ops.read_set(CONFIG_SET_ID, key_equals=CONFIG_KEY, org=PERSONAL, peers=[]).to_dict().get(CONFIG_KEY)
+            if row is None:
+                settings_ops.write_by_key(CONFIG_SET_ID, SCHEMA_REVISION, CONFIG_KEY, patch, org="personal")
+            else:                               # only these fields; the rest of the row stays as it is
+                settings_ops.override_setting(row.id, patch, org="personal")
+            LIST.look_again()
+    return want
 
 
 class Unclear(LookupError):

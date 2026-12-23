@@ -29,11 +29,8 @@ HAND_TIMEOUT_S = 5
 # --------------------------------------------------------------------------
 # The organizations of the page (page_orgs.py)
 
-_ORGS = page_orgs.PageOrgs()
-
-
 def orgs_now() -> page_orgs.Orgs:
-    return page_orgs.Orgs(shown=MOCK_ORGS, members=MOCK_ORGS, unattended=MOCK_ORGS) if MOCK else _ORGS.now()
+    return page_orgs.Orgs(shown=MOCK_ORGS, members=MOCK_ORGS, unattended=MOCK_ORGS) if MOCK else page_orgs.LIST.now()
 
 
 def shown_orgs() -> tuple[str, ...]:
