@@ -4,6 +4,6 @@ import pytest
 from tools.dashboard.plugins.summary.tests import browser
 
 
-@pytest.mark.parametrize("name", ["sections", "rows", "overview", "swipe", "place"])
+@pytest.mark.parametrize("name", ["sections", "rows", "overview", "swipe", "place", "cards"])
 def test_in_chromium(name):
     assert "PASS" in browser.run(name)

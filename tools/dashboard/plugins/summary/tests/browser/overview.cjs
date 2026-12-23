@@ -29,16 +29,17 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
       out[k + 'whole lines only'] = s.whole; out[k + 'every group keeps one'] = s.groups.length === 4 && s.groups.every(g => g[1] >= 1);
       out[k + 'in order'] = s.groups.map(g => g[0]).join() === 'Under way,Waiting for you,Finished,Next';
       out[k + 'only open questions wait'] = s.groups[1][1] === 1 && !/Already answered|Gone from/.test(s.text);
-      out[k + 'one time'] = (s.text.match(/ago|just now/g) || []).length === 1 && /Written 20 minutes ago/.test(s.text) && !/Update this/.test(s.text);
+      out[k + 'one time'] = (s.text.match(/ago|just now/g) || []).length === 1 && /Updated 20 minutes ago/.test(s.text) && !/Update this/.test(s.text);
     }
     await t.js(`[...document.querySelectorAll('.first .deed')].find(d=>/once you choose/.test(d.textContent)).click()`); await t.wait(900);
     out.opensItsQuestion = await t.js(`document.querySelector('.big.at').dataset.id`) === 'q2';
     out.shapesTellThemApart = await t.js(`(()=>{const m=h=>[...document.querySelectorAll('.first .grp')].find(g=>g.querySelector('h3').textContent===h).querySelector('.pips svg').innerHTML,n=m('Under way'),w=m('Waiting for you'),x=m('Next');
-      return /fill="none"/.test(n)&&/<circle/.test(n)&&/fill="var\\(--needs/.test(w)&&!/<circle/.test(x)&&/<path/.test(x)})()`);
+      return /stroke-dasharray/.test(n)&&!/spin/.test(n)&&/fill="var\\(--needs/.test(w)&&!/<circle/.test(x)&&/<path/.test(x)})()`);
     await t.go(url + 'old', 1440, 900); out.olderStates = (await t.js(shown)).groups.map(g => g[0]).join() === 'Under way,Finished,Next';
-    await t.go(url + 'again', 1440, 900); out.canBeWrittenAnew = /Written 20 minutes ago · Update this now/.test((await t.js(shown)).text.replace(/\s+/g, ' '));
-    await t.js(`document.querySelector('.first .by .plain').click()`); await t.wait(60); out.asked = await t.js('sent.length') === 1;
+    await t.go(url + 'again', 1440, 900); out.asksForNoJob = !/Update this|written again/.test((await t.js(shown)).text) && await t.js(`!document.querySelector('.first .by button')`);
     await t.go(url, 1440, 420); const tiny = await t.js(shown); out.oneEachThenItScrolls = tiny.groups.every(g => g[1] === 1);
+    await t.go(url, 1440, 900); const more = await t.js(`document.querySelector('.first .more_').textContent`), before = await t.js(`[...document.querySelectorAll('.first .deed')].filter(d=>d.offsetHeight).length`);
+    await t.js(`document.querySelector('.first .more_').click()`); await t.wait(60); out.theRestIsBehindMore = /^\d+ more$/.test(more) && await t.js(`[...document.querySelectorAll('.first .deed')].filter(d=>d.offsetHeight).length`) === before + parseInt(more) && await t.js(`!document.querySelector('.first .more_')`);
     const failed = Object.entries(out).filter(([, ok]) => ok !== true);
     assert.deepEqual(failed, [], JSON.stringify(out));
     console.log('PASS front page overview (' + Object.keys(out).length + ' checks)');

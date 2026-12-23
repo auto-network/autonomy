@@ -1266,6 +1266,7 @@ def build_state(selected: dict | None = None) -> dict:
     for org in PAGE_ORGS:
         topics: dict[str, dict] = {}
         rows, projs = svc.current(org), page_projects(org)
+        titles = {} if MOCK else {s["ref"]: s["title"] for s in live_session_rows(org) if s["ref"]}
         for pkey, rec in projs.items():
             from tools.dashboard.plugins.summary import projects, updates
             status = projects.page_status(rec, decided=projects.decided_lines(
@@ -1295,6 +1296,10 @@ def build_state(selected: dict | None = None) -> dict:
                                    "now": "", "asks": [], "_t": row.get("created_at", "")}
                 t.update(ov)
             card = asks.page_ask(svc.with_designs(key, row), key)
+            if card["ref"]:                     # its working title, for the link that names it
+                title = titles.get(row["session_ref"]) or row.get("session_label") or ""
+                if title and not SESSION_ID.match(title):
+                    card["ref"]["label"] = title
             if asks.is_dashboards(row):         # named here, for the operator's eyes; never in the stored row
                 from tools.dashboard import use_control
                 card.update(use_control.name_for_operator((row.get("submitted") or {}).get("action") or {}))
@@ -1309,6 +1314,9 @@ def build_state(selected: dict | None = None) -> dict:
                 refs = sorted((a["updated_at"], a["ref"]["ref"]) for a in t["asks"]
                               if (a.get("ref") or {}).get("ref"))        # the dashboard's own cards have no session
                 t["source"]["ref"] = refs[-1][1] if refs else _member_ref(projs[k[2:]])
+        for t in topics.values():               # the session's own title, for the link that names it
+            if t["source"] and titles.get(t["source"]["ref"]) and not SESSION_ID.match(titles[t["source"]["ref"]]):
+                t["source"]["label"] = titles[t["source"]["ref"]]
         out = []
         for t in sorted(topics.values(), key=lambda x: (not x["asks"] and not x.get("status"),
                                                         -sum(1 for a in x["asks"] if "answer" not in a), x["_t"])):
