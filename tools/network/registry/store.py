@@ -1655,6 +1655,36 @@ class RegistryStore:
             raise
 
     @_locked
+    def names_given(self) -> list[tuple[str, str, str]]:
+        """(name, owner's uuid, state) of every allocated domain."""
+        return [(row["zone"].split(".", 1)[0], row["org_uuid"], row["state"])
+                for row in self._conn.execute(
+                    "SELECT zone, org_uuid, state FROM serve_zones WHERE binding_kind = 'registry'")]
+
+    @_locked
+    def claim_name(self, zone: str, *, org: str, now: int, refusal) -> Optional[str]:
+        """Give the free name *zone* to *org*: None, or why not. *refusal*
+        judges what is given out, in the same write transaction, so of two who
+        ask at once one has it and the other is told."""
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            why = refusal(self.names_given.__wrapped__(self))
+            if why is None:
+                self._conn.execute(
+                    "INSERT INTO serve_zones (zone, org_uuid, binding_kind, binding_value,"
+                    " state, verified_at, created_at, updated_at)"
+                    " VALUES (?, ?, 'registry', ?, 'active', ?, ?, ?)"
+                    " ON CONFLICT (zone) DO UPDATE SET state = 'active',"
+                    " verified_at = excluded.verified_at, updated_at = excluded.updated_at"
+                    " WHERE serve_zones.org_uuid = excluded.org_uuid",
+                    (zone, org, org, now, now, now))
+            self._conn.commit()
+            return why
+        except Exception:
+            self._conn.rollback()
+            raise
+
+    @_locked
     def get_serve_zone(self, zone: str) -> Optional[dict]:
         row = self._conn.execute(
             "SELECT zone, org_uuid, binding_kind, binding_value, state,"

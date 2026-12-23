@@ -34,9 +34,9 @@ import hmac
 import json
 import logging
 import secrets
-import uuid
 
 from . import disk
+from .names import is_person
 
 logger = logging.getLogger("registry.totals")
 
@@ -67,14 +67,6 @@ def running_low(store, path: str) -> list[str]:
 
 def left_out(store) -> set[str]:
     return set(json.loads(store.network_setting(LEFT_OUT) or "[]"))
-
-
-def is_person(org_uuid: str) -> bool:
-    """Whether this is somebody's own area: its number is a derived one."""
-    try:
-        return uuid.UUID(org_uuid).version == 5
-    except ValueError:
-        return False
 
 
 def joined(store, ours, *, since: int) -> list[dict]:

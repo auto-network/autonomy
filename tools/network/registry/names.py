@@ -1,0 +1,110 @@
+"""A name of one's own: ``maya12.serve.auto.network``, chosen by the person.
+
+A signed-in person claims one free name for themselves over their own
+connection; the first one has it. A claimed name is an allocated domain like
+the administrator's (domains.py): same row, same routing, same certificate
+path. Addresses that carry the digits of their owner's key are another kind
+and stay as they are.
+
+The rules (operator, 4 December 2026): at least six characters, nothing that
+reads like a name already given out, one name for each person. No list of
+forbidden words, except the ones people would take for the platform itself.
+
+Pure functions, no I/O. :func:`skeleton` is also what the dashboard compares
+with (tools/dashboard/label_lookalike.py).
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from typing import Iterable, Optional
+
+from .domains import BASE_DOMAIN
+
+MIN_LENGTH, MAX_LENGTH = 6, 40
+_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\Z")
+#: How an address with the digits of its owner's key ends (relay.py).
+_KEY_DIGITS = re.compile(r"-[0-9a-f]{20}\Z")
+
+#: Names nobody may read as: the platform and its infrastructure words.
+PLATFORM_NAMES = frozenset({
+    "autonomy", "autonomynetwork", "auto", "network", "dashboard", "relay",
+    "registry", "serve", "www", "api", "admin", "login", "auth", "support",
+})
+#: Inside a longer name these read as the platform's own ("autonomy-help").
+BRANDS = ("autonomy", "autonetwork")
+
+_SINGLE = str.maketrans({
+    "0": "o", "1": "l", "i": "l", "5": "s", "2": "z", "8": "b", "6": "b",
+    "9": "g", "3": "e", "4": "a", "7": "t",
+})
+# Letter pairs that fuse at a glance. "cl"/"d" and "nn"/"m" are left out on
+# purpose: they turn ordinary words (clock, anna) into other ordinary words.
+_PAIRS = (("rn", "m"), ("vv", "w"))
+
+#: How often one connection may ask: a person who types, not a list read out.
+ASKS_BURST, ASKS_PER_SECOND = 20, 1.0
+
+# Why a name can't be had; the dashboard has the words.
+SHORT, INVALID, RESERVED, TAKEN, LOOKALIKE, HAVE_ONE = (
+    "too_short", "invalid", "reserved", "taken", "lookalike", "have_one")
+
+
+def skeleton(label: str) -> str:
+    """The shape a reader perceives: confusables folded, hyphens dropped."""
+    folded = label.lower().replace("-", "").translate(_SINGLE)
+    for pair, single in _PAIRS:
+        folded = folded.replace(pair, single)
+    return folded
+
+
+def is_person(org_uuid: str) -> bool:
+    """Somebody's own area: its number is made from their key, every other
+    organization's is random (fleet_runtime.personal_org_uuid)."""
+    try:
+        return uuid.UUID(org_uuid).version == 5
+    except ValueError:
+        return False
+
+
+def domain_of(name: str) -> str:
+    return f"{name}.{BASE_DOMAIN}"
+
+
+def own_rule(name: object) -> Optional[str]:
+    """What is wrong with the name itself, whoever asks for it."""
+    if not isinstance(name, str) or len(name) > MAX_LENGTH or _NAME.fullmatch(name) is None \
+            or name[2:4] == "--" or _KEY_DIGITS.search(name):
+        return INVALID
+    if len(name) < MIN_LENGTH:
+        return SHORT
+    shape = skeleton(name)
+    if shape in {skeleton(word) for word in PLATFORM_NAMES} \
+            or any(skeleton(brand) in shape for brand in BRANDS):
+        return RESERVED
+    return None
+
+
+def refusal(name: str, org: str, given: Iterable[tuple[str, str, str]]) -> Optional[str]:
+    """Why *org* can't have *name*, None when it can or has it already.
+    *given*: (name, its owner, its state) for every name ever given out: a
+    name is never given twice, also when its owner gave it up. Its owner gets
+    it back then ("revoked", what serve.zone.release writes), but not out of
+    any other state: somebody else put it there."""
+    wrong = own_rule(name)
+    given = list(given)
+    for other, owner, state in given:
+        if (other, owner) == (name, org):
+            return None if state in ("active", "revoked") else TAKEN
+    if wrong is not None:
+        return wrong
+    if any(owner == org for _name, owner, _state in given):
+        return HAVE_ONE
+    shape = skeleton(name)
+    for other, _owner, _state in given:
+        if other == name:
+            return TAKEN
+        if skeleton(other) == shape:
+            return LOOKALIKE
+    return None

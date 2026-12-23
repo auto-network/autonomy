@@ -527,6 +527,8 @@ class Tunnel:
         #: reset by lease removal, torn down with the tunnel.
         self.raw_streams: Dict[bytes, object] = {}
         self.streams: Dict[str, Stream] = {}
+        #: How often this connection asked for a name of its own (names.py).
+        self.name_asks = None
         self._send_lock = asyncio.Lock()
         self._background_tasks: set[asyncio.Task] = set()
 
@@ -1143,6 +1145,7 @@ _ZONE_OP_ARGS = {
     "serve.zone.claim": frozenset({"zone", "binding_kind"}),
     "serve.zone.release": frozenset({"zone"}),
 }
+_NAME_OPS = ("serve.name.check", "serve.name.claim")
 _ZONE_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 
 
@@ -2146,7 +2149,56 @@ def _adds_a_row(tunnel: "Tunnel", op: object, args: object, store: RegistryStore
     if op == "serve.zone.claim":
         row = store.get_serve_zone(args["zone"]) if isinstance(args.get("zone"), str) else None
         return row is None or row["org_uuid"] != tunnel.org
+    if op == "serve.name.claim":
+        return all((name, owner) != (args.get("name"), tunnel.org)
+                   for name, owner, _state in store.names_given())
     return False
+
+
+def _may_ask_for_names(tunnel: "Tunnel") -> bool:
+    from time import monotonic
+
+    from .abuse import ByteLimit, _TokenBucket
+    from .names import ASKS_BURST, ASKS_PER_SECOND
+
+    limit, now = ByteLimit(ASKS_PER_SECOND, ASKS_BURST), monotonic()
+    if tunnel.name_asks is None:
+        tunnel.name_asks = _TokenBucket(limit, now)
+    tunnel.name_asks.refill(limit, now)
+    if tunnel.name_asks.tokens < 1:
+        return False
+    tunnel.name_asks.tokens -= 1
+    return True
+
+
+def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
+                  store: RegistryStore, now: int) -> dict:
+    """serve.name.check / serve.name.claim: a person asks for a name of their
+    own (names.py). Whose it becomes is the connection's own organization,
+    which the request can't name. For people only: an organization has many
+    members, and any of them could use up its one name."""
+    from . import names
+
+    if CAP_HOST_LEASE not in tunnel.caps or not names.is_person(tunnel.org):
+        raise _CtrlError("not-authorized")
+    if not isinstance(args, dict) or set(args) != {"name"}:
+        raise _CtrlError("bad-request")
+    if not _may_ask_for_names(tunnel):
+        raise _CtrlError("too-fast")
+    name = args["name"]
+    given = store.names_given()
+    mine = next((n for n, owner, _state in given if owner == tunnel.org), None)
+    if op == "serve.name.check":
+        why = names.refusal(name, tunnel.org, given)
+    else:
+        why = names.own_rule(name) if name != mine else None
+        if why is None:
+            why = store.claim_name(
+                names.domain_of(name), org=tunnel.org, now=now,
+                refusal=lambda current: names.refusal(name, tunnel.org, current))
+            mine = name if why is None else mine
+    return {"name": name, "free": why is None, "why": why, "mine": mine,
+            "zone": names.domain_of(name) if why is None else None}
 
 
 async def _handle_ctrl_frame(tunnel: "Tunnel", payload: bytes,
@@ -2189,6 +2241,8 @@ async def _handle_ctrl_frame(tunnel: "Tunnel", payload: bytes,
             result = _ctrl_host_op(tunnel, op, args, host_routes)
         elif op in _ZONE_OP_ARGS:
             result = _ctrl_zone_op(tunnel, op, args, store, now)
+        elif op in _NAME_OPS:
+            result = _ctrl_name_op(tunnel, op, args, store, now)
         elif op in _DNS01_ARGS:
             result = _ctrl_dns01(
                 tunnel, op, args, store, now,

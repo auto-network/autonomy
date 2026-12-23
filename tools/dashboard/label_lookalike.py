@@ -18,30 +18,10 @@ import re
 from dataclasses import dataclass
 
 from tools.graph.schemas.namespace_reservation import RESERVED_APP_LABELS
+from tools.network.registry.names import BRANDS, PLATFORM_NAMES, skeleton
 
-#: Names nobody may read as: the platform and its infrastructure words.
-PLATFORM_NAMES = frozenset({
-    "autonomy", "autonomynetwork", "auto", "network", "dashboard", "relay",
-    "registry", "serve", "www", "api", "admin", "login", "auth", "support",
-})
-
-_SINGLE = str.maketrans({
-    "0": "o", "1": "l", "i": "l", "5": "s", "2": "z", "8": "b", "6": "b",
-    "9": "g", "3": "e", "4": "a", "7": "t",
-})
-# Letter pairs that fuse at a glance. "cl"/"d" and "nn"/"m" are left out on
-# purpose: they turn ordinary words (clock, anna) into other ordinary words.
-_PAIRS = (("rn", "m"), ("vv", "w"))
 # Same shape as the reservation validator, tagged labels (`xn--`) refused.
 _LABEL_RE = re.compile(r"^(?![a-z0-9]{2}--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
-
-
-def skeleton(label: str) -> str:
-    """The shape a reader perceives: confusables folded, hyphens dropped."""
-    folded = label.lower().replace("-", "").translate(_SINGLE)
-    for pair, single in _PAIRS:
-        folded = folded.replace(pair, single)
-    return folded
 
 
 @dataclass(frozen=True)
@@ -66,7 +46,7 @@ def lookalike_conflict(candidate: str, existing_labels=()) -> LookalikeRefusal |
     # The platform's own name inside a label reads as endorsement
     # ("autonomy-support", "my-autonomy"); an exact platform word alone was
     # caught above, so this is the substring case for the two brand names.
-    for brand in ("autonomy", "autonetwork"):
+    for brand in BRANDS:
         if skeleton(brand) in shape:
             return LookalikeRefusal("platform_name", brand)
     for label in existing_labels:

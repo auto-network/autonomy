@@ -1,0 +1,196 @@
+"""A name of one's own: the first who asks has it, one for each person,
+nothing that reads like another's, and addresses that exist go on."""
+
+from __future__ import annotations
+
+import contextlib
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import pytest
+
+from tools.network.fleet_runtime import personal_org_uuid
+from tools.network.idkit import KeyPair, Subject, issue_cert
+from tools.network.registry import domains, names, relay
+from tools.network.registry.store import RegistryStore
+from tools.network.relaykit import hello as hello_mod
+
+from .conftest import DAY, NOW, ORG, register
+from .test_dns01_ops import _ctrl
+from .test_dns_responder import RELAY_IP, ask
+from .test_serve_zones import _state
+
+CAPS = ("host-lease/1", "tls-stream/1", "dns-01/1")
+
+
+class Person:
+    def __init__(self, client, clock):
+        self.client, self.clock, self.root = client, clock, KeyPair.generate()
+        self.org = personal_org_uuid(self.root.public_hex)
+        assert register(client, clock, self.root, org_uuid=self.org).status_code == 201
+
+    @contextlib.contextmanager
+    def connected(self, org=None, caps=CAPS):
+        serve, org = KeyPair.generate(), org or self.org
+        cert = issue_cert(self.root, serve.public_hex, scope=("tunnel:serve",), org=org,
+                          subject=Subject("persona", self.root.public_hex),
+                          not_before=NOW - 100, not_after=NOW + 30 * DAY)
+        with self.client.websocket_connect(f"/t/{org}") as ws:
+            ws.send_text(hello_mod.build_tunnel_hello_v2(
+                serve, cert, machine_key=KeyPair.generate(), org=org, ts=self.clock.now, caps=caps,
+                machine_hello_domain=hello_mod.SERVING_MACHINE_HELLO_DOMAIN))
+            assert ws.receive_json()["ok"] is True
+            yield ws
+
+
+@pytest.fixture
+def maya(client, clock):
+    return Person(client, clock)
+
+
+@pytest.fixture
+def ben(client, clock):
+    return Person(client, clock)
+
+
+def claim(ws, name):
+    return _ctrl(ws, "serve.name.claim", {"name": name})
+
+
+def check(ws, name):
+    return _ctrl(ws, "serve.name.check", {"name": name})
+
+
+def test_a_free_name_becomes_the_first_ones_and_carries_a_page(app, client, maya, ben):
+    with maya.connected() as mine, ben.connected() as his:
+        assert check(mine, "maya12") | {"id": 0} == {
+            "ok": True, "id": 0, "name": "maya12", "free": True, "why": None, "mine": None,
+            "zone": "maya12.serve.auto.network"}
+        assert app.state.store.names_given() == []             # asking gives nothing out
+        got = claim(mine, "maya12")
+        assert (got["free"], got["mine"], got["zone"]) == (True, "maya12", "maya12.serve.auto.network")
+        assert [check(his, "maya12")[k] for k in ("free", "why", "mine")] == [False, "taken", None]
+        assert claim(his, "maya12")["why"] == "taken"
+        zone = got["zone"]
+        host = {"host": f"home.{zone}", "reservation": relay.zone_reservation_id(zone, "home")}
+        assert not _ctrl(his, "host-register", host)["ok"]
+        assert not _ctrl(his, "serve.zone.claim", {"zone": zone, "binding_kind": "registry"})["ok"]
+        assert _ctrl(mine, "serve.zone.claim", {"zone": zone, "binding_kind": "registry"})["ok"]
+        assert _ctrl(mine, "host-register", host)["ok"]
+    feed = client.get("/v1/dns/zone-state").json()
+    assert RELAY_IP in str(ask(_state(["serve.auto.network", *feed["zones"]]), f"home.{zone}"))
+
+
+def test_one_name_for_each_person_and_asking_again_gives_the_same(maya):
+    with maya.connected() as ws:
+        assert claim(ws, "maya12")["free"] and claim(ws, "maya12")["free"]
+        for op in (check, claim):
+            other = op(ws, "another")
+            assert (other["free"], other["why"], other["mine"]) == (False, "have_one", "maya12")
+        # Switched off it stays theirs, and is on again when they ask for it.
+        assert _ctrl(ws, "serve.zone.release", {"zone": "maya12.serve.auto.network"})["ok"]
+        assert claim(ws, "another")["why"] == "have_one"
+        assert claim(ws, "maya12")["free"]
+        assert _ctrl(ws, "serve.zone.claim",
+                     {"zone": "maya12.serve.auto.network", "binding_kind": "registry"})["ok"]
+
+
+@pytest.mark.parametrize("name, why", [
+    ("maya", "too_short"), ("maya1", "too_short"), ("", "invalid"), ("Maya12", "invalid"),
+    ("maya_12", "invalid"), ("maya.12", "invalid"), ("-maya12", "invalid"), ("maya12-", "invalid"),
+    ("xn--maya12", "invalid"), ("m" * 41, "invalid"), ("maya-" + "a1" * 10, "invalid"),
+    ("müller", "invalid"), (None, "invalid"), (7, "invalid"), (["maya12"], "invalid"),
+    ("network", "reserved"), ("reg1stry", "reserved"), ("dashb0ard", "reserved"), ("my-autonomy", "reserved"),
+])
+def test_what_no_name_may_be(app, maya, name, why):
+    with maya.connected() as ws:
+        assert check(ws, name)["why"] == why and claim(ws, name)["why"] == why
+    assert app.state.store.names_given() == []
+
+
+def test_a_name_that_reads_like_one_given_out_is_refused(maya, ben):
+    with maya.connected() as mine, ben.connected() as his:
+        assert claim(mine, "corner")["free"]
+        for name in ("c0rner", "cor-ner", "c-o-r-n-e-r"):
+            assert check(his, name)["why"] == "lookalike", name
+        assert claim(his, "c0rner")["why"] == "lookalike"
+        assert claim(his, "cornet")["free"]
+
+
+def test_only_a_person_over_their_own_connection(app, client, clock, root, maya):
+    register(client, clock, root)
+    club = Person.__new__(Person)
+    club.client, club.clock, club.root, club.org = client, clock, root, ORG
+    with club.connected() as ws:
+        assert not claim(ws, "garden-club")["ok"]
+    with maya.connected(caps=("dns-01/1",)) as ws:
+        assert not claim(ws, "maya12")["ok"]
+    with maya.connected() as ws:
+        for args in ({}, {"name": "maya12", "org": ORG}, None):
+            assert not _ctrl(ws, "serve.name.claim", args)["ok"]
+    assert app.state.store.names_given() == []
+
+
+def test_of_two_at_the_same_moment_one_has_it(tmp_path):
+    path = str(tmp_path / "registry.db")
+    people = [str(uuid.uuid5(uuid.NAMESPACE_URL, who)) for who in ("maya", "ben")]
+    stores = [RegistryStore(path) for _ in people]
+    for turn in range(20):
+        barrier, name = Barrier(2), f"garden{turn:02d}x"
+
+        def ask_for(pair):
+            store, org = pair
+            barrier.wait()
+            return store.claim_name(
+                names.domain_of(name), org=org, now=NOW,
+                refusal=lambda given: "taken" if any(n == name for n, *_ in given) else None)
+        with ThreadPoolExecutor(2) as pool:
+            assert sorted(map(str, pool.map(ask_for, zip(stores, people)))) == ["None", "taken"]
+    for store in stores:
+        store.close()
+
+
+def test_what_the_administrator_gave_out_counts_and_nothing_is_taken_over(app, maya, ben):
+    store = app.state.store
+    domains.reserve_domain(store, "garden.serve.auto.network", maya.org, now=NOW)
+    before = store.get_serve_zone("garden.serve.auto.network")
+    with ben.connected() as his, maya.connected() as mine:
+        assert claim(his, "garden")["why"] == "taken"
+        assert claim(mine, "maya12")["why"] == "have_one"
+    assert store.get_serve_zone("garden.serve.auto.network") == before
+
+
+def test_an_address_with_the_digits_of_a_key_goes_on_beside_it(app, client, maya):
+    old = f"maya-{relay.persona_label_suffix(maya.root.public_hex)}"
+    host = f"home.{old}.serve.auto.network"
+    key = str(uuid.uuid5(relay.RESERVATION_NAMESPACE, f"{maya.root.public_hex}\0home"))
+    with maya.connected() as ws:
+        assert _ctrl(ws, "host-register", {"host": host, "reservation": key})["ok"]
+        zone = claim(ws, "maya12")["zone"]
+        assert _ctrl(ws, "host-register", {
+            "host": f"home.{zone}", "reservation": relay.zone_reservation_id(zone, "home")})["ok"]
+        routes = app.state.host_routes
+        assert routes.route(host) is routes.route(f"home.{zone}") is not None
+
+
+def test_a_name_somebody_else_switched_off_does_not_come_back_by_asking(app, maya, ben):
+    zone = "maya12.serve.auto.network"
+    with maya.connected() as mine, ben.connected() as his:
+        assert claim(mine, "maya12")["free"]
+        app.state.store.set_serve_zone_state(zone, "closed", now=NOW)
+        assert check(mine, "maya12")["why"] == claim(mine, "maya12")["why"] == "taken"
+        assert app.state.store.get_serve_zone(zone)["state"] == "closed"
+        # Given up by its owner it is theirs again, and nobody else's, ever.
+        app.state.store.set_serve_zone_state(zone, "active", now=NOW)
+        assert _ctrl(mine, "serve.zone.release", {"zone": zone})["ok"]
+        assert claim(his, "maya12")["why"] == "taken"
+        assert claim(mine, "maya12")["free"]
+
+
+def test_nobody_reads_out_the_names_by_asking_fast(maya, ben):
+    with maya.connected() as ws, ben.connected() as other:
+        replies = [check(ws, f"garden{n:03d}") for n in range(names.ASKS_BURST + 5)]
+        assert all(r["ok"] for r in replies[:names.ASKS_BURST])
+        assert [r.get("error") for r in replies[-3:]] == ["too-fast"] * 3
+        assert check(other, "garden")["ok"]
