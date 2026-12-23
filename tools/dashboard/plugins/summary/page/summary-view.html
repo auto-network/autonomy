@@ -44,7 +44,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 .running{display:flex;align-items:center;gap:9px;margin-top:14px;font-size:15px;font-weight:550;font-variant-numeric:tabular-nums}.ringbox{width:20px;height:20px}.ringbox svg{width:20px;height:20px;display:block}
 .orgs button{position:relative}.orgs .fresh{margin-left:-2px;width:7px;height:7px;border-radius:7px;background:oklch(calc(var(--p) + var(--q)*.76) .145 152)}
 .stack{position:relative;z-index:1;isolation:isolate;display:grid;margin:0 20px;padding-bottom:28px;min-height:408px}
-.card{grid-area:1/1;position:relative;min-width:0;border-radius:24px;padding:22px 20px 18px;background:var(--card);display:flex;flex-direction:column;transform-origin:50% 100%;touch-action:pan-y;box-shadow:0 1px 0 oklch(calc(var(--p) + var(--q)*.44) .04 var(--h)) inset,0 10px 26px rgb(0 0 0/calc(0.40*var(--sh)));cursor:pointer;will-change:transform;user-select:none;-webkit-user-select:none}
+.card{grid-area:1/1;position:relative;min-width:0;border-radius:24px;padding:22px 20px 18px;background:var(--card);display:flex;flex-direction:column;transform-origin:50% 100%;touch-action:pan-y;box-shadow:0 1px 0 oklch(calc(var(--p) + var(--q)*.44) .04 var(--h)) inset,0 10px 26px rgb(0 0 0/calc(0.40*var(--sh)*var(--lift,1)));cursor:pointer;will-change:transform;user-select:none;-webkit-user-select:none}
 .card,.sheet{transition:background-color .6s}
 .card.done,.sheet.done{--h:152;--card:oklch(calc(var(--p) + var(--q)*.40) .088 152);--sheet:oklch(calc(var(--p) + var(--q)*.255) .05 152)}
 .was{color:var(--sub);font-size:15px;line-height:1.35;margin-bottom:8px}.said{margin-top:10px;color:var(--sub)}.said b{color:var(--ink);font-weight:600}
@@ -429,7 +429,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    if(a.answer){var w=a.answer.work||{},st=status(a);add(body,el('p','was',a.ask),el('h2','q',title(a)),news(a,true),said(a,true),steps(a),running(a),w.by?el('p','by',w.by):null,w.note&&!w.update?el('p','why',w.note):null,trail(a),sessionLink(a,'asker',true));
      var k=el('section','back'),b=el('button','opt','Change my answer');b.onclick=function(){revert(a)};
      if(!(w.final&&st!=='queued'))add(k,el('h3',null,'Changed your mind?'),el('p',null,w.quiet?'Nothing was changed. You’ll get the question back.':st==='done'?'The session will undo what it did, and you’ll get the question back.':st==='working'?'The session stops, puts things back, and you’ll get the question back.':'Nothing has changed yet. You’ll get the question back.'),b),add(body,k);
-     var d=el('button','opt wide'+(st==='done'?' go':''),'Dismiss');d.onclick=function(){collapse(true);setTimeout(function(){dismiss(a)},calm.matches?0:300)};foot.appendChild(d);
+     var d=el('button','opt wide'+(st==='done'?' go':''),'Dismiss');d.onclick=function(){collapse(true);setTimeout(function(){dismiss(a)},calm.matches?0:240)};foot.appendChild(d);
      f.placeholder='Say something about this';onsend=function(v){return tell({kind:'card',ref:a.id,about:title(a)},a.ref,v,{label:a.ref&&a.ref.label||topicOf(a).title})};add(body,thread('card',a.id))}
    else{add(body,el('h2','q',a.ask),el('p','why',a.why),preview(a),opens(a));blocks(a);add(body,sessionLink(a,'asker',true));a.options.filter(function(o){return !o.detail_only}).forEach(function(o){foot.appendChild(optButton(a,o))});
      f.placeholder=a.options.length?'Or answer in your own words':'Your answer';onsend=function(v){answer(a,{id:'own-words',label:v,then:{title:'Sent to the session',steps:[]}})}}
@@ -438,25 +438,29 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
     and a speed, z says how far it is a card again (0 the whole screen, 1 the card). Under a finger the edge is where the finger is;
     letting go changes only where it is heading, and it can be caught again on the way. ---- */
  var view={y:{x:0,v:0},z:{x:0,v:0},go:'rest',R:null,ask:null,kept:0,lock:false};
- function seatOf(){if(!openCard||!openCard.isConnected)return;var r=openCard.getBoundingClientRect(),h=openCard.firstElementChild;if(r.width){view.R={t:r.top,r:innerWidth-r.right,b:innerHeight-r.bottom,l:r.left,in_:h?h.getBoundingClientRect().top-r.top:22};
+ function seatOf(){if(!openCard||!openCard.isConnected)return;if(pile[0]===openCard)place(openCard,0,0);var r=openCard.getBoundingClientRect(),h=openCard.firstElementChild;if(r.width){view.R={t:r.top,r:innerWidth-r.right,b:innerHeight-r.bottom,l:r.left,in_:h?h.getBoundingClientRect().top-r.top:22,ix:h?h.getBoundingClientRect().left-r.left:20};
    var q=body.querySelector('h2'),k=openCard.querySelector('h2'),px=function(e){return parseFloat(getComputedStyle(e).fontSize)};view.R.s=q&&k?px(k)/px(q):1;view.R.x=h?h.getBoundingClientRect().left-body.offsetLeft-24*view.R.s:0}}
  function reach(){return Math.max(120,view.R.t)}
- function viewStep(h){if(view.go!=='open'&&view.go!=='shut')return;var shut=view.go==='shut',y=shut?view.R.t:0,z=shut?1:0;pull(view.y,y,620,1,h);pull(view.z,z,620,1,h);
-   if(Math.abs(view.y.x-y)<.4&&Math.abs(view.y.v)<.02&&Math.abs(view.z.x-z)<.003){view.y.x=y;view.z.x=z;view.y.v=view.z.v=0;landed(shut)}}
- function viewPaint(){if(!view.R||!view.ask)return;var y=Math.max(0,view.y.x),z=Math.max(0,Math.min(1,view.z.x)),R=view.R,px=function(n){return n.toFixed(2)+'px '};
+ /* it moves like the cards, and is drawn in harder as it arrives, so that it doesn't creep over the last few pixels */
+ function viewStep(h){if(view.go!=='open'&&view.go!=='shut')return;var shut=view.go==='shut',y=shut?view.R.t:0,z=shut?1:0,left=Math.max(Math.abs(view.y.x-y),Math.abs(view.z.x-z)*reach()),w=25+44*Math.max(0,1-left/90),k=w*w;pull(view.y,y,k,1,h);pull(view.z,z,k,1,h);
+   if(Math.abs(view.y.x-y)<1&&Math.abs(view.z.x-z)<.006&&Math.abs(view.y.v)<.06){view.y.x=y;view.z.x=z;view.y.v=view.z.v=0;landed(shut)}}
+ function viewPaint(){if(!view.R||!view.ask)return;var y=Math.max(0,view.y.x),z=Math.max(0,Math.min(1,view.z.x)),R=view.R,sc=1-(1-R.s)*z,px=function(n){return n.toFixed(2)+'px '},c=openCard,q=Math.max(0,Math.min(1,(z-.55)/.38));q=q*q*(3-2*q);
    sheet.style.clipPath=y||z?'inset('+px(y)+px(R.r*z)+px(R.b*z-Math.max(0,y-reach()))+px(R.l*z)+'round '+(24*Math.min(1,z*4)).toFixed(1)+'px)':'none';
-   sheet.style.setProperty('--z',z.toFixed(4));body.style.transform=y||z||view.kept?'translate('+(R.x*z).toFixed(2)+'px,'+(y+R.in_*z-44*(1-(1-R.s)*z)*z-view.kept*(1-z)).toFixed(2)+'px) scale('+(1-(1-R.s)*z).toFixed(4)+')':'';
-   /* the last of the way it gives place to the card itself, buttons and all */
-   var q=view.go==='shut'?Math.max(0,1-Math.abs(view.y.x-R.t)/36)*Math.max(0,(z-.6)/.4):0;sheet.style.opacity=q?(1-q).toFixed(3):'';if(openCard&&!view.lock)openCard.style.visibility=q?'':'hidden'}
+   sheet.style.setProperty('--z',z.toFixed(4));body.style.transform=y||z||view.kept?'translate('+(R.x*z).toFixed(2)+'px,'+(y+R.in_*z-44*sc*z-view.kept*(1-z)).toFixed(2)+'px) scale('+sc.toFixed(4)+')':'';
+   /* the card itself, buttons and shadow, travels under it, its words on these words, and takes over on the way: nothing is swapped at the end */
+   sheet.style.opacity=q?(1-q).toFixed(3):'';if(!c)return;c.style.setProperty('--lift',q.toFixed(3));c.style.visibility=q||view.lock?'':'hidden';if(view.lock||!q)return;
+   var k=sc/R.s,W=innerWidth-R.l-R.r,H=innerHeight-R.t-R.b,tx=body.offsetLeft+R.x*z+24*sc-R.l-k*R.ix-W/2*(1-k),ty=y+R.in_*z+44*sc*(1-z)-view.kept*(1-z)-R.t-k*R.in_-H*(1-k);
+   c.style.transform='translate('+tx.toFixed(2)+'px,'+ty.toFixed(2)+'px) scale('+k.toFixed(4)+')'}
  /* what was scrolled away travels with the text, so closing or catching never makes it jump */
  function lift(){view.kept=scroll.scrollTop>0?scroll.scrollTop:0;if(view.kept)scroll.scrollTop=0;sheet.classList.add('move');viewPaint()}
  function landed(shut){view.go='rest';sheet.classList.remove('move');
    if(!shut){viewPaint();if(view.kept){scroll.scrollTop=view.kept;view.kept=0;body.style.transform=''}return}
-   sheet.classList.remove('show');body.style.transform=sheet.style.opacity='';view.ask=null;view.kept=0;if(openCard)openCard.style.visibility='';if(pile[0]&&!openAsk)pile[0].focus({preventScroll:true})}
+   sheet.classList.remove('show');body.style.transform=sheet.style.opacity='';view.ask=null;view.kept=0;paint();if(openCard){var c=openCard;c.style.visibility='';c.style.removeProperty('--lift');c.style.willChange='auto';requestAnimationFrame(function(){requestAnimationFrame(function(){c.style.willChange=''})})}   /* drawn anew at its own size: sharp */
+   if(pile[0]&&!openAsk)pile[0].focus({preventScroll:true})}
  function head(to){view.go=to;if(calm.matches){view.y.x=to==='shut'?view.R.t:0;view.z.x=to==='shut'?1:0;view.y.v=view.z.v=0;landed(to==='shut');viewPaint()}else{sheet.classList.add('move');wake()}}
- function expand(a,c,block){if(openCard)openCard.style.visibility='';openAsk=view.ask=a;openCard=c;view.lock=false;view.kept=0;fill(a);seatOf();
+ function expand(a,c,block){if(openCard){openCard.style.visibility='';openCard.style.removeProperty('--lift')}openAsk=view.ask=a;openCard=c;view.lock=false;view.kept=0;fill(a);seatOf();
    sheet.setAttribute('aria-label',a.kind==='info'?a.s.where:a.ask);scroll.scrollTop=0;view.y={x:view.R.t,v:0};view.z={x:1,v:0};viewPaint();
-   sheet.classList.add('show','open');c.style.visibility='hidden';sheet.focus({preventScroll:true});head('open');
+   sheet.classList.add('show','open');sheet.focus({preventScroll:true});head('open');
    if(block)setTimeout(function(){var b=document.getElementById('b-'+block);if(b&&openAsk===a)scroll.scrollTo({top:b.offsetTop-20,behavior:calm.matches?'auto':'smooth'})},380)}
  /* *done*: something else follows on the card (it turns over, or goes), so it can't be caught and opened again */
  function collapse(done){if(!openAsk)return;openAsk=null;seatOf();if(view.go==='rest')lift();view.lock=done===true;if(view.lock&&openCard)openCard.style.visibility='';sheet.classList.remove('open');head('shut')}
@@ -487,7 +491,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function cardOf(a){if(wide.matches)return seat(a.id);return pile.find(function(k){return k.dataset.id===a.id})}
  function turn(a,then){var c=cardOf(a),go=function(){if(!c){then&&then();return}if(wide.matches){redo(a,true);return}if(calm.matches){face(c,a);return}
      var P='perspective(1100px) ';c.animate([{transform:P+'rotateY(0)'},{transform:P+'rotateY(90deg) scale(.96)'}],{duration:170,easing:'ease-in'}).onfinish=function(){face(c,a);c.animate([{transform:P+'rotateY(-90deg) scale(.96)'},{transform:P+'rotateY(0)'}],{duration:300,easing:EASE})}};
-   if(openAsk){collapse(true);setTimeout(go,calm.matches?0:330)}else go()}
+   if(openAsk){collapse(true);setTimeout(go,calm.matches?0:240)}else go()}
  function counts(){drawTopics();mark_(0);drawUnder()}
  function answer(a,o){var n=o.then||{title:'Passing it on',steps:[]};a.answer={option:o.id,label:o.label,text:o.label,at:new Date().toISOString(),work:{state:n.quiet?'done':'queued',quiet:!!n.quiet,final:!!n.final,title:n.title,done_title:n.done,note:n.note||'',by:'',steps:(n.steps||[]).map(function(x){return {text:x,state:'next'}})}};
    buzz();turn(a);counts();wire('answer',{ask:a.id,option:o.id,text:o.label,to:a.ref}).catch(function(){delete a.answer;refresh(a);counts();say('That didn’t send. The question is back.')})}

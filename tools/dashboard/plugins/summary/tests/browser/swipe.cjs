@@ -41,8 +41,10 @@ const RECORD = `window.rec=[];window.take=(window.take||0)+1;window.up=0;addEven
     if (show) console.log('speed', speed, first, jolt(after, 1));
     // it lands on the card's own words: same place, same size, so nothing pops
     const land = await t.js(`(async()=>{const c=document.querySelector('.card');c.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await new Promise(r=>setTimeout(r,700));
-      document.querySelector('.x').click();let last=null;for(let i=0;i<90;i++){await new Promise(requestAnimationFrame);const s=document.querySelector('.sheet');if(!s.classList.contains('show'))break;const a=document.querySelector('.body h2').getBoundingClientRect(),b=c.querySelector('h2').getBoundingClientRect();last=[a.left-b.left,a.top-b.top,a.height/b.height,+(s.style.opacity||1)]}return last})()`);
+      document.querySelector('.x').click();let last=null,near=0,whole=0,t=performance.now();for(let i=0;i<90;i++){await new Promise(requestAnimationFrame);const s=document.querySelector('.sheet');if(!s.classList.contains('show'))break;const a=document.querySelector('.body h2').getBoundingClientRect(),b=c.querySelector('h2').getBoundingClientRect();last=[a.left-b.left,a.top-b.top,a.height/b.height,+(s.style.opacity||1)];
+        const n=performance.now(),y=+(/inset\\(([-\\d.]+)px/.exec(s.style.clipPath)||[0,0])[1],home=window.home=window.home||c.parentNode.getBoundingClientRect().top;if(Math.abs(y-home)<12)near+=n-t;if(Math.abs(y-home)<20&&last[3]<.3&&c.style.visibility!=='hidden'&&+c.style.getPropertyValue('--lift')>.7)whole=1;t=n}return [...last,Math.round(near),whole]})()`);
     if (show) console.log('land', land); out.landsOnTheCard = Math.abs(land[0]) < 1 && Math.abs(land[1]) < 1.5 && Math.abs(land[2] - 1) < .02 && land[3] < .1;
+    out.doesNotLinger = land[4] <= 100; out.comesHomeWhole = land[5] === 1;                              // its buttons and shadow are there before it arrives
     out.keepsItsSpeed = lifted > 0 && first > speed * .55 && first < speed * 1.6; out.closesSmoothly = jolt(after, 1) < .6;
 
     await open(); await t.drag([200, 200], [0, 45], 48); await t.wait(1100); out.quickFlickCloses = !await isOpen();
