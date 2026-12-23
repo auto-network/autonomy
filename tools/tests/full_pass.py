@@ -120,7 +120,9 @@ def start(rev: str, base: str, workers: int) -> int:
     where = Path(tempfile.mkdtemp(prefix="full-pass-"))
     clone, guard = where / "repo", where / "guard"
     guard.mkdir()
-    sha = subprocess.run(["git", "-C", str(REPO), "rev-parse", f"{rev}^{{commit}}"], capture_output=True, text=True, check=True).stdout.strip()
+    # The base too, by its id: the clone doesn't know this checkout's branches.
+    sha, base = (r and subprocess.run(["git", "-C", str(REPO), "rev-parse", f"{r}^{{commit}}"], capture_output=True, text=True, check=True).stdout.strip()
+                 for r in (rev, base))
     (where / "pass.json").write_text(json.dumps({"sha": sha, "base": base, "workers": workers}))
     python = alone(where)
     env = {**os.environ, "AUTONOMY_TEST_GUARD_DIR": str(guard), "AUTONOMY_TEST_GUARD_LOG": str(guard / "log.tsv")}
