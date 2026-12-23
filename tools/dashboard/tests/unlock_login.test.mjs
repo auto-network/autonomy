@@ -423,6 +423,28 @@ test('failed password login restores an editable field and retry button', async 
   } finally { dom.window.close(); }
 });
 
+test('a request that never arrived is said in plain words, whatever the browser calls it', async () => {
+  await buildFixture();
+  for (const says of ['Failed to fetch', 'Failed to fetch dynamically imported module: https://localhost/static/js/a.js', 'Load failed',
+    'NetworkError when attempting to fetch resource.', 'error loading dynamically imported module: https://localhost/static/js/a.js']) {
+    const { dom, win, nav } = await bootUnlock(path.join(JS_DIR, 'unlock.js'));
+    try {
+      const card = win.document.querySelector('#unlock-card'), reachable = win.fetch;
+      await until(() => card.querySelector('#unlock-primary'), 'unlock ready');
+      card.querySelector('#unlock-trouble-toggle').click();
+      card.querySelector('#unlock-use-password').click();
+      card.querySelector('#unlock-password').value = 'unused-here';
+      win.fetch = async () => { throw new TypeError(says); };
+      card.querySelector('#unlock-primary').click();
+      await until(() => !win.AutonomyUnlock._internals.state().busy, 'the lost request');
+      assert.equal(card.querySelector('#unlock-error').textContent.trim(), 'The connection was interrupted. Try again.');
+      win.fetch = reachable;
+      card.querySelector('#unlock-primary').click();
+      await until(() => nav.target, 'the second tap');
+    } finally { dom.window.close(); }
+  }
+});
+
 test('password sign-in previews pending enrollment upfront and submits only after root cleanup', async () => {
   SERVER.posts.length = 0;
   await buildFixture();

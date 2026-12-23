@@ -871,7 +871,10 @@
 
   function _fail(e) {
     U.busy = false;
-    U.error = (e && e.message) || String(e);
+    // The browser's own words for a request that never arrived name a file or
+    // nothing at all; each browser has others, but all of them are a TypeError.
+    U.error = e && e.name === 'TypeError' && /fetch|network|load failed|imported module/i.test(e.message)
+      ? 'The connection was interrupted. Try again.' : (e && e.message) || String(e);
     _render();
   }
 
