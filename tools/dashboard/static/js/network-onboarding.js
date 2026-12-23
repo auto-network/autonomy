@@ -694,8 +694,10 @@
       'data-testid="onboarding-addkey-username" value="' + _esc((O && O.userName) || '') + '">' +
       '<label class="ob-label" for="onboarding-addkey-password">Your password</label>' +
       '<input type="password" id="onboarding-addkey-password" data-testid="onboarding-addkey-password" autocomplete="current-password" class="ob-field">' +
-      (onNewAddress ? '<p class="ob-hint" data-testid="onboarding-password-hint">Your password may be saved under localhost. ' +
-        'Re-enter it now to save it under your new domain.</p>'
+      // A password saved by the browser at step 1 is saved for localhost;
+      // this address has none, so the browser offers nothing here.
+      (onNewAddress ? '<p class="ob-hint" data-testid="onboarding-password-hint">If your browser saved your password, it is under localhost, not under this address. ' +
+        'Open your saved passwords (on a Mac, the Passwords app), copy it from the localhost entry and paste it here; your browser then saves it for this address too.</p>'
         // Asked again a minute after step 1: say why (operator's Mac run, 2026-12-23).
         : '<p class="ob-hint" data-testid="onboarding-password-again">Your password once more, to make your recovery code.</p>') +
       '<button type="submit" class="ob-sr" tabindex="-1" aria-hidden="true">Continue</button></form>';

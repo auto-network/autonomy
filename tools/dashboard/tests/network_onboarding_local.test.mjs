@@ -292,7 +292,7 @@ test('on the new address, the password hint says where the saved password is', a
   const { w } = boot({ url: 'https://home.maya-e8e5cccd115590e36e55.serve.auto.network/welcome' });
   await w.AutonomyOnboarding.open({ step: 2 });
   assert.equal(w.document.querySelector('[data-testid="onboarding-password-hint"]').textContent,
-    'Your password may be saved under localhost. Re-enter it now to save it under your new domain.');
+    'If your browser saved your password, it is under localhost, not under this address. Open your saved passwords (on a Mac, the Passwords app), copy it from the localhost entry and paste it here; your browser then saves it for this address too.');
   assert.equal(w.document.querySelector('[data-testid="onboarding-password-again"]'), null);
 });
 
