@@ -32,6 +32,7 @@
 # operator's browser; this script never handles a passphrase, recovery code, or root key.
 set -euo pipefail
 
+ARGS=("$@")
 ROLE_KIND="" ROLE_VALUE="" SOURCE="" DATA_ROOT="" PORT=8080 HTTP_PORT="" DIRECT="" TOKEN_FILE=""
 INSTALL_DOCKER=0 YES=0 OPEN=""
 while [[ $# -gt 0 ]]; do
@@ -62,6 +63,21 @@ confirm() {
     [[ "$answer" == y || "$answer" == Y ]]
 }
 
+# The docker group reaches a shell only when it starts. This starts the installer
+# again inside the group, with the same arguments, so the person need not open a
+# new window. Returns only when that is not possible.
+rejoin_in_docker_group() {  # rejoin_in_docker_group <original arguments>...
+    local command="exec bash" word
+    [[ -z "${AUTONOMY_IN_DOCKER_GROUP:-}" && -f "$0" ]] || return 0
+    command -v sg >/dev/null 2>&1 || return 0
+    for word in "$0" "$@"; do
+        command+=" '$(printf '%s' "$word" | sed "s/'/'\\\\''/g")'"
+    done
+    sg docker -c 'docker ps' >/dev/null 2>&1 || return 0
+    export AUTONOMY_IN_DOCKER_GROUP=1
+    exec sg docker -c "$command"
+}
+
 # ── 0. Docker ────────────────────────────────────────────────────────────────
 if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
     if [[ $INSTALL_DOCKER -eq 1 ]]; then
@@ -77,7 +93,11 @@ if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>
         sudo apt-get update -y
         sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
         sudo usermod -aG docker "$USER" || true
-        echo "Docker installed. If 'docker ps' is refused, log out and in (group membership) and re-run."
+        if ! docker ps >/dev/null 2>&1; then
+            rejoin_in_docker_group ${ARGS[@]+"${ARGS[@]}"}
+            echo "Docker is installed. Open a new shell (docker group membership) and re-run this same command." >&2
+            exit 3
+        fi
     else
         echo "Docker Engine + Compose plugin are required (re-run with --install-docker on Ubuntu)." >&2
         exit 1

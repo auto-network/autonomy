@@ -81,6 +81,7 @@ sha256_check() {  # sha256_check <sha256> <file>
     fi
 }
 
+ARGS=("$@")
 LOCK="" PORT="" HTTP_PORT="" INSTALL_DOCKER=0 YES=0 HOST_HOME="" ALLOW_DOWNGRADE=0 OPEN=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -136,6 +137,21 @@ confirm() {
 }
 as_root() { if [[ $(id -u) -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
 
+# The docker group reaches a shell only when it starts. This starts the installer
+# again inside the group, with the same arguments, so the person need not open a
+# new window. Returns only when that is not possible.
+rejoin_in_docker_group() {  # rejoin_in_docker_group <original arguments>...
+    local command="exec bash" word
+    [[ -z "${AUTONOMY_IN_DOCKER_GROUP:-}" && -f "$0" ]] || return 0
+    command -v sg >/dev/null 2>&1 || return 0
+    for word in "$0" "$@"; do
+        command+=" '$(printf '%s' "$word" | sed "s/'/'\\\\''/g")'"
+    done
+    sg docker -c 'docker ps' >/dev/null 2>&1 || return 0
+    export AUTONOMY_IN_DOCKER_GROUP=1
+    exec sg docker -c "$command"
+}
+
 # ── 1. Docker ────────────────────────────────────────────────────────────────
 if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
     if [[ $OS == Darwin ]]; then
@@ -164,6 +180,7 @@ if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>
     if [[ $(id -u) -ne 0 ]]; then
         as_root usermod -aG docker "$USER"
         if ! docker ps >/dev/null 2>&1; then
+            rejoin_in_docker_group ${ARGS[@]+"${ARGS[@]}"}
             echo "Docker is installed. Open a new shell (docker group membership) and re-run this same command." >&2
             exit 3
         fi
