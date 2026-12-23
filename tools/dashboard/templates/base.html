@@ -1643,6 +1643,10 @@
       flex: 1 1 auto;
       height: auto;
       min-height: 0;
+      /* What the keyboard still covers after iOS has moved the page
+         (js/lib/keyboard-room.js); 0 whenever it covers nothing. */
+      box-sizing: border-box;
+      padding-bottom: var(--keyboard-cover, 0px);
       display: flex;      /* the way back, when it is here, then the session in what is left */
       flex-direction: column;
     }
@@ -3190,6 +3194,8 @@
   <script src="/static/js/lib/voice-shell.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/lifecycle.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/diag-collectors.js?v=__STATIC_VERSION__"></script>
+  <script>window.__followKeyboard = {{ 'true' if follow_keyboard else 'false' }};</script>
+  <script src="/static/js/lib/keyboard-room.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/layout-recorder.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/session-display.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/session-diff.js?v=__STATIC_VERSION__"></script>

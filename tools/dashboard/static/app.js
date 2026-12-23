@@ -2518,12 +2518,10 @@ function renderSummaryFragment() {
   const vv = window.visualViewport;
   const place = () => {
     const r = header.getBoundingClientRect();
-    const keyboard = !!vv && vv.height < window.screen.height * 0.75 && window.innerWidth < 768;
-    const above = keyboard ? vv.offsetTop : 0;
+    const { up: keyboard, above, cover } = window.KeyboardRoom.read(window);
     host.style.top = Math.max(r.bottom, above) + 'px';
     host.style.left = r.left + 'px';
-    host.style.bottom = keyboard
-      ? Math.max(0, document.documentElement.clientHeight - above - vv.height) + 'px' : '0';
+    host.style.bottom = cover + 'px';
     const doc = frame.contentDocument;
     if (doc && doc.documentElement) doc.documentElement.classList.toggle('kb', keyboard);
   };

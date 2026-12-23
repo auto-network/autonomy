@@ -200,6 +200,17 @@ class TestStandaloneShell:
         assert composer_gap("874px", 874, 812) == 62      # stored: what the operator saw
         assert composer_gap("100dvh", 874, 812) == 0
         assert composer_gap("100dvh", 480, 812) == 0      # and the opposite fault, of December 3
+
+        # What the keyboard covers comes off the transcript, not the composer.
+        def fitted(cover):
+            return ab_eval(f"""
+                document.documentElement.style.setProperty('--keyboard-cover', '{cover}');
+                const at = s => document.querySelector(s).getBoundingClientRect();
+                return [innerHeight - at('.sv-input').bottom, at('.sv-input').height, at('.sv-header').top];
+            """)
+        before, after = fitted("0px"), fitted("11px")
+        assert before[0] == 0 and after == [11, before[1], before[2]]
+        assert fitted("0px") == before
         ab_eval("document.documentElement.classList.remove('ios-standalone'); return true;")
 
     def test_list_shell_and_approval_share_standalone_height(self, h):

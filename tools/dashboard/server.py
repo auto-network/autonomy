@@ -16156,18 +16156,18 @@ async def page_experiments_redirect(request):
 
 # ── HTML Pages ────────────────────────────────────────────────
 
-def _css_app_height() -> bool:
-    """Whether the installed iPhone app takes its height from CSS (base.html).
+def _layout_flag(name: str, *, default: bool) -> bool:
+    """One of the installed iPhone app's layout switches (base.html, auto-lb9pa).
 
-    Off until the operator has tried it on the phone (auto-lb9pa). Every page
-    is rendered through here, so a flag that cannot be read is simply off.
+    Every page is rendered through here, so a flag that cannot be read is
+    simply its default.
     """
     from tools.dashboard import feature_flags
     try:
-        return feature_flags.is_enabled("layout.css_app_height")
+        return feature_flags.is_enabled(name, default=default)
     except Exception:  # noqa: BLE001 - a page must render without its flags
-        logger.warning("layout.css_app_height could not be read; using off", exc_info=True)
-        return False
+        logger.warning("%s could not be read; using %s", name, default, exc_info=True)
+        return default
 
 
 def _load_template(name: str, **context) -> str:
@@ -16178,7 +16178,9 @@ def _load_template(name: str, **context) -> str:
     # fetches (auto-t0auy).
     content = templates.env.get_template(name).render(
         shell_org=_dashboard_default_org(),
-        css_app_height=_css_app_height(),
+        # Off until the operator has tried it; on until somebody needs it off.
+        css_app_height=_layout_flag("layout.css_app_height", default=False),
+        follow_keyboard=_layout_flag("layout.follow_keyboard", default=True),
         **context,
     )
     return content.replace("__STATIC_VERSION__", _static_version()).replace(
