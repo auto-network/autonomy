@@ -876,3 +876,35 @@ def test_same_origin_holds_on_the_gateways_plain_upstream(monkeypatch):
             assert proxied.status_code != 403, proxied.text
     finally:
         attention_routes.configure_runtime(previous)
+
+
+@pytest.mark.parametrize("base, origin, allowed", [
+    ("http://localhost:8080", "http://localhost:8080", True),     # the computer's own door
+    ("http://127.0.0.1:8080", "http://127.0.0.1:8080", True),
+    ("http://localhost", "http://localhost", True),               # default port 80
+    ("http://localhost:8080", "http://localhost:9999", False),    # a page on another port
+    ("http://localhost:8080", "http://evil.test", False),         # a foreign page
+    ("http://localhost:8080", "https://localhost:8080", False),   # another scheme
+    ("http://rebind.evil.test:8080", "http://rebind.evil.test:8080", False),  # DNS rebinding: its own name
+    ("http://dashboard.test", "http://dashboard.test", False),    # plain http off the loopback
+    ("https://dashboard.test", "https://dashboard.test", True),   # https as before
+], ids=["localhost", "127.0.0.1", "localhost-port-80", "other-port", "foreign", "other-scheme",
+        "dns-rebinding", "plain-http-not-loopback", "https"])
+def test_same_origin_on_the_computers_own_plain_http_door(monkeypatch, base, origin, allowed):
+    """http://localhost is where a person at the computer uses the dashboard
+    ("This computer only"); its guarded mutations were all refused (fresh-machine
+    run, 2026-12-23). Plain http passes only on loopback names with exactly its
+    own Origin; the operator's cookie is asked before this in any case."""
+    runtime = _route_runtime()
+    previous = attention_routes.configure_runtime(runtime)
+    _operator(monkeypatch)
+    try:
+        with TestClient(Starlette(routes=attention_routes.routes), base_url=base) as client:
+            path = f"/api/attention/items/{APPROVAL_ID}/approval-decision"
+            r = client.post(path, headers={"Origin": origin}, json={"outcome": "granted", "decision": {}})
+            if allowed:
+                assert r.status_code != 403, r.text
+            else:
+                assert r.status_code == 403
+    finally:
+        attention_routes.configure_runtime(previous)

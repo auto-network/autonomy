@@ -599,11 +599,24 @@ def _same_origin_guard(request: Request) -> JSONResponse | None:
     if not origin:
         return _no_store({"error": "same-origin request required"}, status_code=403)
     try:
+        from tools.dashboard.first_setup import LOCAL_NAMES
+
         supplied = urlsplit(origin)
         requested = request.url
+        scheme = _requested_scheme(request)
+        # The computer's own plain-http door: a person at the computer uses
+        # http://localhost ("This computer only", the door the first set-up
+        # trusts), where every guarded mutation was refused (fresh-machine
+        # run, 2026-12-23). Plain http passes only when both the page and the
+        # request are on a loopback name; a page that points its own name at
+        # 127.0.0.1 arrives with that name as its host and is refused.
+        plain_local = (
+            supplied.scheme == "http" and scheme == "http"
+            and (supplied.hostname or "").lower() in LOCAL_NAMES
+            and (requested.hostname or "").lower() in LOCAL_NAMES
+        )
         if (
-            supplied.scheme != "https"
-            or _requested_scheme(request) != "https"
+            (not plain_local and (supplied.scheme != "https" or scheme != "https"))
             or supplied.username is not None
             or supplied.password is not None
             or supplied.query
@@ -612,8 +625,9 @@ def _same_origin_guard(request: Request) -> JSONResponse | None:
             or not supplied.hostname
         ):
             raise ValueError
-        supplied_port = supplied.port or 443
-        requested_port = requested.port or 443
+        default_port = 80 if plain_local else 443
+        supplied_port = supplied.port or default_port
+        requested_port = requested.port or default_port
         if (
             supplied.hostname.lower() != (requested.hostname or "").lower()
             or supplied_port != requested_port
