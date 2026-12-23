@@ -335,7 +335,13 @@ def message_id(n: str) -> str:
 
 def place_of(body: dict) -> dict:
     """Where it was written, from what the page sends: the card it is on, the
-    line it is about, or the section."""
+    line it is about, or the section; and ``inside``: they saw it stand there
+    when they sent it, so it is not shown again under the cards."""
+    place = _where(body)
+    return {**place, "inside": True} if body.get("inside") is True and place["kind"] != "overview" else place
+
+
+def _where(body: dict) -> dict:
     ask, about = str(body.get("ask") or ""), " ".join(str(body.get("about") or "").split())[:120]
     if ask and re.fullmatch(r"[\w.@-]+:[\w.-]+", ask):
         return {"kind": "card", "ref": ask, "about": about}

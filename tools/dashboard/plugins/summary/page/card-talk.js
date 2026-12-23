@@ -94,6 +94,7 @@
     v.about = undefined; v.sending.push(m); draw(true);
     /* a status card stands for its section: written there, to the session behind it */
     var place = a.kind === 'info' ? { kind: 'section', ref: a.topic } : { kind: 'card', ref: a.id, about: clipped(a.ask, 118) };
+    place.inside = true;       /* it stands here before their eyes: not once more under the cards */
     return Promise.resolve(V().tell(place, to, text, { label: to && to.label || who(v), showing: about, topic: a.kind === 'info' ? a.topic : undefined,
       late: function (s, n) { m.state = s; m.n = n; if (view === v) draw(true); } }, files)).then(function (ok) {
       if (ok === false) { v.sending.splice(v.sending.indexOf(m), 1); v.about = about; } else m.state = 'sent';
@@ -207,7 +208,7 @@
   function saw(v, a, l) {
     var t = a.talk; if (!t || !t.seen_key || t.seen_at >= l.at) return;
     var n = ++sawN;                     // drawn again meanwhile: the newest one counts
-    SUMMARY_SEEN(1400, function () { return n === sawN && view === v && !(t.seen_at >= l.at); }, function () { t.seen_at = l.at; if (window.SUMMARY_TRANSPORT) SUMMARY_TRANSPORT.seen({ ask: t.seen_key, at: l.at }); });
+    SUMMARY_SEEN(1400, function () { return n === sawN && view === v && !(t.seen_at >= l.at); }, function () { t.seen_at = l.at; if (window.SUMMARY_TRANSPORT) SUMMARY_TRANSPORT.seen({ ask: t.seen_key, at: l.at }); V().readThere(a, t.seen_key, l.at); });
   }
   /* the answer as the page rules it (SummaryAgain.hold): theirs while it is on its way, then the server's, also when another device changed
      it or took it back. On its way it is the very object the page waits with. No test proves

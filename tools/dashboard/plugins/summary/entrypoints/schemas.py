@@ -401,6 +401,7 @@ class SessionMessageV1(SettingSchema):
                                                           "session = name@machine whose run directory holds the file")
     place: dict = field(default_factory=dict,
                         description="Where it was written: {kind: card | line | section, ref: ask key or section id, about}, "
+                                    "with inside where they saw it stand when they sent it; "
                                     "on a card with taken_back: the time of the answer these words were, and withdrawn; or "
                                     "{kind: better, ref: ask key, about, wrote} (better.py), or "
                                     "{kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, "

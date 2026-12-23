@@ -95,6 +95,10 @@ def test_it_is_kept_where_it_was_written_whole_and_not_for_ever(m):
         "kind": "line", "ref": "p-lending", "about": "Overdue tools can't be borrowed"}
     assert messages.place_of({"topic": "p-lending"}) == {"kind": "section", "ref": "p-lending", "about": ""}
     assert messages.place_of({"ask": "../../x"})["kind"] == "section"
+    # written where they saw it stand: the message itself says so, for every device
+    assert messages.place_of({"ask": KEY, "about": "x", "inside": True}) == {"kind": "card", "ref": KEY, "about": "x", "inside": True}
+    assert messages.place_of({"topic": "p-lending", "inside": True})["inside"] is True and "inside" not in messages.place_of({"topic": "p-lending", "inside": "yes"})
+    assert "inside" not in messages.place_of({"overview": True, "inside": True})
     text = "word " * 1000
     m.send(text, about="A line", topic="p-lending")
     assert text.strip() in m.out[-1][1] and "about \u201cA line\u201d" in m.out[-1][1]
@@ -293,3 +297,17 @@ def test_one_message_that_cannot_be_placed_never_takes_the_page_with_it(gone, mo
     gone.answers(other, "Here.")
     monkeypatch.setattr(runtime, "orphaned", lambda m, card: 1 / 0)
     assert [x["reply"]["text"] for x in gone.state()["messages"]] == ["Here."]
+
+
+def test_what_was_sent_inside_a_conversation_says_so_on_every_page(monkeypatch):
+    from tools.dashboard.plugins.summary import runtime
+    from tools.dashboard.plugins.summary.tests import test_say
+    p = test_say.p.__wrapped__(monkeypatch)
+    p.submit({"id": "q1", "section": "Desk", "ask": "Should the desk open at nine?", "why": "The key is at the office.", "default": "y",
+              "options": [{"id": "y", "label": "Yes", "then": {"title": "Opening"}}, {"id": "n", "label": "No", "then": {"title": "Waiting"}}]})
+    p.svc.tick(test_say.A)
+    key = runtime.build_state()["orgs"][0]["topics"][0]["asks"][0]["id"]
+    for text, more in (("Below the card.", {}), ("Inside.", {"inside": True})):
+        assert p.post("message", {"to": {"ref": "s1@alpha"}, "ask": key, "about": "x", "text": text, **more}).status_code == 200
+    assert {m["text"]: m["place"].get("inside") for m in runtime.build_state()["orgs"][0]["messages"]} == {"Below the card.": None, "Inside.": True}
+    assert "inside" not in p.out[-1][1].lower().replace("inside.", "")           # the session has nothing to do with it
