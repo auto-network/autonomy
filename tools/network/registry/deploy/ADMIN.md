@@ -124,7 +124,8 @@ organization reads "this organization is blocked on this network by the people
 who run it"; the reason stays in `block log`. Nothing it owns is deleted, and
 its machines reconnect by themselves after `remove`. No restart. Nobody can
 register another organization with the same root key meanwhile; a new key is a
-new organization, and one address registers at most 20 of those a day.
+new organization, and one address registers at most 20 of those at once, then
+one more every 15 minutes.
 
 ## Logs
 

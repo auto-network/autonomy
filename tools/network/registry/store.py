@@ -453,7 +453,8 @@ CREATE TABLE IF NOT EXISTS network_settings (
 
 -- One row an hour and relay, with nobody in it: no organization, machine,
 -- address or link. Sums over the hour, except *_registered, *_today (distinct
--- since midnight UTC) and *_peak (most at once in the hour).
+-- since midnight UTC), *_peak, mailbox_shared (bytes) and disk_used_pct (the
+-- highest in the hour).
 CREATE TABLE IF NOT EXISTS network_totals (
     hour             INTEGER NOT NULL,
     relay            TEXT NOT NULL,
@@ -468,6 +469,10 @@ CREATE TABLE IF NOT EXISTS network_totals (
     bytes_page       INTEGER NOT NULL DEFAULT 0,
     bytes_machine    INTEGER NOT NULL DEFAULT 0,
     refused_full     INTEGER NOT NULL DEFAULT 0,
+    refused_mailbox  INTEGER NOT NULL DEFAULT 0,
+    orgs_new         INTEGER NOT NULL DEFAULT 0,
+    mailbox_shared   INTEGER NOT NULL DEFAULT 0,
+    disk_used_pct    INTEGER NOT NULL DEFAULT 0,
     minutes_up       INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (hour, relay)
 );
@@ -489,14 +494,35 @@ CREATE TABLE IF NOT EXISTS org_block_log (
 #: not a store of record: a member's next push brings back what is missing.
 MAX_ORG_BUNDLE_BYTES = 64 * 1024 * 1024
 MAX_GRANTED_BUNDLE_BYTES = 1024 * 1024 * 1024
+#: Always accepted from each organization, whatever the others hold.
+ORG_BUNDLE_SHARE = 4 * 1024 * 1024
+#: What all organizations without a grant hold above their shares, together.
+MAX_SHARED_BUNDLE_BYTES = 4 * 1024 * 1024 * 1024
 
 
-#: Ciphertext in one fetch answer. The reader goes on from its cursor.
+#: What a stored bundle takes beside its body and its list of hashes: the row,
+#: its keys, its place in the index.
+BUNDLE_ROW_BYTES = 200
+
+
+def bundle_cost(body_bytes: int, hashes_json: str) -> int:
+    """What one bundle counts for, everywhere: on the disk, in an
+    organization's share, in what all share, and in a fetch answer."""
+    return body_bytes + len(hashes_json) + BUNDLE_ROW_BYTES
+
+
+def _bundle_cost_sql() -> str:
+    """:func:`bundle_cost` of a stored row (the hash list is ASCII JSON)."""
+    return f"(size + LENGTH(hashes) + {BUNDLE_ROW_BYTES})"
+
+
+#: Bundles, as bundle_cost counts them, in one fetch answer. The reader goes on from its cursor.
 MAX_FETCH_BYTES = 8 * 1024 * 1024
 
 
 class BundleStorageFull(Exception):
-    """The organization's bundles have reached MAX_ORG_BUNDLE_BYTES."""
+    """No room for this bundle: the organization's own share of the mailbox is
+    used, or what those without a grant share."""
 
 
 @dataclass(frozen=True)
@@ -933,6 +959,15 @@ class RegistryStore:
             raise
         self._conn.commit()
         return len(tokens)
+
+    @_locked
+    def shared_bundle_bytes(self) -> int:
+        """What organizations without a grant hold above their own shares."""
+        return self._conn.execute(
+            "SELECT COALESCE(SUM(held - ?), 0) FROM"
+            f" (SELECT SUM({_bundle_cost_sql()}) AS held FROM topic_bundles"
+            " WHERE org_uuid NOT IN (SELECT org_uuid FROM relay_grants)"
+            " GROUP BY org_uuid) WHERE held > ?", (ORG_BUNDLE_SHARE, ORG_BUNDLE_SHARE)).fetchone()[0]
 
     @_locked
     def count_old_bundles(self, *, before: int) -> int:
@@ -1732,10 +1767,15 @@ class RegistryStore:
         granted = self._conn.execute(
             "SELECT 1 FROM relay_grants WHERE org_uuid = ?", (org_uuid,)).fetchone()
         limit = MAX_GRANTED_BUNDLE_BYTES if granted else MAX_ORG_BUNDLE_BYTES
+        listed = json.dumps(hashes)
         held = self._conn.execute(
-            "SELECT COALESCE(SUM(size), 0) FROM topic_bundles WHERE org_uuid = ?",
+            f"SELECT COALESCE(SUM({_bundle_cost_sql()}), 0) FROM topic_bundles WHERE org_uuid = ?",
             (org_uuid,)).fetchone()[0]
-        if held + len(ciphertext) > limit:
+        after = held + bundle_cost(len(ciphertext), listed)
+        if after > limit or (
+                not granted and after > ORG_BUNDLE_SHARE
+                and self.shared_bundle_bytes() + after - max(held, ORG_BUNDLE_SHARE)
+                > MAX_SHARED_BUNDLE_BYTES):
             raise BundleStorageFull(org_uuid)
         row = self._conn.execute(
             "INSERT INTO topic_bundles (org_uuid, topic, seq, v, hashes, size, ciphertext,"
@@ -1743,7 +1783,7 @@ class RegistryStore:
             " SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ?"
             " FROM topic_bundles WHERE org_uuid = ? AND topic = ?"
             " RETURNING seq",
-            (org_uuid, topic, v, json.dumps(hashes), len(ciphertext), ciphertext,
+            (org_uuid, topic, v, listed, len(ciphertext), ciphertext,
              signer_pub, now, org_uuid, topic),
         ).fetchone()
         self._conn.commit()
@@ -1759,8 +1799,8 @@ class RegistryStore:
         *,
         meta_only: bool = False,
     ) -> list:
-        """In order from *since*; with ciphertext, as many as fit
-        MAX_FETCH_BYTES and always at least one."""
+        """In order from *since*, as many as fit MAX_FETCH_BYTES (without
+        their bodies when *meta_only*) and always at least one."""
         columns = "seq, v, hashes, size" + ("" if meta_only else ", ciphertext")
         rows = self._conn.execute(
             f"SELECT {columns} FROM topic_bundles"
@@ -1769,7 +1809,7 @@ class RegistryStore:
         )
         out, held = [], 0
         for r in rows:
-            held += 0 if meta_only else r["size"]
+            held += bundle_cost(0 if meta_only else r["size"], r["hashes"])
             if out and held > MAX_FETCH_BYTES:
                 break
             entry = {"seq": r["seq"], "v": r["v"], "hashes": json.loads(r["hashes"]),
@@ -1805,7 +1845,7 @@ class RegistryStore:
                 " WHERE org_uuid = ? AND topic = ? AND seq = ?",
                 (org_uuid, topic, seq),
             ).fetchone()
-            held += r["size"]
+            held += bundle_cost(r["size"], r["hashes"])
             if out and held > MAX_FETCH_BYTES:
                 break
             out.append(

@@ -79,6 +79,8 @@ class RegistryMetrics:
         #: Process-wide, for the hourly totals (totals.py): no label at all.
         self._links_opened = 0
         self._refused_full = 0
+        self._refused_mailbox = 0
+        self._orgs_new = 0
 
     # -- counter event sites (cheap, monotonic) ----------------------------
 
@@ -92,6 +94,14 @@ class RegistryMetrics:
     def link_opened(self) -> None:
         """A visitor received the first byte through a share link."""
         self._links_opened += 1
+
+    def org_registered(self) -> None:
+        """A new organization, not one that registered again."""
+        self._orgs_new += 1
+
+    def mailbox_refused(self) -> None:
+        """A bundle turned away for want of room."""
+        self._refused_mailbox += 1
 
     def refused_full(self) -> None:
         """Turned away because the relay itself was at a ceiling."""
@@ -112,6 +122,8 @@ class RegistryMetrics:
         return {"links_opened": self._links_opened,
                 "pages_opened": sum(self._stream_opens.values()),
                 "refused_full": self._refused_full,
+                "refused_mailbox": self._refused_mailbox,
+                "orgs_new": self._orgs_new,
                 **{f"bytes_{path}": n for path, n in moved.items()}}
 
     def stream_opened(self, org: str) -> None:

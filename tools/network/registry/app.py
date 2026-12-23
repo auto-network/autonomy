@@ -28,6 +28,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import logging
 import re
 import time
 import uuid
@@ -77,7 +78,6 @@ from .signing import (
 )
 from .store import (
     BundleStorageFull,
-    MAX_ORG_BUNDLE_BYTES,
     OrgBinding,
     RegistryStore,
     validate_membership_advance,
@@ -255,6 +255,7 @@ _PERSONA_RE = _HASH_RE
 
 BUNDLE_WIRE_VERSION = 1
 MAX_HINT_HEADS = 64
+ROOM_ANSWER_S = 60.0
 MAX_BUNDLE_HASHES = 4_096
 MAX_BUNDLE_BYTES = 4 * 1024 * 1024
 #: nonce + GCM tag: no valid AEAD blob is smaller; garbage this short
@@ -843,8 +844,8 @@ def create_app(
     metrics.bind_state(hub=hub, host_routes=host_routes, store=store,
                        directed_streams=directed_streams)
     from . import retention
-    from .totals import HOUR_S, MAX_HOURS, NetworkTotals, OPERATOR_ORG
-    totals = NetworkTotals(hub, store, metrics, now_fn, relay=relay_name)
+    from .totals import HOUR_S, MAX_HOURS, NetworkTotals, OPERATOR_ORG, running_low
+    totals = NetworkTotals(hub, store, metrics, now_fn, relay=relay_name, path=db_path)
     app.state.totals = totals
     app.state.host_routes = host_routes
     app.state.metrics = metrics
@@ -914,11 +915,15 @@ def create_app(
             raise _forbidden(BLOCKED_WORD)
         if store.get_org(org_uuid) is None:
             _require_room(store, org_uuid)
-        if store.get_org(org_uuid) is None and not registrations.admit(_peer_host(request)):
-            raise HTTPException(
-                status_code=429,
-                detail="too many new organizations from this address today; try again tomorrow",
-            )
+            wait = registrations.admit(_peer_host(request))
+            if wait:
+                minutes = -(-wait // 60)
+                raise HTTPException(
+                    status_code=429,
+                    detail="too many new organizations from this address at once; try again in "
+                           f"{minutes} minute{'' if minutes == 1 else 's'}",
+                    headers={"Retry-After": str(wait)},
+                )
 
         # Atomic first-claim (F1): the existence check and the INSERT happen
         # under one held lock, so two concurrent registrations cannot both
@@ -933,6 +938,8 @@ def create_app(
             expires_at=t + ttl,
             endpoint_hints=endpoint_hints,
         )
+        if outcome == "claimed":
+            metrics.org_registered()
         if outcome == "conflict_live":
             raise HTTPException(status_code=409, detail="org UUID is already bound")
         # "claimed", "reclaimed_expired", and "already_bound_self" all succeed:
@@ -1868,10 +1875,11 @@ def create_app(
                 org_uuid, topic, payload["v"], hashes, blob, auth.signer_pub, now=t
             )
         except BundleStorageFull:
+            metrics.mailbox_refused()
             raise HTTPException(
                 status_code=413,
-                detail="this organization's stored bundles have reached "
-                       f"{MAX_ORG_BUNDLE_BYTES} bytes",
+                detail="the mailbox has no room for this bundle; members that are "
+                       "connected still get it directly",
             ) from None
         return {"topic": topic, "seq": seq, "size": len(blob)}
 
@@ -2446,6 +2454,25 @@ def create_app(
     @app.get("/healthz")
     async def healthz():
         return {"ok": True}
+
+    room_answer: dict = {}
+
+    @app.get("/healthz/room")
+    async def room(response: Response):
+        """503 while something is nearly used up, so that whoever watches this
+        address hears of it before anybody is refused. What it is stands in
+        the log and in the hourly row, not here."""
+        # Anybody may ask, and the answer sums a whole table: worked out once
+        # in ROOM_ANSWER_S, however many ask.
+        if room_answer.get("until", 0) <= time.monotonic():
+            low = running_low(store, db_path)
+            if low:
+                logging.getLogger("registry.room").warning("running low: %s", ", ".join(low))
+            room_answer.update(ok=not low, until=time.monotonic() + ROOM_ANSWER_S)
+        response.headers["Cache-Control"] = "no-store"
+        if not room_answer["ok"]:
+            response.status_code = 503
+        return {"ok": room_answer["ok"]}
 
     @app.get("/versionz")
     async def versionz(response: Response):

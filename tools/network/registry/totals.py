@@ -28,6 +28,8 @@ import hmac
 import logging
 import secrets
 
+from . import disk
+
 logger = logging.getLogger("registry.totals")
 
 SAMPLE_S = 60.0
@@ -38,10 +40,26 @@ OPERATOR_ORG = "operator_org"
 MAX_HOURS = 24 * 92
 
 
+#: Said before it is full: the phone can ring while there is time to act.
+SHARED_BUNDLES_LOW = 3 * 1024 * 1024 * 1024
+DISK_USED_LOW_PCT = 85
+
+
+def running_low(store, path: str) -> list[str]:
+    """What is nearly used up: "disk", "mailbox", or nothing."""
+    low = []
+    if disk.used_pct(path) >= DISK_USED_LOW_PCT:
+        low.append("disk")
+    if store.shared_bundle_bytes() >= SHARED_BUNDLES_LOW:
+        low.append("mailbox")
+    return low
+
+
 class NetworkTotals:
-    def __init__(self, hub, store, metrics, now_fn, *, relay: str = "relay"):
+    def __init__(self, hub, store, metrics, now_fn, *, relay: str = "relay",
+                 path: str = ":memory:"):
         self._hub, self._store, self._metrics = hub, store, metrics
-        self._now, self._relay = now_fn, relay
+        self._now, self._relay, self._path = now_fn, relay, path
         self._secret = secrets.token_bytes(32)
         self._day: int | None = None
         self._orgs: set[bytes] = set()
@@ -66,7 +84,9 @@ class NetworkTotals:
             highest={"orgs_registered": self._store.count_registered_orgs(now=now),
                      "orgs_today": len(self._orgs), "machines_today": len(self._machines),
                      "orgs_peak": len({org for org, _ in live}),
-                     "machines_peak": len(set(live))},
+                     "machines_peak": len(set(live)),
+                     "mailbox_shared": self._store.shared_bundle_bytes(),
+                     "disk_used_pct": disk.used_pct(self._path)},
             added={**added, "minutes_up": 1})
         self._before = sums     # only once they are stored
 
