@@ -28,7 +28,12 @@ createWorkflow({scope:'personal-fleet',initialServices:['alice'],output:process.
     browser('alice','open','https://localhost:'+alicePort+'/fleet');
     waitFor('alice','.invite-toggle');
   });
-  withStep('alice','activate Fleet invitation',()=>action('alice','.invite-toggle',{},'[data-testid="approval-dialog"]'));
+  // She chose "This computer only": an invitation needs auto.network, so it is
+  // offered here, and what she asked for goes on once she has registered.
+  withStep('alice','activate Fleet invitation, registering is offered',()=>action('alice','.invite-toggle',{},'[data-testid="registry-offer"]'));
+  save('alice','registration-offered',browser('alice','snapshot','-i'));
+  withStep('alice','register',()=>action('alice','[data-testid="registry-offer-register"]',{},'.or-in-bare'));
+  withStep('alice','confirm registration, the invitation goes on',()=>action('alice','.or-ok',{'.or-in-bare':password},'[data-testid="approval-dialog"]','[data-testid="registry-offer-detail"]',60000));
   withStep('alice','authorize publication',()=>action('alice','#primary',{},'#password'));
   withStep('alice','sign publication',()=>action('alice','.verify',{'#password':password},'#result[aria-busy="false"] #result-title','#error:not([hidden])',30000));
   if(resultTitle()!=='Link published')throw new Error('Fleet invitation publication did not succeed');
@@ -50,9 +55,9 @@ createWorkflow({scope:'personal-fleet',initialServices:['alice'],output:process.
   withStep('alice','open pending Fleet approval',()=>{
     browser('alice','click','[data-row-kind="pending_admission"]');
     browser('alice','wait','--fn',"location.pathname==='/activity'");
-    waitFor('alice','#code');
+    waitFor('alice','#fields .value.mono');
   });
-  const approvalCode=js('alice',"document.querySelector('[data-testid=approval-dialog]').shadowRoot.querySelector('#code').textContent.trim()");
+  const approvalCode=js('alice',"document.querySelector('[data-testid=approval-dialog]').shadowRoot.querySelector('#fields .value.mono').textContent.trim()");
   if(code.replaceAll(' ','')!==approvalCode.replaceAll(' ',''))throw new Error('Fleet comparison codes differ');
   withStep('alice','confirm matching code',()=>js('alice',"(()=>{const box=document.querySelector('[data-testid=approval-dialog]').shadowRoot.querySelector('#code-matches');if(!box.getClientRects().length||box.disabled)throw new Error('Code confirmation unavailable');box.click();return true})()"));
   withStep('alice','name and authorize machine',()=>action('alice','#primary',{'#machine-name':'Alice second dashboard'},'#password'));
@@ -100,7 +105,8 @@ createWorkflow({scope:'personal-fleet',initialServices:['alice'],output:process.
   });
   withStep('alice','start org create',()=>action('alice','[data-testid="welcome-create"]',{},'#create-org-name'));
   withStep('alice','submit org name',()=>action('alice','#create-org-submit',{'#create-org-name':orgName},'.or-in-bare','#create-org-error'));
-  withStep('alice','confirm org creation',()=>action('alice','.or-ok',{'.or-in-bare':password},'[data-testid="create-org-success"]','#create-org-error',60000));
+  // A connected organization closes its screen at once and the set-up moves on.
+  withStep('alice','confirm org creation',()=>action('alice','.or-ok',{'.or-in-bare':password},'[data-testid="welcome-software-updates"], [data-testid="create-org-unregistered"]','#create-org-error',30000));
   save('alice','fleet-organization-created',browser('alice','snapshot','-i'));
   const created=withStep('alice','read the created organization',()=>js('alice',`(async()=>{
     const r=await fetch('/api/orgs');const j=await r.json();const list=(Array.isArray(j)?j:(j.orgs||[])).map(o=>o.org||o);
