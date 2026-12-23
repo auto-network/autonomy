@@ -385,7 +385,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    function send(){var v=text().trim(),l=list(),at=k;if(!v&&!l.length||onWay[at]||box.classList.contains('sending'))return;if(at)onWay[at]=1;box.classList.add('sending');
      var files=l.length?uploaded(l,box.to()).then(function(r){if(!r)say((l.length>1?'Not everything':'It')+' uploaded. Nothing was sent; Send tries again.');return r}):null;
      Promise.resolve(onsend(v,files)).then(function(ok){delete onWay[at];box.classList.remove('sending');if(ok===false){drawStrips();return}
-       if(at){drafts[at]='';delete added[at]}setTimeout(function(){l.forEach(function(f){if(f.url)URL.revokeObjectURL(f.url)})},60000);if(k===at){box.value='';tx.blur()}drawStrips()})}
+       if(at){drafts[at]='';delete added[at];
+       /* its card may have been drawn again meanwhile, with a new box that took these words over from the draft */
+       root.querySelectorAll('.ed').forEach(function(e){if(e!==box&&e.key_&&e.key_()===at&&e.value.trim()===v)e.value=''})}setTimeout(function(){l.forEach(function(f){if(f.url)URL.revokeObjectURL(f.url)})},60000);if(k===at){box.value='';tx.blur()}drawStrips()})}
    /* the phone asks by itself: photo library, camera or files */
    pic.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3"/><circle cx="8.5" cy="10" r="1.6"/><path d="M4 17.5l5-4.5 3.5 3 3.5-3.5 5 4.5"/></svg>';pic.setAttribute('aria-label','Add a photo or a file');pic.hidden=true;
    inp.type='file';inp.multiple=true;inp.style.display='none';inp.tabIndex=-1;
@@ -405,7 +407,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    Object.defineProperty(box,'value',{get:text,set:function(v){tx.textContent=v||'';sync();tx.scrollTop=tx.scrollHeight}});
    Object.defineProperty(box,'placeholder',{set:function(v){tx.dataset.hint=v;tx.setAttribute('aria-label',v)}});
    /* what was typed stays with the section or question it was typed for */
-   box.draft=function(key){if(key===k)return;k='';box.value=drafts[key]||'';k=key;box.strip()};box.box=tx;add(box,pic,inp,strip,tx,b);sync();
+   box.key_=function(){return k};box.draft=function(key){if(key===k)return;k='';box.value=drafts[key]||'';k=key;box.strip()};box.box=tx;add(box,pic,inp,strip,tx,b);sync();
    /* dictation (production only): adds a microphone; box.to() says which session the box writes to */
    if(window.SUMMARY_VOICE)window.SUMMARY_VOICE.attach(box,{tx:tx,send:b,drafts:drafts,say:say});return box}
  /* ---- the session behind a question: one small button on the card, its name in the full view ---- */
