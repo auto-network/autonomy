@@ -1,7 +1,7 @@
 """How much memory a session container may use on this machine.
 
 ``autonomy.session.memory-default#1``: the limit of a session whose workspace
-and own row set none, as a share of this machine's RAM. ``autonomy.session.
+and own row set none. ``autonomy.session.
 memory-limit#1``: one session's own limit, which survives its restart.
 
 Both are homed on the machine: how much one session may take is a fact about
@@ -28,9 +28,10 @@ DEFAULT_SET_ID = "autonomy.session.memory-default"
 LIMIT_SET_ID = "autonomy.session.memory-limit"
 SCHEMA_REVISION = 1
 
-#: Half the machine: above everything a session was measured to use (Home and
-#: SJC, 2026-12-23), and one runaway still leaves the other half.
-DEFAULT_PERCENT = 50
+#: Without a row: 16 GiB, four times the most a session used when measured
+#: (Home and SJC, 2026-12-23), but on a small machine never above half of it.
+DEFAULT_LIMIT_MIB = 16 * 1024
+DEFAULT_MAX_PERCENT = 50
 #: No session is granted more than this share, whoever asks: the dashboard and
 #: the other sessions keep the rest.
 CEILING_PERCENT = 80
@@ -39,8 +40,8 @@ MIN_LIMIT_MIB = 1024
 
 SYNOPSIS = {
     "summary": (
-        "Memory limit of session containers on this machine: the default "
-        "share of RAM, and single sessions' own limits"
+        "Memory limit of session containers on this machine: the default, "
+        "and single sessions' own limits"
     ),
     "nouns": ["memory limit", "RAM", "container limit", "out of memory", "oom"],
     "related_set_ids": ["autonomy.workspace#2", "autonomy.dispatch.limits#1"],
@@ -63,21 +64,17 @@ class SessionMemoryDefaultV1(SettingSchema):
     set_id = DEFAULT_SET_ID
     schema_revision = SCHEMA_REVISION
 
-    percent: int = field(
+    limit_mib: int = field(
         required=True,
         description=(
-            "Share of this machine's RAM one session container may use, swap "
-            f"included, when nothing else sets its limit: 1 to {CEILING_PERCENT}. "
-            f"Without a row: {DEFAULT_PERCENT}."))
+            "Memory one session container may use on this machine, in MiB, swap "
+            "included, when nothing else sets its limit. Without a row: "
+            f"{DEFAULT_LIMIT_MIB}, or half the machine's RAM if that is less."))
 
     @classmethod
     def validate(cls, payload: Any) -> None:
         super().validate(payload)
-        percent = payload.get("percent") if isinstance(payload, dict) else None
-        if isinstance(percent, bool) or not isinstance(percent, int) \
-                or not 1 <= percent <= CEILING_PERCENT:
-            raise SchemaValidationError(
-                f"{cls.__name__}: percent must be 1 to {CEILING_PERCENT}, got {percent!r}")
+        validate_limit_mib(cls.__name__, (payload or {}).get("limit_mib"))
 
 
 @publication_band(max="raw")

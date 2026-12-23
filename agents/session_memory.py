@@ -2,7 +2,7 @@
 
 First that applies wins: the session's own limit (autonomy.session.
 memory-limit), its workspace's (``memory_limit_mib``), this machine's default
-share of RAM (autonomy.session.memory-default). None is granted more than
+(autonomy.session.memory-default). None is granted more than
 CEILING_PERCENT of the machine's RAM.
 
 The limit covers memory and swap together (``--memory-swap`` equal to
@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from tools.graph.schemas.session_memory import (
-    CEILING_PERCENT, DEFAULT_PERCENT, DEFAULT_SET_ID, LIMIT_SET_ID, SCHEMA_REVISION,
+    CEILING_PERCENT, DEFAULT_LIMIT_MIB, DEFAULT_MAX_PERCENT, DEFAULT_SET_ID, LIMIT_SET_ID,
+    SCHEMA_REVISION,
 )
 
 logger = logging.getLogger(__name__)
@@ -55,12 +56,14 @@ def _payload(set_id: str, key: str) -> dict:
 
 def default_mib() -> int:
     try:
-        percent = _payload(DEFAULT_SET_ID, "default").get("percent", DEFAULT_PERCENT)
+        own = _payload(DEFAULT_SET_ID, "default").get("limit_mib")
     except Exception:
         # A store that can't be read must not launch a session without a limit.
         logger.exception("session_memory: machine default unreadable")
-        percent = DEFAULT_PERCENT
-    return machine_mib() * percent // 100
+        own = None
+    if own:
+        return min(own, ceiling_mib())
+    return min(DEFAULT_LIMIT_MIB, machine_mib() * DEFAULT_MAX_PERCENT // 100)
 
 
 def resolve(session: str, workspace_mib: int | None = None) -> Limit | None:

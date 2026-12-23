@@ -23,14 +23,16 @@ def machine(tmp_path, monkeypatch):
     return rows
 
 
-def test_half_the_machine_without_any_row(machine):
-    assert session_memory.resolve("s1") == (24 * GIB, "machine")
+def test_sixteen_gib_without_any_row_and_half_of_a_small_machine(machine, monkeypatch):
+    assert session_memory.resolve("s1") == (16 * GIB, "machine")
+    monkeypatch.setattr(session_memory, "machine_mib", lambda: 16 * GIB)
+    assert session_memory.resolve("s1") == (8 * GIB, "machine")
 
 
 def test_session_wins_over_workspace_wins_over_machine(machine):
-    machine[schema.DEFAULT_SET_ID, "default"] = {"percent": 25}
+    machine[schema.DEFAULT_SET_ID, "default"] = {"limit_mib": 12 * GIB}
     assert session_memory.resolve("s1") == (12 * GIB, "machine")
-    assert session_memory.resolve("s1", 16 * GIB) == (16 * GIB, "workspace")
+    assert session_memory.resolve("s1", 18 * GIB) == (18 * GIB, "workspace")
     machine[schema.LIMIT_SET_ID, "s1"] = {"limit_mib": 20 * GIB}
     assert session_memory.resolve("s1", 16 * GIB) == (20 * GIB, "session")
     assert session_memory.resolve("s2", 16 * GIB) == (16 * GIB, "workspace")
@@ -47,7 +49,7 @@ def test_unreadable_settings_still_give_a_limit(machine, monkeypatch):
     def broken(set_id, key):
         raise RuntimeError("store locked")
     monkeypatch.setattr(session_memory, "_payload", broken)
-    assert session_memory.resolve("s1") == (24 * GIB, "machine")
+    assert session_memory.resolve("s1") == (16 * GIB, "machine")
 
 
 def test_swap_is_inside_the_limit():
@@ -69,9 +71,8 @@ def test_apply_updates_the_running_container(monkeypatch):
 
 
 @pytest.mark.parametrize("set_id,payload", [
-    (schema.DEFAULT_SET_ID, {"percent": 0}),
-    (schema.DEFAULT_SET_ID, {"percent": 81}),
-    (schema.DEFAULT_SET_ID, {"percent": True}),
+    (schema.DEFAULT_SET_ID, {"limit_mib": 0}),
+    (schema.DEFAULT_SET_ID, {"limit_mib": True}),
     (schema.LIMIT_SET_ID, {"limit_mib": 100}),
     (schema.LIMIT_SET_ID, {"limit_mib": "2048"}),
     (schema.LIMIT_SET_ID, {}),
