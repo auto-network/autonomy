@@ -126,7 +126,9 @@
         return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) { var e = new Error(d.error || 'HTTP ' + r.status); e.status = r.status; e.reason = d.reason || d.status; throw e; } return d; });
       });
     }
-    function load() { return call('/api/summary/document/' + encodeURIComponent(note)); }
+    /* the organization it lies in goes with everything after that; one the page doesn't show is the server's to find */
+    function at_() { var V = window.SUMMARY_VIEW; return doc && doc.org && V && V.state().orgs.some(function (o) { return o.id === doc.org; }) ? doc.org : ''; }
+    function load() { var o = at_(); return call('/api/summary/document/' + encodeURIComponent(note) + (o ? '?org=' + encodeURIComponent(o) : '')); }
     /* epoch: moves on with everything the person decides; an answer asked for before that is about the past */
     var loading = false, again = false, epoch = 0;
     function refresh() {
@@ -273,7 +275,7 @@
       });
     }
     function post(m, version, up) {
-      var path = '/api/summary/document/' + encodeURIComponent(note) + '/say', body = { start: m.start, end: m.end, version: version, text: m.text, part: m.part || undefined, files: up || undefined };
+      var path = '/api/summary/document/' + encodeURIComponent(note) + '/say', body = { start: m.start, end: m.end, version: version, text: m.text, part: m.part || undefined, org: at_() || undefined, files: up || undefined };
       return (window.SUMMARY_UNTIL ? window.SUMMARY_UNTIL(path, body, 'document ' + note, 3600e3) : call(path, body)).then(function (d) {
         m.id = d.id; m.state = d.delivered ? 'delivered' : 'waiting'; talk(); return true;
       }, function (e) {
@@ -329,7 +331,7 @@
 
     /* ---- deciding ---- */
     function act(id, what) { return call('/api/graph/suggestion/' + encodeURIComponent(id) + '/' + what, {}, doc.org); }
-    function decide(g, yes) { return g.talk ? call('/api/summary/document/' + encodeURIComponent(note) + '/decide', { message: g.id, keep: yes }) : act(g.id, yes ? 'keep' : 'put-back'); }
+    function decide(g, yes) { return g.talk ? call('/api/summary/document/' + encodeURIComponent(note) + '/decide', { message: g.id, keep: yes, org: at_() || undefined }) : act(g.id, yes ? 'keep' : 'put-back'); }
     function sorry(e) { notice(e.reason === 'passage_changed' ? 'That passage has changed. Have another look.' : 'That didn\u2019t work. Try again.'); refresh(); }
     /* What was said and answered about these words is settled; what is still on its way, here or elsewhere, is not. */
     function forget(s) { sents = sents.filter(function (m) { return !m.reply || m.end <= s.start || m.start >= s.end; }); }
@@ -355,7 +357,7 @@
       var g = sel && sel.sug; if (!g || busy) return; busy = true; epoch++; toast.classList.remove('on'); settle(); buzz(); showOld = false; forget(sel);
       decide(g, false).then(load).then(function (d) { swap(function () { doc = d; hear(d); render(); }); setTimeout(talk, 170); }).catch(sorry).then(function () { busy = false; epoch++; });
     }
-    function undo(id) { if (busy) return; busy = true; epoch++; toast.classList.remove('on'); var again = null; call('/api/summary/document/' + encodeURIComponent(note) + '/undo', { comment: id }).then(function (r) { again = r.message; return load(); }).then(function (d) {
+    function undo(id) { if (busy) return; busy = true; epoch++; toast.classList.remove('on'); var again = null; call('/api/summary/document/' + encodeURIComponent(note) + '/undo', { comment: id, org: at_() || undefined }).then(function (r) { again = r.message; return load(); }).then(function (d) {
       kept--; doc = d; hear(d); render(); var u = again && units.filter(function (x) { return x.sug && x.sug.id === again; });
       if (u && u.length) { paint(u); start(); notice('Undone', 'Redo', function () { var v = units.filter(function (x) { return x.sug && x.sug.id === again; }); if (v.length) { paint(v); keepIt(); } }); } else talk(); }).catch(sorry).then(function () { busy = false; epoch++; }); }
     old.onclick = function () {

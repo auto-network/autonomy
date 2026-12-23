@@ -37,10 +37,12 @@
   function post(path, body, quiet) {
     return (quiet ? function (r) { return r; } : answered)(fetch(path, {
       method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(orgs.out(body)),
     })).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (d) { if (!quiet) schedule(300); return d; });
   }
+  var orgs = window.SummaryOrgs.make();
+  window.SUMMARY_ORG = orgs.org;            // the organization of a card, a section's own card or a message, by its id on this page
   // What they do goes again by itself until the server has it. Words and answers wait for an hour, then they are given back; a card
   // that was dismissed or an answer taken back shows at once, so a minute later the page says that it didn't work.
   var HOUR = 3600e3, SOON = 50e3, again = window.SummaryAgain.make({
@@ -49,7 +51,7 @@
   });
   // written: when it was, for something a closed page left behind; its hour runs from then on
   function left(m) { return m.written ? Math.max(1000, HOUR - (Date.now() - m.written)) : HOUR; }
-  function until(path, m, key, keep, hinge) { m = Object.assign({}, m); delete m.written; return answered(again.send(path, m, key, keep, hinge)).then(function (d) { schedule(300); return d; }); }
+  function until(path, m, key, keep, hinge) { m = orgs.out(m); delete m.written; return answered(again.send(path, m, key, keep, hinge)).then(function (d) { schedule(300); return d; }); }
   window.SUMMARY_UNTIL = until;
   window.SUMMARY_WHY = again.why;           // why the server can't take it right now, in its own word; "" when it hasn't said
   addEventListener('online', again.now);
@@ -73,15 +75,17 @@
     },
     answer: function (m) { return until('/api/summary/answer', m, m.ask, left(m)).then(function (d) { return tiles(m, d); }); },
     // {to, text, ask?, about?, topic?}: ask = the card it is written on, about = the line, topic = the section.
-    message: function (m) { return until('/api/summary/message', m, 'to ' + ((m.to || {}).ref || m.org), left(m)).then(function (d) { return tiles(m, d); }); },
+    message: function (m) { return until('/api/summary/message', m, 'to ' + (m.org || '') + ' ' + ((m.to || {}).ref || ''), left(m)).then(function (d) { return tiles(m, d); }); },
     // {id} of one of org.messages
     dismissMessage: function (m) { return post('/api/summary/message/dismiss', m); },
     revert: function (m) { return until('/api/summary/revert', m, m.ask, SOON, true); },
     dismiss: function (m) { return until('/api/summary/dismiss', m, m.ask, SOON); },
-    // {topic} -> {started, reason}: write this project's status now.
-    status: function (m) { return post('/api/summary/project/run', { project: String(m.topic || '').replace(/^p-/, '') }); },
+    // {topic, org} -> {started, reason}: write this project's status now.
+    status: function (m) { return post('/api/summary/project/run', { project: String(orgs.out(m).topic || '').replace(/^p-/, ''), org: m.org }); },
     // {org} -> {started, reason}: write the organization's overview now.
-    overview: function () { return post('/api/summary/project/run', { project: '@overview' }); },
+    overview: function (m) { return post('/api/summary/project/run', { project: '@overview', org: (m || {}).org }); },
+    // {org, on} -> {ok, org, unattended}: whether statuses are written in this organization.
+    unattended: function (m) { return post('/api/summary/unattended', m); },
     // {voice?, light?, warmth?, weight?}, or {undo: true} for the last change. Call it when a slider is let go.
     prefer: function (m) { return post('/api/summary/look', m); },
     // Nothing on the page depends on the reply, so it neither reloads nor complains.
@@ -92,7 +96,7 @@
   // all the time; it is said only in an empty section, so only there does it draw the page anew.
   function shape(s) {
     return JSON.stringify([s.look || null, s.orgs.map(function (o) {
-      return [o.id, o.name, o.overview || null, o.messages || null, o.talk || null, o.topics.map(function (t) {
+      return [o.id, o.name, o.trouble || null, o.line || null, o.unattended, o.overview || null, o.messages || null, o.talk || null, o.topics.map(function (t) {
         return [t.id, t.label, t.title, t.now, t.progress || null,
           t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided] : null, t.run || null, t.status || t.asked || (t.asks || []).length || t.working == null ? null : t.working, t.last ? [t.last.at, t.last.where] : null, t.talk || null, t.asked || null, (t.asks || []).map(function (a) {
           return [a.id, a.ask, a.why, a.holds_up || null, a.options, a.detail, a.link || null, a.preview || null, a.answer ? a.answer.option : null,
@@ -135,7 +139,7 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (s) {
-      failed = 0; window.SUMMARY_OK_AT = Date.now();       // the app header shows a lost connection from this
+      s = orgs.take(s); failed = 0; window.SUMMARY_OK_AT = Date.now();       // the app header shows a lost connection from this
       var V = window.SUMMARY_VIEW;
       if (!window.FIXTURE) { window.FIXTURE = s; lastShape = shape(s); lastWork = works(s); return; }
       if (!V) return;
@@ -177,7 +181,7 @@
     if (document.hidden || !any) { if (!document.hidden) setLive({}); setTimeout(askLive, 3000); return; }
     fetch('/api/summary/live', { credentials: 'same-origin' }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status); return r.json();
-    }).then(function (d) { liveMisses = 0; setLive(d.cards || {}); })
+    }).then(function (d) { liveMisses = 0; var c = d.cards || {}, l = {}; Object.keys(works(V.state())).forEach(function (id) { var x = c[orgs.raw(id)]; if (x) l[id] = x; }); setLive(l); })
       .catch(function () { if (++liveMisses >= 2) setLive({}); })
       .then(function () { setTimeout(askLive, Object.keys(live).length ? 2000 : 5000); });
   }

@@ -2,7 +2,7 @@
  * page's file input what a picker would. Where the files go is played here; seam.js is read for real against a played server. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const dir = path.resolve(__dirname, '../../page'), page = require('./served.cjs').page, seam = fs.readFileSync(path.join(dir, 'again.js'), 'utf8') + '</script><script>' + fs.readFileSync(path.join(dir, 'seam.js'), 'utf8');
+const dir = path.resolve(__dirname, '../../page'), page = require('./served.cjs').page, seam = fs.readFileSync(path.join(dir, 'again.js'), 'utf8') + '</script><script>' + fs.readFileSync(path.join(dir, 'orgs.js'), 'utf8') + '</script><script>' + fs.readFileSync(path.join(dir, 'seam.js'), 'utf8');
 const at = '2026-12-22T22:00:00Z', ask = (id, s) => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: {kind: 'session', ref: s, label: 'Desk ' + id}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]});
 const topic = (id, s) => ({id, label: 'Topic ' + id, title: 'Topic ' + id, now: '', source: {kind: 'session', ref: s, label: 'Session ' + id}, asks: [ask('q' + id, s)]});
 const state = {version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: at, messages: [], topics: [topic('a', 's1@alpha'), topic('b', 's2@beta')]}]};

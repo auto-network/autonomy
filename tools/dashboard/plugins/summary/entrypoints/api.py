@@ -1414,6 +1414,7 @@ async def summary_page(request: Request):
         "<meta name=\"theme-color\" content=\"#0f1012\"><meta name=\"apple-mobile-web-app-capable\" content=\"yes\">"
         "<link rel=\"manifest\" href=\"/static/manifest.json\"><title>Autonomy</title></head><body>"
         "<script src=\"/static/plugins/summary/page/again.js\"></script>"
+        "<script src=\"/static/plugins/summary/page/orgs.js\"></script>"
         "<script src=\"/static/plugins/summary/page/seam.js\"></script>"
         "<script src=\"/static/plugins/summary/page/dictate.js\"></script>"
         "<script src=\"/static/plugins/summary/page/card-talk.js\"></script>"

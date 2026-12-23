@@ -191,8 +191,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 /* ---- a big screen: still one thing at a time. The question and its answers are on the left, and what the phone keeps
    behind a tap is beside them on the right. Scrolling brings the next one. Only what has something to say is listed. ---- */
 .wall{display:none}
+#sv .trouble_{padding:0 22px 12px;font-size:15px;color:var(--sub);text-wrap:pretty}#sv .trouble_[hidden]{display:none}.unat_{margin-top:14px}.unat_ .plain{padding-left:0!important;margin-left:0}
 @media(min-width:900px){
- #sv{--edge:max(48px,calc((100vw - 1240px)/2));max-width:none;height:100vh;padding:0;display:grid;grid-template:auto auto minmax(0,1fr)/minmax(0,1fr)}.stack,.under,.say,.sheet{display:none!important}
+ #sv{--edge:max(48px,calc((100vw - 1240px)/2));max-width:none;height:100vh;padding:0;display:grid;grid-template:auto auto auto minmax(0,1fr)/minmax(0,1fr)}#sv .wall{grid-row:4}#sv .trouble_{grid-row:3;padding:0 var(--edge) 12px}.stack,.under,.say,.sheet{display:none!important}
  .orgs,.topics{align-items:center;-webkit-mask:none;mask:none}
  .top{padding:6px var(--edge) 0}.orgs{padding:0;gap:24px}.orgs:after{display:none}#sv .orgs button{font-size:20px;min-height:44px}#sv .orgs button:hover{color:var(--ink)}
  #sv .orgs .rest{font-size:15px;font-weight:500;color:oklch(calc(var(--p) + var(--q)*0.55) var(--nc) var(--nh))}
@@ -237,7 +238,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 #sv .look .again{width:100%;min-height:44px;margin-top:6px;color:var(--soft);font-size:15px}
 @media(prefers-reduced-motion:reduce){#sv *{transition-duration:.01ms!important}}
 </style>
-<div id="sv"><div class="top"><div class="orgs" role="tablist" aria-label="Organizations"></div></div><div class="topics" role="tablist" aria-label="Topics"></div><div class="stack"></div><div class="under"></div><div class="wall"></div>
+<div id="sv"><div class="top"><div class="orgs" role="tablist" aria-label="Organizations"></div></div><div class="topics" role="tablist" aria-label="Topics"></div><p class="trouble_" role="status" hidden></p><div class="stack"></div><div class="under"></div><div class="wall"></div>
 <div class="say"></div>
 <div class="sheet" tabindex="-1" role="dialog" aria-modal="true"><div class="scroll"><div class="body"></div></div><button class="x">Back to the cards</button><div class="foot"><div></div></div></div>
 <div class="toast" role="status"><span></span></div></div>
@@ -252,7 +253,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  var WHY_={locked:['Your vault is locked. It goes out when you open it.','Your vault was locked, so that wasn\u2019t sent.'],unsaved:['This can\u2019t be saved right now. It is sent by itself as soon as it can.','That couldn\u2019t be saved.']};
  function why_(w){return w&&(Object.prototype.hasOwnProperty.call(WHY_,w)?WHY_[w]:WHY_.unsaved)}
  function waits_(x,n){var w=n&&why_(window.SUMMARY_WHY?SUMMARY_WHY(n):'');return w?w[0]:x}window.SUMMARY_WAITS=waits_;
- function sorry_(e,x){var w=why_(e&&e.why);return w?x.replace(/^That didn\u2019t (send|work)\./,w[1]):x}window.SUMMARY_SORRY=sorry_;
+ function sorry_(e,x){var w=why_(e&&e.why),d=e&&e.status===409&&e.data&&String(e.data.error||'');return w?x.replace(/^That didn\u2019t (send|work)\./,w[1]):d?x.replace(/^That didn\u2019t (send|work)\./,function(m){return m+' '+d.charAt(0).toUpperCase()+d.slice(1).replace(/([^.])$/,'$1.')}):x}       /* a 409 says in words what stands in the way */window.SUMMARY_SORRY=sorry_;
  function wire(k,m){return (window.SUMMARY_TRANSPORT&&window.SUMMARY_TRANSPORT[k]||function(){return Promise.resolve()})(m)}
  var PAL=[250,45,290,12,335,75,215],ROOM=5;
  var state=JSON.parse(JSON.stringify(window.FIXTURE)),front={},start_={},openAsk=null,openCard=null,dragging=false;
@@ -279,14 +280,23 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function foot_(a){return add(el('div','acts foot_'),el('span',null,'Updated '+ago(at_(a))),gone_(a))}
  /* our own jobs are never asked for on a card. At the very end of the full view one plain link says what it does; the text stays until the new one is here. */
  function again(a){var r=a.run;if(!r||r.why)return null;var b=el('button','plain',r.state==='writing'?'Being written again. This changes when it\u2019s ready.':'Have this written again');b.disabled=r.state==='writing';
-   b.onclick=function(e){e.stopPropagation();b.disabled=true;wire('status',{topic:a.topic}).then(function(d){if(d&&d.started===false){b.disabled=false;say(d.reason||'Not right now');return}r.state='writing';b.textContent='Being written again. This changes when it\u2019s ready.'},function(){b.disabled=false;say('That didn\u2019t start.')})};return b}
+   b.onclick=function(e){e.stopPropagation();b.disabled=true;wire('status',{topic:a.topic,org:org().id}).then(function(d){if(d&&d.started===false){b.disabled=false;say(d.reason||'Not right now');return}r.state='writing';b.textContent='Being written again. This changes when it\u2019s ready.'},function(){b.disabled=false;say('That didn\u2019t start.')})};return b}
  /* a first status is asked for in words, never by a card or a button, and only where a section has nothing else to show */
  function firstStatus(r,kind,what,say_){if(!r||r.why)return null;if(r.state==='writing')return el('p','why','Writing where this stands');var name_=say_||'Write where this stands',b=el('button','plain',name_);
    b.onclick=function(e){e.stopPropagation();b.disabled=true;b.textContent='Starting';wire(kind,what).then(function(d){if(d&&d.started===false){b.disabled=false;b.textContent=name_;say(d.reason||'Not right now');return}r.state='writing';b.replaceWith(firstStatus(r,kind,what,say_))},function(){b.disabled=false;b.textContent=name_;say('That didn’t start.')})};return b}
 /* A section without a card says what is known, never only that nothing needs them: an empty screen looks broken. Who works
     there, where it last stood, also when they dismissed that, and when more comes. What the server didn't say isn't guessed. */
  /* an unread answer in the section does need them */
- function needs_(t){var n=news_in(t);return n===1?'An answer for you':n?(FEW[n]||n)+' answers for you':'Nothing needs you'}
+ function needs_(t){if(blank_(org()))return t.now;var n=news_in(t);return n===1?'An answer for you':n?(FEW[n]||n)+' answers for you':'Nothing needs you'}
+ /* an organization the server can't show says why, in its one line; `line`: it can't be read right now, and what stands here was last known */
+ function blank_(o){return !!o.trouble&&!o.line}
+ function trouble_(){var o=org(),p=$('.trouble_');p.textContent=o.line?o.line+' This is what was last known.':'';p.hidden=!o.line}
+ /* statuses are written only where somebody switched that on; the way to it stands where they would */
+ function written_by(o){if(o.unattended===undefined||o.trouble)return null;var on=o.unattended,b=el('button','plain',on?'Stop writing statuses':'Switch it on'),box=el('div','unat_');
+   function ask(x,then){b.disabled=true;wire('unattended',{org:o.id,on:x}).then(function(r){b.disabled=false;var n=state.orgs.find(function(y){return y.id===o.id})||o;n.unattended=r&&r.unattended!==undefined?r.unattended:x;drawTopics();draw();then()},function(){b.disabled=false;say('That didn\u2019t work. Nothing was changed.')})}
+   b.onclick=function(e){e.stopPropagation();ask(!on,function(){on?say('No more statuses are written here.',function(){ask(true,function(){})},8):say('Switched on. The first comes once there is something to write about.')})};
+   if(!on)box.appendChild(el('p','why','Nobody writes statuses here yet. Switched on, a short job reads what the sessions did and writes where each project stands. It runs on your Claude plan, only when something has changed, and at most 40 times a day for a project.'));
+   box.appendChild(b);return box}
  function saidName_(t){return news_in(t)?needs_(t):'Your messages'}
  /* an answer they have read by now is no longer named: the headline goes with the tile's dot,
     softly and in place, since they may be looking at it, and not while they touch or write */
@@ -296,12 +306,12 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function named_(){var w=$('.say .ed');if(down>0||w&&w.classList.contains('has')){setTimeout(named_,600);return}var c=stack.querySelector('.clear h2');soft_(c,needs_(topic()));org().topics.forEach(function(t){[['quiet:',needs_],['said:',saidName_]].forEach(function(x){var h=seat(x[0]+t.id);soft_(h&&h.querySelector('h2.q'),x[1](t))})})}
  function soon_(at){var m=Math.ceil((Date.parse(at)-Date.parse(state.generated_at))/6e4);return m<=5?'in a few minutes':'in about '+(m>55?'an hour':Math.ceil(m/5)*5+' minutes')}
  function lastOf(t){var s=t.last;return s&&s.where?{kind:'info',id:'last:'+t.id,last:true,s:s,run:t.run,ref:t.source,topic:t.id,detail:[],options:[]}:null}
- function known_(t,row){var r=t.run,n=t.working,a=lastOf(t),l=[],b;
+ function known_(t,row){var r=t.run,n=t.working,a=lastOf(t),l=[],b;if(blank_(org()))return l;
    if(n!=null)l.push(el('p','why',n?(FEW[n]||n)+' session'+(n===1?' is':'s are')+' working here.':'Nothing is running here.'));
    if(a&&row){b=el('button','rest_','Where it stood '+ago(a.s.at));b.onclick=function(e){e.stopPropagation();expand(a,b.closest('.clear'))};l.push(b)}
-   if(!r)return l;if(r.state==='writing')l.push(el('p','why next_','Being written now.'));
+   if(!r){if(org().unattended===false&&row)l.push(written_by(org()));return l}if(r.state==='writing')l.push(el('p','why next_','Being written now.'));
    else if(r.until&&n)l.push(el('p','why next_','The next status comes '+soon_(r.until)+'.'));
-   else if(!r.why)l.push(firstStatus(r,'status',{topic:t.id},a?'Have this written again':'Have this written'));
+   else if(!r.why)l.push(firstStatus(r,'status',{topic:t.id,org:org().id},a?'Have this written again':'Have this written'));
    else if(!/^(Written|Tried) /.test(r.why))l.push(el('p','why next_',r.why+'.'));return l}
  /* an overview of an hour ago, while work is under way, says so where it is read first */
  function stale_(o,d){var v=o.overview||{};return !!v.at&&Date.parse(state.generated_at)-Date.parse(v.at)>36e5&&(d.now.length>0||o.topics.some(function(t){return t.working>0}))}
@@ -505,7 +515,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function unsent_(){var l=[];try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k.indexOf(UNSENT)===0)try{l.push(JSON.parse(localStorage.getItem(k)))}catch(x){}}}catch(x){}return l.filter(function(e){return e&&e.n&&e.body}).sort(function(a,b){return a.at-b.at})}
  /* what: {place, label, org, at?}. With files it is as before: only their page can send those */
  /* m: the line on the page that shows it; it learns its number, to say what it waits for */
- function out_(kind,body,what,m){var at=what.at||Date.now();if(window.SummaryAgain)body.n=body.n||SummaryAgain.number(at);if(m)m.n=body.n;function box__(e){if(e&&e.why&&what.box)drafts['why '+what.box]=e.why;throw e}if(body.files||!window.SummaryAgain)return wire(kind,body).catch(box__);
+ function out_(kind,body,what,m){var at=what.at||Date.now();if(window.SummaryAgain)body.n=body.n||SummaryAgain.number(at);body.org=body.org||what.org||(window.SUMMARY_ORG&&SUMMARY_ORG(body.ask))||undefined;if(m)m.n=body.n;function box__(e){if(e&&e.why&&what.box)drafts['why '+what.box]=e.why;throw e}if(body.files||!window.SummaryAgain)return wire(kind,body).catch(box__);
    kept__({n:body.n,kind:kind,body:Object.assign({},body,{waited:undefined}),what:what,at:at,page:PAGE_});if(what.at)body=Object.assign({written:at},body);
    return wire(kind,body).then(function(r){if(!(kind==='answer'&&r&&(r.status==='ask'||r.status==='changed')))drop_(body.n);return r},function(e){if(!(e&&e.why&&kind==='answer'&&body.option!=='own-words'))drop_(body.n);box__(e)})}       /* a tapped answer that couldn't be taken stays, to be sent from its card */
  function clock_(at){var d=new Date(at),n=new Date(Date.now()),y=new Date(n);y.setDate(n.getDate()-1);return d.toDateString()===n.toDateString()?time_(d):d.toDateString()===y.toDateString()?'yesterday,\u00a0'+time_(d):d.toLocaleDateString('en-GB',{day:'numeric',month:'long'}).replace(' ','\u00a0')}
@@ -719,7 +729,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  var underId=null,underT=0;
  /* another card came on top: once it lies still, whatever moves under it */
  function underTop(){if(underT)return;underT=setTimeout(function(){underT=0;if(wide.matches||overOn())return;if(pile[0]&&body_(pile[0]).go!=='rest'){underTop();return}var a=topCard();if((a&&a.id)!==underId)drawUnder()},120)}
- function drawUnder(){var t=topic();underId=(topCard()||{}).id;under.textContent='';drawTalk(true);if(needs()){var o_=$('.say .th');if(o_)o_.remove();fit();paint();return}if(t.now)under.appendChild(el('p','now',t.now));var ot=$('.say .th');if(ot)ot.remove();if(!wide.matches){ot=panel();if(ot)$('.say').insertBefore(ot,$('.say').firstChild)}if(!wide.matches&&pile.length){fit();paint();setTimeout(function(){fit();paint()},0)}var u=org().updated_at;if(u&&Date.parse(state.generated_at)-Date.parse(u)>864e5)under.appendChild(el('p','old','Last updated '+new Date(u).toLocaleDateString('en-US',{month:'long',day:'numeric'})));
+ function drawUnder(){var t=topic();underId=(topCard()||{}).id;under.textContent='';drawTalk(true);if(needs()){var o_=$('.say .th');if(o_)o_.remove();fit();paint();return}if(t.now&&!blank_(org()))under.appendChild(el('p','now',t.now));var ot=$('.say .th');if(ot)ot.remove();if(!wide.matches){ot=panel();if(ot)$('.say').insertBefore(ot,$('.say').firstChild)}if(!wide.matches&&pile.length){fit();paint();setTimeout(function(){fit();paint()},0)}var u=org().updated_at;if(u&&Date.parse(state.generated_at)-Date.parse(u)>864e5)under.appendChild(el('p','old','Last updated '+new Date(u).toLocaleDateString('en-US',{month:'long',day:'numeric'})));
    if(t.progress){var G={done:'done',active:'now',asks:'now',next:'rest'},n={done:0,now:0,rest:0},I=t.progress.items,p=el('section','plan'),h=el('h3',null,t.progress.title),m=el('div','meter'),k=el('div','key'),ul=el('ul');
      I.forEach(function(i){n[G[i.state]]++;add(ul,add(el('li',G[i.state]),el('i','d '+G[i.state]),el('span',null,i.text),i.state==='asks'&&t.asks.some(function(a){return a.id===i.ask&&!a.answer})?el('em',null,'Needs you'):null))});
      m.setAttribute('role','img');m.setAttribute('aria-label',n.done+' done, '+n.now+' under way, '+n.rest+' to go');
@@ -727,7 +737,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      [['done','done'],['now','under way'],['rest','to go']].forEach(function(g){k.appendChild(add(el('span'),el('i','d '+g[0]),document.createTextNode(n[g[0]]+' '+g[1])))});add(p,h,m,k,ul);under.appendChild(p)}
    aimBox();sayBox.hidden=!(boxIs.to&&boxIs.to.ref);$('.say').hidden=sayBox.hidden&&!$('.say .th');       /* nobody to write to: no box; what was said there stands all the same */
    if(cards(t).length)under.textContent='';if(!t.source||!t.source.ref||cards(t).length||lastOf(t))return;var ln=el('a',null,'Open the session');ln.href='/session/'+t.source.ref;ln.target='_top';ln.addEventListener('click',function(e){toSession(e,t.source.ref)});under.appendChild(ln);}
- function draw(){root.style.setProperty('--h',PAL[org().topics.indexOf(topic())%PAL.length]);if(wide.matches){pile=[];stack.textContent='';drawWall();drawUnder();return}overOn()?drawOver():drawStack();drawUnder()}
+ function draw(){trouble_();root.style.setProperty('--h',PAL[org().topics.indexOf(topic())%PAL.length]);if(wide.matches){pile=[];stack.textContent='';drawWall();drawUnder();return}overOn()?drawOver():drawStack();drawUnder()}
 
  /* ---- a phone: the organization's overview, the first card of all ----
     What the wide page's first card says, from the same lists and in the same words; it scrolls inside itself. It lies on the first
@@ -747,7 +757,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function faceOver(c){var o=org(),v=o.overview,d=digest(o);c.className='card over';c.setAttribute('aria-label',o.name+': '+v.where);
    var old_=stale_(o,d);add(c,el('h2',null,v.where),old_?written(v):null,v.at&&v.note?el('p','why',v.note):null);
    GROUPS.forEach(function(g){if(!d[g[0]].length)return;var s=el('section');s.appendChild(el('h3',null,g[1]));d[g[0]].slice(0,g[2]).forEach(function(x){var b=deed(x,g[0]),r=b;if(g[0]==='waiting')b.onclick=function(e){e.stopPropagation();goAsk(x.ask)};else if(opens_(x))b.onclick=function(e){e.stopPropagation();openLine(x,g[0],c,b)};else{r=el('div','deed');while(b.firstChild)r.appendChild(b.firstChild)}s.appendChild(r)});c.appendChild(s)});
-   if(v.aim)c.appendChild(add(el('section','aim'),el('h3',null,'What this is for'),el('p',null,v.aim)));if(v.at&&!old_)c.appendChild(written(v));if(talkOf(o)&&waiting_(o).length){var k_=el('div','acts need');asksIn(k_);c.appendChild(k_)}}
+   if(v.aim)c.appendChild(add(el('section','aim'),el('h3',null,'What this is for'),el('p',null,v.aim)));if(v.at&&!old_)c.appendChild(written(v));var un__=written_by(o);if(un__)c.appendChild(un__);if(talkOf(o)&&waiting_(o).length){var k_=el('div','acts need');asksIn(k_);c.appendChild(k_)}}
  /* a line opens in the full view, growing from where it stands; one that has nothing more to say is only read */
  function opens_(x){return !!(x.detail||x.id||x.card||worker(x)||away(x.refs).length)}
  function openLine(x,kind,c,b){c._row=b;expand({kind:'line',id:'line:'+key(x),ask:x.text,x:x,k:kind},c)}
@@ -937,7 +947,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    return k.state==='working'?['It\u2019s finishing something first. Your message is in.',true]:[n+' has it.']}
  function exchange(o){var k=talkOf(o),l=linesOf(o),z=l[l.length-1],i=l.length-1,you=null,s;while(i>=0&&!you){if(l[i].who==='you')you=l[i];i--}
    var them=z&&z.who==='them'?z:null,w=standing(k,z);if(!z&&!w[0])return null;s=lineOf({you:you&&mine_(you).textContent,ref:k.to.ref,label:k.to.label,text:them&&them.text,more:them&&them.more,fresh:fresh_(o),note:w[0],busy:w[1]});if(them&&fresh_(o))noticed(k,s,them.at);return s}
- function noticed(k,e,at){whenSeen(2600,function(){return e.isConnected&&!!e.offsetHeight&&!(k.seen_at>=at)},function(){k.seen_at=at;wire('seen',{ask:k.seen_key,at:at})})}
+ function noticed(k,e,at){whenSeen(2600,function(){return e.isConnected&&!!e.offsetHeight&&!(k.seen_at>=at)},function(){k.seen_at=at;wire('seen',{ask:k.seen_key,at:at,org:org().id})})}
  /* in place, whatever else the page is holding back: it must not wait until the person has finished typing */
  function drawTalk(quiet){var o=org(),k=wide.matches||overOn()?talkOf(o):null,at=wide.matches?seat(firstId())&&seat(firstId()).querySelector('.low'):$('.say'),old=at&&at.querySelector('.ex'),was=quiet?null:reading();if(old&&!k)old.remove();if(!k||!at||wide.matches&&!at.querySelector('.ed'))return;
    var n=exchange(o);if(!n){if(old)old.remove();return}if(old)old.replaceWith(n);else at.insertBefore(n,at.querySelector('.ed'));if(!wide.matches&&!quiet&&!openAsk)fit();if(was)glow(was)}
@@ -1158,11 +1168,11 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fitFirst);addEventListener('resize',fitFirst);
  var GROUPS=[['now','Under way',4],['waiting','Waiting for you',3],['done','Finished',5],['next','Next',3]];
  function first(o){var c=el('article','big first'),l=el('div','l'),r=el('div','r'),low=el('div','low'),v=o.overview||{},d=digest(o),asks=waiting_(o).map(function(x){return x.a}),b;
-   var n=d.done.length,m=d.now.length,line=v.where||(n||m?[n?n+(n>1?' things':' thing')+' finished':'',m?m+' under way':''].filter(Boolean).join(', '):asks.length?(asks.length>1?asks.length+' questions are':'One question is')+' waiting for you':'Nothing is running here');
+   var n=d.done.length,m=d.now.length,line=blank_(o)?o.topics[0].now:v.where||(n||m?[n?n+(n>1?' things':' thing')+' finished':'',m?m+' under way':''].filter(Boolean).join(', '):asks.length?(asks.length>1?asks.length+' questions are':'One question is')+' waiting for you':'Nothing is running here');
    var old_=stale_(o,d);add(l,el('h2','q',line),old_?written(v):null,v.at&&v.note?el('p','why',v.note):null);if(v.aim)add(l,add(el('div','aim'),el('h3',null,'What this is for'),el('p',null,v.aim)));
    if(asks.length&&asks[0].holds_up){b=el('button','opt go wide ask_');b.appendChild(el('span',null,asks[0].ask));b.onclick=function(){goTo(asks[0].id)};low.appendChild(b);
      if(asks.length>1){b=el('button','plain',asks.length===2?'and 1 more':'and '+(asks.length-1)+' more');b.onclick=function(){goTo(asks[1].id)};low.appendChild(b)}}
-   else if(asks.length){b=el('button','opt go wide',asks.length>1?'See the '+asks.length+' questions for you':'See the question for you');b.onclick=function(){goTo(asks[0].id)};low.appendChild(b)}else low.appendChild(el('p','why whole','Nothing needs you.'));b=v.at?old_?null:written(v):asks.length?null:firstStatus(v.run,'overview',{org:o.id});if(b)low.appendChild(b);if(talkOf(o)){b=exchange(o);if(b)low.appendChild(b);if(reads(talkOf(o)))low.appendChild(talkBox(o))}l.appendChild(low);
+   else if(asks.length){b=el('button','opt go wide',asks.length>1?'See the '+asks.length+' questions for you':'See the question for you');b.onclick=function(){goTo(asks[0].id)};low.appendChild(b)}else if(!blank_(o))low.appendChild(el('p','why whole','Nothing needs you.'));b=v.at?old_?null:written(v):asks.length?null:firstStatus(v.run,'overview',{org:o.id});if(b)low.appendChild(b);b=written_by(o);if(b)low.appendChild(b);if(talkOf(o)){b=exchange(o);if(b)low.appendChild(b);if(reads(talkOf(o)))low.appendChild(talkBox(o))}l.appendChild(low);
    GROUPS.forEach(function(g){if(!d[g[0]].length)return;var s=el('section','grp');s.appendChild(el('h3',null,g[1]));d[g[0]].slice(0,g[2]).forEach(function(x){s.appendChild(deed(x,g[0]))});r.appendChild(s)});
    if(opened)['now','waiting','done','next'].some(function(g){var x=d[g].find(function(x){return key(x)===opened});if(x){r=itemView(x,g,o);return true}});
    c.appendChild(l);if(r.children.length)c.appendChild(r);else c.classList.add('solo');c.style.setProperty('--o',o.color||'#5b6b86');c.dataset.id='org:'+o.id;c.tabIndex=-1;c.setAttribute('aria-label',o.name+': '+line);return c}
@@ -1249,6 +1259,6 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    var a=p.open&&pile[0]&&pile[0].dataset.id===p.card&&cards(topic()).find(function(a){return a.id===p.card}),r=p.open&&p.line&&overOn()&&lineRow(p.line);if(r){openLine(r.x,r.k,pile[0],r.b);a=openAsk}else if(a){expand(a,pile[0]);if(talksOpen(a))return}else return;view.y.x=view.z.x=0;landed(false);var y=(p.at||[])[0]||0;scroll.scrollTop=y;if(document.fonts&&document.fonts.ready){var set=scroll.scrollTop;document.fonts.ready.then(function(){if(openAsk===a&&scroll.scrollTop===set)scroll.scrollTop=y})}}
  var was_=null;try{was_=window.parent!==window&&window.parent.FRONT_PAGE_PLACE||null}catch(e){}
  window.SUMMARY_VIEW={where:function(){return overOn()||wide.matches&&topId()===firstId()?'Overview':topic().label||''},line:lineOf,editor:editor,tell:tell,find:cardById,fresh:refresh,again:function(){aimBox();drawStrips();aimBox()},whom:whom,gets:gets,nameLine:nameLine,giveBack:giveBack,big:big,ago:ago,say:say,place:place_,look:newLook,state:function(){return state},work:work,busy:busy,held:function(id){return hold_.held(id)},asking:function(){return hold_.asking()},replace:function(s,asked){raw_={s:JSON.stringify(s),at:asked===undefined?hold_.asking():asked};take_(raw_.s,raw_.at)}};
- applyLook();try{goBack(was_)}catch(e){was_=null}if(!quietOn)settle();sweep_();[0,1500,4000].forEach(function(ms){setTimeout(resume_,ms)});setInterval(resume_,15000);drawTopics();draw();if(was_){mark(topicsEl,tabId());try{goBackIn(was_)}catch(e){}}setTimeout(function(){opening_=false},0);
+ applyLook();try{goBack(was_)}catch(e){was_=null}if(!quietOn)settle();if(window.SummaryOrgs)SummaryOrgs.move(drafts,state);sweep_();[0,1500,4000].forEach(function(ms){setTimeout(resume_,ms)});setInterval(resume_,15000);drawTopics();draw();if(was_){mark(topicsEl,tabId());try{goBackIn(was_)}catch(e){}}setTimeout(function(){opening_=false},0);
 })(0);
 </script>
