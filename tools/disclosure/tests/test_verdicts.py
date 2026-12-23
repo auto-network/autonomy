@@ -204,6 +204,37 @@ def words(monkeypatch):
     return files
 
 
+def test_nothing_of_what_was_found_is_in_the_row(world, monkeypatch):
+    """Looked up as a string (auto-1222-231329, 2026-12-23): the dashboard
+    keeps none of it, even from a reader that writes it out."""
+    repo, shas, store = world
+    (repo / "plan.py").write_text("x = 1\n# Runa Oskarsdottir is ill until May, call 0099-1234.\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "--amend", "-m", "plan")
+    sha = _git(repo, "rev-parse", "HEAD")
+    key = scan_key(repo, sha)
+    monkeypatch.setattr(verdicts, "job_of", lambda *_a: {"session": "auto-1", "repo": "autonomy", "org": ORG,
+                                                         "commits": [{"sha": sha, "key": key}]})
+    at = {"severity": "BLOCKER", "category": "C4", "location": "plan.py:2"}
+    verdicts.record(HOLDER, ORG, _body(sha, "blocked", [
+        {**at, "summary": "Names Runa and her illness"}, {**at, "summary": "someone is ill until may"},
+        {**at, "summary": "a person's illness and phone number"}, {**at, "summary": "the number 0099-1234"}],
+        places={"plan.py": "It names Oskarsdottir."}))
+    row = json.dumps(store[key]).lower()
+    assert not any(word in row for word in ("runa", "oskarsdottir", "0099", "until may"))
+    assert [f["summary"].startswith("The words were left out") for f in store[key]["findings"]] == [True, True, False, True]
+    assert all(f["location"] == "plan.py:2" for f in store[key]["findings"])
+
+
+def test_of_a_stop_only_the_findings_are_kept(world, document):
+    _repo, shas, store = world
+    sha, key, (one, two) = document
+    verdicts.record(one, ORG, _body(sha))
+    assert store[key]["places"] == {"notes.md": "Made up for this test."}
+    verdicts.record(two, ORG, _body(sha, "blocked", STOP))
+    assert (store[key]["places"], store[key]["first"]["places"], store[key]["findings"]) == ({}, {}, STOP)
+
+
 def test_a_reviewer_lifts_a_false_alarm_by_name(world, words):
     repo, shas, store = world
     key, reviewers = scan_key(repo, shas[0]), ["auto-r@SJC"]
@@ -405,7 +436,7 @@ def test_the_rules_have_a_version():
     is judged again by it. Then put the new digest here."""
     import hashlib
     text = (primer.SCANNER_DIR / "prompt.md").read_bytes()
-    assert (verdicts.rules_version(), hashlib.sha256(text).hexdigest()[:16]) == ("2026-12-23.3", "740c72fd803a8cfb")
+    assert (verdicts.rules_version(), hashlib.sha256(text).hexdigest()[:16]) == ("2026-12-23.3", "807505b66328732d")
 
 
 def test_the_check_of_the_text_reports_a_miss(capsys):

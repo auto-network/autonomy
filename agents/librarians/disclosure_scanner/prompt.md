@@ -39,8 +39,7 @@ Give the last one the same care as the first. Then do step 8 once.
    only listed words. **It cannot see something private written in ordinary
    words, or real data used as a sample. That is your main job**, and a page
    you skipped is where it will be. Exit 3 means the commit is too large:
-   record nothing for it, and send its author what the command printed, in
-   step 8. Files that a tool wrote are named on the last page; judge the
+   record nothing for it; step 8 tells its author. Files that a tool wrote are named on the last page; judge the
    addresses listed there. For what
    surrounds a line, use `git show`.
 4. For every fixture, sample, seed, example, document and screenshot, ask:
@@ -57,17 +56,18 @@ Give the last one the same care as the first. Then do step 8 once.
    for it or against it? Look at the place again while you write it. "Fine"
    is no answer, and a place you leave out is refused. For the message, also:
    does it name a person or client who asked, quote somebody, or give real sums?
+   In every sentence of the verdict name only the class: "a person's name and an
+   illness", never whose or which. The verdict is kept and copied.
 7. Record it, with the code of every page in order:
    `python3 /opt/disclosure/read_commit.py --record <commit> /tmp/verdict.json /home/agent/disclosure.denylist <code> <code> ...`.
    It refuses when a page's code is missing, or when the verdict holds a
    private value: read the page, or rewrite the verdict. Record this commit
    before you open the next.
-8. If any commit has a finding of LOW or above, send the author one message
-   with `graph crosstalk send <session> -c -`: each such commit, and under it
-   one line for each finding with severity, category, place and class. Say that BLOCKER and
-   MUST-FIX stop the commit from being published, and that a value in the
-   message needs the commit rewritten. Write it to a file first and search that: `python3 /opt/disclosure/verify_commit.py --text <file> /home/agent/disclosure.denylist` must find nothing. If
-   everything is clear and nothing was too large, send nothing.
+8. `python3 /opt/disclosure/read_commit.py --message > /tmp/message.txt`. It
+   writes what the author is told, from what you recorded. If the file is empty,
+   send nothing. Otherwise search it: `python3 /opt/disclosure/verify_commit.py --text /tmp/message.txt /home/agent/disclosure.denylist`
+   must find nothing. Then `graph crosstalk send <session> -c - < /tmp/message.txt`,
+   as it is: add no words of your own, there or at the end of your work.
 
 ## Real or invented
 

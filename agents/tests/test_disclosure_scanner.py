@@ -194,6 +194,53 @@ def test_documents_samples_and_long_texts_are_named(repo):
     assert _read(repo, sha)[1].count('needs a sentence in "places"') == 4
 
 
+@pytest.mark.parametrize("said, fine", [
+    ("a person's name, illness and phone number", True), ("Names a person. The place is a plan.", True),
+    ("Runa is ill", False), ("the illness of a person (Runa)", False), ("a number, 0099-1234", False),
+    ("somebody who is very ill, call them", False)])
+def test_a_verdict_repeats_no_name_or_number_of_what_it_found(repo, terms, tmp_path, said, fine):
+    sha = _commit(repo, "add", {"a.py": "x = 1\n# The plan: Runa is very ill, call 0099-1234.\n"})
+    _shown, codes = _all_pages(repo, sha)
+    finding = {"severity": "BLOCKER", "category": "C4", "location": "a.py:2", "summary": "a person's illness"}
+    path = tmp_path / "v.json"
+    for findings, places in (([{**finding, "summary": said}], {}), ([finding], {"a.py": said})):
+        path.write_text(json.dumps({"verdict": "blocked", "commit": sha, "findings": findings, "places": places}))
+        code, out, err = _read(repo, "--check", sha, path, terms, *codes)
+        assert (code == 0) is fine and "Runa" not in out + err
+
+
+def test_the_author_is_told_the_class_and_the_place_and_nothing_else(repo, terms, tmp_path, monkeypatch, capsys):
+    """Refused once; written out again, the sentence is left out and the stop stays."""
+    monkeypatch.syspath_prepend(str(primer.SCANNER_DIR))
+    import read_commit
+    sha = _commit(repo, "add", {"a.py": "x = 1\n# The plan: Runa is very ill, call 0099-1234.\n"})
+    clear = _commit(repo, "add more", {"b.py": "y = 1\n"})
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(read_commit, "NOTES", tmp_path / "notes")
+    sent = []
+    monkeypatch.setattr(read_commit, "_send", lambda body: sent.append(body) or 0)
+    finding = {"severity": "BLOCKER", "category": "C4", "location": "a.py:2", "summary": "Runa is ill"}
+    path = tmp_path / "v.json"
+
+    def record(sha, verdict, findings):
+        path.write_text(json.dumps({"verdict": verdict, "commit": sha, "findings": findings, "places": {}}))
+        codes = [read_commit.code(sha, n, page) for n, page in enumerate(read_commit.pages(sha), 1)]
+        return read_commit.record([sha, str(path), str(terms), *codes], True)
+
+    assert record(sha, "blocked", [finding]) == 1 and sent == []
+    assert record(sha, "blocked", [finding]) == 0 and record(clear, "clear", []) == 0
+    told = read_commit.message()
+    assert f"Commit {sha}:\n- BLOCKER, C4, a.py:2: The words were left out" in told and clear not in told
+    assert not any(word in told + json.dumps(sent) + "".join(capsys.readouterr()) for word in ("Runa", "0099", "ill,"))
+
+
+def test_nothing_found_tells_the_author_nothing(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(primer.SCANNER_DIR))
+    import read_commit
+    monkeypatch.setattr(read_commit, "NOTES", tmp_path / "notes")
+    assert read_commit.message() == ""
+
+
 def test_a_longer_message_and_rows_of_figures_are_named(repo):
     rows = "".join(f"    {{'day': {n}, 'spent': {n}.37}},\n" for n in range(1, 7))
     steps = "await t.drag([200, 450], 160);\n" * 6

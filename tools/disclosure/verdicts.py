@@ -67,13 +67,13 @@ def job_of(holder: str, org: str) -> dict:
     return payload
 
 
-def _scanners_own(clone: Path, *args: str) -> subprocess.CompletedProcess:
+def _scanners_own(clone: Path, *args: str, given: str | None = None) -> subprocess.CompletedProcess:
     """The scanner's reading script, run here: what a commit holds is found
     the same way for its reader and for the record."""
     from agents.librarians.disclosure_scanner.primer import SCANNER_DIR
 
     return subprocess.run([sys.executable, str(SCANNER_DIR / "read_commit.py"), *args], cwd=clone,
-                          capture_output=True, text=True, timeout=120)
+                          input=given, capture_output=True, text=True, timeout=120)
 
 
 def _places(clone: Path, sha: str) -> list[str]:
@@ -129,6 +129,12 @@ def record(holder: str, org: str, body: dict) -> str:
               if not isinstance(body["places"].get(place), str) or len(body["places"][place].split()) < 3]
     if silent and body["verdict"] == "clear":
         raise VerdictRefused(f"the verdict says nothing about {', '.join(silent)[:400]}")
+    # Whatever its reader wrote, no name, number or quote of what was found is kept.
+    clean = _scanners_own(clone, "--cleaned", sha, given=json.dumps(
+        {"findings": body["findings"], "places": body["places"]}))
+    if clean.returncode != 0:
+        raise VerdictRefused("the verdict could not be searched for what it found")
+    body = {**body, **json.loads(clean.stdout)}
     # Asked often enough, a judge says yes once. What was stopped stays stopped
     # until the change itself is different, and then its key is too, or until
     # the rules are: a wrong rule must not hold a change for ever.
@@ -144,13 +150,16 @@ def record(holder: str, org: str, body: dict) -> str:
     first_time, readers = holder not in readers, list(dict.fromkeys([*readers, holder]))
     first = {name: before.get(name) or empty for name, empty in (("findings", []), ("places", {}))} \
         if len(readers) == 2 and first_time else before.get("first") if len(readers) > 1 else None
-    findings, lifted = body["findings"], None
+    findings, lifted, kept = body["findings"], None, body["places"]
+    if body["verdict"] == "blocked":
+        # Sentences about a place that holds something private can give it away in other words.
+        kept, first = {}, {**first, "places": {}} if first else first
     if before.get("lifted") and not judged_by_older_rules(before) and body["verdict"] == "clear":
         # The second reader found nothing more: the stop stays on record, and so does who lifted it.
         body, findings, lifted = {**body, "verdict": "blocked"}, [*before["findings"], *findings], before["lifted"]
     settings_ops.upsert_by_key(
         DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, keys[sha],
-        {"verdict": body["verdict"], "findings": findings, "places": body["places"], "commit": sha,
+        {"verdict": body["verdict"], "findings": findings, "places": kept, "commit": sha,
          "session": payload["session"], "authors": _authors(clone, sha, payload), "rubric": rules,
          "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "readers": readers,
          **({"needs_two": True} if _needs_two(places) else {}), **({"first": first} if first else {}),

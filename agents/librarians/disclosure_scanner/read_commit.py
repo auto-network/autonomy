@@ -12,8 +12,8 @@ are named instead of shown, with every address in them. Each
 page ends in a code, and ``--record`` writes the verdict only with the code of
 every page, in order: a verdict on a commit that was skimmed is worth nothing
 (trial of 2026-12-23). ``--check`` instead of ``--record`` writes nothing. The
-dashboard writes it, and asks ``--codes <sha> <code>...`` and ``--places
-<sha>`` itself.
+dashboard writes it, and asks ``--codes <sha> <code>...``, ``--places <sha>``
+and ``--cleaned <sha>`` itself. ``--message`` prints what the author is told.
 
 Exits 1 when it refuses, 2 when it could not read, 3 when the commit is too
 large for one reader: it then gets no verdict. Standard library only.
@@ -29,9 +29,12 @@ import ssl
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from verify_commit import CannotSearch, _git, added_lines, load_terms
 
+#: What this job was told and has said, in its own container.
+NOTES = Path("/tmp/disclosure-scan")
 #: Below what a session's shell shows of one command's output (30,000).
 PAGE_CHARS = 20_000
 MAX_PAGES = 30
@@ -148,6 +151,80 @@ def passed_over(sha: str, said) -> list[str]:
             if not isinstance(said.get(place), str) or len(said[place].split()) < 3]
 
 
+#: Capitalized words that name nobody.
+_PLAIN = frozenset("""A An And Are As At But By For From He Her His I If In Is It Its Mr Mrs Ms My No Not Of On Or Our
+She So That The Their Then There These They This To We What When Who With You Your""".split())
+_NAME_OR_NUMBER = re.compile(r"[\w.+@:/-]*\d[\w.+@:/-]*|[A-Z\u00c0-\u00de][\w\u00c0-\u024f]+")
+_AT_LINES = re.compile(r"(.+?):(\d+)(?:-(\d+))?")
+#: So many words in a row that also stand in what was found are a quote.
+QUOTE_WORDS = 4
+LEFT_OUT = "The words were left out: they repeated what was found."
+
+
+def _names_and_numbers(text: str) -> set[str]:
+    """The words of *text* that could be a private value by themselves:
+    capitalized ones, and those of four characters or more with a digit."""
+    words = {word.strip(".:/-+@") for word in _NAME_OR_NUMBER.findall(text)}
+    return {word for word in words if word not in _PLAIN and not word.isupper()
+            and (len(word) >= 4 or not any(c.isdigit() for c in word))}
+
+
+def _rows_of_words(text: str) -> set[tuple[str, ...]]:
+    words = re.findall(r"\w+", text.lower())
+    return {tuple(words[n:n + QUOTE_WORDS]) for n in range(len(words) - QUOTE_WORDS + 1)}
+
+
+def _found(sha: str, findings: list) -> str:
+    """What *findings* are about: their lines, or the whole file or message
+    when they name no line, or the first."""
+    wanted: dict[str, list[tuple[int, int]]] = {}
+    texts = []
+    for finding in findings:
+        location = str(finding.get("location"))
+        if location == MESSAGE:
+            texts.append(_git("show", "-s", "--format=%B", sha))
+            continue
+        at = _AT_LINES.fullmatch(location)
+        first, last = (int(at[2]), int(at[3] or at[2])) if at else (1, 1)
+        wanted.setdefault(at[1] if at else location, []).append((first, last if first > 1 else sys.maxsize))
+    texts += [text for path, number, text in added_lines(sha)
+              if number and any(first <= number <= last for first, last in wanted.get(path, ()))]
+    return "\n".join(texts)
+
+
+def without_what_it_found(sha: str, verdict: dict) -> dict:
+    """*verdict* with every sentence replaced that repeats a name, a number or
+    a few words in a row of what it found. A verdict is kept, copied to
+    every machine and sent to the author: it says of what class a thing is and
+    where, and never which."""
+    findings = [f for f in verdict.get("findings") or [] if isinstance(f, dict)]
+    found = _found(sha, findings) if findings else ""
+    names, rows = _names_and_numbers(found), _rows_of_words(found)
+
+    def kept(sentence):
+        return LEFT_OUT if names & _names_and_numbers(str(sentence)) or rows & _rows_of_words(str(sentence)) else sentence
+
+    places = verdict.get("places")
+    return {**verdict, "findings": [{**f, "summary": kept(f.get("summary"))} for f in findings],
+            "places": {place: kept(said) for place, said in places.items()} if isinstance(places, dict) else {}}
+
+
+def _note(sha: str, lines: list[str]) -> None:
+    """Remember what the author is told about *sha* (:func:`message`)."""
+    NOTES.mkdir(exist_ok=True)
+    (NOTES / f"{sha}.told").write_text("".join(f"- {line}\n" for line in lines), encoding="utf-8")
+
+
+def message() -> str:
+    """What the author is told, or "": the recorded findings and no other words."""
+    told = [(path.stem, path.read_text(encoding="utf-8")) for path in sorted(NOTES.glob("*.told"))]
+    told = [f"Commit {sha}:\n{lines}" for sha, lines in told if lines]
+    if not told:
+        return ""
+    return ("The check for private information found something. BLOCKER and MUST-FIX stop a commit from being "
+            "published. What stands in a commit's message is taken out by rewriting that commit.\n\n" + "\n".join(told))
+
+
 def pages(sha: str) -> list[str]:
     out, page, size = [], [], 0
     for line in _lines(sha):
@@ -175,9 +252,11 @@ def _pages(sha: str) -> list[str]:
     found = pages(sha)
     if len(found) > MAX_PAGES:
         print(f"TOO LARGE: it adds about {sum(map(len, found)):,} characters, and one reader takes "
-              f"{MAX_PAGES * PAGE_CHARS:,}. Record nothing for it, and send its author this: split it, so that "
+              f"{MAX_PAGES * PAGE_CHARS:,}. Record nothing for it; step 8 tells its author to split it, so that "
               "each commit adds less than that. Put data, samples and vendored files in commits of their own; "
               "a single file that is larger needs a person to read it.", file=sys.stderr)
+        if len(sys.argv) == 2:                          # its reader asks, not the dashboard
+            _note(sha, ["too large for one reader: split it, or a person reads the file that is"])
         raise SystemExit(3)
     return found
 
@@ -232,10 +311,25 @@ def record(argv: list[str], write: bool) -> int:
     if any(rx.search(raw) for rx in private):
         print("refused: the verdict holds a private term. Name its class and place instead.", file=sys.stderr)
         return 1
+    clean = without_what_it_found(sha, verdict)
+    if clean["findings"] != verdict.get("findings") or clean["places"] != (verdict.get("places") or {}):
+        NOTES.mkdir(exist_ok=True)
+        asked = NOTES / f"{sha}.asked"
+        if not write or not asked.exists():
+            asked.touch()
+            print("refused: a sentence of the verdict repeats a name, a number or some words of what it found. Say only "
+                  "of what class it is: \"a person's name and illness\", never which. If it happens again, the "
+                  "sentence is left out.", file=sys.stderr)
+            return 1
+        verdict = clean
     if not write:
         print("the verdict could be recorded")
         return 0
-    return _send({**verdict, "codes": codes})
+    if _send({**verdict, "codes": codes}):
+        return 1
+    _note(sha, [f"{f['severity']}, {f['category']}, {f['location']}: {f['summary']}"
+                for f in verdict.get("findings") or [] if f["severity"] != "INFO"])
+    return 0
 
 
 def main(argv: list[str]) -> int:
@@ -243,6 +337,13 @@ def main(argv: list[str]) -> int:
         return record(argv[1:], argv[0] == "--record")
     if len(argv) >= 2 and argv[0] == "--codes":
         return 0 if read_whole(_git("rev-parse", "--verify", f"{argv[1]}^{{commit}}").strip(), argv[2:]) else 1
+    if len(argv) == 2 and argv[0] == "--cleaned":
+        sha = _git("rev-parse", "--verify", f"{argv[1]}^{{commit}}").strip()
+        print(json.dumps(without_what_it_found(sha, json.load(sys.stdin))))
+        return 0
+    if argv == ["--message"]:
+        print(message(), end="")
+        return 0
     if len(argv) == 2 and argv[0] == "--places":
         print(json.dumps(places(_git("rev-parse", "--verify", f"{argv[1]}^{{commit}}").strip())))
         return 0
