@@ -879,6 +879,32 @@ def test_suggest_creates_pending_and_broadcasts(test_app, client, monkeypatch, t
     assert call["row_committed_at_fire"] is not None
 
 
+def test_suggest_compares_off_the_event_loop(test_app, client, monkeypatch, tmp_path):
+    """On it, one suggestion stopped the dashboard for everybody while it computed."""
+    import asyncio
+
+    from tools.dashboard import turn_corrections
+    _auth_as(monkeypatch)
+    _seed_user_jsonl(tmp_path, "Plese reviw the corections API")
+    on_loop = []
+
+    def watched(real):
+        def call(*args, **kwargs):
+            try:
+                asyncio.get_running_loop()
+                on_loop.append(real.__name__)
+            except RuntimeError:
+                pass
+            return real(*args, **kwargs)
+        return call
+    for name in ("read_recent_canonical_user_turns", "resolve_best_correction_target"):
+        monkeypatch.setattr(turn_corrections, name, watched(getattr(turn_corrections, name)))
+    r = client.post(SUGGEST_URL, headers=_BEARER,
+                    json={"corrected_text": "Please review the corrections API"})
+    assert r.status_code == 201, r.text
+    assert on_loop == []
+
+
 def test_suggest_body_verbatim_long_multiline(test_app, client, monkeypatch, tmp_path):
     _auth_as(monkeypatch)
     body_para = "This is a substantial paragraph of dictated prose that needs a light cleanup. " * 6

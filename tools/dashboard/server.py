@@ -10421,7 +10421,8 @@ async def api_session_turn_correction_suggest(request):
         )
 
     try:
-        users = turn_corrections_mod.read_recent_canonical_user_turns(jsonl_path)
+        users = await asyncio.to_thread(
+            turn_corrections_mod.read_recent_canonical_user_turns, jsonl_path)
     except session_harness.TranscriptParseContextError as exc:
         logger.warning(
             "turn_correction suggest 409: transcript parse context unavailable "
@@ -10440,7 +10441,9 @@ async def api_session_turn_correction_suggest(request):
         existing = dashboard_db.get_turn_correction(session_uuid, message_id)
         return existing is not None and existing.get("status") in ("accepted", "dismissed")
 
-    target = turn_corrections_mod.resolve_best_correction_target(
+    # In a thread: on the event loop it stopped the dashboard while it computed.
+    target = await asyncio.to_thread(
+        turn_corrections_mod.resolve_best_correction_target,
         users=users,
         corrected_text=payload["corrected_text"],
         unavailable=_target_unavailable,

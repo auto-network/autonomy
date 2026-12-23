@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from tools.graph import ops
+from tools.graph import ops, similarity
 from tools.graph.db import GraphDB
 
 
@@ -142,7 +142,7 @@ def test_the_revision_among_a_hundred_long_notes_is_still_found():
 def test_no_note_computes_longer_than_the_budget(body):
     rows = _rows(body + f"end {i}" for i in range(100))
     begun = time.thread_time()
-    with pytest.raises(ops._SimilarityBudgetSpent):
+    with pytest.raises(similarity.BudgetSpent):
         _find(body + "another end", rows)
     assert time.thread_time() - begun < ops._SIMILARITY_BUDGET_S + 1
 

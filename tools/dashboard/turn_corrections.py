@@ -25,11 +25,17 @@ has meaning once delivery is request-synchronous.
 
 from __future__ import annotations
 
+import logging
 import re
+from collections import Counter
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from tools.graph import similarity
+
+
+logger = logging.getLogger(__name__)
 
 # Bounded snapshot of the recent JSONL tail read on each POST. Same bounds the
 # session monitor used for its history fallback so behavior is preserved.
@@ -46,6 +52,14 @@ RECENT_USER_LIMIT = 100
 ACCEPT_SIMILARITY = 0.55
 HISTORY_SIMILARITY = 0.85
 RECENT_USER_WINDOW = 5
+
+#: What choosing a correction's target may compute, in seconds, and what one
+#: character comparison or one word table may cost within it: beyond about
+#: 4,000 characters messages are compared by words, and a tie between two
+#: long ones goes to the newer.
+RESOLVE_BUDGET_S = 1.0
+_MAX_CHARACTER_PAIRS = 1_000_000
+_MAX_TABLE_CELLS = 100_000
 
 _TOKEN_RE = re.compile(r"(\s+|\w+|[^\w\s])", re.UNICODE)
 
@@ -277,36 +291,70 @@ def resolve_best_correction_target(
     re-targeted by a fresh pending suggestion). Pending rows are left available
     so the DAO's pending-upsert path can refresh them.
 
-    Returns the winning user dict augmented with ``metrics``, or ``None`` when
-    no candidate clears its tier's threshold.
+    Returns the winning user dict with its ``char_similarity`` and ``order``
+    (0 = most recent), or ``None`` when no candidate clears its tier's
+    threshold. Computes about :data:`RESOLVE_BUDGET_S` at most; when that runs
+    out the best match so far wins.
     """
-    user_list = [u for u in users if isinstance(u, dict)]
-    winner: Optional[dict[str, Any]] = None
+    candidates: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-
-    # Iterate newest-first so ``order`` (0 = most recent) both selects the
-    # similarity tier and breaks score ties toward the latest turn.
-    for order, user in enumerate(reversed(user_list)):
+    words = Counter(corrected_text.lower().split())
+    for order, user in enumerate(reversed([u for u in users if isinstance(u, dict)])):
         message_id = str(user.get("message_id") or "")
         if not message_id or message_id in seen_ids:
             continue
         seen_ids.add(message_id)
         if unavailable is not None and unavailable(message_id):
             continue
-        content = str(user.get("content") or "")
-        metrics = correction_metrics(content, corrected_text)
-        threshold = ACCEPT_SIMILARITY if order < recent_window else HISTORY_SIMILARITY
-        if not metrics["acceptable"] or float(metrics["char_similarity"]) < threshold:
-            continue
-        candidate = dict(user)
-        candidate["order"] = order
-        candidate["metrics"] = metrics
-        if winner is None:
-            winner = candidate
-            continue
-        winner_key = winner["metrics"]["score_key"] + (winner["order"],)
-        candidate_key = metrics["score_key"] + (order,)
-        if candidate_key < winner_key:
-            winner = candidate
+        shared = Counter(str(user.get("content") or "").lower().split())
+        total = max(shared.total() + words.total(), 1)
+        candidates.append({**user, "order": order, "_shared": (shared & words).total() / total})
+    # The likeliest first: once it is found, the others only have to be shown
+    # to be no better, and a budget that runs out has not missed it.
+    candidates.sort(key=lambda c: (c["order"] >= recent_window, -c["_shared"], c["order"]))
 
+    budget = similarity.Budget(RESOLVE_BUDGET_S)
+    wanted = corrected_text.lower()
+    by_characters = similarity.Comparison(wanted, budget, max_pairs=_MAX_CHARACTER_PAIRS)
+    by_words = similarity.Comparison(wanted.split(), budget)
+    winner: Optional[dict[str, Any]] = None
+    try:
+        for candidate in candidates:
+            del candidate["_shared"]
+            recent = candidate["order"] < recent_window
+            threshold = ACCEPT_SIMILARITY if recent else HISTORY_SIMILARITY
+            if winner is not None:
+                # Equal to three decimals is a tie (score_key), not a loss.
+                threshold = max(threshold, round(winner["char_similarity"], 3) - 0.0005)
+            content = str(candidate.get("content") or "").lower()
+            try:
+                found = by_characters.ratio(content, threshold)
+            except similarity.TooManyPairs:
+                try:
+                    found = by_words.ratio(content.split(), threshold)
+                except similarity.TooManyPairs:
+                    continue
+            if found is None:
+                continue
+            candidate["char_similarity"] = found
+            if winner is None or _better(candidate, winner, corrected_text):
+                winner = candidate
+    except similarity.BudgetSpent:
+        logger.warning("turn correction: %d recent messages took over %.0f s to compare; "
+                       "using the best match so far", len(candidates), RESOLVE_BUDGET_S)
     return winner
+
+
+def _better(a: dict[str, Any], b: dict[str, Any], corrected_text: str) -> bool:
+    """Whether *a* is the likelier target: more alike, then the fewer edits,
+    then the newer. The edits are counted only for a tie, and not between
+    long messages, where the table of all their words is too large."""
+    alike = [int(round(c["char_similarity"] * 1000)) for c in (a, b)]
+    if alike[0] != alike[1]:
+        return alike[0] > alike[1]
+    size = len(_tokenize(corrected_text))
+    if any(len(_tokenize(str(c["content"]))) * size > _MAX_TABLE_CELLS for c in (a, b)):
+        return a["order"] < b["order"]
+    keys = [correction_metrics(str(c["content"]), corrected_text)["score_key"] + (c["order"],)
+            for c in (a, b)]
+    return keys[0] < keys[1]

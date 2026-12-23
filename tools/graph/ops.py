@@ -34,7 +34,7 @@ from typing import Any, Callable, Iterable
 
 from .db import GraphDB, resolve_caller_db_path
 from .duration import parse_duration as _shared_parse_duration
-from . import cross_org, from_others, note_passages, note_suggestions
+from . import cross_org, from_others, note_passages, note_suggestions, similarity
 from .cross_org import (
     PEER_VISIBLE_STATES,
     chronological_merge,
@@ -3471,54 +3471,21 @@ def _note_similarity_config() -> dict:
 
 logger = logging.getLogger(__name__)
 
-#: What the duplicate check of one save may compute, in seconds of this
-#: thread's CPU time, and how many equal pairs of words one step may visit:
-#: a step can't be interrupted, and a note that repeats a few words has
-#: millions of pairs (about 0.1 s for each million).
+#: What the duplicate check of one save may compute, in seconds.
 _SIMILARITY_BUDGET_S = 1.0
-_SIMILARITY_MAX_PAIRS = 3_000_000
-
-
-class _SimilarityBudgetSpent(Exception):
-    pass
 
 
 def _find_similar_note(content: str, candidates, *, threshold: float, min_chars: int):
     """``(candidate, ratio)`` of the first of *candidates* (rows, newest first)
-    whose body is at least *threshold* alike, or None. Compared word by word:
-    character by character a save took up to 110 s (2026-12-23), at the same
-    answers. Raises :class:`_SimilarityBudgetSpent` when the budget is used up.
-    """
-    import difflib
-    from time import thread_time
-
-    deadline = thread_time() + _SIMILARITY_BUDGET_S
-
-    class Matcher(difflib.SequenceMatcher):
-        def find_longest_match(self, *args, **kwargs):
-            if thread_time() > deadline:
-                raise _SimilarityBudgetSpent
-            return super().find_longest_match(*args, **kwargs)
-
-    words = content.split()
-    matcher = Matcher(autojunk=False)
-    matcher.set_seq2(words)
+    whose body is at least *threshold* alike, word by word, or None. Raises
+    ``similarity.BudgetSpent``."""
+    comparison = similarity.Comparison(content.split(), similarity.Budget(_SIMILARITY_BUDGET_S))
     for candidate in candidates:
-        if thread_time() > deadline:
-            raise _SimilarityBudgetSpent
         other = (candidate["content"] or "").split()
         if sum(map(len, other)) + len(other) - 1 < min_chars:
             continue
-        if other == words:
-            return candidate, 1.0
-        matcher.set_seq1(other)
-        # Cheap upper bounds first; .ratio() only when they can't rule it out.
-        if matcher.real_quick_ratio() < threshold or matcher.quick_ratio() < threshold:
-            continue
-        if sum(len(matcher.b2j.get(word, ())) for word in other) > _SIMILARITY_MAX_PAIRS:
-            raise _SimilarityBudgetSpent
-        ratio = matcher.ratio()
-        if ratio >= threshold:
+        ratio = comparison.ratio(other, threshold)
+        if ratio is not None:
             return candidate, ratio
     return None
 
@@ -3559,7 +3526,7 @@ def _check_duplicate_note(db, content: str) -> None:
     try:
         found = _find_similar_note(normalized, rows, threshold=cfg["threshold"],
                                    min_chars=cfg["min_chars"])
-    except _SimilarityBudgetSpent:
+    except similarity.BudgetSpent:
         logger.warning("graph note: stored without the duplicate check, which took over %.0f s "
                        "(%d characters against up to %d notes)",
                        _SIMILARITY_BUDGET_S, len(normalized), len(rows))

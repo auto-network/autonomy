@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -310,6 +312,55 @@ def test_resolve_returns_none_for_unrelated_text():
 
 def test_resolve_returns_none_for_empty_users():
     assert tc.resolve_best_correction_target(users=[], corrected_text="anything") is None
+
+
+def _message(seed: int, chars: int) -> str:
+    """Two words in five are everybody's, the others of its own subject."""
+    pick, out = random.Random(seed), []
+    common = "please look at the page and tell me what it does when I tap on this one".split()
+    subject = ["".join(pick.choices("etaoinshrdlucmfw", k=pick.randint(3, 9))) for _ in range(400)]
+    while sum(map(len, out)) + len(out) < chars:
+        out.append(pick.choice(common if pick.random() < 0.4 else subject))
+    return " ".join(out)
+
+
+@pytest.mark.parametrize("chars", [600, 4000, 20_000])
+def test_among_a_hundred_long_messages_the_right_one_is_found_in_a_moment(chars):
+    """It took minutes, on the event loop. Computing time, so a busy machine
+    is no fault; the bound is generous, it takes about a tenth of it."""
+    users = [_user(f"m{i}", _message(i, chars)) for i in range(100)]
+    corrected = users[20]["content"]
+    users[20]["content"] = corrected.replace("tell", "tel").replace("page", "paeg")
+    begun = time.thread_time()
+    target = tc.resolve_best_correction_target(users=users, corrected_text=corrected)
+    assert time.thread_time() - begun < 5
+    assert target["message_id"] == "m20"
+
+
+@pytest.mark.parametrize("sent,meant", [
+    ("laend it", "land it"), ("ys do", "yes do"), ("Procede", "Proceed"), ("lnad it", "land it")])
+def test_a_message_of_a_word_or_two_still_finds_its_turn(sent, meant):
+    users = [_user(f"m{i}", _message(i, 300)) for i in range(60)] + [
+        _user("short", sent), _user("other", "go on"), _user("last", "what is next?")]
+    target = tc.resolve_best_correction_target(users=users, corrected_text=meant)
+    assert target["message_id"] == "short"
+
+
+def test_a_message_that_repeats_itself_is_not_compared_for_ever():
+    users = [_user(f"m{i}", "ha " * 15_000 + str(i)) for i in range(100)] + [
+        _user("real", "plese stop")]
+    begun = time.thread_time()
+    target = tc.resolve_best_correction_target(users=users, corrected_text="please stop")
+    assert target["message_id"] == "real"
+    tc.resolve_best_correction_target(users=users, corrected_text="ha " * 15_000)
+    assert time.thread_time() - begun < 5
+
+
+def test_when_the_budget_runs_out_it_says_so(monkeypatch, caplog):
+    monkeypatch.setattr(tc, "RESOLVE_BUDGET_S", -1.0)
+    assert tc.resolve_best_correction_target(
+        users=[_user("m1", "Plese review")], corrected_text="Please review") is None
+    assert "best match so far" in caplog.text
 
 
 def test_resolve_ties_break_toward_most_recent():
