@@ -17,6 +17,7 @@ W = "writer@alpha"
 def service(deliver, hand=None):
     m = messages.MessageService(runtime.MemorySetStore("SessionMessageV1"), runtime.MemorySetStore("SessionMessageReplyV1"),
                                 deliver=deliver, hand=hand, clock=time.time)
+    m.compose["passage"] = documents.compose
     return documents.DocumentService(
         m, runtime.MemorySetStore("DocumentWriterV1"), read=lambda org, note: ops.note_document(note, org=org),
         suggest=ops.suggest_wording, keep=ops.keep_suggestion, me=lambda org: "op")
@@ -171,6 +172,28 @@ def test_a_writer_that_is_not_running_gets_it_later(d):
         d.messages.store.write("autonomy", _k, {**row, "last_attempt_at": "2026-01-01T00:00:00Z"})
     d.messages.tick("autonomy", "@tag:")
     assert "~~~\nPush hard.\n~~~" in d.out[0][1] and d.view()["said"][0]["state"] == "delivered"
+
+
+def test_after_a_restart_a_waiting_remark_still_reads_as_one(d, monkeypatch):
+    """The writer isn't running; the dashboard restarts; the loop delivers.
+    Nobody has opened a document in the new process."""
+    out = []
+    monkeypatch.setattr(runtime, "MOCK", True)
+    monkeypatch.setattr(runtime, "deliver", lambda *a: False)
+    monkeypatch.setattr(runtime, "_MESSAGES", None)
+    before = runtime.message_service()
+    d.docs.messages = before
+    d.say("Push hard.", "Softer.")
+    kept = before.store.rows("autonomy")
+    monkeypatch.setattr(runtime, "_MESSAGES", None)                  # the new process: only its stores are left
+    monkeypatch.setattr(runtime, "_DOCUMENTS", None)
+    monkeypatch.setattr(runtime, "deliver", lambda ref, text, cid: out.append(text) or True)
+    after = runtime.message_service()
+    assert after is not before and runtime._DOCUMENTS is None
+    for key, row in kept:
+        after.store.write("autonomy", key, {**row, "last_attempt_at": "2026-01-01T00:00:00Z"})
+    after.tick("autonomy", "@tag:")
+    assert "~~~\nPush hard.\n~~~" in out[0] and "graph document say" in out[0] and "graph ask reply" not in out[0]
 
 
 def test_only_its_writer_answers_and_unclear_words_come_back_once(d):

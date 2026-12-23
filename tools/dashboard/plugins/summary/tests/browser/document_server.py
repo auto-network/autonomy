@@ -49,8 +49,10 @@ def deliver(_ref, text, cid):
     if not S["live"]:
         return False
 
+    wait = S["delay"]
+
     def answer():
-        time.sleep(S["delay"])
+        time.sleep(wait)
         said = text.split("They said: ")[1].split("\n")[0].lower()
         sentence, sub, wording = next((v for k, v in PLAN.items() if k in said), ("The desk answers until ten.", "", None))
         S["docs"].answer("autonomy", cid.rpartition(":")[2], "w@a", sentence=sentence, sub=sub, wording=wording)
@@ -62,6 +64,7 @@ def start():
     GraphDB.create_org_db("autonomy").close()
     service = messages.MessageService(runtime.MemorySetStore("SessionMessageV1"),
                                       runtime.MemorySetStore("SessionMessageReplyV1"), deliver=deliver)
+    service.compose["passage"] = documents.compose
     S["docs"] = documents.DocumentService(
         service, runtime.MemorySetStore("DocumentWriterV1"), read=lambda org, note: ops.note_document(note, org=org),
         suggest=ops.suggest_wording, keep=ops.keep_suggestion, me=lambda _org: "op")
@@ -119,6 +122,8 @@ async def control(request):
     q = request.query_params
     if "live" in q:
         S["live"] = q["live"] == "1"
+    if "delay" in q:
+        S["delay"] = float(q["delay"])
     if "edit" in q:
         old, new = q["edit"].split("|")
         await asyncio.to_thread(lambda: ops.update_note(S["note"], source().replace(old, new), org="autonomy"))

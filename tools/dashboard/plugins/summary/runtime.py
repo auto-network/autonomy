@@ -822,12 +822,15 @@ class MemorySetStore:
 def message_service():
     global _MESSAGES
     if _MESSAGES is None:
-        from tools.dashboard.plugins.summary import messages
+        from tools.dashboard.plugins.summary import documents, messages
         _MESSAGES = messages.MessageService(
             MemorySetStore("SessionMessageV1") if MOCK else _SetStore(MESSAGE_SET_ID),
             MemorySetStore("SessionMessageReplyV1") if MOCK else _SetStore(MESSAGE_REPLY_SET_ID),
             deliver=deliver, tag=None if MOCK else lambda: librarian.machine_tag(),
             follow=lambda org, ref: succession().follow(org, ref), hand=hand)
+        # Here and not where documents are opened: the loop sends again what
+        # waited, also after a restart, before anybody has opened one.
+        _MESSAGES.compose["passage"] = documents.compose
     return _MESSAGES
 
 

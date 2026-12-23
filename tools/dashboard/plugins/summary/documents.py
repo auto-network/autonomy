@@ -36,7 +36,6 @@ class DocumentService:
         self.messages, self.writers, self.read, self.suggest, self.keep_wording = messages, writers, read, suggest, keep
         self.me = me
         self._deciding = threading.Lock()
-        messages.compose["passage"] = compose
 
     def writer(self, org: str, note: str) -> str:
         me = self.me(org)
