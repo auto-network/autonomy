@@ -49,9 +49,13 @@ def _calls() -> list[tuple[str, int, list[str] | None]]:
             if not isinstance(node, ast.Call) or not node.args:
                 continue
             func = node.func
-            name = func.id if isinstance(func, ast.Name) else (
-                func.attr if isinstance(func, ast.Attribute) else None)
-            if name != "message":
+            # The catalog's own function, bare or through its module. Another
+            # object's ``.message(...)`` (a store of messages) is not it.
+            if isinstance(func, ast.Attribute):
+                named = func.attr if ast.unparse(func.value).endswith("operator_messages") else None
+            else:
+                named = func.id if isinstance(func, ast.Name) else None
+            if named != "message":
                 continue
             found.append((str(path.relative_to(DASHBOARD)), node.lineno,
                           _literal_codes(node.args[0])))
