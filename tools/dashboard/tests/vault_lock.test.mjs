@@ -1,7 +1,8 @@
 /* vault-lock.js: a page loaded anew goes to the unlock page's locked state
  * only when two reads agree and the operator did nothing on the page
  * meanwhile, never when the status can't be read, and never after "Not now"
- * until the vault has been seen unlocked; otherwise only the notice.
+ * until the vault has been seen unlocked; otherwise only the front page's
+ * notice (Alpine.store('app').vaultLocked).
  *
  *   node --test tools/dashboard/tests/vault_lock.test.mjs
  */
@@ -17,12 +18,12 @@ const { JSDOM } = createRequire(import.meta.url)('jsdom');
 const SRC = fs.readFileSync(path.join(here, '..', 'static', 'js', 'vault-lock.js'), 'utf8');
 
 // replies: one entry per status read; a string is an unreadable answer
-async function boot({ replies, pathname = '/beads', search = '?id=7', hash = '#c', notNow = false, justUnlocked = null, withMedia = false }) {
+async function boot({ replies, pathname = '/beads', search = '?id=7', hash = '#c', notNow = false, justUnlocked = null }) {
   const dom = new JSDOM('<!doctype html><html><body></body></html>',
     { url: 'https://localhost' + pathname + search + hash, pretendToBeVisual: true });
   const win = dom.window;
-  if (withMedia) Object.defineProperty(win.navigator, 'mediaDevices', { configurable: true,
-    value: { getUserMedia: async () => ({}) } });
+  const app = { vaultLocked: false };
+  win.Alpine = { store: (name) => (name === 'app' ? app : null) };
   if (notNow) win.localStorage.setItem('autonomy.vault.not-now', '1');
   if (justUnlocked !== null) win.sessionStorage.setItem('autonomy.vault.just-unlocked', String(justUnlocked));
   const reads = [];
@@ -43,8 +44,8 @@ async function boot({ replies, pathname = '/beads', search = '?id=7', hash = '#c
   for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
   reads.length = 0;
   nav.target = null;
-  win.document.getElementById('vault-locked-line')?.remove();
-  return { win, nav, reads, api: win.AutonomyVaultLock._internals, close: () => dom.window.close() };
+  app.vaultLocked = false;
+  return { win, nav, reads, app, api: win.AutonomyVaultLock._internals, close: () => dom.window.close() };
 }
 
 const LOCKED = { pid: 7, audited_delegate_warm: false, locked: true };
@@ -61,7 +62,7 @@ test('locked, then warm a moment later (a hand-over): nobody is sent', async () 
   const t = await boot({ replies: [LOCKED, OPEN] });
   await t.api.onLoad();
   assert.equal(t.nav.target, null);
-  assert.equal(t.win.document.getElementById('vault-locked-line'), null);
+  assert.equal(t.app.vaultLocked, false);
   t.close();
 });
 
@@ -78,7 +79,7 @@ test('after Not now only the notice shows, across hand-overs, until the vault is
   const handedOver = await boot({ replies: [{ ...LOCKED, pid: 8 }, { ...LOCKED, pid: 8 }], notNow: true });
   await handedOver.api.onLoad();
   assert.equal(handedOver.nav.target, null, 'a new process, still locked: no page');
-  assert.ok(handedOver.win.document.getElementById('vault-locked-line'));
+  assert.equal(handedOver.app.vaultLocked, true);
   // Unlocked once, then locked again: a new time, the page comes back.
     handedOver.close();
   const later = await boot({ replies: [OPEN, LOCKED, LOCKED], notNow: true });
@@ -92,14 +93,13 @@ test('after Not now only the notice shows, across hand-overs, until the vault is
 for (const [what, act] of [
   ['a touch', (win) => win.dispatchEvent(new win.Event('pointerdown'))],
   ['a key', (win) => win.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'a' }))],
-  ['a microphone', (win) => win.navigator.mediaDevices.getUserMedia({ audio: true })],
 ]) {
   test(`${what} during the check keeps them on the page, with the notice`, async () => {
-    const t = await boot({ replies: [LOCKED, LOCKED], withMedia: true });
+    const t = await boot({ replies: [LOCKED, LOCKED] });
     act(t.win);
     await t.api.onLoad();
     assert.equal(t.nav.target, null);
-    assert.ok(t.win.document.getElementById('vault-locked-line'));
+    assert.equal(t.app.vaultLocked, true);
     t.close();
   });
 }
@@ -108,7 +108,7 @@ test('right after an unlock the status may lag: the line, never a loop', async (
   const t = await boot({ replies: [LOCKED, LOCKED], justUnlocked: Date.now() });
   await t.api.onLoad();
   assert.equal(t.nav.target, null);
-  assert.ok(t.win.document.getElementById('vault-locked-line'));
+  assert.equal(t.app.vaultLocked, true);
   t.close();
 });
 
@@ -116,9 +116,9 @@ test('an open page is never sent away: the poll only shows or hides the line', a
   const t = await boot({ replies: [LOCKED, LOCKED, OPEN] });
   await t.api.poll();
   assert.equal(t.nav.target, null);
-  assert.ok(t.win.document.getElementById('vault-locked-line'));
+  assert.equal(t.app.vaultLocked, true);
   await t.api.poll();
-  assert.equal(t.win.document.getElementById('vault-locked-line'), null);
+  assert.equal(t.app.vaultLocked, false);
   t.close();
 });
 
@@ -130,4 +130,8 @@ test('onboarding pages are left alone', async () => {
     assert.equal(t.reads.length, 0, pathname);
     t.close();
   }
+});
+
+test('the microphone is never touched', () => {
+  assert.doesNotMatch(SRC, /mediaDevices|getUserMedia/);
 });

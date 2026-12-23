@@ -11,8 +11,8 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
 const session = 'front-notices-' + process.pid;
 const browser = async (...a) => (await run('agent-browser', ['--session', session, ...a], {timeout: 40000})).stdout;
 const script = `(async()=>{
-  const $=s=>document.querySelector(s),button=$('#front-page-notices'),panel=$('#front-page-notices-panel'),wait=ms=>new Promise(r=>setTimeout(r,ms)),out={},did=[];
-  const n=FrontNotices.mount({button,panel,actions:{retry:()=>did.push('retry'),reload:()=>did.push('reload'),dismissReload:()=>did.push('dismiss')}});
+  const $=s=>document.querySelector(s),button=$('#front-page-notices'),panel=$('#front-page-notices-panel'),wait=ms=>new Promise(r=>setTimeout(r,ms)),out={},did=[],unlocked=[];
+  const n=FrontNotices.mount({button,panel,actions:{retry:()=>did.push('retry'),reload:()=>did.push('reload'),dismissReload:()=>did.push('dismiss'),unlock:()=>unlocked.push('unlock')}});
   const app=(o={})=>({connectionLost:0,reloadNeeded:'',restartStatus:null,progress:30,restartProgress(){return this.progress},...o});
   const by=(line,href='/session/autonomy/s1')=>({session:'s1',session_href:href,commit_headline:line});
   const run=(o={},line='Front page: the rows move under a finger (OD-105, auto-n2fi2)')=>app({...o,restartStatus:{phase:'restarting',started_at_ms:1,expected_ms:30000,attribution:by(line),...o.restartStatus}});
@@ -34,6 +34,7 @@ const script = `(async()=>{
   set(run({reloadNeeded:'9'}),{paused:true,reason:{reason:'auth',message:'x'}});out.paused=button.getAttribute('aria-label')+' '+button.children.length;button.click();out.pausedText=panel.querySelector('.fn-row').innerText.replace(/\\n+/g,' | ');button.click();
   set(app(),{paused:true,reason:{message:'oom at /srv/x'}});out.neverTheLog=!button.hidden&&!/oom/.test(panel.textContent);set(app(),{paused:true,reason:null});out.ownPause=button.hidden;
   set(run({},'Fix server.py'));out.unnamed=!/server.py/.test(panel.textContent);
+  n.close();set(app({vaultLocked:true}));out.locked=button.getAttribute('aria-label');button.click();await wait(300);out.lockedText=panel.querySelector('.fn-row').innerText.replace(/\\n+/g,' | ');panel.querySelector('.fn-acts button').click();out.unlocked=unlocked.join();n.close();
   n.stop();out.stops=button.hidden;return JSON.stringify(out)})()`;
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -50,6 +51,9 @@ const script = `(async()=>{
   assert.equal(o.did, 'retry,reload,dismiss');
   assert.equal(o.small, 0);
   assert.deepEqual(o.lines, ['Front page: coming back finds your place', '', '', '', '', '', '', 'A decade of defaced walls']);
+  assert.equal(o.locked, 'Your vault is locked');
+  assert.equal(o.lockedText, 'Your vault is locked | Sign in to open it again. | Unlock');
+  assert.equal(o.unlocked, 'unlock');
   for (const k of ['quiet', 'ring', 'target', 'neverClaimsTheEnd', 'staysWhileRead', 'goesOnceRead', 'keys', 'neverTheLog', 'ownPause', 'unnamed', 'stops']) assert.equal(o[k], true, k);
   console.log('PASS front notices');
 })().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => { await browser('close').catch(() => {}); server.close(); });

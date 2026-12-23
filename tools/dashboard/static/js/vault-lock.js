@@ -8,9 +8,12 @@
  * - A page loaded anew goes to /unlock, whose locked state says so and offers
  *   only the sign-ins that open the keys; `next` brings it back to the same
  *   place. Only if the operator did nothing in the seconds it takes to be
- *   sure: a touch, a key or a microphone started since the load means they
- *   are using the page, and it stays. An open page is never sent away; it
- *   gets the notice instead, so nothing typed is lost.
+ *   sure: a touch or a key since the load means they are using the page,
+ *   and it stays. An open page is never sent away, so nothing typed is lost.
+ * - The front page then shows a "locked" notice beside its status
+ *   (front-notices.js, from Alpine.store('app').vaultLocked), whose panel
+ *   has Unlock. Other pages show nothing standing: what can't work with a
+ *   locked vault says so where it was tried.
  * - "Not now" on that page lets the operator go on with a locked vault. It
  *   holds until the vault has been seen unlocked once (a status that says
  *   locked: false clears it), so hand-overs, each a new process, don't bring
@@ -19,7 +22,7 @@
  *   moment after it starts, so the status is asked twice, a few seconds apart,
  *   before anybody is sent anywhere, and an unreadable status sends nobody.
  *   Right after an unlock the status may still be a moment behind; then too
- *   only the line shows, never a loop.
+ *   only the notice shows, never a loop.
  *
  * Onboarding pages are left alone: they have their own flow.
  */
@@ -43,13 +46,6 @@
   ['pointerdown', 'touchstart', 'keydown'].forEach(function (type) {
     window.addEventListener(type, markUsed, { capture: true, passive: true });
   });
-  try {
-    var media = navigator.mediaDevices;
-    if (media && typeof media.getUserMedia === 'function') {
-      var getUserMedia = media.getUserMedia.bind(media);
-      media.getUserMedia = function () { markUsed(); return getUserMedia.apply(null, arguments); };
-    }
-  } catch (e) { /* no microphone wrapper; touches still count */ }
 
   async function status() {
     try {
@@ -91,33 +87,19 @@
     } catch (e) { return false; }
   }
 
-  function showLine() {
-    if (document.getElementById('vault-locked-line')) return;
-    var line = document.createElement('div');
-    line.id = 'vault-locked-line';
-    line.setAttribute('data-testid', 'vault-locked-line');
-    line.setAttribute('role', 'status');
-    line.className = 'fixed top-0 inset-x-0 z-50 flex items-center justify-center gap-3 ' +
-      'bg-gray-800 border-b border-gray-700 text-sm text-gray-200 px-4 py-2';
-    line.innerHTML = '<span>Your vault is locked.</span>' +
-      '<a href="/unlock" data-testid="vault-locked-unlock" class="text-indigo-400 font-semibold hover:underline">Unlock</a>';
-    line.querySelector('a').addEventListener('click', function (e) {
-      e.preventDefault();
-      location.assign(unlockUrl());
-    });
-    document.body.appendChild(line);
-  }
-
-  function hideLine() {
-    var line = document.getElementById('vault-locked-line');
-    if (line) line.remove();
+  // The front page paints its notices from the app store on its own timer.
+  function setLocked(locked) {
+    try {
+      var app = window.Alpine && window.Alpine.store('app');
+      if (app && app.vaultLocked !== locked) app.vaultLocked = locked;
+    } catch (e) { /* no store yet: the next poll sets it */ }
   }
 
   async function onLoad() {
     if (SKIP.test(location.pathname)) return;
     var locked = await confirmedLocked();
     if (!locked) return;
-    if (saidNotNow() || justUnlocked() || used) { showLine(); return; }
+    if (saidNotNow() || justUnlocked() || used) { setLocked(true); return; }
     location.replace(unlockUrl());
   }
 
@@ -125,13 +107,14 @@
     if (document.hidden || SKIP.test(location.pathname)) return;
     var first = await status();
     if (!first) return;
-    if (!first.locked) { hideLine(); return; }
+    if (!first.locked) { setLocked(false); return; }
     await wait(CONFIRM_MS);
     var second = await status();
-    if (second && second.locked) showLine();
+    if (second && second.locked) setLocked(true);
   }
 
   window.AutonomyVaultLock = {
+    unlockUrl: unlockUrl,
     _internals: { status: status, confirmedLocked: confirmedLocked, unlockUrl: unlockUrl,
                   saidNotNow: saidNotNow, justUnlocked: justUnlocked, onLoad: onLoad, poll: poll,
                   used: function () { return used; },

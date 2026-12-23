@@ -688,6 +688,7 @@
       restartNowMs: Date.now(),
       dismissRestart: _dismissRestart,
       connectionLost: 0,          // ms wall clock of the last sign of the server; 0 while connected
+      vaultLocked: false,         // this dashboard's vault is locked (vault-lock.js); the front page's notice
       reloadNeeded: '',           // the version of the page's files this tab does not have yet
       reloadDismissed: '',
       dismissReload: function() { this.reloadDismissed = this.reloadNeeded; this.reloadNeeded = ''; },

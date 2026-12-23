@@ -2499,6 +2499,7 @@ function renderSummaryFragment() {
     panel: document.getElementById('front-page-notices-panel'),
     actions: {
       retry: () => window.reconnectEvents(),
+      unlock: () => window.location.assign(window.AutonomyVaultLock ? window.AutonomyVaultLock.unlockUrl() : '/unlock'),
       agents: () => navigateTo('/dispatch'),
       reload: () => window.location.reload(),
       dismissReload: () => { _dashboardStore().dismissReload(); paint(); },

@@ -8,7 +8,7 @@
 //   notices.stop();
 //
 // `from` is what there is to say, most urgent first, and is plain data:
-//   { kind: 'offline', since } · { kind: 'paused', why } · { kind: 'reload' }
+//   { kind: 'offline', since } · { kind: 'locked' } · { kind: 'paused', why } · { kind: 'reload' }
 //   { kind: 'restart', part, slow, done, expected_ms, what, who: { title, href } }
 (function () {
   const LOOP = 2 * Math.PI * 11.4;
@@ -31,6 +31,7 @@
     const out = [];
     if (!app) return out;
     if (app.connectionLost) out.push({ kind: 'offline', since: app.connectionLost });
+    if (app.vaultLocked) out.push({ kind: 'locked' });
     if (dispatcher && dispatcher.paused && dispatcher.reason) out.push({ kind: 'paused', why: String(dispatcher.reason.reason || '') });
     const s = app.restartStatus;
     if (app.reloadNeeded && !s) out.push({ kind: 'reload' });
@@ -54,6 +55,7 @@
       return '<defs><mask id="fn-cut"><rect width="26" height="26" fill="#fff"/><path d="M4 3.5l18 19" stroke="#000" stroke-width="5.4"/></mask></defs>'
         + '<g class="bad" mask="url(#fn-cut)"><path d="M2.6 10a15 15 0 0 1 20.8 0M6.6 14.4a9.3 9.3 0 0 1 12.8 0M10.4 18.6a3.8 3.8 0 0 1 5.2 0"/></g><path class="bad" d="M4 3.5l18 19"/>';
     }
+    if (x.kind === 'locked') return '<rect class="wait" x="6.5" y="12" width="13" height="9.5" rx="2"/><path class="wait" d="M9.5 12V9a3.5 3.5 0 0 1 7 0v3"/>';
     if (x.kind === 'paused') return '<circle class="wait" cx="13" cy="13" r="10.8"/><path class="wait" d="M10.7 9.6v6.8M15.3 9.6v6.8"/>';
     if (x.kind === 'reload') return '<circle class="work" cx="13" cy="13" r="11.4"/>' + ARROW;
     const tone = x.done ? 'good' : 'work';
@@ -71,6 +73,10 @@
     if (x.kind === 'offline') {
       return { title: 'Not connected', text: 'You can read everything here. What you write stays in the box until it can be sent.',
         small: 'Last connected ' + ago(Date.now() - x.since), acts: [['Try now', 'retry', true]] };
+    }
+    if (x.kind === 'locked') {
+      return { title: 'Your vault is locked', text: 'Sign in to open it again.',
+        acts: [['Unlock', 'unlock', true]] };
     }
     if (x.kind === 'paused') {
       // Only these two are known in words; the stored message is a log line.
