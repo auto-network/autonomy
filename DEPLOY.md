@@ -418,9 +418,13 @@ see `deploy/harness/README.md`.
 
 #### Upgrading a node to a new release
 
-Rerun the installer with the newer release's lock:
+Download the installer again and run it with the newer release's lock. An old
+copy may not know the newer lock: the one of 2026.11.29 stops with "lock is
+missing AUTONOMY_SESSION_IMAGE" and changes nothing, because session images are
+no longer published.
 
 ```bash
+curl -fsSLO <URL of deploy/install-published.sh in the source you chose>
 bash install-published.sh --lock <newer image-lock.env> --yes
 ```
 
