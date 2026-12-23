@@ -94,6 +94,22 @@ def pending_attachment_backlog(conn: sqlite3.Connection) -> list[BacklogEntry]:
     return entries
 
 
+def waiting_files(conn: sqlite3.Connection) -> list[dict]:
+    """The attachments whose rows wait for their bytes here, as the rows say:
+    what a page can name until the file itself has come."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='fleet_sync_quarantine'").fetchone():
+        return []
+    out = []
+    for (frame,) in conn.execute(
+            "SELECT frame FROM fleet_sync_quarantine "
+            "WHERE reason='attachment_bytes_unavailable' AND frame IS NOT NULL").fetchall():
+        mutation = decode_mutation_frame(bytes(frame))
+        values = dict(mutation.values)
+        out.append({"id": str(mutation.address[0]), "size_bytes": int(values["size_bytes"]),
+                    **{name: values.get(name) for name in ("filename", "mime_type", "source_id", "alt_text")}})
+    return out
+
+
 # -- request/response framing ----------------------------------------------
 
 

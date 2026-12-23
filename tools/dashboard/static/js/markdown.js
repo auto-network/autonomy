@@ -257,6 +257,7 @@ function _renderEmbed(wrapper, data) {
     contentArea.className = 'embed-content';
 
     const img = document.createElement('img');
+    _whenPictureIsMissing(img);
     img.src = data.attachment_url;
     img.alt = data.alt_text || data.filename || '';
     img.style.cssText = 'max-width:100%;border-radius:6px;';
@@ -336,6 +337,43 @@ function _renderEmbed(wrapper, data) {
   }
 }
 
+// What stands in the place of a file that isn't on this computer: its name,
+// its size and why. `waiting` is what the server knows of one on its way.
+function missingFile(waiting, name) {
+  const box = document.createElement('span');
+  box.className = 'missing-file';
+  box.setAttribute('data-testid', 'missing-file');
+  box.style.cssText = 'display:inline-block;max-width:100%;padding:10px 12px;border:1px dashed #4b5563;border-radius:6px;font-size:13px;line-height:1.45;color:#9ca3af;';
+  const title = document.createElement('span');
+  title.style.cssText = 'display:block;color:#d1d5db;overflow-wrap:anywhere;';
+  title.textContent = name || (waiting && (waiting.alt_text || waiting.filename)) || 'A file';
+  const why = document.createElement('span');
+  why.textContent = !waiting ? 'This file isn’t on this computer.'
+    : fileSize(waiting.size_bytes) + ' · not on this computer yet.' + (waiting.needs_direct
+      ? ' It’s large, so it comes once the two computers can reach each other directly.'
+      : ' It comes by itself.');
+  box.append(title, why);
+  return box;
+}
+
+function fileSize(bytes) {
+  return bytes >= 1024 * 1024 ? Math.round(bytes / 1024 / 1024) + ' MB'
+    : Math.max(1, Math.round(bytes / 1024)) + ' KB';
+}
+
+// A picture that can't be shown gives its place to missingFile.
+function _whenPictureIsMissing(img) {
+  img.addEventListener('error', async () => {
+    let waiting = null;
+    try {
+      const reply = await fetch(img.src);
+      if (reply.ok) return;                    // it came in between, or isn't a picture
+      waiting = (await reply.json()).waiting || null;
+    } catch (_) { /* nothing more is known */ }
+    img.replaceWith(missingFile(waiting, img.alt));
+  }, { once: true });
+}
+
 async function _resolveEmbeds(el) {
   const placeholders = el.querySelectorAll('.embed-wrapper[data-embed-id]');
   for (const wrapper of placeholders) {
@@ -346,7 +384,9 @@ async function _resolveEmbeds(el) {
         const data = await resp.json();
         _renderEmbed(wrapper, data);
       } else {
-        wrapper.innerHTML = '<div style="color:var(--text-muted,#888);font-size:13px;">Embed not found: ' + DOMPurify.sanitize(embedId) + '</div>';
+        const waiting = await resp.json().then(body => body.waiting, () => null);
+        if (waiting) wrapper.replaceChildren(missingFile(waiting));
+        else wrapper.innerHTML = '<div style="color:var(--text-muted,#888);font-size:13px;">Embed not found: ' + DOMPurify.sanitize(embedId) + '</div>';
       }
     } catch (e) {
       wrapper.innerHTML = '<div style="color:var(--text-muted,#888);font-size:13px;">Failed to load embed</div>';
@@ -385,6 +425,7 @@ document.addEventListener('alpine:init', () => {
       const html = DOMPurify.sanitize(marked.parse(text), embedConfig);
       el.classList.add('markdown-body');
       el.innerHTML = html;
+      el.querySelectorAll('img[src^="/api/attachment/"]').forEach(_whenPictureIsMissing);
 
       // Replace placeholder <p> elements with actual embed wrappers
       el.querySelectorAll('p[data-embed-placeholder]').forEach(p => {

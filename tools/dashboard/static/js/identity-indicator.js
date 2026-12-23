@@ -178,6 +178,8 @@
       var image = el('img', 'w-full h-full object-cover');
       image.src = photo;
       image.alt = '';
+      // Not on this computer yet: the letter, as without a photo.
+      image.addEventListener('error', function () { node.textContent = identityInitial(value); });
       node.textContent = '';
       node.style.overflow = 'hidden';
       node.appendChild(image);

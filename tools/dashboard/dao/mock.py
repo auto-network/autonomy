@@ -1594,6 +1594,13 @@ def get_attachment(attachment_id: str) -> dict | None:
     return None
 
 
+def waiting_attachments(source_id: str | None, attachment_id: str | None) -> list[dict]:
+    """Fixture files that haven't come from another computer (``graph_waiting``)."""
+    return [row for row in _load().get("graph_waiting", [])
+            if (source_id is None or row.get("source_id") == source_id)
+            and (attachment_id is None or row["id"].startswith(attachment_id))]
+
+
 def resolve_source_for_api(source_id: str) -> dict | None:
     """Return a graph-read-shaped response for a source, suitable for api_graph_resolve.
 

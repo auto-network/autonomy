@@ -22671,7 +22671,28 @@ async def api_source_attachments(request):
     if not _GRAPH_SOURCE_ID_RE.match(source_id):
         return JSONResponse({"error": f"malformed source_id: {source_id!r}"}, status_code=400)
     atts = graph_ops.list_attachments(source_id=source_id)
-    return JSONResponse({"attachments": atts})
+    waiting = await asyncio.to_thread(_waiting_files, source_id=source_id)
+    return JSONResponse({"attachments": atts, "waiting": waiting})
+
+
+def _waiting_files(source_id: str | None = None, *, attachment_id: str | None = None,
+                   org: str | None = None) -> list[dict]:
+    """Files named here that haven't come from the other computer yet."""
+    if os.environ.get("DASHBOARD_MOCK"):
+        from tools.dashboard.dao import mock as mock_dao
+        return mock_dao.waiting_attachments(source_id, attachment_id)
+    try:
+        return graph_ops.waiting_attachments(source_id, attachment_id=attachment_id, org=org)
+    except Exception:
+        logger.warning("files on their way could not be read", exc_info=True)
+        return []
+
+
+async def _file_not_here(attachment_id: str, error: str, *, org: str | None = None) -> JSONResponse:
+    """The 404 for a file, with what is known of it while it is on its way."""
+    found = await asyncio.to_thread(_waiting_files, attachment_id=attachment_id, org=org)
+    return JSONResponse({"error": error, **({"waiting": found[0]} if len(found) == 1 else {})},
+                        status_code=404)
 
 
 def _attachment_serve_org(request) -> "tuple[str | None, bool]":
@@ -22712,7 +22733,7 @@ async def api_attachment_serve(request):
         from tools.dashboard.dao import mock as mock_dao
         att = mock_dao.get_attachment(attachment_id)
         if not att:
-            return JSONResponse({"error": "attachment not found"}, status_code=404)
+            return await _file_not_here(attachment_id, "attachment not found")
         content = att.get("content")
         if content:
             if isinstance(content, str):
@@ -22739,7 +22760,9 @@ async def api_attachment_serve(request):
             att = graph_ops.get_attachment(attachment_id, org=org, peers=[])
     except Exception:
         att = None
-    if not att or isinstance(att, list):
+    if not att:
+        return await _file_not_here(attachment_id, "attachment not found", org=org)
+    if isinstance(att, list):
         return JSONResponse({"error": "attachment not found"}, status_code=404)
     file_path = Path(att["file_path"])
     if not file_path.is_absolute():
@@ -26261,12 +26284,12 @@ async def api_resolve_embed(request):
         result = mock_dao.resolve_embed(embed_id, version)
         if result:
             return JSONResponse(result)
-        return JSONResponse({"error": "not found"}, status_code=404)
+        return await _file_not_here(embed_id, "not found")
 
     embed = graph_ops.resolve_embed(embed_id, version=version)
     if embed:
         return JSONResponse(embed)
-    return JSONResponse({"error": "not found"}, status_code=404)
+    return await _file_not_here(embed_id, "not found")
 
 
 def _graph_db_path() -> str | None:

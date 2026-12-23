@@ -291,7 +291,7 @@
       </template>
 
       <!-- Non-referenced attachments (download list) -->
-      <template x-if="isNote && unrefAttachments.length > 0">
+      <template x-if="isNote && unrefAttachments.length + waitingAttachments.length > 0">
         <div class="mt-4 p-3 bg-gray-800/50 rounded border border-gray-700">
           <div class="text-xs font-semibold text-gray-500 mb-2">Attachments</div>
           <template x-for="att in unrefAttachments" :key="att.id">
@@ -305,6 +305,9 @@
                       ? (att.size_bytes / 1024 / 1024).toFixed(1) + 'MB'
                       : (att.size_bytes / 1024).toFixed(0) + 'KB'"></span>
             </a>
+          </template>
+          <template x-for="att in waitingAttachments" :key="att.id">
+            <div class="py-1" x-init="$el.replaceChildren(missingFile(att, att.filename))"></div>
           </template>
         </div>
       </template>

@@ -47,6 +47,7 @@
       noteProvenanceType: null,
       attachments: [],
       unrefAttachments: [],
+      waitingAttachments: [],             // named here, their files not come yet
       highlightId: '',
       zoom: localStorage.getItem('mdZoom') || 'compact',
       mdSizes: { compact: '0.75rem', normal: '0.875rem', expanded: '1rem' },
@@ -609,6 +610,8 @@
                      && !this.noteContent.includes('graph://' + a.id)
                      && !(a.source_id && a.source_id.includes('@'))
               );
+              this.waitingAttachments = (attData.waiting || []).filter(
+                a => !this.noteContent.includes(a.id.slice(0, 12)));
             } catch (_) {
               // Non-critical — just skip attachment list
             }

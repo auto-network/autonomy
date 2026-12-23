@@ -312,11 +312,21 @@
       + (role.approver_threshold === 1 ? ' approval' : ' approvals') + ' to join';
   }
 
+  // A member's photo that hasn't come to this computer yet: the letter, as
+  // for a member without one.
+  document.addEventListener('error', function (event) {
+    var box = event.target && event.target.parentNode;
+    if (!box || event.target.tagName !== 'IMG' || !box.matches || !box.matches('.mem-avatar[data-initial]')) return;
+    if (box.dataset.color) box.style.background = box.dataset.color;
+    box.textContent = box.dataset.initial;
+  }, true);
+
   function avatarHtml(entity, name, online) {
     var classes = 'mem-avatar' + (online ? ' online' : '');
     var style = entity.color && !entity.avatar ? ' style="background:' + esc(entity.color) + '"' : '';
     if (entity.avatar) {
-      return '<span class="' + classes + '"' + style + '><img src="' + esc(avatarUrl(entity.avatar)) + '" alt=""></span>';
+      return '<span class="' + classes + '" data-initial="' + esc(initial(name)) + '" data-color="' + esc(entity.color || '')
+        + '"><img src="' + esc(avatarUrl(entity.avatar)) + '" alt=""></span>';
     }
     return '<span class="' + classes + '"' + style + '>' + esc(initial(name)) + '</span>';
   }

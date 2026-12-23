@@ -1228,6 +1228,37 @@ def list_attachments(
         db.close()
 
 
+def waiting_attachments(
+    source_id: str | None = None,
+    *,
+    attachment_id: str | None = None,
+    org: str | None = None,
+) -> list[dict]:
+    """Attachments another computer has named and whose files haven't come
+    here yet: those of one source, or the one with this id (or prefix).
+    Scoped like :func:`list_attachments`.
+
+    ``needs_direct`` is true for a file too large for the relay."""
+    from tools.network.fleet_sync.blob_transport import waiting_files
+    from tools.network.fleet_sync_scheduler import RELAY_FILE_MAX_BYTES
+
+    def matching(db) -> list[dict]:
+        return [
+            {**row, "needs_direct": row["size_bytes"] > RELAY_FILE_MAX_BYTES}
+            for row in waiting_files(db.conn)
+            if (source_id is None or row["source_id"] == source_id)
+            and (attachment_id is None or row["id"].startswith(attachment_id))
+        ]
+
+    if _global_scope_active(_resolve_org(org), None):
+        return [_for_agent(row) for row in _union_across_orgs(matching)]
+    db = _open(org)
+    try:
+        return matching(db)
+    finally:
+        db.close()
+
+
 _CROSS_ORG_LIST_SLOP = 10
 
 
