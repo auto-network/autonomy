@@ -25,7 +25,7 @@ def f(monkeypatch):
     monkeypatch.setattr(session_presence, "_machine_names", lambda: dict(f.names))
     monkeypatch.setattr(session_presence, "ran_on", lambda: {n: {p for p, m in f.elsewhere if m == n} for _p, n in f.elsewhere})
     monkeypatch.setattr(remote_api, "_org_runner", lambda named: None)
-    monkeypatch.setattr(dashboard_db, "get_session", lambda name: {"tmux_name": name, "label": "The lending desk", "attention": "thinking"} if name in f.running else None)
+    monkeypatch.setattr(dashboard_db, "get_session", lambda name: {"tmux_name": name, "state": "ACTIVE", "label": "The lending desk", "attention": "thinking"} if name in f.running else None)
     monkeypatch.setattr(dashboard_db, "session_names", lambda: set(f.running))
     monkeypatch.setattr(tmux_route, "deliverable", lambda name: name in f.running)
 
