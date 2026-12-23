@@ -3568,7 +3568,10 @@ def update_note(
             else:
                 next_version = current_max + 1
 
-            db.insert_note_version(src_id, next_version, content, persona_id=persona_id, session_id=session_id)
+            db.insert_note_version(
+                src_id, next_version, content, persona_id=persona_id, session_id=session_id,
+                created_at=db.next_note_version_time(src_id),
+            )
 
             if html_path:
                 html_att = _store_attachment_db(

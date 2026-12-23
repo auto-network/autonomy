@@ -3332,12 +3332,22 @@ class GraphDB:
 
     # ── Note Versions ─────────────────────────────────────
 
-    def insert_note_version(self, source_id: str, version: int, content: str, *, persona_id: str | None = None, session_id: str | None = None):
+    def insert_note_version(self, source_id: str, version: int, content: str, *, persona_id: str | None = None, session_id: str | None = None, created_at: str | None = None):
         self.conn.execute(
-            """INSERT INTO note_versions (source_id, version, content, persona_id, session_id)
-               VALUES (?, ?, ?, ?, ?)""",
-            (source_id, version, content, persona_id, session_id),
+            """INSERT INTO note_versions (source_id, version, content, persona_id, session_id, created_at)
+               VALUES (?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))""",
+            (source_id, version, content, persona_id, session_id, created_at),
         )
+
+    def next_note_version_time(self, source_id: str) -> str:
+        """Now, or one second after the note's last version if that is later.
+        Other machines order versions by this time and break ties by content
+        hash (fleet_sync.materialize), so two versions saved in one second
+        could swap places there."""
+        return self.conn.execute(
+            """SELECT MAX(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+                          COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ', MAX(created_at), '+1 second'), ''))
+               FROM note_versions WHERE source_id = ?""", (source_id,)).fetchone()[0]
 
     def get_note_version(self, source_id: str, version: int) -> dict | None:
         row = self.conn.execute(
