@@ -353,6 +353,8 @@ function welcomeApp() {
       this.reachTimer = null;
       if (this.reachLabelTimer) clearTimeout(this.reachLabelTimer);
       if (this.reachMachineTimer) clearTimeout(this.reachMachineTimer);
+      if (this.imagesTimer) clearTimeout(this.imagesTimer);
+      this.imagesTimer = null;
       if (this.fleetSyncTimer) clearInterval(this.fleetSyncTimer);
       if (this.fleetResumeTimer) clearInterval(this.fleetResumeTimer);
       if (this.handoffTimer) clearInterval(this.handoffTimer);
@@ -1090,14 +1092,24 @@ function welcomeApp() {
       try {
         var r = await fetch('/api/session-images', { cache: 'no-store', credentials: 'same-origin' });
         if (r.status === 404) { this.images = null; return; }   // no such route here: launch as before
-        if (!r.ok) return;
-        this.images = await r.json();
-      } catch (e) { return; }
+        if (r.ok) this.images = await r.json();
+      } catch (e) { /* a lost reply: asked again below while it was still working */ }
       clearTimeout(this.imagesTimer);
+      this.imagesTimer = null;
       var st = this.images && this.images.state;
-      if (st === 'building' || (st === 'failed' && this.images.next_try_at)) {
+      // While the last thing known is building or failed, keep asking, also
+      // after a lost reply: otherwise "being prepared" could stay for ever.
+      if (st === 'building' || st === 'failed') {
         this.imagesTimer = setTimeout(function () { self.loadImages(); }, 5000);
       }
+    },
+    // The way out when preparing goes on failing: finish onboarding without
+    // a session and open the dashboard (the menu is hidden until then).
+    async goOnWithoutSession() {
+      clearTimeout(this.imagesTimer);
+      this.imagesTimer = null;
+      await this.recordFinished();
+      location.assign('/');
     },
     imagesReady() { return !this.images || this.images.state === 'ready'; },
     imagesNextTry() {
@@ -1105,7 +1117,7 @@ function welcomeApp() {
       if (!at) return '';
       var t = new Date(at);
       if (isNaN(t)) return '';
-      return 'It tries again by itself at ' + t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.';
+      return 'It tries again by itself at ' + t.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + '.';
     },
     async tryImagesNow() {
       if (this.imagesBusy) return;

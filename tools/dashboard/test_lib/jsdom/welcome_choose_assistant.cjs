@@ -44,6 +44,7 @@ async function main(){
       }
       if(url==='/api/plugins/getting_started/signin/s1/cancel'){state.view={...state.view,state:'cancelled'};return{ok:true,json:()=>json({ok:true})};}
       if(url==='/api/session-images'){
+        if(state.imagesThrow)throw new Error('network');
         if(!state.images)return{ok:false,status:404,json:()=>json({})};
         return{ok:true,status:200,json:()=>json(state.images)};
       }
@@ -273,6 +274,12 @@ async function main(){
   const createsBefore=calls.filter(c=>c.url==='/api/session/create').length;
   await appI.launchFirstSession();
   assert.equal(calls.filter(c=>c.url==='/api/session/create').length,createsBefore,'no launch while building');
+  // A lost reply in the middle of building: it keeps asking.
+  state.imagesThrow=true;
+  await appI.loadImages();
+  assert.ok(appI.imagesTimer,'asked again after a lost reply');clearTimeout(appI.imagesTimer);
+  assert.equal(appI.images.state,'building');
+  state.imagesThrow=false;
   state.images={state:'failed',started_at:null,step:'31/47',reason:'The network was not reachable.',error_end:'...',next_try_at:'2026-12-23T08:05:00Z',tries:1};
   await appI.loadImages();clearTimeout(appI.imagesTimer);
   assert.match(appI.imagesNextTry(),/^It tries again by itself at /);
@@ -285,6 +292,13 @@ async function main(){
   state.images={state:'ready',started_at:null,step:null,reason:null,error_end:null,next_try_at:null,tries:0};
   await appI.loadImages();
   assert.equal(appI.imagesReady(),true);
+  assert.equal(appI.imagesTimer,null,'no more asking once ready');
+  // The way out: finished, then the dashboard.
+  const appO=factory();appO.images={state:'failed',next_try_at:null};
+  navigated=null;
+  await appO.goOnWithoutSession();
+  assert.equal(navigated,'/');
+  assert.ok(calls.filter(c=>c.url==='/api/onboarding/state'&&c.body&&c.body.finished).length>=1);
   state.images=null;
   console.log('PASS: choose your assistant: scan without import, pick, import only the pick, in-dashboard sign-in, back cancels');
 }

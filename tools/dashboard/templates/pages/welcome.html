@@ -558,6 +558,7 @@
             <button type="button" class="secondary" data-testid="welcome-images-try" :disabled="imagesBusy" @click="tryImagesNow()">Try now</button>
           </div>
         </template>
+        <p style="margin:.6rem 0 0"><a href="/" data-testid="welcome-images-skip" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
       </div>
       <p x-show="assistantReady" x-text="assistantReady ? (assistantNames[assistantReady] + ' is connected.') : ''" data-testid="welcome-assistant-connected" style="margin:1.2rem 0 0"></p>
       <button style="margin-top:1.2rem" data-testid="welcome-open-workspace" :disabled="startBusy || (assistantReady && !imagesReady())" @click="assistantReady ? launchFirstSession() : goToWorkspace()"
