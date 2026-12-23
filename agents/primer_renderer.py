@@ -243,23 +243,17 @@ def _enabled_plugins() -> list:
     except Exception:
         return []
 
+    # The person's own switches, the ones the dashboard itself goes by. The
+    # manifest's ``org`` says whose the plugin's declared Settings are.
+    try:
+        settings = plugin_loader._read_plugin_settings()
+    except Exception:
+        settings = {}
     enabled_plugins = []
-    settings_cache: dict[str, dict] = {}
     for d in discovered:
-        manifest = d.manifest
-        manifest_org = manifest.org
-        if manifest_org not in settings_cache:
-            try:
-                settings_cache[manifest_org] = plugin_loader._read_plugin_settings(
-                    org=manifest_org,
-                )
-            except Exception:
-                settings_cache[manifest_org] = {}
         try:
             enabled = plugin_loader.is_enabled(
-                manifest.id, d.plugin_dir, settings_cache[manifest_org],
-                manifest=manifest,
-            )
+                d.manifest.id, d.plugin_dir, settings, manifest=d.manifest)
         except Exception:
             enabled = False
         if enabled:

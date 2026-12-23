@@ -572,6 +572,39 @@ def test_plugin_skill_blocks_skips_disabled_plugin(tmp_path, monkeypatch):
     assert primer_renderer._plugin_skill_blocks(_cfg()) == []
 
 
+@pytest.mark.parametrize("org", ["every", "autonomy", "personal"])
+def test_an_app_the_person_switched_off_or_on_is_left_out_or_told(tmp_path, monkeypatch, org):
+    """The person's switch counts, whatever the manifest says about whose the plugin's Settings are."""
+    from agents import primer_renderer
+    from tools.dashboard.plugin_api import loader as plugin_loader
+    from tools.dashboard.plugin_api.manifest import PluginManifest
+    from tools.graph import settings_ops
+    from tools.graph.db import GraphDB
+
+    orgs = tmp_path / "orgs"
+    orgs.mkdir()
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs))
+    for name in ("GRAPH_DB", "GRAPH_API", "GRAPH_ORG", "DASHBOARD_MOCK"):
+        monkeypatch.delenv(name, raising=False)
+    GraphDB.close_all_pooled()
+    GraphDB.create_org_db("personal", type_="personal").close()
+    plugin_dir = tmp_path / "sample_plugin"
+    plugin_dir.mkdir()
+    (plugin_dir / "SKILL.md").write_text("How to use sample_plugin.\n")
+    manifest = PluginManifest.model_validate({
+        "id": "sample_plugin", "api_version": 1, "org": org, "paths": ["/sample-plugin"],
+        "assets": {"template": "page.html", "script": "page.js"}, "nav": {"label": "Sample Plugin"},
+        "frontend": {"alpine_root": "samplePluginPage"}, "skill": "SKILL.md"})
+    monkeypatch.setattr(plugin_loader, "discover", lambda plugins_dir=None: [
+        plugin_loader.DiscoveredPlugin(manifest=manifest, plugin_dir=plugin_dir)])
+    try:
+        for on in (False, True):
+            settings_ops.write_by_key("dashboard.plugin", 1, "sample_plugin", {"enabled": on}, org="personal")
+            assert [b["id"] for b in primer_renderer._plugin_skill_blocks(_cfg())] == (["sample_plugin"] if on else [])
+    finally:
+        GraphDB.close_all_pooled()
+
+
 def test_plugin_skill_blocks_skips_plugin_without_skill_field(tmp_path, monkeypatch):
     from agents import primer_renderer
     from tools.dashboard.plugin_api import loader as plugin_loader
