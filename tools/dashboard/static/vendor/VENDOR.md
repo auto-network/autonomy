@@ -43,6 +43,11 @@ c4a399dd6f488bc97a3546e3476747b3e714c99c57b9473154c6fb8d259b9381  highlightjs/hi
 9f208d022102b1d0c7aebfecd8e42ca7997d5de636649d2b31ea63093d809019  highlightjs/github-dark-11.11.1.min.css
 ```
 
+Each file's licence text lies next to it as `<file>.LICENSE` (highlight.js and
+noVNC in their directories), copied from the same version of the package;
+OpenPGP.js is LGPL-3.0, which refers to the GPL-3.0 text beside it. A new
+version brings its own text. The list for readers is `THIRD-PARTY.md`.
+
 To update: download the new pinned URL into this directory, refresh the
 table + hashes, and grep the repo for any remaining CDN hostname
 (`test_no_cdn_dependencies.py` pins this).
