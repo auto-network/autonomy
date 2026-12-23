@@ -116,7 +116,7 @@ def live_dashboard(tmp_path, monkeypatch):
     sock, TEST_PORT = bind_free_port()
     log = tmp_path / "server.log"               # a file: an undrained PIPE blocks the server once 64 KiB of logs queue
     proc = subprocess.Popen(
-        ["python3", "-m", "uvicorn", "tools.dashboard.server:app",
+        ["python3", "-m", "tools.dashboard.tests.serve_unguarded",
          "--fd", str(sock.fileno())],
         stdout=log.open("wb"), stderr=subprocess.STDOUT,
         env=env, cwd=repo_root, pass_fds=(sock.fileno(),),

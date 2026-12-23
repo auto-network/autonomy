@@ -216,7 +216,7 @@ def dispatch_server(tmp_path_factory):
         time.sleep(0.5)
     else:
         proc.kill()
-        pytest.skip("Mock server failed to start")
+        pytest.fail("Mock server failed to start")
 
     yield {"proc": proc, "fixture_path": fixture_path}
 
