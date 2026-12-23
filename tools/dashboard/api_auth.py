@@ -23,8 +23,9 @@ from dataclasses import dataclass
 from enum import Enum
 import logging
 from typing import Callable
+from urllib.parse import urlsplit
 
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse
 
 from tools.dashboard.log_throttle import StateChangeLogger
@@ -392,6 +393,44 @@ CookieVerifier = Callable[[str | None], dict | None]
 ServiceAuthenticator = Callable[[Request], "ApiPrincipal | None"]
 
 
+def _address(netloc: str) -> str:
+    """Name and port as a browser writes them: lower case, no usual port."""
+    netloc = netloc.strip().lower()
+    for port in (":443", ":80"):
+        netloc = netloc.removesuffix(port)
+    return netloc
+
+
+def sent_from_own_address(headers) -> bool:
+    """Was this sent by a page of the dashboard's own address, name and port?
+
+    A browser says it in ``Sec-Fetch-Site``, which no page and no proxy on the
+    way sets. Without it ``Origin`` decides: it must name the Host asked for,
+    or the one the gateway in front was asked for. A browser sends one of the
+    two with everything that changes something, so neither means it is no
+    browser: ``graph session-auth`` and its cookie file.
+    """
+    said = (headers.get("sec-fetch-site") or "").strip().lower()
+    if said:
+        return said in ("same-origin", "none")
+    origin = headers.get("origin")
+    if not origin:
+        return True
+    asked = {_address(headers.get("host") or ""),
+             _address((headers.get("x-forwarded-host") or "").split(",")[0])} - {""}
+    return _address(urlsplit(origin).netloc) in asked
+
+
+def _needs_own_address(scope, headers) -> bool:
+    """What a sign-in counts for only from the dashboard's own address: all
+    that changes something, live connections, and the API. Opening a page or a
+    file by a link from anywhere is none of these."""
+    if scope["type"] == "websocket" or scope["method"] not in ("GET", "HEAD", "OPTIONS"):
+        return True
+    return scope.get("path", "").startswith("/api/") \
+        and (headers.get("sec-fetch-mode") or "").strip().lower() != "navigate"
+
+
 class ApiIdentityMiddleware:
     """Classify API callers and bind their trusted graph scope.
 
@@ -417,7 +456,18 @@ class ApiIdentityMiddleware:
         self.cookie_name = cookie_name
         self.authenticate_service = authenticate_service
 
+    def _signed_in_elsewhere(self, connection) -> bool:
+        if sent_from_own_address(connection.headers):
+            return False
+        try:
+            return self.verify_cookie(connection.cookies.get(self.cookie_name)) is not None
+        except Exception:
+            return False
+
     async def __call__(self, scope, receive, send):
+        if scope["type"] == "websocket" and self._signed_in_elsewhere(HTTPConnection(scope)):
+            await send({"type": "websocket.close", "code": 4403})
+            return
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -428,6 +478,19 @@ class ApiIdentityMiddleware:
         request = Request(scope, receive=receive)
         header_org = request.headers.get("x-graph-org") or None
         principal, effective_org = self._classify(request, header_org)
+
+        # By the cookie itself: outside /api a signed-in request is classified
+        # as compatibility traffic. A session that proved itself isn't meant.
+        if principal.kind in (ApiPrincipalKind.OPERATOR_COOKIE, ApiPrincipalKind.COMPATIBILITY) \
+                and _needs_own_address(scope, request.headers) \
+                and self._signed_in_elsewhere(request):
+            logger.warning("refused %s %s: not sent from the dashboard's own address",
+                           request.method, scope.get("path"))
+            refusal = JSONResponse(
+                {"error": "a sign-in counts only from the dashboard's own address"},
+                status_code=403)
+            await refusal(scope, receive, send)
+            return
 
         if principal.org_bound and header_org and header_org != principal.org:
             # The mismatch REFUSE (auto-lbwzr / auto-h4kzx). An org-bound caller
