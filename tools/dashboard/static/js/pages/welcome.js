@@ -80,6 +80,15 @@ function welcomeApp() {
     reachLabelCheck: null,     // last label/check result
     reachLabelBound: '',       // the persona's permanent label, when it has one
     reachAddress: null,        // {app, default_slug, suffix, zone} for the live preview
+    names: null,               // {domain, mine}: the server gives out names of one's own
+    reachName: '',
+    reachNameCheck: null,      // the server's answer for reachName
+    reachNameTimer: null,
+    reachNameFailed: false,    // publish refused the name: today's kind of address is offered
+    reachNameOff: false,       // the person took today's kind of address instead
+    reachRegistered: false,    // the registration offer was answered yes on this page
+    reachNameRetryMs: [2000, 5000],   // asked again after 'unknown' before saying it
+    reachAskingNames: false,   // asking the server for names right after registering
     // The address's first piece names this computer (operator, 2026-12-04):
     // home.maya-….serve.auto.network, prefilled from the machine's name.
     reachMachine: '',
@@ -332,6 +341,7 @@ function welcomeApp() {
       await this.refresh();
       this.returnFrom = this.step;
       this.loadUpdatePref();
+      this.loadNamesIfRegistered();   // only after their yes to auto.network
       if (this.fleetEnrollment) {
         await this.resumeFleetEnrollment();
         this.fleetResumeTimer = setInterval(
@@ -453,7 +463,105 @@ function welcomeApp() {
       if (this.handoffTimer) clearInterval(this.handoffTimer);
       if (this.signinTimer) clearInterval(this.signinTimer);
     },
+    // ── A name of one's own under the network's domain (operator,
+    //    2026-12-23). The server says on arrival whether it gives names out
+    //    and which one this person has; 'unknown' or an older dashboard
+    //    without the call means today's kind of address, never a dead end.
+    namesMode() { return !!this.names && !this.reachNameOff; },
+    // Asking for names starts the connection to auto.network, so on arrival
+    // it is asked only when the person has said yes to registering (another
+    // computer of theirs, or earlier); otherwise only right after that yes.
+    async loadNamesIfRegistered() {
+      try {
+        var response = await fetch('/api/network/registration-choice', { cache: 'no-store' });
+        if (!response.ok) return;
+        var body = await response.json().catch(function () { return {}; });
+        if (body && body.registry === true) await this.loadNames();
+      } catch (e) { /* not asked */ }
+    },
+    async loadNames() {
+      try {
+        var response = await fetch('/api/network/remote-access/name', { cache: 'no-store' });
+        if (!response.ok) return;
+        var body = await response.json().catch(function () { return {}; });
+        if (!body || body.state !== 'ready' || !body.domain) return;
+        this.names = { domain: body.domain, mine: body.mine || null };
+        // 'ready' is only answered once registered: not offered again.
+        this.reachRegistered = true;
+        if (body.mine) { this.reachName = body.mine; this.reachNameCheck = { name: body.mine, state: 'yours' }; }
+      } catch (e) { /* today's kind of address */ }
+    },
+    checkReachName() {
+      var self = this;
+      var name = (this.reachName || '').trim().toLowerCase();
+      this.reachNameCheck = null;
+      this.reachNameFailed = false;
+      if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
+      if (!name) return;
+      // 'unknown' can come from typing fast (one question a second) or a
+      // short break: ask again by itself before saying so; Continue waits.
+      var waits = [250].concat(this.reachNameRetryMs);
+      var ask = function (i) {
+        self.reachNameTimer = setTimeout(async function () {
+          var answer;
+          try {
+            var response = await fetch('/api/network/remote-access/name?name=' + encodeURIComponent(name), { cache: 'no-store' });
+            answer = response.ok ? await response.json().catch(function () { return null; }) : null;
+          } catch (e) { answer = null; }
+          if ((self.reachName || '').trim().toLowerCase() !== name) return;   // superseded
+          if ((!answer || !answer.state || answer.state === 'unknown') && i + 1 < waits.length) { ask(i + 1); return; }
+          self.reachNameCheck = answer && answer.state ? answer : { name: name, state: 'unknown' };
+        }, waits[i]);
+      };
+      ask(0);
+    },
+    reachNameText() {
+      var name = (this.reachName || '').trim();
+      if (!name) return '';
+      var c = this.reachNameCheck;
+      if (!c) return 'Checking…';
+      if (c.state === 'free') return 'Free.';
+      if (c.state === 'yours') return 'This is your name.';
+      if (c.state === 'taken') return 'Taken. Try another.';
+      if (c.state === 'refused') return {
+        short: 'At least six characters.',
+        letters: 'Small letters, digits and dashes only.',
+        looks_alike: 'Too close to a name that is taken.',
+        reserved: 'That name is kept for Autonomy.',
+        have_one: c.mine ? 'You have ' + c.mine + ' already; one name each.' : 'You have a name already; one name each.',
+      }[c.reason] || 'That name can\u2019t be had.';
+      return 'This can\u2019t be checked right now. If you go on, your address gets a few letters and digits added.';
+    },
+    reachNameTone() {
+      var c = this.reachNameCheck;
+      return c && (c.state === 'free' || c.state === 'yours') ? 'ok' : (c && c.state !== 'unknown' ? 'bad' : '');
+    },
+    reachNameOk() {
+      var c = this.reachNameCheck;
+      var name = (this.reachName || '').trim().toLowerCase();
+      return !!(c && name && (c.state === 'free' || c.state === 'yours'));
+    },
+    reachNameAddress() {
+      if (!this.names || !this.reachNameOk()) return '';   // only an address they'll get
+      var name = (this.reachName || '').trim().toLowerCase();
+      if (!name) return '';
+      var machine = (this.reachMachine || '').trim().toLowerCase() || (this.reachAddress && this.reachAddress.app) || 'home';
+      return machine + '.' + name + '.' + this.names.domain;
+    },
+    useTodaysAddress() {
+      this.reachNameOff = true;
+      this.reachNameFailed = false;
+      this.reachError = '';
+      return this.submitReach();
+    },
     reachCanSubmit() {
+      if (this.reachChoice === 'autonomy' && this.namesMode()) {
+        var m = (this.reachMachine || '').trim().toLowerCase();
+        var mOk = !m || (this.reachMachineCheck && this.reachMachineCheck.ok && this.reachMachineCheck.label === m);
+        // A name that can't be checked goes on with today's kind of address.
+        var c = this.reachNameCheck;
+        return mOk && (this.reachNameOk() || !!(c && c.state === 'unknown'));
+      }
       if (this.reachChoice === 'autonomy') {
         var label = (this.reachLabel || '').trim();
         var labelOk = !label || (this.reachLabelCheck && this.reachLabelCheck.ok && this.reachLabelCheck.label === label.toLowerCase());
@@ -465,6 +573,7 @@ function welcomeApp() {
       return this.reachChoice === 'local';
     },
     reachSubmitText() {
+      if (this.reachAskingNames) return 'One moment…';
       if (this.reachBusy) return 'Publishing…';
       return 'Continue';
     },
@@ -527,10 +636,21 @@ function welcomeApp() {
       // The Autonomy Network needs this dashboard registered with
       // auto.network: the one opt-in for that is offered here, explained,
       // and declining keeps the dashboard on this machine with no error.
-      if (this.reachChoice === 'autonomy' && window.AutonomyRegistry) {
+      if (this.reachChoice === 'autonomy' && window.AutonomyRegistry && !this.reachRegistered) {
         var choice = await window.AutonomyRegistry.offer({ reason: 'reach' });
         if (choice !== 'chosen') {
           this.reachChoice = 'local';
+          this.reachBusy = false;
+          return;
+        }
+        this.reachRegistered = true;
+      }
+      // Names can be asked only once registered: if the server gives them
+      // out, choosing one comes before publishing; else today's kind.
+      if (this.reachChoice === 'autonomy' && !this.names && !this.reachNameOff) {
+        this.reachAskingNames = true;
+        try { await this.loadNames(); } finally { this.reachAskingNames = false; }
+        if (this.namesMode() && !this.reachNameOk()) {
           this.reachBusy = false;
           return;
         }
@@ -538,6 +658,10 @@ function welcomeApp() {
       var body = { mode: this.reachChoice };
       if (this.reachChoice === 'autonomy' && (this.reachLabel || '').trim()) body.label = this.reachLabel.trim().toLowerCase();
       if (this.reachChoice === 'autonomy' && (this.reachMachine || '').trim()) body.app_label = this.reachMachine.trim().toLowerCase();
+      if (this.reachChoice === 'autonomy' && this.namesMode() && this.reachNameOk()) {
+        body.name = this.reachName.trim().toLowerCase();
+        delete body.label;
+      }
       if (this.reachChoice === 'tailscale') body.origin = this.reachOrigin.trim();
       try {
         var response = await fetch('/api/network/remote-access/publish', {
@@ -546,6 +670,16 @@ function welcomeApp() {
           body: JSON.stringify(body),
         });
         var payload = await response.json().catch(function () { return {}; });
+        if (response.status === 409 && /^name_/.test(String(payload.error || ''))) {
+          // Nothing was changed; the name couldn't be had: say why, and offer
+          // today's kind of address in one tap.
+          this.reachNameFailed = true;
+          throw new Error({
+            name_taken: 'Somebody took that name a moment ago. Choose another, or go on without one.',
+            name_refused: 'That name can\u2019t be had. Choose another, or go on without one.',
+            name_have_one: 'You have a name already; one name each.',
+          }[payload.error] || 'Names can\u2019t be given out right now. Go on without one.');
+        }
         if (!response.ok || payload.ok === false) {
           throw new Error(this.reachErrorText(payload.error, payload.detail, response.status));
         }

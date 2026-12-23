@@ -14,7 +14,7 @@ async function main(){
   const state={status:unrecorded(),labelChecks:{},publish:null,handoff:null};
   const sandbox={
     window:{addEventListener(){},dispatchEvent(){}},
-    document:{addEventListener(){},visibilityState:'visible',documentElement:{classList:{add(){},remove(){},contains(){return false;}}}},
+    document:{addEventListener(){},querySelector(){return null;},visibilityState:'visible',documentElement:{classList:{add(){},remove(){},contains(){return false;}}}},
     location:{search:'',hash:'',assign(url){navigated=url;},replace(){}},
     URLSearchParams,
     localStorage:(()=>{const m=new Map();return{getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k),_m:m};})(),
@@ -33,6 +33,17 @@ async function main(){
       if(url.startsWith('/api/network/remote-access/label/check?label=')){
         const label=decodeURIComponent(url.split('=')[1]);
         return{ok:true,json:()=>json({ok:true,label:state.labelChecks[label]||{ok:true,label,code:'',against:'',reason:'',bound:false}})};
+      }
+      if(url==='/api/network/registration-choice'){
+        if(state.registered===undefined)throw new Error('unexpected fetch '+url);
+        return{ok:true,json:()=>json({ok:true,registry:!!state.registered,choice:state.registered?'opted_in':null,bound:false})};
+      }
+      if(url.startsWith('/api/network/remote-access/name')){
+        if(state.names===undefined)throw new Error('unexpected fetch '+url);
+        const q=url.split('?name=')[1];
+        if(q===undefined)return{ok:true,json:()=>json(state.names)};
+        const name=decodeURIComponent(q);
+        return{ok:true,json:()=>json((state.nameAnswers&&state.nameAnswers[name])||{name,domain:'serve.auto.network',state:'free',reason:null,mine:null})};
       }
       if(url==='/api/network/guides')return{ok:!state.guidesHttp,status:state.guidesHttp||200,json:()=>json({ok:!state.guidesHttp})};
       if(url==='/api/network/remote-access/handoff'){
@@ -290,6 +301,85 @@ async function main(){
     r.destroy?.();
   }
   sandbox.location.search='';
+  // A name of one's own (operator, 2026-12-23): asked only once registered;
+  // chosen before publishing; refused -> today's kind of address in one tap.
+  {
+    // Before registering the server can't be asked: 'unknown'.
+    state.names={domain:'serve.auto.network',state:'unknown',mine:null};
+    state.nameAnswers={maya:{name:'maya',domain:'serve.auto.network',state:'refused',reason:'short',mine:null}};
+    state.status=unrecorded();state.publish=null;calls.length=0;
+    const n=factory();n.$root={dataset:{}};await n.init();
+    assert.equal(n.namesMode(),false);
+    let offered=0;sandbox.window.AutonomyRegistry={offer:async()=>{offered+=1;
+      state.names={domain:'serve.auto.network',state:'ready',mine:null};return 'chosen';}};
+    n.reachChoice='autonomy';
+    n.checkReachMachine();await wait(300);                  // the prefilled computer's name, checked
+    await n.submitReach();                                   // registers, then asks for a name
+    assert.equal(offered,1);
+    assert.equal(n.namesMode(),true);
+    assert.equal(calls.filter(c=>c.url==='/api/network/remote-access/publish').length,0);
+    n.reachName='maya';n.checkReachName();await wait(300);
+    assert.equal(n.reachNameText(),'At least six characters.');
+    assert.equal(n.reachCanSubmit(),false);
+    n.reachName='maya12';n.checkReachName();await wait(300);
+    assert.equal(n.reachNameText(),'Free.');
+    assert.equal(n.reachNameAddress(),'macbook-air.maya12.serve.auto.network');
+    state.publish=async()=>({ok:false,status:409,json:async()=>({ok:false,error:'name_taken'})});
+    await n.submitReach();
+    assert.equal(offered,1);                                 // not asked twice
+    const tried=calls.filter(c=>c.url==='/api/network/remote-access/publish');
+    assert.deepEqual(tried[tried.length-1].body,{mode:'autonomy',app_label:'macbook-air',name:'maya12'});
+    assert.equal(n.reachNameFailed,true);
+    assert.equal(n.reachError,'Somebody took that name a moment ago. Choose another, or go on without one.');
+    state.publish=null;
+    await n.useTodaysAddress();
+    const again=calls.filter(c=>c.url==='/api/network/remote-access/publish');
+    assert.deepEqual(again[again.length-1].body,{mode:'autonomy',app_label:'macbook-air'});   // today's kind, no name
+    assert.equal(n.reach.recorded,true);
+    if(n.reachTimer){clearInterval(n.reachTimer);n.reachTimer=null;}
+    delete sandbox.window.AutonomyRegistry;
+    // 'unknown' is asked again by itself before it's said; Continue waits.
+    {
+      let asked=0;const keep=state.nameAnswers;
+      state.nameAnswers=new Proxy({}, {get:(o,k)=>k==='slow12'?(++asked<3?{name:'slow12',domain:'serve.auto.network',state:'unknown',reason:null,mine:null}:{name:'slow12',domain:'serve.auto.network',state:'free',reason:null,mine:null}):undefined});
+      const r=factory();r.$root={dataset:{}};r.names={domain:'serve.auto.network',mine:null};r.reachNameRetryMs=[20,20];
+      r.reachChoice='autonomy';r.reachName='slow12';r.checkReachName();
+      await wait(270);assert.equal(r.reachCanSubmit(),false);           // still asking
+      assert.equal(r.reachNameAddress(),'');                            // no address before it's theirs
+      await wait(100);assert.equal(asked,3);assert.equal(r.reachNameText(),'Free.');
+      state.nameAnswers=keep;
+    }
+    // A server that doesn't give names out: straight on with today's kind.
+    state.names={domain:'serve.auto.network',state:'unknown',mine:null};state.status=unrecorded();calls.length=0;
+    const u=factory();u.$root={dataset:{}};await u.init();
+    u.reachChoice='autonomy';u.checkReachMachine();await wait(300);await u.submitReach();
+    assert.equal(u.namesMode(),false);
+    assert.equal(calls.filter(c=>c.url==='/api/network/remote-access/publish').length,1);
+    if(u.reachTimer){clearInterval(u.reachTimer);u.reachTimer=null;}
+    // Their name from another computer stands filled in.
+    state.registered=true;state.names={domain:'serve.auto.network',state:'ready',mine:'maya12'};state.status=unrecorded();
+    const h=factory();h.$root={dataset:{}};await h.init();await wait(50);
+    assert.equal(h.reachName,'maya12');assert.equal(h.reachNameText(),'This is your name.');
+    // Registered, page closed before choosing, back again: the choice stands
+    // there, and the registration isn't offered a second time.
+    state.names={domain:'serve.auto.network',state:'ready',mine:null};state.status=unrecorded();calls.length=0;
+    let again2=0;sandbox.window.AutonomyRegistry={offer:async()=>{again2+=1;return 'chosen';}};
+    const b=factory();b.$root={dataset:{}};await b.init();await wait(50);
+    b.reachChoice='autonomy';assert.equal(b.namesMode(),true);
+    b.reachName='maya12';b.checkReachName();b.checkReachMachine();await wait(300);
+    await b.submitReach();
+    assert.equal(again2,0);
+    assert.equal(calls.filter(c=>c.url==='/api/network/remote-access/publish').length,1);
+    if(b.reachTimer){clearInterval(b.reachTimer);b.reachTimer=null;}
+    delete sandbox.window.AutonomyRegistry;
+    // Not registered (or declined): nothing about names is asked on arrival,
+    // so no connection to auto.network is started before the yes.
+    state.registered=false;state.names={domain:'serve.auto.network',state:'ready',mine:null};calls.length=0;
+    const x=factory();x.$root={dataset:{}};await x.init();await wait(50);
+    assert.equal(calls.some(c=>c.url.startsWith('/api/network/remote-access/name')),false);
+    assert.equal(x.namesMode(),false);
+    delete state.registered;delete state.names;delete state.nameAnswers;
+  }
   console.log('PASS: welcome reach step: choices, label check, publish, status-driven landing, errors, registration opt-in');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});
