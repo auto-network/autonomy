@@ -93,7 +93,7 @@ def test_one_idle_one_is_woken_after_a_minute_the_named_one(c):
     c.people["old"] = {**c.people["desk"], "ref": "old@alpha", "active_at": c.t - 700}
     c.sleepy.add("tools@alpha")
     box = c.svc.box(ORG)
-    assert box["looks"] is True and [p["label"] for p in box["now_names"]] == ["Desk", "Front", "Tools", "Codex"]
+    assert box["looks"] is True and box["at_work"] == 1 and [p["label"] for p in box["now_names"]] == ["Desk", "Front", "Tools", "Codex"]
     c.write()
     assert c.to() == ["desk"] and c.page()[0]["offered"] == 1
     c.tick(30)
@@ -110,7 +110,7 @@ def test_when_all_are_idle_it_still_looks_and_the_first_is_woken_at_once(c):
     for n, ago in (("front", 300), ("desk", 200), ("tools", 100)):
         c.people[n].update(state="idle", active_at=c.t - ago)
     c.sleepy.add("front@alpha")                                                         # the named one is too large to wake for this
-    assert c.svc.box(ORG)["looks"] is True
+    assert c.svc.box(ORG)["looks"] is True and c.svc.box(ORG)["at_work"] == 0
     r = c.write()
     assert c.to() == ["tools"] and c.page()[0]["state"] == "looking"                    # the one last active
     c.tick(30)
@@ -244,7 +244,7 @@ def test_the_fourth_at_once_goes_straight_to_the_named_one(c):
 def test_nobody_at_work_and_nobody_at_all(c):
     for p in c.people.values():
         p.update(active_at=c.t - 3600, state="idle")
-    assert c.svc.box(ORG) == {"looks": False, "now_names": [], "named": {"ref": "front@alpha", "label": "Front"}, "holder": {"ref": "front@alpha", "label": "Front"}}
+    assert c.svc.box(ORG) == {"looks": False, "at_work": 0, "now_names": [], "named": {"ref": "front@alpha", "label": "Front"}, "holder": {"ref": "front@alpha", "label": "Front"}}
     c.write()
     assert c.to() == ["front"] and c.page()[0]["state"] == "handed"
     del c.people["front"]                                                               # the chosen one has ended: the one last active

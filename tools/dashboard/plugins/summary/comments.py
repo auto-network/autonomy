@@ -88,14 +88,16 @@ class CommentService:
     def box(self, org: str) -> dict | None:
         """``org.box`` of the page, None when no session runs. ``looks``: a
         comment to everybody would look for its one, else it goes to the named
-        one at once. ``now_names``: whom they could choose, who works first."""
+        one at once. ``at_work``: how many would read it at once; when nobody
+        would, one session is woken for it. ``now_names``: whom they could
+        choose, who works first."""
         people = self.people(org)
         if not people:
             return None
         around = sorted(self.around(org, people), key=lambda p: not self.reached(p))
         who = self._named(org, people)
         named = {"ref": who, "label": next((p["label"] for p in people if p["ref"].lower() == who.lower()), "")}
-        return {"looks": bool(around), "now_names": [{"ref": p["ref"], "label": p["label"]} for p in around[:NAMES]], "named": named, "holder": named}
+        return {"looks": bool(around), "at_work": sum(map(self.reached, around)), "now_names": [{"ref": p["ref"], "label": p["label"]} for p in around[:NAMES]], "named": named, "holder": named}
 
     def _named(self, org: str, people: list[dict]) -> str:
         """The chosen one while it runs, else the one last active."""
