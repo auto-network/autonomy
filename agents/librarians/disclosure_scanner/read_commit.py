@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Everything one commit makes public, in pages, and the verdict on it.
+
+    read_commit.py <sha>                 how many pages it has
+    read_commit.py <sha> <page>          one page
+    read_commit.py --record <sha> <key> <verdict.json> <terms-file> <code>...
+
+A page holds whole lines: the message, then each file's added lines with their
+numbers. Nothing is cut; a line longer than a page goes on in the next. Only
+files that a tool writes (GENERATED, a rule here, never the reader's choice)
+are named instead of shown, with every address in them. Each
+page ends in a code, and ``--record`` writes the verdict only with the code of
+every page, in order: a verdict on a commit that was skimmed is worth nothing
+(trial of 2026-12-23). ``--check`` instead of ``--record`` writes nothing.
+
+Exits 1 when it refuses, 2 when it could not read, 3 when the commit is too
+large for one reader: it then gets no verdict. Standard library only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
+
+from verify_commit import CannotSearch, _git, added_lines, load_terms
+
+#: Below what a session's shell shows of one command's output (30,000).
+PAGE_CHARS = 20_000
+MAX_PAGES = 30
+
+#: Files a tool writes from others that are read when they change. The search
+#: for private terms still covers them (verify_commit.py). A lock file can hold
+#: a private address, so addresses are shown.
+GENERATED = re.compile(
+    r"tools/dashboard/static/js/types/[^/]+\.d\.ts"
+    r"|(?:.*/)?(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|uv\.lock|go\.sum)")
+_ADDRESS = re.compile(r"[a-z+]+://[^\s/\"'<>)]+|git@[^\s\"']+", re.IGNORECASE)
+
+
+def _lines(sha: str):
+    yield "== commit message =="
+    yield from _git("log", "-1", "--format=%B", sha, "--").rstrip("\n").split("\n")
+    binary = {}
+    for row in _git("-c", "core.quotePath=false", "show", "--first-parent", "-m", "--no-renames", "--format=",
+                    "--numstat", "-z", sha, "--").split("\0"):
+        added, _, rest = row.strip("\n").partition("\t")
+        if added == "-":
+            binary[rest.partition("\t")[2]] = True
+    generated: dict[str, list] = {}
+    for path, number, text in added_lines(sha):
+        if GENERATED.fullmatch(path):
+            seen = generated.setdefault(path, [0, set()])
+            if number:
+                seen[0] += 1
+                seen[1].update(_ADDRESS.findall(text))
+            continue
+        if number == 0:
+            yield ""
+            yield f"== {path} =="
+            if path in binary:
+                yield (f"(NOT TEXT: git show '{sha}:{path}' > /tmp/file, then open /tmp/file and look at it; "
+                       "if you cannot, it is a BLOCKER of C7)")
+        elif path not in binary:
+            yield f"{number}: {text}"
+    if generated:
+        yield ""
+        yield "== written by a tool, not shown =="
+    for path, (count, addresses) in sorted(generated.items()):
+        yield f"{path}: {count} added lines; addresses: {', '.join(sorted(addresses)) or 'none'}"
+
+
+def pages(sha: str) -> list[str]:
+    out, page, size = [], [], 0
+    for line in _lines(sha):
+        while True:
+            room = PAGE_CHARS - size
+            if len(line) + 1 <= room:
+                page.append(line)
+                size += len(line) + 1
+                break
+            if len(line) + 1 > PAGE_CHARS and room > 200:       # longer than any page: fill this one
+                page.append(line[:room - 40] + " [this line goes on]")
+                line = "[the same line] " + line[room - 40:]
+            out.append("\n".join(page))
+            page, size = [], 0
+    out.append("\n".join(page))
+    return out
+
+
+def code(sha: str, number: int, page: str) -> str:
+    return hashlib.sha256(f"{sha}\0{number}\0{page}".encode("utf-8", "replace")).hexdigest()[:10]
+
+
+def _pages(sha: str) -> list[str]:
+    sha = _git("rev-parse", "--verify", f"{sha}^{{commit}}").strip()
+    found = pages(sha)
+    if len(found) > MAX_PAGES:
+        print(f"TOO LARGE: it adds about {sum(map(len, found)):,} characters, and one reader takes "
+              f"{MAX_PAGES * PAGE_CHARS:,}. Record nothing for it, and send its author this: split it, so that "
+              "each commit adds less than that. Put data, samples and vendored files in commits of their own; "
+              "a single file that is larger needs a person to read it.", file=sys.stderr)
+        raise SystemExit(3)
+    return found
+
+
+def record(argv: list[str], write: bool) -> int:
+    sha, key, verdict_file, terms_file, *codes = argv
+    sha = _git("rev-parse", "--verify", f"{sha}^{{commit}}").strip()
+    wanted = [code(sha, n, page) for n, page in enumerate(_pages(sha), 1)]
+    missing = [n for n, right in enumerate(wanted, 1) if n > len(codes) or codes[n - 1] != right]
+    if missing or len(codes) != len(wanted):
+        print(f"refused: {len(wanted)} page(s), and no right code for {missing or 'more than there are'}. "
+              "Read those pages.", file=sys.stderr)
+        return 1
+    with open(verdict_file, encoding="utf-8") as text:
+        raw = text.read()
+    if json.loads(raw).get("commit") != sha:
+        print("refused: the verdict names another commit", file=sys.stderr)
+        return 1
+    if any(rx.search(raw) for rx in load_terms([terms_file])):
+        print("refused: the verdict holds a private term. Name its class and place instead.", file=sys.stderr)
+        return 1
+    if not write:
+        print("the verdict could be recorded")
+        return 0
+    return subprocess.run(["graph", "set", "add", "autonomy.disclosure.verdict#1", "--key", key,
+                           "--from", verdict_file]).returncode and 1
+
+
+def main(argv: list[str]) -> int:
+    if argv and argv[0] in ("--record", "--check") and len(argv) >= 5:
+        return record(argv[1:], argv[0] == "--record")
+    if len(argv) not in (1, 2) or argv[0].startswith("-"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    sha = _git("rev-parse", "--verify", f"{argv[0]}^{{commit}}").strip()
+    found = _pages(sha)
+    if len(argv) == 1:
+        print(f"{len(found)} page(s)")
+        return 0
+    number = int(argv[1])
+    if not 1 <= number <= len(found):
+        print(f"it has {len(found)} page(s)", file=sys.stderr)
+        return 2
+    print(found[number - 1])
+    print(f"-- end of page {number} of {len(found)} · code {code(sha, number, found[number - 1])}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except CannotSearch as exc:
+        print(f"could not read: {exc}", file=sys.stderr)
+        sys.exit(2)
+    except Exception as exc:  # noqa: BLE001 -- anything else is "could not", never an answer
+        print(f"could not read: {type(exc).__name__}", file=sys.stderr)
+        sys.exit(2)

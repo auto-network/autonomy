@@ -28,10 +28,18 @@ Give the last one the same care as the first. Then do step 8 once.
 2. `cd /repo && python3 /opt/disclosure/verify_commit.py <commit> /run/secrets/disclosure.denylist`.
    It prints rule numbers and places, never the terms. Exit 2 means it could
    not search: stop and record nothing.
-3. Read the message, `git log -1 --format=%B <commit>`, and the whole diff,
-   `git show --no-ext-diff --no-textconv <commit>`. All of it: the search in
-   step 2 knows only listed words. **It cannot see something private written in
-   ordinary words, or real data used as a sample. That is your main job.**
+3. Read everything the commit makes public. `python3 /opt/disclosure/read_commit.py <commit>`
+   says how many pages it has; `python3 /opt/disclosure/read_commit.py <commit> <page>`
+   prints one. Read every page, one command for each, exactly as written:
+   never through `grep`, `head`, `cut` or another command, and never several
+   at once. Note the code at the end of each page. The search in step 2 knows
+   only listed words. **It cannot see something private written in ordinary
+   words, or real data used as a sample. That is your main job**, and a page
+   you skipped is where it will be. Exit 3 means the commit is too large:
+   record nothing for it, and send its author what the command printed, in
+   step 8. Files that a tool wrote are named on the last page; judge the
+   addresses listed there. For what
+   surrounds a line, use `git show`.
 4. For every fixture, sample, seed, example and screenshot, ask: **is this
    real, and would it harm anyone if it were public?** Notes, plans, reports,
    transcripts and messages copied from a live system are real, even with the
@@ -39,16 +47,18 @@ Give the last one the same care as the first. Then do step 8 once.
    fixed yet.
 5. Judge each hit and each suspicion with the rules below. When you cannot
    show that something is real, it is not a finding.
-6. Write the verdict to `/tmp/verdict.json` (format below). Check it:
-   `python3 /opt/disclosure/verify_commit.py --text /tmp/verdict.json /run/secrets/disclosure.denylist`.
-   A hit means you wrote a private value: rewrite it.
-7. `graph set add autonomy.disclosure.verdict#1 --key <verdict key> --from /tmp/verdict.json`.
+6. Write the verdict to `/tmp/verdict.json` (format below).
+7. Record it, with the code of every page in order:
+   `python3 /opt/disclosure/read_commit.py --record <commit> <verdict key> /tmp/verdict.json /run/secrets/disclosure.denylist <code> <code> ...`.
+   It refuses when a page's code is missing, or when the verdict holds a
+   private value: read the page, or rewrite the verdict. Record this commit
+   before you open the next.
 8. If any commit has a finding of LOW or above, send the author one message
    with `graph crosstalk send <session> -c -`: each such commit, and under it
    one line for each finding with severity, category, place and class. Say that BLOCKER and
    MUST-FIX stop the commit from being published, and that a value in the
-   message needs the commit rewritten. Check the text as in step 6 first. If
-   everything is clear, send nothing.
+   message needs the commit rewritten. Write it to a file first and search that: `python3 /opt/disclosure/verify_commit.py --text <file> /run/secrets/disclosure.denylist` must find nothing. If
+   everything is clear and nothing was too large, send nothing.
 
 ## Real or invented
 

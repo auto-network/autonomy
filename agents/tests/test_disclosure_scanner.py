@@ -116,6 +116,101 @@ def test_plain_terms_match_in_any_case_and_a_regex_as_written(repo, terms):
     assert _verify(repo, sha, terms) == (1, ["rule#1 a file's name", "rule#1 a file's name, line 1"])
 
 
+# ── reading it whole ────────────────────────────────────────────────────────
+
+READ = primer.SCANNER_DIR / "read_commit.py"
+
+
+def _read(root, *args):
+    done = subprocess.run([sys.executable, str(READ), *map(str, args)], cwd=root,
+                          capture_output=True, text=True)
+    return done.returncode, done.stdout, done.stderr
+
+
+def _all_pages(root, sha):
+    count = int(_read(root, sha)[1].split()[0])
+    shown, codes = [], []
+    for number in range(1, count + 1):
+        code, out, _err = _read(root, sha, number)
+        assert code == 0
+        body, last = out.rstrip("\n").rsplit("\n", 1)
+        shown.append(body)
+        codes.append(last.rsplit(" ", 1)[1])
+    return shown, codes
+
+
+@pytest.fixture
+def long_commit(repo):
+    rows = "".join(f"row {n} of the table\n" for n in range(3000))
+    return _commit(repo, "Add a table", {"table.txt": rows, "min.js": "x" * 70_000 + "END-OF-LINE\n",
+                                         "last.py": "the last line\n"})
+
+
+def test_the_pages_hold_every_added_line_whole(repo, long_commit):
+    shown, _codes = _all_pages(repo, long_commit)
+    assert len(shown) > 3 and all(len(page) <= 20_000 for page in shown)
+    text = "\n".join(shown)
+    assert text.startswith("== commit message ==\nAdd a table")
+    for n in (0, 1499, 2999):
+        assert f"{n + 1}: row {n} of the table" in text
+    assert "END-OF-LINE" in text and "1: the last line" in text
+    assert text.count("x") >= 70_000                      # the long line lost nothing
+
+
+def _verdict(tmp_path, sha, summary="fine"):
+    path = tmp_path / "v.json"
+    path.write_text(json.dumps({"verdict": "clear", "commit": sha, "findings": [
+        {"severity": "LOW", "category": "C2", "location": "a.py:1", "summary": summary}]}))
+    return path
+
+
+def test_a_verdict_needs_the_code_of_every_page(repo, long_commit, terms, tmp_path):
+    _shown, codes = _all_pages(repo, long_commit)
+    verdict = _verdict(tmp_path, long_commit)
+    check = lambda *given: _read(repo, "--check", long_commit, "key", verdict, terms, *given)  # noqa: E731
+    assert check(*codes)[0] == 0
+    for given in ([], codes[:-1], ["0" * 10, *codes[1:]], [*codes, codes[0]], list(reversed(codes))):
+        assert check(*given)[0] == 1
+
+
+def test_a_verdict_holding_a_private_term_or_on_another_commit_is_refused(repo, terms, tmp_path):
+    sha = _commit(repo, "add", {"b.py": "x\n"})
+    _shown, codes = _all_pages(repo, sha)
+    code, out, err = _read(repo, "--check", sha, "key", _verdict(tmp_path, sha, SECRET.lower()), terms, *codes)
+    assert code == 1 and SECRET.lower() not in (out + err).lower()
+    assert _read(repo, "--check", sha, "key", _verdict(tmp_path, "a" * 40), terms, *codes)[0] == 1
+
+
+def test_a_commit_too_large_for_one_reader_gets_no_verdict(repo, terms, tmp_path):
+    sha = _commit(repo, "add", {"big.txt": ("y" * 99 + "\n") * 7000})
+    code, _out, err = _read(repo, sha)
+    assert code == 3 and "600,000" in err and "split it" in err
+    assert _read(repo, "--check", sha, "key", _verdict(tmp_path, sha), terms)[0] == 3
+
+
+def test_what_a_tool_wrote_is_named_with_its_addresses(repo, terms):
+    sha = _commit(repo, "add", {
+        "tools/dashboard/static/js/types/x.d.ts": "// from the schema\ninterface X {}\n",
+        "web/package-lock.json": f'"resolved": "https://{HOST}.example.com/a.tgz"\n',
+        "notes/types/x.d.ts": "written by hand\n"})
+    text = "\n".join(_all_pages(repo, sha)[0])
+    assert "tools/dashboard/static/js/types/x.d.ts: 2 added lines; addresses: none" in text
+    assert f"web/package-lock.json: 1 added lines; addresses: https://{HOST}.example.com" in text
+    assert "interface X" not in text and "1: written by hand" in text
+    assert _verify(repo, sha, terms) == (1, ["rule#2 web/package-lock.json:1"])      # searched all the same
+
+
+def test_a_file_that_is_not_text_is_named_not_shown(repo):
+    (repo / "shot.png").write_bytes(b"\x89PNG\x00\x01\x02binary")
+    sha = _commit(repo, "add", {"b.py": "x\n"})
+    shown, _codes = _all_pages(repo, sha)
+    assert "== shot.png ==\n(NOT TEXT:" in shown[0] and "binary" not in shown[0].replace("NOT TEXT", "")
+
+
+def test_what_cannot_be_read_is_not_an_answer(repo):
+    assert _read(repo, "0" * 40)[0] == 2 and _read(repo, "HEAD", 9)[0] == 2
+
+
 # ── the job ─────────────────────────────────────────────────────────────────
 
 
