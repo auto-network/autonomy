@@ -45,6 +45,8 @@ UNGUARDED = {
     "/api/network/service-targets/{reservation_id}/refresh": "a session refreshes only its own links",
     "/api/plugins/testing/telemetry": "labels a row in the caller's own organization; reaches no session",
     "/api/session/create": "tmux_name is the name of the session it made, not one it was given",
+    "/api/summary/attention/reset": "the operator's alone; any session is refused before the request is read: "
+                                    "test_no_route_gives_a_session_anothers_or_lets_it_write_there",
     "/api/summary/took": "written into the caller's own organization's record; checked against the sessions it sees, reaches none: "
                          "test_a_named_session_is_found_only_when_its_organization_sees_it",
     "/api/summary/took/{request_id}": "as above; only the session that does it, or the one that named it, may change it",
