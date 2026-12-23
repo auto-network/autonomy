@@ -279,6 +279,64 @@ function openOrganizationSettings(person,organization='simulation-organization')
 }
 // Until somebody has set a dashboard up, its HTTPS port asks a browser for
 // the code from its container. Taken from there, as a person does.
+// Tap a control once it is visible, enabled and ON TOP (the page under a
+// closing overlay is visible before it can be tapped), then wait for success.
+function tap(person,selector,success,errorSelector='#onboarding-error',timeoutMs=15000){
+  return js(person,`(async()=>{
+    const sel=${JSON.stringify(selector)},ok=${JSON.stringify(success)},err=${JSON.stringify(errorSelector)};
+    const visible=e=>!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
+    const onTop=e=>{const r=e.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height/2;
+      if(y<0||y>innerHeight){e.scrollIntoView({block:'center'});return false;}
+      const hit=document.elementFromPoint(x,y);return !!hit&&(hit===e||e.contains(hit)||hit.contains(e));};
+    const one=s=>Array.from(document.querySelectorAll(s)).find(e=>visible(e)&&!e.disabled)||null;
+    const until=async(check,label)=>{const end=Date.now()+${timeoutMs};for(;;){
+      const bad=Array.from(document.querySelectorAll(err)).find(e=>visible(e)&&e.textContent.trim());
+      if(bad)throw new Error(bad.textContent.trim());
+      const v=check();if(v)return v;if(Date.now()>end)throw new Error('UI timeout: '+label);
+      await new Promise(r=>setTimeout(r,50));}};
+    const control=await until(()=>{const e=one(sel);return e&&onTop(e)?e:null;},sel);
+    control.click();
+    if(ok)await until(()=>one(ok),ok);
+    return true;
+  })()`);
+}
+// Fill fields once each is there.
+function fill(person,values){
+  return js(person,`(async()=>{
+    for(const [sel,value] of Object.entries(${JSON.stringify(values)})){
+      let e=null;for(let i=0;i<300&&!(e=document.querySelector(sel));i++)await new Promise(r=>setTimeout(r,50));
+      if(!e)throw new Error('UI timeout: '+sel);
+      e.value=value;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    return true;
+  })()`);
+}
+// The first-run onboarding (2026-12-23), from the first screen to its
+// organization step (Create an organization / Just me for now / I have an
+// invitation): the splash or Begin, name and password, Reach your dashboard
+// (This computer only), Secure your account (the recovery code saved, the
+// passkey skipped), Your vault. One place for workflow.mjs and
+// fleet-workflow.mjs. Returns the reach summary; with stopAtReach it stops
+// at Reach your dashboard, before a choice is made there.
+function onboardToOrganization(person,{name,password,stopAtReach=false},step=(label,fn)=>fn()){
+  step('begin '+person+' onboarding',()=>tap(person,'[data-testid="welcome-get-started"], [data-testid="welcome-begin"]','#onboarding-name',undefined,30000));
+  step('submit '+person+' identity',()=>{fill(person,{'#onboarding-name':name,'#onboarding-password':password,'#onboarding-password2':password});
+    return tap(person,'#onboarding-primary','[data-testid="welcome-reach-local"]','#onboarding-error',60000);});
+  if(stopAtReach)return null;
+  step(person+' chooses this computer only',()=>tap(person,'[data-testid="welcome-reach-local"]',null));
+  step(person+' records the reach',()=>tap(person,'[data-testid="welcome-reach-submit"]','[data-testid="welcome-secure"]','[data-testid="welcome-reach-error"]',30000));
+  step(person+' opens secure your account',()=>tap(person,'[data-testid="welcome-secure"]','[data-testid="onboarding-step-secure"]'));
+  // The password field is absent when the root is already open, the recovery
+  // code when none is asked, and Skip the passkey where this browser can't
+  // make one (Continue then goes on without it).
+  step(person+' saves the recovery code and goes on without a passkey',()=>{
+    const has=js(person,`(()=>({pw:!!document.querySelector('#onboarding-addkey-password'),saved:!!document.querySelector('#onboarding-recovery-saved'),skip:!!document.querySelector('#onboarding-skip-passkey')}))()`);
+    if(has.pw)fill(person,{'#onboarding-addkey-password':password});
+    if(has.saved)tap(person,'#onboarding-recovery-saved',null);
+    return tap(person,has.skip?'#onboarding-skip-passkey':'#onboarding-primary','[data-testid="welcome-vault-continue"]','#onboarding-error',60000);});
+  step(person+' continues past your vault',()=>tap(person,'[data-testid="welcome-vault-continue"]','[data-testid="welcome-create"], [data-testid="welcome-just-me"], [data-testid="welcome-join"]'));
+  return textOf(person,'[data-testid="welcome-reach-summary"]');
+}
 function openFirstTime(compose,person,port){
   const code=compose('exec','-T','-u','autonomy',person,'python3','-m','tools.dashboard.first_setup').trim();
   browser(person,'open','https://localhost:'+port+'/first-setup#code='+code);
@@ -406,7 +464,7 @@ try{
   evidence.tls={selfSigned:true,ca:false,verification:'curl and browser',publicCertificate:tlsDirectory+'/server.crt'};
   // Desktop-height viewport so each evidence screenshot holds a whole screen.
 
-scenario({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,launchFleetJoiner,readCopiedText,compose,openFirstTime:(person,port)=>openFirstTime(compose,person,port)});
+scenario({tap,fill,onboardToOrganization,browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,launchFleetJoiner,readCopiedText,compose,openFirstTime:(person,port)=>openFirstTime(compose,person,port)});
 
 }catch(error){
   evidence.status='failed';

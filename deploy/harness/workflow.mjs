@@ -13,24 +13,19 @@ const orgVault=process.argv.includes('--org-vault');
 // relay issues no certificate, so the run ends there; it exists to witness the
 // personal connector behind a live publication (Windows run 5, 2026-09-27).
 const reachMode=(process.argv.find(arg=>arg.startsWith('--reach='))||'--reach=local').slice('--reach='.length);
-createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboarding':'membership',output:process.argv.slice(2).find(arg=>!arg.startsWith('--'))}).runScenario(({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,compose,openFirstTime})=>{
+createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboarding':'membership',output:process.argv.slice(2).find(arg=>!arg.startsWith('--'))}).runScenario(({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,compose,openFirstTime,onboardToOrganization})=>{
   const vault=orgVault?orgVaultSteps({browser,js,action,waitFor,click,save,withStep,compose,evidence,alicePort,bobPort}):null;
   withStep('alice','open alice home',()=>{openFirstTime('alice',alicePort);browser('alice','set','viewport','1280','900');});
   withStep('alice','save fresh start',()=>save('alice','fresh-start',browser('alice','snapshot','-i')));
   // The browser's first page after a cold start can outlast one evaluation's
   // bound; the browser tool's own element wait, twice at most.
-  withStep('alice','wait welcome',()=>{try{browser('alice','wait','[data-testid="welcome-begin"]');}catch(error){browser('alice','wait','[data-testid="welcome-begin"]');}});
-  withStep('alice','begin alice onboarding',()=>action('alice','[data-testid="welcome-begin"]',{},'#onboarding-name'));
   const alicePassword=withStep('alice','create alice password',()=>randomBytes(24).toString('base64url'));
-  withStep('alice','submit alice identity',()=>action('alice','#onboarding-primary',{'#onboarding-name':'Alice','#onboarding-password':alicePassword,'#onboarding-password2':alicePassword},
-    '[data-testid="onboarding-step-device"]'));
-  withStep('alice','save alice-identity-created',()=>save('alice','alice-identity-created',browser('alice','snapshot','-i')));
-  // The product offers Not now for optional device-passkey setup.
-  withStep('alice','skip alice device setup',()=>action('alice','#onboarding-notnow',{},'[data-testid="welcome-reach-submit"]'));
+  const aliceStep=(label,fn)=>withStep('alice',label,fn);
   // Step 2, reach this dashboard from anywhere (auto-1zjk8): the simulation's relay
   // issues no certificates, so it records Local only; the Autonomy Network path is
   // the Windows walkthrough's on a real node. Every transition is the product's own.
   if(reachMode==='autonomy'){
+    onboardToOrganization('alice',{name:'Alice',password:alicePassword,stopAtReach:true},aliceStep);
     withStep('alice','choose autonomy reach',()=>click('alice','[data-testid="welcome-reach-autonomy"]'));
     withStep('alice','publish on the autonomy network',()=>action('alice','[data-testid="welcome-reach-submit"]',{},'[data-testid="welcome-reach-progress"]','[data-testid="welcome-reach-error"]',30000));
     // The product polls its own status and stops (Check again appears) on a
@@ -51,9 +46,11 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
     evidence.status='passed';
     return;
   }
-  withStep('alice','choose local reach',()=>click('alice','[data-testid="welcome-reach-local"]'));
-  withStep('alice','record local reach',()=>action('alice','[data-testid="welcome-reach-submit"]',{},'[data-testid="welcome-reach-done"]','[data-testid="welcome-reach-error"]'));
-  withStep('alice','reach summary names this machine',()=>{const summary=textOf('alice','[data-testid="welcome-reach-summary"]');if(!/^https?:\/\/(localhost|127\.0\.0\.1)/.test(summary))throw new Error('reach summary is not the local origin: '+summary);evidence.reachSummary=summary;});
+  // The new onboarding (2026-12-23): Begin, This computer only, Secure your
+  // account, Your vault, then the organization step.
+  const reachSummary=onboardToOrganization('alice',{name:'Alice',password:alicePassword},aliceStep);
+  withStep('alice','save alice-onboarded',()=>save('alice','alice-onboarded',browser('alice','snapshot','-i')));
+  withStep('alice','reach summary names this machine',()=>{if(!/^https?:\/\/(localhost|127\.0\.0\.1)/.test(reachSummary))throw new Error('reach summary is not the local origin: '+reachSummary);evidence.reachSummary=reachSummary;});
   withStep('alice','save alice personal profile',()=>setPersonalProfile('alice','Alice','Organization founder',directory+'fixtures/alice-photo.png'));
   withStep('alice','start org create',()=>action('alice','[data-testid="welcome-create"]',{},'#create-org-name'));
   withStep('alice','submit org name',()=>action('alice','#create-org-submit',{'#create-org-name':'Simulation Organization'},'.or-in-bare','#create-org-error'));
@@ -117,13 +114,8 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
     if(vault)vault.beforeInvite(alicePassword);
 
     withStep('bob','open bob home',()=>{openFirstTime('bob',bobPort);browser('bob','set','viewport','1280','900');});
-    withStep('bob','begin bob onboarding',()=>action('bob','[data-testid="welcome-begin"]',{},'#onboarding-name'));
     const bobPassword=withStep('bob','create bob password',()=>randomBytes(24).toString('base64url'));
-    withStep('bob','submit bob identity',()=>action('bob','#onboarding-primary',{'#onboarding-name':'Bob','#onboarding-password':bobPassword,'#onboarding-password2':bobPassword},
-      '[data-testid="onboarding-step-device"]'));
-    withStep('bob','skip bob device setup',()=>action('bob','#onboarding-notnow',{},'[data-testid="welcome-reach-submit"]'));
-    withStep('bob','choose local reach',()=>click('bob','[data-testid="welcome-reach-local"]'));
-    withStep('bob','record local reach',()=>action('bob','[data-testid="welcome-reach-submit"]',{},'[data-testid="welcome-join"]','[data-testid="welcome-reach-error"]'));
+    onboardToOrganization('bob',{name:'Bob',password:bobPassword},(label,fn)=>withStep('bob',label,fn));
     withStep('bob','save bob personal profile',()=>setPersonalProfile('bob','Bob','Joining member'));
     // The welcome rail renders inside the dashboard shell after its fragment
     // loads; observe the control before operating it.
