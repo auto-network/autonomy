@@ -337,6 +337,26 @@ def test_among_a_hundred_long_messages_the_right_one_is_found_in_a_moment(chars)
     assert target["message_id"] == "m20"
 
 
+def test_long_newer_messages_do_not_use_up_the_time_for_the_right_one():
+    """Compared by characters each takes a good part of the budget: the last
+    five were compared first, and the right one was never reached."""
+    pick = random.Random(7)
+    common = "please look at the page and tell me what it does when I tap on this one".split()
+
+    def message() -> str:
+        own = ["".join(pick.choices("etaoinshrdlucmfwbgypvk", k=pick.randint(3, 10)))
+               for _ in range(400)]
+        out: list[str] = []
+        while sum(map(len, out)) + len(out) < 3500:
+            out.append(pick.choice(common if pick.random() < 0.4 else own))
+        return " ".join(out)
+    users = [_user(f"m{i}", message()) for i in range(12)]
+    corrected = users[3]["content"]
+    users[3]["content"] = corrected.replace("page", "paeg", 1).replace("tell", "tel", 1)
+    target = tc.resolve_best_correction_target(users=users, corrected_text=corrected)
+    assert target is not None and target["message_id"] == "m3"
+
+
 @pytest.mark.parametrize("sent,meant", [
     ("laend it", "land it"), ("ys do", "yes do"), ("Procede", "Proceed"), ("lnad it", "land it")])
 def test_a_message_of_a_word_or_two_still_finds_its_turn(sent, meant):

@@ -309,9 +309,10 @@ def resolve_best_correction_target(
         shared = Counter(str(user.get("content") or "").lower().split())
         total = max(shared.total() + words.total(), 1)
         candidates.append({**user, "order": order, "_shared": (shared & words).total() / total})
-    # The likeliest first: once it is found, the others only have to be shown
-    # to be no better, and a budget that runs out has not missed it.
-    candidates.sort(key=lambda c: (c["order"] >= recent_window, -c["_shared"], c["order"]))
+    # The likeliest first, wherever it stands: once it is found, the others
+    # only have to be shown to be no better. The last few first would let long
+    # ones use up the budget before the right one is reached.
+    candidates.sort(key=lambda c: (-c["_shared"], c["order"]))
 
     budget = similarity.Budget(RESOLVE_BUDGET_S)
     wanted = corrected_text.lower()
