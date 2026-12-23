@@ -41,7 +41,7 @@ def test_no_name_of_the_page_is_declared_twice():
 
 
 #: In tests/browser, but no check of its own: what the checks share.
-SHARED = {"closed_world", "kept_world", "played_rule", "served", "touch"}
+SHARED = {"closed_world", "kept_world", "played_rule", "row_page", "served", "touch"}
 
 
 def test_every_browser_check_is_started_by_a_test():
