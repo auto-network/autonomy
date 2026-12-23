@@ -84,6 +84,64 @@ def test_the_phone_reads_what_where_and_since_when(world):
     assert payload["body"] == "For about 1 minute now, seen from machine-home, whose own line works."
 
 
+def _reporting(monkeypatch, state):
+    """The relay as two rows see it: is it there, and what does it report?"""
+    there = dict(ROW)
+    room = {**ROW, "says": "The network is running out of room",
+            "urls": ["https://service.example/healthz/room"]}
+    monkeypatch.setattr(sw, "_rows", lambda: {"net": there, "room": room})
+    monkeypatch.setattr(sw, "answers", lambda url: state["up"] or "control" in url)
+    monkeypatch.setattr(sw, "reports", lambda url: (not state["low"]) if state["up"] else None)
+
+
+def test_a_relay_that_is_off_never_rings_as_running_out_of_room(world, monkeypatch):
+    state = {"up": True, "low": False}
+    _reporting(monkeypatch, state)
+    world.look(2)
+    state["up"] = False
+    world.look(10)
+    assert world.rings() == [DOWN]
+    state["up"] = True
+    world.look(3)
+    assert world.rings() == [DOWN, BACK]            # and no "is fine again"
+
+
+def test_a_relay_that_reports_low_room_rings_with_that_sentence_once(world, monkeypatch):
+    state = {"up": True, "low": True}
+    _reporting(monkeypatch, state)
+    world.look(5)
+    assert world.rings() == ["The network is running out of room"]
+    state["up"] = False                             # it goes off meanwhile
+    world.look(3)
+    state.update(up=True, low=False)
+    world.look(3)
+    assert sorted(world.rings()) == sorted([
+        "The network is running out of room", DOWN, BACK, "The network is fine again"])
+
+
+@pytest.mark.parametrize("status, body, means", [
+    (200, b'{"ok": true}', True), (503, b'{"ok": false}', False),
+    (503, b"<html>upstream is away</html>", None), (503, b'{"error": "x"}', None), (502, b"", None),
+])
+def test_only_the_services_own_not_ok_is_a_report(status, body, means):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    assert sw.reports(url) is means
+    server.shutdown()
+    server.server_close()
+    assert sw.reports(url) is None
+
+
 def test_a_dead_line_of_our_own_never_rings_and_does_not_end_an_outage(world):
     world.up = world.line = False
     world.look(10)
@@ -206,7 +264,7 @@ def test_a_real_server_that_is_switched_off(transport, monkeypatch):  # noqa: F8
 
 
 @pytest.mark.parametrize("change", [
-    {"label": ""}, {"rings_from": None}, {"urls": []}, {"controls": []},
+    {"label": ""}, {"says": ""}, {"says": "a\nb"}, {"rings_from": None}, {"urls": []}, {"controls": []},
     {"urls": ["ftp://x.example/"]}, {"urls": ["https://user:pw@x.example/"]},
     {"controls": ["https://service.example/other"]}, {"enabled": "yes"},
 ])

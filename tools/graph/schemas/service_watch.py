@@ -50,6 +50,13 @@ class ServiceWatchV1(SettingSchema):
             "type": "string", "required": True,
             "description": "The service's name as the notification says it.",
         },
+        "says": {
+            "type": "string",
+            "description": ("What the notification says instead of \"<label> doesn't answer\", "
+                            "for an address that reports something else than being there, "
+                            "such as running out of room. It rings only when the address "
+                            "answers 503 with {\"ok\": false}; no answer rings nothing here."),
+        },
         "urls": {
             "type": "array", "required": True,
             "description": ("Addresses that must all answer with a status below 400. "
@@ -80,6 +87,10 @@ class ServiceWatchV1(SettingSchema):
             value = payload.get(name)
             if not isinstance(value, str) or not value.strip() or len(value) > 80 or "\n" in value:
                 raise SchemaValidationError(f"{cls.__name__}: {name!r} must be one short line")
+        says = payload.get("says")
+        if says is not None and (
+                not isinstance(says, str) or not says.strip() or len(says) > 80 or "\n" in says):
+            raise SchemaValidationError(f"{cls.__name__}: 'says' must be one short line")
         hosts: dict[str, set] = {}
         for name in ("urls", "controls"):
             value = payload.get(name)

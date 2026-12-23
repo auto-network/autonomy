@@ -15,6 +15,10 @@ not heard from that one for :data:`AWAY_S` when the outage began.
 machine asks the row's control addresses. If none answers, its own line is
 down: that is logged, and nothing rings.
 
+**An address may report instead of just being there** (the row's ``says``):
+it rings with that sentence only when the address itself answered "not ok". When it doesn't answer at all, this row is silent; the one that watches
+whether the service is there rings.
+
 When every one of the operator's machines is off or offline, nobody checks
 and nothing rings.
 
@@ -25,6 +29,7 @@ the outage it already rang for (``web_push.open_service_outage``).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import urllib.error
@@ -75,8 +80,17 @@ def look(urls: list, controls: list, answers: Callable[[str], bool]) -> str:
     return DOWN if any(answers(url) for url in controls) else OWN_LINE
 
 
+def look_at_report(urls: list, reports: Callable[[str], bool | None]) -> str:
+    """For a row with a sentence of its own: down only when an address answered
+    and said that something is wrong. No answer is another row's business."""
+    said = [reports(url) for url in urls]
+    if any(word is False for word in said):
+        return DOWN
+    return OWN_LINE if any(word is None for word in said) else UP
+
+
 def step(state: Watched, seen: str, *, now: float, label: str, machine: str,
-         may_ring: Callable[[float], bool]) -> Ring | None:
+         may_ring: Callable[[float], bool], says: str | None = None) -> Ring | None:
     """Advance *state* by one look; the ring it calls for, if any. Pure but
     for *state* and *may_ring*, which is asked only when a ring is due."""
     if seen == OWN_LINE:
@@ -89,8 +103,9 @@ def step(state: Watched, seen: str, *, now: float, label: str, machine: str,
             return None
         since, state.rung_since = state.rung_since, None
         minutes = max(1, round((now - since) / 60))
-        return Ring(since, True, f"{label} answers again",
-                    f"It was away for about {minutes} minute{'' if minutes == 1 else 's'}.")
+        lasted = f"about {minutes} minute{'' if minutes == 1 else 's'}"
+        return Ring(since, True, f"{label} is fine again" if says else f"{label} answers again",
+                    f"It lasted {lasted}." if says else f"It was away for {lasted}.")
     state.answers = 0
     state.misses += 1
     if state.first_miss is None:
@@ -99,7 +114,7 @@ def step(state: Watched, seen: str, *, now: float, label: str, machine: str,
         return None
     state.rung_since = state.first_miss
     minutes = max(1, round((now - state.first_miss) / 60))
-    return Ring(state.first_miss, False, f"{label} doesn't answer",
+    return Ring(state.first_miss, False, says or f"{label} doesn't answer",
                 f"For about {minutes} minute{'' if minutes == 1 else 's'} now, "
                 f"seen from {machine}, whose own line works.")
 
@@ -122,6 +137,24 @@ def answers(url: str) -> bool:
     except Exception:  # noqa: BLE001 -- a broken answer is not an answer
         logger.debug("service watch: %s", url, exc_info=True)
         return False
+
+
+def reports(url: str) -> bool | None:
+    """True: it answered that all is well. False: it answered 503 and said
+    itself that it is not. None: no answer, or somebody else's (a web server in
+    front answers 502 or 503 too, but not with this body)."""
+    request = urllib.request.Request(url, headers={"User-Agent": "service-watch"})
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as reply:
+            return True if reply.status < 400 else None
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read(4096))
+        except Exception:  # noqa: BLE001 -- some other server's error page
+            return None
+        return False if exc.code == 503 and body == {"ok": False} else None
+    except Exception:  # noqa: BLE001 -- no answer
+        return None
 
 
 def _rows() -> dict[str, dict]:
@@ -165,12 +198,14 @@ class ServiceWatch:
             if not state.resumed:
                 state.rung_since = web_push.open_service_outage(key)
                 state.resumed = True
-            seen = look(row["urls"], row["controls"], answers)
+            says = row.get("says")
+            seen = (look_at_report(row["urls"], reports) if says
+                    else look(row["urls"], row["controls"], answers))
             at = time.time() if now is None else now
-            if seen == OWN_LINE:
+            if seen == OWN_LINE and not says:
                 logger.warning("service watch: %s and every control are silent; "
                                "this machine's own line is down", key)
-            ring = step(state, seen, now=at, label=row["label"], machine=machine,
+            ring = step(state, seen, now=at, label=row["label"], machine=machine, says=says,
                         may_ring=lambda since, row=row: rings_here(
                             local_id=local_id, rings_from=row["rings_from"],
                             last_heard=heard.get(row["rings_from"]), since=since))
