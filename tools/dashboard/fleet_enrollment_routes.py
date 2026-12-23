@@ -202,6 +202,12 @@ def _reachability_binding():
         return None
 
 
+def reachability_signer():
+    """What this machine asks the registry with (``ReachabilityCache.signer``),
+    or None before the first unlock."""
+    return _reachability_cache.signer() if _reachability_cache is not None else None
+
+
 def _fleet_advertise_addrs():
     """This machine's externally-reachable sync-listener URLs.
 

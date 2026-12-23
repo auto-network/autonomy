@@ -1,0 +1,23 @@
+id: network_use
+api_version: 1
+org: personal
+
+# Only for whoever runs a network: its registry answers nobody but the
+# organization its administrator named, so everybody else has no use for it.
+default_enabled: false
+
+paths:
+  - /network-use
+
+assets:
+  template: page.html
+  script: page.js
+
+nav:
+  label: Network use
+
+frontend:
+  alpine_root: networkUsePage
+
+entrypoints:
+  api: tools.dashboard.plugins.network_use.entrypoints.api:routes

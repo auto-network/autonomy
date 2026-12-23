@@ -523,9 +523,10 @@ span.sf-more { cursor: default; }
 .net-big { font-size:1.75rem; line-height:2.1rem; font-weight:600; color:#f9fafb; }
 .net-headrow { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.7rem; }
 .net-bars { display:flex; align-items:flex-end; gap:2px; height:5.5rem; margin-top:.8rem; border-bottom:1px solid #374151; }
-.net-bar { flex:1; height:100%; display:flex; align-items:flex-end; padding:0; border:0; background:none; cursor:default; }
+.net-bar { flex:1; height:100%; display:flex; flex-direction:column; justify-content:flex-end; padding:0; border:0; background:none; cursor:default; }
 .net-bar i { display:block; width:100%; min-height:2px; border-radius:4px 4px 0 0; background:#3987e5; }
-.net-bar:hover i,.net-bar:focus-visible i { background:#7ab3f2; } .net-bar:focus-visible { outline:none; }
+.net-bar i.second { background:#d6e8ff; margin-bottom:1px; } .net-bar i.second + i { border-radius:0; }
+.net-bar:hover i,.net-bar:focus-visible i { background:#7ab3f2; } .net-bar:hover i.second,.net-bar:focus-visible i.second { background:#fff; } .net-bar:focus-visible { outline:none; }
 .net-axis { display:flex; justify-content:space-between; margin-top:.3rem; font-size:.75rem; color:#9ca3af; }
 .net-kv { display:flex; justify-content:space-between; gap:1rem; padding:.5rem .85rem; border-top:1px solid rgba(55,65,81,.6); }
 .net-kv span:last-child { color:#f3f4f6; font-variant-numeric:tabular-nums; }

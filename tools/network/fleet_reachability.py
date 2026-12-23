@@ -281,6 +281,17 @@ def lookup_hints(
     return out
 
 
+def network_totals(registry_url: str, org_uuid: str, machine_key: KeyPair,
+                   cert: DelegationCert, *, hours: int, ts: Optional[int] = None,
+                   timeout: float = 10.0, client=None) -> dict:
+    """The registry's hourly totals, which it tells only the organization of
+    the network's operator; anybody else's question raises with a 404."""
+    resp = _send(client, registry_url, "POST", f"/v1/orgs/{org_uuid}/network-totals/query",
+                 machine_key, {"hours": hours}, cert, ts, timeout)
+    resp.raise_for_status()
+    return resp.json()
+
+
 def _verified_descriptor(raw: object, expected_machine_pub: str):
     """Verify a cached descriptor, or return None.
 
@@ -350,6 +361,14 @@ class ReachabilityCache:
     change, a late org registration, or a re-unlock that supplies the cert are
     all picked up on the next refresh without rebuilding the cache.
     """
+
+    def signer(self) -> Optional[tuple]:
+        """``(registry_url, org_uuid, machine_key, cert)``, what this machine
+        asks its registry with; None while one of them is missing."""
+        binding = self._binding_getter() or {}
+        found = (binding.get("registry_url"), binding.get("org_uuid"),
+                 self._machine_key_getter(), self._cert_getter())
+        return found if all(found) else None
 
     def __init__(
         self,

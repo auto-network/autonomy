@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 const { JSDOM } = createRequire(import.meta.url)('jsdom');
 
 const NETWORK = readFileSync(new URL('../static/js/org-network.js', import.meta.url), 'utf8');
+const BARS = readFileSync(new URL('../static/js/lib/day-bars.js', import.meta.url), 'utf8');
 const at = text => Date.parse(text + 'T00:00:00Z') / 1000;
 const usage = extra => ({ today: at('2027-01-04'), counted_since: at('2026-12-26'), granted: false,
   rate_bytes: 8 * 1048576, days: [
@@ -26,6 +27,7 @@ async function open(t, ...answers) {
     const answer = answers.length > 1 ? answers.shift() : answers[0];
     return { ok: answer !== null, json: async () => answer };
   };
+  window.eval(BARS);
   window.eval(NETWORK);
   const root = await screen.render('garden & co');
   return { root, asked, window, text: () => root.textContent };

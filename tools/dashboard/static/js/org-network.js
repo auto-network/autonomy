@@ -32,9 +32,7 @@
     }
     return bytes > 0 ? 'Under 1 MB' : '0 MB';
   }
-  function dayName(day) {
-    return new Date(day * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' });
-  }
+  var dayName = window.AutonomyDayBars.dayName;
   function sum(day) { return day.page + day.link + day.machine; }
 
   // Every day of this month from the first one counted, those without a row
@@ -69,7 +67,6 @@
     part.appendChild(el('h3', '', shown.whole ? 'Used this month' : 'Used since ' + dayName(days[0].day)));
     var box = el('div', 'net-box'), pad = el('div', 'net-pad'), head = el('div', 'net-headrow');
     var total = days.reduce(function (s, d) { return s + sum(d); }, 0);
-    var peak = Math.max.apply(null, days.map(sum));
     var big = el('span', 'net-big', size(total));
     big.setAttribute('data-testid', 'net-total');
     var hint = el('span', 'net-muted');
@@ -77,28 +74,9 @@
     head.appendChild(big);
     head.appendChild(hint);
     pad.appendChild(head);
-    var bars = el('div', 'net-bars');
-    bars.setAttribute('role', 'group');
-    bars.setAttribute('aria-label', 'Use by day');
-    days.forEach(function (d) {
-      var text = dayName(d.day) + ', ' + size(sum(d));
-      var bar = el('button', 'net-bar'), fill = el('i');
-      bar.type = 'button';
-      bar.setAttribute('aria-label', text);
-      fill.style.height = (peak ? Math.max(2, 100 * sum(d) / peak) : 2) + '%';
-      bar.appendChild(fill);
-      ['mouseenter', 'focus', 'click'].forEach(function (on) {
-        bar.addEventListener(on, function () { hint.textContent = text; });
-      });
-      bar.addEventListener('blur', function () { hint.textContent = ''; });
-      bars.appendChild(bar);
-    });
-    bars.addEventListener('mouseleave', function () { hint.textContent = ''; });
-    pad.appendChild(bars);
-    var axis = el('div', 'net-axis');
-    axis.appendChild(el('span', '', days.length > 1 ? dayName(days[0].day) : ''));
-    axis.appendChild(el('span', '', 'Today'));
-    pad.appendChild(axis);
+    pad.appendChild(window.AutonomyDayBars.render(days.map(function (d) {
+      return { day: d.day, values: [sum(d)], text: dayName(d.day) + ', ' + size(sum(d)) };
+    }), { label: 'Use by day', hint: hint }));
     box.appendChild(pad);
     KINDS.forEach(function (kind) {
       var row = el('div', 'net-kv');
