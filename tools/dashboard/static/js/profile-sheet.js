@@ -80,17 +80,9 @@
           handlePopstate: function (e) { return self.onPopstate(e); },
           // Joined while they weren't looking: one unlock makes the keys this computer needs. Without the restart, which would end
           // the very connection a page opened over its public address came through. -> true when it is done, false when they closed it.
-          finishJoining: function (name) { return unlockOnce('Finish joining ' + name); },
+          finishJoining: function (name) { return self.unlockOnce('Finish joining ' + name); },
           // The same for organizations that came to this computer after the last sign-in here.
-          signInAgain: function () { return unlockOnce('Sign in here once more'); } };
-        function unlockOnce(title) {
-          var opened = false, setup = root.AutonomyOnboarding;
-          if (setup && setup.makeWay) setup.makeWay();
-          return self.runCeremony(title, 'join', false, function () { opened = true; }).then(function () {
-            if (self.profError) throw new Error(self.profError);
-            return opened;
-          });
-        }
+          signInAgain: function () { return self.unlockOnce('Sign in here once more'); } };
         var api = root.AutonomyOrgSettings;
         if (api) {
           // A shipped screen asking for its own sub-view drives the sheet's title and ‹.
@@ -272,6 +264,29 @@
         return n ? (n === 1 ? '1 problem' : n + ' problems') : f.value;
       },
       get profAnyServerLit() { return this.profFlags.some(function (f) { return f.needs; }); },
+      // An organization this computer joined but has no keys for yet: the
+      // button says so and finishes it with a sign-in, without a restart.
+      get profJoinMissing() {
+        var key = this.profFlags.filter(function (f) { return f.id === 'key'; })[0];
+        var m = key && (key.messages || []).filter(function (x) { return x && x.code === 'agent.org_key_missing'; })[0];
+        return (m && m.params && m.params.org) || null;
+      },
+      // One unlock that makes the keys this computer needs, without a restart.
+      // -> true when it is done, false when they closed it.
+      unlockOnce: function (title) {
+        var self = this, opened = false, setup = root.AutonomyOnboarding;
+        if (setup && setup.makeWay) setup.makeWay();
+        return self.runCeremony(title, 'join', false, function () { opened = true; }).then(function () {
+          if (self.profError) throw new Error(self.profError);
+          return opened;
+        });
+      },
+      profFinishJoining: function () {
+        var slug = this.profJoinMissing;
+        this.profTile = null;
+        // The same unlock as the front page's button.
+        return this.unlockOnce('Finish joining ' + this.profOrgName(slug));
+      },
       get profCurrentFlag() { var id = this.profTile; return this.profFlags.filter(function (f) { return f.id === id; })[0] || null; },
       profToggleTile: function (id) { this.profTile = this.profTile === id ? null : id; this.profErr = null; },
       profFailureKey: function (f) { return f.cause ? 'c:' + f.cause : 's:' + f.step + '@' + (f.org || ''); },

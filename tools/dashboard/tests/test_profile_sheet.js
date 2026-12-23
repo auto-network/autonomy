@@ -85,6 +85,24 @@ describe('profile sheet model', () => {
     assert.equal(s.profTileValue(tunnel), 'Degraded');
   });
 
+  it('an organization joined without keys yet: the button says Finish joining it, and signs on without a restart', async () => {
+    const s = sheet(win);
+    win.AutonomyIdentityIndicator.FLAGS.push({ id: 'key', key: 'agent', title: 'Delegate key', body: '', shapes: [] });
+    win.fetch = async (url) => {
+      if (String(url).startsWith('/api/identity/unlock-state')) return { ok: true, status: 200, json: async () => ({
+        agent: { needs: true, value: 'Missing', messages: [m('agent.vault_warm'), m('agent.org_key_missing', { org: 'boatlore' })] } }) };
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+    await s.loadFlags();
+    s.profOrgs = [{ slug: 'boatlore', name: 'Boatlore' }];
+    assert.equal(s.profJoinMissing, 'boatlore');
+    const runs = [];
+    s.runCeremony = (title, busy, restore) => { runs.push([title, busy, restore]); return Promise.resolve(); };
+    await s.profFinishJoining();
+    assert.deepEqual(runs, [['Finish joining Boatlore', 'join', false]]);   // no restart
+    win.AutonomyIdentityIndicator.FLAGS.pop();
+  });
+
   it('a tile with stored failures counts problems instead of its status value', async () => {
     const s = sheet(win);
     await s.loadFlags();
