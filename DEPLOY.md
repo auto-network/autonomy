@@ -46,9 +46,13 @@ The container path packages the first-run story above into one command:
 
 ```bash
 curl -fsSLO <URL of deploy/quickstart.sh in the source you chose>
-bash quickstart.sh --source <source you chose> --first-org myorg
+bash quickstart.sh --source <source you chose> --bare
 # → http://localhost  (or :8088 / :8089; the installer prints it, and the code for another device)
 ```
+
+Leave `--first-org` out for now: an organization named at the install cannot be
+founded afterwards (auto-7parr), so its sessions' questions are refused. Set up
+with `--bare` and create the organization in the browser.
 
 `quickstart.sh` builds the images from a temporary clone of `--source` and
 removes it when it exits; no checkout is left on the host. The node's Compose
@@ -168,7 +172,7 @@ volume's `.env`, and creates `autonomy-code` on `<root>/code`:
 
 ```bash
 mkdir -p /opt/autonomy/{code,data,orgs,dolt}   # root-owned parent (e.g. /opt) needs a one-time sudo mkdir+chown first
-bash quickstart.sh --source <source you chose> --data-root /opt/autonomy --first-org myorg
+bash quickstart.sh --source <source you chose> --data-root /opt/autonomy --bare
 ```
 
 This still creates real, named Docker volumes (`docker volume inspect

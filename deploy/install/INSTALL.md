@@ -176,12 +176,12 @@ the host") — same first-run behavior, different storage backing.
 # store without a prompt (DEPLOY.md, "First host terminal imports your
 # existing sign-in") — tell the user this in the consent briefing.
 curl -fsSLO <URL of deploy/quickstart.sh in the source you chose>
-bash quickstart.sh --source <source you chose> --first-org myorg
+bash quickstart.sh --source <source you chose> --bare
 # → http://localhost  (or :8088 / :8089; the installer prints it, and the code for another device)
 ```
 
-`quickstart.sh` takes `--first-org myorg`, `--fleet-invite
-"$FLEET_INVITATION"`, or `--org-invite "$INVITATION"`; add `--data-root PATH`
+`quickstart.sh` takes `--bare`, `--fleet-invite "$FLEET_INVITATION"`, or
+`--org-invite "$INVITATION"`; add `--data-root PATH`
 for host-path data, `--direct-advertise ws://<reachable-ip>:9410` on a fleet
 machine, and `--claude-token-file FILE` for a new identity's inference token.
 It pauses for consent before the mutating steps unless `--yes` is given. It
@@ -191,8 +191,10 @@ the node's `.env` and override, and the volume's `deploy/recreate.sh`
 recreates the containers (DEPLOY.md, "One Compose project directory: the code
 volume").
 
-`--first-org` (`AUTONOMY_FIRST_ORG`) founds a new organization (pick the user's name for
-it; it can stay a personal space). First run initializes everything into
+The user creates their organization in the browser, after their identity.
+Leave `--first-org` out for now: an organization named at the install cannot be
+founded afterwards (auto-7parr), so its sessions' questions are refused.
+First run initializes everything into
 one named Docker volume — data dirs, per-org databases, a self-signed TLS
 keypair. Re-running is safe; initialization is idempotent.
 
@@ -201,7 +203,7 @@ keypair. Re-running is safe; initialization is idempotent.
 ```bash
 # One self-contained file from the source you chose; it embeds the project key.
 curl -fsSLO <URL of deploy/install-published.sh in the source you chose>
-AUTONOMY_FIRST_ORG=myorg bash install-published.sh --lock <image-lock.env>
+bash install-published.sh --lock <image-lock.env>
 # → http://localhost  (or :8088 / :8089; the installer prints it, and the code for another device)
 ```
 
@@ -212,8 +214,9 @@ registry that hosts the image is a delivery channel, never an authority. It
 records the verified node reference as `AUTONOMY_IMAGE` in the node's `.env`,
 then makes the `autonomy-code` volume the node's Compose
 project directory exactly as Path A does (DEPLOY.md, "One Compose project
-directory: the code volume"). `AUTONOMY_FIRST_ORG` (or
-`AUTONOMY_FLEET_INVITE`) in its environment reaches the first start.
+directory: the code volume"). `AUTONOMY_FLEET_INVITE` in its environment
+reaches the first start (`AUTONOMY_FIRST_ORG` too, but leave it out for now,
+as above).
 
 The Service gateway image is a small derivative of a digest-pinned official
 Caddy image, pulled (Path B) or built (Path A) during installation. That does

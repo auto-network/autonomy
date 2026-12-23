@@ -4,8 +4,9 @@ For the single developer whose repos you already know. The goal state: a
 personal org whose graph holds their working context, searchable from any
 future session.
 
-1. The org founded at install (`AUTONOMY_FIRST_ORG`) is their space; no
-   further org structure needed today.
+1. The org they create in the browser after their identity is their space;
+   no further org structure needed today. (Not one named at the install:
+   `AUTONOMY_FIRST_ORG` cannot be founded afterwards, auto-7parr.)
 2. **Seed by proposal.** Survey their recent work — active repos, recent
    commits, the topics you've been helping with. Draft 5–15 seed notes
    (project overviews, decisions you know they made, current threads) and
