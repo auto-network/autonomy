@@ -688,9 +688,11 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* what was said on the card on top, the newest of it; a tap opens the whole conversation. What was said to a section without a status card shows under any of its cards. */
  /* what stands under the cards on a phone, and with it whose the box is: the exchange on the card on top; else, where no status card carries
     it, what was said in the section. *foreign*: the section's under a card that has nothing to do with it. Panel and box both ask here. */
+ /* the status card carries what was said in its section, as long as it is there */
+ function stands_on(t){var a=info(t);return !!a&&!a.dismissed}
  function beneath(){var t=topic(),a=topCard(),card=!!a&&!!a.ref&&!!a.ref.ref&&a.kind!=='asked'&&a.kind!=='over',ask=card&&a.kind!=='info',m;
    if(ask&&(m=shown_('card',a.id)))return {kind:'card',ref:a.id,m:m,opens:a.id};
-   if((!ask||!info(t))&&(m=shown_('section',t.id)))return {kind:'section',ref:t.id,m:m,opens:card&&!ask?a.id:null,foreign:ask};
+   if((!ask||!stands_on(t))&&(m=shown_('section',t.id)))return {kind:'section',ref:t.id,m:m,opens:card&&!ask?a.id:null,foreign:ask};
    return null}
  function panel(){var b=beneath(),p=b&&thread(b.kind,b.ref,null,true);
    if(p&&b.opens&&window.CardTalk){p.classList.add('opens_');p.onclick=function(e){if(!e.target.closest('button,a'))CardTalk.open(b.opens)}}return p}
@@ -703,8 +705,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      m.setAttribute('role','img');m.setAttribute('aria-label',n.done+' done, '+n.now+' under way, '+n.rest+' to go');
      ['done','now'].forEach(function(g){if(n[g]){var f=el('i',g);f.style.width=100*n[g]/I.length+'%';m.appendChild(f)}});
      [['done','done'],['now','under way'],['rest','to go']].forEach(function(g){k.appendChild(add(el('span'),el('i','d '+g[0]),document.createTextNode(n[g[0]]+' '+g[1])))});add(p,h,m,k,ul);under.appendChild(p)}
-   aimBox();$('.say').hidden=!(boxIs.to&&boxIs.to.ref);       /* nobody to write to: no box */
-   if(cards(t).length)under.textContent='';if(!t.source||cards(t).length||lastOf(t))return;var ln=el('a',null,'Open the session');ln.href='/session/'+t.source.ref;ln.target='_top';ln.addEventListener('click',function(e){toSession(e,t.source.ref)});under.appendChild(ln);}
+   aimBox();sayBox.hidden=!(boxIs.to&&boxIs.to.ref);$('.say').hidden=sayBox.hidden&&!$('.say .th');       /* nobody to write to: no box; what was said there stands all the same */
+   if(cards(t).length)under.textContent='';if(!t.source||!t.source.ref||cards(t).length||lastOf(t))return;var ln=el('a',null,'Open the session');ln.href='/session/'+t.source.ref;ln.target='_top';ln.addEventListener('click',function(e){toSession(e,t.source.ref)});under.appendChild(ln);}
  function draw(){root.style.setProperty('--h',PAL[org().topics.indexOf(topic())%PAL.length]);if(wide.matches){pile=[];stack.textContent='';drawWall();drawUnder();return}overOn()?drawOver():drawStack();drawUnder()}
 
  /* ---- a phone: the organization's overview, the first card of all ----
@@ -966,12 +968,15 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* ---- messages: written in a place, kept in that place, answered there ----
     A place is a card, a line of the summary, or a section. What was just sent shows at once; the server's own record takes over with the next state. */
  var sending=[];
+ /* what stands in the section itself: said there, or on a line of the overview that is no longer on it. What is drawn there and what is counted as an
+    answer for them both ask here, so none is ever announced and not shown. */
+ function in_(o,p,ref){return p.ref===ref&&(p.kind==='section'||p.kind==='line'&&!lineLives(o,p.about))}
  function lineLives(o,about){var d=digest(o);return ['now','waiting','done','next'].some(function(k){return d[k].some(function(x){return x.text===about})})}
  /* what they sent: the pictures small, before the words; without words, what it was */
  function mine_(m){var p=el('p','me'),f=m.files||[],im=f.filter(function(x){return x.image});im.slice(0,3).forEach(function(x){var i=el('img');i.src=x.href;i.alt=x.name;p.appendChild(i)});
    p.appendChild(document.createTextNode(m.text||(f.length===1?(im.length?'A photo':f[0].name):f.length+(im.length===f.length?' photos':' files'))));return p}
  function said_(kind,ref,about){var o=org();return (o.messages||[]).concat(sending.filter(function(m){return m.org===o.id&&!(o.messages||[]).some(function(x){return x.text===m.text&&x.at>=m.at.slice(0,16)})})).filter(function(m){var p=m.place||{};
-     return kind==='line'?p.kind==='line'&&p.about===about:kind==='card'?p.kind==='card'&&p.ref===ref:(p.kind==='section'&&p.ref===ref)||(p.kind==='line'&&p.ref===ref&&!lineLives(o,p.about))}).sort(function(a,b){return a.at<b.at?-1:1})}
+     return kind==='line'?p.kind==='line'&&p.about===about:kind==='card'?p.kind==='card'&&p.ref===ref:in_(o,p,ref)}).sort(function(a,b){return a.at<b.at?-1:1})}
  /* the one that shows when there is room for one: the newest, or the one they went to */
  function shown_(kind,ref,l){l=l||said_(kind,ref);return l.find(function(m){return m.id===atMsg[ref]})||l[l.length-1]||null}
  function thread(kind,ref,about,under_){var small=!wide.matches&&(kind==='section'||!!under_),o=org(),l=said_(kind,ref,about);
@@ -980,7 +985,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      add(b,m.place&&m.place.on?el('small','on_','On: '+m.place.on):null,mine_(m));
      if(m.reply){var y=el('div','you'+(fresh?' new_':''));add(y,el('small',null,who+', '+ago(m.reply.at)),el('p',null,m.reply.text));b.appendChild(y);if(fresh)whenSeen(1600,function(){return t.isConnected},function(){m.seen_at=m.updated_at;wire('seen',{ask:m.id,at:m.updated_at});drawTopics();named_()},function(){return onScreen_(y)})}
      else{var s=el('p','st_');s.appendChild(m.line=el('span',null,saysOf(m,who)));b.appendChild(s)}
-     if(String(m.id).indexOf('msg:')===0){var x=el('button','put','Dismiss');x.style.justifySelf=m.reply?'start':'end';x.onclick=function(e){e.stopPropagation();sending=sending.filter(function(k){return k.text!==m.text});o.messages=o.messages.filter(function(k){return k!==m});wire('dismissMessage',{id:m.id});var h=b.closest('.th');b.remove();if(h&&!h.children.length)h.remove();if(!wide.matches)drawUnder()};(m.reply&&!small?b:b.lastChild).appendChild(x);
+     if(String(m.id).indexOf('msg:')===0){var x=el('button','put','Dismiss');x.style.justifySelf=m.reply?'start':'end';x.onclick=function(e){e.stopPropagation();sending=sending.filter(function(k){return k.text!==m.text});o.messages=o.messages.filter(function(k){return k!==m});wire('dismissMessage',{id:m.id});var h=b.closest('.th');b.remove();if(h&&!h.children.length)h.remove();if(!wide.matches)drawUnder();drawTopics();named_()};(m.reply&&!small?b:b.lastChild).appendChild(x);
        if(m.reply&&small)more_(b.lastChild,m.id)}
      if(m.heard&&m.heard.length)b.appendChild(heard(m));
      t.appendChild(b)});
@@ -1050,7 +1055,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* what has something to say; on the phone, everything */
  function orgsShown(){return !wide.matches||allOrgs?state.orgs:state.orgs.filter(function(o){return o.id===state.selected.org||o.topics.some(speaks)})}
  /* new replies that stand in the section itself */
- function news_in(t){return replies(org()).filter(function(m){return m.place.kind!=='card'&&m.place.ref===t.id}).length}
+ function news_in(t){var o=org();return replies(o).filter(function(m){return in_(o,m.place||{},t.id)}).length}
  function full(t){return cards(t).length>0||news_in(t)>0}
  function quiet(){return org().topics.filter(function(t){return !full(t)})}
  /* the sections with something in them or somebody at work, and the one the person is in; the quiet ones wait behind their number */
@@ -1124,7 +1129,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function drawWall(){var o=org(),id=topId(),was=seat(id),y=was?[].map.call(was.children,function(x){return x.scrollTop}):null;wall.textContent='';var f0=first(o);f0._new=true;setTimeout(function(){f0._new=false},0);wall.appendChild(f0);
    topicsShown().forEach(function(t){cards(t).forEach(function(a){var c=big(a);c.dataset.t=t.id;c.style.setProperty(c.classList.contains('done')?'--x':'--h',hue(t));wall.appendChild(c)});
      /* a section without a status has no card its messages stand on */
-     var h=info(t)?null:thread('section',t.id);if(h){[].slice.call(h.children).reverse().forEach(function(m){h.appendChild(m)});var c=el('article','big info solo');c.dataset.id='said:'+t.id;c.dataset.t=t.id;c.tabIndex=-1;c.setAttribute('aria-label',t.title+': your messages');c.style.setProperty('--h',hue(t));wall.appendChild(add(c,add(el('div','l'),el('h2','q',saidName_(t)),el('p','why',t.title),known_(t,false),h)))}});
+     var h=stands_on(t)?null:thread('section',t.id);if(h){[].slice.call(h.children).reverse().forEach(function(m){h.appendChild(m)});var c=el('article','big info solo');c.dataset.id='said:'+t.id;c.dataset.t=t.id;c.tabIndex=-1;c.setAttribute('aria-label',t.title+': your messages');c.style.setProperty('--h',hue(t));wall.appendChild(add(c,add(el('div','l'),el('h2','q',saidName_(t)),el('p','why',t.title),known_(t,false),h)))}});
    var qt=quietOn&&quiet().find(function(t){return t.id===quietOn});if(qt){var qc=el('article','big info solo'),ql=el('div','l');qc.dataset.id='quiet:'+qt.id;qc.dataset.t=qt.id;qc.tabIndex=-1;qc.setAttribute('aria-label',qt.title+': nothing needs you');qc.style.setProperty('--h',hue(qt));var la=lastOf(qt),lr=null;if(la){qc.classList.remove('solo');lr=add(el('div','r'),el('h3',null,'Where it stood '+ago(la.s.at)),el('p','last_',stand(la.s)),told(la.s),lines('What had changed',la.s.changed,'',true),lines('At risk',la.s.risks,'risk',true),lines('Next',la.s.next,'',true))}wall.appendChild(add(qc,add(ql,el('h2','q',needs_(qt)),el('p','why',qt.title),known_(qt,false)),lr))}
    fitFirst();var c=seat(id)||wall.firstChild;wall.scrollTop=c.offsetTop-wall.offsetTop;if(y)[].forEach.call(c.children,function(x,i){x.scrollTop=y[i]||0});at(c.dataset.id)}
  function at(id){var c=seat(id);if(!c)return;openIn[org().id]=id;[].forEach.call(wall.children,function(x){x.classList.toggle('at',x===c)});var t=c.dataset.t;if(t){state.selected.topic=t;root.style.setProperty('--h',hue(topic()))}mark(topicsEl,t||'');markWide()}

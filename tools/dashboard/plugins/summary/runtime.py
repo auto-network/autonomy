@@ -1919,6 +1919,9 @@ def build_state(selected: dict | None = None) -> dict:
             if k.startswith(("p-", "s-")) and t["source"]:      # a message goes to the session the operator heard from last
                 refs = sorted((a["updated_at"], a["ref"]["ref"]) for a in t["asks"]
                               if (a.get("ref") or {}).get("ref"))        # the dashboard's own cards have no session
+                if not refs:                    # its cards have gone and a message is left: whoever that was with
+                    refs = sorted((m["updated_at"], m["to"]["ref"]) for m in sent if m["to"].get("ref")
+                                  and m["place"].get("kind") in ("section", "line") and m["place"].get("ref") == k)
                 t["source"]["ref"] = refs[-1][1] if refs else _member_ref(projs[k[2:]]) if k.startswith("p-") else ""
         for t in topics.values():               # the session's own title, for the link that names it
             if t["source"] and titles.get(t["source"]["ref"]) and not SESSION_ID.match(titles[t["source"]["ref"]]):

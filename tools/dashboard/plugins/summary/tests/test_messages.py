@@ -223,6 +223,21 @@ def test_an_answer_to_words_on_a_dismissed_card_stands_in_its_section(gone, orde
     assert runtime.put_message_away("autonomy", x["id"][4:]) and gone.found() == [] and gone.state()["topics"][0]["id"] == "quiet"
 
 
+def test_its_section_names_whom_that_was_with(gone, monkeypatch):
+    """Beside a project a section goes by the name its question gave it, and is
+    nobody's by itself (seen 2026-12-23: the answer was announced, not shown,
+    and could not be answered)."""
+    monkeypatch.setattr(runtime, "page_projects", lambda org: {"pond": {"name": "Pond", "members": [{"session": "s9@tag", "first_seen": 1, "last_seen": 1}]}})
+    mid = gone.write()
+    gone.cards.dismiss("autonomy", KEY)
+    gone.answers(mid, "It is on.")
+    page = gone.state()
+    [x] = page["messages"]
+    t = next(t for t in page["topics"] if t["id"] == x["place"]["ref"])
+    assert t["id"].startswith("s-") and t["asks"] == [] and t["source"]["ref"] == x["to"]["ref"] == "s1@alpha"
+    assert "s1@alpha" in runtime.writable_sessions({"orgs": [page]})          # so a reply to it is taken
+
+
 def test_what_they_had_read_before_they_dismissed_the_card_does_not_come_back(gone):
     mid = gone.write()
     gone.answers(mid, "It is on.")
