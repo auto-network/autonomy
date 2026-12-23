@@ -96,7 +96,7 @@ async def voice_socket(websocket):
     # Signed login sid isolates concurrent operators even when they choose the
     # same delivery session. Never accept the buffer owner from query parameters.
     await serve_voice(
-        websocket, commit_text=commit_text,
+        websocket, commit_text=unlock_routes.delivers_while_signed_in(commit_text, identity["sid"]),
         buffer_owner=identity["sid"],
     )
 

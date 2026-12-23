@@ -15468,8 +15468,9 @@ async def ws_voice(websocket: WebSocket):
     from tools.dashboard.voice_transport import serve_voice
     from tools.dashboard.tmux_send import tmux_send_awaited
 
+    sid = await asyncio.to_thread(unlock_routes.socket_sid, websocket)
     await serve_voice(
-        websocket, commit_text=tmux_send_awaited,
+        websocket, commit_text=unlock_routes.delivers_while_signed_in(tmux_send_awaited, sid),
         capture_enabled=_voice_audio_capture_enabled,
         open_capture=_open_voice_audio_capture,
         monotonic=_voice_flow_monotonic,

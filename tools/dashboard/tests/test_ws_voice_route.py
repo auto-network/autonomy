@@ -1517,3 +1517,47 @@ def test_dictation_gives_its_text_when_the_ledger_cannot_be_written(voice_route_
         ws.send_text(json.dumps({"type": "end"}))
     token_ledger._LATER.submit(lambda: None).result()
     assert voice_route_env["stub_instances"][-1]._closed is True
+
+
+@pytest.mark.parametrize("asked_for", [True, False])
+def test_ws_voice_delivers_only_for_an_active_sign_in_where_one_is_asked_for(
+        voice_route_env, tmp_path, monkeypatch, asked_for):
+    """A refused commit leaves the dictation as it was: it listens on and the
+    next words join the ones kept. Where no sign-in is asked for (a fresh
+    installation), an old cookie decides nothing."""
+    from tools.dashboard import unlock_routes
+    from tools.dashboard.dao import identity_sessions
+
+    monkeypatch.setenv("DASHBOARD_IDENTITY_SESSION_DB", str(tmp_path / "sessions.db"))
+    monkeypatch.setenv("DASHBOARD_SESSION_SECRET_FILE", str(tmp_path / "session.secret"))
+    identity_sessions.reset_for_tests()
+    monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: asked_for)
+    client, mgr = voice_route_env["client"], voice_route_env["manager"]
+    token = unlock_routes.mint_session_token("passkey")
+    sid = unlock_routes.verify_session_token(token)["sid"]
+
+    def commit():
+        ws.send_text(json.dumps({"type": "commit"}))
+        return ws.receive_json()
+    try:
+        with client.websocket_connect("/ws/voice?bind=auto-test-designer",
+                                      headers={"cookie": f"{unlock_routes.SESSION_COOKIE}={token}"}) as ws:
+            ws.send_text(json.dumps({"type": "start"}))
+            _receive_voice_state(ws)
+            mgr.append_final("auto-test-designer", "first")
+            assert commit() == {"type": "committed", "text": "first"}
+            assert unlock_routes.end_passkey_session(sid)
+            mgr.append_final("auto-test-designer", "second")
+            answer = commit()
+            if not asked_for:
+                assert answer == {"type": "committed", "text": "second"}
+                return
+            assert answer["type"] == "commit_error" and "your sign-in has ended" in answer["message"]
+            ws.portal.call(_StubWhisperLiveClient.instances[0].on_final, "third")
+            assert ws.receive_json()["text"] == "third"
+            assert mgr.get_text("auto-test-designer") == "second third"
+            ws.send_text(json.dumps({"type": "mute"}))
+            _receive_voice_state(ws, fsm_state="muted")     # it was still listening
+            assert [text for _bind, text in voice_route_env["tmux_send_calls"]] == ["first"]
+    finally:
+        identity_sessions.reset_for_tests()

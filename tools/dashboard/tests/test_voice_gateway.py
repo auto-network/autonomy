@@ -79,7 +79,9 @@ def test_authenticated_logins_get_distinct_buffer_owners(gateway_env, monkeypatc
     assert owners == ["alice", "bob"]
 
 
-def test_concurrent_streams_keep_transcripts_and_disconnects_independent(gateway_env, monkeypatch):
+@pytest.fixture
+def transcribers(gateway_env, monkeypatch):
+    """The real protocol on a stand-in transcriber, one per started socket."""
     from types import SimpleNamespace
     from tools.dashboard import voice_buffer, voice_whisperlive, voice_transcription_settings
     clients = []
@@ -102,21 +104,28 @@ def test_concurrent_streams_keep_transcripts_and_disconnects_independent(gateway
         async def close(self):
             self.ready = False
 
-    monkeypatch.setattr(gateway.unlock_routes, "verify_session_token", lambda token: {"sid": token})
     monkeypatch.setattr(gateway.feature_flags, "is_enabled", lambda name: name == "voice.pipe_enabled")
     monkeypatch.setattr(voice_buffer, "MANAGER", voice_buffer.BufferManager())
     monkeypatch.setattr(voice_whisperlive, "WhisperLiveClient", Transcriber)
     monkeypatch.setattr(voice_transcription_settings, "resolve_transcription_config", lambda: SimpleNamespace(
         model="test", language="en", use_vad=True, no_speech_thresh=0.6, vad_threshold=0.5,
     ))
+    return clients
+
+
+def start(ws):
+    ws.send_json({"type": "start"})
+    while (frame := ws.receive_json()).get("type") != "voice_state":
+        assert frame["type"] != "error", frame
+
+
+def test_concurrent_streams_keep_transcripts_and_disconnects_independent(transcribers, monkeypatch):
+    from tools.dashboard import voice_buffer
+    clients = transcribers
+    monkeypatch.setattr(gateway.unlock_routes, "verify_session_token", lambda token: {"sid": token})
 
     def headers(owner):
         return {"origin": "https://node.example", "cookie": f"{gateway.unlock_routes.SESSION_COOKIE}={owner}"}
-
-    def start(ws):
-        ws.send_json({"type": "start"})
-        while ws.receive_json().get("type") != "voice_state":
-            pass
 
     with TestClient(gateway.app) as client:
         url = "wss://node.example:8443/ws/voice?bind=same"
@@ -134,3 +143,49 @@ def test_concurrent_streams_keep_transcripts_and_disconnects_independent(gateway
             assert alice.receive_json()["text"] == "Alice continues"
         assert voice_buffer.MANAGER.get_text('["alice", "same"]') == "Alice private draft Alice continues"
         assert voice_buffer.MANAGER.get_text('["bob", "same"]') == "Bob private draft"
+
+
+@pytest.mark.parametrize("what, said", [
+    ("nothing", None), ("revoked", "your sign-in has ended"), ("gone", "your sign-in has ended"),
+    ("run out", "your sign-in has ended"), ("unreadable", "your sign-in can't be checked right now")])
+def test_a_voice_socket_delivers_only_while_its_sign_in_is_active(
+        transcribers, tmp_path, monkeypatch, what, said):
+    """Its commit goes out with the gateway's own credential, so nothing
+    behind it asks who is speaking. What was dictated stays."""
+    from tools.dashboard import voice_buffer
+    from tools.dashboard.dao import identity_sessions
+
+    routes, sent = gateway.unlock_routes, []
+    monkeypatch.setenv("DASHBOARD_IDENTITY_SESSION_DB", str(tmp_path / "sessions.db"))
+    monkeypatch.setenv("DASHBOARD_SESSION_SECRET_FILE", str(tmp_path / "session.secret"))
+    identity_sessions.reset_for_tests()
+
+    async def commit(bind, text):
+        sent.append((bind, text))
+    monkeypatch.setattr(gateway, "commit_text", commit)
+    token = routes.mint_session_token("passkey")
+    sid = routes.verify_session_token(token)["sid"]
+    key = f'["{sid}", "x"]'
+    try:
+        with TestClient(gateway.app) as client, client.websocket_connect(
+            "wss://node.example:8443/ws/voice?bind=x",
+            headers={"origin": "https://node.example", "cookie": f"{routes.SESSION_COOKIE}={token}"},
+        ) as socket:
+            start(socket)
+            voice_buffer.MANAGER.append_final(key, "words")
+            if what == "revoked":
+                assert routes.end_passkey_session(sid)
+            elif what in ("gone", "run out", "unreadable"):
+                def get_session(_sid, *, now):
+                    if what == "unreadable":
+                        raise identity_sessions.SessionStoreError("busy")
+                    return None if what == "gone" else {"status": "expired"}
+                monkeypatch.setattr(identity_sessions, "get_session", get_session)
+            socket.send_json({"type": "commit"})
+            answer = socket.receive_json()
+            assert answer["type"] == ("commit_error" if said else "committed")
+            assert (said or "") in answer.get("message", "")
+            assert sent == ([] if said else [("x", "words")])
+            assert voice_buffer.MANAGER.get_text(key) == ("words" if said else "")
+    finally:
+        identity_sessions.reset_for_tests()

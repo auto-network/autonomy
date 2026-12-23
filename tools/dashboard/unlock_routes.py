@@ -342,6 +342,32 @@ def session_ended(sid: str | None) -> bool:
     return sid is not None and sid in _ended_sids
 
 
+def socket_sid(websocket) -> str | None:
+    """The sign-in a socket was let in with, None where none is asked for (a
+    fresh installation, the recovery switch). By the token's own claim: what
+    the store says of it is asked when it matters."""
+    if not gate_enforced():
+        return None
+    return (_verified_session_payload(websocket.cookies.get(SESSION_COOKIE)) or {}).get("sid")
+
+
+def delivers_while_signed_in(deliver, sid: str | None):
+    """*deliver(bind, text)* of a voice socket, only while the sign-in the
+    socket was opened with is active: the stored session is read, for it can
+    have ended in another process, and one that cannot be read delivers
+    nothing either. Without a *sid* no sign-in is asked for."""
+    async def checked(bind: str, text: str) -> None:
+        if sid is not None:
+            try:
+                row = await asyncio.to_thread(identity_sessions.get_session, sid, now=_now())
+            except Exception as exc:
+                raise PermissionError("your sign-in can't be checked right now") from exc
+            if row is None or row["status"] != "active":
+                raise PermissionError("your sign-in has ended")
+        await deliver(bind, text)
+    return checked
+
+
 def request_sid(request: Request) -> str | None:
     """The dashboard session a request carries, None for any other caller."""
     return (session_from_request(request) or {}).get("sid")
