@@ -518,9 +518,19 @@ function fleetPage() {
     get organizations() { return (this.view && this.view.organizations) || []; },
     get firstCopies() { return (this.view && this.view.firstCopies) || []; },
     copyLine(row) {
-      const here = this.bytesLabel(row.bytes) + ' here so far';
+      if (row.attachments) return row.attachments === 1 ? '1 attachment is still to come.' : row.attachments + ' attachments are still to come.';
+      const here = row.share == null ? this.bytesLabel(row.bytes) + ' here so far' : row.share + '%';
       if (row.quiet_s >= 300) return here + ' · Nothing new for ' + Math.floor(row.quiet_s / 60) + ' minutes.';
-      return row.rate ? here + ' · ' + this.bytesLabel(Math.round(row.rate)) + '/s' : here;
+      return (row.rate ? here + ' · ' + this.bytesLabel(Math.round(row.rate)) + '/s' : here) + (row.left_s == null ? '' : ' · ' + this.leftLabel(row.left_s));
+    },
+    // In round words: it is worked out from the last minute's speed.
+    leftLabel(seconds) {
+      const minutes = seconds / 60;
+      if (minutes < 1.5) return 'about a minute left';
+      if (minutes < 10) return 'about ' + Math.round(minutes) + ' minutes left';
+      if (minutes < 55) return 'about ' + Math.round(minutes / 5) * 5 + ' minutes left';
+      const hours = Math.round(minutes / 60);
+      return hours < 2 ? 'about an hour left' : hours <= 24 ? 'about ' + hours + ' hours left' : 'more than a day left';
     },
     get trafficHistory() { return (this.view && this.view.trafficHistory) || []; },
     get serverTime() { return (this.view && this.view.serverTime) || Date.now(); },

@@ -112,3 +112,42 @@ def test_rows_landed_by_the_parked_signature_drain_wake_consumers(tmp_path: Path
         asyncio.run(run())
     finally:
         fss.set_settings_materialization_hook(None)
+
+
+def test_a_first_copy_that_goes_as_a_delta_says_its_total_too(tmp_path: Path) -> None:
+    """A second computer has often written a row of its own by then, and the
+    other one has it: it is served changes in their order, no sweep."""
+    from tools.network.fleet_sync.sweep_receive import first_copy_counts, read_bootstrap
+
+    root, a_key, b_key, a_path, b_path, entries = _pair(tmp_path)
+    for n in range(5):
+        _write_setting(a_path, f"a{n}")
+    real = fss.serve_bootstrap_decision
+    fss.serve_bootstrap_decision = lambda position, requested: False
+    seen: list = []
+
+    def look():
+        conn = GraphDB(b_path).conn
+        try:
+            seen.append((first_copy_counts(conn), read_bootstrap(conn)))
+        finally:
+            conn.close()
+        return seen[-1][0] is not None and seen[-1][0]["here"] >= 5
+
+    async def run() -> None:
+        a = _scheduler(a_key, root, entries, a_path)
+        await a.start()
+        b = _scheduler(b_key, root, entries, b_path,
+                       peers={a_key.public_hex: [f"ws://127.0.0.1:{a.port}"]})
+        await b.start()
+        try:
+            await _eventually(look, timeout=15)
+        finally:
+            await b.stop(); await a.stop()
+
+    try:
+        asyncio.run(run())
+    finally:
+        fss.serve_bootstrap_decision = real
+    counts, bootstrap = seen[-1]
+    assert bootstrap is None and counts["total"] == 5

@@ -36,6 +36,7 @@ from .catalog import (
     MAX_TRANSACTION_OPERATIONS,
     MutationCatalog,
 )
+from .authored_sweep import count_live_rows
 from .delta import encode_authored_frame
 from .compaction import AuthoredMutation
 from .policies import PolicyKind, TABLE_POLICIES
@@ -237,6 +238,69 @@ def read_bootstrap(conn: sqlite3.Connection) -> BootstrapState | None:
     if row is None:
         return None
     return BootstrapState(Phase(str(row[0])), json.loads(str(row[1])))
+
+
+#: More rows than any store has; a larger number is no count.
+MAX_TOTAL_ROWS = 1 << 48
+
+
+def record_total(conn: sqlite3.Connection, total: object) -> None:
+    """Keep how many rows the source has in all, for the share on a page.
+
+    The first number stays: a later one is larger, and the share would go
+    back. One that is none is passed over: the copy itself doesn't need it.
+    """
+    if isinstance(total, bool) or not isinstance(total, int) or not 0 < total <= MAX_TOTAL_ROWS:
+        return
+    _require_no_caller_transaction(conn)
+    if not _has_total(conn):
+        conn.execute("ALTER TABLE fleet_sync_state ADD COLUMN first_copy_total INTEGER")
+    conn.execute(
+        "UPDATE fleet_sync_state SET first_copy_total=?"
+        " WHERE singleton=1 AND first_copy_total IS NULL",
+        (total,),
+    )
+    conn.commit()
+
+
+def _has_total(conn: sqlite3.Connection) -> bool:
+    return any(row[1] == "first_copy_total" for row in conn.execute(
+        "PRAGMA table_info(fleet_sync_state)"))
+
+
+def first_copy_total(conn: sqlite3.Connection) -> int | None:
+    """What the source of this store's first copy said, None if it said
+    nothing or this store wasn't copied. Read-only."""
+    if not _has_total(conn):
+        return None
+    row = conn.execute("SELECT first_copy_total FROM fleet_sync_state WHERE singleton=1").fetchone()
+    return None if row is None or row[0] is None else int(row[0])
+
+
+def _waiting(conn: sqlite3.Connection) -> tuple[int, int]:
+    """(rows that wait for another one, attachments that wait for their bytes)"""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'"
+                        " AND name='fleet_sync_quarantine'").fetchone():
+        return 0, 0
+    rows, attachments = conn.execute(
+        "SELECT SUM(reason!='attachment_bytes_unavailable'),"
+        " SUM(reason='attachment_bytes_unavailable') FROM fleet_sync_quarantine").fetchone()
+    return int(rows or 0), int(attachments or 0)
+
+
+def first_copy_counts(conn: sqlite3.Connection) -> dict[str, int] | None:
+    """``{total, here}``: the rows the source said it has, and those that are
+    here; one that waits for another counts as here. None without a total.
+    Read-only."""
+    total = first_copy_total(conn)
+    return None if total is None else {
+        "total": total, "here": count_live_rows(conn) + _waiting(conn)[0]}
+
+
+def attachments_to_come(conn: sqlite3.Connection) -> int:
+    """How many attachments of a copy that said its total still wait for their
+    bytes. Read-only, and cheap: nothing else is counted."""
+    return 0 if first_copy_total(conn) is None else _waiting(conn)[1]
 
 
 def _advance(conn: sqlite3.Connection, expected: Phase, target: Phase) -> BootstrapState:

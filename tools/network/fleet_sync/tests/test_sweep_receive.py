@@ -781,3 +781,92 @@ def test_resume_keeps_the_original_frontier(tmp_path: Path) -> None:
         assert read_bootstrap(db.conn).frontier == {SOURCE_ORIGIN: 10}
     finally:
         db.close()
+
+
+# ── how much there is in all ─────────────────────────────────────────────
+
+def _begin(db, total=None):
+    from tools.network.fleet_sync.sweep_receive import record_total
+
+    record_total(db.conn, total)
+    return begin_bootstrap(db.conn, {SOURCE_ORIGIN: WIDE})
+
+
+def test_a_copy_holds_as_many_rows_as_its_source_said(tmp_path: Path) -> None:
+    """Both sides count with one function, so a finished copy is the whole."""
+    from tools.network.fleet_sync.authored_sweep import count_live_rows
+    from tools.network.fleet_sync.sweep_receive import first_copy_counts
+
+    source, _ = _seeded_source(tmp_path / "source.db", count=8)
+    target, catalog = _store(tmp_path / "target.db", TARGET_ORIGIN)
+    try:
+        total = count_live_rows(source.conn)
+        assert total == 8
+        _begin(target, total=total)
+        assert first_copy_counts(target.conn) == {"total": 8, "here": 0}
+        cursor, seen = None, []
+        while True:
+            page = read_live_authored_page(source.conn, frontier={SOURCE_ORIGIN: WIDE},
+                                           start_after=cursor, max_records=3, max_bytes=1 << 20)
+            apply_live_page(catalog, page.records)
+            seen.append(first_copy_counts(target.conn)["here"])
+            cursor = page.examined_through
+            if page.exhausted:
+                break
+        assert seen == [3, 6, 8]
+        # Broken off and sent again from the start: nothing is taken back.
+        again = read_live_authored_page(source.conn, frontier={SOURCE_ORIGIN: WIDE},
+                                        max_records=3, max_bytes=1 << 20)
+        apply_live_page(catalog, again.records)
+        assert first_copy_counts(target.conn)["here"] == 8
+    finally:
+        source.close()
+        target.close()
+
+
+def test_the_first_total_stays(tmp_path: Path) -> None:
+    """Another source, or the same one later, holds more: the share would
+    go back."""
+    from tools.network.fleet_sync.sweep_receive import first_copy_counts
+
+    db, _ = _store(tmp_path / "target.db", TARGET_ORIGIN)
+    try:
+        _begin(db)                                          # an older sender
+        assert first_copy_counts(db.conn) is None
+        _begin(db, total=100)                               # broken off, and a newer one goes on
+        _begin(db, total=900)
+        assert first_copy_counts(db.conn)["total"] == 100
+        assert read_bootstrap(db.conn).phase is Phase.SWEEPING
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("total", [None, True, -1, 0, "12", 1.5, 1 << 60])
+def test_a_total_that_is_none_is_passed_over_and_the_copy_goes_on(tmp_path: Path, total) -> None:
+    from tools.network.fleet_sync.sweep_receive import first_copy_counts
+
+    db, _ = _store(tmp_path / "target.db", TARGET_ORIGIN)
+    try:
+        assert _begin(db, total=total).phase is Phase.SWEEPING
+        assert first_copy_counts(db.conn) is None
+    finally:
+        db.close()
+
+
+def test_attachments_are_counted_apart(tmp_path: Path) -> None:
+    """Their bytes come after the rows: left in, no copy would ever be whole."""
+    from tools.network.fleet_sync.catalog import quarantine_unrealized
+    from tools.network.fleet_sync.sweep_receive import attachments_to_come, first_copy_counts
+
+    db, _ = _store(tmp_path / "target.db", TARGET_ORIGIN)
+    try:
+        assert attachments_to_come(db.conn) == 0
+        _begin(db, total=7)
+        quarantine_unrealized(db.conn, [
+            ("attachments", ("a1",), "attachment_bytes_unavailable"),
+            ("attachments", ("a2",), "attachment_bytes_unavailable"),
+            ("edges", ("e1",), "fk_orphan"),                # here, and waiting for what it belongs to
+        ], watermark=1)
+        assert first_copy_counts(db.conn) == {"total": 7, "here": 1} and attachments_to_come(db.conn) == 2
+    finally:
+        db.close()

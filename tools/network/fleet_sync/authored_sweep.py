@@ -113,6 +113,31 @@ def _sweepable_tables() -> tuple[str, ...]:
     )
 
 
+#: A logical setting has one live base row; superseded bases are retained only
+#: as local history. Override and exclusion rows carry their own addresses.
+_LIVE_SETTINGS = (
+    '(supersedes IS NOT NULL OR excludes IS NOT NULL'
+    ' OR deprecated = 0)'
+)
+
+
+def count_live_rows(conn: sqlite3.Connection) -> int:
+    """How many rows a whole copy of this store has, for its share on a page.
+
+    The sender counts once, before its first page, and a receiver counts its
+    own with the same function: a finished copy holds as many. Only for
+    showing; nothing is decided by it. Attachments are left out, because a row
+    of theirs lands only with its bytes, which are fetched after the copy.
+    """
+    return sum(
+        int(conn.execute(
+            f'SELECT COUNT(*) FROM "{table}"'
+            + (f" WHERE {_LIVE_SETTINGS}" if table == "settings" else "")
+        ).fetchone()[0])
+        for table in _sweepable_tables() if table != "attachments"
+    )
+
+
 def read_live_authored_page(
     conn: sqlite3.Connection,
     *,
@@ -222,14 +247,8 @@ def read_live_authored_page(
             if projection is not Projection.FULL:
                 where = f" WHERE ({predicate})"
             if table == "settings":
-                # Matches the existing snapshot rule: a logical setting has one
-                # live base row, and superseded bases are retained only as local
-                # history. Override and exclusion rows carry their own addresses.
-                history = (
-                    '(supersedes IS NOT NULL OR excludes IS NOT NULL'
-                    ' OR deprecated = 0)'
-                )
-                where += (" AND " if where else " WHERE ") + history
+                # Matches the existing snapshot rule.
+                where += (" AND " if where else " WHERE ") + _LIVE_SETTINGS
             if start_table == table:
                 comparison = (
                     f"({','.join(expressions)}) > "

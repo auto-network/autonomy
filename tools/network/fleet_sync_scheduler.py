@@ -1630,6 +1630,12 @@ class _ServeSession:
             max_records=max_records, max_bytes=max_bytes, **kwargs,
         )
 
+    def count_live_rows(self) -> int:
+        from tools.network.fleet_sync.authored_sweep import count_live_rows
+
+        conn, _catalog = self._bound()
+        return count_live_rows(conn)
+
     # -- from the event loop --
 
     async def run(self, fn, *args, **kwargs):
@@ -1780,6 +1786,15 @@ class SQLiteFleetSyncStore:
         conn, catalog = self._open()
         try:
             return catalog.origin_watermarks()
+        finally:
+            conn.close()
+
+    def record_first_copy_total(self, total: object) -> None:
+        from tools.network.fleet_sync.sweep_receive import record_total
+
+        conn, _ = self._open()
+        try:
+            record_total(conn, total)
         finally:
             conn.close()
 
@@ -3768,6 +3783,25 @@ class FleetSyncScheduler:
                         error_code = "pull_too_old"
                         yield refusal
                         return
+                total_frame = None
+                if bootstrap and server_has_content and projection is Projection.FULL:
+                    # How much there is in all, so that the other side can
+                    # show a share, whether its first copy goes as a sweep or
+                    # as a delta (one that holds a row of its own). A number
+                    # to show, never a condition: it rides on a keepalive,
+                    # which every version passes over, and without it the copy
+                    # goes on as before.
+                    try:
+                        total, _waited_s, ran_s = await session.run(session.count_live_rows)
+                        total_frame = canonical_json({"v": protocol_version, "kind": "keepalive", "total": total})
+                        logger.info("fleet sync serve %s scope %r: %d row(s) in all, counted in %.2fs",
+                                    peer_pub[:12], scope, total, ran_s)
+                    except Exception:
+                        logger.warning("fleet sync serve scope %r: rows not counted",
+                                       scope, exc_info=True)
+                if total_frame is not None and not serve_sweep:
+                    stats["bytes_sent"] += len(total_frame)
+                    yield total_frame
                 if serve_sweep:
                     # The peer asked for a bootstrap, so it gets the
                     # frontier its sweep is anchored to. Emitted ONCE,
@@ -3824,6 +3858,9 @@ class FleetSyncScheduler:
                     begin = canonical_json(begin_body)
                     stats["bytes_sent"] += len(begin)
                     yield begin
+                    if total_frame is not None:             # a sweep opens with its begin
+                        stats["bytes_sent"] += len(total_frame)
+                        yield total_frame
 
                     # Pages, in canonical address order. The framing is the
                     # v4 delta framing unchanged: a swept page is contiguous
@@ -6075,9 +6112,13 @@ class FleetSyncScheduler:
                     control = _json_loose(message)
                     kind = control.get("kind")
                     if kind == "keepalive":
-                        # Tolerated, never emitted (yet): a future server
-                        # may keep a long build phase live with these.
-                        # They are outside the summary digest and count.
+                        # Outside the summary digest and count. One of a first
+                        # copy says how many rows there are in all.
+                        if "total" in control:
+                            try:
+                                await asyncio.to_thread(store.record_first_copy_total, control["total"])
+                            except Exception:
+                                logger.warning("fleet sync scope %r: total not kept", scope, exc_info=True)
                         continue
                     if kind == "transaction.empty":
                         # Sent by a server older than 2026-11-25, once per

@@ -64,7 +64,8 @@ class ProjectionInputs:
     best_known: Mapping[str, Mapping[str, dict]] = field(default_factory=dict)
     #: {scope: {phase, frontier}} for any scope mid-bootstrap
     bootstrap_states: Mapping[str, dict] = field(default_factory=dict)
-    #: Organizations whose first copy isn't through: org_first_copy.progress().
+    #: Organizations whose first copy isn't through: org_first_copy.progress(),
+    #: and those of which only attachments are to come.
     first_copies: tuple = ()
     #: {(peer, scope): counters at the operator's last reset}
     counter_baselines: Mapping = field(default_factory=dict)
@@ -293,7 +294,7 @@ def _load_inputs(*, now_ms: int) -> ProjectionInputs:
         local_cursors=_local_cursors(),
         best_known=fleet_sync_peer_scope.read_best_known(org="machine"),
         bootstrap_states=_bootstrap_states(),
-        first_copies=tuple(org_first_copy.progress()),
+        first_copies=tuple(org_first_copy.progress() + org_first_copy.attachments_to_come()),
         counter_baselines=fleet_counter_baseline.read(org="machine"),
         local_verdict=local_verdict,
         serve_cert=serve_cert,

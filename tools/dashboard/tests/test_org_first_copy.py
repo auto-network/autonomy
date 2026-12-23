@@ -128,3 +128,71 @@ def test_what_is_here_is_read_from_outside_while_somebody_writes(came):
     assert after["bytes"] - before["bytes"] > 500_000 and after["rate"] == (after["bytes"] - before["bytes"]) / 20
     pulled(success=True)
     assert org_first_copy.progress(now=130) == []
+
+
+@pytest.fixture
+def share(monkeypatch):
+    """What a page is told at *now* while *here* of 1000 rows are here."""
+    monkeypatch.setattr(org_first_copy, "_rows", {})
+    monkeypatch.setattr(org_first_copy, "_in_background", lambda count, *args: count(*args))
+
+    def at(now, here):
+        monkeypatch.setattr(org_first_copy, "_counts", lambda org: None if here is None else {"total": 1000, "here": here})
+        return org_first_copy._share("o", now)
+    return at
+
+
+def test_the_share_never_goes_back_nor_reaches_the_end_before_it_is_through(share):
+    assert share(0, None) == {"share": None, "left_s": None}            # an older computer sends: no total, no share
+    assert [share(20 * n, here)["share"] for n, here in enumerate((0, 9, 10, 555, 420, 999, 1000, 4000), 1)] == [0, 0, 1, 55, 55, 99, 99, 99]
+
+
+def test_the_time_left_is_said_only_after_a_steady_while(share):
+    assert [share(t, 2 * t)["left_s"] for t in (0, 15, 30, 45, 60)] == [None, None, None, (1000 - 90) / 2, (1000 - 120) / 2]
+    # Much faster all at once: nothing is said until that is steady too.
+    said = [share(t, 120 + 10 * (t - 60))["left_s"] for t in (75, 90, 105, 120)]
+    assert None in said and said[-1] == (1000 - 720) / 10
+    # It stops: no time left, and the share stays.
+    assert [share(t, 720) for t in (135, 150, 165, 180)][-1] == {"share": 72, "left_s": None}
+    # The page was closed: an old look says nothing of now.
+    assert share(3600, 730) == {"share": 73, "left_s": None}
+
+
+def test_rows_are_counted_seldom_and_no_page_waits_for_it(monkeypatch):
+    started, counted = [], []
+    monkeypatch.setattr(org_first_copy, "_rows", {})
+    monkeypatch.setattr(org_first_copy, "_counts", lambda org: counted.append(org) or {"total": 100, "here": 40})
+    monkeypatch.setattr(org_first_copy, "_in_background", lambda count, *args: started.append((count, args)))
+    for now in range(0, 30, 5):                                         # one count that takes long
+        assert org_first_copy._share("o", now)["share"] is None
+    assert len(started) == 1 and counted == []
+    started[0][0](*started[0][1])                                       # begun at 0, through now
+    assert [org_first_copy._share("o", now)["share"] for now in (1, 5, 14)] == [40] * 3 and len(started) == 1
+    assert org_first_copy._share("o", 16)["share"] == 40 and len(started) == 2
+    org_first_copy._share("another", 16)
+    assert len(started) == 3
+
+
+def test_the_total_is_read_from_the_store_and_attachments_are_named_apart(came, monkeypatch):
+    monkeypatch.setattr(org_first_copy, "_rows", {})
+    monkeypatch.setattr(org_first_copy, "_in_background", lambda count, *args: count(*args))
+    from tools.network.fleet_sync.sweep_receive import count_live_rows
+
+    with closing(sqlite3.connect(_org_db_path(ORG))) as conn, conn:
+        here = count_live_rows(conn)
+        assert org_first_copy.progress(now=100)[0]["share"] is None
+        conn.execute("CREATE TABLE IF NOT EXISTS fleet_sync_state(singleton INTEGER PRIMARY KEY)")
+        conn.execute("ALTER TABLE fleet_sync_state ADD COLUMN first_copy_total INTEGER")
+        conn.execute("DELETE FROM fleet_sync_state")
+        conn.execute("INSERT INTO fleet_sync_state(singleton, first_copy_total) VALUES(1, ?)", (here * 4,))
+        conn.execute("CREATE TABLE IF NOT EXISTS fleet_sync_quarantine(address BLOB PRIMARY KEY, reason TEXT)")
+        conn.execute("INSERT INTO fleet_sync_quarantine(address, reason) VALUES(x'01', 'attachment_bytes_unavailable')")
+    assert here and org_first_copy.progress(now=120)[0]["share"] == 25
+    assert org_first_copy.attachments_to_come() == []                   # the copy first
+    pulled(success=True)
+    assert org_first_copy.progress(now=140) == [] and org_first_copy.attachments_to_come() == [{"org": ORG, "attachments": 1}]
+
+
+def test_the_line_in_node():
+    r = subprocess.run(["node", "--test", str(Path(__file__).with_name("test_first_copy_line.js"))], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
