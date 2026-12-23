@@ -283,9 +283,10 @@ test('Secure your account: the password in a form with the name as username', as
   assert.equal(q('[data-testid="onboarding-addkey-username"]').getAttribute('autocomplete'), 'username');
   assert.equal(q('#onboarding-addkey-password').getAttribute('autocomplete'), 'current-password');
   assert.equal(q('[data-testid="onboarding-password-hint"]'), null);   // on localhost
-  // Asked again after step 1: it says why.
+  // Asked again after step 1: it says why (a code exists already here, so
+  // it's for the passkey).
   assert.equal(q('[data-testid="onboarding-password-again"]').textContent,
-    'Your password once more, to make your recovery code.');
+    'Your password once more, to make the passkey.');
 });
 
 test('on the new address, the password hint says where the saved password is', async () => {

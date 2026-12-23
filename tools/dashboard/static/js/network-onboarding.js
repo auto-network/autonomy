@@ -699,7 +699,8 @@
       (onNewAddress ? '<p class="ob-hint" data-testid="onboarding-password-hint">If your browser saved your password, it is under localhost, not under this address. ' +
         'Open your saved passwords (on a Mac, the Passwords app), copy it from the localhost entry and paste it here; your browser then saves it for this address too.</p>'
         // Asked again a minute after step 1: say why (operator's Mac run, 2026-12-23).
-        : '<p class="ob-hint" data-testid="onboarding-password-again">Your password once more, to make your recovery code.</p>') +
+        : '<p class="ob-hint" data-testid="onboarding-password-again">Your password once more, to make '
+          + (O && O.needsRecovery ? 'your recovery code' : 'the passkey') + '.</p>') +
       '<button type="submit" class="ob-sr" tabindex="-1" aria-hidden="true">Continue</button></form>';
     var recovery = !(O && O.needsRecovery) ? '' :
       '<div data-testid="onboarding-recovery">' +
