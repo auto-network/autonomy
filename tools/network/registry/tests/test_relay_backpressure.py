@@ -207,6 +207,12 @@ def test_slow_viewer_overflow_is_logged_and_counted(caplog):
         def viewer_close(self, org, code):
             self.calls.append((org, code))
 
+        def link_opened(self):
+            pass
+
+        def moved(self, *_what):
+            pass
+
     async def run():
         tunnel = Tunnel(_TunnelSocket(), "test-org")
         fake = _Metrics()

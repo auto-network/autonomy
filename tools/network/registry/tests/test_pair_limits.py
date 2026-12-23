@@ -142,6 +142,7 @@ def test_each_has_its_rate_and_strangers_share_one():
     carried(["a", "b", "c"], DEFAULT_GRANT, 30)                 # use up the bursts
     alone = carried(["a"], DEFAULT_GRANT, 30)["a"]
     assert 2900 <= alone <= 3300
+    carried(["a", "b", "c"], DEFAULT_GRANT, 15)     # the shared one filled up meanwhile
     together = carried(["a", "b", "c"], DEFAULT_GRANT, 30)
     assert 4300 <= sum(together.values()) <= 4800               # 150 a second, not 300
     carried(["p"], paid, 5)

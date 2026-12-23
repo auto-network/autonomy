@@ -186,7 +186,7 @@ async def test_a_duplicate_operation_is_refused_loudly_in_its_own_reply(hub, bro
 
 @pytest.mark.asyncio
 async def test_caps_are_counted_before_allocation(hub):
-    broker = ds.DirectedStreamBroker(hub, pairs_per_tunnel=2, pairs_per_process=3)
+    broker = ds.DirectedStreamBroker(hub, pairs_per_tunnel=2, pairs_per_process=3, places={})
     a, b, c = tunnel(hub, MACHINE_A), tunnel(hub, MACHINE_B), tunnel(hub, MACHINE_C)
     await broker.open(a, args(MACHINE_B, "01" * 16))
     await broker.open(a, args(MACHINE_C, "02" * 16))
@@ -207,18 +207,18 @@ async def test_ready_follows_both_open_oks_destination_first(hub, broker):
     a, b = tunnel(hub, MACHINE_A), tunnel(hub, MACHINE_B)
     reply = await broker.open(a, args())
     pair = broker.pair(reply["pair_id"])
-    pair.source.on_ctrl_raw(build_fleet_open_ok(nonce=pair.source.nonce, bytes_=500_000, slots=5))
+    pair.source.on_ctrl_raw(build_fleet_open_ok(nonce=pair.source.nonce, bytes_=150_000, slots=5))
     await settle()
     assert not a.ws.of(FRAME_STREAM_CTRL) and not b.ws.of(FRAME_STREAM_CTRL)
     pair.destination.on_ctrl_raw(build_fleet_open_ok(
-        nonce=pair.destination.nonce, bytes_=700_000, slots=7))
+        nonce=pair.destination.nonce, bytes_=250_000, slots=7))
     await settle()
     (ready_b,) = b.ws.ctrls(pair.destination.channel_id)
     (ready_a,) = a.ws.ctrls(pair.source.channel_id)
     assert ready_a["op"] == ready_b["op"] == "fleet-ready"
     # Each leg's send window is the PEER's offer.
-    assert ready_a["window"] == {"bytes": 700_000, "slots": 7}
-    assert ready_b["window"] == {"bytes": 500_000, "slots": 5}
+    assert ready_a["window"] == {"bytes": 250_000, "slots": 7}
+    assert ready_b["window"] == {"bytes": 150_000, "slots": 5}
     assert ready_a["source_nonce"] == ready_b["source_nonce"] == pair.source.nonce
     assert ready_a["destination_nonce"] == pair.destination.nonce
     assert pair.state.may_send(a) and pair.state.may_send(b)
@@ -511,7 +511,7 @@ async def test_session_control_legs_receive_the_session_control_kind(hub, broker
 
 @pytest.mark.asyncio
 async def test_session_control_and_sync_caps_are_counted_separately(hub):
-    broker = ds.DirectedStreamBroker(hub, pairs_per_tunnel=1, pairs_per_process=1)
+    broker = ds.DirectedStreamBroker(hub, pairs_per_tunnel=1, pairs_per_process=1, places={})
     a = tunnel(hub, MACHINE_A, caps=(CAP, CAP_SESSION_CONTROL))
     tunnel(hub, MACHINE_B, caps=(CAP, CAP_SESSION_CONTROL))
     await broker.open(a, args(op="01" * 16))                  # sync at its cap
@@ -558,7 +558,7 @@ async def test_member_message_legs_receive_the_member_message_kind(hub, broker):
 
 @pytest.mark.asyncio
 async def test_member_message_caps_are_counted_apart_from_sync_and_control(hub):
-    broker = ds.DirectedStreamBroker(hub, pairs_per_tunnel=1, pairs_per_process=1)
+    broker = ds.DirectedStreamBroker(hub, pairs_per_tunnel=1, pairs_per_process=1, places={})
     a = tunnel(hub, MACHINE_A, caps=(CAP, CAP_SESSION_CONTROL, CAP_MEMBER_MESSAGE))
     tunnel(hub, MACHINE_B, caps=(CAP, CAP_SESSION_CONTROL, CAP_MEMBER_MESSAGE))
     await broker.open(a, args(op="01" * 16))                                     # sync at its cap

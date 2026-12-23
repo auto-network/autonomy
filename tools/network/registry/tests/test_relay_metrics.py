@@ -98,7 +98,7 @@ def test_ten_thousand_links_add_zero_series():
     for _ in range(10_000):
         m.stream_opened(ORG_A)
         m.stream_bytes(ORG_A, "in", 1500)
-    assert len(_lines(m.render())) == baseline + 2  # opens + bytes(in), one org
+    assert len(_lines(m.render())) == baseline + 3  # opens and the two byte counters, one org
 
 
 def test_hostile_label_values_collapse_to_bounded_enums():
