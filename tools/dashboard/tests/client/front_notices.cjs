@@ -1,0 +1,51 @@
+/* The front page's notices (static/js/lib/front-notices.js) in real Chromium, at a phone's width. */
+'use strict';
+const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
+const run = require('util').promisify(require('child_process').execFile);
+const lib = fs.readFileSync(path.resolve(__dirname, '../../static/js/lib/front-notices.js'), 'utf8');
+const base = fs.readFileSync(path.resolve(__dirname, '../../templates/base.html'), 'utf8');
+const css = base.slice(base.indexOf('    #front-page-notices, #front-page-notices-panel { display: none; }'), base.indexOf('    #front-page-status span { overflow'));
+const html = `<!doctype html><meta name="viewport" content="width=device-width"><style>:root{--fp-bg:#0f1012;--fp-ink:#f1f2f3;--fp-soft:#aaa;--fp-panel:#1d1f24}*{box-sizing:border-box}${css}</style>
+  <body class="front-page"><header style="position:relative;height:64px"><button id="front-page-notices" hidden></button><button id="front-page-status">x</button></header><p id="page">The page</p><div id="front-page-notices-panel"></div><script>${lib}</script>`;
+const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8'); r.end(html); });
+const session = 'front-notices-' + process.pid;
+const browser = async (...a) => (await run('agent-browser', ['--session', session, ...a], {timeout: 40000})).stdout;
+const script = `(async()=>{
+  const $=s=>document.querySelector(s),button=$('#front-page-notices'),panel=$('#front-page-notices-panel'),wait=ms=>new Promise(r=>setTimeout(r,ms)),out={},did=[];
+  const n=FrontNotices.mount({button,panel,actions:{retry:()=>did.push('retry'),reload:()=>did.push('reload'),dismissReload:()=>did.push('dismiss')}});
+  const app=(o={})=>({connectionLost:0,reloadNeeded:'',restartStatus:null,progress:30,restartProgress(){return this.progress},...o});
+  const by=(line,href='/session/autonomy/s1')=>({session:'s1',session_href:href,commit_headline:line});
+  const run=(o={},line='Front page: the rows move under a finger (OD-105, auto-n2fi2)')=>app({...o,restartStatus:{phase:'restarting',started_at_ms:1,expected_ms:30000,attribution:by(line),...o.restartStatus}});
+  const title=()=>'Front page builder',set=a=>n.set(FrontNotices.from(a,title)),ring=()=>parseFloat(button.querySelector('.fill,.turn').getAttribute('stroke-dasharray'));
+  set(app());out.quiet=button.hidden&&getComputedStyle(button).display==='none';
+  set(run());const r1=ring(),el=button.firstChild;set(run({progress:60}));out.ring=ring()>r1*1.9&&button.firstChild===el;
+  const box=button.getBoundingClientRect();out.target=box.width>=44&&box.height>=44;
+  set(run({progress:100}));out.neverClaimsTheEnd=!!button.querySelector('.turn')&&!button.querySelector('.good');
+  button.click();await wait(300);const y=$('#page').getBoundingClientRect().top;
+  out.text=panel.innerText.replace(/\\n+/g,' | ');out.link=panel.querySelector('a').getAttribute('href');
+  set(app({restartStatus:{phase:'complete',started_at_ms:1,attribution:by('x')}}));set(app());out.staysWhileRead=!button.hidden&&/up to date/.test(panel.innerText);
+  document.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));$('#page').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));set(app());out.goesOnceRead=button.hidden&&!panel.classList.contains('on');
+  set(run({connectionLost:Date.now()-120000,reloadNeeded:'9'}));out.order=button.getAttribute('aria-label');out.icons=button.children.length;
+  button.click();await wait(300);panel.querySelector('.fn-acts button').click();out.moved=$('#page').getBoundingClientRect().top-y;
+  n.close();set(app({reloadNeeded:'9'}));button.click();[...panel.querySelectorAll('.fn-acts button')].forEach(b=>b.click());out.did=did.join();
+  out.small=[...panel.querySelectorAll('a,button')].filter(b=>b.getBoundingClientRect().height<43).length;
+  out.keys=(document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'})),!panel.classList.contains('on'));
+  out.lines=['Front page: coming back finds your place (auto-rmea4)','Fix tools/dashboard/server.py','Guard _load_template','Undo 6b87ff8c7','auto-9jvnd: notices','',null,'A decade of defaced walls'].map(FrontNotices.headline);
+  set(run({},'Fix server.py'));out.unnamed=!/server.py/.test(panel.textContent);
+  n.stop();out.stops=button.hidden;return JSON.stringify(out)})()`;
+(async () => {
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  await browser('set', 'viewport', '402', '874');
+  await browser('open', 'http://127.0.0.1:' + server.address().port + '/');
+  const o = JSON.parse(JSON.parse(await browser('eval', script)));
+  assert.equal(o.text, 'The app is updating itself | It\u2019s taking a little longer than usual. You can keep working. | Being added | Front page: the rows move under a finger | Front page builder');
+  assert.equal(o.link, '/session/autonomy/s1');
+  assert.equal(o.order, 'Not connected. The app is updating itself');
+  assert.equal(o.icons, 2);
+  assert.equal(o.moved, 0);
+  assert.equal(o.did, 'retry,reload,dismiss');
+  assert.equal(o.small, 0);
+  assert.deepEqual(o.lines, ['Front page: coming back finds your place', '', '', '', '', '', '', 'A decade of defaced walls']);
+  for (const k of ['quiet', 'ring', 'target', 'neverClaimsTheEnd', 'staysWhileRead', 'goesOnceRead', 'keys', 'unnamed', 'stops']) assert.equal(o[k], true, k);
+  console.log('PASS front notices');
+})().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => { await browser('close').catch(() => {}); server.close(); });

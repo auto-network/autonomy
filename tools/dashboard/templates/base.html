@@ -14,6 +14,9 @@
        long lifetime, one without a build is rechecked every time. Published
        once rather than scraped off whichever link tag happens to carry it. -->
   <meta name="autonomy-static-version" content="__STATIC_VERSION__">
+  <!-- The newest file this open page is made of, plugins included. A finished
+       restart names the server's, so the page knows when it is out of date. -->
+  <meta name="autonomy-page-version" content="__PAGE_VERSION__">
   __VOICE_ENDPOINT_META__
   <script>
     /* The same value as a query string, for markup that cannot carry the
@@ -449,6 +452,56 @@
       position: absolute; left: 60px; right: 60px; top: auto; min-width: 0; min-height: 44px; display: flex;
       align-items: center; justify-content: center; gap: 8px;
       font-size: 15px; font-weight: 550; color: var(--fp-soft); background: none; border: 0;
+    }
+    /* What the app does by itself, left of the status (js/lib/front-notices.js).
+       On the front page it takes the place of the restart bar. */
+    #front-page-notices, #front-page-notices-panel { display: none; }
+    body.front-page .sse-banner { display: none !important; }
+    body.front-page #front-page-notices:not([hidden]) {
+      position: absolute; left: 46px; z-index: 1; min-width: 44px; height: 44px; padding: 0 5px; display: flex; align-items: center;
+      justify-content: center; gap: 3px; border: 0; border-radius: 14px; background: none; color: var(--fp-ink); transition: background .15s;
+    }
+    body.front-page #front-page-notices[aria-expanded="true"] { background: var(--fp-panel); }
+    body.front-page #front-page-notices:not([hidden]) ~ #front-page-status { left: 92px; right: 92px; }
+    body.front-page #front-page-notices:has(> :nth-child(2)) ~ #front-page-status { left: 114px; right: 114px; }
+    .fn-icon { flex: none; display: block; width: 26px; height: 26px; }
+    .fn-icon :is(path, circle):not(mask *) { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .fn-icon :is(.work, .good, .bad, .bad path):not(mask *) { stroke-width: 2.1; }
+    .fn-icon .work:not(mask *) { stroke: oklch(var(--fp-dot, .8) .13 245); }
+    .fn-icon .good:not(mask *) { stroke: oklch(calc(var(--fp-dot, .8) - .03) .15 152); }
+    .fn-icon :is(.bad, .bad path):not(mask *) { stroke: oklch(calc(var(--fp-dot, .8) - .05) .15 32); }
+    .fn-icon .faint { stroke-opacity: .26; }
+    .fn-icon :is(.fill, .turn) { transform: rotate(-90deg); transform-origin: 13px 13px; }
+    .fn-icon .fill { transition: stroke-dasharray .7s linear; }
+    .fn-icon .turn { animation: front-page-turn 1.5s linear infinite; }
+    #front-page-notices .fn-icon { animation: fn-come .34s cubic-bezier(.22,.9,.28,1); }
+    @keyframes fn-come { from { transform: scale(.4); opacity: 0; } }
+    body.front-page #front-page-notices-panel {
+      display: block; position: fixed; z-index: 58; top: calc(env(safe-area-inset-top, 0px) + 62px); left: 16px; width: min(370px, calc(100vw - 32px));
+      max-height: calc(100dvh - 90px - env(safe-area-inset-top, 0px)); overflow-y: auto; padding: 6px 20px; border-radius: 24px; background: var(--fp-panel); color: var(--fp-ink);
+      box-shadow: 0 0 0 1px color-mix(in oklab, var(--fp-ink) 10%, transparent), 0 24px 70px rgb(0 0 0 / var(--fp-shade, .7));
+      font-size: 16.5px; line-height: 1.45; opacity: 0; visibility: hidden; transform: translateY(-8px) scale(.97); transform-origin: 54px 0;
+      transition: opacity .16s, transform .26s cubic-bezier(.22,.9,.28,1), visibility 0s .26s;
+    }
+    body.front-page #front-page-notices-panel.on { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+    .fn-row { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 0 13px; padding: 16px 0; }
+    .fn-row + .fn-row { border-top: 1px solid color-mix(in oklab, var(--fp-ink) 12%, transparent); }
+    .fn-row h3 { margin: 0; font-size: 18px; line-height: 1.3; font-weight: 620; letter-spacing: -.01em; }
+    .fn-row p { margin: 4px 0 0; color: color-mix(in oklab, var(--fp-ink) 82%, var(--fp-bg)); text-wrap: pretty; }
+    .fn-row .fn-small { margin-top: 13px; font-size: 15px; color: var(--fp-soft); }
+    .fn-row .fn-what { margin-top: 2px; font-size: 16px; color: var(--fp-ink); overflow-wrap: anywhere; }
+    .fn-row a { display: inline-flex; align-items: center; min-height: 44px; color: var(--fp-ink); font-size: 15.5px; font-weight: 600; text-decoration: underline; text-underline-offset: 5px; text-decoration-color: var(--fp-soft); }
+    .fn-acts { display: flex; gap: 9px; margin-top: 14px; }
+    .fn-acts button { flex: 1; min-height: 48px; border: 0; border-radius: 15px; font-weight: 600; color: var(--fp-ink); background: color-mix(in oklab, var(--fp-ink) 14%, var(--fp-bg)); }
+    .fn-acts button.first { color: var(--fp-bg); background: oklch(calc(var(--fp-dot, .8) - .06) .075 250); }
+    @media (min-width: 900px) {
+      /* A fixed distance from the middle, so it stays put while the status changes its words. */
+      body.front-page #front-page-notices:not([hidden]) { left: auto; right: calc(50% + 150px); }
+      body.front-page #front-page-notices-panel { left: auto; right: calc(50% + 150px); transform-origin: calc(100% - 22px) 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #front-page-notices .fn-icon { animation: none; } .fn-icon .turn { animation-duration: 6s; }
+      body.front-page #front-page-notices-panel { transition-duration: .01ms; }
     }
     #front-page-status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #front-page-status i { flex: none; width: 26px; height: 26px; }
@@ -2367,6 +2420,9 @@
   <div id="sidebar-overlay" class="hidden fixed inset-0 bg-black/50 z-30 md:hidden"
        onclick="closeSidebar()"></div>
 
+  <!-- What the front page's notices say (js/lib/front-notices.js) -->
+  <div id="front-page-notices-panel" role="dialog" aria-label="Notices" inert></div>
+
   <!-- Toast container (global, all pages) -->
   <div id="toast-container"></div>
 
@@ -2498,6 +2554,7 @@
           </svg>
         </button>
       </div>
+      <button type="button" id="front-page-notices" aria-haspopup="dialog" aria-expanded="false" hidden></button>
       <button type="button" id="front-page-status"><i aria-hidden="true"></i><span></span></button>
       <div id="app-topbar-slot" class="order-4 hidden items-center gap-2"></div>
       <span class="order-4 text-sm text-gray-400 hidden md:inline" id="page-title"></span>
@@ -3043,6 +3100,7 @@
   <script src="/static/js/lib/feature-flags.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/haptics.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/status-shape.js?v=__STATIC_VERSION__"></script>
+  <script src="/static/js/lib/front-notices.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/voice-store.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/voice-capture.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/voice-ui.js?v=__STATIC_VERSION__"></script>

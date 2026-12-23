@@ -49,6 +49,13 @@
   var RESTART_FALLBACK_MS = 10000;
   var RESTART_RECENT_MS = 120000;
   var INTERRUPTED_CLEAR_MS = 5000;
+  // A lost connection, as a state rather than an announcement: since when the
+  // stream has been silent, for as long as it is. A short gap is not one, and
+  // the gap of a restart is the restart until it takes far too long.
+  var _aliveTs = Date.now();                // last proof that the server is there
+  var _downSince = 0;
+  var LOST_AFTER_MS = 5000;
+  var LOST_IN_RESTART_MS = 20000;
 
   function _dispatch(topic, data) {
     var set = _handlers[topic];
@@ -95,6 +102,41 @@
     }
   }
 
+  function _pageVersion() {
+    var m = typeof document !== 'undefined' && document.querySelector
+      && document.querySelector('meta[name="autonomy-page-version"]');
+    var v = m && m.getAttribute('content');
+    return v && v !== '__PAGE_VERSION__' ? v : '';
+  }
+
+  function _alive() {
+    _aliveTs = Date.now();
+    _downSince = 0;
+    _setLost(0);
+  }
+
+  function _setLost(since) {
+    if (!window.Alpine) return;
+    try {
+      var app = Alpine.store('app');
+      if (app && app.connectionLost !== since) app.connectionLost = since;
+    } catch (e) { /* Alpine not initialised yet */ }
+  }
+
+  function _connectionTick() {
+    // A hidden tab hears nothing, and that is no fault: start over when seen.
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') { _downSince = 0; return; }
+    var offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    var open = !!_es && (_es.readyState === undefined || _es.readyState === 1);
+    var now = Date.now();
+    // _aliveTs, not _lastSeenTs: the watchdog moves that one at every new attempt.
+    if (!offline && open && now - _aliveTs <= WATCHDOG_MS) return;      // _alive() ends it
+    if (!_downSince) _downSince = now;
+    var restarting = false;
+    try { restarting = !!Alpine.store('app').restartStatus; } catch (e) { /* not initialised yet */ }
+    if (offline || now - _downSince >= (restarting ? LOST_IN_RESTART_MS : LOST_AFTER_MS)) _setLost(_aliveTs);
+  }
+
   function _restartTick() {
     if (!window.Alpine) return;
     try {
@@ -132,6 +174,12 @@
       current.duration_ms = Math.max(0, Date.now() - Number(current.started_at_ms));
     }
     current.phase = 'complete';
+    // Only a page that is really older than the server's files needs a reload.
+    try {
+      var mine = _pageVersion(), theirs = String(current.page_version || '');
+      var app = Alpine.store('app');
+      if (mine && theirs && mine !== theirs && app.reloadDismissed !== theirs) app.reloadNeeded = theirs;
+    } catch (e) { /* Alpine not initialised yet */ }
     _armRestartTimer(current, RESTART_DISMISS_MS, _dismissRestart);
   }
 
@@ -210,6 +258,7 @@
     _es.addEventListener(topic, function(e) {
       try {
         _lastSeenTs = Date.now();   // any event proves the stream is alive
+        _alive();
         var parts = e.lastEventId.split(':');
         var seq = parseInt(parts[0], 10) || 0;
         var epoch = parseInt(parts[1], 10) || 0;
@@ -309,13 +358,14 @@
     if (cid) url += '?client_id=' + encodeURIComponent(cid);
     _es = new EventSource(url);
     _es.addEventListener('open', function() {
+      _alive();
       window.dispatchEvent(new CustomEvent('autonomy:dashboard-online'));
     });
     _esConnectedAt = Date.now();
     _lastSeenTs = Date.now();
     // The server emits `heartbeat` only when the stream is otherwise idle;
     // receiving one proves liveness and feeds the watchdog during quiet periods.
-    _es.addEventListener('heartbeat', function() { _lastSeenTs = Date.now(); });
+    _es.addEventListener('heartbeat', function() { _lastSeenTs = Date.now(); _alive(); });
 
     // Attach listeners for any topics already registered before _connect ran.
     for (var topic in _handlers) {
@@ -359,6 +409,7 @@
   function _startWatchdog() {
     if (_watchdogTimer) return;
     _watchdogTimer = setInterval(_watchdogTick, 5000);
+    setInterval(_connectionTick, 1000);
     if (typeof document !== 'undefined' && document.addEventListener) {
       document.addEventListener('visibilitychange', function() {
         if (document.visibilityState === 'visible') _watchdogTick();
@@ -636,6 +687,10 @@
       restartStatus: null,
       restartNowMs: Date.now(),
       dismissRestart: _dismissRestart,
+      connectionLost: 0,          // ms wall clock of the last sign of the server; 0 while connected
+      reloadNeeded: '',           // the version of the page's files this tab does not have yet
+      reloadDismissed: '',
+      dismissReload: function() { this.reloadDismissed = this.reloadNeeded; this.reloadNeeded = ''; },
       restartCause: function() {
         // What triggered this restart: the merged session + commit headline,
         // or a direct host file edit. Server-computed (server.py

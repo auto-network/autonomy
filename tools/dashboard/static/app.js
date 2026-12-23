@@ -2241,9 +2241,14 @@ const FRONT_PAGE_COLORS = {
   bad: 'oklch(calc(var(--fp-dot, .8) - .05) .15 32)', dim: 'color-mix(in oklab, var(--fp-ink) 38%, var(--fp-bg))',
 };
 
+function _dashboardStore() {
+  try { return window.Alpine.store('app'); } catch (_e) { return null; }   // not started yet
+}
+
 function _frontPageStatus(frame) {
   const w = frame && frame.contentWindow;
-  if (navigator.onLine === false || (w && w.SUMMARY_OK_AT && Date.now() - w.SUMMARY_OK_AT > 75000)) {
+  // The stream's own word first: the icon beside this says the same, at the same moment.
+  if (_dashboardStore()?.connectionLost || navigator.onLine === false || (w && w.SUMMARY_OK_AT && Date.now() - w.SUMMARY_OK_AT > 75000)) {
     return [{ id: 'off', text: 'Not connected', tone: 'off', color: FRONT_PAGE_COLORS.bad }];
   }
   const root = document.querySelector('[data-testid="central-attention-root"]');
@@ -2304,9 +2309,25 @@ function renderSummaryFragment() {
   const follow = () => { place(); requestAnimationFrame(place); };
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
   const shape = window.StatusShape.mount(status.firstElementChild);
+  const notices = window.FrontNotices.mount({
+    button: document.getElementById('front-page-notices'),
+    panel: document.getElementById('front-page-notices-panel'),
+    actions: {
+      retry: () => window.reconnectEvents(),
+      reload: () => window.location.reload(),
+      dismissReload: () => { _dashboardStore().dismissReload(); paint(); },
+    },
+  });
+  // A session goes by its name; one this tab doesn't know stays unnamed.
+  const titleOf = (name) => { try { return window.Alpine.store('sessions')[name].label || ''; } catch (_e) { return ''; } };
+  // A tap on the page itself lands in its frame, not here.
+  frame.addEventListener('load', () => {
+    if (frame.contentDocument) frame.contentDocument.addEventListener('pointerdown', () => notices.close(), true);
+  });
   let showing = '';
   let turnedAt = Date.now();
   const paint = () => {
+    notices.set(window.FrontNotices.from(_dashboardStore(), titleOf));
     const items = _frontPageStatus(frame);
     // Hold on to the thing being read, not to its number: others come and go.
     let i = items.findIndex((x) => x.id === showing);
@@ -2383,6 +2404,7 @@ function renderSummaryFragment() {
   window.addEventListener('app:navigating', () => {
     clearInterval(timer);
     clearInterval(keeper);
+    notices.stop();
     shape.stop();
     sized.disconnect();
     window.removeEventListener('resize', place);

@@ -14,7 +14,7 @@ const vm = require('vm');
 const REPO_ROOT = process.env.REPO_ROOT || '/workspace/repo';
 const EVENTS_JS = path.join(REPO_ROOT, 'tools/dashboard/static/js/events.js');
 
-function makeHarness() {
+function makeHarness({ pageVersion = '' } = {}) {
   let now = 1_000_000;
   let nextTimer = 1;
   const timers = new Map();
@@ -61,6 +61,7 @@ function makeHarness() {
   };
   const document = {
     visibilityState: 'visible',
+    querySelector: (q) => q.includes('autonomy-page-version') && pageVersion ? { getAttribute: () => pageVersion } : null,
     addEventListener(name, fn) {
       (documentListeners[name] ||= []).push(fn);
     },
@@ -106,7 +107,8 @@ function makeHarness() {
 
   const app = () => Alpine.store('app');
   const emit = (...a) => FakeEventSource.instance.emit(...a);
-  return { app, emit, advance, now: () => now };
+  const beat = (ms) => { for (let t = 0; t < ms; t += 5000) { FakeEventSource.instance.listeners.heartbeat(); advance(5000); } };
+  return { app, emit, advance, beat, document, navigator: sandbox.navigator, now: () => now };
 }
 
 let failures = 0;
@@ -252,6 +254,64 @@ function testColdTabSeesOnlyACompletionToast() {
   check(h.app().restartStatus === null, 'which dismisses on its own');
 }
 
+function testALostConnectionIsAStateForAsLongAsItLasts() {
+  const h = makeHarness();
+  h.emit(1, 10, 'nav', {});
+  h.beat(60000);
+  check(h.app().connectionLost === 0, 'a stream with heartbeats is connected');
+  const last = h.now() - 5000;
+  h.advance(12000);
+  check(h.app().connectionLost === 0, 'a short silence says nothing');
+  h.advance(16000);
+  check(h.app().connectionLost === last, 'a lasting one says since when');
+  h.advance(300000);
+  check(h.app().connectionLost === last, 'and does not clear itself, nor start over at each reconnect');
+  h.emit(2, 10, 'nav', {});
+  check(h.app().connectionLost === 0, 'the first sign of the server ends it');
+  h.navigator.onLine = false;
+  h.advance(1000);
+  check(h.app().connectionLost > 0, 'a phone without a network is told at once');
+  h.navigator.onLine = true;
+  h.beat(5000);
+  h.document.visibilityState = 'hidden';
+  h.advance(600000);
+  check(h.app().connectionLost === 0, 'a hidden page hears nothing, and that is no fault');
+}
+
+function testTheGapOfARestartIsTheRestart() {
+  const h = makeHarness();
+  beginHandoff(h, h.now());
+  h.navigator.onLine = true;
+  h.advance(30000);
+  check(h.app().connectionLost === 0, 'silence during a restart is not a second notice');
+  h.advance(15000);
+  check(h.app().connectionLost > 0, 'until it has lasted far too long');
+}
+
+function testAReloadIsNeededOnlyWhenThePageIsOlder() {
+  const done = (h, version) => {
+    const t0 = h.now();
+    beginHandoff(h, t0);
+    h.emit(3, 10, 'server:restart', { phase: 'complete', started_at_ms: t0, duration_ms: 9000, page_version: version });
+  };
+  let h = makeHarness({ pageVersion: '100' });
+  done(h, '100');
+  check(h.app().reloadNeeded === '', 'a restart that changed none of the page asks for nothing');
+  h = makeHarness({ pageVersion: '100' });
+  done(h, '200');
+  check(h.app().reloadNeeded === '200', 'one that did says so');
+  h.advance(60000);
+  check(h.app().reloadNeeded === '200', 'for as long as the page is old');
+  h.app().dismissReload();
+  check(h.app().reloadNeeded === '' && h.app().reloadDismissed === '200', 'until it is dismissed');
+  h = makeHarness({ pageVersion: '100' });
+  done(h, undefined);
+  check(h.app().reloadNeeded === '', 'an older server says nothing, so nothing is offered');
+}
+
+testALostConnectionIsAStateForAsLongAsItLasts();
+testTheGapOfARestartIsTheRestart();
+testAReloadIsNeededOnlyWhenThePageIsOlder();
 testHandoffShowsCauseAndProgressWhileTheOldWorkerServes();
 testEpochChangeKeepsTheBannerAndCompletionDismissesOnce();
 testMissedCompletionFallsBackAfterTheNewEpoch();

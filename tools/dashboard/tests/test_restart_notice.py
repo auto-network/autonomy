@@ -25,6 +25,8 @@ def test_restart_notice_round_trip_emits_completion(tmp_path, monkeypatch):
         "commit_hash": "abc123", "commit_headline": "Make reloads visible",
     })
 
+    monkeypatch.setattr(server, "_page_version", lambda: "42")
+
     server._write_restart_notice({"started_at_ms": 1})
     queue = bus.subscribe()
     asyncio.run(server._emit_restart_complete())
@@ -36,7 +38,25 @@ def test_restart_notice_round_trip_emits_completion(tmp_path, monkeypatch):
     assert payload["started_at_ms"] == 1
     assert payload["duration_ms"] >= 0
     assert payload["commit_headline"] == "Make reloads visible"
+    assert payload["page_version"] == "42"
     assert not notice_path.exists()
+
+
+def test_the_page_version_moves_with_what_a_tab_is_made_of(tmp_path, monkeypatch):
+    """A plugin's page counts; Python and tests don't: a restart brings those."""
+    monkeypatch.setattr(server, "__file__", str(tmp_path / "server.py"))
+    for name, at in {"static/app.js": 100, "templates/base.html": 200, "plugins/summary/page/view.html": 300,
+                     "plugins/summary/runtime.py": 900, "plugins/summary/tests/browser/x.html": 900}.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+        os.utime(path, (at, at))
+    assert server._page_version() == "300"
+
+
+def test_the_shell_is_stamped_with_the_page_version(monkeypatch):
+    monkeypatch.setattr(server, "_page_version", lambda: "4242")
+    assert '<meta name="autonomy-page-version" content="4242">' in server._load_template("base.html")
 
 
 def test_restart_notice_reader_rejects_invalid_state(tmp_path, monkeypatch):

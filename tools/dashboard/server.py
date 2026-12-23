@@ -439,6 +439,28 @@ def _static_version() -> str:
     logger.warning("[static_version] computed in %.1fms → %s", elapsed_ms, version)
     return version
 
+
+#: What an open tab holds on to until it is reloaded. Python is not on the
+#: list: a restart alone brings that.
+_PAGE_FILES = {".js", ".mjs", ".css", ".html", ".woff2", ".svg"}
+
+
+def _page_version() -> str:
+    """The newest change to anything an open tab is made of: the shell's own
+    static files and templates, and the plugins' pages, which
+    :func:`_static_version` leaves out. The shell is stamped with it, and a
+    finished restart carries it, so a tab can tell that it is out of date."""
+    here = Path(__file__).parent
+    newest = 0.0
+    for root in (here / "static", here / "templates", here / "plugins"):
+        for path in root.rglob("*"):
+            if path.suffix in _PAGE_FILES and "tests" not in path.parts:
+                try:
+                    newest = max(newest, path.stat().st_mtime)
+                except OSError:                         # replaced while we looked
+                    continue
+    return str(int(newest))
+
 DISPATCH_STATE_PATH = DATA_ROOT / "dispatch.state"
 # Tests override this via the DASHBOARD_EVENT_BUS_STATE env var to avoid
 # polluting the real repo path when TestClient drives the lifespan.
@@ -664,6 +686,10 @@ async def _emit_restart_complete() -> None:
         "expected_ms": _RESTART_EXPECTED_MS,
     }
     payload.update(_current_headline_context())
+    try:
+        payload["page_version"] = await asyncio.to_thread(_page_version)
+    except Exception:  # noqa: BLE001 — unknown: the tab offers no reload
+        logger.warning("could not tell the version of the page's files", exc_info=True)
     # The attribution was computed by the pre-restart worker and persisted in
     # the notice; carry it into the completion toast so the operator still sees
     # who/what caused this restart after the reload.
@@ -15649,6 +15675,7 @@ def _load_template(name: str, **context) -> str:
         **context,
     )
     return content.replace("__STATIC_VERSION__", _static_version()).replace(
+        "__PAGE_VERSION__", _page_version()).replace(
         "__VOICE_ENDPOINT_META__", voice_service_config.meta(),
     )
 
