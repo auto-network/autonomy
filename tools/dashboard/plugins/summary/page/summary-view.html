@@ -669,7 +669,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    if(l.length>n){var b=el('button','rest_',(l.length-n)+' more');b.onclick=function(e){e.stopPropagation();var a=t&&wishes(t);if(!a){l.slice(n).forEach(function(x){u.insertBefore(add(el('li'),wishMark(x),el('span',null,x.line)),b)});b.remove();return}selectTopic(t.id);toFront(t,a.id);drawStack()};u.appendChild(b)}return u}
  function count_(q){function n(l,k){return (l||[]).filter(function(x){return k.indexOf(x.state)>=0}).length}
    var l=[[n(q.open,['making','built']),'being built'],[n(q.open,['heard','closed']),'waiting'],[n(q.open,['undone']),'taken out again'],[n(q.today,['live']),'live today'],[n(q.today,['declined']),'not being done']].filter(function(x){return x[0]});
-   return l.map(function(x,i){var w=FEW[x[0]]||String(x[0]);return (i?w.toLowerCase():w)+' '+x[1]}).join(', ')+'.'}
+   /* in words up to twelve; one number beyond that and all are numerals */
+   var words=l.every(function(x){return FEW[x[0]]});return l.map(function(x,i){var w=words?FEW[x[0]]:String(x[0]);return (i?w.toLowerCase():w)+' '+x[1]}).join(', ')+'.'}
  /* on the pile: what isn't live yet, five at most, then what went live today; the rest in one line. It scrolls in the card like any other. */
  function faceAsked(c,a){var o=a.q.open||[],d=a.q.today||[],b,go=function(x){expand({kind:'asked',id:'wish:'+x.id,ask:x.line,item:x,topic:a.topic,all:a},c)};
    c.textContent='';c.className='card info asked';c.setAttribute('aria-label','You asked for: '+count_(a.q));add(c,el('h2',null,'You asked for'),wishList('',o.slice(0,5),go),wishList(today_(a),d,go));
