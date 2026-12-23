@@ -53,7 +53,7 @@ async function check(size, kind, code) {
     // a quiet section, opened on purpose
     $('.topics .rest').click();await wait();out.showsTheQuiet=row().join()==='Section a,Section b,Section c,Section d';
     $('.topics [data-id=c]').click();await wait(400);const link=$('.stack .plain');
-    out.asksInWordsOnly=!all('.stack .opt').length&&$('.clear').innerText.includes('Nothing needs you')&&link.textContent==='Write where this stands'&&link.offsetHeight>=48;
+    out.asksInWordsOnly=!all('.stack .opt').length&&$('.clear').innerText.includes('Nothing needs you')&&link.textContent==='Have this written'&&link.offsetHeight>=48;
     link.click();await wait();out.started=sent.length===1&&sent[0].topic==='c'&&!$('.stack .plain')&&/Writing where this stands/.test($('.clear').innerText);
     out.fits=D.documentElement.scrollWidth<=402;`);
   await check(phone, 'status', `out.asToday=$('.card').dataset.id==='status:a'&&$('.card h2').textContent.includes('ready')&&gone();
@@ -62,7 +62,7 @@ async function check(size, kind, code) {
   for (const size of [phone, ['375', '667']]) for (const kind of ['asks', 'status', 'empty'])
     await check(size, kind, `await wait(200);out.nothingToScroll=D.documentElement.scrollHeight<=innerHeight;scrollTo(0,99);await wait(50);out.staysPut=scrollY===0;out.noLineUnderThePile=!$('.under p');`);
   await check(phone, 'wrong-start', `out.startsWhereSomethingIs=$('.card').dataset.id==='q1'&&$('.topics [aria-selected=true]').dataset.id==='a';`);
-  await check(phone, 'empty', `out.saysItOnce=(D.body.innerText.match(/Nothing needs you/g)||[]).length===1&&gone()&&row().join()==='3 quiet'&&!$('.stack .plain')&&!$('.stack .why');
+  await check(phone, 'empty', `out.saysItOnce=(D.body.innerText.match(/Nothing needs you/g)||[]).length===1&&gone()&&row().join()==='3 quiet';out.andOffersToHaveItWritten=all('.stack .plain').map(b=>b.textContent).join()==='Have this written'&&!all('.stack .opt').length&&!$('.stack .why');
     next(t=>{t[2].asks=[${JSON.stringify(ask('q7'))}]});await wait(1200);out.thenAQuestion=$('.card').dataset.id==='q7'&&row().join()==='Section d,2 quiet';`);
   for (const size of [phone, desk]) await check(size, 'told', `const c=()=>$('.card,.big.info'),b=()=>[...c().querySelectorAll('button')].find(x=>x.textContent==='Dismiss');
     out.aStatusCanBeDismissed=!!b()&&b().getBoundingClientRect().height>=44;b().click();await wait(900);
