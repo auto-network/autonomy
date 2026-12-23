@@ -1615,9 +1615,7 @@ async def api_disclosure_verdicts(request):
     if not isinstance(keys, list) or len(keys) > 2000 or not all(
             isinstance(key, str) and KEY_RE.fullmatch(key) for key in keys):
         return JSONResponse({"error": "body must be {keys}: up to 2000 scan keys"}, status_code=400)
-    found = {}
-    for start in range(0, len(keys), 500):
-        found.update(await asyncio.to_thread(verdicts.read, keys[start:start + 500], DISCLOSURE_ORG))
+    found = await asyncio.to_thread(verdicts.read, keys, DISCLOSURE_ORG)
     queued = await asyncio.to_thread(verdicts.waiting, DISCLOSURE_ORG)
     return JSONResponse({"verdicts": {key: {**verdict, "again": verdicts.judged_by_older_rules(verdict),
                                             "waits_for_second": verdicts.waits_for_second(verdict),

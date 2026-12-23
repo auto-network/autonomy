@@ -117,8 +117,9 @@ def _shown(records: dict[str, dict]) -> list[dict]:
     from tools.disclosure import verdicts
 
     waiting = [commit["key"] for item in records.values() if item["state"] == "waiting" for commit in item["commits"]]
-    found, reviewers = verdicts.read(waiting[:500], ORG), _home().get("reviewers") or []
-    return [{"id": key, **item, "missing": record.missing(item, found, reviewers) if item["state"] == "waiting" else []}
+    found, reviewers = verdicts.read(waiting, ORG), _home().get("reviewers") or []
+    return [{"id": key, **item, "missing": record.missing(item, found, reviewers) if item["state"] == "waiting" else [],
+             "stopped_after": record.stopped_after(item)}
             for key, item in sorted(records.items())]
 
 
@@ -190,4 +191,5 @@ async def api_landing_home(request: Request) -> Response:
 @_FLEET_ORG
 async def api_landing_act(request: Request) -> Response:
     request_id, action = request.path_params["request_id"], request.path_params["action"]
-    return await _run(request, lambda by, body: _shown({request_id: record.act(ORG, by, request_id, action, body)})[0])
+    return await _run(request, lambda by, body: _shown({request_id: record.act(
+        ORG, by, request_id, action, body, _home().get("reviewers") or [])})[0])

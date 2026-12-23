@@ -28,8 +28,8 @@ LANDING_REQUEST_REVISION = 1
 LANDING_HOME_SET_ID = "autonomy.landing.home"
 LANDING_HOME_REVISION = 1
 
-#: ``unrecognised``: commits with its messages are on master, but not the
-#: changes it names; nobody can say that what was judged is what landed.
+#: ``unrecognised``: a person closed it, because it reached master in a form
+#: that is not the changes it names; watch mode never closes one as that.
 STATES = ("waiting", "landed", "unrecognised", "withdrawn")
 ID_RE = re.compile(r"\d{8}T\d{6}-[0-9a-f]{10}")
 
@@ -72,7 +72,10 @@ class LandingRequestV1(SettingSchema):
     tests: list = field(default_factory=list, description="[{by, at, passed, failed, note}]: what a session reported.")
     landed: list = field(default_factory=list, description="The commits it became on master.")
     ended_at: str = field(default="", description="When it landed, or was seen on master, or was withdrawn.")
-    ready_at: str = field(default="", description="Since when nothing stops it: the program would land it then.")
+    would_land_at: str = field(default="", description=(
+        "The first moment nothing stopped it. The program would have landed it then; kept whatever came after."))
+    seen_as: list = field(default_factory=list,
+                          description="Commits on master with its messages, but not its changes. It stays open.")
     stopped_by: list = field(default_factory=list,
                              description="What still stopped it when it landed; empty: the program would have too.")
 

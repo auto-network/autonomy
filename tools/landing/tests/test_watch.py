@@ -1,7 +1,11 @@
-"""Watch mode: what the program would have done, and that it does nothing."""
+"""Watch mode: what the program would have done, that the numbers can't
+flatter it, and that it does nothing itself. The cases are the night of
+2026-12-22 as auto-1222-192551 found them in review."""
 from __future__ import annotations
 
+import os
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,99 +13,244 @@ from tools.disclosure.scan_key import scan_key
 from tools.landing import record, watch
 from tools.landing.tests.test_landing import store  # noqa: F401 -- the fixture
 
-ORG, READER = "autonomy", "auto-reader@SJC"
-
-
-def _git(repo, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
-                           "-c", "commit.gpgsign=false", *args],
-                          capture_output=True, text=True, check=True).stdout.strip()
+ORG, READER, AUTHOR = "autonomy", "auto-reader@SJC", "auto-author@Home"
+NONE = {"too_early": 0, "same": 0, "refused": 0, "unrecognised": 0, "left": 0, "would_now": 0}
 
 
 @pytest.fixture
 def world(tmp_path, monkeypatch, store):  # noqa: F811
-    """Master, and a session's branch with two commits handed over."""
-    repo = tmp_path / "repo"
+    """Master and a clock that both the records and git follow."""
+    repo, now = tmp_path / "repo", SimpleNamespace(at=0)
     subprocess.run(["git", "init", "-q", "-b", "master", str(repo)], check=True)
 
-    def commit(name):
-        (repo / name).write_text("x\n")
-        _git(repo, "add", "-A")
-        _git(repo, "commit", "-q", "-m", f"add {name}")
-        return _git(repo, "rev-parse", "HEAD")
+    def stamp():
+        return f"2026-12-23T01:{now.at // 60:02d}:{now.at % 60:02d}Z"
 
-    commit("base")
-    _git(repo, "checkout", "-q", "-b", "work")
-    shas = [commit("a"), commit("b")]
-    _git(repo, "checkout", "-q", "master")
-    commit("someone-elses")
-    commits = [{"sha": sha, "key": scan_key(repo, sha), "title": "t"} for sha in shas]
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
+            capture_output=True, text=True, check=True, env={**os.environ, "GIT_COMMITTER_DATE": stamp()}).stdout.strip()
+
+    def tick(seconds=10):
+        now.at += seconds
+
+    def commit(name, text="x\n", message=None):
+        (repo / name).write_text(text)
+        git("add", "-A")
+        git("commit", "-q", "-m", message or f"add {name}")
+        return git("rev-parse", "HEAD")
+
+    monkeypatch.setattr(record, "_now", stamp)
     clear: dict[str, dict] = {}
     monkeypatch.setattr("tools.disclosure.verdicts.read", lambda keys, org: {k: clear[k] for k in keys if k in clear})
-    request_id = record.request(ORG, "auto-author@Home", "autonomy", commits)
+    commit("base", "".join(f"line {n}\n" for n in range(9)))
+    git("checkout", "-q", "-b", "work")
+    shas = [commit("a"), commit("b")]
+    git("checkout", "-q", "master")
+    tick()
 
-    def ready():
-        clear.update({commit["key"]: {"verdict": "clear"} for commit in commits})
-        record.act(ORG, "auto-author@Home", request_id, "tested", {"passed": 3, "failed": 0})
-        record.act(ORG, READER, request_id, "review", {"clear": True})
+    def ask(shas=tuple(shas)):
+        request_id = record.request(ORG, AUTHOR, "autonomy",
+                                    [{"sha": s, "key": scan_key(repo, s), "title": "t"} for s in shas])
+        tick()
+        return request_id
 
-    return repo, shas, request_id, ready, store
+    def ready(request_id):
+        for item in store[request_id]["commits"]:
+            clear.setdefault(item["key"], {"verdict": "clear", "scanned_at": stamp()})
+        act(request_id, AUTHOR, "tested", passed=3, failed=0)
+        act(request_id, READER, "review", clear=True)
 
+    def act(request_id, by, action, **body):
+        record.act(ORG, by, request_id, action, body, [READER])
+        tick()
 
-def _look(repo):
-    return watch.look(ORG, repo, [READER])
+    def land(*args):
+        git("cherry-pick", *(args or shas))
+        tick()
 
-
-def test_it_notes_when_nothing_stops_a_change_and_when_something_does_again(world):
-    repo, _shas, request_id, ready, rows = world
-    assert _look(repo) == [] and rows[request_id]["ready_at"] == ""
-    ready()
-    assert _look(repo) == [request_id] and rows[request_id]["ready_at"]
-    assert _look(repo) == []                    # nothing new, nothing written
-    record.act(ORG, "auto-holder@SJC", request_id, "hold", {"text": "wait"})
-    assert _look(repo) == [request_id] and rows[request_id]["ready_at"] == ""
-
-
-def test_a_landing_the_program_would_have_done_too(world):
-    repo, shas, request_id, ready, rows = world
-    ready()
-    _git(repo, "cherry-pick", *shas)            # as an agent lands: other ids, the same changes
-    before = _git(repo, "rev-parse", "HEAD")
-    assert _look(repo) == [request_id]
-    row = rows[request_id]
-    assert (row["state"], row["stopped_by"]) == ("landed", [])
-    assert row["landed"] == [_git(repo, "rev-parse", "HEAD~1"), before] and row["landed"] != shas
-    assert _git(repo, "rev-parse", "HEAD") == before        # it moved nothing
-    assert record.compare(rows) == {"same": 1, "refused": 0, "unrecognised": 0, "would_now": 0}
+    return SimpleNamespace(repo=repo, shas=shas, git=git, tick=tick, commit=commit, ask=ask, ready=ready, act=act,
+                           land=land, rows=store, look=lambda: watch.look(ORG, repo, [READER]), stamp=stamp)
 
 
-def test_a_landing_it_would_have_refused_says_why(world):
-    repo, shas, request_id, ready, rows = world
-    ready()
-    record.act(ORG, "auto-holder@SJC", request_id, "hold", {"text": "not yet"})
-    _git(repo, "cherry-pick", *shas)
-    _look(repo)
-    assert rows[request_id]["stopped_by"] == ["On hold by auto-holder@SJC: not yet"]
-    assert record.compare(rows) == {"same": 0, "refused": 1, "unrecognised": 0, "would_now": 0}
+def _count(world, **some):
+    assert record.compare(world.rows) == {**NONE, **some}
 
 
-def test_a_change_that_landed_in_another_form_is_not_recognised_and_not_counted(world):
-    repo, shas, request_id, ready, rows = world
-    ready()
-    _git(repo, "cherry-pick", *shas)
-    (repo / "b").write_text("x\nchanged while landing\n")
-    _git(repo, "commit", "-q", "-a", "--amend", "--no-edit")
-    assert _look(repo) == [request_id]
-    assert rows[request_id]["state"] == "unrecognised"          # never "still waiting"
-    assert rows[request_id]["landed"][1] == _git(repo, "rev-parse", "HEAD")
-    assert record.compare(rows) == {"same": 0, "refused": 0, "unrecognised": 1, "would_now": 0}
-    assert _look(repo) == []
+# ── 1. what it would have landed too early ──────────────────────────────────
+
+
+@pytest.mark.parametrize("by, action, body, why", [
+    ("auto-coordinator@SJC", "hold", {"text": "wait"}, "On hold by auto-coordinator@SJC: wait"),
+    ("auto-coordinator@SJC", "tested", {"passed": 9, "failed": 3}, "auto-coordinator@SJC reported 3 failed tests"),
+    (READER, "review", {"clear": False, "text": "a fault"}, "auto-reader@SJC did not clear it: a fault"),
+    (AUTHOR, "withdraw", {}, "Its request was withdrawn")])
+def test_ready_and_then_stopped_is_the_first_number(world, by, action, body, why):
+    request_id = world.ask()
+    world.ready(request_id)
+    world.look()
+    first = world.rows[request_id]["would_land_at"]
+    assert first
+    world.act(request_id, by, action, **body)
+    world.look()
+    assert world.rows[request_id]["would_land_at"] == first         # never taken back
+    assert record.stopped_after(world.rows[request_id]) == [why]
+    _count(world, too_early=1)
+
+
+def test_it_stays_too_early_when_it_lands_after_all(world):
+    request_id = world.ask()
+    world.ready(request_id)
+    world.act(request_id, "auto-holder@SJC", "hold", text="wait")
+    world.act(request_id, "auto-holder@SJC", "lift")
+    world.land()
+    world.look()                                                    # the first look comes only now
+    assert world.rows[request_id]["state"] == "landed"
+    _count(world, too_early=1)
+
+
+def test_a_hold_before_it_was_ready_is_no_mistake(world):
+    request_id = world.ask()
+    world.act(request_id, "auto-holder@SJC", "hold", text="wait")
+    world.ready(request_id)
+    world.act(request_id, "auto-holder@SJC", "lift")
+    world.look()
+    assert world.rows[request_id]["would_land_at"] == world.rows[request_id]["holds"][0]["lifted_at"]
+    _count(world, would_now=1)
+
+
+# ── 2. landed, taken back, handed over again ────────────────────────────────
+
+
+def test_the_same_change_again_after_a_revert_is_not_landed_yet(world):
+    world.land()
+    world.git("revert", "--no-edit", "HEAD", "HEAD~1")
+    world.tick()
+    request_id = world.ask()
+    world.look()
+    assert world.rows[request_id]["state"] == "waiting" and world.rows[request_id]["seen_as"] == []
+    world.act(request_id, "auto-holder@SJC", "hold", text="still open to a hold")
+    world.act(request_id, "auto-holder@SJC", "lift")
+    world.ready(request_id)
+    world.land()
+    world.look()
+    assert world.rows[request_id]["state"] == "landed"
+    _count(world, same=1)
+
+
+def test_a_better_form_after_a_revert_stays_open_until_it_lands(world):
+    world.land(world.shas[0])
+    world.git("revert", "--no-edit", "HEAD")
+    world.tick()
+    world.git("checkout", "-q", "-b", "again")
+    better = world.commit("a", "better\n", "add a")                 # the same message
+    world.git("checkout", "-q", "master")
+    request_id = world.ask((better,))
+    world.look()
+    assert (world.rows[request_id]["state"], world.rows[request_id]["seen_as"]) == ("waiting", [])
+    world.act(request_id, READER, "review", clear=False, text="not yet")        # and not "too late"
+
+
+def test_what_landed_and_was_then_taken_back_is_not_landed(world):
+    request_id = world.ask()
+    world.land()
+    world.git("revert", "--no-edit", "HEAD")
+    world.look()
+    assert world.rows[request_id]["state"] == "waiting"
+
+
+def test_a_revert_that_was_itself_taken_back_leaves_it_landed(world):
+    request_id = world.ask()
+    world.land()
+    world.git("revert", "--no-edit", "HEAD")
+    world.git("revert", "--no-edit", "HEAD")
+    world.look()
+    assert world.rows[request_id]["state"] == "landed"
+
+
+# ── 3. what it is not sure of ───────────────────────────────────────────────
+
+
+def _lands_altered(world):
+    world.land()
+    (world.repo / "b").write_text("x\nchanged while landing\n")
+    world.git("commit", "-q", "-a", "--amend", "--no-edit")
+
+
+def test_what_landed_in_another_form_is_noted_and_never_closed(world):
+    request_id = world.ask()
+    world.ready(request_id)
+    _lands_altered(world)
+    world.look()
+    row = world.rows[request_id]
+    assert row["state"] == "waiting" and row["seen_as"][1] == world.git("rev-parse", "HEAD")
+    assert world.look() == []
+    world.act(request_id, "auto-holder@SJC", "hold", text="still taken")
+    assert record.compare(world.rows)["unrecognised"] == 1 and record.compare(world.rows)["same"] == 0
+
+
+def test_only_a_reviewer_or_the_operator_closes_it_by_hand(world):
+    request_id = world.ask()
+    _lands_altered(world)
+    head = world.git("rev-parse", "HEAD")
+    for by, landed in ((AUTHOR, [head]), (READER, ["HEAD"]), (READER, [])):
+        with pytest.raises(record.Refused):
+            world.act(request_id, by, "landed", landed=landed)
+    world.act(request_id, READER, "landed", landed=[head])
+    assert world.rows[request_id]["state"] == "unrecognised"
+    _count(world, unrecognised=1)
+
+
+def test_a_request_left_waiting_for_a_day_is_counted(world):
+    request_id = world.ask()
+    world.rows[request_id]["requested_at"] = "2026-01-01T00:00:00Z"
+    _count(world, left=1)
+
+
+# ── 4. judged as it was when it landed ──────────────────────────────────────
+
+
+def test_what_was_written_after_the_landing_does_not_make_it_the_same(world):
+    request_id = world.ask()
+    world.land()
+    world.ready(request_id)                                         # the dashboard was restarting; the look comes late
+    world.look()
+    row = world.rows[request_id]
+    assert "No reviewer has cleared it" in row["stopped_by"] and "No test result" in row["stopped_by"]
+    assert sum("not checked for private information yet" in why for why in row["stopped_by"]) == 2
+    assert row["would_land_at"] == ""
+    _count(world, refused=1)
+
+
+def test_a_hold_lifted_after_the_landing_still_stood_then(world):
+    request_id = world.ask()
+    world.act(request_id, "auto-holder@SJC", "hold", text="not yet")
+    world.ready(request_id)
+    world.land()
+    world.act(request_id, "auto-holder@SJC", "lift")
+    world.look()
+    assert world.rows[request_id]["stopped_by"] == ["On hold by auto-holder@SJC: not yet"]
+    _count(world, refused=1)
+
+
+# ── and that it does nothing itself ─────────────────────────────────────────
+
+
+def test_a_landing_it_would_have_made_too_and_moves_nothing(world):
+    request_id = world.ask()
+    world.ready(request_id)
+    world.land()
+    head = world.git("rev-parse", "HEAD")
+    assert world.look() == [request_id]
+    assert world.rows[request_id]["landed"] == [world.git("rev-parse", "HEAD~1"), head]
+    assert world.git("rev-parse", "HEAD") == head and world.look() == []
+    _count(world, same=1)
 
 
 def test_half_a_change_is_not_landed(world):
-    repo, shas, request_id, _ready, rows = world
-    _git(repo, "cherry-pick", shas[0])
-    assert _look(repo) == [] and rows[request_id]["state"] == "waiting"
+    request_id = world.ask()
+    world.land(world.shas[0])
+    assert world.look() == [] and world.rows[request_id]["state"] == "waiting"
 
 
 def test_only_the_machine_that_keeps_the_records_looks(monkeypatch):
@@ -116,3 +265,14 @@ def test_only_the_machine_that_keeps_the_records_looks(monkeypatch):
     assert looked == []
     monkeypatch.setattr(routes, "_home", lambda: {"machine_pub": "sjc"})
     assert watch.once() == ["x"]
+
+
+def test_the_command_prints_every_number_and_whose_rules_they_are(monkeypatch, capsys):
+    from tools.graph import landing_cmd
+
+    said = {"too_early": 11, "same": 22, "refused": 33, "unrecognised": 44, "left": 55, "would_now": 66}
+    monkeypatch.setattr(landing_cmd, "_call", lambda *_a: {"requests": [], "compared": said})
+    landing_cmd.cmd_list(SimpleNamespace(all=False))
+    out = capsys.readouterr().out
+    assert all(str(n) in out for n in said.values()) and "by the program's own rules" in out
+    assert out.index("11 it would have landed, and somebody stopped them") < out.index("22 landed")

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import re
 import threading
 from datetime import datetime, timezone
 from typing import Any, Iterator
@@ -80,28 +81,63 @@ def _open(org: str, request_id: str) -> dict:
 # ── what still stops one ────────────────────────────────────────────────────
 
 
-def missing(record: dict, verdicts: dict[str, dict], reviewers: list[str]) -> list[str]:
+def missing(record: dict, verdicts: dict[str, dict], reviewers: list[str], at: str = "") -> list[str]:
     """What still stops *record*, a plain sentence each; empty when it may
     land. *verdicts* are the privacy verdicts by key (disclosure.verdicts.read);
     only the review of one of *reviewers*, or the operator's, clears it, and
     anyone's refusal stops it. Everybody's own latest test report counts, so
-    nobody's hides another's failure."""
-    out = [f"On hold by {hold['by']}: {hold['why']}" for hold in record.get("holds") or [] if not hold["lifted_at"]]
-    latest = {review["by"]: review for review in record.get("reviews") or []}
+    nobody's hides another's failure. With *at*, as it was at that moment:
+    what was written later does not count."""
+    def known(items: list[dict] | None) -> list[dict]:
+        return [item for item in items or [] if not at or item["at"] <= at]
+
+    def standing(hold: dict) -> bool:
+        return not hold["lifted_at"] or bool(at and hold["lifted_at"] > at)
+
+    out = [f"On hold by {hold['by']}: {hold['why']}" for hold in known(record.get("holds")) if standing(hold)]
+    latest = {review["by"]: review for review in known(record.get("reviews"))}
     refused = [review for review in latest.values() if not review["clear"]]
     out += [f"{review['by']} reviewed it and did not clear it: {review['note']}" for review in refused]
     if not any(review["clear"] and by in (OPERATOR, *reviewers) for by, review in latest.items()):
         out.append("No reviewer has cleared it" if reviewers else "No reviewer has cleared it: none is named yet")
-    tests = {report["by"]: report for report in record.get("tests") or []}
+    tests = {report["by"]: report for report in known(record.get("tests"))}
     out += [f"{by} reported {report['failed']} failed tests" for by, report in tests.items() if report["failed"]]
     if not any(report["passed"] for report in tests.values()):
         out.append("No test result")
     for commit in record["commits"]:
         verdict = verdicts.get(commit["key"])
-        if not_judged(verdict):
+        if not_judged(verdict) or (at and verdict["scanned_at"] > at):
             out.append(f"{commit['sha'][:9]} is not checked for private information yet")
         elif not cleared(verdict):
             out.append(f"{commit['sha'][:9]} was stopped by the check for private information")
+    return out
+
+
+def would_land_at(record: dict, verdicts: dict[str, dict], reviewers: list[str]) -> str:
+    """The first moment nothing stopped *record*: the program would have
+    landed it then, whatever came after. Empty when there was none."""
+    moments = {record["requested_at"]}
+    for name in ("reviews", "tests", "holds"):
+        moments |= {item["at"] for item in record.get(name) or []}
+    moments |= {hold["lifted_at"] for hold in record.get("holds") or [] if hold["lifted_at"]}
+    moments |= {str((verdicts.get(c["key"]) or {}).get("scanned_at") or "") for c in record["commits"]}
+    return next((at for at in sorted(moments) if at >= record["requested_at"]
+                 and not missing(record, verdicts, reviewers, at)), "")
+
+
+def stopped_after(record: dict) -> list[str]:
+    """What somebody stopped it with after the program would have landed it:
+    each one a landing that should not have happened."""
+    since = record["would_land_at"]
+    if not since:
+        return []
+    out = [f"On hold by {hold['by']}: {hold['why']}" for hold in record["holds"] if hold["at"] >= since]
+    out += [f"{review['by']} did not clear it: {review['note']}"
+            for review in record["reviews"] if not review["clear"] and review["at"] >= since]
+    out += [f"{report['by']} reported {report['failed']} failed tests"
+            for report in record["tests"] if report["failed"] and report["at"] >= since]
+    if record["state"] == "withdrawn":
+        out.append("Its request was withdrawn")
     return out
 
 
@@ -123,11 +159,12 @@ def request(org: str, by: str, repo: str, commits: list[dict], note: str = "") -
         _write(org, request_id, {
             "author": by, "repo": repo, "commits": commits, "note": note[:4000], "requested_at": at,
             "state": "waiting", "reviews": [], "holds": [], "tests": [], "landed": [], "ended_at": "",
-            "ready_at": "", "stopped_by": []})
+            "would_land_at": "", "seen_as": [], "stopped_by": []})
         return request_id
 
 
-def act(org: str, by: str, request_id: str, action: str, body: dict[str, Any]) -> dict:
+def act(org: str, by: str, request_id: str, action: str, body: dict[str, Any],
+        reviewers: list[str] = ()) -> dict:
     """One session, or the operator, does one thing to an open request.
     Returns the record. Raises Refused."""
     text = str(body.get("text") or "").strip()[:4000]
@@ -158,6 +195,15 @@ def act(org: str, by: str, request_id: str, action: str, body: dict[str, Any]) -
             if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in counts):
                 raise Refused("a test result is how many passed and how many failed")
             record["tests"].append({"by": by, "at": _now(), "passed": counts[0], "failed": counts[1], "note": text})
+        elif action == "landed":
+            # By hand, when it reached master in a form watch mode can't see.
+            if by not in (OPERATOR, *reviewers):
+                raise Refused("only a named reviewer or the operator closes it by hand")
+            shas = body.get("landed")
+            if not isinstance(shas, list) or not shas or not all(
+                    isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) for sha in shas):
+                raise Refused("name the commits it became on master, by full id")
+            record.update(state="unrecognised", landed=shas, ended_at=_now())
         elif action == "withdraw":
             if by not in (record["author"], OPERATOR):
                 raise Refused("only its author or the operator withdraws it")
@@ -168,40 +214,60 @@ def act(org: str, by: str, request_id: str, action: str, body: dict[str, Any]) -
         return record
 
 
+#: A request that waits longer than this has probably landed unseen.
+LEFT_S = 24 * 3600
+
+
 def compare(records: dict[str, dict]) -> dict[str, int]:
-    """Watch mode in numbers. Over what landed: the program would have landed
-    it too, or refused. Apart from those, because they compare nothing: what
-    reached master in another form. And of those waiting, which it would have
-    landed by now."""
-    landed = [item for item in records.values() if item["state"] == "landed"]
-    return {"same": sum(1 for item in landed if not item["stopped_by"]),
+    """Watch mode in numbers, by the program's own rules. ``too_early`` comes
+    first: it would have landed them, and then somebody stopped them. Over the
+    rest of what landed: ``same`` or ``refused``. What compares nothing:
+    ``unrecognised``, on master in another form, and ``left``, waiting for more
+    than a day. ``would_now``: waiting, and it would have landed them."""
+    values = list(records.values())
+    early = [item for item in values if stopped_after(item)]
+    landed = [item for item in values if item["state"] == "landed" and item not in early]
+    waiting = [item for item in values if item["state"] == "waiting"]
+    old = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - LEFT_S, timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+    return {"too_early": len(early),
+            "same": sum(1 for item in landed if not item["stopped_by"]),
             "refused": sum(1 for item in landed if item["stopped_by"]),
-            "unrecognised": sum(1 for item in records.values() if item["state"] == "unrecognised"),
-            "would_now": sum(1 for item in records.values() if item["state"] == "waiting" and item["ready_at"])}
+            "unrecognised": sum(1 for item in values if item["state"] == "unrecognised" or (
+                item["state"] == "waiting" and item["seen_as"])),
+            "left": sum(1 for item in waiting if item["requested_at"] < old and not item["seen_as"]),
+            "would_now": sum(1 for item in waiting if item["would_land_at"] and item not in early)}
 
 
-def observe(org: str, request_id: str, master: dict[str, str], verdicts: dict[str, dict],
+def observe(org: str, request_id: str, master: list[dict], verdicts: dict[str, dict],
             reviewers: list[str]) -> bool:
-    """What watch mode sees of one request: note when nothing stops it, and
-    close it when *master* ``{scan key: commit}`` holds all its commits, with
-    what still stopped it then. When only their messages are there, the lines
-    around the changes moved or the changes did: it is ``unrecognised``.
-    Returns whether the record changed."""
+    """What watch mode sees of one request. *master* is ``[{sha, key, at}]``,
+    newest first, without what was reverted. It keeps the first moment the
+    program would have landed it, for good, and closes the request when all
+    its commits came onto master after it was made, with what still stopped it
+    at that moment. When only their messages did, the lines around the changes
+    moved or the changes did. That is not certain, so the request stays open
+    to holds and reviews, with ``seen_as`` beside it, until a person closes
+    it. Returns whether the record changed."""
     with _locked():
         record = _open(org, request_id)
-        stopped = missing(record, verdicts, reviewers)
-        landed = [master.get(commit["key"]) for commit in record["commits"]]
+        since = [commit for commit in reversed(master) if commit["at"] >= record["requested_at"]]
+        by_key = {commit["key"]: commit for commit in since}
         # A scan key is <patch id>.<message hash>; a session's message names its turn.
-        messages = {key.partition(".")[2]: sha for key, sha in reversed(master.items())}
-        alike = [messages.get(commit["key"].partition(".")[2]) for commit in record["commits"]]
-        before = record["ready_at"]
-        record["ready_at"] = "" if stopped else before or _now()
+        by_message = {commit["key"].partition(".")[2]: commit for commit in since}
+        landed = [by_key.get(commit["key"]) for commit in record["commits"]]
+        alike = [by_message.get(commit["key"].partition(".")[2]) for commit in record["commits"]]
+        first = record["would_land_at"] or would_land_at(record, verdicts, reviewers)
+        seen = [commit["sha"] for commit in alike] if all(alike) and not all(landed) else []
         if all(landed):
-            record.update(state="landed", landed=landed, ended_at=_now(), stopped_by=stopped)
-        elif all(alike):
-            record.update(state="unrecognised", landed=alike, ended_at=_now(), stopped_by=stopped)
-        elif record["ready_at"] == before:
+            at = max(commit["at"] for commit in landed)
+            record.update(state="landed", ended_at=at, landed=[commit["sha"] for commit in landed],
+                          stopped_by=missing(record, verdicts, reviewers, at))
+            if first > at:                      # ready only after it had landed: that is no landing of the program
+                first = record["would_land_at"]
+        elif (first, seen) == (record["would_land_at"], record["seen_as"]):
             return False
+        record.update(would_land_at=first, seen_as=seen)
         _write(org, request_id, record)
         return True
 

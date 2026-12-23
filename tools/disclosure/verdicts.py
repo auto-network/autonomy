@@ -252,6 +252,8 @@ def read(keys: list[str], org: str) -> dict[str, dict]:
 
     if not keys:
         return {}
+    if len(keys) > 500:                         # what one query takes
+        return {**read(keys[:500], org), **read(keys[500:], org)}
     genesis, rows = jobs._read_rows(
         org, DISCLOSURE_VERDICT_SET_ID,
         'supersedes IS NULL AND excludes IS NULL AND "key" IN (' + ",".join("?" * len(keys)) + ")", tuple(keys))

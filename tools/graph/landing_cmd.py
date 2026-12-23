@@ -54,9 +54,11 @@ def _show(item: dict, full: bool = False) -> None:
             print(f"    {'cleared' if review['clear'] else 'NOT cleared'} by {review['by']} {review['at']} {review['note']}")
         for tests in item["tests"]:
             print(f"    {tests['by']} reported {tests['passed']} passed, {tests['failed']} failed {tests['at']}")
+    if item.get("seen_as"):
+        print(f"    NOT RECOGNISED: {' '.join(sha[:9] for sha in item['seen_as'])} on master have its messages, but are "
+              "not the changes it names. If that is it, a reviewer closes it: graph landing landed")
     if item["state"] == "unrecognised":
-        print(f"    NOT RECOGNISED: {' '.join(sha[:9] for sha in item['landed'])} on master have its messages, "
-              "but are not the changes it names")
+        print(f"    reached master in another form: {' '.join(sha[:9] for sha in item['landed'])}")
     elif item["landed"]:
         print(f"    landed as {' '.join(sha[:9] for sha in item['landed'])} at {item['ended_at']}")
         for why in item.get("stopped_by") or []:
@@ -64,7 +66,11 @@ def _show(item: dict, full: bool = False) -> None:
     for why in item["missing"]:
         print(f"    ✗ {why}")
     if item["state"] == "waiting" and not item["missing"]:
-        print("    ✓ nothing stops it" + (f" since {item['ready_at']}" if item.get("ready_at") else ""))
+        print("    ✓ nothing stops it")
+    if item.get("would_land_at"):
+        print(f"    the program would have landed it at {item['would_land_at']}")
+        for why in item.get("stopped_after") or []:
+            print(f"    TOO EARLY, stopped afterwards: {why}")
 
 
 def cmd_request(args) -> None:
@@ -88,11 +94,17 @@ def cmd_list(args) -> None:
     if not items:
         print("  nothing waits to land")
     said = out["compared"]
-    if said["same"] or said["refused"]:
-        print(f"  Watch mode: of {said['same'] + said['refused']} landed, the program would have landed "
-              f"{said['same']} and refused {said['refused']}")
-    if said["unrecognised"]:
-        print(f"  Not recognised, and not counted: {said['unrecognised']}. They reached master in another form")
+    if any(said.values()):
+        print(f"""
+  Watch mode, by the program's own rules (it doesn't see whether a change still
+  applies, or whether the tests pass on the joined result):
+    {said['too_early']} it would have landed, and somebody stopped them afterwards
+    {said['same']} landed, and it would have landed them too
+    {said['refused']} landed, and it would have refused them
+    {said['would_now']} still wait, and it would have landed them
+  Compared with nothing:
+    {said['unrecognised']} reached master in another form
+    {said['left']} have waited for more than a day; their work may be on master unseen""")
 
 
 def cmd_show(args) -> None:
@@ -106,6 +118,12 @@ def cmd_show(args) -> None:
 def cmd_home(args) -> None:
     out = _call("POST", "/api/landing/home", {"reviewers": args.reviewer or []})
     print(f"  {out['machine']} lands code; reviews that count: {', '.join(out['reviewers']) or 'only the operator'}")
+
+
+def cmd_landed(args) -> None:
+    from .disclosure_cmd import _commits
+
+    _show(_call("POST", f"/api/landing/{args.id}/landed", {"landed": [sha for sha, _k, _t in _commits(args.commits)]}), True)
 
 
 def _act(args, **body) -> None:
@@ -153,6 +171,10 @@ def register(subparsers) -> None:
     tested.add_argument("text", nargs="*", help="which tests (before --passed, or as --note)")
     tested.add_argument("--note", nargs="+", dest="after", metavar="TEXT", help="which tests")
     tested.set_defaults(func=lambda args: _act(args, passed=args.passed, failed=args.failed))
+    landed = commands.add_parser("landed", help="Reviewers: close one that reached master in a form nobody recognised")
+    landed.add_argument("id")
+    landed.add_argument("commits", nargs="+", help="the commits it became on master")
+    landed.set_defaults(func=cmd_landed)
     for name, help_text, needs in (("hold", "Stop it from landing, and say why", "+"),
                                    ("lift", "Lift the hold you placed", "*"), ("withdraw", "Take your request back", "*")):
         command = commands.add_parser(name, help=help_text)
