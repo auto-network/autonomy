@@ -543,6 +543,41 @@ record_bind() {  # record_bind <1 when opened, else empty>
         echo "DASHBOARD_BIND=127.0.0.1" >> .env
     fi
 }
+# Windows stops a Linux nobody has a window open on after some seconds, and the
+# node with it: services do not count as use. An entry among the programs Windows
+# starts at sign-in holds this one open, without a window. It is the person's own
+# entry (no administrator), asked for first, and named "Autonomy" where Windows
+# lists such programs.
+WINDOWS_RUN_KEY='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+windows_keep_running() {
+    local ps distro command have
+    is_wsl || return 0
+    ps="$(wsl_powershell)" || return 0
+    # sudo drops WSL_DISTRO_NAME; the name is in the Windows path of / too.
+    distro="${WSL_DISTRO_NAME:-$(wslpath -w / 2>/dev/null | cut -d'\' -f4)}"
+    [[ "$distro" =~ ^[A-Za-z0-9._-]+$ ]] || {
+        echo "NOTE: Windows stops this Linux, and Autonomy with it, when its last window is closed." >&2; return 0; }
+    command="conhost.exe --headless wsl.exe -d $distro --exec sleep infinity"
+    have="$("$ps" -NoProfile -NonInteractive -Command \
+        "(Get-ItemProperty '$WINDOWS_RUN_KEY' -ErrorAction SilentlyContinue).Autonomy" 2>/dev/null </dev/null | tr -d '\r')" || have=""
+    if [[ "$have" != "$command" ]]; then
+        echo
+        echo "Windows stops this Linux, and Autonomy with it, soon after you close its last window."
+        echo "An entry named Autonomy among the programs Windows starts when you sign in keeps it"
+        echo "running in the background, also after a restart. Your computer does nothing else for it."
+        confirm "Add it?" || {
+            echo "Not added: Autonomy runs only while a window of this Linux is open."; return 0; }
+        "$ps" -NoProfile -NonInteractive -Command \
+            "if (-not (Test-Path '$WINDOWS_RUN_KEY')) { New-Item '$WINDOWS_RUN_KEY' -Force -ErrorAction Stop }; Set-ItemProperty '$WINDOWS_RUN_KEY' Autonomy '$command' -ErrorAction Stop" >/dev/null 2>&1 </dev/null || {
+            echo "WARNING: Windows did not take the entry: Autonomy runs only while a window of this Linux is open." >&2; return 0; }
+    fi
+    # From now on too, not only after the next sign-in.
+    "$ps" -NoProfile -NonInteractive -Command \
+        "if (-not (Get-CimInstance Win32_Process -Filter \"Name='wsl.exe'\" | Where-Object { \$_.CommandLine -like '*-d $distro --exec sleep infinity*' })) { Start-Process conhost.exe -ArgumentList '--headless wsl.exe -d $distro --exec sleep infinity' }" \
+        >/dev/null 2>&1 </dev/null || true
+    echo "==> Autonomy keeps running when you close this window. To end that,"
+    echo "    switch Autonomy off in Windows Settings, Apps, Startup, and restart Windows."
+}
 choose_http_port() {  # choose_http_port <requested-or-empty> <candidate>... ; echoes the port
     local requested="$1" p; shift
     if [[ -n "$requested" ]]; then set_env DASHBOARD_HTTP_PORT "$requested"; echo "$requested"; return 0; fi
@@ -634,6 +669,7 @@ for _ in $(seq 1 30); do
 done
 [[ "${plain:-}" == 200 ]] || { echo "the plain-HTTP listener did not answer http://localhost:${HTTP_PORT}/api/ping with 200 (last: $plain)" >&2; node_compose ps >&2; exit 5; }
 windows_first_screen_check "$HTTP_PORT" "$PORT"
+windows_keep_running
 step "dashboard is up"
 
 # ── 9. Record the installed release in the data volume ───────────────────────
