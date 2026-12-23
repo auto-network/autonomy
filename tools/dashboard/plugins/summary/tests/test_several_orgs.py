@@ -45,6 +45,7 @@ class Page:
             deliver=lambda ref, text, cid: self.heard.append((ref, text)) or True, reviewer=None, answers=runtime.SettingsAnswers(), tag=lambda: "tag"))
         monkeypatch.setattr(runtime, "_SEEN", seen.SeenBook(seen.MemorySeenStore()))
         monkeypatch.setattr(runtime, "machine_label", lambda: "alpha")
+        monkeypatch.setattr(runtime, "summaries_need", lambda: "")
         monkeypatch.setattr(runtime, "_overview_topic", lambda o, s: {})
         monkeypatch.setattr(runtime, "session_ended", lambda name: False)
         monkeypatch.setattr(runtime, "session_state", lambda ref: "idle")
@@ -202,7 +203,7 @@ def test_the_page_says_why_one_isnt_there(page):
 
 @pytest.mark.parametrize("orgs, status, words", [
     (page_orgs.Orgs(known=False, complete=False), 503, "Try again"), (page_orgs.Orgs(unreadable=(ORG,), complete=False), 503, "can't be read right now"),
-    (page_orgs.Orgs(not_set_up=(ORG,)), 403, "isn't set up yet"), (page_orgs.Orgs(not_known_here=(ORG,), complete=False), 403, "doesn't know yet who you are"),
+    (page_orgs.Orgs(not_set_up=(ORG,)), 403, "isn't set up yet"), (page_orgs.Orgs(not_known_here=(ORG,), complete=False), 403, "doesn't know yet who the operator is"),
     (page_orgs.Orgs(shown=("personal",)), 403, f"does not show the {ORG} organization")])
 def test_a_session_hears_why_it_cant_ask_and_nothing_is_stored(page, orgs, status, words):
     before, page.orgs = _rows(ORG), orgs
@@ -483,35 +484,124 @@ def test_statuses_are_switched_while_an_organization_cant_be_signed(page, unsign
         page_orgs.LIST = monkey
 
 
-def test_one_that_rests_holds_up_no_other(page, unsigned, monkeypatch, caplog):
+@pytest.fixture
+def loop(page, monkeypatch):
+    """The asks loop with every service written down: ``loop(passes...)`` runs
+    it and gives, after each of the steps, ``{(what, organization)}`` so far."""
     import asyncio
     from tools.dashboard.plugins.summary.entrypoints.api import asked
     calls = []
-    for name in ("message_service", "succession", "asked_service"):
-        monkeypatch.setattr(runtime, name, lambda: SimpleNamespace(tick=lambda *a, **k: None, refresh_tasks=lambda o: calls.append(("tasks", o))))
-    monkeypatch.setattr(runtime, "ask_service", lambda: SimpleNamespace(tick=lambda o, owner: calls.append(("asks", o))))
-    monkeypatch.setattr(runtime, "refresh_previews", lambda o: None)
-    monkeypatch.setattr(runtime, "status_mode", lambda: "off")
+    names = {"ask_service": "questions", "message_service": "messages", "succession": "handovers", "rechecks": "reminders", "status_service": "summaries",
+             "overview_service": "overview", "waiting_service": "waiting", "attention_service": "attention", "asked_service": "tasks"}
+    for name, what in names.items():
+        monkeypatch.setattr(runtime, name, lambda what=what: SimpleNamespace(tick=lambda o, *a, **k: calls.append((what, o)),
+                                                                             refresh_tasks=lambda o: calls.append((what, o))))
+    monkeypatch.setattr(runtime, "refresh_previews", lambda o: calls.append(("designs", o)))
+    monkeypatch.setattr(runtime, "status_mode", lambda: "on")
     monkeypatch.setattr(runtime, "flush_seen", lambda: None)
     monkeypatch.setattr(runtime, "bind_loop", lambda loop: None)
     monkeypatch.setattr(asked, "RUNNING", SimpleNamespace(read=lambda: None))
-    unsigned(True)
+    monkeypatch.setattr(api, "STATUS_TICK_S", 0)
 
-    async def go():
-        async def passes():
-            for _ in range(3):
-                api._kick()
-                await asyncio.sleep(0.15)
-        task = asyncio.create_task(api.ask_librarian_loop())
-        await asyncio.sleep(0.15)
-        await passes()
-        first = set(calls)
-        unsigned(False)
-        await passes()
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        return first
-    assert asyncio.run(go()) == {("asks", "personal"), ("tasks", "personal")}
-    assert set(calls) == {(what, o) for what in ("asks", "tasks") for o in (ORG, "personal")}
+    def run(*steps):
+        async def go():
+            out, task = [], asyncio.create_task(api.ask_librarian_loop())
+            await asyncio.sleep(0.15)
+            for step in steps:
+                step()
+                calls.clear()
+                for _ in range(3):
+                    api._kick()
+                    await asyncio.sleep(0.15)
+                out.append(set(calls))
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            return out
+        return asyncio.run(go())
+    return run
+
+
+ALWAYS = {"questions", "handovers", "messages", "designs", "tasks", "reminders"}
+SWITCHED = {"summaries", "overview", "waiting", "attention"}
+
+
+def test_one_that_rests_holds_up_no_other(page, loop, unsigned, caplog):
+    resting, again = loop(lambda: unsigned(True), lambda: unsigned(False))
+    assert resting == {(what, "personal") for what in ALWAYS}
+    assert again == {(what, o) for what in ALWAYS for o in (ORG, "personal")}
     said = [r.getMessage() for r in caplog.records if "rests" in r.getMessage() or "goes on" in r.getMessage()]
     assert len(said) == 2 and all(ORG in x for x in said)
+
+
+def test_the_switch_ends_what_uses_the_plan_and_reminders_go_on(page, loop):
+    both = (ORG, "personal")
+
+    def orgs(**kw):
+        return lambda: setattr(page, "orgs", page_orgs.Orgs(**{"shown": both, "members": both, **kw}))
+    on, off, hidden, none = loop(orgs(unattended=(ORG,)), orgs(), orgs(shown=("personal",)), orgs(shown=(), known=False, complete=False))
+    assert on == {(what, o) for what in ALWAYS for o in both} | {(what, ORG) for what in SWITCHED}
+    assert off == {(what, o) for what in ALWAYS for o in both}
+    assert hidden == {(what, "personal") for what in ALWAYS}        # nobody is reminded of a question the page doesn't show
+    assert none == set()
+
+
+def test_a_page_of_one_with_both_settings_does_all_it_did_before(page, loop):
+    """The operator's own, with page_orgs and unattended_orgs naming that one."""
+    one = page_orgs.Orgs(shown=(ORG,), members=(ORG, "personal"), unattended=(ORG,))
+    did, = loop(lambda: setattr(page, "orgs", one))
+    assert did == {(what, ORG) for what in ALWAYS | SWITCHED}
+
+
+def test_summaries_are_not_offered_without_the_sign_in_they_use(page, monkeypatch):
+    monkeypatch.setattr(page_orgs, "set_unattended", lambda o, on: None)
+    monkeypatch.setattr(runtime, "summaries_need", lambda: "claude")
+    assert page.state()["writer_needs"] == "claude"
+    status, said = page("operator", "POST", "unattended", {"org": ORG, "on": True})
+    assert (status, said["status"], said["error"]) == (409, "needs_claude", "This needs a Claude sign-in.")
+    assert page("operator", "POST", "unattended", {"org": ORG, "on": False})[0] == 200         # off always goes
+    monkeypatch.setattr(runtime, "summaries_need", lambda: "")
+    assert page.state()["writer_needs"] == ""
+    assert page("operator", "POST", "unattended", {"org": ORG, "on": True})[0] == 200
+
+
+def test_the_need_is_what_the_accounts_say_and_a_failed_look_says_nothing(org, monkeypatch):  # noqa: F811
+    """The settings store itself fails, not the function that lists accounts:
+    that one can answer "none" to an error."""
+    from tools.graph import harness_credentials as hc, ops as graph_ops
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(hc, "_in_container", lambda: False)             # as in the dashboard
+    monkeypatch.setattr(runtime, "_NEEDS", [(float("-inf"), "")])
+    real, fails, rows, asked = graph_ops.read_set, [True], [], set()
+
+    def read_set(set_id, *a, **k):
+        asked.add(set_id)
+        if fails[0]:
+            raise sqlite3.OperationalError("database is locked")
+        return SimpleNamespace(members=rows) if rows and set_id == hc._sets_for(None)[0] else real(set_id, *a, **k)
+    monkeypatch.setattr(graph_ops, "read_set", read_set)
+
+    def look():                                         # a minute later
+        runtime._NEEDS[0] = (float("-inf"), runtime._NEEDS[0][1])
+        return runtime.summaries_need()
+    assert look() == "" and runtime._NEEDS[0][0] == float("-inf")       # never read yet: it counts as there, and is looked for again at once
+    fails[0] = False
+    assert look() == "claude"                                           # read, and there is none
+    fails[0] = True
+    assert look() == "claude"                                           # as last read
+    fails[0] = False
+    rows.append(SimpleNamespace(key=hc._prefix("claude") + "acct-1", payload={"label": "Mine"}, id="x"))
+    assert look() == ""
+    fails[0] = True
+    assert look() == ""
+    assert asked == {hc._sets_for(None)[0]}                             # whether there is one never opens a secret
+
+
+def test_one_that_cant_be_read_keeps_its_name(monkeypatch):
+    from tools.dashboard import org_identity
+    monkeypatch.setattr(runtime, "_FACES", {})
+    monkeypatch.setattr(org_identity, "resolve_org_identity", lambda o: {"name": "Garden Club", "color": "#123456"})
+    assert runtime._org_face("garden")["name"] == "Garden Club"
+    for broken in (lambda o: {"name": o, "color": "#000000"}, lambda o: 1 / 0):
+        monkeypatch.setattr(org_identity, "resolve_org_identity", broken)
+        assert runtime._org_face("garden") == {"name": "Garden Club", "color": "#123456"}
+        assert runtime._org_face("tools")["name"] == "Tools"

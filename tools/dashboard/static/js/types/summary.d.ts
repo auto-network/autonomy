@@ -140,7 +140,7 @@ export interface SummaryConfigV1 {
   rechecks?: boolean;
   /** The only organizations the front page shows and takes questions from, by slug; empty = every one the operator belongs to, and personal */
   page_orgs?: unknown[];
-  /** The organizations, by slug, for which the dashboard writes statuses and the overview and reviews sessions by itself, as far as status_mode, waiting_mode and attention_mode say; empty = none */
+  /** The organizations, by slug, for which the dashboard writes project summaries and the overview and reviews sessions by itself, which uses the operator's plan, as far as status_mode, waiting_mode and attention_mode say; empty = none. Reminders to sessions (rechecks) are not among them */
   unattended_orgs?: unknown[];
 }
 

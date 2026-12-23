@@ -378,10 +378,11 @@ def _payload(row: Any) -> dict[str, Any] | None:
 
 
 def list_public(harness: str, *, org: str | None = None,
-                read_set: Callable[..., Any] | None = None) -> list[Account]:
+                read_set: Callable[..., Any] | None = None, strict: bool = False) -> list[Account]:
     """Every account of *harness* from its PUBLIC row only -- identity,
     label, the credential's state and expiry -- sorted by id. Never touches
-    the vault: this is what enumeration and selection read (auto-raepo)."""
+    the vault: this is what enumeration and selection read (auto-raepo).
+    *strict* as in :func:`list_accounts`."""
     if harness not in HARNESSES:
         raise ValueError(f"unknown harness {harness!r}")
     account_set, _ = _sets_for(org)
@@ -389,6 +390,8 @@ def list_public(harness: str, *, org: str | None = None,
     try:
         rows = _read_all(account_set, read_set, prefix=prefix, org=org)
     except Exception:
+        if strict:
+            raise
         logger.exception("harness accounts: could not list %s accounts", harness)
         return []
     out = []

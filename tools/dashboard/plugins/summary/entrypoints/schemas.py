@@ -174,9 +174,9 @@ class SummaryConfigV1(SettingSchema):
                                                      "those whose cards went quiet (recheck.py); false = no session is messaged")
     page_orgs: list = field(default_factory=list, description="The only organizations the front page shows and takes questions from, by slug; "
                                                               "empty = every one the operator belongs to, and personal")
-    unattended_orgs: list = field(default_factory=list, description="The organizations, by slug, for which the dashboard writes statuses and the overview and "
-                                                                    "reviews sessions by itself, as far as status_mode, waiting_mode and attention_mode say; "
-                                                                    "empty = none")
+    unattended_orgs: list = field(default_factory=list, description="The organizations, by slug, for which the dashboard writes project summaries and the overview and "
+                                                                    "reviews sessions by itself, which uses the operator's plan, as far as status_mode, waiting_mode "
+                                                                    "and attention_mode say; empty = none. Reminders to sessions (rechecks) are not among them")
 
     @classmethod
     def validate(cls, payload: dict) -> None:

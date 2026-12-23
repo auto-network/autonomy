@@ -82,12 +82,12 @@ async def _act(rt, do):
 
 def _not_one(exc: LookupError, page_orgs) -> JSONResponse:
     if isinstance(exc, page_orgs.Unclear):
-        return JSONResponse({"status": "unclear", "error": "Two of your organizations have this, and the page didn't say which one it means. "
+        return JSONResponse({"status": "unclear", "error": "Two of your organizations have this, and the page didn’t say which one it means. "
                                                            "Reload the page and try again."}, status_code=409)
     if isinstance(exc, page_orgs.NotKnownHere):
         return JSONResponse({"status": "missing", "error": page_orgs.NOT_KNOWN_HERE}, status_code=409)
     if isinstance(exc, page_orgs.Unreadable):
-        return JSONResponse({"status": "unreadable", "error": "Your organizations can't be read right now. Nothing was changed. Try again in a minute."},
+        return JSONResponse({"status": "unreadable", "error": "Your organizations can’t be read right now. Nothing was changed. Try again in a minute."},
                             status_code=503)
     return JSONResponse({"status": "missing", "error": "that is not on the summary page"}, status_code=404)
 
@@ -1302,8 +1302,8 @@ async def post_project_reset(request: Request) -> JSONResponse:
 
 
 async def post_unattended(request: Request) -> JSONResponse:
-    """``{org, on}``: the operator switches the statuses and session reviews
-    of one organization on or off, where the page would show them."""
+    """``{org, on}``: the operator switches the project summaries, the overview
+    and the session reviews of one organization on or off."""
     denied = _operator_guard(request)
     if denied:
         return denied
@@ -1318,12 +1318,14 @@ async def post_unattended(request: Request) -> JSONResponse:
     org = _one_org(_asks(), named)
     if isinstance(org, JSONResponse):
         return org
+    if on and await asyncio.to_thread(_asks_runtime().summaries_need):
+        return JSONResponse({"status": "needs_claude", "error": "This needs a Claude sign-in."}, status_code=409)
     try:
         await asyncio.to_thread(page_orgs.set_unattended, org, on)
     except Exception:  # noqa: BLE001
         import logging
         logging.getLogger(__name__).warning("summary: statuses of %s could not be switched", org, exc_info=True)
-        return JSONResponse({"status": "unreadable", "error": "That can't be changed right now. Nothing was changed. Try again in a minute."}, status_code=503)
+        return JSONResponse({"status": "unreadable", "error": "That can’t be changed right now. Nothing was changed. Try again in a minute."}, status_code=503)
     _kick()
     return JSONResponse({"ok": True, "org": org, "unattended": on})
 
@@ -1639,8 +1641,9 @@ async def ask_librarian_loop() -> None:
                 await run(f"messages of {org}", "messages tick failed", runtime.message_service().tick, org, mine)
                 await run(f"designs on the cards of {org}", "could not refresh the cards' designs",
                           runtime.refresh_previews, org)
-                if status_due and org in got.unattended:        # unreadable means no run; tried again next time
+                if status_due:                      # by its own setting, wherever the page shows an organization
                     await run(f"rechecks of {org}", "could not ask about open questions", lambda o=org: runtime.rechecks().tick(o))
+                if status_due and org in got.unattended:        # what uses their plan. Unreadable means no run; tried again next time
                     await run(f"status cards of {org}", "project status tick failed",
                               lambda o=org: runtime.status_service().tick(o))
                     await run(f"the overview of {org}", "overview tick failed",

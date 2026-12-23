@@ -115,14 +115,34 @@ def why_not(org: str) -> tuple[str, int]:
     if not got.known:
         return "The front page can't read which organizations it shows right now. Try again in a minute.", 503
     if org in got.unreadable:
-        return f"{page_orgs.UNREADABLE} Try again in a minute.", 503
+        return "This organization can't be read right now. Try again in a minute.", 503
     if org in got.not_known_here:
-        return f"{page_orgs.NOT_KNOWN_HERE} Ask in your conversation until then.", 403
+        return "The dashboard doesn't know yet who the operator is in this organization. Ask in your conversation until then.", 403
     if org in got.not_set_up:
-        return (f"{page_orgs.NOT_SET_UP} A question asked in it could be shown to nobody. The operator finishes setting it up in the "
+        return ("This organization isn't set up yet. A question asked in it could be shown to nobody. The operator finishes setting it up in the "
                 "dashboard; ask in your conversation until then.", 403)
     return (f"The front page does not show the {org} organization, so what you send would reach no one. Ask in your conversation as "
             "before; approvals still go through Central.", 403)
+
+
+def summaries_need() -> str:
+    """What is missing before project summaries can be written: ``claude``, the
+    sign-in their jobs use, or ''. Accounts that can't be read are not "none":
+    then what was read last holds, and before that they count as there."""
+    from tools.graph import harness_credentials
+    if MOCK:
+        return ""
+    at, need = _NEEDS[0]
+    if time.monotonic() - at >= 60:
+        try:
+            need = "" if harness_credentials.list_public("claude", strict=True) else "claude"
+        except Exception:  # noqa: BLE001 — looked for again at the next asking
+            return need
+        _NEEDS[0] = (time.monotonic(), need)
+    return need
+
+
+_NEEDS: list[tuple[float, str]] = [(float("-inf"), "")]
 
 
 def own_place() -> str:
@@ -1972,17 +1992,24 @@ def asks_first(rec: dict) -> str:
     return projects.iso(rec.get("created_at"))
 
 
+_FACES: dict[str, dict] = {}
+
+
 def _org_face(org: str) -> dict:
     """The organization's name, color and icon, from its identity settings."""
     from tools.dashboard.org_identity import resolve_org_identity
     try:
         ident = resolve_org_identity(org)
-    except Exception:  # noqa: BLE001 — unreadable settings: the page draws an initial on its own color
+    except Exception:  # noqa: BLE001 — unreadable settings: as it was last known, else an initial on its own color
         logger.warning("summary: identity of %s unreadable", org, exc_info=True)
-        return {"name": org.capitalize()}
+        return dict(_FACES.get(org) or {"name": org.capitalize()})
+    if ident["name"] == org and org in _FACES:  # what it answers for one it can't read
+        return dict(_FACES[org])
     out = {"name": ident["name"] if ident["name"] != org else org.capitalize(), "color": ident["color"]}
     if ident.get("favicon"):
         out["icon"] = ident["favicon"]
+    if ident["name"] != org:
+        _FACES[org] = dict(out)
     return out
 
 
@@ -2191,7 +2218,7 @@ def build_state(selected: dict | None = None) -> dict:
     sel = selected or {}
     org0 = next((o for o in orgs if o["id"] == sel.get("org")), orgs[0])
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
-    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(),
+    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(),
             "selected": {"org": org0["id"], "topic": topic0["id"]}}
 
 

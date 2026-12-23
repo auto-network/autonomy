@@ -26,10 +26,10 @@ PERSONAL = "personal"
 KEPT_S = 5.0
 LOST_S = 86400.0                       # one of theirs that this machine no longer knows them in may come back, this long
 HOLDS_S = 60.0                         # one that was shown stays while it can't be read, this long
-NOT_SET_UP = "This organization isn't set up yet."
-UNREADABLE = "This organization can't be read right now."
-NOT_KNOWN_HERE = "This machine doesn't know yet who you are in this organization."
-NO_LIST = "The page can't read which organizations to show. It tries again by itself."
+NOT_SET_UP = "This organization isn’t set up yet. Until it is, its sessions can’t ask you anything here."
+UNREADABLE = "This organization can’t be read right now."
+NOT_KNOWN_HERE = "This machine doesn’t know yet who you are in this organization."
+NO_LIST = "The page can’t read which organizations to show. It tries again by itself."
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,7 @@ class Orgs:
     not_set_up: tuple[str, ...] = ()
     unreadable: tuple[str, ...] = ()
     not_known_here: tuple[str, ...] = ()
-    #: Of those shown, the ones with statuses and reviews of sessions (``unattended_orgs``).
+    #: Of those shown, the ones with summaries and reviews of sessions (``unattended_orgs``).
     unattended: tuple[str, ...] = ()
     #: Every one of the operator's, also those the setting keeps off the page.
     members: tuple[str, ...] = ()
@@ -183,8 +183,9 @@ _CHANGING = threading.Lock()
 
 
 def set_unattended(org: str, on: bool) -> tuple[str, ...]:
-    """Statuses and reviews of sessions by themselves for *org*, on or off, as
-    the operator says on the page. The first one switched on also switches on
+    """Project summaries, the overview and reviews of sessions by themselves for
+    *org*, on or off, as the operator says on the page: what uses their plan.
+    Reminders to sessions are not among them. The first one switched on also switches on
     the kind of work itself, which is off on a new machine. Raises when the
     setting can't be read: what it says for the others must not get lost."""
     from tools.dashboard.plugins.summary import librarian
