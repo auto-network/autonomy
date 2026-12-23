@@ -255,3 +255,36 @@ def test_who_asks_again_waits_for_the_pull_that_runs():
     delegate = carrier.relay_pull_delegate(control, poll_interval=0.001)
     out = asyncio.run(delegate(peer_machine_pub=PEER, scope="autonomy", operation_id="op-new", org="autonomy", slot=(PERSONA, SLOT)))
     assert out["outcome"] == "ok" and asked == ["op-new"] and set(polled) == {"op-running"}
+
+
+def test_ones_own_other_computer_asked_twice_gives_one_pull(monkeypatch):
+    """Both halves as they are: the dashboard's request without a slot and
+    without an organization, answered by the connector. Asked again while the
+    first copy runs, both follow that one, and both hear its end."""
+    async def resolve(*_args, **_kw):
+        return (PERSONA, SLOT), "org-slots"
+    monkeypatch.setattr(carrier, "resolve_peer_slot", resolve)
+
+    async def run():
+        runtime, started, release = _pulls()
+        runtime.scheduler._org_channels = lambda: {"autonomy": object()}
+        loop, answers = asyncio.get_running_loop(), []
+
+        def control(_org, op, args, timeout=30.0):
+            if op == "fleet-relay-pull-status":
+                return carrier.relay_pull_status(args["operation_id"])
+            answers.append(asyncio.run_coroutine_threadsafe(
+                carrier.start_relay_pull(None, runtime, **args), loop).result(5))
+            return answers[-1]
+
+        delegate = carrier.relay_pull_delegate(control, poll_interval=0.01)
+        asks = [asyncio.create_task(delegate(peer_machine_pub=PEER, scope="personal", operation_id=op))
+                for op in ("op-1", "op-2")]
+        while len(answers) < 2:
+            await asyncio.sleep(0.01)
+        assert sorted(bool(a.get("duplicate")) for a in answers) == [False, True]
+        assert len(started) == 1 and not any(a.done() for a in asks)
+        release.set()
+        assert [a["outcome"] for a in await asyncio.gather(*asks)] == ["ok", "ok"]
+        assert len(started) == 1
+    asyncio.run(asyncio.wait_for(run(), 20))
