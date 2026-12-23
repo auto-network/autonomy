@@ -287,8 +287,8 @@ class _ViewerRelayChannel:
             # its existing failed-enqueue cleanup path.
             logger.warning(
                 "relay dial closed mid-stream (4404): byte-rate lease exhausted, "
-                "token=%s payload_size=%d queued_bytes=%d",
-                self.stream_token, len(payload), self._queued_bytes,
+                "link=%s payload_size=%d queued_bytes=%d",
+                link_ref(self.stream_token), len(payload), self._queued_bytes,
             )
             self.start_close(CLOSE_BYTE_RATE_EXHAUSTED, "byte-rate lease exhausted")
             return False
@@ -626,9 +626,9 @@ class Tunnel:
                 del self.channels[channel_id]
             logger.warning(
                 "relay viewer channel closed (%d listener fell behind): "
-                "org=%s channel=%s stream=%s",
+                "org=%s channel=%s link=%s",
                 CLOSE_LISTENER_FELL_BEHIND, self.org, channel_id.hex()[:16],
-                token,
+                link_ref(token),
             )
             metrics = getattr(self, "metrics", None)
             if metrics is not None:
@@ -1041,6 +1041,15 @@ def _verify_tunnel_hello(
         version=data["v"],
         proven_seq=proven_seq,
     )
+
+
+def link_ref(token: Optional[str]) -> str:
+    """How a log line names a link. The token itself opens the link, so no
+    line carries it or a part of it; whoever holds the link can compute the
+    same twelve characters and find its lines."""
+    if not token:
+        return "-"
+    return hashlib.sha256(token.encode("utf-8", "surrogatepass")).hexdigest()[:12]
 
 
 async def _close_quietly(ws: WebSocket, code: int, reason: str = "") -> None:
@@ -2440,7 +2449,7 @@ async def viewer_endpoint(
         if admission is None:
             logger.warning(
                 "relay dial refused (%d): admission limiter denied source, "
-                "token=%s peer=%s", CLOSE_LIMITED_SOURCE, token, peer.host if peer is not None else "unknown",
+                "link=%s", CLOSE_LIMITED_SOURCE, link_ref(token),
             )
             await _close_quietly(websocket, CLOSE_LIMITED_SOURCE, "admission limiter denied the source")
             return
@@ -2451,7 +2460,7 @@ async def viewer_endpoint(
         if resolved is None:
             logger.warning(
                 "relay dial refused (%d): admission limiter denied link/org, "
-                "token=%s org=%s", CLOSE_LIMITED_LINK, token, link.org_uuid,
+                "link=%s org=%s", CLOSE_LIMITED_LINK, link_ref(token), link.org_uuid,
             )
             await _close_quietly(websocket, CLOSE_LIMITED_LINK, "admission limiter denied the link or org")
             return
@@ -2470,30 +2479,30 @@ async def viewer_endpoint(
         if link is None:
             code, reason = _link_refusal(store, token, int(now_fn()))
             logger.warning(
-                "relay dial refused (%d): link not live (%s), token=%s",
-                code, reason, token,
+                "relay dial refused (%d): link not live (%s), link=%s",
+                code, reason, link_ref(token),
             )
         elif getattr(link, "serving_machine", None) is not None:
             code, reason = CLOSE_SERVING_MACHINE_OFFLINE, "declared serving machine has no tunnel"
             logger.warning(
                 "relay dial refused (%d): declared serving machine has no "
-                "tunnel parked, token=%s org=%s machine=%s",
-                code, token, link.org_uuid, link.serving_machine[:16],
+                "tunnel parked, link=%s org=%s machine=%s",
+                code, link_ref(token), link.org_uuid, link.serving_machine[:16],
             )
         elif getattr(link, "requires", None) and _pool_size(hub, link.org_uuid):
             code, reason = CLOSE_NO_COVERING_MEMBER, "no member has synced this link yet"
             logger.warning(
                 "relay dial refused (%d): %d tunnel(s) parked for org but none "
                 "covers the link's %d persona(s), and its publisher has no "
-                "tunnel, token=%s org=%s",
+                "tunnel, link=%s org=%s",
                 code, _pool_size(hub, link.org_uuid), len(link.requires),
-                token, link.org_uuid,
+                link_ref(token), link.org_uuid,
             )
         else:
             code, reason = CLOSE_NO_TUNNEL, "no tunnel parked for the org"
             logger.warning(
                 "relay dial refused (%d): no tunnel parked for org, "
-                "token=%s org=%s", code, token, link.org_uuid,
+                "link=%s org=%s", code, link_ref(token), link.org_uuid,
             )
         await _close_quietly(websocket, code, reason)
         return
@@ -2521,8 +2530,8 @@ async def viewer_endpoint(
             if len(tunnel.channels) >= MAX_VIEWER_CHANNELS_PER_TUNNEL:
                 logger.warning(
                     "relay dial skipped candidate (%d): tunnel at max viewer "
-                    "channels (%d), token=%s org=%s machine=%s",
-                    CLOSE_VIEWER_CAP, MAX_VIEWER_CHANNELS_PER_TUNNEL, token,
+                    "channels (%d), link=%s org=%s machine=%s",
+                    CLOSE_VIEWER_CAP, MAX_VIEWER_CHANNELS_PER_TUNNEL, link_ref(token),
                     link.org_uuid, machine,
                 )
                 tried.append((machine, CLOSE_VIEWER_CAP, "tunnel at its viewer-channel cap"))
@@ -2535,7 +2544,7 @@ async def viewer_endpoint(
                 if abuse_lease is None:
                     logger.warning(
                         "relay dial refused (%d): active-connection lease denied, "
-                        "token=%s org=%s", CLOSE_LEASE_DENIED, token, link.org_uuid,
+                        "link=%s org=%s", CLOSE_LEASE_DENIED, link_ref(token), link.org_uuid,
                     )
                     await _close_quietly(websocket, CLOSE_LEASE_DENIED, "active-connection lease denied")
                     return
@@ -2570,15 +2579,15 @@ async def viewer_endpoint(
                 relay_channel.abandon()
                 logger.warning(
                     "relay dial candidate failed (%d): could not open channel on "
-                    "tunnel (send/attach error), token=%s org=%s machine=%s",
-                    CLOSE_OPEN_FAILED, token, link.org_uuid, machine, exc_info=True,
+                    "tunnel (send/attach error), link=%s org=%s machine=%s",
+                    CLOSE_OPEN_FAILED, link_ref(token), link.org_uuid, machine, exc_info=True,
                 )
                 tried.append((machine, CLOSE_OPEN_FAILED, "could not open the channel on the tunnel"))
                 continue
             logger.info(
-                "relay dial routed: token=%s org=%s tunnel machine=%s persona=%s "
+                "relay dial routed: link=%s org=%s tunnel machine=%s persona=%s "
                 "(candidate %d of %d; %d of %d tunnel(s) in the org's pool, %d viewer(s) on it)",
-                token[:8], link.org_uuid[:8], machine,
+                link_ref(token), link.org_uuid[:8], machine,
                 (tunnel.persona_pub or "")[:16], index + 1, len(candidates),
                 pool.index(tunnel) + 1 if tunnel in pool else 0,
                 len(pool), len(tunnel.channels),
@@ -2653,8 +2662,8 @@ async def viewer_endpoint(
                     # error) ends the dial with that code, no second opinion.
                     logger.info(
                         "relay viewer channel ended by connector before serving, not "
-                        "member-local: token=%s org=%s machine=%s code=%d reason=%r",
-                        token[:8], link.org_uuid[:8], machine, code, reason,
+                        "member-local: link=%s org=%s machine=%s code=%d reason=%r",
+                        link_ref(token), link.org_uuid[:8], machine, code, reason,
                     )
                     await _close_quietly(websocket, code, reason)
                     return
@@ -2663,9 +2672,9 @@ async def viewer_endpoint(
                     metrics.viewer_failover(link.org_uuid, code)
                 logger.warning(
                     "relay viewer failover: candidate %d of %d (machine=%s) %s "
-                    "(%d %r) before serving a byte, token=%s org=%s",
+                    "(%d %r) before serving a byte, link=%s org=%s",
                     index + 1, len(candidates), machine, outcome, code, reason,
-                    token[:8], link.org_uuid[:8],
+                    link_ref(token), link.org_uuid[:8],
                 )
                 continue
 
@@ -2673,8 +2682,8 @@ async def viewer_endpoint(
             if tunnel.detach_viewer(channel_id, relay_channel):
                 tunnel.detach_listener(token, channel_id)
                 logger.info(
-                    "relay viewer channel ended: token=%s org=%s code=%d reason=%r "
-                    "served=%s originator=%s", token[:8], link.org_uuid[:8],
+                    "relay viewer channel ended: link=%s org=%s code=%d reason=%r "
+                    "served=%s originator=%s", link_ref(token), link.org_uuid[:8],
                     viewer_close[0], viewer_close[1], relay_channel.served,
                     "viewer" if viewer_close[0] == 1001 else "relay",
                 )
@@ -2689,8 +2698,8 @@ async def viewer_endpoint(
         # code wins, and the reason names each member tried.
         code, reason = _failover_verdict(tried)
         logger.warning(
-            "relay dial failed over every candidate (%d): token=%s org=%s tried=%s",
-            code, token, link.org_uuid,
+            "relay dial failed over every candidate (%d): link=%s org=%s tried=%s",
+            code, link_ref(token), link.org_uuid,
             [(m, c) for m, c, _r in tried],
         )
         await _close_quietly(websocket, code, reason)

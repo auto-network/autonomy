@@ -9,6 +9,11 @@ window and, optionally, no shaping of its public links::
     admin --target root@registry.auto.network grant remove <org_uuid>
 
 The relay re-reads the table every grants.REFRESH_S; no restart.
+
+``links in-log`` reads log text from standard input and says how many share
+links it names and which still open (registry/log_links.py)::
+
+    journalctl --no-pager | python -m tools.network.registry.admin links in-log
 """
 from __future__ import annotations
 
@@ -51,6 +56,9 @@ def main(argv=None) -> int:
                            help="also skip link/organization shaping of its public links")
     grant_set.add_argument("--note", default="", help="why, for the record")
     grant.add_parser("remove").add_argument("org_uuid")
+    links = sub.add_parser("links", help="share links").add_subparsers(
+        dest="operation", required=True)
+    links.add_parser("in-log", help="links named in the log text on standard input")
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
     try:
@@ -83,7 +91,10 @@ def main(argv=None) -> int:
                        "-m", "tools.network.registry.admin", "--db", str(path),
                        *_operation_argv(raw_argv)]
             return subprocess.run(command, check=False).returncode
-        if args.command == "grant":
+        if args.command == "links":
+            from .log_links import links_in_log
+            result = links_in_log(path, sys.stdin, now=int(time.time()))
+        elif args.command == "grant":
             result = _grant(path, args)
         elif args.operation == "show":
             # A read-only check must not initialize schemas or migrate a DB.

@@ -163,7 +163,7 @@ def test_a_link_is_served_only_by_members_whose_frontier_covers_its_authors(regi
                 for _ in range(10):
                     assert await fetch(registry, token, link_key.public_hex) == CONTENT
                 routed = re.findall(
-                    r"relay dial routed: token=\S+ org=\S+ tunnel machine=(\S+) persona=(\S+) ",
+                    r"relay dial routed: link=\S+ org=\S+ tunnel machine=(\S+) persona=(\S+) ",
                     log.read_text(errors="replace"),
                 )
                 evidence["routed_before_heal"] = routed
@@ -232,7 +232,7 @@ def test_a_link_is_served_only_by_members_whose_frontier_covers_its_authors(regi
     text = log.read_text(errors="replace")
     assert text.count("relay dial refused (4431)") == 1, text[-2000:]
     # After the heal every dial was routed to B, A being gone.
-    routed_all = re.findall(r"relay dial routed: token=\S+ org=\S+ tunnel machine=(\S+) ", text)
+    routed_all = re.findall(r"relay dial routed: link=\S+ org=\S+ tunnel machine=(\S+) ", text)
     assert routed_all[10:] == [b.machine16] * 10, routed_all
     assert "relay viewer failover" not in text, "no candidate refused after being dialed"
     (tmp_path / "persona-frontier-evidence.json").write_text(json.dumps(evidence, indent=1, sort_keys=True))
