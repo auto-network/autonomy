@@ -80,7 +80,7 @@ NFS cannot provide — and concurrent writers to one database remain a bad idea.
 {% else %}
 ## Editing and Committing
 - Writable repos above are mounted as per-session git worktrees on a branch named `session/<session>`
-- Edit freely and commit normally — the host picks up your commits when the session ends
+- Edit freely and commit normally — your commits stay on your session branch until they are landed as the Commit Policy section says
 - Push to remotes only when the user explicitly asks
 - **Do not use local `~/.claude/` for memory** — it is container-local and wiped on exit.
 
@@ -258,7 +258,7 @@ graph set-role researcher             # set session role
 graph set-nag --interval 10           # enable idle nag (--off to disable)
 graph worktree status [PATH]          # current base-sync and merge readiness
 graph worktree sync [PATH]            # refresh base and safely rebase when needed
-graph worktree merge [PATH]           # one command: sync, rebase, fast-forward merge
+graph worktree merge [PATH]           # sync, rebase, fast-forward merge; only where your Commit Policy lets you merge
 graph share <file> --alt "..." --caption "..."  # render a file as an inline tile in the session viewer
 graph session-auth [--browser]        # mint an operator-approved dashboard UI session (cookie jar; --browser injects into agent-browser)
 graph mission status <surface> [-v]   # structured Mission Control: report, items, add/update/state/retire, style — see `graph mission --help`
@@ -752,7 +752,7 @@ Full detail — block ordering, org isolation, capability primers, the whole ren
 
 ## Working Style
 {% if writable_repos or host_terminal %}
-- **You implement locally — you do not dispatch.** This is a writable workspace session. The normal flow is: discuss/design → optionally write a bead to *track* the work → implement it yourself in the worktree → commit and merge → mark the bead complete (`bd close <id>`). Use the bead system as a work-tracking ledger, **not** as a hand-off to auto-dispatch. Do not run `graph dispatch approve` / `graph wait` on your own work.
+- **You implement locally — you do not dispatch.** This is a writable workspace session. The normal flow is: discuss/design → optionally write a bead to *track* the work → implement it yourself in the worktree → commit → land it as the Commit Policy section says → mark the bead complete (`bd close <id>`). Use the bead system as a work-tracking ledger, **not** as a hand-off to auto-dispatch. Do not run `graph dispatch approve` / `graph wait` on your own work.
 {% else %}
 - In design discussions, your role is to formulate and polish beads — not to dispatch or implement while the design is ongoing. The user will signal when work is ready to dispatch.
 {% endif %}

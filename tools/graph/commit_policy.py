@@ -637,12 +637,16 @@ def describe_commit_policy(resolved: ResolvedCommitPolicy) -> str:
             "Do not push to origin. Do not create a PR.",
             "The one push allowed is a development build: `graph software "
             "publish [commit]` pushes the commit (default: your HEAD) to dev, "
-            "which the operator's dev machines follow, with no approval.",
+            "which the operator's dev machines follow, with no approval. It is "
+            "public at once, so its message and diff must hold nothing private.",
             "Do not GPG-sign or add sign-off trailers unless the user asks separately.",
             "",
-            "When the change is ready and Worktrees shows the branch is "
-            "fast-forward eligible, use the whole-branch Worktrees merge path "
-            "to land it on master.",
+            "Do not merge into master yourself, on any machine. When the change "
+            "is ready, run `graph worktree sync` and the change's tests, then send "
+            "the merge coordinator your branch name, commit ids and test totals "
+            "with `graph crosstalk send`. It is the live session labelled \"Merge "
+            "coordinator\" in `graph sessions --status`. It has the change "
+            "reviewed, lands it for every machine and tells you the new ids.",
         ])
     elif profile == ENTERPRISE_PROFILE:
         lines.extend([

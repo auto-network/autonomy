@@ -406,7 +406,9 @@ def test_describe_autonomy_policy_is_plain_workflow_text(graph_db_env):
     assert "managed session branch" in text
     assert "Never merge master into your session branch" in text
     assert "rebase onto master" in text
-    assert "whole-branch Worktrees merge path" in text
+    assert "Do not merge into master yourself" in text
+    assert "merge coordinator" in text
+    assert "Worktrees merge path" not in text
     assert "Do not push to origin" in text
     assert "Do not create a PR" in text
 
@@ -425,7 +427,7 @@ def test_commit_policy_describe_command_uses_same_projection(graph_db_env, capsy
     ))
     out = capsys.readouterr().out
     assert "Commit policy: autonomy.direct-master." in out
-    assert "whole-branch Worktrees merge path" in out
+    assert "Do not merge into master yourself" in out
 
 
 def test_describe_resolves_workspace_row_from_the_org_it_actually_lives_in(multi_org_env):
@@ -469,7 +471,7 @@ def test_commit_policy_describe_uses_client_settings(monkeypatch, capsys):
     ))
     out = capsys.readouterr().out
     assert "Commit policy: autonomy.direct-master." in out
-    assert "whole-branch Worktrees merge path" in out
+    assert "Do not merge into master yourself" in out
     assert fake_client.read_calls == [
         (COMMIT_POLICY_SET_ID, ops.CALLER_ORG, COMMIT_POLICY_REVISION, None)
     ]
