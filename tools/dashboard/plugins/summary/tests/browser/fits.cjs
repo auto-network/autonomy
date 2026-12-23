@@ -2,7 +2,7 @@
  * room down to the bar, what doesn't fit in a card scrolls inside it, and its buttons stay where they are. Real touches. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const part = f => fs.readFileSync(path.resolve(__dirname, '../../page/' + f), 'utf8'), page = '<script>' + part('card-talk.js') + '</script>' + part('summary-view.html');      // as served: the bubble's row belongs to a card's height
+const page = require('./served.cjs').page;
 const src = {kind: 'session', ref: 's1@SJC', label: 'Desk'}, many = 'The drills are checked and the list of names is printed. What is missing is somebody who carries the table over, and a second key for the side door, which the shop has promised for Friday. ';
 const opt = (id, label) => ({id, label, then: {title: 'x', steps: []}});
 const ask = (id, o) => ({id, ask: 'Should late tools be blocked?', why: 'Four are late.', default: 'y', detail: [], ref: src, options: [opt('y', 'Block them'), opt('n', 'Leave them')], ...o});
@@ -18,7 +18,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
   const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-fits-' + process.pid);
   const look = () => t.js(`(()=>{const D=document,q=s=>D.querySelector(s),R=e=>e.getBoundingClientRect(),c=[...D.querySelectorAll('.card')].sort((a,b)=>b.style.zIndex-a.style.zIndex),i=c[0]&&c[0].querySelector('.in');
     return {page:D.scrollingElement.scrollTop+scrollY+q('#sv').scrollTop,over:D.scrollingElement.scrollHeight-innerHeight,box:R(q('.say .ed')).top,say:R(q('.say')).top,card:c[0]&&R(c[0]).bottom,edge:Math.max(...c.map(x=>R(x).bottom)),tall:[...new Set(c.map(x=>x.offsetHeight))].length,
-      top:c[0]&&c[0].dataset.id,at:i&&i.scrollTop,rest:i&&i.scrollHeight-i.clientHeight-i.scrollTop,t:i&&i.style.getPropertyValue('--t'),b:i&&i.style.getPropertyValue('--b'),open:q('.sheet').classList.contains('open'),x:c[0]&&R(c[0]).left}})()`);
+      top:c[0]&&c[0].dataset.id,at:i&&i.scrollTop,rest:i&&i.scrollHeight-i.clientHeight-i.scrollTop,t:i&&i.style.getPropertyValue('--t'),b:i&&i.style.getPropertyValue('--b'),open:q('.sheet').classList.contains('open')||!!q('.ct'),x:c[0]&&R(c[0]).left}})()`);
   const mid = () => t.js(`(r=>[r.left+r.width/2,r.top+r.height*.4])(document.querySelector('.card').getBoundingClientRect())`);
   try {
     for (const [w, h] of [[402, 874], [402, 740], [375, 667]]) for (const kind of ['status', 'long', 'short']) {
@@ -39,7 +39,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
         await t.drag(m, [-170, 0], 130); await t.wait(1100); c = await look(); out[k + 'sideways the card goes'] = c.top !== a.top && c.at === 0;
         for (let i = 0; i < 4 && (await look()).top !== a.top; i++) { await t.drag(m, [-170, 0], 130); await t.wait(1100); } c = await look(); out[k + 'and comes back where it was read to'] = c.top === a.top && Math.abs(c.at - b.at) <= 1;
         await t.touch('touchStart', m[0], m[1]); await t.wait(30); await t.touch('touchEnd'); await t.wait(700); out[k + 'a tap opens it'] = (await look()).open;
-        await t.js(`document.querySelector('.x').click()`); await t.wait(700); c = await look(); out[k + 'and it closes to the same place'] = !c.open && Math.abs(c.at - b.at) <= 1 && await t.js(`(c=>c.style.visibility===''&&Math.abs(c.getBoundingClientRect().left-20)<1)(document.querySelector('.card'))`);
+        await t.js(`(document.querySelector('.ct-back')||document.querySelector('.x')).click()`); await t.wait(700); c = await look(); out[k + 'and it closes to the same place'] = !c.open && Math.abs(c.at - b.at) <= 1 && await t.js(`(c=>c.style.visibility===''&&Math.abs(c.getBoundingClientRect().left-20)<1)(document.querySelector('.card'))`);
       }
     }
     // a keyboard that takes the window's lower half: the whole card scrolls, buttons and all

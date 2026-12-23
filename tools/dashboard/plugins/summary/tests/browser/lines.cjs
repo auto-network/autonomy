@@ -1,7 +1,7 @@
 /* A line of the overview opens on a phone (auto-4e7fj), with real touches: the served page over an invented library. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').without('dictate.js');
 const at = m => `2026-12-22T22:${String(m).padStart(2, '0')}:00Z`, who = (ref, label) => ({kind: 'session', ref, label});
 const line = (text, m, topic, more) => ({text, at: m == null ? undefined : at(m), topic, ...more}), story = 'Every tool gets a label with its number, so a return is one scan at the desk. Two shelves are left, and then the paper list can go.';
 const work = {id: 'w1', ask: 'Should the drills be sorted by size?', why: 'w', default: 'y', detail: [], ref: who('s3@alpha', 'Yard crew'), options: [{id: 'y', label: 'Yes', then: {title: 'Sorting the drills', steps: []}}],
@@ -56,7 +56,7 @@ const server = http.createServer((q, r) => { const kind = q.url.slice(1); r.setH
     // work with a card of its own
     await tap(drills); await t.wait(900); out['work with a card shows its report and steps'] = await txt('.body .news .head') === work.answer.work.update.headline && await t.js(`document.querySelectorAll('.body .st li').length`) === 2; await shot('line-work');
     await t.js(`[...document.querySelectorAll('.body .go2 button')].find(b=>b.textContent==='Open its card').click()`); await t.wait(1300); out['and leads to it'] = !await open() && await top() === 'w1' && await t.js(`document.querySelector('.topics [aria-selected=true]').dataset.id`) === 'b';
-    out['a question is itself again'] = (await t.js(`${TOP}.querySelector('.in').click()`), await t.wait(900), await open() && await t.js(`!document.querySelector('.sheet').classList.contains('line')`));
+    out['its card opens as itself, with its conversation'] = (await t.js(`${TOP}.querySelector('.in').click()`), await t.wait(900), !await open() && await t.js(`document.querySelector('.ct').getAttribute('aria-label').startsWith('About: ')`)); await t.js(`document.querySelector('.ct-back').click()`); await t.wait(400);
     // a reply
     await t.go(url + 'said', 402, 874); await t.js(`SUMMARY_NEXT('new')`); await t.wait(1000); out['a new reply leads to its line'] = await open() && await title() === letters && await txt('.body .th .you p') === said.reply.text; await shot('line-reply');
     // coming back

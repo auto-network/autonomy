@@ -3,7 +3,7 @@
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
 const seam = fs.readFileSync(path.resolve(__dirname, '../../page/seam.js'), 'utf8');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const now = '2026-12-22T22:00:00Z', src = {kind: 'session', ref: 's1@alpha', label: 'Lending desk'};
 const last = {where: 'The desk is ready for Saturday.', at: '2026-12-22T19:00:00Z', changed: [{text: 'Returns are scanned at the door.', refs: []}], next: [{text: 'Print the letters.', refs: []}], risks: [], decided: []};
 const until = m => new Date(Date.parse(now) + m * 6e4).toISOString();

@@ -1,7 +1,7 @@
 /* "You asked for" (auto-vcpfh), with real touches: the served page over an invented library. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8'), seam = fs.readFileSync(path.resolve(__dirname, '../../page/seam.js'), 'utf8');
+const page = require('./served.cjs').page, seam = fs.readFileSync(path.resolve(__dirname, '../../page/seam.js'), 'utf8');
 const ref = {kind: 'session', ref: 's1@alpha', label: 'Lending desk'};
 const wish = (id, line, state, stands, more = {}) => ({id, line, words: 'Could you please ' + line.toLowerCase() + '?', state, stands, at: '2026-12-22T21:00:00Z', since: '2026-12-22T21:30:00Z', ref, ...more});
 const open = [wish('o1', 'A bell at the desk', 'heard', 'Heard \u00b7 after the door'), wish('o2', 'A door that opens by itself for people with full hands', 'making', 'Being built'), wish('o3', 'Longer hours on Saturday', 'built', 'Built \u00b7 live when the dashboard restarts'),

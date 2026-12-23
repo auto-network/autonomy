@@ -3,7 +3,7 @@
  * back; in the first section the overview lies before it. A drag up or down still scrolls the card. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const src = {kind: 'session', ref: 's1@SJC', label: 'Desk'}, ask = (id, why) => ({id, ask: 'Question ' + id + '?', why: why || 'w', default: 'y', detail: [], ref: src, options: [{id: 'y', label: 'Yes', then: {title: 'x', steps: []}}]});
 const long = 'The volunteers can carry both tables, but the van has room for one only, and the lamp has to go as well. '.repeat(12);
 const state = over => ({version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: '2026-12-22T22:00:00Z', messages: [],

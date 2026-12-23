@@ -4,7 +4,7 @@
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
 const run = require('util').promisify(require('child_process').execFile);
-const html = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const html = require('./served.cjs').page;
 const at = m => `2026-12-22T22:${String(m).padStart(2, '0')}:00Z`, line = (text, m, ref, topic = 'desk') =>
   ({text, at: m == null ? undefined : at(m), topic, detail: 'What it is.', refs: [], session: ref && {ref, label: 'Someone'}});
 const card = (id, ref, state, m, title) => ({id, ask: 'Question ' + id + '?', why: 'w', options: [], detail: [], ref: {kind: 'session', ref},

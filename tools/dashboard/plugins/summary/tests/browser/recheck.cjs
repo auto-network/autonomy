@@ -2,7 +2,7 @@
  * count: the section, the bubble, the icon, Next, the overview and the blue dots say one number. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const src = {kind: 'session', ref: 's1@SJC', label: 'Desk'}, NOW = '2026-12-22T18:00:00', T = '2026-12-22T14:20:00', rc = (state, counts, since = T) => ({recheck: {state, since, counts}});
 const ask = (id, x) => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: src, asked_at: '2026-12-22T09:00:00Z', seen_at: null, updated_at: '2026-12-22T09:00:00Z', ...x, options: [{id: 'y', label: 'Yes', then: {title: 'x', steps: []}}]});
 const five = {live: {}, quiet: rc('silent', false), ended: rc('ended', false), kept: rc('kept', false), held: {holds_up: 'The van', ...rc('silent', true)}};

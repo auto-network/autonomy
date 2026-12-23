@@ -2,7 +2,7 @@
  * and undone it is back where it was, whatever state has arrived meanwhile. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const src = {kind: 'session', ref: 's1@SJC', label: 'Desk'}, ask = (id, n = 2) => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: src, options: ['Yes', 'No', 'Later'].slice(0, n).map((label, i) => ({id: 'y' + i, label, then: {title: 'x', steps: []}}))});
 const state = {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: '2026-12-22T22:00:00Z', messages: [], topics: [
   {id: 'a', label: 'Desk', title: 'Desk', now: '', source: src, asks: [ask('a1'), ask('a2', 3), ask('a3')]}, {id: 'b', label: 'Yard', title: 'Yard', now: '', source: src, asks: [ask('b1', 0)]}]}]};

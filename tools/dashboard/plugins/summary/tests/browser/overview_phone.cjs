@@ -1,7 +1,7 @@
 /* The organization's overview, the first card of all on a phone (auto-4e7fj), with real touches: the served page over an invented library. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const at = m => `2026-12-22T22:${String(m).padStart(2, '0')}:00Z`, line = (text, m, topic, ref) => ({text, at: m == null ? undefined : at(m), topic, detail: 'What it is, and what remains to be done about it.', refs: [], ...(ref ? {session: {ref, label: 'Returns desk'}} : {})});
 const ask = (id, ref) => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: {kind: 'session', ref, label: 'Returns desk'}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]});
 const overview = {where: 'The lending desk works, and members get their letters by themselves.', at: at(41), aim: 'Tools for everybody in the street.',

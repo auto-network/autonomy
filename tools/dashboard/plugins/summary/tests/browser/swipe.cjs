@@ -2,7 +2,7 @@
  * where it is heading. Every frame is recorded. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const body = Array.from({length: 24}, (_, i) => 'Paragraph ' + i + ' of what it is about, long enough to have to be scrolled.');
 const ask = id => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [{id: 'd', type: 'text', title: 'Why', body}], ref: {kind: 'session', ref: 's@a'}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}, {id: 'n', label: 'No', then: {title: 'Not doing it', steps: []}}]});
 const state = {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: '2026-12-22T22:00:00Z', messages: [],
@@ -65,7 +65,7 @@ const RECORD = `window.rec=[];window.take=(window.take||0)+1;window.up=0;addEven
     await open(); await t.tap('.foot .opt'); await t.wait(1500);
     out.answering = !await isOpen() && await t.js(`document.querySelector('.card').textContent.includes('Doing it')&&document.querySelector('.card').style.visibility===''&&!SUMMARY_VIEW.busy()`);
     await t.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: 'reduce'}]});
-    await t.js(`document.querySelector('.card').click()`); const at = await y(); await t.js(`document.querySelector('.x').click()`); out.atOnceWhenCalm = at === 0 && !await isOpen();
+    await t.js(`document.querySelector('.card').click()`); const ct = () => t.js(`!!document.querySelector('.ct')`), there = await ct(); await t.js(`document.querySelector('.ct-back').click()`); out.atOnceWhenCalm = there && !await ct();        // it was answered above: card and conversation
     const failed = Object.entries(out).filter(([, ok]) => ok !== true);
     assert.deepEqual(failed, [], JSON.stringify(out));
     console.log('PASS front page swipe (' + Object.keys(out).length + ' checks)');

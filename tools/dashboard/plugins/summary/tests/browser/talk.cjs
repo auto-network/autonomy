@@ -2,7 +2,7 @@
  * nothing earlier; new lines come in place while they type; and only the server says what the session does with a message. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const src = {kind: 'session', ref: 's1@SJC', label: 'Desk'}, T = m => `2026-12-22T21:${String(m).padStart(2, '0')}:00Z`;
 const ask = {id: 'q1', ask: 'Should late tools be blocked?', why: 'w', default: 'y', detail: [], ref: src, options: [{id: 'y', label: 'Yes', then: {title: 'x', steps: []}}]};
 const long = 'What about the big one? It is the one by the window, and it has been there for a while, so somebody should move it.';
@@ -61,13 +61,15 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     await t.go(url + 'x', 402, 874); await next(`k=>{k.lines.push({id:'msg:w',who:'you',text:'Hello?',at:'2026-12-22T21:58:00Z',state:'waiting'})}`); await t.wait(150); out['not delivered is said as that, no more'] = /Not delivered yet; it keeps trying\.$/.test((await text('.say .ex')).trim());
     await t.go(url + 'silent', 402, 874); out['nothing said yet: only the box'] = await t.js(`!document.querySelector('.ex')&&document.querySelector('.say .tx').dataset.hint==='Lending desk'`);
 await t.go(url + 'none', 402, 874); out['nobody answers: as before'] = await t.js(`!document.querySelector('.ex')&&document.querySelector('.say .ed').hidden&&/See the question/.test(document.querySelector('.say .need').textContent)`);
-    // it belongs to the overview: its questions' button is on the card, a section keeps its own box, and words never cross over
+    // it belongs to the overview: its questions' button is on the card, a section has its own box, and words never cross over to somebody they weren't begun for
     await t.go(url + 'x', 402, 874); const seen_ = () => t.js(`(b=>({ex:!!document.querySelector('.say .ex'),hint:b.box.dataset.hint,value:b.value,hidden:b.hidden,need:[...document.querySelectorAll('.need')].filter(n=>n.offsetHeight).map(n=>!!n.closest('.card.over')).join()}))(document.querySelector('.say .ed'))`);
     let v = await seen_(); out['on the overview: the exchange, its box, and the button on the card'] = v.ex && v.hint === 'Lending desk' && v.need === 'true' && await t.js(`(b=>b.offsetHeight>=48&&b.contains(document.elementFromPoint(b.getBoundingClientRect().left+60,b.getBoundingClientRect().top+20)))(document.querySelector('.card.over .need .opt'))`);
     await write('For the one who answers'); await t.js(`document.activeElement.blur()`); await t.js(`document.querySelector('.topics button[data-id=a]').click()`); await t.wait(700);
-    v = await seen_(); out['in a section: its own box, empty, and no exchange'] = !v.ex && !v.hidden && v.hint === 'Desk' && v.value === '' && v.need === '';
-    await write('For the desk'); await send(); await t.wait(300); const m = await t.js('sent[sent.length-1]'); out['and it writes to the section'] = !m.overview && m.to.ref === 's1@SJC' && m.text === 'For the desk';
-    await t.js(`document.activeElement.blur();document.querySelector('.topics .home').click()`); await t.wait(700); v = await seen_(); out['back on the overview the words are there'] = v.ex && v.value === 'For the one who answers' && v.hint === 'Lending desk';
+    v = await seen_(); out['in a section: the words begun on the overview stay the overview\'s, and the box says so'] = !v.ex && !v.hidden && v.hint === 'Lending desk' && v.value === 'For the one who answers' && v.need === '' && await t.js(`document.querySelector('.whose_').textContent==='To Lending desk'&&document.querySelector('.say .ed').classList.contains('away_')`);
+    await t.js(`document.querySelector('.whose_').click()`); await t.wait(700); v = await seen_(); out['its name leads back, and the words are there'] = v.ex && v.value === 'For the one who answers' && v.hint === 'Lending desk' && await t.js(`!document.querySelector('.whose_')`);
+    await write(''); await t.js(`document.activeElement.blur();document.querySelector('.topics button[data-id=a]').click()`); await t.wait(700); v = await seen_(); out['with nothing begun a section has its own box, empty'] = !v.ex && v.hint === 'Desk' && v.value === '';
+    await write('For the desk'); await send(); await t.wait(300); const m = await t.js('sent[sent.length-1]'); out['and it writes there'] = !m.overview && m.to.ref === 's1@SJC' && m.text === 'For the desk';
+    await t.js(`document.activeElement.blur();document.querySelector('.topics .home').click()`); await t.wait(700); v = await seen_(); out['back on the overview: its box again'] = v.ex && v.value === '' && v.hint === 'Lending desk';
     await t.js(`document.querySelector('.card.over .need .opt').click()`); await t.wait(700); out['the button leads to the question'] = await t.js(`[...document.querySelectorAll('.card')].sort((a,b)=>b.style.zIndex-a.style.zIndex)[0].dataset.id`) === 'q1' && !(await seen_()).ex;
     await next(add(6, 'The van is back.')); await t.wait(900); await t.js(`SUMMARY_NEXT('new')`); await t.wait(700); v = await seen_(); out['something new leads back to it'] = v.ex && /The van is back/.test(await text('.say .ex'));
     await t.go(url + 'x', 1440, 900); out['a desk: in the first card'] = /The big one is done/.test(await text('.first .low .ex')) && await t.js(`document.querySelector('.first .low .tx').dataset.hint`) === 'Lending desk' && await t.js(`(l=>l.scrollHeight<=l.clientHeight+1)(document.querySelector('.first .l'))`);

@@ -2,7 +2,7 @@
  * reached, new until seen, with a dot in the section's tab; on a desk as a page of their own when no status holds them. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const src = {kind: 'session', ref: 's1@SJC', label: 'Desk'}, T = m => `2026-12-22T21:${String(m).padStart(2, '0')}:00Z`;
 const ask = id => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: src, asked_at: T(1), seen_at: T(2), options: [{id: 'y', label: 'Yes', then: {title: 'x', steps: []}}]});
 const msg = i => ({id: 'msg:' + i, place: {kind: 'section', ref: 'a', about: '', on: 'Moving the lamp'}, to: src, text: 'Update ' + i + '?', at: T(10 + i), state: 'replied', reply: {text: 'Answer ' + i + '.', at: T(20 + i)}, updated_at: T(20 + i), seen_at: null});

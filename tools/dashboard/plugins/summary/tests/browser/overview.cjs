@@ -2,7 +2,7 @@
  * is whole at the sizes people have. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const src = {kind: 'session', ref: 's@a'}, at = '2026-12-22T21:40:00Z';
 const ask = id => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: src, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]});
 const lines = (what, n) => Array.from({length: n}, (_, i) => ({text: what + ' ' + i + ', said in as many words as it takes', topic: 'a', refs: [], detail: 'A light paragraph.', at}));

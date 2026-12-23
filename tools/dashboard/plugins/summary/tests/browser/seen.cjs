@@ -2,7 +2,7 @@
  * overview's sentence and a reply. The page's clock jumps instead of a minute's wait. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const src = {kind: 'session', ref: 's1@SJC', label: 'Desk'}, T = h => `2026-12-22T${h}:00:00Z`;
 const card = id => ({id, ask: 'Should lamp ' + id + ' go?', why: 'w', default: 'y', detail: [], ref: src, asked_at: T(12), seen_at: T(13), updated_at: T(13), state: 'working', options: [{id: 'y', label: 'Yes', then: {title: 'x', steps: []}}],
   answer: {option: 'y', label: 'Yes', text: 'Yes', at: T(12), work: {state: 'working', title: 'Moving lamp ' + id, steps: [], at: T(13)}}});

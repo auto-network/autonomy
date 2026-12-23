@@ -13,8 +13,8 @@ const fixture = {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {
     {id: 'a', label: 'Lending', title: 'Lending', now: '', source: {kind: 'session', ref: 's1@alpha'}, asks: [ask('q1', 's1@alpha')]},
     {id: 'b', label: 'Desk', title: 'Desk', now: '', source: {kind: 'session', ref: 's2@beta'}, asks: [ask('q2', 's2@beta')]}]}]};
 const inner = '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(fixture)
-  + ';window.sent=[];window.SUMMARY_TRANSPORT={message:m=>window.failNext?(window.failNext=0,Promise.reject(1)):(sent.push(m),Promise.resolve()),answer:m=>(sent.push(m),Promise.resolve())};</script><script>'
-  + read(path.join(page, 'dictate.js')) + '</script><script>' + read(path.join(page, 'card-talk.js')) + '</script><script>' + read(path.join(page, 'document.js')) + '</script>' + read(path.join(page, 'summary-view.html'));
+  + ';window.sent=[];window.SUMMARY_TRANSPORT={message:m=>window.failNext?(window.failNext=0,Promise.reject(1)):(sent.push(m),Promise.resolve()),answer:m=>(sent.push(m),Promise.resolve())};</script>'
+  + require('./served.cjs').page;
 const outer = `<!doctype html><script>window.Autonomy={_activePluginId:'summary',plugins:[],voiceSurfaces:[{id:'summary',voice:{live_transcript:true,replace_caption:true,replace_controls:true}}]};</script>
   <script src="/voice-store.js"></script><script defer src="/alpine.js"></script><iframe id="f" src="/inner" style="width:390px;height:760px;border:0"></iframe>`;
 const vendor = path.join(dash, 'static/vendor'), alpine = fs.readdirSync(vendor).find(f => /^alpine-.*\.js$/.test(f));
@@ -29,7 +29,8 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   await browser('set', 'viewport', '390', '844');
   await browser('open', 'http://127.0.0.1:' + server.address().port + '/');
-  const out = JSON.parse(await browser('eval', `(async()=>{
+  // one evaluation may take thirty seconds: it is begun here, and its result fetched
+  await browser('eval', `window.GOT='';(async()=>{
     const wait=(ms=30)=>new Promise(r=>setTimeout(r,ms)), F=document.getElementById('f'), out={};
     for(let n=0;n<100&&!(window.Alpine&&Alpine.store('voice')&&F.contentWindow.SUMMARY_VIEW);n++)await wait(50);
     Alpine.store('flags',{get:k=>k==='voice.client_enabled'});
@@ -58,18 +59,29 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
     // typing pauses, and later words never overwrite it
     say().box.focus();D.execCommand('insertText',false,'!');await wait();out.typingPausesAtOnce=v.micMode==='muted'&&!v.surfaceClaim;v.setBufferText('must not land');await wait();
     out.editPauses=v.micMode==='muted'&&!v.surfaceClaim&&say().value.includes('friend again')&&!say().value.includes('must not');
-    // another section: the words stay with theirs
+    // another section: the words stay with the session they were begun for, and it stops listening only when it is told to
     say().value='';mic(say()).click();await wait();v.setBufferText('about lending');await wait();
     [...D.querySelectorAll('.topics button')].find(b=>b.dataset.id==='b').focus();
     D.querySelector('.topics button[data-id=a]').dispatchEvent(new W.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));await wait(200);
-    v.setBufferText('late words');await wait();out.sectionChange=say().value===''&&!v.surfaceClaim;
+    v.setBufferText('about lending');await wait();out.sectionChange=say().value==='about lending'&&!!v.surfaceClaim&&!!D.querySelector('.whose_')&&say().to()==='s1@alpha';
     D.querySelector('.topics button[data-id=b]').dispatchEvent(new W.KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));await wait(200);
-    out.wordsKept=say().value==='about lending';
+    out.wordsKept=say().value==='about lending'&&!D.querySelector('.whose_');mic(say()).click();await wait(900);
     // sending takes the newest words, stops, and a failed send keeps them
     mic(say()).click();await wait();v.setBufferText('today');await wait();W.failNext=1;D.querySelector('.say .send').click();await wait(60);
     out.failedSendKeeps=say().value==='about lending today'&&!v.surfaceClaim;
     D.querySelector('.say .send').click();await wait(60);
     out.sendsOnce=W.sent.length===1&&W.sent[0].text==='about lending today'&&W.sent[0].to.ref==='s1@alpha'&&say().value==='';
+    // listening goes on over another section, for the session it was begun for, also before a word was said (OD-136)
+    {const to=k=>{D.querySelector('.topics button[data-id='+(k==='b'?'a':'b')+']').dispatchEvent(new W.KeyboardEvent('keydown',{key:k==='b'?'ArrowRight':'ArrowLeft',bubbles:true}));return wait(300)},whose=()=>(D.querySelector('.whose_')||{}).textContent||'',on=()=>say().classList.contains('talking');
+    mic(say()).click();await wait();await to('b');out.listensOnWithoutWords=on()&&!!v.surfaceClaim&&say().to()==='s1@alpha'&&whose().startsWith('To ');
+    v.connState='reconnecting';await wait(300);const kept=on()&&say().to()==='s1@alpha';v.connState='ok';await wait(300);out.aReconnectChangesNothing=kept&&on()&&say().to()==='s1@alpha'&&whose().startsWith('To ');
+    v.setMicMode('muted');await wait(400);out.endedByItselfItStaysTheirs=!on()&&!v.surfaceClaim&&say().to()==='s1@alpha'&&whose().startsWith('To ');
+    mic(say()).click();await wait();v.setBufferText('for the first');await wait();D.querySelector('.say .send').click();await wait(200);{const m=W.sent.pop();out.theNextTapGoesToThem=m.text==='for the first'&&m.to.ref==='s1@alpha'&&W.sent.length===1}
+    out.thenItIsTheOneOnTheScreen=say().to()==='s2@beta'&&!whose();
+    await to('a');mic(say()).click();await wait();await to('b');mic(say()).click();await wait(900);out.theirOwnPauseLetsGo=!on()&&say().to()==='s2@beta'&&!whose();
+    mic(say()).click();await wait();v.setBufferText('for the second');await wait();D.querySelector('.say .send').click();await wait(200);{const m=W.sent.pop();out.andOnAgainItGoesWhereTheBoxSays=m.text==='for the second'&&m.to.ref==='s2@beta'}
+    await to('a');mic(say()).click();await wait();await to('b');v.setMicMode('muted');await wait(400);await to('a');await to('b');out.backWithThemItLetsGo=say().to()==='s2@beta'&&!whose();
+    await to('a');mic(say()).click();await wait();await to('b');document.dispatchEvent(new CustomEvent('app:navigating'));window.dispatchEvent(new CustomEvent('app:navigating'));await wait(100);out.leavingMutesOverAnotherSectionToo=!v.surfaceClaim&&v.micMode==='muted'&&!on();await to('a')}
     // the only sign of listening is its microphone: covering it stops it, here or in the app around the page
     for(const [name,doc,css] of [['page',D,'position:fixed;inset:0;z-index:99999'],['app',document,'position:fixed;inset:0;z-index:99999']]){
       say().value='';mic(say()).click();await wait();v.setBufferText('covered');await wait();
@@ -97,7 +109,8 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
     await wait(900);W.sent.length=0;const open=async()=>{W.CardTalk.open('q1');for(let n=0;n<40&&!(D.querySelector('.ct .ed')&&D.querySelector('.ct .ed').classList.contains('can-talk'));n++)await wait(50)},ct=()=>D.querySelector('.ct .ed');
     await open();{const q=mic(ct()).getBoundingClientRect();out.talkHasAMicrophone=q.width>=44&&q.height>=44&&D.elementFromPoint(q.left+q.width/2,q.top+q.height/2).closest('.mic')===mic(ct())}
     out.talkOpensQuietly=!v.surfaceClaim&&v.micMode!=='listening'&&!D.activeElement.closest('.ed');
-    mic(ct()).click();await wait();v.setBufferText('what happens to old loans');await wait();v.captureStatus='live';v.transportStatus='flowing';await wait(1500);out.talkHears=ct().value==='what happens to old loans'&&ct().classList.contains('talking');
+    mic(ct()).click();await wait();W.SUMMARY_VIEW.again();await wait(1500);out.aRedrawBehindItKeepsListening=ct().classList.contains('talking')&&!say().classList.contains('talking')&&!!v.surfaceClaim;        // before a word is there: after it, the box beneath holds its own
+    v.setBufferText('what happens to old loans');await wait();v.captureStatus='live';v.transportStatus='flowing';await wait(1500);out.talkHears=ct().value==='what happens to old loans'&&ct().classList.contains('talking');
     {const s=JSON.parse(JSON.stringify(W.SUMMARY_VIEW.state()));s.orgs[0].topics[0].asks[0].talk={lines:[{id:'say:s1@t/1',who:'them',text:'Nine are out now.',at:new Date().toISOString(),n:1}],seen_key:'say:s1@t:card/q1',seen_at:null};s.orgs[0].updated_at='z';W.SUMMARY_VIEW.replace(s);await wait(600);v.setBufferText('what happens to old loans then');await wait()}
     out.aLineArrivingKeepsListening=/Nine are out/.test(D.querySelector('.ct .now_').textContent)&&ct().value==='what happens to old loans then'&&ct().classList.contains('talking')&&!!v.surfaceClaim;
     D.querySelector('.ct .send').click();await wait(150);out.talkSendsAMessage=W.sent.length===1&&W.sent[0].text==='what happens to old loans then'&&W.sent[0].ask==='q1'&&!W.sent[0].option&&ct().value===''&&!v.surfaceClaim;
@@ -123,7 +136,10 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
     out.afterReload=F.contentDocument.querySelector('.say .ed').value==='on my way out';
     Autonomy.voiceSurfaces=[];const say2=F.contentDocument.querySelector('.say .ed');for(let n=0;n<40&&!say2.classList.contains('can-talk');n++)await wait(50);
     mic(say2).click();await wait();out.needsTheGrant=!v.surfaceClaim&&v.micMode==='muted';
-    return out;})()`));
+    return out;})().then(o=>{GOT=JSON.stringify(o)},e=>{GOT=JSON.stringify({error:String(e&&e.stack||e)})});0`);
+  let got = '';
+  for (let n = 0; n < 60 && !got; n++) { await new Promise(r => setTimeout(r, 1000)); got = JSON.parse(await browser('eval', 'GOT')); }
+  const out = JSON.parse(got || '{"error":"it did not finish within a minute"}');
   const failed = Object.entries(out).filter(([, ok]) => ok !== true);
   assert.deepEqual(failed, [], JSON.stringify(out));
   console.log('PASS front page dictation (' + Object.keys(out).length + ' checks)');

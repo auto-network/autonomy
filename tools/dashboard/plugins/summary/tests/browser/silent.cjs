@@ -2,7 +2,7 @@
  * transport here answers only when the test says so; time runs twentyfold, so that 5 s are 250 ms. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const read = f => fs.readFileSync(path.resolve(__dirname, '../../page/' + f), 'utf8'), page = read('summary-view.html'), seam = read('seam.js');
+const read = f => fs.readFileSync(path.resolve(__dirname, '../../page/' + f), 'utf8'), page = require('./served.cjs').page, seam = read('seam.js');
 const at = '2026-12-22T22:00:00Z', ref = {kind: 'session', ref: 's@a', label: 'The lending desk'}, opt = (id, label) => ({id, label, then: {title: 'Turning the block on', steps: []}});
 const ask = (id, more) => ({id, ask: 'Block ' + id + '?', why: 'w', default: 'y', detail: [], ref, asked_at: at, options: [opt('y', 'Yes'), opt('n', 'No')], ...more});
 const state = {version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: at, messages: [], topics: [
@@ -29,7 +29,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     await fresh(); await type('.say', 'First'); await send('.say'); await t.wait(80); await type('.say', 'Second'); await reply('no', 'new Error("HTTP 500")'); await t.wait(200); out['refused, both are there'] = /^First\s+Second$/.test(await box('.say'));
     // the page is loaded anew while it is on its way
     await fresh(); await type('.say', 'Do not lose me'); await send('.say'); await t.wait(200); await go('again'); out['loaded anew: the words are back'] = await box('.say') === 'Do not lose me';
-    await fresh(); await type('.say', 'I did arrive'); await send('.say'); await t.wait(200); await t.js(`localStorage.got=JSON.stringify({id:'msg:1',place:{kind:'section',ref:'a'},to:${JSON.stringify(ref)},text:'I did arrive',at:new Date().toISOString(),updated_at:new Date().toISOString(),state:'delivered'})`); await go('again');
+    await fresh(); await type('.say', 'I did arrive'); await send('.say'); await t.wait(200); await t.js(`localStorage.got=JSON.stringify({id:'msg:1',place:{kind:'card',ref:'q1'},to:${JSON.stringify(ref)},text:'I did arrive',at:new Date().toISOString(),updated_at:new Date().toISOString(),state:'delivered'})`); await go('again');
     out['unless they had arrived'] = await box('.say') === '' && !await t.js(`Object.keys(DR).some(k=>k.startsWith('sent '))`);
     // the same short word elsewhere is not theirs: an older card was once answered 'Yes', in their own words here
     const own = async () => { await t.js(`document.querySelector('.stack .card[data-id=q1] h2').click()`); await t.wait(800); };

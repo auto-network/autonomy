@@ -2,7 +2,7 @@
  * The page's clock runs twentyfold, so that a minute away is three seconds. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const read = f => fs.readFileSync(path.resolve(__dirname, '../../page/' + f), 'utf8'), scripts = read('again.js') + '</script><script>' + read('seam.js');
+const read = f => fs.readFileSync(path.resolve(__dirname, '../../page/' + f), 'utf8'), served = require('./served.cjs');
 const at = '2026-12-22T22:00:00Z', ref = {kind: 'session', ref: 's@a', label: 'The lending desk'};
 const ask = id => ({id, ask: 'Block ' + id + '?', why: 'w', default: 'y', detail: [], ref, asked_at: at, state: 'ask', updated_at: at, seen_at: at, options: [{id: 'y', label: 'Yes', then: {title: 'Turning the block on', steps: []}}, {id: 'n', label: 'No', then: {title: 'x', steps: []}}]});
 const played = require('./played_rule.cjs'), rule = played.make(() => stored, id => state().orgs[0].topics[0].asks.find(a => a.id === id).answer);
@@ -10,13 +10,13 @@ let mode = 'well', stored = [], tries = [], base;
 /* the server as it is built: a number it knows gets the first result */
 function state() { const s = {version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'}, look: {}, orgs: [{id: 'o', name: 'Library', updated_at: at + stored.length, messages: [], topics: [{id: 'a', label: 'Desk', title: 'Desk', now: '', source: ref, asks: [ask('k:1'), ask('k:2'), ask('k:3')]}]}]}, asks = s.orgs[0].topics[0].asks;
   for (const x of stored) { const a = asks.find(a => a.id === x.body.ask), k = x.path.split('/').pop();
-    if (k === 'message') s.orgs[0].messages = [{id: 'msg:' + x.body.n, place: {kind: 'section', ref: 'a', about: ''}, to: ref, text: x.body.text, at, state: 'delivered', updated_at: at, seen_at: at}];
+    if (k === 'message') s.orgs[0].messages = [{id: 'msg:' + x.body.n, place: x.body.ask ? {kind: 'card', ref: x.body.ask, about: x.body.about} : {kind: 'section', ref: 'a', about: ''}, to: ref, text: x.body.text, at, state: 'delivered', updated_at: at, seen_at: at}];
     if (k === 'answer' && a) a.answer = {option: x.body.option, label: x.body.text, text: x.body.text, at: at + x.body.n, work: {state: 'working', title: 'Turning the block on', steps: [], at}};
     if (k === 'revert' && a) delete a.answer; if (k === 'dismiss') asks.splice(asks.indexOf(a), 1); }
   return s; }
 const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { raw += d; }); q.on('end', () => {
   const json = (o, code = 200) => { r.writeHead(code, {'Content-Type': 'application/json'}); r.end(JSON.stringify(o)); };
-  if (q.url === '/') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end(`<!doctype html><meta name="viewport" content="width=device-width"><script>window.bad=[];addEventListener('error',e=>bad.push(e.message));addEventListener('unhandledrejection',e=>bad.push('unhandled '+e.reason));{const T=setTimeout,I=setInterval;window.setTimeout=(f,ms,...a)=>T(f,ms>=900?ms/20:ms,...a);window.EventSource=function(){return{addEventListener(){}}}}window.FIXTURE=${JSON.stringify(state())}</script><script>${scripts}</script>` + read('summary-view.html')); }
+  if (q.url === '/') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end(`<!doctype html><meta name="viewport" content="width=device-width"><script>window.bad=[];addEventListener('error',e=>bad.push(e.message));addEventListener('unhandledrejection',e=>bad.push('unhandled '+e.reason));{const T=setTimeout,I=setInterval;window.setTimeout=(f,ms,...a)=>T(f,ms>=900?ms/20:ms,...a);window.EventSource=function(){return{addEventListener(){}}}}window.FIXTURE=${JSON.stringify(state())}</script><script></script>` + served.server + served.without('dictate.js')); }
   if (q.url === '/api/summary/state') return mode === 'away' ? json({}, 503) : json(state());
   if (q.method !== 'POST') return json({}, 404);
   const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss)$/.test(path_)) return json({});
@@ -41,11 +41,11 @@ const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { r
 
     await go(); mode = 'away'; await type('Is the lamp there?'); await t.wait(400); await tap('k:1', '.opt'); await t.wait(500); const during = names(stored);
     out['away: it says so, and nothing is given back'] = during === '' && await toast() === '' && /Waiting for the server|Sending/.test(await line()); await t.wait(2200);
-    const knocks = tries.length; mode = 'well'; await t.wait(1600); out['it answers again: all of it, once, in order, without a touch'] = names(stored) === 'message,answer k:1' && knocks < 20       /* Chrome repeats a cut connection by itself */ && /^Delivered/.test(await line());
+    const knocks = tries.length; mode = 'well'; await t.wait(1600); out['it answers again: all of it, once, in order, without a touch'] = names(stored) === 'message k:1,answer k:1' && knocks < 20       /* Chrome repeats a cut connection by itself */ && /^Delivered/.test(await line());
 
     await go(); mode = 'away'; await tap('k:1', '.opt'); await t.wait(900); await t.js(`void SUMMARY_TRANSPORT.revert({ask:'k:1',only:${JSON.stringify(tries[0].body.n)}}).catch(()=>{})`); await t.wait(200); mode = 'well'; await t.wait(1600); out['an answer and taking it back stay in their order'] = names(stored) === 'answer k:1,revert k:1';
     // yes, 'Change my answer', no: with nothing getting through for two minutes; and with the yes already there
-    const press = words => t.js(`(b=>{b.click();return 1})([...document.querySelectorAll('.sheet.show button,.card[data-id="k:1"] button')].filter(b=>b.offsetParent&&b.textContent.trim()===${JSON.stringify(words)})[0])`), change = async () => { await tap('k:1', 'h2'); await t.wait(700); await press('Change my answer'); await t.wait(700); }, shut = () => t.js(`document.querySelector('.sheet').classList.contains('show')&&dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));0`);
+    const press = words => t.js(`(b=>{b.click();return 1})([...document.querySelectorAll('.ct button,.sheet.show button,.card[data-id="k:1"] button')].filter(b=>b.offsetParent&&b.textContent.trim()===${JSON.stringify(words)})[0])`), change = async () => { await tap('k:1', 'h2'); await t.wait(700); await press('Change my answer'); await t.wait(700); }, shut = () => t.js(`document.querySelector('.sheet').classList.contains('show')&&dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));0`);
     const says = () => t.js(`document.querySelector('.card[data-id="k:1"]').innerText.replace(/\\s+/g,' ')`), stands = () => { const l = stored.filter(x => /(answer|revert)$/.test(x.path)); return l.length && l[l.length - 1].path.endsWith('answer') ? l[l.length - 1].body.text : ''; };
     await go(); mode = 'away'; await tap('k:1', '.opt'); await t.wait(200); await change(); await press('No'); await shut(); await t.wait(4500); mode = 'well'; await t.wait(1800); out['two minutes away: their last word stands'] = names(stored) === 'answer k:1,revert k:1,answer k:1' && stands() === 'No';
     await go(); await tap('k:1', '.opt'); await t.wait(900); mode = 'away'; await change(); await press('No'); await shut(); await t.wait(4500); mode = 'well'; await t.wait(1800); out['the same with the yes already there'] = names(stored) === 'answer k:1,revert k:1,answer k:1' && stands() === 'No';

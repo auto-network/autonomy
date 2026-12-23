@@ -1,7 +1,7 @@
 /* What was written under the cards on a phone: one line of it, however long it was, and it can be dismissed before anybody has answered. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const long = 'I do not want to see my whole message filling the screen. '.repeat(20).trim(), at = '2026-12-22T22:00:00Z';
 const msg = (id, more) => ({id: 'msg:' + id, place: {kind: 'section', ref: 'a'}, to: {label: 'Spring 1905 study: coordinator (2), and a name longer than any phone is wide'}, text: long, at, updated_at: at, seen_at: at, state: 'delivered', ...more});
 const html = messages => '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify({version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'},

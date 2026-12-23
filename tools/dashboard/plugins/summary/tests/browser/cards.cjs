@@ -2,7 +2,7 @@
  * once, no mark looks like something to tick, and nothing changes silently under somebody who reads it. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const long = 'Lending desk: who may borrow what, and for how long this winter', src = {kind: 'session', ref: 's1@SJC', label: long}, at = '2026-12-22T21:30:00Z';
 const L = (text, ...refs) => ({text, refs: refs.map(([label, href]) => ({label, href}))});
 const status = {where: 'The desk is ready for Saturday.', about: 'Members can borrow and return without a volunteer. What is missing is the rule for late returns, which two people are still trying out.', at, seen_at: at,
@@ -52,12 +52,12 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     await t.go(url, 402, 874); out.phoneCard = await t.js(`(c=>c.dataset.id==='status:a'&&!c.querySelector('a.who')&&/Members can borrow/.test(c.innerText)&&/Updated 30 minutes ago/.test(c.innerText))(${$('.card')})`);
     await t.tap('.topics [data-id=a]'); await t.wait(500);       // the summary of everything is the first card; its section shows this one
     await t.tap('.card h2'); await t.wait(800);
-    out.noJobOnTheCard = !/written again/i.test(await t.js(`${$('.card')}.innerText`)); await t.js(`[...document.querySelectorAll('.sheet .plain')].find(b=>/Have this written again/.test(b.textContent)).click()`); await t.wait(80);
-    out.oldTextStays = await t.js('sent.length') === 1 && /The desk is ready/.test(await t.js(`${$('.sheet')}.innerText`)) && /Being written again/.test(await t.js(`${$('.sheet')}.innerText`));
+    out.noJobOnTheCard = !/written again/i.test(await t.js(`${$('.card')}.innerText`)); await t.js(`[...document.querySelectorAll('.ct .plain')].find(b=>/Have this written again/.test(b.textContent)).click()`); await t.wait(80);
+    out.oldTextStays = await t.js('sent.length') === 1 && /The desk is ready/.test(await t.js(`${$('.ct')}.innerText`)) && /Being written again/.test(await t.js(`${$('.ct')}.innerText`));
     await next(`o=>{o.topics[0].run={state:'idle',why:'x'};o.topics[0].status={...o.topics[0].status,at:'2026-12-22T22:00:20Z',where:'The desk is open.'}}`); await t.wait(700);
-    out.newTextInPlace = await t.js(`(s=>s.classList.contains('open')&&/The desk is open/.test(s.innerText)&&/Updated just now/.test(s.innerText)&&s.querySelector('h2').classList.contains('glow'))(${$('.sheet')})`);
+    out.newTextInPlace = await t.js(`(s=>!!s&&/The desk is open/.test(s.innerText)&&/Updated just now/.test(s.innerText)&&s.querySelector('.ct-name b').classList.contains('glow'))(${$('.ct')})`);
     await t.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: 'reduce'}]});
-    await next(`o=>{o.topics[0].status={...o.topics[0].status,at:'2026-12-22T22:00:25Z',where:'The desk is shut.'}}`); await t.wait(700); out.calmHasOnlyTheWords = await t.js(`/The desk is shut/.test(${$('.sheet')}.innerText)`) && (await t.js(`document.querySelectorAll('.glow').length`)) === 0;
+    await next(`o=>{o.topics[0].status={...o.topics[0].status,at:'2026-12-22T22:00:25Z',where:'The desk is shut.'}}`); await t.wait(700); out.calmHasOnlyTheWords = await t.js(`/The desk is shut/.test(${$('.ct')}.innerText)`) && (await t.js(`document.querySelectorAll('.glow').length`)) === 0;
     const failed = Object.entries(out).filter(([, ok]) => ok !== true);
     assert.deepEqual(failed, [], JSON.stringify(out));
     console.log('PASS front page cards (' + Object.keys(out).length + ' checks)');

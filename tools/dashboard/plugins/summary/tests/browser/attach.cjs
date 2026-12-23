@@ -2,13 +2,13 @@
  * page's file input what a picker would. Where the files go is played here; seam.js is read for real against a played server. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const dir = path.resolve(__dirname, '../../page'), page = fs.readFileSync(path.join(dir, 'summary-view.html'), 'utf8'), seam = fs.readFileSync(path.join(dir, 'again.js'), 'utf8') + '</script><script>' + fs.readFileSync(path.join(dir, 'seam.js'), 'utf8');
+const dir = path.resolve(__dirname, '../../page'), page = require('./served.cjs').page, seam = fs.readFileSync(path.join(dir, 'again.js'), 'utf8') + '</script><script>' + fs.readFileSync(path.join(dir, 'seam.js'), 'utf8');
 const at = '2026-12-22T22:00:00Z', ask = (id, s) => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: {kind: 'session', ref: s, label: 'Desk ' + id}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]});
 const topic = (id, s) => ({id, label: 'Topic ' + id, title: 'Topic ' + id, now: '', source: {kind: 'session', ref: s, label: 'Session ' + id}, asks: [ask('q' + id, s)]});
 const state = {version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: at, messages: [], topics: [topic('a', 's1@alpha'), topic('b', 's2@beta')]}]};
 const T = `window.sent=[];window.ups=[];window.mode='ok';window.SUMMARY_TRANSPORT={message:m=>{sent.push(m);return Promise.resolve({ok:true,delivered:true})},answer:m=>{if(window.lost){lost=0;return Promise.reject(1)}sent.push(m);return Promise.resolve({})},
   upload:(ref,f)=>new Promise((ok,no)=>{const u={ref,name:f.name,ok:()=>ok({name:f.name,path:'/tmp/'+f.name,rel_path:'.uploads/'+f.name,mime:f.type,size:f.size,session:ref}),no:()=>no(new Error('x'))};ups.push(u);if(mode==='ok')u.ok();if(mode==='no')u.no()})};`;
-const html = '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state) + ';' + T + '</script><script>' + fs.readFileSync(path.join(dir, 'card-talk.js'), 'utf8') + '</script>' + page;
+const html = '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state) + ';' + T + '</script>' + page;
 const got = [], server = http.createServer((q, r) => {
   let b = ''; q.on('data', d => b += d); q.on('end', () => {
     if (q.url === '/') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end(html); }
@@ -38,12 +38,15 @@ const got = [], server = http.createServer((q, r) => {
     await t.js(`document.querySelectorAll('.say .strip button')[1].click()`); out['one can be taken off'] = (await strips(S)).n === 1;
     // talking about a card beside it: the same button, and the photo goes with the words
     await t.js(`CardTalk.open('qa')`); await t.wait(300); const C = '.ct .ed'; out['the talk about a card has the button'] = await t.js(`(p=>{const r=p.getBoundingClientRect();return !p.hidden&&r.width>=44&&r.height>=44})(document.querySelector('.ct .pic'))`);
+    out['what was begun under the card goes on there'] = (s => s.n === 1 && s.words.startsWith('word'))(await strips(C));
     await pick(C, 'door.png'); await type(C, 'This door.'); await t.js(`ups.length=0;document.querySelector('.ct .send').click()`); await t.wait(400);
-    out['and sends the photo with the words, as a message'] = await t.js(`(m=>m&&m.ask==='qa'&&m.text==='This door.'&&m.files.length===1&&!m.option)(sent[sent.length-1])&&document.querySelector('.ct .me span').textContent==='This door.'`) && (await strips(C)).n === 0; await shot('talk');
+    out['and sends the photo with the words, as a message'] = await t.js(`(m=>m&&m.ask==='qa'&&m.text==='This door.'&&m.files.length===2&&!m.option)(sent[sent.length-1])&&document.querySelector('.ct .me span').textContent==='This door.'`) && (await strips(C)).n === 0; await shot('talk');
     await t.js(`sent.length=0;CardTalk.close(true)`); await t.wait(200);
-    // each section keeps its own
-    await t.tap('.topics [data-id=b]'); await t.wait(500); out['another section has none of it'] = (s => s.n === 0 && s.words === '' && !s.send)(await strips(S));
-    await t.tap('.topics [data-id=a]'); await t.wait(500); out['and it is still there'] = (s => s.n === 1 && s.words.startsWith('word'))(await strips(S));
+    out['sent there, it is gone from the box under the card too'] = (s => s.n === 0 && s.words === '' && !s.send)(await strips(S));
+    // begun for one session, it stays with it, also over another section
+    await pick(S, 'shed.png'); await type(S, 'word'); await t.wait(100);
+    await t.tap('.topics [data-id=b]'); await t.wait(500); out['over another section it says whose it is'] = (s => s.n === 1 && s.words === 'word')(await strips(S)) && await t.js(`!!document.querySelector('.whose_')`);
+    await t.tap('.topics [data-id=a]'); await t.wait(500); out['and it is still there'] = (s => s.n === 1 && s.words === 'word')(await strips(S)) && await t.js(`!document.querySelector('.whose_')`);
     await type(S, 'This is the shed'); await t.tap('.say .send'); await t.wait(300);
     out['sent together, once'] = await t.js(`sent.length===1&&sent[0].text==='This is the shed'&&sent[0].to.ref==='s1@alpha'&&sent[0].files.length===1&&sent[0].files[0].path==='/tmp/shed.png'`);
     out['then the box is empty'] = (s => s.n === 0 && s.words === '' && !s.send && s.h === 48)(await strips(S));
@@ -59,7 +62,8 @@ const got = [], server = http.createServer((q, r) => {
     await t.tap('.topics [data-id=b]'); await t.wait(500); await type(S, 'For the second'); await t.js(`ups[0].ok()`); await t.wait(300);
     out['it goes to the session it was written to, once'] = await t.js(`sent.length===3&&ups.length===1&&sent[2].to.ref==='s1@alpha'&&sent[2].text==='For the first'`);
     out['what they write meanwhile is untouched'] = (s => s.words === 'For the second' && !s.sending)(await strips(S));
-    await t.tap('.topics [data-id=a]'); await t.wait(500); out['and the first box is empty'] = (s => s.n === 0 && s.words === '')(await strips(S));
+    await t.tap('.topics [data-id=a]'); await t.wait(500); out['and stays for the second session, over the first one'] = (s => s.n === 0 && s.words === 'For the second')(await strips(S)) && await t.js(`document.querySelector('.say .ed').to()==='s2@beta'&&!!document.querySelector('.whose_')`);
+    await t.js(`(b=>{b.textContent='';b.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector('.say .tx'))`); await t.wait(200); out['emptied, it is the first one\'s again, with nothing in it'] = (s => s.n === 0 && s.words === '')(await strips(S)) && await t.js(`document.querySelector('.say .ed').to()==='s1@alpha'`);
     // on an opened card, as the answer
     await t.js(`mode='ok'`); await t.tap('.card h2'); await t.wait(800); await pick(F, 'answer.png'); await shot('card'); await type(F, 'Like this one'); await t.tap('.foot .send'); await t.wait(900);
     out['an answer carries it'] = await t.js(`(m=>m.ask==='qa'&&m.asked==='Question qa?'&&m.option==='own-words'&&m.text==='Like this one'&&m.files[0].session==='s1@alpha')(sent[3])`);

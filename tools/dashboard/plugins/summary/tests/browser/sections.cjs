@@ -3,7 +3,7 @@
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
 const run = require('util').promisify(require('child_process').execFile);
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8');
   r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state(decodeURIComponent(q.url.slice(1)) || 'asks'))
     + ';window.sent=[];window.SUMMARY_TRANSPORT={status:m=>(sent.push(m),Promise.resolve({started:true})),overview:m=>(sent.push(m),Promise.resolve({started:true})),dismiss:m=>(sent.push({gone:m.ask,at:m.at}),Promise.resolve()),seen:()=>Promise.resolve()}</script>' + page); });

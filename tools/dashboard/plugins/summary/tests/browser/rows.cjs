@@ -2,7 +2,7 @@
  * feels, and that no update disturbs it there, only a phone can show. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
+const page = require('./served.cjs').page;
 const ask = id => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: {kind: 'session', ref: 's@a'}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]});
 const topics = 'abcdefgh'.split('').map(id => ({id, label: 'Section ' + id, title: 'Section ' + id, now: '', source: {kind: 'session', ref: 's@a'}, asks: [ask(id + '1'), ask(id + '2')]}));
 const state = {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: '2026-12-22T22:00:00Z', messages: [], topics}]};
