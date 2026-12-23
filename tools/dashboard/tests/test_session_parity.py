@@ -254,10 +254,10 @@ def _seed(sim: ParitySim, monkeypatch, tmp_path: Path) -> None:
     from tools.dashboard.dao import dashboard_db
 
     runs = tmp_path / "agent-runs"
-    (runs / f"{SESSION}-20261004").mkdir(parents=True)
-    (runs / f"{SESSION}-20261004" / "share.txt").write_text("a shared file\n")
-    (runs / f"{SESSION}-20261004" / "poc.html").write_text("<!doctype html><h1>poc</h1>\n")
-    (runs / f"{SESSION}-20261004" / "shot.png").write_bytes(
+    (runs / f"{SESSION}-20261004-000000").mkdir(parents=True)
+    (runs / f"{SESSION}-20261004-000000" / "share.txt").write_text("a shared file\n")
+    (runs / f"{SESSION}-20261004-000000" / "poc.html").write_text("<!doctype html><h1>poc</h1>\n")
+    (runs / f"{SESSION}-20261004-000000" / "shot.png").write_bytes(
         b"\x89PNG\r\n\x1a\n" + bytes(32))
     monkeypatch.setattr(server, "AGENT_RUNS_DIR", runs)
     import importlib
