@@ -85,12 +85,16 @@ def test_only_the_apps_own_frame_gets_the_page_by_itself():
     assert not whole("/summary?frame=1", **other) and whole("/summary", **other)
 
 
-def test_the_page_in_the_frame_says_that_it_was_touched_from_its_first_script_on():
+def test_the_page_in_the_frame_says_that_it_was_touched_before_it_loads_anything():
     from tools.dashboard.plugins.summary.entrypoints.api import summary_page
     text = TestClient(Starlette(routes=[Route("/summary", summary_page)])).get("/summary?frame=1").text
-    first = text.split("<script", 2)[1]
-    assert text.index("<script") < text.index("<body") and "parent.HOME_TOUCHED=true" in first
-    assert all(what in first for what in ("pointerdown", "touchstart", "keydown"))
+    head = text[:text.index("<body")]
+    scripts = head.split("<script")[1:]
+    says = [n for n, one in enumerate(scripts) if "parent.HOME_TOUCHED=true" in one]
+    assert len(says) == 1
+    assert all(what in scripts[says[0]] for what in ("pointerdown", "touchstart", "keydown"))
+    # What stands before it runs from the page itself: no script there has to be fetched first.
+    assert all(one.startswith(">") for one in scripts[:says[0] + 1])
 
 
 def test_the_app_router_knows_the_front_page():
