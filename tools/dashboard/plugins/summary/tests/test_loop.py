@@ -80,3 +80,26 @@ def test_a_failing_step_never_stops_the_others(loop_env, caplog):
     text = caplog.text
     assert "ask tick failed" in text and "project status tick failed" in text and "waiting review tick failed" in text
     assert "attention review tick failed" in text
+
+
+def test_what_is_asked_after_the_first_sign_in_is_worked_on_without_a_restart(loop_env, monkeypatch):
+    """A new dashboard's loop runs before anybody has signed in. Until 2026-12-23 it kept the tag from then,
+    and the first questions of a new organization stayed off the page up to the next start."""
+    owners = []
+    note = lambda org, owner: owners.append(owner)      # noqa: E731
+    monkeypatch.setattr(runtime, "ask_service", lambda: SimpleNamespace(tick=note))
+    monkeypatch.setattr(runtime, "message_service", lambda: SimpleNamespace(tick=note))
+    monkeypatch.setattr(runtime, "comment_service", lambda: SimpleNamespace(tick=note))
+    tag = ["local"]
+    monkeypatch.setattr(api.librarian, "machine_tag", lambda: tag[0])
+
+    async def go():
+        task = asyncio.create_task(api.ask_librarian_loop())
+        await asyncio.sleep(0.2)
+        tag[0] = "2b2b2b2b2b2b"
+        api._kick()
+        await asyncio.sleep(0.2)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(go())
+    assert owners == ["@local:"] * 3 + ["@2b2b2b2b2b2b:"] * 3

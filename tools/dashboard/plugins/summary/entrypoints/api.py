@@ -1794,7 +1794,6 @@ async def ask_librarian_loop() -> None:
     runtime.bind_loop(loop)
     _KICK = asyncio.Event()
     svc = runtime.ask_service()
-    mine = "@" + librarian.machine_tag() + ":"
     status_at = float("-inf")
     step = ""
 
@@ -1830,6 +1829,8 @@ async def ask_librarian_loop() -> None:
         try:
             status_due = not MOCK and time.monotonic() - status_at >= STATUS_TICK_S
             got = await asyncio.to_thread(runtime.orgs_now)
+            # Each time anew: a dashboard started before the first sign-in has no key of its own yet, and what is asked after it has.
+            mine = "@" + await asyncio.to_thread(librarian.machine_tag) + ":"
             held = {org for org in got.shown if await writable(org) is False}      # each for itself: one that rests holds up no other
             for org in got.shown:
                 if org in held:
