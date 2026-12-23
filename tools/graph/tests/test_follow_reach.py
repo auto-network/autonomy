@@ -237,3 +237,24 @@ def test_a_mirror_with_a_damaged_type_stays_out(env):
     assert not any(_finds("other").values()), _finds("other")
     assert all(_finds("chosen").values())
     assert SLUG not in cross_org.resolve_setting_peers("chosen", None)
+
+
+def test_following_again_takes_the_new_link(env, monkeypatch):
+    """Somebody published a new link: the same organization, another key."""
+    _add(monkeypatch, for_orgs=["chosen"])
+    follow_cmd.cmd_follow_add(argparse.Namespace(
+        target="https://relay.example/l/new#" + "cd" * 32, for_orgs=["other"]))
+    assert _row()["link_pub"] == "cd" * 32
+    assert _row()["organizations"] == [OTHER_ID]
+    assert [m.key for m in follow_cmd._follow_rows()] == [SLUG]
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_following_again_after_it_was_stopped(env, monkeypatch, keep):
+    _add(monkeypatch, for_orgs=["chosen"])
+    follow_cmd.cmd_follow_remove(argparse.Namespace(target=SLUG, keep_mirror=keep))
+    assert follow_cmd._follow_rows() == []
+    _add(monkeypatch, for_orgs=["other"])
+    assert [m.payload["organizations"] for m in follow_cmd._follow_rows()] == [[OTHER_ID]]
+    assert SLUG in cross_org.resolve_peers("other", None)
+    assert SLUG not in cross_org.resolve_peers("chosen", None)

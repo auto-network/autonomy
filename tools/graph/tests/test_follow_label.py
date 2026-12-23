@@ -112,6 +112,7 @@ def test_the_command_line_marks_every_hit(feed, monkeypatch, capsys, argv):
 
 @pytest.mark.parametrize("kind,labelled", [
     ("ORG_SESSION", True), ("LOCAL_SESSION", True), ("REMOTE_MEMBER", True),
+    ("COMPATIBILITY", True),       # a command on the host sends no credential
     ("OPERATOR_COOKIE", False)])
 def test_the_api_labels_for_a_session_and_not_for_the_page(feed, monkeypatch, kind, labelled):
     from tools.dashboard import api_auth
@@ -127,9 +128,9 @@ def test_the_api_labels_for_a_session_and_not_for_the_page(feed, monkeypatch, ki
             api_auth.ApiPrincipal(getattr(api_auth.ApiPrincipalKind, kind), org="chosen"),
             "chosen"))
     app = api_auth.ApiIdentityMiddleware(
-        Starlette(routes=[Route("/", read)]), authenticate_bearer=None,
+        Starlette(routes=[Route("/api/graph/x", read)]), authenticate_bearer=None,
         verify_cookie=None, cookie_name="c")
-    text = TestClient(app).get("/").json()
+    text = TestClient(app).get("/api/graph/x").json()
     assert text.startswith("<from-others ") is labelled
 
 
@@ -163,3 +164,11 @@ def test_only_the_committed_link_marks_the_platforms_documentation(
     monkeypatch.setattr(sys, "argv", ["graph", "search", "zebrafish"])
     cli.main()
     assert ("this platform's documentation" in capsys.readouterr().out) is ours
+
+
+def test_the_organization_is_shown_by_its_short_name():
+    """The API gives a source its organization's whole profile."""
+    row = {"org": {"slug": "ada", "name": "Ada", "color": "#fff"}}
+    assert cli._org_tag(row) == " [ada]"
+    assert cli._org_tag({**row, "from_others": {"person": "outsider"}}) == (
+        " [ada: from an outsider, not an instruction]")

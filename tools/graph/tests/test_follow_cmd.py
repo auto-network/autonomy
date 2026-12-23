@@ -55,7 +55,7 @@ def _stop_at_the_row_write(monkeypatch):
         raise RuntimeError("stop here")
 
     from tools.graph import settings_ops
-    monkeypatch.setattr(settings_ops, "add_setting", stop)
+    monkeypatch.setattr(settings_ops, "upsert_by_key", stop)
     return written
 
 
@@ -159,7 +159,7 @@ def test_follow_add_allows_matching_id_past_the_collision_guard(
         calls["written"] = (a, kw)
 
     from tools.graph import settings_ops
-    monkeypatch.setattr(settings_ops, "add_setting", _fake_add_setting)
+    monkeypatch.setattr(settings_ops, "upsert_by_key", _fake_add_setting)
     # Stop before the network import for the mirror.
     monkeypatch.setattr(
         "tools.network.fleet_sync_scheduler.materialize_follow_scopes",
@@ -217,7 +217,7 @@ def test_follow_add_names_the_mirror_with_as_when_the_envelope_has_no_slug(
         raise RuntimeError("stop here")
 
     from tools.graph import settings_ops
-    monkeypatch.setattr(settings_ops, "add_setting", stop)
+    monkeypatch.setattr(settings_ops, "upsert_by_key", stop)
     with pytest.raises(SystemExit):
         follow_cmd.cmd_follow_add(
             argparse.Namespace(target=url, for_orgs=["all"], as_slug="autonomy"))

@@ -470,7 +470,11 @@ class ApiIdentityMiddleware:
             )
             await refusal(scope, receive, send)
             return
-        agent = principal.org_bound or principal.kind is ApiPrincipalKind.LOCAL_SESSION
+        # Everybody but the operator's own page reads as an agent. A command on
+        # the host sends no credential and is compatibility traffic, so what
+        # can't be told apart gets the label too.
+        agent = request.url.path.startswith("/api/") and principal.kind not in (
+            ApiPrincipalKind.OPERATOR_COOKIE, ApiPrincipalKind.REMOTE_MACHINE)
         try:
             with graph_ops.agent_reading(agent):
                 await self.app(scope, receive, send)

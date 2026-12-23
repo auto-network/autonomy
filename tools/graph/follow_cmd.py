@@ -257,7 +257,7 @@ def cmd_follow_add(args) -> None:
         "added_at": _now_iso(),
     }
     try:
-        settings_ops.add_setting(
+        settings_ops.upsert_by_key(
             ORG_FOLLOW_SET_ID, ORG_FOLLOW_REVISION, slug, payload, org=None,
         )
     except Exception as exc:  # noqa: BLE001

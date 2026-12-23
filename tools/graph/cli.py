@@ -1250,6 +1250,8 @@ def _entries_of(db, source: dict) -> list[dict]:
 def _org_tag(row: dict) -> str:
     """`` [org]`` behind a title, and whether it is an outsider's."""
     org = row.get("org") or ""
+    if isinstance(org, dict):       # the API gives a source its organization's whole profile
+        org = org.get("slug") or ""
     if not org:
         return ""
     said = row.get("from_others")
