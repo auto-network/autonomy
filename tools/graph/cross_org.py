@@ -302,6 +302,14 @@ def is_mirror(slug: str) -> bool:
     return kind == "followed" or (kind is None and slug in _follows())
 
 
+def is_platform_mirror(slug: str) -> bool:
+    """Whether *slug* is the mirror of Autonomy's own feed: its follow uses the
+    link committed with this software. What it is called decides nothing."""
+    row = _follows().get(slug) if is_mirror(slug) else None
+    return row is not None and _platform_follow() == (
+        row.get("org_uuid"), row.get("link_pub"))
+
+
 def follow_reaches(
     slug: str, org: str | None, *,
     org_id: Callable[[str], str | None] = _org_id,

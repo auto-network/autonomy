@@ -138,3 +138,28 @@ def test_a_followed_note_as_a_sessions_first_message_is_labelled(feed, monkeypat
 
     text = server._resolve_primer_sync(f"graph://{NOTE_ID}", org="chosen")
     _inside(text)
+
+
+# ── Autonomy's own guides ────────────────────────────────────
+
+
+@pytest.mark.parametrize("uuid,pub,ours", [
+    ("11111111-2222-3333-4444-555555555555", "ab" * 32, True),
+    ("11111111-2222-3333-4444-555555555555", "cd" * 32, False),   # claims the id
+    ("99999999-2222-3333-4444-555555555555", "ab" * 32, False),
+])
+def test_only_the_committed_link_marks_the_platforms_documentation(
+        feed, monkeypatch, capsys, uuid, pub, ours):
+    from tools.graph import cross_org
+
+    monkeypatch.setattr(cross_org, "_platform_follow", lambda: (uuid, pub))
+    with ops.agent_reading():
+        text = ops.read_source_full(NOTE_ID, org="chosen", max_chars=0)["entries"][0]["content"]
+        row = ops.search("zebrafish", org="chosen")[0]
+    head = text.split("\n", 1)[0]
+    assert ('platform-documentation="yes"' in head) is ours
+    assert 'person="outsider"' in head and from_others.RULE in text
+    assert row["from_others"]["platform_documentation"] is ours
+    monkeypatch.setattr(sys, "argv", ["graph", "search", "zebrafish"])
+    cli.main()
+    assert ("this platform's documentation" in capsys.readouterr().out) is ours

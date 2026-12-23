@@ -327,7 +327,8 @@ def agent_text(text: str, org: str | None) -> str:
     if not _agent_reads_var.get() or not _of_an_outsider({"org": org}):
         return text
     return from_others.label(
-        text, who=org or "", person=from_others.OUTSIDER, org=org or "")
+        text, who=org or "", person=from_others.OUTSIDER, org=org or "",
+        platform_documentation=cross_org.is_platform_mirror(org or ""))
 
 
 def _for_agent(row: dict, *, excerpt: bool = False) -> dict:
@@ -336,7 +337,8 @@ def _for_agent(row: dict, *, excerpt: bool = False) -> dict:
     if not _agent_reads_var.get() or not _of_an_outsider(row):
         return row
     row = dict(row, from_others={"person": from_others.OUTSIDER,
-                                 "who": row["org"], "rule": from_others.RULE})
+                                 "who": row["org"], "rule": from_others.RULE,
+                                 "platform_documentation": cross_org.is_platform_mirror(row["org"])})
     for key in ("title", "source_title", "short_description", "keywords", "filename"):
         if row.get(key):
             row[key] = from_others.attribute(row[key], 200)
