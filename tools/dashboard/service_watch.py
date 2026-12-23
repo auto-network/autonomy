@@ -30,7 +30,6 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Callable
 
 logger = logging.getLogger(__name__)
@@ -99,9 +98,10 @@ def step(state: Watched, seen: str, *, now: float, label: str, machine: str,
     if state.misses < CONFIRM or state.rung_since is not None or not may_ring(state.first_miss):
         return None
     state.rung_since = state.first_miss
-    at = datetime.fromtimestamp(state.first_miss, tz=timezone.utc).strftime("%H:%M UTC")
+    minutes = max(1, round((now - state.first_miss) / 60))
     return Ring(state.first_miss, False, f"{label} doesn't answer",
-                f"Since {at}, seen from {machine}, whose own line works.")
+                f"For about {minutes} minute{'' if minutes == 1 else 's'} now, "
+                f"seen from {machine}, whose own line works.")
 
 
 def rings_here(*, local_id: str | None, rings_from: str, last_heard: float | None,

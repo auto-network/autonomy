@@ -81,7 +81,7 @@ def test_the_phone_reads_what_where_and_since_when(world):
     world.look(2)
     payload = json.loads(web_push._payload_for(web_push._claim_due()))
     assert payload["title"] == DOWN
-    assert payload["body"] == "Since 08:01 UTC, seen from machine-home, whose own line works."
+    assert payload["body"] == "For about 1 minute now, seen from machine-home, whose own line works."
 
 
 def test_a_dead_line_of_our_own_never_rings_and_does_not_end_an_outage(world):
