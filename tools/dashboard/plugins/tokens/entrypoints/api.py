@@ -438,7 +438,7 @@ async def get_screen(request: Request) -> JSONResponse:
     return JSONResponse({
         "at": now, "machines": [{"label": m["label"], "missing": [part for part, there in (("days", m.get("data")), ("working", m["label"] in running_on)) if not there]} for m in asked],
         "left": week.left(answers, accounts=accounts, openrouter=openrouter_usage.report(reading, [(m.get("data") or {}).get("openrouter") for m in asked])),
-        **days, "working": what_runs["by_kind"], 
+        **days, "working": what_runs["by_kind"],
         "history": None if rows is None else history.build(rows, today=datetime.fromtimestamp(now, timezone.utc).date(), week=size, sizes=known,
                                                           plan_of=lambda account: (accounts.get(account) or {}).get("alias"))})
 

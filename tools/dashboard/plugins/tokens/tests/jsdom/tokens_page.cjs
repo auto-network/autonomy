@@ -98,6 +98,7 @@ async function open(answer) {
   bare.background.most_in_a_day = null;
   p = await open(() => ({ body: bare }));
   check("no week can be told: a dash, never zero", /– Your sessions – Background$/.test(p.text('[data-part="use"] .three')) && !p.text(".tk").includes("0%") && !p.text(".tk").includes("NaN") && !p.text(".tk").includes("Estimated"));
+  check("no hole where the bars would be, and the days can still be chosen", p.w.document.querySelector('[data-part="use"] .plot').classList.contains("flat") && p.w.document.querySelectorAll('[data-part="use"] .plot button').length === 7);
   check("a machine that didn't answer is named", p.text(".tk > .say") === "No answer from Home, so this is not everything.");
   check("no history, no way to it", p.text('[data-part="history"]') === "" && p.text('[data-part="sessions"]').endsWith("Nothing"));
   check("no error without figures", p.errors.length === 0 || (console.error(p.errors.slice(0, 3)), false));

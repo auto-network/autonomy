@@ -17,7 +17,7 @@
 .tk .r{display:block;width:100%;padding:11px 0;min-height:52px}.tk .r.f{display:flex;align-items:center}.tk .r+.r{border-top:1px solid var(--rule)}
 .tk .dot{display:inline-block;width:10px;height:10px;border-radius:4px;margin-right:5px;background:var(--c)}
 .tk .three{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0 16px;width:100%;align-items:start}.tk .three b{display:block;font-family:var(--news);font-weight:400;font-size:40px;line-height:1.05;letter-spacing:-.02em;font-variant-numeric:lining-nums}
-.tk .plot{display:flex;gap:6px;height:148px;align-items:stretch}.tk .plot.thin{gap:2px}
+.tk .plot{display:flex;gap:6px;height:148px;align-items:stretch}.tk .plot.thin{gap:2px}.tk .plot.flat{height:44px}
 .tk .plot button,.tk .plot .c{flex:1 1 0;min-width:0;display:flex;flex-direction:column;justify-content:flex-end;gap:2px;border-radius:8px}
 .tk .plot i{display:block;border-radius:3px;min-height:0}.tk .plot i:first-child{border-radius:5px 5px 3px 3px}
 .tk .plot .off i{opacity:.42}.tk .plot .guess i{background:none!important;border:1.5px dashed var(--sub);opacity:.6}
@@ -30,7 +30,7 @@
 .tk .pm{display:flex;align-items:center;gap:4px}.tk .pm button{width:46px;height:46px;border-radius:14px;background:var(--raise);text-align:center;font-size:21px}.tk .pm b{min-width:48px;text-align:center;font-weight:600}
 .tk .seg{display:flex;gap:4px;background:oklch(.27 .02 250);border-radius:16px;padding:4px;margin:14px 0}.tk .seg button{flex:1;min-height:44px;border-radius:12px;text-align:center;color:var(--sub)}.tk .seg .on{background:var(--raise);color:var(--ink);font-weight:600}
 .tk .say{padding:2px 4px 14px;color:var(--warn)}
-@media(min-width:1000px){.tk{max-width:1240px;padding-top:32px}.tk .cols{display:grid;grid-template-columns:repeat(3,1fr);gap:0 16px;align-items:start}.tk .card{padding:22px 24px 14px}.tk .plot{height:190px}.tk .foot{display:grid;grid-template-columns:repeat(3,1fr);gap:0 16px}}
+@media(min-width:1000px){.tk{max-width:1240px;padding-top:32px}.tk .cols{display:grid;grid-template-columns:repeat(3,1fr);gap:0 16px;align-items:start}.tk .card{padding:22px 24px 14px}.tk .plot:not(.flat){height:190px}.tk .foot{display:grid;grid-template-columns:repeat(3,1fr);gap:0 16px}}
 </style>
 <p class="say sm" x-cloak x-show="said()" x-text="said()" role="status"></p>
 <template x-if="days"><div>
@@ -38,10 +38,10 @@
  <section class="card" data-part="use">
   <div class="f"><h2 x-text="dayName(day)"></h2><span class="sub sm" x-text="W.unit"></span></div>
   <button class="three" @click="show('about')"><template x-for="k in kinds" :key="k.f"><span><b class="n" x-text="pct(days[day][k.f])"></b><span class="sub sm n" style="display:block"><span class="dot" :style="'--c:var('+k.c+')'"></span><span x-text="W[k.f]"></span></span><span class="sm n" x-show="k.f==='background'&&background.most_in_a_day!==null" x-text="W.most(pct(background.most_in_a_day))"></span></span></template></button>
-  <div class="plot"><template x-for="(d,i) in days" :key="d.at"><button :class="i!==day&&'off'" @click="day=i" :aria-pressed="i===day" :aria-label="dayName(i)+', '+kinds.map(k=>W[k.f]+' '+pct(d[k.f])).join(', ')"><template x-for="k in stack" :key="k.f"><i :style="bar(d,k,days)"></i></template></button></template></div>
+  <div class="plot" :class="!week_known&&'flat'"><template x-for="(d,i) in days" :key="d.at"><button :class="i!==day&&'off'" @click="day=i" :aria-pressed="i===day" :aria-label="dayName(i)+', '+kinds.map(k=>W[k.f]+' '+pct(d[k.f])).join(', ')"><template x-for="k in stack" :key="k.f"><i :style="bar(d,k,days)"></i></template></button></template></div>
   <div class="ax"><template x-for="(d,i) in days" :key="d.at"><span :class="i===day&&'on'" x-text="weekday(d.at)"></span></template></div>
   <p class="sub sm" style="padding:12px 0 8px" x-show="week_known" x-text="W.estimated"></p>
-  <p class="chip" style="white-space:normal;padding-bottom:10px" x-show="days[day].uncounted" x-text="W.uncounted(days[day].uncounted,days[day].calls)"></p>
+  <p class="chip" style="white-space:normal;padding:12px 0 10px" x-show="days[day].uncounted" x-text="W.uncounted(days[day].uncounted,days[day].calls)"></p>
  </section>
  <section class="card" data-part="left" x-show="left.length">
   <template x-for="l in left" :key="l.id"><button class="r" @click="show(l.kind,l.id)"><span class="f"><span class="el" x-text="planName(l)"></span><span class="n"><span class="sub sm" x-show="l.resets_at" x-text="W.resets(until(l.resets_at))"></span><b style="font-weight:600;margin-left:12px" x-text="leftWords(l)"></b></span></span><span class="m" x-show="part(l)!==null"><i :style="'width:'+part(l)+'%;--c:'+(part(l)<30?'var(--warn)':'var(--s)')"></i></span></button></template>
