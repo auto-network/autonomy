@@ -17,6 +17,10 @@ The tests run in a network of their own, with nothing in it but themselves
 (ALONE): no test can reach the running dashboard, the relay, the registry or
 the internet, whatever it was written to do.
 
+That does not hold for sockets that are files: a test can still talk to the
+Docker or the tmux it finds. In a session those are the session's own. Do not
+run this where docker.sock is a machine's.
+
 No ``graph`` command inside the clone: it creates data/personal.db there, and
 the suite's own guard then ends the run red."""
 from __future__ import annotations
