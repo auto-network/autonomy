@@ -56,6 +56,7 @@ class World:
         self.rows, self.now, self.on, self.mine, self.broken = {}, NOW, "shadow", True, ""
         self.turns, self.launched, self.reports, self.files, self.state = list(TURNS), [], [], {}, "RUNNING"
         self.limit, self.seen = ar.MATERIAL_BYTES, {}
+        self.unread = {}
         self.svc = ar.AttentionService(
             load=self.load, save=self.save, mode=lambda: self.on, owner=lambda: self.mine, gather=self.gather,
             keep=lambda k, p: self.files.__setitem__(k, json.dumps(p)), kept=lambda k: json.loads(self.files.get(k, "{}")),
@@ -75,6 +76,10 @@ class World:
         self.rows[ref] = json.dumps(rec)
 
     def gather(self, org, ref, rec, now, whole):
+        if ref in self.unread:
+            if self.unread[ref]:
+                raise self.unread[ref]
+            return []
         parts = ar.build_material(ref, self.turns, scope_from=float(rec.get("whole_to" if whole else "reviewed_to") or 0),
                                   now=now, open_items=rec.get("open") or [], limit=self.limit)
         said = [t["content"] for t in ar.operator_messages(self.turns)]
@@ -160,12 +165,20 @@ def test_one_message_over_the_limit_is_still_whole():
 def test_a_message_stored_twice_is_one_and_a_repeated_ok_is_two():
     twice = [turn(1, "user", ASK, "20:00"), turn(2, "claude", "On it.", "20:01"), turn(3, "user", ASK, "20:02"),
              turn(4, "user", "Ok", "20:03"), turn(5, "user", "Ok", "20:04")]
-    assert [t["turn_number"] for t in ar.operator_messages(twice)] == [1, 4, 5]
+    assert [t["turn_number"] for t in ar.operator_messages(twice)] == [3, 4, 5]
 
 
-def test_a_copy_across_the_scope_boundary_is_not_a_new_message():
-    twice = [turn(1, "user", ASK, "20:00"), turn(3, "user", ASK, "20:02")]
-    assert ar.build_material(REF, twice, scope_from=ar.epoch("2027-01-14T20:01:00Z"), now=NOW) == []
+def test_a_message_queued_and_then_delivered_is_judged_once_and_not_due_again(w):
+    """The attention list times it by its delivery."""
+    w.turns = [turn(1, "user", ASK, "19:30"), turn(2, "claude", "Working.", "19:31"), turn(3, "user", ASK, "19:35")]
+    w.seen = {REF: seen(85)}
+    w.svc.tick("autonomy")
+    assert [m["turn"] for m in json.loads(w.files[w.rec()["runs"][0]["id"]])["messages"]] == [3]
+    judge_all(w)
+    for _ in range(30):
+        w.now += 600
+        w.svc.tick("autonomy")
+    assert len(w.rec()["runs"]) == 1
 
 
 def test_a_session_that_never_started_is_said_to_have_no_turns():
@@ -568,6 +581,46 @@ def test_a_failed_review_waits_an_hour_before_the_next(w):
     assert len(w.launched) == 2
 
 
+@pytest.mark.parametrize("why", [None, OSError("database is locked")])
+@pytest.mark.parametrize("how", [{}, {"ended": True}])
+def test_a_session_that_cannot_be_read_is_said_and_never_blocks_the_others(w, why, how):
+    w.unread, w.seen = {REF: why}, {REF: seen(200, **how), "auto-0114-200500@Desk": seen(90)}
+    w.svc.tick("autonomy")
+    assert len(w.launched) == 1 and json.loads(w.rows["auto-0114-200500@Desk"])["runs"][0]["state"] == "open"
+    judge_all(w)
+    assert "could not check" in ar.activity_line(w.reports[0]) and ar.UNREAD in ar.activity_line(w.reports[0])
+    assert w.rec()["reviewed_to"] < min(w.seen[REF]["times"]) and not w.rec().get("left")
+    oldest = w.svc.health("autonomy")["oldest"]
+    assert oldest["session"] == REF and "tried again an hour after" in oldest["why"] and ar.UNREAD in oldest["why"]
+    for _ in range(59):
+        w.now += 60
+        w.svc.tick("autonomy")
+    assert len(w.rec()["runs"]) == 1                                   # an hour apart, like any failed review
+    w.unread = {}
+    w.now += 60
+    w.svc.tick("autonomy")
+    assert w.rec()["runs"][-1]["state"] == "open"
+
+
+def test_a_session_that_stays_unreadable_stops_after_three_and_uses_up_no_starts(w):
+    names = [f"auto-0114-3{i:05d}@Desk" for i in range(8)]
+    w.unread, w.seen = dict.fromkeys(names), {n: seen(200) for n in names}
+    for _ in range(5 * 60):
+        w.svc.tick("autonomy")
+        w.now += 60
+    assert not w.launched and not w.svc.held("autonomy", w.now)
+    assert all(len(json.loads(w.rows[n])["runs"]) == 3 for n in names)
+    assert w.svc.health("autonomy")["stopped"] == names and w.svc.health("autonomy")["oldest"]["why"].startswith("stopped after")
+
+
+def test_a_refused_start_does_not_go_down_the_line(w):
+    """What refuses one start refuses them all."""
+    crowd(w, 5)
+    w.broken = "launch"
+    w.svc.tick("autonomy")
+    assert len(w.reports) == 1
+
+
 def crowd(w, n):
     """*n* sessions, each with something said long enough ago."""
     w.seen = {f"auto-0114-1{i:05d}@Desk": seen(90 + i, source=f"s-{i}") for i in range(n)}
@@ -623,7 +676,8 @@ def test_health_says_when_the_reviews_stopped_coming(w):
     w.seen = {REF: seen(90)}
     assert not w.svc.health("autonomy")["behind"]
     w.now += HOUR
-    assert w.svc.health("autonomy")["behind"]
+    health = w.svc.health("autonomy")
+    assert health["behind"] and health["oldest"] == {"session": REF, "said_at": NOW - 5400, "why": "its turn has not come"}
 
 
 def test_the_look_finds_who_was_spoken_to_and_who_ended(monkeypatch):
@@ -632,7 +686,8 @@ def test_the_look_finds_who_was_spoken_to_and_who_ended(monkeypatch):
     monkeypatch.setattr(runtime, "_sessions_everywhere", lambda: {REF: {"graph_source_id": "s-1", "state": "idle"}})
     monkeypatch.setattr(runtime, "_attention_load", lambda org: {ended: {"source": "s-2"}, gone: {"source": "s-3"}})
     monkeypatch.setattr(ops, "list_attention", lambda **kw: asked.append(kw["org"]) or [
-        {"source_id": s, "created_at": "2027-01-14T20:05:00Z"} for s in ("s-1", "s-1", "s-2", "s-9")])
+        {"source_id": s, "created_at": "2027-01-14T20:05:00Z", "content": text}
+        for s, text in (("s-1", ASK), ("s-1", "Ok"), ("s-1", "<environment_context>"), ("s-2", ASK), ("s-9", ASK))])
     monkeypatch.setattr(runtime, "machine_label", lambda: "Desk")
     monkeypatch.setattr(runtime, "session_ended", lambda name: True)
     monkeypatch.setattr(runtime, "succession", lambda: type("S", (), {

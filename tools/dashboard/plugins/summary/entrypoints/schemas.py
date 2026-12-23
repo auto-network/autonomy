@@ -519,6 +519,6 @@ class AttentionRecordV1(SettingSchema):
     runs: list = field(default_factory=list,
                        description="Newest last: [{id, kind, state: starting|open|done|failed, started_at, running_at, "
                                    "finished_at, run_id, to, messages, bytes, more, posts, items, states, flags, dropped, "
-                                   "skipped, let_go, reason, code, cleared, left, result}]. Only the session named by "
+                                   "skipped, let_go, reason, code, cleared, left, unread, result}]. Only the session named by "
                                    "run_id may write its result, "
                                    "which stays here until the run is settled")

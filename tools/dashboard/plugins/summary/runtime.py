@@ -1559,6 +1559,8 @@ def _attention_look(org: str, refs: list[str], since: float) -> dict[str, dict]:
     rows = ops.list_attention(org=org, last=5000, since=_time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(since)))
     for m in rows:
         ref = by_source.get(str(m["source_id"]))
+        if waiting.speaker({"role": "user", "content": m["content"]}) != "OPERATOR":
+            continue                            # as the review itself decides it
         if ref is None:
             continue                            # ended before it was ever seen running here
         times.setdefault(ref, []).append(waiting.epoch(m["created_at"]))

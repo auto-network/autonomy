@@ -18,6 +18,7 @@ treat it as evidence. It holds one organization's sessions and is redacted.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import threading
 import time
@@ -28,6 +29,8 @@ from typing import Any, Callable
 from tools.dashboard.plugins.summary import waiting
 from tools.dashboard.plugins.summary.waiting import clip, epoch, turn_no
 from tools.summaryview.redact import redact
+
+logger = logging.getLogger(__name__)
 
 USE = "attention.review"
 MODES = ("off", "shadow")
@@ -47,7 +50,7 @@ RETRY_S = 60 * 60                   # after a failed run of the same session
 PER_HOUR, PER_DAY = 6, 40           # starts in one organization; under use_gate's own limit, which would stop it for good
 AT_ONCE = 2
 LATE_S = 2 * 3600                   # something said longer ago and not looked at: the review has stopped
-RUNS_KEPT, FLAGS_KEPT, OPEN_KEPT, ITEMS_MAX = PER_DAY, 50, 40, 80   # runs: the starts are counted from them
+RUNS_KEPT, FLAGS_KEPT, OPEN_KEPT, ITEMS_MAX = 2 * PER_DAY, 50, 40, 80   # runs: the starts are counted from them
 REMINDER_WORDS = 60
 FLAGS_MAX = 3
 CODE = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
@@ -56,6 +59,8 @@ ITEM_KINDS = ("question", "action", "bug", "idea", "decision", "discussion", "st
 CLOSED = ("handled",)
 OPEN = ("under_way", "handed_on", "needs_operator", "unanswered_offer", "needless_wait", "missed")
 STATES = CLOSED + OPEN
+#: Why a session that is due was not looked at. Not a start: it counts toward no limit.
+UNREAD = "what the operator said to it could not be read"
 #: Carried for a message the job gave no item: shown again, whole, next time.
 NOT_JUDGED = "not_judged"
 
@@ -96,18 +101,21 @@ def _body(turn: dict) -> str:
 
 def operator_messages(turns: list[dict]) -> list[dict]:
     """The operator's messages, each once: some are stored when queued and
-    again when delivered. A short one ("Ok") said twice is two answers."""
-    last: dict[str, float] = {}
-    out = []
+    again when delivered. The delivered one counts, as in the attention list
+    that says when they spoke (ops.list_attention): with the other one here,
+    a message would be due and never found. A short one ("Ok") said twice is
+    two answers."""
+    last: dict[str, tuple[float, int]] = {}
+    out: list[dict | None] = []
     for t in turns:
         if waiting.speaker(t) != "OPERATOR":
             continue
         at, text = epoch(t.get("created_at")), str(t.get("content") or "").strip()
-        again = len(text) >= 20 and text in last and at - last[text] < 600
-        last[text] = at
-        if not again:
-            out.append(t)
-    return out
+        if len(text) >= 20 and text in last and at - last[text][0] < 600:
+            out[last[text][1]] = None
+        last[text] = (at, len(out))
+        out.append(t)
+    return [t for t in out if t is not None]
 
 
 def _took_over(name: str, turns: list[dict]) -> str:
@@ -478,8 +486,10 @@ class AttentionService:
         waiting_now = self.waiting(org, now)
         if not waiting_now or self.held(org, now):
             return
-        _at, ref, kind, seen = waiting_now[0]
-        self.start(org, ref, kind, seen=seen)
+        for _at, ref, kind, seen in waiting_now:
+            started, why = self.start(org, ref, kind, seen=seen)
+            if started or why != UNREAD:         # one that can't be read never keeps the others waiting
+                return
 
     def waiting(self, org: str, now: float) -> list[tuple[float, str, str, dict]]:
         """What is due: handovers first, then the longest waiting."""
@@ -495,6 +505,7 @@ class AttentionService:
     def held(self, org: str, now: float) -> str:
         """Why nothing may start now, or "". What is due stays due."""
         runs = [r for rec in self.load(org).values() for r in rec.get("runs") or []]
+        runs = [r for r in runs if not r.get("unread")]      # nothing was started
         if sum(r["state"] in ("starting", "open") for r in runs) >= AT_ONCE:
             return f"{AT_ONCE} reviews are running"
         for window, limit, name in ((3600, PER_HOUR, "hour"), (86400, PER_DAY, "day")):
@@ -506,15 +517,31 @@ class AttentionService:
         """Whether it keeps up, worked out when asked: a review that stopped
         running shows here as something said long ago and never looked at."""
         now, records = self.clock(), self.load(org)
-        old = [min(new) for ref, seen in self.look(org, [], now - LOOK_BACK_S).items()
-               if (new := unreviewed(records.get(ref) or {}, seen))]
+        old = sorted((min(new), ref) for ref, seen in self.look(org, [], now - LOOK_BACK_S).items()
+                     if (new := unreviewed(records.get(ref) or {}, seen)))
         done = [float(r.get("finished_at") or 0) for rec in records.values() for r in rec.get("runs") or []
                 if r["state"] == "done"]
-        late = bool(old) and now - min(old) > LATE_S
+        held = self.held(org, now)
+        late = bool(old) and now - old[0][0] > LATE_S
         return {"mode": self.mode(), "last_finished": max(done, default=0) or None,
-                "oldest_unreviewed": min(old, default=0) or None, "behind": late, "held": self.held(org, now),
+                "behind": late, "held": held,
+                "oldest": {"session": old[0][1], "said_at": old[0][0],
+                           "why": self._why(records.get(old[0][1]) or {}, now, held)} if old else None,
                 "not_judged": sum(i["state"] == NOT_JUDGED for rec in records.values() for i in rec.get("open") or []),
                 "stopped": sorted(ref for ref, rec in records.items() if failures_in_a_row(rec) >= FAILURES_TO_STOP)}
+
+    def _why(self, rec: dict, now: float, held: str) -> str:
+        """Why a session with something unreviewed is not being looked at."""
+        runs = rec.get("runs") or []
+        last = runs[-1] if runs else {}
+        if last.get("state") in ("starting", "open"):
+            return "a review of it is running"
+        if last.get("state") == "failed" and failures_in_a_row(rec):
+            stopped = failures_in_a_row(rec) >= FAILURES_TO_STOP
+            return f"{'stopped after' if stopped else 'tried again an hour after'} a failed review: {last.get('reason', '')}"
+        if self.mode() != "shadow":
+            return "switched off"
+        return held or "its turn has not come"
 
     def start(self, org: str, session_ref: str, kind: str = "asked", seen: dict | None = None) -> tuple[bool, str]:
         """Review one session now: (started, its run id or why not)."""
@@ -540,14 +567,21 @@ class AttentionService:
             if failures_in_a_row(rec) >= FAILURES_TO_STOP:
                 return False, f"stopped after {FAILURES_TO_STOP} failed reviews in a row"
             left = (seen.get("to") or ("ended" if seen.get("ended") else "")) if kind == "handover" else ""
-            parts = self.gather(org, session_ref, rec, now, kind == "handover")
-            if not parts:
-                if left:                         # looked, and there is nothing to compare: not due again
-                    self.save(org, session_ref, {**rec, "left": left, "whole_to": 0.0})
-                return False, "nothing said since the last review, and nothing open"
-            part = parts[0]                      # the rest are due next: reviewed_to stops at this one
             token = f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime(now))}-" \
                     f"{hashlib.sha256(session_ref.encode()).hexdigest()[:6]}-{uuid.uuid4().hex[:4]}"
+            try:
+                parts = self.gather(org, session_ref, rec, now, kind == "handover")
+            except Exception:  # noqa: BLE001 — one session's transcript; the others go on
+                logger.warning("summary: %s unreadable for an attention review", session_ref, exc_info=True)
+                parts = None
+            if not parts and (parts is None or kind != "asked"):     # it is due, so there is something to find
+                run = {"id": token, "kind": kind, "state": "starting", "started_at": now, "code": CODE, "unread": True}
+                self.save(org, session_ref, {**rec, "runs": (runs + [run])[-RUNS_KEPT:]})
+                self._close(org, session_ref, token, "failed", UNREAD)
+                return False, UNREAD
+            if not parts:
+                return False, "nothing said since the last review, and nothing open"
+            part = parts[0]                      # the rest are due next: reviewed_to stops at this one
             run = {"id": token, "kind": kind, "state": "starting", "started_at": now, "code": CODE,
                    "to": part["to"], "messages": len(part["messages"]), "more": len(parts) > 1,
                    "bytes": len(part["text"].encode()), **({"left": left} if left else {})}
